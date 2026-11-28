@@ -493,7 +493,7 @@ def check_history_fixture(binaries, work, artifact, products, generate, replay_a
         assert corrupt.returncode == 1 and not corrupt.stdout and not pending.exists()
 
 
-def check_expert_fixture(work, artifact, products, generate, replay_args, run):
+def check_expert_fixture(binaries, work, artifact, products, generate, replay_args, run):
     from export_ticket_tile import export_record_tiles, select_opening
     checker = "palw-check-ticket-tile"
     desc, record = products["decoder_spec"], products["records"][0]
@@ -526,6 +526,25 @@ def check_expert_fixture(work, artifact, products, generate, replay_args, run):
         assert outcome.returncode == status
         if status == 1:
             assert "shape" in outcome.stderr
+            from localize_decoder_trace import arithmetic_dispute
+            coordinate = f"0,{position},{out_index}"
+            located = dict(coordinate=coordinate, claim_tile_hex=wrong_shape.hex(), panel_tile_hex=opened["trace_opening"]["tile_hex"])
+            native = binaries / checker
+            with tempfile.TemporaryDirectory(dir=work) as tmp:
+                directory = Path(tmp)
+                bundle = directory / "geometry.zip"
+                checked = arithmetic_dispute(report, multi, located, artifact, native, args[:3], bundle, directory)
+                assert checked["status"] == "contradiction" and "shape" in checked["court_result"]
+                verify = [sys.executable, "-B", Path(__file__).with_name("check_decoder_decision_dispute.py"),
+                          "verify", bundle, native, *args[:2]]
+                assert subprocess.run(verify, capture_output=True).returncode == 1  # Missing pinned Ticket.
+                assert subprocess.run([*verify, args[2]], capture_output=True).returncode == 2
+                valid_ticket = record["work"]["ticket"]
+                assert subprocess.run([*verify, valid_ticket], capture_output=True).returncode == 1
+                reversed_tiles = dict(located, claim_tile_hex=located["panel_tile_hex"], panel_tile_hex=located["claim_tile_hex"])
+                matched = arithmetic_dispute(multi, report, reversed_tiles, artifact, native, [spec, record["attempt"], valid_ticket],
+                                             directory / "unused.zip", directory)
+                assert matched["status"] == "claim-geometry-matches" and not (directory / "unused.zip").exists()
     duplicate = ["--open-trace-tile", f"0,{position},0"] * 2
     assert "duplicate" in generate(*replay_args, *duplicate, should_pass=False)
     too_many = [arg for i in range(514) for arg in ("--open-trace-tile", f"0,{position},{i}")]
@@ -1420,7 +1439,7 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         check_history_fixture(binaries, work, artifact, products, generate, framed_replay, run)
         check_trace_localization(binaries, work, artifact, generate, framed_replay)
         if model.name == "mixtral":
-            check_expert_fixture(work, artifact, products, generate, framed_replay, run)
+            check_expert_fixture(binaries, work, artifact, products, generate, framed_replay, run)
         for stage in ["projection", "activation", "layer"]:
             check_vector_fixture(binaries, work, artifact, products, generate, framed_replay, run, stage)
         path = work / "ticket-tile.bin"

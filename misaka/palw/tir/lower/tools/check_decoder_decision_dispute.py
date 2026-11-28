@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -31,6 +32,7 @@ def verify_bundle(args, work):
         "decision.json": (MATERIAL, ("position", "selected", "challenger")),
         "readout.json": ({"tile.bin": 6519, "row.bin": 1 << 20}, ("position", "first_lane")),
         "pre-carry.json": ({"tile.bin": 6519, "params.bin": 1 << 20, "token.path": 32 * 64}, ("position", "token", "first_lane")),
+        "layer-geometry.json": ({"program.bin": 1 << 20, "tile.bin": 6519}, ("position", "layer", "node", "lane")),
         "history.json": ({"params.bin": 1 << 20, "tiles.bin": 12 + 513 * (10 + 6519)}, ("position", "layer", "node", "lane")),
     }
     size = args.bundle.stat().st_size
@@ -67,6 +69,8 @@ def verify_bundle(args, work):
         command = ["check-readout", "tile.bin", "row.bin", *pins, *map(str, values)]
     elif tag == "pre-carry.json":
         command = ["check-pre", "tile.bin", "params.bin", "token.path", *pins, *map(str, values)]
+    elif tag == "layer-geometry.json":
+        command = ["check-layer-geometry", "program.bin", "tile.bin", *pins, *map(str, values)]
     elif tag == "history.json":
         command = ["check-history", "params.bin", *pins, *map(str, values), "tiles.bin"]
     else:
@@ -156,8 +160,15 @@ def inspect(args, work):
     return details
 
 
+class CourtArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        # Supervisors reserve 2 for an authenticated contradiction from the checker.
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: {message}\n")
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = CourtArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     prepare = commands.add_parser("prepare", help="locate or export a decision contradiction")
     verify = commands.add_parser("verify", help="verify saved material without model weights or replay reports")

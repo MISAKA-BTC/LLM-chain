@@ -24,5 +24,24 @@
     32
   ],
   "wrong_shape_exit": 1,
-  "wrong_shape_diagnostic": "incorrect committed tensor shape"
+  "wrong_shape_diagnostic": "incorrect committed tensor shape",
+  "geometry_check": {
+    "ticket": "1d53547dc837b35a95b4e63e73df550e1fc7e581febffbe8c738c00a77e218bc",
+    "coordinates": {
+      "position": 19,
+      "layer": 0,
+      "node": 131,
+      "lane": 0
+    },
+    "inspected_tiles": [
+      0,
+      4,
+      6,
+      7
+    ],
+    "bundle": "window-shaped-geometry.zip",
+    "bundle_sha256": "467f4061cb895a591fa73dda87cfbd078947e9401f1c9829f840fc0212adfefd",
+    "court_exit": 2,
+    "wrong_ticket_exit": 1
+  }
 }

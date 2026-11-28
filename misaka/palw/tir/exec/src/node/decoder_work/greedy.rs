@@ -132,10 +132,23 @@ impl DecisionLogits {
     ) -> Result<(OpenTile<'a>, &'a [u8]), String> {
         let opened =
             open_position_tile(&self.spec, attempt, ticket, self.position, TileIndex::Absolute(self.index(token)?), evidence)?;
-        if opened.tiles != self.tiles {
+        let data = self.payload(token, opened.tiles, opened.bytes)?;
+        Ok((opened, data))
+    }
+
+    /// The verifier authenticates the absolute tile before interpreting any bytes as a tensor.
+    /// Only a contradiction inside that authenticated payload is returned as a finding.
+    pub(crate) fn check_geometry(
+        &self, attempt: &[u8; 32], ticket: &[u8; 32], lane: u32, evidence: &[u8],
+    ) -> Result<Option<String>, String> {
+        let opened = open_position_tile(&self.spec, attempt, ticket, self.position, TileIndex::Absolute(self.index(lane)?), evidence)?;
+        Ok(self.payload(lane, opened.tiles, opened.bytes).err())
+    }
+
+    fn payload<'a>(&self, token: u32, tiles: u32, mut data: &'a [u8]) -> Result<&'a [u8], String> {
+        if tiles != self.tiles {
             return Err("invalid number of tiles for decision program".into());
         }
-        let mut data = opened.bytes;
         let first = token / 64 * 64;
         let count = (self.width - first).min(64);
         if u32::from_le_bytes(array(&mut data)?) != self.position
@@ -158,7 +171,7 @@ impl DecisionLogits {
         {
             return Err("incorrect committed vector coordinates".into());
         }
-        Ok((opened, data))
+        Ok(data)
     }
 
     pub fn compare(

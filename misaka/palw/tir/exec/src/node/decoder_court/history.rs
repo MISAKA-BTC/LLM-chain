@@ -189,6 +189,15 @@ pub fn preview(program: &[u8], q: &Request) -> Result<Vec<(u32, u32)>, String> {
     Ok(evaluate(&p, q, &mut |_, _, _| Ok(0), None)?.coords)
 }
 
+/// Return a structural contradiction only after authenticating the program and the original tile.
+pub fn check_geometry(program: &[u8], q: &Request, evidence: &[u8]) -> Result<Option<String>, String> {
+    let p = DecisionLogits::program(&q.spec, program)?;
+    let info = validate(&p).map_err(|e| e.to_string())?;
+    p.schedule.layers.get(usize::from(q.layer)).ok_or("unknown decoder layer")?;
+    let target = DecisionLogits::for_node(&q.spec, q.position, &p, &info, usize::from(q.layer) + 1, q.node)?;
+    target.check_geometry(&q.attempt, &q.ticket, q.lane, evidence)
+}
+
 pub fn prepare(
     model: &impl CourtModel,
     limit: u32,

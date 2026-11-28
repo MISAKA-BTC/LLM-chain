@@ -250,9 +250,43 @@ def post_dispute(claim, result, artifact, checker, pins, output, directory):
     return dict(status="contradiction", stage=stage, coordinates=coordinates, court_result=checked.stdout.strip())
 
 
+def layer_geometry_dispute(claim, result, artifact, checker, pins, output, directory):
+    """Use the independent Panel's coordinates as a hint. The program and original Ticket decide the outcome."""
+    panel = bytes.fromhex(result["panel_tile_hex"])
+    require(len(panel) >= 20, "incomplete Panel geometry")
+    header = 20 + 4 * panel[14]
+    require(header <= len(panel), "incomplete Panel dimensions")
+    layer, node = struct.unpack_from("<HH", panel, 9)
+    require(layer != 65535, "Panel tile is outside the decoder layers")
+    first = struct.unpack_from("<I", panel, header - 5)[0]
+    _, pos, _ = map(int, result["coordinate"].split(","))
+    coords = dict(position=pos, layer=layer, node=node, lane=first)
+    program, tile = directory / "program.bin", directory / "tile.bin"
+    program.write_bytes(export_logit_program(claim, artifact))
+    tile.write_bytes(export(select_opening(claim, result["coordinate"])))
+    check = subprocess.run([checker, "check-layer-geometry", program, tile, *pins, *map(str, coords.values())],
+                           text=True, capture_output=True)
+    require(check.returncode in (0, 2), check.stderr.strip() or "cannot authenticate original layer geometry")
+    if check.returncode == 0:
+        return dict(status="claim-geometry-matches", coordinates=coords)
+    if output:
+        publish_bundle(output, (program, tile), "layer-geometry.json", coords)
+    return dict(status="contradiction", coordinates=coords, court_result=check.stderr.strip())
+
+
+def matching_tile_geometry(result):
+    left, right = (bytes.fromhex(result[key]) for key in ("claim_tile_hex", "panel_tile_hex"))
+    if len(left) != len(right) or len(right) < 20:
+        return False
+    header = 20 + 4 * right[14]
+    return header <= len(right) and left[:header] == right[:header]
+
+
 def history_dispute(claim, panel, result, artifact, checker, pins, output, directory, *, panel_record=None):
     """Use the first changed numerical lane to plan or check a decoder-layer operation."""
     record, pos, index = map(int, result["coordinate"].split(","))
+    if not matching_tile_geometry(result):
+        return layer_geometry_dispute(claim, result, artifact, checker, pins, output, directory)
     layer, node, lane = changed_lane(result)
     require(layer != 65535, "tile is outside the decoder layers")
     coordinates = dict(position=pos, layer=layer, node=node, lane=lane)
@@ -330,7 +364,7 @@ def history_dispute(claim, panel, result, artifact, checker, pins, output, direc
 
 def arithmetic_dispute(claim, panel, result, artifact, checker, pins, output, directory, *, panel_record=None):
     # The numerical tile header has already been opened against the caller's Ticket.
-    tile = bytes.fromhex(result["claim_tile_hex"])
+    tile = bytes.fromhex(result["panel_tile_hex"])
     require(len(tile) >= 20, "truncated numerical header")
     slot = struct.unpack_from("<I", tile, 4)[0]
     layer, node = struct.unpack_from("<HH", tile, 9)

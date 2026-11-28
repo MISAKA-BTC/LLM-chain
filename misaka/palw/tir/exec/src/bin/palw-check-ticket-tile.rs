@@ -255,6 +255,18 @@ fn run() -> Result<std::process::ExitCode, String> {
             println!("{unit} {token} computed {computed} recorded {recorded}");
             return Ok(std::process::ExitCode::from(if computed == recorded { 0 } else { 2 }));
         }
+        [mode, program, tile, spec, attempt, ticket, pos, layer, node, lane] if mode == "check-layer-geometry" => {
+            let mut q = history_request(spec, pos, layer, node, lane)?;
+            q.attempt = hex(attempt)?;
+            q.ticket = hex(ticket)?;
+            let finding = history::check_geometry(&read(program, MAX_COURT_BYTES)?, &q, &read(tile, MAX_TICKET_TILE_BYTES)?)?;
+            if let Some(reason) = finding {
+                eprintln!("authenticated layer tile contradicts its execution specification: {reason}");
+                return Ok(std::process::ExitCode::from(2));
+            }
+            println!("layer tile geometry matches");
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         [mode, program, spec, pos, token] if mode == "logit-index" => {
             let logits = misaka_palw_tir_exec::node::decoder_work::greedy::DecisionLogits::resolve(
                 &hex(spec)?,
@@ -368,6 +380,7 @@ fn run() -> Result<std::process::ExitCode, String> {
         return Err(concat!(
             "usage: palw-check-ticket-tile OPENING DIGEST ATTEMPT TICKET POSITION INDEX\n",
             "  layer-tensors PROGRAM DIGEST LAYER [POSITION] (include history-shaped tensors at POSITION)\n",
+            "  check-layer-geometry PROGRAM TILE DIGEST ATTEMPT TICKET POSITION LAYER NODE LANE\n",
             "  history-targets PROGRAM DIGEST LAYER (target node and vector width)\n",
             "  history-indices PROGRAM DIGEST POSITION LAYER NODE LANE (preview, output last)\n",
             "  prepare-history MODEL LIMIT EOS|none FRAME DIGEST ATTEMPT TICKET POSITION LAYER NODE LANE TILES PARAMS\n",
