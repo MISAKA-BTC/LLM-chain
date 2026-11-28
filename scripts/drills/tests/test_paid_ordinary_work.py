@@ -13,12 +13,12 @@ class OrdinaryClaimObservationTests(unittest.TestCase):
         work = OrdinaryWork.__new__(OrdinaryWork)
         work.seat = {'bond': 'operator'}
         peers = [Mock() for _ in range(3)]
-        ids = [f'{i:0128x}' for i in range(701)]
+        ids = [f'{i + 1:0128x}' for i in range(701)]
 
         def read(_, args):
             bond, separator, cursor = args['key'].partition('/')
             self.assertEqual(bond, 'operator')
-            start = int(cursor, 16) + 1 if separator else 0
+            start = int(cursor, 16) if separator else 0
             end = min(len(ids), start + 200)
             page = [dict(claimId=claim, classId=CLASS, freePrompt=False) for claim in ids[start:end] if start != 200]
             return dict(available=True, found=True, viewJson=json.dumps(dict(tipBlock='tip', bond=bond, claims=page,
