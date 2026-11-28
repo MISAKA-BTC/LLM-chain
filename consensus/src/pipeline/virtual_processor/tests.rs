@@ -12406,7 +12406,13 @@ async fn palw_v2_a_refused_carrier_market_move_is_paid_back_to_its_payer() {
                 vec![None],
                 "room: the sweep keeps it"
             );
-            vp.palw_state_v2_store.write().set_tip_for_tests(sink, &full).expect("the full queue becomes the tip");
+            // This fixture replaces the state without moving the sink. A template can memoise
+            // its parent snapshot by sink hash, which normally identifies immutable state.
+            let replace_tip = |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| {
+                vp.palw_state_v2_store.write().set_tip_for_tests(sink, state).expect("the fixture tip is installed");
+                *vp.palw_reader_snapshot.lock() = None;
+            };
+            replace_tip(&full);
             match mempool(&second) {
                 Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwModelMarketNotEligible(why)) => {
                     assert!(why.contains("payout queue"), "{why}")
@@ -12451,7 +12457,7 @@ async fn palw_v2_a_refused_carrier_market_move_is_paid_back_to_its_payer() {
                     panic!("a full queue must keep the carrier out of the template, got {:?}", other.map(|t| t.block.header.hash))
                 }
             }
-            vp.palw_state_v2_store.write().set_tip_for_tests(sink, &real_tip).expect("the real tip is restored");
+            replace_tip(&real_tip);
             mempool(&second).expect("room again: the same carrier is admitted");
         }
 
