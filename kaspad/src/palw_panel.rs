@@ -6386,6 +6386,9 @@ impl PalwPanelService {
         }
         let opening = self.carrier_replacement.lock().unwrap().as_ref().filter(|opening| opening.is_replaced_by(&tx)).cloned();
         let txid = tx.id();
+        if self.shutdown.listener.is_triggered() {
+            return Err("panel shutdown requested".into());
+        }
         let replaced = match (opening.as_ref(), guard) {
             (None, None) => {
                 return self.flow_context.submit_rpc_transaction(session, tx, Orphan::Forbidden).await.map_err(|e| e.to_string());
@@ -7050,6 +7053,9 @@ impl PalwPanelService {
     /// Sign `message` under this node's bond key in `context`. `None` when the node holds no key,
     /// which is a receipts-only seat and has nothing to say in a court either.
     fn sign(&self, message: &[u8], context: &[u8]) -> Option<Vec<u8>> {
+        if self.shutdown.listener.is_triggered() {
+            return None;
+        }
         let kp = self.keypair.as_ref()?;
         match libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, message, context, [0u8; 32]) {
             Ok(sig) => Some(sig.as_ref().to_vec()),
@@ -7711,6 +7717,9 @@ impl PalwPanelService {
         extra_outputs: &[kaspa_consensus_core::tx::TransactionOutput],
         replaces_feerate: Option<f64>,
     ) -> Result<Transaction, String> {
+        if self.shutdown.listener.is_triggered() {
+            return Err("panel shutdown requested".into());
+        }
         let kp = self.keypair.as_ref().ok_or("no signing key")?;
         let daa = self.consensus_manager.consensus().unguarded_session().get_virtual_daa_score();
         let replaces_feerate = replaces_feerate

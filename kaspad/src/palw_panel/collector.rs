@@ -46,6 +46,9 @@ impl PalwPanelService {
         read: CollectorReadV1<'_>,
         books: CollectorRefsV1<'_>,
     ) {
+        if self.shutdown.listener.is_triggered() {
+            return;
+        }
         let session = tick.session();
         let bond_key = tick.bond();
         let bond = bond_key.0;
