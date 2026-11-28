@@ -1,0 +1,124 @@
+{
+  "workload": "33-token-original.json",
+  "runtime_test_sha256": "89481059f044203a4d08d9f080f5a130b660ede7870ede028c34f34b05315e72",
+  "context": "Concurrent QF1 replays and native fixture on this machine",
+  "runs": [
+    {
+      "artifact_open_us": 49842271,
+      "backend": "metal-gqa",
+      "body_replay_us": null,
+      "decode_after_first_us": 2797584,
+      "decode_tokens_after_first": 1,
+      "device_budget_bytes": 67108864,
+      "device_peak_reserved_bytes": 10092544,
+      "device_to_host_copy_bytes": 420536944,
+      "duty": "panel",
+      "execution_io": {
+        "read_bytes": 3219456,
+        "write_bytes": 1703936
+      },
+      "execution_us": 81157332,
+      "generation_limit": 2,
+      "gpu_kernels": 59770,
+      "host_budget_bytes": 3221225472,
+      "host_peak_reserved_bytes": 1860278376,
+      "host_to_device_copy_bytes": 237518404520,
+      "input_tokens": 33,
+      "metal_environment": {
+        "device_name": "Apple M1 Max",
+        "os_build": "25G241",
+        "registry_id": "4294970197",
+        "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+        "simd_gemv": true,
+        "unified_memory": true
+      },
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "pass": "first",
+      "prefill_positions": 32,
+      "prefill_us": 75196511,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 153584504,
+        "physical_footprint_bytes": 139314040,
+        "resident_bytes": 162512896,
+        "storage_read_bytes": 4255744,
+        "storage_write_bytes": 1703936,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": null,
+      "retained_files_allocated_bytes": null,
+      "seal_us": 303758,
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+      "ttft_us": 78054061,
+      "weight_budget_bytes": 268435456,
+      "workload": "33-token-original"
+    },
+    {
+      "artifact_open_us": 49842271,
+      "backend": "metal-gqa",
+      "body_replay_us": null,
+      "decode_after_first_us": 2771280,
+      "decode_tokens_after_first": 1,
+      "device_budget_bytes": 67108864,
+      "device_peak_reserved_bytes": 10092544,
+      "device_to_host_copy_bytes": 420533248,
+      "duty": "panel",
+      "execution_io": {
+        "read_bytes": 2363392,
+        "write_bytes": 1179648
+      },
+      "execution_us": 81086248,
+      "generation_limit": 2,
+      "gpu_kernels": 59770,
+      "host_budget_bytes": 3221225472,
+      "host_peak_reserved_bytes": 1860278376,
+      "host_to_device_copy_bytes": 237518396928,
+      "input_tokens": 33,
+      "metal_environment": {
+        "device_name": "Apple M1 Max",
+        "os_build": "25G241",
+        "registry_id": "4294970197",
+        "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+        "simd_gemv": true,
+        "unified_memory": true
+      },
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "pass": "warm",
+      "prefill_positions": 32,
+      "prefill_us": 75203074,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 157401976,
+        "physical_footprint_bytes": 143115128,
+        "resident_bytes": 166330368,
+        "storage_read_bytes": 6619136,
+        "storage_write_bytes": 2883584,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": null,
+      "retained_files_allocated_bytes": null,
+      "seal_us": 305547,
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "7fa66a6c42f46fa2e643b65234afb78cd238d55cb39e4cde1e44f60684f7b991",
+      "ttft_us": 78007198,
+      "weight_budget_bytes": 268435456,
+      "workload": "33-token-original"
+    }
+  ],
+  "config_toml": "schema = 1\nbackend = \"metal-gqa\"\nhost_budget_mib = 3072\ndevice_budget_mib = 64\nweight_budget_mib = 256\nprojection_cache_mib = 64\nprefill_chunk_positions = 8\nkv_ssd_spill = true\nkv_host_budget_mib = 16\nkv_disk_budget_mib = 128\n",
+  "reference_sha256": "6139c09cd1afa40f99b525f48714cfefc77487f76b5327aaff859b80cda7d17a",
+  "scope": "Two complete Panel replays in one Metal process after authenticating the weights once. Both independently matched the pinned tokens, stop, Readout, four roots, trace count and Ticket. Other replay jobs ran concurrently."
+}

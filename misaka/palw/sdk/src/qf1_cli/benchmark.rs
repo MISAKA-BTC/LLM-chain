@@ -23,12 +23,24 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
         Some(cfg.host), gpu, cfg.device, opts.host_pool, None, opts.host_admission,
     )?.unwrap();
     metal::set_metal_shared_weight_staging(cfg.metal_shared_weights);
-    let reference: serde_json::Value = serde_json::from_str(include_str!(
+    let short: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../docs/evidence/palw/pgm1-qf1-runtime/three-decisions.json"
     ))?;
+    let longer: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../docs/evidence/palw/pgm1-qf1-runtime/33-token-original.json"
+    ))?;
+    let workload = std::env::var("PGM1_BENCH_WORKLOAD").or_else(|e| match e {
+        std::env::VarError::NotPresent => Ok("three-decisions".to_owned()),
+        e => Err(e),
+    })?;
+    let (reference, cap, retained_bytes) = match workload.as_str() {
+        "three-decisions" => (&short, &short["leaf_budget"], &short["retained_original_budget_bytes"]),
+        "33-token-original" => (&longer, &longer["leaf_cap"], &longer["original"]["retained_files"]["logical_bytes"]),
+        _ => return Err("expected PGM1_BENCH_WORKLOAD three-decisions or 33-token-original".into()),
+    };
     let input: Vec<u32> = serde_json::from_value(reference["input_ids"].clone())?;
     let limit = reference["generation_limit"].as_u64().unwrap() as u32;
-    let cap = reference["leaf_budget"].as_u64().unwrap();
+    let cap = cap.as_u64().unwrap();
     let ticket = reference["ticket_hex"].as_str().unwrap().parse::<kaspa_hashes::Hash>()?.as_bytes();
     let threshold = kaspa_consensus_core::palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1::MaxTwoPow256;
     let archive = tempfile::tempdir()?;
@@ -41,10 +53,10 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
     if let Some((dir, capacity)) = opts.scratch_pool { local = local.with_scratch_pool(dir, capacity); }
     if let Some((host, disk)) = cfg.kv { local = local.with_kv_spill(host, disk)?; }
     if !verifier {
-        local = local.with_retained_trace(archive.path(), reference["retained_original_budget_bytes"].as_u64().unwrap())?;
+        local = local.with_retained_trace(archive.path(), retained_bytes.as_u64().unwrap())?;
     }
     let identity = local.identity();
-    assert_eq!(json!(identity.descriptor.to_string()), reference["instance"]);
+    assert_eq!(json!(identity.descriptor.to_string()), short["instance"]);
     assert_eq!(json!(identity.inventory.to_string()), reference["artifact_root"]);
     let job = blake2b_512_keyed(b"MISAKA/private/QF1/replay-job/v1", identity.class.as_byte_slice());
     let context = blake2b_512_keyed(b"MISAKA/private/QF1/local-trace/v1", job.as_byte_slice());
@@ -56,7 +68,8 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
         let device = metal::metal_buffer_stats();
         let start = Instant::now();
         let trace = if verifier {
-            let request = TraceRequest { context_digest: context, answer_len: limit, open: Some(1) };
+            let answer_len = u32::try_from(reference["output_ids"].as_array().unwrap().len())?;
+            let request = TraceRequest { context_digest: context, answer_len, open: Some(1) };
             let expected = OriginalExpectation { ticket, trace_count: reference["trace_count"].as_u64() };
             local.replay_trace_with_original(&input, limit, cap, job, [0; 32], request, Some(expected))?
         } else {
@@ -79,6 +92,7 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
         assert!(answer.cpu_retry.is_none());
         let timing = answer.timings;
         let row = json!({
+            "workload":workload, "input_tokens":input.len(), "generation_limit":limit,
             "duty":duty, "pass":pass, "backend":cfg.backend, "artifact_open_us":open_us, "open_io":open_io,
             "execution_us":elapsed.as_micros(), "ttft_us":timing.time_to_first_token.as_micros(),
             "prefill_positions":timing.prefill_positions, "prefill_us":timing.prefill.as_micros(),

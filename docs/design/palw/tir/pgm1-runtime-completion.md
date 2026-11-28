@@ -774,7 +774,7 @@ RUST_MIN_STACK=67108864 RAYON_NUM_THREADS=3 cargo test --offline --locked -p kas
 
 **第 4 段階の性能試験**　`compare_first_and_warm_qf1_jobs` は、起動後に実 QF1 8B を一度開き、同じ入力・生成上限・target で二つのジョブを順番に実行する。2 回目は認証済みの重みを再利用し、KV と TRACE は新しいジョブとして計算する。各回で参照 fixture の全出力、Stop、Readout、四 Root、件数、Ticket を照合してから時間を出力する。OS のページキャッシュは制御していない。
 
-`MISAKA_PRIVATE_QF1_FULL` に実モデルのパス、`PGM1_BENCH_CONFIG` に比較する CPU または Metal の TOML、`PGM1_BENCH_DUTY` に `producer` または `panel` を指定して下記を実行する。producer は世代を永続化する。panel は外部 Original の回答長・TRACE 件数・Ticket を使う。4 通りを個別プロセスで計測し、`PGM1_BENCH` 行の `pass` が同じものを比較する。初回のモデル読込は `artifact_open_us`、ジョブ開始から封印または全面再実行の完了までは `execution_us` に記録する。
+`MISAKA_PRIVATE_QF1_FULL` に実モデルのパス、`PGM1_BENCH_CONFIG` に比較する CPU または Metal の TOML、`PGM1_BENCH_DUTY` に `producer` または `panel` を指定して下記を実行する。producer は世代を永続化する。panel は外部 Original の回答長・TRACE 件数・Ticket を使う。4 通りを個別プロセスで計測し、`PGM1_BENCH` 行の `pass` が同じものを比較する。測定入力は既定の `PGM1_BENCH_WORKLOAD=three-decisions`（2 入力・3 判断）と `PGM1_BENCH_WORKLOAD=33-token-original`（33 入力・2 判断）から選ぶ。後者で KV をファイルに置く場合は少なくとも 5,013,504 バイトの KV ディスク予算を用意する。同じ workload の行を比較する。初回のモデル読込は `artifact_open_us`、ジョブ開始から封印または全面再実行の完了までは `execution_us` に記録する。
 
 ```sh
 RAYON_NUM_THREADS=3 RUST_MIN_STACK=67108864 cargo test --locked -p misaka-palw-sdk \
@@ -798,6 +798,8 @@ Panel は担当 claim の割当元から得た値を `--attempt HEX --ticket HEX
 7,169 入力・生成上限 1,024 の実 QF1 8B は、8,192 位置を処理して 1,024 token を生成し、LIMIT で停止した。M1 Max で生成・封印に 9 時間 11 分 25 秒を要した。Python 参照実装で Input・Answer・Readout の三 Root と Ticket を再構成した。実長から求めた TRACE は 144,656,389 件で生成側と一致した。生成に使った版の plan には内訳がないため、同じ artifact・長さで後続版の plan を使い、両バイナリのハッシュを記録した。別の数値再実行プロセスでも 8,192 位置を完走し、モデル識別子・全 1,024 出力 ID・Readout 値・停止理由が生成側と一致した。Metal で 14,861,868 回の kernel を実行し、CPU 再試行は 0 回、実行時間は 10 時間 56 分 35 秒。TRACE Root を含む四 Root の全面再実行は別プロセスで検査中。[合計位置上限の計測値と照合結果](../../../evidence/palw/pgm1-qf1-runtime/max-combined-8192.json)
 
 低 RAM 構成（host 2 GiB、重み 64 MiB、Metal heap 1 MiB）では、生成側・Panel、CPU・Metal、初回・再使用の全 8 実行が同じ参照値に一致した。2 入力・3 生成の短い測定で、生成側の初回は CPU 67.53 秒、Metal 18.61 秒、重み再使用時は CPU 57.75 秒、Metal 19.29 秒。Panel の重み再使用時は CPU 76.84 秒、Metal 17.21 秒。別試験が同じ実機で動作しており、GPU 自動選択を有効にするための単独性能試験は別扱いとする。[実行別の計測値](../../../evidence/palw/pgm1-qf1-runtime/first-warm-streamed.json)
+
+33 入力・2 判断の実 QF1 8B では、重み 256 MiB、Metal 64 MiB、host 3 GiB の設定で同じ Panel が 2 回全面再実行した。初回の artifact 読込は 49.84 秒、読込後の再実行は初回 81.16 秒、重み再使用時 81.09 秒だった。両方で全 594,728 TRACE の Root を含む四 Root と Ticket が参照値に一致した。同時負荷があるため、この 2 回から速度向上や期限適合は判断しない。[実行条件と実測値](../../../evidence/palw/pgm1-qf1-runtime/33-token-warm-panel.json)
 
 全投影重みを置ける構成（host 22 GiB、重み 10 GiB、Metal heap 8 GiB、KV はファイル）でも全 8 実行が同じ参照値に一致した。重み再使用時、生成側の保存完了まで CPU 114.09 秒・Metal 8.02 秒、Panel 全面再実行は CPU 69.63 秒・Metal 8.43 秒。実行中に Metal が予約した heap のピークは 7,568,130,048 バイト。ほかのジョブの同時実行と、2 入力・3 生成という短い workload を含む測定条件である。[常駐構成の実行別記録](../../../evidence/palw/pgm1-qf1-runtime/first-warm-resident.json)
 
