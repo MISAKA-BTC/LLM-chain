@@ -15,6 +15,26 @@ pub enum MemoryClass {
 }
 const CLASSES: usize = 4;
 const MIB: u64 = 1 << 20;
+const DEFAULT_TRANSPORT_BUDGET: u64 = 1536 * MIB;
+const MAX_TRANSPORT_BUDGET: u64 = 3072 * MIB;
+
+/// The retained protobuf and the encoder buffers coexist. An IBD provider can
+/// provision additional room for a large pruning proof without changing the
+/// wire limit or increasing the process-wide capacity.
+pub fn transport_budget_limit() -> u64 {
+    static LIMIT: OnceLock<u64> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let configured = std::env::var("MISAKA_TRANSPORT_BUDGET_BYTES").ok();
+        configured_transport_budget(configured.as_deref())
+    })
+}
+
+fn configured_transport_budget(value: Option<&str>) -> u64 {
+    value
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_TRANSPORT_BUDGET)
+        .clamp(DEFAULT_TRANSPORT_BUDGET, MAX_TRANSPORT_BUDGET)
+}
 
 #[derive(Clone, Debug)]
 pub struct MemoryBudgetSnapshot {
@@ -294,7 +314,7 @@ pub fn global_memory_budget() -> &'static Arc<MemoryBudget> {
         MemoryBudget::new(
             total,
             [
-                total.min(1536 * MIB),
+                total.min(transport_budget_limit()),
                 total.saturating_sub((total / 8).min(128 * MIB)),
                 total.saturating_sub((total / 8).min(128 * MIB)),
                 total.min(512 * MIB),
@@ -306,6 +326,15 @@ pub fn global_memory_budget() -> &'static Arc<MemoryBudget> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transport_budget_override_is_bounded() {
+        assert_eq!(configured_transport_budget(None), 1536 * MIB);
+        assert_eq!(configured_transport_budget(Some("invalid")), 1536 * MIB);
+        assert_eq!(configured_transport_budget(Some("0")), 1536 * MIB);
+        assert_eq!(configured_transport_budget(Some("2684354560")), 2560 * MIB);
+        assert_eq!(configured_transport_budget(Some("4294967296")), 3072 * MIB);
+    }
+
     #[test]
     fn classes_compete_and_last_owner_releases() {
         let b = MemoryBudget::new(100, [80, 100, 100, 100]);

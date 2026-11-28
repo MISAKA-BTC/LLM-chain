@@ -3,7 +3,7 @@
 //! Queue admission is immediate: no caller can sleep while holding consensus locks.
 //! This accounts owned protobuf capacities, not serialized length. Producers of large
 //! replies must additionally reserve before building them (see the PALW snapshot lane).
-use kaspa_core::memory_budget::{MemoryBudget, MemoryClass, MemoryLease, global_memory_budget};
+use kaspa_core::memory_budget::{MemoryBudget, MemoryClass, MemoryLease, global_memory_budget, transport_budget_limit};
 use prost::Message;
 use std::{fmt::Debug, marker::PhantomData, sync::Arc};
 use tonic::Status;
@@ -42,9 +42,11 @@ impl<T: RetainedSize> RetainedSize for Box<T> {
 }
 
 /// Each connection has its own ceiling inside the process Transport ceiling.
-/// 1.5 GiB admits a 320 MiB message with simultaneous codec allocations.
+/// The same opt-in limit applies at both layers, while all connections still
+/// share the process-wide Transport class.
 pub fn connection_budget() -> Arc<MemoryBudget> {
-    MemoryBudget::new(1536 << 20, [1536 << 20; 4])
+    let limit = transport_budget_limit();
+    MemoryBudget::new(limit, [limit; 4])
 }
 
 /// Convert a pre-admitted reply while keeping its original allocation alive and
