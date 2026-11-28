@@ -28,6 +28,9 @@ def compare(report, reference):
         require(key not in rows, f"duplicate job {key}")
         cfg = configs[backend]
         require(cfg["backend"] == backend and r["ticket"] == reference["ticket_hex"], "backend or Ticket differs")
+        if "artifact_root" in r:
+            for field in ("artifact_root", "output_ids", "stop"):
+                require(r[field] == reference[field], f"fixed workload differs at {field}")
         require((r["input_tokens"], r["generation_limit"], r["prefill_positions"], r["decode_tokens_after_first"]) ==
                 (inputs, reference["generation_limit"], inputs - 1, decisions - 1), "different work or output length")
         require(r["target"] == str(1 << 256), "different benchmark target")
@@ -47,8 +50,13 @@ def compare(report, reference):
         rows[key] = r
     require(len(rows) == 8, "expected first and warm jobs from both roles and backends")
     require(len({r["threads"] for r in rows.values()}) == 1, "different CPU thread counts")
-    for field in ("memory_mode", "replay_prefill_batch"):
+    for field in ("memory_mode", "replay_prefill_batch", "debug_assertions", "artifact_root", "descriptor"):
         require(len({r.get(field) for r in rows.values()}) == 1, f"inconsistent observed {field}")
+    placements = [r.get("weight_placement") for r in rows.values()]
+    if any(p is not None for p in placements):
+        require(all(isinstance(p, dict) for p in placements), "missing weight placement")
+        for field in ("projection_bytes", "projection_cache_bytes", "projection_tile_bytes"):
+            require(len({p[field] for p in placements}) == 1, f"different projection placement at {field}")
     comparisons = []
     for duty in ("producer", "panel"):
         for backend in configs:
@@ -58,7 +66,9 @@ def compare(report, reference):
             c, g = rows["cpu", duty, state], rows["metal-gqa", duty, state]
             cpu_latency = c["execution_us"] + (c["artifact_open_us"] if state == "first" else 0)
             gpu_latency = g["execution_us"] + (g["artifact_open_us"] if state == "first" else 0)
-            comparisons.append(dict(duty=duty, run=state, cpu_latency_us=cpu_latency, metal_latency_us=gpu_latency,
+            comparisons.append(dict(duty=duty, run=state, observed_memory_mode=c.get("memory_mode"),
+                                    observed_prefill_batch=c.get("replay_prefill_batch"),
+                                    cpu_latency_us=cpu_latency, metal_latency_us=gpu_latency,
                                     prefill_speedup=c["prefill_us"] / g["prefill_us"],
                                     decode_speedup=c["decode_after_first_us"] / g["decode_after_first_us"],
                                     role_latency_speedup=cpu_latency / gpu_latency))

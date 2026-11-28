@@ -67,6 +67,7 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
         let thermal = metal::host_thermal_state();
         let io = process_storage_io();
         let device = metal::metal_buffer_stats();
+        let weights_before = artifact.residency_stats();
         let start = Instant::now();
         let run = local.for_job(RunControl::new(None));
         let trace = if verifier {
@@ -93,7 +94,13 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
         assert_eq!(answer.gpu_kernels > 0, gpu);
         assert!(answer.cpu_retry.is_none());
         let timing = answer.timings;
-        let row = json!({
+        let placement = weights_before.zip(artifact.residency_stats()).map(|(before, after)| json!({
+            "projection_bytes":after.projection_bytes, "projection_cache_bytes":after.projection_cache_bytes,
+            "projection_tile_bytes":after.projection_tile_bytes,
+            "projection_read_bytes":after.projection_read_bytes - before.projection_read_bytes,
+            "projection_served_from_cache_bytes":after.projection_served_from_cache_bytes - before.projection_served_from_cache_bytes,
+        }));
+        let mut row = json!({
             "workload":workload, "input_tokens":input.len(), "generation_limit":limit,
             "replay_prefill_batch":batch, "memory_mode":weight_memory_mode(policy),
             "duty":duty, "pass":pass, "backend":cfg.backend, "artifact_open_us":open_us, "open_io":open_io,
@@ -112,6 +119,12 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
             "retained_files_allocated_bytes":trace.retained_files.map(|f|f.allocated_bytes),
             "target":threshold.to_decimal_string(), "ticket":reference["ticket_hex"], "mining_eligible":false
         });
+        row["artifact_root"] = json!(identity.inventory.to_string());
+        row["descriptor"] = json!(identity.descriptor.to_string());
+        row["output_ids"] = json!(answer.tokens);
+        row["stop"] = json!(format!("{:?}", answer.stop));
+        row["weight_placement"] = json!(placement);
+        row["debug_assertions"] = json!(cfg!(debug_assertions));
         println!("PGM1_BENCH {row}");
     }
     Ok(())
