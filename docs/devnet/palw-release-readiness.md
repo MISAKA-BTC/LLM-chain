@@ -1,10 +1,18 @@
 # Testnet公開候補の接続・検証台帳
 
-## 11月28日時点の公開までの作業計画
+## 11月28日改訂後の公開判定
 
-修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰538件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
+公開判定の対象は、RFC-0020 §4 に従って起動前に成熟窓を固定する、新規の隔離有償devnet。既存v9はDAA 2,158で保全し、DAA 300,048までの運転を打ち切った。受賞、3ピア伝播、報酬決済、一回消費、Pruned同期・再起動・reorg、複数GC周期を新genesisの同じ仕事で照合する。旧独立Gate Cと旧MOE2は独立した短時間互換fixtureに限定する。後段の旧v9に対する11分類混載・45日運転の記述は改訂前の経過である。短窓での成績と公開profileによる最終計測は別に記録する。新genesisでのStep合格数は開始時点で0/5。
+
+## 11月28日の旧v9作業記録
+
+修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰544件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
 
 ### 11月28日午後の追加検証
+
+有償v9の停止DBで旧市場の資金元を実測した。DAA 2,158の同じ選択tipでArchivalとPruned 2台の全1,163 UTXO・MuHashが一致し、3台とも2M genesisの旧市場行は未作成。現在の入金額は100,000,000,000,000 sompi。元のgenesis取引の出力40には913,448,669,431,991,680 sompiが未使用で、金額、署名スクリプト、非coinbase、元DAA 0がgenesis入力と一致。元jobにはこの入金の設定がなく、署名・提出とも0件。再現は `python3 scripts/drills/palw_devnet_volume.py --destination target --min-free-bytes 12884901888 --peak-growth-bytes 268435456 --monitor -- python3 "$N/observe-market-reserve.py"`。最初の計測は終了0、ホスト実空きの最大減少81,920 B。記録 `observed-market-reserve.log`。
+
+改訂前の旧互換用実装では、旧市場を設定したjobは自然成熟待ちの前に、3ピアの資金、未開設状態、入金上限を確認する。入金時にも再照合し、3ピアで署名済み取引の本文、受理が1回であること、受理前後の行を照合する。受理ブロック直後の子が初めて確定する入金額を記録（`3c7958a0b`、`8e3a1b473`）。Step 4・5では旧市場のモデル・入金額・累計預託額・最初の支払者・開設DAAを停止元と復元4地点で照合し、永久LPと採掘者のPOSITION数量を元仕事のStep 3決済から再計算する（`a4fb302e8`、`35e221a4b`）。同じ有償受賞に対する実証は残る。`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` は544件、10.280秒、終了0（`funded-restoration-all-drills.log`）。
 
 Step 4の廃止後復元を実ディスクで完走した。前回はホストの同時書込みで停止したため、最初に256 MiBの一時RAMディスクで同じRust試験の意味上の結果を確認した（77.054秒、終了0、ホスト最低空き21,852,024,832 B、使用後detach）。ホストの実空き回復後、元の実ディスク上で12 GiB下限・256 MiB増加枠を維持して再実行。40.918秒、試験・計測とも終了0。試験ファイルの観測最大割当23,621,632 B、volume実空きの最大減少24,510,464 B、最低空き30,673,367,040 B。compaction区間でPruned割当が1,220,608 B減少し、volumeの実空きが1,216,512 B増えた。期限切れCourt資料の解放量はこの試験の計測対象外。
 
