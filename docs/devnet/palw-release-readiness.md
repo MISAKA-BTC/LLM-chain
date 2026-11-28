@@ -54,6 +54,8 @@ TB1の成熟前の基準値。DAA 1,417で3台の同一選択tipを読取り前�
 
 実際の停止DBを `tfo3-consumed-receipt --compare-virtual-utxos TIP DB0 DB1 DB2` で読み取り専用照合。最後のpermitの親 `ef163934…303ef` では終了1（既に次のheartbeatが保存済み）。heartbeat #2477の `38770b18…7f877` では終了0。3台のvirtual親・DAA 1,698・全923 UTXOのoutpointと値が一致し、全行から再計算したMuHashも保存値と一致。結果は同runの `reopen.TjyugHHg/stopped-three-peer-utxos.json`、監視終了記録は `controller.log`。後続8K claimの次の期限1,754は未到達。元DB・holderの署名履歴は同じ場所に保全している。
 
+容量停止後の保全確認。4 holderの全8件のTB1曝露journalを再読し、DAA 1,417に記録したbinding・slot・76 B全体のSHA-256が一致した。停止時のvirtual DAAは1,698で、曝露予約の追記は0件（`reopen.TjyugHHg/stopped-tb1-exposure-comparison.json`）。peer 1上の両8K claimのmaterial・answer全4件も停止前の `retention-after-void.jsonl` と長さ・SHA-256が一致。いずれも読取終了0。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
