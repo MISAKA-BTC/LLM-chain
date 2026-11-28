@@ -126,6 +126,8 @@ def check_streamed_metal_run(report, plan, *, producer):
     require("gpu_required" in report, "runtime report lacks the required-GPU observation")
     if "backend" in report:
         require(report["backend"] == plan["backend"], "runtime backend differs from plan")
+    if "memory_mode" in plan and "memory_mode" in report:
+        require(report["memory_mode"] == plan["memory_mode"], "runtime weight placement differs from plan")
     if "replay_prefill_batch" in report:
         require(count(report, "replay_prefill_batch") == count(plan, "replay_prefill_batch"), "runtime prefill batch differs from plan")
     require(plan["backend"] == "metal-gqa" and report["gpu_required"] is True

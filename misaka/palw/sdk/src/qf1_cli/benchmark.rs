@@ -46,8 +46,9 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
     let archive = tempfile::tempdir()?;
     let before_open = process_storage_io();
     let open_start = Instant::now();
-    let artifact = TirArtifactV1::open_with_residency(Path::new(&model),
-        standalone_weight_policy(Some(cfg.weight), cfg.cache, cfg.batch.get(), Some(cfg.host))?)?;
+    let batch = effective_prefill_batch(cfg.batch.get(), u32::try_from(input.len())?);
+    let policy = standalone_weight_policy(Some(cfg.weight), cfg.cache, batch, Some(cfg.host))?;
+    let artifact = TirArtifactV1::open_with_residency(Path::new(&model), policy)?;
     let mut local = bind(&artifact)?.with_gpu_required(gpu).with_prefill_batch(cfg.batch);
     if let Some((dir, capacity)) = opts.retained_pool { local = local.with_retained_pool(dir, capacity); }
     if let Some((dir, capacity)) = opts.scratch_pool { local = local.with_scratch_pool(dir, capacity); }
@@ -94,6 +95,7 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
         let timing = answer.timings;
         let row = json!({
             "workload":workload, "input_tokens":input.len(), "generation_limit":limit,
+            "replay_prefill_batch":batch, "memory_mode":weight_memory_mode(policy),
             "duty":duty, "pass":pass, "backend":cfg.backend, "artifact_open_us":open_us, "open_io":open_io,
             "execution_us":elapsed.as_micros(), "ttft_us":timing.time_to_first_token.as_micros(),
             "prefill_positions":timing.prefill_positions, "prefill_us":timing.prefill.as_micros(),

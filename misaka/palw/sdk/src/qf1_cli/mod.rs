@@ -131,6 +131,18 @@ fn projection_read_estimate(
     })
 }
 
+fn effective_prefill_batch(requested: u32, prompt: u32) -> u32 {
+    requested.min(prompt.saturating_sub(1)).max(1)
+}
+
+fn weight_memory_mode(policy: TirResidencyPolicyV1) -> &'static str {
+    match policy {
+        TirResidencyPolicyV1::LayerCachedBytes { .. } | TirResidencyPolicyV1::HybridBytes { .. } => "hybrid",
+        TirResidencyPolicyV1::PageCache => "mapped",
+        _ => "streamed",
+    }
+}
+
 fn execution_backend(projection_helper: bool, scalar_cpu: bool) -> &'static str {
     use misaka_palw_tir_exec::fused::metal;
     if projection_helper {
@@ -186,7 +198,7 @@ fn plan(
     {
         return Err("unexpected standalone QF1 header".into());
     }
-    let batch = batch.min(prompt.saturating_sub(1)).max(1);
+    let batch = effective_prefill_batch(batch, prompt);
     let policy = standalone_weight_policy(Some(budget), cache_limit, batch, config.map(|c| c.host))?;
     let placement = TirWeightStoreV1::projection_weight_quote(&file, policy, Default::default())?;
     let space = PalwTirStepSpaceV1::new(&class)?;
@@ -334,6 +346,7 @@ fn plan(
         "max_tir_leaves":tir_leaves
     });
     if let Some(cap) = options.max_leaves { report["checked_max_leaves"] = json!(cap.get()); }
+    report["memory_mode"] = json!(weight_memory_mode(policy));
     report["kv_spill_logical_io_at_limit"] = json!(pager_traffic(limit)?);
     report["metal_shared_weights_requested"] = json!(config.is_some_and(|c| c.metal_shared_weights));
     report["scratch_volume_available_bytes"] = json!(scratch_available);
@@ -821,15 +834,11 @@ fn replay(
         }
     }
     let prompt = u32::try_from(ids.len())?;
-    let batch = options.prefill_batch.map_or(1, |b| b.get()).min(prompt.saturating_sub(1)).max(1);
+    let batch = effective_prefill_batch(options.prefill_batch.map_or(1, |b| b.get()), prompt);
     let policy = standalone_weight_policy(weight_budget, options.projection_cache, batch, options.host_bytes)?;
     let metal_enabled = misaka_palw_tir_exec::fused::metal::metal_enabled();
     let backend = execution_backend(projection_selected, options.scalar_cpu);
-    let memory_mode = match policy {
-        TirResidencyPolicyV1::LayerCachedBytes { .. } | TirResidencyPolicyV1::HybridBytes { .. } => "hybrid",
-        TirResidencyPolicyV1::PageCache => "mapped",
-        _ => "streamed",
-    };
+    let memory_mode = weight_memory_mode(policy);
     use misaka_palw_tir_exec::node::{memory::AdmissionCheck, qf1::RunControl};
     use std::sync::{Arc, OnceLock};
     let execution_control = Arc::new(OnceLock::<RunControl>::new());
