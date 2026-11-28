@@ -19,10 +19,12 @@
 //! row, nothing mapped — and a default under the floor leaves it on the page cache, mapped as
 //! before. [`tir_residency_stats_of`] is a holding's numbers, for the node's load and draw lines.
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use kaspa_consensus_core::palw_backend::PalwExecutionBackendV1;
+use kaspa_consensus_core::palw_improve_composite_v1::PalwTirCompositeRefV1;
 use kaspa_consensus_core::palw_mode_v2::PalwCourtParamsV2;
 use kaspa_consensus_core::palw_tir_attempt_v1::palw_tir_attempt_canonical_v1;
 use kaspa_hashes::Hash64;
@@ -309,7 +311,7 @@ impl TirLineageV1 {
                     r.parent_class
                 )
             })?;
-        Self::open_composite_over(&parent, path)
+        Self::open_referenced_section(&parent, path, &r)
     }
 
     /// **A composite candidate's section over a parent entry the caller holds** — the body of
@@ -317,6 +319,12 @@ impl TirLineageV1 {
     /// the process-wide cache hands one out) and prefetches the section at run time.
     pub fn open_composite_over(parent: &PalwTirClassEntryV1, path: &Path) -> Result<PalwTirClassEntryV1, String> {
         let r = crate::tir_composite::read_section_reference(path)?;
+        Self::open_referenced_section(parent, path, &r)
+    }
+
+    fn open_referenced_section(
+        parent: &PalwTirClassEntryV1, path: &Path, r: &PalwTirCompositeRefV1,
+    ) -> Result<PalwTirClassEntryV1, String> {
         if parent.artifact.composite_ref().is_some() || parent.artifact_root != r.parent_root || parent.class_id() != r.parent_class {
             return Err(format!(
                 "{}: its parent is class {} under root {}, not the held class {} under root {}",
@@ -329,7 +337,12 @@ impl TirLineageV1 {
         }
         // Over the held parent's own artifact: its residency's store when it has one (one store per
         // parent root, shared by every candidate), its file mapped again when the page cache decides.
-        let artifact = Arc::new(TirArtifactV1::open_composite_over(&parent.artifact, path, &r)?);
+        let artifact = Arc::new(TirArtifactV1::open_composite_over(&parent.artifact, path, r)?);
+        let loaded_reference = crate::tir_composite::tir_composite_ref_of_meta_v1(&artifact.header().meta)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if loaded_reference != *r {
+            return Err(format!("{}: the opened section names a different composite reference", path.display()));
+        }
         let class = artifact.class().map_err(|e| format!("{}: {e}", path.display()))?;
         let canonical_job = palw_tir_attempt_canonical_v1(&class).ok_or_else(|| {
             format!("{}: a context of {} positions is too narrow for a canonical job", path.display(), class.layout.max_context)
@@ -426,9 +439,14 @@ impl PalwModelLineageV1 for TirLineageV1 {
     /// this lineage's. A section is opened over its held parent ([`Self::open_composite_entry`]),
     /// sharing the parent's residency when it has one.
     fn load(&self, path: &Path, residency: PalwWeightResidencyV1) -> Result<PalwLoadedArtifactV1, String> {
-        let entry = match misaka_palw_tir_artifact::peek_section_header_v1(path) {
-            Ok(_) => self.open_composite_entry(path)?,
-            Err(_) => Self::open_entry_with(path, tir_residency_policy_v1(residency))?,
+        let mut magic = [0u8; 8];
+        misaka_palw_tir_artifact::open_artifact_file(path)
+            .and_then(|mut file| file.read_exact(&mut magic))
+            .map_err(|error| format!("{}: cannot read artifact type: {error}", path.display()))?;
+        let entry = if &magic == misaka_palw_tir_artifact::PALW_TIR_SECTION_MAGIC_V1 {
+            self.open_composite_entry(path)?
+        } else {
+            Self::open_entry_with(path, tir_residency_policy_v1(residency))?
         };
         {
             let mut held = self.held.write().expect("the held list is never poisoned");
@@ -830,6 +848,24 @@ mod tests {
         terms.registered_artifact_roots.push(entry.artifact_root);
         assert!(tir_registration_candidate_v1(&holdings, &terms, None).unwrap_err().contains("already registered"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn load_reports_the_error_for_the_declared_artifact_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("candidate");
+        let lineage = TirLineageV1::new();
+        for (bytes, diagnostic) in [
+            (&b"PALWTIRS"[..], "expected a PALWTIRS section header"),
+            (&b"PALWTIRS\x01\x00\x10\x00\x00\x00"[..], "a header of 16 bytes"),
+            (&b"PALWTIR1"[..], "not a PALWTIR1 container"),
+            (&b"PALW"[..], "cannot read artifact type"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            let error = lineage.load(&path, PalwWeightResidencyV1::PageCache).err().expect("invalid artifact");
+            assert!(error.contains(diagnostic) && error.contains(path.to_str().unwrap()), "{error}");
+        }
+        assert!(lineage.tir_classes().is_empty());
     }
 
     /// The battery refuses what the IR admission gate would: a checkpoint interval past the
