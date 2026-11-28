@@ -118,6 +118,10 @@ Step 4・5の復元報告で、停止DBの3ピアを独立走査して得るUTXO
 
 通常8Kの3件目のPanel割当を3台の `getPalwPanelAssignments` と `getPalwClaimDetail` で同じtipに突き合わせた。DAA 2,099で5席すべてpending、有効受領0席、期限2,659。peer 0・1・2で元資料の再実行開始ログを確認した。再現は同runの `PYTHONPATH=scripts/drills python3 "$N/third-panel-receipts.py"`。開始ログは完了した再実行・受領の証跡には含めない。
 
+Step 1の自然成熟済み既存checkpointの再利用可否を確認した。元の有償workと全再開workのbootstrap記録16件は同一genesis・schedule、Original前の再開記録15件は同一close。成熟checkpointと提出済みOriginalは各0件。既知のローカル保存先にも同じjobの成熟済みmanifestを確認できなかった。旧TB1のattempt保存物のgenesisは現行のものと異なる。記録は `reopen.iEGYz86g/existing-paid-cuts-inventory.json`。通常8KはDAA 2,118、5席中有効受領0席を3ピアで確認。
+
+S3の派生DAG索引の確認に `8ed205401` で `--cold-compare-retained-reachability STOPPED_REFERENCE_DB STOPPED_SUCCESSOR_DB` を追加。level 0の全旧ヘッダーと旧tip、直接親子、同じ親を持つhash順で隣接する子同士について、DAGと選択親ツリーの祖先関係を両方向で比較する。比較は旧保存索引を基準とし、あらゆるヘッダー対の照合や索引の独立再構築を含まない。Rust構文検査は終了0。ビルドと実DBでの比較は未実施、S3世代への変更は0件。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
