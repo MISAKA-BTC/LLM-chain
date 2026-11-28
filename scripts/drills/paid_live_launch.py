@@ -336,6 +336,15 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
         else:
             raise TimeoutError('service payments were not accepted within the block budget')
 
+    if receipts and (any(d['phase'] == 'before_settlement_observation' for d in paid.job.get('legacy_duties', []))
+                     or 'legacy_retirement' in paid.job or 'legacy_market_seed_cap_sompi' in paid.job):
+        # An optional duty can spend another fee input. Establish that its
+        # preceding payment has already occurred before entering that phase.
+        from check_moe3_award import read_state, recheck_payment_edges
+        tip = clients[0].call('getBlockDagInfo')['sink']
+        _, award = read_state(fields, clients, tip, '--read-moe3-award',
+                              [fields.claim, fields.attempt, fields.work, fields.model, fields.reservation])
+        recheck_payment_edges(clients, tip, award, early)
     settlement_duties(paid, clients, reader, config, trial, previous, advance, final, bool(receipts))
     # Only request the second original after the paid award has relayed. The
     # producer checks acceptance and release of the earlier claim before signing.
