@@ -70,6 +70,10 @@ S3旧DAA 5,834世代の保存DAGを後続6,445世代の停止DBと比較した�
 
 Step 1の通常8K claimで抽選後の票を追跡する準備を確認した。DAA 1,894で3ピアの同じtipに8つのactive bondがあり、生産者を除く7者には未使用の手数料入力候補が各1件あった。DAA 1,898では3台ともPanelが同期済みで再実行可能と報告。証跡は `reopen.Qvgembd2/{ordinary-eight-seat-readiness.json,ordinary-panel-runtime.json}`。実際の当選・承認は未確認。エージェントが通常claimの観測を修正し、Final・認証pendingの間も3台の抽選・投票状況を照合し、状態変化だけ記録するようにした。主担当が `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` を実行し470件成功、10.093秒、終了0。新しい観測コードは次回起動時に反映する。
 
+Step 1・3・4。選択親が一時的に割れた場合も容量と時間を確認し、3台の一致を待つ（`4c85f64a2`）。通常8KのGate C投票に対応する拘束lotの残額とDAAを返す読取を追加（`a1c58eb98`）。現行jobは旧Court操作の指定がなく、有罪裁定・実回収は未確認。`007286269` で受賞後の引渡しに3台の正常終了、決済時の親とrootの一致を要求。停止DBと同期試験では保存anchorから最大4,096辺を再生して選択tipの保存rootと照合する。`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` は472件成功、12.230秒、終了0。Rust変更のビルドと有償決済の実走は未検証。
+
+3ピアの共通DAA 1,949→1,955でSSTの割当は合計1,765,376 B増え、保持資料の割当は同量だった。再現は `PYTHONPATH=scripts/drills python3 <run>/observe-allocated.py`、結果は `reopen.Qvgembd2/retention-allocated-samples.jsonl`。同じノードの通常保持とforeignの同名22組は全てSHA-256が同一でinodeが異なる。本文の論理量はpeer 0で21組33,584,145 B、peer 1で1組2,409,135 B。物理回収量は未計測。1 MiBのAPFS一時fixtureでcloneの内容・独立したmtime・書込み分離・片側削除後の存続を確認。証拠は同runの `retention-material-pairs.json` と `apfs-retention-clone-primitive.json`。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
