@@ -3,7 +3,9 @@
 Each request names card, fee_card, fee_point, fee_entry, fee_daa, fee_cap and
 stage. Fee inputs belong to the named isolated drill card. Open takes type=open,
 nonce (32 octets) and material_dir (the node’s configured retained-material directory).
-Attest takes type=attest, claim and the accepted FPC1 material. Reserve takes
+Attest takes type=attest, claim and the accepted FPC1 material. Its card may be
+a list of authorized drill-card indices in preference order. The driver waits
+for Final and the actual draw before signing with a selected card. Reserve takes
 type=reserve and claim. Prosecute takes type=prosecute, claim, leaf and the
 independently retained FPC1 for an already faulty Final with a live reservation.
 The original DAA fences, maturity, draw, licence and Court obligations apply.
@@ -13,6 +15,7 @@ and the committed native effect. Keep the FPC1 through its signed retention term
 """
 import argparse
 from contextlib import ExitStack, closing
+from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
 import json
 from pathlib import Path
@@ -71,13 +74,44 @@ def run(args, log, *, peers=None, advance=None, check=None):
 
         before = common_tip()
         initial_height = block_read(peers[0], before)['header']['blueScore']
-        _, built = read_state(args, peers, before, '--build-legacy-duty', [args.request.resolve()])
+        card = request['card']
+        build_request = args.request.resolve()
+        if role == 'attest':
+            claim = hash64(stage['claim'])
+            candidates = card if isinstance(card, list) else [card]
+            require(candidates and all(type(i) is int and i >= 0 for i in candidates)
+                    and len(set(candidates)) == len(candidates), 'expected distinct authorized attestor card indices')
+            while True:
+                _, duty = read_state(args, peers, before, '--read-legacy-duty', [claim, str(candidates[0])])
+                require(duty['present'] and not duty['voided'] and not duty['certificationClosed'],
+                        'no live claim or certification for attestation')
+                if duty['drawResolved'] and duty['final']:
+                    card = next((i for i in candidates if i in duty['availableAttestorCards']), None)
+                    require(card is not None, 'no authorized card has an outstanding selected verifier duty')
+                    break
+                previous = before
+                while before == previous:
+                    budget()
+                    require(block_read(peers[0], before)['header']['blueScore'] - initial_height < args.max_blocks,
+                            'attestor draw exceeded block budget')
+                    if advance:
+                        advance(None)
+                    else:
+                        time.sleep(0.25)
+                    before = common_tip()
+            resolved = stack.enter_context(NamedTemporaryFile(mode='w', dir=args.output.parent))
+            json.dump(dict(request, card=card), resolved)
+            resolved.flush()
+            build_request = Path(resolved.name)
+        require(block_read(peers[0], before)['header']['blueScore'] - initial_height < args.max_blocks,
+                'no remaining block budget for duty submission')
+        _, built = read_state(args, peers, before, '--build-legacy-duty', [build_request])
         claim = hash64(built['claim'])
         require(len(built['transactions']) == 1 and stage.get('claim', claim) == claim, 'different duty carrier')
         budget()
         tx = peers[0].call('submitTransaction', {'transaction': built['transactions'][0], 'allowOrphan': False})
         txid = hash64(tx['transactionId'])
-        record(genesis=genesis, stage=role, claim=claim, submitted=txid, before=before)
+        record(genesis=genesis, stage=role, claim=claim, card=card, submitted=txid, before=before)
         if advance:
             advance(txid)
         previous = before
@@ -91,12 +125,12 @@ def run(args, log, *, peers=None, advance=None, check=None):
                     for peer in peers[1:]:
                         remote = chain_read(peer, before, args.max_blocks, tip=tip)
                         require(remote == path, 'peer acceptance differs')
-                    _, state = read_state(args, peers, tip, '--read-legacy-duty', [claim, str(request['card'])])
+                    _, state = read_state(args, peers, tip, '--read-legacy-duty', [claim, str(card)])
                     done = {'open': state['present'] and (state['unspent'] or 0) > 0,
                             'attest': state['attested'] and (state['gateCLotSompi'] or 0) > 0,
                             'reserve': state['reserved'], 'prosecute': (state['collectedSompi'] or 0) > 0}[role]
                     if done:
-                        result = dict(accepted=accepted[0], selectedChild=tip, claim=claim, state=state, submitted=txid)
+                        result = dict(accepted=accepted[0], selectedChild=tip, claim=claim, card=card, state=state, submitted=txid)
                         if role == 'open':
                             result['material'] = str(Path(stage['material_dir']) / (claim + '.material'))
                         record(**result)

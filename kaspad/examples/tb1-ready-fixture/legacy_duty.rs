@@ -359,6 +359,16 @@ pub(super) fn observe(params: &Params, state: &PalwChainStateV2, committed: Hash
         .kernel_route_state_v1()
         .and_then(|r| r.aux_row(PALW_SECURITY_CERTIFICATION_TABLE_V1, &certification_claim_key_v1(&exam)));
     let verifier = kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_bond_id_v1(&bond);
+    let mut available_attestor_cards = Vec::new();
+    if let Some(cert) = row.as_ref().filter(|r| r.anchor.is_some() && r.outcome.is_none() && daa < r.deadline_daa) {
+        for (index, card) in cards.iter().enumerate() {
+            let candidate = PalwBondKeyV2(palw_t12_drill_premine_outpoint_v1(&salt, card.premine_index));
+            let id = kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_bond_id_v1(&candidate);
+            if claim.is_some_and(|r| r.bond != candidate) && cert.draws.contains(&id) && !cert.attestations.iter().any(|a| a.verifier == id) {
+                available_attestor_cards.push(index);
+            }
+        }
+    }
     let unspent = claim.and_then(|x| match &x.source {
         PalwClaimSourceV2::FreePrompt { quanta, spent } => Some((*quanta as usize).saturating_sub(spent.len())),
         _ => None,
@@ -369,6 +379,10 @@ pub(super) fn observe(params: &Params, state: &PalwChainStateV2, committed: Hash
             "committedRoot":committed,"daa":daa,"claim":id,"present":claim.is_some(),"unspent":unspent,
             "final":claim.is_some_and(|x|matches!(x.phase,PalwClaimPhaseV2::Final{..})),
             "panel":state.panel(&id).is_some(),"publicFilerActivation":params.palw_legacy_public_filer_v1.map(|f| f.daa_score()),
+            "voided":claim.is_some_and(|x|matches!(x.phase,PalwClaimPhaseV2::Voided{..})),
+            "drawResolved":row.as_ref().is_some_and(|r| r.anchor.is_some()),
+            "certificationClosed":row.as_ref().is_some_and(|r| r.outcome.is_some() || (r.anchor.is_some() && daa >= r.deadline_daa)),
+            "availableAttestorCards":available_attestor_cards,
             "drawn":row.as_ref().is_some_and(|r|r.draws.contains(&verifier)),
             "attested":row.as_ref().is_some_and(|r|r.attestations.iter().any(|a|a.verifier==verifier)),
             "gateCLotSompi":state.bmr1_gate_c_lot(id,bond).filter(|l|l.held).map(|l|l.remaining),

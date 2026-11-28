@@ -21,6 +21,17 @@ class PaidPeerRpcTests(unittest.TestCase):
             peer.close()
             second.close.assert_called_once()
 
+    def test_timed_out_state_page_rereads_the_same_block_and_offset(self):
+        first, retry = Mock(), Mock()
+        first.call.side_effect = socket.timeout()
+        page = dict(blockHash='pinned', offset=262144, limitBytes=262144)
+        with patch('misaka_wrpc_json.WsRpc', side_effect=[first, retry]):
+            peer = PaidPeerRpc('localhost', 1)
+            self.assertIs(peer.call('getPalwStateCarriage', page), retry.call.return_value)
+            first.close.assert_called_once()
+            retry.call.assert_called_once_with('getPalwStateCarriage', page)
+            peer.close()
+
     def test_uncertain_submission_is_never_repeated(self):
         with patch('misaka_wrpc_json.WsRpc') as create:
             create.return_value.call.side_effect = socket.timeout()

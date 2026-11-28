@@ -89,14 +89,14 @@ class WsRpc:
 
 
 class PaidPeerRpc:
-    """Keep a slow paid replay alive across timeouts on read-only chain identity RPCs."""
+    """Reconnect after timeouts on chain identity reads and hash-pinned state pages."""
 
     def __init__(self, host, port, timeout=60):
         self.host, self.port, self.timeout = host, port, timeout
         self.client = WsRpc(host, port, timeout=timeout)
 
     def call(self, method, params=None):
-        attempts = 3 if method in ('getBlockDagInfo', 'getPalwNodeStatus') else 1
+        attempts = 3 if method in ('getBlockDagInfo', 'getPalwNodeStatus', 'getPalwStateCarriage') else 1
         for attempt in range(attempts):
             if self.client is None:
                 self.client = WsRpc(self.host, self.port, timeout=self.timeout)
