@@ -123,5 +123,61 @@
     15372032
   ],
   "candidate_private_reservation_bytes": 1641000,
-  "scope": "Same native challenge and question. Only the fixed-scale 3-token result was submitted in the private trial. Timings include concurrent upper-bound QF1 replays."
+  "scope": "Same native challenge and question. Only the fixed-scale 3-token result was submitted in the private trial. Timings include concurrent upper-bound QF1 replays.",
+  "one_position_composite_weight_floor": {
+    "class": "2f16e918fafe8cf95a394529a99835d62de033445636c7b82a3b1851c05f0e90e3737cca518fd701b7ced923651d9fd6847328bf5fde9e7b3f0d0c1020e1fbe2",
+    "descriptor": "ded75966c6ae2504aa969a08165d28a8236a2b18a7dbddc386ff0d68821498884e6dceec25186d0f0a11e958edd179190df3f2755393332b4f51927de82004cf",
+    "input_ids": [
+      151644
+    ],
+    "output_ids": [
+      279
+    ],
+    "stop": "Limit",
+    "logits_sha256": [
+      "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+    ],
+    "candidate_adapter_bytes": 1641000,
+    "cache_limit_bytes": 268435456,
+    "metal_heap_bytes": 8388608,
+    "cpu_weight_budget_bytes": 268435456,
+    "minimum_metal_error": "Error: \"residual-tile replay completed without a Metal kernel\"",
+    "one_byte_short_error": "composite weights require at least 17013032 bytes including 1641000 adapter bytes and 12288 staging bytes; provided 17013031",
+    "observed": {
+      "minimum": {
+        "weight_store": {
+          "budget_bytes": 17013032,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_cache_bytes": 0,
+          "projection_cache_limit_bytes": 268435456,
+          "projection_read_bytes": 7568097280,
+          "projection_served_from_cache_bytes": 0,
+          "projection_tile_bytes": 12288,
+          "whole_reads": 0
+        },
+        "backend": "cpu",
+        "metal_answered_calls": null,
+        "metal_handed_back_calls": null
+      },
+      "saturated": {
+        "weight_store": {
+          "budget_bytes": 67108864,
+          "floor_bytes": 17013032,
+          "pinned_bytes": 15359744,
+          "projection_cache_bytes": 45912064,
+          "projection_cache_limit_bytes": 268435456,
+          "projection_read_bytes": 7522185216,
+          "projection_served_from_cache_bytes": 45912064,
+          "projection_tile_bytes": 4194304,
+          "whole_reads": 0
+        },
+        "backend": "metal-gqa",
+        "metal_answered_calls": 3645,
+        "metal_handed_back_calls": 0
+      }
+    },
+    "cpu_reference_executable_sha256": "ef64d6a9cce96f0546e5a413f1109ac24e4adc40e7cc70b8eb564153d5904d88",
+    "executable_sha256": "d57e9d9776fe30e304aeb1f7adeb9067f3ccd1cc728e30a8d515e056b0f21a27"
+  }
 }

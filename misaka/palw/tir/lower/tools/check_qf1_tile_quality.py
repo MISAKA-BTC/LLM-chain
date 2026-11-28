@@ -86,8 +86,12 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
             if weight_budget_bytes is not None:
                 cached = weights.get("projection_cache_bytes", 0)
                 served = weights.get("projection_served_from_cache_bytes", 0)
+                reported_limit = weights.get("projection_cache_limit_bytes")
+                if reported_limit is not None and reported_limit != (projection_cache_bytes or 0):
+                    raise ValueError(f"{path}: unexpected projection cache limit")
                 if projection_cache_bytes:
-                    if not (0 < cached <= projection_cache_bytes and served > 0):
+                    no_rows_fit = reported_limit == projection_cache_bytes and cached == served == 0
+                    if not (no_rows_fit or 0 < cached <= projection_cache_bytes and served > 0):
                         raise ValueError(f"{path}: unexpected projection cache size or no cached projection reads")
                 elif cached != 0 or served != 0:
                     raise ValueError(f"{path}: expected uncached projection reads")

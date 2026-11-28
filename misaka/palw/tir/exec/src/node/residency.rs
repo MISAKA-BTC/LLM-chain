@@ -68,6 +68,8 @@ pub enum TirResidencyPolicyV1 {
     StreamedBytes(u64),
     /// Stream projections with up to cache_bytes of reusable rows inside budget_bytes.
     HybridBytes { budget_bytes: u64, cache_bytes: u64 },
+    /// Leave room for mandatory composite weights when sizing the parent staging tile and cache.
+    CompositeBytes { budget_bytes: u64, cache_bytes: u64, adapter_bytes: u64 },
     /// Reuse the cache allowance across successive layer occurrences during batched prefill.
     LayerCachedBytes { budget_bytes: u64, cache_bytes: u64 },
     /// A fifth of the weights — the default where the host's spare memory cannot be read.
@@ -83,7 +85,7 @@ impl TirResidencyPolicyV1 {
         let fifth = weight_bytes.div_ceil(TIR_RESIDENT_FRACTION_DENOMINATOR_V1);
         match self {
             Self::PageCache => None,
-            Self::HybridBytes { budget_bytes, .. } | Self::LayerCachedBytes { budget_bytes, .. } => Some(budget_bytes),
+            Self::CompositeBytes { budget_bytes, .. } | Self::HybridBytes { budget_bytes, .. } | Self::LayerCachedBytes { budget_bytes, .. } => Some(budget_bytes),
             Self::Bytes(b) | Self::StreamedBytes(b) => Some(b),
             Self::FifthOfTheWeights => Some(fifth),
             Self::FifthWithin(spare) => Some(fifth.min(spare)),
@@ -93,7 +95,7 @@ impl TirResidencyPolicyV1 {
     pub(super) fn projection_cache_limit(self) -> Option<u64> {
         match self {
             Self::StreamedBytes(_) => Some(0),
-            Self::HybridBytes { cache_bytes, .. } | Self::LayerCachedBytes { cache_bytes, .. } => Some(cache_bytes),
+            Self::CompositeBytes { cache_bytes, .. } | Self::HybridBytes { cache_bytes, .. } | Self::LayerCachedBytes { cache_bytes, .. } => Some(cache_bytes),
             _ => None,
         }
     }

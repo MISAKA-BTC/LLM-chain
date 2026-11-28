@@ -104,18 +104,34 @@ impl ProjectionStore {
                 largest_tensor = largest_tensor.max(tier.instance_bytes);
             }
         }
-        let minimum = a.floor_bytes.checked_add(min_tile).ok_or("projection floor overflow")?;
+        let adapter = match policy {
+            super::TirResidencyPolicyV1::CompositeBytes { adapter_bytes, .. } => adapter_bytes,
+            _ => 0,
+        };
+        // A composite lease is drawn from spare_weight_bytes after allowing all routed rows.
+        let parent_floor = if adapter == 0 {
+            a.floor_bytes
+        } else {
+            let routed_floor = a.pinned_bytes.checked_add(a.in_flight_bytes)
+                .and_then(|n| n.checked_add(a.routed_bytes)).ok_or("composite parent floor overflow")?;
+            a.floor_bytes.max(routed_floor)
+        };
+        let floor = parent_floor.checked_add(adapter).ok_or("composite weight floor overflow")?;
+        let minimum = floor.checked_add(min_tile).ok_or("projection floor overflow")?;
         if budget < minimum {
+            if adapter > 0 {
+                return Err(format!("composite weights require at least {minimum} bytes including {adapter} adapter bytes and {min_tile} staging bytes; provided {budget}"));
+            }
             return Err(format!(
                 "streamed weights require at least {minimum} bytes including {min_tile} staging bytes; provided {budget}"
             ));
         }
-        let tile_bytes = largest_tensor.min(budget - a.floor_bytes).min(min_tile.max(4 << 20));
+        let tile_bytes = largest_tensor.min(budget - floor).min(min_tile.max(4 << 20));
         a.floor_bytes = minimum;
         a.projection_tile_bytes = tile_bytes;
         // Keep the existing routed working set and staging tile. Repeated layer
         // projections have priority over projections used only at readout.
-        let mut remaining = cache_limit.min(a.spare_weight_bytes(budget));
+        let mut remaining = cache_limit.min(a.spare_weight_bytes(budget).saturating_sub(adapter));
         let mut prefixes = BTreeMap::new();
         if matches!(policy, super::TirResidencyPolicyV1::LayerCachedBytes { .. }) {
             // Only one owner can occupy the slab at a time. Round to whole

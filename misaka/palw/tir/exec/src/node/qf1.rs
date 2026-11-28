@@ -955,6 +955,31 @@ mod control_tests {
         }
     }
 
+    #[test]
+    fn mandatory_composite_pins_fit_before_projection_tiles_and_cached_rows() {
+        use crate::node::{TirResidencyPolicyV1, TirWeightStoreV1};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parent.palwtir");
+        prediction_fixture::write(&path, true, true, [8; 64]);
+        let file = misaka_palw_tir_artifact::PalwTirContainerV1::open(&path).unwrap();
+        let policy = |budget_bytes| TirResidencyPolicyV1::CompositeBytes { budget_bytes, cache_bytes: u64::MAX, adapter_bytes: 256 };
+        let roomy = TirWeightStoreV1::projection_weight_quote(&file, policy(8 << 20), Default::default()).unwrap();
+        let floor = roomy.floor_bytes;
+        assert!(TirWeightStoreV1::projection_weight_quote(&file, policy(floor - 1), Default::default()).is_err());
+        for budget in [floor, floor + roomy.projection_tile_bytes + WIDTH as u64] {
+            let parent = TirArtifactV1::open_with_residency(&path, policy(budget)).unwrap();
+            let store = parent.weight_store().unwrap();
+            let _lease = store.reserve_composite(256).unwrap().unwrap();
+            assert_eq!(store.stats().floor_bytes, floor);
+            if budget == floor {
+                assert_eq!(store.stats().projection_cache_bytes, 0);
+                assert!(store.reserve_composite(1).is_err());
+            } else {
+                assert!(store.stats().projection_cache_bytes > 0);
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn standalone_budget_follows_shared_weight_store_and_mapping() {

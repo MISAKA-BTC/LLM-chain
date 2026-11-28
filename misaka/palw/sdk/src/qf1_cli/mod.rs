@@ -1136,6 +1136,12 @@ fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: O
     use sha2::{Digest, Sha256};
     let job = job.map(|(path, limit)| prompt::open(Path::new(path), limit, None).map(|ids| (ids, limit))).transpose()?;
     let policy = standalone_weight_policy(weight_budget, projection_cache, 1, None)?;
+    let policy = match weight_budget {
+        Some(budget_bytes) => TirResidencyPolicyV1::CompositeBytes {
+            budget_bytes, cache_bytes: projection_cache.unwrap_or(0), adapter_bytes: Candidate::adapter_bytes()?,
+        },
+        None => policy,
+    };
     let parent = TirArtifactV1::open_with_residency(Path::new(parent), policy)?;
     let candidate = Candidate::over(&parent)?;
     let section = Path::new(section);
@@ -1215,7 +1221,8 @@ fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: O
             report["weight_store"] = json!({"budget_bytes":budget,"pinned_bytes":weights.pinned_bytes,
                 "floor_bytes":weights.floor_bytes,"projection_tile_bytes":weights.projection_tile_bytes,
                 "projection_read_bytes":weights.projection_read_bytes,"whole_reads":weights.whole_reads});
-            if projection_cache.is_some() {
+            if let Some(limit) = projection_cache {
+                report["weight_store"]["projection_cache_limit_bytes"] = json!(limit);
                 report["weight_store"]["projection_cache_bytes"] = json!(weights.projection_cache_bytes);
                 report["weight_store"]["projection_served_from_cache_bytes"] = json!(weights.projection_served_from_cache_bytes);
             }

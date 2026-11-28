@@ -116,6 +116,18 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// Aligned adapter instances required by this frozen program over its fixed-scale parent.
+    pub fn adapter_bytes() -> Result<u64> {
+        use misaka_palw_tir_exec::tiers::TirTiersV1;
+        let split = super::program()?.program.params.len();
+        let tiers = TirTiersV1::of(&program()?.program, Default::default());
+        tiers.params[split..].iter().try_fold(0u64, |total, param| {
+            param.instance_bytes.checked_next_multiple_of(8)
+                .and_then(|n| n.checked_mul(param.instances.len() as u64))
+                .and_then(|n| total.checked_add(n)).ok_or_else(|| "QF1 adapter extent overflow".into())
+        })
+    }
+
     pub fn over(parent: &TirArtifactV1) -> Result<Self> {
         let original = bind(parent)?.identity();
         let model = program()?;
