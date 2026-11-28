@@ -73,9 +73,21 @@ def launch_terms(job):
     return dict(duties=duties, market=job.get('legacy_market_seed_cap_sompi'), retirement=job.get('legacy_retirement'))
 
 
+def check_launch_terms(root, genesis, terms, job, sealed=None):
+    current = launch_terms(job)
+    binding = root/'paid-launch-terms.json'
+    if binding.is_file():
+        require(json.loads(binding.read_bytes()) == dict(genesis=genesis, terms=terms, launch=current),
+                'retained launch duties differ from the original job')
+    elif sealed is None:
+        require(current == launch_terms({}), 'historical checkpoint has no binding for optional launch duties')
+    if sealed is not None:
+        require(current == sealed, 'retained launch duties differ from the sealed job')
+
+
 def seal(paid, result):
     root = paid.work
-    checkpoint = dict(version=1, root=str(root), dataRoot=str(paid.data_root), terms=job_terms(paid.job), journals=journal_cut(paid.data_root,root),
+    checkpoint = dict(version=1, root=str(root), dataRoot=str(paid.data_root), terms=job_terms(paid.job), launch=launch_terms(paid.job), journals=journal_cut(paid.data_root,root),
                       bootstrap=result['bootstrap'], state=result['matureState'], meta=result['nodeMeta'],
                       clockMs=result['clockMs'], initialTip=result['matureState']['tip'])
     publish(root/'paid-mature-checkpoint.json', checkpoint)
@@ -92,6 +104,7 @@ def open_checkpoint(paid, source):
             'retained clock differs from stopped ledger')
     require(manifest['bootstrap'] == json.loads((root/'paid-bootstrap.json').read_text()), 'retained paid bootstrap receipt changed')
     require(manifest['terms'] == job_terms(paid.job), 'signed paid job terms, tokenizer, or input differ')
+    check_launch_terms(root, manifest['state']['genesis'], manifest['terms'], paid.job, manifest.get('launch'))
     require(not paid.job.get('stop_at_mature'), 'resume must continue past the sealed boundary')
     data_root = Path(manifest.get('dataRoot',str(root))).resolve(strict=True)
     require(data_root.stat().st_dev == root.stat().st_dev, 'original DB outside reserved volume')
@@ -271,6 +284,7 @@ def open_before_original(paid, source, generator):
     require(bool(job.get('launch_award')) == (config/'paid/award.json').is_file(), 'retained archival and funding configuration changed')
     terms = job_terms(job)
     require(receipt.get('terms', terms) == terms, 'retained job terms or input bytes differ')
+    check_launch_terms(root, receipt['genesis'], terms, job)
     clock_dir = root / 'clock'
     lineage = root/'paid-pre-original-session.json'
     prior = json.loads(lineage.read_text()) if lineage.exists() else {}

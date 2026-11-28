@@ -42,6 +42,33 @@ class MatureCheckpointTests(unittest.TestCase):
         seal(SimpleNamespace(work=self.source, data_root=self.source, job=terms), payload)
         self.resume = SimpleNamespace(work=root / 'new-report', job=terms)
 
+    def test_optional_duties_cannot_be_added_to_a_stopped_job(self):
+        job = self.resume.job
+        manifest = self.source / 'paid-mature-checkpoint.json'
+        job['legacy_retirement'] = {'model': 'different'}
+        with self.assertRaisesRegex(ValueError, 'sealed job'):
+            open_checkpoint(self.resume, self.source)
+        old = json.loads(manifest.read_bytes())
+        del old['launch']
+        manifest.write_text(json.dumps(old))
+        with self.assertRaisesRegex(ValueError, 'no binding'):
+            open_checkpoint(self.resume, self.source)
+        del job['legacy_retirement']
+        self.assertEqual(open_checkpoint(self.resume, self.source)['initialTip'], 'terminal')
+
+    def test_duty_request_file_is_frozen_when_the_job_is_loaded(self):
+        from paid_qf1_bootstrap import PaidBootstrap
+        request = self.source / 'duty.json'
+        original = {'stage': {'type': 'attest'}, 'fee_cap': 1}
+        request.write_text(json.dumps(original))
+        path = self.source / 'controller-job.json'
+        path.write_text(json.dumps(dict(self.resume.job, legacy_duties=[{'request': str(request)}],
+                                        timeout=100, max_blocks=5, node_cap_bytes=100,
+                                        min_free_bytes=1, max_growth_bytes=1)))
+        paid = PaidBootstrap(path, self.resume.work)
+        request.write_text(json.dumps(dict(original, fee_cap=100)))
+        self.assertEqual(paid.job['legacy_duties'][0]['request'], original)
+
     def test_initial_signed_original_survives_first_submission_and_reopens(self):
         trial = self.source.parent/'fresh'
         trial.mkdir()

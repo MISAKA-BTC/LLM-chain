@@ -49,6 +49,10 @@ def panel_maturity_projection(plan, header, baseline, elapsed, remaining, wall_m
 class PaidBootstrap:
     def __init__(self, path, work):
         self.job = json.loads(path.read_text())
+        if 'legacy_duties' in self.job:
+            from paid_mature_checkpoint import launch_terms
+            # Keep the same request bytes throughout a multi-day run.
+            self.job['legacy_duties'] = launch_terms(self.job)['duties']
         for field in ('artifact', 'tokenizer', 'job'):
             self.job[field] = str(Path(self.job[field]).resolve(strict=True))
         for field in ('limits', 'price_limits', 'decode_limit', 'max_leaves', 'deadline_exclusive', 'quote_deadline',
