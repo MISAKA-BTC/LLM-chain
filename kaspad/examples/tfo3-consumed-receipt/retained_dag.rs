@@ -81,6 +81,21 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn retained_header_ids(old: &DB) -> Result<BTreeSet<Hash64>, Box<dyn Error>> {
+    let mut headers = BTreeSet::new();
+    for prefix in [Prefix::Headers, Prefix::CompressedHeaders] {
+        let namespace = [u8::from(prefix)];
+        let mut rows = old.raw_iterator();
+        rows.seek(namespace);
+        while let Some(key) = rows.key().filter(|k| k.starts_with(&namespace)) {
+            headers.insert(Hash64::from_bytes(key[1..].try_into().map_err(|_| "invalid reference header key")?));
+            rows.next();
+        }
+        rows.status()?;
+    }
+    Ok(headers)
+}
+
 /// Compare persisted GHOSTDAG values by key and level, not RocksDB serialization of hash maps.
 /// The reference header namespaces define the audit population, including its side branches.
 pub(super) fn compare_ghostdag(args: &[OsString]) -> Result<(), Box<dyn Error>> {
@@ -93,17 +108,7 @@ pub(super) fn compare_ghostdag(args: &[OsString]) -> Result<(), Box<dyn Error>> 
     if new_index <= old_index || successor_selected.get_by_index(old_index)? != tip {
         return Err("successor must retain the reference tip on its later selected chain".into());
     }
-    let mut headers = BTreeSet::new();
-    for prefix in [Prefix::Headers, Prefix::CompressedHeaders] {
-        let namespace = [u8::from(prefix)];
-        let mut rows = old.raw_iterator();
-        rows.seek(namespace);
-        while let Some(key) = rows.key().filter(|k| k.starts_with(&namespace)) {
-            headers.insert(Hash64::from_bytes(key[1..].try_into().map_err(|_| "invalid reference header key")?));
-            rows.next();
-        }
-        rows.status()?;
-    }
+    let headers = retained_header_ids(&old)?;
     if !headers.contains(&tip) {
         return Err("reference tip has no retained header".into());
     }
@@ -168,5 +173,77 @@ pub(super) fn compare_ghostdag(args: &[OsString]) -> Result<(), Box<dyn Error>> 
         "referenceHeadersOutsideSelectedIndex":side_headers, "matchingRowsByLevel":by_level,
         "rowCountOrder":["full","compact"], "excludedRowsWithoutReferenceHeader":non_header_rows})
     );
+    Ok(())
+}
+
+/// Compare semantic queries on the level-zero DAG and its selected-parent tree.
+/// Query count is linear in retained headers and their direct parent links.
+pub(super) fn compare_reachability(args: &[OsString]) -> Result<(), Box<dyn Error>> {
+    use kaspa_consensus::{
+        model::stores::reachability::DbReachabilityStore,
+        processes::reachability::inquirer::{is_chain_ancestor_of, is_dag_ancestor_of},
+    };
+    let (old, new) = stopped_pair(args)?;
+    let selected = DbSelectedChainStore::new(old.clone(), Empty);
+    let successor_selected = DbSelectedChainStore::new(new.clone(), Empty);
+    let (index, tip) = selected.get_tip()?;
+    let (later_index, later_tip) = successor_selected.get_tip()?;
+    if later_index <= index || successor_selected.get_by_index(index)? != tip {
+        return Err("successor must retain the reference tip on its later selected chain".into());
+    }
+    let ids = retained_header_ids(&old)?;
+    if !ids.contains(&tip) {
+        return Err("reference tip has no retained header".into());
+    }
+    let headers = DbHeadersStore::new(old.clone(), Empty, Empty);
+    let before = DbReachabilityStore::new(old, Empty, Empty);
+    let after = DbReachabilityStore::new(new, Empty, Empty);
+    let mut query_pairs = 0u64;
+    let mut compare = |a, b| -> Result<(bool, bool), Box<dyn Error>> {
+        let query = |store: &DbReachabilityStore| -> Result<_, Box<dyn Error>> {
+            Ok((is_chain_ancestor_of(store, a, b)?, is_dag_ancestor_of(store, a, b)?))
+        };
+        let reference = query(&before)?;
+        let successor = query(&after)?;
+        if reference != successor || (reference.0 && !reference.1) {
+            return Err(format!("reachability {a} -> {b}: reference {reference:?}, successor {successor:?}").into());
+        }
+        query_pairs += 1;
+        Ok(reference)
+    };
+    let mut previous_child = BTreeMap::new();
+    let mut direct_links = 0u64;
+    let mut sibling_pairs = 0u64;
+    let mut side_headers = 0u64;
+    for &id in &ids {
+        let on_chain = selected.get_by_hash(id).optional()?.is_some();
+        side_headers += u64::from(!on_chain);
+        let toward_tip = compare(id, tip)?;
+        let from_tip = compare(tip, id)?;
+        if on_chain && (!toward_tip.0 || from_tip.1 != (id == tip)) {
+            return Err(format!("selected index disagrees with ancestry at {id}").into());
+        }
+        let header = headers.get_header(id)?;
+        for &parent in header.direct_parents() {
+            if !compare(parent, id)?.1 || compare(id, parent)?.1 {
+                return Err(format!("invalid direct-parent ancestry at {parent} -> {id}").into());
+            }
+            direct_links += 1;
+            // Adjacent children in hash order, in both directions. Siblings can
+            // share additional parents, so use the reference DAG's actual answers.
+            if let Some(sibling) = previous_child.insert(parent, id) {
+                compare(sibling, id)?;
+                compare(id, sibling)?;
+                sibling_pairs += 1;
+            }
+        }
+    }
+    println!("{}", json!({
+        "scope":"level-zero-retained-headers-vs-old-tip-direct-parents-and-adjacent-siblings-bidirectional",
+        "referenceSelectedTip":tip, "successorSelectedTip":later_tip,
+        "referenceHeaders":ids.len(), "outsideSelectedIndex":side_headers,
+        "directParentEdges":direct_links, "adjacentSiblingPairs":sibling_pairs,
+        "matchingOrderedPairsWithMultiplicity":query_pairs
+    }));
     Ok(())
 }
