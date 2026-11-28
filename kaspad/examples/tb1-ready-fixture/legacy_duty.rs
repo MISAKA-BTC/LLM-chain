@@ -527,7 +527,8 @@ pub(super) fn market(params: &Params, state: &PalwChainStateV2, committed: Hash6
     println!(
         "{}",
         serde_json::json!({"committedRoot":committed,"model":model,"present":row.is_some(), "main":point,"amount":input.amount,"script":input.script_public_key, "daa":input.block_daa_score,"coinbase":input.is_coinbase,"openingSompi":seed,
-        "seedSompi":row.map(|r|r.seed_sompi),"pledgedSompi":row.map(|r|r.seed_pledged_sompi)})
+        "seedSompi":row.map(|r|r.seed_sompi),"pledgedSompi":row.map(|r|r.seed_pledged_sompi),
+        "seededBy":row.map(|r|r.seeded_by),"openedDaa":row.map(|r|r.opened_daa)})
     );
     Ok(())
 }

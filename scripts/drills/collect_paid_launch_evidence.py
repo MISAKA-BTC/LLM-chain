@@ -121,6 +121,20 @@ def check_paid_gate_c_lots(duties, genesis, cuts):
     return linked
 
 
+def check_restored_seed(receipt, cuts):
+    state = receipt['state']
+    amount = receipt['amount']
+    require(state['present'] is True and type(amount) is int and amount > 0
+            and hash64(receipt['model']) == state['model'] and state['seedSompi'] == state['pledgedSompi'] == amount,
+            'legacy market opening differs from the funded receipt')
+    expected = dict(model=state['model'], seedSompi=amount, pledgedSompi=amount,
+                    seededBy=hash64(state['seededBy']), openedDaa=state['openedDaa'])
+    require(type(expected['openedDaa']) is int and expected['openedDaa'] >= 0
+            and all(cut.get('seededMarket') == expected for cut in cuts),
+            'restored legacy market differs from the funded opening')
+    return expected
+
+
 def check_restored_market_fill(observation, checkpoints):
     award, edge = observation['award'], observation['marketTransition']
     terminal = hash64(award['marketTerminal'])
@@ -286,6 +300,7 @@ def collect(args):
     check_restored_market_fill(observation, checkpoints)
     duties = [read(path) for path in sorted(args.trial.glob('legacy-*-result.json'))]
     cuts = [restored['stoppedSource'], *checkpoints]
+    seed = check_restored_seed(read(args.trial / 'legacy-market.json'), cuts)
     gate_c = check_paid_gate_c_lots([d for d in duties if d.get('stage') == 'attest'], final['genesis'], cuts)
     courts = check_paid_court_collections([d for d in duties if d.get('stage') == 'prosecute'], final['genesis'],
                                          final['claim'], cuts)
@@ -317,7 +332,7 @@ def collect(args):
                 awardBlock=relay['awardBlock'], source=relay['source'], selectedTip=tip, appliedStateRoot=hash64(handoff['stateRoot']),
                 utxoRows=ledger['utxoRows'], multiset=ledger['multiset'], settlement=observation['settlement'],
                 physicalReclaim=physical, paidRetentionGc=paid_gc, marketFixtureReclaim=market['phases']['gc'],
-                restoration=checkpoints, gateCAttestations=gate_c, courtProsecutions=courts, awardRollbackReplay=award_replay,
+                restoration=checkpoints, seededMarket=seed, gateCAttestations=gate_c, courtProsecutions=courts, awardRollbackReplay=award_replay,
                 storageBetweenCuts=growth, volumeFreeChangeBytes=storage[1]['volumeFreeBytes'] - storage[0]['volumeFreeBytes'],
                 ticket=winner['ticket'], servicePeriod=service['period'], servicePlanBlock=service['planBlock'],
                 evidenceSha256=digests)

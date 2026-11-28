@@ -6,11 +6,22 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from collect_paid_launch_evidence import check_restored_utxos, check_paid_award_link, check_paid_consumer_cuts, check_paid_court_collections
-from collect_paid_launch_evidence import storage_growth, check_restored_market_fill
+from collect_paid_launch_evidence import storage_growth, check_restored_market_fill, check_restored_seed
 from check_moe3_award import check_trade
 
 
 class PaidAwardEvidenceTests(unittest.TestCase):
+    def test_legacy_market_binds_accepted_seed_to_stopped_and_restored_rows(self):
+        expected = dict(model='1'*128, seedSompi=1000, pledgedSompi=1000, openedDaa=20, seededBy='a'*128)
+        receipt = dict(model=expected['model'], amount=1000, state=dict(expected, present=True))
+        cuts = [dict(seededMarket=expected.copy(), inventory=dict(legacyMarket=1)) for _ in range(5)]
+        self.assertEqual(check_restored_seed(receipt, cuts), expected)
+        for cut in cuts:
+            for field, value in [('model', '2'*128), ('seedSompi', 999), ('pledgedSompi', 998),
+                                 ('seededBy', 'b'*128), ('openedDaa', 19)]:
+                with self.subTest(field=field), patch.dict(cut['seededMarket'], {field:value}), self.assertRaises(ValueError):
+                    check_restored_seed(receipt, cuts)
+
     def test_each_restored_fill_matches_original_lp_and_miner_purchase(self):
         model, terminal = 'a'*128, 'b'*128
         award = dict(model=model, marketTerminal=terminal, coinbaseSompi=100, panelSompi=5, bftSompi=5,
