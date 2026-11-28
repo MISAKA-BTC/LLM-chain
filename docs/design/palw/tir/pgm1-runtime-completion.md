@@ -919,6 +919,8 @@ Original 生成側は、停止後にファイルから TRACE を読み戻す際�
 
 全投影重みを置ける構成（host 22 GiB、重み 10 GiB、Metal heap 8 GiB、KV はファイル）でも全 8 実行が同じ参照値に一致した。重み再使用時、生成側の保存完了まで CPU 114.09 秒・Metal 8.02 秒、Panel 全面再実行は CPU 69.63 秒・Metal 8.43 秒。実行中に Metal が予約した heap のピークは 7,568,130,048 バイト。ほかのジョブの同時実行と、2 入力・3 生成という短い workload を含む測定条件である。[常駐構成の実行別記録](../../../evidence/palw/pgm1-qf1-runtime/first-warm-resident.json)
 
+同じ常駐予算で 33 入力・2 判断、各役割・backend を別プロセスで 2 回実行した。開発ビルドの重み再使用時は Miner の保存完了まで CPU 413.40 秒・Metal 64.84 秒、Panel の照合完了まで CPU 410.43 秒・Metal 61.92 秒。モデル読込を含む初回はそれぞれ 689.78 秒・115.25 秒、483.62 秒・112.26 秒。全 8 回の出力・停止・四 Root・Ticket・局所開示は固定 Original に一致した。CPU と Metal とも要求バッチ幅 1。初回 CPU Miner と同時に別ジョブと Rust コンパイルが動作し、このビルドでは実行幅・重み配置の実測欄がない。最適化ビルドと用途別期限は個別に検査する。[各回の測定・環境とログ](../../../evidence/palw/pgm1-qf1-runtime/resident-33-token-timings.json)
+
 ## 実行結果と残る受入条件
 
 | 添付仕様の受入条件 | 確認できた範囲 | 残る確認 |
