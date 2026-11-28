@@ -445,6 +445,13 @@ impl IbdFlow {
                             );
                             return Err(e);
                         }
+                        // Locator negotiation has finished, but this peer's pruning point is
+                        // outside our short history. It may still be syncing from us; dropping
+                        // its connection here would interrupt its independent IBD.
+                        if matches!(e, ProtocolError::IbdPruningPointOutsideTolerance) {
+                            info!("Keeping peer {} after IBD pruning-point tolerance mismatch", self.router);
+                            continue;
+                        }
                         // While the chain is still under review, a failed IBD does not cost the peer
                         // its connection.
                         //
@@ -1865,9 +1872,7 @@ impl IbdFlow {
                 } else if consensus.async_get_n_last_pruning_points(4 /*syncer lag tolerance*/).await.contains(&syncer_pruning_point) {
                     SyncerSkew::Lagging
                 } else {
-                    return Err(ProtocolError::Other(
-                        "The syncer purports to have data in the recent future but their pruning point could not be easily recognized",
-                    ));
+                    return Err(ProtocolError::IbdPruningPointOutsideTolerance);
                 };
 
                 let is_utxo_stable = consensus.async_is_pruning_utxoset_stable().await;

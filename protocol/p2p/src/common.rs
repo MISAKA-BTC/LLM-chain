@@ -15,6 +15,10 @@ pub enum ProtocolError {
     #[error("IBD chain locator response timed out after {0:?}")]
     IbdChainLocatorTimeout(Duration),
 
+    /// The peer has a pruning point outside our short locator tolerance; this is not block invalidity.
+    #[error("peer pruning point is outside the local IBD tolerance")]
+    IbdPruningPointOutsideTolerance,
+
     #[error("P2P protocol version mismatch - local: {0}, remote: {1}")]
     VersionMismatch(u32, u32),
 
