@@ -28,8 +28,12 @@ def live_free_floor(config, requested):
     return max(S3_FREE_FLOOR, requested) if is_s3_config(config) else requested
 
 
+def volume_free_bytes(path):
+    return shutil.disk_usage(path).free
+
+
 @contextmanager
-def volume_writer(destination, minimum_free, peak_growth=0):
+def volume_writer(destination, minimum_free, peak_growth=0, *, read_free=volume_free_bytes):
     if min(minimum_free, peak_growth) < 0:
         raise ValueError('volume reserve and planned growth must be nonnegative')
     existing = destination.resolve()
@@ -43,7 +47,7 @@ def volume_writer(destination, minimum_free, peak_growth=0):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError(f'another managed devnet writer holds volume {device}') from error
-        free = shutil.disk_usage(existing).free
+        free = read_free(existing)
         if free < minimum_free + peak_growth:
             raise ValueError(f'volume {device} has {free} bytes free; planned growth {peak_growth}, reserve {minimum_free}')
         yield lock

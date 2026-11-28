@@ -108,6 +108,26 @@ def update_category_peaks(peaks, breakdown):
 
 
 def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', handoff=None, timeout=None, retire_model=None, materials=None):
+    observed = dict(exitCode=None, minimumFreeBytes=floor, growthBudgetBytes=growth, boundaries={}, samples=[])
+    volume = dict(freeBytesAtStart=None, minimumObservedFreeBytes=None, lastObservedFreeBytes=None, peakVolumeUsedIncreaseBytes=None)
+
+    def read_free(path):
+        current = shutil.disk_usage(path).free
+        if volume['freeBytesAtStart'] is None:
+            volume['freeBytesAtStart'] = volume['minimumObservedFreeBytes'] = current
+        volume['lastObservedFreeBytes'] = current
+        volume['minimumObservedFreeBytes'] = min(volume['minimumObservedFreeBytes'], current)
+        volume['peakVolumeUsedIncreaseBytes'] = volume['freeBytesAtStart'] - volume['minimumObservedFreeBytes']
+        return current
+
+    try:
+        result = _measure(binary, parent, floor, growth, fixture, handoff, timeout, retire_model, materials, observed, read_free)
+    except (OSError, ValueError) as error:
+        result = dict(observed, error=str(error))
+    return dict(result, **volume, measurementExitCode=int('error' in result))
+
+
+def _measure(binary, parent, floor, growth, fixture, handoff, timeout, retire_model, materials, observed, read_free):
     extension = fixture == 'clone-retirement'
     stopped = fixture in ('stopped', 'clone-retirement')
     economic = fixture == 'retirement' or stopped
@@ -116,13 +136,13 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
     operations = ('ibd', 'compaction') if economic and not materials else ('ibd', 'gc', 'compaction')
     timeout = timeout or (3600 if stopped else 90)
     expected = tuple(f'{op}-{edge}' for op in operations for edge in ('start', 'end'))
-    observed = dict(test=test, exitCode=None, minimumFreeBytes=floor, growthBudgetBytes=growth,
-                    boundaries={}, samples=[])
+    observed['test'] = test
+    free = read_free(parent)
     digest = sha256_file(binary)
     with ExitStack() as resources:
-        observed.update(binarySha256=digest, volumeDevice=parent.stat().st_dev, freeBytesAtStart=shutil.disk_usage(parent).free)
+        observed.update(binarySha256=digest, volumeDevice=parent.stat().st_dev)
         try:
-            resources.enter_context(volume_writer(parent, floor, growth))
+            resources.enter_context(volume_writer(parent, floor, growth, read_free=read_free))
         except (OSError, ValueError) as error:
             return dict(observed, error=str(error))
         temp = resources.enter_context(tempfile.TemporaryDirectory(dir=parent))
@@ -139,10 +159,9 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
         overlap_peak = None
         with log.open('xb') as stream:
             start = time.monotonic()
-            free = shutil.disk_usage(root).free
-            observed.update(binarySha256=digest, freeBytesAtStart=free)
-            if free < floor + growth:
-                return dict(observed, error=f'media run requires {floor + growth} free bytes, observed {free}')
+            available = read_free(root)
+            if available < floor + growth:
+                return dict(observed, error=f'media run requires {floor + growth} free bytes, observed {available}')
             env = dict(os.environ, TMPDIR=temp, RUST_MIN_STACK='67108864', MISAKA_PRIVATE_MARKET_PROBE=str(probe))
             env.pop('MISAKA_PRIVATE_PAID_MATERIALS', None)
             if materials:
@@ -167,8 +186,12 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
                 if not handoff:
                     return dict(observed, error='a stopped paid archival handoff from Step 3 or Step 5 is required')
                 try:
-                    observed['handoff'] = prepare_handoff(handoff, root, resources, max(floor, free - growth))
+                    observed['handoff'] = prepare_handoff(handoff, root, resources, max(floor, free - growth), read_free=read_free)
                 except (OSError, ValueError, TypeError) as error:
+                    try:
+                        read_free(root)  # A failed copy can consume space before scratch teardown.
+                    except OSError as probe_error:
+                        observed['finalVolumeReadError'] = str(probe_error)
                     return dict(observed, error=str(error))
                 extra.append('--ignored')
             worker = subprocess.Popen([binary, test, *extra, '--nocapture', '--test-threads=1'],
@@ -179,7 +202,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
                 while worker.poll() is None:
                     elapsed = time.monotonic() - start
                     if elapsed > timeout:
-                        raise TimeoutError(test)
+                        raise TimeoutError(f'{test} exceeded {timeout} seconds')
                     # Check for a waiting fixture before scanning. A boundary published
                     # during the scan gets a fresh, stationary sample on the next pass.
                     index = len(boundaries)
@@ -189,9 +212,7 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
                     update_category_peaks(category_peaks, breakdown)
                     if pending and (pending.endswith('-end') or waiting):
                         update_category_peaks(phase_category_peaks[pending.split('-')[0]], breakdown)
-                    volume_free = shutil.disk_usage(root).free
-                    if volume_free < floor or free - volume_free >= growth:
-                        raise RuntimeError(f'media run exceeded its disk budget at {volume_free} free bytes')
+                    volume_free = read_free(root)
                     if sum(size > 0 for size in generations.values()) >= 2 and (
                         overlap_peak is None or unique_bytes > overlap_peak['uniqueAllocatedBytes']
                     ):
@@ -203,6 +224,9 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
                                                  logicalBytes=logical[role], files=breakdown[role])
                     row = dict(seconds=round(elapsed, 3), volumeFreeBytes=volume_free, uniqueAllocatedBytes=combined_allocated, **allocated)
                     samples.append(row)
+                    if volume_free < floor or free - volume_free >= growth:
+                        observed['budgetStopFreeBytes'] = volume_free
+                        raise RuntimeError(f'media run exceeded its disk budget at {volume_free} free bytes')
                     if waiting:
                         boundaries[pending] = dict(sampleIndex=len(samples) - 1, volumeFreeBytes=volume_free,
                                                    logicalBytes=logical, inodeAllocatedBytes=allocated,
@@ -216,7 +240,15 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
             finally:
                 if worker.poll() is None:
                     worker.kill()
-                worker.wait()
+                observed['exitCode'] = worker.wait()
+                # The fixture can terminate between samples. Read again before deleting scratch.
+                try:
+                    final_free = read_free(root)
+                    if not failure and (final_free < floor or free - final_free >= growth):
+                        observed['budgetStopFreeBytes'] = final_free
+                        failure = f'media run exceeded its disk budget at {final_free} free bytes'
+                except OSError as error:
+                    failure = failure or str(error)
         output = log.read_text(errors='replace')
         observed.update(exitCode=worker.returncode, durationSeconds=round(time.monotonic() - start, 3))
         if failure:
@@ -330,7 +362,6 @@ def measure(binary, parent, floor=12 << 30, growth=256 << 20, fixture='market', 
         return dict(physicalReclaimObserved=physical_reclaim, test=test, exitCode=worker.returncode, durationSeconds=observed['durationSeconds'], fullEconomicInventory=same_ledger and not extension,
                     stoppedSource=source_evidence, awardRollbackReplay=award_rollback, paidRetentionGc=paid_gc, scratchExtensionInventoryComplete=same_ledger if extension else None, scratchRetiredModel=retire_model if extension else None, missingEconomicAssets=missing_assets, boundaries=boundaries, phases=phases,
                     minimumFreeBytes=floor, growthBudgetBytes=growth, handoff=observed.get('handoff'),
-                    peakVolumeUsedIncreaseBytes=max(0, free - min(row['volumeFreeBytes'] for row in samples)),
                     allocationProbe=('1 MiB per material file' if fixture == 'market' else None),
                     accounting='physical allocations sampled by inode; volume free includes concurrent activity',
                     binarySha256=digest, freeBytesAtStart=free, volumeDevice=observed['volumeDevice'],
@@ -378,7 +409,7 @@ if __name__ == '__main__':
     economic_source = 'stopped' if args.handoff else 'retirement'
     for name in (('market', economic_source) if args.fixture == 'all' else (args.fixture,)):
         try:
-            runs[name] = measure(args.binary.resolve(strict=True), args.scratch_parent.resolve(strict=True), growth=args.growth_bytes, fixture=name,
+            runs[name] = measure(args.binary.resolve(), args.scratch_parent.resolve(), growth=args.growth_bytes, fixture=name,
                                  handoff=args.handoff, timeout=args.timeout_seconds, retire_model=args.retire_model,
                                  materials=args.paid_materials if name == 'stopped' else None)
         except (OSError, ValueError) as error:
@@ -392,6 +423,8 @@ if __name__ == '__main__':
             for name in (('market', 'stopped') if args.paid_materials and args.fixture == 'all' else ('stopped',) if args.paid_materials else ('market',)):
                 if not runs[name].get('physicalReclaimObserved'):
                     runs[name]['error'] = 'physical space recovery was not observed in the GC window; see boundary measurements'
+    for run in runs.values():
+        run['measurementExitCode'] = int('error' in run)
     report = runs if args.fixture == 'all' else runs[args.fixture]
     encoded = json.dumps(report, indent=2)
     if args.output:

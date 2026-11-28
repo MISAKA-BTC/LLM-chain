@@ -15,6 +15,8 @@ from pathlib import Path
 import shutil
 import stat
 
+from palw_devnet_volume import volume_free_bytes
+
 
 def check_late_opening(opening, held, tip):
     from protected_claim_observation import hash64, require
@@ -40,7 +42,7 @@ def check_late_opening(opening, held, tip):
             'late opening lacks the answer payload, interval payload or request DAA')
 
 
-def prepare_handoff(path, scratch, resources, minimum_free):
+def prepare_handoff(path, scratch, resources, minimum_free, *, read_free=volume_free_bytes):
     if path.stat().st_size > 65536:
         raise ValueError('launch handoff exceeds 64 KiB')
     manifest = json.loads(path.read_text())
@@ -90,12 +92,12 @@ def prepare_handoff(path, scratch, resources, minimum_free):
             os.link(member, destination, follow_symlinks=False)
             linked += info.st_size
         else:
-            if shutil.disk_usage(scratch).free - info.st_size <= minimum_free:
+            if read_free(scratch) - info.st_size <= minimum_free:
                 raise ValueError('copy of mutable RocksDB metadata/WAL would exhaust the run budget')
             with member.open('rb') as reader, destination.open('xb') as writer:
                 shutil.copyfileobj(reader, writer, length=1 << 20)
             mutable += info.st_size
-    if shutil.disk_usage(scratch).free <= minimum_free:
+    if read_free(scratch) <= minimum_free:
         raise ValueError('stopped DB preparation exhausted the run budget')
     del manifest['archiveDb']
     manifest['tb1Directory'] = str(config)
