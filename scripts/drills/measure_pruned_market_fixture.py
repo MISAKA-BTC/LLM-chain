@@ -14,6 +14,7 @@ import time
 
 from palw_devnet_storage import private_extent_reader
 from palw_devnet_volume import volume_writer
+from paid_profiles import PAID_FAST
 from pruned_launch_handoff import check_late_opening, prepare_handoff
 from rfc12_acceptance_observe import sha256_file
 
@@ -23,6 +24,13 @@ REQUIRED_ASSETS = {
     'legacyMarket', 'moe3Market', 'positionBalance', 'permanentLp', 'registrantLot', 'miningLot',
     'panelLot', 'gateCLot', 'modelRetirement', 'courtCollection', 'outstandingReceipt',
 }
+
+
+FAST_PAID_ASSETS = REQUIRED_ASSETS - {'legacyMarket', 'gateCLot'}
+
+
+def required_assets(profile):
+    return FAST_PAID_ASSETS if profile == PAID_FAST else REQUIRED_ASSETS
 
 
 def sample(root, private_bytes):
@@ -323,6 +331,7 @@ def _measure(binary, parent, floor, growth, fixture, handoff, timeout, retire_mo
             return dict(observed, error=f'missing media observation boundaries: {set(expected) - boundaries.keys()}', checkpoints=checkpoints)
         # The rollback can legitimately remove the tested record. All positive
         # classes must coexist on A, on cold reopen, and again after reapply.
+        assets = required_assets(observed.get('handoff', {}).get('profile'))
         missing_assets = {}
         if economic:
             for point in checkpoints:
@@ -332,7 +341,7 @@ def _measure(binary, parent, floor, growth, fixture, handoff, timeout, retire_mo
                 inventory = point.get('inventory')
                 if not isinstance(inventory, dict):
                     return dict(observed, error=f'{stage} has no economic inventory', checkpoints=checkpoints)
-                missing_assets[stage] = sorted(asset for asset in REQUIRED_ASSETS
+                missing_assets[stage] = sorted(asset for asset in assets
                                               if type(inventory.get(asset)) is not int or inventory[asset] <= 0)
         if stopped and not extension:
             for point in checkpoints:
@@ -390,7 +399,7 @@ def _measure(binary, parent, floor, growth, fixture, handoff, timeout, retire_mo
                     (opening,) = [json.loads(line[len(prefix):]) for line in output.splitlines() if line.startswith(prefix)]
                     check_late_opening(opening, paid_gc['inputs'][0], source['sourceTip'])
                     paid_gc['lateOpening'] = opening
-                absent = sorted(key for key in REQUIRED_ASSETS if not (
+                absent = sorted(key for key in assets if not (
                     type(source_evidence['inventory'].get(key)) is int and source_evidence['inventory'][key] > 0))
                 if absent and not extension:
                     missing_assets['stopped-source'] = absent
@@ -398,7 +407,7 @@ def _measure(binary, parent, floor, growth, fixture, handoff, timeout, retire_mo
             except (KeyError, ValueError, TypeError, AttributeError) as error:
                 return dict(observed, error='invalid source ledger evidence: ' + str(error))
         return dict(physicalReclaimObserved=physical_reclaim, test=test, exitCode=worker.returncode, durationSeconds=observed['durationSeconds'], fullEconomicInventory=same_ledger and not extension,
-                    stoppedSource=source_evidence, awardRollbackReplay=award_rollback, paidRetentionGc=paid_gc, scratchExtensionInventoryComplete=same_ledger if extension else None, scratchRetiredModel=retire_model if extension else None, missingEconomicAssets=missing_assets, boundaries=boundaries, phases=phases,
+                    requiredEconomicAssets=sorted(assets), stoppedSource=source_evidence, awardRollbackReplay=award_rollback, paidRetentionGc=paid_gc, scratchExtensionInventoryComplete=same_ledger if extension else None, scratchRetiredModel=retire_model if extension else None, missingEconomicAssets=missing_assets, boundaries=boundaries, phases=phases,
                     minimumFreeBytes=floor, growthBudgetBytes=growth, handoff=observed.get('handoff'),
                     allocationProbe=('1 MiB per material file' if fixture == 'market' else None),
                     accounting='physical allocations sampled by inode; volume free includes concurrent activity',

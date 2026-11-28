@@ -5,8 +5,11 @@ import json
 from pathlib import Path
 
 from check_moe3_award import check_trade
+from check_pruned_retention_cycles import paid_material_cycles
 from paid_moe3_source import publish
+from paid_profiles import PAID_FAST, PAID_PROFILES
 from pruned_launch_handoff import check_late_opening
+from measure_pruned_market_fixture import FAST_PAID_ASSETS
 from protected_claim_observation import hash64, require
 
 
@@ -119,6 +122,36 @@ def check_paid_gate_c_lots(duties, genesis, cuts):
         require(all(actual.get(key) == lot for key, lot in expected.items()),
                 'restored Gate C lot differs from accepted attestation')
     return linked
+
+
+def check_fast_collections(cuts):
+    reference = cuts[0]['courtCollections']
+    require(reference and len({hash64(r['judgement']) for r in reference}) == len(reference),
+            'missing or repeated funded native Court judgement')
+    for row in reference:
+        amount = row['collectedSompi']
+        require(type(amount) is int and amount > 0 and row['finderAllocationSompi'] == amount * 49 // 100
+                and row['initialBurnSompi'] == amount - row['finderAllocationSompi'],
+                'invalid native collection or 49/51 distribution')
+    for cut in cuts:
+        require(cut['inventory']['courtCollection'] == len(reference) and cut['courtCollections'] == reference,
+                'restored native Court collections differ from the stopped source')
+    return reference
+
+
+def check_fast_retirement(receipt, cuts):
+    model, case = hash64(receipt['model']), hash64(receipt['caseId'])
+    opening, closing = receipt['stages']
+    state = closing['state']
+    expected = {key: state[key] for key in ('model', 'caseId', 'terminal', 'quorum', 'burnedSompi', 'poolLive')}
+    require(state['model'] == model and state['caseId'] == case and state['poolLive'] is False
+            and hash64(opening['block']) == opening['state']['opening'] and opening['state']['terminal'] is None
+            and hash64(closing['block']) == state['terminal'] and hash64(state['quorum'])
+            and int(state['burnedSompi']) >= 0, 'invalid settled model retirement')
+    for cut in cuts:
+        require([r for r in cut['retirements'] if r['model'] == model] == [expected],
+                'restored model, ballot or retirement amount differs from the paid job')
+    return expected
 
 
 def check_restored_seed(receipt, cuts):
@@ -259,7 +292,7 @@ def collect(args):
     require(ledger['matchingPeers'] == 3 and ledger['utxoRows'] > 0
             and ledger['selectedTip'] == handoff['tip'] == observation['settlement']['selectedTip'] == tip
             and handoff['claim'] == final['claim'] and handoff['awardBlock'] == award['awardBlock']
-            and handoff['profile'] == 'fow1-paid-qf1-v1' and handoff['genesis'] == final['genesis']
+            and handoff['profile'] in PAID_PROFILES and handoff['genesis'] == final['genesis']
             and handoff['consensusParamsId'] == award['consensusParamsId'], 'stopped ledger differs from the paid trial')
     storage = [read(args.trial / name) for name in ('storage-at-final.json', 'storage-at-settlement.json')]
     require(storage[0]['tip'] == final['selectedChild'] and storage[1]['tip'] == tip
@@ -298,12 +331,33 @@ def collect(args):
     require([row['stage'] for row in checkpoints] == ['fresh-ibd', 'cold-reopen', 'rollback', 'reapply'],
             'restore evidence is missing IBD, cold reopen or the two reorg cuts')
     check_restored_market_fill(observation, checkpoints)
-    duties = [read(path) for path in sorted(args.trial.glob('legacy-*-result.json'))]
     cuts = [restored['stoppedSource'], *checkpoints]
-    seed = check_restored_seed(read(args.trial / 'legacy-market.json'), cuts)
-    gate_c = check_paid_gate_c_lots([d for d in duties if d.get('stage') == 'attest'], final['genesis'], cuts)
-    courts = check_paid_court_collections([d for d in duties if d.get('stage') == 'prosecute'], final['genesis'],
-                                         final['claim'], cuts)
+    if handoff['profile'] == PAID_FAST:
+        require(source['profile'] == PAID_FAST and restored['requiredEconomicAssets'] == sorted(FAST_PAID_ASSETS),
+                'restore inventory scope differs from the selected fast paid profile')
+        for cut in cuts:
+            inventory = cut['inventory']
+            require(all(inventory[key] == 0 for key in ('legacyMarket', 'gateCLot')),
+                    'independent legacy market or Gate C present on fast paid ledger')
+        originals = read(args.trial / 'freeprompt-originals.json')
+        earlier = originals['materials'][1]
+        require(originals['tip'] == tip and earlier['claim'] == inputs[1]['claim'], 'different paid retention window')
+        period = earlier['traceRetentionDaa'] - earlier['acceptedDaa']
+        cycles = paid_material_cycles([args.trial.parent / 'clock' / f'peer-{i}.log' for i in (1, 2)],
+                                      final['genesis'], award['consensusParamsId'], observation['nodeIds'][1:],
+                                      earlier['acceptedDaa'], period)
+        volume = read(args.trial.parent / 'paid-volume.json')
+        require(cycles['passed'] and volume['lowestObservedFreeBytes'] >= volume['minimumFreeBytes'] >= 12 << 30
+                and volume['firstStopReason'] is None, 'fast retention cycles or host disk floor unverified')
+        extra = dict(retirement=check_fast_retirement(read(args.trial / 'live-retirement.json'), cuts),
+                     courtCollections=check_fast_collections(cuts), retentionCycles=cycles, volume=volume)
+    else:
+        duties = [read(path) for path in sorted(args.trial.glob('legacy-*-result.json'))]
+        seed = check_restored_seed(read(args.trial / 'legacy-market.json'), cuts)
+        gate_c = check_paid_gate_c_lots([d for d in duties if d.get('stage') == 'attest'], final['genesis'], cuts)
+        courts = check_paid_court_collections([d for d in duties if d.get('stage') == 'prosecute'], final['genesis'],
+                                             final['claim'], cuts)
+        extra = dict(seededMarket=seed, gateCAttestations=gate_c, courtProsecutions=courts)
     for row in checkpoints:
         economic = row['economic']
         require(row['sourceTip'] == tip and economic['claim'] == final['claim']
@@ -332,7 +386,7 @@ def collect(args):
                 awardBlock=relay['awardBlock'], source=relay['source'], selectedTip=tip, appliedStateRoot=hash64(handoff['stateRoot']),
                 utxoRows=ledger['utxoRows'], multiset=ledger['multiset'], settlement=observation['settlement'],
                 physicalReclaim=physical, paidRetentionGc=paid_gc, marketFixtureReclaim=market['phases']['gc'],
-                restoration=checkpoints, seededMarket=seed, gateCAttestations=gate_c, courtProsecutions=courts, awardRollbackReplay=award_replay,
+                restoration=checkpoints, **extra, awardRollbackReplay=award_replay,
                 storageBetweenCuts=growth, volumeFreeChangeBytes=storage[1]['volumeFreeBytes'] - storage[0]['volumeFreeBytes'],
                 ticket=winner['ticket'], servicePeriod=service['period'], servicePlanBlock=service['planBlock'],
                 evidenceSha256=digests)

@@ -18,6 +18,9 @@ import stat
 from palw_devnet_volume import volume_free_bytes
 
 
+from paid_profiles import PAID_PROFILES
+
+
 def check_late_opening(opening, held, tip):
     from protected_claim_observation import hash64, require
     require(held['retentionOwed'] is True and opening['tip'] == hash64(tip)
@@ -57,7 +60,7 @@ def prepare_handoff(path, scratch, resources, minimum_free, *, read_free=volume_
               'consensusParamsId', 'tip', 'stateRoot', 'claim', 'awardBlock'}
     if not isinstance(manifest, dict) or set(manifest) != fields:
         raise ValueError(f'launch handoff requires exactly {sorted(fields)}')
-    if manifest['version'] != 1 or manifest['profile'] != 'fow1-paid-qf1-v1':
+    if manifest['version'] != 1 or manifest['profile'] not in PAID_PROFILES:
         raise ValueError('expected a settled v9 private paid QF1 archival handoff')
     def referenced(key):
         return (path.parent / manifest[key]).resolve(strict=True)
@@ -102,6 +105,6 @@ def prepare_handoff(path, scratch, resources, minimum_free, *, read_free=volume_
     del manifest['archiveDb']
     manifest['tb1Directory'] = str(config)
     (scratch / 'launch-input.json').write_text(json.dumps(manifest))
-    return dict(archiveDb=str(source), linkedImmutableLogicalBytes=linked, copiedMutableLogicalBytes=mutable,
+    return dict(profile=manifest['profile'], archiveDb=str(source), linkedImmutableLogicalBytes=linked, copiedMutableLogicalBytes=mutable,
                 sourceTip=manifest['tip'], sourceRoot=manifest['stateRoot'], claim=manifest['claim'],
                 awardBlock=manifest['awardBlock'], genesis=manifest['genesis'], consensusParamsId=manifest['consensusParamsId'])

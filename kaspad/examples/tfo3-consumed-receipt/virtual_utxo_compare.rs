@@ -43,7 +43,7 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
         [flag, config, salt, claim, award, rest @ ..] if archive_only || datadirs || flag == "--paid-handoff" => {
             let config = fs::canonicalize(config)?;
             let salt = salt.to_str().ok_or("invalid salt")?;
-            let params = kaspad_lib::private_integration::private_paid_qf1_params(&salt.parse()?, &config)?;
+            let params = kaspad_lib::private_integration::private_paid_qf1_config_params(&salt.parse()?, &config)?;
             let claim: Hash64 = claim.to_str().ok_or("invalid claim")?.parse()?;
             let award: Hash64 = award.to_str().ok_or("invalid award")?.parse()?;
             (rest, Some((config, salt, params, claim, award)))
@@ -142,7 +142,8 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
         report["feeSplit"] = json!({"transactionId":id,"unspentOutputs":unspent_split});
     }
     if let Some((config, salt, params, claim, award)) = paid {
-        let handoff = json!({"version":1,"profile":"fow1-paid-qf1-v1","salt":salt,"tb1Directory":config,
+        let profile = if params.private_paid_qf1_fast() { "fow1-paid-qf1-fast-v1" } else { "fow1-paid-qf1-v1" };
+        let handoff = json!({"version":1,"profile":profile,"salt":salt,"tb1Directory":config,
             "archiveDb":fs::canonicalize(&paths[0])?,"genesis":params.genesis.hash,"consensusParamsId":params.consensus_params_id().to_string(),
             "tip":tip,"stateRoot":applied_root.ok_or("missing applied root")?,"claim":claim,"awardBlock":award});
         if archive_only {

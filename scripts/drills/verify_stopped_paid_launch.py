@@ -18,6 +18,7 @@ import tempfile
 from measure_pruned_market_fixture import paid_capture_paths
 from paid_moe3_source import publish
 from palw_devnet_volume import volume_writer
+from paid_profiles import PAID_FAST
 from protected_claim_observation import hash64
 from rfc12_acceptance_observe import sha256_file
 
@@ -60,6 +61,8 @@ def trial_materials(trial, stopped, settlement, explicit, growth):
     handoff = record['handoff']
     root = (trial / handoff['tb1Directory']).resolve(strict=True).parent / 'paid-freeprompt'
     if not manifest.exists():
+        if handoff.get('profile') == PAID_FAST:
+            raise ValueError('fast paid verification requires the original retention obligations and acceptance times')
         if root.exists() or root.is_symlink():
             raise ValueError('canonical capture directory exists but the trial lacks its originals manifest')
         if explicit is None:
