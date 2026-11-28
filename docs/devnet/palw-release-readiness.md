@@ -2,7 +2,7 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1はTB1の自然成熟待ち。新規v9の有償台帳は、Archival 1台・Pruned 2台でDAA 1,984の停止点を照合した。最新ドリル回帰473件、資料保持のRust試験25件が成功し、検証用3本の一括ビルドが完了。S3の既存決済はDAA 8,703に保存済み。新規v9の受賞・決済は未確認。
+修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1はTB1の自然成熟待ち。新規v9の有償台帳は、Archival 1台・Pruned 2台でDAA 1,984の停止点を照合した。最新ドリル回帰474件、資料保持のRust試験25件が成功し、検証用3本の一括ビルドが完了。S3の既存決済はDAA 8,703に保存済み。新規v9の受賞・決済は未確認。
 
 ### 実装完了までの残工数（11月28日再評価）
 
@@ -85,6 +85,10 @@ Step 1・4のAPFS再計測。22組とも元資料とforeign側のclone IDが異�
 同じ台帳での新バイナリ検証。`build-upgrade.sh` による3本のビルドは14分35秒、最低実空き16,531,369,984 B、観測最大減少3,207,290,880 B、終了0。SHA-256は `reopen.Qvgembd2/upgrade-binaries.sha256`。新readerは停止点DAA 1,984の全1,069 UTXOとMuHashに一致し、誤ったtip指定は終了1で拒否した。TB1のEXEC・PANEL計画も保存済みreceiptと一致。Rustの保持試験25件・保持義務3件・Gate C回帰8件はすべて終了0（各0.19・0.03・0.25秒）。Gate Cの再試験は最低実空き20,478,058,496 B、最大減少1,298,460,672 B。ログは同runの `upgrade-retention-suite.log`、`upgrade-live-claim-pins.log`、`held-lots-retry.log`。
 
 新しい3本を使用して同じjob・同じDBを再開した。停止tipから新しい選択tipまでの3ブロックが全3台で同じ順序。DAA 1,985のヘッダーでPALW root `ef25f246d9bb…` とUTXO commitment `95eed3c5e4cc…` が一致し、volume実空き24,897,077,248 B。証跡 `reopen.iEGYz86g/verified-upgraded-advance.json`。旧通常8Kのno-population確定claimで新しい担保欄も3台一致（空配列）。正の担保、実受賞、決済と後発Courtの回収は未確認。
+
+同じ有償台帳の通常8Kで、DAA 1,994は生産枠1/1使用済み、DAA 2,000では0/1に戻った。両時点で3ピアの選択tip、ヘッダーのPALW root、当該生産者の受付claim 2件が一致。DAA 2,000でready 8席、生産可能判定true。既存jobの親指定で実モデルのQwen25 A16 forward_prefillと整数行列積を実行中であることを生産プロセスのスタック標本で確認。証跡は `reopen.iEGYz86g/epoch-2000-{before,after,draw-progress}.json` と `epoch-2000-producer.sample`。新claimの受理はこの観測では未確認。同runで新ビルドの旧MOE2・MOE3短時間回帰10件が0.03秒、終了0。旧wireの原価格決済、二重決済拒否、rollback、MOE3の配分と資産保存を含む。ログ `moe2-moe3-short-regression.log`。
+
+Step 4の保存資料試験は、当初は停止原本を読み込んで同期先の作業ディレクトリへコピーしていた。`f25cf6af5` で、fresh pruned IBD後の別bondの署名要求、既存P2P経路でのFPA1回答と区間0の取得、同期先のclaimとjobPin・出力root・trace rootの照合・区間再実行を試験に追加。供給側では原本から試験用回答を構成する。既存のローカルコピーはGC計測用。証跡集計で異なるclaim・tip・生成者、同じ署名者、欠けたpayloadを拒否する。Python回帰474件、11.094秒、終了0。Rust構文検査は終了0。新しいRust試験のビルド、同じ有償受賞台帳でのIBD・P2P実走、後発PanelのCourt申立・裁定・回収は未検証。
 
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
