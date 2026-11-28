@@ -243,6 +243,7 @@ enum ColdRead {
     Retention(Hash64),
     StorageWindow(usize),
     PaidStorageWindow(usize, Option<Hash64>),
+    PaidCarriage { tip: Hash64, state_root: Hash64 },
     RecoverAncestor(PathBuf),
     FrontierPath,
     ProducedAttempt(Hash64),
@@ -266,7 +267,7 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
 
     let [database, policy, salt, image @ ..] = args else { return Err("expected DB POLICY SALT [APPLIED.borsh]".into()) };
     let salt = salt.to_str().ok_or("invalid salt")?.parse()?;
-    let params = if matches!(mode, ColdRead::PaidStorageWindow(..)) {
+    let params = if matches!(mode, ColdRead::PaidStorageWindow(..) | ColdRead::PaidCarriage { .. }) {
         kaspad_lib::private_integration::private_paid_qf1_params(&salt, Path::new(policy))?
     } else {
         let params = PrivateProtectedClaimProfileV3::read(Path::new(policy))?.params_v3(&salt)?;
@@ -310,6 +311,14 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
     let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
     let work = carriage.work_target;
     let applied = carriage.into_state_v3(&bundle.state, Some(root), weightless, params.palw_canonical_work_daa())?;
+    if let ColdRead::PaidCarriage { tip, state_root } = mode {
+        use std::io::Write;
+        if point.block != tip || root != state_root || bytes.len() > (64 << 20) {
+            return Err("stopped paid carriage differs from requested cut or exceeds reader budget".into());
+        }
+        std::io::stdout().lock().write_all(&bytes)?;
+        return Ok(());
+    }
     if let ColdRead::RecoverAncestor(reference) = mode {
         use kaspa_consensus::model::stores::ghostdag::{DbGhostdagStore, GhostdagStoreReader};
 
@@ -734,6 +743,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         let count = blocks.to_str().ok_or("invalid block count")?.parse()?;
         return replay_cold_journal(&[db.clone(), config.clone(), salt.clone()], ColdRead::PaidStorageWindow(count, end));
+    }
+    if args.first().is_some_and(|arg| arg == "--cold-paid-carriage") {
+        let [_, db, config, salt, tip, root] = args.as_slice() else {
+            return Err("expected DB TB1_DIRECTORY SALT APPLIED_TIP STATE_ROOT".into());
+        };
+        let cut = ColdRead::PaidCarriage {
+            tip: tip.to_str().ok_or("invalid paid tip")?.parse()?,
+            state_root: root.to_str().ok_or("invalid paid root")?.parse()?,
+        };
+        return replay_cold_journal(&[db.clone(), config.clone(), salt.clone()], cut);
     }
     if args.first().is_some_and(|arg| arg == "--cold-storage-window") {
         let [_, db, policy, salt, blocks] = args.as_slice() else { return Err("expected DB POLICY SALT BLOCK_COUNT".into()) };
