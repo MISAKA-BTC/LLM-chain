@@ -74,6 +74,8 @@ Step 1・3・4。選択親が一時的に割れた場合も容量と時間を確
 
 3ピアの共通DAA 1,949→1,955でSSTの割当は合計1,765,376 B増え、保持資料の割当は同量だった。再現は `PYTHONPATH=scripts/drills python3 <run>/observe-allocated.py`、結果は `reopen.Qvgembd2/retention-allocated-samples.jsonl`。同じノードの通常保持とforeignの同名22組は全てSHA-256が同一でinodeが異なる。本文の論理量はpeer 0で21組33,584,145 B、peer 1で1組2,409,135 B。物理回収量は未計測。1 MiBのAPFS一時fixtureでcloneの内容・独立したmtime・書込み分離・片側削除後の存続を確認。証拠は同runの `retention-material-pairs.json` と `apfs-retention-clone-primitive.json`。
 
+`1f0882ce8` で同じclaimの通常保持資料とforeign資料を新規に保存するとき、相手側ファイルのcloneを作り、入力と全バイトを照合してから公開するようにした。保存時刻と削除は各ファイルで独立する。clone非対応・内容不一致では通常の書込みを使う。既存の22組は維持。回帰fixtureは追加済みで、Rustの一括検証と実資料での物理使用量の比較は未完了。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
