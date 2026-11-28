@@ -53,6 +53,7 @@ struct HostPoolConfig {
 enum Backend {
     Auto,
     Cpu,
+    ScalarCpu,
     Metal,
     MetalGqa,
     GpuRequired,
@@ -61,6 +62,7 @@ enum Backend {
 
 pub(super) struct RuntimeConfig {
     pub backend: &'static str,
+    pub scalar_cpu: bool,
     pub projection: Option<(PathBuf, NonZeroUsize)>,
     pub gpu_required: bool,
     pub metal_shared_weights: bool,
@@ -109,7 +111,7 @@ impl RuntimeConfig {
         let gpu_required = matches!(cfg.backend, Backend::GpuRequired | Backend::WgpuProjections);
         let backend = match cfg.backend {
             Backend::Auto => "auto",
-            Backend::Cpu | Backend::WgpuProjections => "cpu",
+            Backend::Cpu | Backend::ScalarCpu | Backend::WgpuProjections => "cpu",
             Backend::Metal => "metal",
             Backend::MetalGqa | Backend::GpuRequired => "metal-gqa",
         };
@@ -175,6 +177,7 @@ impl RuntimeConfig {
         };
         Ok(Self {
             backend,
+            scalar_cpu: matches!(cfg.backend, Backend::ScalarCpu),
             projection,
             host_pool,
             scratch_pool,
@@ -231,6 +234,7 @@ impl RuntimeConfig {
         }
         options.metal_shared_weights = self.metal_shared_weights;
         options.gpu_required = self.gpu_required;
+        options.scalar_cpu |= self.scalar_cpu;
         options.projection_helper = self.projection.as_ref().map(|(p, cap)| (p.as_path(), *cap));
         options.retained_pool = self.retained_pool.as_ref().map(|(dir, cap)| (dir.as_path(), *cap));
         options.scratch_pool = self.scratch_pool.as_ref().map(|(dir, cap)| (dir.as_path(), *cap));
@@ -288,6 +292,24 @@ mod tests {
         for host in ["0", "-1", "32", "9223372036854775807"] {
             assert!(RuntimeConfig::parse(&CPU.replace("4096", host)).is_err(), "{host}");
         }
+    }
+
+    #[test]
+    fn scalar_cpu_policy_selects_reference_execution_for_miner_and_panel() {
+        let source = CPU.replace("'auto'", "'scalar-cpu'");
+        let config = RuntimeConfig::parse(&source).unwrap();
+        assert_eq!(config.backend, "cpu");
+        for miner in [true, false] {
+            let mut options = RunOptions {
+                worker_retained_original: miner,
+                worker_original_body: !miner,
+                ..Default::default()
+            };
+            config.configure_run(&mut options).unwrap();
+            assert!(options.scalar_cpu);
+            assert!(!options.gpu_required);
+        }
+        assert!(RuntimeConfig::parse(&format!("{source}device_budget_mib = 1")).is_err());
     }
 
     #[test]

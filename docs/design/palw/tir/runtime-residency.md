@@ -749,6 +749,11 @@ received, and total and maximum round-trip time. Those times include
 worker execution, queueing and readback. Completed exchanges can include
 tiles from a position that subsequently retried.
 
+Set `backend = "scalar-cpu"` in the QF1 runtime policy to use unfused TIR
+and scalar integer projections for Miner production or Panel replay. This
+uses the CPU host and weight budgets. The trace or replay report includes
+`scalar_projection_calls` so operators can check the work performed.
+
 For both `plan` and execution, the TOML policy accepts
 `backend = "wgpu-projections"`, a `projection_helper` path relative to the
 configuration file (or absolute), and a positive `projection_tile_bytes`

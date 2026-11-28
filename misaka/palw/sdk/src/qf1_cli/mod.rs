@@ -131,6 +131,21 @@ fn projection_read_estimate(
     })
 }
 
+fn execution_backend(projection_helper: bool, scalar_cpu: bool) -> &'static str {
+    use misaka_palw_tir_exec::fused::metal;
+    if projection_helper {
+        "wgpu-projections"
+    } else if scalar_cpu {
+        "scalar-cpu"
+    } else if !metal::metal_enabled() {
+        "cpu"
+    } else if metal::metal_scores_enabled() {
+        "metal-gqa"
+    } else {
+        "metal-projections"
+    }
+}
+
 /// Size an Original from a pinned QF1 header, optionally binding the full weight inventory.
 fn plan(
     path: &Path, prompt: u32, limit: u32, budget: u64, options: PlanOptions<'_>, config: Option<&RuntimeConfig>,
@@ -307,7 +322,7 @@ fn plan(
         "streamed_weight_and_kv_executor_quote_bytes":streamed,
         "trace_prefill_batch_host_bytes":batch_trace,"replay_prefill_batch":batch,"streamed_replay_process_host_bytes":replay_total,
         "wgpu_worker_workspace_bytes":worker_workspace, "wgpu_projection_pool_limit_bytes":config.and_then(|c| c.projection_pool_limit),
-        "wgpu_projection_workspace_bytes":workspace,"backend": if projection_tile.is_some() {"wgpu-projections"} else if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() {"metal-gqa"} else if misaka_palw_tir_exec::fused::metal::metal_enabled() {"metal-projections"} else {"cpu"},
+        "wgpu_projection_workspace_bytes":workspace,"backend":execution_backend(projection_tile.is_some(), config.is_some_and(|c| c.scalar_cpu)),
         "metal_heap_budget_bytes":misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes,
         "streamed_retained_execution_host_bytes": retained_execution,
         "streamed_retained_process_host_bytes":total_host, "retained_run_logical_file_bytes":disk, "storage_volumes":volume_rows,
@@ -808,8 +823,7 @@ fn replay(
     let batch = options.prefill_batch.map_or(1, |b| b.get()).min(prompt.saturating_sub(1)).max(1);
     let policy = standalone_weight_policy(weight_budget, options.projection_cache, batch, options.host_bytes)?;
     let metal_enabled = misaka_palw_tir_exec::fused::metal::metal_enabled();
-    let backend = if projection_selected { "wgpu-projections" } else if options.scalar_cpu { "scalar-cpu" } else if !metal_enabled { "cpu" }
-        else if misaka_palw_tir_exec::fused::metal::metal_scores_enabled() { "metal-gqa" } else { "metal-projections" };
+    let backend = execution_backend(projection_selected, options.scalar_cpu);
     let memory_mode = match policy {
         TirResidencyPolicyV1::LayerCachedBytes { .. } | TirResidencyPolicyV1::HybridBytes { .. } => "hybrid",
         TirResidencyPolicyV1::PageCache => "mapped",

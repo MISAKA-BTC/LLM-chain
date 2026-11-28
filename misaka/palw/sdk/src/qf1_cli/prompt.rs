@@ -226,7 +226,9 @@ mod tests {
             let err = super::super::replay(&missing, &path, 1, 1, None, trace, Default::default()).unwrap_err();
             assert!(err.to_string().contains("outside vocabulary"));
         }
-        let err = super::super::tiles(missing.to_str().unwrap(), "missing-section", Some((path.to_str().unwrap(), 1))).unwrap_err();
+        let err = super::super::tiles(
+            missing.to_str().unwrap(), "missing-section", Some((path.to_str().unwrap(), 1, Vec::new())), Default::default(),
+        ).unwrap_err();
         assert!(err.to_string().contains("outside vocabulary"));
     }
 
