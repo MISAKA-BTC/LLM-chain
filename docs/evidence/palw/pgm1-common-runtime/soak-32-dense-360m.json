@@ -2853,5 +2853,39 @@
     "assigned_input_roots_checked": 32,
     "jobs_sha256": "51166c856fd8b3a4d0653f2f287089df4d01ed62c336e6705c236025ab58c223",
     "panel_report_sha256": "722c12533b375b46dea2f4630d21994d616aa26df669c222da3c2c6c2e568cb5"
+  },
+  "assigned_panel_checkpoint_recovery": {
+    "scope": "Assigned final claim of the 32-job run on M1 Max, CPU Panel interrupted after decision four and resumed by a new Metal Panel process.",
+    "source_record": 31,
+    "attempt": "006dcdbd7ff2233a791fcfc3e7271ecb268b9e401154e6c57314f5261263c803",
+    "ticket": "3dfaeaf7ee83d171972096ebb7b432afd2c67f7cf7d18f7f081da653778680fa",
+    "roots": [
+      "900e321dd2573e5fc660e797d2a986baf0ec40524927700e98a9853b162368fdaf9ae368ee591600326aa17b622a59602d3bbc7db736887989a9ea368189aca3",
+      "0cded58aa3172765e7b61c5452b99f3bdc797c16096892e1ad2ef565b30721c038e6e8737ea37559c741a8046ed68bf5a3ebe8d588ae8469d1a50ccdd8fadbbc",
+      "6b54fa2aad4e8a5843dcce75cbe16aab4dcea49f20fe6e132733ef5c6e236ca79eb0901fb8434699ea75d3fe8b75408b8c021d3a76505e592fd47f3112454969",
+      "2dc207a96850d673b0ea9bcfdb1ab2c2feb440c93e0111f4492679b4e39804317ecdce81afe21a4d259f4761d1d87e15219ea1303ad38fe768ddb70431805699"
+    ],
+    "worker_sha256": "8969e3b954afcfc4171f76400e5e5b4b20f9d6ec0a0f6ce7e806e3233b1e893a",
+    "assigned_readout_sha256": "c4f9f56db7505140d9a729e3abf261a8c8be64f3cb2669f070c27a2e47c9e48d",
+    "snapshot_bytes": 4330588,
+    "snapshot_sha256": "05cdbf1b3d06e9014b22639fd0224ec64306b18d92a97e505936d00695668be9",
+    "interrupted_exit": -9,
+    "position_counts": {
+      "executed_decode": 4,
+      "executed_prefill": 0,
+      "restored": 105
+    },
+    "metal_answered_calls": 1408,
+    "metal_heap_budget_bytes": 8388608,
+    "wall_seconds": 1.926,
+    "corrupt_restored_row": {
+      "zero_based_decision": 3,
+      "position": 104,
+      "lane": 959,
+      "exit_code": 1,
+      "diagnostic": "Readout mismatch at record 0, position 104, slot 8519, lane 959: submitted 723702, replay 723703"
+    },
+    "abandoned_stage_reclaimed": true,
+    "resumed_report_sha256": "445767c127ad39c196604c63edbef0f0e5cf740ec7cef36256c1a3f7e5f7d31c"
   }
 }
