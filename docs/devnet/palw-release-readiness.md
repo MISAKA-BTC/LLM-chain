@@ -2,7 +2,17 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰505件が成功。検証用3本は原本復元・claimページ化・有償差分計測 `2728002a3` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
+修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰510件が成功。検証用3本は原本復元・claimページ化・有償差分計測 `ed65225b3` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
+
+### 11月28日午後の追加検証
+
+Step 2・3のReplayとFinalは初回送信前に署名済み取引と観測状態を永続化する。受付記録前に停止しても、元仕事・選択履歴・手数料入力を照合して再開できる（`0ea208989`、`f383dff74`、`612b6b401`、`e8b54693a`）。3ピアの応答を模した回帰を含む509件が9.808秒で終了0。実際の停止v9台帳でも再開入口でgenesis・仕事・8つの検証者bond・8つの曝露journalを照合した。実台帳はOriginal前。受賞後の停止復旧と同じ仕事の決済は未実証。再現は同runで `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=scripts/drills python3 "$N/check-publication-reopen.py"`。
+
+Step 4の計測（`ed65225b3`）。停止v9の3ピアを読み取り、319行をメモリ内で巻き戻した。DAA 2,000の通常8K claim `4fd0b6437708…` の選択差分は各9,510 B、うち新規claim行711 B、独立SST割当4,096 B。3ピアのrootは `4a0e9b95abf5c61e78a6d0d5e8b28ef9d93849a51ca16cf07b2c84567a47b059c632ff0efcb2e2fd9a6c70fc3e860b46fa72ff889e48f12382c93391bbcc8c90`。直前のDAA 1,999は新規claim 0件、差分680 B、独立SST割当4,096 B。各3件終了0。この2ブロックから永久増分や平均は算定できない。再現は `python3 "$N/measure-paid-claim-admission.py"` と `python3 "$N/measure-paid-before-admission.py"`。元の実行では同runをTMPDIRとし、各コマンドをvolume監視（12 GiB下限、256 MiB増加枠）下で実行。検証用3本の一括ビルド5.61秒、終了0、最低空き15,391,117,312 B、最大減少154,124,288 B。3本のSHA-256再照合成功（`claim-window-build.log`、`claim-window-binaries.sha256`）。
+
+15:42 JSTのホスト定期回収はビルド中のt12を保護し、別の管理対象Cargo領域で使用済みオブジェクト12,928個を回収した。ファイル割当7,391,899,648 Bに対し、同期間の実空き増加は2,474,663,936 B（14,705,319,936 → 17,179,983,872 B）。証跡 `periodic-build-gc-observed-1542.json`。長時間運転の開始条件は20 GiB。公開profileで保持・GC周期を越えたノードの安定運転はStep 4に残る。
+
+Finalの一部取引だけをピアが保持した場合と選択済みFinalの再開を追加検証した（`e304f4244`）。対象v9の元台帳と再開記録15件はすべてOriginal前で、旧形式の未確定送信を引き継ぐ必要はなかった。主担当の `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` は510件、9.388秒、終了0。今回の証跡の `N` は `~/.local/share/misaka-devnet-maintenance/paid-v9-natural.Zem91H9O/reopen.iEGYz86g`。最新ログは `paid-publication-final-suite.log`。
 
 ### 実装完了までの残工数（11月28日再評価）
 
