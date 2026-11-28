@@ -743,6 +743,15 @@ impl Params {
             && self.has_isolated_g14_genesis_v1()
     }
 
+    /// The original short-window rehearsal only sized closes for its genesis classes.
+    /// The replacement marker commits the budget for the paid post-genesis model as well.
+    pub fn has_private_paid_qf1_fast_court_genesis(&self) -> bool {
+        let payload = self.genesis.coinbase_payload;
+        let Some(end) = payload.len().checked_sub(128 + PALW_G14_TEST_GENESIS_MARKER_V1.len() + PRIVATE_PAID_QF1_FAST_MARKER.len())
+        else { return false };
+        payload[..end].ends_with(b"TB1SHT2") && self.has_private_paid_qf1_fast_genesis()
+    }
+
     pub fn private_paid_qf1_fast(&self) -> bool {
         self.mad2_profile().is_some_and(|(_, version)| version == 10)
     }

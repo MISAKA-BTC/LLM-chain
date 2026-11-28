@@ -8892,7 +8892,15 @@ pub fn palw_v2_params_with_class_rows_v1(
     use crate::palw_mode_v2::PalwModeV2Error as E;
     let invalid = |what: &'static str| E::Invalid(what);
 
-    let fast = base.has_private_paid_qf1_fast_genesis();
+    let minimum_close = if base.has_private_paid_qf1_fast_court_genesis() {
+        // Actual carried witnesses are independently checked by the TIR gate against
+        // its 32-carrier hard limit. Its counted-byte bound includes the tile openings.
+        crate::palw_fp_devnet_v3::PRIVATE_PAID_QF1_CLOSE_BYTES
+    } else if base.has_private_paid_qf1_fast_genesis() {
+        crate::palw_fp_devnet_v3::PALW_DEVNET_WINDOWS_V1.court_max_close_bytes
+    } else {
+        crate::palw_mode_v2::DEFAULT_MAX_CLOSE_BYTES
+    };
     let mut params =
         palw_v2_params_from_artifacts_on_base_with_utxos(base, base0_artifact_root, genesis_bonds, genesis_utxos.clone())?;
     // **A held row set mints the held REGIME first, and the order is forced.**
@@ -8959,7 +8967,7 @@ pub fn palw_v2_params_with_class_rows_v1(
             .map(|(_, _, binding)| binding.close_bytes)
             .max()
             .ok_or(invalid("no held row of this genesis set prices at all: the set registers nothing prosecutable"))?;
-        let close_bytes = widest.max(if fast { crate::palw_fp_devnet_v3::PALW_DEVNET_WINDOWS_V1.court_max_close_bytes } else { crate::palw_mode_v2::DEFAULT_MAX_CLOSE_BYTES });
+        let close_bytes = widest.max(minimum_close);
         let court = bundle.court;
         bundle.court = crate::palw_mode_v2::PalwCourtParamsV2::with_cost_ceilings(
             court.max_step_leaf_count(),
@@ -13467,7 +13475,9 @@ pub fn palw_v2_params_on_base(
     // runs testnet-11's windows. A preset property, not a flag: a node's windows are inside its
     // ruleset id, and a drill that has to reach `Final` and spend a quantum in one session needs
     // windows a multi-node chain can cross in a session.
-    let windows = if base.has_private_paid_qf1_fast_genesis() {
+    let windows = if base.has_private_paid_qf1_fast_court_genesis() {
+        &crate::palw_fp_devnet_v3::PRIVATE_PAID_QF1_COURT_WINDOWS
+    } else if base.has_private_paid_qf1_fast_genesis() {
         &crate::palw_fp_devnet_v3::PRIVATE_PAID_FAST_WINDOWS
     } else if base.net.network_type == crate::network::NetworkType::Devnet {
         &crate::palw_fp_devnet_v3::PALW_DEVNET_WINDOWS_V1

@@ -244,6 +244,16 @@ pub const PRIVATE_PAID_FAST_WINDOWS: PalwLatticeWindowsV1 = PalwLatticeWindowsV1
     ..PALW_DEVNET_WINDOWS_V1
 };
 
+/// Fixed-scale Qwen3-8B admission on the replacement fast genesis. The native
+/// gate derives this maximum over the signed class's entire commit-point set.
+pub const PRIVATE_PAID_QF1_CLOSE_BYTES: u64 = 4_267_545;
+pub const PRIVATE_PAID_QF1_COURT_WINDOWS: PalwLatticeWindowsV1 = PalwLatticeWindowsV1 {
+    // 52 chunks reserve 416 DAA. The 8k binary held dissection needs 21
+    // four-DAA moves on top of that reserve, including its root and terminal.
+    window_court: 520,
+    ..PRIVATE_PAID_FAST_WINDOWS
+};
+
 /// **The devnet court's close ceiling: one carrier** (ADR-0080).
 ///
 /// 81,920 — 80 KiB, the value every network carried before ADR-0080 widened the RC's, and the

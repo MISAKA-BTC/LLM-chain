@@ -19,12 +19,17 @@ pub(super) enum Tb1Profile {
     PublicFinal,
     PaidQf1,
     PaidQf1Fast,
+    PaidQf1FastLegacy,
 }
 
 impl Tb1Profile {
+    fn fast(self) -> bool { matches!(self, Self::PaidQf1Fast | Self::PaidQf1FastLegacy) }
+
     pub(super) fn of_params(params: &Params) -> Self {
-        if params.private_paid_qf1_fast() {
+        if params.has_private_paid_qf1_fast_court_genesis() {
             Self::PaidQf1Fast
+        } else if params.private_paid_qf1_fast() {
+            Self::PaidQf1FastLegacy
         } else if params.private_paid_qf1() {
             Self::PaidQf1
         } else if params.private_fow1_public_final() {
@@ -51,18 +56,19 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
         .coinbase_payload
         .strip_suffix(b"misaka-palw-t12-drill")
         .ok_or("TB1 requires an ordinary drill salt without another private genesis profile")?;
-    let short_schedule = matches!(profile, Tb1Profile::Short | Tb1Profile::PublicFinal | Tb1Profile::PaidQf1 | Tb1Profile::PaidQf1Fast);
-    let paid = matches!(profile, Tb1Profile::PaidQf1 | Tb1Profile::PaidQf1Fast);
+    let short_schedule = profile.fast() || matches!(profile, Tb1Profile::Short | Tb1Profile::PublicFinal | Tb1Profile::PaidQf1);
+    let paid = profile.fast() || profile == Tb1Profile::PaidQf1;
     if profile != Tb1Profile::Legacy {
         // Commit the choice of native-settlement rules into the genesis as well
         // as the consensus fingerprint. The original enrollment cannot reopen here.
+        let marker = if profile == Tb1Profile::PaidQf1Fast { b"TB1SHT2" } else if short_schedule { b"TB1SHT1" } else { b"TB1NAT1" };
         params.genesis.coinbase_payload = Box::leak(
-            [params.genesis.coinbase_payload, if short_schedule { b"TB1SHT1" } else { b"TB1NAT1" }]
+            [params.genesis.coinbase_payload, marker]
                 .concat()
                 .into_boxed_slice(),
         );
     }
-    params.genesis = if profile == Tb1Profile::PaidQf1Fast {
+    params.genesis = if profile.fast() {
         kaspa_consensus_core::palw_g14_gates_v1::palw_private_paid_qf1_fast_genesis_for_ids(&params.genesis, plan, panel)
     } else if profile == Tb1Profile::PaidQf1 {
         kaspa_consensus_core::palw_g14_gates_v1::palw_private_paid_qf1_genesis_for_ids(&params.genesis, plan, panel)
@@ -72,7 +78,7 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
         palw_private_moe2_tb1_panel_genesis(&params.genesis, plan, panel)
     }
     .map_err(str::to_owned)?;
-    if profile == Tb1Profile::PaidQf1Fast {
+    if profile.fast() {
         params = kaspa_consensus_core::config::params::private_paid_fast_card(salt, params.genesis)?;
     }
     if params.genesis.coinbase_payload.len() > params.max_coinbase_payload_len {
@@ -154,7 +160,16 @@ pub fn private_paid_qf1_params(salt: &PalwDrillSaltV1, directory: &Path) -> Resu
 
 // Leave time for original preparation and signing after EXEC release. PANEL's release
 // follows its close by more than one pruning depth plus a finality sample interval.
-pub const PRIVATE_PAID_FAST_ROUNDS: [[u64; 3]; 2] = [[65, 1850, 2560], [2000, 3800, 4800]];
+pub const PRIVATE_PAID_FAST_ROUNDS: [[u64; 3]; 2] = [[65, 1850, 2560], [2000, 3800, 4801]];
+const PRIVATE_PAID_FAST_LEGACY_ROUNDS: [[u64; 3]; 2] = [[65, 1850, 2560], [2000, 3800, 4800]];
+
+fn paid_profile(plan: &Tb1BootstrapPlan) -> Tb1Profile {
+    match plan.rounds {
+        PRIVATE_PAID_FAST_ROUNDS => Tb1Profile::PaidQf1Fast,
+        PRIVATE_PAID_FAST_LEGACY_ROUNDS => Tb1Profile::PaidQf1FastLegacy,
+        _ => Tb1Profile::PaidQf1,
+    }
+}
 
 pub fn private_paid_qf1_fast_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
     bootstrap_params(salt, directory, Tb1Profile::PaidQf1Fast)
@@ -165,7 +180,7 @@ pub fn private_paid_qf1_fast_params(salt: &PalwDrillSaltV1, directory: &Path) ->
 pub fn private_paid_qf1_config_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
     let plan: Tb1BootstrapPlan = read(&directory.join("plan.borsh"))?;
     let policy: Tb1PanelPolicy = read(&directory.join("panel.borsh"))?;
-    let profile = if plan.rounds == PRIVATE_PAID_FAST_ROUNDS { Tb1Profile::PaidQf1Fast } else { Tb1Profile::PaidQf1 };
+    let profile = paid_profile(&plan);
     validate_bootstrap(salt, &plan, &policy, profile)
 }
 
@@ -184,18 +199,18 @@ pub fn private_paid_qf1_plan_params(salt: &PalwDrillSaltV1, plan: &Tb1BootstrapP
 }
 
 fn validate_bootstrap(salt: &PalwDrillSaltV1, plan: &Tb1BootstrapPlan, policy: &Tb1PanelPolicy, profile: Tb1Profile) -> Result<Params, String> {
-    if profile == Tb1Profile::PaidQf1Fast && (plan.rounds != PRIVATE_PAID_FAST_ROUNDS
+    if profile.fast() && (paid_profile(plan) != profile
         || [plan.exchange_blue, plan.complaint_blue, plan.reveal_blue, plan.consistent_blue, plan.ready_blue] != [49, 51, 52, 54, 61]) {
         return Err("fast paid profile requires its fixed short schedule".into());
     }
-    if profile == Tb1Profile::PaidQf1 && plan.rounds == PRIVATE_PAID_FAST_ROUNDS {
+    if profile == Tb1Profile::PaidQf1 && paid_profile(plan).fast() {
         return Err("fast paid plan requires its own private genesis".into());
     }
-    if matches!(profile, Tb1Profile::PublicFinal | Tb1Profile::PaidQf1 | Tb1Profile::PaidQf1Fast) && (plan.isolation == Hash64::default() || policy.seats != 1) {
+    if (profile.fast() || matches!(profile, Tb1Profile::PublicFinal | Tb1Profile::PaidQf1)) && (plan.isolation == Hash64::default() || policy.seats != 1) {
         return Err("public Final requires an isolated TB1 plan and one selected replay seat".into());
     }
     let params = params_for_ids(salt, plan.id(), policy.id(), profile)?;
-    if profile == Tb1Profile::PaidQf1Fast {
+    if profile.fast() {
         for [close, release, deadline] in plan.rounds {
             let stable = close.checked_add(params.pruning_depth()).and_then(|n| n.checked_add(params.finality_depth()));
             if stable.is_none_or(|n| release < n) || release >= deadline {
@@ -278,11 +293,26 @@ mod tests {
         assert!(fast.private_paid_qf1() && fast.private_paid_qf1_fast());
         assert_ne!(paid.genesis.hash, fast.genesis.hash);
         assert_eq!(paid.genesis.utxo_commitment, fast.genesis.utxo_commitment);
-        assert_eq!((fast.pruning_depth(), fast.finality_depth(), fast.heartbeat_work_log2_for_genesis()), (1602, 50, 12));
+        assert_eq!((fast.pruning_depth(), fast.finality_depth(), fast.heartbeat_work_log2_for_genesis()), (1680, 50, 12));
         assert_eq!(fast.private_tb1_bootstrap_plan(), Some(fast_plan.id()));
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &fast.palw_consensus_mode else {
             panic!("short paid genesis requires a V2 bundle");
         };
+        assert_eq!(bundle.court.max_close_bytes(), kaspa_consensus_core::palw_fp_devnet_v3::PRIVATE_PAID_QF1_CLOSE_BYTES);
+        assert_eq!(bundle.court.max_close_chunks(), 52);
+        assert!(bundle.court.max_terminal_macs() >= 4_194_304 && bundle.court.max_operand_count() >= 5);
+        assert!(kaspa_consensus_core::palw_tir_admission_v1::palw_tir_carriable_close_bytes_v1(&bundle.court) >= 1_422_367);
+        let old = Tb1BootstrapPlan { rounds: PRIVATE_PAID_FAST_LEGACY_ROUNDS, ..fast_plan.clone() };
+        let old_params = validate_bootstrap(&salt, &old, &one_seat, paid_profile(&old)).unwrap();
+        assert!(old_params.private_paid_qf1_fast() && !old_params.has_private_paid_qf1_fast_court_genesis());
+        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(old_bundle) = &old_params.palw_consensus_mode else {
+            panic!("original fast genesis requires a V2 bundle");
+        };
+        assert_eq!((old_params.pruning_depth(), old_bundle.state.window_court(), old_bundle.court.max_close_bytes()), (1602, 480, 107_288));
+        assert_ne!(fast.genesis.hash, old_params.genesis.hash);
+        assert_ne!(fast.consensus_params_id(), old_params.consensus_params_id());
+        assert_ne!(fast_plan.id(), old.id());
+        assert!(private_paid_qf1_fast_plan_params(&salt, &old, &one_seat).is_err());
         assert!(fast.palw_rcore_conservative_classes.is_empty());
         assert!(bundle.state.rcore_conservative_classes().is_empty());
         let ordinary_cost = paid.palw_tir_frame_cost_v1.unwrap();
