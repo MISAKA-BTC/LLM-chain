@@ -146,6 +146,8 @@ Step 1の長時間運転で旧RPCの500件上限に達した場合の監視を�
 
 Step 4のP2P保持資料の読取権限試験 `retained_answers_follow_claim_readership_after_resolution` は1件成功、終了0（`retained-readership-retry.log`）。ビルド中の最低実空き14,265,200,640 B、観測最大減少792,477,696 B。T12の保存先直下を確認し、残るrawは `three-peer-court-withdrawals-accepted.raw` 1件、論理70,866,960,384 B、inode割当54,919,987,200 B。新方式の一時画像は0件（`t12-after-checkpoint-recovery-fixture.json`）。この確認でのVM退役は0件。
 
+Step 1の自然成熟の時間枠を、停止直前の最後の容量観測で再評価した。DAA 1,983〜2,132の149 DAAは平均3.494 DAA/分。残り297,916 DAAに同じ速度を当てると59.21実日・842.16台帳日、現行枠で利用できる台帳時間は96.24日。直近の重ならない3区間を合わせると379 DAA / 4,362.8秒で約5.21 DAA/分、新規genesisからPANEL解放まで約40日。開始時から45日で解放に届く目安は4.630 DAA/分で、受賞・決済の所要時間は別途必要。証跡は `work/maturity-storage.json` と `release-budget-at-last-full-sample.json`。3年前からの別genesis・新規署名jobは候補であり、未開始。現行署名の期限DAA 600,048、PANEL解放DAA 300,048、合計blue枠610,000。別genesisへの既存署名・資金入力の流用は行わない。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
