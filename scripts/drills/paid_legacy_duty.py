@@ -178,12 +178,13 @@ def resolve_final_change(paid, clients, config, directory, awarded_claim, index,
     body = json.loads((directory / 'final-block.json').read_bytes())
     require(final['claim'] == packet['result']['claim'] == awarded_claim and final['work'] == packet['result']['work']
             and body['header']['hash'] == final['finalBlock'], 'different Final job or carrying block')
-    selected = clients[0].call('getBlock', dict(hash=final['finalBlock'], includeTransactions=False))['block']
+    selected = block_read(clients[0], final['finalBlock'], transactions=True)
     require(selected['header'] == body['header'] and selected['verboseData']['isChainBlock'] is True,
             'Final carrier is outside the selected history')
     txs = packet['result']['transactions']
     ids = published_ids(txs, body['transactions'])
-    require(len(txs) == 3 and all(ids) and ids == submitted['transactionIds'], 'different signed Final carriers')
+    require(len(txs) == 3 and all(ids) and ids == submitted['transactionIds']
+            and published_ids(txs, selected['transactions']) == ids, 'different signed Final carriers')
     previous = dict(transactionId=hash64(split['id']), index=index)
     matches = [(tx, txid) for tx, txid in zip(txs, ids) if len(tx['inputs']) == 1 and tx['inputs'][0]['previousOutpoint'] == previous]
     require(len(matches) == 1, 'expected one Final carrier for the allocated fee')

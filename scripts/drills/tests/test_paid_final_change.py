@@ -48,6 +48,7 @@ class PaidFinalChange(unittest.TestCase):
             'result.json': dict(finalBlock=self.final, claim=self.claim, work=self.work),
         }
         self.write_records()
+        self.live_block = deepcopy(self.block)
         self.peers = [Mock() for _ in range(3)]
         self.requested_index = 12
         self.utxos = [dict(present=True, amount=9988, scriptVersion=0, scriptHex='aabb',
@@ -65,8 +66,8 @@ class PaidFinalChange(unittest.TestCase):
         if method == 'getBlockDagInfo':
             return dict(sink=self.sinks[i])
         if method == 'getBlock':
-            self.assertEqual((i, params), (0, dict(hash=self.final, includeTransactions=False)))
-            return dict(block=self.block)
+            self.assertEqual((i, params), (0, dict(hash=self.final, includeTransactions=True)))
+            return dict(block=self.live_block)
         self.assertEqual(method, ACCEPTANCE_READS_METHOD)
         point = self.ids[self.requested_index - 11] + ':0'
         self.assertEqual(params, dict(outpoints=[point], reserveBlocks=[]))
@@ -110,13 +111,18 @@ class PaidFinalChange(unittest.TestCase):
         self.write_records()
         with self.assertRaises(ValueError):
             self.resolve({})
+        self.seen[0]['inputs'][0]['signatureScript'] = 'ab'
+        self.write_records()
+        self.live_block['transactions'][2]['inputs'][0]['signatureScript'] = 'de'
+        with self.assertRaises(ValueError):
+            self.resolve({})
 
     def test_reject_inconsistent_tip_or_stale_final(self):
         self.sinks[1] = h(67)
         with self.assertRaises(ValueError):
             self.resolve({})
         self.sinks[1] = self.tip
-        self.block['verboseData']['isChainBlock'] = False
+        self.live_block['verboseData']['isChainBlock'] = False
         with self.assertRaises(ValueError):
             self.resolve({})
 
