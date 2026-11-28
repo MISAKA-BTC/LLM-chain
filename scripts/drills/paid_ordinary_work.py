@@ -30,7 +30,7 @@ class OrdinaryWork:
         self.initial = None
         self.first_claim = None
         self.last_sample = None
-        self.last_claim_phase = None
+        self.claim_phases = {}
         self.producer_checked = False
 
     def record(self, kind, **fields):
@@ -71,8 +71,9 @@ class OrdinaryWork:
                     admitted=bool(admitted))
 
     def claims(self, client):
-        rows = client.call('getPalwClaims', dict(bond=self.seat['bond'], role='executor', includeTerminal=True, limit=64))
+        rows = client.call('getPalwClaims', dict(bond=self.seat['bond'], role='executor', includeTerminal=True, limit=500))
         require(rows['available'] and rows['bondKnown'], 'cannot read ordinary producer claims')
+        require(not rows['truncated'], 'ordinary producer claim list exceeds the RPC limit')
         return {r['claimId']:r for r in rows['claims'] if r['classId'] == CLASS and r['executorBond'] == self.seat['bond']
                 and not r['isFreePrompt']}
 
@@ -83,7 +84,9 @@ class OrdinaryWork:
                 retained = [self.claims(c) for c in clients]
                 require(retained[1:] == retained[:-1], 'retained 8K claims differ across reopened peers')
                 if retained[0]:
-                    self.first_claim = min(retained[0], key=lambda key: (retained[0][key]['acceptedDaa'], key))
+                    ordered = sorted(retained[0], key=lambda key: (retained[0][key]['acceptedDaa'], key))
+                    self.first_claim = ordered[0]
+                    self.claim_phases.update(dict.fromkeys(ordered))
         if not self.producer_checked:
             status = clients[1].call('getPalwNodeStatus')
             self.record('producer', bond=status['producerBond'], classId=status['producerClass'],
@@ -100,25 +103,27 @@ class OrdinaryWork:
         if self.last_sample != sample:
             self.record('productionReadiness', **state)
             self.last_sample = sample
-        if self.first_claim:
-            replies = [c.call('getPalwClaimDetail', {'claimHex': self.first_claim}) for c in clients]
+        for claim in list(self.claim_phases):
+            replies = [c.call('getPalwClaimDetail', {'claimHex': claim}) for c in clients]
             require(all(r['available'] and r['found'] == replies[0]['found'] for r in replies),
                     'ordinary claim availability differs across peers')
             if replies[0]['found']:
                 docs = [json.loads(r['viewJson']) for r in replies]
                 backstop = docs[0]['bindBackstopDaa']
-                require(all(d['tipBlock'] == view['sink'] and d['claim'] == docs[0]['claim']
-                            and d['bindBackstopDaa'] == backstop for d in docs),
-                        'ordinary claim lifecycle differs at the selected parent')
                 row = docs[0]['claim']
+                require(row['claimId'] == claim and all(
+                    d['tipBlock'] == view['sink'] and d['claim'] == row and d['bindBackstopDaa'] == backstop for d in docs),
+                        'ordinary claim lifecycle differs at the selected parent')
                 phase = dict(phase=row['phase'], certification=row['securityCertification'], voidReason=row['voidReason'],
                              reboundDaa=row['reboundDaa'], phaseDeadlineDaa=row['phaseDeadlineDaa'], bindBackstopDaa=backstop)
             else:
                 phase = dict(phase='absent', certification=None, voidReason=None, reboundDaa=None,
                              phaseDeadlineDaa=None, bindBackstopDaa=None)
-            if phase != self.last_claim_phase:
-                self.record('claimStatus', claim=self.first_claim, tip=view['sink'], candidateDaa=state['daa'], **phase)
-                self.last_claim_phase = phase
+            if phase != self.claim_phases[claim]:
+                self.record('claimStatus', claim=claim, tip=view['sink'], candidateDaa=state['daa'], **phase)
+                self.claim_phases[claim] = phase
+            if not replies[0]['found']:
+                del self.claim_phases[claim]
         if not self.first_claim:
             height = block_read(clients[0], view['sink'])['header']['blueScore']
             require(height - self.initial <= self.preparation,
@@ -163,6 +168,7 @@ class OrdinaryWork:
         r = claims[0][ids[0]]
         self.record('selectedClaim', tip=accepted['sink'], claim=r['claimId'], block=r['acceptedBlock'],
                     classId=CLASS, phase=r['phase'], execStage=r['execStage'], daa=r['acceptedDaa'], workLeaves=r['workLeaves'])
+        self.claim_phases.setdefault(r['claimId'], None)
         if not self.first_claim:
             self.first_claim = r['claimId']
         return accepted

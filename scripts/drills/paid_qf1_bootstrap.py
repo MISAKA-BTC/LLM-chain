@@ -104,6 +104,9 @@ class PaidBootstrap:
                       nodes=cut['nodes'], producerManagedAllocatedBytes=cut['nodes'][0]['managedAllocatedBytes'],
                       safeFrontierDaa=settlement['safeFrontierDaa'], stop=ready['stop'], pruningPoint=ready['finalized']['pruningPoint'],
                       blockingBlock=blocking.get('block'), waits=[wait['kind'] for wait in blocking.get('waits', [])])
+        # The native report includes at most two effects, each with bounded claim
+        # and session lists. Preserve its typed waits and evidence at this tip.
+        report['nativeReadiness'] = ready
         now = monotonic()
         if self.maturity_baseline is None:
             self.maturity_baseline = (header['daaScore'], now)

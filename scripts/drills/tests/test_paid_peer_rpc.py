@@ -63,13 +63,19 @@ class PaidPeerRpcTests(unittest.TestCase):
             for daa, sizes in enumerate(([2, 3, 4], [1, 6, 5], [8, 1, 1]), start=1):
                 tip = str(daa)
                 cut = dict(volumeFreeBytes=500, nodes=[dict(managedAllocatedBytes=n) for n in sizes])
-                ready = dict(generation=tip, stop='waiting', finalized=dict(pruningPoint='genesis'))
+                ready = dict(generation=tip, sinkDaa=daa, stop='insufficientWork',
+                             blocking=dict(block='first', blue=1, daa=0, evidence=dict(maturedFacts=0),
+                                           waits=[dict(kind='insufficientWork', have='0', need='1')]),
+                             finalized=dict(pruningPoint='genesis', pruningBlue=0, wait=dict(kind='noSafePrefix')))
                 with patch('paid_live_launch.storage_cut', return_value=cut), patch(
                     'paid_qf1_bootstrap.settlement_at_acceptance', return_value=dict(nativeReadiness=ready, safeFrontierDaa=0)
                 ):
                     self.assertTrue(PaidBootstrap.sample_storage(paid, [Mock()] * 3, tip, dict(blueScore=daa, daaScore=daa, timestamp=daa*1000)))
             report = json.loads((paid.work / 'maturity-storage.json').read_text())
             self.assertEqual(report['daa'], 3)
+            self.assertEqual(report['nativeReadiness'], ready)
+            self.assertEqual(report['blockingBlock'], 'first')
+            self.assertEqual(report['waits'], ['insufficientWork'])
             self.assertEqual(report['peakSampledManagedAllocation'],
                              dict(tip='2', daa=2, totalBytes=12, peerBytes=[1, 6, 5]))
 
