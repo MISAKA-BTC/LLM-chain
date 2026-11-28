@@ -581,10 +581,34 @@ fn capture_unlink_allocation(meta: &std::fs::Metadata, _previous: Option<&Retain
     unlink_allocation(meta)
 }
 
+#[derive(Default)]
+struct ReclaimInventory {
+    pending_groups: usize,
+    pending_bytes: u64,
+    free_prompt_removed: usize,
+}
+
+impl ReclaimInventory {
+    fn pending(&mut self, row: &RetainedClaimV1) {
+        self.pending_groups += 1;
+        self.pending_bytes = self.pending_bytes.saturating_add(row.bytes);
+    }
+}
+
+#[cfg(test)]
 fn prune_retained_claims_v1(
     claims: &[RetainedClaimV1],
     doomed: Vec<usize>,
     material_owed: impl Fn(&RetainedClaimV1) -> Result<bool, String>,
+) -> (usize, u64) {
+    prune_with_inventory(claims, doomed, material_owed, &mut ReclaimInventory::default())
+}
+
+fn prune_with_inventory(
+    claims: &[RetainedClaimV1],
+    doomed: Vec<usize>,
+    material_owed: impl Fn(&RetainedClaimV1) -> Result<bool, String>,
+    inventory: &mut ReclaimInventory,
 ) -> (usize, u64) {
     let mut removed = 0usize;
     let mut bytes = 0u64;
@@ -593,8 +617,16 @@ fn prune_retained_claims_v1(
         let c = &claims[i];
         // Keep registration serialized with the final check and unlink.
         let active = ACTIVE_ATTEMPT_PUBLICATIONS.lock().unwrap();
-        if active.contains_key(&c.claim) || !matches!(material_owed(c), Ok(false)) {
+        if active.contains_key(&c.claim) {
             continue;
+        }
+        match material_owed(c) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(_) => {
+                inventory.pending(c);
+                continue;
+            }
         }
         // A publication can replace a file and release its guard between the
         // scan and this lock. Discard the old plan for the whole capture.
@@ -603,10 +635,14 @@ fn prune_retained_claims_v1(
             match std::fs::symlink_metadata(&file.path) {
                 Ok(meta) if file.matches(&meta) => unchanged.push((file, meta)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                _ => continue 'claims,
+                _ => {
+                    inventory.pending(c);
+                    continue 'claims;
+                }
             }
         }
         let mut removed_file = false;
+        let mut failed = false;
         let mut previous = None;
         for (file, meta) in unchanged.drain(..) {
             match std::fs::remove_file(&file.path) {
@@ -625,8 +661,16 @@ fn prune_retained_claims_v1(
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => trace!("[{PALW_RETENTION}] cannot prune {}: {e}", file.path.display()),
+                Err(e) => {
+                    failed = true;
+                    trace!("[{PALW_RETENTION}] cannot prune {}: {e}", file.path.display());
+                }
             }
+        }
+        if failed {
+            inventory.pending(c);
+        } else if removed_file && c.kind == RetainedKindV1::FreePrompt {
+            inventory.free_prompt_removed += 1;
         }
         removed += usize::from(removed_file);
     }
@@ -790,9 +834,9 @@ impl PalwRetentionJanitor {
                 (free, if total == 0 { 0 } else { retention_reserve_bytes_v1(total) })
             }
         };
-        let (removed, allocated, budget_shortfall) = self.pass_with(free, reserve);
+        let (removed, allocated, budget_shortfall, free_prompts) = self.pass_with(free, reserve);
         if removed == 0 { return (removed, allocated, budget_shortfall); }
-        let free_after = self.report_reclaim(removed, allocated, volume_before.map(|(free, _)| free));
+        let free_after = self.report_reclaim(removed, allocated, free_prompts, volume_before.map(|(free, _)| free));
         // Shared extents or concurrent writers can absorb most of an unlink.
         // The physical floor is met only by observed free space on this volume.
         let short = if budget.is_none() {
@@ -811,8 +855,8 @@ impl PalwRetentionJanitor {
         let need = crate::storage_capacity::reclaim_need(mode);
         // `free = need, reserve = 2·need` asks the space rule for exactly `need` bytes (0: time rule only).
         let before = volume_space_v1(&self.dir).map(|(free, _)| free);
-        let (removed, bytes, short) = self.pass_with(need, need.saturating_mul(2));
-        if removed > 0 { self.report_reclaim(removed, bytes, before); }
+        let (removed, bytes, short, free_prompts) = self.pass_with(need, need.saturating_mul(2));
+        if removed > 0 { self.report_reclaim(removed, bytes, free_prompts, before); }
         if short > 0 {
             warn!(
                 "[{PALW_RETENTION}] the storage budget asked for {need} bytes; {short} bytes of requested allocation remain after pruning eligible files"
@@ -821,30 +865,27 @@ impl PalwRetentionJanitor {
         bytes
     }
 
-    fn report_reclaim(&self, removed: usize, allocated: u64, before: Option<u64>) -> Option<u64> {
+    fn report_reclaim(&self, removed: usize, allocated: u64, free_prompts: usize, before: Option<u64>) -> Option<u64> {
         let after = volume_space_v1(&self.dir).map(|(free, _)| free);
         if let (Some(before), Some(after)) = (before, after) {
             let daa = self.consensus_manager.consensus().unguarded_session().get_virtual_daa_score();
-            info!("[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume_free_before={before} volume_free_after={after} virtual_daa={daa}");
+            info!("[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume_free_before={before} volume_free_after={after} virtual_daa={daa} free_prompt_removed={free_prompts}");
         } else {
             warn!("[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume measurement unavailable");
         }
         after
     }
 
-    fn pass_with(&self, free: u64, reserve: u64) -> (usize, u64, u64) {
+    fn pass_with(&self, free: u64, reserve: u64) -> (usize, u64, u64, usize) {
         let now = std::time::SystemTime::now();
         let (claims, abandoned) = match scan_retention_v1(&self.dir, now) {
             Ok(scan) => scan,
             Err(error) => {
                 warn!("[{PALW_RETENTION}] retaining files after incomplete directory scan: {error}");
-                return (0, 0, reserve.saturating_sub(free));
+                return (0, 0, reserve.saturating_sub(free), 0);
             }
         };
         let removed_abandoned = abandoned.iter().filter(|(claim, file)| file.unlink_if_current(*claim)).count();
-        if claims.is_empty() {
-            return (removed_abandoned, 0, reserve.saturating_sub(free));
-        }
         let session = self.consensus_manager.consensus().unguarded_session();
         let now_daa = session.get_virtual_daa_score();
         let rcore = self.rcore_plus.is_some_and(|fence| fence.is_active(now_daa));
@@ -860,16 +901,27 @@ impl PalwRetentionJanitor {
                 phase: state.phase,
             })
         };
+        let unreadable = std::cell::RefCell::new(ReclaimInventory::default());
         let owed = |row: &RetainedClaimV1| {
             if ACTIVE_ATTEMPT_PUBLICATIONS.lock().unwrap().contains_key(&row.claim)
                 || (free < reserve && attempt_pressure_grace_v1(row, now, self.attempt_horizon))
             {
                 return Ok(true);
             }
-            session.with_consensus_api_v1(|consensus| consensus.palw_material_gc_pinned_v1(row.claim))
+            let result = session.with_consensus_api_v1(|consensus| consensus.palw_material_gc_pinned_v1(row.claim));
+            if result.is_err() {
+                unreadable.borrow_mut().pending(row);
+            }
+            result
         };
         let (doomed, _) = plan_retention_for_horizons(&claims, chain, owed, self.attempt_horizon, self.free_prompt_horizon, free, reserve);
-        let (removed, bytes) = prune_retained_claims_v1(&claims, doomed, |row| {
+        let mut inventory = unreadable.into_inner();
+        for row in &claims {
+            if row.age.is_none() {
+                inventory.pending(row);
+            }
+        }
+        let (removed, bytes) = prune_with_inventory(&claims, doomed, |row| {
             if free < reserve && attempt_pressure_grace_v1(row, std::time::SystemTime::now(), self.attempt_horizon) {
                 return Ok(true);
             }
@@ -879,17 +931,22 @@ impl PalwRetentionJanitor {
                 .consensus()
                 .unguarded_session()
                 .with_consensus_api_v1(|consensus| consensus.palw_material_gc_recheck_v1(row.claim))
-        });
-        (removed + removed_abandoned, bytes, reserve.saturating_sub(free.saturating_add(bytes)))
+        }, &mut inventory);
+        if self.free_prompt_horizon != crate::palw_producer::PALW_RETENTION_HORIZON {
+            info!("[{PALW_RETENTION}] GC inventory virtual_daa={now_daa} pending_groups={} pending_bytes={} free_prompt_removed={}",
+                  inventory.pending_groups, inventory.pending_bytes, inventory.free_prompt_removed);
+        }
+        (removed + removed_abandoned, bytes, reserve.saturating_sub(free.saturating_add(bytes)), inventory.free_prompt_removed)
     }
 
     async fn worker(self: &Arc<Self>) {
         info!(
-            "[{PALW_RETENTION}] pruning {} every {} s: attempt captures after {} min, free-prompt captures after 48 h once \
+            "[{PALW_RETENTION}] pruning {} every {} s: attempt captures after {} min, free-prompt captures after {} s once \
              the chain is done with them, and oldest re-makeable captures first while the volume has under max(8 GiB, 5 %) free",
             self.dir.display(),
             PALW_RETENTION_PERIOD.as_secs(),
-            self.attempt_horizon.as_secs() / 60
+            self.attempt_horizon.as_secs() / 60,
+            self.free_prompt_horizon.as_secs()
         );
         loop {
             let (_, _, short) = self.pass();
@@ -994,13 +1051,17 @@ mod tests {
 
         let (doomed, short) = plan(unowed);
         assert_eq!((doomed.as_slice(), short), (&[0, 1, 2][..], 10));
-        assert_eq!(prune_retained_claims_v1(&claims, doomed, |_| Err("selected branch changed".into())), (0, 0));
+        let mut inventory = ReclaimInventory::default();
+        assert_eq!(prune_with_inventory(&claims, doomed, unavailable, &mut inventory), (0, 0));
+        assert_eq!((inventory.pending_groups, inventory.pending_bytes, inventory.free_prompt_removed), (3, 90, 0));
         assert!(claims.iter().all(|claim| claim.files[0].path.is_file()));
 
         let (doomed, _) = plan(unowed);
         let newly_owed = |row: &RetainedClaimV1| Ok(row.claim == claims[0].claim);
         let allocated = claims.each_ref().map(|claim| kaspa_utils::storage_budget::disk_usage(&claim.files[0].path));
-        assert_eq!(prune_retained_claims_v1(&claims, doomed, newly_owed), (2, allocated[1] + allocated[2]));
+        let mut inventory = ReclaimInventory::default();
+        assert_eq!(prune_with_inventory(&claims, doomed, newly_owed, &mut inventory), (2, allocated[1] + allocated[2]));
+        assert_eq!((inventory.pending_groups, inventory.pending_bytes, inventory.free_prompt_removed), (0, 0, 1));
         assert!(claims[0].files[0].path.is_file());
         assert_eq!(prune_retained_claims_v1(&claims, vec![0], unowed), (1, allocated[0]));
         assert!(claims.iter().all(|claim| !claim.files[0].path.exists()));
