@@ -24,6 +24,27 @@ def check_paid_award_link(final, packet, observation):
             'funded award reference differs from the Final close, slot, blocks or allocation')
 
 
+def check_paid_consumer_cuts(final, replay_before, certificates, pending, after):
+    for evidence, state in ((pending, replay_before), (after, final['state'])):
+        opening, row = evidence['opening'], evidence['consumers']
+        require(evidence['selectedChild'] == opening['sink'] and opening['execClose'] == final['close']
+                and row['point'] == opening['point'] == opening['carriage']['parent'] == state['point']
+                and opening['carriage']['root'] == state['stateRoot'] and opening['carriage']['sha256'] == state['carriageSha256']
+                and row['claim'] == final['claim'] and row['work'] == final['work'],
+                'consumer observation differs from the paid job or selected state')
+    require(after['selectedChild'] == final['selectedChild'] and after['opening'] == certificates
+            and pending['selectedChild'] != after['selectedChild'] and replay_before['daa'] < final['state']['daa'],
+            'pending and Final consumer observations do not cover the ordered paid cuts')
+    before = pending['consumers']
+    flags = ('gateCertified', 'certifiedPayment', 'roundFinal', 'execCredited', 'workPaid', 'execSettled',
+             'fundingTemplate', 'marketAward', 'replayVerified')
+    require(all(before[k] is False for k in flags) and before['workOwner'] is None and before['attemptOwner'] is None,
+            'a paid consumer advanced before Replay')
+    end = after['consumers']
+    require(end['replayVerified'] is True and end['workOwner'] == end['attemptOwner'] == final['claim'],
+            'Final consumer rights differ from the paid claim')
+
+
 def collect(args):
     digests = {}
 
@@ -42,6 +63,9 @@ def collect(args):
     certificates = read(args.trial / 'certificates.json')
     require(certificates['execClose'] == final['close'] and certificates['sink'] == final['selectedChild']
             and certificates['certificates']['execCertificate'] == packet['certificate'], 'TB1 certificate pair differs from Final')
+    pending_consumers = read(args.trial / 'pending-consumers.json')
+    final_consumers = read(args.trial / 'final-consumers.json')
+    check_paid_consumer_cuts(final, read(args.trial / 'replay-before.json'), certificates, pending_consumers, final_consumers)
     relay = read(args.relay)
     observation = read(args.settlement)
     ledger = read(args.stopped)
@@ -149,7 +173,9 @@ def collect(args):
     require(len({tip, hash64(rollback['tip']), hash64(reapplied['tip'])}) == 3,
             'rollback and reapply did not record distinct selected tips')
     require(market['binarySha256'] == restored['binarySha256'], 'storage results use different fixture binaries')
-    return dict(profile=handoff['profile'], **identity, consensusParamsId=award['consensusParamsId'],
+    return dict(profile=handoff['profile'], **identity,
+                pendingConsumerCut=pending_consumers['selectedChild'], finalConsumerCut=final_consumers['selectedChild'],
+                consensusParamsId=award['consensusParamsId'],
                 awardBlock=relay['awardBlock'], source=relay['source'], selectedTip=tip, appliedStateRoot=hash64(handoff['stateRoot']),
                 utxoRows=ledger['utxoRows'], multiset=ledger['multiset'], settlement=observation['settlement'],
                 physicalReclaim=physical, paidRetentionGc=paid_gc, marketFixtureReclaim=market['phases']['gc'],

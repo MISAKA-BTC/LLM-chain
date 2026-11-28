@@ -2,9 +2,10 @@ from copy import deepcopy
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collect_paid_launch_evidence import check_paid_award_link
+from collect_paid_launch_evidence import check_paid_award_link, check_paid_consumer_cuts
 
 
 class PaidAwardEvidenceTests(unittest.TestCase):
@@ -35,6 +36,44 @@ class PaidAwardEvidenceTests(unittest.TestCase):
                 observation['funding'][field] = wrong
                 with self.assertRaisesRegex(ValueError, 'funded award reference'):
                     check_paid_award_link(self.final, self.packet, observation)
+
+
+class PaidConsumerCutTests(unittest.TestCase):
+    def setUp(self):
+        self.final = dict(claim='claim', work='work', close='close', selectedChild='final-child',
+                          state=dict(point='final-parent', daa=130, stateRoot='final-root', carriageSha256='final-sha'))
+        self.replay = dict(point='pending-parent', daa=120, stateRoot='pending-root', carriageSha256='pending-sha')
+
+        def cut(stage):
+            point, child, root = stage + '-parent', stage + '-child', stage + '-root'
+            opening = dict(point=point, sink=child, committedRoot=stage + '-commitment', carriage=dict(parent=point, root=root, sha256=stage + '-sha'), execClose='close')
+            row = dict(point=point, claim='claim', work='work', replayVerified=False, workOwner=None, attemptOwner=None)
+            return dict(selectedChild=child, opening=opening, consumers=row)
+
+        self.before, self.after = cut('pending'), cut('final')
+        self.before['consumers'].update(dict.fromkeys(('gateCertified', 'certifiedPayment', 'roundFinal', 'execCredited',
+                                                       'workPaid', 'execSettled', 'fundingTemplate', 'marketAward'), False))
+        self.after['consumers'].update(replayVerified=True, workOwner='claim', attemptOwner='claim')
+        self.certificates = deepcopy(self.after['opening'])
+
+    def check(self):
+        check_paid_consumer_cuts(self.final, self.replay, self.certificates, self.before, self.after)
+
+    def test_same_work_was_unused_then_owned(self):
+        self.check()
+
+    def test_rejects_early_payment_and_rights(self):
+        for key, value in [('workPaid', True), ('marketAward', True), ('attemptOwner', 'claim')]:
+            with self.subTest(key=key):
+                with patch.dict(self.before['consumers'], {key: value}), self.assertRaisesRegex(ValueError, 'before Replay'):
+                    self.check()
+
+    def test_rejects_unrelated_work_parent_and_owner(self):
+        for target, key in [(self.before['consumers'], 'work'), (self.before['opening']['carriage'], 'parent'),
+                            (self.before['opening']['carriage'], 'sha256'), (self.after['consumers'], 'attemptOwner'), (self.certificates, 'committedRoot')]:
+            with self.subTest(key=key):
+                with patch.dict(target, {key: 'other'}), self.assertRaises(ValueError):
+                    self.check()
 
 
 class LateOpeningTests(unittest.TestCase):
