@@ -786,6 +786,8 @@ RUST_MIN_STACK=67108864 RAYON_NUM_THREADS=3 cargo test --offline --locked -p kas
 
 生成側の入口は `DerivedExecInput::produce_retained_worker_original`。親は署名済み EXEC から導出した入力を渡し、worker は `--worker-retained-original` で封印後の保存世代名と Original を返す。親はその世代を開き直し、四 Root、Init の context・descriptor・生成上限、入力トークン全件、Readout の先頭 opening、Stop と End を検査する。署名済み target に対する判定と native の受付期限を確認した後で、呼び出し元が署名に使える Original と資料の保存先を返す。
 
+QF1 8B の三ピア試験を別の EXEC と PANEL 抽選で再走した。111 入力・3 判断、1,967,418 件の TRACE について、外部 Miner の保存世代と三ピアの Stop・End 開示を受付前に照合した。選出された 2 ピアそれぞれの外部 worker と CPU が同じ署名対象を返し、両応答を DAA 27 に受理した（抽選の公開は DAA 26、期限は DAA 60）。私設・無報酬・異議なしの試験で、全体の実行時間は 5,017.09 秒。再検査は圧縮ログを展開し、`check_real_lifecycle.py LOG class-check.json --undisputed --unverified-expiry --external-workers producer-and-panel` を使用する。検査器は各 worker のピア・actor・Original をそのピアが受け持った duty と対応付ける。[照合結果](../../../evidence/palw/pgm1-qf1-runtime/native-worker-repeat.json)・[元ログ](../../../evidence/palw/pgm1-qf1-runtime/native-worker-repeat.txt.zst)
+
 短い実モデル試験 `supervised_worker_replays_reference_original` では QF1 8B を生成用と再実行用の二つのプロセスで動かし、双方の Original が参照値と一致した。保存した Init に異なる context、descriptor、生成上限を渡した場合はいずれも拒否された。三ピア試験では `MISAKA_PRIVATE_QF1_PRODUCER_RETAIN_BYTES` に保存世代のバイト予算を指定し、実 QF1 8B の生成側と選出 Panel 二席の双方を外部 worker で実走した。生成側が保存した Stop 1,494 バイト・End 3,069 バイトを三ピアで元 Original の受付前に確認し、DAA 27 で承認応答が受理された。原期限は DAA 60。期限後の履歴再構成も三ピアで一致した。[照合記録](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json)・[隔離試験ログ](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.txt.zst)
 
 **第 4 段階の性能試験**　`compare_first_and_warm_qf1_jobs` は、起動後に実 QF1 8B を一度開き、同じ入力・生成上限・target で二つのジョブを順番に実行する。2 回目は認証済みの重みを再利用し、KV と TRACE は新しいジョブとして計算する。各回で参照 fixture の全出力、Stop、Readout、四 Root、件数、Ticket を照合してから時間を出力する。OS のページキャッシュは制御していない。

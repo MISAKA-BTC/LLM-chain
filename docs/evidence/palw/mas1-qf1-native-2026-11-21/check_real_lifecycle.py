@@ -351,6 +351,36 @@ def check_certified_history(log, artifact):
                 certified_daa=int(daa), deadline=int(deadline), blocking=ready["blocking"], finalized=ready["finalized"])
 
 
+def check_external_workers(log, result, require_producer):
+    """Bind each external replay comparison to its own native peer and accepted duty."""
+    panel = result["panel"]
+    original = panel["original"]
+    actor = r"([0-9a-f]{128})"
+    duties = re.findall(r"^TB1 replay duty pid=(\d+) actor=" + actor + r" replayed=true selected=\[[^\]]+\] original="
+                        + original + " replies=" + panel["accepted_replies"] + "$", log, re.MULTILINE)
+    workers = re.findall(r"^QF1 supervised worker pid=(\d+) actor=" + actor + r" original=" + original
+                         + " message matched$", log, re.MULTILINE)
+    if (len(workers) != 2 or len(workers) != log.count("QF1 supervised worker ")
+            or sorted(workers) != sorted(duties) or {a for _, a in workers} != set(panel["selected"])):
+        raise ValueError("external Panel worker differs from its accepted native duty")
+    result["selected_workers"] = [{"pid": int(pid), "actor": key} for pid, key in workers]
+    if require_producer:
+        before = log[:log.index("QF1 receipt pid=")]
+        producer = result["one_pass_producer"]
+        if (log.count("QF1 supervised producer ") != 1
+                or not re.search(rf"^QF1 supervised producer pid={producer} original={original} archive matched$", before, re.MULTILINE)):
+            raise ValueError("external producer archive differs from the one-pass Original")
+        lengths = {}
+        for kind in ("Stop", "End"):
+            prefix = f"QF1 retained {kind} "
+            rows = re.findall("^" + prefix + r"pid=(\d+) original=" + original + r" bytes=([1-9][0-9]*)$", before, re.MULTILINE)
+            if (len(rows) != log.count(prefix) or sorted(int(pid) for pid, _ in rows) != panel["pids"]
+                    or len({size for _, size in rows}) != 1):
+                raise ValueError(f"external producer {kind} disclosure differs before receipt")
+            lengths[kind] = int(rows[0][1])
+        result.update(producer_pid=producer, retained_disclosures_bytes=lengths)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log",type=Path)
@@ -371,7 +401,13 @@ if __name__ == "__main__":
     parser.add_argument("--one-pass-original", action="store_true", help="require the producer to discover length and open Init in its one-pass Original before receipt")
     parser.add_argument("--retained-end", action="store_true", help="verify the retained final chunk, End and direct Court")
     parser.add_argument("--inconsistent-readout", action="store_true", help="require a signed contradictory Readout root, withheld replies and a direct End refutation")
+    parser.add_argument("--external-workers", choices=("panel", "producer-and-panel"),
+                        help="require external worker comparisons for the selected duties of an undisputed run")
     args=parser.parse_args()
+    if args.external_workers and not args.undisputed:
+        parser.error("--external-workers requires --undisputed")
+    if args.external_workers == "producer-and-panel":
+        args.one_pass_original = True
     if args.unverified_expiry and not (args.missing_material or args.undisputed):
         parser.error("--unverified-expiry requires --missing-material or --undisputed")
     if args.inconsistent_readout and not (args.retained_stop and args.retained_end):
@@ -407,6 +443,8 @@ if __name__ == "__main__":
                 or matches[0].end() >= log.index("QF1 receipt pid=")):
             raise ValueError("single-pass producer or signed Original mismatch")
         result["one_pass_producer"] = int(producer)
+    if args.external_workers:
+        check_external_workers(log, result, args.external_workers == "producer-and-panel")
     if args.unverified_expiry and args.undisputed:
         panel = result["panel"]
         peers, (boundary, pending) = shared_rows(
