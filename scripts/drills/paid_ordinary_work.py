@@ -120,7 +120,16 @@ class OrdinaryWork:
                 phase = dict(phase='absent', certification=None, voidReason=None, reboundDaa=None,
                              phaseDeadlineDaa=None, bindBackstopDaa=None)
             if phase != self.claim_phases[claim]:
-                self.record('claimStatus', claim=claim, tip=view['sink'], candidateDaa=state['daa'], **phase)
+                evidence = {}
+                if phase['phase'] == 'final':
+                    lifecycles = [native_view(c, 'claim-lifecycle', claim) for c in clients]
+                    lifecycle = lifecycles[0]
+                    require(lifecycles[1:] == lifecycles[:-1] and lifecycle['tipBlock'] == view['sink']
+                            and lifecycle['route'] == 'chain' and lifecycle['claimId'] == claim
+                            and lifecycle['phase'] == 'final' and lifecycle['certificationCode'] == phase['certification'],
+                            'ordinary Final certification differs at the selected parent')
+                    evidence['gateC'] = lifecycle['certification']
+                self.record('claimStatus', claim=claim, tip=view['sink'], candidateDaa=state['daa'], **phase, **evidence)
                 self.claim_phases[claim] = phase
             if not replies[0]['found']:
                 del self.claim_phases[claim]
