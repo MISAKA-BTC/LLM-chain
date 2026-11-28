@@ -99,6 +99,55 @@ class VerifyStoppedTrialTests(unittest.TestCase):
         self.assertIn('volume held', verify.read(run / 'result.json')['error'])
         self.assertEqual((code, self.calls), (1, []))
 
+    def canonical(self):
+        tip = 'c' * 128
+        stopped = self.trial / 'stopped.json'
+        record = verify.read(stopped)
+        record.update(selectedTip=tip)
+        record['handoff']['tip'] = tip
+        stopped.write_text(json.dumps(record))
+        self.args.source = self.trial
+        (self.trial / 'settlement.json').write_text(json.dumps(dict(selectedTip=tip)))
+        paths = []
+        rows = []
+        for role, original in zip(('held', 'earlier'), self.args.paid_materials):
+            slot = self.config.parent / 'paid-freeprompt' / role
+            slot.mkdir(parents=True)
+            (slot / 'claim').write_text(original.stem)
+            path = slot / original.name
+            path.write_bytes(original.read_bytes())
+            rows.append(dict(path=str(path), claim=original.stem, originalMtimeNs=path.stat().st_mtime_ns))
+            paths.append(path)
+        manifest = self.trial / 'freeprompt-originals.json'
+        manifest.write_text(json.dumps(dict(tip=tip, materials=rows)))
+        return paths, manifest
+
+    def test_manifest_default_and_matching_explicit_pair(self):
+        paths, manifest = self.canonical()
+        for explicit in (None, paths):
+            self.args.paid_materials = explicit
+            run, code = self.run_trial()
+            self.assertEqual(code, 0)
+            self.assertEqual(self.calls[-2][1][9:11], paths)
+            self.assertEqual(verify.read(run / 'inputs.json')['freePromptOriginalsSha256'], verify.sha256_file(manifest))
+
+    def test_manifest_rejects_other_explicit_files_even_with_identical_bytes(self):
+        self.canonical()
+        run, code = self.run_trial()
+        self.assertEqual((code, self.calls), (1, []))
+        self.assertIn('differ from the trial manifest', verify.read(run / 'result.json')['error'])
+
+    def test_wrong_manifest_tip_order_or_age_never_starts_fixture(self):
+        _, manifest = self.canonical()
+        self.args.paid_materials = None
+        original = verify.read(manifest)
+        for cut in (dict(original, tip='d' * 128), dict(original, materials=original['materials'][::-1]),
+                    dict(original, materials=[dict(original['materials'][0], originalMtimeNs=0), original['materials'][1]])):
+            manifest.write_text(json.dumps(cut))
+            run, code = self.run_trial()
+            self.assertEqual((code, self.calls), (1, []))
+            self.assertEqual(verify.read(run / 'result.json')['stage'], 'inputs')
+
     def test_never_writes_inside_archive(self):
         self.args.scratch = self.archive
         with self.assertRaisesRegex(ValueError, 'outside'):

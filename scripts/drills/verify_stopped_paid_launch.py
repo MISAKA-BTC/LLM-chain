@@ -2,11 +2,13 @@
 
 Pass WORK, WORK/result.json, WORK/paid-final or its stopped.json, the market fixture
 libtest binary, and an existing scratch directory on the stopped archive's volume.
-Supply the authentic held and expired FPC1 material paths, in that order. Each run
+The trial supplies its canonical held and earlier FPC1 originals. Older trials can
+use --paid-materials HELD_FPC1 EXPIRED_FPC1. Each run
 writes a new paid-launch-verification-* directory under scratch. After a collection
 failure, --reuse-measurement PREVIOUS_RUN reuses its successful measured inputs.
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -16,6 +18,7 @@ import tempfile
 from measure_pruned_market_fixture import paid_capture_paths
 from paid_moe3_source import publish
 from palw_devnet_volume import volume_writer
+from protected_claim_observation import hash64
 from rfc12_acceptance_observe import sha256_file
 
 
@@ -47,6 +50,42 @@ def trial_inputs(path, scratch):
     return trial, stopped
 
 
+def trial_materials(trial, stopped, settlement, explicit, growth):
+    manifest = trial / 'freeprompt-originals.json'
+    if manifest.is_symlink():
+        raise ValueError('canonical originals manifest must belong to the paid trial')
+    if not manifest.exists():
+        if explicit is None:
+            raise ValueError('trial lacks freeprompt-originals.json; supply its held and expired --paid-materials')
+        return paid_capture_paths(explicit, growth), None
+    raw = manifest.read_bytes()
+    cut = json.loads(raw)
+    record = read(stopped)
+    handoff = record['handoff']
+    if not hash64(cut['tip']) == handoff['tip'] == record['selectedTip'] == read(settlement)['selectedTip']:
+        raise ValueError('canonical originals do not belong to the stopped settlement tip')
+    root = (trial / handoff['tb1Directory']).resolve(strict=True).parent / 'paid-freeprompt'
+    rows = cut['materials']
+    if not isinstance(rows, list) or len(rows) != 2:
+        raise ValueError('expected the held and earlier canonical original slots')
+    paths = []
+    for role, row in zip(('held', 'earlier'), rows):
+        claim = hash64(row['claim'])
+        slot = root / role
+        path = Path(row['path'])
+        if path != slot / (claim + '.material') or (slot / 'claim').read_text() != claim:
+            raise ValueError(f'canonical {role} original differs from the stopped ledger slot')
+        if type(row['originalMtimeNs']) is not int or path.stat().st_mtime_ns != row['originalMtimeNs']:
+            raise ValueError(f'canonical {role} original modification time changed')
+        paths.append(path)
+    paths = paid_capture_paths(paths, growth)
+    if explicit is not None:
+        supplied = paid_capture_paths(explicit, growth)
+        if any(a.name != b.name or not a.samefile(b) for a, b in zip(supplied, paths)):
+            raise ValueError('explicit originals differ from the trial manifest')
+    return paths, hashlib.sha256(raw).hexdigest()
+
+
 def invoke(run, stage, script, *args):
     command = [sys.executable, str(Path(__file__).resolve().with_name(script)), *map(str, args)]
     with (run / (stage + '.log')).open('xb') as log:
@@ -67,15 +106,17 @@ def verify(args):
         with volume_writer(scratch, 0):
             pass
         binary = args.binary.resolve(strict=True)
-        held, expired = paid_capture_paths(args.paid_materials, args.growth_bytes)
         relay, settlement = trial / 'relay.json', trial / 'settlement.json'
         for path in (relay, settlement):
             if not path.is_file():
                 raise FileNotFoundError(path)
+        (held, expired), manifest_digest = trial_materials(trial, stopped, settlement, args.paid_materials, args.growth_bytes)
         # Include mtimes because actual material ages determine retention eligibility.
         inputs = dict(trial=str(trial), stoppedSha256=sha256_file(stopped), binarySha256=sha256_file(binary),
                       materials=[dict(path=str(p), sha256=sha256_file(p), mtimeNs=p.stat().st_mtime_ns) for p in (held, expired)],
                       growthBytes=args.growth_bytes, timeoutSeconds=args.timeout_seconds)
+        if manifest_digest is not None:
+            inputs['freePromptOriginalsSha256'] = manifest_digest
         publish(run / 'inputs.json', inputs)
         stage = 'measure'
         restore = run / 'restore.json'
@@ -116,7 +157,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ('source', 'binary', 'scratch'):
         parser.add_argument(name, type=Path)
-    parser.add_argument('--paid-materials', type=Path, nargs=2, required=True, metavar=('HELD_FPC1', 'EXPIRED_FPC1'))
+    parser.add_argument('--paid-materials', type=Path, nargs=2, metavar=('HELD_FPC1', 'EXPIRED_FPC1'))
     parser.add_argument('--growth-bytes', type=int, default=256 << 20)
     parser.add_argument('--timeout-seconds', type=int)
     parser.add_argument('--reuse-measurement', type=Path, metavar='PREVIOUS_RUN')
