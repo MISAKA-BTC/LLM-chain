@@ -1371,13 +1371,37 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             directory = work / f"candidate-{pool}-pool"
             directory.mkdir()
             cmd += [f"--{pool}-pool-directory", directory, f"--{pool}-pool-bytes", str(capacity)]
+        bundle = work / "candidate-review"
         court_directory = work / "candidate-court"
-        cmd += ["--court-directory", str(court_directory)]
+        if model.name == "mixtral":
+            cmd += ["--review-directory", str(bundle)]
+            court_directory = bundle / "court"
+        else:
+            cmd += ["--court-directory", str(court_directory)]
         trial = json.loads(subprocess.check_output(cmd, env=dict(os.environ, RAYON_NUM_THREADS="2"), stderr=subprocess.PIPE))
         assert all(u["logical_bytes"] == u["retained_charge_bytes"] for u in trial["published_storage"].values())
         sample = trial["sampled_readout"]
         assert (sample["record"], sample["decision"], sample["wrong_ticket_exit"], sample["other_job_exit"]) == (1, 0, 1, 1)
-        from decoder_review_material import recheck_court
+        from decoder_review_material import recheck_court, recheck_trial_reports
+        if model.name == "mixtral":
+            from check_decoder_candidate import published_storage
+            for role in ("producer", "panel"):
+                assert published_storage(bundle / role, None) == trial["published_storage"][role]
+            checked = recheck_trial_reports(trial, bundle, fixed_jobs, None)
+            assert checked["records_per_role"] == 2 and checked["records_sha256"] == trial["records_sha256"]
+            panel_report = bundle / "panel" / "report.json"
+            original_report = panel_report.read_bytes()
+            damaged = json.loads(original_report)
+            damaged["records"][1]["work"]["ticket"] = "00" * 32
+            panel_report.write_text(json.dumps(damaged))
+            try:
+                recheck_trial_reports(trial, bundle, fixed_jobs, None)
+            except ValueError as error:
+                assert "work ticket mismatch at record 1" in str(error)
+            else:
+                raise AssertionError("accepted a changed Panel ticket in the retained bundle")
+            finally:
+                panel_report.write_bytes(original_report)
         checker = binaries / "palw-check-ticket-tile"
         rechecked = recheck_court(trial, court_directory, checker)
         assert rechecked["end_checks"] == 2 and rechecked["sampled_ticket"] == second["work"]["ticket"]
