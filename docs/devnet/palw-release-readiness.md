@@ -24,6 +24,12 @@ Step 4 の実装を `afa796a0d`、`63b2cc434` で接続した。2台の Pruned D
 
 **起動前検査成功（Step 1 実走前）。** `8de824898` の3本一括ビルドと `--describe-paid-plan fow1-paid-qf1-fast-v1 --quorum` はともに終了0。実空き最低19,002,916,864 B、最大減少2,703,925,248 B。genesis `4c7bfbc7e5caf2687e20699e76ad82805b816aa6d86391d5c9b8cf276e296c3c3558d9dfa0cf5f260d715d7e61d2f6f847caa84989ecccf7da166d8e0c294f29`、consensusParamsId `e20b4286c28af3a89e33e2c0461dd697a6b430124f22087fa27f3e0b6497b39b`、finality 50、pruning 1602、heartbeat 12 bit、窓は EXEC [65,1850,2560] と PANEL [2000,3800,4800]。同じ設定での3ピアの実受理は別途収集する。証跡 `$F/fast-plan.json`。
 
+### 同一バイナリでの短時間検証と有償台帳の開始
+
+`$F/verify-fast.sh all` の短時間検証が終了0。Rust の指定24件は各1件が実行され失敗・skipともに0、Python は554件成功、10.799秒。旧 MOE2 と旧 Gate C は独立した回帰に合格した。個別 Court は実担保 1,000 → 867 sompi、回収 133、立証者 65、burn 68、同一裁定の再回収 0。`$F/short-ztBkYoDJ/short-summary.json` に各コマンド・所要時間・終了コードを保存した。検証用3本の SHA-256 は node `9c84f9baa08e912903dbfbedbe17f07311fef46c44d15331b4c2273cef257fa6`、generator `3adb2ecf7e365a8e0a9a6d7a5b4678c6964e1a3a13f6954591e6400c6fc227bc`、reader `6e5b6ad4bd908349d611d4e7d278084e56bf60a126149872caa8f0a1197f374d`。2本の Rust 試験バイナリも含めたハッシュは `$F/binaries.sha256` に記録した。
+
+11月28日18:15 JST に新しい隔離 genesis でローカル3ピアのプロセスが起動した。起動前に同じ generator と実 job の期限・予算を照合した結果は `$F/controller-preflight.json`（終了0）。自然成熟・署名済み証明書の実受理を含む Step 1 は検証中。公開条件 **0/5**。
+
 ## 11月28日の旧v9作業記録
 
 修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰544件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
