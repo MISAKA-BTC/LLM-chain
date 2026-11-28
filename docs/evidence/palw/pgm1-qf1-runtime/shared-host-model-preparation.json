@@ -111,5 +111,64 @@
       "output_published": false
     },
     "leases_remaining_after_exit": 0
+  },
+  "full_portable_with_scale_tables": {
+    "runtime_sha256": "6c7dc703fa0e6eeed443a5c9217f427a1f31811a668670be929cb8186415f1e2",
+    "section_sha256": "b7033ed73613fe58b1d96948564454ceaf47bb678bab603f0277f48e14988f55",
+    "adapter_table_bytes": 1641000,
+    "weight_budget_bytes": 67108864,
+    "tensor_buffer_bytes": 65536,
+    "runs": [
+      {
+        "command": "export-tiles",
+        "host_budget_bytes": 1,
+        "output_bytes": 0,
+        "seconds": 0.011,
+        "exit_code": 1,
+        "diagnostic": "Error: \"TIR host budget refused tir-qf1-scale-tables: requested 1641000 bytes, 1 available of 1\""
+      },
+      {
+        "command": "export-tiles",
+        "host_budget_bytes": 68815399,
+        "output_bytes": 0,
+        "seconds": 32.223,
+        "exit_code": 1,
+        "diagnostic": "Error: \"TIR host budget refused tir-inventory-tile: requested 65536 bytes, 65535 available of 68815399\""
+      },
+      {
+        "command": "full-tiles",
+        "host_budget_bytes": 68815400,
+        "output_bytes": 654,
+        "seconds": 42.292,
+        "exit_code": 0,
+        "report": {
+          "carriable": 3200000,
+          "class": "b1da96d186242c16b4015a8a608f31de5be115db4d151bd284c7f1a30c003f03cbb2e0f8af4f8c59a8e39bba23410bedb2af261430823c1ffac1220fd987f905",
+          "context": 8192,
+          "daa": 18640,
+          "full_court": {
+            "bounds": 11,
+            "max_close": 1422367,
+            "max_root_claim": 27202
+          },
+          "inventory": "98ef4077c2d83fb415ac6820ce9433961781e1783226ba40c2392e0e99567de38e53e95140909ff89757c04ff056d3fd142e9162119327f2df3fea48e860e061",
+          "process_host_budget_bytes": 68815400,
+          "process_host_peak_reserved_bytes": 68815400,
+          "weight_store": {
+            "budget_bytes": 67108864,
+            "descriptor_read_bytes": 17651693312,
+            "whole_reads": 0
+          }
+        }
+      },
+      {
+        "command": "export-tiles",
+        "host_budget_bytes": 68815400,
+        "output_bytes": 8835229568,
+        "seconds": 37.407,
+        "exit_code": 0,
+        "sha256": "f76082e36943918248b3c1a81d9888238d3f5aec767a8b099d021dea2efba053"
+      }
+    ]
   }
 }

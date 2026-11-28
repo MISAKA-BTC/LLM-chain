@@ -237,7 +237,7 @@ Unix で同じ出力先への取り込みを再試行すると、前回のプロ
 
 残差スケールを生成する `pack-tiles` にも重み予算と共有ホスト予算を指定できる。実 QF1 8B では親重み配置に 17,013,032 B、生成する表・最大テンソルの複製・出力バッファに 2,705,960 B を予約し、重みの全体読み込み 0 回で 1,684,480 B のセクションを再生成した。SHA-256 と class・descriptor・inventory が参照値に一致した。重みまたはホストの枠が 1 B 小さい場合と、全枠を別プロセスが使用中の場合は出力前に終了した。予約ピーク 19,718,992 B は管理対象のバッファの値である。[予算境界と競合試験](../../../evidence/palw/pgm1-qf1-runtime/shared-host-model-preparation.json)
 
-モデル準備の `full-tiles` と `export-tiles` は `--host-budget-bytes` と `--host-pool-dir` でホスト予約を共有する。実 QF1 8B で重み 64 MiB と転送用 64 KiB を予約し、8,835,229,568 B の出力は参照 SHA-256 に一致した。識別子の再計算でも予約ピークは 67,174,400 B で、class ID・inventory root・Court 資料のサイズ集計が参照値に一致した。ホスト上限が 1 B 少ない場合は書き出し前に拒否し、同時に起動した別プロセスも空きを超える重みを確保できなかった。両プロセスの終了後に共有台帳の予約が解放された。ホスト予約は管理対象の重みと作業バッファについての値で、プロセス全体の RSS は別の測定値である。[各コマンドの設定と結果](../../../evidence/palw/pgm1-qf1-runtime/shared-host-model-preparation.json)
+モデル準備の `full-tiles` と `export-tiles` は、候補を構築するときに生成するスケール表も共有ホスト予算に予約する。実 QF1 8B では重み配置 64 MiB、スケール表 1,641,000 B、転送バッファ 64 KiB の計 68,815,400 B で class・inventory・Court 上限を再現した。同じ予算で書き出した 8,835,229,568 B の SHA-256 は参照ファイルと一致した。予算が 1 B 小さい場合は転送バッファを確保する時点で診断を返し、標準出力は 0 B だった。この予算は明示的に管理するバッファの合計で、プロセス全体の RSS は別に測る。[予算境界・出力・共有プール競合の記録](../../../evidence/palw/pgm1-qf1-runtime/shared-host-model-preparation.json)
 
 共通 worker の `palw-tir-generate --scalar-cpu` で、SmolLM2-360M と日本語 Mixtral の割当済み claim を各 1 件、チェックポイントなしで Panel 再実行した。スカラー投影はそれぞれ 24,416 回と 8,272 回。生成 ID・全 Readout 行・Trace・四 Root・Ticket が提出資料と一致した。Mixtral の最初の Readout 行を 1 ビット変更すると、位置 80・レーン 639 の不一致を検出し、結果の公開前に終了した。別の全語彙検査では SmolLM2-135M と同じ Mixtral の各 8 位置の整数 logits が保存済みの CPU・Metal 比較記録と一致した。[モデル識別子・割当・投影数・照合結果](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)
 

@@ -1493,6 +1493,10 @@ fn full_tiles(parent: &str, section: &str, export: bool, options: &[String]) -> 
     let (weight_budget, host) = preparation_limits(options)?;
     let section = Path::new(section);
     Candidate::section_reference(section)?;
+    // Candidate keeps its generated scale tables alive alongside the opened section.
+    let _scale_tables = host.as_ref().map(|pool| -> Result<_> {
+        Ok(pool.reserve("tir-qf1-scale-tables", Candidate::adapter_bytes()?)?)
+    }).transpose()?;
     let parent = TirArtifactV1::open_with_residency(Path::new(parent), residual_tile_weight_policy(weight_budget, None)?)?;
     let candidate = Candidate::over(&parent)?;
     let source = candidate.open(&parent, section)?;
