@@ -2,7 +2,7 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰501件が成功。検証用3本は下記の原本保持修正 `7e87ff0b4` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
+修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰505件が成功。検証用3本は下記の原本保持修正 `7e87ff0b4` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
 
 ### 実装完了までの残工数（11月28日再評価）
 
@@ -141,6 +141,8 @@ Step 3〜5の有償決済観測（`1299dd133`）。受賞直後に3ピアで原�
 S3のreachabilityはpeer 0で旧世代の11,687ヘッダー（選択外13）、直接親辺11,699、隣接兄弟13組を対象に両方向の計46,798照会対でDAGと選択親ツリーの結果が後続世代と一致した。770.855秒、終了0。再現は同runの `check-s3-derived-indexes.py`、証跡は `s3-reachability-actual.json`。この時点で他の2ピアの完了は未確認。
 
 Step 4のPruned実媒体試験を新しい物理回収判定で再実行した。`registered_market_pruned_node_catches_up_over_tcp`、7.366秒、試験・測定とも終了0。合算inode割当ピーク4,849,664 B、volume使用増分ピーク4,853,760 B。Pruned資料の専有量と割当量が各1,048,576 B減り、GC区間のvolume実空きも1,048,576 B増えた。IBD区間の使用増分ピーク716,800 B、compaction区間16,384 B。比較時のDAA 12でUTXO 35行、次のDAA 13で36行。再現は `RUST_MIN_STACK=67108864 python3 scripts/drills/measure_pruned_market_fixture.py target/debug/deps/kaspa_consensus-44da767ddc291312 target --fixture market --growth-bytes 268435456 --timeout-seconds 90 --require-physical-reclaim --output NEW.json`。証跡は同runの `market-retested-current.json`。各1 MiBの計測用ファイルを持つ短時間fixtureであり、実有償FPC1の48時間後の物理回収は未計測。
+
+Step 1の長時間運転で旧RPCの500件上限に達した場合の監視を修正（`3882401e1`、`804a60ba5`、`fcc94ca7d`、`9bba01d86`）。同一tipの3台から、走査したclaimキー200個ごとに次ページを読み、該当0件のページを越えても再開時に全件を照合する。終端claimのreorg・退役とGate C pendingを追跡する。505件・10.096秒・終了0（`ordinary-paged-custody-suite.log`）。Step 3の旧MOE2については既存のlibtestで `pending_legacy_wire_contracts_complete_once_at_their_original_price` を再実行、1件・0.11秒・終了0（`legacy-price-paid-recheck.log`）。`e23dfff03` の配信用リンク復元とページ化後の実ノード起動は未確認。
 
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
