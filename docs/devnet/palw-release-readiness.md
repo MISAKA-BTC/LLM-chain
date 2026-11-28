@@ -14,6 +14,12 @@ Dense・MoE の現行 worker は Hex64Work の descriptor・Ticket・Readout を
 
 統合バイナリによる固定割当各1件の CPU 生成／独立 Metal Panel は、SmolLM2-135M が34.534／27.186秒、tiny Japanese Mixtral が17.732／9.199秒、SmolLM2-360M が73.968／43.002秒。3件とも四 Root、Ticket、生成 ID、停止、Readout が引き継ぎ記録と一致し、重みなし Court で End と指定位置の Readout を照合した。保持済み変換物と原 HF 重みをハッシュ照合した。HF 再変換およびチェーン上の有償受付は本試験では未実施。最低実空き29,289,365,504 B、最大増加2,449,408 B、監視終了0。[比較結果・Root・実行時間](../evidence/palw/pgm1-t12-integration/comparison.json)／[容量実測](../evidence/palw/pgm1-t12-integration/volume.log)。ローカル再現は `F="$HOME/.local/share/misaka-devnet-maintenance/paid-fast-75h8_wag/merged-runtime"; /opt/homebrew/bin/python3 scripts/drills/palw_devnet_volume.py --destination "$F" --min-free-bytes 12884901888 --peak-growth-bytes 536870912 --monitor -- /opt/homebrew/bin/python3 -B "$F/run.py"`。
 
+### 11月28日　短窓台帳の GC と停止検証の順序
+
+`0f28d17bb` で Step 4 の証跡採取を修正した。従来は GC を2周期待つ前に停止検証用の原本を取得しており、待機中に元 claim 行が正常退役すると、後段がその行の再出現を待ち続ける。新しい順序では通常の Pruned 生産者の claim を3台で確認し、その受理点と保持期限を周期の起点とする。実回収後に Archival の2枠を取得し、元の受理枝・保持義務と原本 bytes を検査する。再開時は同じ3台の DB と受賞に結びつくログを再照合する。通常ノードの回収規則は既存のものを使う。
+
+`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` は556件、9.947秒、終了0。GC の個別回帰4件も終了0。実走前の検証結果であり、新しい台帳の合格数は **0/5**。修正前のビルドは共通コンパイル終了後に停止（最低空き28,750,299,136 B、最大増加350,441,472 B、Cargo 終了 -15）。そのバイナリによる台帳作成は0件。
+
 ### 採用する証跡と実行範囲
 
 11月28日の追加確認により、BMR1の恒久廃止・実burnは同じ新規有償台帳で確認する。通常運転で有罪裁定が生じない場合、個別Courtの49/51回収は独立した通常会計fixtureで照合する。旧Gate Cと旧MOE2も独立互換fixtureで扱う。有償受付、G14の独立再実行、受賞、MOE3決済、Pruned復元・複数GC周期には新しい台帳の実測が必要。
