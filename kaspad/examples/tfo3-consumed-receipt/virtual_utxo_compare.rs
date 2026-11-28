@@ -33,6 +33,10 @@ fn active_database(datadir: &Path) -> Result<std::path::PathBuf, Box<dyn Error>>
 pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     use kaspa_consensus::model::stores::palw_state_v2::DbPalwStateV2Store;
     use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
+    let (args, fee_split) = match args {
+        [flag, split, rest @ ..] if flag == "--fee-split" => (rest, Some(split.to_str().ok_or("invalid fee split")?.parse::<Hash64>()?)),
+        _ => (args, None),
+    };
     let archive_only = args.first().is_some_and(|flag| flag == "--paid-archive-handoff");
     let datadirs = args.first().is_some_and(|flag| flag == "--paid-handoff-datadirs");
     let (args, paid) = match args {
@@ -108,6 +112,7 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     let mut reference = streams.next().ok_or("missing reference peer")?;
     let mut replicas: Vec<_> = streams.collect();
     let mut count = 0u64;
+    let mut unspent_split = Vec::new();
     let mut sum = MuHash::new();
     for row in &mut reference {
         let (outpoint, value) = row?;
@@ -118,6 +123,10 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
             }
         }
         sum.add_utxo(&outpoint, &value);
+        if Some(outpoint.transaction_id) == fee_split {
+            unspent_split.push(json!({"index":outpoint.index,"amount":value.amount,"blockDaaScore":value.block_daa_score,
+                "scriptPublicKey":value.script_public_key,"isCoinbase":value.is_coinbase}));
+        }
         count += 1;
     }
     for stream in &mut replicas {
@@ -129,6 +138,9 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
         return Err("empty UTXO set or stored multiset mismatch".into());
     }
     let mut report = json!({"selectedTip":tip,"virtualParents":parents,"virtualDaa":daa,"utxoRows":count,"multiset":multiset,"matchingPeers":paths.len()});
+    if let Some(id) = fee_split {
+        report["feeSplit"] = json!({"transactionId":id,"unspentOutputs":unspent_split});
+    }
     if let Some((config, salt, params, claim, award)) = paid {
         let handoff = json!({"version":1,"profile":"fow1-paid-qf1-v1","salt":salt,"tb1Directory":config,
             "archiveDb":fs::canonicalize(&paths[0])?,"genesis":params.genesis.hash,"consensusParamsId":params.consensus_params_id().to_string(),
