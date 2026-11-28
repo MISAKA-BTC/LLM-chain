@@ -51,29 +51,30 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         from paid_qf1_bootstrap import PaidBootstrap
         paid = PaidBootstrap(paid_job, work)
         with volume_writer(work, paid.floor, paid.growth):
-            if resume is not None:
-                from paid_mature_checkpoint import open_checkpoint
-                if before_original:
-                    from paid_mature_checkpoint import open_before_original
-                    paid.checkpoint = open_before_original(paid, resume, generator)
-                else:
-                    paid.checkpoint = open_checkpoint(paid, resume)
-                paid.data_root = Path(paid.checkpoint.get('dataRoot',str(resume)))
-                paid.evidence_root = resume
-            paid.plan_run(generator)
-            compare_reader = None
-            if paid.job.get('launch_award'):
-                compare_reader = Path(paid.job['stopped_reader']).resolve(strict=True)
-            result = run(binary, generator, work, metal, profile, quorum, resume, producer, maturity_schedule,
-                         require_claim, producer_prefix, panels, paid)
+            with paid.monitor_volume():
+                if resume is not None:
+                    from paid_mature_checkpoint import open_checkpoint
+                    if before_original:
+                        from paid_mature_checkpoint import open_before_original
+                        paid.checkpoint = open_before_original(paid, resume, generator)
+                    else:
+                        paid.checkpoint = open_checkpoint(paid, resume)
+                    paid.data_root = Path(paid.checkpoint.get('dataRoot',str(resume)))
+                    paid.evidence_root = resume
+                paid.plan_run(generator)
+                compare_reader = None
+                if paid.job.get('launch_award'):
+                    compare_reader = Path(paid.job['stopped_reader']).resolve(strict=True)
+                result = run(binary, generator, work, metal, profile, quorum, resume, producer, maturity_schedule,
+                             require_claim, producer_prefix, panels, paid)
+                if compare_reader is not None and 'matureState' not in result:
+                    from paid_live_launch import stopped_handoff
+                    stopped_handoff(paid, result, compare_reader)
             if 'matureState' in result:
                 from paid_mature_checkpoint import seal
                 seal(paid, result)
                 return dict(testKind='retained-native-maturity-input', tip=result['matureState']['tip'],
                             checkpoint=str(work/'paid-mature-checkpoint.json'), nodeExitCodes=result['exitCodes'])
-            if compare_reader is not None:
-                from paid_live_launch import stopped_handoff
-                stopped_handoff(paid, result, compare_reader)
             return result
     paid = paid_job
     if paid:
@@ -90,7 +91,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         require(producer, "claim verification requires a restored producer fixture")
     if maturity_schedule:
         require(not resume and quorum and profile == 'tb1-short-v1', 'maturity schedule requires fresh short-profile quorum')
-    work.mkdir(mode=0o700)
+    if not paid:
+        work.mkdir(mode=0o700)
     config = (paid.data_root if paid else (resume or work)) / 'config'
     data_root = paid.data_root if paid else work
     if paid and paid.checkpoint:

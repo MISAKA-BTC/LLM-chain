@@ -41,6 +41,38 @@ class PaidPeerRpcTests(unittest.TestCase):
             create.assert_called_once()
             create.return_value.call.assert_called_once()
 
+    def test_paid_volume_report_latches_pressure_after_space_returns(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from paid_qf1_bootstrap import PaidBootstrap
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job = root / 'job.json'
+            fields = dict(artifact=str(job), tokenizer=str(job), job=str(job), limits={}, price_limits={},
+                          decode_limit=1, max_leaves=1, deadline_exclusive=100, quote_deadline=100,
+                          timeout=10, max_blocks=10, fee_cap=1, node_cap_bytes=100,
+                          min_free_bytes=40, max_growth_bytes=30)
+            job.write_text(json.dumps(fields))
+            space = SimpleNamespace(free=100)
+            with patch('paid_qf1_bootstrap.shutil.disk_usage', return_value=space):
+                paid = PaidBootstrap(job, root / 'trial')
+                with self.assertRaisesRegex(RuntimeError, 'original failure'):
+                    with paid.monitor_volume():
+                        space.free = 70
+                        with self.assertRaisesRegex(ValueError, 'growth-cap'):
+                            paid.check()
+                        space.free = 39
+                        paid.observe_volume()
+                        space.free = 120
+                        with self.assertRaisesRegex(ValueError, 'growth-cap'):
+                            paid.check()
+                        raise RuntimeError('original failure')
+            self.assertEqual(json.loads((paid.work / 'paid-volume.json').read_text()), dict(
+                startFreeBytes=100, lowestObservedFreeBytes=39, endFreeBytes=120, peakObservedGrowthBytes=61,
+                minimumFreeBytes=40, growthBudgetBytes=30, firstStopReason='growth-cap'))
+
     def test_capacity_observation_timeout_keeps_budget_guard_active(self):
         from paid_qf1_bootstrap import PaidBootstrap
         paid = Mock(max_total_blue=800, next_storage_sample=0)

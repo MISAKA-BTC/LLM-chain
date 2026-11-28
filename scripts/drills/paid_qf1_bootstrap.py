@@ -1,4 +1,5 @@
 """Enroll and register the paid Qwen class on a fresh three-peer selected chain."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from time import monotonic, sleep, time
 
 from palw_devnet_reorg import agreed
@@ -53,6 +55,9 @@ class PaidBootstrap:
         self.work = self.data_root = work
         self.checkpoint = None
         self.free = shutil.disk_usage(work.parent).free
+        self.lowest_free = self.free
+        self.volume_stop = None
+        self.volume_lock = threading.Lock()
         self.next_storage_sample = 0
         self.peak_managed_sample = None
         self.maturity_baseline = None
@@ -138,9 +143,50 @@ class PaidBootstrap:
                 path.unlink(missing_ok=True)
         return True
 
+    def observe_volume(self):
+        with self.volume_lock:
+            try:
+                free = shutil.disk_usage(self.work).free
+            except OSError:
+                self.volume_stop = self.volume_stop or 'volume-read-failed'
+                return None
+            self.lowest_free = min(self.lowest_free, free)
+            if self.volume_stop is None:
+                if free < self.floor:
+                    self.volume_stop = 'free-floor'
+                elif self.free - free >= self.growth:
+                    self.volume_stop = 'growth-cap'
+            return free
+
+    @contextmanager
+    def monitor_volume(self):
+        from paid_moe3_source import publish
+        self.work.mkdir(mode=0o700)
+        stopped = threading.Event()
+
+        def sample():
+            while not stopped.wait(0.5):
+                self.observe_volume()
+
+        watcher = threading.Thread(target=sample, daemon=True)
+        watcher.start()
+        try:
+            self.check()
+            yield
+        finally:
+            stopped.set()
+            watcher.join()
+            final = self.observe_volume()
+            publish(self.work / 'paid-volume.json', dict(
+                startFreeBytes=self.free, lowestObservedFreeBytes=self.lowest_free, endFreeBytes=final,
+                peakObservedGrowthBytes=self.free - self.lowest_free, minimumFreeBytes=self.floor,
+                growthBudgetBytes=self.growth, firstStopReason=self.volume_stop))
+        # A crossing observed during clean shutdown also invalidates the run.
+        require(self.volume_stop is None, f'paid bootstrap reached disk budget: {self.volume_stop}')
+
     def check(self):
-        free = shutil.disk_usage(self.work).free
-        require(free >= self.floor and self.free - free < self.growth, 'paid bootstrap reached disk budget')
+        self.observe_volume()
+        require(self.volume_stop is None, f'paid bootstrap reached disk budget: {self.volume_stop}')
         require(monotonic() < self.deadline, 'paid bootstrap timed out')
 
     def register(self, clients, expected, config, generator, meta, view, step):
