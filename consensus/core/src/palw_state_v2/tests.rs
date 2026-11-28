@@ -33240,6 +33240,48 @@ mod rcore_s1_api {
         assert!(!palw_rcore_release_due_v1(&p, &t, &h64(0xA0), &good), "C7 by the window rule");
     }
 
+    #[test]
+    fn executor_claim_pages_continue_across_an_empty_filtered_page_at_the_same_tip() {
+        use crate::palw_user_status_v1::{PalwStatusViewV1, palw_status_view_json_v1};
+        use crate::palw_user_views_v1::{PalwUserViewClockV1, palw_bond_key_text_v1};
+
+        let params = rcore_params();
+        let mut state = PalwChainStateV2::genesis();
+        let tip = ctx(900, 700, 700);
+        state.last_point = Some(tip);
+        let executor = bond_key(1);
+        let other = bond_key(2);
+        let mut ids: Vec<_> = (1..=401).map(h64).collect();
+        ids.sort();
+        let template = claim(PalwClaimPhaseV2::Provisional);
+        for (index, &id) in ids.iter().enumerate() {
+            let mut row = template.clone();
+            row.bond = if (200..400).contains(&index) { other } else { executor };
+            state.claims.insert(id, row);
+        }
+
+        let clock = PalwUserViewClockV1 { next_daa: 701, ..Default::default() };
+        let page = |after| {
+            let view = PalwStatusViewV1::ExecutorClaimsPage(executor, after);
+            let result = palw_status_view_json_v1(&state, &params, view, &clock).unwrap();
+            assert_eq!(result["tipBlock"], tip.block.to_string());
+            assert_eq!(result["bond"], palw_bond_key_text_v1(&executor));
+            let claims: Vec<Hash64> = result["claims"].as_array().unwrap().iter()
+                .map(|row| row["claimId"].as_str().unwrap().parse().unwrap()).collect();
+            let cursor: Option<Hash64> = serde_json::from_value(result["nextAfter"].clone()).unwrap();
+            (claims, cursor)
+        };
+        let (first, next) = page(None);
+        assert_eq!(first, ids[..200]);
+        assert_eq!(next, Some(ids[199]));
+        let (empty, next) = page(next);
+        assert!(empty.is_empty());
+        assert_eq!(next, Some(ids[399]));
+        let (last, next) = page(next);
+        assert_eq!(last, ids[400..]);
+        assert_eq!(next, None);
+    }
+
     /// **DL-1's rows are today's rows**: over a state holding every phase, the function
     /// reproduces the index `rebuild_deadline_index_v2` builds.
     #[test]
