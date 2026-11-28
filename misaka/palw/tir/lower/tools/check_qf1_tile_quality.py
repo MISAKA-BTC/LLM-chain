@@ -33,6 +33,60 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
     accepted = {case["id"]: set(map(normalized, case["accepted"])) for case in cases}
     if runtime:
         directory.mkdir(parents=True, exist_ok=True)
+
+    def audit_case(path, row, digits, limit):
+        try:
+            report_bytes = path.read_bytes()
+            report = json.loads(report_bytes)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"{path}: missing or incomplete native replay report") from exc
+        if (report["class"] != reference["class"] or
+                any(report[k] != reference[k] for k in ("descriptor", "inventory", "parent", "adapter_root", "program_sha256", "section_bytes"))):
+            raise ValueError(f"{path}: wrong residual-tile identity")
+        weights = report.get("weight_store")
+        if weight_budget_bytes is not None and not (
+                weights and weights["budget_bytes"] == weight_budget_bytes
+                and 0 < weights["floor_bytes"] <= weight_budget_bytes
+                and weights["projection_read_bytes"] > 0 and weights["whole_reads"] == 0):
+            raise ValueError(f"{path}: unexpected budget or missing streamed projection reads")
+        if weight_budget_bytes is not None:
+            cached = weights.get("projection_cache_bytes", 0)
+            served = weights.get("projection_served_from_cache_bytes", 0)
+            reported_limit = weights.get("projection_cache_limit_bytes")
+            if reported_limit is not None and reported_limit != (projection_cache_bytes or 0):
+                raise ValueError(f"{path}: unexpected projection cache limit")
+            if projection_cache_bytes:
+                no_rows_fit = reported_limit == projection_cache_bytes and cached == served == 0
+                if not (no_rows_fit or 0 < cached <= projection_cache_bytes and served > 0):
+                    raise ValueError(f"{path}: unexpected projection cache size or no cached projection reads")
+            elif cached != 0 or served != 0:
+                raise ValueError(f"{path}: expected uncached projection reads")
+        tokens = report["output_ids"]
+        hashes = report["logits_sha256"]
+        recorded = pinned_cases[digits, row["case"], row["variant"]]
+        if any(report[k] != recorded[k] for k in ("output_ids", "logits_sha256", "stop")):
+            raise ValueError(f"{path}: output IDs, full-vocabulary logits or stop differ from pinned replay")
+        counters = {k: report[k] for k in ("metal_answered_calls", "metal_handed_back_calls") if k in report}
+        if backend == "metal-gqa":
+            if len(counters) != 2 or counters["metal_answered_calls"] <= 0 or counters["metal_handed_back_calls"] < 0:
+                raise ValueError(f"{path}: missing or invalid Metal counters")
+        elif counters:
+            raise ValueError(f"{path}: CPU replay contains Metal counters")
+        eos = (151643, 151645)
+        if (report["input_ids"] != row["input_ids"] or not 0 < len(tokens) <= limit or
+                any(type(t) is not int or not 0 <= t < 151936 for t in tokens) or
+                len(hashes) != len(tokens) or any(len(bytes.fromhex(h)) != 32 for h in hashes) or
+                any(t in eos for t in tokens[:-1]) or report["stop"] != ("Eos" if tokens[-1] in eos else "Limit") or
+                (report["stop"] == "Limit" and len(tokens) != limit)):
+            raise ValueError(f"{path}: wrong input, output length, backend or termination")
+        answer = tok.decode(tokens)
+        return dict(case=row["case"], variant=row["variant"], digits=digits, attempt=row["attempt"],
+                    report_sha256=hashlib.sha256(report_bytes).hexdigest(), input_tokens=len(row["input_ids"]),
+                    output_ids=tokens, text=answer, accepted=normalized(answer) in accepted[row["case"]],
+                    stop=report["stop"], matches_fp32_ids=tokens == fp32_ids[digits, row["case"], row["variant"]],
+                    logits_sha256=hashes, **counters,
+                    **({"weight_store": weights} if weights is not None else {}))
+
     output = []
     for name, digits in (("quality-qf1", 64), ("quality-qf1-control", 0)):
         filename = name + ".json"
@@ -64,62 +118,15 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
                     staged = Path(stage) / "report"
                     with staged.open("xb") as stream:
                         subprocess.run(command, env=dict(os.environ, RAYON_NUM_THREADS="3"), stdout=stream, check=True)
-                    json.loads(staged.read_bytes())
+                    audited = audit_case(staged, row, digits, baseline["generation_limit"])
                     try:
                         os.link(staged, path)
                     except FileExistsError:
-                        pass  # Another worker published this case. Audit its report below.
-            try:
-                report_bytes = path.read_bytes()
-                report = json.loads(report_bytes)
-            except (OSError, ValueError) as exc:
-                raise ValueError(f"{path}: missing or incomplete native replay report") from exc
-            if (report["class"] != reference["class"] or
-                    any(report[k] != reference[k] for k in ("descriptor", "inventory", "parent", "adapter_root", "program_sha256", "section_bytes"))):
-                raise ValueError(f"{path}: wrong residual-tile identity")
-            weights = report.get("weight_store")
-            if weight_budget_bytes is not None and not (
-                    weights and weights["budget_bytes"] == weight_budget_bytes
-                    and 0 < weights["floor_bytes"] <= weight_budget_bytes
-                    and weights["projection_read_bytes"] > 0 and weights["whole_reads"] == 0):
-                raise ValueError(f"{path}: unexpected budget or missing streamed projection reads")
-            if weight_budget_bytes is not None:
-                cached = weights.get("projection_cache_bytes", 0)
-                served = weights.get("projection_served_from_cache_bytes", 0)
-                reported_limit = weights.get("projection_cache_limit_bytes")
-                if reported_limit is not None and reported_limit != (projection_cache_bytes or 0):
-                    raise ValueError(f"{path}: unexpected projection cache limit")
-                if projection_cache_bytes:
-                    no_rows_fit = reported_limit == projection_cache_bytes and cached == served == 0
-                    if not (no_rows_fit or 0 < cached <= projection_cache_bytes and served > 0):
-                        raise ValueError(f"{path}: unexpected projection cache size or no cached projection reads")
-                elif cached != 0 or served != 0:
-                    raise ValueError(f"{path}: expected uncached projection reads")
-            tokens = report["output_ids"]
-            hashes = report["logits_sha256"]
-            recorded = pinned_cases[digits, row["case"], row["variant"]]
-            if any(report[k] != recorded[k] for k in ("output_ids", "logits_sha256", "stop")):
-                raise ValueError(f"{path}: output IDs, full-vocabulary logits or stop differ from pinned replay")
-            counters = {k: report[k] for k in ("metal_answered_calls", "metal_handed_back_calls") if k in report}
-            if backend == "metal-gqa":
-                if len(counters) != 2 or counters["metal_answered_calls"] <= 0 or counters["metal_handed_back_calls"] < 0:
-                    raise ValueError(f"{path}: missing or invalid Metal counters")
-            elif counters:
-                raise ValueError(f"{path}: CPU replay contains Metal counters")
-            eos = (151643, 151645)
-            if (report["input_ids"] != row["input_ids"] or not 0 < len(tokens) <= baseline["generation_limit"] or
-                    any(type(t) is not int or not 0 <= t < 151936 for t in tokens) or
-                    len(hashes) != len(tokens) or any(len(bytes.fromhex(h)) != 32 for h in hashes) or
-                    any(t in eos for t in tokens[:-1]) or report["stop"] != ("Eos" if tokens[-1] in eos else "Limit") or
-                    (report["stop"] == "Limit" and len(tokens) != baseline["generation_limit"])):
-                raise ValueError(f"{path}: wrong input, output length, backend or termination")
-            answer = tok.decode(tokens)
-            output.append(dict(case=row["case"], variant=row["variant"], digits=digits, attempt=row["attempt"],
-                               report_sha256=hashlib.sha256(report_bytes).hexdigest(), input_tokens=len(row["input_ids"]),
-                               output_ids=tokens, text=answer, accepted=normalized(answer) in accepted[row["case"]],
-                               stop=report["stop"], matches_fp32_ids=tokens == fp32_ids[digits, row["case"], row["variant"]],
-                               logits_sha256=hashes, **counters,
-                               **({"weight_store": weights} if weights is not None else {})))
+                        pass  # Audit the report that actually won publication below.
+                    else:
+                        output.append(audited)
+                        continue
+            output.append(audit_case(path, row, digits, baseline["generation_limit"]))
     return dict(class_id=reference["class"], descriptor=reference["descriptor"], inventory=reference["inventory"],
                 parent=reference["parent"], input_reports=comparison["input_reports"],
                 accepted_hex64=sum(row["accepted"] for row in output if row["digits"] == 64),
