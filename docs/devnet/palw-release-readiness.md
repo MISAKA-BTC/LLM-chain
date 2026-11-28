@@ -2,7 +2,7 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰505件が成功。検証用3本は下記の原本保持修正 `7e87ff0b4` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
+修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰505件が成功。検証用3本は原本復元・claimページ化・有償差分計測 `2728002a3` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
 
 ### 実装完了までの残工数（11月28日再評価）
 
@@ -149,6 +149,8 @@ Step 4のP2P保持資料の読取権限試験 `retained_answers_follow_claim_rea
 Step 1の自然成熟の時間枠を、停止直前の最後の容量観測で再評価した。DAA 1,983〜2,132の149 DAAは平均3.494 DAA/分。残り297,916 DAAに同じ速度を当てると59.21実日・842.16台帳日、現行枠で利用できる台帳時間は96.24日。直近の重ならない3区間を合わせると379 DAA / 4,362.8秒で約5.21 DAA/分、新規genesisからPANEL解放まで約40日。開始時から45日で解放に届く目安は4.630 DAA/分で、受賞・決済の所要時間は別途必要。証跡は `work/maturity-storage.json` と `release-budget-at-last-full-sample.json`。3年前からの別genesis・新規署名jobは候補であり、未開始。現行署名の期限DAA 600,048、PANEL解放DAA 300,048、合計blue枠610,000。別genesisへの既存署名・資金入力の流用は行わない。
 
 停止済み有償v9のDAA 2,158の3 DBディレクトリを実ファイルで再計測した。全286ファイル、論理562,580,210 B、inode重複を除いた割当568,713,216 B、APFS専有545,992,704 B。対象別の割当はSST 348,110,848 B、保持資料202,088,448 B、WAL 16,031,744 B、他DBファイル1,671,168 B、UTXO索引774,144 B、その他36,864 B。ホスト全体・モデル・外部snapshotはこの3 DBの集計外。再現は `PYTHONPATH=scripts/drills python3 "$N/measure-paid-stopped-allocation.py"`、結果は `paid-stopped-db-allocation.json`。
+
+Step 4の有償台帳増加の実測（`2728002a3`）。停止DBを読取り専用で開き、元のgenesisを照合して選択tipの直近32差分を一時RocksDBに書き、flush・再open後に全行を原本とバイト照合した。3ピアとも親DAA 2,142からtip DAA 2,158の32ブロック、論理値30,593 B、独立SST割当16,384 B、未終端claim 7件、root `51afea8b452782288edcaf88e3738d1e76aa7ef1a05f6794853f4da9711c31a34a7224b03499986a9c9893741490869ca4c10f46a62ba5cc2929dcaafb466b5b`。差分内訳の上位はBondBudgetHeader 10,528 B、LastPoint 5,728 B、BondBudgetRow 3,891 B。この区間のStagedCourtSeedは0 B。SST全体の期限切れ量・claim受理時の平均・将来の増加率は未確定。再現は同runの `python3 "$N/measure-paid-selected-window.py"`。試験3件と容量監視はいずれも終了0、監視中の最大空き減少114,688 B（`paid-stopped-selected-window.json`）。`bash "$N/verify-restart-originals.sh"` で期限境界と必要原本のみ再リンクするRust試験2件が成功。検証用3本を35.33秒で再ビルドし、SHA-256を照合。ビルド時の最低空き13,841,092,608 B、最大空き減少868,290,560 B、終了0。
 
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
