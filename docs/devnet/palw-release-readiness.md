@@ -152,6 +152,8 @@ Step 1の自然成熟の時間枠を、停止直前の最後の容量観測で�
 
 Step 4の有償台帳増加の実測（`2728002a3`）。停止DBを読取り専用で開き、元のgenesisを照合して選択tipの直近32差分を一時RocksDBに書き、flush・再open後に全行を原本とバイト照合した。3ピアとも親DAA 2,142からtip DAA 2,158の32ブロック、論理値30,593 B、独立SST割当16,384 B、未終端claim 7件、root `51afea8b452782288edcaf88e3738d1e76aa7ef1a05f6794853f4da9711c31a34a7224b03499986a9c9893741490869ca4c10f46a62ba5cc2929dcaafb466b5b`。差分内訳の上位はBondBudgetHeader 10,528 B、LastPoint 5,728 B、BondBudgetRow 3,891 B。この区間のStagedCourtSeedは0 B。SST全体の期限切れ量・claim受理時の平均・将来の増加率は未確定。再現は同runの `python3 "$N/measure-paid-selected-window.py"`。試験3件と容量監視はいずれも終了0、監視中の最大空き減少114,688 B（`paid-stopped-selected-window.json`）。`bash "$N/verify-restart-originals.sh"` で期限境界と必要原本のみ再リンクするRust試験2件が成功。検証用3本を35.33秒で再ビルドし、SHA-256を照合。ビルド時の最低空き13,841,092,608 B、最大空き減少868,290,560 B、終了0。
 
+Step 1のページ境界をRustの `PalwChainStateV2` 401件で実行した（`e59e9f0d7`）。同一tipの200件、他executorの200キーを走査して該当0件となる中間ページ、最後の1件まで一致した。再現は `bash "$N/verify-native-executor-page.sh"`、1件・0.01秒・終了0。現行core libtestのBMR1個別回収、旧MOE2決済、新MOE3の原資・配分・資産保存を対象とする18件も0.04秒で成功。再現は `RUST_MIN_STACK=67108864 target/debug/deps/kaspa_consensus_core-1992cd54c7628fda palw_model_market_v1::moe2::settlement::tests palw_model_market_v1::moe3:: palw_state_v2::moe3_award::funding_tests palw_bmr1:: --test-threads=1`。証跡は `native-executor-page.log` と `paid-bmr1-moe2-moe3-short.log`。実有償仕事の受賞と決済は引き続き未確認。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
