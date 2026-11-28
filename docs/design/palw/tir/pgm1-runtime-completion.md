@@ -239,6 +239,8 @@ QF1 の `replay-tiles` で `--next-input <入力ファイル>` を加えると�
 
 監視側から 1 件の実行時間を制限するには `check_qf1_tile_quality.py --case-timeout-seconds N` を使う。実測では、保存済み 8 件を残したまま 9 件目（64 桁なしの加算）の QF1 worker を 1 秒の期限で打ち切り、未完の結果は出力されなかった。同じディレクトリで期限を 600 秒に延ばすと、その 1 件だけを Metal で実行し、119.50 秒で全 9 件の照合が完了した。再実行した報告の SHA-256 は保存済み測定の `4f48652fb0294302eb59dc998fe4e87888fd38186409dc696e3c4653fe2808de` に一致した。[各入力の固定済み報告ハッシュ](../../../evidence/palw/pgm1-common-runtime/quality-qf1-residual-tiles.json)
 
+品質試験は新規実行が必要になった時点で worker を一度コピーし、各レポートに実行したファイルの SHA-256 を保存する。試験途中で起動元を終了コード 47 の別ファイルに置き換え、実 QF1 8B の Metal で首都と加算の 2 ケースを完走した。両方で worker のダイジェスト、各判断の logits、生成 token、停止理由を照合した。既存 7 件には過去の実行バイナリを推定して記入せず、9 件を再読込した集計は初回と一致した。[実行条件とケース別結果](../../../evidence/palw/pgm1-common-runtime/quality-worker-identity.json)
+
 再測定にはローカルの HF source・tokenizer・変換済み artifact を使用する。評価器はこれらの SHA-256 を固定値と照合する。測定機は M1 Max、Rust dev build、Rayon と FP32 の CPU はそれぞれ 3 スレッド。QF1 上限試験や他の評価と同じ実機で動かした。6 件の HEX64 生成から報告の公開・プロセス終了までの時間は SmolLM2 が 188.25 秒、日本語 Mixtral が 50.72 秒。FP32 版の測定と対照入力の実行時間はこの値の外にある。
 
 ```sh

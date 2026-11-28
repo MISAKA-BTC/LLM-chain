@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Audit native residual-tile replay reports against the QF1 quality suite."""
 import argparse
+from contextlib import ExitStack
+from functools import cache
 import hashlib
 import json
 import os
+import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -18,9 +22,35 @@ QUALITY = EVIDENCE / "pgm1-common-runtime"
 
 def check(directory, tokenizer, runtime=None, model=None, section=None, weight_budget_bytes=None, backend="metal-gqa", projection_cache_bytes=None,
           case_timeout_seconds=None, job_timeout_ms=None):
-    if job_timeout_ms is not None and (runtime is None or job_timeout_ms < 0):
+    with ExitStack() as stack:
+        @cache
+        def worker():
+            executable = shutil.which(os.fspath(runtime))
+            if executable is None:
+                raise ValueError(f"{runtime}: executable not found")
+            stage = stack.enter_context(tempfile.TemporaryDirectory(dir=directory))
+            snapshot = Path(stage).resolve() / "worker"
+            digest = hashlib.sha256()
+            with open(executable, "rb") as src, snapshot.open("xb") as dst:
+                before = os.fstat(src.fileno())
+                for chunk in iter(lambda: src.read(1 << 20), b""):
+                    digest.update(chunk)
+                    dst.write(chunk)
+                after = os.fstat(src.fileno())
+                if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                    raise ValueError(f"{runtime}: executable changed during snapshot")
+            snapshot.chmod(0o500)
+            return snapshot, digest.hexdigest()
+
+        return _check(directory, tokenizer, worker if runtime else None, model, section, weight_budget_bytes,
+                      backend, projection_cache_bytes, case_timeout_seconds, job_timeout_ms)
+
+
+def _check(directory, tokenizer, worker, model, section, weight_budget_bytes, backend, projection_cache_bytes,
+           case_timeout_seconds, job_timeout_ms):
+    if job_timeout_ms is not None and (worker is None or job_timeout_ms < 0):
         raise ValueError("job timeout needs a runtime and a nonnegative duration in milliseconds")
-    if case_timeout_seconds is not None and (runtime is None or case_timeout_seconds <= 0):
+    if case_timeout_seconds is not None and (worker is None or case_timeout_seconds <= 0):
         raise ValueError("case timeout needs a runtime and a positive duration in seconds")
     if projection_cache_bytes is not None and (projection_cache_bytes < 0 or weight_budget_bytes is None):
         raise ValueError("projection cache needs a nonnegative size and an explicit weight budget")
@@ -36,18 +66,23 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
     suite = json.loads(suite_bytes)
     cases = next(model["cases"] for model in suite["models"] if model["id"] == "dense")
     accepted = {case["id"]: set(map(normalized, case["accepted"])) for case in cases}
-    if runtime:
+    if worker:
         directory.mkdir(parents=True, exist_ok=True)
 
-    def audit_case(path, row, digits, limit):
+    def audit_case(path, row, digits, limit, executed_with=None):
         try:
             report_bytes = path.read_bytes()
             report = json.loads(report_bytes)
         except (OSError, ValueError) as exc:
             raise ValueError(f"{path}: missing or incomplete native replay report") from exc
+        if not isinstance(report, dict):
+            raise ValueError(f"{path}: expected a native replay report object")
         if (report["class"] != reference["class"] or
                 any(report[k] != reference[k] for k in ("descriptor", "inventory", "parent", "adapter_root", "program_sha256", "section_bytes"))):
             raise ValueError(f"{path}: wrong residual-tile identity")
+        worker_id = report.get("quality_runtime_sha256")
+        if "quality_runtime_sha256" in report and (not isinstance(worker_id, str) or not re.fullmatch("[0-9a-f]{64}", worker_id)):
+            raise ValueError(f"{path}: invalid recorded runtime digest")
         weights = report.get("weight_store")
         if weight_budget_bytes is not None and not (
                 weights and weights["budget_bytes"] == weight_budget_bytes
@@ -91,12 +126,17 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
                 any(t in eos for t in tokens[:-1]) or report["stop"] != ("Eos" if tokens[-1] in eos else "Limit") or
                 (report["stop"] == "Limit" and len(tokens) != limit)):
             raise ValueError(f"{path}: wrong input, output length, backend or termination")
+        if executed_with is not None:
+            worker_id = executed_with
+            report["quality_runtime_sha256"] = worker_id
+            report_bytes = (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode()
+            path.write_bytes(report_bytes)
         answer = tok.decode(tokens)
         return dict(case=row["case"], variant=row["variant"], digits=digits, attempt=row["attempt"],
                     report_sha256=hashlib.sha256(report_bytes).hexdigest(), input_tokens=len(row["input_ids"]),
                     output_ids=tokens, text=answer, accepted=normalized(answer) in accepted[row["case"]],
                     stop=report["stop"], matches_fp32_ids=tokens == fp32_ids[digits, row["case"], row["variant"]],
-                    logits_sha256=hashes, **counters,
+                    logits_sha256=hashes, **counters, **({"runtime_sha256": worker_id} if worker_id else {}),
                     **({"weight_store": weights} if weights is not None else {}))
 
     output = []
@@ -116,11 +156,12 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
             raise ValueError(f"{name}: unexpected quality cases or generation limit")
         for row in baseline["cases"]:
             path = directory / f"{digits}-{row['case']}-{row['variant']}.report"
-            if runtime and not path.exists():
+            if worker and not path.exists():
                 with tempfile.TemporaryDirectory(dir=directory) as stage:
                     ids = Path(stage) / "input.json"
                     ids.write_text(json.dumps(row["input_ids"]))
-                    command = [runtime, "replay-tiles", model, section, ids, str(baseline["generation_limit"])]
+                    executable, worker_id = worker()
+                    command = [executable, "replay-tiles", model, section, ids, str(baseline["generation_limit"])]
                     if backend == "metal-gqa":
                         command.extend([backend, str(512 << 20)])
                     elif backend == "scalar-cpu":
@@ -140,7 +181,7 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
                             raise ValueError(f"{path.name}: replay exited with status {exc.returncode}") from exc
                         except subprocess.TimeoutExpired as exc:
                             raise ValueError(f"{path.name}: replay exceeded {case_timeout_seconds} seconds") from exc
-                    audited = audit_case(staged, row, digits, baseline["generation_limit"])
+                    audited = audit_case(staged, row, digits, baseline["generation_limit"], executed_with=worker_id)
                     try:
                         os.link(staged, path)
                     except FileExistsError:
