@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paid_mature_checkpoint import RETAINED, open_checkpoint, retained_original, seal
+from paid_mature_checkpoint import RETAINED, open_checkpoint, retained_original, retained_publications, seal
 
 
 class MatureCheckpointTests(unittest.TestCase):
@@ -64,6 +64,45 @@ class MatureCheckpointTests(unittest.TestCase):
         (resumed/'replay-request.json').write_text('{}')
         with self.assertRaisesRegex(ValueError, 'advanced beyond Original'):
             retained_original(resumed, 'close', str(signed))
+
+    def test_publication_journals_survive_a_second_interrupted_resume(self):
+        earlier = self.source.parent/'earlier'
+        current = self.source.parent/'current'
+        earlier.mkdir()
+        current.mkdir()
+        original = dict(attempt='attempt', result=dict(claim='claim'))
+        def record(stage):
+            return dict(stage=stage, genesis='genesis', close='close', tip='tip',
+                        packet=dict(close='close', attempt='attempt',
+                                    result=dict(claim='claim', transactions=[stage])))
+        replay = earlier/'replay-publication.json'
+        replay.write_text(json.dumps(record('replay')))
+        final = current/'final-publication.json'
+        final.write_text(json.dumps(record('final')))
+        previous = retained_publications(earlier, 'genesis', 'close', original)
+        self.assertEqual(retained_publications(current, 'genesis', 'close', original, previous),
+                         dict(replay=str(replay), final=str(final)))
+        other = record('replay')
+        other['packet']['result']['transactions'] = ['changed']
+        (current/'replay-publication.json').write_text(json.dumps(other))
+        with self.assertRaisesRegex(ValueError, 'changed between runs'):
+            retained_publications(current, 'genesis', 'close', original, previous)
+
+    def test_legacy_ambiguous_publication_and_missing_prior_stage_stay_held(self):
+        trial = self.source.parent/'stages'
+        trial.mkdir()
+        (trial/'replay-request.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'unknown paid publication'):
+            retained_publications(trial, 'genesis', 'close', None)
+        (trial/'publication-version.json').write_text(json.dumps(dict(version=1, genesis='genesis', close='close')))
+        self.assertEqual(retained_publications(trial, 'genesis', 'close', None), {})
+        (trial/'replay-submitted.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'unknown paid publication'):
+            retained_publications(trial, 'genesis', 'close', None)
+        (trial/'replay-submitted.json').unlink()
+        (trial/'final-publication.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'missing earlier signed stage'):
+            retained_publications(trial, 'genesis', 'close', dict(attempt='a'))
 
     def test_retry_remains_within_original_total_blue(self):
         from paid_qf1_bootstrap import PaidBootstrap

@@ -309,12 +309,13 @@ class PaidBootstrap:
             with path.open('x') as out:
                 json.dump(body,out)
             argv.extend(['--'+name,str(path)])
-        receipt = dict(testKind='fresh-native-maturity', minimumPanelFinalityBlue=self.minimum_blue,
+        from paid_mature_checkpoint import job_terms
+        from paid_moe3_source import publish
+        receipt = dict(testKind='fresh-native-maturity', terms=job_terms(job), minimumPanelFinalityBlue=self.minimum_blue,
                        maxTotalBlue=self.max_total_blue, schedule=self.plan, genesis=meta['genesis'], admissionBlocks=self.blocks, classAdmission=ready, rpcPorts=ports,
                        holderCount=4, verifierBonds=[s["bond"] for s in paid["floorSeats"]], producerBond=paid["floorSeats"][5]["bond"],
                        preparationChild=prepared_child, feeSplit=paid['split']['id'], splitAcceptingDaa=self.split_daa)
-        with (self.work / 'paid-bootstrap.json').open('x') as out:
-            json.dump(receipt,out)
+        publish(self.work / 'paid-bootstrap.json', receipt)
         cut = main(argv, advance, stop_at_mature=self.job.get('stop_at_mature', False))
         if cut:
             return dict(bootstrap=receipt, matureState=cut, nodeMeta=meta)
@@ -332,14 +333,27 @@ class PaidBootstrap:
         for stage in ('close','original','replay','final'):
             argv.extend(['--'+stage,str(config/'paid'/(stage+'.json'))])
         self.split_daa = receipt['splitAcceptingDaa']
-        if cut['state'].get('stage') == 'before-original':
-            import tempfile
-            lineage = self.data_root/'paid-pre-original-session.json'
-            with tempfile.NamedTemporaryFile(dir=self.data_root, mode='w', delete=False) as f:
-                json.dump(dict(close=cut['state']['close'],clock=str(self.work/'clock'),tip=cut['initialTip'],signedOriginal=cut['state'].get('signedOriginal')),f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(f.name,lineage)
+        from paid_moe3_source import publish
+        from palw_devnet_snapshot import sync_path
+
+        signed = cut['state'].get('signedOriginal')
+        if cut['state'].get('stage') != 'before-original':
+            # A sealed pre-Replay cut authenticates the entire submitted packet,
+            # including checkpoints made before the pre-broadcast Original journal.
+            packet = json.loads((self.evidence_root/'paid-final/original-submitted.json').read_text())['packet']
+            require(packet['close'] == cut['state']['close'] and packet['attempt'] == cut['state']['attempt']
+                    and packet['result']['claim'] == cut['state']['claim'], 'checkpoint Original identity changed')
+            original = self.work/'lineage-original.json'
+            publish(original, packet)
+            signed = str(original)
+        lineage = self.data_root/'paid-pre-original-session.json'
+        with tempfile.NamedTemporaryFile(dir=self.data_root, mode='w', delete=False) as f:
+            json.dump(dict(close=cut['state']['close'], clock=str(self.work/'clock'), tip=cut['initialTip'],
+                           signedOriginal=signed, stageJournals=cut['state'].get('stageJournals', {}), terms=cut['terms']), f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(f.name, lineage)
+        sync_path(self.data_root)
         if self.job.get('stop_at_mature'):
             with (self.work/'paid-bootstrap.json').open('x') as stream:
                 json.dump(receipt,stream)

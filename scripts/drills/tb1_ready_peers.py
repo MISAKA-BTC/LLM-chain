@@ -237,10 +237,6 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                     and m['consensusParamsId'] == meta['consensusParamsId'] for m in manifests), 'private policy mismatch')
         require((manifests[0]['retirement'] is not None) == (profile != 'tb1-v1'), 'unexpected settlement policy')
         before = agreed(clients, expected)
-        if paid and paid.checkpoint and paid.job.get('launch_award'):
-            from paid_live_launch import recover_paid_captures
-            require(before, 'reopened peers disagree before canonical carrier recovery')
-            recover_paid_captures(paid, clients[0])
         if producer:
             require(all(pinned_carriage(c, saved['terminalSink']) == saved['execClose']['state'] for c in clients),
                     'producer peers disagree on saved close')
@@ -252,6 +248,14 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                     for c in clients:
                         chain_read(c, anchor, paid.checkpoint['bootstrap']['maxTotalBlue'], tip=before['sink'],
                                    include_transactions=False)
+                # A signed publication belongs to the selected ancestry where it
+                # was prepared. A divergent branch must never re-offer that packet.
+                anchors = {json.loads(Path(path).read_text())['tip']
+                           for path in paid.checkpoint['state'].get('stageJournals', {}).values()}
+                for stage_anchor in anchors - {anchor, before['sink']}:
+                    for c in clients:
+                        chain_read(c, stage_anchor, paid.checkpoint['bootstrap']['maxTotalBlue'], tip=before['sink'],
+                                   include_transactions=False)
                 paid.checkpoint['state']['tip'] = before['sink']
                 paid.checkpoint['initialTip'] = before['sink']
             else:
@@ -259,6 +263,10 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             if paid and paid.checkpoint:
                 start_blue = block_read(clients[0], before['sink'])['header']['blueScore']
                 paid.set_resume_budget(start_blue)
+        if paid and paid.checkpoint and paid.job.get('launch_award'):
+            from paid_live_launch import recover_paid_captures
+            require(before, 'reopened peers disagree before canonical carrier recovery')
+            recover_paid_captures(paid, clients[0])
         for split in ([] if paid and paid.checkpoint else meta.get('splits', []) + ([meta['paid']['split']] if paid else [])):
             reply = clients[0].call('submitTransaction', dict(transaction=split['transaction'], allowOrphan=False))
             require(reply['transactionId'] == split['id'], 'unexpected fee split transaction ID')
@@ -606,7 +614,8 @@ if __name__ == '__main__':
     parser.add_argument('--producer-prefix', type=Path, help='replay retained heartbeat bodies before a producer claim regression')
     parser.add_argument('--independent-panels', action='store_true', help='run the three other peers as independently funded panel seats')
     resume_group = parser.add_mutually_exclusive_group()
-    resume_group.add_argument('--resume-paid-before-original', type=Path, help='reuse the original paid work directory after an accepted close and before Original publication')
+    resume_group.add_argument('--resume-paid-before-original', '--resume-paid-publication', type=Path,
+                              help='reopen the original data work after accepted close, recovering journaled Original, Replay and Final')
     resume_group.add_argument('--resume-paid', type=Path, help='reopen the original three stopped DBs and TB1 custody from stop_at_mature')
     resume_group.add_argument('--resume-producer', type=Path, help='observe ordinary bonded production from a saved EXEC close')
     resume_group.add_argument('--resume-exec-window', type=Path, help='copy closed peer DBs and reuse enrolled holders to test EXEC expiry')

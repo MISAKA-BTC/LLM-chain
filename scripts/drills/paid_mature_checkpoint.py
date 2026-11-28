@@ -87,10 +87,50 @@ def open_checkpoint(paid, source):
     return manifest
 
 
+def retained_publications(trial, genesis, close, original, inherited=None):
+    """Collect immutable pre-broadcast journals from this report and earlier retries."""
+    inherited = inherited or {}
+    require(not set(inherited) - {'replay', 'final'}, 'unknown paid publication stage')
+    marker = trial / 'publication-version.json'
+    modern = marker.is_file()
+    if modern:
+        require(json.loads(marker.read_text()) == dict(version=1, genesis=genesis, close=close),
+                'publication journal belongs to another genesis or close')
+    stages = {}
+    for stage in ('replay', 'final'):
+        current = trial / (stage + '-publication.json')
+        old = Path(inherited[stage]) if stage in inherited else None
+        signed = current if current.is_file() else old
+        request = trial / (stage + '-request.json')
+        submitted = trial / (stage + '-submitted.json')
+        block = trial / (stage + '-block.json')
+        if signed is None:
+            require(not (submitted.exists() or block.exists() or (request.exists() and not modern)),
+                    'cannot recover an unknown paid publication: ' + stage)
+            continue
+        require(original and (stage == 'replay' or 'replay' in stages), 'missing earlier signed stage')
+        require(not signed.is_symlink() and signed.name == current.name, 'invalid retained publication path')
+        entry = json.loads(signed.read_text())
+        packet = entry['packet']
+        require(entry['stage'] == stage and entry['genesis'] == genesis and entry['close'] == close
+                and packet['close'] == close and packet['attempt'] == original['attempt']
+                and packet['result']['claim'] == original['result']['claim'] and packet['result']['transactions'],
+                'signed publication differs from Original or network')
+        if old and current.is_file():
+            require(json.loads(old.read_text()) == entry, 'signed publication changed between runs')
+        if submitted.is_file():
+            require(json.loads(submitted.read_text())['packet'] == packet, 'submitted publication differs from signed packet')
+        stages[stage] = str(signed.resolve(strict=True))
+    return stages
+
+
 def retained_original(trial, close, previous=None, *, initial=False):
     """Recover exactly the packet journaled before publication, or stay before Original."""
-    require(not any((trial/name).exists() for name in ('replay-request.json', 'final-request.json', 'result.json')),
-            'run advanced beyond Original or has a terminal result')
+    require(not (trial/'result.json').exists(), 'run already has a terminal result')
+    for stage in ('replay', 'final'):
+        if (trial/(stage+'-request.json')).exists():
+            require((trial/'publication-version.json').exists() or (trial/(stage+'-publication.json')).exists(),
+                    'run advanced beyond Original without a publication journal')
     current = trial/'original-signed.json'
     signed = current if current.is_file() else None
     if signed is None and previous:
@@ -131,18 +171,29 @@ def open_before_original(paid, source, generator):
     require((job['limits'],job['price_limits'],job['quote_deadline']) ==
             (stored['quote']['limits'],stored['quote']['price_limits'],stored['quote']['deadline']), 'different signed quote terms')
     require(bool(job.get('launch_award')) == (config/'paid/award.json').is_file(), 'retained archival and funding configuration changed')
+    terms = job_terms(job)
+    require(receipt.get('terms', terms) == terms, 'retained job terms or input bytes differ')
     clock_dir = root / 'clock'
     lineage = root/'paid-pre-original-session.json'
     signed = retained_original(trial, close, initial=True)
+    original = json.loads(Path(signed).read_text()) if signed else None
+    journals = retained_publications(trial, receipt['genesis'], close, original)
     if lineage.exists():
         prior = json.loads(lineage.read_text())
-        require(prior['close'] == close, 'last run belongs to a different paid close')
+        require(prior['close'] == close and prior.get('terms', terms) == terms, 'last run belongs to a different paid close or job')
         clock_dir = Path(prior['clock'])
         previous = prior.get('signedOriginal') or signed
         if signed and previous != signed:
             require(json.loads(Path(previous).read_text()) == json.loads(Path(signed).read_text()),
                     'signed Original changed between runs')
-        signed = retained_original(clock_dir.parent/'paid-final', close, previous)
+        latest = clock_dir.parent/'paid-final'
+        signed = retained_original(latest, close, previous)
+        original = json.loads(Path(signed).read_text()) if signed else None
+        inherited = prior.get('stageJournals', {})
+        for stage in journals.keys() & inherited.keys():
+            require(json.loads(Path(inherited[stage]).read_text()) == json.loads(Path(journals[stage]).read_text()),
+                    'signed publication changed between runs')
+        journals = retained_publications(latest, receipt['genesis'], close, original, {**journals, **inherited})
     clock = json.loads((clock_dir/'clock.json').read_text())
     require(clock['genesis'] == receipt['genesis'], 'retained clock belongs to another chain')
     # The last permit names an actual agreed parent. A validated successor may
@@ -175,6 +226,6 @@ def open_before_original(paid, source, generator):
     meta = dict(**receipt['schedule'], paid=dict(prefix=receipt['schedule']['windows'][0][0]-17, floorSeats=seats,
                 producerBond=original['producer_bond'], fundingBond=stored['quote']['funding_bond'],
                 panelKeys=replay['panel_seeds'], split=json.loads((config/'paid/split.json').read_text())))
-    return dict(bootstrap=receipt, meta=meta, clockMs=clock['timestampMs'], initialTip=anchor, state=dict(stage='before-original',
+    return dict(bootstrap=receipt, meta=meta, terms=terms, dataRoot=str(root), clockMs=clock['timestampMs'], initialTip=anchor, state=dict(stage='before-original',
                 tip=anchor, genesis=receipt['genesis'], close=close, slot=submitted['slot'], registrationKey=submitted['registrationKey'],
-                freeze=submitted['freeze'], signedOriginal=signed))
+                freeze=submitted['freeze'], signedOriginal=signed, stageJournals=journals))
