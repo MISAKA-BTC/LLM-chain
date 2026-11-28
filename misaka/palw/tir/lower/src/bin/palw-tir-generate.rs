@@ -55,6 +55,9 @@ struct Args {
     /// Bound managed weight storage using the node pager (requires feature node-runtime).
     #[arg(long)]
     weight_budget_bytes: Option<std::num::NonZeroU64>,
+    /// Refuse resident loading when all declared weight payloads together exceed this byte limit.
+    #[arg(long, conflicts_with_all = ["weight_budget_bytes", "expect_decoder", "describe_decoder"])]
+    resident_weight_limit_bytes: Option<u64>,
     /// Use up to this many bytes of the weight budget for reusable projection rows.
     #[arg(long, requires = "weight_budget_bytes")]
     projection_cache_bytes: Option<u64>,
@@ -458,12 +461,21 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
         return Err("weight budgets and decoder specifications require the node-runtime build feature".into());
     }
     let c = PalwTirContainerV1::open(&a.artifact).map_err(|e| e.to_string())?;
+    let weight_bytes = c.header.tensors.iter().try_fold(0u64, |sum, e| sum.checked_add(e.bytes))
+        .ok_or("resident weight byte count overflow")?;
+    if let Some(limit) = a.resident_weight_limit_bytes {
+        if weight_bytes > limit {
+            return Err(format!("resident weights require {weight_bytes} bytes, configured limit is {limit}"));
+        }
+    }
     let plan = TirPlan::compile(&c.program).map_err(|e| e.to_string())?;
     let mut xp = TirParams::new(&plan);
     for e in &c.header.tensors {
         let dtype = c.program.params[e.param as usize].dtype;
         let bytes = usize::try_from(e.bytes).map_err(|_| "tensor exceeds address space")?;
-        let mut buf = misaka_palw_tir_exec::Buf::zeros(dtype, bytes / dtype.width());
+        let mut buf = misaka_palw_tir_exec::Buf::try_zeros(dtype, bytes / dtype.width())
+            .map_err(|err| format!("cannot allocate {bytes} bytes for resident tensor {} at layer {:?}: {err}",
+                                   c.program.params[e.param as usize].name, e.layer))?;
         let dst = buf.native_bytes_mut();
         c.read_tensor_into(e.param, e.layer, dst).map_err(|e| e.to_string())?;
         #[cfg(target_endian = "big")]
@@ -474,7 +486,11 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
         xp.insert(&plan, e.param, e.layer, data).map_err(|e| e.to_string())?;
     }
     eprintln!("[{:>6.1}s] loaded {} tensors", t0.elapsed().as_secs_f64(), c.header.tensors.len());
-    run_loaded(a, &plan, &xp, &c.header, None, None, t0, control, projection, || Ok(()))
+    let mut report = run_loaded(a, &plan, &xp, &c.header, None, None, t0, control, projection, || Ok(()))?;
+    if let Some(limit) = a.resident_weight_limit_bytes {
+        report["resident_weights"] = serde_json::json!({"payload_bytes": weight_bytes, "limit_bytes": limit});
+    }
+    Ok(report)
 }
 
 struct BudgetWriter<W> {
@@ -1381,6 +1397,9 @@ fn main() {
     let result = (|| -> Result<(), String> {
         if a.output_budget_bytes.is_some() && a.publish_job.is_none() && a.sequences.is_none() {
             return Err("output byte budget requires --publish-job or --sequences with --logits-out".into());
+        }
+        if a.resident_weight_limit_bytes.is_some() && a.managed_execution() {
+            return Err("--resident-weight-limit-bytes requires resident loading".into());
         }
         if a.managed_execution() && a.prompts.is_none() && a.sequences.is_none() {
             return Err("managed execution requires prompts or teacher-forced sequences".into());

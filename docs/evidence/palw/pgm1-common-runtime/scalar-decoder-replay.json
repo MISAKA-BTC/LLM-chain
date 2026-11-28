@@ -391,6 +391,31 @@
           "logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2"
         }
       }
+    },
+    "weight_limit": {
+      "worker_sha256": "142bf71bf2f1519be0f7385f3807fbedf4e0ea420d4e7009cdb014658a493ab3",
+      "cases": {
+        "dense": {
+          "payload_bytes": 180279606,
+          "refused_bytes": 180279605,
+          "refused_exit": 1,
+          "refused_output_files": 0,
+          "positions": 8,
+          "logits_sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492",
+          "seconds": 11.435,
+          "peak_rss_bytes": 211533824
+        },
+        "moe": {
+          "payload_bytes": 306159992,
+          "refused_bytes": 306159991,
+          "refused_exit": 1,
+          "refused_output_files": 0,
+          "positions": 8,
+          "logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2",
+          "seconds": 15.161,
+          "peak_rss_bytes": 341442560
+        }
+      }
     }
   }
 }

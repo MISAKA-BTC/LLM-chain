@@ -174,6 +174,16 @@ impl Buf {
         with_dtype!(dtype, T => T::into_buf(vec![T::default(); n]))
     }
 
+    /// Reserve the backing array before loading a resident tensor.
+    pub fn try_zeros(dtype: DType, n: usize) -> Result<Self, std::collections::TryReserveError> {
+        let mut buf = Self::empty(dtype);
+        with_buf_mut!(&mut buf, v => {
+            v.try_reserve_exact(n)?;
+            v.resize(n, 0);
+        });
+        Ok(buf)
+    }
+
     pub fn dtype(&self) -> DType {
         match self {
             Buf::I8(_) => DType::I8,
@@ -321,6 +331,8 @@ mod tests {
     #[test]
     fn every_dtype_has_one_native_type_and_round_trips_its_ends() {
         for d in DType::ALL {
+            assert_eq!(Buf::try_zeros(d, 3).unwrap(), Buf::zeros(d, 3));
+            assert!(Buf::try_zeros(d, usize::MAX).is_err());
             let data = [d.min_value(), d.max_value(), 0];
             let b = Buf::from_i128s(d, &data);
             assert_eq!(b.dtype(), d);
