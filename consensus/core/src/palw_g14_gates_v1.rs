@@ -479,6 +479,7 @@ pub fn palw_private_qf1_filing_source_genesis(
     isolated_g14_genesis(base, plan, &[QF1_FILING_SOURCE_MARKER, panel.as_byte_slice()].concat())
 }
 
+const PRIVATE_PAID_QF1_FAST_MARKER: &[u8] = b"FOW1QF1";
 const PRIVATE_PAID_QF1_MARKER: &[u8] = b"FOW1QP1";
 const PUBLIC_FINAL_MARKER: &[u8] = b"FOW1PF1";
 const COMMON_ADMISSION_MARKER: &[u8] = b"MAD2CM1";
@@ -597,6 +598,16 @@ pub fn palw_private_paid_qf1_genesis_for_ids(
     isolated_g14_genesis(base, plan, &[PRIVATE_PAID_QF1_MARKER, panel.as_byte_slice()].concat())
 }
 
+/// Fixed short-window private rehearsal. The distinct genesis separates all TB1 and paid signatures.
+pub fn palw_private_paid_qf1_fast_genesis_for_ids(
+    base: &crate::config::genesis::GenesisBlock, plan: Hash64, panel: Hash64,
+) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
+    if panel == Hash64::default() {
+        return Err("empty private panel policy");
+    }
+    isolated_g14_genesis(base, plan, &[PRIVATE_PAID_QF1_FAST_MARKER, panel.as_byte_slice()].concat())
+}
+
 fn mad2_ledger_genesis(
     base: &crate::config::genesis::GenesisBlock, plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan, panel: Hash64, marker: &[u8],
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
@@ -609,7 +620,7 @@ fn mad2_ledger_genesis(
 fn tb1_panel_genesis_policy(profile: &[u8]) -> Option<Hash64> {
     let marker = profile.len().checked_sub(TB1_PANEL_MARKER.len() + 64)?;
     let tail = &profile[marker..];
-    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(QF1_PUBLIC_MATERIAL_MARKER)).or_else(|| tail.strip_prefix(QF1_FILING_SOURCE_MARKER)).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER)).or_else(|| tail.strip_prefix(MAD2_BURN_MARKER)).or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER)).or_else(|| tail.strip_prefix(MAD2_EXEC_INTENT_MARKER)).or_else(|| tail.strip_prefix(RETAINED_PANEL_MARKER)).or_else(|| tail.strip_prefix(RETAINED_EXEC_ROOTS_MARKER)).or_else(|| tail.strip_prefix(COMMON_ADMISSION_MARKER)).or_else(|| tail.strip_prefix(PUBLIC_FINAL_MARKER)).or_else(|| tail.strip_prefix(PRIVATE_PAID_QF1_MARKER))?;
+    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(QF1_PUBLIC_MATERIAL_MARKER)).or_else(|| tail.strip_prefix(QF1_FILING_SOURCE_MARKER)).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER)).or_else(|| tail.strip_prefix(MAD2_BURN_MARKER)).or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER)).or_else(|| tail.strip_prefix(MAD2_EXEC_INTENT_MARKER)).or_else(|| tail.strip_prefix(RETAINED_PANEL_MARKER)).or_else(|| tail.strip_prefix(RETAINED_EXEC_ROOTS_MARKER)).or_else(|| tail.strip_prefix(COMMON_ADMISSION_MARKER)).or_else(|| tail.strip_prefix(PUBLIC_FINAL_MARKER)).or_else(|| tail.strip_prefix(PRIVATE_PAID_QF1_MARKER)).or_else(|| tail.strip_prefix(PRIVATE_PAID_QF1_FAST_MARKER))?;
     Some(Hash64::from_bytes(digest.try_into().ok()?)).filter(|id| *id != Hash64::default())
 }
 
@@ -686,7 +697,7 @@ impl Params {
         let plan = self.private_tb1_bootstrap_plan()?;
         let payload = self.genesis.coinbase_payload;
         let end = payload.len().checked_sub(128 + PALW_G14_TEST_GENESIS_MARKER_V1.len())?;
-        [(MAD2_AUTHORITY_MARKER, 1), (MAD2_BALLOT_LEDGER_MARKER, 2), (MAD2_GENERATION_MARKER, 3), (MAD2_BURN_MARKER, 4), (MAD2_EXEC_INTENT_MARKER, 4), (RETAINED_PANEL_MARKER, 5), (RETAINED_EXEC_ROOTS_MARKER, 6), (COMMON_ADMISSION_MARKER, 7), (PUBLIC_FINAL_MARKER, 8), (PRIVATE_PAID_QF1_MARKER, 9)]
+        [(MAD2_AUTHORITY_MARKER, 1), (MAD2_BALLOT_LEDGER_MARKER, 2), (MAD2_GENERATION_MARKER, 3), (MAD2_BURN_MARKER, 4), (MAD2_EXEC_INTENT_MARKER, 4), (RETAINED_PANEL_MARKER, 5), (RETAINED_EXEC_ROOTS_MARKER, 6), (COMMON_ADMISSION_MARKER, 7), (PUBLIC_FINAL_MARKER, 8), (PRIVATE_PAID_QF1_MARKER, 9), (PRIVATE_PAID_QF1_FAST_MARKER, 10)]
             .into_iter().find(|(marker, _)| payload[..end].ends_with(marker)).map(|(_, version)| (plan, version))
     }
 
@@ -720,7 +731,20 @@ impl Params {
     }
 
     pub fn private_paid_qf1(&self) -> bool {
-        self.mad2_profile().is_some_and(|(_, version)| version == 9)
+        self.mad2_profile().is_some_and(|(_, version)| matches!(version, 9 | 10))
+    }
+
+    /// This check also runs before the genesis economic fences have been assembled.
+    pub fn has_private_paid_qf1_fast_genesis(&self) -> bool {
+        let payload = self.genesis.coinbase_payload;
+        let Some(end) = payload.len().checked_sub(128 + PALW_G14_TEST_GENESIS_MARKER_V1.len()) else { return false };
+        payload[..end].ends_with(PRIVATE_PAID_QF1_FAST_MARKER)
+            && self.net == crate::config::drill::palw_drill_network_v1()
+            && self.has_isolated_g14_genesis_v1()
+    }
+
+    pub fn private_paid_qf1_fast(&self) -> bool {
+        self.mad2_profile().is_some_and(|(_, version)| version == 10)
     }
 
     pub fn private_retained_exec_roots(&self) -> bool {

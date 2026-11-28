@@ -35,6 +35,7 @@ fn fixture_params(
 ) -> Result<kaspa_consensus_core::config::params::Params, String> {
     match profile {
         "tb1-v1" => private_tb1_params(salt, config),
+        "fow1-paid-qf1-fast-v1" => kaspad_lib::private_integration::private_paid_qf1_fast_params(salt, config),
         "fow1-paid-qf1-v1" => kaspad_lib::private_integration::private_paid_qf1_params(salt, config),
         "fow1-public-final-v1" => private_fow1_public_final_params(salt, config),
         "tb1-short-v1" => private_tb1_short_params(salt, config),
@@ -304,8 +305,14 @@ fn describe(
     );
     let rounds = plan.rounds(domain.as_bytes())?.map(|round| Hash64::from_bytes(round.id()).to_string());
     let heartbeat = PalwDrillKeyV1::derive(salt, PalwDrillKeyRoleV1::Heartbeat, 0);
+    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+        return Err("paid plan requires native PALW clocks".into());
+    };
+    let minimum = kaspa_consensus_core::palw_producer_v2::palw_min_trace_retention_daa_at_v2(&bundle.state, plan.rounds[1][1]);
+    let gate_c = kaspa_consensus_core::palw_rfc0018_v1::palw_gate_c_retention_extension_daa_v1(&bundle.state, plan.rounds[1][1]);
     Ok(
-        serde_json::json!({"genesis":params.genesis.hash.to_string(), "genesisMs":params.genesis.timestamp,"pruningDepth":params.pruning_depth(),"finalityDepth":params.finality_depth(),"registrationFromDaa":params.private_moe2_registration_from(),"windows":plan.rounds, "rounds":rounds,
+        serde_json::json!({"minimumTraceSpanDaa":minimum, "gateCRetentionExtensionDaa":gate_c,
+        "heartbeatWorkLog2":params.heartbeat_work_log2_for_genesis(), "genesis":params.genesis.hash.to_string(), "genesisMs":params.genesis.timestamp,"pruningDepth":params.pruning_depth(),"finalityDepth":params.finality_depth(),"registrationFromDaa":params.private_moe2_registration_from(),"windows":plan.rounds, "rounds":rounds,
         "consensusParamsId": params.consensus_params_id().to_string(), "pay":heartbeat.address(kaspa_addresses::Prefix::Testnet).to_string()}),
     )
 }
@@ -474,7 +481,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut candidates = [4, 5, 6].map(|i| (actor_id(&keys[i]), 1));
     candidates.sort();
     let profile = std::env::args().nth(2).unwrap_or_else(|| "tb1-v1".to_owned());
-    let public_final = matches!(profile.as_str(), "fow1-public-final-v1" | "fow1-paid-qf1-v1");
+    let fast = profile == "fow1-paid-qf1-fast-v1";
+    let paid = fast || profile == "fow1-paid-qf1-v1";
+    if fast && std::env::args().nth(3).as_deref() != Some("--quorum") {
+        return Err("fast paid rehearsal requires --quorum and its fixed schedule".into());
+    }
+    let public_final = paid || profile == "fow1-public-final-v1";
     let seats = if public_final { 1 } else { 2 };
     let panel = Tb1PanelPolicy { candidates, seats, material_provider: keys[7].as_slice().try_into()?, max_originals: 1 };
     // MODEL_ADMISSION and MODEL_SAFETY have dedicated fixture keys, separate
@@ -489,7 +501,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     // Allow DAA to start and the BFT registration to activate before exchange.
-    let prefix = if profile == "fow1-paid-qf1-v1" { 48 } else { 0 };
+    let prefix = if paid { 48 } else { 0 };
     let windows = if prefix > 0 { [[17, 25, 200_000], [240_000, 300_000, 600_000]] } else { windows };
     let plan = Tb1BootstrapPlan {
         isolation: admission_terms.as_deref().map(mad2_authority::assignment_digest).unwrap_or(Hash64::from_bytes([17; 64])),
@@ -499,11 +511,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         reveal_blue: prefix + 4,
         consistent_blue: prefix + 6,
         ready_blue: prefix + 13,
-        rounds: windows.map(|round| round.map(|height| height + prefix)),
+        rounds: if fast { kaspad_lib::private_integration::PRIVATE_PAID_FAST_ROUNDS } else { windows.map(|round| round.map(|height| height + prefix)) },
     };
+    // Validate the committed fast profile before producing any holder files.
+    let fast_params = if fast { Some(kaspad_lib::private_integration::private_paid_qf1_fast_plan_params(&salt, &plan, &panel)?) } else { None };
     if path == Path::new("--describe-paid-plan") {
-        if profile != "fow1-paid-qf1-v1" || !quorum { return Err("expected --describe-paid-plan fow1-paid-qf1-v1 --quorum".into()); }
-        let params = kaspad_lib::private_integration::private_paid_qf1_plan_params(&salt, &plan, &panel)?;
+        if !paid || !quorum { return Err("expected --describe-paid-plan PAID_PROFILE --quorum".into()); }
+        let params = if let Some(params) = fast_params {
+            params
+        } else {
+            kaspad_lib::private_integration::private_paid_qf1_plan_params(&salt, &plan, &panel)?
+        };
         println!("{}", describe(&salt, &params, &plan)?);
         return Ok(());
     }
@@ -514,7 +532,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(terms) = admission_terms {
         fs::write(path.join("admission-enrollment.payload"), mad2_authority::enrollment_payload(&plan, &terms)?)?;
     }
-    let params = fixture_params(&salt, path, &profile)?;
+    let params = match fast_params { Some(params) => params, None => fixture_params(&salt, path, &profile)? };
     let genesis_utxos = palw_t12_drill_genesis_utxos_v1(&salt);
     let mut splits = Vec::new();
     let mut verifier_fees = Vec::new();

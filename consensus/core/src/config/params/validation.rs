@@ -1962,7 +1962,7 @@ impl Params {
         // D_cap)` and the DA term the `R_eff` span at D_cap — the ONE lattice the depth is derived
         // from (`palw_v2_claim_lattice_daa_v1`), so a measured class (whose claims reach D_cap) can
         // never sit on a horizon that prunes what its judgements read.
-        let lattice = palw_v2_claim_lattice_daa_v1(bundle, self.palw_da_court, self.palw_class_verify_deadline);
+        let lattice = self.claim_lattice_for_genesis(bundle, self.palw_da_court);
         if lattice > self.blockrate.pruning_depth {
             return Err(PalwModeV2Error::Invalid(
                 "the claim lattice outlives the pruning horizon — the headers its judgements are anchored on would be deleted first",

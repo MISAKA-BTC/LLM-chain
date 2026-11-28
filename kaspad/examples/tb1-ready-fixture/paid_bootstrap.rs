@@ -300,7 +300,7 @@ pub(super) fn resume_seats(args: &[String]) -> Result<(), Box<dyn std::error::Er
     let [config, f0, f1, f2, f3, f4] = args else { return Err("expected CONFIG and five retained split outpoints".into()) };
     let root = Path::new(config);
     let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
-    let params = kaspad_lib::private_integration::private_paid_qf1_params(&salt, root)?;
+    let params = kaspad_lib::private_integration::private_paid_qf1_config_params(&salt, root)?;
     let fees = [f0, f1, f2, f3, f4];
     let mut rows = Vec::new();
     for (index, card) in palw_t12_drill_cards_v1(&salt).iter().enumerate() {

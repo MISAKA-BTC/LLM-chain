@@ -75,7 +75,7 @@ impl Params {
             self.palw_da_court = None;
             if let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &self.palw_consensus_mode {
                 self.blockrate.pruning_depth =
-                    palw_v2_pruning_depth_v1(&self.blockrate, bundle, None, self.palw_class_verify_deadline);
+                    palw_v2_pruning_depth_for_lattice_v1(&self.blockrate, bundle, self.claim_lattice_for_genesis(bundle, None));
             }
         } else if self.palw_da_court == Some(ForkActivation::never()) {
             self.palw_da_court = None;

@@ -29,7 +29,7 @@ use kaspad_lib::{
 };
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
---private-probe-profile=native-v1|tb1-v1|tb1-native-v1|tb1-short-v1|fow1-public-final-v1|fow1-paid-qf1-v1|population-v1|complete-v1|paid-v3|paid-v4|g14-v1|protected-v3|source-v1|source-paid-v1 --private-probe-salt=HEX --testnet --netsuffix=12
+--private-probe-profile=native-v1|tb1-v1|tb1-native-v1|tb1-short-v1|fow1-public-final-v1|fow1-paid-qf1-v1|fow1-paid-qf1-fast-v1|population-v1|complete-v1|paid-v3|paid-v4|g14-v1|protected-v3|source-v1|source-paid-v1 --private-probe-salt=HEX --testnet --netsuffix=12
 protected-v3 requires --private-probe-protected-policy=ABSOLUTE_JSON: version 3, complete planning and manifest declarations,
   and tokenizer_policy_path naming an absolute Borsh TokenizerRegistrationPolicyV1. Parsed once; no capacity/price defaults.
   Their common finite activation must follow all shipped prerequisites. Native validators and real PoW remain mandatory.
@@ -51,7 +51,8 @@ Optional --private-probe-source-verifier-economics-policy=ABSOLUTE_BORSH supplie
 tb1-v1, tb1-native-v1, tb1-short-v1 and both fow1 profiles require --private-probe-tb1-dir=DIR containing public plan.borsh and panel.borsh.
   fow1-paid-qf1-v1 enables the fixed-scale Qwen3-8B rehearsal on its own private genesis.
   fow1-public-final-v1 commits the one-seat RFC-0011 claim generation on a separate private genesis.
-  fow1-paid-qf1-v1 additionally accepts --private-probe-extra-tb1-holder=DIR for a second independently enrolled holder.
+  fow1-paid-qf1-fast-v1 uses a separate genesis with fixed short TB1 and DAG maturity windows.
+  Either paid profile additionally accepts --private-probe-extra-tb1-holder=DIR for a second independently enrolled holder.
   tb1-short-v1 pins a separate genesis for DAA-1 registration and native settlement.
   tb1-native-v1 binds a separate genesis and uses the isolated native-v1 settlement policy at DAA 1.
   Offline first enrollment: --private-probe-enroll-tb1-holder=DIR with plan.borsh, signing.seed, storage.key and outbox/.
@@ -218,11 +219,11 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         .transpose()?;
     let enrollment = flags.values.remove("--private-probe-enroll-tb1-holder");
     let extra_holder = flags.values.remove("--private-probe-extra-tb1-holder");
-    if extra_holder.is_some() && profile != "fow1-paid-qf1-v1" {
+    if extra_holder.is_some() && !matches!(profile.as_str(), "fow1-paid-qf1-v1" | "fow1-paid-qf1-fast-v1") {
         return Err("the second holder requires the isolated paid rehearsal".into());
     }
     let tb1_dir = flags.values.remove("--private-probe-tb1-dir");
-    let tb1_profile = matches!(profile.as_str(), "tb1-v1" | "tb1-native-v1" | "tb1-short-v1" | "fow1-public-final-v1" | "fow1-paid-qf1-v1");
+    let tb1_profile = matches!(profile.as_str(), "tb1-v1" | "tb1-native-v1" | "tb1-short-v1" | "fow1-public-final-v1" | "fow1-paid-qf1-v1" | "fow1-paid-qf1-fast-v1");
     if tb1_profile != tb1_dir.is_some() || (tb1_profile && retirement_daa.is_some()) {
         return Err("TB1 profiles require their bootstrap directory and fixed retirement schedule".into());
     }
@@ -477,6 +478,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         _ => None,
     };
     let params = match profile.as_str() {
+        "fow1-paid-qf1-fast-v1" => kaspad_lib::private_integration::private_paid_qf1_fast_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,
         "fow1-paid-qf1-v1" => kaspad_lib::private_integration::private_paid_qf1_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,
         "fow1-public-final-v1" => kaspad_lib::private_integration::private_fow1_public_final_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,
         "tb1-short-v1" => kaspad_lib::private_integration::private_tb1_short_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,

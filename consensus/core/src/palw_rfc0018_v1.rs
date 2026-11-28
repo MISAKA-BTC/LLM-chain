@@ -928,7 +928,13 @@ impl Params {
 
     /// The mirror the bundle should carry (`None`: no fence of the four is armed).
     pub fn palw_rfc0018_expected_mirror_v1(&self) -> Option<PalwRfc0018MirrorV1> {
-        let day_daa = (86_400_000u64 / self.target_time_per_block().max(1)).max(1);
+        // The short paid genesis schedules all legacy certificate duties on the same private
+        // ten-DAA epoch. Their original signed horizons remain binding on this chain.
+        let day_daa = if self.has_private_paid_qf1_fast_genesis() {
+            10
+        } else {
+            (86_400_000u64 / self.target_time_per_block().max(1)).max(1)
+        };
         let mut certification =
             crate::palw_security_certification_v1::PalwSecurityCertificationPolicyV1::design_unapproved_v1(day_daa);
         if self.has_protected_lifecycle_drill_genesis_v1() {

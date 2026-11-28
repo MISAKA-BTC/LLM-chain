@@ -484,7 +484,7 @@ impl crate::config::params::Params {
 
     /// S2 and S3 price a private heartbeat at twelve bits; its genesis and ruleset commit the choice.
     pub fn heartbeat_work_log2_for_genesis(&self) -> u32 {
-        if self.has_protected_drill_tag(TFO3_SHORT_CLOCK_TAG) || self.has_protected_drill_tag(TFO3_FUNDED_SHORT_TAG) {
+        if self.has_protected_drill_tag(TFO3_SHORT_CLOCK_TAG) || self.has_protected_drill_tag(TFO3_FUNDED_SHORT_TAG) || self.has_private_paid_qf1_fast_genesis() {
             12
         } else {
             crate::pow_layer0::PALW_HEARTBEAT_WORK_LOG2

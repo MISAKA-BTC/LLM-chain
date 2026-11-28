@@ -4274,6 +4274,13 @@ pub fn palw_v2_claim_lattice_daa_v1(
     da_court: Option<ForkActivation>,
     class_verify_deadline: Option<ForkActivation>,
 ) -> u64 {
+    palw_claim_lattice_for_cap(bundle, da_court, class_verify_deadline, crate::palw_class_verify_deadline_v1::PALW_CLASS_VERIFY_CAP_DAA_V1)
+}
+
+fn palw_claim_lattice_for_cap(
+    bundle: &crate::palw_mode_v2::PalwConsensusParamsV2, da_court: Option<ForkActivation>,
+    class_verify_deadline: Option<ForkActivation>, verify_cap: u64,
+) -> u64 {
     let state = &bundle.state;
     if class_verify_deadline.filter(|f| *f != ForkActivation::never()).is_none() {
         return 2 * (state.window_bind() + state.window_receipt())
@@ -4281,8 +4288,8 @@ pub fn palw_v2_claim_lattice_daa_v1(
             + state.window_court()
             + palw_v2_da_court_lattice_daa(da_court, state);
     }
-    let receipt = state.window_receipt().max(crate::palw_class_verify_deadline_v1::PALW_CLASS_VERIFY_CAP_DAA_V1);
-    let pause = if da_court.is_some() { palw_class_verify_reff_span_daa_v1(state) } else { 0 };
+    let receipt = state.window_receipt().max(verify_cap);
+    let pause = if da_court.is_some() { palw_reff_at_receipt(state, receipt) } else { 0 };
     2 * (state.window_bind() + receipt) + state.window_challenge() + state.window_court() + pause
 }
 
@@ -4297,6 +4304,10 @@ pub fn palw_v2_claim_lattice_daa_v1(
 /// windows.
 pub fn palw_class_verify_reff_span_daa_v1(state: &crate::palw_state_v2::PalwStateParamsV2) -> u64 {
     let receipt = state.window_receipt().max(crate::palw_class_verify_deadline_v1::PALW_CLASS_VERIFY_CAP_DAA_V1);
+    palw_reff_at_receipt(state, receipt)
+}
+
+fn palw_reff_at_receipt(state: &crate::palw_state_v2::PalwStateParamsV2, receipt: u64) -> u64 {
     2 * (state.window_bind() + receipt)
         + crate::palw_state_v2::PALW_SHORT_CHALLENGE_WINDOW_DAA_V1
         + state.window_court()
@@ -4413,13 +4424,25 @@ impl Params {
         // The horizon, from the ONE derivation the identity's normalisation re-applies. Raised,
         // never lowered: an inherited depth wider than the derivation stays (no preset's is —
         // `the_v2_pruning_depth_is_the_derivation_and_the_inherited_floor_never_binds`).
-        self.blockrate.pruning_depth = self.blockrate.pruning_depth.max(palw_v2_pruning_depth_v1(
-            &self.blockrate,
-            bundle,
-            self.palw_da_court,
-            self.palw_class_verify_deadline,
-        ));
+        let lattice = self.claim_lattice_for_genesis(bundle, self.palw_da_court);
+        let required = palw_v2_pruning_depth_for_lattice_v1(&self.blockrate, bundle, lattice);
+        self.blockrate.pruning_depth = if self.has_private_paid_qf1_fast_genesis() {
+            required
+        } else {
+            self.blockrate.pruning_depth.max(required)
+        };
         self
+    }
+
+    // The fast genesis admits only unmeasured deadlines. Both Attempt and FreePrompt admission
+    // reject any claim whose derived verification cost exceeds window_receipt. Installing even a
+    // future measured row restores the full D_cap bound before the genesis can validate.
+    fn claim_lattice_for_genesis(&self, bundle: &crate::palw_mode_v2::PalwConsensusParamsV2, da: Option<ForkActivation>) -> u64 {
+        if self.has_private_paid_qf1_fast_genesis() && self.palw_class_verify_rows.is_empty() && bundle.state.class_verify_rows().is_empty() {
+            palw_claim_lattice_for_cap(bundle, da, self.palw_class_verify_deadline, bundle.state.window_receipt())
+        } else {
+            palw_v2_claim_lattice_daa_v1(bundle, da, self.palw_class_verify_deadline)
+        }
     }
 
     /// **Cadence and depths together, reading the bundle out of the params themselves.**
@@ -8869,6 +8892,7 @@ pub fn palw_v2_params_with_class_rows_v1(
     use crate::palw_mode_v2::PalwModeV2Error as E;
     let invalid = |what: &'static str| E::Invalid(what);
 
+    let fast = base.has_private_paid_qf1_fast_genesis();
     let mut params =
         palw_v2_params_from_artifacts_on_base_with_utxos(base, base0_artifact_root, genesis_bonds, genesis_utxos.clone())?;
     // **A held row set mints the held REGIME first, and the order is forced.**
@@ -8935,7 +8959,7 @@ pub fn palw_v2_params_with_class_rows_v1(
             .map(|(_, _, binding)| binding.close_bytes)
             .max()
             .ok_or(invalid("no held row of this genesis set prices at all: the set registers nothing prosecutable"))?;
-        let close_bytes = widest.max(crate::palw_mode_v2::DEFAULT_MAX_CLOSE_BYTES);
+        let close_bytes = widest.max(if fast { crate::palw_fp_devnet_v3::PALW_DEVNET_WINDOWS_V1.court_max_close_bytes } else { crate::palw_mode_v2::DEFAULT_MAX_CLOSE_BYTES });
         let court = bundle.court;
         bundle.court = crate::palw_mode_v2::PalwCourtParamsV2::with_cost_ceilings(
             court.max_step_leaf_count(),
@@ -11298,6 +11322,22 @@ pub fn palw_t12_drill_params_v1(salt: &crate::config::drill::PalwDrillSaltV1) ->
     with_registered_models(palw_t12_params_with_registry_v1(base, bonds, genesis_utxos))
 }
 
+/// Build the short-window card with its committed private genesis present from the first
+/// validation. Its premine and bond keys stay on the same drill salt as the public configuration.
+#[cfg(feature = "private-integration-config")]
+pub fn private_paid_fast_card(salt: &crate::config::drill::PalwDrillSaltV1, genesis: crate::config::genesis::GenesisBlock) -> Result<Params, String> {
+    let mut base = palw_t12_base_params();
+    base.genesis = genesis;
+    if !base.has_private_paid_qf1_fast_genesis() { return Err("invalid short paid genesis".into()); }
+    let work = base.heartbeat_work_log2_for_genesis();
+    if let Some(heartbeat) = &mut base.palw_heartbeat { heartbeat.work_log2 = work; }
+    base.dns_seeders = &[];
+    crate::dns_bft_v1::configure_private_paid_fast_dns(&mut base)?;
+    let bonds = crate::config::drill::palw_t12_drill_genesis_bonds_v1(salt);
+    let utxos = crate::config::drill::palw_t12_drill_genesis_utxos_v1(salt);
+    try_t12_params_with_registry(base, bonds, utxos).map(with_registered_models).map_err(|e| e.to_string())
+}
+
 /// **One post-launch fence of testnet-12's post-launch release** (the user's decision of 2026-09-26:
 /// one fence height, [`PALW_T12_POST_LAUNCH_FENCE_DAA`], carrying every CRITICAL/HIGH fix found after
 /// launch). An entry of [`PALW_T12_POST_LAUNCH_FENCES_V1`].
@@ -12360,16 +12400,22 @@ fn palw_t12_params_with_registry_v1(
     bonds: Vec<crate::palw_fp_devnet_v3::PalwGenesisBondSpecV1>,
     genesis_utxos: crate::utxo::utxo_collection::UtxoCollection,
 ) -> Params {
+    try_t12_params_with_registry(base, bonds, genesis_utxos).unwrap_or_else(|e| panic!("the testnet-12 genesis card does not assemble: {e}"))
+}
+
+fn try_t12_params_with_registry(
+    base: Params,
+    bonds: Vec<crate::palw_fp_devnet_v3::PalwGenesisBondSpecV1>,
+    genesis_utxos: crate::utxo::utxo_collection::UtxoCollection,
+) -> Result<Params, crate::palw_mode_v2::PalwModeV2Error> {
+    let held_rows = if base.has_private_paid_qf1_fast_genesis() { &PALW_T12_GENESIS_HELD_ROWS[..1] } else { &PALW_T12_GENESIS_HELD_ROWS[..] };
     let params = palw_v2_params_with_class_rows_v1(
         base,
         PALW_RC_GENESIS_ARTIFACT_ROOT,
         bonds,
         genesis_utxos,
-        PalwGenesisClassRowsV1::Held(&PALW_T12_GENESIS_HELD_ROWS),
-    )
-    // A card that is set and does not assemble is a binary that would boot a network its own genesis
-    // gate refuses; failing at startup with the gate's own message is the only honest outcome.
-    .unwrap_or_else(|e| panic!("the testnet-12 genesis card does not assemble: {e}"));
+        PalwGenesisClassRowsV1::Held(held_rows),
+    )?;
     // **A card certifies the free-prompt lane of the classes it REGISTERS** — the mainnet rule
     // (`mainnet_certify_registered_classes_v1`), applied to this card too (2026-09-23). Without it the
     // shared assembly installed testnet-11's set, which names the graph-v3 hybrid and the graph-v2
@@ -12428,10 +12474,8 @@ fn palw_t12_params_with_registry_v1(
     // already armed everything — so routing through it could only either change nothing or
     // overwrite a decision this preset made. The two locks it exists to assert are asserted below
     // over the assembled ruleset, which is the network actually being shipped.
-    if let Err(e) = params.validate_palw_v2() {
-        panic!("the testnet-12 ruleset does not validate: {e}");
-    }
-    params
+    params.validate_palw_v2()?;
+    Ok(params)
 }
 
 /// **Devnet as it ships on this branch: the ADR-0068 Phase 1 drill network — `ConsensusV2`
@@ -13420,7 +13464,7 @@ pub fn palw_v2_params_on_base(
     // runs testnet-11's windows. A preset property, not a flag: a node's windows are inside its
     // ruleset id, and a drill that has to reach `Final` and spend a quantum in one session needs
     // windows a multi-node chain can cross in a session.
-    let windows = if base.net.network_type == crate::network::NetworkType::Devnet {
+    let windows = if base.net.network_type == crate::network::NetworkType::Devnet || base.has_private_paid_qf1_fast_genesis() {
         &crate::palw_fp_devnet_v3::PALW_DEVNET_WINDOWS_V1
     } else {
         &crate::palw_fp_devnet_v3::PALW_RC_WINDOWS_V1

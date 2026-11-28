@@ -18,11 +18,14 @@ pub(super) enum Tb1Profile {
     Short,
     PublicFinal,
     PaidQf1,
+    PaidQf1Fast,
 }
 
 impl Tb1Profile {
     pub(super) fn of_params(params: &Params) -> Self {
-        if params.private_paid_qf1() {
+        if params.private_paid_qf1_fast() {
+            Self::PaidQf1Fast
+        } else if params.private_paid_qf1() {
             Self::PaidQf1
         } else if params.private_fow1_public_final() {
             Self::PublicFinal
@@ -48,7 +51,8 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
         .coinbase_payload
         .strip_suffix(b"misaka-palw-t12-drill")
         .ok_or("TB1 requires an ordinary drill salt without another private genesis profile")?;
-    let short_schedule = matches!(profile, Tb1Profile::Short | Tb1Profile::PublicFinal | Tb1Profile::PaidQf1);
+    let short_schedule = matches!(profile, Tb1Profile::Short | Tb1Profile::PublicFinal | Tb1Profile::PaidQf1 | Tb1Profile::PaidQf1Fast);
+    let paid = matches!(profile, Tb1Profile::PaidQf1 | Tb1Profile::PaidQf1Fast);
     if profile != Tb1Profile::Legacy {
         // Commit the choice of native-settlement rules into the genesis as well
         // as the consensus fingerprint. The original enrollment cannot reopen here.
@@ -58,7 +62,9 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
                 .into_boxed_slice(),
         );
     }
-    params.genesis = if profile == Tb1Profile::PaidQf1 {
+    params.genesis = if profile == Tb1Profile::PaidQf1Fast {
+        kaspa_consensus_core::palw_g14_gates_v1::palw_private_paid_qf1_fast_genesis_for_ids(&params.genesis, plan, panel)
+    } else if profile == Tb1Profile::PaidQf1 {
         kaspa_consensus_core::palw_g14_gates_v1::palw_private_paid_qf1_genesis_for_ids(&params.genesis, plan, panel)
     } else if profile == Tb1Profile::PublicFinal {
         kaspa_consensus_core::palw_g14_gates_v1::palw_private_fow1_public_final_genesis_for_ids(&params.genesis, plan, panel)
@@ -66,13 +72,16 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
         palw_private_moe2_tb1_panel_genesis(&params.genesis, plan, panel)
     }
     .map_err(str::to_owned)?;
+    if profile == Tb1Profile::PaidQf1Fast {
+        params = kaspa_consensus_core::config::params::private_paid_fast_card(salt, params.genesis)?;
+    }
     if params.genesis.coinbase_payload.len() > params.max_coinbase_payload_len {
         return Err("TB1 genesis exceeds coinbase payload limit".into());
     }
     if params.private_tb1_bootstrap_plan() != Some(plan) || params.private_tb1_panel_policy() != Some(panel) {
         return Err("TB1 genesis did not commit the exact plan and PANEL policy".into());
     }
-    if profile == Tb1Profile::PaidQf1 {
+    if paid {
         // The short rehearsal must register the real TIR class before its first EXEC close.
         let activation = kaspa_consensus_core::config::params::ForkActivation::new(0);
         params.palw_tir_v1 = Some(kaspa_consensus_core::palw_tir_v1::PalwTirFenceV1::testnet12_v1(activation));
@@ -143,6 +152,27 @@ pub fn private_paid_qf1_params(salt: &PalwDrillSaltV1, directory: &Path) -> Resu
     bootstrap_params(salt, directory, Tb1Profile::PaidQf1)
 }
 
+// Leave time for original preparation and signing after EXEC release. PANEL's release
+// follows its close by more than one pruning depth plus a finality sample interval.
+pub const PRIVATE_PAID_FAST_ROUNDS: [[u64; 3]; 2] = [[65, 1600, 2560], [2000, 3550, 4800]];
+
+pub fn private_paid_qf1_fast_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
+    bootstrap_params(salt, directory, Tb1Profile::PaidQf1Fast)
+}
+
+/// Stopped readers receive the persisted plan, not a live node's CLI. Both generated
+/// paid schedules have distinct windows and the resulting private genesis commits the plan ID.
+pub fn private_paid_qf1_config_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
+    let plan: Tb1BootstrapPlan = read(&directory.join("plan.borsh"))?;
+    let policy: Tb1PanelPolicy = read(&directory.join("panel.borsh"))?;
+    let profile = if plan.rounds == PRIVATE_PAID_FAST_ROUNDS { Tb1Profile::PaidQf1Fast } else { Tb1Profile::PaidQf1 };
+    validate_bootstrap(salt, &plan, &policy, profile)
+}
+
+pub fn private_paid_qf1_fast_plan_params(salt: &PalwDrillSaltV1, plan: &Tb1BootstrapPlan, policy: &Tb1PanelPolicy) -> Result<Params, String> {
+    validate_bootstrap(salt, plan, policy, Tb1Profile::PaidQf1Fast)
+}
+
 fn bootstrap_params(salt: &PalwDrillSaltV1, directory: &Path, profile: Tb1Profile) -> Result<Params, String> {
     let plan: Tb1BootstrapPlan = read(&directory.join("plan.borsh"))?;
     let policy: Tb1PanelPolicy = read(&directory.join("panel.borsh"))?;
@@ -154,10 +184,25 @@ pub fn private_paid_qf1_plan_params(salt: &PalwDrillSaltV1, plan: &Tb1BootstrapP
 }
 
 fn validate_bootstrap(salt: &PalwDrillSaltV1, plan: &Tb1BootstrapPlan, policy: &Tb1PanelPolicy, profile: Tb1Profile) -> Result<Params, String> {
-    if matches!(profile, Tb1Profile::PublicFinal | Tb1Profile::PaidQf1) && (plan.isolation == Hash64::default() || policy.seats != 1) {
+    if profile == Tb1Profile::PaidQf1Fast && (plan.rounds != PRIVATE_PAID_FAST_ROUNDS
+        || [plan.exchange_blue, plan.complaint_blue, plan.reveal_blue, plan.consistent_blue, plan.ready_blue] != [49, 51, 52, 54, 61]) {
+        return Err("fast paid profile requires its fixed short schedule".into());
+    }
+    if profile == Tb1Profile::PaidQf1 && plan.rounds == PRIVATE_PAID_FAST_ROUNDS {
+        return Err("fast paid plan requires its own private genesis".into());
+    }
+    if matches!(profile, Tb1Profile::PublicFinal | Tb1Profile::PaidQf1 | Tb1Profile::PaidQf1Fast) && (plan.isolation == Hash64::default() || policy.seats != 1) {
         return Err("public Final requires an isolated TB1 plan and one selected replay seat".into());
     }
     let params = params_for_ids(salt, plan.id(), policy.id(), profile)?;
+    if profile == Tb1Profile::PaidQf1Fast {
+        for [close, release, deadline] in plan.rounds {
+            let stable = close.checked_add(params.pruning_depth()).and_then(|n| n.checked_add(params.finality_depth()));
+            if stable.is_none_or(|n| release < n) || release >= deadline {
+                return Err("fast TB1 publication window does not cover native pruning and finality".into());
+            }
+        }
+    }
     let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     plan.rounds(domain.as_bytes()).map_err(|e| e.to_string())?;
     use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey as PublicKey;
@@ -224,6 +269,18 @@ mod tests {
         assert_ne!(paid.genesis.hash, final_profile.genesis.hash);
         assert!(!final_profile.private_paid_qf1() && !short.private_paid_qf1() && !p.private_paid_qf1());
         assert_eq!(params_for_ids(&salt, plan.id(), one_seat.id(), Tb1Profile::of_params(&paid)).unwrap().consensus_params_id(), paid.consensus_params_id());
+        let fast_plan = Tb1BootstrapPlan {
+            exchange_blue: 49, complaint_blue: 51, reveal_blue: 52, consistent_blue: 54, ready_blue: 61,
+            rounds: PRIVATE_PAID_FAST_ROUNDS, ..plan.clone()
+        };
+        assert!(private_paid_qf1_fast_plan_params(&salt, &plan, &one_seat).is_err());
+        let fast = private_paid_qf1_fast_plan_params(&salt, &fast_plan, &one_seat).unwrap();
+        assert!(fast.private_paid_qf1() && fast.private_paid_qf1_fast());
+        assert_ne!(paid.genesis.hash, fast.genesis.hash);
+        assert_eq!(paid.genesis.utxo_commitment, fast.genesis.utxo_commitment);
+        assert_eq!((fast.pruning_depth(), fast.finality_depth(), fast.heartbeat_work_log2_for_genesis()), (1240, 50, 12));
+        assert_eq!(fast.private_tb1_bootstrap_plan(), Some(fast_plan.id()));
+        assert!(private_paid_qf1_plan_params(&salt, &fast_plan, &one_seat).is_err());
         assert!(final_profile.private_fow1_public_final());
         assert!(!short.private_fow1_public_final());
         assert_ne!(short.genesis.hash, final_profile.genesis.hash);
