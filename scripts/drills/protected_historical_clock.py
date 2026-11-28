@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import tempfile
 import time
@@ -194,18 +195,29 @@ class ProtectedHistoricalClock:
         if self.closed:
             return
         self.closed = True
+        paid = self.profile == 'fow1-paid-qf1-v1'
         for peer in self.peers.values():
-            if peer['child'].poll() is None:
-                peer['child'].terminate()
-        for peer in self.peers.values():
+            child = peer['child']
+            if child.poll() is None:
+                child.send_signal(signal.SIGINT if paid else signal.SIGTERM)
+        deadline = time.monotonic() + 240 if paid else None
+        exits = {}
+        for name, peer in self.peers.items():
+            child = peer['child']
+            forced = False
             try:
-                peer['child'].wait(timeout=5)
+                child.wait(timeout=max(0, deadline - time.monotonic()) if paid else 5)
             except subprocess.TimeoutExpired:
-                peer['child'].kill()
-                peer['child'].wait(timeout=5)
+                forced = True
+                child.kill()
+                child.wait(timeout=5)
             finally:
                 for stream in peer['streams']:
                     stream['reader'].close()
+            exits[name] = dict(exitCode=child.returncode, forced=forced)
+        if paid:
+            with (self.directory / 'peer-exits.json').open('x') as out:
+                json.dump(exits, out)
 
     def __enter__(self):
         return self

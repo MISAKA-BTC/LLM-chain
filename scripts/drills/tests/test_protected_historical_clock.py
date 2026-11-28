@@ -15,6 +15,10 @@ PEER = r'''
 import json, os, sys, time
 path = next(arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('--private-probe-clock-file='))
 expected_profile = 'tb1-v1' if '--expect-tb1' in sys.argv else 'protected-v3'
+if '--expect-paid' in sys.argv:
+    import signal
+    expected_profile = 'fow1-paid-qf1-v1'
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
 assert '--private-probe-profile=' + expected_profile in sys.argv
 assert os.environ['KASPA_TEST_CLOCK_ISOLATED'] == '1'
 mode = next((arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('--mode=')), 'normal')
@@ -84,6 +88,13 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(os.stat(self.clock.path).st_mode & 0o777, 0o600)
         self.clock.close()
         self.assertTrue(all(peer.poll() is not None for peer in peers))
+
+    def test_paid_stop_waits_for_owned_peer_and_records_exit(self):
+        with ProtectedHistoricalClock(self.root / 'paid', 'b9' * 64, self.initial, self.initial, profile='fow1-paid-qf1-v1') as clock:
+            clock.start_peer('peer', self.exe, ['--expect-paid'])
+            clock.seal(timeout=2)
+        self.assertEqual(json.loads((clock.directory / 'peer-exits.json').read_text()),
+                         {'peer': {'exitCode': 0, 'forced': False}})
 
     def test_native_ack_survives_concurrent_stdout(self):
         self.clock.start_peer('A', self.exe, ['--mode=mixed'])
