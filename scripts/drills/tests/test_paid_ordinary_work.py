@@ -5,10 +5,32 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paid_ordinary_work import OrdinaryWork
+from paid_ordinary_work import CLASS, OrdinaryWork
 
 
 class OrdinaryClaimObservationTests(unittest.TestCase):
+    def test_reopen_reads_all_claims_across_empty_and_truncated_pages(self):
+        work = OrdinaryWork.__new__(OrdinaryWork)
+        work.seat = {'bond': 'operator'}
+        peers = [Mock() for _ in range(3)]
+        ids = [f'{i:0128x}' for i in range(701)]
+
+        def read(_, args):
+            bond, separator, cursor = args['key'].partition('/')
+            self.assertEqual(bond, 'operator')
+            start = int(cursor, 16) + 1 if separator else 0
+            end = min(len(ids), start + 200)
+            page = [dict(claimId=claim, classId=CLASS, freePrompt=False) for claim in ids[start:end] if start != 200]
+            return dict(available=True, found=True, viewJson=json.dumps(dict(tipBlock='tip', bond=bond, claims=page,
+                        nextAfter=ids[end-1] if end < len(ids) else None)))
+
+        for peer in peers:
+            peer.call.side_effect = read
+        self.assertEqual(set(work.claims(peers, 'tip')), set(ids[:200] + ids[400:]))
+        self.assertEqual([peer.call.call_count for peer in peers], [4, 4, 4])
+        with self.assertRaisesRegex(ValueError, 'selected tip'):
+            work.claims(peers, 'other')
+
     def test_phase_changes_between_readiness_samples_are_recorded_once(self):
         work = OrdinaryWork.__new__(OrdinaryWork)
         work.initial = 100

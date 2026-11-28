@@ -8,7 +8,7 @@ import time
 from paid_mature_checkpoint import digest
 from palw_devnet_live import native_view
 from palw_devnet_reorg import agreed
-from protected_claim_observation import block_read, require
+from protected_claim_observation import block_read, hash64, require
 
 CLASS = 'ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01'
 ROOT = '88096dc177826d880c1c5fca4ec93cffe5ab51af108ed169a8e03cd4726308f91263f79f81904b043327bfa277e3558b1656f14259f6dd33603a9f91871aae20'
@@ -70,23 +70,39 @@ class OrdinaryWork:
                     bootstrapAllocation=bootstrap, opportunity=enough, blockUnitsPerBlock=allocation['blockUnitsPerBlock'],
                     admitted=bool(admitted))
 
-    def claims(self, client):
-        rows = client.call('getPalwClaims', dict(bond=self.seat['bond'], role='executor', includeTerminal=True, limit=500))
-        require(rows['available'] and rows['bondKnown'], 'cannot read ordinary producer claims')
-        require(not rows['truncated'], 'ordinary producer claim list exceeds the RPC limit')
-        return {r['claimId']:r for r in rows['claims'] if r['classId'] == CLASS and r['executorBond'] == self.seat['bond']
-                and not r['isFreePrompt']}
+    def claims(self, clients, tip):
+        """Scan bounded pages at one agreed cut, including retained terminal claims."""
+        cursor = None
+        claims = {}
+        while True:
+            key = self.seat['bond'] + ('/' + cursor if cursor else '')
+            pages = [native_view(c, 'executor-claims-page', key) for c in clients]
+            page = pages[0]
+            require(pages[1:] == pages[:-1] and page['tipBlock'] == tip and page['bond'] == self.seat['bond'],
+                    'ordinary producer claim page differs at the selected tip')
+            after = page['nextAfter']
+            if after is not None:
+                require(hash64(after) == after and (cursor is None or cursor < after), 'ordinary claim page did not advance')
+            last = cursor
+            for row in page['claims']:
+                claim = hash64(row['claimId'])
+                require((last is None or last < claim) and (after is None or claim <= after),
+                        'ordinary claim page is out of order')
+                last = claim
+                if row['classId'] == CLASS and not row['freePrompt']:
+                    claims[claim] = row
+            if after is None:
+                return claims
+            cursor = after
 
     def turn(self, clock, clients, expected, view, step):
         if self.initial is None:
             self.initial = block_read(clients[0], view['sink'])['header']['blueScore']
             if self.paid.checkpoint:
-                retained = [self.claims(c) for c in clients]
-                require(retained[1:] == retained[:-1], 'retained 8K claims differ across reopened peers')
-                if retained[0]:
-                    ordered = sorted(retained[0], key=lambda key: (retained[0][key]['acceptedDaa'], key))
-                    self.first_claim = ordered[0]
-                    self.claim_phases.update(dict.fromkeys(ordered))
+                retained = self.claims(clients, view['sink'])
+                if retained:
+                    self.first_claim = min(retained, key=lambda key: (retained[key]['acceptedDaa'], key))
+                    self.claim_phases.update(dict.fromkeys(retained))
         if not self.producer_checked:
             status = clients[1].call('getPalwNodeStatus')
             self.record('producer', bond=status['producerBond'], classId=status['producerClass'],
@@ -103,7 +119,25 @@ class OrdinaryWork:
         if self.last_sample != sample:
             self.record('productionReadiness', **state)
             self.last_sample = sample
+        # When many claims have ended, compare their terminal fields in pages.
+        # Re-read detail on every change, including a return to a previous phase.
+        def decided(phase, certification):
+            return phase == 'voided' or (phase == 'final' and certification != 'pending')
+
+        terminals = sum(previous is not None and decided(previous[0]['phase'], previous[0]['certification'])
+                        for previous in self.claim_phases.values())
+        inventory = self.claims(clients, view['sink']) if terminals >= 16 else None
+        if inventory is not None:
+            for claim in inventory:
+                self.claim_phases.setdefault(claim, None)
         for claim in list(self.claim_phases):
+            row = inventory.get(claim) if inventory is not None else None
+            if row and decided(row['phase'], row['certification']):
+                previous = self.claim_phases[claim]
+                phase = dict(phase=row['phase'], certification=row['certification'], voidReason=row['voidReason'],
+                             reboundDaa=row['reboundDaa'], phaseDeadlineDaa=row['terminalDeadlineDaa'], bindBackstopDaa=None)
+                if previous is not None and previous[0] == phase:
+                    continue
             replies = [c.call('getPalwClaimDetail', {'claimHex': claim}) for c in clients]
             require(all(r['available'] and r['found'] == replies[0]['found'] for r in replies),
                     'ordinary claim availability differs across peers')
@@ -147,7 +181,6 @@ class OrdinaryWork:
                     'ordinary 8K preparation budget exhausted; see ordinary-8k.jsonl')
         if not state['admitted']:
             return None
-        before = self.claims(clients[1])
         starting_draws = clients[1].call('getPalwNodeStatus')['draws']
         permit = clock.directory / 'ordinary-8k-parent'
         with tempfile.NamedTemporaryFile(dir=clock.directory) as tmp:
@@ -177,14 +210,19 @@ class OrdinaryWork:
                 'another lane advanced the parent reserved for 8K')
         # Its direct child accepts the carrier. Re-read the actual claim on all peers.
         accepted = step(moved)
-        claims = [self.claims(c) for c in clients]
-        ids = set(claims[0]).difference(before)
-        ids = [k for k in ids if claims[0][k]['acceptedBlock'] == moved['sink']]
-        require(len(ids) == 1 and all(r.get(ids[0]) == claims[0][ids[0]] for r in claims[1:]),
-                'selected lead lacks the matching non-base claim on three peers')
-        r = claims[0][ids[0]]
+        claims = self.claims(clients, accepted['sink'])
+        matches = [r for r in claims.values() if r['acceptedBlock'] == moved['sink']]
+        require(len(matches) == 1, 'selected lead lacks the matching non-base claim on three peers')
+        r, = matches
+        details = [c.call('getPalwClaimDetail', {'claimHex': r['claimId']}) for c in clients]
+        require(all(d['available'] and d['found'] for d in details), 'accepted ordinary claim detail unavailable')
+        views = [json.loads(d['viewJson']) for d in details]
+        opened = views[0]['claim']
+        require(all(v['tipBlock'] == accepted['sink'] and v['claim'] == opened for v in views)
+                and opened['acceptedBlock'] == moved['sink'] and opened['claimId'] == r['claimId'],
+                'ordinary lead or execution stage differs at selected acceptance')
         self.record('selectedClaim', tip=accepted['sink'], claim=r['claimId'], block=r['acceptedBlock'],
-                    classId=CLASS, phase=r['phase'], execStage=r['execStage'], daa=r['acceptedDaa'], workLeaves=r['workLeaves'])
+                    classId=CLASS, phase=r['phase'], execStage=(opened['execLane'] or {}).get('stage', ''), daa=r['acceptedDaa'], workLeaves=r['workLeaves'])
         self.claim_phases.setdefault(r['claimId'], None)
         if not self.first_claim:
             self.first_claim = r['claimId']

@@ -4135,6 +4135,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let view = match request.view.as_str() {
             "" | "fence-schedule" => None,
             "claim-lifecycle" => Some(V::ClaimLifecycle(palw_user_view_hash64("claim", key)?)),
+            "executor-claims-page" => {
+                let (bond, cursor) = match key.split_once('/') {
+                    Some((bond, after)) => (bond, Some(palw_user_view_hash64("claim cursor", after)?)),
+                    None => (key, None),
+                };
+                Some(V::ExecutorClaimsPage(palw_user_view_bond(bond)?, cursor))
+            }
             "model-tier" if key.is_empty() => Some(V::ModelTier(None)),
             "model-tier" => Some(V::ModelTier(Some(palw_user_view_hash64("class", key)?))),
             "arming" => Some(no_key(V::Arming)?),
@@ -4149,7 +4156,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             "kernel-result" => Some(V::KernelResult(palw_user_view_hash64("job", key)?)),
             other => {
                 return Err(RpcError::General(format!(
-                    "unknown view '{other}' (fence-schedule, claim-lifecycle, model-tier, arming, bond-budget, claim-budget, \
+                    "unknown view '{other}' (fence-schedule, claim-lifecycle, executor-claims-page, model-tier, arming, bond-budget, claim-budget, \
                      model-allocation, capital-assignment, kernel-classes, kernel-job, kernel-result, panelDaDisclosure/v1)"
                 )));
             }

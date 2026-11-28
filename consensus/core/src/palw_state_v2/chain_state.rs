@@ -468,6 +468,11 @@ impl PalwChainStateV2 {
         self.claims.iter()
     }
 
+    pub(crate) fn claims_after(&self, cursor: Option<Hash64>) -> impl Iterator<Item = (&Hash64, &PalwClaimStateV2)> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.claims.range((cursor.map_or(Unbounded, Excluded), Unbounded))
+    }
+
     /// ADR-0087: a class's market row, `None` before its first move.
     pub fn model_market(&self, class_id: &Hash64) -> Option<&crate::palw_model_market_v1::PalwModelMarketV1> {
         self.model_markets.get(class_id)

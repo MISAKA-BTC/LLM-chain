@@ -27,6 +27,7 @@ pub const PALW_USER_STATUS_ROWS_V1: usize = 200;
 pub enum PalwStatusViewV1 {
     /// A chain claim id, or a kernel-route claim id (looked up when no chain claim has it).
     ClaimLifecycle(Hash64),
+    ExecutorClaimsPage(PalwBondKeyV2, Option<Hash64>),
     /// One class, or every class (capped).
     ModelTier(Option<Hash64>),
     Arming,
@@ -625,6 +626,31 @@ pub fn palw_status_view_json_v1(
     let now = clock.next_daa;
     match view {
         PalwStatusViewV1::ClaimLifecycle(c) => palw_claim_lifecycle_json_v1(state, params, &c, clock),
+        PalwStatusViewV1::ExecutorClaimsPage(bond, cursor) => {
+            // Bound the scan even if none of the scanned claims belongs to this bond.
+            let mut iter = state.claims_after(cursor);
+            let mut rows = Vec::new();
+            let mut last = None;
+            for (id, claim) in iter.by_ref().take(PALW_USER_STATUS_ROWS_V1) {
+                last = Some(id);
+                if claim.bond != bond {
+                    continue;
+                }
+                let (phase, _, reason) = palw_claim_phase_text_v1(&claim.phase);
+                let terminal_deadline = claim.phase.is_terminal().then(|| {
+                    crate::palw_producer_v2::palw_claim_phase_deadline_v1(state, id, claim, params, None)
+                }).flatten();
+                rows.push(json!({
+                    "claimId":id, "classId":claim.class_id, "acceptedDaa":claim.accepted_daa,
+                    "acceptedBlock":claim.accepted_block, "workLeaves":claim.work_leaves,
+                    "freePrompt":matches!(claim.source, crate::palw_state_v2::PalwClaimSourceV2::FreePrompt { .. }),
+                    "phase":phase, "voidReason":reason, "reboundDaa":claim.rebound_daa, "terminalDeadlineDaa":terminal_deadline,
+                    "certification":cert::palw_claim_certification_status_v1(state, params, id, claim),
+                }));
+            }
+            Some(json!({"tipBlock":state.last_point().map(|p|p.block), "bond":palw_bond_key_text_v1(&bond),
+                "claims":rows,"nextAfter":if iter.next().is_some() { last } else { None }}))
+        }
         PalwStatusViewV1::ModelTier(c) => palw_model_tier_json_v1(state, params, c.as_ref(), now),
         PalwStatusViewV1::Arming => Some(palw_arming_json_v1(params, now)),
         PalwStatusViewV1::BondBudget(b) => palw_bond_budget_json_v1(state, params, &b, now),
