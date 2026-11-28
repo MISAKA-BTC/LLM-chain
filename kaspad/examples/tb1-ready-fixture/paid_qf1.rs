@@ -253,7 +253,7 @@ fn accepted_body(file: &std::path::Path, cap: usize) -> Result<kaspa_consensus_c
 
 /// The producer and replay operator each reopen the selected node's EXEC certificate,
 /// signed registration, paid reservation, tokenizer and full local model independently.
-pub(super) fn execute(params: &Params, state: &PalwChainStateV2, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn execute(params: &Params, state: &PalwChainStateV2, holder_config: &std::path::Path, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         palw_attempt_v2::palw_network_domain_v2_for,
         palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
@@ -311,7 +311,7 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, args: &[String]
     }
     let config = Config::new(params.clone());
     let context_digest = Hash64::from_bytes(*blake2b_simd::blake2b(context).as_array());
-    let body = || -> Result<(LocalOriginalBody, _), Box<dyn std::error::Error>> {
+    let body = || -> Result<(LocalOriginalBody, _, _), Box<dyn std::error::Error>> {
         let trace = instance.produce_trace(
             &tokens,
             registration.decode_tokens,
@@ -326,7 +326,7 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, args: &[String]
             roots: trace.roots.map(|root| Hash64::from_bytes(root.digest)),
             ticket: trace.ticket,
         };
-        Ok((body, trace.answer))
+        Ok((body, trace.answer, trace.end_openings))
     };
     let read_original = |path: &std::path::Path| -> Result<_, Box<dyn std::error::Error>> {
         let original = accepted_body(path, 64 << 20)?;
@@ -371,7 +371,7 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, args: &[String]
             {
                 return Err("Original owner or producer bond differs from the signed terms".into());
             }
-            let (body, answer) = body()?;
+            let (body, answer, end_openings) = body()?;
             let wins = exec_target_threshold(&registration.target).ok_or("invalid target")?.admits_ticket_be(&body.ticket);
             if !wins {
                 println!("{}", serde_json::json!({"won":false,"attempt":hex(&attempt),"ticket":hex(&body.ticket),"transactions":[]}));
@@ -381,6 +381,11 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, args: &[String]
             let claim = signing_id(&chain, &registration.key, request.slot, &attempt, bytes.as_slice().try_into()?);
             let sig = ml_dsa_65::sign(&owner.signing_key, claim.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, randomness()?)
                 .map_err(|_| "Original signature")?;
+            if params.private_paid_qf1_fast() {
+                misaka_palw_remote::tb1_exposure::exec_input::end_case::persist_paid_end(
+                    &holder_config.join("holder-0"), claim, attempt, registration.decode_tokens, &body, &end_openings,
+                )?;
+            }
             let ref_wire = Moe2AwardReference::for_slot(claim, attempt, &slot)
                 .encode_with_registration(context)
                 .map_err(|_| "Original reference")?;
@@ -434,7 +439,7 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, args: &[String]
             {
                 return Err("signer, branch or original replay window differs from assigned duty".into());
             }
-            let (replayed, answer) = body()?;
+            let (replayed, answer, _) = body()?;
             if borsh::to_vec(&replayed)?.as_slice() != original {
                 return Err("independent replay disagrees with the accepted Original".into());
             }
@@ -577,5 +582,72 @@ pub(super) fn before_original(params: &Params, state: &PalwChainStateV2, committ
         for entry in rows { if entry?.0 == slot { return Err("slot already has an Original".into()); } }
     }
     println!("{}",serde_json::json!({"close":close.hash(),"registrationKey":key,"reservation":funded.reservation_key(),"slot":slot,"current":point.block,"committedRoot":committed}));
+    Ok(())
+}
+
+/// Reopen a timely pair of canonical replies on the selected state without a
+/// model, tokenizer or signing key. With only a claim, report request progress.
+pub(super) fn inspect_end(params: &Params, state: &PalwChainStateV2, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::{
+        palw_attempt_v2::palw_network_domain_v2_for,
+        palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        palw_qf1::terminal::{Qf1TerminalContext, TerminalOutcome},
+        palw_tb1::{panel_material::PublicEndRecord, qf1_original_carrier::{Qf1OriginalCarrier, signing_id}},
+    };
+    use misaka_palw_remote::tb1_exposure::exec_input::{LOCAL_ORIGINAL_DOMAIN, LocalOriginalBody};
+    let [id, proof @ ..] = args else { return Err("expected paid Original ID".into()) };
+    if !params.private_paid_qf1_fast() { return Err("expected fast paid genesis".into()); }
+    let claim: Hash64 = id.parse()?;
+    let point = state.last_point().ok_or("missing selected point")?;
+    let draw = state.qf1_panel_draw(claim);
+    let records = [PublicEndRecord::LastChunk, PublicEndRecord::End];
+    let requests = records.map(|r| state.qf1_public_answer_request(claim, r));
+    let actors = records.map(|r| r.request_key(claim));
+    let mut result = serde_json::json!({"point":point.block,"stateRoot":state.state_root(),"genesis":params.genesis.hash,
+        "claim":claim,"daa":point.daa_score,"deadline":draw.as_ref().map(|d|d.deadline),"requests":requests,"actors":actors});
+    if !proof.is_empty() {
+        let [close, orig, chunk_reply, end_reply] = proof else { return Err("expected close, Original and two selected replies".into()) };
+        if requests.iter().any(Option::is_none) || requests[0] == requests[1] { return Err("missing distinct fulfilled requests".into()); }
+        let draw = draw.ok_or("no assigned duty")?;
+        let close = accepted_body(close.as_ref(),64<<20)?;
+        let original = accepted_body(orig.as_ref(),64<<20)?;
+        if state.qf1_original_receipt(claim).map(|p|p.0) != Some(original.hash()) || draw.original_block != original.hash() {
+            return Err("different selected Original".into());
+        }
+        let reference = Moe2AwardReference::from_transactions(original.transactions.iter()).map_err(|_| "missing award reference")?;
+        if reference.claim != claim || reference.close != close.hash() { return Err("different paid slot".into()); }
+        let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("unaccepted close")?;
+        let cert = state.tb1_exec_certificate(close.hash()).ok_or("missing EXEC certificate")?;
+        let (context, registration, _) = ExecCloseCarrier::read_accepted_registration(&close,&receipt,reference.slot)
+            .map_err(|_| "invalid signed paid registration")?;
+        let attempt = qf1::attempt(context,&cert.beacon_seed())?;
+        let wire = Qf1OriginalCarrier::from_block(&original).map_err(|_| "missing Original carrier")?;
+        let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(),Some(params.genesis.hash)).as_bytes();
+        if reference.attempt != attempt || signing_id(&chain,&registration.key,reference.slot,&attempt,wire.body) != claim {
+            return Err("signed Original ID or attempt differs".into());
+        }
+        ml_dsa_65::verify(&ml_dsa_65::MLDSA65VerificationKey::new(*registration.owner),claim.as_byte_slice(),
+            LOCAL_ORIGINAL_DOMAIN,&ml_dsa_65::MLDSA65Signature::new(*wire.signature)).map_err(|_| "Original signature differs")?;
+        let body: LocalOriginalBody = borsh::from_slice(wire.body)?;
+        let mut disclosure = Vec::new();
+        let mut replies = Vec::new();
+        for (record, file) in records.into_iter().zip([chunk_reply,end_reply]) {
+            let reply = accepted_body(file.as_ref(),64<<20)?;
+            let (bytes, path) = state.qf1_public_answer_opening(claim,&reply,record).ok_or("reply does not open timely selected request")?;
+            disclosure.extend_from_slice(bytes);
+            disclosure.extend_from_slice(path);
+            replies.push(reply.hash());
+        }
+        let court = Qf1TerminalContext { attempt, counts: body.counts, roots: &body.roots, decode_limit: registration.decode_tokens };
+        if court.judge_end(&disclosure)? != TerminalOutcome::ChallengeNotEstablished { return Err("paid End conflicts with the Original".into()); }
+        result["original"] = serde_json::json!(original.hash());
+        result["close"] = serde_json::json!(close.hash());
+        result["attempt"] = serde_json::json!(hex(&attempt));
+        result["replies"] = serde_json::json!(replies);
+        result["wireBytes"] = serde_json::json!(disclosure.len());
+        result["wireHex"] = serde_json::json!(hex(&disclosure));
+        result["outcome"] = serde_json::json!("ChallengeNotEstablished");
+    }
+    println!("{}",result);
     Ok(())
 }

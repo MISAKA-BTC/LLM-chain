@@ -30,6 +30,8 @@ struct Funding {
 struct PanelMaterialFunding {
     #[serde(default)]
     public_request: bool,
+    #[serde(default)]
+    after_public_last_chunk: bool,
     original: Option<kaspa_consensus_core::Hash64>,
     outpoints: [String; 2],
     end_record: bool,
@@ -221,6 +223,9 @@ impl ReadyFees {
         let panel_material = spec
             .panel_material
             .map(|spec| -> io::Result<_> {
+                if spec.after_public_last_chunk && !(spec.public_request && spec.end_record) {
+                    return Err(invalid("ordered End requires a public End request"));
+                }
                 if spec.retry_from_change && spec.original.is_none() {
                     return Err(invalid("PANEL retry funding requires a named Original"));
                 }
@@ -488,7 +493,21 @@ impl ReadyFees {
             for (claim, block) in claims {
                 if plan.spec.original.is_some_and(|id| id != claim) { continue; }
                 match public_end_material_request(native, tip, claim, record) {
-                    Ok(Some(pair)) => { request = Some((block, pair)); break; }
+                    Ok(Some(pair)) => {
+                        // This claim's End is eligible at this tip. Its LastChunk
+                        // has the same protocol deadline; finish that request
+                        // before allowing a second transition into the mempool.
+                        if plan.spec.after_public_last_chunk {
+                            let last = PublicEndRecord::LastChunk;
+                            if native.palw_qf1_public_end_original(tip, claim, last)?.is_some()
+                                || native.palw_qf1_pending_material_case(tip, claim, last.request_key(claim))?.is_some()
+                            {
+                                continue;
+                            }
+                        }
+                        request = Some((block, pair));
+                        break;
+                    }
                     Ok(None) => {}
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => plan.deferred_draw = true,
                     Err(error) => return Err(error),

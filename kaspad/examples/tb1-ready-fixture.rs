@@ -90,11 +90,16 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     if command == "--read-paid-before-original" {
         return paid_qf1::before_original(&params, &state, committed, rest);
     }
+    if command == "--read-paid-end" {
+        let [header_root, args @ ..] = rest else { return Err("missing paid End header commitment".into()) };
+        if header_root.parse::<Hash64>()? != committed { return Err("paid End selected header commitment differs".into()); }
+        return paid_qf1::inspect_end(&params, &state, args);
+    }
     if command == "--read-paid-qf1" {
         return paid_qf1::inspect(&params, &state, rest);
     }
     if command == "--execute-paid-qf1" {
-        return paid_qf1::execute(&params, &state, rest);
+        return paid_qf1::execute(&params, &state, config.as_ref(), rest);
     }
     if command == "--read-moe3-queue" {
         return moe3_award::queue(&state, committed, rest);
@@ -462,7 +467,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--build-legacy-market" | "--read-legacy-market" | "--read-legacy-retirement" | "--build-legacy-duty" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--build-legacy-market" | "--read-legacy-market" | "--read-legacy-retirement" | "--build-legacy-duty" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }
@@ -552,6 +557,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut preparation = None;
         let mut publication = None;
         let mut panel_close = None;
+        let mut panel_material = None;
+        let mut panel_answers = Vec::new();
         if quorum {
             // Three holders per dealer and three dealers per round, with a
             // distinct spendable child of the holder's fee float for each row.
@@ -564,7 +571,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 p,
                 &genesis_utxos[&p],
                 1_000_000,
-                assigned.len() + if i == 0 { 6 } else { 0 } + usize::from(params.private_paid_qf1()),
+                assigned.len() + if i == 0 { 6 } else { 0 } + usize::from(params.private_paid_qf1())
+                    + if fast { [4, 2, 2, 0][i as usize] } else { 0 },
                 params.storage_mass_parameter,
             )?;
             split.finalize();
@@ -586,6 +594,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 preparation =
                     Some(serde_json::json!({"outpoint": format!("{}:{}", split.id(), assigned.len()), "dealer_masks":[7,7]}));
             }
+            if fast {
+                let start = assigned.len() + if i == 0 { 6 } else { 0 };
+                let pair = |offset: usize| [start + offset, start + offset + 1].map(|index| format!("{}:{index}", split.id()));
+                if i == 0 {
+                    for (offset, actor) in [(0, "public_last_chunk"), (2, "public_end")] {
+                        panel_answers.push(serde_json::json!({"actor":actor,"discover_original":true,"outpoints":pair(offset)}));
+                    }
+                } else if i == 1 || i == 2 {
+                    panel_material = Some(serde_json::json!({"public_request":true,"end_record":i == 2,"after_public_last_chunk":i == 2,"outpoints":pair(0)}));
+                }
+            }
             for (index, (_, point)) in assigned.into_iter().enumerate() {
                 *point = Some(format!("{}:{index}", split.id()));
             }
@@ -595,9 +614,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         fs::write(
             holder.join("ready-fees.json"),
-            serde_json::to_vec(
-                &serde_json::json!({"outpoints":points,"maximum_fee_sompi":1_000_000,"preparation":preparation,"publication":publication,"panel_close":panel_close}),
-            )?,
+            {
+                let mut fees = serde_json::json!({"outpoints":points,"maximum_fee_sompi":1_000_000,"preparation":preparation,"publication":publication,"panel_close":panel_close});
+                if fast {
+                    fees["panel_material"] = serde_json::json!(panel_material);
+                    fees["panel_answers"] = serde_json::json!(panel_answers);
+                }
+                serde_json::to_vec(&fees)?
+            },
         )?;
         enroll_private_tb1_holder(&params, &holder)?;
     }

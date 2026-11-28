@@ -399,7 +399,21 @@ def collect(args):
         if not collections:
             require(args.court_accounting is not None, 'supply the independent Court accounting fixture for an ordinary paid run')
             independent = check_accounting_fixture(read(args.court_accounting))
-        extra = dict(retirement=check_fast_retirement(read(args.trial / 'live-retirement.json'), cuts),
+        end = read(args.trial / 'paid-end-evidence.json')
+        require(end['genesis'] == final['genesis'] and end['claim'] == final['claim'] and end['close'] == final['close']
+                and end['attempt'] == final['attempt'] and end['original'] == read(args.trial / 'original-block.json')['header']['hash']
+                and end['deadline'] == replay_cut['drawDeadline']
+                and end['outcome'] == 'ChallengeNotEstablished' and 0 < end['wireBytes'] <= 8445
+                and len(bytes.fromhex(end['wireHex'])) == end['wireBytes']
+                and len(end['peerIds']) == len(set(end['peerIds'])) == 3
+                and len(end['requests']) == len(set(end['requests'])) == 2
+                and len(end['replies']) == len(set(end['replies'])) == 2,
+                'missing paid Original public End request, timely reply or authenticated Court decision')
+        for index, block_hash in enumerate(end['replies']):
+            block = read(args.trial / f'paid-end-reply-{index}.json')
+            require(block['header']['hash'] == block_hash and block['header']['daaScore'] < end['deadline'],
+                    'paid End reply exceeds its original deadline')
+        extra = dict(publicEnd=end, retirement=check_fast_retirement(read(args.trial / 'live-retirement.json'), cuts),
                      courtCollections=collections, independentCourtAccounting=independent, retentionCycles=cycles, gcOrigin=origin, gcVolume=gc_volume, volume=volume)
     else:
         duties = [read(path) for path in sorted(args.trial.glob('legacy-*-result.json'))]

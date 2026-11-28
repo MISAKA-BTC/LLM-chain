@@ -35,6 +35,20 @@ pub fn retained_end_disclosure(original: &misaka_palw_tir_exec::node::qf1::Retai
     encode_end(&original.end_openings()?)
 }
 
+/// Persist the authenticated End pair of a locally signed paid Original before
+/// it may leave the producer. Only the bounded terminal records are retained.
+pub fn persist_paid_end(
+    directory: &std::path::Path, claim: Hash64, attempt: [u8; 32], limit: u32, body: &LocalOriginalBody,
+    openings: &[misaka_palw_tir_exec::node::qf1::TraceOpening; 2],
+) -> io::Result<usize> {
+    let wire = encode_end(openings)?;
+    if judge(attempt, body, limit, &wire)? != TerminalOutcome::ChallengeNotEstablished {
+        return Err(invalid("paid terminal disclosure contradicts the signed Original"));
+    }
+    super::end_store::persist_end(directory, claim, &wire, kaspa_utils::storage_budget::global())?;
+    Ok(wire.len())
+}
+
 fn encode_end(openings: &[misaka_palw_tir_exec::node::qf1::TraceOpening; 2]) -> io::Result<Vec<u8>> {
     let mut wire = Vec::new();
     for (open, size) in openings.iter().zip([LAST_CHUNK_BYTES, END_BYTES]) {

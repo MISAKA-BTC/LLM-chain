@@ -22,7 +22,7 @@ producer_bond/fees[3], panel_seed/fee, and fees[3]. All seed files hold raw
 A losing signed trial exits 3 after recording its actual ticket. A successful
 run writes the selected child, Final block, work, attempt and observed roots.
 """
-from paid_profiles import PAID_V9, PAID_PROFILES
+from paid_profiles import PAID_FAST, PAID_V9, PAID_PROFILES
 import argparse
 from contextlib import ExitStack, closing
 import json
@@ -229,6 +229,50 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                     advance(None)
                 time.sleep(0.25)
 
+        def observe_paid_end(claim, close_file, original_block):
+            fees = [json.loads((args.config / f'holder-{i}/ready-fees.json').read_bytes()) for i in range(3)]
+            require({a['actor'] for a in fees[0].get('panel_answers', [])} == {'public_last_chunk', 'public_end'}
+                    and all((row.get('panel_material') or {}).get('public_request') for row in fees[1:]),
+                    'paid End evidence requires a fresh fast fixture with funded public requests and answers')
+            # The two requesters and the supplier have different dedicated fees.
+            # Freeze on an agreed selected child before reading either response.
+            while True:
+                tip = common_tip()
+                header = block_read(clients[0], tip)['header']
+                audit = from_state(clients[0], tip, '--read-paid-end', header['palwStateRoot'], claim)
+                if all(audit['requests']):
+                    break
+                require(audit['deadline'] is None or audit['daa'] < audit['deadline'],
+                        'public End provision missed the original signed duty deadline')
+                if advance:
+                    advance(None)
+                time.sleep(0.25)
+
+            replies = []
+            for request_hash, actor in zip(audit['requests'], audit['actors']):
+                paths = [chain_read(c, request_hash, args.max_blocks, tip=tip,
+                                    include_transactions=False)['addedChainBlockHashes'] for c in clients]
+                require(paths[1:] == paths[:-1], 'public End request left the common selected branch')
+                prefix = b'TB1MREP1'.hex() + actor
+                matches = []
+                for h in paths[0]:
+                    block = block_read(clients[0], h, transactions=True)
+                    if not any(tx['payload'].startswith(prefix) for tx in block['transactions']):
+                        continue
+                    require(all(block_read(c, h, transactions=True) == block for c in clients[1:]),
+                            'pruned peers cannot supply the same paid End reply')
+                    matches.append(block)
+                require(len(matches) == 1, 'expected one selected reply for the public End position')
+                replies.append(save(f"paid-end-reply-{len(replies)}.json", matches[0]))
+            observations = [from_state(c, tip, '--read-paid-end', header['palwStateRoot'], claim,
+                                       close_file, original_block, *replies) for c in clients]
+            receipt = observations[0]
+            require(observations[1:] == observations[:-1] and receipt['outcome'] == 'ChallengeNotEstablished'
+                    and all(h == p['header']['hash'] for h,p in zip(receipt['replies'],
+                        (json.loads(file.read_text()) for file in replies))), 'paid End Court evidence differs')
+            save('paid-end-evidence.json', dict(**receipt, selectedChild=tip,
+                 childStateCommitment=header['palwStateRoot'], peerIds=[c.call('getInfo')['p2pId'] for c in clients]))
+
         restored_original = None
         def submit(stage, client, built, journal=None):
             packet = built.get('result', built)
@@ -422,6 +466,9 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                 spec['operation']['original_block'] = str(original_block.resolve())
                 condition = (lambda row: row['draw'] and len(row['draw']) == 1) if stage == 'replay' else (lambda row: row['replayVerified'] and row['daa'] >= row['drawDeadline'])
                 tip, audit = wait_state(client, condition, close, claim)
+                if profile == PAID_FAST and stage == 'replay' and not stop_at_mature:
+                    observe_paid_end(claim, close_file, original_block)
+                    tip, audit = wait_state(client, condition, close, claim)
             if stage == 'replay':
                 consumers('pending',tip)
             if stop_at_mature and stage == 'replay':
@@ -457,6 +504,8 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
             elif stage == 'final':
                 work = packet['work']
         tip, _ = wait_state(clients[2], lambda row: row.get('workOwner') == row.get('attemptOwner') == claim, close, claim, work, attempt)
+        if profile == PAID_FAST and not (args.output/'paid-end-evidence.json').exists():
+            observe_paid_end(claim, close_file, original_block)
         consumers('final',tip)
         rows = [from_state(c, tip, '--read-paid-qf1', close, claim, work, attempt) for c in clients]
         require(all(r == rows[0] for r in rows), 'peer Final state differs')
