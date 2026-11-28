@@ -30,6 +30,10 @@ Step 1のDB終了処理。旧バイナリの同一台帳3ピアにSIGINTを送�
 
 修正版の実走で再開後の新規ブロック進行を確認。12:29:35〜12:30:09 JST、同じArchival 1台・Pruned 2台がDAA 1,698から旧保持ブロック `e04bf6555d56…` に復帰した後、新しい共通tip `71e4604c2c8d…`、さらにDAA 1,700 `be432b172c43…` を選択。各点で3台のヘッダー上のPALW rootが一致した。観測 `reopen.pss6lkkq/three-peer-progress.jsonl`。DAA 1,698での3台の管理領域割当は166,064,128 / 118,259,712 / 115,646,464 B、volume実空き21,840,130,048 B。safe frontierは0、理由は `frontierNotCovered`。この時点の時計の外挿ではPANEL解放までの必要台帳時間72,046,061,926 msに対し、14日運転の終了までに使える時間は8,415,264,864 ms。有償Original・自然成熟の完了は未確認。
 
+11月28日12:37 JST、Step 1の通常8K claim 2件目（DAA 1,000受理、ID `1311d3dc…51a553`）が、受領期限1,754を越え、DAA 1,755でFinalに移った。DAA 1,756の共通tip `24fdff9bad33…` でArchival 1台・Pruned 2台の `getPalwClaimDetail` 全文が一致。認証はpending、claim単位の決済はnull、実空き21,816,082,432 B。3台の原記録は `reopen.pss6lkkq/second-claim-after-deadline.json`。この通常claimと、有償v9のOriginal・受賞は別に集計する。DAA 1,707の決済診断では最初の保留ブロック（blue 1）のfrontierが0、必要深度・workはいずれも1に対し実績0、確定待ちはnoSafePrefix（同runの `exec-finality-observation.json`）。
+
+`111eeb413` で通常claimをID別に追跡し、再開時に返された保持中claimも照合対象に加えた。容量レポートは選択tipに対応する決済停止理由・必要量・実績値を最新1件に保存する。エージェントが回帰fixtureと診断を担当し、主担当が `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` を実行。468件、9.838秒、終了0。稼働中プロセスは継続し、上記の期限後観測は独立した読取RPCで取得した。更新したPython制御処理の実走適用は次回起動時。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
