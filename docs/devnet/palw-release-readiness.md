@@ -2,9 +2,17 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰519件が成功。検証用3本は原本復元・claimページ化・有償差分計測 `ed65225b3` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
+修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰524件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
 
 ### 11月28日午後の追加検証
+
+Step 4の旧Gate C担保。元の有償仕事の受賞後、`before_settlement_observation` のattestに `attest_held_original=true` を指定すると、通常producerのheldスロットを要求し、受理された別claimと実FPC1を選出された検証者の入力にする（`7bf7a1b0e`）。受理後の子で肯定attestationと責任額を読み、claim・model・verifier・fundingBond・owner・index・sequence・held・remainingSompi・liabilityUntilDaaを受領記録に残す（`b30f00463`）。停止元、fresh pruned IBD、cold reopen、rollback、reapplyで正の拘束中lotを列挙し、ArchivalとPrunedで照合、元の受領記録と結ぶ。別検証者・同一lotの二重使用・額や期限の変更を拒否（`e8696142d`、`ae5a3a1d6`、`5d2b15712`）。全ドリル524件、9.856秒、終了0。実際の有償台帳に正のGate C lotと有罪Court回収を同居させる試験は残る。
+
+停止v9で `--cold-paid-carriage`（`fccd0b9f6`）と `--read-legacy-duty` を続けて実行した。DAA 2,158の各ピアでroot `51afea8b452782288edcaf88e3738d1e76aa7ef1a05f6794853f4da9711c31a34a7224b03499986a9c9893741490869ca4c10f46a62ba5cc2929dcaafb466b5b` を再計算。各528,943 B、SHA-256 `0e9670269727865a7e6a2e336a3072413b210232012755f67ab5d56a82404d84` が一致した。通常8K claim `4fd0b6437708…` はFinal前で、drill card 0のattestationと担保lotは3台とも存在しなかった。6コマンドが終了0、誤rootの負例は終了1で出力0 B。同runの再現は `python3 "$N/check-held-gate-c-stopped.py"`、証跡 `gate-c-stopped-measurement.log`。
+
+Rust復元試験を容量監視下で5分31秒でビルド、最低空き13,350,350,848 B、最大減少1,689,071,616 B、終了0。市場の短時間TCP試験は7.281秒で終了0、資料の割当解放1,048,576 B、同期間の実空き増加1,044,480 B（`gate-c-market-wire.json`）。追加の3本ビルドは512 MiB枠で2回停止し、停止DB照合も64 MiB枠で1回停止。既存のロック付きCargo回収を2つの管理対象に適用し、他方の閉じた生成物17,408個・割当9,968,984,064 Bを回収、volume空きは12,302,446,592 Bから17,193,680,896 Bに増加。T12 VMとS3台帳の削除・新規世代作成は0件。同じビルド枠で3本が4.91秒、終了0、SHA-256再照合成功。ログ `post-gate-c-build-gc.json`、`gate-c-final-tools{,-first-stop,-second-stop}.log`、`gate-c-final.sha256`。再現は同runの `verify-paid-gate-c-lot.sh` と `verify-gate-c-stopped-and-retirement.sh`。
+
+同じ新libtestで廃止を含むTCP試験も起動。`--fixture retirement --growth-bytes 268435456 --timeout-seconds 240` は21.990秒でvolume増加枠に達し、子は−9、監視終了1。今回の4地点の復元は未検証（`gate-c-retirement-wire.json`）。試験終了後に実空きが12 GiBを下回り再走を見合わせた。別途、既存core libtestの `mining_demand_finder_payment_uses_the_admission_destination` でGate C担保を2件予約しCourtの回収と重複適用拒否を検査する1件が0.50秒、終了0。証跡 `gate-c-funded-obligation.log`。この単体試験は元の有償仕事の受領・復元を実証するものではない。
 
 主担当が `30fcbb60e` で `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` を実行。519件、9.903秒、終了0（同runの `post-relay-restart-final.log`）。
 
