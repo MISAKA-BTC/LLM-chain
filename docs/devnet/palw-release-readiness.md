@@ -20,6 +20,8 @@ Step 4 の実装を `afa796a0d`、`63b2cc434` で接続した。2台の Pruned D
 
 修正 `fe47b5710` は claim の退役を 1,001 DAA、Court 窓を 480 DAA、担保引出し待機を 800 DAA とした。短窓は EXEC 65/1850/2560、PANEL 2000/3800/4800 に変更し、新規 job の申立期限を DAA 4100、見積期限を DAA 4800 に事前固定した。修正後のビルド・実走を判定対象にする。最新 Python 全553件は終了0（`$F/check-1.log`）。
 
+次のビルドは開始時空き22,327,492,608 B、最低19,075,194,880 B、最大減少3,252,297,728 Bで増加枠に達し、監視が停止した（`$F/stopped-build-volume/binaries.log`）。同時刻のシステム swap 使用量は約2.84 GiB。増加枠を 3 GiB に保ち、Cargo の同時ジョブ数を1にした。`1b797348f` はこの genesis から外した 2M クラスに対する C7 設定を整理。3本の再ビルドは23分09秒、終了0、最低空き18,038,947,840 B。起動前検査は TIR 反証受付上限が `window_challenge_at + window_court` を超えるとして終了1。台帳作成0件。証跡は `$F/refused-pursuit/`。修正 `8de824898` は隔離 genesis の反証受付上限を 600 DAA とし、署名済み資料の保持期限と各フレームの費用規則を維持した。`5a972f368` で 12-bit heartbeat 用 Metal の1回の探索を16,384 nonceに制限し、CPU照合と旧難易度を確認する Python テストは終了0。
+
 ## 11月28日の旧v9作業記録
 
 修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰544件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
