@@ -26,7 +26,7 @@ use misaka_palw_sdk::qf1_local::{MANIFEST, TOKENIZER, bind, layout};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-fn pack(inventory: &Path, dest: &Path) -> Result<()> {
+fn pack(inventory: &Path, dest: &Path, output_budget: Option<u64>) -> Result<()> {
     if dest.exists() {
         return Err("destination already exists".into());
     }
@@ -38,11 +38,6 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
         header.tensors.iter().map(|e| ((model.program.params[usize::from(e.param)].name.clone(), e.layer), e)).collect();
     let hb = borsh::to_vec(&header)?;
     let parent = dest.parent().filter(|x| !x.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(PALW_TIR_CONTAINER_MAGIC_V1)?;
-    tmp.write_all(&header.version.to_le_bytes())?;
-    tmp.write_all(&u32::try_from(hb.len())?.to_le_bytes())?;
-    tmp.write_all(&hb)?;
     // Byte length of the QF1 inventory pinned by the lowering recipe.
     const INVENTORY_BYTES: usize = 110_222;
     let mut manifest = Vec::with_capacity(INVENTORY_BYTES + 1);
@@ -50,6 +45,18 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
     if manifest.len() != INVENTORY_BYTES {
         return Err("wrong integer inventory length".into());
     }
+    let last = header.tensors.last().ok_or("missing QF1 tensor table")?;
+    let file_bytes = last.offset.checked_add(last.bytes).ok_or("QF1 artifact length overflow")?;
+    if let Some(budget) = output_budget && file_bytes > budget {
+        return Err(format!("QF1 model output requires {file_bytes} bytes, budget {budget}").into());
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    misaka_palw_tir_exec::node::qf1::check_storage(0, Some((parent, file_bytes)))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(PALW_TIR_CONTAINER_MAGIC_V1)?;
+    tmp.write_all(&header.version.to_le_bytes())?;
+    tmp.write_all(&u32::try_from(hb.len())?.to_le_bytes())?;
+    tmp.write_all(&hb)?;
     visit_fixed_scale_tensors(&mut io::stdin().lock(), &manifest, |name, layer, bytes| {
         let e = pending.remove(&(name.to_owned(), layer)).ok_or("unknown or duplicate graph parameter")?;
         if e.bytes != bytes.byte_len() as u64 {
@@ -1524,7 +1531,10 @@ pub(crate) fn run() -> Result<()> {
         [cmd, parent, section, options @ ..] if cmd == "export-tiles" || cmd == "full-tiles" => {
             full_tiles(parent, section, cmd == "export-tiles", options)
         }
-        [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
+        [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file), None),
+        [cmd, inventory, file, flag, bytes] if cmd == "pack" && flag == "--output-budget-bytes" => {
+            pack(Path::new(inventory), Path::new(file), Some(bytes.parse()?))
+        }
         [cmd, parent, section, flags @ ..] if cmd == "pack-tiles" => {
             let (weight_budget, host) = preparation_limits(flags)?;
             tiles(parent, section, None, TileOptions { weight_budget, host, ..TileOptions::default() })
@@ -1718,7 +1728,7 @@ pub(crate) fn run() -> Result<()> {
             "usage: ", env!("CARGO_BIN_NAME"), " check-backend <metal|metal-gqa> <heap-budget-bytes> | ",
             "plan <model> <input-length> <decode-limit> --runtime-config <file> [--max-leaves <registered-cap>] [--authenticate] [--check-scratch] [--storage <dir>] [--verify-answer-length <positions>] | ",
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
-            "pack <inventory.json> <new.palwtir> | ",
+            "pack <inventory.json> <new.palwtir> [--output-budget-bytes N] | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--check-scratch] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",
             "replay <model.palwtir> <input-ids.json> <decode-limit> <leaf-budget> [<mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu|--scalar-cpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights]] | ",
             "trace <model.palwtir> <input-ids.json|generation-dir> <decode-limit> <leaf-budget> <mapped|weight-budget-bytes> <cpu|metal|metal-gqa> [<kv-host-bytes> <kv-disk-bytes>] [--retain <parent-dir> <bytes>] [--body-spool-bytes <bytes>] [--wgpu-projection-helper <path> <weight-tile-bytes>] [--require-gpu|--scalar-cpu] [--job-timeout-ms <milliseconds>] [--timeout-ms <milliseconds>] [--progress-ms <interval>] [--host-budget-bytes <bytes> [--host-pool-dir <directory> [--host-pool-admission <new|ongoing|panel|court> <ongoing-bytes> <panel-bytes> <court-bytes>]]] [--projection-cache-bytes <bytes>] [--metal-buffer-bytes <bytes>] [--metal-shared-weights] [--prefill-batch <positions>] [--trace-context <job-hex> <attempt-hex> <context-digest-hex> [--fixed-target <33-byte-be-hex> [--exec-binding <descriptor> <inventory> <class> <tokenizer> <input-root>]]] [--verify-original <answer-count> <ticket-hex> [--verify-trace-count <count>] [--retained-input-root <trace-root-hex>]] [--worker-original-body|--worker-retained-original] | ",

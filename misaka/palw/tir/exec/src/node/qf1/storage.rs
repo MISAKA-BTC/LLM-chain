@@ -148,7 +148,8 @@ fn group_volumes<'a>(
     Ok(volumes.into_values().collect())
 }
 
-pub(super) fn check_storage(scratch_file_bytes: u64, retained: Option<(&Path, u64)>) -> Result<(), String> {
+/// Check the available blocks on every requested volume before creating temporary files.
+pub fn check_storage(scratch_file_bytes: u64, retained: Option<(&Path, u64)>) -> Result<(), String> {
     for volume in storage_capacity(scratch_file_bytes, retained)? {
         if volume.shortfall_bytes() > 0 {
             return Err(format!(
