@@ -76,6 +76,22 @@
       "peak_footprint_bytes": 98091776,
       "wall_seconds": 345.83,
       "report_sha256": "d2f30948828ea1d762ebb53101f8b95d3c1d46c64429f214755e4af7c5b78207"
+    },
+    "cpu": {
+      "weight_store": {
+        "budget_bytes": 268435456,
+        "floor_bytes": 15372032,
+        "pinned_bytes": 15359744,
+        "projection_read_bytes": 786738708480,
+        "projection_tile_bytes": 4194304,
+        "whole_reads": 0
+      },
+      "metal_heap_budget_bytes": null,
+      "metal_answered_calls": null,
+      "maximum_rss_bytes": 110395392,
+      "peak_footprint_bytes": 86082112,
+      "wall_seconds": 1497.77,
+      "report_sha256": "1fd7bd1d1bd4ffd4f519adffaa1f8596fef06a5af0a944172d674f143fc885bb"
     }
   },
   "streamed_runtime_sha256": "ef64d6a9cce96f0546e5a413f1109ac24e4adc40e7cc70b8eb564153d5904d88",
