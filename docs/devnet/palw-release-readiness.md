@@ -130,6 +130,8 @@ Step 5の停止後検証を一括化した（`847a732f5`）。再現は `python3
 
 `e1043f854` は有償アーカイブpeerの通常FreePrompt署名経路から各64 MiB上限の2原本を保全し、受付と保持義務の変化を確認する。`1c18afe89` は最終tipの `paid-final/freeprompt-originals.json` から同じ台帳の入力を選ぶ。標準コマンドは `python3 scripts/drills/verify_stopped_paid_launch.py WORK_OR_RECEIPT LIBTEST SCRATCH_PARENT`。Pythonドリル496件、10.228秒、終了0。実原本取得・48時間以上の経過後の実回収・後発取得は未実施。
 
+11月28日14:55 JST、`4d11c9f72` のPanel再実行停止処理を含むHEAD `f4711d422` と既存作業差分で検証用3本を一括ビルドした。同runの `bash "$N/build-pressure-recovery.sh"`、終了0、3分59秒、開始空き17,153,810,432 B、最低15,188,221,952 B。3本のSHA-256を照合し、新readerでも停止済みDAA 2,158の3ピアの1,163 UTXOとMuHashが一致した。Panelの実行中停止通知と保持資料入力のRust個別試験は各1件成功。元のS3の全11,687旧ヘッダーについてlevel 0のfull/compact GHOSTDAG索引が3ピアとも後続世代と一致（逆順の負例は拒否）。再現は同runの `python3 "$N/check-s3-derived-indexes.py"`。記録は `pressure-recovery-binaries.sha256`、`new-reader-stopped-utxos.json`、`s3-ghostdag-actual.json`。Step 1の自然成熟と有償仕事の通し検証は引き続き未達。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
