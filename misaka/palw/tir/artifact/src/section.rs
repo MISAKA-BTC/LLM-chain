@@ -33,6 +33,7 @@ use crate::{
 
 pub const PALW_TIR_SECTION_MAGIC_V1: &[u8; 8] = b"PALWTIRS";
 pub const PALW_TIR_SECTION_VERSION_V1: u16 = 1;
+pub const SECTION_WRITE_BUFFER_BYTES: usize = 1 << 20;
 
 /// The instances a section of `program` from param `p` on holds, in inventory order.
 pub fn section_instances_v1(program: &TirProgramV1, p: u32) -> Vec<(u16, Option<u16>)> {
@@ -88,7 +89,7 @@ pub fn write_section_v1(
     }
     let hb = borsh::to_vec(&header).map_err(|e| PalwTirContainerError::Header(e.to_string()))?;
     let f = std::fs::File::create(path)?;
-    let mut w = DigestWriter { inner: std::io::BufWriter::with_capacity(1 << 20, f), state: digest_state(), written: 0 };
+    let mut w = DigestWriter { inner: std::io::BufWriter::with_capacity(SECTION_WRITE_BUFFER_BYTES, f), state: digest_state(), written: 0 };
     w.write_all(PALW_TIR_SECTION_MAGIC_V1)?;
     w.write_all(&PALW_TIR_SECTION_VERSION_V1.to_le_bytes())?;
     w.write_all(&(hb.len() as u32).to_le_bytes())?;

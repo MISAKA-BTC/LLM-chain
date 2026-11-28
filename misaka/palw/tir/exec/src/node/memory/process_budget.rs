@@ -189,6 +189,10 @@ impl ProcessMemoryBudget {
         }
     }
 
+    pub fn capacity_bytes(&self) -> u64 {
+        self.capacity
+    }
+
     pub fn usage(&self) -> ProcessMemoryUsage {
         *self.usage.lock().unwrap()
     }

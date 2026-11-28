@@ -53,5 +53,63 @@
     "output_bytes": 0,
     "error": "tir-weight-placement: shared TIR host pool requested 67108864 bytes, 65535 available of 67174399"
   },
-  "live_reservations_after_exit": 0
+  "live_reservations_after_exit": 0,
+  "pack_tiles": {
+    "runtime_sha256": "5b1dc92a5894a1f7de1546a084f1c877c9042a32633db396bf44caca274b6d38",
+    "writer_refusal": {
+      "code": 1,
+      "weight_budget_bytes": 17013032,
+      "host_budget_bytes": 1,
+      "elapsed_seconds": 2.38,
+      "stderr": "Error: \"TIR host budget refused tir-qf1-pack-section: requested 2705960 bytes, 1 available of 1\""
+    },
+    "under_weight": {
+      "code": 1,
+      "weight_budget_bytes": 17013031,
+      "host_budget_bytes": 19718992,
+      "elapsed_seconds": 0.022,
+      "stderr": "Error: \"<fixed-qf1-parent>: composite weights require at least 17013032 bytes including 1641000 adapter bytes and 12288 staging bytes; provided 17013031\""
+    },
+    "under_host": {
+      "code": 1,
+      "weight_budget_bytes": 17013032,
+      "host_budget_bytes": 19718991,
+      "elapsed_seconds": 0.021,
+      "stderr": "Error: \"<fixed-qf1-parent>: TIR host budget refused tir-weight-placement: requested 17013032 bytes, 17013031 available of 19718991\""
+    },
+    "exact": {
+      "code": 0,
+      "weight_budget_bytes": 17013032,
+      "host_budget_bytes": 19718992,
+      "elapsed_seconds": 92.319,
+      "report": {
+        "adapter_root": "6a2a6704dc3fa9c138c44efeff465d42e9e4ffa2d15dc363121411872fc5d30d8a9903b2d0a922d7ebdc2f724388be1fa9a81a2db4b209cf3aed8d09560c2549",
+        "class": "2f16e918fafe8cf95a394529a99835d62de033445636c7b82a3b1851c05f0e90e3737cca518fd701b7ced923651d9fd6847328bf5fde9e7b3f0d0c1020e1fbe2",
+        "composite_court": {
+          "carriable": 3200000,
+          "daa": 18640,
+          "refusal": "admission: the IR program's IR close sizing work of 67108865 exceeds the ceiling 67108864 at the class's terminal closes"
+        },
+        "descriptor": "ded75966c6ae2504aa969a08165d28a8236a2b18a7dbddc386ff0d68821498884e6dceec25186d0f0a11e958edd179190df3f2755393332b4f51927de82004cf",
+        "inventory": "7ba36ffa60680c6307abcddf939861bb3bd985673c5d6fc2a35a23beb959d9317882d17272c90243733f3d64000e98e685839a2dbae37c2f4d8d89a033ee245f",
+        "parent": "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260",
+        "process_host_budget_bytes": 19718992,
+        "process_host_peak_reserved_bytes": 19718992,
+        "program_sha256": "d64eb9477933692ec9758618da72216593d59f16694f7ac2036500f248b4b99a",
+        "section_bytes": 1684480,
+        "section_writer_workspace_bytes": 2705960,
+        "weight_store": {
+          "budget_bytes": 17013032,
+          "whole_reads": 0
+        }
+      },
+      "section_sha256": "b7033ed73613fe58b1d96948564454ceaf47bb678bab603f0277f48e14988f55"
+    },
+    "competing_worker": {
+      "error": "Error: \"tir-qf1-pack-section: shared TIR host pool requested 2705960 bytes, 0 available of 19718992\"",
+      "exit_code": 1,
+      "output_published": false
+    },
+    "leases_remaining_after_exit": 0
+  }
 }

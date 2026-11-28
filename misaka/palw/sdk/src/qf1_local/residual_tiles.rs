@@ -128,6 +128,17 @@ impl Candidate {
         })
     }
 
+    /// The generated tables, the largest cloned tensor handed to the writer, and its I/O buffer.
+    pub fn pack_workspace_bytes() -> Result<u64> {
+        let split = super::program()?.program.params.len();
+        let model = program()?;
+        let largest = (split..model.program.params.len())
+            .map(|j| misaka_palw_tir_artifact::tensor_bytes_v1(&model.program, j as u16)).max().unwrap_or(0);
+        Self::adapter_bytes()?.checked_add(largest)
+            .and_then(|n| n.checked_add(misaka_palw_tir_artifact::section::SECTION_WRITE_BUFFER_BYTES as u64))
+            .ok_or_else(|| "QF1 section writer workspace overflow".into())
+    }
+
     pub fn over(parent: &TirArtifactV1) -> Result<Self> {
         let original = bind(parent)?.identity();
         let model = program()?;
