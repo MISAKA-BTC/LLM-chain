@@ -30,7 +30,7 @@ use std::sync::Arc;
 ///
 /// Peers churn and chains move; an offer nobody has repeated for this long describes a state that
 /// may no longer exist, and keeping it would let stale claims influence check order forever.
-pub const CANDIDATE_TTL: Duration = Duration::from_secs(600);
+pub const CANDIDATE_TTL: Duration = Duration::from_secs(1200);
 
 /// Ceiling on distinct chains tracked at once.
 ///
@@ -50,7 +50,7 @@ pub const MAX_CANDIDATES: usize = 16;
 ///
 /// Long enough for a real proof to arrive over a slow link, short enough that a dead request does
 /// not cost a node its convergence.
-pub const CHALLENGER_VERIFICATION_LEASE: Duration = Duration::from_secs(60);
+pub const CHALLENGER_VERIFICATION_LEASE: Duration = Duration::from_secs(360);
 
 /// How long to wait for a nominated peer to actually send its pruning proof.
 ///
@@ -66,7 +66,7 @@ pub const CHALLENGER_VERIFICATION_LEASE: Duration = Duration::from_secs(60);
 ///
 /// A transfer deadline must be shorter than the lock deadline it lives inside, or the lock is a
 /// fiction. The assertion below is the only thing that keeps them in that order.
-pub const CHALLENGER_PROOF_TIMEOUT: Duration = Duration::from_secs(40);
+pub const CHALLENGER_PROOF_TIMEOUT: Duration = Duration::from_secs(300);
 
 const _: () = assert!(
     CHALLENGER_PROOF_TIMEOUT.as_secs() < CHALLENGER_VERIFICATION_LEASE.as_secs(),
@@ -122,7 +122,7 @@ pub const MAX_PROOF_ATTEMPTS: u32 = 3;
 /// it. The three constants form one time budget and were previously spread across two files with
 /// nothing relating them — which is how the proof fetch came to be allowed five times the lease
 /// that frees its slot.
-pub const POST_IBD_CANDIDATE_REVIEW: Duration = Duration::from_secs(180);
+pub const POST_IBD_CANDIDATE_REVIEW: Duration = Duration::from_secs(1080);
 
 /// **The budget must close.** Every attempt this node is willing to make at verifying a challenger
 /// has to fit inside the review those attempts exist to inform.
@@ -138,7 +138,9 @@ pub const POST_IBD_CANDIDATE_REVIEW: Duration = Duration::from_secs(180);
 /// must fit, rather than the review stretch to accommodate them.
 ///
 /// For scale: fetching and validating a real pruning proof across a 267 ms intercontinental link
-/// measured 0.2-1.5s. A 60s lease is more than an order of magnitude of headroom, three times over.
+/// measured 0.2-1.5s for smaller proofs. In the live testnet recovery a much larger proof sent
+/// hundreds of megabytes without completing within 40 seconds. The longer bounded lease permits
+/// that transfer while keeping all three attempts inside the review and candidate lifetime.
 const _: () = assert!(
     (MAX_PROOF_ATTEMPTS as u64) * CHALLENGER_VERIFICATION_LEASE.as_secs() <= POST_IBD_CANDIDATE_REVIEW.as_secs(),
     "verification must finish inside the review it informs, or the node goes Ready mid-check"
