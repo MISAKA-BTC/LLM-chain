@@ -201,10 +201,7 @@ impl TirHeldBytesV1 {
 
 /// **A file read through its descriptor** — positional reads, never a mapping; every byte counted.
 pub struct TirWeightFileV1 {
-    #[cfg(unix)]
-    file: std::fs::File,
-    #[cfg(not(unix))]
-    file: Mutex<std::fs::File>,
+    file: Arc<misaka_palw_tir_artifact::TensorFile>,
     path: PathBuf,
     len: u64,
     read: AtomicU64,
@@ -221,20 +218,18 @@ impl TirWeightFileV1 {
     }
 
     pub(super) fn from_file(path: &Path, file: std::fs::File) -> std::io::Result<Self> {
-        let stamp = super::mapped::FileStampV1::of(&file)?;
+        Self::from_tensor_file(path, Arc::new(misaka_palw_tir_artifact::TensorFile::new(file)))
+    }
+
+    pub(super) fn from_tensor_file(path: &Path, file: Arc<misaka_palw_tir_artifact::TensorFile>) -> std::io::Result<Self> {
+        let stamp = super::mapped::FileStampV1::of(file.descriptor())?;
         let len = stamp.len_v1();
-        #[cfg(not(unix))]
-        let file = Mutex::new(file);
         Ok(Self { file, path: path.to_path_buf(), len, read: AtomicU64::new(0), stamp })
     }
 
     /// The file has not been rewritten in place since it was opened (audit C-07).
     pub fn check_unmodified(&self) -> Result<(), String> {
-        #[cfg(unix)]
-        let r = self.stamp.check(&self.file);
-        #[cfg(not(unix))]
-        let r = self.stamp.check(&self.file.lock().expect("the file lock is never poisoned"));
-        r.map_err(|e| format!("{}: {e}", self.path.display()))
+        self.stamp.check(self.file.descriptor()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
     pub fn path(&self) -> &Path {
@@ -252,18 +247,7 @@ impl TirWeightFileV1 {
         if offset.checked_add(buf.len() as u64).is_none_or(|end| end > self.len) {
             return Err(format!("{}: {} bytes at {offset} leave a {}-byte file", self.path.display(), buf.len(), self.len));
         }
-        #[cfg(unix)]
-        let r = {
-            use std::os::unix::fs::FileExt;
-            self.file.read_exact_at(buf, offset)
-        };
-        #[cfg(not(unix))]
-        let r = {
-            use std::io::{Read, Seek, SeekFrom};
-            let mut f = self.file.lock().expect("the file lock is never poisoned");
-            f.seek(SeekFrom::Start(offset)).and_then(|_| f.read_exact(buf))
-        };
-        r.map_err(|e| format!("{}: unreadable at byte {offset}: {e}", self.path.display()))?;
+        self.file.read_at(offset, buf).map_err(|e| format!("{}: unreadable at byte {offset}: {e}", self.path.display()))?;
         self.read.fetch_add(buf.len() as u64, Ordering::Relaxed);
         Ok(())
     }
@@ -681,7 +665,7 @@ impl TirWeightStoreV1 {
         // The inventory's own refusals first (an instance past 4 GiB, a leaf count past u32): the pass
         // below hashes byte offsets as the consensus leaf does, and must never root what it refuses.
         let leaf_count = palw_tir_inventory_leaf_count_v1(program).map_err(|e| e.to_string())?;
-        let file = TirWeightFileV1::open(&container.path).map_err(|e| format!("{}: {e}", container.path.display()))?;
+        let file = TirWeightFileV1::from_tensor_file(&container.path, container.tensor_file()).map_err(|e| format!("{}: {e}", container.path.display()))?;
         let instances: Vec<(u16, Option<u16>)> = crate::tiers::tir_param_instances_v1(program)
             .into_iter()
             .enumerate()

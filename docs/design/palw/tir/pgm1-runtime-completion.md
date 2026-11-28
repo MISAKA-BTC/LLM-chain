@@ -201,6 +201,8 @@ PALWTIR1 の重みと PALWTIRS の追加重みは通常ファイルか、それ�
 
 常駐読み込みの PALWTIR1、追加重みの PALWTIRS、複数 program の PALWTIR2 は、ヘッダーの取得に使ったファイルからテンソルを読む。パスを置換・移動した後も、既に開いたモデルは元の重みを読み続ける。CPU 通常ビルドで SmolLM2-135M と日本語 Mixtral の実重みを読み、各 8 位置の全語彙整数 logits が保存済みの予算付き実行と一致した。[実行ファイル・投影数・logits の照合値](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)
 
+Miner・Panel のメモリマップ、予算付き常駐、ストリーム読み込みも、ヘッダーを開いたファイルを共有する。追加重みはセクションのヘッダーと同じファイルから読む。QF1 回帰試験ではヘッダー解析後、重み配置前にモデルを別ファイルへ置換した。三つの配置すべてで実行中の inventory root が元の値に一致し、差し替え先が不正な形式の場合、新規ジョブは読み込みを拒否した。
+
 CPU 常駐実行で重みを実行器の型付き配列に直接読むと、8 位置の全語彙 logits を保ったまま、最大 RSS は SmolLM2-135M で 256.0 → 204.7 MiB、日本語 tiny Mixtral で 380.1 → 327.0 MiB となった。M1 Max・3 スレッドの各 1 実行で、所要時間はそれぞれ 19.356 → 12.146 秒、23.469 → 25.697 秒だった。[修正前後の実行ファイル・RSS・照合値](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)
 
 常駐実行の `palw-tir-generate --resident-weight-limit-bytes N` は、ヘッダーから全テンソルの重みバイト数を合計し、予算を超えると重みを読む前に必要量を表示して終了する。この予算は重みのペイロードに適用する。SmolLM2-135M は 180,279,606 B、日本語 tiny Mixtral は 306,159,992 B で、各モデルとも 1 B 少ない設定で出力ファイルを作らず終了した。必要量ちょうどでは 8 位置の全語彙整数 logits が基準値と一致し、プロセス全体の最大 RSS はそれぞれ 211,533,824 B、341,442,560 B だった。[予算境界と実測値](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)

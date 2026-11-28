@@ -818,6 +818,32 @@ mod control_tests {
     }
 
     #[test]
+    fn moving_weights_after_header_read_preserves_the_opened_inventory() {
+        use crate::node::TirResidencyPolicyV1::{Bytes, PageCache, StreamedBytes};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.palwtir");
+        let moved = dir.path().join("original.palwtir");
+        prediction_fixture::write(&path, true, true, [8; 64]);
+        let expected = TirArtifactV1::open(&path).unwrap().inventory_root().unwrap();
+        for policy in [PageCache, Bytes(64 << 20), StreamedBytes(64 << 20)] {
+            // The first control check precedes header parsing; the next enters placement.
+            let checks = std::sync::atomic::AtomicUsize::new(0);
+            let opened = TirArtifactV1::open_authenticated_with_rules(&path, policy, Default::default(), &|| {
+                if checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+                    std::fs::rename(&path, &moved).map_err(|e| e.to_string())?;
+                    std::fs::write(&path, b"replacement").map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }, &mut |_, _| {}).unwrap();
+            assert!(moved.exists());
+            opened.check_weights_unmodified().unwrap();
+            assert_eq!(opened.inventory_root().unwrap(), expected);
+            assert!(TirArtifactV1::open(&path).is_err());
+            std::fs::rename(&moved, &path).unwrap();
+        }
+    }
+
+    #[test]
     fn borrowed_inventory_checks_control_inside_one_tensor_and_preserves_split_rows() {
         use crate::node::residency::{InstanceBytes, authenticate_instance};
         use kaspa_consensus_core::palw_artifact::artifact_leaf_parts_v1;

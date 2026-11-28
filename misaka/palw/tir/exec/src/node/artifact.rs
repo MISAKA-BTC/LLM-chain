@@ -278,7 +278,7 @@ impl TirArtifactV1 {
             TirStoreOpenV1::Declined(d) => Some(d),
             TirStoreOpenV1::PageCache => None,
         };
-        let map = Arc::new(MappedFile::open(path).map_err(|e| format!("{}: {e}", path.display()))?);
+        let map = Arc::new(MappedFile::from_tensor_file(container.tensor_file()).map_err(|e| format!("{}: {e}", path.display()))?);
         let params = bind(&plan, &what, check, &|j, layer| container.locate(j, layer).map(|(off, len)| (map.as_ref(), off, len)))?;
         Ok(TirArtifactV1 {
             params,
@@ -374,7 +374,7 @@ impl TirArtifactV1 {
         parent_root: Option<Hash64>,
     ) -> Result<Self, String> {
         let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
-        let map = Arc::new(MappedFile::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
+        let map = Arc::new(MappedFile::from_tensor_file(container.tensor_file()).map_err(|e| format!("{}: {e}", parent.display()))?);
         Self::composite_from_mapping(container, map, section, r, parent_root)
     }
 
@@ -387,7 +387,7 @@ impl TirArtifactV1 {
     ) -> Result<Self, String> {
         let parent = &container.path;
         let opened = PalwTirSectionV1::open(section, r.p).map_err(|e| format!("{}: {e}", section.display()))?;
-        let section_map = MappedFile::open(section).map_err(|e| format!("{}: {e}", section.display()))?;
+        let section_map = MappedFile::from_tensor_file(opened.tensor_file()).map_err(|e| format!("{}: {e}", section.display()))?;
         palw_tir_composite_rule_v1(&container.program, &opened.program, r.p)
             .map_err(|e| format!("{} over {}: {e}", section.display(), parent.display()))?;
         let parent_root = match parent_root {
@@ -455,7 +455,7 @@ impl TirArtifactV1 {
         let plan = TirPlan::compile(&opened.program).map_err(|e| format!("{}: {e}", section.display()))?;
         let what = format!("{} over {}", section.display(), parent.display());
         // The adapter, read whole and pinned: the candidate's own params, read every forward.
-        let file = TirWeightFileV1::open(section).map_err(|e| format!("{}: {e}", section.display()))?;
+        let file = TirWeightFileV1::from_tensor_file(section, opened.tensor_file()).map_err(|e| format!("{}: {e}", section.display()))?;
         let mut bytes = 0u64;
         // TirHeldBytesV1 allocates a whole number of u64 words for each instance.
         let mut count = |len: u64| -> Result<(), String> {

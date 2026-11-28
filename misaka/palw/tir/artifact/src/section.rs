@@ -124,7 +124,7 @@ pub struct PalwTirSectionV1 {
     pub p: u32,
     pub path: PathBuf,
     pub file_len: u64,
-    file: super::TensorFile,
+    file: std::sync::Arc<super::TensorFile>,
     index: BTreeMap<(u16, Option<u16>), (u64, u64)>,
 }
 
@@ -203,7 +203,12 @@ impl PalwTirSectionV1 {
             })?;
             index.insert((e.param, e.layer), (e.offset, e.bytes));
         }
-        Ok(Self { header, program, p, path: path.to_path_buf(), file_len, file: super::TensorFile::new(f), index })
+        Ok(Self { header, program, p, path: path.to_path_buf(), file_len, file: super::TensorFile::new(f).into(), index })
+    }
+
+    /// Shared positional reader for the file that supplied this header.
+    pub fn tensor_file(&self) -> std::sync::Arc<crate::TensorFile> {
+        self.file.clone()
     }
 
     /// Where an instance's bytes are: `(offset, bytes)` — only for a param `j ≥ p`.

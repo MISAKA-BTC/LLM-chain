@@ -323,31 +323,36 @@ pub fn open_artifact_file(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// Reads payloads from the same file whose header supplied the offsets.
 #[derive(Debug)]
-struct TensorFile {
-    #[cfg(unix)]
+pub struct TensorFile {
     file: std::fs::File,
     #[cfg(not(unix))]
-    file: std::sync::Mutex<std::fs::File>,
+    cursor: std::sync::Mutex<()>,
 }
 
 impl TensorFile {
-    fn new(file: std::fs::File) -> Self {
-        Self { file: file.into() }
+    pub fn new(file: std::fs::File) -> Self {
+        Self { file, #[cfg(not(unix))] cursor: std::sync::Mutex::new(()) }
+    }
+
+    /// Descriptor for metadata and read-only mapping. Use read_at for payload access.
+    pub fn descriptor(&self) -> &std::fs::File {
+        &self.file
     }
 
     fn read(&self, off: u64, len: u64) -> Result<Vec<u8>> {
         let len = usize::try_from(len).map_err(|_| PalwTirContainerError::Bytes("tensor exceeds address space".into()))?;
         let mut v = vec![0u8; len];
-        self.read_into(off, &mut v)?;
+        self.read_at(off, &mut v)?;
         Ok(v)
     }
 
-    fn read_into(&self, off: u64, dst: &mut [u8]) -> Result<()> {
+    pub fn read_at(&self, off: u64, dst: &mut [u8]) -> std::io::Result<()> {
         #[cfg(unix)]
         std::os::unix::fs::FileExt::read_exact_at(&self.file, dst, off)?;
         #[cfg(not(unix))]
         {
-            let mut f = self.file.lock().map_err(|_| std::io::Error::other("tensor reader lock poisoned"))?;
+            let _cursor = self.cursor.lock().map_err(|_| std::io::Error::other("tensor reader lock poisoned"))?;
+            let mut f = &self.file;
             f.seek(std::io::SeekFrom::Start(off))?;
             f.read_exact(dst)?;
         }
@@ -362,7 +367,7 @@ pub struct PalwTirContainerV1 {
     pub program: TirProgramV1,
     pub path: PathBuf,
     pub file_len: u64,
-    file: TensorFile,
+    file: std::sync::Arc<TensorFile>,
     index: BTreeMap<(u16, Option<u16>), (u64, u64)>,
 }
 
@@ -435,7 +440,12 @@ impl PalwTirContainerV1 {
             })?;
             index.insert((e.param, e.layer), (e.offset, e.bytes));
         }
-        Ok(Self { header, program, path: path.to_path_buf(), file_len, file: TensorFile::new(f), index })
+        Ok(Self { header, program, path: path.to_path_buf(), file_len, file: TensorFile::new(f).into(), index })
+    }
+
+    /// Shared positional reader for the file that supplied this header.
+    pub fn tensor_file(&self) -> std::sync::Arc<crate::TensorFile> {
+        self.file.clone()
     }
 
     /// Where an instance's bytes are: `(offset, bytes)`.
@@ -465,7 +475,7 @@ impl PalwTirContainerV1 {
         let mut offset = off;
         for chunk in dst.chunks_mut(1 << 20) {
             check()?;
-            self.file.read_into(offset, chunk)?;
+            self.file.read_at(offset, chunk)?;
             offset += chunk.len() as u64;
         }
         check()?;
