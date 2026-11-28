@@ -48,6 +48,8 @@ TB1の成熟前の基準値。DAA 1,417で3台の同一選択tipを読取り前�
 
 後続の通常8K claim `1311d3dc…51a553` は受領期限1,711の前、DAA 1,634で `receipt_licensed` に進んだ。DAA 1,643の同一tipで3台の `getPalwClaimDetail` と `getPalwPanelAssignments` が全項目一致。選出5席、台帳に計上されたValidは3席、coverage maskは0x0b。次のphase期限は1,754、Gate Cはpending、quanta付与・消費0、支払待ち行はnull。原記録は同runの `reopen.TjyugHHg/second-claim-licensed.json`。また先行claim失効後のDAA 1,610にpeer 1上の両claimのmaterialとanswer全4件がDAA 1,381時点と同じSHA-256だった。各組の合計割当は2,420,736 B。読取り専用の監視記録は同じ場所の `retention-after-void.jsonl`。失効直後の保持と、reorg・資料保持義務終了後の回収を個別に判定する。
 
+後続claimのlicenceをブロック単位で照合した。DAA 1,632〜1,636の選択鎖10ブロックについて、3ピアそれぞれの `getBlock` の取引と `getPalwStateProof(collection="claims", blockHash=…)` の対象claim行が一致した。blue 3,281の `8ea9adc850…` が当該claimのReceiptLicensed取引3件を含み、blue 3,282の `8f71269430…` に同一payloadの再掲1件があった。ヘッダーがcommitする選択親のclaim行はblue 3,282と3,283の間で変化しており、状態変更を観測した親はblue 3,282（DAA 1,634）。計上済み座席indexは1・2・4で全席のcreditedDaaは1,634。重複payloadの掲載を追加の受領票に数えない。全ブロックhash、txid、payload・claim行のSHA-256は同runの `reopen.TjyugHHg/second-claim-licence-selected-path.json`、読取り終了0。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
