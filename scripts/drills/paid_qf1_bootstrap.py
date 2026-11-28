@@ -18,18 +18,24 @@ from protected_private_registration_run import settlement_at_acceptance
 from protected_registration_workflow import ContextMoved
 
 
-def panel_maturity_projection(plan, header, baseline, elapsed, remaining, wall_ms):
+def panel_maturity_projection(plan, header, baseline, elapsed, remaining, wall_ms, *, baseline_timestamp=None):
     """Project only the release DAA at the observed pace, independently of finality."""
     daa = header['daaScore']
     target = plan['windows'][1][1]
     distance = max(0, target - daa)
     advanced = daa - baseline
     chain_elapsed = header['timestamp'] - plan['genesisMs']
+    available = max(0, wall_ms + int(1000 * max(0, remaining)) - header['timestamp'])
+    observed = header['timestamp'] - baseline_timestamp if baseline_timestamp is not None else None
+    measured = advanced > 0 and observed is not None and observed > 0
     return dict(releaseDaa=target, remainingDaa=distance, observedFromDaa=baseline,
                 runSecondsLeft=int(max(0, remaining)),
-                projectedRunSeconds=distance * elapsed / advanced if advanced > 0 else None,
+                projectedRunSeconds=distance * elapsed / advanced if advanced > 0 and elapsed > 0 else None,
                 projectedChainMs=distance * chain_elapsed // daa if daa > 0 and chain_elapsed >= 0 else None,
-                availableChainMs=max(0, wall_ms + int(1000 * max(0, remaining)) - header['timestamp']))
+                availableChainMs=available, observedFromTimestampMs=baseline_timestamp,
+                observedChainMsPerDaa=observed / advanced if measured else None,
+                projectedChainMsFromObservation=distance * observed // advanced if measured else None,
+                maxChainMsPerRemainingDaa=available / distance if distance else None)
 
 
 class PaidBootstrap:
@@ -109,10 +115,11 @@ class PaidBootstrap:
         report['nativeReadiness'] = ready
         now = monotonic()
         if self.maturity_baseline is None:
-            self.maturity_baseline = (header['daaScore'], now)
-        first_daa, first_time = self.maturity_baseline
+            self.maturity_baseline = (header['daaScore'], header['timestamp'], now)
+        first_daa, first_timestamp, first_time = self.maturity_baseline
         report['panelReleaseProjection'] = panel_maturity_projection(
-            self.plan, header, first_daa, now - first_time, self.deadline - now, int(time() * 1000))
+            self.plan, header, first_daa, now - first_time, self.deadline - now, int(time() * 1000),
+            baseline_timestamp=first_timestamp)
         # Retain the highest simultaneous allocation even if GC shrinks all three DBs
         # between samples. Independent per-peer maxima cannot be added to get this value.
         total = sum(node['managedAllocatedBytes'] for node in cut['nodes'])

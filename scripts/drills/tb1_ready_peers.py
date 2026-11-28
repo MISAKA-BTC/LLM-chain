@@ -295,9 +295,8 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                 final_receipt = paid.execute(generator, config, meta, ports[12:15], prepared_child, advance)
             if 'matureState' in final_receipt:
                 require(agreed(clients,expected)['sink'] == final_receipt['matureState']['tip'], 'mature cut moved before stopping')
-                for peer in clock.peers.values():
-                    peer['child'].send_signal(signal.SIGINT)
-                exits = [peer['child'].wait(timeout=30) for peer in clock.peers.values()]
+                clock.close()
+                exits = [peer['child'].returncode for peer in clock.peers.values()]
                 require(exits == [0]*3, 'mature checkpoint needs three clean node exits')
                 return dict(**final_receipt, clockMs=clock.current, exitCodes=exits)
             if paid.job.get('launch_award'):

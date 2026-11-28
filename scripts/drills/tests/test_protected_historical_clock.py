@@ -91,10 +91,12 @@ class ClockTests(unittest.TestCase):
 
     def test_paid_stop_waits_for_owned_peer_and_records_exit(self):
         with ProtectedHistoricalClock(self.root / 'paid', 'b9' * 64, self.initial, self.initial, profile='fow1-paid-qf1-v1') as clock:
-            clock.start_peer('peer', self.exe, ['--expect-paid'])
+            peers = [clock.start_peer(f'peer-{i}', self.exe, ['--expect-paid']) for i in range(3)]
             clock.seal(timeout=2)
+            clock.close()
+            self.assertEqual([peer.returncode for peer in peers], [0, 0, 0])
         self.assertEqual(json.loads((clock.directory / 'peer-exits.json').read_text()),
-                         {'peer': {'exitCode': 0, 'forced': False}})
+                         {f'peer-{i}': {'exitCode': 0, 'forced': False} for i in range(3)})
 
     def test_native_ack_survives_concurrent_stdout(self):
         self.clock.start_peer('A', self.exe, ['--mode=mixed'])

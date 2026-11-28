@@ -73,6 +73,10 @@ class PaidPeerRpcTests(unittest.TestCase):
                     self.assertTrue(PaidBootstrap.sample_storage(paid, [Mock()] * 3, tip, dict(blueScore=daa, daaScore=daa, timestamp=daa*1000)))
             report = json.loads((paid.work / 'maturity-storage.json').read_text())
             self.assertEqual(report['daa'], 3)
+            projection = report['panelReleaseProjection']
+            self.assertEqual(projection['observedFromTimestampMs'], 1000)
+            self.assertEqual(projection['observedChainMsPerDaa'], 1000)
+            self.assertEqual(projection['projectedChainMsFromObservation'], 1000)
             self.assertEqual(report['nativeReadiness'], ready)
             self.assertEqual(report['blockingBlock'], 'first')
             self.assertEqual(report['waits'], ['insufficientWork'])
@@ -83,8 +87,15 @@ class PaidPeerRpcTests(unittest.TestCase):
         from paid_qf1_bootstrap import panel_maturity_projection
         plan = dict(genesisMs=1000, windows=[[1, 3, 9], [10, 50, 60]])
         header = dict(daaScore=20, timestamp=5000)
-        projection = panel_maturity_projection(plan, header, 10, 60, 90, 6000)
+        projection = panel_maturity_projection(plan, header, 10, 60, 90, 6000, baseline_timestamp=4000)
         self.assertEqual(projection['projectedRunSeconds'], 180)
         self.assertEqual(projection['projectedChainMs'], 6000)
         self.assertEqual(projection['availableChainMs'], 91000)
+        self.assertEqual(projection['observedChainMsPerDaa'], 100)
+        self.assertEqual(projection['projectedChainMsFromObservation'], 3000)
+        self.assertEqual(projection['maxChainMsPerRemainingDaa'], 91000 / 30)
+        for first_daa, timestamp in ((20, 4000), (21, 4000), (10, 5000), (10, 5100)):
+            sample = panel_maturity_projection(plan, header, first_daa, 60, 90, 6000, baseline_timestamp=timestamp)
+            self.assertIsNone(sample['observedChainMsPerDaa'])
+            self.assertIsNone(sample['projectedChainMsFromObservation'])
         self.assertIsNone(panel_maturity_projection(plan, header, 20, 4, 0, 6000)['projectedRunSeconds'])
