@@ -27,7 +27,6 @@ pub(super) fn at_virtual_sink(
     rules: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
     state: kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
 ) -> Result<(kaspa_consensus_core::palw_state_v2::PalwChainStateV2, Value), Box<dyn Error>> {
-    use kaspa_database::prelude::StoreResultExt;
     let anchor = state.last_point().ok_or("missing PALW anchor")?.block;
     let sink = CachedDbItem::<Arc<VirtualState>>::new(db.clone(), DatabaseStorePrefixes::VirtualState.into())
         .read()?
@@ -35,30 +34,10 @@ pub(super) fn at_virtual_sink(
         .selected_parent;
     let chain = DbSelectedChainStore::new(db.clone(), Empty);
     let ghosts = DbGhostdagStore::new(db, 0, Empty, Empty);
-    let end = chain.get_by_hash(sink)?;
-    let mut at = anchor;
-    let mut removed = Vec::new();
-    let common = loop {
-        if let Some(index) = chain.get_by_hash(at).optional()? {
-            if index <= end && chain.get_by_index(index)? == at {
-                break index;
-            }
-        }
-        if removed.len() >= 4096 {
-            return Err("cold settlement exceeds 4096 journal steps".into());
-        }
-        removed.push(at);
-        at = ghosts.get_selected_parent(at)?;
-    };
-    if end - common > (4096 - removed.len()) as u64 {
-        return Err("cold settlement exceeds 4096 journal steps".into());
-    }
-    let added = (common..end).map(|i| chain.get_by_index(i + 1)).collect::<Result<Vec<_>, _>>()?;
-    let state = kaspa_consensus::processes::palw_state_walk::walk_chain_path(store, rules, state, &removed, &added)?;
-    if state.last_point().is_none_or(|p| p.block != sink) || state.state_root() != store.state_root_of(sink)? {
-        return Err("journal walk does not reproduce the virtual selected parent's recorded root".into());
-    }
-    Ok((state, json!({"anchor":anchor, "removed":removed.len(), "added":added.len()})))
+    let (state, removed, added) = kaspa_consensus::processes::palw_state_walk::walk_to_selected_for_audit(
+        store, &chain, &ghosts, rules, state, sink,
+    )?;
+    Ok((state, json!({"anchor":anchor, "removed":removed, "added":added})))
 }
 
 pub(super) fn read(

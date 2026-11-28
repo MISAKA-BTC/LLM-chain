@@ -105,7 +105,10 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
 
 
 def stopped_handoff(paid, final, reader):
-    # The owner calls this only after the process handles for all three peers exited.
+    # Forced cleanup can leave readable DBs but does not establish a clean stopped handoff.
+    exits = json.loads((paid.work / 'clock/peer-exits.json').read_text())
+    require(exits == {f'peer-{i}': dict(exitCode=0, forced=False) for i in range(3)},
+            'paid handoff requires three clean node exits')
     databases = []
     for i in range(3):
         files = list((paid.data_root / f'db-{i}').glob('*/datadir/meta/CURRENT'))
@@ -117,6 +120,14 @@ def stopped_handoff(paid, final, reader):
                                    '1f' * 32, claim, launch['awardBlock'], launch['selectedTip'], *databases],
                                   timeout=max(1, paid.deadline - monotonic()))
     evidence = json.loads(raw)
+    observed = json.loads((paid.work / 'paid-final/settlement.json').read_text())
+    handoff = evidence['handoff']
     require(evidence['matchingPeers'] == 3 and evidence['utxoRows'] > 0
-            and evidence['selectedTip'] == launch['selectedTip'], 'stopped three-peer cut differs from settlement')
+            and evidence['selectedTip'] == handoff['tip'] == launch['selectedTip'] == observed['selectedTip']
+            and handoff['claim'] == claim == observed['award']['claim']
+            and handoff['awardBlock'] == launch['awardBlock'] == observed['award']['awardBlock']
+            and handoff['genesis'] == final['result']['genesis'] == observed['award']['genesisHash']
+            and handoff['consensusParamsId'] == observed['award']['consensusParamsId']
+            and evidence['settlementParent'] == {k: observed['carriage'][k] for k in ('parent', 'root')},
+            'stopped three-peer cut differs from settlement')
     publish(paid.work / 'paid-final/stopped.json', evidence)

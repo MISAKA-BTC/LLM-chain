@@ -58,6 +58,7 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     let mut stores = Vec::new();
     let mut expected = None;
     let mut applied_root = None;
+    let mut settlement_parent = None;
     let paths = paths.iter().map(|path| {
         if datadirs { active_database(Path::new(path)) } else { Ok(fs::canonicalize(path)?) }
     }).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
@@ -68,10 +69,18 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
         let db = open_read_only(path)?;
         if let Some((_, _, params, claim, award)) = &paid {
             let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing paid state rules".into()) };
-            let (block, state) = DbPalwStateV2Store::new(db.clone(), Empty).load_tip(&bundle.state)?.ok_or("missing applied tip")?;
+            use kaspa_consensus::model::stores::ghostdag::{DbGhostdagStore, GhostdagStoreReader};
+            let store = DbPalwStateV2Store::new(db.clone(), Empty);
+            let (_, anchor) = store.load_tip(&bundle.state)?.ok_or("missing applied tip")?;
+            let (state, _) = crate::award_settlement::at_virtual_sink(db.clone(), &store, &bundle.state, anchor)?;
+            let parent = DbGhostdagStore::new(db.clone(), 0, Empty, Empty).get_selected_parent(tip)?;
+            let point = (parent, store.state_root_of(parent)?);
+            if settlement_parent.replace(point).is_some_and(|previous| previous != point) {
+                return Err("settlement carriage parent or its state root differs across stopped peers".into());
+            }
             let receipt = state.moe3_award_receipt(*claim).ok_or("missing paid award")?;
             receipt.check_conservation()?;
-            if block != tip || receipt.block != *award || receipt.market_terminal.is_none()
+            if receipt.block != *award || receipt.market_terminal.is_none()
                 || receipt.lp_atoms == 0 || receipt.miner_atoms == 0 || !state.moe3_work_consumed(receipt.work)
             {
                 return Err("peer has another applied tip or paid award".into());
@@ -130,6 +139,8 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
             println!("{handoff}");
             return Ok(());
         }
+        let (parent, parent_root) = settlement_parent.ok_or("missing settlement carriage parent")?;
+        report["settlementParent"] = json!({"parent":parent,"root":parent_root});
         report["handoff"] = handoff;
     }
     println!("{report}");

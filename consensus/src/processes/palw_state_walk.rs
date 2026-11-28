@@ -104,6 +104,45 @@ pub fn walk_chain_path(
     Ok(state)
 }
 
+/// Read-only stopped-ledger and restore-fixture audit. A durable PALW checkpoint may
+/// precede the selected sink or be on a sibling branch. Authenticate the resulting
+/// state against the retained root of the requested sink, within the audit budget.
+pub fn walk_to_selected_for_audit(
+    store: &DbPalwStateV2Store,
+    chain: &crate::model::stores::selected_chain::DbSelectedChainStore,
+    ghosts: &crate::model::stores::ghostdag::DbGhostdagStore,
+    params: &PalwStateParamsV2,
+    state: PalwChainStateV2,
+    sink: BlockHash,
+) -> Result<(PalwChainStateV2, usize, usize), Box<dyn std::error::Error>> {
+    use crate::model::stores::{ghostdag::GhostdagStoreReader, selected_chain::SelectedChainStoreReader};
+    use kaspa_database::prelude::StoreResultExt;
+    let mut at = state.last_point().ok_or("missing PALW anchor")?.block;
+    let end = chain.get_by_hash(sink)?;
+    let mut removed = Vec::new();
+    let common = loop {
+        if let Some(index) = chain.get_by_hash(at).optional()? {
+            if index <= end && chain.get_by_index(index)? == at {
+                break index;
+            }
+        }
+        if removed.len() >= 4096 {
+            return Err("selected PALW audit exceeds 4096 journal steps".into());
+        }
+        removed.push(at);
+        at = ghosts.get_selected_parent(at)?;
+    };
+    if end - common > (4096 - removed.len()) as u64 {
+        return Err("selected PALW audit exceeds 4096 journal steps".into());
+    }
+    let added = (common..end).map(|i| chain.get_by_index(i + 1)).collect::<Result<Vec<_>, _>>()?;
+    let state = walk_chain_path(store, params, state, &removed, &added)?;
+    if state.last_point().is_none_or(|point| point.block != sink) || state.state_root() != store.state_root_of(sink)? {
+        return Err("journal walk does not reproduce the selected sink's recorded root".into());
+    }
+    Ok((state, removed.len(), added.len()))
+}
+
 /// Production walk keeps each cold-state and transition reservation alive.
 pub fn walk_chain_path_retained_v1(
     store: &DbPalwStateV2Store,

@@ -35,3 +35,49 @@ class PaidAwardEvidenceTests(unittest.TestCase):
                 observation['funding'][field] = wrong
                 with self.assertRaisesRegex(ValueError, 'funded award reference'):
                     check_paid_award_link(self.final, self.packet, observation)
+
+
+class StoppedPaidHandoffTests(unittest.TestCase):
+    def test_publish_only_clean_matching_parent_cut(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from paid_live_launch import stopped_handoff
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            trial = root / 'paid-final'
+            trial.mkdir()
+            (root / 'clock').mkdir()
+            for i in range(3):
+                path = root / f'db-{i}/net/datadir/meta'
+                path.mkdir(parents=True)
+                (path / 'CURRENT').touch()
+            exits_path = root / 'clock/peer-exits.json'
+            exits = {f'peer-{i}': dict(exitCode=0, forced=False) for i in range(3)}
+            exits_path.write_text(json.dumps(exits))
+            paid = SimpleNamespace(work=root, data_root=root, deadline=100, check=Mock())
+            final = dict(result=dict(claim='claim', genesis='genesis'), launch=dict(awardBlock='award', selectedTip='tip'))
+            observed = dict(selectedTip='tip', carriage=dict(parent='parent', root='parent-root', bytes=123),
+                            award=dict(claim='claim', awardBlock='award', genesisHash='genesis', consensusParamsId='rules'))
+            (trial / 'settlement.json').write_text(json.dumps(observed))
+            report = dict(selectedTip='tip', matchingPeers=3, utxoRows=4,
+                          settlementParent=dict(parent='parent', root='changed'),
+                          handoff=dict(tip='tip', claim='claim', awardBlock='award', genesis='genesis', consensusParamsId='rules',
+                                       stateRoot='applied-tip-root'))
+            with patch('paid_live_launch.subprocess.check_output', return_value=json.dumps(report)):
+                with self.assertRaisesRegex(ValueError, 'differs from settlement'):
+                    stopped_handoff(paid, final, 'reader')
+            self.assertFalse((trial / 'stopped.json').exists())
+            report['settlementParent']['root'] = 'parent-root'
+            with patch('paid_live_launch.subprocess.check_output', return_value=json.dumps(report)) as reader:
+                exits['peer-1']['forced'] = True
+                exits_path.write_text(json.dumps(exits))
+                with self.assertRaisesRegex(ValueError, 'three clean node exits'):
+                    stopped_handoff(paid, final, 'reader')
+                reader.assert_not_called()
+                exits['peer-1']['forced'] = False
+                exits_path.write_text(json.dumps(exits))
+                stopped_handoff(paid, final, 'reader')
+            self.assertEqual(json.loads((trial / 'stopped.json').read_text()), report)

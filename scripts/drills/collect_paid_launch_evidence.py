@@ -72,6 +72,8 @@ def collect(args):
             'first relay and settlement identify different peers, award or network')
     tip = hash64(observation['selectedTip'])
     handoff = ledger['handoff']
+    require(ledger['settlementParent'] == {key: observation['carriage'][key] for key in ('parent', 'root')},
+            'stopped parent or its PALW root differs from the live settlement carriage')
     require(ledger['matchingPeers'] == 3 and ledger['utxoRows'] > 0
             and ledger['selectedTip'] == handoff['tip'] == observation['settlement']['selectedTip'] == tip
             and handoff['claim'] == final['claim'] and handoff['awardBlock'] == award['awardBlock']

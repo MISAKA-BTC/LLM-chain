@@ -8,6 +8,22 @@ mod paid_retirement_extension;
 #[path = "paid_material_gc.rs"]
 mod paid_material_gc;
 
+fn selected_launch_state(
+    native: &crate::consensus::Consensus,
+    params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+    tip: Hash64,
+) -> PalwChainStateV2 {
+    assert_eq!(native.get_sink(), tip);
+    let chain = native.storage.selected_chain_store.read().clone();
+    let store = native.storage.palw_state_v2_store.read();
+    let (_, anchor) = store.load_tip(params).unwrap().unwrap();
+    crate::processes::palw_state_walk::walk_to_selected_for_audit(
+        &store, &chain, &native.storage.ghostdag_store, params, anchor, tip,
+    )
+    .unwrap()
+    .0
+}
+
 /// Count live rows at one selected tip. Cross-test unions cannot satisfy this
 /// inventory. Legacy and converted markets can coexist under separate owners.
 fn economic_inventory(state: &PalwChainStateV2) -> std::collections::BTreeMap<&'static str, usize> {
@@ -190,8 +206,7 @@ async fn compare_launch_ledger(
         let right = receiver.pruning_point_palw_state_shared_v1(point).unwrap();
         assert!(**left == **right);
         let load = |native: &crate::consensus::Consensus| {
-            let (block, state) = native.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
-            assert_eq!((native.get_sink(), block), (tip, tip));
+            let state = selected_launch_state(native, &bundle.state, tip);
             if let Some((model, _, _)) = retirement {
                 assert_eq!(state.bmr1_retirement(model).is_some(), on_a, "terminal must follow its selected branch");
             }
@@ -357,8 +372,9 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
     let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &cfg.params.palw_consensus_mode else {
         panic!("expected the private paid PALW profile")
     };
-    let (tip, state) = prefix.storage.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
-    assert_eq!((tip, state.state_root()), (handoff.tip, handoff.state_root));
+    let tip = handoff.tip;
+    let state = selected_launch_state(&prefix, &bundle.state, tip);
+    assert_eq!(state.state_root(), handoff.state_root);
     let original_award = prefix.get_block(handoff.award_block).unwrap();
     assert_eq!(original_award.hash(), handoff.award_block);
     let reference = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::from_transactions(
