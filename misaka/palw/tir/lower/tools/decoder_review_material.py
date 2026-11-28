@@ -77,12 +77,23 @@ def check_readout_sample(sample, attempts, desc):
     return record
 
 
-def recheck_court(trial, directory, checker):
+def recheck_court(trial, directory, checker, claim=None):
     desc, attempts = trial["decoder_spec"], trial["attempts"]
     sample = trial["sampled_readout"]
     record = check_readout_sample(sample, attempts, desc)
-    require(all("opening_sha256" in end for end in trial["terminal_checks"])
-            and "opening_sha256" in sample and "row_evidence_sha256" in sample, "trial lacks retained Court file hashes")
+    selected = range(len(attempts))
+    if claim is not None:
+        attempt, ticket = claim
+        selected = [i for i, job in enumerate(attempts) if job["attempt"] == attempt]
+        require(len(selected) == 1 and attempts[selected[0]]["work"]["ticket"] == ticket,
+                "Court claim differs from assigned attempt or Ticket")
+    require(len(trial["terminal_checks"]) == len(attempts), "missing Court End entries")
+    require(all("opening_sha256" in trial["terminal_checks"][i] for i in selected)
+            and (sample["record"] not in selected or ("opening_sha256" in sample and "row_evidence_sha256" in sample)),
+            "trial lacks retained Court file hashes")
+    checked = {"end_checks": len(selected)}
+    if claim is not None:
+        checked.update(record=selected[0], attempt=attempt, ticket=ticket, readout_checked=sample["record"] in selected)
     with checker.open("rb") as stream:
         checker_hash = hashlib.file_digest(stream, "sha256").hexdigest()
 
@@ -100,20 +111,24 @@ def recheck_court(trial, directory, checker):
         def pins(job):
             return [desc["digest"], job["attempt"], job["work"]["ticket"]]
 
-        for index, (job, end) in enumerate(zip(attempts, trial["terminal_checks"], strict=True)):
+        for index in selected:
+            job, end = attempts[index], trial["terminal_checks"][index]
             path = material(f"end-{index}.bin", end["opening_bytes"], end["opening_sha256"], 1 << 20)
             result = subprocess.check_output([checker, "check-end", path, *pins(job)], text=True)
             ids = job["output_ids"]
             require(result.split() == [job["work"]["stop"], str(len(ids)), str(ids[-1])], "Court End differs from claim")
             path.unlink()
-        opening = material("tile.bin", sample["opening_bytes"], sample["opening_sha256"], 6519)
-        row = material("row.bin", sample["row_evidence_bytes"], sample["row_evidence_sha256"], 1 << 20)
-        subprocess.run([checker, "check-readout", opening, row, *pins(record), str(sample["position"]), str(sample["first_lane"])],
-                       stdout=subprocess.PIPE, check=True)
+        if sample["record"] in selected:
+            opening = material("tile.bin", sample["opening_bytes"], sample["opening_sha256"], 6519)
+            row = material("row.bin", sample["row_evidence_bytes"], sample["row_evidence_sha256"], 1 << 20)
+            subprocess.run([checker, "check-readout", opening, row, *pins(record), str(sample["position"]), str(sample["first_lane"])],
+                           stdout=subprocess.PIPE, check=True)
+            checked.update(sampled_attempt=record["attempt"], sampled_ticket=record["work"]["ticket"],
+                           position=sample["position"], first_lane=sample["first_lane"])
     with checker.open("rb") as stream:
         require(hashlib.file_digest(stream, "sha256").hexdigest() == checker_hash, "Court checker changed during review")
-    return {"checker_sha256": checker_hash, "end_checks": len(attempts), "sampled_attempt": record["attempt"],
-            "sampled_ticket": record["work"]["ticket"], "position": sample["position"], "first_lane": sample["first_lane"]}
+    checked["checker_sha256"] = checker_hash
+    return checked
 
 
 def recheck_soak_panel(soak, desc, report, jobs, readout, *, fixed_target=None):
@@ -183,7 +198,7 @@ def recheck_trial_reports(trial, directory, jobs, fixed_target):
             "readout_sha256": trial["readout_sha256"]}
 
 
-def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None, court_directory=None, court_checker=None, jobs_path=None, fixed_target=None, *, review_directory=None, soak_panel=None, soak_jobs=None, soak_readout=None, soak_fixed_target=None):
+def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, readout_path=None, court_directory=None, court_checker=None, jobs_path=None, fixed_target=None, *, court_claim=None, review_directory=None, soak_panel=None, soak_jobs=None, soak_readout=None, soak_fixed_target=None):
     sources = {}
 
     def load(role, path):
@@ -221,6 +236,7 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
                 "bundle review requires independent jobs and Court checker")
         court_directory = review_directory / "court"
     require((court_directory is None) == (court_checker is None), "supply both Court directory and checker")
+    require(court_claim is None or court_directory is not None, "Court claim requires retained Court material and checker")
     if jobs_path is not None:
         jobs = load("jobs", jobs_path)
         require(sources["jobs"]["sha256"] == trial["jobs_sha256"], "assigned jobs differ from trial file")
@@ -234,7 +250,7 @@ def build(suite_path, model_id, trial_path, quality_path=None, soak_path=None, r
     if review_directory is not None:
         result["trial_report_recheck"] = recheck_trial_reports(trial, review_directory, jobs, fixed_target)
     if court_directory is not None:
-        result["model_free_recheck"] = recheck_court(trial, court_directory, court_checker.resolve(strict=True))
+        result["model_free_recheck"] = recheck_court(trial, court_directory, court_checker.resolve(strict=True), court_claim)
     if "model_storage" in trial:
         result["local_trial"]["model_storage"] = trial["model_storage"]
     if quality_path:
@@ -327,6 +343,7 @@ if __name__ == "__main__":
     locations = parser.add_mutually_exclusive_group()
     locations.add_argument("--review-directory", type=Path, help="complete verified candidate output bundle")
     locations.add_argument("--court-directory", type=Path, help="retained End and Readout openings for this trial")
+    parser.add_argument("--court-claim", nargs=2, metavar=("ATTEMPT", "TICKET"), help="check openings for one independently pinned claim")
     parser.add_argument("--court-checker", type=Path, help="model-free checker used to recheck the retained openings")
     parser.add_argument("--jobs", type=Path, help="independent fixed jobs for recomputation of every trial Input root")
     parser.add_argument("--fixed-target", help="independently assigned 33-byte big-endian EXEC target in hex")
@@ -334,7 +351,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         result = build(args.suite, args.model_id, args.trial, args.quality, args.soak, args.readout, args.court_directory, args.court_checker,
-                       args.jobs, args.fixed_target, review_directory=args.review_directory, soak_panel=args.soak_panel, soak_jobs=args.soak_jobs, soak_readout=args.soak_readout,
+                       args.jobs, args.fixed_target, court_claim=args.court_claim, review_directory=args.review_directory, soak_panel=args.soak_panel, soak_jobs=args.soak_jobs, soak_readout=args.soak_readout,
                        soak_fixed_target=args.soak_fixed_target)
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
     except (ValueError, subprocess.CalledProcessError, OSError, KeyError, TypeError, OverflowError) as error:
