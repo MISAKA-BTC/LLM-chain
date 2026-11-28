@@ -437,7 +437,19 @@ palw_full_activation_bare_entry_v1!(PALW_T12_G14_PANEL_DA_DISCLOSURE_ENTRY, palw
 pub const PALW_T12_G14_TIR_FRAME_COST_ESTIMATE_ENTRY: PalwPostLaunchFenceV1 = PalwPostLaunchFenceV1 {
     name: "palw_tir_frame_cost_v1",
     set: |params, at| {
-        params.palw_tir_frame_cost_v1 = at.map(|_| crate::palw_g14_values_v1::PALW_G14_TIR_FRAME_COST_ESTIMATE_V1);
+        params.palw_tir_frame_cost_v1 = at.map(|at| {
+            let mut cost = crate::palw_g14_values_v1::PALW_G14_TIR_FRAME_COST_ESTIMATE_V1;
+            if params.has_private_paid_qf1_fast_genesis()
+                && let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode
+            {
+                // This is an admission ceiling. The actual frame quote still computes all
+                // preparation, localization, acquisition and collection turns and refuses any
+                // frame that cannot fit. Signed custody and reorg retention keep their full span.
+                let horizon = bundle.state.window_challenge_at(at.daa_score()).saturating_add(bundle.state.window_court());
+                cost.clock.maximum_door_daa = cost.clock.maximum_door_daa.min(horizon);
+            }
+            cost
+        });
         palw_full_activation_sync_mirrors_v1(params);
     },
 };

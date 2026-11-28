@@ -285,6 +285,12 @@ mod tests {
         };
         assert!(fast.palw_rcore_conservative_classes.is_empty());
         assert!(bundle.state.rcore_conservative_classes().is_empty());
+        let ordinary_cost = paid.palw_tir_frame_cost_v1.unwrap();
+        let horizon = bundle.state.window_challenge_at(fast.palw_tir_public_conviction_v1.unwrap().daa_score()) + bundle.state.window_court();
+        let mut expected_cost = ordinary_cost;
+        expected_cost.clock.maximum_door_daa = horizon;
+        assert!(horizon < ordinary_cost.clock.maximum_door_daa);
+        assert_eq!(fast.palw_tir_frame_cost_v1, Some(expected_cost));
         assert_eq!(paid.palw_rcore_conservative_classes, &kaspa_consensus_core::config::params::PALW_T12_RCORE_CONSERVATIVE_CLASSES);
 
         assert!(private_paid_qf1_plan_params(&salt, &fast_plan, &one_seat).is_err());
