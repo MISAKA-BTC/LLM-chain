@@ -2,9 +2,15 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰510件が成功。検証用3本は原本復元・claimページ化・有償差分計測 `ed65225b3` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
+修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰519件が成功。検証用3本は原本復元・claimページ化・有償差分計測 `ed65225b3` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
 
 ### 11月28日午後の追加検証
+
+主担当が `30fcbb60e` で `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` を実行。519件、9.903秒、終了0（同runの `post-relay-restart-final.log`）。
+
+Step 3・5の受賞後の停止再開を接続（`26295e7fb`、`92625b301`、`1a80d972b`、`2d2efb469`、`30fcbb60e`、回帰 `c6deefb96`・`66ea4bb5d`）。初回伝播の成功記録を持つ仕事に対し、再開入口は元の3段階の署名済み取引、Final、資金元、受賞ブロック、3ノードの台帳ディレクトリを照合する。Archivalは対応ブロックの署名済み本文を照合。Prunedは各ピアの同じ選択履歴と元ヘッダーを照合し、本文が残っていれば署名済み取引も照合する。決済待ちを再開するときは初回提出と伝播時間の原記録を保持する。追加Court等の処理が中断し完了記録を欠く場合は、重複執行を避けるため停止する。初回伝播記録が欠落した場合や、支払受理記録を残す前に必要な過去状態がpruning済みの場合の回復は未実証。
+
+実物のv9で、DAA 1,950と2,132の2回の運転記録のP2P IDは3台とも変わっていた。ノードは起動ごとにUUIDを生成する。容量増減は同じ3つの台帳保存先を通算し、処理カウンタの増分には再開後の始点tipと終点tipを記録する。再現は `PYTHONPATH=scripts/drills PYTHONDONTWRITEBYTECODE=1 python3 "$N/verify-reopen-ledger-roles.py"`。出力 `reopen-ledger-roles.json`。現行ソースで実際の停止v9の再開入口を再確認し、8つのbondと8つの曝露journalを保全して終了0。実台帳はOriginal前で、有償受賞後の3ピア再開・決済の実走は残る。
 
 Step 2・3のReplayとFinalは初回送信前に署名済み取引と観測状態を永続化する。受付記録前に停止しても、元仕事・選択履歴・手数料入力を照合して再開できる（`0ea208989`、`f383dff74`、`612b6b401`、`e8b54693a`）。3ピアの応答を模した回帰を含む509件が9.808秒で終了0。実際の停止v9台帳でも再開入口でgenesis・仕事・8つの検証者bond・8つの曝露journalを照合した。実台帳はOriginal前。受賞後の停止復旧と同じ仕事の決済は未実証。再現は同runで `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=scripts/drills python3 "$N/check-publication-reopen.py"`。
 
