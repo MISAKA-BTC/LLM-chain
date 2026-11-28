@@ -2,7 +2,7 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の完了条件で数えると、完了は0/5。Step 1のTB1自然成熟が最初の未通過条件。Step 1〜4向けのRust短時間試験27件と、最新のドリル回帰449件は成功した。Archival 1台・Pruned 2台の運転は11月28日09:19 JSTにホスト容量ガードで停止した。停止DBのvirtual DAAは1,698。S3の既存決済はDAA 8703に保存済み。新規v9の受賞は別に追跡する。
+修正版 `testnet-launch-execution-plan.md` の完了条件で数えると、完了は0/5。Step 1のTB1自然成熟が最初の未通過条件。Step 1〜4向けのRust短時間試験27件と、最新のドリル回帰451件は成功した。Archival 1台・Pruned 2台の運転は容量回収後、11月28日11:57 JSTに同じDAA 1,698の保存点から再開した。S3の既存決済はDAA 8703に保存済み。新規v9の受賞は別に追跡する。
 
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
@@ -55,6 +55,10 @@ TB1の成熟前の基準値。DAA 1,417で3台の同一選択tipを読取り前�
 実際の停止DBを `tfo3-consumed-receipt --compare-virtual-utxos TIP DB0 DB1 DB2` で読み取り専用照合。最後のpermitの親 `ef163934…303ef` では終了1（既に次のheartbeatが保存済み）。heartbeat #2477の `38770b18…7f877` では終了0。3台のvirtual親・DAA 1,698・全923 UTXOのoutpointと値が一致し、全行から再計算したMuHashも保存値と一致。結果は同runの `reopen.TjyugHHg/stopped-three-peer-utxos.json`、監視終了記録は `controller.log`。後続8K claimの次の期限1,754は未到達。元DB・holderの署名履歴は同じ場所に保全している。
 
 容量停止後の保全確認。4 holderの全8件のTB1曝露journalを再読し、DAA 1,417に記録したbinding・slot・76 B全体のSHA-256が一致した。停止時のvirtual DAAは1,698で、曝露予約の追記は0件（`reopen.TjyugHHg/stopped-tb1-exposure-comparison.json`）。peer 1上の両8K claimのmaterial・answer全4件も停止前の `retention-after-void.jsonl` と長さ・SHA-256が一致。いずれも読取終了0。
+
+11:56 JST、ユーザー承認の `pgm1-runtime-pre/MISAKA-testnet/target/debug/incremental` で完了済み83セッションを退役し、実空きは17,182,298,112 Bから22,704,463,872 Bへ増加（差5,522,165,760 B）。再現は `python3 scripts/drills/reclaim_cargo_incremental.py /Users/wata/.codex/worktrees/pgm1-runtime-pre/MISAKA-testnet/target/debug/incremental`。旧世代を優先し、Cargo profileと各セッションの排他を取得した分だけ削除する。空き20.25 GiB未満で起動し、21 GiBに達すると終了。ログインユーザーのLaunchAgent `local.misaka.devnet.incremental-gc` に60秒間隔で登録し、実行2回と直近の終了0を確認。初回明細は `~/.local/share/misaka-devnet-maintenance/cargo-incremental-first-reclaim.json`。使用中のビルドや他用途の急増時は従来の容量ガードで停止する。ドリル回帰451件・9.384秒・終了0。
+
+新しい運転記録は同runの `reopen.9s9o9uf8`。8 GiB増加枠と12 GiB下限で3ノードを再開し、`work/paid-final/before-original-resume.json` のtipが停止DBの `38770b18…7f877` と一致した。元のcloseと予約も再確認した。
 
 ## 2026-11-26 改訂後の公開候補設計
 
