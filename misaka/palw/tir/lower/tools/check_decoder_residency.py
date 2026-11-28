@@ -1244,6 +1244,16 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             raise AssertionError("staged an assignment with incorrect Ticket or target")
     selection = stage(*source, *pins, assignment, target)
     assert selection["source_record"] == 1 and selection["replay_record"] == 0
+    bundle_bytes = sum(path.stat().st_size for path in assignment.iterdir())
+    limited = work / "assigned-budget"
+    try:
+        stage(*source, *pins, limited, target, bundle_bytes - 1)
+    except ValueError as error:
+        assert str(bundle_bytes) in str(error) and not limited.exists()
+    else:
+        raise AssertionError("staged replay above the output budget")
+    assert stage(*source, *pins, limited, target, bundle_bytes) == selection
+    assert all(path.read_bytes() == (limited / path.name).read_bytes() for path in assignment.iterdir())
     # The previous job's length determines the byte offset. Its contents are outside
     # this assignment, so changing its length and corresponding bytes preserves the selection.
     resized = deepcopy(report)

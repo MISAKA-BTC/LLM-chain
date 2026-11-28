@@ -8,12 +8,14 @@ import struct
 import tempfile
 from pathlib import Path
 
-from check_decoder_work import check, check_descriptor, check_readout_metadata, require
+from check_decoder_work import check, check_descriptor, check_readout_metadata, require, uint
 from decoder_report import DecoderReport
 
 
-def stage(report, jobs, readout, spec, attempt, ticket, destination, fixed_target=None):
+def stage(report, jobs, readout, spec, attempt, ticket, destination, fixed_target=None, output_budget_bytes=None):
     require(not destination.exists(), "replay destination already exists")
+    if output_budget_bytes is not None:
+        uint(output_budget_bytes, 64)
     reader = DecoderReport(report)
     fixed = DecoderReport(jobs)
     selected = None
@@ -39,6 +41,15 @@ def stage(report, jobs, readout, spec, attempt, ticket, destination, fixed_targe
     single = {"decoder_spec": desc, "records": [record], "readout": dict(metadata, rows=count)}
     require(count <= desc["max_new_tokens"], "assigned answer exceeds decoder limit")
     fixed_job = {"records": [job]}
+    documents = (("report.json", single), ("jobs.json", fixed_job))
+    readout_bytes = count * width * 4
+    if output_budget_bytes is not None:
+        # json.dump writes ASCII with its default ensure_ascii=True. Count the same
+        # encoder's pieces without allocating a second serialized copy of the job.
+        encoder = json.JSONEncoder()
+        required = readout_bytes + sum(len(piece) for _, doc in documents for piece in encoder.iterencode(doc))
+        require(required <= output_budget_bytes,
+                f"assigned replay needs {required} output bytes, budget {output_budget_bytes}")
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         bundle = Path(tmp) / "replay"
         bundle.mkdir()
@@ -46,7 +57,7 @@ def stage(report, jobs, readout, spec, attempt, ticket, destination, fixed_targe
             info = os.fstat(src.fileno())
             require(stat.S_ISREG(info.st_mode) and info.st_size == rows * width * 4, "incorrect batch Readout extent")
             src.seek(start * width * 4)
-            remaining = count * width * 4
+            remaining = readout_bytes
             while remaining:
                 block = src.read(min(64 << 10, remaining))
                 require(block, "truncated assigned Readout")
@@ -57,9 +68,12 @@ def stage(report, jobs, readout, spec, attempt, ticket, destination, fixed_targe
                 check(single, fixed_job, dst, spec, fixed_target)
             except ValueError as error:
                 raise ValueError(f"source record {index}: {error}") from error
-        for name, document in (("report.json", single), ("jobs.json", fixed_job)):
+        for name, document in documents:
             with (bundle / name).open("w", encoding="utf-8") as output:
                 json.dump(document, output)
+        if output_budget_bytes is not None:
+            require(sum(path.stat().st_size for path in bundle.iterdir()) == required,
+                    "assigned replay size differs from preflight")
         bundle.rename(destination)
     return {"source_record": index, "replay_record": 0, "attempt": attempt, "ticket": ticket, "rows": count}
 
@@ -71,6 +85,7 @@ if __name__ == "__main__":
     for name in ("spec", "attempt", "ticket"):
         parser.add_argument(name, help="independently pinned " + name)
     parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC threshold in hex")
+    parser.add_argument("--output-budget-bytes", type=int, help="maximum total logical bytes for the three staged files")
     args = parser.parse_args()
     try:
         print(json.dumps(stage(**vars(args))))
