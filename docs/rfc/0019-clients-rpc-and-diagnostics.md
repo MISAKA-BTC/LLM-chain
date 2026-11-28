@@ -14,7 +14,7 @@ remote clientがNodeを持たない構成でも、帰属、署名対象、受取
 
 ## 2. 一件のclaimの診断
 
-次の段階を独立に返す：model採用、技術互換、資金/役務予約、実行、claim受付、Panel、資料/Court、Final、Gate C、Ticket、権利、受賞block、報酬出力、決済frontier。
+次の段階を独立に返す：model採用、技術互換、資金/役務予約、実行、claim受付、Panel、資料/Court、Final、公開Court条件、Ticket、権利、受賞block、報酬出力、決済frontier。
 
 各段階は状態、理由code、対象claim、選択親、state root、受付位置、元期限、次条件、再試行可否、根拠recordを持つ。`found=false`、診断API非対応、未登録、未同期、ローカル故障を同じ空応答にしない。
 
@@ -49,7 +49,7 @@ RPC受理、mempool、block包含、選択鎖、決済を別に観測する。�
 
 ## 6. 3peerの照合
 
-同じ選択tipと状態snapshotで、各peerから独立にregistry、claim、Panel、Court、Gate C、権利、UTXOを読む。tipがずれた応答を単純比較して不一致と断定しない。
+同じ選択tipと状態snapshotで、各peerから独立にregistry、claim、Panel、Court、資料義務、権利、UTXOを読む。tipがずれた応答を単純比較して不一致と断定しない。
 
 初回submitBlock、他peerへのP2P伝播、重複再提出を別記録にする。RPC成功だけを受賞成功と表示しない。実報酬が選択枝から外れた場合はcheckpointを再監査する。
 
@@ -61,8 +61,14 @@ RPC受理、mempool、block包含、選択鎖、決済を別に観測する。�
 
 CLI、RPC、SDK、Studioはnativeと同じhash幅、address checksum、asset単位、model/profile、署名domainを使用する。base-unit整数をfloatへ変換して予算・残高・Ticketを比較しない。JavaScriptで安全整数を超える値は整数文字列又は規定のbig integer codecで搬送する。
 
-親状態に依存する見積もりは`selected_parent`、policy identity、予約分解、必要額と利用可能額、元署名slotを束縛する。stale見積もりを別の親で受理済みと表示しない。受付・mempool滞留・選択履歴包含・Final・Gate C・当選・消費・決済を別段階にする。
+親状態に依存する見積もりは`selected_parent`、policy identity、予約分解、必要額と利用可能額、元署名slotを束縛する。stale見積もりを別の親で受理済みと表示しない。受付・mempool滞留・選択履歴包含・Final・公開Court条件・当選・消費・決済を別段階にする。
 
 原因を保持するerrorは下位原因、再試行分類、claim/case、parent/rootを持つ。transportで文字列へ変換しても機械判定用codeを失わない。`Halted`と`Corrupt`、`NotFinalized`と`OutsideWindow`、`Conflict`と`NativeUnavailable`を同じ文字列照合へ縮約しない。未対応RPCを正常な空結果又は不存在としてcacheしない。
 
 web資産操作は実network、asset、受取人、額、fee、署名対象を確認できる形で表示する。EVM/Nativeそれぞれの同一asset対応、Positionの直接移転と通常AMM売買、claim役務feeとcoinbaseを混同しない。
+
+## 10. 後発監視者の再開と診断
+
+監視サービスは選択履歴のclaimと承認を列挙し、model、tokenizer、実行profile、入力とtraceのrootを照合して独立再実行する。保存する位置には選択blockを含め、再起動時に未処理分へ追いつき、reorgでは外れた枝の判断・送信状態を照合して元期限から再開する。署名、notice包含、証拠、個別裁定、回収、支払いまで追跡する。
+
+診断は初回期限超過、元証拠との不一致、資料取得不能、Court容量不足、責任拘束中、既回収、裁定待ち、回収待ち、決済待ちを型付きの原因・対象・選択枝・期限とともに返す。再試行を表示文言の部分一致で決定しない。
