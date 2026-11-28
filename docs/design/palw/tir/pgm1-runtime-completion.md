@@ -21,7 +21,7 @@ Miner・Panel・計算検証担当 Validator は同じ不変のモデル仕様�
 
 セッション数は作業量の見積もりで、チェーンの発効や長時間の実機試験の待ち時間で変動する。以下に従来の QF1 工程とそのまま利用できる証跡を保持する。
 
-バッチ復帰試験後の残作業は **4～7 セッション相当**と見積もる。第 3・4 段階の上限での独立照合、複数ジョブの資源管理・障害試験に 1～2、第 5・6 段階の共通 claim 境界と主要演算の局所裁定に 1～2、第 7 段階の対応表・品質・資源測定と審査用資料に 1、第 8 段階の採用・発効から受賞・決済までの結合確認に 1～2 を見込む。チェーン担当が提供する共通 EXEC 入力と受理経路、および実機試験の待ち時間は工数と別に追跡する。
+11 月 28 日の QF1 上限 3 条件の独立照合後、残りを **3～6 セッション相当**と見積もる。最適化ビルドによる役割別の性能・資源測定と実運用条件の確認に 1～2、対象系列の局所検査・品質・正式対応表の最終回帰に 1～2、短窓 devnet の実登録・採用発効・選出 Panel の再実行から受賞・決済までの結合試験に 1～2。最後の工程は別担当の共通 EXEC 受理経路と固定された試行入力が揃ってから実測する。
 
 ### 実モデル別の到達点
 
@@ -923,7 +923,7 @@ Original 生成側は、停止後にファイルから TRACE を読み戻す際�
 
 | 添付仕様の受入条件 | 確認できた範囲 | 残る確認 |
 | --- | --- | --- |
-| CPU・GPU・低 RAM で同じ Original を得る | QF1 8B の 33 入力・2 判断で Metal が生成した Original を独立 CPU プロセスが全面再実行した。[入力・出力と照合結果](../../../evidence/palw/pgm1-qf1-runtime/33-token-original.json) | 合計位置上限の Metal 全面再実行は一致。最大入力で TRACE Root の独立照合を継続する。 |
+| CPU・GPU・低 RAM で同じ Original を得る | QF1 8B の 33 入力・2 判断で Metal が生成した Original を独立 CPU プロセスが全面再実行した。[入力・出力と照合結果](../../../evidence/palw/pgm1-qf1-runtime/33-token-original.json) | 合計位置上限と最大入力も Metal Panel が全面再実行し、TRACE Root と Ticket が一致した。[8,192 入力の独立照合](../../../evidence/palw/pgm1-qf1-runtime/max-input-8192.json) |
 | position の中断・再実行、資料の保持 | QF1 8B の Miner・Panel とも、Metal 投影タイル 4,000 回の後にコマンド失敗を注入し、位置 1 から CPU で復帰した。Panel は外部の 37,206 葉と Ticket を照合し、一致時は結果を返し、Ticket の 1 ビットを変えた場合は照合段階で終了した。保存途中の強制終了後には確定済み資料を開示できた。[Metal 再試行](../../../evidence/palw/pgm1-qf1-runtime/metal-position-retry.json)・[保存世代の復旧](../../../evidence/palw/pgm1-qf1-runtime/restart-recovery.json) | 上限実走の結果と短時間の障害注入試験を個別に評価する。 |
 | 最大生成と最大入力 | 1 入力・1,024 判断は独立再実行済み。8,192 入力・1 判断も独立 Panel が四 Root と Ticket を照合済み。[最大生成](../../../evidence/palw/pgm1-qf1-runtime/max-decode-1024.json)・[最大入力](../../../evidence/palw/pgm1-qf1-runtime/max-input-8192.json) | 7,169 入力・1,024 判断は独立 Panel が四 Root と Ticket を照合済み。3 通りの上限試験が完走した。運用期限への適合は用途別の性能測定で判定する。 |
 | 元 claim に結び付く Court 資料 | Stop と End は独立プロセスで開示・検査し、改変した資料、異なる Ticket、期限切れを拒否した。[開示結果](../../../evidence/palw/pgm1-qf1-runtime/terminal-disclosure-export.json) | 別試行・異なる D・異なる位置の opening 拒否も確認した。固定 QF1 の StateMap 全 37 役と KV の書き込み元を照合し、誤った StateMap・KV・Stop・TRACE 件数を再封印した世代で検出した。公開 Court での受理・裁定はチェーン担当の検証範囲。[再封印した各ケース](../../../evidence/palw/pgm1-qf1-runtime/registered-kv-and-state-map.json)[試行間の検査](../../../evidence/palw/pgm1-qf1-runtime/cross-attempt-openings.json) |
