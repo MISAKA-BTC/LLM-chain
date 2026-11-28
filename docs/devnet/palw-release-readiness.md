@@ -2,7 +2,7 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰496件と検証用3本の一括ビルドは成功。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
+修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰501件が成功。検証用3本は下記のHEAD `f4711d422` でビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
 
 ### 実装完了までの残工数（11月28日再評価）
 
@@ -131,6 +131,8 @@ Step 5の停止後検証を一括化した（`847a732f5`）。再現は `python3
 `e1043f854` は有償アーカイブpeerの通常FreePrompt署名経路から各64 MiB上限の2原本を保全し、受付と保持義務の変化を確認する。`1c18afe89` は最終tipの `paid-final/freeprompt-originals.json` から同じ台帳の入力を選ぶ。標準コマンドは `python3 scripts/drills/verify_stopped_paid_launch.py WORK_OR_RECEIPT LIBTEST SCRATCH_PARENT`。Pythonドリル496件、10.228秒、終了0。実原本取得・48時間以上の経過後の実回収・後発取得は未実施。
 
 11月28日14:55 JST、`4d11c9f72` のPanel再実行停止処理を含むHEAD `f4711d422` と既存作業差分で検証用3本を一括ビルドした。同runの `bash "$N/build-pressure-recovery.sh"`、終了0、3分59秒、開始空き17,153,810,432 B、最低15,188,221,952 B。3本のSHA-256を照合し、新readerでも停止済みDAA 2,158の3ピアの1,163 UTXOとMuHashが一致した。Panelの実行中停止通知と保持資料入力のRust個別試験は各1件成功。元のS3の全11,687旧ヘッダーについてlevel 0のfull/compact GHOSTDAG索引が3ピアとも後続世代と一致（逆順の負例は拒否）。再現は同runの `python3 "$N/check-s3-derived-indexes.py"`。記録は `pressure-recovery-binaries.sha256`、`new-reader-stopped-utxos.json`、`s3-ghostdag-actual.json`。Step 1の自然成熟と有償仕事の通し検証は引き続き未達。
+
+Step 4・5の原本保全と回収判定を更新した。`7e87ff0b4` は最初のFreePrompt原本が実時間48時間を経過し、claimの状態と保持義務・reorg条件がすべて回収を許すまで、2件目の署名を待つ。`e6730ecfc` は成熟checkpointに原本のSHA-256とmtimeを保存し、同じ内容でも原本の時刻が変わった再開を拒否。`79846c62f` は再開元のデータ全域を検証用scratchから除外し、原本manifestの欠落を検出する。`408bc718a` はAPFS専有量を計れる環境で、実空きの増加に加えて保持資料の専有量減少を要求する。再現は `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests`、501件、10.012秒、終了0（同runの `checkpoint-custody-suite.log`）。実有償原本の48時間経過後の回収量は未計測。
 
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
