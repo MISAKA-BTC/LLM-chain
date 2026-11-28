@@ -52,6 +52,14 @@ Step 1の時計内訳を実測した。ArchivalのDAA 1,803からselected parent
 
 再開設定は、元の通算blue score上限610,000に加え、今回の運転に14日・ホスト増加8 GiB・空き下限12 GiB・各ノード5 GiBを指定。timeoutとホスト増加の基準はコントローラ起動ごとに設定される。DAA 1,775の計測とvirtual DAA 1,834の同一tipでの3台計測を比較すると、ノード管理領域の合計は26,804,224 B増、ホスト実空きは4,256,264,192 B減で17,551,007,744 B。別のCargoプロセスも同時に稼働していた。ホスト減少分の帰属は未確定。証跡は `reopen.pss6lkkq/host-and-peer-storage-at-resume-audit.json`。
 
+11月28日12:50 JST、実空き14,848,139,264 Bで有償コントローラへSIGINTを送った。ネットワーク停止後もpeer 0がreadiness資料を計算し、約27秒後に取引を提出した。外側の旧監視は終了処理中に8 GiB増加枠を検出（開始21,984,960,512 B、最低13,371,142,144 B、観測最大減少8,613,818,368 B）し、コントローラの終了コードは−9。3台の正常終了記録は成立しなかった。全peer停止後、既存readerの `--compare-virtual-utxos` を同じ3 DBに適用。DAA 1,853の共通tip `59ae76ec8a0f…` で全1,000 UTXOとMuHash `1de7f26afa4d…` が一致、終了0。4 holderの8曝露journalも前回の停止時とSHA-256一致。証跡は `reopen.pss6lkkq/{shutdown-capacity-request.json,controller.log,post-pressure-stopped-utxos.json,post-pressure-holder-journals.json}`。
+
+`5942479c8` は有償コントローラ自身が0.5秒周期で実空きを観測し、最初の容量超過または読取失敗を保持し、終了時に最低値と理由を1件保存する。容量超過後の回復で成功扱いにせず、成熟checkpointは容量判定後に封印する。Python全470件、11.108秒、終了0。`7566ff4de` はPanelの長いreadiness計算後、署名前、提出直前で停止要求を検査する。開始済み同期スキャンの中断や全ノードの終了時間は未実証。Rust 1.93.0の3本一括ビルドは、12 GiB下限と2 GiB増加枠の初回に最大2,161,618,944 B減、監視がCargoを停止。別ビルド終了後、既存の増分GCが完了済み109件を回収し、実空き16,537,595,904→22,599,520,256 B。同じ予算とコマンドで再実行し、35.55秒、最低21,716,045,824 B、最大減少884,256,768 B、終了0。再現は本台帳の3本同時ビルドコマンドの `--peak-growth-bytes 2147483648`。同runの `{pressure-recovery-batch.log,pressure-recovery-retry.log,incremental-budget-recovery.json}` に記録。
+
+S3の停止世代でUTXOの独立復元も完了。`32d40225a` の `target/debug/examples/tfo3-consumed-receipt --cold-recover-utxo-ancestor SUCCESSOR_DB NEWER_SELECTED_TIP REFERENCE_DB OLDER_SELECTED_TIP` で、DAA 6,445の後続DBだけからvirtual差分と選択親の差分を逆適用した。全1,223辺のヘッダーcommitmentを確認し、旧DAA 5,834のvirtual親・DAA、全1,361 outpointと値、MuHash `5770e9d9135a…` を旧DBと照合した。3台とも一致、4.209 / 6.039 / 5.922秒、各終了0。同一tipを指定した負例は終了1。完全な引数と結果は `~/.local/share/misaka-devnet-maintenance/s3-5834-6445-independent-utxo-rollback.json`。両世代のpalw-panelの16ファイルは各manifestのハッシュと一致したが、8席すべてで手数料outpointと状態ファイルが世代間で異なる。側枝を含むDAG全体と署名履歴の復元判断は残る。S3の実世代の作成・削除・復元は0件。
+
+同じ停止DBと署名履歴を新しい3本で再開（`reopen.xWwUZiOn`）。今回の有償入口自身の容量監視で12 GiB下限・8 GiB増加枠を維持。DAA 1,853で同じcloseのOriginal前状態を読み直し、以後のDAA 1,854で共通tip `4879d85f253c…`、PALW root `0b0b4699ff69…`、UTXO commitment `1de7f26afa4d…` が3台一致。実行記録は `work/paid-final/before-original-resume.json`、`after-pressure-three-peer-progress.json`、バイナリSHA-256は `batch-binaries.sha256`。自然成熟運転を続行。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
