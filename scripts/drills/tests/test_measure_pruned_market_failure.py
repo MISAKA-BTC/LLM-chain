@@ -57,6 +57,19 @@ class FailureMeasurements(TestCase):
             with self.assertRaisesRegex(ValueError, 'budget'):
                 fixture.paid_capture_paths(paths, sum(path.stat().st_size for path in paths))
 
+    def test_gc_cannot_attribute_other_volume_activity_to_unlinking_shared_extents(self):
+        def edge(allocated, private):
+            return dict(files={'pruned': {'retainedMaterial': [allocated, allocated]}},
+                        categoryFilePrivateBytes={'pruned': {'retainedMaterial': private}})
+
+        for before, after, expected in [(0, 0, False), (4096, 4096, False), (8192, 4096, True), (None, None, True)]:
+            with self.subTest(before=before, after=after):
+                phase = dict(volumeFreeChangeBytes=32768)
+                observed = fixture.observe_material_reclaim(edge(8192, before), edge(4096, after), phase)
+                self.assertEqual(observed, expected)
+                self.assertEqual(phase['retainedMaterialAllocationReleasedBytes'], 4096)
+                self.assertEqual(phase['retainedMaterialPrivateReleasedBytes'], None if before is None else before - after)
+
     def test_admission_failure_has_no_child_exit(self):
         row = self.run_measurement([100, 65], Mock())
         self.assertEqual((row['minimumObservedFreeBytes'], row['peakVolumeUsedIncreaseBytes']), (65, 35))

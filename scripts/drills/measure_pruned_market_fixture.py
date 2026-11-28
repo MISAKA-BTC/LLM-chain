@@ -107,6 +107,22 @@ def update_category_peaks(peaks, breakdown):
             previous[1] = max(previous[1], allocated)
 
 
+def observe_material_reclaim(before, after, phase):
+    def retained(edge):
+        allocated = edge['files']['pruned'].get('retainedMaterial', [0, 0])[1]
+        private = edge['categoryFilePrivateBytes']['pruned'].get('retainedMaterial', 0)
+        return allocated, private
+
+    allocated_before, private_before = retained(before)
+    allocated_after, private_after = retained(after)
+    released = allocated_before - allocated_after
+    private_released = None if private_before is None or private_after is None else private_before - private_after
+    phase.update(retainedMaterialAllocationReleasedBytes=released, retainedMaterialPrivateReleasedBytes=private_released)
+    # APFS may drop the cloned file's allocation while another process frees
+    # unrelated space. When exclusivity is known, require its loss as well.
+    return released > 0 and phase['volumeFreeChangeBytes'] > 0 and (private_released is None or private_released > 0)
+
+
 def paid_capture_paths(materials, growth):
     paths = [p.absolute() for p in materials]
     if len(paths) != 2 or paths[0].name == paths[1].name:
@@ -332,11 +348,7 @@ def _measure(binary, parent, floor, growth, fixture, handoff, timeout, retire_mo
                 prunedAllocatedChangeBytes=after['inodeAllocatedBytes']['pruned'] - before['inodeAllocatedBytes']['pruned'])
         physical_reclaim = None
         if 'gc' in phases:
-            def retained_allocation(edge):
-                return boundaries[f'gc-{edge}']['files']['pruned'].get('retainedMaterial', [0, 0])[1]
-            released = retained_allocation('start') - retained_allocation('end')
-            phases['gc']['retainedMaterialAllocationReleasedBytes'] = released
-            physical_reclaim = released > 0 and phases['gc']['volumeFreeChangeBytes'] > 0
+            physical_reclaim = observe_material_reclaim(boundaries['gc-start'], boundaries['gc-end'], phases['gc'])
         source_evidence = award_rollback = paid_gc = None
         if stopped:
             try:
