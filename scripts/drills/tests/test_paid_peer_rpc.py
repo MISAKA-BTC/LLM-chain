@@ -9,6 +9,19 @@ from misaka_wrpc_json import PaidPeerRpc
 
 
 class PaidPeerRpcTests(unittest.TestCase):
+    def test_waits_for_all_paid_peers_before_opening_a_turn(self):
+        import time
+        from tb1_ready_peers import paid_turn_parent
+        paid = Mock(deadline=time.monotonic() + 100)
+        synchronize = Mock()
+        sinks = ['a', 'b', 'a', 'b', 'b', 'b']
+        with patch('tb1_ready_peers.chain_identity', side_effect=[({'sink': s}, None) for s in sinks]), \
+                patch('tb1_ready_peers.time.sleep'):
+            parent = paid_turn_parent(paid, [1, 2, 3], {}, synchronize)
+        self.assertEqual(parent, {'sink': 'b'})
+        synchronize.assert_called_once_with([{'sink': s} for s in sinks[:3]])
+        self.assertEqual(paid.check.call_count, 2)
+
     def test_timed_out_identity_read_uses_a_new_socket(self):
         first, second = Mock(), Mock()
         first.call.side_effect = socket.timeout()

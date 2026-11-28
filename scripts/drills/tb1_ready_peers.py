@@ -14,8 +14,21 @@ from palw_devnet_reorg import agreed, connect, heartbeat
 from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, chain_read, require
 from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
+from protected_registration_workflow import chain_identity
 from protected_inventory_acceptance import observe_transaction
 from protected_private_registration_run import retry_retained_sink, retry_shared_child, wait_until
+
+
+def paid_turn_parent(paid, clients, expected, synchronize):
+    deadline = min(paid.deadline, time.monotonic() + 600)
+    while time.monotonic() < deadline:
+        paid.check()
+        views = [chain_identity(client, expected)[0] for client in clients]
+        if all(view['sink'] == views[0]['sink'] for view in views):
+            return views[0]
+        synchronize(views)
+        time.sleep(2)
+    raise TimeoutError('paid peers did not agree on the next turn parent')
 
 
 def quorum_support(rows, dirs, rounds, end_cut, prefix=0):
@@ -279,7 +292,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                              max_slot_gap_ms=gap, wait_deadline=min(paid.deadline, time.monotonic() + 600) if paid else None)
         def finish_paid(prepared_child=None):
             def advance(txid):
-                view = agreed(clients, expected)
+                view = paid_turn_parent(paid, clients, expected, synchronize)
                 paid.check_head(clients, view)
                 if txid is None:
                     if ordinary:
