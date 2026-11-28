@@ -2164,6 +2164,7 @@ Do you confirm? (y/n)";
                             .unwrap_or_else(|error| panic!("--palw-public-claim: {error}")),
                         canonical_claims: args.palw_canonical_claims,
                         canonical_class: args.palw_canonical_class.clone(),
+                        canonical_capture_dir: args.palw_canonical_capture_dir.as_ref().map(std::path::PathBuf::from),
                         canonical_interval_daa: args.palw_canonical_interval_daa,
                         improve_evaluate: args.palw_improve_evaluate,
                         tir_shard_hold: args.palw_tir_shard_hold.clone(),

@@ -201,6 +201,10 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                     args.append('--palw-drill-extra-seat=key={key},bond={bond},fee={fee},pay={address}'.format(**extra))
             if paid and i == 0:
                 if paid.job.get('launch_award'):
+                    capture_dir = data_root / 'paid-freeprompt'
+                    capture_dir.mkdir(mode=0o700, exist_ok=True)
+                    args.extend(['--palw-canonical-claims', '--palw-canonical-interval-daa=8',
+                                 '--palw-canonical-capture-dir=' + str(capture_dir)])
                     args.append('--archival')
                 args.append('--private-probe-extra-tb1-holder=' + str(dirs[3]))
             if producer and i in seats:
@@ -233,6 +237,10 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                     and m['consensusParamsId'] == meta['consensusParamsId'] for m in manifests), 'private policy mismatch')
         require((manifests[0]['retirement'] is not None) == (profile != 'tb1-v1'), 'unexpected settlement policy')
         before = agreed(clients, expected)
+        if paid and paid.checkpoint and paid.job.get('launch_award'):
+            from paid_live_launch import recover_paid_captures
+            require(before, 'reopened peers disagree before canonical carrier recovery')
+            recover_paid_captures(paid, clients[0])
         if producer:
             require(all(pinned_carriage(c, saved['terminalSink']) == saved['execClose']['state'] for c in clients),
                     'producer peers disagree on saved close')

@@ -3124,6 +3124,7 @@ fn fp_capture_view(
 /// and each rebuild spends a fee. Long enough that a retry means the object really was dropped.
 const CLASS_REGISTRATION_RETRY_DAA: u64 = 200;
 
+mod canonical_capture;
 mod signed_registration;
 
 /// **How long a class-registration carrier that has LEFT this node's mempool gets before the panel
@@ -4307,6 +4308,8 @@ pub struct PalwPanelConfig {
     pub canonical_claims: bool,
     /// The 128-hex class canonical claims run on; the network's base class when unset.
     pub canonical_class: Option<String>,
+    /// Evidence spool limited to two canonical originals on the isolated paid rehearsal.
+    pub canonical_capture_dir: Option<PathBuf>,
     /// DAA score between two canonical claims from this bond.
     pub canonical_interval_daa: u64,
     /// DRILL ONLY (devnet/simnet; the daemon refuses it elsewhere): commit canonical claims whose
@@ -8342,6 +8345,8 @@ impl PalwPanelService {
         // under what the mempool asks for. Found by the Qwen3.5-2B add-model rehearsal
         // (2026-09-02): every canonical claim on the new class was refused with "transaction has
         // 250000 fees which is under the required amount of 262870", and the lane never opened.
+        let capture_slot = self.config.canonical_capture_dir.as_deref()
+            .map(|dir| canonical_capture::next_slot(dir, session)).transpose()?;
         const CANONICAL_CLAIM_FEE_FLOOR_SOMPI: u64 = 250_000;
         let answer_accounting_active =
             self.consensus_config.params.palw_fp_answer_accounting_v1_fence().is_some_and(|f| f.is_active(current_daa));
@@ -8770,6 +8775,9 @@ impl PalwPanelService {
         drop(probe);
         crate::palw_native_routing_work_v2::refresh_v2(session, routing_work.as_ref()).map_err(|why| why.to_string())?;
         let (tx, answer_lease) = build(fee)?;
+        if let Some(slot) = capture_slot {
+            canonical_capture::stage(&slot, &self.config.retention_dir, claim_id, &tx, &material).map_err(|error| error.to_string())?;
+        }
         if let Some(projection) = unpublished_projection.as_mut() {
             projection.keep();
         }
@@ -8781,7 +8789,8 @@ impl PalwPanelService {
     fn retain_own_material(&self, claim: &Hash64, bytes: &[u8]) {
         let _publication = crate::palw_retention::pin_attempt_publication(*claim);
         let path = crate::palw_producer::palw_retained_material_path(&self.config.retention_dir, claim);
-        if let Err(e) = publish_retained_file(&path, bytes, RetainedPublication::Replace) {
+        let mode = if self.config.canonical_capture_dir.is_some() { RetainedPublication::KeepExisting } else { RetainedPublication::Replace };
+        if let Err(e) = publish_retained_file(&path, bytes, mode) {
             warn!("[{PALW_PANEL}] cannot retain the material for claim {claim}: {e}");
         }
     }

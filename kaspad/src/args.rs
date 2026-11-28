@@ -772,6 +772,9 @@ pub struct Args {
     pub palw_canonical_claims: bool,
     /// The 128-hex class the canonical claims are run on (defaults to the producer class).
     pub palw_canonical_class: Option<String>,
+    /// Local two-capture evidence directory for the paid devnet rehearsal.
+    #[serde(skip)]
+    pub palw_canonical_capture_dir: Option<String>,
     /// DAA score between two canonical claims from this bond.
     pub palw_canonical_interval_daa: u64,
     pub palw_producer_pay_address: Option<String>,
@@ -1137,6 +1140,7 @@ impl Default for Args {
             palw_drill_vertex_equivocate_at: None,
             palw_canonical_claims: false,
             palw_canonical_class: None,
+            palw_canonical_capture_dir: None,
             palw_canonical_interval_daa: 600,
             palw_producer_pay_address: None,
             palw_panel: None,
@@ -3102,6 +3106,13 @@ pub fn cli() -> Command {
                 .help("PALW: the 128-hex class id canonical claims are run on (default: the producer class, else the floor)."),
         )
         .arg(
+            Arg::new("palw-canonical-capture-dir")
+                .long("palw-canonical-capture-dir")
+                .value_name("DIR")
+                .requires("palw-canonical-claims")
+                .help("Retain two bounded original canonical claim captures for a local rehearsal; the second requires the held-requested marker."),
+        )
+        .arg(
             Arg::new("palw-canonical-interval-daa")
                 .long("palw-canonical-interval-daa")
                 .value_name("DAA")
@@ -4426,6 +4437,7 @@ impl Args {
             palw_drill_extra_seat_collude_with: m.get_one::<String>("palw-drill-extra-seat-collude-with").cloned(),
             palw_canonical_claims: m.get_one::<bool>("palw-canonical-claims").copied().unwrap_or(defaults.palw_canonical_claims),
             palw_canonical_class: m.get_one::<String>("palw-canonical-class").cloned().or(defaults.palw_canonical_class),
+            palw_canonical_capture_dir: m.get_one::<String>("palw-canonical-capture-dir").cloned(),
             palw_canonical_interval_daa: m
                 .get_one::<u64>("palw-canonical-interval-daa")
                 .copied()

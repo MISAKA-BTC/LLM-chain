@@ -628,6 +628,7 @@ pub(super) fn panel_config(chain: &Chain, dir: &std::path::Path, bond: PalwBondK
         public_claims: Vec::new(),
         canonical_claims: false,
         canonical_class: None,
+        canonical_capture_dir: None,
         canonical_interval_daa: 100,
         drill_tamper_fp_leaf: None,
         drill_tamper_tir_frame: None,
