@@ -1256,6 +1256,19 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
             assert not assignment.exists()
         else:
             raise AssertionError("staged an assignment with incorrect Ticket or target")
+    for record in report["records"]:
+        candidate = work / "winner-assignment"
+        candidate_pins = (framed_spec["digest"], record["attempt"], record["work"]["ticket"])
+        if record["work"]["ticket_meets_target"]:
+            assert stage(*source, *candidate_pins, candidate, target, require_winner=True)["attempt"] == record["attempt"]
+        else:
+            refused = work / "nonwinning-assignment"
+            try:
+                stage(*source, *candidate_pins, refused, target, require_winner=True)
+            except ValueError as error:
+                assert "does not meet fixed target" in str(error) and not refused.exists()
+            else:
+                raise AssertionError("staged assigned Ticket equal to the fixed target")
     selection = stage(*source, *pins, assignment, target)
     assert selection["source_record"] == 1 and selection["replay_record"] == 0
     bundle_bytes = sum(path.stat().st_size for path in assignment.iterdir())

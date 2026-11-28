@@ -590,6 +590,8 @@ palw-tir-generate "$artifact" --attempt-frame "$frame" --expect-decoder "$digest
   --replay-inputs assigned/jobs.json --replay-readout assigned/readout.i32le --publish-job assigned-panel
 ```
 
+採掘候補として割り当てる場合は、切り出しに `--require-winner --fixed-target "$target"`、再実行にも同じ `--fixed-target "$target"` を渡す。切り出しは独立に固定した Ticket が閾値と等しい場合を含め、落選した割当を資料の読み込み前に拒否する。当選した割当では元の四 Root・Ticket・target 判定・Readout を再構成してから公開する。日本語 Mixtral の Metal 生成 2 件から 1 件が当選し、CPU Panel の再実行で 8 判断が一致した。モデル非保有の Court 検査器は 1,308 バイトの End 開示から停止理由 LIMIT と実長を確認した。[当選・落選・再実行の実測](../../../evidence/palw/pgm1-common-runtime/target-candidates-moe.json)・[End 開示](../../../evidence/palw/pgm1-common-runtime/target-candidates-moe-end.bin)
+
 割当の切り出しに `stage_decoder_replay.py --output-budget-bytes N` を指定すると、担当する 1 件の report・固定入力・Readout の合計論理バイト数を先に計算する。予算不足なら一時資料を作る前に必要量を返す。SmolLM2-360M と日本語 Mixtral の各 32 件バッチの末尾を切り出すのに必要な容量は 53,565 B と 39,419 B だった。それぞれ 1 B 少ない予算では出力せず、ちょうどの予算では上限を付けない場合と全ファイルが一致した。Mixtral の Metal 生成分について、独立 CPU Panel が切り出した割当から 8 判断を再実行し、元の 32 件目と全レコード・四 Root・Ticket が一致した。[割当と再実行の測定](../../../evidence/palw/pgm1-common-runtime/assigned-panel-budget-moe.json)
 
 割り当てた 1 件の Panel レポートを元のバッチと直接照合するには、`localize_decoder_trace.py` または `check_decoder_decision_dispute.py prepare` に `--assigned-panel --record N` を渡す。N は元の claim 番号で、Panel 側で追加タイルを取得するときの番号は 0。Readout もそれぞれのファイルの対応位置から検査する。SmolLM2-360M の 32 件目で 8 判断・各 960 lane の一致を確認した。別の改変例では Panel の開示を claim に対応付け、位置 101・lane 0 の差（-199828 と -199827）をモデルなしで検出した。[照合記録](../../../evidence/palw/pgm1-common-runtime/assigned-panel-readout-360m.json)・[Court で再検査できる資料](../../../evidence/palw/pgm1-common-runtime/assigned-panel-readout-360m.zip)

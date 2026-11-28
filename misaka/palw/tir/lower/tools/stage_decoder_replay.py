@@ -8,14 +8,19 @@ import struct
 import tempfile
 from pathlib import Path
 
-from check_decoder_work import check, check_descriptor, check_readout_metadata, require, uint
+from check_decoder_work import check, check_descriptor, check_readout_metadata, exec_threshold, require, uint
 from decoder_report import DecoderReport
 
 
-def stage(report, jobs, readout, spec, attempt, ticket, destination, fixed_target=None, output_budget_bytes=None):
+def stage(report, jobs, readout, spec, attempt, ticket, destination, fixed_target=None, output_budget_bytes=None, require_winner=False):
     require(not destination.exists(), "replay destination already exists")
     if output_budget_bytes is not None:
         uint(output_budget_bytes, 64)
+    if require_winner:
+        require(fixed_target is not None, "winner assignment requires an independent fixed target")
+        raw_ticket = bytes.fromhex(ticket)
+        require(len(raw_ticket) == 32 and raw_ticket.hex() == ticket, "invalid assigned Ticket")
+        require(int.from_bytes(raw_ticket, "big") < exec_threshold(fixed_target), "assigned Ticket does not meet fixed target")
     reader = DecoderReport(report)
     fixed = DecoderReport(jobs)
     selected = None
@@ -85,6 +90,7 @@ if __name__ == "__main__":
     for name in ("spec", "attempt", "ticket"):
         parser.add_argument(name, help="independently pinned " + name)
     parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC threshold in hex")
+    parser.add_argument("--require-winner", action="store_true", help="stage only an assigned Ticket strictly below the pinned target")
     parser.add_argument("--output-budget-bytes", type=int, help="maximum total logical bytes for the three staged files")
     args = parser.parse_args()
     try:
