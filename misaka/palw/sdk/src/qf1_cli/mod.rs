@@ -11,7 +11,7 @@ use kaspa_consensus_core::Hash64;
 use kaspa_hashes::blake2b_512_keyed;
 use misaka_palw_tir_artifact::{PALW_TIR_CONTAINER_MAGIC_V1, container_header_v1};
 use misaka_palw_tir_exec::node::{TirArtifactV1, TirResidencyPolicyV1};
-use misaka_palw_tir_lower::qf1::visit_fixed_scale_weights;
+use misaka_palw_tir_lower::qf1::visit_fixed_scale_tensors;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -43,13 +43,20 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
     tmp.write_all(&header.version.to_le_bytes())?;
     tmp.write_all(&u32::try_from(hb.len())?.to_le_bytes())?;
     tmp.write_all(&hb)?;
-    visit_fixed_scale_weights(&mut io::stdin().lock(), &fs::read(inventory)?, |name, layer, bytes| {
+    // Byte length of the QF1 inventory pinned by the lowering recipe.
+    const INVENTORY_BYTES: usize = 110_222;
+    let mut manifest = Vec::with_capacity(INVENTORY_BYTES + 1);
+    fs::File::open(inventory)?.take((INVENTORY_BYTES + 1) as u64).read_to_end(&mut manifest)?;
+    if manifest.len() != INVENTORY_BYTES {
+        return Err("wrong integer inventory length".into());
+    }
+    visit_fixed_scale_tensors(&mut io::stdin().lock(), &manifest, |name, layer, bytes| {
         let e = pending.remove(&(name.to_owned(), layer)).ok_or("unknown or duplicate graph parameter")?;
-        if e.bytes != bytes.len() as u64 {
+        if e.bytes != bytes.byte_len() as u64 {
             return Err("tensor length differs from registered shape".into());
         }
         tmp.seek(SeekFrom::Start(e.offset))?;
-        tmp.write_all(&bytes)?;
+        bytes.write_to(&mut tmp)?;
         Ok(())
     })?;
     if !pending.is_empty() {
@@ -57,10 +64,12 @@ fn pack(inventory: &Path, dest: &Path) -> Result<()> {
     }
     tmp.as_file().sync_all()?;
     // Validate the normal reader before making the verified complete file visible.
-    let a = TirArtifactV1::open(tmp.path())?;
+    let a = TirArtifactV1::open_with_residency(tmp.path(), TirResidencyPolicyV1::StreamedBytes(64 << 20))?;
     bind(&a)?;
     drop(a);
     tmp.persist_noclobber(dest)?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
 

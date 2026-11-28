@@ -3,7 +3,7 @@
 mod program;
 mod weights;
 pub use program::{Qf1Program, fixed_scale_program, residual_tile_program};
-pub use weights::{INVENTORY, visit_fixed_scale_weights};
+pub use weights::{FixedScaleTensor, INVENTORY, visit_fixed_scale_tensors, visit_fixed_scale_weights};
 
 use crate::{LowerError, Result};
 use misaka_palw_tir::{DType, Ref, TensorType, builder::BlockBuilder, library::Narrowing};

@@ -214,5 +214,37 @@
         }
       }
     ]
+  },
+  "idle_and_cancel": {
+    "runtime_sha256": "b86f6eac7607db1fdad62aec2c3fd14a18d041d4780064f8188e5cdc1ae180ed",
+    "host_budget_bytes": 1785284484,
+    "weight_budget_bytes": 67108864,
+    "first": {
+      "output_ids": [
+        279
+      ],
+      "logits_sha256": [
+        "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+      ],
+      "executor_reserved_bytes": 1651066756
+    },
+    "peer": {
+      "output_ids": [
+        279
+      ],
+      "logits_sha256": [
+        "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+      ],
+      "executor_reserved_bytes": 1651066756
+    },
+    "idle_held_bytes": 67108864,
+    "peak_simultaneous_lease_bytes": 1785284484,
+    "idle_job_timeout_ms": 210000,
+    "idle_job_wall_seconds": 210.015,
+    "idle_stderr": "Error: Custom { kind: TimedOut, error: \"QF1 execution deadline exceeded\" }",
+    "blocked_ledger_timeout_ms": 300,
+    "blocked_ledger_wall_seconds": 0.311,
+    "blocked_ledger_stderr": "Error: \"decoder execution deadline exceeded\"",
+    "final_leases": []
   }
 }

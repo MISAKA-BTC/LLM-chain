@@ -238,6 +238,8 @@ impl Candidate {
         tmp.as_file().sync_all().map_err(|e| e.to_string())?;
         self.open(parent, tmp.path())?;
         tmp.persist_noclobber(dest).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        std::fs::File::open(dir).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
         Ok(())
     }
 
