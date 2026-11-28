@@ -112,6 +112,42 @@ def check_init_opening(path, original, checked, plan, attempt, context, descript
                              bytes.fromhex(checked["roots"][3])), "Init opening differs from TRACE root")
 
 
+def check_streamed_metal_replay(report, plan):
+    """Compare a successful no-retry paged-KV Metal run to its physical verification plan."""
+    def count(row, key):
+        return q.uint(row[key], 64, key)
+
+    verify = plan["verification"]
+    require(plan["backend"] == "metal-gqa" and report["gpu_required"] is True
+            and report["cpu_retry"] is None and count(report, "committed_gpu_kernels") > 0,
+            "expected required Metal replay without CPU retry")
+    peak = count(report, "process_host_peak_reserved_bytes")
+    require(0 < peak <= count(verify, "process_host_bytes") and peak <= count(report, "process_host_budget_bytes"),
+            "replay host reservation exceeds budget or plan")
+    heap = report["metal_buffer_heap"]
+    device_peak = count(heap, "peak_reserved_bytes")
+    require(0 < device_peak <= count(heap, "budget_bytes") == count(plan, "metal_heap_budget_bytes"),
+            "replay Metal reservation or budget differs from plan")
+    weights = report["weight_store"]
+    require(count(report, "weight_budget_bytes") == count(plan, "weight_budget_bytes"),
+            "replay weight budget differs from plan")
+    projection = verify["projection_logical_io"]
+    for actual, planned in (("projection_read_bytes", "total_read_bytes"),
+                            ("projection_served_from_cache_bytes", "served_from_cache_bytes")):
+        require(count(weights, actual) == count(projection, planned), f"projection traffic differs at {actual}")
+    kv = report["kv_io"]
+    for key in ("read_bytes", "written_bytes", "read_pages", "written_pages", "verified_rows"):
+        require(count(kv, key) == count(verify["kv_spill_logical_io"], key), f"KV traffic differs at {key}")
+    budgets = report["kv_spill_budgets"]
+    for actual, planned, budget in (("disk_reserved_bytes", "kv_spill_disk_bytes", "disk_bytes"),
+                                    ("host_payload_quote_bytes", "kv_spill_host_payload_bytes", "host_payload_bytes")):
+        require(count(kv, actual) == count(plan, planned) <= count(budgets, budget), f"KV reservation differs at {actual}")
+    return {"host_peak_reserved_bytes": peak, "metal_peak_reserved_bytes": device_peak,
+            "committed_gpu_kernels": report["committed_gpu_kernels"], "kv_read_bytes": kv["read_bytes"],
+            "kv_written_bytes": kv["written_bytes"], "projection_read_bytes": weights["projection_read_bytes"],
+            "projection_served_from_cache_bytes": weights["projection_served_from_cache_bytes"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prompt", type=Path)
@@ -125,7 +161,11 @@ def main():
     parser.add_argument("--init-opening", type=Path, help="open-original trace 0 disclosure for an externally pinned EXEC")
     parser.add_argument("--context-digest", help="expected 64-byte EXEC context for the Init opening")
     parser.add_argument("--instance-descriptor", help="expected 64-byte registered descriptor for the Init opening")
+    parser.add_argument("--check-streamed-metal-replay", action="store_true",
+                        help="compare the full Metal verifier’s host/device reservations and logical KV/projection I/O to its plan")
     args = parser.parse_args()
+    if args.check_streamed_metal_replay and not args.replay:
+        parser.error("--check-streamed-metal-replay requires --replay")
     if any(x is not None for x in (args.init_opening, args.context_digest, args.instance_descriptor)):
         if not all((args.init_opening, args.context_digest, args.instance_descriptor, args.attempt, args.ticket)):
             parser.error("Init verification requires --init-opening, --context-digest, --instance-descriptor, --attempt and --ticket")
@@ -145,6 +185,8 @@ def main():
         for key in ("attempt", "job", "context_digest"):
             if key in original["trace"]:
                 require(original["trace"][key] == replay["trace"].get(key), f"replay differs at {key}")
+        if args.check_streamed_metal_replay:
+            result["streamed_metal_replay"] = check_streamed_metal_replay(replay, plan)
     if args.init_opening:
         check_init_opening(args.init_opening, original, result, plan, args.attempt, args.context_digest, args.instance_descriptor)
         result["checked_init"] = {"index": 0, "context_digest": args.context_digest.lower(),

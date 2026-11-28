@@ -1569,5 +1569,14 @@
       "output_sha256_le_u32": "11a798d5b970b80d434a2364476b7c27be067fe0179024b87dd0c8391d9a28b2",
       "each_id_matched": true
     }
+  },
+  "streamed_metal_replay_check": {
+    "host_peak_reserved_bytes": 1783972160,
+    "metal_peak_reserved_bytes": 1048576,
+    "committed_gpu_kernels": 1958444,
+    "kv_read_bytes": 77233913856,
+    "kv_written_bytes": 150994944,
+    "projection_read_bytes": 7749731614720,
+    "projection_served_from_cache_bytes": 0
   }
 }
