@@ -1,0 +1,330 @@
+{
+  "scope": "Local HEX64 technical trial of the supplied jobs. BFT decision, activation and chain credit are unmeasured.",
+  "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+  "runtime_sha256": "50f150ca21ea30c5900f56836cac018a18838fd4eee2bcf9e8b426b386058ba5",
+  "tokenizer_sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+  "jobs_sha256": "5dca2c34a8f3a3c232be3c5152ed577c055a600c08e288eed889a54fe3a6adba",
+  "frame_sha256": "d1d0903620a882de757e39b2eed7321528f9af2a30c553a757446360c5416442",
+  "decoder_spec": {
+    "attempt_frame": {
+      "hex_digits": [
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86
+      ],
+      "middle": [
+        198,
+        34760,
+        260,
+        3775,
+        347,
+        11566,
+        30,
+        19842,
+        260,
+        2914,
+        30,
+        198,
+        2,
+        198,
+        1,
+        4093,
+        198
+      ],
+      "prefix": [
+        1,
+        9690,
+        198,
+        64,
+        3206,
+        71,
+        3775,
+        42,
+        216
+      ],
+      "suffix": [
+        2,
+        198,
+        1,
+        520,
+        9531,
+        198
+      ]
+    },
+    "block": 1,
+    "canonical_hex": "fcf2af311c2d9caa88fa59168ee569ef173426b28beb2c9fe5d5f4790231a2c8f6ddbdc0d7462f2ce79d36b395a0b234376b9084250644606ddf5502907c6d740900000001000000da250000c600000040000000860c000047000000bf0e00002a000000d8000000100000002000000021000000220000002300000024000000250000002600000027000000280000002900000051000000520000005300000054000000550000005600000011000000c6000000c887000004010000bf0e00005b0100002e2d00001e000000824d000004010000620b00001e000000c600000002000000c600000001000000fd0f0000c60000000600000002000000c600000001000000080200003b250000c6000000",
+    "decoder_digest": "fcf2af311c2d9caa88fa59168ee569ef173426b28beb2c9fe5d5f4790231a2c8f6ddbdc0d7462f2ce79d36b395a0b234376b9084250644606ddf5502907c6d74",
+    "digest": "9a7a551e37ee2c65b9ebe173f89cdbd05c84d99c154184d2f0a0a367e419a14994449603081fb8071c8ae079609074a8e2cec94c7317b75b525ecdf2a5f6e5f8",
+    "domain": "MISAKA/PALW/TIR/hex64-decoder-frame/v1",
+    "eos": 2,
+    "inventory_leaves": 363591,
+    "inventory_root": "793e41a9f4b6d2a81ea0256f2a7a29ddf45a1e80605f973788bfdda4349aace5fd9c1618eb629a9a12784ce224e6585eb26e1e08fd7c9e169687a1995bb8eb57",
+    "layer": 29,
+    "max_new_tokens": 8,
+    "node": 265,
+    "program_blake2b512": "e175d8c60a746747a23e99c998a3d405f0d83cd0928b2755e574a58ad53c9e65dff81989a53d311ad40672e0c029f4f7b8c7df5777b289025e3c885fe3bad7a4",
+    "slot": 7987,
+    "tokenizer_id": "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2",
+    "width": 576
+  },
+  "worker_limits": {
+    "kv_host_bytes": 33554432,
+    "kv_disk_bytes": 67108864,
+    "deadline_ms": null,
+    "retained_pool_bytes": null,
+    "rayon_num_threads": "3",
+    "record_resources": true
+  },
+  "terminal_checks": [
+    {
+      "record": 0,
+      "stop": "EOS",
+      "answer_length": 8,
+      "opening_bytes": 1520,
+      "opening_sha256": "2311c960e5be1f086b1b276abd7cecaecbbd9ee7c2913e3fa72577c9a40b7f20",
+      "material_and_check_seconds": 0.006
+    }
+  ],
+  "host_placement": {
+    "producer": null,
+    "panel": null
+  },
+  "model_storage": {
+    "artifact": {
+      "logical_bytes": 180336256,
+      "allocated_bytes": 180338688
+    },
+    "tokenizer": {
+      "logical_bytes": 2104556,
+      "allocated_bytes": 2105344
+    }
+  },
+  "published_storage": {
+    "producer": {
+      "budget_bytes": null,
+      "logical_bytes": 41119,
+      "retained_charge_bytes": null,
+      "allocated_bytes": 45056,
+      "files": {
+        "readout.i32le": {
+          "logical_bytes": 18432,
+          "allocated_bytes": 20480
+        },
+        "report.json": {
+          "logical_bytes": 22687,
+          "allocated_bytes": 24576
+        }
+      }
+    },
+    "panel": {
+      "budget_bytes": null,
+      "logical_bytes": 25699,
+      "retained_charge_bytes": null,
+      "allocated_bytes": 28672,
+      "files": {
+        "report.json": {
+          "logical_bytes": 25699,
+          "allocated_bytes": 28672
+        }
+      }
+    }
+  },
+  "sampled_readout": {
+    "record": 0,
+    "decision": 0,
+    "position": 101,
+    "first_lane": 0,
+    "tile_index": 5040,
+    "opening_bytes": 1807,
+    "row_evidence_bytes": 1210,
+    "opening_sha256": "8d1df551ed5f9897640760ddc4a8ed944e1ddb535814d3bf8fc104ec2b901457",
+    "row_evidence_sha256": "eaf7edaebc514b24e7f95fd73493d17b49424be28e2e7e1d976f40a18c04bc7c",
+    "changed_readout": {
+      "lane": 63,
+      "exit": 1
+    },
+    "wrong_ticket_exit": 1,
+    "other_job_exit": null,
+    "checker_sha256": "b5a5ea2bec8ff9135cb3c4679b8aa6a437d5942c6ed1418c91d1f7e9ff84fbbe",
+    "material_and_check_seconds": 0.014
+  },
+  "producer_seconds": 34.534,
+  "panel_seconds": 27.186,
+  "producer_peak_rss_bytes": 121503744,
+  "panel_peak_rss_bytes": 132874240,
+  "records_sha256": "a9fd140694b8e184adc6d591636095c7d26b53cf3afc6b5a3b17ae7320c19ed5",
+  "readout_sha256": "96d5b0d5213f78330c46e54fa3a6c551984b9ba241d13cee0444886f180494ac",
+  "core_readout": {
+    "width": 576,
+    "records": [
+      {
+        "record": 0,
+        "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "decisions": 8,
+        "bytes": 18432,
+        "sha256": "96d5b0d5213f78330c46e54fa3a6c551984b9ba241d13cee0444886f180494ac"
+      }
+    ],
+    "pairs": 0,
+    "equal_output_id_pairs": 0,
+    "equal_readout_pairs": 0,
+    "equal_readout_groups": []
+  },
+  "producer_file_kv": [
+    {
+      "allocated_file_bytes": 2514944,
+      "checksum_bytes": 209280,
+      "file_bytes": 2511360,
+      "host_payload_bytes": 292992,
+      "read_bytes": 135613440,
+      "verified_rows": 353160,
+      "written_bytes": 2511360
+    }
+  ],
+  "panel_file_kv": [
+    {
+      "allocated_file_bytes": 2514944,
+      "checksum_bytes": 209280,
+      "file_bytes": 2511360,
+      "host_payload_bytes": 292992,
+      "read_bytes": 135613440,
+      "verified_rows": 353160,
+      "written_bytes": 2511360
+    }
+  ],
+  "position_counts": {
+    "producer": {
+      "executed_decode": 7,
+      "executed_prefill": 102,
+      "restored": 0
+    },
+    "panel": {
+      "executed_decode": 7,
+      "executed_prefill": 102,
+      "restored": 0
+    }
+  },
+  "positions_per_second": {
+    "producer": {
+      "prefill": 3.328691078315362,
+      "decode": 3.1673490360444467
+    },
+    "panel": {
+      "prefill": 4.306018497251786,
+      "decode": 4.098852712446728
+    }
+  },
+  "projection_helper_sha256": {},
+  "producer_projection_worker": null,
+  "panel_projection_worker": null,
+  "producer_metal": null,
+  "producer_weights": {
+    "budget_bytes": 104857600,
+    "floor_bytes": 74112822,
+    "pin_below_bytes": 1048576,
+    "pinned_bytes": 74111286,
+    "projection_cache_bytes": 0,
+    "projection_cache_limit_bytes": null,
+    "projection_read_bytes": 11572346880,
+    "projection_served_from_cache_bytes": 0,
+    "resident_routed_bytes": 0,
+    "routed_capacity_bytes": 29861578,
+    "routed_evictions": 0,
+    "routed_hits": 0,
+    "routed_misses": 0,
+    "routed_read_bytes": 0,
+    "whole_reads": 0
+  },
+  "panel_weights": {
+    "budget_bytes": 104857600,
+    "floor_bytes": 74112822,
+    "pin_below_bytes": 1048576,
+    "pinned_bytes": 74111286,
+    "projection_cache_bytes": 0,
+    "projection_cache_limit_bytes": null,
+    "projection_read_bytes": 11572346880,
+    "projection_served_from_cache_bytes": 0,
+    "resident_routed_bytes": 0,
+    "routed_capacity_bytes": 29861578,
+    "routed_evictions": 0,
+    "routed_hits": 0,
+    "routed_misses": 0,
+    "routed_read_bytes": 0,
+    "whole_reads": 0
+  },
+  "panel_metal": {
+    "answered_calls": 26070,
+    "batched_projections": 0,
+    "buffer_budget_bytes": 8388608,
+    "cpu_handoffs": 0,
+    "exp_dispatches": 0,
+    "fallback_input_bytes": 0,
+    "gemv_activation_copy_bytes": 32649730,
+    "gemv_aliased_weight_bytes": 0,
+    "gpu_time_ns": 479049416,
+    "history_copy_bytes": 101353128,
+    "history_reused_bytes": 0,
+    "host_to_shared_copy_bytes": 11712934492,
+    "max_command_readback_bytes": 12288,
+    "max_gpu_command_ns": 35584,
+    "mean_gpu_command_ns": 18372,
+    "p95_gpu_time_upper_ns": 32768,
+    "peak_allocated_bytes": 901120,
+    "peak_reserved_bytes": 901120,
+    "retained_history_bytes": 0,
+    "retained_weight_registration_bytes": 0,
+    "score_dispatches": 1590,
+    "shared_to_host_copy_bytes": 152442560,
+    "shared_weights_requested": false,
+    "timed_commands": 26074,
+    "value_dispatches": 1590,
+    "weight_copy_bytes": 11572348930,
+    "weight_registration_hits": 0
+  },
+  "attempts": [
+    {
+      "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "input_tokens": 102,
+      "output_ids": [
+        504,
+        3575,
+        282,
+        4649,
+        314,
+        7042,
+        30,
+        2
+      ],
+      "work": {
+        "codec": "hex64-work-v1",
+        "counts": [
+          102,
+          8,
+          72,
+          110
+        ],
+        "roots": [
+          "2e68af746f8bbb5d3c588ba3514abc911806f6f8cfb58d1b77f368a4b86abe5e669e432eaedab7975da33d51377a7b415ca007b79e2b65c01935177a4c73961a",
+          "5581579de8d81a1a5f17a5ba96bb45ae979e24b36e5c09d0010c5e562197aa4815dd3621e43dc6394a789996de106e2b64c133160de4c6ddcb05b4f5205b5d7a",
+          "96db939d33831ce47923ab90c8edf23c216307e003e8455de24ec948c85649b802310184830a6679fdcae78a3c5d7fbff095df11c00d3cdef9d4feb46aef82a6",
+          "55425bcbefb54f0d6a381f79d226a7b97e2cfc9e2dc0d5cc221bc48f8ed63a6ac71286616b012faa6f5bcc220183e53f2ad7b89748a63adb4bb9bc3d171bdf42"
+        ],
+        "stop": "EOS",
+        "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb"
+      }
+    }
+  ]
+}

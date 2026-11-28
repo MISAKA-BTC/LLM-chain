@@ -10,6 +10,10 @@
 
 Dense・MoE の現行 worker は Hex64Work の descriptor・Ticket・Readout を使う。QF1 の有償 Original は異なる Ticket 計算と Readout の葉数を要求する。受け側で求める実証は、割当元とモデル・target を固定した独立再実行、対応する Court 検査、同じ有償台帳での G14 選出・受賞・決済。前二者のローカル実測と後者の合意上の成績を個別に記録する。新 genesis の合格は **0/5**。
 
+`25781713c` で Stop/End 用保存開示の種別検査を受け側 Court に合わせた。統合版生成器・Court 検査器は `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo +1.93.0 build --locked --offline -p misaka-palw-tir-lower -p misaka-palw-tir-exec --features misaka-palw-tir-lower/metal,misaka-palw-tir-lower/node-runtime --bin palw-tir-generate --bin palw-check-ticket-tile` で終了0。Python 3.14 の decoder 回帰16件とバックエンド比較5件は全件成功。docs の新規リンク不備0件。
+
+統合バイナリによる固定割当各1件の CPU 生成／独立 Metal Panel は、SmolLM2-135M が34.534／27.186秒、tiny Japanese Mixtral が17.732／9.199秒、SmolLM2-360M が73.968／43.002秒。3件とも四 Root、Ticket、生成 ID、停止、Readout が引き継ぎ記録と一致し、重みなし Court で End と指定位置の Readout を照合した。保持済み変換物と原 HF 重みをハッシュ照合した。HF 再変換およびチェーン上の有償受付は本試験では未実施。最低実空き29,289,365,504 B、最大増加2,449,408 B、監視終了0。[比較結果・Root・実行時間](../evidence/palw/pgm1-t12-integration/comparison.json)／[容量実測](../evidence/palw/pgm1-t12-integration/volume.log)。ローカル再現は `F="$HOME/.local/share/misaka-devnet-maintenance/paid-fast-75h8_wag/merged-runtime"; /opt/homebrew/bin/python3 scripts/drills/palw_devnet_volume.py --destination "$F" --min-free-bytes 12884901888 --peak-growth-bytes 536870912 --monitor -- /opt/homebrew/bin/python3 -B "$F/run.py"`。
+
 ### 採用する証跡と実行範囲
 
 11月28日の追加確認により、BMR1の恒久廃止・実burnは同じ新規有償台帳で確認する。通常運転で有罪裁定が生じない場合、個別Courtの49/51回収は独立した通常会計fixtureで照合する。旧Gate Cと旧MOE2も独立互換fixtureで扱う。有償受付、G14の独立再実行、受賞、MOE3決済、Pruned復元・複数GC周期には新しい台帳の実測が必要。

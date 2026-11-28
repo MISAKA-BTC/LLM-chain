@@ -1,0 +1,220 @@
+{
+  "dense": {
+    "artifact_sha256": "93b8dd4fb7ee07232e95d19fca97b11b6cdbf0cc59dba6934885f0d633140a9d",
+    "runtime_sha256": "50f150ca21ea30c5900f56836cac018a18838fd4eee2bcf9e8b426b386058ba5",
+    "jobs_sha256": "5dca2c34a8f3a3c232be3c5152ed577c055a600c08e288eed889a54fe3a6adba",
+    "readout_sha256": "96d5b0d5213f78330c46e54fa3a6c551984b9ba241d13cee0444886f180494ac",
+    "producer_seconds": 34.534,
+    "panel_seconds": 27.186,
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "EOS",
+        "answer_length": 8,
+        "opening_bytes": 1520,
+        "opening_sha256": "2311c960e5be1f086b1b276abd7cecaecbbd9ee7c2913e3fa72577c9a40b7f20",
+        "material_and_check_seconds": 0.006
+      }
+    ],
+    "sampled_readout": {
+      "record": 0,
+      "decision": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 5040,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "opening_sha256": "8d1df551ed5f9897640760ddc4a8ed944e1ddb535814d3bf8fc104ec2b901457",
+      "row_evidence_sha256": "eaf7edaebc514b24e7f95fd73493d17b49424be28e2e7e1d976f40a18c04bc7c",
+      "changed_readout": {
+        "lane": 63,
+        "exit": 1
+      },
+      "wrong_ticket_exit": 1,
+      "other_job_exit": null,
+      "checker_sha256": "b5a5ea2bec8ff9135cb3c4679b8aa6a437d5942c6ed1418c91d1f7e9ff84fbbe",
+      "material_and_check_seconds": 0.014
+    },
+    "attempts": [
+      {
+        "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "input_tokens": 102,
+        "output_ids": [
+          504,
+          3575,
+          282,
+          4649,
+          314,
+          7042,
+          30,
+          2
+        ],
+        "work": {
+          "codec": "hex64-work-v1",
+          "counts": [
+            102,
+            8,
+            72,
+            110
+          ],
+          "roots": [
+            "2e68af746f8bbb5d3c588ba3514abc911806f6f8cfb58d1b77f368a4b86abe5e669e432eaedab7975da33d51377a7b415ca007b79e2b65c01935177a4c73961a",
+            "5581579de8d81a1a5f17a5ba96bb45ae979e24b36e5c09d0010c5e562197aa4815dd3621e43dc6394a789996de106e2b64c133160de4c6ddcb05b4f5205b5d7a",
+            "96db939d33831ce47923ab90c8edf23c216307e003e8455de24ec948c85649b802310184830a6679fdcae78a3c5d7fbff095df11c00d3cdef9d4feb46aef82a6",
+            "55425bcbefb54f0d6a381f79d226a7b97e2cfc9e2dc0d5cc221bc48f8ed63a6ac71286616b012faa6f5bcc220183e53f2ad7b89748a63adb4bb9bc3d171bdf42"
+          ],
+          "stop": "EOS",
+          "ticket": "d272c19db216c77cdeb2417bb8817195de20a019aac57a8bc6ac8ed50e3a55eb"
+        }
+      }
+    ],
+    "exitCode": 0,
+    "metalPanelCalls": 26070
+  },
+  "moe": {
+    "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+    "runtime_sha256": "50f150ca21ea30c5900f56836cac018a18838fd4eee2bcf9e8b426b386058ba5",
+    "jobs_sha256": "603f03cd8dcca71066f1d8cf75f7f6775e37adf658623f13219bf7869711bc8d",
+    "readout_sha256": "b0b004c30f65d1fafbeccfada687d98dacc162a7daa99f0829785dbcb429f93e",
+    "producer_seconds": 17.732,
+    "panel_seconds": 9.199,
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "LIMIT",
+        "answer_length": 8,
+        "opening_bytes": 1308,
+        "opening_sha256": "196c1a327e6e59e5f1ec4de2e4ea172d14cd233307d89b670f6818948ef9f839",
+        "material_and_check_seconds": 0.006
+      }
+    ],
+    "sampled_readout": {
+      "record": 0,
+      "decision": 0,
+      "position": 80,
+      "first_lane": 0,
+      "tile_index": 3256,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1126,
+      "opening_sha256": "fe0597b2d6d3297286aa332ea18bdc71e6613b9eaa9c2c4df44b201f9315c602",
+      "row_evidence_sha256": "3f2075165ce1362dfb7b56fea576bea1c437dcba285a63251889acd7d4828993",
+      "changed_readout": {
+        "lane": 63,
+        "exit": 1
+      },
+      "wrong_ticket_exit": 1,
+      "other_job_exit": null,
+      "checker_sha256": "b5a5ea2bec8ff9135cb3c4679b8aa6a437d5942c6ed1418c91d1f7e9ff84fbbe",
+      "material_and_check_seconds": 0.014
+    },
+    "attempts": [
+      {
+        "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "input_tokens": 81,
+        "output_ids": [
+          1174,
+          1174,
+          6,
+          1174,
+          6,
+          1174,
+          6,
+          1174
+        ],
+        "work": {
+          "codec": "hex64-work-v1",
+          "counts": [
+            81,
+            8,
+            80,
+            89
+          ],
+          "roots": [
+            "88930e55bf017f38de81f0e575d628ae6de86d7528099fbf920ac9f5a825d4ae569769946f44fd4b5e424a6a6e88ad5c44666871cce51884e904f870d6339d83",
+            "57a3b5e8411652c28ed5c5cbb283709532e355d2a8b0e0f37b3682f00d3f93e72a1afe483ca215db0e8a9466ec1ab37d4c585e2059dc1b89528af4a71b070afd",
+            "a77699c67b98db9ed91d05ea3fe82dc53215dce5633e3bdd750bf5afe8bd3a6aa3f740135ee87cfbc4f1d394d6945d36a4a12666cc6aa06420cd1ec44b28159d",
+            "a7aee7aa89dd4aa823beaa1c657d6230500ef608a9c9823d454fc26e28caeafc21135b586818628eeab61ba0df8fe72c39ab8b6e38e85c4172e6313ad389b455"
+          ],
+          "stop": "LIMIT",
+          "ticket": "82b295d3c89ed007b3f42ee451be86f579834047201028f6dd7bda63555d8c36"
+        }
+      }
+    ],
+    "exitCode": 0,
+    "metalPanelCalls": 8688
+  },
+  "dense-360m": {
+    "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+    "runtime_sha256": "50f150ca21ea30c5900f56836cac018a18838fd4eee2bcf9e8b426b386058ba5",
+    "jobs_sha256": "5dca2c34a8f3a3c232be3c5152ed577c055a600c08e288eed889a54fe3a6adba",
+    "readout_sha256": "baed551fb6601b73c0817d1e4374b46192414bedaf678fc514a1a6693bc936fe",
+    "producer_seconds": 73.968,
+    "panel_seconds": 43.002,
+    "terminal_checks": [
+      {
+        "record": 0,
+        "stop": "EOS",
+        "answer_length": 8,
+        "opening_bytes": 1520,
+        "opening_sha256": "3ddb3a6062949899404e0a1ea3f7e7d9e9582838a40a9182051b1d5fab8496e1",
+        "material_and_check_seconds": 0.006
+      }
+    ],
+    "sampled_readout": {
+      "record": 0,
+      "decision": 0,
+      "position": 101,
+      "first_lane": 0,
+      "tile_index": 8960,
+      "opening_bytes": 1807,
+      "row_evidence_bytes": 1210,
+      "opening_sha256": "6d2f7391f7a7edcf58961874ab85a2d8da73b9d344219a600370c1efec86b286",
+      "row_evidence_sha256": "720cea10ab3f5b12c9fae4015102c5cd23b8e2148ee1fd9800a7eacd9b3ac8c9",
+      "changed_readout": {
+        "lane": 63,
+        "exit": 1
+      },
+      "wrong_ticket_exit": 1,
+      "other_job_exit": null,
+      "checker_sha256": "b5a5ea2bec8ff9135cb3c4679b8aa6a437d5942c6ed1418c91d1f7e9ff84fbbe",
+      "material_and_check_seconds": 0.015
+    },
+    "attempts": [
+      {
+        "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "input_tokens": 102,
+        "output_ids": [
+          504,
+          3575,
+          282,
+          4649,
+          314,
+          7042,
+          30,
+          2
+        ],
+        "work": {
+          "codec": "hex64-work-v1",
+          "counts": [
+            102,
+            8,
+            120,
+            110
+          ],
+          "fixed_target_decimal": "34780214683523134352542888870281338320580030386872698931920727684391479430719",
+          "roots": [
+            "a1905eed1ecaaccbecd91d018471a32f559175183ac04f9a404a154ae97df0f1567d12c86069aaa9e6285a93fdddfdebf084e402bc76e7befea959fee436c219",
+            "fdbbcbe9e6c139b3d6c0f143eeda14b20839f52533b1ed5f2c9785a1ab2500924932cf3ff1c4f64826315e8409349a48989e38ca582e0ed9a47e0428da2c82c3",
+            "34b7e9957b1faa53fadc0a4ca231fa7a940894b43ecd7495335e7482a53594333c9b8a6d23e7459c5d1eec5c678bb9667e1e72645513bce237cb50454016aed3",
+            "b587c90810c90cc1b94734ba764fb66a1803dd461e3470be73cb5c3be0ff5d981566d0088e293e68e8d17a428f86275578f85fe3f02de10fcb587cfe1a7e8022"
+          ],
+          "stop": "EOS",
+          "ticket": "4ce4e7664376afdee0fa998f563d1ebab89a3c8b72680eba54faeb5327fa4e3f",
+          "ticket_meets_target": false
+        }
+      }
+    ],
+    "exitCode": 0,
+    "metalPanelCalls": 36192
+  }
+}
