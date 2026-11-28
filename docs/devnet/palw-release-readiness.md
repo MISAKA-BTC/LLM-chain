@@ -28,6 +28,8 @@ Step 1のDB終了処理。旧バイナリの同一台帳3ピアにSIGINTを送�
 
 決済履歴の短時間Rust試験。既存手順の64 MiBスレッドスタック設定を省いた初回はstack overflow、Cargo終了101。リンク済みの同じlibtestに `RUST_MIN_STACK=67108864 target/debug/deps/kaspa_consensus-44da767ddc291312 rule_e_cold_rows_match_the_warm_snapshot_and_require_each_stored_post_state_root --test-threads=1` を使用。1件成功、0.47秒、終了0。履歴のキャッシュ有無で同じ決済snapshotを得られ、保存root破損時は安全・確定ヘッドが撤回された。ログ `cold-row-stack64.log`。修正版による3台の実走は同じ保存DBを `reopen.pss6lkkq` で再開した。
 
+修正版の実走で再開後の新規ブロック進行を確認。12:29:35〜12:30:09 JST、同じArchival 1台・Pruned 2台がDAA 1,698から旧保持ブロック `e04bf6555d56…` に復帰した後、新しい共通tip `71e4604c2c8d…`、さらにDAA 1,700 `be432b172c43…` を選択。各点で3台のヘッダー上のPALW rootが一致した。観測 `reopen.pss6lkkq/three-peer-progress.jsonl`。DAA 1,698での3台の管理領域割当は166,064,128 / 118,259,712 / 115,646,464 B、volume実空き21,840,130,048 B。safe frontierは0、理由は `frontierNotCovered`。この時点の時計の外挿ではPANEL解放までの必要台帳時間72,046,061,926 msに対し、14日運転の終了までに使える時間は8,415,264,864 ms。有償Original・自然成熟の完了は未確認。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
