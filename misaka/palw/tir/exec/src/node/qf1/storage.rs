@@ -62,6 +62,25 @@ pub(crate) fn reserve_file(file: &std::fs::File, bytes: u64) -> std::io::Result<
     }
 }
 
+/// Reserve the complete output extent while leaving the requested space on its volume.
+pub fn reserve_output_with_headroom(file: &std::fs::File, bytes: u64, floor: u64) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let check = |required: u64| {
+        let fs = rustix::fs::fstatvfs(file).map_err(|e| e.to_string())?;
+        let available = fs.f_bavail.saturating_mul(fs.f_frsize);
+        if required > available {
+            return Err(format!("QF1 output requires {required} free bytes, {available} available"));
+        }
+        Ok(())
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let check = |_: u64| Err::<(), String>("QF1 disk reservation unavailable on this platform".into());
+    check(bytes.checked_add(floor).ok_or("QF1 output and free-space floor exceed u64")?)?;
+    reserve_file(file, bytes).map_err(|e| format!("QF1 output allocation: {e}"))?;
+    // Another writer may have consumed space during the allocation.
+    check(floor)
+}
+
 /// Bytes charged in 512-byte filesystem blocks for this open regular file.
 pub(crate) fn allocated_file_bytes(file: &std::fs::File) -> Option<u64> {
     #[cfg(unix)]
@@ -166,6 +185,19 @@ pub fn check_storage(scratch_file_bytes: u64, retained: Option<(&Path, u64)>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn output_floor_is_checked_before_reserving_the_extent() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = tempfile::tempfile_in(directory.path()).unwrap();
+        let size = 1_048_577;
+        let err = reserve_output_with_headroom(&file, size, u64::MAX - size).unwrap_err();
+        assert!(err.contains("available"));
+        assert_eq!(file.metadata().unwrap().len(), 0);
+        reserve_output_with_headroom(&file, size, 1 << 20).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), size);
+        assert!(allocated_file_bytes(&file).unwrap() >= size);
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn preallocation_covers_every_byte_of_an_unaligned_extent() {

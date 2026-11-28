@@ -3,7 +3,7 @@
   "profile": "b1da96d1 single inventory, 64 hexadecimal challenge digits",
   "reference": "quality-qf1-residual-tiles.json",
   "archive": "qf1-portable-framed-replays.zip",
-  "archive_sha256": "d578a03ef480aabc931929d91e5f151928bd85d0dd8cca743fe2c17eec023920",
+  "archive_sha256": "459ff8dc4bdb2f11bb5425c8eae6a6c94f4317599c54caec81ee057afebd511a",
   "independent_check": "check_runtime_original.py input.json producer.json plan.json --replay panel.json --attempt ATTEMPT --ticket TICKET --require-authenticated-plan --check-streamed-metal-producer --check-streamed-metal-replay",
   "cases": [
     {
@@ -44,6 +44,26 @@
       "trace_count": 2064194,
       "producer_execution_ms": 261948,
       "panel_execution_ms": 258226
+    },
+    {
+      "folder": "opposite0",
+      "attempt": "f1b5944dda0f01afd4166cd771c8d5b1491c008e401b92545e593695fa55933f",
+      "output_ids": [
+        785,
+        14002,
+        315,
+        3070,
+        10622,
+        334,
+        374,
+        3070
+      ],
+      "text": "The opposite of **hot** is **",
+      "accepted": false,
+      "ticket": "4b47fd3b407623a0ed5f32339e16856b8386945e0c9484baf1c8feb95be1d7f5",
+      "trace_count": 2101396,
+      "producer_execution_ms": 327044,
+      "panel_execution_ms": 426594
     }
   ]
 }

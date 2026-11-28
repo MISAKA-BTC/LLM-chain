@@ -117,5 +117,18 @@
     },
     "upstream_bytes": 16381516776,
     "source_shard_manifest": "../mas1-qf1-native-2026-11-21/upstream-geometry.json"
+  },
+  "free_space_floor_refusal": {
+    "file_bytes": 8833559232,
+    "required_free_after_allocation": 12884901888,
+    "diagnostic": "Error: \"QF1 output requires 21718461120 free bytes, 16852467712 available\"",
+    "stdin_closed_before_exit": false,
+    "remaining_files": 0,
+    "small_extent_on_same_volume": {
+      "requested_bytes": 1048577,
+      "allocated_bytes": 1052672,
+      "keep_free_bytes": 12884901888,
+      "unallocatable_request_left_zero_length": true
+    }
   }
 }

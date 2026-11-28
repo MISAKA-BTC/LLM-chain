@@ -5,7 +5,7 @@ pub mod cost_review;
 pub use crate::exec::kv_spill::{KvSpillCapacity, KvSpillTraffic, KvSpillUsage, kv_spill_capacity, kv_spill_traffic};
 mod progress;
 pub(crate) mod storage;
-pub use storage::{RetainedFileUsage, VolumeCapacity, check_storage, storage_capacity};
+pub use storage::{RetainedFileUsage, VolumeCapacity, check_storage, reserve_output_with_headroom, storage_capacity};
 mod trace;
 use super::{TirArtifactV1, memory, positive_court::greedy_index};
 use crate::{NodeValue, Slice, StepSink, TirExecutor};

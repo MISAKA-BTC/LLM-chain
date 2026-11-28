@@ -189,7 +189,7 @@ python3 -B misaka/palw/tir/lower/tools/check_qf1_tile_quality.py "$reports" "$to
 
 同じ portable 候補に首都を尋ねた 64 桁ありの第 1 試行は、112 入力から `The capital of France is Paris.` と EOS を生成した。独立プロセスで 2,084,052 件の Trace と四 Root・Ticket を照合した。同じ 112 入力を composite 候補の CPU に重み予算 256 MiB で与えると、8 判断すべての全語彙 logits が composite の Metal 報告と一致し、生成 token ID と EOS は portable 候補とも一致した。重み 256 MiB、Metal heap 8 MiB、SSD KV で、モデルを開いた後の生成は 266.355 秒、Panel 再実行は 256.070 秒、GPU から CPU への再試行は両方とも 0 回だった。[入力・回答 ID・四 Root・実行時間](../../../evidence/palw/pgm1-common-runtime/qf1-portable-framed-replay.json)
 
-同じ単一ファイル候補に別の採掘 challenge で加算を尋ねると、7 判断で `Two plus three is five.` と EOS を生成した。独立 Metal Panel の 2,064,194 件の Trace、四 Root、Ticket が一致した。首都と加算の両試行について、入力・原本・認証済み資源計画・Panel 報告を保存し、モデル識別子、投影重みと KV の読書量、GPU 予約、生成時スプールを照合した。[入力と再検査用アーカイブの索引](../../../evidence/palw/pgm1-common-runtime/qf1-portable-framed-replays.json)
+同じ単一ファイル候補に別の採掘 challenge で加算を尋ねると、7 判断で `Two plus three is five.` と EOS を生成した。独立 Metal Panel の 2,064,194 件の Trace、四 Root、Ticket が一致した。反対語の第 1 試行では 8 判断の上限で文が途中で終わった。Panel はこの回答も 2,101,396 葉の Trace と Ticket まで再現し、品質採点は不正解だった。3 試行について、入力・原本・認証済み資源計画・Panel 報告を保存し、モデル識別子、投影重みと KV の読書量、GPU 予約、生成時スプールを照合した。[入力と再検査用アーカイブの索引](../../../evidence/palw/pgm1-common-runtime/qf1-portable-framed-replays.json)
 
 QF1 8B の既存三ピア試験では、登録 tokenizer で元のジョブを復号すると質問は `2 + 2?`、3 個の出力 ID は `[7969, 112865, 88723]`、テキストは `lines打得-paying` だった。選出 Panel の再実行は一致している。このジョブは上記 3 問の集計には含めない。[QF1 の元入力・回答 ID と選出 Panel の記録](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json)
 
@@ -228,6 +228,8 @@ QF1 の `replay-tiles`、`full-tiles`、`export-tiles` は、親の重みを読�
 同じ固定整数入力を通常の `pack` に渡した試験では、8,833,559,232 B の PALWTIR1 ファイルを 89.64 秒で生成・保存した。ピーク RSS は 38,993,920 B で、SHA-256 は既存 artifact と一致した。新しいファイルを別の Metal Panel で開き、2 入力・3 判断の生成 ID、76,922 葉の TRACE を含む四 Root、割当 Ticket が一致した。出力ファイルの上限は `pack <inventory.json> <new.palwtir> --output-budget-bytes N` で指定できる。macOS と Linux では書き込み前に出力先ボリュームの空き容量も確認する。[保存と独立 Panel の検査記録](../../../evidence/palw/pgm1-qf1-runtime/streamed-parent-pack.json)
 
 固定 revision の HF Qwen3-8B から 5 個の safetensors を再取得し、シャードと個々の重みを照合しながら同じファイルを生成した。ダウンロード・整数変換・保存が完了するまで 419.56 秒、ピーク RSS は入力変換器 179,503,104 B、Rust の pack プロセス 39,272,448 B。生成したファイル全体の SHA-256 が一致し、別プロセスの Metal Panel は 64.07 秒で同じ 3 判断・四 Root・Ticket を再現した。出力予算を完成サイズより 1 B 減らすと、取り込み開始前に必要量を返した。[固定 revision と実測値](../../../evidence/palw/pgm1-qf1-runtime/streamed-parent-pack.json)
+
+短窓 devnet 用の QF1 モデルを生成する場合は、`pack` に `--keep-free-bytes 12884901888` を渡す。macOS と Linux では、出力ファイルの全領域を予約する前後に、開いているファイルのボリュームで空き容量を確認する。この 8B モデルでは予約前に 21,718,461,120 B が必要となる。実空き 16,852,467,712 B の試験では stdin を開いたまま必要量を返して終了し、一時ファイルは残らなかった。同じボリュームで 12 GiB を残して 1,048,577 B を予約する試験では、実割当は 1,052,672 B だった。予約後に別プロセスが消費する容量は実走の監視対象となる。
 
 Unix で同じ出力先への取り込みを再試行すると、前回のプロセスが残した未公開ファイルを空き容量の判定前に回収する。2 プロセスが同じ出力先に書いている途中で一方を強制終了した試験では、再試行によって終了側の 8,421,376 B の作業領域を回収し、実行中の側は入力を受け続けた。入力を途中で閉じた後、出力先と作業ディレクトリにファイルは残らなかった。
 
