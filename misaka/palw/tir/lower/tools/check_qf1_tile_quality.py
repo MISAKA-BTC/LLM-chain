@@ -16,7 +16,10 @@ EVIDENCE = Path(__file__).resolve().parents[5] / "docs/evidence/palw"
 QUALITY = EVIDENCE / "pgm1-common-runtime"
 
 
-def check(directory, tokenizer, runtime=None, model=None, section=None, weight_budget_bytes=None, backend="metal-gqa", projection_cache_bytes=None):
+def check(directory, tokenizer, runtime=None, model=None, section=None, weight_budget_bytes=None, backend="metal-gqa", projection_cache_bytes=None,
+          case_timeout_seconds=None):
+    if case_timeout_seconds is not None and (runtime is None or case_timeout_seconds <= 0):
+        raise ValueError("case timeout needs a runtime and a positive duration in seconds")
     if projection_cache_bytes is not None and (projection_cache_bytes < 0 or weight_budget_bytes is None):
         raise ValueError("projection cache needs a nonnegative size and an explicit weight budget")
     raw = tokenizer.read_bytes()
@@ -117,7 +120,11 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
                         command.extend(["--projection-cache-bytes", str(projection_cache_bytes)])
                     staged = Path(stage) / "report"
                     with staged.open("xb") as stream:
-                        subprocess.run(command, env=dict(os.environ, RAYON_NUM_THREADS="3"), stdout=stream, check=True)
+                        try:
+                            subprocess.run(command, env=dict(os.environ, RAYON_NUM_THREADS="3"), stdout=stream,
+                                           check=True, timeout=case_timeout_seconds)
+                        except subprocess.TimeoutExpired as exc:
+                            raise ValueError(f"{path.name}: replay exceeded {case_timeout_seconds} seconds") from exc
                     audited = audit_case(staged, row, digits, baseline["generation_limit"])
                     try:
                         os.link(staged, path)
@@ -144,7 +151,11 @@ if __name__ == "__main__":
     parser.add_argument("--projection-cache-bytes", type=int, help="reserve projection cache inside the weight budget and audit its use")
     parser.add_argument("--backend", choices=("cpu", "metal-gqa"), default="metal-gqa")
     parser.add_argument("--weight-budget-bytes", type=int, help="run and audit the candidate using this explicit parent weight budget")
+    parser.add_argument("--case-timeout-seconds", type=int, help="terminate an unfinished replay after this many seconds per case")
     args = parser.parse_args()
     if len({bool(args.runtime), bool(args.model), bool(args.section)}) != 1:
         parser.error("run with --runtime, --model and --section together")
-    print(json.dumps(check(args.reports, args.tokenizer, args.runtime, args.model, args.section, args.weight_budget_bytes, args.backend, args.projection_cache_bytes), ensure_ascii=False, indent=2))
+    result = check(args.reports, args.tokenizer, args.runtime, args.model, args.section,
+                   weight_budget_bytes=args.weight_budget_bytes, backend=args.backend,
+                   projection_cache_bytes=args.projection_cache_bytes, case_timeout_seconds=args.case_timeout_seconds)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
