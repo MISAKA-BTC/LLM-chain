@@ -3,7 +3,7 @@
   "profile": "b1da96d1 single inventory, 64 hexadecimal challenge digits",
   "reference": "quality-qf1-residual-tiles.json",
   "archive": "qf1-portable-framed-replays.zip",
-  "archive_sha256": "459ff8dc4bdb2f11bb5425c8eae6a6c94f4317599c54caec81ee057afebd511a",
+  "archive_sha256": "f97c632136e6b0bb9d03efe7f603f8cfd0309bd48c81b6f32a522d9de5ec6403",
   "independent_check": "check_runtime_original.py input.json producer.json plan.json --replay panel.json --attempt ATTEMPT --ticket TICKET --require-authenticated-plan --check-streamed-metal-producer --check-streamed-metal-replay",
   "cases": [
     {
@@ -44,6 +44,25 @@
       "trace_count": 2064194,
       "producer_execution_ms": 261948,
       "panel_execution_ms": 258226
+    },
+    {
+      "folder": "addition1",
+      "attempt": "e6816314144cf6aa2efb306e30eca4a97574939d4134cdf86a259fee32335b17",
+      "output_ids": [
+        11613,
+        5519,
+        2326,
+        374,
+        4236,
+        13,
+        151645
+      ],
+      "text": "Two plus three is five.",
+      "accepted": true,
+      "ticket": "ea28ce56c892d9e376912cf5d94f6e9590bd7fd88d8770d0ced93aa5fe64ae35",
+      "trace_count": 2064194,
+      "producer_execution_ms": 259589,
+      "panel_execution_ms": 367432
     },
     {
       "folder": "opposite0",
