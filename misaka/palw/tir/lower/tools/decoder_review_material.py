@@ -89,6 +89,9 @@ def check_readout_sample(sample, attempts, desc):
     lane = uint(sample["first_lane"], 32)
     require(lane % 64 == 0 and lane < desc["width"], "Readout lane outside assigned tile")
     require(same_json(sample["wrong_ticket_exit"], 1), "missing wrong-ticket rejection")
+    if "changed_readout" in sample:
+        require(same_json(sample["changed_readout"], {"lane": min(lane + 64, desc["width"]) - 1, "exit": 1}),
+                "invalid changed Readout result")
     if "other_job_exit" in sample:
         require(same_json(sample["other_job_exit"], 1 if len(attempts) > 1 else None), "invalid other-job result")
     return record

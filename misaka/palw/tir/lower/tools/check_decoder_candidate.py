@@ -15,7 +15,7 @@ import time
 from check_decoder_work import check_report, measure_readout, require
 from decoder_report import DecoderReport, record_digest
 from measure_worker import measure_worker
-from export_ticket_tile import export, export_end, export_readout
+from export_ticket_tile import descriptor_fields, export, export_end, export_readout
 
 
 def file_hash(path):
@@ -80,6 +80,23 @@ def check_terminal(checker, description, record, index, spec, work):
     return {"record": index, "stop": record["work"]["stop"], "answer_length": len(generated),
             "opening_bytes": path.stat().st_size, "opening_sha256": file_hash(path),
             "material_and_check_seconds": round(time.monotonic() - start, 3)}
+
+
+def check_changed_readout(checker, opening, row, desc, attempt, ticket, position, first_lane, work):
+    """Change only the last opened i32 lane, keeping the submitted Ticket and both paths."""
+    prefix = b"PALWROW1" + descriptor_fields(desc)
+    material = bytearray(row.read_bytes())
+    lanes = min(64, desc["width"] - first_lane)
+    require(0 < lanes and material.startswith(prefix) and len(material) >= len(prefix) + 4 * lanes,
+            "cannot locate sampled Readout values")
+    material[len(prefix) + 4 * (lanes - 1)] ^= 1
+    changed = work / "changed-row.bin"
+    changed.write_bytes(material)
+    result = subprocess.run([checker, "check-readout", opening, changed, desc["digest"], attempt, ticket,
+                             str(position), str(first_lane)], capture_output=True, text=True)
+    require(result.returncode == 1 and "Readout fragment differs from ticket root" in result.stderr,
+            f"Court did not reject the changed Readout under the original Ticket: {result.stderr.strip()}")
+    return {"lane": first_lane + lanes - 1, "exit": result.returncode}
 
 
 def readout_coordinate(value):
@@ -278,6 +295,7 @@ def measure(args, work, court_directory=None):
         row.write_bytes(export_readout(replay, stream, [len(a["output_ids"]) for a in attempts]))
     court_args = [checker, "check-readout", opening, row, args.spec, attempt]
     subprocess.run([*court_args, ticket, str(position), str(lane)], stdout=subprocess.PIPE, check=True)
+    changed_readout = check_changed_readout(checker, opening, row, description, attempt, ticket, position, lane, work)
     wrong = bytes([int(ticket[:2], 16) ^ 1]).hex() + ticket[2:]
     refusal = subprocess.run([*court_args, wrong, str(position), str(lane)], capture_output=True)
     require(refusal.returncode == 1, "Court accepted a different ticket or failed unexpectedly")
@@ -317,7 +335,7 @@ def measure(args, work, court_directory=None):
         "sampled_readout": {"record": selected, "decision": decision, "position": position, "first_lane": lane, "tile_index": tile,
                             "opening_bytes": opening.stat().st_size, "row_evidence_bytes": row.stat().st_size,
                             "opening_sha256": file_hash(opening), "row_evidence_sha256": file_hash(row),
-                            "wrong_ticket_exit": refusal.returncode, "other_job_exit": other_job_exit, "checker_sha256": checker_hash,
+                            "changed_readout": changed_readout, "wrong_ticket_exit": refusal.returncode, "other_job_exit": other_job_exit, "checker_sha256": checker_hash,
                             "material_and_check_seconds": round(court_seconds, 3)},
         "producer_seconds": producer_usage["seconds"], "panel_seconds": panel_usage["seconds"],
         "producer_peak_rss_bytes": producer_usage["peak_rss_bytes"], "panel_peak_rss_bytes": panel_usage["peak_rss_bytes"],

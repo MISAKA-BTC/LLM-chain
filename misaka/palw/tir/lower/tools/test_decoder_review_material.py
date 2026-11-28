@@ -53,7 +53,8 @@ class DecoderReviewMaterial(unittest.TestCase):
         self.assertEqual(record, attempts[sample["record"]])
         for key, value in (("record", len(attempts)), ("position", record["input_tokens"] - 2),
                            ("decision", True), ("first_lane", 1), ("first_lane", self.spec["width"]),
-                           ("wrong_ticket_exit", True)):
+                           ("wrong_ticket_exit", True), ("changed_readout", {"lane": 63, "exit": 2}),
+                           ("changed_readout", {"lane": 64, "exit": 1})):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 check_readout_sample(dict(sample, **{key: value}), attempts, self.spec)
 
