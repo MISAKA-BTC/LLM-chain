@@ -199,7 +199,9 @@ QF1 8B の既存三ピア試験では、登録 tokenizer で元のジョブを�
 
 単独の QF1 タイル再実行には `replay-tiles --job-timeout-ms N` を指定できる。入力待ち、親モデルの読み込みと認証、推論中の演算境界、結果の出力直前で同じ単調時計の期限を確認する。期限に達した job はエラー終了し、部分的な回答を出力しない。実行中の GPU kernel や OS の I/O が戻るまでは停止に時間がかかる場合がある。 Qwen3-8B の入力 111 token・最大 3 token 生成では、重み予算 256 MiB の CPU 推論を 120 秒で中断した後、同じ入力を Metal で最初から再実行した。668.03 秒で得た 3 判断すべての生成 ID・全語彙 logits のハッシュ・停止理由が、以前に完走した CPU 実行と一致した。[期限と再実行の計測](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
-品質試験で 1 件の実行時間を制限するには `check_qf1_tile_quality.py --case-timeout-seconds N` を使う。実測では、保存済み 8 件を残したまま 9 件目（64 桁なしの加算）の QF1 worker を 1 秒の期限で打ち切り、未完の結果は出力されなかった。同じディレクトリで期限を 600 秒に延ばすと、その 1 件だけを Metal で実行し、119.50 秒で全 9 件の照合が完了した。再実行した報告の SHA-256 は保存済み測定の `4f48652fb0294302eb59dc998fe4e87888fd38186409dc696e3c4653fe2808de` に一致した。[各入力の固定済み報告ハッシュ](../../../evidence/palw/pgm1-common-runtime/quality-qf1-residual-tiles.json)
+品質試験の `--job-timeout-ms` は各 worker の内部期限を指定する。内部期限 200 ms、監視側の上限 600 秒で、加算 1 件が worker の期限エラーで終了し、完了済みの 8 件を保持した。内部期限を 550 秒にすると欠けた 1 件を再実行し、215.93 秒で全 9 件が固定済み測定に一致した。[品質試験の再実行記録](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
+
+監視側から 1 件の実行時間を制限するには `check_qf1_tile_quality.py --case-timeout-seconds N` を使う。実測では、保存済み 8 件を残したまま 9 件目（64 桁なしの加算）の QF1 worker を 1 秒の期限で打ち切り、未完の結果は出力されなかった。同じディレクトリで期限を 600 秒に延ばすと、その 1 件だけを Metal で実行し、119.50 秒で全 9 件の照合が完了した。再実行した報告の SHA-256 は保存済み測定の `4f48652fb0294302eb59dc998fe4e87888fd38186409dc696e3c4653fe2808de` に一致した。[各入力の固定済み報告ハッシュ](../../../evidence/palw/pgm1-common-runtime/quality-qf1-residual-tiles.json)
 
 再測定にはローカルの HF source・tokenizer・変換済み artifact を使用する。評価器はこれらの SHA-256 を固定値と照合する。測定機は M1 Max、Rust dev build、Rayon と FP32 の CPU はそれぞれ 3 スレッド。QF1 上限試験や他の評価と同じ実機で動かした。6 件の HEX64 生成から報告の公開・プロセス終了までの時間は SmolLM2 が 188.25 秒、日本語 Mixtral が 50.72 秒。FP32 版の測定と対照入力の実行時間はこの値の外にある。
 

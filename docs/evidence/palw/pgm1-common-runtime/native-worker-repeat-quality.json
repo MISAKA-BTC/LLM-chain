@@ -266,6 +266,18 @@
       "metal_handed_back_calls": 0,
       "report_sha256": "606c23fd35e1299a7223c5b5dd6a0448f49fc86e570c75dafb97690ee2a24c0d",
       "executable_sha256": "fd3ba52900bdd15ea9078a056d8a8e7631346b12ce06ae91f6e5141a15080a80"
+    },
+    "quality_suite_retry": {
+      "case": "0-addition-0.report",
+      "native_timeout_ms": 200,
+      "supervisor_timeout_seconds": 600,
+      "timeout_process_seconds": 0.7039722499903291,
+      "retry_process_seconds": 215.93401579200872,
+      "retained_reports": 8,
+      "restored_suite_cases": 9,
+      "replayed_sha256": "4f48652fb0294302eb59dc998fe4e87888fd38186409dc696e3c4653fe2808de",
+      "timeout_stdout_bytes": 0,
+      "retry_native_timeout_ms": 550000
     }
   }
 }
