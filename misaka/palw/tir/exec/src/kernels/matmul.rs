@@ -118,6 +118,9 @@ pub trait ProjectionKernel: Send + Sync {
     fn project(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64>;
 }
 
+// Maximum terms per cancellation check in serial reductions.
+const CONTROL_MACS: usize = 1 << 16;
+
 /// Portable reference for comparing contiguous integer projections with accelerated providers.
 #[derive(Default)]
 pub struct ScalarProjection {
@@ -137,11 +140,18 @@ impl ProjectionKernel for ScalarProjection {
         }
         check()?;
         if activation.is_empty() {
-            out.fill(0);
+            for chunk in out.chunks_mut(CONTROL_MACS) {
+                check()?;
+                chunk.fill(0);
+            }
         } else {
             for (row, sum) in weights.chunks_exact(activation.len()).zip(out) {
-                check()?;
-                *sum = dot_scalar(row, activation);
+                let mut total = 0i64;
+                for (w, x) in row.chunks(CONTROL_MACS).zip(activation.chunks(CONTROL_MACS)) {
+                    check()?;
+                    total = total.wrapping_add(dot_scalar(w, x));
+                }
+                *sum = total;
             }
         }
         self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -215,10 +225,6 @@ pub(crate) fn matmul_controlled(
     }
 }
 
-// Keep cooperative control responsive on the serial wide path, including
-// when an entire quantum falls inside a single reduction.
-const WIDE_CONTROL_MACS: usize = 1 << 16;
-
 fn wide_matmul(
     a: Slice<'_>,
     b: Slice<'_>,
@@ -227,7 +233,7 @@ fn wide_matmul(
     res: &mut [i128],
     check: &dyn Fn() -> TirResult<()>,
 ) -> TirResult<()> {
-    let outputs_per_check = (WIDE_CONTROL_MACS / g.k.max(1)).max(1);
+    let outputs_per_check = (CONTROL_MACS / g.k.max(1)).max(1);
     for (batch, outputs) in res.chunks_mut(outputs_per_check).enumerate() {
         check()?;
         for (offset, output) in outputs.iter_mut().enumerate() {
@@ -235,11 +241,11 @@ fn wide_matmul(
             let (ao, bo) = g.batch[bi];
             let product = |t| a.get(ao + row * g.a_m + t * g.a_k) * b.get(bo + t * g.b_k + col * g.b_n);
             let (mut sum, mut neg) = (0i128, 0i128);
-            for start in (0..g.k).step_by(WIDE_CONTROL_MACS) {
+            for start in (0..g.k).step_by(CONTROL_MACS) {
                 if start != 0 {
                     check()?;
                 }
-                let terms = (start..g.k.min(start.saturating_add(WIDE_CONTROL_MACS))).map(product);
+                let terms = (start..g.k.min(start.saturating_add(CONTROL_MACS))).map(product);
                 if let Some((lo, hi)) = bounds {
                     // Keep the reference's order-free positive/negative bounds
                     // across every tile. Each i64 × i64 product fits i128.
@@ -612,6 +618,25 @@ mod tests {
     }
 
     #[test]
+    fn scalar_projection_cancels_within_one_row_before_writing_it() {
+        let kernel = ScalarProjection::default();
+        let weights = vec![i8::MIN; CONTROL_MACS + 1];
+        let activation = vec![i16::MIN; weights.len()];
+        let mut out = [17];
+        let checks = std::cell::Cell::new(0);
+        let result = kernel.project(&weights, &activation, &mut out, &|| {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 { return Err(TirError::new(TirErrorKind::Operand, "cancelled")); }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(out, [17]);
+        assert_eq!(kernel.completed_calls(), 0);
+        kernel.project(&weights, &activation, &mut out, &|| Ok(())).unwrap();
+        assert_eq!(out, [weights.len() as i64 * i64::from(i8::MIN) * i64::from(i16::MIN)]);
+    }
+
+    #[test]
     fn routed_projections_handle_broadcasts_and_late_handoffs() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Provider { calls: AtomicUsize, decline_second: bool }
@@ -644,7 +669,7 @@ mod tests {
 
     #[test]
     fn wide_contractions_preserve_accumulators_and_can_cancel_inside_a_dot() {
-        let k = WIDE_CONTROL_MACS + 1;
+        let k = CONTROL_MACS + 1;
         let g = Geo { m: 1, k, n: 1, a_m: 0, a_k: 0, b_k: 0, b_n: 0, batch: vec![(0, 0)] };
         let mut output = [0];
         for bounds in [None, Some((i128::MIN, i128::MAX))] {
@@ -665,7 +690,7 @@ mod tests {
         }
         // Cancellation points do not reset either checked subtotal.
         for coefficient in [1, -1] {
-            let bound = WIDE_CONTROL_MACS as i128;
+            let bound = CONTROL_MACS as i128;
             assert!(
                 wide_matmul(Slice::I64(&[coefficient]), Slice::I64(&[1]), &g, Some((-bound, bound)), &mut output, &|| Ok(())).is_err()
             );
