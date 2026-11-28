@@ -112,5 +112,26 @@
         "refused": true
       }
     }
+  },
+  "post_capacity_restart": {
+    "receipts": [
+      {
+        "run": "reopen.9s9o9uf8",
+        "tip": "38770b18a3610df838277e63390c45016841922985649ecace602886adb59eca5fcd717e9c4042c60ff9aae38fa5bd8cb7a2f33aab48adf185096c67aea7f877",
+        "receipt_sha256": "5a81e95930bf4d4d61834d75c8522a7c69f08607d98e173a1ce73deab0683de8",
+        "close_block_json_sha256": "21836c95bb7827999cf298b0de6f5f6973188e1d413d72c8fd6bf74248c5fbd2"
+      },
+      {
+        "run": "reopen.c_ctipdx",
+        "tip": "38770b18a3610df838277e63390c45016841922985649ecace602886adb59eca5fcd717e9c4042c60ff9aae38fa5bd8cb7a2f33aab48adf185096c67aea7f877",
+        "receipt_sha256": "5a81e95930bf4d4d61834d75c8522a7c69f08607d98e173a1ce73deab0683de8",
+        "close_block_json_sha256": "21836c95bb7827999cf298b0de6f5f6973188e1d413d72c8fd6bf74248c5fbd2"
+      }
+    ],
+    "all_receipts_compared": 10,
+    "distinct_tips": 8,
+    "owner_signature_rechecked": true,
+    "signed_original_observed": false,
+    "scope": "Saved pre-Original receipts and original close carrier on two recovered runs. No maturity or award established."
   }
 }

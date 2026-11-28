@@ -725,7 +725,7 @@ Llama 系 Dense と Mixtral 系 MoE の対象重み・tokenizer・変換 artifac
 
 チェーン担当の隔離有償 QF1 試験では、`PrivatePaidQf1` の実 EXEC close が DAA 32 で保存されている。保存ブロックから `TB1EXC01` を取得し、担当側の reader で carrier の形式・owner 署名を検査した。署名の 1 ビット変更は拒否された。署名済みの artifact root・class・tokenizer・descriptor は、こちらのランタイムが認証した QF1 8B の全 inventory と一致した。元の依頼文を登録 tokenizer で通常 token に変換し直し、6 token の commitment と元テキストの digest も一致した。ここで照合した範囲は EXEC close まで。抽選後の attempt、Original、受賞・決済の検証には、その close からの後続資料が必要になる。[ブロック・登録識別子と照合結果](../../../evidence/palw/pgm1-qf1-runtime/private-paid-exec-binding.json)
 
-同じ有償 close の登録キー・署名済み quote・slot・close hash・DAA から再構成した予約キーは、7 個の異なる tip で保存された計 8 件の Original 前 receipt と一致した。元の依頼は 6 token、固定フレームと 64 桁の challenge を含む入力は 112 token。抽選前に `palw-qf1-runtime plan "$model" 112 1 --runtime-config "$config" --max-leaves 67108864 --verify-answer-length 1` を実行し、署名済み上限に TIR 2,009,479 葉と TRACE 1,945,046 葉が収まることを確認した。`--max-leaves` は両方の最大件数を生成上限で検査し、どちらかが超過すると推論前に必要件数を返す。上限ちょうどで成功し、1 葉少ない値で拒否した。回答長が 1 と判明していても元の生成上限を 8 にした対照試験では、同じ上限を拒否した。
+同じ有償 close の登録キー・署名済み quote・slot・close hash・DAA から再構成した予約キーは、7 個の異なる tip で保存された計 8 件の Original 前 receipt と一致した。容量停止からの再開後にも 2 件の予約を照合した。計 10 件・8 tip で同じ登録と予約が保持され、再開時の close ブロックの全バイトと owner 署名も照合できた。確認時点の再開記録では署名済み Original は未生成である。元の依頼は 6 token、固定フレームと 64 桁の challenge を含む入力は 112 token。抽選前に `palw-qf1-runtime plan "$model" 112 1 --runtime-config "$config" --max-leaves 67108864 --verify-answer-length 1` を実行し、署名済み上限に TIR 2,009,479 葉と TRACE 1,945,046 葉が収まることを確認した。`--max-leaves` は両方の最大件数を生成上限で検査し、どちらかが超過すると推論前に必要件数を返す。上限ちょうどで成功し、1 葉少ない値で拒否した。回答長が 1 と判明していても元の生成上限を 8 にした対照試験では、同じ上限を拒否した。
 
 
 
