@@ -191,7 +191,7 @@ python3 -B misaka/palw/tir/lower/tools/check_qf1_tile_quality.py "$reports" "$to
 
 同じ portable 候補に首都を尋ねた 64 桁ありの第 1 試行は、112 入力から `The capital of France is Paris.` と EOS を生成した。独立プロセスで 2,084,052 件の Trace と四 Root・Ticket を照合した。同じ 112 入力を composite 候補の CPU に重み予算 256 MiB で与えると、8 判断すべての全語彙 logits が composite の Metal 報告と一致し、生成 token ID と EOS は portable 候補とも一致した。重み 256 MiB、Metal heap 8 MiB、SSD KV で、モデルを開いた後の生成は 266.355 秒、Panel 再実行は 256.070 秒、GPU から CPU への再試行は両方とも 0 回だった。[入力・回答 ID・四 Root・実行時間](../../../evidence/palw/pgm1-common-runtime/qf1-portable-framed-replay.json)
 
-同じ単一ファイル候補に別の採掘 challenge で加算を尋ねると、7 判断で `Two plus three is five.` と EOS を生成した。独立 Metal Panel の 2,064,194 件の Trace、四 Root、Ticket が一致した。反対語の第 1 試行では 8 判断の上限で文が途中で終わった。Panel はこの回答も 2,101,396 葉の Trace と Ticket まで再現し、品質採点は不正解だった。加算の第 2 試行でも同じ 7 トークンと EOS を再現し、新しい入力と attempt に対応する別の Ticket が一致した。4 試行について、入力・原本・認証済み資源計画・Panel 報告を保存し、モデル識別子、投影重みと KV の読書量、GPU 予約、生成時スプールを照合した。[入力と再検査用アーカイブの索引](../../../evidence/palw/pgm1-common-runtime/qf1-portable-framed-replays.json)
+同じ単一ファイル候補で、首都・加算・反対語の各問に異なる challenge を二つずつ割り当てた。独立 Metal Panel は全 6 試行で出力・停止理由・四 Root・Ticket を再現した。首都は両方とも Paris、加算は両方とも five を含む文で EOS に達した。反対語は両方とも 8 判断の上限で `The opposite of **hot** is **` と途切れ、固定基準での回答品質は 4/6 だった。1 試行あたりの Trace は 2,064,194～2,101,396 葉。保存した入力・原本・認証済み計画・Panel 報告を展開し、実際の入力 ID・attempt と固定品質試験の値、モデル識別子、重みと KV の転送量、GPU 予約、生成スプールも照合した。[全 6 試行と再検査用アーカイブ](../../../evidence/palw/pgm1-common-runtime/qf1-portable-framed-replays.json)
 
 QF1 8B の既存三ピア試験では、登録 tokenizer で元のジョブを復号すると質問は `2 + 2?`、3 個の出力 ID は `[7969, 112865, 88723]`、テキストは `lines打得-paying` だった。選出 Panel の再実行は一致している。このジョブは上記 3 問の集計には含めない。[QF1 の元入力・回答 ID と選出 Panel の記録](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json)
 
