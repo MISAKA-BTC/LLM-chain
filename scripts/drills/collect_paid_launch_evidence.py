@@ -107,6 +107,15 @@ def collect(args):
     check_paid_consumer_cuts(final, read(args.trial / 'replay-before.json'), certificates, pending_consumers, final_consumers)
     relay = read(args.relay)
     observation = read(args.settlement)
+    payment_file = args.trial / 'payment-acceptance.json'
+    if 'paymentObservationTip' in observation or payment_file.exists():
+        early = read(payment_file)
+        require(early['selectedTip'] == observation['paymentObservationTip']
+                and all(early[k] == observation[k] for k in ('ports', 'nodeIds', 'allocation', 'funding',
+                                                             'servicePayments', 'marketTransition'))
+                and {k: v for k, v in early['award'].items() if k != 'committedRoot'} ==
+                    {k: v for k, v in observation['award'].items() if k != 'committedRoot'},
+                'stopped settlement differs from the original payment acceptance')
     ledger = read(args.stopped)
     measurements = read(args.restore)
     award = observation['award']

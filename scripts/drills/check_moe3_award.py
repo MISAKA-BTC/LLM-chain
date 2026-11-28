@@ -135,10 +135,17 @@ def service_outputs(args, peers, award, funding, tip):
     return dict(plan=plan, sourceCarriage=cut, batches=batches, outputs=points)
 
 
+def selected_archive_header(peer, block):
+    row = peer.call('getBlock', {'hash': hash64(block), 'includeTransactions': False})['block']
+    require(row['header']['hash'] == row['verboseData']['hash'] == block and row['verboseData']['isChainBlock'] is True,
+            'archival header is outside the selected payment chain')
+    return row['header']
+
+
 def settled_payments(peers, tip, payments):
     """Date the final service output by the block accepting its coinbase."""
     last = payments['batches'][-1]['acceptingBlock']
-    accepted = block_read(peers[0], last)['header']['daaScore']
+    accepted = selected_archive_header(peers[0], last)['daaScore']
     require(accepted == max(row['blockDaaScore'] for row in payments['outputs'].values()),
             'latest service acceptance differs from the observed UTXOs')
     sink_daa = block_read(peers[0], tip)['header']['daaScore']
@@ -159,13 +166,11 @@ def settled_payments(peers, tip, payments):
             require(snapshot['generation'] == tip and snapshot['retirementDaa'] == evidence['retiredAt'],
                     'native settlement snapshot belongs to another generation or ruleset')
             safe = hash64(snapshot['safe'])
-            safe_block = block_read(peer, safe)
-            require(safe_block['header']['daaScore'] > accepted, 'native safe block does not cover the payment DAA')
-            # getVirtualChainFromBlock may return multiple pages. Bind safe to the
-            # exact selected suffix that accepted the coinbase at this tip.
-            suffix = chain_read(peer, last, 4096, tip=tip, include_transactions=False)
-            require(safe in suffix['addedChainBlockHashes'], 'native safe block is outside the payment suffix')
-            evidence.update(safeBlock=safe, safeDaa=safe_block['header']['daaScore'],
+            # last and safe both belong to the archive's selected chain at the
+            # agreed tip. Strict DAA order establishes which one came first.
+            safe_header = selected_archive_header(peers[0], safe)
+            require(safe_header['daaScore'] > accepted, 'native safe block does not cover the payment DAA')
+            evidence.update(safeBlock=safe, safeDaa=safe_header['daaScore'],
                             policyId=snapshot['policyId'], generation=snapshot['generation'])
         require(hash64(peer.call('getBlockDagInfo')['sink']) == tip, 'tip changed during settlement read')
         require(agreed is None or agreed == evidence, 'peers disagree on the payment settlement frontier')
@@ -203,7 +208,24 @@ def check_trade(before, after, award):
                 grossAtoms=str(gross), permanentLpAtoms=str(lp), minerAtoms=str(miner))
 
 
-def observe(args):
+def recheck_payment_edges(peers, tip, award, early):
+    require({k: v for k, v in award.items() if k != 'committedRoot'} ==
+            {k: v for k, v in early['award'].items() if k != 'committedRoot'},
+            'original paid award changed after payment acceptance')
+    selected_archive_header(peers[0], early['selectedTip'])
+    funding, services = early['funding'], early['servicePayments']
+    require(funding['outpoint'] not in services['outputs'], 'funding and service output overlap')
+    outputs = {funding['outpoint']: funding['utxoAtTip'], **services['outputs']}
+    keys = list(outputs)
+    for peer in peers:
+        for offset in range(0, len(keys), 64):
+            chunk = keys[offset:offset + 64]
+            current = rfc12_state_value(peer, chunk)
+            require(current['virtualSelectedParent'] == tip and current['pointStates'] == {k: outputs[k] for k in chunk},
+                    'accepted paid outputs differ at the final selected tip')
+
+
+def observe(args, *, payments_only=False, early=None):
     require(len(set(args.ports)) == 3, 'expected three distinct local peer ports')
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=port))) for port in args.ports]
@@ -222,6 +244,14 @@ def observe(args):
         require(all(p['pruningImportStable'] and p['genesisHash'] == award['genesisHash']
                     and p['consensusParamsId'] == award['consensusParamsId'] for p in identities),
                 'peer genesis, profile, or import status mismatch')
+        if early is not None:
+            require(not payments_only and node_ids == early['nodeIds'] and args.ports == early['ports'],
+                    'payment and settlement cuts belong to different peers')
+            recheck_payment_edges(peers, tip, award, early)
+            settlement = settled_payments(peers, tip, early['servicePayments'])
+            require(sinks() == selected, 'selected tip moved during capture')
+            return dict(early, paymentObservationTip=early['selectedTip'], selectedTip=tip, award=award,
+                        carriage=capture, settlement=settlement)
         terminal = hash64(award['marketTerminal'])
         path = chain_read(peers[0], terminal, 4096, tip=tip, include_transactions=False)['addedChainBlockHashes']
         require(path, 'need a selected child committing the filled award')
@@ -234,7 +264,7 @@ def observe(args):
         allocation = check_trade(before, after, award)
         funding = funding_output(args, peers, award, tip)
         services = service_outputs(args, peers, award, funding, tip)
-        settlement = settled_payments(peers, tip, services)
+        settlement = None if payments_only else settled_payments(peers, tip, services)
         require(sinks() == selected, 'selected tip moved during capture')
         return dict(allocation=allocation, ports=args.ports, nodeIds=node_ids, selectedTip=tip, carriage=capture, award=award, funding=funding, servicePayments=services, settlement=settlement,
                     marketTransition=dict(block=terminal, child=path[0], beforeCarriage=before_cut, before=before,

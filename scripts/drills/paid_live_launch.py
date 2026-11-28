@@ -154,30 +154,45 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
     relay = submit(Namespace(block=signed, source=source, genesis=expected['genesisHash'],
                              params=expected['consensusParamsId'], ports=ports))
     publish(trial / 'relay.json', relay)
+    close = json.loads((trial / 'close-submitted.json').read_text())['packet']
+    packet = json.loads((trial / 'final-submitted.json').read_text())['packet']
+    fields = Namespace(reader=reader, config=config, profile='fow1-paid-qf1-v1', ports=ports, claim=final['claim'],
+                       attempt=final['attempt'], work=final['work'], model=close['class'], reservation=packet['reservation'])
+    # The second selected child commits the state after a possible one-block fill retry.
+    blocks = iter(range(paid.job['max_blocks']))
+    for index in blocks:
+        paid.check()
+        advance(None)
+        if index == 0:
+            continue
+        try:
+            early = observe(fields, payments_only=True)
+        except AwaitingSettlement:
+            continue
+        require(early['award']['awardBlock'] == relay['awardBlock'], 'payment identifies a different award')
+        publish(trial / 'payment-acceptance.json', early)
+        break
+    else:
+        raise TimeoutError('service payments were not accepted within the block budget')
+
     run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_settlement_observation',
                    awarded_claim=final['claim'])
     # Only request the second original after the paid award has relayed. The
     # producer checks acceptance and release of the earlier claim before signing.
     captures = paid.data_root / 'paid-freeprompt'
     (captures / 'held-requested').touch(exist_ok=True)
-    close = json.loads((trial / 'close-submitted.json').read_text())['packet']
-    packet = json.loads((trial / 'final-submitted.json').read_text())['packet']
-    fields = Namespace(reader=reader, config=config, profile='fow1-paid-qf1-v1', ports=ports, claim=final['claim'],
-                       attempt=final['attempt'], work=final['work'], model=close['class'], reservation=packet['reservation'])
-    # The second selected child commits the state after a possible one-block fill retry.
-    for index in range(paid.job['max_blocks']):
+    for _ in blocks:
         paid.check()
         advance(None)
-        if index == 0:
-            continue
-        try:
-            observed = observe(fields)
-        except AwaitingSettlement:
-            continue
-        require(observed['award']['awardBlock'] == relay['awardBlock'], 'settlement identifies a different award')
-        captures_at_tip = paid_capture_cut(paid, clients, observed['selectedTip'])
+        tip = clients[0].call('getBlockDagInfo')['sink']
+        captures_at_tip = paid_capture_cut(paid, clients, tip)
         if captures_at_tip is None:
             continue
+        try:
+            observed = observe(fields, early=early)
+        except AwaitingSettlement:
+            continue
+        require(observed['selectedTip'] == tip, 'capture and settlement selected tips differ')
         publish(trial / 'freeprompt-originals.json', captures_at_tip)
         publish(trial / 'storage-at-settlement.json', storage_cut(paid, clients, observed['selectedTip']))
         publish(trial / 'settlement.json', observed)
