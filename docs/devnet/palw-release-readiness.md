@@ -138,7 +138,7 @@ Step 4・5の原本保全と回収判定を更新した。`7e87ff0b4` は最初�
 
 Step 3〜5の有償決済観測（`1299dd133`）。受賞直後に3ピアで原資とPanel・BFT支払いの受理を記録し、保持待ち後の停止tipで同じ受賞、選択チェーン、frontier、全支払UTXOを再照合する。Step 4のホスト保存では `6999eea5e` でVMコピーの中断を次の容量予約前に回収する。完全な画像のリンク後に中断した場合は、同一inodeの画像を保持して保存理由のreceiptを完成させる。隔離fixtureを含むPython全503件が10.066秒で終了0。実VMの作成・退役は0件。更新した3本のバイナリでも既存有償genesisのscheduleと、停止3ピアのDAA 2,158・全1,163 UTXO・MuHashが前回結果と一致した。証跡は同runの `updated-originals-stopped-check.json` と `post-award-preservation-suite.log`。
 
-S3のreachabilityはpeer 0で旧世代の11,687ヘッダー（選択外13）、直接親辺11,699、隣接兄弟13組を対象に両方向の計46,798照会対でDAGと選択親ツリーの結果が後続世代と一致した。770.855秒、終了0。再現は同runの `check-s3-derived-indexes.py`、証跡は `s3-reachability-actual.json`。この時点で他の2ピアの完了は未確認。
+S3のreachabilityはpeer 0で旧世代の11,687ヘッダー（選択外13）、直接親辺11,699、隣接兄弟13組を対象に両方向の計46,798照会対でDAGと選択親ツリーの結果が後続世代と一致した。770.855秒、終了0。再現は同runの `check-s3-derived-indexes.py`、証跡は `s3-reachability-actual.json`。peer 1（343.785秒）、peer 2（717.642秒）でも終了0。3台の旧・後続tip、対象件数、全照会結果が一致した。比較したのは保全世代の索引であり、索引の独立再構築と世代退役は未実施。
 
 Step 4のPruned実媒体試験を新しい物理回収判定で再実行した。`registered_market_pruned_node_catches_up_over_tcp`、7.366秒、試験・測定とも終了0。合算inode割当ピーク4,849,664 B、volume使用増分ピーク4,853,760 B。Pruned資料の専有量と割当量が各1,048,576 B減り、GC区間のvolume実空きも1,048,576 B増えた。IBD区間の使用増分ピーク716,800 B、compaction区間16,384 B。比較時のDAA 12でUTXO 35行、次のDAA 13で36行。再現は `RUST_MIN_STACK=67108864 python3 scripts/drills/measure_pruned_market_fixture.py target/debug/deps/kaspa_consensus-44da767ddc291312 target --fixture market --growth-bytes 268435456 --timeout-seconds 90 --require-physical-reclaim --output NEW.json`。証跡は同runの `market-retested-current.json`。各1 MiBの計測用ファイルを持つ短時間fixtureであり、実有償FPC1の48時間後の物理回収は未計測。
 
