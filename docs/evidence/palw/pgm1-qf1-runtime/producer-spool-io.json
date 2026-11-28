@@ -1,0 +1,135 @@
+{
+  "reference": "three-decisions.json",
+  "test": "compare_first_and_warm_qf1_jobs",
+  "test_binary_sha256": "d0d26bf6dc2bbfcf6d803051708b626b34f7874e4dfc41ee3b2fcbc32d29b606",
+  "config": "schema = 1\nbackend = \"metal-gqa\"\nhost_budget_mib = 3072\ndevice_budget_mib = 64\nweight_budget_mib = 256\nprojection_cache_mib = 64\nprefill_chunk_positions = 8\nkv_ssd_spill = true\nkv_host_budget_mib = 16\nkv_disk_budget_mib = 128\n",
+  "scope": "File read time can include cached reads. Other QF1 trials running on this host.",
+  "runs": [
+    {
+      "artifact_open_us": 52219077,
+      "backend": "metal-gqa",
+      "body_replay_us": 110047,
+      "body_spool_read": {
+        "bytes": 12492197,
+        "checksum_update_us": 12671,
+        "file_read_us": 1063,
+        "reads": 191
+      },
+      "decode_after_first_us": 7038673,
+      "decode_tokens_after_first": 2,
+      "device_budget_bytes": 67108864,
+      "device_peak_reserved_bytes": 4194304,
+      "device_to_host_copy_bytes": 48476784,
+      "duty": "producer",
+      "execution_io": {
+        "read_bytes": 0,
+        "write_bytes": 23621632
+      },
+      "execution_us": 14458547,
+      "generation_limit": 3,
+      "gpu_kernels": 7215,
+      "host_budget_bytes": 3221225472,
+      "host_peak_reserved_bytes": 1832443203,
+      "host_to_device_copy_bytes": 29660708264,
+      "input_tokens": 2,
+      "metal_environment": {
+        "device_name": "Apple M1 Max",
+        "os_build": "25G241",
+        "registry_id": "4294970197",
+        "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+        "simd_gemv": true,
+        "unified_memory": true
+      },
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "pass": "first",
+      "prefill_positions": 1,
+      "prefill_us": 3504845,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 191660944,
+        "physical_footprint_bytes": 185729912,
+        "resident_bytes": 208257024,
+        "storage_read_bytes": 724992,
+        "storage_write_bytes": 23621632,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": 94120,
+      "retained_files_allocated_bytes": 23031808,
+      "seal_us": 38599,
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e",
+      "ttft_us": 7175565,
+      "weight_budget_bytes": 268435456,
+      "workload": "three-decisions"
+    },
+    {
+      "artifact_open_us": 52219077,
+      "backend": "metal-gqa",
+      "body_replay_us": 186000,
+      "body_spool_read": {
+        "bytes": 12492197,
+        "checksum_update_us": 12673,
+        "file_read_us": 1449,
+        "reads": 191
+      },
+      "decode_after_first_us": 7024777,
+      "decode_tokens_after_first": 2,
+      "device_budget_bytes": 67108864,
+      "device_peak_reserved_bytes": 4194304,
+      "device_to_host_copy_bytes": 48473088,
+      "duty": "producer",
+      "execution_io": {
+        "read_bytes": 10633216,
+        "write_bytes": 19640320
+      },
+      "execution_us": 14130008,
+      "generation_limit": 3,
+      "gpu_kernels": 7215,
+      "host_budget_bytes": 3221225472,
+      "host_peak_reserved_bytes": 1832443203,
+      "host_to_device_copy_bytes": 29660700672,
+      "input_tokens": 2,
+      "metal_environment": {
+        "device_name": "Apple M1 Max",
+        "os_build": "25G241",
+        "registry_id": "4294970197",
+        "shader_source_sha256": "5b87b02b7a76d0435bbcd9232cae8cc0cb968c55c36e61d47f9dad9ac9c1afa3",
+        "simd_gemv": true,
+        "unified_memory": true
+      },
+      "mining_eligible": false,
+      "open_io": {
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "pass": "warm",
+      "prefill_positions": 1,
+      "prefill_us": 3222240,
+      "process_memory": {
+        "lifetime_peak_physical_footprint_bytes": 196952976,
+        "physical_footprint_bytes": 188187512,
+        "resident_bytes": 211107840,
+        "storage_read_bytes": 11358208,
+        "storage_write_bytes": 43261952,
+        "system_memory_pressure_level": 1
+      },
+      "publish_us": 88445,
+      "retained_files_allocated_bytes": 23031808,
+      "seal_us": 39612,
+      "target": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+      "thermal_after": "nominal",
+      "thermal_before": "nominal",
+      "threads": 3,
+      "ticket": "de34620182f8a90f0c1e70de6dfff178e378666c6e7ae5e8c18322fe6193518e",
+      "ttft_us": 6789629,
+      "weight_budget_bytes": 268435456,
+      "workload": "three-decisions"
+    }
+  ]
+}

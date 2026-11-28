@@ -18,7 +18,7 @@ use kaspa_consensus_core::{
 use misaka_palw_tir::{DType, TirError, TirErrorKind, TirResult};
 use spool::{BodySpool, SpoolPlan};
 
-pub use spool::TraceSpoolUsage;
+pub use spool::{SpoolReadTimings, TraceSpoolUsage};
 
 // Framing, position, stage, layer, node, lane offset, lane count and dtype.
 const TILE_HEADER_BYTES: usize = 23;
@@ -28,6 +28,8 @@ const TILE_HEADER_BYTES: usize = 23;
 pub struct TraceTimings {
     /// Re-read the producer spool and feed its records to the final tree.
     pub body_replay: Option<std::time::Duration>,
+    /// File input and checksum updates included in body_replay for a file-backed spool.
+    pub spool_read: Option<SpoolReadTimings>,
     /// Finish the trace tree and derive the ticket from all four roots.
     pub merkle_seal: std::time::Duration,
     /// Flush and publish the retained generation.
@@ -270,6 +272,7 @@ pub(super) struct Trace {
     buffered: Option<BodySpool>,
     spool_usage: Option<TraceSpoolUsage>,
     body_replay_time: Option<std::time::Duration>,
+    spool_read: Option<SpoolReadTimings>,
     stop_record: Vec<u8>,
     final_chunk_record: Vec<u8>,
     next: u64,
@@ -378,6 +381,7 @@ impl Trace {
             buffered: None,
             spool_usage: None,
             body_replay_time: None,
+            spool_read: None,
             stop_record: Vec::new(),
             final_chunk_record: Vec::new(),
             next: 0,
@@ -459,7 +463,7 @@ impl Trace {
         progress.state.body_index = Some(index);
         progress.record(super::RunPhase::TraceRecords);
         let start = std::time::Instant::now();
-        records.replay(self.next, |record| {
+        self.spool_read = records.replay(self.next, |record| {
             if index.records_indexed % 1024 == 0 {
                 self.control.check()?;
             }
@@ -638,7 +642,7 @@ impl Trace {
             TraceOpening { index: self.layout.count - 1, record: self.record, siblings: end_path },
         ];
         Ok(LocalTrace {
-            timings: TraceTimings { body_replay: self.body_replay_time, merkle_seal, publish },
+            timings: TraceTimings { body_replay: self.body_replay_time, spool_read: self.spool_read, merkle_seal, publish },
             retained_generation,
             retained_files,
             kv_spill: answer.kv_spill,

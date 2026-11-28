@@ -43,6 +43,39 @@ pub struct TraceSpoolUsage {
     pub allocated_file_bytes: Option<u64>,
 }
 
+/// Successful data reads from the producer's spool file. The OS can serve them from cache.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SpoolReadTimings {
+    pub bytes: u64,
+    pub reads: u64,
+    pub file_read: std::time::Duration,
+    pub checksum: std::time::Duration,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct CheckedReader {
+    file: std::io::Take<File>,
+    digest: blake2b_simd::State,
+    timings: SpoolReadTimings,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Read for CheckedReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let start = std::time::Instant::now();
+        let n = self.file.read(buf)?;
+        if n > 0 {
+            self.timings.file_read += start.elapsed();
+            let hash_start = std::time::Instant::now();
+            self.digest.update(&buf[..n]);
+            self.timings.checksum += hash_start.elapsed();
+            self.timings.bytes += n as u64;
+            self.timings.reads += 1;
+        }
+        Ok(n)
+    }
+}
+
 enum Storage {
     Memory(Vec<u8>),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -146,23 +179,23 @@ impl BodySpool {
         Ok(())
     }
 
-    pub(super) fn replay(self, count: u64, push: impl FnMut(&[u8]) -> Result<(), &'static str>) -> Result<(), String> {
+    pub(super) fn replay(self, count: u64, push: impl FnMut(&[u8]) -> Result<(), &'static str>) -> Result<Option<SpoolReadTimings>, String> {
         match self.storage {
-            Storage::Memory(bytes) => replay(bytes.as_slice(), count, push),
+            Storage::Memory(bytes) => replay(bytes.as_slice(), count, push).map(|()| None),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Storage::File(writer, expected) => {
                 let mut file = writer.into_inner().map_err(|e| format!("QF1 flush trace spool: {e}"))?;
                 file.rewind().map_err(|e| format!("QF1 rewind trace spool: {e}"))?;
-                let mut digest = blake2b_simd::State::new();
-                let mut push = push;
-                replay(BufReader::with_capacity(IO_BYTES, file.take(self.used as u64)), count, |record| {
-                    digest.update(record);
-                    push(record)
-                })?;
-                if digest.finalize() != expected.finalize() {
+                let mut reader = CheckedReader {
+                    file: file.take(self.used as u64),
+                    digest: blake2b_simd::State::new(),
+                    timings: SpoolReadTimings::default(),
+                };
+                replay(BufReader::with_capacity(IO_BYTES, &mut reader), count, push)?;
+                if reader.digest.finalize() != expected.finalize() {
                     return Err("QF1 body spool checksum mismatch".into());
                 }
-                Ok(())
+                Ok(Some(reader.timings))
             }
         }
     }
@@ -203,7 +236,7 @@ mod tests {
             }
             assert!(spool.push(&record).is_err());
             let mut index = 0u64;
-            spool
+            let timings = spool
                 .replay(count, |bytes| {
                     record[5..13].copy_from_slice(&index.to_le_bytes());
                     assert_eq!(bytes, record);
@@ -212,6 +245,11 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(index, count);
+            assert_eq!(timings.is_some(), plan.on_disk());
+            if let Some(io) = timings {
+                assert_eq!(io.bytes, count * MAX_RECORD as u64);
+                assert!(io.reads > 0 && io.reads < count);
+            }
         }
     }
 

@@ -99,6 +99,7 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
             "prefill_positions":timing.prefill_positions, "prefill_us":timing.prefill.as_micros(),
             "decode_tokens_after_first":answer.tokens.len()-1, "decode_after_first_us":timing.decode_after_first.map(|d|d.as_micros()),
             "seal_us":trace.timings.merkle_seal.as_micros(), "publish_us":trace.timings.publish.map(|d|d.as_micros()),
+            "body_spool_read":trace.timings.spool_read.map(spool_read_io),
             "body_replay_us":trace.timings.body_replay.map(|d|d.as_micros()), "execution_io":storage_delta(io, process_storage_io()),
             "gpu_kernels":answer.gpu_kernels, "host_peak_reserved_bytes":pool.usage().peak_reserved_bytes,
             "device_peak_reserved_bytes":after.peak_reserved_bytes, "host_to_device_copy_bytes":after.host_to_shared_copy_bytes-device.host_to_shared_copy_bytes,

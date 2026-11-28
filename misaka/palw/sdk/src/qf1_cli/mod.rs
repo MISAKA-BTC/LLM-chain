@@ -697,6 +697,10 @@ fn projection_transfers(provider: &misaka_palw_tir_exec::projection_process::Pro
     })
 }
 
+fn spool_read_io(io: misaka_palw_tir_exec::node::qf1::SpoolReadTimings) -> serde_json::Value {
+    json!({"bytes": io.bytes, "reads": io.reads, "file_read_us": io.file_read.as_micros(), "checksum_update_us": io.checksum.as_micros()})
+}
+
 fn kv_io(usage: misaka_palw_tir_exec::node::qf1::KvSpillUsage) -> serde_json::Value {
     json!({
         "read_bytes": usage.read_bytes, "written_bytes": usage.written_bytes, "verified_rows": usage.verified_rows,
@@ -995,6 +999,7 @@ fn replay(
         let spool = run.spool.as_ref();
         let mut trace_result = json!({
             "body_replay_us":run.timings.body_replay.map(|d|d.as_micros()),
+            "body_spool_read":run.timings.spool_read.map(spool_read_io),
             "merkle_seal_us":run.timings.merkle_seal.as_micros(),
             "publish_us":run.timings.publish.map(|d|d.as_micros()),
             "retained_generation": run.retained_generation,

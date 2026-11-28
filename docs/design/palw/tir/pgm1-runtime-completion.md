@@ -799,6 +799,8 @@ Panel は担当 claim の割当元から得た値を `--attempt HEX --ticket HEX
 
 低 RAM 構成（host 2 GiB、重み 64 MiB、Metal heap 1 MiB）では、生成側・Panel、CPU・Metal、初回・再使用の全 8 実行が同じ参照値に一致した。2 入力・3 生成の短い測定で、生成側の初回は CPU 67.53 秒、Metal 18.61 秒、重み再使用時は CPU 57.75 秒、Metal 19.29 秒。Panel の重み再使用時は CPU 76.84 秒、Metal 17.21 秒。別試験が同じ実機で動作しており、GPU 自動選択を有効にするための単独性能試験は別扱いとする。[実行別の計測値](../../../evidence/palw/pgm1-qf1-runtime/first-warm-streamed.json)
 
+Original 生成側は、停止後にファイルから TRACE を読み戻す際、最大 64 KiB の読込単位でチェックサムを更新する。実 QF1 8B の 2 入力・3 判断では、初回と重み再利用時の両方で 12,492,197 B を 191 回に分けて読み、全四 Root と Ticket が CPU 参照値と一致した。初回の本文再処理 110.05 ms のうちファイル読込は 1.06 ms、チェックサム更新は 12.67 ms。ファイル読込時間には OS キャッシュからの取得も含む。[設定と両実行の計測](../../../evidence/palw/pgm1-qf1-runtime/producer-spool-io.json)
+
 組み込みの Miner・Panel は、起動時に固定モデルを一度 bind し、割当ごとに `model.for_job(control)` を呼べる。実行計画・重み・容量プールを共有し、期限・キャンセル・進捗通知は各ジョブに設定する。小規模 fixture で期限切れ、Original 保存直前のキャンセル、別入力・別試行の生成を同じモデル上で順に実行した。キャンセル時の未公開資料は回収され、次の生成の四 Root・Ticket は新たに bind した検証側の値と一致した。外部 worker をジョブごとに起動する構成では、モデルの読込時間が各プロセスにかかる。
 
 33 入力・2 判断の実 QF1 8B では、重み 256 MiB、Metal 64 MiB、host 3 GiB の設定で同じ Panel が 2 回全面再実行した。初回の artifact 読込は 49.84 秒、読込後の再実行は初回 81.16 秒、重み再使用時 81.09 秒だった。両方で全 594,728 TRACE の Root を含む四 Root と Ticket が参照値に一致した。同時負荷があるため、この 2 回から速度向上や期限適合は判断しない。[実行条件と実測値](../../../evidence/palw/pgm1-qf1-runtime/33-token-warm-panel.json)

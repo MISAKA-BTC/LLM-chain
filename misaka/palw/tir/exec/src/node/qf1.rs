@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use trace::Trace;
 pub use trace::{
-    LocalTrace, RetainedOriginal, RetainedOriginalCapacity, RetainedTrace, TraceOpening, TraceRequest, TraceSpoolUsage, TraceTimings,
+    LocalTrace, RetainedOriginal, RetainedOriginalCapacity, RetainedTrace, TraceOpening, TraceRequest, SpoolReadTimings, TraceSpoolUsage, TraceTimings,
     DEFAULT_BODY_SPOOL_BYTES, VerifierCapacity, retained_original_capacity_with_retry, verifier_capacity, verifier_execution_quote_with_retry,
     body_spool_bytes, input_root, recover_retained_generations, retained_original_capacity, retained_trace_file_bytes, retained_value_bytes, verifier_execution_quote,
 };
