@@ -20,6 +20,10 @@ Dense・MoE の現行 worker は Hex64Work の descriptor・Ticket・Readout を
 
 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` は556件、9.947秒、終了0。GC の個別回帰4件も終了0。実走前の検証結果であり、新しい台帳の合格数は **0/5**。修正前のビルドは共通コンパイル終了後に停止（最低空き28,750,299,136 B、最大増加350,441,472 B、Cargo 終了 -15）。そのバイナリによる台帳作成は0件。
 
+### 11月28日　有償 QF1 の公開資料要求
+
+`86adde0dd` で、生成側が署名済み Original ID の下に LastChunk・End の開示を保持し、別々の依頼者が同じ元期限内に要求する経路を接続した。2件の選択済み応答から開示を再構成し、モデルを持たない Court の `judge_end` で、元の owner 署名・attempt・四 Root と照合する。各要求・回答の手数料出力は事前に分離する。`b4597a6e4` は開示を1件取得した後の再開を扱う Python 側の変更。有償経路の Python 回帰90件が終了0。受賞・決済・復元の認定には同じ仕事の台帳証跡が必要で、結果は実走待ち。
+
 ### 採用する証跡と実行範囲
 
 11月28日の追加確認により、BMR1の恒久廃止・実burnは同じ新規有償台帳で確認する。通常運転で有罪裁定が生じない場合、個別Courtの49/51回収は独立した通常会計fixtureで照合する。旧Gate Cと旧MOE2も独立互換fixtureで扱う。有償受付、G14の独立再実行、受賞、MOE3決済、Pruned復元・複数GC周期には新しい台帳の実測が必要。
