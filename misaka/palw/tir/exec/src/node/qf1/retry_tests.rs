@@ -234,5 +234,48 @@ fn verify_private_8b_retry(shared: bool) {
             "kv_read_bytes":kv.read_bytes,"kv_written_bytes":kv.written_bytes,"kv_verified_rows":kv.verified_rows
         })
     );
+    if !shared {
+        // Bind a separate Panel run to the externally recorded Ticket and count.
+        let recorded = source["ticket_hex"].as_str().unwrap().parse::<kaspa_consensus_core::Hash>().unwrap().as_bytes();
+        let count = source["tree_counts"][3].as_u64().unwrap();
+        let events = std::sync::Mutex::new(Vec::new());
+        let panel = LocalInstance::bind(&artifact, manifest, norm, &scales).unwrap()
+            .with_kv_spill(12800, 294912).unwrap()
+            .with_progress_observer(|p, reason| events.lock().unwrap().push((*p, reason.map(str::to_owned))));
+        for mismatch in [false, true] {
+            let mut expected = OriginalExpectation { ticket: recorded, trace_count: Some(count) };
+            if mismatch { expected.ticket[0] ^= 1; }
+            events.lock().unwrap().clear();
+            command_fault::AFTER.set(Some(4000));
+            let replay = panel.replay_trace_with_original(&[151644, 8948], 1, 32000000, job, [0; 32],
+                TraceRequest { context_digest: context, answer_len: 1, open: Some(1) }, Some(expected));
+            let events = events.lock().unwrap();
+            let phases: Vec<_> = events.iter().filter(|(p, reason)| {
+                reason.is_none() && matches!(p.phase, RunPhase::RetryCpu | RunPhase::CompareOriginal | RunPhase::ResultReady)
+            }).map(|(p, _)| (p.phase, p.position_committed, p.output_tokens_committed)).collect();
+            let (last, reason) = events.last().unwrap();
+            assert!(last.root_sealed && !last.material_durable && last.host_reserved_bytes == 0);
+            assert!(events.iter().all(|(p, _)| p.trace_spool.is_none()));
+            let mut wanted = vec![(RunPhase::RetryCpu, 1, 0), (RunPhase::CompareOriginal, 2, 1)];
+            if mismatch {
+                let error = replay.err().unwrap();
+                assert_eq!(error, "complete replay differs from external Original ticket");
+                assert_eq!(last.phase, RunPhase::CompareOriginal);
+                assert_eq!(reason.as_deref(), Some(error.as_str()));
+            } else {
+                assert!(reason.is_none());
+                let replay = replay.unwrap();
+                assert_eq!(replay.roots, run.roots);
+                assert_eq!(replay.ticket, recorded);
+                assert_eq!(replay.answer.z, run.answer.z);
+                assert_eq!(replay.answer.tokens, run.answer.tokens);
+                assert_eq!(replay.end_openings[1].record, run.end_openings[1].record);
+                assert!(replay.spool.is_none() && replay.retained_generation.is_none());
+                wanted.push((RunPhase::ResultReady, 2, 1));
+            }
+            assert_eq!(phases, wanted);
+            println!("Panel recovery: checked {count} TRACE leaves after CPU retry at position 1; external Ticket matched={}", !mismatch);
+        }
+    }
     set_metal_backend(false).unwrap();
 }

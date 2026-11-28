@@ -41,5 +41,17 @@
       "062bf73fa730097a670d9de009ce9835c16ddad80030cf23dafa00ae89d3e1281778510e394268d4b1fba449229b5b45e177c0198ed81c4b1227caaeffbfa08c"
     ],
     "ticket_hex": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed"
+  },
+  "panel_replay_after_command_failure": {
+    "expected_trace_count": 37206,
+    "cpu_retry_position": 1,
+    "expected_ticket_hex": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+    "changed_ticket_bit": 0,
+    "matching_final_phase": "result_ready",
+    "mismatch_final_phase": "compare_original",
+    "mismatch_error": "complete replay differs from external Original ticket",
+    "producer_spool_present": false,
+    "retained_generation_present": false,
+    "test": "node::qf1::retry_tests::private_8b_recovers_matching_external_ticket"
   }
 }
