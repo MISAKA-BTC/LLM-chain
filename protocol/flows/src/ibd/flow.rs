@@ -423,7 +423,7 @@ impl IbdFlow {
                             continue;
                         }
                         self.prepared_utxo_import_v1 = None;
-                        if matches!(e, ProtocolError::UnexpectedMessage(..) | ProtocolError::IbdChainLocatorTimeout(_)) {
+                        if matches!(e, ProtocolError::UnexpectedMessage(..) | ProtocolError::IbdChainLocatorTimeout(_) | ProtocolError::Timeout(_)) {
                             // Close this connection before retrying on a clean route.
                             // An incomplete adopted import must stay held and retryable.
                             self.ctx.finish_ibd_after_local_resource_failure();
