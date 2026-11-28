@@ -96,6 +96,8 @@ Step 4の後発読取試験を通常の配信形式に合わせた（`4f52b59a4`
 
 Step 4の資料配信で、元資料の回収後に非公開回答だけが残る場合も、返信する資料に対して要求者のclaim閲覧資格を適用するよう変更した（`f7d91a26e`）。保存回答の境界を確認するRust回帰2件を追加。差分検査は終了0。新規Rustコードの実行結果は次の一括検証で記録する。
 
+有償devnetのvirtual DAA 2,000で、3ピアの実DBディレクトリを読取計測した。走査前後の選択tipと、そのtipでの3台のpruning診断が一致。合計254ファイル、論理485,990,480 B、割当489,144,320 B（うちconsensus SST 318,021,632 B、保持資料・Panelディレクトリ160,378,880 B、WAL 8,757,248 B）、計測後のホスト空き23,487,918,080 B。DB外のモデル・ビルド成果物・コントローラログはこの合計の対象外。全台でsafe frontierはDAA 0、停止理由は `frontierNotCovered`、待ち条件は `frontierBehind`・`insufficientDepth`・`insufficientWork`。この一点の占有量から期限切れ資料の量や回収速度は算出できない。再現は同runの `PYTHONPATH=scripts/drills python3 "$N/sample-live-paid-storage.py"`（`N`は `reopen.iEGYz86g` の絶対パス）。RPCとファイル内訳は `epoch-2000-three-peer-storage-frontier.json`、終了0。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
