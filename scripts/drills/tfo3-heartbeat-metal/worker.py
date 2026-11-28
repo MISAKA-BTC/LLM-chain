@@ -67,12 +67,13 @@ def drive(gpu, args):
             work_log2 = work.get("workLog2", 24) if args.dir else args.work_log2
             if work_log2 not in (12, 24):
                 raise ValueError("unsupported private heartbeat difficulty")
+            batch = min(args.batch, 4 * (1 << work_log2)) if work_log2 == 12 else args.batch
             raw, first, final = inputs(work)
             job, solved, start = key, False, 0
         if args.dir and solved:
             time.sleep(.01)
             continue
-        count = min(args.batch, args.hash_limit - done)
+        count = min(batch, args.hash_limit - done)
         gpu.stdin.write(struct.pack('<QII', start, count, work_log2) + raw)
         gpu.stdin.flush()
         response = gpu.stdout.read(68)
