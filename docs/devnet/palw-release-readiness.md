@@ -16,6 +16,10 @@ Step 4 の実装を `afa796a0d`、`63b2cc434` で接続した。2台の Pruned D
 
 短窓 genesis の実装は `38f29a205`。実行前に固定する EXEC の close/release/期限は 65/1600/2560、PANEL は 2000/3550/4800。通常の起動検査が照合する DNS 証拠の保持幅を 1,082 blue score とした（`e03d09d36`）。実証記録の保存先は `~/.local/share/misaka-devnet-maintenance/paid-fast-75h8_wag`。実走用の増加枠は volume 全体で 3 GiB、実空き下限は 12 GiB。旧 VM・S3 の削除は0件。この時点の実走合格は **0/5**。
 
+`38f29a205` の3本一括ビルドは17分28秒、終了0。volume 最低空き14,615,896,064 B、最大減少2,045,034,496 B。再現は `bash "$F/build-fast.sh"`（`F` は上記実証記録の保存先）。`target/debug/examples/tb1-ready-fixture --describe-paid-plan fow1-paid-qf1-fast-v1 --quorum` は終了1。Final の記録が 1,000 DAA の報酬集計 epoch 内に退役する設定を、起動前の通常検査が拒否した。新規台帳作成0件。3本の SHA-256 と失敗ログは `$F/refused-share-growth/`。この設定のテストバイナリ作成は中断した。ホストの定期回収はビルド中の target を保護し、別の Cargo target の古い中間ファイル16,896件を回収。volume 実空きは14,936,350,720 Bから21,475,745,792 Bに増加した。
+
+修正 `fe47b5710` は claim の退役を 1,001 DAA、Court 窓を 480 DAA、担保引出し待機を 800 DAA とした。短窓は EXEC 65/1850/2560、PANEL 2000/3800/4800 に変更し、新規 job の申立期限を DAA 4100、見積期限を DAA 4800 に事前固定した。修正後のビルド・実走を判定対象にする。最新 Python 全553件は終了0（`$F/check-1.log`）。
+
 ## 11月28日の旧v9作業記録
 
 修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰544件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
