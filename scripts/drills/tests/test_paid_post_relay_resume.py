@@ -103,6 +103,31 @@ class PostRelayRecovery(unittest.TestCase):
     def test_selected_award_recovered_on_three_peers(self):
         self.assertEqual(self.recover(), (digest(4), self.relay))
 
+    def mark_header_only(self, peer, height):
+        block = self.views[peer][digest(height)]
+        block['verboseData']['isHeaderOnly'] = True
+        block['transactions'] = []
+
+    def test_two_pruned_peers_recover_from_selected_headers(self):
+        for peer in (1, 2):
+            for height in (1, 4, 5):  # Final carrier, funding source, award.
+                self.mark_header_only(peer, height)
+        self.assertEqual(self.recover(), (digest(4), self.relay))
+
+    def test_pruned_header_must_preserve_entire_signed_header(self):
+        self.mark_header_only(2, 5)
+        self.views[2][digest(5)]['header']['hashMerkleRoot'] = digest(90)
+        with self.assertRaises(ValueError):
+            self.recover()
+
+    def test_archive_must_have_each_retained_body(self):
+        for height in (1, 4, 5):
+            with self.subTest(height=height):
+                self.views[0] = copy.deepcopy(self.blocks)
+                self.mark_header_only(0, height)
+                with self.assertRaisesRegex(ValueError, 'archival body unavailable'):
+                    self.recover()
+
     def test_one_peer_changed_signed_award(self):
         self.views[2][digest(5)]['transactions'][0]['inputs'][0]['signatureScript'] = 'ff'
         with self.assertRaises(ValueError):
