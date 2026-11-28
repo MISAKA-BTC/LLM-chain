@@ -6525,6 +6525,7 @@ version = "1.1.0"
 dependencies = [
  "blake2b_simd",
  "borsh",
+ "libc",
  "misaka-palw-tir",
  "serde_json",
  "sha2 0.10.8",

@@ -279,5 +279,40 @@
       "timeout_stdout_bytes": 0,
       "retry_native_timeout_ms": 550000
     }
+  },
+  "linked_artifact_loading": {
+    "unix_fifo_rejected_seconds": 2.497,
+    "partial_report_bytes": 0,
+    "linked_parent_and_section_seconds": 70.246,
+    "cpu_reference_equal_fields": [
+      "class",
+      "descriptor",
+      "parent",
+      "adapter_root",
+      "inventory",
+      "input_ids",
+      "output_ids",
+      "logits_sha256",
+      "stop"
+    ],
+    "logits_sha256": [
+      "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+    ],
+    "output_ids": [
+      279
+    ],
+    "metal_answered_calls": 3645,
+    "weight_store": {
+      "budget_bytes": 268435456,
+      "floor_bytes": 17013032,
+      "pinned_bytes": 15359744,
+      "projection_read_bytes": 7568097280,
+      "projection_tile_bytes": 4194304,
+      "whole_reads": 0
+    },
+    "report_sha256": "3ac41c5e9ee93780a27183b087934909453e2fcf767cabf48505b962a03efff7",
+    "input_tokens": 1,
+    "decode_limit": 1,
+    "metal_heap_bytes": 8388608
   }
 }

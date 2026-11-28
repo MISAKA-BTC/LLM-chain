@@ -303,6 +303,24 @@ pub fn file_digest_v1(path: &Path) -> Result<[u8; 64]> {
     Ok(out)
 }
 
+/// Open the random-access backing file for model weights or an adapter section.
+/// A link to a regular file is valid. Inspect the opened descriptor so every
+/// reader checks the same object that it will map or seek.
+pub fn open_artifact_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "artifact requires a regular file"));
+    }
+    Ok(file)
+}
+
 /// An opened container: the checked header and program, and where each tensor is.
 #[derive(Debug)]
 pub struct PalwTirContainerV1 {
@@ -322,7 +340,7 @@ impl PalwTirContainerV1 {
     /// Local tooling may tighten the file/header caps before allocation. The
     /// normal loader retains its format cap; this does not widen either bound.
     pub fn open_bounded(path: &Path, maximum_file_bytes: u64, maximum_header_bytes: u32) -> Result<Self> {
-        Self::read_bounded(path, std::fs::File::open(path)?, maximum_file_bytes, maximum_header_bytes)
+        Self::read_bounded(path, open_artifact_file(path)?, maximum_file_bytes, maximum_header_bytes)
     }
 
     /// Parse an already opened file, so subsequent positional reads can use the same file identity.
@@ -393,7 +411,7 @@ impl PalwTirContainerV1 {
     /// One instance's bytes, read from the file.
     pub fn read_tensor_bytes(&self, param: u16, layer: Option<u16>) -> Result<Vec<u8>> {
         let (off, len) = self.locate(param, layer).ok_or(PalwTirContainerError::NoSuchTensor { param, layer })?;
-        let mut f = std::fs::File::open(&self.path)?;
+        let mut f = open_artifact_file(&self.path)?;
         f.seek(SeekFrom::Start(off))?;
         let mut v = vec![0u8; len as usize];
         f.read_exact(&mut v)?;
@@ -476,6 +494,24 @@ mod tests {
             }
         }
         out
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn artifact_paths_accept_linked_weights_and_reject_nonregular_files() {
+        let directory = std::env::temp_dir().join(format!("palwtir-paths-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let weights = directory.join("weights");
+        let link = directory.join("current");
+        std::fs::write(&weights, b"weights").unwrap();
+        std::os::unix::fs::symlink("weights", &link).unwrap();
+        let mut bytes = Vec::new();
+        open_artifact_file(&link).unwrap().read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"weights");
+        for path in [directory.as_path(), Path::new("/dev/null")] {
+            assert_eq!(open_artifact_file(path).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

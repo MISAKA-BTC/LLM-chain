@@ -217,7 +217,7 @@ const PARALLEL_READ_BYTES: usize = 8 << 20;
 
 impl TirWeightFileV1 {
     pub fn open(path: &Path) -> std::io::Result<Self> {
-        Self::from_file(path, std::fs::File::open(path)?)
+        Self::from_file(path, misaka_palw_tir_artifact::open_artifact_file(path)?)
     }
 
     pub(super) fn from_file(path: &Path, file: std::fs::File) -> std::io::Result<Self> {

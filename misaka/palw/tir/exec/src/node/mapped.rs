@@ -53,7 +53,7 @@ unsafe impl Sync for MappedFile {}
 
 impl MappedFile {
     pub fn open(path: &Path) -> std::io::Result<Self> {
-        let file = File::open(path)?;
+        let file = misaka_palw_tir_artifact::open_artifact_file(path)?;
         let stamp = FileStampV1::of(&file)?;
         let len = isize::try_from(stamp.len).map_err(|_| std::io::Error::other("mapping exceeds slice address range"))? as usize;
         let placement = super::memory::standalone_weight_lease(stamp.len).map_err(std::io::Error::other)?;

@@ -131,7 +131,7 @@ pub struct PalwTirSectionV1 {
 /// bytes decoding — for a reader that learns `p` from it (the provenance's `composite.p`) before it
 /// opens the section at that `p` ([`PalwTirSectionV1::open`] checks the rest).
 pub fn peek_section_header_v1(path: &Path) -> Result<PalwTirContainerHeaderV1> {
-    let mut f = std::fs::File::open(path)?;
+    let mut f = crate::open_artifact_file(path)?;
     let file_len = f.metadata()?.len();
     let mut prefix = [0u8; PREFIX as usize];
     f.read_exact(&mut prefix).map_err(|_| PalwTirContainerError::Magic)?;
@@ -153,7 +153,7 @@ impl PalwTirSectionV1 {
     /// [`section_instances_v1`] with the declared byte lengths, and the offsets aligned, in order and
     /// inside the file.
     pub fn open(path: &Path, p: u32) -> Result<Self> {
-        let mut f = std::fs::File::open(path)?;
+        let mut f = crate::open_artifact_file(path)?;
         let file_len = f.metadata()?.len();
         let mut prefix = [0u8; PREFIX as usize];
         f.read_exact(&mut prefix).map_err(|_| PalwTirContainerError::Magic)?;
@@ -213,7 +213,7 @@ impl PalwTirSectionV1 {
     /// One instance's bytes, read from the file.
     pub fn read_tensor_bytes(&self, param: u16, layer: Option<u16>) -> Result<Vec<u8>> {
         let (off, len) = self.locate(param, layer).ok_or(PalwTirContainerError::NoSuchTensor { param, layer })?;
-        let mut f = std::fs::File::open(&self.path)?;
+        let mut f = crate::open_artifact_file(&self.path)?;
         f.seek(SeekFrom::Start(off))?;
         let mut v = vec![0u8; len as usize];
         f.read_exact(&mut v)?;
