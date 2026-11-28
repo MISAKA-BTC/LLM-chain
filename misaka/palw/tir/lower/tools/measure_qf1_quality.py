@@ -2,6 +2,7 @@
 """Run or audit the six fixed QF1 HEX64 quality cases on the native producer."""
 import argparse
 import hashlib
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -75,6 +76,7 @@ def evaluate(args):
     if args.runtime:
         args.reports.mkdir(parents=True, exist_ok=False)
     rows = []
+    readouts = []
     limit = suite["max_new_tokens"]
     for case in cases:
         for variant in range(1 if args.without_digits else suite["attempts_per_case"]):
@@ -94,6 +96,9 @@ def evaluate(args):
             require(not trace["complete_replay"] and report["gpu_required"] and report["committed_gpu_kernels"] > 0 and
                     report["cpu_retry"] is None, "expected Metal producer report")
             checked = check_report(report, ids, geometry)
+            if args.measure_readout:
+                readouts.append(dict(case=case["id"], variant=variant, attempt=attempt, ticket=checked["ticket_hex"],
+                                     output_ids=report["output_ids"], readout_z=report["readout_z"]))
             answer = tok.decode(report["output_ids"])
             rows.append(dict(case=case["id"], variant=variant, question=case["question"], attempt=attempt,
                              input_ids=ids, output_ids=report["output_ids"], text=answer, stop=report["stop"],
@@ -103,6 +108,15 @@ def evaluate(args):
                              host_peak_reserved_bytes=report["process_host_peak_reserved_bytes"],
                              peak_physical_footprint_bytes=report["process_memory"]["after_execution"]["lifetime_peak_physical_footprint_bytes"],
                              spool_allocated_bytes=trace["spool_allocated_file_bytes_at_reservation"]))
+    if args.measure_readout:
+        pairs = [dict(case=a["case"], variants=[a["variant"], b["variant"]],
+                      equal_answer_ids=a["output_ids"] == b["output_ids"],
+                      equal_readout_z=a["readout_z"] == b["readout_z"])
+                 for a, b in combinations(readouts, 2) if a["case"] == b["case"] and a["attempt"] != b["attempt"]]
+        return dict(scope="Native QF1 Readout digest for distinct framed attempts on the same question.",
+                    suite_sha256=hashlib.sha256(SUITE.read_bytes()).hexdigest(), artifact_root=artifact,
+                    class_id=reference["class_id"], descriptor=reference["descriptor"], tokenizer=tokenizer_id,
+                    cases=readouts, pairs=pairs)
     return dict(scope="Native QF1 producer conformance. Checked Input, Answer, Readout roots, planned Trace count and Ticket. No full independent Trace replay, reference floating-point run, BFT decision or award in this suite.",
                 suite_sha256=hashlib.sha256(SUITE.read_bytes()).hexdigest(), artifact_root=artifact, class_id=reference["class_id"],
                 decoder=reference["descriptor"], tokenizer=tokenizer_id, generation_limit=limit,
@@ -116,7 +130,10 @@ if __name__ == "__main__":
     parser.add_argument("--runtime", type=Path, help="run this palw-qf1-runtime before auditing")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--without-digits", action="store_true", help="diagnostic control with only the 64 attempt digits removed, one run per question")
+    parser.add_argument("--measure-readout", action="store_true", help="compare the verified Readout digest across challenges for each question")
     args = parser.parse_args()
+    if args.measure_readout and args.without_digits:
+        parser.error("challenge comparison requires the framed attempts")
     if bool(args.runtime) != bool(args.model):
         parser.error("supply both --runtime and --model")
     print(json.dumps(evaluate(args), ensure_ascii=False, indent=2))

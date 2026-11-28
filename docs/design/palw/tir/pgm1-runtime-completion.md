@@ -165,6 +165,8 @@ python3 -B misaka/palw/tir/lower/tools/measure_qf1_quality.py "$new_reports" "$t
 python3 -B misaka/palw/tir/lower/tools/measure_qf1_quality.py "$new_reports" "$tokenizer"
 ```
 
+固定スケールの QF1 8B では、同じ質問に異なる 64 桁の challenge を与えた 3 ペア（各 2 試行）について、Readout の正規値 `z` と生成 token 列を比較した。3 ペアとも双方が異なった。各 `z` を元の Readout Root と Ticket に照合し、同じ質問の他方の `z` へ差し替えた試験は Readout Root の不一致で拒否された。再検査は `measure_qf1_quality.py "$reports" "$tokenizer" --measure-readout` で実行できる。未知の challenge の予測可能性や省略計算の費用はこの 3 ペアからは決まらない。[試行・Ticket・Readout の対応](../../../evidence/palw/pgm1-common-runtime/core-readout-qf1.json)
+
 QF1 の対照では、各問の第 1 試行と同じ試行値・テンプレート・質問・生成上限を使い、入力列から 64 桁だけを除いた。3 問とも上限の 8 token に達し、受理表現一致は **0/3**。出力を読んでも 3 問に正答していない。したがって今回の誤答は challenge の 64 桁を取り除いても再現する。固定小数点変換、入力テンプレート、元のモデルのどこに原因があるかはこの比較では判定できない。同じ測定コマンドに `--without-digits` を付けると、対照の実行または保存済み報告の監査ができる。[対照 3 問の全入力・回答・Ticket](../../../evidence/palw/pgm1-common-runtime/quality-qf1-control.json)
 
 同じ QF1 artifact の量子化済み重みと行スケールを読み、Hugging Face の Qwen3 を FP32 で実行した。質問・token ID・停止規則・生成上限は native と共通。首都・加算は全試行で正答し、事前の受理表現との一致は 64 桁あり **4/6**、なし **2/3**。反対語は答えを言い切る前に 8 token に達した。同じ FP32 計算で各ブロック末尾の残差だけを QF1 の対称範囲（±32767/32768）に収めると、一致は **0/6・0/3** に落ちた。9 入力の prefill では、第 1 層の出力 3,354,624 成分中 9,981、最終層では同数中 3,147,538 がこの範囲を超えた。この範囲制限だけで当該 3 問の劣化は再現する。固定小数点版の他の演算や元の BF16 checkpoint との差は、この実験では個別に測っていない。[全回答・層別の範囲超過数](../../../evidence/palw/pgm1-common-runtime/quality-qf1-fp32-residual.json)
