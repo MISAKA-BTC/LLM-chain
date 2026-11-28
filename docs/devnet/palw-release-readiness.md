@@ -24,6 +24,10 @@ Step 1の停止後再開を計測。11月28日12:13 JST、`reopen.n597l7bd/peer0
 
 Step 1のDB終了処理。旧バイナリの同一台帳3ピアにSIGINTを送り、12:17 JSTに正常終了待ちへ移行した。各ノードのログでネットワーク停止後65秒を越えても内部処理が継続。従来のドリルは後片付けで5秒後に強制終了していた。有償profileで終了要求を全ピアに送り、最大240秒の共通猶予と各子プロセスの終了コード・強制終了有無を記録する処理を追加した。容量監視はこの間も有効。子プロセスを使った回帰を含むPython全468件が終了0。一括ビルドは実走のvolumeロック解放を待つ。
 
+11月28日12:25 JST、更新したprivate node、TB1 fixture、停止DB readerの3本をRust 1.93.0で一括リンクした。ソースHEAD `3c2b4ddaf`、既存の作業ツリー差分込み。再現は `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2 python3 scripts/drills/palw_devnet_volume.py --destination target --min-free-bytes 12884901888 --peak-growth-bytes 6442450944 --monitor -- cargo +1.93.0 build --locked --offline -p kaspad --features private-integration-clock --bin misaka-rfc12-private-node --example tb1-ready-fixture --example tfo3-consumed-receipt`。3分07秒、終了0、開始22,394,908,672 B、最低21,517,656,064 B、最大減少877,252,608 B。依存ライブラリ警告7件。ノードのhelp、planのgenesis・予定表の一致、新readerでの停止DB比較は終了0。3台ともDAA 1,698、UTXO 923行・MuHashが以前の停止時と完全一致。実行中に観測した1,699は停止DBで確認できなかった。保全した8つのholder署名曝露journalもバイト列のSHA-256が以前と一致。旧コントローラは終了1、容量超過はfalseで、SIGINT 240秒後にもノードが稼働していたため正常終了の実証には使わない。再現ログ、3本の完全SHA-256、ビルド時の差分一覧は `reopen.n597l7bd/{batch-build.log,batch-binaries.sha256,batch-build-status.txt,build-source-changes.patch,build-untracked-rust.sha256}`。
+
+決済履歴の短時間Rust試験。既存手順の64 MiBスレッドスタック設定を省いた初回はstack overflow、Cargo終了101。リンク済みの同じlibtestに `RUST_MIN_STACK=67108864 target/debug/deps/kaspa_consensus-44da767ddc291312 rule_e_cold_rows_match_the_warm_snapshot_and_require_each_stored_post_state_root --test-threads=1` を使用。1件成功、0.47秒、終了0。履歴のキャッシュ有無で同じ決済snapshotを得られ、保存root破損時は安全・確定ヘッドが撤回された。ログ `cold-row-stack64.log`。修正版による3台の実走は同じ保存DBを `reopen.pss6lkkq` で再開した。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
