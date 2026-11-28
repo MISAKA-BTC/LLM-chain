@@ -4,6 +4,12 @@
 
 公開判定の対象は、RFC-0020 §4 に従って起動前に成熟窓を固定する、新規の隔離有償devnet。既存v9はDAA 2,158で保全し、DAA 300,048までの運転を打ち切った。受賞、3ピア伝播、報酬決済、一回消費、Pruned同期・再起動・reorg、複数GC周期を新genesisの同じ仕事で照合する。旧独立Gate Cと旧MOE2は独立した短時間互換fixtureに限定する。後段の旧v9に対する11分類混載・45日運転の記述は改訂前の経過である。短窓での成績と公開profileによる最終計測は別に記録する。新genesisでのStep合格数は開始時点で0/5。
 
+### 11月28日　PGM1 共通ランタイムの受け入れ
+
+`35cca6198` は受け側 `ce486548a` とランタイム `818d49345` のマージ。取り込み範囲は PALW ランタイム、QF1 のストリーミング用補助 API、依存関係、[引き継ぎ書](../design/palw/tir/pgm1-runtime-handoff.md)と計測資料。QF1 の 8,192 入力の独立照合は元ブランチの成績。統合時に計測資料の JSON 206 件を解釈し、ZIP 22 件の CRC を確認した。受け側の macOS arm64 依存解決は `cargo metadata --offline --locked --format-version 1 --filter-platform aarch64-apple-darwin` で終了0。
+
+Dense・MoE の現行 worker は Hex64Work の descriptor・Ticket・Readout を使う。QF1 の有償 Original は異なる Ticket 計算と Readout の葉数を要求する。受け側で求める実証は、割当元とモデル・target を固定した独立再実行、対応する Court 検査、同じ有償台帳での G14 選出・受賞・決済。前二者のローカル実測と後者の合意上の成績を個別に記録する。新 genesis の合格は **0/5**。
+
 ### 採用する証跡と実行範囲
 
 11月28日の追加確認により、BMR1の恒久廃止・実burnは同じ新規有償台帳で確認する。通常運転で有罪裁定が生じない場合、個別Courtの49/51回収は独立した通常会計fixtureで照合する。旧Gate Cと旧MOE2も独立互換fixtureで扱う。有償受付、G14の独立再実行、受賞、MOE3決済、Pruned復元・複数GC周期には新しい台帳の実測が必要。
