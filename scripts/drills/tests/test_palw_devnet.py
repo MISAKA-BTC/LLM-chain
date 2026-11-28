@@ -279,6 +279,34 @@ class DevnetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'already in use'):
                 checkpoint(source, target, 'second', 3, 13, 0)
 
+    def test_vm_checkpoint_reclaims_partial_copy_and_completes_linked_receipt(self):
+        import os
+        from unittest.mock import patch
+        from palw_devnet_vm_checkpoint import checkpoint, recover_staging
+        with tempfile.TemporaryDirectory() as tmp, patch('palw_devnet_volume.Path.home', return_value=Path(tmp)):
+            store = Path(tmp) / 'generations'
+            store.mkdir()
+            source = Path(tmp) / 'disk'
+            source.write_bytes(b'state')
+            stage = store / '.misaka-vm-checkpoint-v1'
+            completed = store / 'completed.raw'
+            record = dict(image=completed.name, source=str(source), logicalBytes=5, retentionReason='rollback')
+            stage.mkdir()
+            (stage / 'receipt').write_text(json.dumps(record))
+            (stage / 'copy').write_bytes(b'partial')
+            with self.assertRaisesRegex(ValueError, 'insufficient volume reserve'):
+                checkpoint(source, store / 'next.raw', 'next', 2, 100, 2**62)
+            self.assertFalse(stage.exists())
+            self.assertFalse(completed.exists())
+            stage.mkdir()
+            (stage / 'receipt').write_text(json.dumps(record))
+            (stage / 'copy').write_bytes(b'state')
+            os.link(stage / 'copy', completed)
+            recover_staging(store)
+            self.assertEqual(completed.read_bytes(), b'state')
+            self.assertEqual(json.loads(completed.with_suffix('.raw.json').read_text()), record)
+            self.assertFalse(stage.exists())
+
     def test_storage_diagnostic_counts_wal_material_and_cold_generations(self):
         import os
         from unittest.mock import patch
