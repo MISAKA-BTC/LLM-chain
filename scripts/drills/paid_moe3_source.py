@@ -20,6 +20,13 @@ def publish(path, value):
         tmp.flush()
         os.fsync(tmp.fileno())
         os.link(tmp.name, path)
+    # Signing callers can submit after this returns. The new directory entry
+    # must survive a restart as well as the bytes in its inode.
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def capture(args, *, held_budget=None, floor_turn=None):
