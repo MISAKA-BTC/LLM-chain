@@ -144,6 +144,13 @@ pub(super) fn phase(
             .map_err(|_| "registrant signature")?
             .as_ref()
             .to_vec();
+            // Expose the selected chain's exact compatibility refusal before spending either
+            // proposal carrier. The node checks the object again at the actual carrying DAA.
+            let families = state.chain_certified_families(kaspa_consensus_core::palw_state_v2::PalwCertifiedLaneV1::Attempt);
+            kaspa_consensus_core::palw_tir_registration_dispatch_v1::palw_tir_registration_preflight_selected_at_v1(
+                params, bundle, &obj, point.daa_score, &families,
+            )
+            .map_err(|why| format!("paid TIR candidate at selected DAA {}: {why}", point.daa_score))?;
             let authority = state.mad2_admission_authority().ok_or("authority enrollment missing")?;
             let (_, readout): (Vec<u8>, ReadoutMetadata) = borsh::from_slice(&instance.program_disclosure()?)?;
             let proposal = AdmissionProposal {
