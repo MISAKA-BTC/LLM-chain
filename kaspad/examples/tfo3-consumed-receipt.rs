@@ -3,6 +3,8 @@
 mod award_settlement;
 #[path = "tfo3-consumed-receipt/frontier_path.rs"]
 mod frontier_path;
+#[path = "tfo3-consumed-receipt/retained_dag.rs"]
+mod retained_dag;
 #[path = "tfo3-consumed-receipt/storage_window.rs"]
 mod storage_window;
 #[path = "tfo3-consumed-receipt/virtual_utxo_compare.rs"]
@@ -665,6 +667,9 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--cold-compare-retained-dag") {
+        return retained_dag::compare(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "--cold-recover-utxo-ancestor") {
         return award_settlement::award_utxos::recover_ancestor(&args[1..]);
     }
