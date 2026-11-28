@@ -1058,7 +1058,14 @@ pub fn material_is_private(bytes: &[u8]) -> bool {
         == Some(kaspa_consensus_core::palw_freeprompt_v3::PALW_FP_PRIVACY_PANEL_DA)
 }
 
-pub type PalwOpeningAuthorizer = std::sync::Arc<dyn Fn(&PalwOpeningRequestV1<'_>) -> Result<Hash64, PalwServeRefusalV1> + Send + Sync>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PalwServingBondV1 {
+    pub rate_key: Hash64,
+    pub claim_reader: bool,
+}
+
+pub type PalwOpeningAuthorizer =
+    std::sync::Arc<dyn Fn(&PalwOpeningRequestV1<'_>) -> Result<PalwServingBondV1, PalwServeRefusalV1> + Send + Sync>;
 
 /// One solicited interval's admitted payloads — the material lane's per-claim and
 /// per-peer-per-claim counts, keyed per interval.
@@ -1195,6 +1202,14 @@ impl PalwGossipCenter {
     /// requester was never looked at, so naming the requester's bond would be a claim this node
     /// did not check.
     pub async fn authorize_serve(&self, peer: PeerKey, request: &PalwOpeningRequestV1<'_>) -> Result<Hash64, PalwServeRefusalV1> {
+        self.authorize_reader(peer, request).await.map(|bond| bond.rate_key)
+    }
+
+    async fn authorize_reader(
+        &self,
+        peer: PeerKey,
+        request: &PalwOpeningRequestV1<'_>,
+    ) -> Result<PalwServingBondV1, PalwServeRefusalV1> {
         check_opening_request_shape(request)?;
         self.charge_opening_peer_rate(peer)?;
         let authorizer = { self.openings.authorizer.lock().unwrap().clone() };
@@ -1216,7 +1231,7 @@ impl PalwGossipCenter {
         // A panicked or cancelled authorizer is a refusal, not a serve: this node does not know
         // who asked.
         let bond = verified.map_err(|_| PalwServeRefusalV1::NotBonded)??;
-        self.charge_opening_rate(bond)?;
+        self.charge_opening_rate(bond.rate_key)?;
         Ok(bond)
     }
 
@@ -1278,16 +1293,11 @@ impl PalwGossipCenter {
         // of the whole `if` statement, so writing this inline would hold a std mutex across an
         // `.await` — a non-`Send` future at best and a reactor-wide stall at worst.
         let authenticated = { self.openings.authorizer.lock().unwrap().is_some() };
-        if authenticated {
-            self.authorize_serve(peer, request).await?;
-        }
+        let claim_reader = if authenticated { self.authorize_reader(peer, request).await?.claim_reader } else { false };
         let bytes = self.resolve_material_bytes(peer, request.claim).await.ok_or(PalwServeRefusalV1::NotHeld)?;
-        // **A private material is served only past an authorizer that has said this bond is one
-        // of the claim's readers** (ADR-0077 Decision 16). The authorizer is the node's own
-        // (`opening_authorizer` in the panel) and it answers `NotAReader` itself for a bond that
-        // is not; a node with NO authorizer installed cannot have asked, so it serves nothing
-        // private — the same fail-closed reading the unsigned lane has.
-        if !authenticated && material_is_private(&bytes) {
+        // Apply the authenticated readership to the bytes actually selected by the resolver,
+        // including a retained answer when the original capture has already been removed.
+        if !claim_reader && material_is_private(&bytes) {
             return Err(PalwServeRefusalV1::NotAReader);
         }
         Ok(bytes)
@@ -1568,8 +1578,12 @@ mod tests {
     /// A free-prompt material declaring the privacy mode `mode`, with no ids (a `PanelDa`
     /// commitment carries none) — junk to a seat, exactly the bytes the transport must judge.
     fn material_in_mode(mode: u8) -> Vec<u8> {
+        kaspa_consensus_core::palw_freeprompt_v3::palw_fp_material_encode_v1(&job_in_mode(mode), &[])
+    }
+
+    fn job_in_mode(mode: u8) -> kaspa_consensus_core::palw_freeprompt_v3::PalwFreePromptJobV3 {
         use kaspa_consensus_core::palw_freeprompt_v3::{PALW_FP_PROMPT_MODE_USER, PALW_FP_V3_VERSION, PalwFreePromptJobV3};
-        let job = PalwFreePromptJobV3 {
+        PalwFreePromptJobV3 {
             version: PALW_FP_V3_VERSION,
             network_domain: Hash64::from_u64_word(9),
             class_id: Hash64::from_u64_word(7),
@@ -1593,8 +1607,7 @@ mod tests {
             temperature_q: kaspa_consensus_core::palw_decode_select_v2::PALW_DECODE_TEMPERATURE_GREEDY,
             decode: None,
             tail: None,
-        };
-        kaspa_consensus_core::palw_freeprompt_v3::palw_fp_material_encode_v1(&job, &[])
+        }
     }
 
     /// **A `PanelDa` material is never relayed, and reaches only the node that asked for it**
@@ -1676,6 +1689,28 @@ mod tests {
             Err(PalwServeRefusalV1::NotAReader),
             "no authorizer installed: nobody can be a reader"
         );
+    }
+
+    #[tokio::test]
+    async fn retained_answers_follow_claim_readership_after_resolution() {
+        use kaspa_consensus_core::palw_freeprompt_v3::{PALW_FP_PRIVACY_PANEL_DA, PALW_FP_PRIVACY_PUBLIC_DA, palw_fp_answer_encode_v1};
+        let (key, sig) = signed_request();
+        for (mode, reader, allowed) in [(PALW_FP_PRIVACY_PANEL_DA, false, false), (PALW_FP_PRIVACY_PANEL_DA, true, true),
+            (PALW_FP_PRIVACY_PUBLIC_DA, false, true)] {
+            let center = PalwGossipCenter::default();
+            center.set_opening_authorizer(std::sync::Arc::new(move |_| Ok(PalwServingBondV1 { rate_key: h64(7), claim_reader: reader })));
+            let claim = h64(42);
+            let mut job = job_in_mode(mode);
+            let ids = [1, 2, 3];
+            job.prompt_token_ids_hash = kaspa_consensus_core::palw_v2::prompt_token_ids_hash_v2(&ids);
+            let answer = palw_fp_answer_encode_v1(&job, &ids, &[3]);
+            let stored = answer.clone();
+            center.set_material_resolver(std::sync::Arc::new(move |id| (id == claim).then(|| stored.clone())));
+            let request = PalwOpeningRequestV1 { claim, interval_index: None, leaf_index: None, requested_daa: 8,
+                requester_pubkey: &key, signature: &sig };
+            let expected = if allowed { Ok(answer) } else { Err(PalwServeRefusalV1::NotAReader) };
+            assert_eq!(center.resolve_material_for_serve_signed(peer(1), &request).await, expected);
+        }
     }
 
     /// Distinct requesting peers, so the per-peer bounds can be exercised.
@@ -2010,7 +2045,7 @@ mod tests {
             if req.requested_daa == 0 {
                 return Err(PalwServeRefusalV1::Stale);
             }
-            Ok(bond)
+            Ok(PalwServingBondV1 { rate_key: bond, claim_reader: true })
         })
     }
 

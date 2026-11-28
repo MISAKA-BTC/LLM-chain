@@ -8793,8 +8793,8 @@ impl PalwPanelService {
     /// **Is the material this node retains for `claim` a `PanelDa` (mode-2) one?** Read off the
     /// first few kilobytes of the retained file — own retention first, then `foreign/` — because
     /// the job sits at the head of every payload form and a whole-capture read on every serve
-    /// request would be a disk seek a stranger can trigger. `false` when nothing is retained: a
-    /// claim this node holds nothing for is refused by `NotHeld` further down, whatever its mode.
+    /// request would be a disk seek a stranger can trigger. An answer-only holder may return
+    /// false here. The signed material route checks the privacy of its final response separately.
     fn retained_material_is_private_v1(&self, claim: &Hash64) -> bool {
         use std::io::Read;
         let own = crate::palw_producer::palw_retained_material_path(&self.config.retention_dir, claim);
@@ -11791,14 +11791,32 @@ mod fee_lineage_tests {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn retained_answer_reader_rejects_incomplete_unknown_and_oversize_files() {
+    use kaspa_consensus_core::{palw_attempt_v2::palw_attempt_answer_encode_v1, palw_prompt_ids_v1::PalwPromptIdsFormV1};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.answer");
+    let read = || PalwPanelService::read_retained_answer(&path, |_| PalwPromptIdsFormV1::Flat);
+    let valid = palw_attempt_answer_encode_v1(Hash64::from_u64_word(1), &[1], &[2]);
+    std::fs::write(&path, &valid).unwrap();
+    assert_eq!(read(), Some(valid));
+    for malformed in [b"FPA1".as_slice(), b"ATA1", b"unknown"] {
+        std::fs::write(&path, malformed).unwrap();
+        assert_eq!(read(), None);
+    }
+    std::fs::File::create(&path).unwrap().set_len(kaspa_p2p_flows::palw_gossip::PALW_MATERIAL_MAX_BYTES as u64 + 1).unwrap();
+    assert_eq!(read(), None);
+}
+
 /// Authorize an evidence pull against the serving node's current chain view and retained payload privacy.
 pub fn authorize_retained_opening_v1(
     session: &dyn kaspa_consensus_core::api::ConsensusApi,
     network_domain: Hash64,
     request: &kaspa_p2p_flows::palw_gossip::PalwOpeningRequestV1<'_>,
     material_is_private: impl FnOnce() -> bool,
-) -> Result<Hash64, kaspa_p2p_flows::palw_gossip::PalwServeRefusalV1> {
-    use kaspa_p2p_flows::palw_gossip::{OPENING_REQUEST_FRESHNESS_DAA, PalwServeRefusalV1};
+) -> Result<kaspa_p2p_flows::palw_gossip::PalwServingBondV1, kaspa_p2p_flows::palw_gossip::PalwServeRefusalV1> {
+    use kaspa_p2p_flows::palw_gossip::{OPENING_REQUEST_FRESHNESS_DAA, PalwServeRefusalV1, PalwServingBondV1};
     let here = session.get_virtual_daa_score();
     if request.requested_daa.abs_diff(here) > OPENING_REQUEST_FRESHNESS_DAA {
         return Err(PalwServeRefusalV1::Stale);
@@ -11842,12 +11860,18 @@ pub fn authorize_retained_opening_v1(
     // artifact inverts back into the ids, so the readership rule covers both. The mode is
     // read off the retained payload's prefix, never off the request: a requester does not
     // get to say whether the claim it asks about is private.
-    if material_is_private() && !session.palw_claim_readers_v2(request.claim).contains(&bond) {
+    // Whole-material pulls choose an envelope only after this authorization. Keep the claim's
+    // reader decision for the transport to apply to the final bytes. Interval openings carry
+    // no privacy marker of their own, so check their retained original before opening.
+    let retained_private = material_is_private();
+    let claim_reader =
+        (request.interval_index.is_none() || retained_private) && session.palw_claim_readers_v2(request.claim).contains(&bond);
+    if retained_private && !claim_reader {
         return Err(PalwServeRefusalV1::NotAReader);
     }
     // The rate-limit key. A bond is an outpoint; hashing it gives the transport a value it
     // can key a map on without naming a consensus type.
-    Ok(crate::palw_fp_seat::palw_fp_bond_rate_key_v1(&bond.0))
+    Ok(PalwServingBondV1 { rate_key: crate::palw_fp_seat::palw_fp_bond_rate_key_v1(&bond.0), claim_reader })
 }
 
 /// **ADR-0077 Decision 8 (workstream B2): the interval lane's two halves on this node** — the
@@ -12564,6 +12588,32 @@ impl PalwPanelService {
         })
     }
 
+    fn read_retained_answer(
+        path: &std::path::Path,
+        form: impl FnOnce(&[u8]) -> kaspa_consensus_core::palw_prompt_ids_v1::PalwPromptIdsFormV1,
+    ) -> Option<Vec<u8>> {
+        use kaspa_consensus_core::palw_freeprompt_v3::{PALW_FP_PRIVACY_PANEL_DA, PALW_FP_PRIVACY_PUBLIC_DA, palw_fp_answer_decode_v1};
+        use kaspa_p2p_flows::palw_gossip::PALW_MATERIAL_MAX_BYTES;
+        use std::io::Read;
+        let file = std::fs::File::open(path).ok()?;
+        if file.metadata().ok()?.len() > PALW_MATERIAL_MAX_BYTES as u64 {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(PALW_MATERIAL_MAX_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() > PALW_MATERIAL_MAX_BYTES {
+            return None;
+        }
+        let valid = if bytes.starts_with(&kaspa_consensus_core::palw_attempt_v2::PALW_ATTEMPT_ANSWER_V1_MAGIC) {
+            kaspa_consensus_core::palw_attempt_v2::palw_attempt_answer_decode_v1(&bytes).is_some()
+        } else {
+            palw_fp_answer_decode_v1(&bytes, form(&bytes)).is_some_and(|answer| {
+                matches!(answer.material.job.privacy_mode, PALW_FP_PRIVACY_PANEL_DA | PALW_FP_PRIVACY_PUBLIC_DA)
+            })
+        };
+        valid.then_some(bytes)
+    }
+
     /// **What a pull for `claim` is answered with** (ADR-0084 Decision 2).
     ///
     /// The retained material — this node's own capture or a foreign one it proved — when it is
@@ -12577,6 +12627,7 @@ impl PalwPanelService {
     /// Runs on a blocking thread (the transport arranges that): it stats and reads files.
     fn serve_material_or_answer(&self, claim: Hash64) -> Option<Vec<u8>> {
         use kaspa_p2p_flows::palw_gossip::PALW_MATERIAL_MAX_BYTES;
+        let read_answer = |path: &std::path::Path| Self::read_retained_answer(path, |bytes| self.payload_prompt_ids_form(bytes));
         let dir = &self.config.retention_dir;
         let own = crate::palw_producer::palw_retained_material_path(dir, &claim);
         let foreign = dir.join("foreign").join(format!("{claim}.material"));
@@ -12589,7 +12640,7 @@ impl PalwPanelService {
             // Decision 1's persistence), and it is what an interval-lane seat needs.
             let own_answer = crate::palw_producer::palw_retained_answer_path(dir, &claim);
             let foreign_answer = dir.join("foreign").join(format!("{claim}{}", crate::palw_producer::PALW_RETAINED_ANSWER_SUFFIX));
-            return std::fs::read(own_answer).ok().or_else(|| std::fs::read(foreign_answer).ok()).or_else(|| {
+            return read_answer(&own_answer).or_else(|| read_answer(&foreign_answer)).or_else(|| {
                 // Authorizing a request and resolving it use separate file
                 // reads. Private replay inputs stay on the local Court path.
                 use std::io::Read;
@@ -12609,7 +12660,7 @@ impl PalwPanelService {
         if size <= PALW_MATERIAL_MAX_BYTES as u64 && !self.config.drill_answer_only {
             return std::fs::read(&material_path).ok();
         }
-        if let Ok(answer) = std::fs::read(&answer_path) {
+        if let Some(answer) = read_answer(&answer_path) {
             return Some(answer);
         }
         let bytes = std::fs::read(&material_path).ok()?;
