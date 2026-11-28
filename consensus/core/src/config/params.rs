@@ -11331,6 +11331,9 @@ pub fn private_paid_fast_card(salt: &crate::config::drill::PalwDrillSaltV1, gene
     if !base.has_private_paid_qf1_fast_genesis() { return Err("invalid short paid genesis".into()); }
     let work = base.heartbeat_work_log2_for_genesis();
     if let Some(heartbeat) = &mut base.palw_heartbeat { heartbeat.work_log2 = work; }
+    // The inherited C7 exception names only the 2M row, which this isolated card omits.
+    // The registered 8k row follows standard SR-1, as it does in the T12 card.
+    base.palw_rcore_conservative_classes = &[];
     base.dns_seeders = &[];
     crate::dns_bft_v1::configure_private_paid_fast_dns(&mut base)?;
     let bonds = crate::config::drill::palw_t12_drill_genesis_bonds_v1(salt);

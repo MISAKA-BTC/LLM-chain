@@ -280,6 +280,13 @@ mod tests {
         assert_eq!(paid.genesis.utxo_commitment, fast.genesis.utxo_commitment);
         assert_eq!((fast.pruning_depth(), fast.finality_depth(), fast.heartbeat_work_log2_for_genesis()), (1602, 50, 12));
         assert_eq!(fast.private_tb1_bootstrap_plan(), Some(fast_plan.id()));
+        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &fast.palw_consensus_mode else {
+            panic!("short paid genesis requires a V2 bundle");
+        };
+        assert!(fast.palw_rcore_conservative_classes.is_empty());
+        assert!(bundle.state.rcore_conservative_classes().is_empty());
+        assert_eq!(paid.palw_rcore_conservative_classes, &kaspa_consensus_core::config::params::PALW_T12_RCORE_CONSERVATIVE_CLASSES);
+
         assert!(private_paid_qf1_plan_params(&salt, &fast_plan, &one_seat).is_err());
         assert!(final_profile.private_fow1_public_final());
         assert!(!short.private_fow1_public_final());
