@@ -187,6 +187,10 @@ python3 -B misaka/palw/tir/lower/tools/check_qf1_tile_quality.py "$reports" "$to
 
 QF1 8B の既存三ピア試験では、登録 tokenizer で元のジョブを復号すると質問は `2 + 2?`、3 個の出力 ID は `[7969, 112865, 88723]`、テキストは `lines打得-paying` だった。選出 Panel の再実行は一致している。このジョブは上記 3 問の集計には含めない。[QF1 の元入力・回答 ID と選出 Panel の記録](../../../evidence/palw/pgm1-qf1-runtime/native-worker-producer.json)
 
+2 回目の私設三ピア試験でも、登録 tokenizer と実際の EXEC challenge から同じ 111 入力を再構成した。固定スケールの Original は `2 + 2?` に対し 3 token で `砧毅力OTO` を生成した。残差スケールを 64 成分ごとに持つ composite 候補では、同じ 3 token 上限で `2 + `、診断用に上限を 8 にすると `2 + 2 = 4.` を生成した。二つの上限で先頭 3 判断の全語彙 logits のハッシュが一致した。チェーンが受け取ったのは固定スケール版の Original である。[回答・実行条件・logits ハッシュ](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
+
+`replay-tiles` は既存の CPU または Metal 指定の末尾に `--weight-budget-bytes N` を付けると、親の重みをその予算で読み、候補の追加重みも同じ予算から予約する。上記の 3 判断を重み 256 MiB、Metal heap 8 MiB で実行し、マッピング実行と各判断の logits が一致した。最大 RSS は 127,074,304 バイト、投影重みの論理読込は 786,738,708,480 バイトだった。重み予算が親の下限 15,372,032 バイトちょうどの場合は、候補用の 1,641,000 バイトを予約できず実行前に終了した。同じ予算引数を `check_qf1_tile_quality.py` に渡して品質試験の配置を検査できる。
+
 再測定にはローカルの HF source・tokenizer・変換済み artifact を使用する。評価器はこれらの SHA-256 を固定値と照合する。測定機は M1 Max、Rust dev build、Rayon と FP32 の CPU はそれぞれ 3 スレッド。QF1 上限試験や他の評価と同じ実機で動かした。6 件の HEX64 生成から報告の公開・プロセス終了までの時間は SmolLM2 が 188.25 秒、日本語 Mixtral が 50.72 秒。FP32 版の測定と対照入力の実行時間はこの値の外にある。
 
 ```sh

@@ -16,7 +16,7 @@ EVIDENCE = Path(__file__).resolve().parents[5] / "docs/evidence/palw"
 QUALITY = EVIDENCE / "pgm1-common-runtime"
 
 
-def check(directory, tokenizer, runtime=None, model=None, section=None):
+def check(directory, tokenizer, runtime=None, model=None, section=None, weight_budget_bytes=None):
     raw = tokenizer.read_bytes()
     tokenizer_id = hashlib.blake2b(struct.pack("<Q", len(raw)) + raw, key=b"MISAKA/PALW/BASE0/TOKENIZER/V1\0\0").hexdigest()
     tok = Tokenizer.from_str(raw.decode())
@@ -52,6 +52,8 @@ def check(directory, tokenizer, runtime=None, model=None, section=None):
                     ids.write_text(json.dumps(row["input_ids"]))
                     command = [runtime, "replay-tiles", model, section, ids, str(baseline["generation_limit"]),
                                "metal-gqa", str(512 << 20)]
+                    if weight_budget_bytes is not None:
+                        command.extend(["--weight-budget-bytes", str(weight_budget_bytes)])
                     staged = Path(stage) / "report"
                     with staged.open("xb") as stream:
                         subprocess.run(command, env=dict(os.environ, RAYON_NUM_THREADS="3"), stdout=stream, check=True)
@@ -68,6 +70,12 @@ def check(directory, tokenizer, runtime=None, model=None, section=None):
             if (report["class"] != reference["class"] or
                     any(report[k] != reference[k] for k in ("descriptor", "inventory", "parent", "adapter_root", "program_sha256", "section_bytes"))):
                 raise ValueError(f"{path}: wrong residual-tile identity")
+            weights = report.get("weight_store")
+            if weight_budget_bytes is not None and not (
+                    weights and weights["budget_bytes"] == weight_budget_bytes
+                    and 0 < weights["floor_bytes"] <= weight_budget_bytes
+                    and weights["projection_read_bytes"] > 0 and weights["whole_reads"] == 0):
+                raise ValueError(f"{path}: unexpected budget or missing streamed projection reads")
             tokens = report["output_ids"]
             hashes = report["logits_sha256"]
             eos = (151643, 151645)
@@ -83,7 +91,8 @@ def check(directory, tokenizer, runtime=None, model=None, section=None):
                                output_ids=tokens, text=answer, accepted=normalized(answer) in accepted[row["case"]],
                                stop=report["stop"], matches_fp32_ids=tokens == fp32_ids[digits, row["case"], row["variant"]],
                                logits_sha256=hashes, metal_answered_calls=report["metal_answered_calls"],
-                               metal_handed_back_calls=report["metal_handed_back_calls"]))
+                               metal_handed_back_calls=report["metal_handed_back_calls"],
+                               **({"weight_store": weights} if weights is not None else {})))
     return dict(class_id=reference["class"], descriptor=reference["descriptor"], inventory=reference["inventory"],
                 parent=reference["parent"], input_reports=comparison["input_reports"],
                 accepted_hex64=sum(row["accepted"] for row in output if row["digits"] == 64),
@@ -98,7 +107,8 @@ if __name__ == "__main__":
     parser.add_argument("--runtime", type=Path)
     parser.add_argument("--model", type=Path)
     parser.add_argument("--section", type=Path)
+    parser.add_argument("--weight-budget-bytes", type=int, help="run and audit the candidate using this explicit parent weight budget")
     args = parser.parse_args()
     if len({bool(args.runtime), bool(args.model), bool(args.section)}) != 1:
         parser.error("run with --runtime, --model and --section together")
-    print(json.dumps(check(args.reports, args.tokenizer, args.runtime, args.model, args.section), ensure_ascii=False, indent=2))
+    print(json.dumps(check(args.reports, args.tokenizer, args.runtime, args.model, args.section, args.weight_budget_bytes), ensure_ascii=False, indent=2))
