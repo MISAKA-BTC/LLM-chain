@@ -2,9 +2,15 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰524件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
+修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰533件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
 
 ### 11月28日午後の追加検証
+
+停止v9の資金元を新readerで実測した。DAA 2,158でArchival 1台とPruned 2台の全1,163 UTXO、MuHash、選択tipが再び一致。元の有償splitの20出力で未使用は17番と18番だけで、旧廃止処理がcloseに割り当てていた19番は消費済みだった。openは18番、closeは選択された元openの釣り銭を使うよう修正し、署名側で元入力と用途を照合した（`2032d4428`、`320e9bcab`）。旧契約の手数料は受理済みFinal取引それぞれの釣り銭を指定できる。元の署名済み取引とArchivalの選択ブロック本文を照合する（`833eab7df`、`283a6e29b`、回帰 `c7e92c05f`）。新readerは `d6fbc4b0e`。元台帳で有償廃止を完了する実走は残る。
+
+再現は同runの `bash "$N/verify-paid-funding-sources.sh"`、`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests`、volume監視下の `python3 "$N/check-paid-funding-utxos.py"`。検証用3本のビルド37秒、最大空き減少712,630,272 B、SHA-256照合成功。Rustの廃止資金元試験1件、Python 533件、停止DB比較はいずれも終了0。結果は `fee-source-build.log`、`retirement-funding-rust.log`、`fee-source-drill-suite.log`、`fee-split-stopped-audit.log`。
+
+ホストのCargo自動回収を5分周期、実空き目標20 GiBに設定した（`2f9baccfe`）。Cargoロックと6時間の保護期間を維持。初回は古いオブジェクト28,096個、割当15,911,763,968 Bを回収し、実空きは12,059,746,304 Bから21,483,151,360 Bに増えた（`20gib-gc-first-run.json`）。S3・VMの削除は0件。廃止の短時間TCP試験は2回ともホスト全体の増加枠で停止（子−9、監視終了1）。2回目は試験ディレクトリの観測最大割当20,271,104 Bに対しvolumeの空き減少268,967,936 B。`gate-c-retirement-retry.json`、`retirement-after-20gib-gc.json`。廃止後の復元および公開負荷で複数の保持周期を越える運転は未確認。
 
 Step 4の旧Gate C担保。元の有償仕事の受賞後、`before_settlement_observation` のattestに `attest_held_original=true` を指定すると、通常producerのheldスロットを要求し、受理された別claimと実FPC1を選出された検証者の入力にする（`7bf7a1b0e`）。受理後の子で肯定attestationと責任額を読み、claim・model・verifier・fundingBond・owner・index・sequence・held・remainingSompi・liabilityUntilDaaを受領記録に残す（`b30f00463`）。停止元、fresh pruned IBD、cold reopen、rollback、reapplyで正の拘束中lotを列挙し、ArchivalとPrunedで照合、元の受領記録と結ぶ。別検証者・同一lotの二重使用・額や期限の変更を拒否（`e8696142d`、`ae5a3a1d6`、`5d2b15712`）。全ドリル524件、9.856秒、終了0。実際の有償台帳に正のGate C lotと有罪Court回収を同居させる試験は残る。
 
@@ -30,7 +36,7 @@ Finalの一部取引だけをピアが保持した場合と選択済みFinalの�
 
 ### 実装完了までの残工数（11月28日再評価）
 
-今回終了後のコード作業は暫定2〜3セッション。次回は有償台帳で復元対象11分類を揃える経路（旧Gate C担保、有罪Courtの回収を含む）と、再起動後のheartbeat・履歴取得を優先する。続く1回で同一仕事の受賞・決済から再同期までの収集と失敗時の再開を統合し、必要なら追加1回で修正する。以下の7〜10回にはこのコード作業が含まれる。実装工数は全RFCの適合証明や公開日を表さない。
+今回終了後のコード作業は暫定2〜3セッション。次回は有償台帳で復元対象11分類を揃える経路（旧Gate C担保、有罪Courtの回収を含む）と、再起動後のheartbeat・履歴取得を優先する。続く1回で同一仕事の受賞・決済から再同期までの収集と失敗時の再開を統合し、必要なら追加1回で修正する。公開候補判定までの6〜9回にはこのコード作業が含まれる。実装工数は全RFCの適合証明や公開日を表さない。
 
 11月28日14:10 JSTに3ピアを再照合。virtual DAAは2,000、同一の選択ヘッダー（`91c5d28a2a6275d9…`）はDAA 1,999、PANEL解放の300,048まで選択ヘッダー基準で298,049 DAA。再開時からの16 DAAで台帳内時刻は3,841,865 ms進み、同率での残りは約828台帳日、開始時に利用可能だったのは約97台帳日。短区間の外挿であり、現行14日枠での成熟は見込めない。以下の表の第2〜7回と修正予備0〜3回が、現在の作業に続く公開候補判定までの6〜9セッション（実装2〜3回を含む）。公開実施は別途承認後に1回。成熟条件の解決と公開profileの保持期間の実測が日程を左右する。
 
