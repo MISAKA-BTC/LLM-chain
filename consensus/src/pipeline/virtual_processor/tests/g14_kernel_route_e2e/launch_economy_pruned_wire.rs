@@ -263,10 +263,15 @@ async fn compare_launch_ledger(
         }
         let retention = serde_json::json!({"heldClaims":held, "earliestHeldTraceDeadlineAndClaim":oldest,
             "decisionsSha3_512":Hash64::from_bytes(obligations.finalize().into())});
+        use kaspa_consensus_core::muhash::MuHashExtensions;
+        let mut multiset = kaspa_muhash::MuHash::new();
+        for (outpoint, entry) in &rows {
+            multiset.add_utxo(outpoint, entry);
+        }
         let digest = Hash64::from_bytes(Sha3_512::digest(borsh::to_vec(&rows).unwrap()).into());
         eprintln!("launch economy {}", serde_json::json!({
             "sourceTip": common_parent, "stage": stage, "economic": economic, "inventory": inventory, "courtCollections":courts, "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(),
-            "utxoRows": rows.len(), "allUtxoRowsSha3_512": digest,
+            "utxoRows": rows.len(), "allUtxoRowsSha3_512": digest, "multiset": multiset.finalize(),
             "retention": retention, "archiveJournal": market_journal_usage(&archive), "prunedJournal": market_journal_usage(&receiver),
         }));
     };

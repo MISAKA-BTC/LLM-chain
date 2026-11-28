@@ -75,6 +75,15 @@ def check_paid_court_collections(duties, genesis, award_claim, cuts):
     return linked
 
 
+def check_restored_utxos(ledger, fresh, reopened, tip, state_root):
+    for row in (fresh, reopened):
+        require(row['tip'] == tip and row['stateRoot'] == state_root and row['utxoRows'] == ledger['utxoRows']
+                and hash64(row['multiset']) == hash64(ledger['multiset']),
+                'fresh or reopened Pruned peer differs from the settled cut')
+    require(fresh['allUtxoRowsSha3_512'] == reopened['allUtxoRowsSha3_512'],
+            'cold reopen changed the Pruned UTXO rows')
+
+
 def collect(args):
     digests = {}
 
@@ -198,11 +207,7 @@ def collect(args):
         for row in checkpoints[1:]
     ], 'retained material differs after restart or branch selection')
     fresh, reopened, rollback, reapplied = checkpoints
-    for row in (fresh, reopened):
-        require(row['tip'] == tip and row['stateRoot'] == handoff['stateRoot'] and row['utxoRows'] == ledger['utxoRows'],
-                'fresh or reopened Pruned peer differs from the settled cut')
-    require(fresh['allUtxoRowsSha3_512'] == reopened['allUtxoRowsSha3_512'],
-            'cold reopen changed the Pruned UTXO rows')
+    check_restored_utxos(ledger, fresh, reopened, tip, handoff['stateRoot'])
     require(len({tip, hash64(rollback['tip']), hash64(reapplied['tip'])}) == 3,
             'rollback and reapply did not record distinct selected tips')
     require(market['binarySha256'] == restored['binarySha256'], 'storage results use different fixture binaries')

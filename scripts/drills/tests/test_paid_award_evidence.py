@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collect_paid_launch_evidence import check_paid_award_link, check_paid_consumer_cuts, check_paid_court_collections
+from collect_paid_launch_evidence import check_restored_utxos, check_paid_award_link, check_paid_consumer_cuts, check_paid_court_collections
 
 
 class PaidAwardEvidenceTests(unittest.TestCase):
@@ -19,6 +19,15 @@ class PaidAwardEvidenceTests(unittest.TestCase):
                        reservation='reservation', source='source', awardBlock='award', coinbaseSompi=20),
             funding=dict(close='close', slot=4, sourceBlock='source', awardBlock='award', allocatedSompi=20),
         )
+
+    def test_restored_utxos_match_the_stopped_commitment(self):
+        ledger = dict(utxoRows=17, multiset='ab' * 64)
+        cut = dict(ledger, tip='tip', stateRoot='root', allUtxoRowsSha3_512='ce' * 64)
+        check_restored_utxos(ledger, cut, cut, 'tip', 'root')
+        different = dict(cut, multiset='dc' * 64)
+        for fresh, reopened in ((different, cut), (cut, different), (different, different)):
+            with self.assertRaisesRegex(ValueError, 'settled cut'):
+                check_restored_utxos(ledger, fresh, reopened, 'tip', 'root')
 
     def test_matching_funding_reference(self):
         check_paid_award_link(self.final, self.packet, self.observation)
