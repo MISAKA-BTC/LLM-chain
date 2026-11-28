@@ -35,5 +35,11 @@ class PaidLiveMaterialCycles(unittest.TestCase):
 
     def test_block_budget_keeps_wait_for_uncaptured_claim_bounded(self):
         paid = SimpleNamespace(work=Path('/unused'), check=Mock())
+        clients = [Mock() for _ in range(3)]
+        clients[0].call.return_value = {'sink': 'tip'}
+        for index, client in enumerate(clients[1:]):
+            client.call.return_value = {'p2pId': str(index)}
+        advance = Mock()
         with patch('paid_live_launch.paid_capture_cut', return_value=None), self.assertRaisesRegex(TimeoutError, 'block budget'):
-            wait_for_paid_gc(paid, [Mock(), Mock(), Mock()], {}, iter(range(2)), Mock())
+            wait_for_paid_gc(paid, clients, {}, iter(range(2)), advance)
+        self.assertEqual(advance.call_count, 2)
