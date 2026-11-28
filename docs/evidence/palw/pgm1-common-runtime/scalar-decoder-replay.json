@@ -218,5 +218,115 @@
       "material_durable": false,
       "result_ready": false
     }
+  },
+  "candidate_role_comparison": {
+    "dense": {
+      "runtime_sha256": "eb1206935403723b1db9abde17688b77ad05e0f74566b046947291070aadadd5",
+      "artifact_sha256": "5a977fd44c7f56ac4e06710408dc8a5f938e374952fca2c3730ce2b138d63fb2",
+      "jobs_sha256": "3c9f23c9ca7b63b2e26275ab5608fc49e304e6ecac741cd0b7c9ead5ddd6d22f",
+      "records_sha256": "4b41257afa2a4026453dc42c9e50608f4e33f2d48e5810de1f227d2fb8016761",
+      "readout_sha256": "c4f9f56db7505140d9a729e3abf261a8c8be64f3cb2669f070c27a2e47c9e48d",
+      "producer_seconds": 61.027,
+      "panel_seconds": 403.341,
+      "producer_peak_rss_bytes": 187072512,
+      "panel_peak_rss_bytes": 174833664,
+      "terminal_checks": [
+        {
+          "record": 0,
+          "stop": "EOS",
+          "answer_length": 8,
+          "opening_bytes": 1520,
+          "opening_sha256": "d7ae21112b022e78dc0e5e837e2acaaf330ac5e59f619cd8764acdddd2b5b898",
+          "material_and_check_seconds": 0.006
+        }
+      ],
+      "sampled_readout": {
+        "record": 0,
+        "decision": 0,
+        "position": 101,
+        "first_lane": 0,
+        "tile_index": 8960,
+        "opening_bytes": 1807,
+        "row_evidence_bytes": 1210,
+        "opening_sha256": "3e806e42d2eebce8addbfad027bff6c9ac8c785a2fb84d764c57b7d8951450ad",
+        "row_evidence_sha256": "34636f9e07ef51e6f5c6ebe213b8fc4fdb0fcb558d74c1a4a3d400366252b2d8",
+        "wrong_ticket_exit": 1,
+        "other_job_exit": null,
+        "checker_sha256": "f20c810cccbcc02dce19cb81298cb31140bfaa0b2b9d1fbd8d1a3db96200b25a",
+        "material_and_check_seconds": 0.012
+      },
+      "position_counts": {
+        "producer": {
+          "executed_decode": 7,
+          "executed_prefill": 102,
+          "restored": 0
+        },
+        "panel": {
+          "executed_decode": 7,
+          "executed_prefill": 102,
+          "restored": 0
+        }
+      },
+      "scalar_projection_calls": {
+        "panel": 24416
+      },
+      "metal_role": "producer",
+      "metal_answered_calls": 36192,
+      "trial_sha256": "77b0f8eed451d9d27f30fbf9e5d462e88a946ce94caed7eb559718d19d8b935b"
+    },
+    "moe": {
+      "runtime_sha256": "eb1206935403723b1db9abde17688b77ad05e0f74566b046947291070aadadd5",
+      "artifact_sha256": "92511f107a36bee2c31f858ec44ea2a5bcf1e392e20e3f02a8bbd70959448343",
+      "jobs_sha256": "056694225c34d5424c048a7656de459655697bf80438e4107773ca3349b2ee71",
+      "records_sha256": "30fcbc98df6a23bbac9de3556e406218719c6004a29986eab75cef2267c29547",
+      "readout_sha256": "e34f789901b948ab4c51508ece6e7254e536411fb8b6a41f0401e5670377c8b8",
+      "producer_seconds": 98.83,
+      "panel_seconds": 12.246,
+      "producer_peak_rss_bytes": 210714624,
+      "panel_peak_rss_bytes": 226770944,
+      "terminal_checks": [
+        {
+          "record": 0,
+          "stop": "LIMIT",
+          "answer_length": 8,
+          "opening_bytes": 1308,
+          "opening_sha256": "98a18ab7a89d534b506eaa206c576bc080b32d240622ce1d51bf10265756ae10",
+          "material_and_check_seconds": 0.398
+        }
+      ],
+      "sampled_readout": {
+        "record": 0,
+        "decision": 0,
+        "position": 80,
+        "first_lane": 0,
+        "tile_index": 3256,
+        "opening_bytes": 1807,
+        "row_evidence_bytes": 1126,
+        "opening_sha256": "ee67a6104d2c0ca088f82b69d89f4adde1cc2c2b30a2553502b263aabb19d1f7",
+        "row_evidence_sha256": "c278a968e01f9e3cbb01f39caa4be3b5cdcd41e5a32e70f1798fbcc858c400ae",
+        "wrong_ticket_exit": 1,
+        "other_job_exit": null,
+        "checker_sha256": "f20c810cccbcc02dce19cb81298cb31140bfaa0b2b9d1fbd8d1a3db96200b25a",
+        "material_and_check_seconds": 0.013
+      },
+      "position_counts": {
+        "producer": {
+          "executed_decode": 7,
+          "executed_prefill": 81,
+          "restored": 0
+        },
+        "panel": {
+          "executed_decode": 7,
+          "executed_prefill": 81,
+          "restored": 0
+        }
+      },
+      "scalar_projection_calls": {
+        "producer": 8272
+      },
+      "metal_role": "panel",
+      "metal_answered_calls": 8688,
+      "trial_sha256": "3c976febdd3baad9eb1402787b1ffdacde7de878498d23000ae3ccbea067185e"
+    }
   }
 }

@@ -203,6 +203,8 @@ QF1 の `replay-tiles`、`full-tiles`、`export-tiles` は、親の重みを読�
 
 共通 worker の `palw-tir-generate --scalar-cpu` で、SmolLM2-360M と日本語 Mixtral の割当済み claim を各 1 件、チェックポイントなしで Panel 再実行した。スカラー投影はそれぞれ 24,416 回と 8,272 回。生成 ID・全 Readout 行・Trace・四 Root・Ticket が提出資料と一致した。Mixtral の最初の Readout 行を 1 ビット変更すると、位置 80・レーン 639 の不一致を検出し、結果の公開前に終了した。別の全語彙検査では SmolLM2-135M と同じ Mixtral の各 8 位置の整数 logits が保存済みの CPU・Metal 比較記録と一致した。[モデル識別子・割当・投影数・照合結果](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)
 
+候補試験の `check_decoder_candidate.py` では、`--producer-scalar-cpu` と `--panel-scalar-cpu` で役割別に参照実行を選べる。SmolLM2-360M は Metal 生成 61.027 秒、スカラー Panel 403.341 秒、日本語 Mixtral はスカラー生成 98.830 秒、Metal Panel 12.246 秒だった。各 1 件・8 判断で、両プロセスの全位置と Readout、以前の割当と同じ四 Root・Ticket を照合し、モデル非保有の検査器で End と選択した Readout の 64 lane を検査した。時間は同じ M1 Max 上で他の試験と並行した実測値。[役割ごとの実行数・メモリ・Court 開示](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)
+
 QF1 の `replay-tiles --scalar-cpu` は、グラフ演算の融合を切り、連続した i8 重み行 × i16 活性列の投影を移植可能なスカラー積和で実行する。入力 1 token・3 token の 2 件で重みを 256 MiB に制限し、それぞれ 1 判断分の全語彙 logits の SHA-256・生成 ID・停止理由が通常の CPU 実行と Metal 実行に一致した。この照合では投影以外の演算に共通の TIR 実装も使う。[スカラー投影の実行件数と照合値](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
 固定スケール QF1 の `trace --scalar-cpu` でも、Qwen3-8B の入力 2 token を重み予算 64 MiB で再実行した。スカラー投影 3,533 回、生成 1 token（ID 43323）、実時間 191.894 秒。GPU helper が位置 1 で CPU に切り替えた保存済みの基準実行と、停止理由・Readout・Trace 葉数 37,206・四 Root・Ticket が一致した。再実行の GPU 呼び出しと重み全体読み込みは各 0 回。この試験はローカルの適合検査で、採掘資格・署名付き claim・受賞は別途検証する。[固定入力・実行予算・照合値](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)

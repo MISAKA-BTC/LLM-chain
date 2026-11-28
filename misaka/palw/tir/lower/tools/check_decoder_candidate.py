@@ -104,7 +104,9 @@ def measure(args, work, court_directory=None):
         require((helper is None) == (tile is None), f"supply both {role} projection helper and tile size")
         minimum = getattr(args, role + "_projection_min_weight_bytes")
         require(minimum is None or (helper is not None and minimum > 0), f"invalid {role} minimum projection size")
-        projection_flags[role] = []
+        scalar = getattr(args, role + "_scalar_cpu")
+        require(not scalar or (metal is None and helper is None), f"{role} scalar CPU conflicts with GPU execution")
+        projection_flags[role] = ["--scalar-cpu"] if scalar else []
         if helper is not None:
             require(metal is None and 0 < tile <= 8 << 20, f"invalid {role} projection provider configuration")
             helper = helper.resolve(strict=True)
@@ -232,7 +234,14 @@ def measure(args, work, court_directory=None):
     expected_positions = {"executed_prefill": sum(job["input_tokens"] for job in attempts),
                           "executed_decode": sum(len(job["output_ids"]) - 1 for job in attempts), "restored": 0}
     position_counts = {}
+    scalar_calls = {}
     for role, metadata in (("producer", original), ("panel", replay)):
+        if getattr(args, role + "_scalar_cpu"):
+            count = metadata.get("scalar_projection_calls")
+            require(type(count) is int and count > 0, f"{role} did not execute scalar projections")
+            require(metadata.get("metal") is None and metadata.get("projection_worker") is None,
+                    f"{role} reported GPU execution in scalar CPU mode")
+            scalar_calls[role] = count
         if "position_counts" in metadata:
             counts = metadata["position_counts"]
             require(counts == expected_positions and all(type(n) is int for n in counts.values()),
@@ -313,6 +322,7 @@ def measure(args, work, court_directory=None):
         "producer_seconds": producer_usage["seconds"], "panel_seconds": panel_usage["seconds"],
         "producer_peak_rss_bytes": producer_usage["peak_rss_bytes"], "panel_peak_rss_bytes": panel_usage["peak_rss_bytes"],
         "records_sha256": batch_records_hash.hexdigest(), "readout_sha256": readout_sha256, "core_readout": core_readout, "producer_file_kv": producer_kv, "panel_file_kv": replay["file_kv"],
+        **({"scalar_projection_calls": scalar_calls} if scalar_calls else {}),
         **({"position_counts": position_counts} if position_counts else {}),
         "positions_per_second": {role: {"prefill": metadata["prefill_positions_per_s"], "decode": metadata["decode_positions_per_s"]}
                                  for role, metadata in (("producer", original), ("panel", replay))},
@@ -335,6 +345,7 @@ if __name__ == "__main__":
     parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC target in hex")
     parser.add_argument("--deadline-ms", type=int, help="apply this deadline separately to each publication worker")
     for role in ("producer", "panel"):
+        parser.add_argument(f"--{role}-scalar-cpu", action="store_true", help=f"use unfused CPU reference projections for the {role}")
         parser.add_argument(f"--{role}-projection-helper", type=Path, help=f"require a wgpu projection worker for the {role}")
         parser.add_argument(f"--{role}-projection-tile-bytes", type=int)
         parser.add_argument(f"--{role}-projection-min-weight-bytes", type=int, help="keep smaller projections on the CPU")
