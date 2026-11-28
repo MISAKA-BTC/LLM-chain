@@ -15,7 +15,7 @@ from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import block_read, require
 from protected_historical_clock import HEARTBEAT_INTERVAL_MS, ProtectedHistoricalClock
 from protected_inventory_acceptance import observe_transaction
-from protected_private_registration_run import retry_retained_sink, wait_until
+from protected_private_registration_run import retry_retained_sink, retry_shared_child, wait_until
 
 
 def quorum_support(rows, dirs, rounds, end_cut, prefix=0):
@@ -255,12 +255,12 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
         # H2 may withhold a second heartbeat in the same DAA relay slot.
         # Reoffer only a retained direct child through the ordinary RPC validator.
         retried = set()
-        def synchronize():
-            views = [c.call('getBlockDagInfo') for c in clients]
+        def synchronize(views):
             retried.update(v['sink'] for v in views if any(v['sink'] != peer['sink'] for peer in views)
                            and (not before or v['sink'] != before['sink']))
             try:
-                retry_retained_sink(clients, views, relay_missing=True)
+                if not retry_shared_child(clients, views):
+                    retry_retained_sink(clients, views, relay_missing=True)
             except socket.timeout:
                 if not paid:
                     raise

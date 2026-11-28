@@ -48,13 +48,19 @@ def heartbeat(clock, clients, expected, before, *, on_disagreement=None, transac
         json.dump(dict(sink=before['sink'], daa=before['virtualDaaScore'], transactionId=transaction_id), stream)
     os.replace(stream.name, permit)
 
+    next_retry = 0
+
     def changed():
+        nonlocal next_retry
         clock._alive()
-        view = agreed(clients, expected)
-        if view and view['sink'] != before['sink']:
-            return view
-        if view is None and on_disagreement is not None:
-            on_disagreement()
+        views = [chain_identity(c, expected)[0] for c in clients]
+        common = all(v['sink'] == views[0]['sink'] for v in views)
+        if common and views[0]['sink'] != before['sink']:
+            return views[0]
+        if on_disagreement and (not common or any(v['tipHashes'] != [v['sink']] for v in views)):
+            if time.monotonic() >= next_retry:
+                on_disagreement(views)
+                next_retry = time.monotonic() + 2
         acknowledge_requested_slot(clock, before, max_slot_gap_ms)
         return None
 

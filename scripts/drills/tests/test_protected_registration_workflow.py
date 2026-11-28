@@ -188,6 +188,20 @@ class RegistrationTests(unittest.TestCase):
                 heartbeat(clock, [], {}, before)
             self.assertFalse(request.exists())
 
+    def test_shared_parent_with_retained_child_triggers_heartbeat_recovery(self):
+        from unittest.mock import Mock
+        from palw_devnet_reorg import heartbeat
+
+        parent = dict(sink=h(10), virtualDaaScore=42, tipHashes=[h(11)])
+        child = dict(sink=h(11), virtualDaaScore=43, tipHashes=[h(11)])
+        with tempfile.TemporaryDirectory() as directory:
+            clock = Mock(directory=Path(directory), current=1000)
+            retry = Mock()
+            with patch('palw_devnet_reorg.chain_identity', side_effect=[(v, None) for v in [parent]*3 + [child]*3]), patch(
+                    'palw_devnet_reorg.acknowledge_requested_slot'):
+                self.assertEqual(heartbeat(clock, [1, 2, 3], {}, parent, on_disagreement=retry), child)
+            retry.assert_called_once_with([parent]*3)
+
     def test_moving_snapshot_does_not_advance_past_current_control_slot(self):
         workflow = object.__new__(RegistrationWorkflow)
         workflow.deadline = time.monotonic() + 5
