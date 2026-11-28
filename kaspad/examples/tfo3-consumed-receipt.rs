@@ -667,6 +667,9 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--cold-compare-retained-ghostdag") {
+        return retained_dag::compare_ghostdag(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "--cold-compare-retained-dag") {
         return retained_dag::compare(&args[1..]);
     }
