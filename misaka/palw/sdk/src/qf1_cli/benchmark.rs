@@ -1,6 +1,6 @@
 //! Two complete, independently initialized jobs on one authenticated, open model.
 use super::*;
-use misaka_palw_tir_exec::{fused::metal, node::qf1::{OriginalExpectation, TraceRequest}};
+use misaka_palw_tir_exec::{fused::metal, node::qf1::{OriginalExpectation, RunControl, TraceRequest}};
 use std::time::Instant;
 
 #[test]
@@ -67,13 +67,14 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
         let io = process_storage_io();
         let device = metal::metal_buffer_stats();
         let start = Instant::now();
+        let run = local.for_job(RunControl::new(None));
         let trace = if verifier {
             let answer_len = u32::try_from(reference["output_ids"].as_array().unwrap().len())?;
             let request = TraceRequest { context_digest: context, answer_len, open: Some(1) };
             let expected = OriginalExpectation { ticket, trace_count: reference["trace_count"].as_u64() };
-            local.replay_trace_with_original(&input, limit, cap, job, [0; 32], request, Some(expected))?
+            run.replay_trace_with_original(&input, limit, cap, job, [0; 32], request, Some(expected))?
         } else {
-            local.produce_trace(&input, limit, cap, job, [0; 32], context, Some(1))?
+            run.produce_trace(&input, limit, cap, job, [0; 32], context, Some(1))?
         };
         let elapsed = start.elapsed();
         let after = metal::metal_buffer_stats();

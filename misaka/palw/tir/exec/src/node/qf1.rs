@@ -19,7 +19,7 @@ use kaspa_consensus_core::{
 use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
 use progress::Progress;
 pub use progress::{BodyIndexProgress, RunPhase, RunProgress, SealPaddingProgress};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -72,8 +72,9 @@ impl RunControl {
 /// references are in POST_BLOCK[0..36], FINAL_NORM order in that manifest.
 pub struct LocalInstance<'a> {
     artifact: &'a TirArtifactV1,
-    space: PalwTirStepSpaceV1,
-    readout: ReadoutBinding,
+    space: Arc<PalwTirStepSpaceV1>,
+    readout: Arc<ReadoutBinding>,
+    facts: PalwTirJobFactsV1,
     identity: Identity,
     trace_spool_bytes: Option<usize>,
     archive: Option<(std::path::PathBuf, u64)>,
@@ -85,7 +86,7 @@ pub struct LocalInstance<'a> {
     projection: Option<&'a dyn GpuProjectionKernel>,
     control: RunControl,
     observer: Option<progress::ProgressObserver<'a>>,
-    work_model: OnceLock<Result<WorkModel, String>>,
+    work_model: Arc<OnceLock<Result<WorkModel, String>>>,
 }
 
 struct AttemptProjection<'a> {
@@ -196,8 +197,9 @@ impl<'a> LocalInstance<'a> {
         }
         Ok(Self {
             artifact,
-            space,
-            readout,
+            facts: PalwTirJobFactsV1::of(&class, &space.program, class_id),
+            space: Arc::new(space),
+            readout: Arc::new(readout),
             identity: Identity { descriptor, inventory, class: class_id, tokenizer: class.tokenizer_id },
             trace_spool_bytes: None,
             archive: None,
@@ -209,7 +211,7 @@ impl<'a> LocalInstance<'a> {
             projection: None,
             control: RunControl::new(None),
             observer: None,
-            work_model,
+            work_model: Arc::new(work_model),
         })
     }
 
@@ -281,6 +283,29 @@ impl<'a> LocalInstance<'a> {
     pub fn with_run_control(mut self, control: RunControl) -> Self {
         self.control = control;
         self
+    }
+
+    /// Start a separate job on the same authenticated model and resource pools.
+    /// The caller supplies its cancellation/deadline. Progress observers are job-local.
+    pub fn for_job(&self, control: RunControl) -> LocalInstance<'_> {
+        LocalInstance {
+            artifact: self.artifact,
+            space: Arc::clone(&self.space),
+            readout: Arc::clone(&self.readout),
+            facts: self.facts,
+            identity: self.identity,
+            trace_spool_bytes: self.trace_spool_bytes,
+            archive: self.archive.clone(),
+            kv_spill: self.kv_spill,
+            scratch_pool: self.scratch_pool.clone(),
+            retained_pool: self.retained_pool.clone(),
+            prefill_batch: self.prefill_batch,
+            gpu_required: self.gpu_required,
+            projection: self.projection,
+            control,
+            observer: None,
+            work_model: Arc::clone(&self.work_model),
+        }
     }
 
     pub fn identity(&self) -> Identity {
@@ -403,9 +428,7 @@ impl<'a> LocalInstance<'a> {
         if prompt.iter().any(|&id| id >= VOCAB) {
             return Err("QF1 input ID out of range".into());
         }
-        let class = self.artifact.class()?;
-        let facts = PalwTirJobFactsV1::of(&class, &self.space.program, self.identity.class);
-        let mut ctx = palw_tir_job_context_v1(&facts, (len, limit));
+        let mut ctx = palw_tir_job_context_v1(&self.facts, (len, limit));
         ctx.job_id = progress.state.job;
         ctx.execution_seed = progress.state.attempt;
         ctx.prompt_token_ids_hash =
@@ -1168,14 +1191,14 @@ mod control_tests {
         let norm = prediction_fixture::write(&path, false, true, [8; 64]);
         let artifact = TirArtifactV1::open(&path).unwrap();
         let id = Hash64::from_u64_word(5);
-        let bind = || LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap();
-        let expired = bind().with_run_control(RunControl::new(Some(Instant::now())));
+        let model = LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap();
+        let expired = model.for_job(RunControl::new(Some(Instant::now())));
         assert_eq!(expired.replay(&[9, 2], 3, 400000, id, [3; 32]).err().as_deref(), Some("QF1 execution deadline exceeded"));
 
         let control = RunControl::new(None);
         let events = std::sync::Mutex::new(Vec::new());
         let instance =
-            bind().with_run_control(control.clone()).with_retained_trace(staging.path(), 128 << 20).unwrap().with_progress_observer(
+            model.for_job(control.clone()).with_retained_trace(staging.path(), 128 << 20).unwrap().with_progress_observer(
                 |p, reason| {
                     events.lock().unwrap().push((*p, reason.map(ToOwned::to_owned)));
                     if p.phase == RunPhase::Publish && reason.is_none() {
@@ -1195,6 +1218,16 @@ mod control_tests {
         assert!(!events.iter().any(|(p, _)| p.phase == RunPhase::ResultReady));
         assert_eq!(result.err().as_deref(), Some("QF1 execution cancelled"));
         assert_eq!(staging.path().read_dir().unwrap().count(), 0);
-        assert!(bind().replay(&[9, 2], 3, 400000, id, [3; 32]).is_ok());
+        drop(events);
+        let next = model.for_job(RunControl::new(None));
+        let prompt = [2, 9];
+        let job = Hash64::from_u64_word(6);
+        let original = next.produce_trace(&prompt, 1, 400000, job, [4; 32], id, None).unwrap();
+        let independent = LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap();
+        let request = TraceRequest { context_digest: id, answer_len: 1, open: None };
+        let replay = independent.replay_trace_with_ticket(&prompt, 1, 400000, job, [4; 32], request, Some(original.ticket)).unwrap();
+        assert_eq!(original.roots, replay.roots);
+        assert_eq!(original.answer.tokens, replay.answer.tokens);
+        assert!(original.retained_generation.is_none());
     }
 }
