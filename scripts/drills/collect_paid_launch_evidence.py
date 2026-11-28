@@ -102,6 +102,8 @@ def check_paid_gate_c_lots(duties, genesis, cuts):
         txid = hash64(duty['submitted'])
         require(duty['stage'] == 'attest' and duty['genesis'] == genesis and txid not in transactions
                 and type(duty['card']) is int and duty['card'] >= 0 and state['drawn'] is True and state['attested'] is True
+                and state['positiveAttestation'] is True and type(state['attestorLockSompi']) is int
+                and state['attestorLockSompi'] == lot['remainingSompi']
                 and state['claim'] == duty['claim'] == lot['claim'] and lot['held'] is True
                 and type(state['gateCLotSompi']) is int and state['gateCLotSompi'] == lot['remainingSompi'] > 0
                 and duty['accepted'] != duty['selectedChild'], 'invalid original Gate C attestation')

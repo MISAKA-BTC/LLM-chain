@@ -210,7 +210,7 @@ class PaidGateCLotTests(unittest.TestCase):
         self.lot = dict(claim='a'*128, model='b'*128, verifier='c'*128, owner='d'*128,
                         fundingBond='(' + 'e'*128 + ', 0)', index=0, sequence=4, held=True,
                         remainingSompi=31, liabilityUntilDaa=None)
-        state = dict(gateCLot=self.lot, gateCLotSompi=31, drawn=True, attested=True,
+        state = dict(gateCLot=self.lot, gateCLotSompi=31, attestorLockSompi=31, positiveAttestation=True, drawn=True, attested=True,
                      claim=self.lot['claim'], committedRoot='f'*128)
         self.duty = dict(stage='attest', genesis='1'*128, submitted='2'*128, accepted='3'*128,
                          selectedChild='4'*128, claim=self.lot['claim'], card=2, state=state)
@@ -242,6 +242,7 @@ class PaidGateCLotTests(unittest.TestCase):
     def test_count_or_acceptance_mismatch_rejected(self):
         with patch.dict(self.cuts[0]['inventory'], gateCLot=2), self.assertRaises(ValueError):
             self.check()
-        for field, changed in [('claim', '5'*128), ('gateCLotSompi', 7), ('drawn', False), ('attested', False)]:
+        for field, changed in [('claim', '5'*128), ('gateCLotSompi', 7), ('drawn', False), ('attested', False),
+                               ('attestorLockSompi', 32), ('positiveAttestation', False)]:
             with patch.dict(self.duty['state'], {field: changed}), self.assertRaises(ValueError):
                 self.check()
