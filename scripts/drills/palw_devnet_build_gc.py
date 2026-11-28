@@ -14,7 +14,9 @@ FREE_TARGET = 16 << 30
 CACHE_TAG = b'Signature: 8a477f597d28d172789f06886806bc55'
 
 
-def prune(target):
+def prune(target, free_target=None):
+    if free_target is None:
+        free_target = FREE_TARGET
     result = dict(target=str(target), removed=0, allocatedBytes=0)
     if not target.exists():
         return dict(result, status='absent')
@@ -25,7 +27,7 @@ def prune(target):
         raise ValueError(f'missing Cargo cache signature: {target}')
     free = shutil.disk_usage(target).free
     result['startFreeBytes'] = free
-    if free >= FREE_TARGET:
+    if free >= free_target:
         return dict(result, status='sufficient-space', endFreeBytes=free)
     cutoff = time.time() - MIN_AGE
     profile = target / 'debug'
@@ -46,7 +48,7 @@ def prune(target):
             path.unlink()
             result['removed'] += 1
             result['allocatedBytes'] += info.st_blocks * 512
-            if result['removed'] % 64 == 0 and shutil.disk_usage(target).free >= FREE_TARGET:
+            if result['removed'] % 64 == 0 and shutil.disk_usage(target).free >= free_target:
                 break
     return dict(result, status='checked', endFreeBytes=shutil.disk_usage(target).free)
 
@@ -54,15 +56,19 @@ def prune(target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('targets', nargs='+', type=Path)
+    parser.add_argument('--free-target-bytes', type=int, default=FREE_TARGET,
+                        help='stop reclaiming eligible files when this much volume space is available')
     parser.add_argument('--report', type=Path, help='atomically replace the last local maintenance report')
     args = parser.parse_args()
+    if args.free_target_bytes <= 0:
+        parser.error('free-space target must be positive')
     results = []
     for target in args.targets:
         try:
-            results.append(prune(target))
+            results.append(prune(target, args.free_target_bytes))
         except (OSError, ValueError) as error:
             results.append(dict(target=str(target), status='error', error=str(error)))
-    report = json.dumps(dict(unixTime=int(time.time()), results=results))
+    report = json.dumps(dict(unixTime=int(time.time()), freeTargetBytes=args.free_target_bytes, results=results))
     if args.report:
         with tempfile.NamedTemporaryFile('w', dir=args.report.parent, delete=False) as tmp:
             tmp.write(report + '\n')
