@@ -314,5 +314,23 @@
     "input_tokens": 1,
     "decode_limit": 1,
     "metal_heap_bytes": 8388608
+  },
+  "required_section_preflight": {
+    "tested_commands": [
+      "replay-tiles",
+      "full-tiles",
+      "export-tiles"
+    ],
+    "section_errors": {
+      "unavailable-section": "No such file",
+      "wrong-format": "PALWTIRS",
+      "partial-header": "container header",
+      "fifo": "regular file",
+      "other-parent-section": "different QF1 parent inventory"
+    },
+    "cases": 15,
+    "failed_before_opening_unavailable_parent": true,
+    "error_stdout_bytes": 0,
+    "successful_metal_report_sha256": "3ac41c5e9ee93780a27183b087934909453e2fcf767cabf48505b962a03efff7"
   }
 }

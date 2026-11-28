@@ -2,7 +2,7 @@
 //! The parent is the complete fixed-scale conversion. The section holds only
 //! the additional scale tables, rooted and checked by the native composite reader.
 use super::{TOKENIZER, bind, layout};
-use crate::tir_composite::{TirCompositeV1, tir_composite_ref_of_path_v1};
+use crate::tir_composite::{TirCompositeV1, read_section_reference};
 use kaspa_consensus_core::{
     palw_improve_composite_v1::{PalwTirCompositeRefV1, palw_tir_composite_rule_v1},
     palw_qf1::ROLES,
@@ -230,11 +230,20 @@ impl Candidate {
         Ok(())
     }
 
+    /// Check the section's declared parent before loading its weights.
+    pub fn section_reference(path: &Path) -> Result<PalwTirCompositeRefV1> {
+        let reference = read_section_reference(path)?;
+        if reference.parent_root.to_string() != super::INVENTORY_ROOT {
+            return Err(format!("{}: section names a different QF1 parent inventory", path.display()));
+        }
+        Ok(reference)
+    }
+
     pub fn open(&self, parent: &TirArtifactV1, section: &Path) -> Result<TirArtifactV1> {
         if parent.class()?.class_id(&parent.inventory_root()?.0) != self.reference.parent_class {
             return Err("wrong QF1 parent".into());
         }
-        let listed = tir_composite_ref_of_path_v1(section).ok_or("invalid section header")??;
+        let listed = Self::section_reference(section)?;
         if listed != self.reference {
             return Err("section header does not name the frozen QF1 inventory".into());
         }

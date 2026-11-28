@@ -294,8 +294,7 @@ impl TirLineageV1 {
     /// parent's root is the one this lineage derived when it loaded the parent); and the class is the
     /// candidate's, over the composite root.
     pub fn open_composite_entry(&self, path: &Path) -> Result<PalwTirClassEntryV1, String> {
-        let header = misaka_palw_tir_artifact::peek_section_header_v1(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let r = crate::tir_composite::tir_composite_ref_of_meta_v1(&header.meta).map_err(|e| format!("{}: {e}", path.display()))?;
+        let r = crate::tir_composite::read_section_reference(path)?;
         let parent = self
             .held
             .read()
@@ -317,8 +316,7 @@ impl TirLineageV1 {
     /// [`Self::open_composite_entry`], for a node that already holds its parent's entry (from any loader:
     /// the process-wide cache hands one out) and prefetches the section at run time.
     pub fn open_composite_over(parent: &PalwTirClassEntryV1, path: &Path) -> Result<PalwTirClassEntryV1, String> {
-        let header = misaka_palw_tir_artifact::peek_section_header_v1(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let r = crate::tir_composite::tir_composite_ref_of_meta_v1(&header.meta).map_err(|e| format!("{}: {e}", path.display()))?;
+        let r = crate::tir_composite::read_section_reference(path)?;
         if parent.artifact.composite_ref().is_some() || parent.artifact_root != r.parent_root || parent.class_id() != r.parent_class {
             return Err(format!(
                 "{}: its parent is class {} under root {}, not the held class {} under root {}",

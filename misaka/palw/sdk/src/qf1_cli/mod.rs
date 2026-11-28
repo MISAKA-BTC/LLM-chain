@@ -1140,6 +1140,11 @@ fn tiles(
     let control = misaka_palw_tir_exec::control::ExecutionControl::new(deadline);
     control.check()?;
     let job = job.map(|(path, limit)| prompt::open(Path::new(path), limit, deadline).map(|ids| (ids, limit))).transpose()?;
+    let section = Path::new(section);
+    if job.is_some() {
+        // Diagnose a missing or malformed section before authenticating the entire parent.
+        Candidate::section_reference(section)?;
+    }
     let policy = standalone_weight_policy(weight_budget, projection_cache, 1, None)?;
     let policy = match weight_budget {
         Some(budget_bytes) => TirResidencyPolicyV1::CompositeBytes {
@@ -1155,7 +1160,6 @@ fn tiles(
     };
     control.check()?;
     let candidate = Candidate::over(&parent)?;
-    let section = Path::new(section);
     if job.is_none() {
         candidate.write(&parent, section)?;
     }
@@ -1271,9 +1275,11 @@ fn full_tiles(parent: &str, section: &str, export: bool) -> Result<()> {
         palw_tir_step_v1::PalwTirStepSpaceV1,
     };
     use misaka_palw_sdk::qf1_local::residual_tiles::Candidate;
+    let section = Path::new(section);
+    Candidate::section_reference(section)?;
     let parent = TirArtifactV1::open(Path::new(parent))?;
     let candidate = Candidate::over(&parent)?;
-    let source = candidate.open(&parent, Path::new(section))?;
+    let source = candidate.open(&parent, section)?;
     if export {
         return Ok(candidate.write_full(&source, io::BufWriter::new(io::stdout().lock()))?);
     }

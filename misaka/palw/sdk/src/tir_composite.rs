@@ -223,6 +223,16 @@ pub fn tir_composite_section_write_v1(
     .map_err(|e| format!("{}: {e}", output.display()))
 }
 
+/// Read a required adapter section and retain the path and cause when it cannot be used.
+pub fn read_section_reference(path: &Path) -> Result<PalwTirCompositeRefV1, String> {
+    use misaka_palw_tir_artifact::{PalwTirContainerError, peek_section_header_v1};
+    let header = peek_section_header_v1(path).map_err(|error| match error {
+        PalwTirContainerError::Magic => format!("{}: expected a PALWTIRS section header (magic or version)", path.display()),
+        error => format!("{}: {error}", path.display()),
+    })?;
+    tir_composite_ref_of_meta_v1(&header.meta).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 /// **The chain's reference a section FILE records** — `None` when the file is not an adapter section at
 /// all (another artifact, another file in a drop directory), `Some(Err)` when it is one whose record is
 /// unreadable. Reads the section's header only; what a node's prefetch scans a directory with.
