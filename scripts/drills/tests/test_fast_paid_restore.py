@@ -58,18 +58,37 @@ class FastPaidRestore(unittest.TestCase):
             for p, name in zip(paths, ids):
                 p.write_text(f'PALW storage runtime: peer={name} genesis={genesis} params={params} archival=false storage_cap_bytes=Some(8192)\n')
                 with p.open('a') as stream:
-                    for daa in (100, 110, 120):
+                    for daa in (100, 110, 120, 121, 131):
                         stream.write(f'PALW prefix GC: point={daa:0128x} checkpoint={daa:0128x} checkpoint_daa={daa} rows=0 drained=true next_expiry=None\n')
-            def event(daa, after):
-                with paths[0].open('a') as stream:
-                    stream.write(f'GC removed_groups=1 unlinked_allocated_bytes=4096 volume_free_before=60000 volume_free_after={after} virtual_daa={daa}\n')
+            def event(daa, after, peer=0, removed=1):
+                with paths[peer].open('a') as stream:
+                    stream.write(f'GC removed_groups=1 unlinked_allocated_bytes=4096 volume_free_before=60000 volume_free_after={after} virtual_daa={daa} free_prompt_removed={removed}\n')
+            def inventory(daa, peer, pending=0):
+                with paths[peer].open('a') as stream:
+                    stream.write(f'GC inventory virtual_daa={daa} pending_groups={pending} pending_bytes={pending*4096} free_prompt_removed=0\n')
             def report():
                 return paid_material_cycles(paths, genesis, params, ids, 100, 10)
-            event(105, 64096)
-            event(116, 59999)
+            for peer in range(2):
+                event(105, 64096, peer)
+                event(110, 64096, peer)
+                event(115, 64096, peer)
+                inventory(116, peer)
             self.assertFalse(report()['passed'])
-            event(117, 64096)
+            event(125, 64096)
+            inventory(125, 0)
+            event(126, 59999, 1)
+            event(126, 64096, 1, removed=0)
+            inventory(126, 1)
+            self.assertFalse(report()['passed'])
+            event(127, 64096, 1)
+            inventory(127, 1, pending=1)
+            self.assertFalse(report()['passed'])
+            inventory(128, 1)
+            self.assertFalse(report()['passed'])
+            for peer in range(2):
+                inventory(131, peer)
             self.assertTrue(report()['passed'])
+            self.assertEqual([row['fromDaa'] for row in report()['windows']], [111, 121])
             self.assertEqual([row['maximumObservedFreeGainBytes'] for row in report()['windows']], [4096, 4096])
             with self.assertRaisesRegex(ValueError, 'outside'):
                 paid_material_cycles(paths, 'c'*128, params, ids, 100, 10)

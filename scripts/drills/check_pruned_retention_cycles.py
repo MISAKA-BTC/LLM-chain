@@ -17,7 +17,8 @@ ROCKS = re.compile(rb'PALW GC RocksDB: checkpoint=([a-f0-9]{128}) live_sst_bytes
 MATERIAL = re.compile(rb'GC removed_groups=(\d+) unlinked_allocated_bytes=(\d+) volume_free_before=(\d+) volume_free_after=(\d+)')
 
 
-MATERIAL_AT_DAA = re.compile(MATERIAL.pattern + rb' virtual_daa=(\d+)')
+MATERIAL_AT_DAA = re.compile(MATERIAL.pattern + rb' virtual_daa=(\d+) free_prompt_removed=(\d+)')
+INVENTORY = re.compile(rb'GC inventory virtual_daa=(\d+) pending_groups=(\d+) pending_bytes=(\d+) free_prompt_removed=(\d+)')
 
 
 def observe(path, first, end, period):
@@ -29,6 +30,7 @@ def observe(path, first, end, period):
     holds = {}
     checkpoint = None
     runtime = None
+    last_prefix = None
     with path.open('rb') as stream:
         for line in stream:
             digest.update(line)
@@ -56,6 +58,7 @@ def observe(path, first, end, period):
                 require(drained == (next_expiry is None or next_expiry >= daa), 'GC deadline contradicts its drain indicator')
                 require(last_daa is None or daa >= last_daa, 'retention checkpoint went backwards')
                 last_daa, checkpoint = daa, point[2]
+                last_prefix = dict(checkpointDaa=daa, drained=drained, nextExpiry=next_expiry)
                 coverage_start |= daa <= first
                 coverage_end |= daa >= end
                 if daa >= first + period:
@@ -78,7 +81,7 @@ def observe(path, first, end, period):
                 physical.append(dict(checkpointDaaAtPreviousSample=last_daa, removedGroups=groups,
                                      unlinkedAllocatedBytes=allocated, volumeFreeBefore=before, volumeFreeAfter=after))
     return dict(log=str(path.resolve()), sha256=digest.hexdigest(), runtime=runtime, covered=coverage_start and coverage_end,
-                periods=windows, materialCollections=physical, heldTicksAcrossLog=holds)
+                periods=windows, materialCollections=physical, heldTicksAcrossLog=holds, lastPrefix=last_prefix)
 
 
 def paid_material_cycles(paths, genesis, params, peer_ids, start, period):
@@ -87,37 +90,67 @@ def paid_material_cycles(paths, genesis, params, peer_ids, start, period):
             and type(start) is int and start >= 0 and type(period) is int and period > 0,
             'expected two pruned peers and a positive observed retention period')
     require(not paths[0].samefile(paths[1]), 'expected two distinct pruned logs')
+    # The signed deadline is inclusive. Ignore collections before the first
+    # original could actually be eligible for retirement.
+    first_eligible = start + period + 1
     events = {}
+    inventories = {}
+    latest = {}
     for path, peer in zip(paths, peer_ids):
         with path.open('rb') as stream:
             for line in stream:
+                inventory = INVENTORY.search(line)
+                if inventory:
+                    daa, groups, pending, removed = map(int, inventory.groups())
+                    row = dict(peer=peer, daa=daa, pendingGroups=groups, pendingBytes=pending, freePromptRemoved=removed)
+                    latest[peer] = row
+                    if daa >= first_eligible:
+                        window = (daa - first_eligible) // period
+                        inventories.setdefault(window, {})[peer] = row
                 event = MATERIAL_AT_DAA.search(line)
-                if not event:
-                    continue
-                groups, allocated, before, after, daa = map(int, event.groups())
-                if daa >= start and min(groups, allocated, after - before) > 0:
-                    window = (daa - start) // period
-                    events.setdefault(window, []).append(dict(peer=peer, daa=daa, groups=groups,
-                        allocatedBytes=allocated, freeBefore=before, freeAfter=after))
-    result = dict(passed=False, retentionDaa=period, acceptedDaa=start)
-    # Later checkpoints may still be advancing. Check older qualifying pairs too.
-    for index in sorted((i for i in events if i+1 in events), reverse=True):
-        first = start + period * index
+                if event:
+                    groups, allocated, before, after, daa, removed = map(int, event.groups())
+                    if daa >= first_eligible and 0 < removed <= groups and min(allocated, after - before) > 0:
+                        window = (daa - first_eligible) // period
+                        events.setdefault(window, []).append(dict(peer=peer, daa=daa, groups=groups, freePromptRemoved=removed,
+                            allocatedBytes=allocated, freeBefore=before, freeAfter=after))
+    result = dict(passed=False, retentionDaa=period, acceptedDaa=start, firstEligibleDaa=first_eligible,
+                  latestInventory=latest)
+
+    def drained(row):
+        return row is not None and row['pendingGroups'] == row['pendingBytes'] == 0
+
+    if not all(drained(latest.get(peer)) for peer in peer_ids):
+        return result
+    # A pass that leaves a backlog can be followed by another pass in the same
+    # window. Count a window only after both peers drain their eligible material.
+    complete = set()
+    for index, samples in events.items():
+        inventory = inventories.get(index, {})
+        if not all(drained(inventory.get(peer)) for peer in peer_ids):
+            continue
+        verified = {sample['peer'] for sample in samples if sample['daa'] <= inventory[sample['peer']]['daa']}
+        if verified == set(peer_ids):
+            complete.add(index)
+    for index in sorted((i for i in complete if i+1 in complete), reverse=True):
+        first = first_eligible + period * index
         end = first + 2 * period
+        if any(row['daa'] < end for row in latest.values()):
+            continue
         peers = [observe(path, first, end, period) for path in paths]
         for peer, want_id in zip(peers, peer_ids):
             runtime = peer['runtime']
             require(runtime and runtime['peer'] == want_id and not runtime['archival'] and runtime['capBytes']
                     and runtime['genesis'] == genesis and runtime['params'] == params,
                     'retention log is outside the two paid pruned peers')
-        if not all(peer['covered'] and all(window['drainedThroughBoundary'] is True
+        if not all(peer['covered'] and peer['lastPrefix']['drained'] and all(window['drainedThroughBoundary'] is True
                    for window in peer['periods']) for peer in peers):
             continue
         windows = []
         for i in (index, index+1):
             physical = events[i]
-            windows.append(dict(fromDaa=start + i * period, untilDaa=start + (i+1) * period,
-                materialCollections=physical, maximumObservedFreeGainBytes=max(x['freeAfter']-x['freeBefore'] for x in physical)))
+            windows.append(dict(fromDaa=first_eligible + i * period, untilDaa=first_eligible + (i+1) * period,
+                endingInventory=inventories[i], materialCollections=physical, maximumObservedFreeGainBytes=max(x['freeAfter']-x['freeBefore'] for x in physical)))
         return dict(result, passed=True, windows=windows, peers=peers)
     return result
 

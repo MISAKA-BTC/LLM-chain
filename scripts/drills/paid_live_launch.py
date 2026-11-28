@@ -154,7 +154,7 @@ def wait_for_paid_gc(paid, clients, expected, blocks, advance):
                 require(start >= 0 and period > 0, 'earlier signed capture lacks a retention period')
         if origin and monotonic() >= next_read:
             height = block_read(clients[0], tip)['header']['daaScore']
-            if height >= start + 2 * period:
+            if height >= origin['traceRetentionDaa'] + 1 + 2 * period:
                 report = paid_material_cycles(logs, expected['genesisHash'], expected['consensusParamsId'],
                                               peers, start, period)
                 if report['passed']:

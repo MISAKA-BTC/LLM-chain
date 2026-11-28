@@ -22,8 +22,8 @@ class PaidLiveMaterialCycles(unittest.TestCase):
             origin = dict(claim='earlier', acceptedDaa=10, traceRetentionDaa=20)
             advance = Mock()
             with patch('paid_live_launch.paid_capture_cut', side_effect=[None, {'materials':[origin]}]), \
-                 patch('paid_live_launch.block_read', side_effect=[{'header':{'daaScore':29}}, {'header':{'daaScore':30}},
-                                                                   {'header':{'daaScore':40}}]), \
+                 patch('paid_live_launch.block_read', side_effect=[{'header':{'daaScore':29}}, {'header':{'daaScore':41}},
+                                                                   {'header':{'daaScore':51}}]), \
                  patch('paid_live_launch.monotonic', side_effect=[1, 2, 3, 10]), \
                  patch('check_pruned_retention_cycles.paid_material_cycles', side_effect=[{'passed':False}, {'passed':True}]) as cycles:
                 wait_for_paid_gc(paid, clients, dict(genesisHash='genesis', consensusParamsId='rules'), iter(range(8)), advance)
