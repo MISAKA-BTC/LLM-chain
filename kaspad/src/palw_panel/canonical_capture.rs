@@ -13,21 +13,21 @@ use std::{
     time::Duration,
 };
 
-fn original_due(age: Duration, source: &PalwClaimSourceV2, phase: &PalwClaimPhaseV2) -> bool {
+fn original_due(horizon: Duration, age: Duration, source: &PalwClaimSourceV2, phase: &PalwClaimPhaseV2) -> bool {
     matches!(source, PalwClaimSourceV2::FreePrompt { .. })
-        && crate::palw_producer::retained_capture_prune_due_v1(Some(age), Some((source, phase)), Duration::MAX)
+        && crate::palw_producer::capture_due_with_horizons(Some(age), Some((source, phase)), Duration::MAX, horizon)
 }
 
 /// Restore the serving name of accepted originals on restart. A completed
 /// slot alone says nothing about whether the janitor already released it.
-pub(super) fn recover_serving_links(root: &Path, retention: &Path, session: &ConsensusProxy) -> Result<(), String> {
+pub(super) fn recover_serving_links(root: &Path, retention: &Path, session: &ConsensusProxy, horizon: Duration) -> Result<(), String> {
     recover_links_if(root, retention, |id, age| {
         session.with_consensus_api_v1(|api| {
-            if api.palw_material_gc_pinned_v1(id)? {
+            if api.palw_material_gc_pinned_v1(id)? || api.palw_material_retention_owed_v1(id)? {
                 return Ok(true);
             }
             Ok(api.palw_derived_artifacts_v1(id).is_some_and(|(row, _, _)| {
-                matches!(row.source, PalwClaimSourceV2::FreePrompt { .. }) && !original_due(age, &row.source, &row.phase)
+                matches!(row.source, PalwClaimSourceV2::FreePrompt { .. }) && !original_due(horizon, age, &row.source, &row.phase)
             }))
         })
     })
@@ -72,7 +72,7 @@ fn recover_links_if(
     Ok(())
 }
 
-pub(super) fn next_slot(root: &Path, session: &ConsensusProxy) -> Result<PathBuf, String> {
+pub(super) fn next_slot(root: &Path, session: &ConsensusProxy, horizon: Duration) -> Result<PathBuf, String> {
     let earlier = root.join("earlier");
     let held = root.join("held");
     let decide = || -> Result<_, Box<dyn std::error::Error>> {
@@ -88,7 +88,7 @@ pub(super) fn next_slot(root: &Path, session: &ConsensusProxy) -> Result<PathBuf
         let id: Hash64 = fs::read_to_string(earlier.join("claim"))?.parse()?;
         let age = fs::metadata(earlier.join(format!("{id}.material")))?.modified()?.elapsed()?;
         let released = session.with_consensus_api_v1(|api| -> Result<bool, String> {
-            Ok(api.palw_derived_artifacts_v1(id).is_some_and(|(row, _, _)| original_due(age, &row.source, &row.phase))
+            Ok(api.palw_derived_artifacts_v1(id).is_some_and(|(row, _, _)| original_due(horizon, age, &row.source, &row.phase))
                 && !api.palw_material_retention_owed_v1(id)?
                 && !api.palw_material_gc_pinned_v1(id)?)
         })?;
@@ -172,10 +172,11 @@ mod tests {
     fn late_capture_waits_for_first_original_to_be_collectible() {
         let source = PalwClaimSourceV2::FreePrompt { quanta: 8, spent: Default::default() };
         let settled = PalwClaimPhaseV2::Final { final_daa: 1 };
-        let horizon = Duration::from_secs(48 * 3600);
-        assert!(!original_due(horizon - Duration::from_secs(1), &source, &settled));
-        assert!(!original_due(horizon, &source, &PalwClaimPhaseV2::Provisional));
-        assert!(original_due(horizon, &source, &settled));
-        assert!(!original_due(horizon, &PalwClaimSourceV2::Attempt, &settled));
+        for horizon in [Duration::from_secs(120), Duration::from_secs(48 * 3600)] {
+            assert!(!original_due(horizon, horizon - Duration::from_secs(1), &source, &settled));
+            assert!(!original_due(horizon, horizon, &source, &PalwClaimPhaseV2::Provisional));
+            assert!(original_due(horizon, horizon, &source, &settled));
+            assert!(!original_due(horizon, horizon, &PalwClaimSourceV2::Attempt, &settled));
+        }
     }
 }

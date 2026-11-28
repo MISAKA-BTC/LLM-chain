@@ -494,6 +494,19 @@ fn retention_prune_plan_with_material_v1(
     free: u64,
     reserve: u64,
 ) -> (Vec<usize>, u64) {
+    plan_retention_for_horizons(claims, chain, material_owed, attempt_horizon,
+                                crate::palw_producer::PALW_RETENTION_HORIZON, free, reserve)
+}
+
+fn plan_retention_for_horizons(
+    claims: &[RetainedClaimV1],
+    chain: impl Fn(&RetainedClaimV1) -> Option<RetainedChainViewV1>,
+    material_owed: impl Fn(&RetainedClaimV1) -> Result<bool, String>,
+    attempt_horizon: Duration,
+    free_prompt_horizon: Duration,
+    free: u64,
+    reserve: u64,
+) -> (Vec<usize>, u64) {
     let mut doomed = Vec::new();
     let mut pressure_candidates = Vec::new();
     let mut freed = 0u64;
@@ -513,10 +526,11 @@ fn retention_prune_plan_with_material_v1(
                 Some((&PalwClaimSourceV2::Attempt, &PalwClaimPhaseV2::Provisional)),
                 attempt_horizon,
             ),
-            RetainedKindV1::FreePrompt => crate::palw_producer::retained_capture_prune_due_v1(
+            RetainedKindV1::FreePrompt => crate::palw_producer::capture_due_with_horizons(
                 c.age,
                 view.as_ref().map(|view| (&view.source, &view.phase)),
                 attempt_horizon,
+                free_prompt_horizon,
             ),
             // The panel prunes its foreign copies by age as it writes them; here they only yield space.
             RetainedKindV1::Foreign => false,
@@ -722,6 +736,7 @@ pub(crate) use kaspa_utils::storage_budget::volume_space as volume_space_v1;
 
 /// **The service.** Registered by the daemon on every ConsensusV2 node, whatever else it runs.
 pub struct PalwRetentionJanitor {
+    free_prompt_horizon: Duration,
     consensus_manager: Arc<ConsensusManager>,
     dir: PathBuf,
     attempt_horizon: Duration,
@@ -738,7 +753,14 @@ impl PalwRetentionJanitor {
         attempt_horizon: Duration,
         rcore_plus: Option<kaspa_consensus_core::config::params::ForkActivation>,
     ) -> Self {
-        Self { consensus_manager, dir, attempt_horizon, rcore_plus, shutdown: kaspa_utils::triggers::SingleTrigger::default() }
+        Self { consensus_manager, dir, attempt_horizon, rcore_plus, free_prompt_horizon: crate::palw_producer::PALW_RETENTION_HORIZON, shutdown: kaspa_utils::triggers::SingleTrigger::default() }
+    }
+
+    pub fn for_params(consensus_manager: Arc<ConsensusManager>, dir: PathBuf, attempt_horizon: Duration,
+                      params: &kaspa_consensus_core::config::params::Params) -> Self {
+        let mut janitor = Self::new(consensus_manager, dir, attempt_horizon, params.palw_rcore_plus_fence());
+        janitor.free_prompt_horizon = crate::palw_producer::free_prompt_horizon(params);
+        janitor
     }
 
     /// One pass: scan, plan, remove. Returns what it removed and what the space rule could not free.
@@ -802,7 +824,8 @@ impl PalwRetentionJanitor {
     fn report_reclaim(&self, removed: usize, allocated: u64, before: Option<u64>) -> Option<u64> {
         let after = volume_space_v1(&self.dir).map(|(free, _)| free);
         if let (Some(before), Some(after)) = (before, after) {
-            info!("[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume_free_before={before} volume_free_after={after}");
+            let daa = self.consensus_manager.consensus().unguarded_session().get_virtual_daa_score();
+            info!("[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume_free_before={before} volume_free_after={after} virtual_daa={daa}");
         } else {
             warn!("[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume measurement unavailable");
         }
@@ -845,7 +868,7 @@ impl PalwRetentionJanitor {
             }
             session.with_consensus_api_v1(|consensus| consensus.palw_material_gc_pinned_v1(row.claim))
         };
-        let (doomed, _) = retention_prune_plan_with_material_v1(&claims, chain, owed, self.attempt_horizon, free, reserve);
+        let (doomed, _) = plan_retention_for_horizons(&claims, chain, owed, self.attempt_horizon, self.free_prompt_horizon, free, reserve);
         let (removed, bytes) = prune_retained_claims_v1(&claims, doomed, |row| {
             if free < reserve && attempt_pressure_grace_v1(row, std::time::SystemTime::now(), self.attempt_horizon) {
                 return Ok(true);

@@ -524,7 +524,13 @@ fn unbudgeted_attempt_storage_available(free: u64, total: u64, bytes: u64) -> bo
 /// The wall-clock horizon of every retained capture that is not an attempt claim's: the bind +
 /// receipt windows at the frozen 120 s cadence are ~40 h, and two days of re-serving covers every
 /// claim that can still be licensed.
-const PALW_RETENTION_HORIZON: std::time::Duration = std::time::Duration::from_secs(48 * 3600);
+pub(crate) const PALW_RETENTION_HORIZON: std::time::Duration = std::time::Duration::from_secs(48 * 3600);
+
+/// Wall-age grace for a known FreePrompt claim. Chain and reorg obligations
+/// are checked independently before the janitor can unlink any material.
+pub(crate) fn free_prompt_horizon(params: &kaspa_consensus_core::config::params::Params) -> std::time::Duration {
+    if params.private_paid_qf1_fast() { std::time::Duration::from_secs(120) } else { PALW_RETENTION_HORIZON }
+}
 
 /// **Is a retained capture due for pruning?** The time rule `palw_retention::PalwRetentionJanitor` acts on,
 /// pure so it can be pinned without a consensus instance. `age` is the file's (`None` = unreadable,
@@ -548,11 +554,20 @@ pub(crate) fn retained_capture_prune_due_v1(
     claim: Option<(&kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2, &kaspa_consensus_core::palw_state_v2::PalwClaimPhaseV2)>,
     attempt_horizon: std::time::Duration,
 ) -> bool {
+    capture_due_with_horizons(age, claim, attempt_horizon, PALW_RETENTION_HORIZON)
+}
+
+pub(crate) fn capture_due_with_horizons(
+    age: Option<std::time::Duration>,
+    claim: Option<(&kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2, &kaspa_consensus_core::palw_state_v2::PalwClaimPhaseV2)>,
+    attempt_horizon: std::time::Duration,
+    free_prompt_horizon: std::time::Duration,
+) -> bool {
     use kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2 as S;
     let age = age.unwrap_or(std::time::Duration::MAX);
     match claim {
         Some((S::Attempt, _)) => age >= attempt_horizon,
-        Some((source, phase)) => age >= PALW_RETENTION_HORIZON && !free_prompt_retention_is_owed(source, phase),
+        Some((source, phase)) => age >= free_prompt_horizon && !free_prompt_retention_is_owed(source, phase),
         None => age >= PALW_RETENTION_HORIZON,
     }
 }

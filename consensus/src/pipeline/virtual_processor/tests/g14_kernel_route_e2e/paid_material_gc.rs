@@ -22,11 +22,11 @@ impl HeldCapture {
         use sha3::{Digest, Sha3_512};
         let node = peer.factory.retained_fixture_active_consensus_v1();
         assert_eq!(node.palw_material_gc_pinned_v1(self.claim), Ok(true), "expected held claim at {stage}");
-        let janitor = kaspad_lib::palw_retention::PalwRetentionJanitor::new(
+        let janitor = kaspad_lib::palw_retention::PalwRetentionJanitor::for_params(
             peer.manager.clone(),
             self.path.parent().unwrap().to_path_buf(),
             Duration::from_secs(3600),
-            cfg.params.palw_rcore_plus_fence(),
+            &cfg.params,
         );
         assert_eq!(janitor.reclaim_for_budget(kaspa_utils::storage_budget::ReclaimMode::Obsolete), 0);
         assert_eq!(Hash64::from_bytes(Sha3_512::digest(std::fs::read(&self.path).unwrap()).into()), self.digest);
@@ -109,11 +109,11 @@ pub(super) async fn measure(archive: &WireNode, peer: &WireNode, root: &Path, cf
         evidence.push(serde_json::json!({"claim":claim,"retentionOwed":held,"traceRetentionDaa":row.trace_retention_daa,"traceRoot":row.trace_root,"jobPin":row.job_identity,"producerBond":row.bond.0.to_string(),
             "bytes":bytes.len(),"sha3_512":digest,"originalMtimeUnixSeconds":mtime.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()}));
     }
-    let janitor = kaspad_lib::palw_retention::PalwRetentionJanitor::new(
+    let janitor = kaspad_lib::palw_retention::PalwRetentionJanitor::for_params(
         peer.manager.clone(),
         dest,
         Duration::from_secs(3600),
-        cfg.params.palw_rcore_plus_fence(),
+        &cfg.params,
     );
     storage_boundary("gc-start");
     let released = janitor.reclaim_for_budget(kaspa_utils::storage_budget::ReclaimMode::Obsolete);

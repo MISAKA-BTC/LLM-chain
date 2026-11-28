@@ -2567,13 +2567,13 @@ Do you confirm? (y/n)";
         )));
     }
     if palw_consensus_v2 {
-        let janitor = Arc::new(crate::palw_retention::PalwRetentionJanitor::new(
+        let janitor = Arc::new(crate::palw_retention::PalwRetentionJanitor::for_params(
             consensus_manager.clone(),
             app_dir.join(network.to_prefixed()).join("palw-retention"),
             std::time::Duration::from_secs(args.palw_attempt_retention_minutes.saturating_mul(60)),
             // ADR-0152 DA-8 (P2-7): past it a `Final` free-prompt claim is still accused, so its
             // capture is kept to the claim's retention.
-            config_for_palw_panel.params.palw_rcore_plus_fence(),
+            &config_for_palw_panel.params,
         ));
         // G14: the budget's under-pressure reclaim of retained material goes through the janitor's
         // plan, which pins every capture the chain can still demand.
