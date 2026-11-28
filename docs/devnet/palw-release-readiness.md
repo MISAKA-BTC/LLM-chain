@@ -2,7 +2,7 @@
 
 ## 11月28日時点の公開までの作業計画
 
-修正版 `testnet-launch-execution-plan.md` の完了条件で数えると、完了は0/5。Step 1のTB1自然成熟が最初の未通過条件。Step 1〜4向けのRust短時間試験27件と、最新のドリル回帰449件は成功した。現在はArchival 1台・Pruned 2台を容量監視下で運転している。S3の既存決済はDAA 8703に保存済み。新規v9の受賞は別に追跡する。
+修正版 `testnet-launch-execution-plan.md` の完了条件で数えると、完了は0/5。Step 1のTB1自然成熟が最初の未通過条件。Step 1〜4向けのRust短時間試験27件と、最新のドリル回帰449件は成功した。Archival 1台・Pruned 2台の運転は11月28日09:19 JSTにホスト容量ガードで停止した。停止DBのvirtual DAAは1,698。S3の既存決済はDAA 8703に保存済み。新規v9の受賞は別に追跡する。
 
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
@@ -49,6 +49,10 @@ TB1の成熟前の基準値。DAA 1,417で3台の同一選択tipを読取り前�
 後続の通常8K claim `1311d3dc…51a553` は受領期限1,711の前、DAA 1,634で `receipt_licensed` に進んだ。DAA 1,643の同一tipで3台の `getPalwClaimDetail` と `getPalwPanelAssignments` が全項目一致。選出5席、台帳に計上されたValidは3席、coverage maskは0x0b。次のphase期限は1,754、Gate Cはpending、quanta付与・消費0、支払待ち行はnull。原記録は同runの `reopen.TjyugHHg/second-claim-licensed.json`。また先行claim失効後のDAA 1,610にpeer 1上の両claimのmaterialとanswer全4件がDAA 1,381時点と同じSHA-256だった。各組の合計割当は2,420,736 B。読取り専用の監視記録は同じ場所の `retention-after-void.jsonl`。失効直後の保持と、reorg・資料保持義務終了後の回収を個別に判定する。
 
 後続claimのlicenceをブロック単位で照合した。DAA 1,632〜1,636の選択鎖10ブロックについて、3ピアそれぞれの `getBlock` の取引と `getPalwStateProof(collection="claims", blockHash=…)` の対象claim行が一致した。blue 3,281の `8ea9adc850…` が当該claimのReceiptLicensed取引3件を含み、blue 3,282の `8f71269430…` に同一payloadの再掲1件があった。ヘッダーがcommitする選択親のclaim行はblue 3,282と3,283の間で変化しており、状態変更を観測した親はblue 3,282（DAA 1,634）。計上済み座席indexは1・2・4で全席のcreditedDaaは1,634。重複payloadの掲載を追加の受領票に数えない。全ブロックhash、txid、payload・claim行のSHA-256は同runの `reopen.TjyugHHg/second-claim-licence-selected-path.json`、読取り終了0。
+
+09:19 JST、ホストの8 GiB増加枠に到達し、監視がプロセス群を停止（子はsignal 9、監視終了1）。開始空き27,503,083,520 B、観測最低18,912,841,728 B、差8,590,241,792 B。3ノードとcontrollerの終了を確認した。run全体は停止後の `du -sh` で440 MiB。同じvolume上の別worktreeでrustcが進行し、その `target/debug/{deps,incremental}` に直近15分で作成された現存ファイルの割当がそれぞれ2,452,152,320 B、5,061,849,088 Bあった。これはホストの純増の内訳を確定する値ではない。再開には12 GiB下限と8 GiB枠の合計20 GiBが必要。
+
+実際の停止DBを `tfo3-consumed-receipt --compare-virtual-utxos TIP DB0 DB1 DB2` で読み取り専用照合。最後のpermitの親 `ef163934…303ef` では終了1（既に次のheartbeatが保存済み）。heartbeat #2477の `38770b18…7f877` では終了0。3台のvirtual親・DAA 1,698・全923 UTXOのoutpointと値が一致し、全行から再計算したMuHashも保存値と一致。結果は同runの `reopen.TjyugHHg/stopped-three-peer-utxos.json`、監視終了記録は `controller.log`。後続8K claimの次の期限1,754は未到達。元DB・holderの署名履歴は同じ場所に保全している。
 
 ## 2026-11-26 改訂後の公開候補設計
 
