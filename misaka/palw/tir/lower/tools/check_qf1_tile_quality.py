@@ -16,13 +16,15 @@ EVIDENCE = Path(__file__).resolve().parents[5] / "docs/evidence/palw"
 QUALITY = EVIDENCE / "pgm1-common-runtime"
 
 
-def check(directory, tokenizer, runtime=None, model=None, section=None, weight_budget_bytes=None):
+def check(directory, tokenizer, runtime=None, model=None, section=None, weight_budget_bytes=None, backend="metal-gqa"):
     raw = tokenizer.read_bytes()
     tokenizer_id = hashlib.blake2b(struct.pack("<Q", len(raw)) + raw, key=b"MISAKA/PALW/BASE0/TOKENIZER/V1\0\0").hexdigest()
     tok = Tokenizer.from_str(raw.decode())
     reference = json.loads((EVIDENCE / "mas1-qf1-native-2026-11-21/qf1-native-tile-artifacts.json").read_bytes())["composite"]
     comparison = json.loads((QUALITY / "quality-qf1-fp32-residual.json").read_bytes())
     fp32_ids = {(r["digits"], r["case"], r["variant"]): r["fp32"]["ids"] for r in comparison["cases"]}
+    pinned = json.loads((QUALITY / "quality-qf1-residual-tiles.json").read_bytes())
+    pinned_cases = {(r["digits"], r["case"], r["variant"]): r for r in pinned["cases"]}
     suite_bytes = (QUALITY / "quality-suite.json").read_bytes()
     suite = json.loads(suite_bytes)
     cases = next(model["cases"] for model in suite["models"] if model["id"] == "dense")
@@ -50,8 +52,9 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
                 with tempfile.TemporaryDirectory(dir=directory) as stage:
                     ids = Path(stage) / "input.json"
                     ids.write_text(json.dumps(row["input_ids"]))
-                    command = [runtime, "replay-tiles", model, section, ids, str(baseline["generation_limit"]),
-                               "metal-gqa", str(512 << 20)]
+                    command = [runtime, "replay-tiles", model, section, ids, str(baseline["generation_limit"])]
+                    if backend == "metal-gqa":
+                        command.extend([backend, str(512 << 20)])
                     if weight_budget_bytes is not None:
                         command.extend(["--weight-budget-bytes", str(weight_budget_bytes)])
                     staged = Path(stage) / "report"
@@ -78,20 +81,28 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
                 raise ValueError(f"{path}: unexpected budget or missing streamed projection reads")
             tokens = report["output_ids"]
             hashes = report["logits_sha256"]
+            recorded = pinned_cases[digits, row["case"], row["variant"]]
+            if any(report[k] != recorded[k] for k in ("output_ids", "logits_sha256", "stop")):
+                raise ValueError(f"{path}: output IDs, full-vocabulary logits or stop differ from pinned replay")
+            counters = {k: report[k] for k in ("metal_answered_calls", "metal_handed_back_calls") if k in report}
+            if backend == "metal-gqa":
+                if len(counters) != 2 or counters["metal_answered_calls"] <= 0 or counters["metal_handed_back_calls"] < 0:
+                    raise ValueError(f"{path}: missing or invalid Metal counters")
+            elif counters:
+                raise ValueError(f"{path}: CPU replay contains Metal counters")
             eos = (151643, 151645)
             if (report["input_ids"] != row["input_ids"] or not 0 < len(tokens) <= baseline["generation_limit"] or
                     any(type(t) is not int or not 0 <= t < 151936 for t in tokens) or
                     len(hashes) != len(tokens) or any(len(bytes.fromhex(h)) != 32 for h in hashes) or
                     any(t in eos for t in tokens[:-1]) or report["stop"] != ("Eos" if tokens[-1] in eos else "Limit") or
-                    (report["stop"] == "Limit" and len(tokens) != baseline["generation_limit"]) or report["metal_answered_calls"] <= 0):
+                    (report["stop"] == "Limit" and len(tokens) != baseline["generation_limit"])):
                 raise ValueError(f"{path}: wrong input, output length, backend or termination")
             answer = tok.decode(tokens)
             output.append(dict(case=row["case"], variant=row["variant"], digits=digits, attempt=row["attempt"],
                                report_sha256=hashlib.sha256(report_bytes).hexdigest(), input_tokens=len(row["input_ids"]),
                                output_ids=tokens, text=answer, accepted=normalized(answer) in accepted[row["case"]],
                                stop=report["stop"], matches_fp32_ids=tokens == fp32_ids[digits, row["case"], row["variant"]],
-                               logits_sha256=hashes, metal_answered_calls=report["metal_answered_calls"],
-                               metal_handed_back_calls=report["metal_handed_back_calls"],
+                               logits_sha256=hashes, **counters,
                                **({"weight_store": weights} if weights is not None else {})))
     return dict(class_id=reference["class"], descriptor=reference["descriptor"], inventory=reference["inventory"],
                 parent=reference["parent"], input_reports=comparison["input_reports"],
@@ -107,8 +118,9 @@ if __name__ == "__main__":
     parser.add_argument("--runtime", type=Path)
     parser.add_argument("--model", type=Path)
     parser.add_argument("--section", type=Path)
+    parser.add_argument("--backend", choices=("cpu", "metal-gqa"), default="metal-gqa")
     parser.add_argument("--weight-budget-bytes", type=int, help="run and audit the candidate using this explicit parent weight budget")
     args = parser.parse_args()
     if len({bool(args.runtime), bool(args.model), bool(args.section)}) != 1:
         parser.error("run with --runtime, --model and --section together")
-    print(json.dumps(check(args.reports, args.tokenizer, args.runtime, args.model, args.section, args.weight_budget_bytes), ensure_ascii=False, indent=2))
+    print(json.dumps(check(args.reports, args.tokenizer, args.runtime, args.model, args.section, args.weight_budget_bytes, args.backend), ensure_ascii=False, indent=2))
