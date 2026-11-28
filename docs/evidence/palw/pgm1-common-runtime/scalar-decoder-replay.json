@@ -180,6 +180,43 @@
       "position": 1,
       "reason": "Command"
     },
-    "mining_eligible": false
+    "mining_eligible": false,
+    "producer_with_runtime_config": {
+      "policy": {
+        "schema": 1,
+        "backend": "scalar-cpu",
+        "host_budget_mib": 1600,
+        "weight_budget_mib": 64,
+        "kv_ssd_spill": true,
+        "kv_host_budget_mib": 1,
+        "kv_disk_budget_mib": 1
+      },
+      "plan_backend": "scalar-cpu",
+      "worker_sha256": "514b670011859fa6bc73770a001cb15021202715c06821452240d318f9ddf0d9",
+      "report_sha256": "0efc7581abb76f844cb826fc87b95f8463dd1cb886b50f6136518cc19f9e9a79",
+      "execution_ms": 142722,
+      "open_ms": 49916,
+      "matched": [
+        "output_ids",
+        "stop",
+        "readout_z",
+        "trace_count",
+        "roots",
+        "ticket"
+      ],
+      "scalar_projection_calls": 3533
+    },
+    "changed_ticket_replay": {
+      "exit_code": 1,
+      "diagnostic": "Error: \"complete replay differs from external Original ticket\"",
+      "expected": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfed",
+      "submitted": "dc92fef126ae568cfc83b4fb6975ac927db88cda41be80ea69c174e3eceecfec",
+      "wall_seconds": 192.773,
+      "output_bytes": 0,
+      "terminal_phase": "compare_original",
+      "root_sealed": true,
+      "material_durable": false,
+      "result_ready": false
+    }
   }
 }
