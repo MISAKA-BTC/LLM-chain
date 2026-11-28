@@ -476,6 +476,8 @@ target/debug/palw-tir-generate "$model" --attempt-frame "$frame" --expect-decode
   --publish-job panel --kv-host-bytes 16777216 --kv-disk-bytes 67108864
 ```
 
+単独の生成（`--prompts`）と全語彙の logits 測定（`--sequences`）にも `--deadline-ms` を指定できる。node-runtime ビルドがモデル認証から入力待ち・推論まで同じ期限を適用する。
+
 `--progress-every N` は完了した位置数を標準エラーへ出す。SIGINT による取消は終了コード 130、単調時計の期限超過は 124。モデル認証中、位置の処理中、最終公開前に停止を確認する。取消・容量不足・再実行不一致では私有の作業ディレクトリを回収する。チェックポイントを指定しない場合は先頭からやり直す。同じ公開先で再試行すると、終了した worker の作業ディレクトリを回収する。生きている worker の所有権は OS のファイルロックで判定する。
 
 単一レコードのファイル KV 実行では、たとえば生成側に `--save-prefill producer.ckpt --prefill-position 48 --checkpoint-budget-bytes 16777216` を加えると、先頭 48 位置の確定後に私有ファイルを保存する。再開時は保存用の引数を `--resume-prefill producer.ckpt` に置き換え、次の入力位置から実行する。Panel は自身の再実行から専用ファイルを作成する。保存した Trace は再実行対象の同じ位置と照合する。ファイルは固定 decoder・試行・入力列・生成規則・役割に紐付き、固定状態と有効な KV 行だけをページ単位で転送する。検査和は私有ファイルの破損検出に使う。各 worker は自身が管理する保存先を使い、再開が不要になればそのファイルを削除する。[実モデルでの強制終了と再開](../../../evidence/palw/pgm1-common-runtime/prefill-restart.json)

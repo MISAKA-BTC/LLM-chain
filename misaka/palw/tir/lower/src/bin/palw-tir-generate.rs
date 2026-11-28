@@ -220,7 +220,11 @@ struct Args {
 
 impl Args {
     fn managed_execution(&self) -> bool {
-        self.publish_job.is_some() || self.kv_disk_bytes.is_some() || self.device_pool_directory.is_some() || self.projection_helper.is_some()
+        self.publish_job.is_some()
+            || self.kv_disk_bytes.is_some()
+            || self.device_pool_directory.is_some()
+            || self.projection_helper.is_some()
+            || self.deadline_ms.is_some()
     }
 }
 
@@ -1322,6 +1326,7 @@ fn run_loaded(
     } else if !opened.is_empty() {
         report["trace_openings"] = opened.into();
     }
+    control.check()?;
     if let Some(writer) = readout {
         report["readout"] = writer.finish(plan, &header.tokenizer_id)?;
         if a.replay_readout.is_some() && report["readout"] != submitted.readout {
@@ -1354,9 +1359,6 @@ fn main() {
             return Err("device pool requires a Metal budget or a projection helper".into());
         }
         let managed = a.managed_execution();
-        if a.deadline_ms.is_some() && !managed {
-            return Err("decoder deadline requires job publication, file-backed KV or a device pool".into());
-        }
         #[cfg(not(feature = "node-runtime"))]
         if managed {
             return Err("managed execution requires the node-runtime build feature".into());

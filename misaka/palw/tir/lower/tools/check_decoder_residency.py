@@ -1632,6 +1632,16 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
                      "--kv-host-bytes", 1 << 20, "--kv-disk-bytes", 4 << 20)
     assert paged["file_kv"]["sequences"] == 2 and 0 < paged["file_kv"]["peak_file_bytes"] <= 4 << 20
     assert digest(path) == logits[0]
+    deadline = ["--deadline-ms", 30000]
+    assert generate("--prompts", prompts, "--new-tokens", 3, *deadline)["records"] == runs[0]["records"]
+    generate("--sequences", sequences, "--logits-out", path, "--integer-logits", *deadline)
+    assert digest(path) == logits[0]
+    fifo = work / "idle-sequences"
+    os.mkfifo(fifo)
+    expired = subprocess.run([binaries / "palw-tir-generate", artifact, "--sequences", fifo, "--logits-out", path,
+                              "--integer-logits", "--deadline-ms", "250"], capture_output=True, timeout=5)
+    assert expired.returncode == 124 and b"deadline" in expired.stderr and digest(path) == logits[0]
+
     # A cache request at the weight floor may shrink to zero. Increasing the
     # same budget must allow reusable rows without changing any vocabulary lane.
     for budget in (floor, artifact.stat().st_size + (1 << 20)):
