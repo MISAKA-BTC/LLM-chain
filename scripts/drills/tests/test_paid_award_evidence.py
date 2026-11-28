@@ -6,10 +6,28 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from collect_paid_launch_evidence import check_restored_utxos, check_paid_award_link, check_paid_consumer_cuts, check_paid_court_collections
-from collect_paid_launch_evidence import storage_growth
+from collect_paid_launch_evidence import storage_growth, check_restored_market_fill
+from check_moe3_award import check_trade
 
 
 class PaidAwardEvidenceTests(unittest.TestCase):
+    def test_each_restored_fill_matches_original_lp_and_miner_purchase(self):
+        model, terminal = 'a'*128, 'b'*128
+        award = dict(model=model, marketTerminal=terminal, coinbaseSompi=100, panelSompi=5, bftSompi=5,
+                     lpCashSompi=20, purchaseSompi=70, grossAtoms='700', lpAtoms='200', minerAtoms='500')
+        before = dict(inventory=1000, holders=0, retired=0, issued=1000, realCash=25, virtualCash=5,
+                      seedFloor=0, minerPosition=0)
+        after = dict(before, realCash=115, inventory=500, holders=500, minerPosition=500)
+        observation = dict(award=award, marketTransition=dict(block=terminal, afterCarriage=dict(parent=terminal),
+                           before=before, after=after), allocation=check_trade(before, after, award))
+        rows = [dict(economic={key:award[key] for key in ('model', 'marketTerminal', 'lpAtoms', 'minerAtoms')})
+                for _ in range(4)]
+        check_restored_market_fill(observation, rows)
+        for row in rows:
+            for key, value in [('model', terminal), ('marketTerminal', model), ('lpAtoms', '201'), ('minerAtoms', '499')]:
+                with self.subTest(key=key), patch.dict(row['economic'], {key:value}), self.assertRaises(ValueError):
+                    check_restored_market_fill(observation, rows)
+
     def test_restart_preserves_allocation_interval_and_resets_counter_interval(self):
         def cut(tip, boot, count, allocation):
             return dict(tip=tip, nodes=[dict(peer=boot + str(i), dataDirectory=dict(device=7, inode=i+300),

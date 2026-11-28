@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from check_moe3_award import check_trade
 from paid_moe3_source import publish
 from pruned_launch_handoff import check_late_opening
 from protected_claim_observation import hash64, require
@@ -118,6 +119,20 @@ def check_paid_gate_c_lots(duties, genesis, cuts):
         require(all(actual.get(key) == lot for key, lot in expected.items()),
                 'restored Gate C lot differs from accepted attestation')
     return linked
+
+
+def check_restored_market_fill(observation, checkpoints):
+    award, edge = observation['award'], observation['marketTransition']
+    terminal = hash64(award['marketTerminal'])
+    require(edge['block'] == edge['afterCarriage']['parent'] == terminal,
+            'market settlement carriage does not commit the award fill')
+    allocation = check_trade(edge['before'], edge['after'], award)
+    require(allocation == observation['allocation'], 'recorded allocation differs from the selected market fill')
+    expected = dict(model=hash64(award['model']), marketTerminal=terminal,
+                    lpAtoms=allocation['permanentLpAtoms'], minerAtoms=allocation['minerAtoms'])
+    for row in checkpoints:
+        require(all(row['economic'].get(key) == value for key, value in expected.items()),
+                'restored award differs from the paid model, terminal or POSITION allocation')
 
 
 def check_restored_utxos(ledger, fresh, reopened, tip, state_root):
@@ -268,6 +283,7 @@ def collect(args):
     checkpoints = restored['checkpoints']
     require([row['stage'] for row in checkpoints] == ['fresh-ibd', 'cold-reopen', 'rollback', 'reapply'],
             'restore evidence is missing IBD, cold reopen or the two reorg cuts')
+    check_restored_market_fill(observation, checkpoints)
     duties = [read(path) for path in sorted(args.trial.glob('legacy-*-result.json'))]
     cuts = [restored['stoppedSource'], *checkpoints]
     gate_c = check_paid_gate_c_lots([d for d in duties if d.get('stage') == 'attest'], final['genesis'], cuts)
