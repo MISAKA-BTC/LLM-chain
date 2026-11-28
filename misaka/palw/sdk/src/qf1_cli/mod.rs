@@ -1130,7 +1130,7 @@ fn replay(
 }
 
 fn tiles(
-    parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: Option<u64>,
+    parent: &str, section: &str, job: Option<(&str, u32, Vec<&str>)>, weight_budget: Option<u64>,
     projection_cache: Option<u64>, deadline: Option<std::time::Instant>, measure: bool,
 ) -> Result<()> {
     use kaspa_consensus_core::palw_qf1::{VOCAB, is_eos};
@@ -1139,7 +1139,9 @@ fn tiles(
     use sha2::{Digest, Sha256};
     let control = misaka_palw_tir_exec::control::ExecutionControl::new(deadline);
     control.check()?;
-    let job = job.map(|(path, limit)| prompt::open(Path::new(path), limit, deadline).map(|ids| (ids, limit))).transpose()?;
+    let job = job.map(|(path, limit, remaining)| {
+        prompt::open(Path::new(path), limit, deadline).map(|ids| (ids, limit, remaining))
+    }).transpose()?;
     let section = Path::new(section);
     if job.is_some() {
         // Diagnose a missing or malformed section before authenticating the entire parent.
@@ -1205,83 +1207,103 @@ fn tiles(
             Err(reason) => json!({"daa":daa,"carriable":rules.carriable,"refusal":reason.to_string()}),
         };
     }
-    if let Some((ids, limit)) = job {
-        let mut engine = TirExecutor::new(artifact.plan(), artifact.params())?;
-        engine.set_fused(true);
-        let mut values = NoSink;
-        let mut checked = control.observe(&mut values);
-        let mut unobserved = NoSink;
-        let sink: &mut dyn misaka_palw_tir_exec::StepSink = if deadline.is_some() { &mut checked } else { &mut unobserved };
-        let before_prefill = measure.then(sample);
-        for &token in &ids[..ids.len() - 1] {
-            engine.step_opt(token, sink, false)?;
+    if let Some((first, limit, remaining)) = job {
+        let batch = !remaining.is_empty();
+        let mut previous_weights = None;
+        let mut previous_gpu = (0, 0);
+        let identity = report;
+        let inputs = std::iter::once(Ok(first)).chain(remaining.into_iter().map(|path| prompt::open(Path::new(path), limit, deadline)));
+        for (index, ids) in inputs.enumerate() {
+            let ids = ids?;
+            let before_job = if index == 0 { before_open } else { measure.then(sample) };
+            control.check()?;
+            artifact.check_weights_unmodified()?;
+            let mut report = identity.clone();
+            let mut engine = TirExecutor::new(artifact.plan(), artifact.params())?;
+            engine.set_fused(true);
+            let mut values = NoSink;
+            let mut checked = control.observe(&mut values);
+            let mut unobserved = NoSink;
+            let sink: &mut dyn misaka_palw_tir_exec::StepSink = if deadline.is_some() { &mut checked } else { &mut unobserved };
+            let before_prefill = measure.then(sample);
+            for &token in &ids[..ids.len() - 1] {
+                engine.step_opt(token, sink, false)?;
+            }
+            let before_decisions = measure.then(sample);
+            let mut token = *ids.last().unwrap();
+            let mut answers = Vec::new();
+            let mut hashes = Vec::new();
+            for _ in 0..limit {
+                engine.step_opt(token, sink, true)?;
+                let (_, Slice::I32(logits)) = engine.logits() else { return Err("missing i32 logits".into()) };
+                if logits.len() != VOCAB as usize {
+                    return Err("vocabulary mismatch".into());
+                }
+                let max = logits.iter().max().ok_or("empty logits")?;
+                token = logits.iter().position(|x| x == max).unwrap() as u32;
+                let mut digest = Sha256::new();
+                let (blocks, tail) = logits.as_chunks::<256>();
+                for block in blocks {
+                    digest.update(block.map(i32::to_le_bytes).as_flattened());
+                }
+                for value in tail {
+                    digest.update(value.to_le_bytes());
+                }
+                hashes.push(format!("{:x}", digest.finalize()));
+                answers.push(token);
+                if is_eos(token) {
+                    break;
+                }
+            }
+            if let (Some(open), Some(prefill), Some(decisions)) = (before_job, before_prefill, before_decisions) {
+                let end = sample();
+                report["measurement"] = json!({
+                    "open_and_prepare_us":(prefill.0 - open.0).as_micros(),
+                    "prefill_us":(decisions.0 - prefill.0).as_micros(),
+                    "decisions_us":(end.0 - decisions.0).as_micros(),
+                    "prefill_positions":ids.len() - 1, "decision_positions":answers.len(),
+                    "process_storage_io":{"open_and_prepare":storage_delta(open.1,prefill.1),
+                        "prefill":storage_delta(prefill.1,decisions.1),"decisions":storage_delta(decisions.1,end.1)},
+                    "process_memory":process_memory::sample(),
+                    "metal_device_memory":misaka_palw_tir_exec::fused::metal::metal_enabled().then(metal_device_memory).flatten(),
+                });
+            }
+            artifact.check_weights_unmodified()?;
+            if let Some(budget) = weight_budget {
+                let weights = artifact.residency_stats().ok_or("missing residual-tile weight placement")?;
+                if weights.budget_bytes != budget {
+                    return Err("residual-tile weight budget differs from request".into());
+                }
+                let (reads, whole, cached) = previous_weights.unwrap_or((0, 0, 0));
+                previous_weights = Some((weights.projection_read_bytes, weights.whole_reads, weights.projection_served_from_cache_bytes));
+                report["weight_store"] = json!({"budget_bytes":budget,"pinned_bytes":weights.pinned_bytes,
+                    "floor_bytes":weights.floor_bytes,"projection_tile_bytes":weights.projection_tile_bytes,
+                    "projection_read_bytes":weights.projection_read_bytes - reads,"whole_reads":weights.whole_reads - whole});
+                if let Some(limit) = projection_cache {
+                    report["weight_store"]["projection_cache_limit_bytes"] = json!(limit);
+                    report["weight_store"]["projection_cache_bytes"] = json!(weights.projection_cache_bytes);
+                    report["weight_store"]["projection_served_from_cache_bytes"] = json!(weights.projection_served_from_cache_bytes - cached);
+                }
+            }
+            report["output_ids"] = json!(answers);
+            if misaka_palw_tir_exec::fused::metal::metal_enabled() {
+                let counts = misaka_palw_tir_exec::fused::metal::metal_counts();
+                let (answered, handed_back) = (counts.0 - previous_gpu.0, counts.1 - previous_gpu.1);
+                previous_gpu = counts;
+                if answered == 0 {
+                    return Err("residual-tile replay completed without a Metal kernel".into());
+                }
+                report["metal_answered_calls"] = json!(answered);
+                report["metal_handed_back_calls"] = json!(handed_back);
+            }
+            report["logits_sha256"] = json!(hashes);
+            report["input_ids"] = json!(ids);
+            report["stop"] = json!(if is_eos(token) { "Eos" } else { "Limit" });
+            let output = if batch { serde_json::to_string(&report)? } else { serde_json::to_string_pretty(&report)? };
+            control.check()?;
+            writeln!(io::stdout().lock(), "{output}")?;
         }
-        let before_decisions = measure.then(sample);
-        let mut token = *ids.last().unwrap();
-        let mut answers = Vec::new();
-        let mut hashes = Vec::new();
-        for _ in 0..limit {
-            engine.step_opt(token, sink, true)?;
-            let (_, Slice::I32(logits)) = engine.logits() else { return Err("missing i32 logits".into()) };
-            if logits.len() != VOCAB as usize {
-                return Err("vocabulary mismatch".into());
-            }
-            let max = logits.iter().max().ok_or("empty logits")?;
-            token = logits.iter().position(|x| x == max).unwrap() as u32;
-            let mut digest = Sha256::new();
-            let (blocks, tail) = logits.as_chunks::<256>();
-            for block in blocks {
-                digest.update(block.map(i32::to_le_bytes).as_flattened());
-            }
-            for value in tail {
-                digest.update(value.to_le_bytes());
-            }
-            hashes.push(format!("{:x}", digest.finalize()));
-            answers.push(token);
-            if is_eos(token) {
-                break;
-            }
-        }
-        if let (Some(open), Some(prefill), Some(decisions)) = (before_open, before_prefill, before_decisions) {
-            let end = sample();
-            report["measurement"] = json!({
-                "open_and_prepare_us":(prefill.0 - open.0).as_micros(),
-                "prefill_us":(decisions.0 - prefill.0).as_micros(),
-                "decisions_us":(end.0 - decisions.0).as_micros(),
-                "prefill_positions":ids.len() - 1, "decision_positions":answers.len(),
-                "process_storage_io":{"open_and_prepare":storage_delta(open.1,prefill.1),
-                    "prefill":storage_delta(prefill.1,decisions.1),"decisions":storage_delta(decisions.1,end.1)},
-                "process_memory":process_memory::sample(),
-                "metal_device_memory":misaka_palw_tir_exec::fused::metal::metal_enabled().then(metal_device_memory).flatten(),
-            });
-        }
-        artifact.check_weights_unmodified()?;
-        if let Some(budget) = weight_budget {
-            let weights = artifact.residency_stats().ok_or("missing residual-tile weight placement")?;
-            if weights.budget_bytes != budget {
-                return Err("residual-tile weight budget differs from request".into());
-            }
-            report["weight_store"] = json!({"budget_bytes":budget,"pinned_bytes":weights.pinned_bytes,
-                "floor_bytes":weights.floor_bytes,"projection_tile_bytes":weights.projection_tile_bytes,
-                "projection_read_bytes":weights.projection_read_bytes,"whole_reads":weights.whole_reads});
-            if let Some(limit) = projection_cache {
-                report["weight_store"]["projection_cache_limit_bytes"] = json!(limit);
-                report["weight_store"]["projection_cache_bytes"] = json!(weights.projection_cache_bytes);
-                report["weight_store"]["projection_served_from_cache_bytes"] = json!(weights.projection_served_from_cache_bytes);
-            }
-        }
-        report["output_ids"] = json!(answers);
-        if misaka_palw_tir_exec::fused::metal::metal_enabled() {
-            let (answered, handed_back) = misaka_palw_tir_exec::fused::metal::metal_counts();
-            if answered == 0 {
-                return Err("residual-tile replay completed without a Metal kernel".into());
-            }
-            report["metal_answered_calls"] = json!(answered);
-            report["metal_handed_back_calls"] = json!(handed_back);
-        }
-        report["logits_sha256"] = json!(hashes);
-        report["input_ids"] = json!(ids);
-        report["stop"] = json!(if is_eos(token) { "Eos" } else { "Limit" });
+        return Ok(());
     }
     let output = serde_json::to_string_pretty(&report)?;
     control.check()?;
@@ -1371,6 +1393,7 @@ pub(crate) fn run() -> Result<()> {
             let mut cache = None;
             let mut deadline = None;
             let mut measure = false;
+            let mut remaining = Vec::new();
             while !options.is_empty() {
                 if options[0] == "--measure" {
                     if measure { return Err("repeated replay-tiles --measure".into()); }
@@ -1380,6 +1403,7 @@ pub(crate) fn run() -> Result<()> {
                 }
                 let [flag, bytes, rest @ ..] = options else { return Err("missing replay-tiles option value".into()) };
                 match flag.as_str() {
+                    "--next-input" => remaining.push(bytes.as_str()),
                     "--weight-budget-bytes" if budget.is_none() => budget = Some(bytes.parse()?),
                     "--projection-cache-bytes" if cache.is_none() => cache = Some(bytes.parse()?),
                     "--job-timeout-ms" if deadline.is_none() => {
@@ -1390,7 +1414,7 @@ pub(crate) fn run() -> Result<()> {
                 }
                 options = rest;
             }
-            tiles(parent, section, Some((input, limit.parse()?)), budget, cache, deadline, measure)
+            tiles(parent, section, Some((input.as_str(), limit.parse()?, remaining)), budget, cache, deadline, measure)
         }
         [cmd, parent] if cmd == "recover-originals" => {
             let reclaimed = misaka_palw_tir_exec::node::qf1::recover_retained_generations(Path::new(parent))?;
@@ -1540,7 +1564,7 @@ pub(crate) fn run() -> Result<()> {
             "check-readout-chunk <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <chunk-index> [--portable-tiles] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
-            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--job-timeout-ms N] [--measure] | ",
+            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--job-timeout-ms N] [--measure] [--next-input <input-ids.json> ...] | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )
         .into()),
