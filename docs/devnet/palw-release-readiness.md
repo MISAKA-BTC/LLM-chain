@@ -114,6 +114,10 @@ Step 2・3の統合収集で、保存したReplay前と成功Final後の消費�
 
 Step 4のCourt回収確認を有償ジョブに接続（`381653ab5`）。受賞claimを申立ての対象から除き、別のBASE0 claimが予約済みFinalかつ回収前であることを確認する。選択された子の裁定ID・違反元bond・徴収額・発見者配分とburnを照合し、pruned試験の経済状態集計でも裁定と徴収を照合する。Python全481件が12.649秒、終了0（同runの `paid-separate-court-suite.log`）。Rustの実行検証、同一devnet上の別の違反claimと原資料、DAA 18,400以降の実申立て・徴収は未確認。
 
+Step 4・5の復元報告で、停止DBの3ピアを独立走査して得るUTXO MuHashを、fresh pruned IBDとcold reopenそれぞれで読み戻した全UTXOから計算するMuHashとも照合する（`796ca4234`）。行数とPALW rootが一致してもMuHashが異なる負例を両地点で拒否する。`ac7d69ae4`は、起訴取引の選択受理から停止元・fresh IBD・再起動・rollback・reapplyまで、同一裁定のID・原資lot・徴収と配分を連結する。全Pythonドリル485件、14.129秒、終了0。記録は `reopen.iEGYz86g/paid-restore-commitment-suite.log`。Rustの再ビルドと実決済後の照合は残る。
+
+通常8Kの3件目のPanel割当を3台の `getPalwPanelAssignments` と `getPalwClaimDetail` で同じtipに突き合わせた。DAA 2,099で5席すべてpending、有効受領0席、期限2,659。peer 0・1・2で元資料の再実行開始ログを確認した。再現は同runの `PYTHONPATH=scripts/drills python3 "$N/third-panel-receipts.py"`。開始ログは完了した再実行・受領の証跡には含めない。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
