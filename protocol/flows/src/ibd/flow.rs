@@ -1001,7 +1001,7 @@ impl IbdFlow {
                 Some(id),
                 Some(self.router.to_string()),
                 self.ctx.chain_participation().state().as_str(),
-                format!("not worth investigating: {}", describe_comparison(claimed_tip_work, ours)),
+                format!("not worth investigating: {} | local_header_hint={our_tip}", describe_comparison(claimed_tip_work, ours)),
             );
             return false;
         }
