@@ -102,6 +102,12 @@ Step 4の資料配信で、元資料の回収後に非公開回答だけが残�
 
 Step 4の計測処理では、容量超過時に停止の決め手となったサンプルを保存前に失っていた。`319033ef2`で停止時の空き・観測最小値・増加量・理由と、測定自体と子プロセスそれぞれの終了コードを記録するよう修正した。全ドリル回帰477件、10.473秒、終了0（同runの `media-guard-failure-regression.log`）。
 
+新規v9台帳の通常8Kは3件目をDAA 2,000で受理。claim `4fd0b6437708fffc…`、ブロック `651aca3cd014f65b…`。peer 1のSUBMITTEDログからpeer 0・2の同一ブロックのrelay受理ログまで同じホスト時計でそれぞれ1,002・1,029 ms。virtual DAA 2,012時点で3台のclaim詳細は一致、provisional、認証pending、最初の期限DAA 2,020。生成ピアの元資料は2,409,135 B。再現・証跡は同runの `observe-third-claim.py`、`third-claim-{lifecycle.jsonl,relay.json}`。この通常claimは同一有償jobの公開候補試験の対象外。
+
+`f67dacee7` は有償台帳の成熟診断に、最初の代替tickを即時と見込んだ最短の時計幅と不足量を追加した。3台の選択ヘッダーDAA 2,000で最短35,765,640,000 ms、使用可能8,346,534,739 ms、不足27,419,105,261 ms。現行有償profileのsingle lotteryでは許可されたheartbeat、receipt、round、attemptはいずれもbitsで価格づけされない。DAA 5,300以降はattemptも代替tickを供給できるが、同じcursorを通る。詳細は `epoch-2000-native-tick-horizon.json`。Pythonドリル477件、9.528秒、終了0。
+
+S3後続DAA 6,445と8,181 Bの補助記録から旧DAA 5,834の8席の手数料候補128件と状態JSONをメモリ上で再構成し、16ファイルの旧manifest SHA-256を照合。旧6ログ計31,287,397 Bの先頭も一致。再現は `d="$HOME/.local/share/misaka-devnet-maintenance"; python3 "$d/s3_check_legacy_panel_recovery.py" "$d/s3-5834-panel-reconstruction-from-6445.json" "$HOME/.local/share/misaka-tfo3-award/.network-s3.snapshots/eb54edd4f11d485594811d5e45b58a66"`、終了0。補助記録は旧側から特定した後続ログ行番号と状態DAAを含む。派生DAG索引の再構築と外部署名履歴は未確認。S3世代の変更・削除は0件。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
