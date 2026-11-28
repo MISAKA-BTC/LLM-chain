@@ -268,28 +268,39 @@ def check_report(path, description, jobs, rows, spec, fixed_target=None, observe
     return reader.metadata
 
 
-def write_target_candidates(report, description, jobs, rows, spec, target, output):
+def write_target_candidates(report, description, jobs, rows, spec, target, output, output_budget=None):
     require(target is not None, "candidate export requires an independent fixed target")
+    if output_budget is not None:
+        uint(output_budget, 64)
+    prefix = '{"decoder": ' + json.dumps(spec) + ', "fixed_target": ' + json.dumps(target.lower())
+    suffix = "]}\n"
     # Hold the export until the last work record, raw row and metadata have passed verification.
     with tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", max_size=1 << 20) as pending:
-        count = checked = 0
+        count = checked = staged_bytes = 0
+
+        def header():
+            return prefix + f', "checked_records": {checked}, "candidate_count": {count}, "candidates": ['
 
         def capture(index, record):
-            nonlocal count, checked
+            nonlocal count, checked, staged_bytes
             checked += 1
             work = record["work"]
+            chunk = ""
             if work["ticket_meets_target"]:
-                if count:
-                    pending.write(",")
-                json.dump({"source_record": index, "attempt": record["attempt"], "work": work}, pending)
+                chunk = ("," if count else "") + json.dumps({"source_record": index, "attempt": record["attempt"], "work": work})
                 count += 1
+            # json.dumps uses ensure_ascii, so character counts equal encoded bytes.
+            staged_bytes += len(chunk)
+            if output_budget is not None:
+                needed = len(header()) + staged_bytes + len(suffix)
+                require(needed <= output_budget, f"candidate export needs {needed} bytes, budget {output_budget}")
+            pending.write(chunk)
 
         check_report(report, description, jobs, rows, spec, target, observe=capture)
-        output.write('{"decoder": ' + json.dumps(spec) + ', "fixed_target": ' + json.dumps(target.lower()))
-        output.write(f', "checked_records": {checked}, "candidate_count": {count}, "candidates": [')
+        output.write(header())
         pending.seek(0)
         shutil.copyfileobj(pending, output)
-        output.write("]}\n")
+        output.write(suffix)
 
 
 if __name__ == "__main__":
@@ -299,11 +310,13 @@ if __name__ == "__main__":
     parser.add_argument("expected_spec")
     parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC threshold in hex")
     parser.add_argument("--descriptor", type=Path, help="separate --describe-decoder JSON for single-pass managed report verification")
+    parser.add_argument("--output-budget-bytes", type=int, help="maximum complete candidate export size in bytes")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--target-candidates", action="store_true", help="export verified local work records with Ticket strictly below the fixed target")
     modes.add_argument("--measure-readout", action="store_true", help="report byte-identical complete Readouts across verified attempts as JSON")
     a = parser.parse_args()
     try:
+        require(a.output_budget_bytes is None or a.target_candidates, "--output-budget-bytes requires --target-candidates")
         attempts = []
         verified_hash = hashlib.sha256() if a.measure_readout else None
 
@@ -312,7 +325,7 @@ if __name__ == "__main__":
 
         description = json.loads(a.descriptor.read_bytes()) if a.descriptor is not None else None
         if a.target_candidates:
-            write_target_candidates(a.report, description, a.jobs, a.readout, a.expected_spec, a.fixed_target, sys.stdout)
+            write_target_candidates(a.report, description, a.jobs, a.readout, a.expected_spec, a.fixed_target, sys.stdout, a.output_budget_bytes)
             sys.exit(0)
         metadata = check_report(a.report, description, a.jobs, a.readout, a.expected_spec, a.fixed_target,
                                 capture if a.measure_readout else None, verified_hash)

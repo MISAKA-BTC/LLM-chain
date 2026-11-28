@@ -45,5 +45,11 @@
   "jobs_sha256": "7fb3cbcf387933ad342e8b2a3b3d804092842d7aa3fe14e6e83b8e4bfb7f158e",
   "panel_report_sha256": "a3e28e4710b3888c06368004e58a028e580c99971e14801971e8ab5417f5c844",
   "readout_sha256": "2497d9cdb6dbf83dc7e7dd9478480462b1e1173be04a9f39c2299ba2f8241de2",
-  "worker_sha256": "8cf1c1e20426a8bd7dc137ce0c6b6735489bd8ade5eb1abd25936b02f8816a2b"
+  "worker_sha256": "8cf1c1e20426a8bd7dc137ce0c6b6735489bd8ade5eb1abd25936b02f8816a2b",
+  "export_budget": {
+    "bytes": 1223,
+    "sha256": "cf7325735a64d64db533d53acd664f0b91ffab4fb4aecbe45071773218a4aeed",
+    "one_byte_short_error": "candidate export needs 1223 bytes, budget 1222",
+    "one_byte_short_stdout_bytes": 0
+  }
 }

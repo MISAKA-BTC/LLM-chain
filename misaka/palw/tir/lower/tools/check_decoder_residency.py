@@ -1228,7 +1228,13 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         output = work / f"boundary-{hits}"
         run(worker, *common, "--prompts", jobs, "--publish-job", output, "--fixed-target", boundary)
         args = [output / v.name if isinstance(v, Path) and v.parent == scored else v for v in export_args]
-        checked = json.loads(subprocess.check_output([*args, "--fixed-target", boundary]))
+        command = [*args, "--fixed-target", boundary]
+        exported = subprocess.check_output(command)
+        assert subprocess.check_output([*command, "--output-budget-bytes", str(len(exported))]) == exported
+        short_budget = subprocess.run([*command, "--output-budget-bytes", str(len(exported) - 1)], capture_output=True)
+        assert short_budget.returncode == 1 and short_budget.stdout == b""
+        assert f"candidate export needs {len(exported)} bytes".encode() in short_budget.stderr
+        checked = json.loads(exported)
         assert checked["checked_records"] == 2 and checked["candidate_count"] == len(checked["candidates"]) == hits
         assert [c["source_record"] for c in checked["candidates"]] == list(range(hits))
     target_replay = [*common, "--prompts", scored / "report.json", "--replay-inputs", jobs,
