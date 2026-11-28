@@ -77,6 +77,13 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
                 raise ValueError(f"{path}: missing or invalid Metal counters")
         elif counters:
             raise ValueError(f"{path}: CPU replay contains Metal counters")
+        if backend == "scalar-cpu":
+            calls = report.get("scalar_projection_calls")
+            if type(calls) is not int or calls <= 0:
+                raise ValueError(f"{path}: missing scalar CPU projections")
+            counters["scalar_projection_calls"] = calls
+        elif "scalar_projection_calls" in report:
+            raise ValueError(f"{path}: unexpected scalar CPU replay")
         eos = (151643, 151645)
         if (report["input_ids"] != row["input_ids"] or not 0 < len(tokens) <= limit or
                 any(type(t) is not int or not 0 <= t < 151936 for t in tokens) or
@@ -116,6 +123,8 @@ def check(directory, tokenizer, runtime=None, model=None, section=None, weight_b
                     command = [runtime, "replay-tiles", model, section, ids, str(baseline["generation_limit"])]
                     if backend == "metal-gqa":
                         command.extend([backend, str(512 << 20)])
+                    elif backend == "scalar-cpu":
+                        command.append("--scalar-cpu")
                     if weight_budget_bytes is not None:
                         command.extend(["--weight-budget-bytes", str(weight_budget_bytes)])
                     if projection_cache_bytes is not None:
@@ -155,7 +164,7 @@ if __name__ == "__main__":
     parser.add_argument("--model", type=Path)
     parser.add_argument("--section", type=Path)
     parser.add_argument("--projection-cache-bytes", type=int, help="reserve projection cache inside the weight budget and audit its use")
-    parser.add_argument("--backend", choices=("cpu", "metal-gqa"), default="metal-gqa")
+    parser.add_argument("--backend", choices=("cpu", "scalar-cpu", "metal-gqa"), default="metal-gqa")
     parser.add_argument("--weight-budget-bytes", type=int, help="run and audit the candidate using this explicit parent weight budget")
     parser.add_argument("--job-timeout-ms", type=int, help="cooperative execution deadline for each newly started runtime job")
     parser.add_argument("--case-timeout-seconds", type=int, help="terminate an unfinished replay after this many seconds per case")

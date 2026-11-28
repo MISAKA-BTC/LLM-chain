@@ -201,6 +201,8 @@ PALWTIR1 の重みと PALWTIRS の追加重みは通常ファイルか、それ�
 
 QF1 の `replay-tiles`、`full-tiles`、`export-tiles` は、親の重みを読む前に追加重みのヘッダーを確認する。ファイル欠落、形式違い、途中で切れたヘッダー、通常ファイル以外、別の親 inventory の指定について、各コマンドが対象パスと原因を返し、標準出力に結果を書かずに終了した。推論時には実際に読み込んだ親と追加重みの内容も照合する。[15 件の診断と正常時の出力ハッシュ](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
+QF1 の `replay-tiles --scalar-cpu` は、グラフ演算の融合を切り、連続した i8 重み行 × i16 活性列の投影を移植可能なスカラー積和で実行する。入力 1 token・3 token の 2 件で重みを 256 MiB に制限し、それぞれ 1 判断分の全語彙 logits の SHA-256・生成 ID・停止理由が通常の CPU 実行と Metal 実行に一致した。この照合では投影以外の演算に共通の TIR 実装も使う。[スカラー投影の実行件数と照合値](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
+
 QF1 の `replay-tiles --measure` は、親モデルを開いてから推論の準備が整うまで、末尾を除く入力位置の処理、各生成判断の所要時間と各区間のプロセス I/O を報告する。最後の入力位置で最初の生成 token を決める。実行後のプロセスメモリと Metal のメモリ観測値も記録する。 M1 Max で 3 入力・2 判断、重み予算 256 MiB とした場合、CPU の準備／入力処理／生成判断は 49.56／28.42／29.90 秒、Metal は 49.33／5.59／5.90 秒だった。両方で以前の CPU 実装と全語彙 logits・生成 ID・停止理由が一致した。ほかの試験と並走し、OS キャッシュを保持した短い診断入力での測定。[位置数・区間別 I/O・メモリ・全語彙ハッシュ](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
 QF1 の `replay-tiles` で `--next-input <入力ファイル>` を加えると、同じ重みと追加重みを一度開いて順番に処理する。生成上限・重み予算は共通で、指定した期限は呼び出し全体に適用する。KV と生成状態は入力ごとに初期化し、完了した報告を入力順に JSON Lines で返す。Metal で 3 入力を A・B・A の順に実行したとき、各入力の準備時間は 55.851 秒、0.015 秒、0.014 秒だった。A・B ともに独立 CPU 実行の最初の生成判断と一致し、A の再実行でも GPU 処理数と投影重みの読込量が一致した。2 件目の入力ファイルが欠けた試験では 1 件目の完全な報告だけを返して異常終了した。CPU では 2 件を返した後、3 件目の入力待ちで呼び出し全体の 210 秒の期限に達し、追加出力をせずに終了した。[入力別の数値と資源記録](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)

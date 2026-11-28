@@ -1129,14 +1129,26 @@ fn replay(
     Ok(())
 }
 
+#[derive(Default)]
+struct TileOptions {
+    weight_budget: Option<u64>,
+    projection_cache: Option<u64>,
+    deadline: Option<std::time::Instant>,
+    measure: bool,
+    scalar_cpu: bool,
+}
+
 fn tiles(
-    parent: &str, section: &str, job: Option<(&str, u32, Vec<&str>)>, weight_budget: Option<u64>,
-    projection_cache: Option<u64>, deadline: Option<std::time::Instant>, measure: bool,
+    parent: &str, section: &str, job: Option<(&str, u32, Vec<&str>)>, options: TileOptions,
 ) -> Result<()> {
     use kaspa_consensus_core::palw_qf1::{VOCAB, is_eos};
     use misaka_palw_sdk::qf1_local::residual_tiles::Candidate;
     use misaka_palw_tir_exec::{NoSink, Slice, TirExecutor};
     use sha2::{Digest, Sha256};
+    let TileOptions { weight_budget, projection_cache, deadline, measure, scalar_cpu } = options;
+    if scalar_cpu && misaka_palw_tir_exec::fused::metal::metal_enabled() {
+        return Err("--scalar-cpu requires the CPU backend".into());
+    }
     let control = misaka_palw_tir_exec::control::ExecutionControl::new(deadline);
     control.check()?;
     let job = job.map(|(path, limit, remaining)| {
@@ -1219,8 +1231,13 @@ fn tiles(
             control.check()?;
             artifact.check_weights_unmodified()?;
             let mut report = identity.clone();
+            let scalar = misaka_palw_tir_exec::kernels::matmul::ScalarProjection::default();
             let mut engine = TirExecutor::new(artifact.plan(), artifact.params())?;
-            engine.set_fused(true);
+            if scalar_cpu {
+                engine.set_projection_kernel(&scalar);
+            } else {
+                engine.set_fused(true);
+            }
             let mut values = NoSink;
             let mut checked = control.observe(&mut values);
             let mut unobserved = NoSink;
@@ -1295,6 +1312,9 @@ fn tiles(
                 }
                 report["metal_answered_calls"] = json!(answered);
                 report["metal_handed_back_calls"] = json!(handed_back);
+            }
+            if scalar_cpu {
+                report["scalar_projection_calls"] = json!(scalar.completed_calls());
             }
             report["logits_sha256"] = json!(hashes);
             report["input_ids"] = json!(ids);
@@ -1376,7 +1396,7 @@ pub(crate) fn run() -> Result<()> {
         }
         [cmd, parent, section] if cmd == "full-tiles" || cmd == "export-tiles" => full_tiles(parent, section, cmd == "export-tiles"),
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
-        [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None, None, None, None, false),
+        [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None, TileOptions::default()),
         [cmd, parent, section, input, limit, options @ ..] if cmd == "replay-tiles" => {
             let started = std::time::Instant::now();
             let mut options = options;
@@ -1389,32 +1409,35 @@ pub(crate) fn run() -> Result<()> {
                 misaka_palw_sdk::lineages::tir::set_metal_buffer_budget(heap.parse()?)?;
                 options = rest;
             }
-            let mut budget = None;
-            let mut cache = None;
-            let mut deadline = None;
-            let mut measure = false;
+            let mut config = TileOptions::default();
             let mut remaining = Vec::new();
             while !options.is_empty() {
                 if options[0] == "--measure" {
-                    if measure { return Err("repeated replay-tiles --measure".into()); }
-                    measure = true;
+                    if config.measure { return Err("repeated replay-tiles --measure".into()); }
+                    config.measure = true;
+                    options = &options[1..];
+                    continue;
+                }
+                if options[0] == "--scalar-cpu" {
+                    if config.scalar_cpu { return Err("repeated replay-tiles --scalar-cpu".into()); }
+                    config.scalar_cpu = true;
                     options = &options[1..];
                     continue;
                 }
                 let [flag, bytes, rest @ ..] = options else { return Err("missing replay-tiles option value".into()) };
                 match flag.as_str() {
                     "--next-input" => remaining.push(bytes.as_str()),
-                    "--weight-budget-bytes" if budget.is_none() => budget = Some(bytes.parse()?),
-                    "--projection-cache-bytes" if cache.is_none() => cache = Some(bytes.parse()?),
-                    "--job-timeout-ms" if deadline.is_none() => {
-                        deadline = Some(started.checked_add(std::time::Duration::from_millis(bytes.parse()?))
+                    "--weight-budget-bytes" if config.weight_budget.is_none() => config.weight_budget = Some(bytes.parse()?),
+                    "--projection-cache-bytes" if config.projection_cache.is_none() => config.projection_cache = Some(bytes.parse()?),
+                    "--job-timeout-ms" if config.deadline.is_none() => {
+                        config.deadline = Some(started.checked_add(std::time::Duration::from_millis(bytes.parse()?))
                             .ok_or("QF1 job timeout out of range")?);
                     }
                     _ => return Err("unknown or repeated replay-tiles option".into()),
                 }
                 options = rest;
             }
-            tiles(parent, section, Some((input.as_str(), limit.parse()?, remaining)), budget, cache, deadline, measure)
+            tiles(parent, section, Some((input.as_str(), limit.parse()?, remaining)), config)
         }
         [cmd, parent] if cmd == "recover-originals" => {
             let reclaimed = misaka_palw_tir_exec::node::qf1::recover_retained_generations(Path::new(parent))?;
@@ -1564,7 +1587,7 @@ pub(crate) fn run() -> Result<()> {
             "check-readout-chunk <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <chunk-index> [--portable-tiles] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
-            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--job-timeout-ms N] [--measure] [--next-input <input-ids.json> ...] | ",
+            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--job-timeout-ms N] [--measure] [--scalar-cpu] [--next-input <input-ids.json> ...] | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )
         .into()),

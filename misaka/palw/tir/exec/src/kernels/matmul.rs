@@ -118,6 +118,37 @@ pub trait ProjectionKernel: Send + Sync {
     fn project(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64>;
 }
 
+/// Portable reference for comparing contiguous integer projections with accelerated providers.
+#[derive(Default)]
+pub struct ScalarProjection {
+    calls: std::sync::atomic::AtomicU64,
+}
+
+impl ScalarProjection {
+    pub fn completed_calls(&self) -> u64 {
+        self.calls.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl ProjectionKernel for ScalarProjection {
+    fn project(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+        if out.len().checked_mul(activation.len()) != Some(weights.len()) {
+            return Err(TirError::new(TirErrorKind::Shape, "scalar projection dimensions differ"));
+        }
+        check()?;
+        if activation.is_empty() {
+            out.fill(0);
+        } else {
+            for (row, sum) in weights.chunks_exact(activation.len()).zip(out) {
+                check()?;
+                *sum = dot_scalar(row, activation);
+            }
+        }
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(1)
+    }
+}
+
 /// A local GPU provider used by QF1 after admission. Its host workspace quote
 /// includes transient transfer buffers and shared device allocations. The
 /// provider enforces its own device limits before allocating.
@@ -557,6 +588,28 @@ pub fn overflow_err<T>() -> TirResult<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_projection_counts_only_completed_calls() {
+        let kernel = ScalarProjection::default();
+        let mut out = [0; 2];
+        let rows = [2, -3, -128, 127];
+        let x = [3, -4];
+        assert_eq!(kernel.project(&rows, &x, &mut out, &|| Ok(())).unwrap(), 1);
+        assert_eq!(out, [18, -892]);
+        assert!(kernel.project(&rows[..3], &x, &mut out, &|| Ok(())).is_err());
+        let checks = std::cell::Cell::new(0);
+        let stop = || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 { return Err(TirError::new(TirErrorKind::Operand, "cancelled")); }
+            Ok(())
+        };
+        assert!(kernel.project(&rows, &x, &mut out, &stop).is_err());
+        assert_eq!(kernel.completed_calls(), 1);
+        kernel.project(&[], &[], &mut out, &|| Ok(())).unwrap();
+        assert_eq!(out, [0, 0]);
+        assert_eq!(kernel.completed_calls(), 2);
+    }
 
     #[test]
     fn routed_projections_handle_broadcasts_and_late_handoffs() {

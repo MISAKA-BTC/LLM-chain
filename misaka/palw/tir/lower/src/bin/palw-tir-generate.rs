@@ -63,6 +63,9 @@ struct Args {
     /// Keep row-addressable tensors below this size resident. Zero pages all eligible rows.
     #[arg(long, requires = "weight_budget_bytes")]
     pin_below_bytes: Option<u64>,
+    /// Use the unfused CPU executor and portable scalar i8 × i16 projections.
+    #[arg(long, conflicts_with_all = ["metal_buffer_bytes", "projection_helper", "describe_decoder"])]
+    scalar_cpu: bool,
     /// Run eligible kernels on Metal with this device buffer budget in bytes.
     #[arg(long)]
     metal_buffer_bytes: Option<std::num::NonZeroU64>,
@@ -775,6 +778,13 @@ fn run_loaded(
     projection: Option<&DecoderProjection>,
     check_weights: impl Fn() -> Result<(), String>,
 ) -> Result<serde_json::Value, String> {
+    use misaka_palw_tir_exec::kernels::matmul::{ProjectionKernel, ScalarProjection};
+    let scalar = ScalarProjection::default();
+    let kernel: Option<&dyn ProjectionKernel> = if a.scalar_cpu {
+        Some(&scalar)
+    } else {
+        projection.map(|p| p as &dyn ProjectionKernel)
+    };
     let vocab = plan.program.token_bound;
     if a.checkpoint_budget_bytes.is_some() && a.save_prefill.is_none() && a.save_decode.is_none() {
         return Err("checkpoint budget requires a checkpoint destination".into());
@@ -821,7 +831,7 @@ fn run_loaded(
             let _kv_leases;
             let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
             exec.set_fused(a.metal_buffer_bytes.is_some());
-            if let Some(kernel) = projection {
+            if let Some(kernel) = kernel {
                 exec.set_projection_kernel(kernel);
             }
             let mut exec = DecoderSession::new(exec);
@@ -879,6 +889,7 @@ fn run_loaded(
                 "sequences": paged_sequences, "peak_host_payload_bytes": peak_kv_host, "peak_file_bytes": peak_kv_disk,
             });
         }
+        if a.scalar_cpu { report["scalar_projection_calls"] = scalar.completed_calls().into(); }
         return Ok(report);
     }
     let prompts = a.prompts.as_ref().ok_or("--prompts (or --sequences with --logits-out)")?;
@@ -994,7 +1005,7 @@ fn run_loaded(
         let _kv_leases;
         let mut exec = TirExecutor::new(plan, xp).map_err(|e| e.to_string())?;
         exec.set_fused(a.metal_buffer_bytes.is_some());
-        if let Some(kernel) = projection {
+        if let Some(kernel) = kernel {
             exec.set_projection_kernel(kernel);
         }
         let mut exec = DecoderSession::new(exec);
@@ -1359,6 +1370,7 @@ fn run_loaded(
             return Err("producer Readout coordinates or row count differ from replay".into());
         }
     }
+    if a.scalar_cpu { report["scalar_projection_calls"] = scalar.completed_calls().into(); }
     Ok(report)
 }
 
