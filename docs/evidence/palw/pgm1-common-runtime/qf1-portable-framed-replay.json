@@ -161,5 +161,29 @@
     "process_host_peak_reserved_bytes": 1976048832,
     "committed_gpu_kernels": 210604,
     "cpu_retry": null
+  },
+  "composite_cpu_comparison": {
+    "class_id": "2f16e918fafe8cf95a394529a99835d62de033445636c7b82a3b1851c05f0e90e3737cca518fd701b7ced923651d9fd6847328bf5fde9e7b3f0d0c1020e1fbe2",
+    "descriptor": "ded75966c6ae2504aa969a08165d28a8236a2b18a7dbddc386ff0d68821498884e6dceec25186d0f0a11e958edd179190df3f2755393332b4f51927de82004cf",
+    "report_sha256": "774a3f3d6fca68b361e6a0ddfb1360346f3a42be9ce06b9695fb17f57994b0ef",
+    "weight_store": {
+      "budget_bytes": 268435456,
+      "floor_bytes": 15372032,
+      "pinned_bytes": 15359744,
+      "projection_read_bytes": 831524962304,
+      "projection_tile_bytes": 4194304,
+      "whole_reads": 0
+    },
+    "logits_sha256": [
+      "7d1c49b7bc4ca63fc0b1325eda49bcd9601f5fbc4092df6cb4b3c94954dde906",
+      "b7a3ed97c22713e82935a203ac8e4d96fb20da3e32c8bbe2f11d0e5c870825f8",
+      "31ff2c6647b4f7a9ff438e2b47abd3284aab96682439538cb4c293a6263da7c0",
+      "5bfd4fb7366058ff46931afe2332e2531335f44dc61531ae9faf117cd1dcef97",
+      "6e5c4a088c3aa6a8ca3e76df0c4513295bb2935738cda28814b0e7133e1f7f95",
+      "4bb00df733f53f297ae2af1933390e948ac1918a1636230a6b7f907a72eec7b9",
+      "70187cd490169664b815b6988591d97a8c63db66d1ce6b3a22bd9a14a11ee50e",
+      "c40d3f5351bdba6fdc1fcae7152615a0561b5f6f68f6347ef6bbf417b543aa9b"
+    ],
+    "scope": "Streamed composite CPU and mapped composite Metal agree at every full-vocabulary decision. Portable replay agrees on input IDs, output IDs and stop."
   }
 }
