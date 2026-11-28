@@ -102,6 +102,75 @@ pub(crate) fn publish_retained_file(path: &Path, bytes: &[u8], mode: RetainedPub
     })
 }
 
+fn exact_retained_bytes(file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::io::Read;
+    if file.metadata()?.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let mut buffer = [0; 16 * 1024];
+    for expected in bytes.chunks(buffer.len()) {
+        if let Err(error) = file.read_exact(&mut buffer[..expected.len()]) {
+            if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        if &buffer[..expected.len()] != expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn stage_matching_capture(
+    builder: &tempfile::Builder<'_, '_>, dir: &Path, name: &std::ffi::OsStr, bytes: &[u8],
+) -> Option<tempfile::NamedTempFile> {
+    use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
+    let sibling_dir = if dir.file_name()? == "foreign" { dir.parent()?.to_owned() } else { dir.join("foreign") };
+    let source = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(sibling_dir.join(name)).ok()?;
+    let meta = source.metadata().ok()?;
+    if !meta.is_file() || meta.len() != bytes.len() as u64 {
+        return None;
+    }
+    // Clone first, then verify the independent inode. Concurrent replacements of the source cannot
+    // change the staging bytes. Both retention policies use mtime, which hard links would share.
+    let mut clone = clone_retained_file(builder, dir, &source).ok()?;
+    if !exact_retained_bytes(clone.as_file_mut(), bytes).ok()? {
+        return None;
+    }
+    clone.as_file().set_modified(std::time::SystemTime::now()).ok()?;
+    Some(clone)
+}
+
+#[cfg(target_os = "macos")]
+fn clone_retained_file(
+    builder: &tempfile::Builder<'_, '_>, dir: &Path, source: &std::fs::File,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::{ffi::CString, fs::File, os::fd::AsRawFd, os::unix::ffi::OsStrExt};
+    builder.make_in(dir, |path| {
+        let dst = CString::new(path.as_os_str().as_bytes())?;
+        // The source fd stays open throughout; the exclusive destination is a fresh private staging name.
+        if unsafe { libc::fclonefileat(source.as_raw_fd(), libc::AT_FDCWD, dst.as_ptr(), 0) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        File::open(path).inspect_err(|_| { let _ = std::fs::remove_file(path); })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn clone_retained_file(
+    builder: &tempfile::Builder<'_, '_>, dir: &Path, source: &std::fs::File,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::os::fd::AsRawFd;
+    let clone = builder.tempfile_in(dir)?;
+    // FICLONE snapshots file data into the fresh inode, leaving its permissions and retention clock independent.
+    if unsafe { libc::ioctl(clone.as_file().as_raw_fd(), libc::FICLONE, source.as_raw_fd()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(clone)
+}
+
 fn publish_retained_file_with_reservation<T>(
     path: &Path,
     bytes: &[u8],
@@ -111,12 +180,20 @@ fn publish_retained_file_with_reservation<T>(
     use std::io::{Error, ErrorKind, Write};
     let dir = path.parent().ok_or_else(|| Error::other("retention directory absent"))?;
     let name = path.file_name().ok_or_else(|| Error::other("retention filename absent"))?;
+    let is_capture = path.extension().is_some_and(|ext| ext == "material")
+        && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.parse::<Hash64>().is_ok());
     let existing = || std::fs::symlink_metadata(path).map(|meta| meta.is_file());
+    let check_existing = || {
+        if is_capture && !exact_retained_bytes(&mut std::fs::File::open(path)?, bytes)? {
+            return Err(Error::new(ErrorKind::InvalidData, "existing claim capture differs from submitted bytes"));
+        }
+        Ok(false)
+    };
     // The producer and replay writers cover replacement staging at their call sites.
     // A foreign capture or answer needs new space only on its first publication.
     let _reservation = if matches!(mode, RetainedPublication::KeepExisting) {
         match existing() {
-            Ok(true) => return Ok(false),
+            Ok(true) => return check_existing(),
             Ok(false) => return Err(Error::new(ErrorKind::AlreadyExists, "retained path is not a regular file")),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e),
@@ -133,15 +210,24 @@ fn publish_retained_file_with_reservation<T>(
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o666));
     }
-    let mut pending = builder.tempfile_in(dir)?;
-    pending.write_all(bytes)?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let clone = is_capture.then(|| stage_matching_capture(&builder, dir, name, bytes)).flatten();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let clone: Option<tempfile::NamedTempFile> = None;
+    let pending = if let Some(clone) = clone {
+        clone
+    } else {
+        let mut pending = builder.tempfile_in(dir)?;
+        pending.write_all(bytes)?;
+        pending
+    };
     if matches!(mode, RetainedPublication::DurableReplace) {
         pending.as_file().sync_all()?;
     }
     if matches!(mode, RetainedPublication::KeepExisting) {
         return match pending.persist_noclobber(path) {
             Ok(_) => Ok(true),
-            Err(e) if e.error.kind() == ErrorKind::AlreadyExists && matches!(existing(), Ok(true)) => Ok(false),
+            Err(e) if e.error.kind() == ErrorKind::AlreadyExists && matches!(existing(), Ok(true)) => check_existing(),
             Err(e) => Err(e.error),
         };
     }
@@ -172,30 +258,14 @@ pub(crate) fn ensure_retained_replay<T>(
     bytes: &[u8],
     reserve: impl FnOnce() -> std::io::Result<T>,
 ) -> std::io::Result<bool> {
-    use std::io::{ErrorKind, Read};
+    use std::io::ErrorKind;
 
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && meta.len() == bytes.len() as u64 => {
             let snapshot = RetainedFileV1::new(path.to_path_buf(), &meta);
             let mut file = std::fs::File::open(path)?;
             if snapshot.matches(&file.metadata()?) {
-                let mut buf = [0; 16 * 1024];
-                let mut identical = true;
-                for expected in bytes.chunks(buf.len()) {
-                    match file.read_exact(&mut buf[..expected.len()]) {
-                        Ok(()) if &buf[..expected.len()] == expected => {}
-                        Ok(()) => {
-                            identical = false;
-                            break;
-                        }
-                        Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
-                            identical = false;
-                            break;
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                if identical && snapshot.matches(&file.metadata()?) {
+                if exact_retained_bytes(&mut file, bytes)? && snapshot.matches(&file.metadata()?) {
                     file.sync_all()?;
                     let dir = path.parent().ok_or_else(|| std::io::Error::other("replay directory absent"))?;
                     sync_retained_directory(dir)?;
@@ -1107,6 +1177,45 @@ mod tests {
         let (doomed, _) = retention_prune_plan_v1(&claims, |_| None, 60 * MIN, 0, u64::MAX);
         assert_eq!(prune_retained_claims_v1(&claims, doomed, |_| Ok(false)).0, 2);
         assert!(!material.exists() && !replay.exists());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn identical_owned_and_foreign_captures_use_independent_clone_clocks() {
+        use std::{fs::{self, File}, os::unix::fs::MetadataExt, time::SystemTime};
+        let dir = tempfile::tempdir().unwrap();
+        let foreign = dir.path().join("foreign");
+        fs::create_dir(&foreign).unwrap();
+        let claim = Hash64::from_u64_word(118);
+        let name = format!("{claim}.material");
+        let own = dir.path().join(&name);
+        let other = foreign.join(&name);
+        let bytes = [3; 48 * 1024];
+        fs::write(&own, bytes).unwrap();
+        File::open(&own).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+
+        // Also exercise the write fallback on filesystems that do not implement cloning.
+        let builder = tempfile::Builder::new();
+        match clone_retained_file(&builder, &foreign, &File::open(&own).unwrap()) {
+            Ok(_) => {
+                let staged = stage_matching_capture(&builder, &foreign, name.as_ref(), &bytes).unwrap();
+                assert_ne!(staged.as_file().metadata().unwrap().ino(), fs::metadata(&own).unwrap().ino());
+                let different = [4; 48 * 1024];
+                assert!(stage_matching_capture(&builder, &foreign, name.as_ref(), &different).is_none());
+            }
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOTTY | libc::EXDEV | libc::EINVAL)) => {}
+            Err(e) => panic!("cannot probe retention volume: {e}"),
+        }
+        assert!(publish_retained_file(&other, &bytes, RetainedPublication::KeepExisting).unwrap());
+        assert!(!publish_retained_file(&other, &bytes, RetainedPublication::KeepExisting).unwrap());
+        assert_eq!(publish_retained_file(&other, &[4; 48 * 1024], RetainedPublication::KeepExisting).unwrap_err().kind(),
+                   std::io::ErrorKind::InvalidData);
+        assert!(fs::metadata(&other).unwrap().modified().unwrap() > fs::metadata(&own).unwrap().modified().unwrap());
+        fs::remove_file(&own).unwrap();
+        assert_eq!(fs::read(&other).unwrap(), bytes);
+        assert!(publish_retained_file(&own, &bytes, RetainedPublication::DurableReplace).unwrap());
+        assert!(publish_retained_file(&other, b"replacement", RetainedPublication::Replace).unwrap());
+        assert_eq!(fs::read(&own).unwrap(), bytes);
     }
 
     #[test]
