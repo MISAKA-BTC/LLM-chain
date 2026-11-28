@@ -32,6 +32,8 @@ Step 4 の実装を `afa796a0d`、`63b2cc434` で接続した。2台の Pruned D
 
 **Step 1 実走での停止。** DAA 4 の提案を含むブロック `bf03ed7b039c66cdae9d3d5959dd92bc502cb1d3a764f297f35b7ca8c9339d5afb24dad7412cf2c94ccdfb1f932ea9a57a2c367990bc0723137e14fdde9fa280` の後、投票生成は `no pending common proposal` で終了1。保存した署名済み `work/config/paid-registration.borsh` を、同じ core の `palw_tir_registration_preflight_selected_at_v1` に再入力。短窓設定は `CourtCostExceedsCeiling { what: "IR close bytes", got: 325445, ceiling: 107288 }`。同じ入力・DAA 4 で元の T12 上限は受理可能。再現 `"$F/check-admission" "$F/work/config"`（比較ツールは一括ビルドの core をリンク、診断終了0、ソースと出力は `$F/check-admission.rs` と `$F/checked-admission.log`）。公開条件は0/5。3ピアは終了0、強制終了0。実空き最低29,938,892,800 B、開始時比最大減少7,700,480 B、容量停止0。元の試行は保存した。
 
+325,445 B は最初に拒否された箇所の必要量。署名済み登録全体を対象に上限を変えて再計算すると、2,250,000 B の候補でも後続箇所が拒否された。全箇所が通る実測最大は **4,267,545 B、4,194,304 terminal MAC、5 operands** で、元の T12 条件から導いた結果とも一致した。再現 `"$F/check-cost" "$F/work/config" 4267545`。この診断はメモリ内で候補を比較し、保存済み genesis と DB は変更しない。
+
 ## 11月28日の旧v9作業記録
 
 修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰544件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
