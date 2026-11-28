@@ -277,12 +277,9 @@ impl Candidate {
             {
                 return Err("wrong full QF1 graph or recipe".into());
             }
-            let ((parent, _), (adapter, _)) = kaspa_consensus_core::palw_improve_composite_v1::palw_tir_composite_section_roots_v1(
-                &self.model.program,
-                self.reference.p,
-                artifact,
-            )
-            .map_err(|e| e.to_string())?;
+            let split = usize::try_from(self.reference.p).map_err(|_| "QF1 parameter split exceeds address space")?;
+            let (parent, _) = artifact.tensor_section_root(0..split)?;
+            let (adapter, _) = artifact.tensor_section_root(split..self.model.program.params.len())?;
             if (parent, adapter) != (self.reference.parent_root, self.reference.adapter_root) {
                 return Err("wrong full QF1 tensors".into());
             }

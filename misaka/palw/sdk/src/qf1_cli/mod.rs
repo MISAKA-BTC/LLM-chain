@@ -1404,11 +1404,14 @@ fn full_tiles(parent: &str, section: &str, export: bool, weight_budget: Option<u
             "max_root_claim":bounds.iter().map(|b|b.root_claim_bytes).max()}),
         Err(reason) => json!({"refusal":reason.to_string()}),
     };
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&json!({"class":id,"inventory":root,"context":class.layout.max_context,
-        "daa":daa,"carriable":limit,"full_court":sizing}))?
-    );
+    let mut report = json!({"class":id,"inventory":root,"context":class.layout.max_context,
+        "daa":daa,"carriable":limit,"full_court":sizing});
+    if weight_budget.is_some() {
+        let stats = source.residency_stats().ok_or("missing residual-tile weight placement")?;
+        report["weight_store"] = json!({"budget_bytes":stats.budget_bytes,"whole_reads":stats.whole_reads,
+            "descriptor_read_bytes":stats.bytes_read});
+    }
+    println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
 
@@ -1427,8 +1430,8 @@ pub(crate) fn run() -> Result<()> {
             if passed { Ok(()) } else { Err("Metal kernel checks did not pass under the selected budget".into()) }
         }
         [cmd, parent, section] if cmd == "full-tiles" || cmd == "export-tiles" => full_tiles(parent, section, cmd == "export-tiles", None),
-        [cmd, parent, section, flag, budget] if cmd == "export-tiles" && flag == "--weight-budget-bytes" => {
-            full_tiles(parent, section, true, Some(budget.parse()?))
+        [cmd, parent, section, flag, budget] if (cmd == "export-tiles" || cmd == "full-tiles") && flag == "--weight-budget-bytes" => {
+            full_tiles(parent, section, cmd == "export-tiles", Some(budget.parse()?))
         }
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
         [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None, TileOptions::default()),
@@ -1623,7 +1626,7 @@ pub(crate) fn run() -> Result<()> {
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--job-timeout-ms N] [--measure] [--scalar-cpu] [--next-input <input-ids.json> ...] | ",
-            "full-tiles <parent> <section> | export-tiles <parent> <section> [--weight-budget-bytes N] (full binary to stdout)"
+            "full-tiles <parent> <section> [--weight-budget-bytes N] | export-tiles <parent> <section> [--weight-budget-bytes N] (full binary to stdout)"
         )
         .into()),
     }

@@ -186,8 +186,7 @@ impl<'a> LocalInstance<'a> {
         let readout = ReadoutBinding::from_step_space(&space, final_norm)?;
         artifact.check_weights_unmodified()?;
         let (inventory, _) = if full_weights && artifact.composite_ref().is_some() {
-            kaspa_consensus_core::palw_tir_artifact_v1::palw_tir_inventory_root_v1(&space.program, artifact)
-                .map_err(|e| e.to_string())?
+            artifact.tensor_section_root(0..space.program.params.len())?
         } else {
             artifact.inventory_root()?
         };

@@ -1,0 +1,33 @@
+{
+  "command": "palw-qf1-runtime full-tiles <parent> <section> --weight-budget-bytes 17013032",
+  "worker_sha256": "0c6d590a8251c41d523016f77b900b84ee7a1e9c7d6500ad979aac9e55d16540",
+  "section_sha256": "b7033ed73613fe58b1d96948564454ceaf47bb678bab603f0277f48e14988f55",
+  "reference": "qf1-native-tile-artifacts.json",
+  "reference_sha256": "9c0e7cbc6aff2c4fbf34f525d100442ea37f1ca493a33ea706c523a3eca9fed6",
+  "output": {
+    "carriable": 3200000,
+    "class": "b1da96d186242c16b4015a8a608f31de5be115db4d151bd284c7f1a30c003f03cbb2e0f8af4f8c59a8e39bba23410bedb2af261430823c1ffac1220fd987f905",
+    "context": 8192,
+    "daa": 18640,
+    "full_court": {
+      "bounds": 11,
+      "max_close": 1422367,
+      "max_root_claim": 27202
+    },
+    "inventory": "98ef4077c2d83fb415ac6820ce9433961781e1783226ba40c2392e0e99567de38e53e95140909ff89757c04ff056d3fd142e9162119327f2df3fea48e860e061",
+    "weight_store": {
+      "budget_bytes": 17013032,
+      "descriptor_read_bytes": 17651693312,
+      "whole_reads": 0
+    }
+  },
+  "elapsed_seconds": 201.92,
+  "maximum_resident_set_bytes": 48431104,
+  "resource_measurement": "/usr/bin/time -l on macOS, worker only",
+  "below_floor": {
+    "requested_bytes": 17013031,
+    "required_weight_bytes": 17013032,
+    "exit_code": 1,
+    "stdout_bytes": 0
+  }
+}

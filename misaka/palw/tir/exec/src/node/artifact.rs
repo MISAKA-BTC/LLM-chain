@@ -671,6 +671,50 @@ impl TirArtifactV1 {
             .clone()
     }
 
+    /// Root the actual tensor bytes in a parameter range, in flat inventory order.
+    /// This also works across the split of a composite without building a leaf tree.
+    pub fn tensor_section_root(&self, params: std::ops::Range<usize>) -> Result<(Hash64, u32), String> {
+        use super::residency::{InstanceBytes, authenticate_instance};
+        use kaspa_consensus_core::palw_artifact::PalwArtifactMerkleFrontierV1;
+
+        let program = &self.plan.program;
+        if params.start >= params.end || params.end > program.params.len() {
+            return Err("invalid tensor inventory range".into());
+        }
+        let start = u16::try_from(params.start).map_err(|_| "too many parameters")?;
+        let end = u16::try_from(params.end).map_err(|_| "too many parameters")?;
+        self.check_weights_unmodified()?;
+        let result = if matches!(self.weights, TirWeightsV1::Mapped(_)) {
+            palw_tir_inventory_section_root_v1(program, start..end, self).map_err(|e| e.to_string())?
+        } else {
+            palw_tir_inventory_leaf_count_v1(program).map_err(|e| e.to_string())?;
+            let mut frontier = PalwArtifactMerkleFrontierV1::new();
+            let tile_bytes = (start..end)
+                .map(|j| kaspa_consensus_core::palw_tir_artifact_v1::palw_tir_tensor_bytes_v1(program, j))
+                .max().unwrap_or(0).min(64 * 1024);
+            let _scratch = if let Some(reserve) = super::memory::memory_reserver_v1() {
+                let (root, _) = self.inventory_root()?;
+                Some(reserve("tir-inventory-tile", self.class()?.class_id(&root), root, tile_bytes)?)
+            } else {
+                None
+            };
+            let mut tile = vec![0; tile_bytes as usize];
+            let read = |j, layer, at, buf: &mut [u8]| self.read_bytes(j, layer, at, buf);
+            for (j, layer) in self.plan.param_instances_in_order() {
+                if (start..end).contains(&j) {
+                    authenticate_instance(
+                        program, j, layer, InstanceBytes::Paged { tile: &mut tile, read: &read },
+                        &|| Ok(()), &mut |leaf| frontier.push(leaf), &mut |_, _| {},
+                    )?;
+                }
+            }
+            let n = u32::try_from(frontier.leaf_count()).map_err(|_| "too many inventory leaves")?;
+            (frontier.root().ok_or("empty tensor inventory")?, n)
+        };
+        self.check_weights_unmodified()?;
+        Ok(result)
+    }
+
     /// The inventory tree (built once, on first use) — a composite's over every leaf of both
     /// sections, whose own root is no commitment (the composite root is). Under a residency the
     /// leaves are streamed through the file descriptor in chunks, never through a mapping.
