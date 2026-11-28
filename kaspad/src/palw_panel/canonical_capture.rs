@@ -1,12 +1,22 @@
 //! Bounded originals from the normal signed canonical FreePrompt carrier.
 //! Each slot survives restarts and remains consumed across an ambiguous submission.
-use kaspa_consensus_core::{Hash64, tx::Transaction};
+use kaspa_consensus_core::{
+    Hash64,
+    palw_state_v2::{PalwClaimPhaseV2, PalwClaimSourceV2},
+    tx::Transaction,
+};
 use kaspa_consensusmanager::ConsensusProxy;
 use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+fn original_due(age: Duration, source: &PalwClaimSourceV2, phase: &PalwClaimPhaseV2) -> bool {
+    matches!(source, PalwClaimSourceV2::FreePrompt { .. })
+        && crate::palw_producer::retained_capture_prune_due_v1(Some(age), Some((source, phase)), Duration::MAX)
+}
 
 pub(super) fn next_slot(root: &Path, session: &ConsensusProxy) -> Result<PathBuf, String> {
     let earlier = root.join("earlier");
@@ -22,8 +32,9 @@ pub(super) fn next_slot(root: &Path, session: &ConsensusProxy) -> Result<PathBuf
             return Err("waiting for late capture request".into());
         }
         let id: Hash64 = fs::read_to_string(earlier.join("claim"))?.parse()?;
+        let age = fs::metadata(earlier.join(format!("{id}.material")))?.modified()?.elapsed()?;
         let released = session.with_consensus_api_v1(|api| -> Result<bool, String> {
-            Ok(matches!(api.palw_claim_detail_v1(id)?, Some((_, Some(_))))
+            Ok(api.palw_derived_artifacts_v1(id).is_some_and(|(row, _, _)| original_due(age, &row.source, &row.phase))
                 && !api.palw_material_retention_owed_v1(id)?
                 && !api.palw_material_gc_pinned_v1(id)?)
         })?;
@@ -73,4 +84,20 @@ pub(super) fn stage(slot: &Path, retention: &Path, id: Hash64, tx: &Transaction,
     let original = crate::palw_producer::palw_retained_material_path(retention, &id);
     fs::hard_link(slot.join(format!("{id}.material")), original)?;
     fs::File::open(retention)?.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_capture_waits_for_first_original_to_be_collectible() {
+        let source = PalwClaimSourceV2::FreePrompt { quanta: 8, spent: Default::default() };
+        let settled = PalwClaimPhaseV2::Final { final_daa: 1 };
+        let horizon = Duration::from_secs(48 * 3600);
+        assert!(!original_due(horizon - Duration::from_secs(1), &source, &settled));
+        assert!(!original_due(horizon, &source, &PalwClaimPhaseV2::Provisional));
+        assert!(original_due(horizon, &source, &settled));
+        assert!(!original_due(horizon, &PalwClaimSourceV2::Attempt, &settled));
+    }
 }
