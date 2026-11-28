@@ -46,6 +46,12 @@ Step 1の時計内訳を実測した。ArchivalのDAA 1,803からselected parent
 
 `d34916b34` はコントローラ再開後の最初のサンプルを起点に、台帳時間の実測ms/DAAと残り時間の予測、期限までの許容ms/DAAを併記する。既存のgenesis起点の予測も保持する。有償成熟checkpointを作る際の30秒の個別終了待ちを、既存の全3ピア共通240秒の終了処理に統一。正常終了コード3件が必要。3子プロセスの終了・記録、投影の計算と無進行境界を含む `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` は468件、10.555秒、終了0。実走を再起動していないため、更新した成熟checkpointでの実ノード終了は自然成熟到達後に検証する。
 
+再開時の履歴照合。各ピアのRPCが一度に返す追加ブロックには上限があるため、保存した親から再開tipまでを既存のページ取得処理でたどるようにした。元の通算blue score上限で走査量を制限し、親の撤回・重複・未到達を拒否する。運転中の3台でgenesisから共通tip `5ffa558bf60d…`（virtual DAA 1,831）までを読み、全台とも1,800＋1,800＋77件、同順の3,677 hashのSHA-256 `f6590e28a0c1cc9e9891952922305fb26d64fd91acf0bb0a603b3b977f33237e` と一致した。実証は読取のみ。再実行は `chain_read(client, genesis, 610000, tip=共通tip, include_transactions=False)`、原記録は `reopen.pss6lkkq/multi-page-resume-ancestry.json`。
+
+初回実行のOriginal署名後・途中停止でも、保存済み署名パケットを後続の実行と同様に回収し、提出記録や前世代のパケットと照合。元の署名が不明な旧初回提出と、Replay以降に進んだ状態を拒否する。主担当による `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` は469件、12.160秒、終了0。初回署名済みOriginalは回帰fixtureで確認。現行有償ジョブはOriginal前。
+
+再開設定は、元の通算blue score上限610,000に加え、今回の運転に14日・ホスト増加8 GiB・空き下限12 GiB・各ノード5 GiBを指定。timeoutとホスト増加の基準はコントローラ起動ごとに設定される。DAA 1,775の計測とvirtual DAA 1,834の同一tipでの3台計測を比較すると、ノード管理領域の合計は26,804,224 B増、ホスト実空きは4,256,264,192 B減で17,551,007,744 B。別のCargoプロセスも同時に稼働していた。ホスト減少分の帰属は未確定。証跡は `reopen.pss6lkkq/host-and-peer-storage-at-resume-audit.json`。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
