@@ -108,6 +108,10 @@ Step 4の計測処理では、容量超過時に停止の決め手となった�
 
 S3後続DAA 6,445と8,181 Bの補助記録から旧DAA 5,834の8席の手数料候補128件と状態JSONをメモリ上で再構成し、16ファイルの旧manifest SHA-256を照合。旧6ログ計31,287,397 Bの先頭も一致。再現は `d="$HOME/.local/share/misaka-devnet-maintenance"; python3 "$d/s3_check_legacy_panel_recovery.py" "$d/s3-5834-panel-reconstruction-from-6445.json" "$HOME/.local/share/misaka-tfo3-award/.network-s3.snapshots/eb54edd4f11d485594811d5e45b58a66"`、終了0。補助記録は旧側から特定した後続ログ行番号と状態DAAを含む。派生DAG索引の再構築と外部署名履歴は未確認。S3世代の変更・削除は0件。
 
+通常8Kの3件目は、DAA 2,020がbindのanchor slot、2,600がbackstop。DAA 2,059の直前の観測では対象slot以降の選択attemptは0件、選択親上の最初の対象attempt（DAA 2,059、`6acae7d24d4d…`）を含むtipで、3台ともpanel_bound、boundDaa 2,059、5つの異なるseat、次の期限2,659を確認した。2,409,135 Bの元資料は全3ピアの4パスで同一SHA3-512。通常稼働で新規のown/foreign 5組（peer 0に4組、peer 1に当該claimの1組）は、各組でSHA-256・非ゼロAPFS clone IDが一致しinodeは異なる。片側の合計論理量8,806,115 B、両側のAPFS file-privateは計0 B。ホスト全体の空き増加や期限切れの削除量を示す値ではない。再現は同runの `check-third-bind-anchor.py`、`observe-third-claim.py`、`observe-new-material-clone.py`、証跡は `third-bind-anchor.jsonl`、`third-claim-lifecycle.jsonl`、`bound-2059-material-clones.json`。
+
+Step 2・3の統合収集で、保存したReplay前と成功Final後の消費記録を要求する（`fbecd39dd`）。claim・work・closeに加え親・状態root・carriage SHA-256を照合し、Replay前のcreditと支払等9フラグ・権利2件が未使用、Final後は両権利の所有者が当該claimであることを検査。全ドリル480件、12.004秒、終了0、同runの `paid-consumer-evidence-suite.log`。有償jobの両cutは未取得。`6d28cddec`はS3停止DBで旧ヘッダーに対応する各保存levelのfull/compact GHOSTDAG索引を後続世代と比較するreaderを追加。構文検査は終了0、現行readerのビルドと実比較、独立再計算・reachabilityの復元は未確認。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
