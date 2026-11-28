@@ -81,11 +81,18 @@ def apply(paid, peers, reader, config, evidence, advance):
                 entry['verboseData']['transactionId'] == txid and entry['payload'] == tx['payload'] for entry in block['transactions']),
                 'retirement body does not select its authorized parent')
         advance(None)
-        child = tip()
+        observed = tip()
+        # An ordinary 8K turn can add its own acceptance child as well. Read
+        # the first child of the retirement carrier, which commits its state.
+        child = None
         for peer in peers:
-            accepted = chain_read(peer, carrying, 1, tip=child)['acceptedTransactionIds']
-            require(any(row['acceptingBlockHash'] == child and row['acceptedTransactionIds'].count(txid) == 1 for row in accepted),
-                    'retirement carrier was not accepted')
+            path = chain_read(peer, carrying, paid.job['max_blocks'], tip=observed)
+            added = path['addedChainBlockHashes']
+            require(added and (child is None or added[0] == child), 'peers disagree on retirement acceptance')
+            child = added[0]
+            require([row['acceptingBlockHash'] for row in path['acceptedTransactionIds']
+                     for accepted in row['acceptedTransactionIds'] if accepted == txid] == [child],
+                    'retirement carrier was not accepted once at its selected child')
         state = measure(child)
         if name == 'open':
             require(state['opening'] == carrying and state['terminal'] is None, 'case opening missing')
