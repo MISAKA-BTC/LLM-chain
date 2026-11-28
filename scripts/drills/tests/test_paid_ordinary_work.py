@@ -31,6 +31,38 @@ class OrdinaryClaimObservationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'selected tip'):
             work.claims(peers, 'other')
 
+    def test_decided_inventory_still_reads_reopened_and_retired_claims(self):
+        work = OrdinaryWork.__new__(OrdinaryWork)
+        work.initial = 1
+        work.producer_checked = True
+        work.first_claim = '0'
+        work.last_sample = None
+        work.record = Mock()
+        decided = dict(phase='voided', certification='pending', voidReason='BindTimeout',
+                       reboundDaa=None, phaseDeadlineDaa=3000, bindBackstopDaa=None)
+        work.claim_phases = {str(i): (decided.copy(), None) for i in range(16)}
+        terminal = dict(phase='voided', certification='pending', voidReason='BindTimeout',
+                        reboundDaa=None, terminalDeadlineDaa=3000)
+        work.claims = Mock(return_value={**{str(i): terminal for i in range(2, 16)}, '0': dict(phase='provisional')})
+        work.observe = Mock(return_value=dict(daa=400, lifecycle='active', reason='', freshSeats=[],
+                                              epochBudget=1, epochUsed=1, opportunity=False, admitted=False))
+        def detail(method, args):
+            self.assertEqual(method, 'getPalwClaimDetail')
+            if args['claimHex'] == '1':
+                return dict(available=True, found=False)
+            self.assertEqual(args['claimHex'], '0')
+            row = dict(claimId='0', phase='provisional', securityCertification='pending', voidReason=None,
+                       reboundDaa=None, phaseDeadlineDaa=410)
+            return dict(available=True, found=True, viewJson=json.dumps(dict(tipBlock='tip', claim=row, bindBackstopDaa=500)))
+
+        peers = [Mock() for _ in range(3)]
+        for peer in peers:
+            peer.call.side_effect = detail
+        work.turn(None, peers, {}, dict(sink='tip'), None)
+        self.assertEqual([p.call.call_count for p in peers], [2, 2, 2])
+        self.assertNotIn('1', work.claim_phases)
+        self.assertEqual(work.claim_phases['0'][0]['phase'], 'provisional')
+
     def test_phase_changes_between_readiness_samples_are_recorded_once(self):
         work = OrdinaryWork.__new__(OrdinaryWork)
         work.initial = 100
