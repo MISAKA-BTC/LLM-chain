@@ -1,5 +1,5 @@
 """Carry the paid Final through first relay and settlement on the same running peers."""
-from paid_profiles import paid_profile
+from paid_profiles import PAID_FAST, paid_profile
 from argparse import Namespace
 from contextlib import contextmanager
 import json
@@ -106,11 +106,11 @@ def recover_paid_captures(paid, peer):
                 require(sent['transactionId'] == txid, 'saved canonical carrier changed on replay')
 
 
-def paid_capture_cut(paid, clients, tip):
+def paid_capture_cut(paid, clients, tip, names=('held', 'earlier')):
     """Record the same two accepted originals across peers. Rust verifies pin/expiry and roots."""
     root = paid.data_root / 'paid-freeprompt'
     rows = []
-    for name in ('held', 'earlier'):
+    for name in names:
         slot = root / name
         if not (slot / 'claim').is_file():
             return None
@@ -130,8 +130,39 @@ def paid_capture_cut(paid, clients, tip):
         rows.append(dict(claim=claim, path=str(material.resolve(strict=True)), acceptedBlock=row['acceptedBlock'],
                          classId=row['classId'], phase=row['phase'], acceptedDaa=row['acceptedDaa'],
                          traceRetentionDaa=first['courtClocks']['traceRetentionDaa'], originalMtimeNs=material.stat().st_mtime_ns))
-    require(rows[0]['claim'] != rows[1]['claim'], 'reused canonical claim')
+    require(len({r['claim'] for r in rows}) == len(rows), 'reused canonical claim')
     return dict(tip=tip, materials=rows)
+
+
+def wait_for_paid_gc(paid, clients, expected, blocks, advance):
+    """Keep producing on this ledger until both pruned nodes record two real material GC periods."""
+    from check_pruned_retention_cycles import paid_material_cycles
+    trial = paid.work / 'paid-final'
+    logs = [paid.work / 'clock' / f'peer-{i}.log' for i in (1, 2)]
+    peers = [c.call('getInfo')['p2pId'] for c in clients[1:]]
+    origin = None
+    next_read = 0
+    for _ in blocks:
+        paid.check()
+        tip = clients[0].call('getBlockDagInfo')['sink']
+        if origin is None:
+            cut = paid_capture_cut(paid, clients, tip, names=('earlier',))
+            if cut:
+                origin = cut['materials'][0]
+                start = origin['acceptedDaa']
+                period = origin['traceRetentionDaa'] - start
+                require(start >= 0 and period > 0, 'earlier signed capture lacks a retention period')
+        if origin and monotonic() >= next_read:
+            height = block_read(clients[0], tip)['header']['daaScore']
+            if height >= start + 2 * period:
+                report = paid_material_cycles(logs, expected['genesisHash'], expected['consensusParamsId'],
+                                              peers, start, period)
+                if report['passed']:
+                    publish(trial / 'live-material-gc.json', dict(tip=tip, earlier=origin, cycles=report))
+                    return
+                next_read = monotonic() + 5
+        advance(None)
+    raise TimeoutError('two observed material GC periods did not complete within the paid block budget')
 
 
 def first_relay(paid, clients, reader, config, directory, ports, expected, advance, final):
@@ -362,6 +393,10 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
         _, award = read_state(fields, clients, tip, '--read-moe3-award',
                               [fields.claim, fields.attempt, fields.work, fields.model, fields.reservation])
         recheck_payment_edges(clients, tip, award, early)
+    if paid_profile(paid.job) == PAID_FAST:
+        # Preserve an active workload until GC evidence is complete; retirement can
+        # end a producer's model. Take the late, still-held original only afterwards.
+        wait_for_paid_gc(paid, clients, expected, blocks, advance)
     settlement_duties(paid, clients, reader, config, trial, previous, advance, final, bool(receipts))
     # Only request the second original after the paid award has relayed. The
     # producer checks acceptance and release of the earlier claim before signing.

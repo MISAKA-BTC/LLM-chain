@@ -1,5 +1,5 @@
 """Check funded EXEC and PANEL Ready carriers on four real loopback TB1 nodes."""
-from paid_profiles import PAID_PROFILES, paid_profile
+from paid_profiles import PAID_FAST, PAID_PROFILES, paid_profile
 import argparse
 from contextlib import ExitStack, closing
 import hashlib
@@ -185,6 +185,10 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                     f'--listen=127.0.0.1:{ports[i+4]}', f'--rpclisten=127.0.0.1:{ports[i+8]}',
                     f'--rpclisten-json=127.0.0.1:{ports[i+12]}']
             if paid:
+                if i and profile == PAID_FAST and paid.job.get('launch_award'):
+                    # Each pruned peer funds normal BASE0 claims with its own seat.
+                    # Only the archive keeps the two bounded evidentiary originals.
+                    args.extend(['--palw-canonical-claims', '--palw-canonical-interval-daa=8'])
                 if i and paid.job.get('launch_award'):
                     args.append('--loglevel=info,kaspa_consensus::pipeline::virtual_processor::processor::palw_pruning_capture_v1=debug')
                 seats = meta['paid']['floorSeats']
