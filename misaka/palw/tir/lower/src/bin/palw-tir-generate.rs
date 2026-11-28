@@ -857,11 +857,7 @@ fn run_loaded(
                 (exec, _kv_leases) = attach_file_kv(exec, positions, host, disk, a, control)?;
             }
             for t in ids {
-                if a.managed_execution() {
-                    exec.step(t, &mut control.observe(&mut NoSink))
-                } else {
-                    exec.step(t, &mut NoSink)
-                }.map_err(|e| e.to_string())?;
+                exec.step(t, &mut control.observe(&mut NoSink)).map_err(|e| e.to_string())?;
                 let (_, l) = exec.logits();
                 if l.len() as u64 != logits_lanes {
                     return Err("computed logits width differs from the declared output shape".into());
@@ -1157,14 +1153,12 @@ fn run_loaded(
             let run = |exec: &mut DecoderSession<'_>,
                        readout: &mut Option<ReadoutFile<'_>>,
                        trace: &mut dyn misaka_palw_tir_exec::StepSink| {
-                let mut execute = |sink: &mut dyn misaka_palw_tir_exec::StepSink| {
-                    if decision && let Some(writer) = readout {
-                        writer.step(exec, token, record, sink)
-                    } else {
-                        exec.step(token, sink).map_err(|e| e.to_string())
-                    }
-                };
-                if a.managed_execution() { execute(&mut control.observe(trace)) } else { execute(trace) }
+                let mut sink = control.observe(trace);
+                if decision && let Some(writer) = readout {
+                    writer.step(exec, token, record, &mut sink)
+                } else {
+                    exec.step(token, &mut sink).map_err(|e| e.to_string())
+                }
             };
             #[cfg(feature = "node-runtime")]
             if let Some(key) = &trace_key {
@@ -1415,13 +1409,12 @@ fn main() {
         if a.device_pool_directory.is_some() && a.metal_buffer_bytes.is_none() && a.projection_helper.is_none() {
             return Err("device pool requires a Metal budget or a projection helper".into());
         }
-        let managed = a.managed_execution();
         #[cfg(not(feature = "node-runtime"))]
         if a.uses_node_resources() {
             return Err("managed execution requires the node-runtime build feature".into());
         }
-        #[cfg(feature = "node-runtime")]
-        if managed {
+        #[cfg(any(unix, windows))]
+        if a.prompts.is_some() || a.sequences.is_some() {
             let signal = control.clone();
             ctrlc::set_handler(move || signal.cancel()).map_err(|e| e.to_string())?;
             control.check()?;

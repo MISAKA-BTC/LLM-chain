@@ -523,6 +523,29 @@
           }
         }
       }
+    },
+    "sigint": {
+      "worker_sha256": "291fe3c598e31d4baebe460fcf215e2cb0866c38a17b98b422b0ecce0bf4111b",
+      "cases": {
+        "dense": {
+          "exit": 130,
+          "signal_to_exit_seconds": 1.644,
+          "staged_files_observed": 1,
+          "staged_files_remaining": 0,
+          "previous_outputs_preserved": true,
+          "retry_positions": 8,
+          "retry_logits_sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492"
+        },
+        "moe": {
+          "exit": 130,
+          "signal_to_exit_seconds": 1.955,
+          "staged_files_observed": 1,
+          "staged_files_remaining": 0,
+          "previous_outputs_preserved": true,
+          "retry_positions": 8,
+          "retry_logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2"
+        }
+      }
     }
   }
 }
