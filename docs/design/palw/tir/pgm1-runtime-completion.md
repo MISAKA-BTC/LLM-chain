@@ -245,6 +245,8 @@ QF1 の `replay-tiles` で `--next-input <入力ファイル>` を加えると�
 
 64 桁の採掘 challenge を含む全 6 ケースは、重み予算 256 MiB の独立 CPU 実行でも検査した。112～113 入力 token、最大 8 判断の条件で、計 46 判断の各語彙 logits の SHA-256、出力 ID、停止理由が既存の Metal 結果とすべて一致した。首都と加算は計 4/4 正答で EOS 停止、反対語は両方とも 8 token の LIMIT で未完となり、全体は 4/6 正答。各ケースの重み全体読み込み回数は 0。保存した 6 件を展開し、`check_qf1_tile_quality.py <展開先> <tokenizer.json> --backend cpu --challenge-digits 64 --weight-budget-bytes 268435456` で独立に再集計できる。これらの CPU レポートはバイナリのダイジェスト記録を導入する前の形式である。[CPU 実行レポート 6 件](../../../evidence/palw/pgm1-common-runtime/quality-qf1-cpu-hex64.zip)・[Metal の比較対象](../../../evidence/palw/pgm1-common-runtime/quality-qf1-residual-tiles.json)
 
+同じ CPU 設定で 64 桁を省いた対照も 3 件完走した。対照の全 23 判断を加え、9 ケースの全 69 判断で全語彙 logits の SHA-256、生成 ID、停止理由が Metal と一致した。対照では首都と加算は正答で EOS、反対語は正答の直前で 8 token の上限に達し、正答は 2/3。CPU の二つの ZIP を同じフォルダに展開し、上記コマンドの `--challenge-digits 64` を省くと両群を再集計できる。全件の集計と対照だけの集計をそれぞれ展開後に検査した。各実行バイナリの digest は旧形式の報告に含まれていない。[対照の CPU 報告 3 件](../../../evidence/palw/pgm1-common-runtime/quality-qf1-cpu-controls.zip)
+
 再測定にはローカルの HF source・tokenizer・変換済み artifact を使用する。評価器はこれらの SHA-256 を固定値と照合する。測定機は M1 Max、Rust dev build、Rayon と FP32 の CPU はそれぞれ 3 スレッド。QF1 上限試験や他の評価と同じ実機で動かした。6 件の HEX64 生成から報告の公開・プロセス終了までの時間は SmolLM2 が 188.25 秒、日本語 Mixtral が 50.72 秒。FP32 版の測定と対照入力の実行時間はこの値の外にある。
 
 ```sh
