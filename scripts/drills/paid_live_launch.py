@@ -3,6 +3,7 @@ from argparse import Namespace
 from contextlib import contextmanager
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 from tempfile import NamedTemporaryFile
@@ -12,7 +13,7 @@ from check_moe3_award import AwaitingSettlement, observe
 from paid_legacy_duty import run_configured
 from paid_moe3_service import authorize
 from paid_moe3_source import capture, publish
-from protected_claim_observation import block_read, hash64, require
+from protected_claim_observation import block_read, chain_read, hash64, require
 from rfc12_acceptance_observe import ContextMoved
 from stage_moe3_award import stage
 from submit_moe3_award import submit
@@ -132,8 +133,9 @@ def paid_capture_cut(paid, clients, tip):
     return dict(tip=tip, materials=rows)
 
 
-def finish(paid, clients, reader, config, directory, ports, expected, advance, final):
+def first_relay(paid, clients, reader, config, directory, ports, expected, advance, final):
     trial = paid.work / 'paid-final'
+    publish(trial / 'settlement-duty-policy.json', duty_policy(paid))
     publish(trial / 'storage-at-final.json', storage_cut(paid, clients, final['selectedChild']))
     run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_service',
                    awarded_claim=final['claim'])
@@ -167,42 +169,188 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
     relay = submit(Namespace(block=signed, source=source, genesis=expected['genesisHash'],
                              params=expected['consensusParamsId'], ports=ports))
     publish(trial / 'relay.json', relay)
+    return source, relay
+
+
+def recover_relay(paid, clients, expected, final, trial):
+    from paid_qf1_run import published_ids, signed_carrier
+
+    def read(name):
+        return json.loads((trial / name).read_bytes())
+
+    relay = read('relay.json')
+    source, award = hash64(relay['source']), hash64(relay['awardBlock'])
+    signed = json.loads((trial.parent / 'clock/signed-award.json').read_bytes())
+    funding = read('funding-block.json')
+    final_block = read('final-block.json')
+    staged = read('award-staged.json')
+    packet = read('award-packet.json')
+    result = packet['result']
+    source_parent = funding['verboseData']['selectedParentHash']
+    require(read('result.json') == final and relay['report']['type'] == 'success'
+            and relay['genesis'] == final['genesis'] == expected['genesisHash']
+            and relay['consensusParamsId'] == expected['consensusParamsId']
+            and signed['header']['hash'] == award and funding['header']['hash'] == source
+            and final_block['header']['hash'] == final['finalBlock']
+            and packet['close'] == final['close'] and packet['attempt'] == staged['attempt'] == final['attempt']
+            and result['sourceParent'] == source_parent and result['source'] == staged['source'] == source
+            and result['claim'] == staged['claim'] == final['claim'] and result['work'] == final['work']
+            and len(staged['transactionIds']) == 3 and staged['transactionIds'] == result['transactionIds'],
+            'retained first relay does not belong to the paid Final')
+    tip = hash64(clients[0].call('getBlockDagInfo')['sink'])
+    budget = paid.checkpoint.get('bootstrap', {}).get('maxTotalBlue', paid.job['max_blocks'])
+    require(len({peer.call('getInfo')['p2pId'] for peer in clients}) == len(clients) == 3,
+            'first relay recovery needs three distinct reopened nodes')
+    for index, peer in enumerate(clients):
+        paid.check()
+        status = peer.call('getPalwNodeStatus')
+        require(peer.call('getBlockDagInfo')['sink'] == tip and status['pruningImportStable']
+                and status['genesisHash'] == relay['genesis'] and status['consensusParamsId'] == relay['consensusParamsId'],
+                'reopened award peer or selected tip differs')
+        path = chain_read(peer, final['finalBlock'], budget, tip=tip,
+                          include_transactions=False)['addedChainBlockHashes']
+        require(final['selectedChild'] in path and source in path and award in path
+                and path.index(final['selectedChild']) < path.index(source) and path.index(award) == path.index(source) + 1,
+                'retained Final and first relay are outside the same selected history')
+        for original in (final_block, funding, signed):
+            key = original['header']['hash']
+            body = peer.call('getBlock', dict(hash=key, includeTransactions=True))['block']
+            verbose = body['verboseData']
+            require(verbose['hash'] == key and verbose['isChainBlock'] and body['header'] == original['header'],
+                    'selected header differs from the retained first relay history')
+            if original is signed:
+                require(verbose['selectedParentHash'] == source, 'selected award has a different funding parent')
+            if verbose['isHeaderOnly']:
+                require(index != 0 and not body['transactions'], 'archival body unavailable or header-only reply has transactions')
+                continue
+            require(list(map(signed_carrier, body['transactions'])) == list(map(signed_carrier, original['transactions']))
+                    and body.get('evmPayload') == original.get('evmPayload'), 'selected body differs from retained signed history')
+            if original is signed:
+                require(published_ids(result['transactions'], body['transactions']) == staged['transactionIds'],
+                        'selected award carries different funded transactions')
+        require(peer.call('getBlockDagInfo')['sink'] == tip, 'tip moved during first-relay verification')
+    return source, relay
+
+
+def duty_policy(paid):
+    duties = []
+    for duty in paid.job.get('legacy_duties', []):
+        request = duty['request']
+        if isinstance(request, str):
+            path = Path(request)
+            require(path.is_absolute() and path.stat().st_size <= 65536, 'invalid legacy duty request file')
+            request = json.loads(path.read_bytes())
+        duties.append(dict(duty, request=request))
+    return dict(duties=duties, **{k: paid.job[k] for k in ('legacy_retirement', 'legacy_market_seed_cap_sompi')
+                                  if k in paid.job})
+
+
+def settlement_duties(paid, clients, reader, config, trial, previous, advance, final, paid_before):
+    import hashlib
+
+    policy = duty_policy(paid)
+    names = [d['name'] for d in policy['duties'] if d['phase'] == 'before_settlement_observation']
+    files = [f'legacy-{name}{suffix}' for name in names for suffix in ('-request.json', '.jsonl', '-result.json')]
+    if 'legacy_retirement' in policy:
+        files.append('live-retirement.json')
+    if 'legacy_market_seed_cap_sompi' in policy:
+        files.append('legacy-market.json')
+    policy_file = previous[0] / 'settlement-duty-policy.json' if previous else None
+    if policy_file and policy_file.exists():
+        require(json.loads(policy_file.read_bytes()) == policy, 'optional paid job duties changed on restart')
+    if not files:
+        return
+    reward = dict(claim=final['claim'], attempt=final['attempt'], work=final['work'])
+    receipts = [p for p in previous if (p / 'settlement-duties-complete.json').is_file()]
+    if receipts:
+        saved = json.loads((receipts[0] / 'settlement-duties-complete.json').read_bytes())
+        require(all(json.loads((p / 'settlement-duties-complete.json').read_bytes()) == saved for p in receipts)
+                and saved['job'] == reward and saved['policy'] == policy and set(saved['files']) == set(files),
+                'completed duty record differs from the retained job')
+        for peer in clients:
+            require(block_read(peer, saved['tip'])['verboseData']['isChainBlock'], 'completed duty cut left selected history')
+        for name in files:
+            src = receipts[0] / name
+            require(hashlib.sha256(src.read_bytes()).hexdigest() == saved['files'][name], 'completed duty evidence changed')
+            with (trial / name).open('xb') as dest, src.open('rb') as stream:
+                shutil.copyfileobj(stream, dest)
+        publish(trial / 'settlement-duties-complete.json', saved)
+        return
+    require(not any((p / name).exists() for p in previous for name in [*files, 'settlement-duties-started.json'])
+            and (not paid_before or policy_file.is_file()),
+            'previous optional duty submission has no durable completion receipt')
+    publish(trial / 'settlement-duties-started.json', reward)
+    run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_settlement_observation',
+                   awarded_claim=final['claim'])
+    tips = {c.call('getBlockDagInfo')['sink'] for c in clients}
+    require(len(tips) == 1, 'duty completion needs one agreed tip')
+    publish(trial / 'settlement-duties-complete.json', dict(job=reward, policy=policy, tip=tips.pop(),
+            files={name: hashlib.sha256((trial / name).read_bytes()).hexdigest() for name in files}))
+
+
+def finish(paid, clients, reader, config, directory, ports, expected, advance, final):
+    trial = paid.work / 'paid-final'
+    state = (paid.checkpoint or {}).get('state', {})
+    previous = [Path(p) for p in state.get('relayReports', [])]
+    if 'relayTrial' in state:
+        old = Path(state['relayTrial'])
+        require(previous and previous[0] == old, 'missing first relay lineage')
+        source, relay = recover_relay(paid, clients, expected, final, old)
+        tip = clients[0].call('getBlockDagInfo')['sink']
+        reopened = dict(storage_cut(paid, clients, tip), ports=ports)
+        first = json.loads((old / 'storage-at-final.json').read_bytes())
+        require([n['peer'] for n in first['nodes']] == relay['nodeIds']
+                and [n['dataDirectory'] for n in first['nodes']] == [n['dataDirectory'] for n in reopened['nodes']],
+                'first relay and settlement recovery belong to different ledger directories')
+        publish(trial / 'storage-at-reopen.json', reopened)
+    else:
+        source, relay = first_relay(paid, clients, reader, config, directory, ports, expected, advance, final)
     close = json.loads((trial / 'close-submitted.json').read_text())['packet']
     packet = json.loads((trial / 'final-submitted.json').read_text())['packet']
     fields = Namespace(reader=reader, config=config, profile='fow1-paid-qf1-v1', ports=ports, claim=final['claim'],
                        attempt=final['attempt'], work=final['work'], model=close['class'], reservation=packet['reservation'])
     # The second selected child commits the state after a possible one-block fill retry.
     blocks = iter(range(paid.job['max_blocks']))
-    for index in blocks:
-        paid.check()
-        advance(None)
-        if index == 0:
-            continue
-        try:
-            early = observe(fields, payments_only=True)
-        except AwaitingSettlement:
-            continue
-        require(early['award']['awardBlock'] == relay['awardBlock'], 'payment identifies a different award')
+    receipts = [p / 'payment-acceptance.json' for p in previous if (p / 'payment-acceptance.json').is_file()]
+    if receipts:
+        early = json.loads(receipts[0].read_bytes())
+        require(all(json.loads(p.read_bytes()) == early for p in receipts)
+                and early['award']['awardBlock'] == relay['awardBlock'] and early['award']['source'] == source
+                and early['dataDirectories'] == data_directories(paid), 'retained payment acceptance changed')
         publish(trial / 'payment-acceptance.json', early)
-        break
     else:
-        raise TimeoutError('service payments were not accepted within the block budget')
+        for index in blocks:
+            paid.check()
+            advance(None)
+            if index == 0:
+                continue
+            try:
+                early = observe(fields, payments_only=True)
+            except AwaitingSettlement:
+                continue
+            require(early['award']['awardBlock'] == relay['awardBlock'] and early['award']['source'] == source,
+                    'payment identifies a different award')
+            early['dataDirectories'] = data_directories(paid)
+            publish(trial / 'payment-acceptance.json', early)
+            break
+        else:
+            raise TimeoutError('service payments were not accepted within the block budget')
 
-    run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_settlement_observation',
-                   awarded_claim=final['claim'])
+    settlement_duties(paid, clients, reader, config, trial, previous, advance, final, bool(receipts))
     # Only request the second original after the paid award has relayed. The
     # producer checks acceptance and release of the earlier claim before signing.
     captures = paid.data_root / 'paid-freeprompt'
     (captures / 'held-requested').touch(exist_ok=True)
-    for _ in blocks:
+    for iteration in blocks:
         paid.check()
-        advance(None)
+        if not receipts or iteration > 0:
+            advance(None)
         tip = clients[0].call('getBlockDagInfo')['sink']
         captures_at_tip = paid_capture_cut(paid, clients, tip)
         if captures_at_tip is None:
             continue
         try:
-            observed = observe(fields, early=early)
+            observed = observe(fields, early=early, data_directories=data_directories(paid))
         except AwaitingSettlement:
             continue
         require(observed['selectedTip'] == tip, 'capture and settlement selected tips differ')
