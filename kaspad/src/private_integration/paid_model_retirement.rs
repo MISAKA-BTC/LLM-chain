@@ -55,13 +55,14 @@ fn open_change(
 ) -> Result<(TransactionOutpoint, TransactionOutput)> {
     use borsh::BorshDeserialize;
     use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
-    let mut rows = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(review::TAG));
+    let mut rows = txs.iter().filter(|tx| tx.inputs.iter().any(|input| input.previous_outpoint == split_fee));
     let tx = rows.next().ok_or("selected retirement opening carrier missing")?;
-    let mut body = &tx.payload[review::TAG.len()..];
+    if rows.next().is_some() || tx.inputs.len() != 1 || tx.outputs.len() != 1 || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+        return Err("selected retirement opening has conflicting funding or unexpected carrier shape".into());
+    }
+    let mut body = tx.payload.strip_prefix(review::TAG).ok_or("assigned funding did not open a retirement case")?;
     let terms = <review::Terms as BorshDeserialize>::deserialize(&mut body)?;
-    if rows.next().is_some() || terms != opening.terms || terms.action != review::Action::Open
-        || tx.inputs.len() != 1 || tx.inputs[0].previous_outpoint != split_fee || tx.outputs.len() != 1
-    {
+    if terms != opening.terms || terms.action != review::Action::Open {
         return Err("selected retirement opening differs from its case or assigned funding".into());
     }
     let change = &tx.outputs[0];
@@ -201,4 +202,40 @@ pub(crate) fn serve(api: &dyn ConsensusApi, cfg: &Config) -> Result<()> {
         tmp.persist_noclobber(out)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::{ScriptPublicKey, TransactionInput}};
+
+    #[test]
+    fn selected_open_change_is_identified_by_the_authorized_input() {
+        let hash = |n| Hash64::from_bytes([n; 64]);
+        let opening = review::Record {
+            block: hash(9),
+            terms: review::Terms {
+                action: review::Action::Open, case_id: hash(1), model: hash(2), artifact: hash(3),
+                parent: hash(4), predecessor: None, sequence: 1, deadline: 50,
+            },
+        };
+        let funding = TransactionOutpoint::new(hash(5), 18);
+        let original = TransactionOutput::new(1000, ScriptPublicKey::from_vec(0, vec![0x51]));
+        let create = |fee, terms| {
+            let mut payload = review::TAG.to_vec();
+            payload.extend(borsh::to_vec(&terms).unwrap());
+            Transaction::new(0, vec![TransactionInput::new(fee, vec![], 0, 0)],
+                vec![TransactionOutput::new(990, original.script_public_key.clone())], 0,
+                SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, payload)
+        };
+        let target = create(funding, opening.terms);
+        let other = create(TransactionOutpoint::new(hash(6), 0), review::Terms { case_id: hash(7), ..opening.terms });
+        let (change, output) = open_change(&[other.clone(), target.clone()], opening, funding, &original, 10).unwrap();
+        assert_eq!(change, TransactionOutpoint::new(target.id(), 0));
+        assert_eq!(output, target.outputs[0]);
+        assert!(open_change(&[target.clone(), target], opening, funding, &original, 10).is_err());
+        assert!(open_change(&[other], opening, funding, &original, 10).is_err());
+        let wrong_case = create(funding, review::Terms { case_id: hash(7), ..opening.terms });
+        assert!(open_change(&[wrong_case], opening, funding, &original, 10).is_err());
+    }
 }
