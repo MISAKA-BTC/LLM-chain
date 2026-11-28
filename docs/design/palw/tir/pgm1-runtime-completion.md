@@ -907,6 +907,8 @@ QF1 の終了レポートには終了時の backend、重み配置、入力長�
 
 通常 CLI と同じ投影キャッシュ配置で低 RAM 試験を再実行した。2 入力・3 生成、要求バッチ幅 4、実行幅 1、固定投影キャッシュ 32 MiB で 8 実行すべての四 Root・Ticket が一致した。初回のモデル読込と実行の合計は Miner が CPU 119.64 秒・Metal 66.61 秒、Panel が CPU 106.73 秒・Metal 67.13 秒。開いたモデルを再使用すると Miner は CPU 59.09 秒・Metal 17.42 秒、Panel は CPU 56.16 秒・Metal 17.41 秒だった。各 Miner は Original を保存し、各 Panel は元 Ticket と TRACE 件数を独立照合した。同時負荷を含むローカル計測である。[8 実行の時間・資源・条件](../../../evidence/palw/pgm1-qf1-runtime/first-warm-streamed-effective.json)
 
+Python 3.11 以降では `python3 docs/design/palw/models/qf1/compare_runtime_timings.py <8実行のJSON> <参照OriginalのJSON>` で同じ条件の速度比を再計算できる。各役割の初回はモデルを開いてから生成結果の保存または Panel 照合まで、再使用時は開いたモデルへのジョブ割当からの時間を比較する。比較器は入力・生成・実行位置の件数、参照 Ticket、target、両バックエンドの重み・ホスト予算、各役割の保存条件を照合する。
+
 Original 生成側は、停止後にファイルから TRACE を読み戻す際、最大 64 KiB の読込単位でチェックサムを更新する。実 QF1 8B の 2 入力・3 判断では、初回と重み再利用時の両方で 12,492,197 B を 191 回に分けて読み、全四 Root と Ticket が CPU 参照値と一致した。初回の本文再処理 110.05 ms のうちファイル読込は 1.06 ms、チェックサム更新は 12.67 ms。ファイル読込時間には OS キャッシュからの取得も含む。[設定と両実行の計測](../../../evidence/palw/pgm1-qf1-runtime/producer-spool-io.json)
 
 組み込みの Miner・Panel は、起動時に固定モデルを一度 bind し、割当ごとに `model.for_job(control)` を呼べる。実行計画・重み・容量プールを共有し、期限・キャンセル・進捗通知は各ジョブに設定する。小規模 fixture で期限切れ、Original 保存直前のキャンセル、別入力・別試行の生成を同じモデル上で順に実行した。キャンセル時の未公開資料は回収され、次の生成の四 Root・Ticket は新たに bind した検証側の値と一致した。外部 worker をジョブごとに起動する構成では、モデルの読込時間が各プロセスにかかる。
