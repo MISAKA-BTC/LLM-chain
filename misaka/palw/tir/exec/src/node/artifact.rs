@@ -251,7 +251,9 @@ impl TirArtifactV1 {
         Ok(artifact)
     }
 
-    fn open_with_rules_checked(
+    /// Open under the selected placement, polling during weight reads and binding.
+    /// Mapped weights retain the lazy inventory behavior of `open_with_rules`.
+    pub fn open_with_rules_checked(
         path: &Path, policy: TirResidencyPolicyV1, rules: TirTierRulesV1, check: &(dyn Fn() -> Result<(), String> + Sync),
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, String> {
@@ -302,20 +304,15 @@ impl TirArtifactV1 {
     /// `None` to stream it again), and the section's leaves rooting to `r.adapter_root`. The class
     /// this returns declares its id over `r.artifact_root()`, which the caller holds to the chain's.
     ///
-    /// When this process holds a residency of the parent (any artifact opened from it under a
-    /// budget, [`tir_weight_store_for_root_v1`]), the candidate is served by that store instead —
-    /// one store per parent root, shared by every candidate of it.
+    /// A live residency of this parent file generation can serve multiple candidates.
+    /// If the cached file and the named file differ, the named file gets its own inventory pass.
     pub fn open_composite(
         parent: &Path,
         section: &Path,
         r: &PalwTirCompositeRefV1,
         parent_root: Option<Hash64>,
     ) -> Result<Self, String> {
-        if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root) {
-            let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
-            return Self::composite_resident(store, container, section, r);
-        }
-        Self::composite_mapped(parent, section, r, parent_root)
+        Self::open_composite_with_residency(parent, section, r, parent_root, TirResidencyPolicyV1::PageCache)
     }
 
     /// [`Self::open_composite`] under a residency policy: the parent's store when one is live, else
@@ -328,26 +325,32 @@ impl TirArtifactV1 {
         parent_root: Option<Hash64>,
         policy: TirResidencyPolicyV1,
     ) -> Result<Self, String> {
-        if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root)
-            && (policy.projection_cache_limit().is_none() || store.policy() == policy)
-        {
-            let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
-            return Self::composite_resident(store, container, section, r);
+        let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
+        let mut parent_root = parent_root;
+        if let Some(store) = tir_weight_store_for_root_v1(&r.parent_root) {
+            if store.matches_container(&container)? {
+                if policy.projection_cache_limit().is_none() || store.policy() == policy {
+                    return Self::composite_resident(store, container, section, r);
+                }
+            } else {
+                // A replacement file needs its own inventory pass, even when the caller
+                // supplies the root it previously computed at this path.
+                parent_root = None;
+            }
         }
         if policy == TirResidencyPolicyV1::PageCache {
-            return Self::composite_mapped(parent, section, r, parent_root);
+            return Self::composite_mapped(container, section, r, parent_root);
         }
-        let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
         match TirWeightStoreV1::open(&container, policy, TirTierRulesV1::default())
             .map_err(|e| format!("{}: {e}", parent.display()))?
         {
             TirStoreOpenV1::Resident(store) => Self::composite_resident(store, container, section, r),
             TirStoreOpenV1::Declined(d) => {
-                let mut a = Self::composite_mapped(parent, section, r, parent_root)?;
+                let mut a = Self::composite_mapped(container, section, r, parent_root)?;
                 a.declined = Some(d);
                 Ok(a)
             }
-            TirStoreOpenV1::PageCache => Self::composite_mapped(parent, section, r, parent_root),
+            TirStoreOpenV1::PageCache => Self::composite_mapped(container, section, r, parent_root),
         }
     }
 
@@ -368,13 +371,12 @@ impl TirArtifactV1 {
     }
 
     fn composite_mapped(
-        parent: &Path,
+        container: Arc<PalwTirContainerV1>,
         section: &Path,
         r: &PalwTirCompositeRefV1,
         parent_root: Option<Hash64>,
     ) -> Result<Self, String> {
-        let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
-        let map = Arc::new(MappedFile::from_tensor_file(container.tensor_file()).map_err(|e| format!("{}: {e}", parent.display()))?);
+        let map = Arc::new(MappedFile::from_tensor_file(container.tensor_file()).map_err(|e| format!("{}: {e}", container.path.display()))?);
         Self::composite_from_mapping(container, map, section, r, parent_root)
     }
 

@@ -383,17 +383,12 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
                 (Some(budget), None) => TirResidencyPolicyV1::StreamedBytes(budget.get()),
                 (None, _) => TirResidencyPolicyV1::PageCache,
             };
-            let model = if a.managed_execution() {
-                TirArtifactV1::open_authenticated_with_rules(
-                    &a.artifact,
-                    policy,
-                    tiers,
-                    &|| control.check().map_err(str::to_owned),
-                    &mut |_, _| {},
-                )?
+            let open = if a.managed_execution() {
+                TirArtifactV1::open_authenticated_with_rules
             } else {
-                TirArtifactV1::open_with_rules(&a.artifact, policy, tiers)?
+                TirArtifactV1::open_with_rules_checked
             };
+            let model = open(&a.artifact, policy, tiers, &|| control.check().map_err(str::to_owned), &mut |_, _| {})?;
             let frame: Option<AttemptFrame> = a
                 .attempt_frame
                 .as_ref()

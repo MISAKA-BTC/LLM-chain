@@ -338,6 +338,13 @@ fn a_composite_candidate_shares_its_parents_store_and_runs_what_the_mapped_candi
 
     // A held parent remains usable after its artifact has been moved.
     std::fs::rename(&ppath, dir.0.join("archived-parent.palwtir")).unwrap();
+    let replacement = tircommon::models::materialize(&parent, &gens, 43);
+    let other = write(&dir.0, "replacement", &parent, &replacement);
+    std::fs::rename(other, &ppath).unwrap();
+    for policy in [TirResidencyPolicyV1::PageCache, TirResidencyPolicyV1::Bytes(a.weight_bytes)] {
+        let why = TirArtifactV1::open_composite_with_residency(&ppath, &spath, &r, Some(parent_root), policy).err().unwrap();
+        assert!(why.contains("the parent roots to"), "{why}");
+    }
     for held in [&mapped_parent, &resident_parent] {
         let candidate = TirArtifactV1::open_composite_over(held, &spath, &r).unwrap();
         assert_eq!(seen("candidate", Arc::new(candidate), 1), want);

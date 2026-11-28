@@ -772,6 +772,22 @@ impl TirWeightStoreV1 {
         Ok(TirStoreOpenV1::Resident(store))
     }
 
+    /// A path-based composite can reuse this store only for the same open file generation.
+    pub(super) fn matches_container(&self, container: &PalwTirContainerV1) -> Result<bool, String> {
+        let file = container.tensor_file();
+        if Arc::ptr_eq(&file, &self.file.file) {
+            self.file.check_unmodified()?;
+            return Ok(true);
+        }
+        #[cfg(unix)]
+        {
+            let stamp = super::mapped::FileStampV1::of(file.descriptor()).map_err(|e| format!("{}: {e}", container.path.display()))?;
+            Ok(stamp == self.file.stamp)
+        }
+        #[cfg(not(unix))]
+        Ok(false)
+    }
+
     /// The program whose params this store holds (a composite's parent's).
     pub fn program(&self) -> &TirProgramV1 {
         &self.program
