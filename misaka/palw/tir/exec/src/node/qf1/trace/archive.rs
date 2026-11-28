@@ -545,6 +545,14 @@ impl RetainedOriginal {
                     for hash in opening.siblings { wire.extend_from_slice(&hash); }
                 }
             }
+            Qf1TerminalRelation::EarlyEos
+            | Qf1TerminalRelation::ReadoutChunk
+            | Qf1TerminalRelation::TirLane
+            | Qf1TerminalRelation::DecodeDecision
+            | Qf1TerminalRelation::ExecInput
+            | Qf1TerminalRelation::TraceGeometry => {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "retained Stop/End disclosure requires the Stop or End relation"));
+            }
         }
         self.0.control.check().map_err(io::Error::other)?;
         Ok(wire)
