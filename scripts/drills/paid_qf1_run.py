@@ -47,6 +47,45 @@ def signed_carrier(tx):
     return body
 
 
+def paid_end_reply(clients, tip, request, actor, maximum, output, prior_dirs):
+    """Retain a common reply once. On resume, recheck its selected header on every peer."""
+    prefix = b'TB1MREP1'.hex() + actor
+
+    def body_key(block):
+        return block['header'], [signed_carrier(tx) for tx in block['transactions']]
+
+    def check_marker(block):
+        require(any(tx['payload'].startswith(prefix) for tx in block['transactions']),
+                'retained paid End reply belongs to another request')
+
+    saved = next((d/output.name for d in [output.parent, *prior_dirs] if (d/output.name).is_file()), None)
+    if saved:
+        body = json.loads(saved.read_bytes())
+        check_marker(body)
+        for peer in clients:
+            block = peer.call('getBlock', {'hash': body['header']['hash'], 'includeTransactions': False})['block']
+            require(block['header'] == body['header'] and block['verboseData']['isChainBlock'] is True,
+                    'retained paid End reply left the selected branch')
+    else:
+        paths = [chain_read(c, request, maximum, tip=tip, include_transactions=False)['addedChainBlockHashes']
+                 for c in clients]
+        require(paths[1:] == paths[:-1], 'public End request left the common selected branch')
+        matches = []
+        for h in paths[0]:
+            block = block_read(clients[0], h, transactions=True)
+            if any(tx['payload'].startswith(prefix) for tx in block['transactions']):
+                matches.append(block)
+        require(len(matches) == 1, 'expected one selected reply for the public End position')
+        body = matches[0]
+        for peer in clients[1:]:
+            other = block_read(peer, body['header']['hash'], transactions=True)
+            require(other['verboseData']['isChainBlock'] and body_key(other) == body_key(body),
+                    'pruned peers cannot supply the same paid End reply')
+    if saved != output:
+        publish(output, body)
+    return output
+
+
 def retained_carrier_id(signed, observed):
     matches = [tx for tx in observed if tx.get('payload') == signed['payload']]
     if not matches:
@@ -236,34 +275,29 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                     'paid End evidence requires a fresh fast fixture with funded public requests and answers')
             # The two requesters and the supplier have different dedicated fees.
             # Freeze on an agreed selected child before reading either response.
+            start = block_read(clients[0], common_tip())['header']['blueScore']
+            prior_dirs = []
+            if resume:
+                prior, checkpoint = resume
+                prior_dirs = [prior, *map(Path, checkpoint.get('relayReports', [])),
+                              *(Path(journal).parent for journal in checkpoint.get('stageJournals', {}).values())]
+            replies = [None, None]
             while True:
                 tip = common_tip()
                 header = block_read(clients[0], tip)['header']
+                require(header['blueScore'] - start <= args.max_blocks, 'paid End wait exceeded block budget')
                 audit = from_state(clients[0], tip, '--read-paid-end', header['palwStateRoot'], claim)
-                if all(audit['requests']):
+                for i, (request, actor) in enumerate(zip(audit['requests'], audit['actors'])):
+                    if request and replies[i] is None:
+                        replies[i] = paid_end_reply(clients, tip, request, actor, args.max_blocks,
+                                                    args.output / f'paid-end-reply-{i}.json', prior_dirs)
+                if all(audit['requests']) and all(replies):
                     break
                 require(audit['deadline'] is None or audit['daa'] < audit['deadline'],
                         'public End provision missed the original signed duty deadline')
                 if advance:
                     advance(None)
                 time.sleep(0.25)
-
-            replies = []
-            for request_hash, actor in zip(audit['requests'], audit['actors']):
-                paths = [chain_read(c, request_hash, args.max_blocks, tip=tip,
-                                    include_transactions=False)['addedChainBlockHashes'] for c in clients]
-                require(paths[1:] == paths[:-1], 'public End request left the common selected branch')
-                prefix = b'TB1MREP1'.hex() + actor
-                matches = []
-                for h in paths[0]:
-                    block = block_read(clients[0], h, transactions=True)
-                    if not any(tx['payload'].startswith(prefix) for tx in block['transactions']):
-                        continue
-                    require(all(block_read(c, h, transactions=True) == block for c in clients[1:]),
-                            'pruned peers cannot supply the same paid End reply')
-                    matches.append(block)
-                require(len(matches) == 1, 'expected one selected reply for the public End position')
-                replies.append(save(f"paid-end-reply-{len(replies)}.json", matches[0]))
             observations = [from_state(c, tip, '--read-paid-end', header['palwStateRoot'], claim,
                                        close_file, original_block, *replies) for c in clients]
             receipt = observations[0]
