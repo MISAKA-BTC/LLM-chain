@@ -24,9 +24,16 @@ fn selected_launch_state(
     .0
 }
 
+#[derive(Debug, PartialEq)]
+struct EconomicInventory {
+    rows: std::collections::BTreeMap<&'static str, usize>,
+    courts: Vec<serde_json::Value>,
+    gate_c_lots: Vec<serde_json::Value>,
+}
+
 /// Count live rows at one selected tip. Cross-test unions cannot satisfy this
 /// inventory. Legacy and converted markets can coexist under separate owners.
-fn economic_inventory(state: &PalwChainStateV2) -> (std::collections::BTreeMap<&'static str, usize>, Vec<serde_json::Value>) {
+fn economic_inventory(state: &PalwChainStateV2) -> EconomicInventory {
     use kaspa_consensus_core::{
         palw_bmr1::{Lot, Purpose},
         palw_state_v2::{PalwBondKeyV2, PalwClaimSourceV2, palw_court_conviction_offence_id_v1},
@@ -47,7 +54,9 @@ fn economic_inventory(state: &PalwChainStateV2) -> (std::collections::BTreeMap<&
         }
     }
     let mut courts = Vec::new();
-    let Some(route) = state.kernel_route_state_v1() else { return (rows, courts) };
+    let mut gate_c_lots = Vec::new();
+    let mut gate_c_funding = std::collections::BTreeSet::new();
+    let Some(route) = state.kernel_route_state_v1() else { return EconomicInventory { rows, courts, gate_c_lots } };
     // The isolated QF1/MAD2 economic owner occupies native table 212.
     for ((_, key), bytes) in route.aux.range((212, Vec::new())..).take_while(|((table, _), _)| *table == 212) {
         if let Some(raw) = key.strip_prefix(b"MOE3r").filter(|raw| raw.len() == 64) {
@@ -67,6 +76,22 @@ fn economic_inventory(state: &PalwChainStateV2) -> (std::collections::BTreeMap<&
             ));
             if state.moe3_position_atoms(model, miner) > 0 {
                 *rows.get_mut("positionBalance").unwrap() += 1;
+            }
+        } else if key.starts_with(&[b'K', 3]) && key.len() == 134 {
+            // BMR1 GateCAttestor pointers are sorted by claim, funding transaction and big-endian outpoint index.
+            let claim = Hash64::from_bytes(key[2..66].try_into().unwrap());
+            let funding = PalwBondKeyV2(kaspa_consensus_core::tx::TransactionOutpoint::new(
+                Hash64::from_bytes(key[66..130].try_into().unwrap()), u32::from_be_bytes(key[130..].try_into().unwrap()),
+            ));
+            let lot = state.bmr1_gate_c_lot(claim, funding).expect("Gate C duty pointer must resolve to its funding lot");
+            if lot.held && lot.remaining > 0 {
+                assert!(gate_c_funding.insert((funding, lot.index)), "two Gate C claims point to the same held lot");
+                let verifier = kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_bond_id_v1(&funding);
+                gate_c_lots.push(serde_json::json!({
+                    "claim":claim, "model":lot.model, "verifier":Hash64::from_bytes(verifier), "fundingBond":funding.0.to_string(),
+                    "owner":lot.owner, "index":lot.index, "sequence":lot.sequence, "remainingSompi":lot.remaining,
+                    "held":lot.held, "liabilityUntilDaa":lot.liability_until,
+                }));
             }
         } else if key.first() == Some(&b'L') && key.len() == 77 {
             if let Ok(lot) = borsh::from_slice::<Lot>(bytes)
@@ -107,7 +132,9 @@ fn economic_inventory(state: &PalwChainStateV2) -> (std::collections::BTreeMap<&
             }
         }
     }
-    (rows, courts)
+    // Independent count from the primary lot records detects a missing claim pointer.
+    assert_eq!(gate_c_lots.len(), rows["gateCLot"], "every positive held Gate C lot needs one claim");
+    EconomicInventory { rows, courts, gate_c_lots }
 }
 
 pub(in crate::pipeline::virtual_processor::tests) async fn compare_launch_transition(
@@ -234,7 +261,7 @@ async fn compare_launch_ledger(
         assert_eq!(rows, wire_rows(&receiver));
         let inventory = economic_inventory(&left);
         assert_eq!(inventory, economic_inventory(&right));
-        let (inventory, courts) = inventory;
+        let EconomicInventory { rows: inventory, courts, gate_c_lots } = inventory;
         // Consult the same reader the material janitor will use on both peers.
         // A cold cache may defer its first answer. Warm it through the public
         // state reader once and require an authoritative answer at this cut.
@@ -270,7 +297,7 @@ async fn compare_launch_ledger(
         }
         let digest = Hash64::from_bytes(Sha3_512::digest(borsh::to_vec(&rows).unwrap()).into());
         eprintln!("launch economy {}", serde_json::json!({
-            "sourceTip": common_parent, "stage": stage, "economic": economic, "inventory": inventory, "courtCollections":courts, "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(),
+            "sourceTip": common_parent, "stage": stage, "economic": economic, "inventory": inventory, "courtCollections":courts, "gateCLots":gate_c_lots, "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(),
             "utxoRows": rows.len(), "allUtxoRowsSha3_512": digest, "multiset": multiset.finalize(),
             "retention": retention, "archiveJournal": market_journal_usage(&archive), "prunedJournal": market_journal_usage(&receiver),
         }));
@@ -418,9 +445,9 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
             "lpAtoms":receipt.lp_atoms.to_string(), "minerAtoms":receipt.miner_atoms.to_string()})
     };
     read(&state, true);
-    let (inventory, courts) = economic_inventory(&state);
+    let EconomicInventory { rows: inventory, courts, gate_c_lots } = economic_inventory(&state);
     eprintln!("launch source {}", serde_json::json!({"tip":tip, "stateRoot":state.state_root(),
-        "inventory":inventory, "courtCollections":courts, "scratchRetiredModel":extension}));
+        "inventory":inventory, "courtCollections":courts, "gateCLots":gate_c_lots, "scratchRetiredModel":extension}));
     let awarded = state.moe3_award_receipt(handoff.claim).unwrap().model;
     // Rotate the reopened scratch state across the actual award, not only
     // across descendants which already contain its one-use rows on both forks.
