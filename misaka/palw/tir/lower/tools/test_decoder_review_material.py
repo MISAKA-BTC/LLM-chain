@@ -1,10 +1,13 @@
 import copy
+import hashlib
+import io
 import json
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
-from decoder_review_material import build, check_attempts, check_readout_sample
+from decoder_review_material import CourtMismatch, MissingCourtOpening, build, check_attempts, check_readout_sample, recheck_court
 
 
 class DecoderReviewMaterial(unittest.TestCase):
@@ -53,6 +56,38 @@ class DecoderReviewMaterial(unittest.TestCase):
                            ("wrong_ticket_exit", True)):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 check_readout_sample(dict(sample, **{key: value}), attempts, self.spec)
+
+    def test_late_readout_contradiction_before_end_delivery(self):
+        from check_decoder_residency import reseal_changed_readout
+        from export_ticket_tile import export, export_readout
+
+        root = Path(__file__).resolve().parents[5]
+        checker = root / "target/debug/palw-check-ticket-tile"
+        if not checker.is_file():
+            self.skipTest("requires the compiled model-free Court checker")
+        evidence = root / "docs/evidence/palw/pgm1-common-runtime"
+        for bundle in ("dense-360m-32-review.zip", "mixtral-32-review.zip"):
+            with self.subTest(bundle=bundle), zipfile.ZipFile(evidence / bundle) as archive, tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                trial = json.loads(archive.read("trial.json"))
+                panel = json.loads(archive.read("review/panel/report.json"))
+                changed, rows = reseal_changed_readout(panel, archive.read("review/producer/readout.i32le"))
+                sample = trial["sampled_readout"]
+                index = sample["record"]
+                claim = trial["attempts"][index]
+                claim["work"] = changed["records"][index]["work"]
+                pins = claim["attempt"], claim["work"]["ticket"]
+                with self.assertRaises(MissingCourtOpening) as missing:
+                    recheck_court(trial, directory, checker, pins)
+                self.assertEqual([line.split()[3] for line in str(missing.exception).splitlines()],
+                                 [f"end-{index}.bin", "tile.bin", "row.bin"])
+                for name, field, data in (("tile.bin", "opening", export(changed)),
+                                          ("row.bin", "row_evidence", export_readout(changed, io.BytesIO(rows)))):
+                    (directory / name).write_bytes(data)
+                    sample[field + "_bytes"] = len(data)
+                    sample[field + "_sha256"] = hashlib.sha256(data).hexdigest()
+                with self.assertRaisesRegex(CourtMismatch, "authenticated Readout mismatch at lane 0"):
+                    recheck_court(trial, directory, checker, pins)
 
     def test_independent_assignment(self):
         evidence = Path(__file__).resolve().parents[5] / "docs/evidence/palw/pgm1-common-runtime"

@@ -114,6 +114,7 @@ def recheck_court(trial, directory, checker, claim=None):
     with checker.open("rb") as stream:
         checker_hash = hashlib.file_digest(stream, "sha256").hexdigest()
 
+    missing = []
     with tempfile.TemporaryDirectory() as temporary:
         def material(name, size, digest, limit):
             source = directory / name
@@ -124,8 +125,9 @@ def recheck_court(trial, directory, checker, claim=None):
                 with os.fdopen(os.open(source, flags), "rb") as stream:
                     require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), f"invalid Court material: {name}")
                     data = stream.read(size + 1)
-            except FileNotFoundError as error:
-                raise MissingCourtOpening(f"missing Court opening {name} ({size} bytes, SHA-256 {digest})") from error
+            except FileNotFoundError:
+                missing.append(f"missing Court opening {name} ({size} bytes, SHA-256 {digest})")
+                return None
             require(len(data) == size and hashlib.sha256(data).hexdigest() == digest, f"Court material differs: {name}")
             copied = Path(temporary) / name
             copied.write_bytes(data)
@@ -150,6 +152,8 @@ def recheck_court(trial, directory, checker, claim=None):
         for index in selected:
             job, end = attempts[index], trial["terminal_checks"][index]
             path = material(f"end-{index}.bin", end["opening_bytes"], end["opening_sha256"], 1 << 20)
+            if path is None:
+                continue
             result = check_opening(job, "check-end", path, *pins(job))
             ids = job["output_ids"]
             require(result.split() == [job["work"]["stop"], str(len(ids)), str(ids[-1])], "Court End differs from claim")
@@ -157,9 +161,12 @@ def recheck_court(trial, directory, checker, claim=None):
         if sample["record"] in selected:
             opening = material("tile.bin", sample["opening_bytes"], sample["opening_sha256"], 6519)
             row = material("row.bin", sample["row_evidence_bytes"], sample["row_evidence_sha256"], 1 << 20)
-            check_opening(record, "check-readout", opening, row, *pins(record), str(sample["position"]), str(sample["first_lane"]))
-            checked.update(sampled_attempt=record["attempt"], sampled_ticket=record["work"]["ticket"],
-                           position=sample["position"], first_lane=sample["first_lane"])
+            if opening is not None and row is not None:
+                check_opening(record, "check-readout", opening, row, *pins(record), str(sample["position"]), str(sample["first_lane"]))
+                checked.update(sampled_attempt=record["attempt"], sampled_ticket=record["work"]["ticket"],
+                               position=sample["position"], first_lane=sample["first_lane"])
+    if missing:
+        raise MissingCourtOpening("\n".join(missing))
     with checker.open("rb") as stream:
         require(hashlib.file_digest(stream, "sha256").hexdigest() == checker_hash, "Court checker changed during review")
     checked["checker_sha256"] = checker_hash
