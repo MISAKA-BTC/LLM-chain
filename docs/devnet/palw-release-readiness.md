@@ -34,6 +34,12 @@ Step 1のDB終了処理。旧バイナリの同一台帳3ピアにSIGINTを送�
 
 `111eeb413` で通常claimをID別に追跡し、再開時に返された保持中claimも照合対象に加えた。容量レポートは選択tipに対応する決済停止理由・必要量・実績値を最新1件に保存する。エージェントが回帰fixtureと診断を担当し、主担当が `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` を実行。468件、9.838秒、終了0。稼働中プロセスは継続し、上記の期限後観測は独立した読取RPCで取得した。更新したPython制御処理の実走適用は次回起動時。
 
+同じ通常8K claimのGate CはDAA 1,765で `NoPopulation` に確定。3ピアの `getPalwFenceSchedule(view=claim-lifecycle, key=claim ID)` が一致し、認証commitはDAA 1,755、抽選枠75、必要承認41、割当・承認とも0。8つの登録済みbondが登録年齢条件を満たし始めるDAA 5,040よりも早いcommitだった。抽選はstake比例・復元抽出で、75は抽選枠数。後からbondが成熟してもこのclaimの抽選は再開しない。次の観測対象は、適格なbondがある状態でFinalに達する別の通常claim。
+
+DAA 1,775、共通tip `af582370f3c7…` でArchival 1台・Pruned 2台が同じPALW root `a1a05e978464…`、UTXO commitment `6db445c455a5…` を返した。各ピアのclaim詳細・lifecycleと、元の受付DAA 1,000に対する `getPalwSettlement` のgenerationを共通tipと照合。securityCertified=false、claim単位の決済はnull、settled=false、深度0、safe frontier DAA 0。証跡は `reopen.pss6lkkq/{second-claim-final-certification.json,second-claim-no-population-settlement.json}`。これで通常claimが未認証のまま決済に進まなかった一例を確認した。有償v9の成功条件は未通過。
+
+`5239b0327` で、通常claimがFinalになった時と認証結果が変わった時に3ピアのnative認証記録を照合・保存するようにした。事前取得した実走の記録と、次回起動に反映される制御コードの回帰は別に確認した。主担当による `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` は468件、10.187秒、終了0。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
