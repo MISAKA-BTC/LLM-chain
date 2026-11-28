@@ -70,6 +70,7 @@ struct PlanOptions<'a> {
     check_scratch: bool,
     authenticate: bool,
     verification_length: Option<u32>,
+    max_leaves: Option<std::num::NonZeroU64>,
     projection_tile: Option<std::num::NonZeroUsize>,
     cache_limit: Option<u64>,
     batch: Option<std::num::NonZeroU32>,
@@ -93,6 +94,7 @@ impl<'a> PlanOptions<'a> {
             match flag.as_str() {
                 "--wgpu-projection-tile-bytes" if options.projection_tile.is_none() => options.projection_tile = Some(value.parse()?),
                 "--storage" if options.archive.is_none() => options.archive = Some(Path::new(value)),
+                "--max-leaves" if options.max_leaves.is_none() => options.max_leaves = Some(value.parse()?),
                 "--verify-answer-length" if options.verification_length.is_none() => options.verification_length = Some(value.parse()?),
                 "--projection-cache-bytes" if options.cache_limit.is_none() => options.cache_limit = Some(value.parse()?),
                 "--prefill-batch" if options.batch.is_none() => options.batch = Some(value.parse()?),
@@ -191,6 +193,12 @@ fn plan(
     let working_with_staging = working.checked_add(batch_trace).ok_or("trace batch quote overflow")?;
     let can_retry = projection_tile.is_some() || misaka_palw_tir_exec::fused::metal::metal_enabled();
     let retained = retained_original_capacity_with_retry(&space, prompt, limit, working_with_staging, can_retry)?;
+    let tir_leaves = space.leaf_count_capped(&ctx, u64::MAX)?;
+    if let Some(cap) = options.max_leaves {
+        if tir_leaves.max(retained.trace_leaves) > cap.get() {
+            return Err(format!("QF1 plan requires {tir_leaves} TIR and {} TRACE leaves at generation limit {limit}; supplied max-leaves {cap}", retained.trace_leaves).into());
+        }
+    }
     let root_host = retained.unretained_execution_host_bytes.checked_add(workspace)
         .and_then(|bytes| bytes.checked_add(budget)).ok_or("producer host reservation overflow")?;
     let root_scratch = scratch_kv.checked_add(retained.unretained_spool_file_bytes).ok_or("producer scratch extent overflow")?;
@@ -308,8 +316,9 @@ fn plan(
         "kv_spill_largest_occurrence_bytes":kv_placement.largest_occurrence_bytes,"kv_spill_checksum_bytes":kv_placement.checksum_bytes,
         "unretained_spool_file_bytes":retained.unretained_spool_file_bytes,
         "logical_history_bytes":kv,"spool_file_bytes":retained.spool_file_bytes,"body_spool_bytes":retained.body_bytes,"max_trace_leaves":retained.trace_leaves,"retained_trace_file_bytes":retained.retained_trace_bytes,"retained_original_file_bytes":retained.retained_original_bytes,
-        "max_tir_leaves":space.leaf_count_capped(&ctx,u64::MAX)?
+        "max_tir_leaves":tir_leaves
     });
+    if let Some(cap) = options.max_leaves { report["checked_max_leaves"] = json!(cap.get()); }
     report["kv_spill_logical_io_at_limit"] = json!(pager_traffic(limit)?);
     report["metal_shared_weights_requested"] = json!(config.is_some_and(|c| c.metal_shared_weights));
     report["scratch_volume_available_bytes"] = json!(scratch_available);
@@ -1420,7 +1429,7 @@ pub(crate) fn run() -> Result<()> {
         }
         _ => Err(concat!(
             "usage: ", env!("CARGO_BIN_NAME"), " check-backend <metal|metal-gqa> <heap-budget-bytes> | ",
-            "plan <model> <input-length> <decode-limit> --runtime-config <file> [--authenticate] [--check-scratch] [--storage <dir>] [--verify-answer-length <positions>] | ",
+            "plan <model> <input-length> <decode-limit> --runtime-config <file> [--max-leaves <registered-cap>] [--authenticate] [--check-scratch] [--storage <dir>] [--verify-answer-length <positions>] | ",
             "(trace|replay) <model> <input-ids.json> <decode-limit> <leaf-budget> --runtime-config <file> [job options] | ",
             "pack <inventory.json> <new.palwtir> | ",
             "plan <model.palwtir> <input-length> <decode-limit> <weight-budget-bytes> [cpu|(metal|metal-gqa) <heap-budget-bytes>] [--projection-cache-bytes <bytes>] [--prefill-batch <positions>] [--wgpu-projection-tile-bytes <weight-tile-bytes>] [--check-scratch] [--storage <archive-parent>] [--verify-answer-length <positions>] | ",

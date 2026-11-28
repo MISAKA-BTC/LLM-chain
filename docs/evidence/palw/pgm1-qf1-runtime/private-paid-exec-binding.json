@@ -37,5 +37,80 @@
   "owner_signature_bit_flip_rejected": true,
   "chain_source_revision_at_inspection": "b4a360fa0",
   "runtime_source_revision_at_inspection": "896fccdd5",
-  "chain_reader_rlib_sha256": "6195807835f84114f25aa64a95cd36f0843379fe1d696b113ce6e06dbd5f1719"
+  "chain_reader_rlib_sha256": "6195807835f84114f25aa64a95cd36f0843379fe1d696b113ce6e06dbd5f1719",
+  "recovered_registration": {
+    "reservation": "09da71ce4dfdab8d7b91d048d4b9542e0efe57c816e4697db9ce57092f6e275a1cd86e5baefa467bb0d4f879c182c13b4f84140b106f1b61e1ba49c612fcde02",
+    "input_set_root": "1080c2fb62082820a8a1b0b679541d3c22f0b3e5c0f05f14b4c289269879cc98535d27f225b85d97f43f0b062cc9f2c69f2f4784c69fce707f9439c9a92b0cb8",
+    "freeze": "d6d4ee731647ac2b11652e47b1bb2a3309214b237799c4a5f639e49d1a394fa716e23d271e336d29988268d923936c8eb08f8edc87eb176ca30fb2724144d189",
+    "close_parent": "7029c994d3984bf077ff2383dd599f89d3fe9fcdb4c5a0f17c5885ee06335fae7abe25deb3fbbad016cd768c5112c32a39c40514b21fb2cd6f456b863dd41d16",
+    "receipt_files_compared": 8,
+    "distinct_recorded_tips": [
+      "07415a9e0897305a4c651dd4b332899ddf297423291edb9d888ab76c035f7182d6f82950a64ae97330dc5ca5975a6baad550b1f8a7f4d8d539b2af656162b05e",
+      "12c6e39a8f33a2fe9f763632ef92a2cb43b446fdff235c445c1721ab4c851ca5bb9227ebbb443ecc485ca95dede0c160880bf1e432cf0babf676ad3993ddf14d",
+      "4f74b5b4987e8dac04904d2bf506353515f20669df8f8db894cc5a981ddc0016c04490505dd8299a217b28ade4f3cd6ce442da7e3985865e600dba488fa182b0",
+      "7ec8473607a4b30e6559f31a54d375e649549ada79c507ebcca4350e64b3c5a8a6267a8cae3daddf3f28e4e5c365856767fdf1a9193fdcdcf23f0132407d60da",
+      "a038d73133c2bd798843c487d82a923f34584e8577d9e9e3a47e0474c5087e9808089896d5185cdcc0fda41ed9e686f9e69d4146c86bcd8670717fe12e4fefc3",
+      "da9744fa8030a64b4b698722e3434f56b445a4e1cfd26a4af6a0059e559a3740b671181aae12da85168a6c8178a60b399a2896439caac51bedbfa2325d9677a6",
+      "f678ff7245193c848aa605f9ebe5d54032975a50f226594e0daa3dfee66595c337529d970f6b12aa4c363d4299b3395a0df3042b20f0e8704d6553da5681943d"
+    ],
+    "changed_slot_or_close_daa_changes_reservation": true,
+    "scope": "Compared saved pre-Original receipts to the reservation derived from the signed registration, original quote, slot, close block and DAA. Funding reference and input set checked; no independent verification of funder key at preparation, current branch, or award."
+  },
+  "runtime_preflight": {
+    "frame_segment_lengths": [
+      14,
+      19,
+      9
+    ],
+    "challenge_tokens": 64,
+    "framed_input_tokens": 112,
+    "max_tir_leaves": 2009479,
+    "max_trace_leaves": 1945046,
+    "config": "schema = 1\nbackend = \"metal-gqa\"\nhost_budget_mib = 3072\ndevice_budget_mib = 64\nweight_budget_mib = 256\nprojection_cache_mib = 64\nprefill_chunk_positions = 8\nkv_ssd_spill = true\nkv_host_budget_mib = 16\nkv_disk_budget_mib = 128\n",
+    "verification": {
+      "answer_length": 1,
+      "body_tiles": 1944967,
+      "execution_host_bytes": 1607666020,
+      "host_shortfall_bytes": 0,
+      "kv_disk_shortfall_bytes": 0,
+      "kv_host_shortfall_bytes": 0,
+      "kv_spill_logical_io": {
+        "read_bytes": 123715584,
+        "read_pages": 1008,
+        "verified_rows": 60408,
+        "written_bytes": 16515072,
+        "written_pages": 1080
+      },
+      "panel_host_shortfall_bytes": 0,
+      "process_host_bytes": 1876101476,
+      "projection_logical_io": {
+        "decisions": 1,
+        "prediction_read_bytes": 7568097280,
+        "prefill_read_bytes": 536636030976,
+        "prefix_positions": 111,
+        "served_from_cache_bytes": 234344153088,
+        "total_read_bytes": 544204128256
+      },
+      "readout_chunks": 75,
+      "scratch_file_bytes": 16515072,
+      "scratch_pool_shortfall_bytes": null,
+      "scratch_volume_shortfall_bytes": 0,
+      "trace_leaves": 1945046
+    },
+    "retained_original_file_bytes": 558528604,
+    "scope": "Computed capacity before the beacon. No attempt generated. Filesystem space observed during this local plan only.",
+    "cap_checks": {
+      "signed_cap_accepted": 67108864,
+      "exact_required_cap_accepted": 2009479,
+      "one_less_refused": 2009478,
+      "short_answer_control": {
+        "generation_limit": 8,
+        "declared_answer_length": 1,
+        "original_cap": 2009479,
+        "required_tir_leaves": 2151416,
+        "required_trace_leaves": 2084052,
+        "refused": true
+      }
+    }
+  }
 }

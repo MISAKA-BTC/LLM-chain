@@ -707,6 +707,9 @@ Llama 系 Dense と Mixtral 系 MoE の対象重み・tokenizer・変換 artifac
 
 チェーン担当の隔離有償 QF1 試験では、`PrivatePaidQf1` の実 EXEC close が DAA 32 で保存されている。保存ブロックから `TB1EXC01` を取得し、担当側の reader で carrier の形式・owner 署名を検査した。署名の 1 ビット変更は拒否された。署名済みの artifact root・class・tokenizer・descriptor は、こちらのランタイムが認証した QF1 8B の全 inventory と一致した。元の依頼文を登録 tokenizer で通常 token に変換し直し、6 token の commitment と元テキストの digest も一致した。ここで照合した範囲は EXEC close まで。抽選後の attempt、Original、受賞・決済の検証には、その close からの後続資料が必要になる。[ブロック・登録識別子と照合結果](../../../evidence/palw/pgm1-qf1-runtime/private-paid-exec-binding.json)
 
+同じ有償 close の登録キー・署名済み quote・slot・close hash・DAA から再構成した予約キーは、7 個の異なる tip で保存された計 8 件の Original 前 receipt と一致した。元の依頼は 6 token、固定フレームと 64 桁の challenge を含む入力は 112 token。抽選前に `palw-qf1-runtime plan "$model" 112 1 --runtime-config "$config" --max-leaves 67108864 --verify-answer-length 1` を実行し、署名済み上限に TIR 2,009,479 葉と TRACE 1,945,046 葉が収まることを確認した。`--max-leaves` は両方の最大件数を生成上限で検査し、どちらかが超過すると推論前に必要件数を返す。上限ちょうどで成功し、1 葉少ない値で拒否した。回答長が 1 と判明していても元の生成上限を 8 にした対照試験では、同じ上限を拒否した。
+
+
 
 Dense・MoE の技術試験で使った `hex64-work-v1` の接続用ベクトルは、固定 decoder digest（64 B）、attempt（32 B）、Input・Answer・Readout・Trace の順に並べた 4 組の「件数（u64 little-endian）と Root（64 B）」を含む。この 384 B を key が ASCII の `MISAKA/PALW/TIR/hex64-work/ticket/v1` の BLAKE2b-256 へ渡す。各モデルの先頭 claim に対して完全な入力バイト列、期待 Ticket、等値で落選・1 大きい閾値で当選となる 33 B big-endian target を収録した。各系列 32 件の生成・Panel 記録で同じ符号化を照合した。結合試験では登録で指定された codec と descriptor を照合し、署名済み登録から導いた attempt と target を使用する。[バイト単位の接続用ベクトル](../../../evidence/palw/pgm1-common-runtime/hex64-ticket-vectors.json)
 
