@@ -112,8 +112,8 @@ def check_init_opening(path, original, checked, plan, attempt, context, descript
                              bytes.fromhex(checked["roots"][3])), "Init opening differs from TRACE root")
 
 
-def check_streamed_metal_replay(report, plan):
-    """Compare a successful no-retry paged-KV Metal run to its physical verification plan."""
+def check_streamed_metal_run(report, plan, *, producer):
+    """Compare measured logical traffic and reservations to the plan for this role."""
     def count(row, key):
         return q.uint(row[key], 64, key)
 
@@ -122,7 +122,13 @@ def check_streamed_metal_replay(report, plan):
             and report["cpu_retry"] is None and count(report, "committed_gpu_kernels") > 0,
             "expected required Metal replay without CPU retry")
     peak = count(report, "process_host_peak_reserved_bytes")
-    require(0 < peak <= count(verify, "process_host_bytes") and peak <= count(report, "process_host_budget_bytes"),
+    trace = report["trace"]
+    retained = trace.get("retained_generation") is not None
+    if producer:
+        host_quote = count(plan, "streamed_retained_process_host_bytes") if retained else count(plan["root_only_producer"], "process_host_bytes")
+    else:
+        host_quote = count(verify, "process_host_bytes")
+    require(0 < peak <= host_quote and peak <= count(report, "process_host_budget_bytes"),
             "replay host reservation exceeds budget or plan")
     heap = report["metal_buffer_heap"]
     device_peak = count(heap, "peak_reserved_bytes")
@@ -142,10 +148,31 @@ def check_streamed_metal_replay(report, plan):
     for actual, planned, budget in (("disk_reserved_bytes", "kv_spill_disk_bytes", "disk_bytes"),
                                     ("host_payload_quote_bytes", "kv_spill_host_payload_bytes", "host_payload_bytes")):
         require(count(kv, actual) == count(plan, planned) <= count(budgets, budget), f"KV reservation differs at {actual}")
-    return {"host_peak_reserved_bytes": peak, "metal_peak_reserved_bytes": device_peak,
+    result = {"host_peak_reserved_bytes": peak, "metal_peak_reserved_bytes": device_peak,
             "committed_gpu_kernels": report["committed_gpu_kernels"], "kv_read_bytes": kv["read_bytes"],
             "kv_written_bytes": kv["written_bytes"], "projection_read_bytes": weights["projection_read_bytes"],
             "projection_served_from_cache_bytes": weights["projection_served_from_cache_bytes"]}
+    if producer:
+        limit = count(plan, "generation_limit")
+        spool = trace["spool_reserved_bytes"]
+        if limit == 1:
+            require(spool is None and trace["spool_written_bytes"] is None, "unexpected single-decision spool")
+        else:
+            reserved = count(plan, "body_spool_bytes")
+            written = count(trace, "spool_written_bytes")
+            require(q.uint(spool, 64) == reserved and 0 < written <= reserved, "producer body spool reservation")
+            if len(report["output_ids"]) == limit:
+                require(written == reserved, "producer body spool at generation limit")
+            on_disk = count(plan, "unretained_spool_file_bytes") > 0
+            require(trace["spool_file_backed"] is on_disk
+                    and trace["spool_shares_retained_records"] is (on_disk and retained), "producer body spool placement")
+        files = trace["retained_files"]
+        require(retained == (files is not None), "missing or surplus retained Original")
+        if retained:
+            require(0 < count(files, "logical_bytes") <= count(plan, "retained_original_file_bytes"),
+                    "retained Original exceeds reservation")
+        result.update(retained=retained, spool_written_bytes=trace["spool_written_bytes"])
+    return result
 
 
 def main():
@@ -161,6 +188,8 @@ def main():
     parser.add_argument("--init-opening", type=Path, help="open-original trace 0 disclosure for an externally pinned EXEC")
     parser.add_argument("--context-digest", help="expected 64-byte EXEC context for the Init opening")
     parser.add_argument("--instance-descriptor", help="expected 64-byte registered descriptor for the Init opening")
+    parser.add_argument("--check-streamed-metal-producer", action="store_true",
+                        help="compare the Metal producer’s host/device, spool, retention and logical I/O to its plan")
     parser.add_argument("--check-streamed-metal-replay", action="store_true",
                         help="compare the full Metal verifier’s host/device reservations and logical KV/projection I/O to its plan")
     args = parser.parse_args()
@@ -186,7 +215,9 @@ def main():
             if key in original["trace"]:
                 require(original["trace"][key] == replay["trace"].get(key), f"replay differs at {key}")
         if args.check_streamed_metal_replay:
-            result["streamed_metal_replay"] = check_streamed_metal_replay(replay, plan)
+            result["streamed_metal_replay"] = check_streamed_metal_run(replay, plan, producer=False)
+    if args.check_streamed_metal_producer:
+        result["streamed_metal_producer"] = check_streamed_metal_run(original, plan, producer=True)
     if args.init_opening:
         check_init_opening(args.init_opening, original, result, plan, args.attempt, args.context_digest, args.instance_descriptor)
         result["checked_init"] = {"index": 0, "context_digest": args.context_digest.lower(),

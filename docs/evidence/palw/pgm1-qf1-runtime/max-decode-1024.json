@@ -1578,5 +1578,16 @@
     "kv_written_bytes": 150994944,
     "projection_read_bytes": 7749731614720,
     "projection_served_from_cache_bytes": 0
+  },
+  "streamed_metal_producer_check": {
+    "host_peak_reserved_bytes": 1784287511,
+    "metal_peak_reserved_bytes": 1048576,
+    "committed_gpu_kernels": 1958444,
+    "kv_read_bytes": 77233913856,
+    "kv_written_bytes": 150994944,
+    "projection_read_bytes": 7749731614720,
+    "projection_served_from_cache_bytes": 0,
+    "retained": true,
+    "spool_written_bytes": 3369990379
   }
 }

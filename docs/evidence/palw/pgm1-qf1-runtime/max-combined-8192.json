@@ -136,5 +136,16 @@
     "original_ticket_hex": "37490eb62e475c9b54f50ca832cc0c4e2b906361bcfbb4e8eab77c8cdc7d2c08",
     "trace_count": 144656389,
     "authenticated_plan_compared": true
+  },
+  "streamed_metal_producer_check": {
+    "host_peak_reserved_bytes": 3535878231,
+    "metal_peak_reserved_bytes": 4194304,
+    "committed_gpu_kernels": 14861868,
+    "kv_read_bytes": 1277417226240,
+    "kv_written_bytes": 1207959552,
+    "projection_read_bytes": 9305583517696,
+    "projection_served_from_cache_bytes": 48231408992256,
+    "retained": false,
+    "spool_written_bytes": 22142580971
   }
 }
