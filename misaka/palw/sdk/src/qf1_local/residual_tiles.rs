@@ -298,30 +298,32 @@ impl Candidate {
             self.manifest.to_string(),
         )
         .map_err(|e| e.to_string())?;
-        let encoded = borsh::to_vec(&header).map_err(|e| e.to_string())?;
-        let write = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
-        write(out.write_all(PALW_TIR_CONTAINER_MAGIC_V1))?;
-        write(out.write_all(&header.version.to_le_bytes()))?;
-        write(out.write_all(&u32::try_from(encoded.len()).map_err(|e| e.to_string())?.to_le_bytes()))?;
-        write(out.write_all(&encoded))?;
-        let mut pos = 14 + encoded.len() as u64;
-        let mut buffer = vec![0; 64 * 1024];
-        for e in header.tensors {
-            if !(pos..pos + 64).contains(&e.offset) {
-                return Err("invalid native tensor extent".into());
+        let largest = header.tensors.iter().map(|e| e.bytes).max().unwrap_or(0);
+        source.with_tensor_buffer(largest, |buffer| {
+            let encoded = borsh::to_vec(&header).map_err(|e| e.to_string())?;
+            let write = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
+            write(out.write_all(PALW_TIR_CONTAINER_MAGIC_V1))?;
+            write(out.write_all(&header.version.to_le_bytes()))?;
+            write(out.write_all(&u32::try_from(encoded.len()).map_err(|e| e.to_string())?.to_le_bytes()))?;
+            write(out.write_all(&encoded))?;
+            let mut pos = 14 + encoded.len() as u64;
+            for e in header.tensors {
+                if !(pos..pos + 64).contains(&e.offset) {
+                    return Err("invalid native tensor extent".into());
+                }
+                write(out.write_all(&[0; 64][..(e.offset - pos) as usize]))?;
+                let mut at = 0;
+                while at < e.bytes {
+                    let n = (e.bytes - at).min(buffer.len() as u64) as usize;
+                    source.read_bytes(e.param, e.layer, at, &mut buffer[..n])?;
+                    write(out.write_all(&buffer[..n]))?;
+                    at += n as u64;
+                }
+                pos = e.offset + e.bytes;
             }
-            write(out.write_all(&[0; 64][..(e.offset - pos) as usize]))?;
-            let mut at = 0;
-            while at < e.bytes {
-                let n = (e.bytes - at).min(buffer.len() as u64) as usize;
-                source.read_bytes(e.param, e.layer, at, &mut buffer[..n])?;
-                write(out.write_all(&buffer[..n]))?;
-                at += n as u64;
-            }
-            pos = e.offset + e.bytes;
-        }
-        write(out.flush())?;
-        source.check_weights_unmodified()
+            write(out.flush())?;
+            source.check_weights_unmodified()
+        })
     }
 
     pub fn bind<'a>(&self, artifact: &'a TirArtifactV1) -> Result<LocalInstance<'a>> {

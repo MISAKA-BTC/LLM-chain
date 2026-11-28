@@ -1,0 +1,57 @@
+{
+  "command": "<full-tiles|export-tiles> <parent> <section> --weight-budget-bytes 67108864 --host-budget-bytes <limit> --host-pool-dir <shared-directory>",
+  "worker_sha256": "362fbcf5aa1a33fd7a5e995c37319a556e4cef10d0c8ef65a885ec8c8b914a3d",
+  "section_sha256": "b7033ed73613fe58b1d96948564454ceaf47bb678bab603f0277f48e14988f55",
+  "reference_file": "qf1-native-tile-artifacts.json",
+  "reference_sha256": "9c0e7cbc6aff2c4fbf34f525d100442ea37f1ca493a33ea706c523a3eca9fed6",
+  "runs": {
+    "export-tiles-65535": {
+      "code": 1,
+      "host_budget_bytes": 67174399,
+      "weight_budget_bytes": 67108864,
+      "output_bytes": 0,
+      "elapsed_seconds": 38.477,
+      "error": "Error: \"TIR host budget refused tir-inventory-tile: requested 65536 bytes, 65535 available of 67174399\""
+    },
+    "export-tiles-65536": {
+      "code": 0,
+      "host_budget_bytes": 67174400,
+      "weight_budget_bytes": 67108864,
+      "output_bytes": 8835229568,
+      "elapsed_seconds": 45.839,
+      "sha256": "f76082e36943918248b3c1a81d9888238d3f5aec767a8b099d021dea2efba053"
+    },
+    "full-tiles-65536": {
+      "code": 0,
+      "host_budget_bytes": 67174400,
+      "weight_budget_bytes": 67108864,
+      "output_bytes": 654,
+      "elapsed_seconds": 48.481,
+      "report": {
+        "carriable": 3200000,
+        "class": "b1da96d186242c16b4015a8a608f31de5be115db4d151bd284c7f1a30c003f03cbb2e0f8af4f8c59a8e39bba23410bedb2af261430823c1ffac1220fd987f905",
+        "context": 8192,
+        "daa": 18640,
+        "full_court": {
+          "bounds": 11,
+          "max_close": 1422367,
+          "max_root_claim": 27202
+        },
+        "inventory": "98ef4077c2d83fb415ac6820ce9433961781e1783226ba40c2392e0e99567de38e53e95140909ff89757c04ff056d3fd142e9162119327f2df3fea48e860e061",
+        "process_host_budget_bytes": 67174400,
+        "process_host_peak_reserved_bytes": 67174400,
+        "weight_store": {
+          "budget_bytes": 67108864,
+          "descriptor_read_bytes": 17651693312,
+          "whole_reads": 0
+        }
+      }
+    }
+  },
+  "competing_full_tiles": {
+    "exit_code": 1,
+    "output_bytes": 0,
+    "error": "tir-weight-placement: shared TIR host pool requested 67108864 bytes, 65535 available of 67174399"
+  },
+  "live_reservations_after_exit": 0
+}

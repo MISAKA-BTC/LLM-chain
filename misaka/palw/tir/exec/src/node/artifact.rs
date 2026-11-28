@@ -671,6 +671,21 @@ impl TirArtifactV1 {
             .clone()
     }
 
+    /// Reserve the transient tensor I/O buffer for the full duration of an inventory scan or export.
+    /// Small tensors use their actual size; large ones are processed in chunks of at most 64 KiB.
+    pub fn with_tensor_buffer<R>(
+        &self, largest_tensor_bytes: u64, use_buffer: impl FnOnce(&mut [u8]) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let bytes = largest_tensor_bytes.min(64 * 1024);
+        let _scratch = if let Some(reserve) = super::memory::memory_reserver_v1() {
+            let (root, _) = self.inventory_root()?;
+            Some(reserve("tir-inventory-tile", self.class()?.class_id(&root), root, bytes)?)
+        } else {
+            None
+        };
+        use_buffer(&mut vec![0; bytes as usize])
+    }
+
     /// Root the actual tensor bytes in a parameter range, in flat inventory order.
     /// This also works across the split of a composite without building a leaf tree.
     pub fn tensor_section_root(&self, params: std::ops::Range<usize>) -> Result<(Hash64, u32), String> {
@@ -688,28 +703,23 @@ impl TirArtifactV1 {
             palw_tir_inventory_section_root_v1(program, start..end, self).map_err(|e| e.to_string())?
         } else {
             palw_tir_inventory_leaf_count_v1(program).map_err(|e| e.to_string())?;
-            let mut frontier = PalwArtifactMerkleFrontierV1::new();
-            let tile_bytes = (start..end)
+            let largest = (start..end)
                 .map(|j| kaspa_consensus_core::palw_tir_artifact_v1::palw_tir_tensor_bytes_v1(program, j))
-                .max().unwrap_or(0).min(64 * 1024);
-            let _scratch = if let Some(reserve) = super::memory::memory_reserver_v1() {
-                let (root, _) = self.inventory_root()?;
-                Some(reserve("tir-inventory-tile", self.class()?.class_id(&root), root, tile_bytes)?)
-            } else {
-                None
-            };
-            let mut tile = vec![0; tile_bytes as usize];
-            let read = |j, layer, at, buf: &mut [u8]| self.read_bytes(j, layer, at, buf);
-            for (j, layer) in self.plan.param_instances_in_order() {
-                if (start..end).contains(&j) {
-                    authenticate_instance(
-                        program, j, layer, InstanceBytes::Paged { tile: &mut tile, read: &read },
-                        &|| Ok(()), &mut |leaf| frontier.push(leaf), &mut |_, _| {},
-                    )?;
+                .max().unwrap_or(0);
+            self.with_tensor_buffer(largest, |tile| {
+                let mut frontier = PalwArtifactMerkleFrontierV1::new();
+                let read = |j, layer, at, buf: &mut [u8]| self.read_bytes(j, layer, at, buf);
+                for (j, layer) in self.plan.param_instances_in_order() {
+                    if (start..end).contains(&j) {
+                        authenticate_instance(
+                            program, j, layer, InstanceBytes::Paged { tile, read: &read },
+                            &|| Ok(()), &mut |leaf| frontier.push(leaf), &mut |_, _| {},
+                        )?;
+                    }
                 }
-            }
-            let n = u32::try_from(frontier.leaf_count()).map_err(|_| "too many inventory leaves")?;
-            (frontier.root().ok_or("empty tensor inventory")?, n)
+                let n = u32::try_from(frontier.leaf_count()).map_err(|_| "too many inventory leaves")?;
+                Ok((frontier.root().ok_or("empty tensor inventory")?, n))
+            })?
         };
         self.check_weights_unmodified()?;
         Ok(result)

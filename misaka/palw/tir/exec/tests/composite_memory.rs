@@ -99,6 +99,20 @@ fn mapped_and_resident_composite_carriage_refold_refuses_before_copy_and_preserv
         let policy = if resident { TirResidencyPolicyV1::Bytes(1 << 20) } else { TirResidencyPolicyV1::PageCache };
         let artifact = Arc::new(TirArtifactV1::open_composite_with_residency(&ppath, &spath, &r, Some(parent_root), policy).unwrap());
         assert_eq!(!artifact.is_mapped(), resident);
+        limit.store(65535, Ordering::SeqCst);
+        let result = artifact.with_tensor_buffer(1 << 30, |_| -> Result<(), String> {
+            panic!("output started without an admitted transfer buffer")
+        });
+        assert!(result.is_err());
+        limit.store(65536, Ordering::SeqCst);
+        let result = artifact.with_tensor_buffer(1 << 30, |buf| -> Result<(), String> {
+            assert_eq!(buf.len(), 65536);
+            assert_eq!(held.lock().unwrap()["tir-inventory-tile"], 65536);
+            Err("output closed".into())
+        });
+        assert_eq!(result.unwrap_err(), "output closed");
+        assert_eq!(held.lock().unwrap()["tir-inventory-tile"], 0);
+        limit.store(u64::MAX, Ordering::SeqCst);
         if resident {
             let reads = artifact.residency_stats().unwrap().bytes_read;
             limit.store(0, Ordering::SeqCst);

@@ -1363,7 +1363,7 @@ fn tiles(
     Ok(())
 }
 
-fn full_tiles(parent: &str, section: &str, export: bool, weight_budget: Option<u64>) -> Result<()> {
+fn full_tiles(parent: &str, section: &str, export: bool, options: &[String]) -> Result<()> {
     use kaspa_consensus_core::{
         config::params::{PALW_T12_MODEL_PANEL_ONE_FENCE_DAA_V1, palw_t12_shipped_params},
         palw_mode_v2::PalwConsensusMode,
@@ -1374,6 +1374,19 @@ fn full_tiles(parent: &str, section: &str, export: bool, weight_budget: Option<u
         palw_tir_step_v1::PalwTirStepSpaceV1,
     };
     use misaka_palw_sdk::qf1_local::residual_tiles::Candidate;
+    let mut options = options;
+    let (mut weight_budget, mut host_budget, mut directory) = (None, None, None);
+    while !options.is_empty() {
+        let [flag, value, rest @ ..] = options else { return Err("missing model preparation option value".into()) };
+        match flag.as_str() {
+            "--weight-budget-bytes" if weight_budget.is_none() => weight_budget = Some(value.parse()?),
+            "--host-budget-bytes" if host_budget.is_none() => host_budget = Some(value.parse()?),
+            "--host-pool-dir" if directory.is_none() => directory = Some(Path::new(value)),
+            _ => return Err(format!("unknown or repeated model preparation option {flag}").into()),
+        }
+        options = rest;
+    }
+    let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool(host_budget, false, None, directory)?;
     let section = Path::new(section);
     Candidate::section_reference(section)?;
     let parent = TirArtifactV1::open_with_residency(Path::new(parent), residual_tile_weight_policy(weight_budget, None)?)?;
@@ -1411,6 +1424,10 @@ fn full_tiles(parent: &str, section: &str, export: bool, weight_budget: Option<u
         report["weight_store"] = json!({"budget_bytes":stats.budget_bytes,"whole_reads":stats.whole_reads,
             "descriptor_read_bytes":stats.bytes_read});
     }
+    if let Some(pool) = host {
+        report["process_host_budget_bytes"] = json!(host_budget);
+        report["process_host_peak_reserved_bytes"] = json!(pool.usage().peak_reserved_bytes);
+    }
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
@@ -1429,9 +1446,8 @@ pub(crate) fn run() -> Result<()> {
             println!("{}", json!({"schema_version":1, "backend":backend, "heap_budget_bytes":bytes, "metal_environment":metal_environment(), "checks":checks,"passed":passed}));
             if passed { Ok(()) } else { Err("Metal kernel checks did not pass under the selected budget".into()) }
         }
-        [cmd, parent, section] if cmd == "full-tiles" || cmd == "export-tiles" => full_tiles(parent, section, cmd == "export-tiles", None),
-        [cmd, parent, section, flag, budget] if (cmd == "export-tiles" || cmd == "full-tiles") && flag == "--weight-budget-bytes" => {
-            full_tiles(parent, section, cmd == "export-tiles", Some(budget.parse()?))
+        [cmd, parent, section, options @ ..] if cmd == "export-tiles" || cmd == "full-tiles" => {
+            full_tiles(parent, section, cmd == "export-tiles", options)
         }
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
         [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None, TileOptions::default()),
@@ -1626,7 +1642,7 @@ pub(crate) fn run() -> Result<()> {
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--job-timeout-ms N] [--measure] [--scalar-cpu] [--next-input <input-ids.json> ...] | ",
-            "full-tiles <parent> <section> [--weight-budget-bytes N] | export-tiles <parent> <section> [--weight-budget-bytes N] (full binary to stdout)"
+            "full-tiles|export-tiles <parent> <section> [--weight-budget-bytes N] [--host-budget-bytes N [--host-pool-dir DIR]] (export writes the full binary to stdout)"
         )
         .into()),
     }
