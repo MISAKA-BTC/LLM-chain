@@ -3,7 +3,9 @@
 import argparse
 import hashlib
 import json
+import os
 import subprocess
+import stat
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -11,6 +13,10 @@ from pathlib import Path
 from decoder_report import record_digest
 from check_decoder_work import check_descriptor, check_report, exec_threshold, framed_input, hash64, require, same_json, tree, u32s, uint, work_ticket
 from measure_decoder_quality import normalized
+
+
+class MissingCourtOpening(FileNotFoundError):
+    """The trial identifies an opening which is absent from the supplied directory."""
 
 
 def check_attempts(attempts, terminals, desc, *, full_work):
@@ -100,9 +106,15 @@ def recheck_court(trial, directory, checker, claim=None):
     with tempfile.TemporaryDirectory() as temporary:
         def material(name, size, digest, limit):
             source = directory / name
-            require(source.is_file() and 0 < uint(size, 32) <= limit, f"invalid Court material: {name}")
-            with source.open("rb") as stream:
-                data = stream.read(size + 1)
+            require(0 < uint(size, 32) <= limit and isinstance(digest, str) and len(digest) == 64
+                    and bytes.fromhex(digest).hex() == digest, f"invalid Court material metadata: {name}")
+            try:
+                flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+                with os.fdopen(os.open(source, flags), "rb") as stream:
+                    require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), f"invalid Court material: {name}")
+                    data = stream.read(size + 1)
+            except FileNotFoundError as error:
+                raise MissingCourtOpening(f"missing Court opening {name} ({size} bytes, SHA-256 {digest})") from error
             require(len(data) == size and hashlib.sha256(data).hexdigest() == digest, f"Court material differs: {name}")
             copied = Path(temporary) / name
             copied.write_bytes(data)
@@ -354,5 +366,7 @@ if __name__ == "__main__":
                        args.jobs, args.fixed_target, court_claim=args.court_claim, review_directory=args.review_directory, soak_panel=args.soak_panel, soak_jobs=args.soak_jobs, soak_readout=args.soak_readout,
                        soak_fixed_target=args.soak_fixed_target)
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
+    except MissingCourtOpening as error:
+        parser.exit(3, f"runtime review material: {error}\n")
     except (ValueError, subprocess.CalledProcessError, OSError, KeyError, TypeError, OverflowError) as error:
         parser.exit(1, f"runtime review material: {error}\n")

@@ -608,7 +608,7 @@ python3 -B "$tools/decoder_review_material.py" "$e/quality-suite-360m.json" dens
   --jobs "$work/assigned.json" --review-directory "$work/review" --court-checker target/debug/palw-check-ticket-tile
 ```
 
-後から特定 claim の資料を受け取った検証者は、同じ trial と固定 suite に対し `--court-directory openings --court-checker "$checker" --court-claim "$attempt" "$ticket"` を指定できる。attempt と Ticket は検証者が元 claim から固定する。対象の End ファイルを検査し、その claim が trial の Readout 採取先ならタイル・行開示も要求する。結果には元 record 番号と `readout_checked` が入る。360M・Mixtral とも末尾の claim は End 1 ファイル、先頭は End・タイル・行の 3 ファイルで再検査した。データ取得や申立の受付、期限、裁定の記録はチェーン側の担当となる。
+後から特定 claim の資料を受け取った検証者は、同じ trial と固定 suite に対し `--court-directory openings --court-checker "$checker" --court-claim "$attempt" "$ticket"` を指定できる。attempt と Ticket は検証者が元 claim から固定する。対象の End ファイルを検査し、その claim が trial の Readout 採取先ならタイル・行開示も要求する。結果には元 record 番号と `readout_checked` が入る。trial が指定する開示ファイルが未到着の場合は終了値 3 とともにファイル名・必要バイト数・SHA-256 を返す。受領したファイルの長さやハッシュが違う場合は終了値 1 になる。正しい資料の到着後は同じ attempt と Ticket で再検査できる。360M・Mixtral とも末尾の claim は End 1 ファイル、先頭は End・タイル・行の 3 ファイルで再検査した。データ取得や申立の受付、期限、裁定の記録はチェーン側の担当となる。
 
 候補試験に `--court-directory openings` を付けると、全 claim の End 開示と、指定した Readout の Trace タイル・行開示を、検査が成功した後でまとめて保存する。審査側では同じ trial JSON と固定 suite を用い、モデルを取得せずに次のコマンドで再検査できる。各ファイルのサイズと SHA-256 を照合し、外部の Court 検査器に decoder・attempt・Ticket と座標を渡して評価する。結果には実際に使った検査器の SHA-256、End の件数、Readout の検査対象を記録する。
 
