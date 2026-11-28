@@ -136,6 +136,10 @@ Step 4・5の原本保全と回収判定を更新した。`7e87ff0b4` は最初�
 
 15:08 JSTまでのRust結果。`a_cancelled_planned_prefill_returns_without_a_capture` は1件成功・終了0。原本の保持期限直前、48時間到達、未決着の境界を検査する `late_capture_waits_for_first_original_to_be_collectible` も1件成功・終了0。続いて現行3本を35.92秒で一括ビルドし、3本のSHA-256を再照合、終了0。最低実空き14,301,958,144 B、観測最大減少847,052,800 B。再現は同runの `bash "$N/verify-age-and-refresh.sh"`。このRust試験は原本の選択条件を検証したもので、48時間の実走結果は未取得。
 
+Step 3〜5の有償決済観測（`1299dd133`）。受賞直後に3ピアで原資とPanel・BFT支払いの受理を記録し、保持待ち後の停止tipで同じ受賞、選択チェーン、frontier、全支払UTXOを再照合する。Step 4のホスト保存では `6999eea5e` でVMコピーの中断を次の容量予約前に回収する。完全な画像のリンク後に中断した場合は、同一inodeの画像を保持して保存理由のreceiptを完成させる。隔離fixtureを含むPython全503件が10.066秒で終了0。実VMの作成・退役は0件。更新した3本のバイナリでも既存有償genesisのscheduleと、停止3ピアのDAA 2,158・全1,163 UTXO・MuHashが前回結果と一致した。証跡は同runの `updated-originals-stopped-check.json` と `post-award-preservation-suite.log`。
+
+S3のreachabilityはpeer 0で旧世代の11,687ヘッダー（選択外13）、直接親辺11,699、隣接兄弟13組を対象に両方向の計46,798照会対でDAGと選択親ツリーの結果が後続世代と一致した。770.855秒、終了0。再現は同runの `check-s3-derived-indexes.py`、証跡は `s3-reachability-actual.json`。この時点で他の2ピアの完了は未確認。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
