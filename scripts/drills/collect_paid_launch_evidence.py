@@ -362,20 +362,45 @@ def collect(args):
         originals = read(args.trial / 'freeprompt-originals.json')
         earlier = originals['materials'][1]
         require(originals['tip'] == tip and earlier['claim'] == inputs[1]['claim'], 'different paid retention window')
-        period = earlier['traceRetentionDaa'] - earlier['acceptedDaa']
-        cycles = paid_material_cycles([args.trial.parent / 'clock' / f'peer-{i}.log' for i in (1, 2)],
-                                      final['genesis'], award['consensusParamsId'], observation['nodeIds'][1:],
-                                      earlier['acceptedDaa'], period)
+        measured = read(args.trial / 'live-material-gc.json')
+        origin = measured['origin']
+        period = origin['traceRetentionDaa'] - origin['acceptedDaa']
+        require(measured['genesis'] == final['genesis'] and measured['params'] == award['consensusParamsId']
+                and measured['cycles']['passed'] and origin['classId'] == earlier['classId']
+                and period == earlier['traceRetentionDaa'] - earlier['acceptedDaa'] > 0
+                and hash64(origin['observedTip']) == originals['gcOriginTip']
+                and hash64(measured['tip']) == originals['gcCompletionTip']
+                and origin['claim'] not in {x['claim'] for x in inputs}
+                and origin['acceptedDaa'] <= origin['observedDaa'] <= measured['completionDaa']
+                <= min(r['acceptedDaa'] for r in originals['materials']),
+                'ordinary GC observation and evidentiary originals do not share the fast retention schedule')
+        log_trial = Path(measured['logTrial']).resolve(strict=True)
+        require(log_trial.name == 'paid-final' and read(log_trial / 'live-material-gc.json') == measured
+                and measured['dataDirectories'] == [r['dataDirectory'] for r in storage[1]['nodes']],
+                'GC report belongs to different ledger directories')
+        history = read(log_trial / 'payment-acceptance.json')
+        require(history['award']['awardBlock'] == award['awardBlock'] and history['award']['claim'] == final['claim'],
+                'material collection comes from a different paid job')
+        ids = [p['runtime']['peer'] for p in measured['cycles']['peers']]
+        origin_storage = log_trial / 'storage-at-reopen.json'
+        actual_nodes = read(origin_storage if origin_storage.exists() else log_trial / 'storage-at-final.json')['nodes']
+        require(ids == [n['peer'] for n in actual_nodes[1:]] and measured['dataDirectories'] ==
+                [n['dataDirectory'] for n in actual_nodes], 'different GC peer identities')
+        cycles = paid_material_cycles([log_trial.parent / 'clock' / f'peer-{i}.log' for i in (1, 2)],
+                                      final['genesis'], award['consensusParamsId'], ids,
+                                      origin['acceptedDaa'], period)
         volume = read(args.trial.parent / 'paid-volume.json')
-        require(cycles['passed'] and volume['lowestObservedFreeBytes'] >= volume['minimumFreeBytes'] >= 12 << 30
-                and volume['firstStopReason'] is None, 'fast retention cycles or host disk floor unverified')
+        gc_volume = volume if log_trial == args.trial.resolve() else read(log_trial.parent / 'paid-volume.json')
+        require(cycles['passed'] and all(v['lowestObservedFreeBytes'] >= v['minimumFreeBytes'] >= 12 << 30
+                                        and v['firstStopReason'] is None for v in (gc_volume, volume)),
+                'fast retention cycles or host disk floor unverified')
         collections = check_fast_collections(cuts)
         independent = None
         if not collections:
             require(args.court_accounting is not None, 'supply the independent Court accounting fixture for an ordinary paid run')
             independent = check_accounting_fixture(read(args.court_accounting))
         extra = dict(retirement=check_fast_retirement(read(args.trial / 'live-retirement.json'), cuts),
-                     courtCollections=collections, independentCourtAccounting=independent, retentionCycles=cycles, volume=volume)
+                     courtCollections=collections, independentCourtAccounting=independent, retentionCycles=cycles, gcOrigin=origin, gcVolume=gc_volume, volume=volume)
     else:
         duties = [read(path) for path in sorted(args.trial.glob('legacy-*-result.json'))]
         seed = check_restored_seed(read(args.trial / 'legacy-market.json'), cuts)

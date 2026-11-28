@@ -8358,7 +8358,7 @@ impl PalwPanelService {
         // (2026-09-02): every canonical claim on the new class was refused with "transaction has
         // 250000 fees which is under the required amount of 262870", and the lane never opened.
         let capture_slot = self.config.canonical_capture_dir.as_deref()
-            .map(|dir| canonical_capture::next_slot(dir, session, crate::palw_producer::free_prompt_horizon(&self.consensus_config.params))).transpose()?;
+            .map(|dir| canonical_capture::next_slot(dir, session, &self.consensus_config.params)).transpose()?;
         const CANONICAL_CLAIM_FEE_FLOOR_SOMPI: u64 = 250_000;
         let answer_accounting_active =
             self.consensus_config.params.palw_fp_answer_accounting_v1_fence().is_some_and(|f| f.is_active(current_daa));

@@ -72,14 +72,18 @@ fn recover_links_if(
     Ok(())
 }
 
-pub(super) fn next_slot(root: &Path, session: &ConsensusProxy, horizon: Duration) -> Result<PathBuf, String> {
+pub(super) fn next_slot(root: &Path, session: &ConsensusProxy, params: &kaspa_consensus_core::config::params::Params) -> Result<PathBuf, String> {
     let earlier = root.join("earlier");
     let held = root.join("held");
+    let horizon = crate::palw_producer::free_prompt_horizon(params);
     let decide = || -> Result<_, Box<dyn std::error::Error>> {
         if held.try_exists()? {
             return Err("both canonical capture slots are reserved".into());
         }
         if !earlier.try_exists()? {
+            if params.private_paid_qf1_fast() && !root.join("earlier-requested").try_exists()? {
+                return Err("waiting for completed fast material cycles".into());
+            }
             return Ok(earlier);
         }
         if !root.join("held-requested").try_exists()? {

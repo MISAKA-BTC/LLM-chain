@@ -134,32 +134,95 @@ def paid_capture_cut(paid, clients, tip, names=('held', 'earlier')):
     return dict(tip=tip, materials=rows)
 
 
+def paid_gc_origin(clients, bonds, tip):
+    """Read a pruned producer's ordinary accepted claim at a common selected tip."""
+    for bond in bonds:
+        listing = clients[0].call('getPalwClaims', dict(bond=bond, role='executor', includeTerminal=True, limit=64))
+        require(listing['available'] and listing['bondKnown'], 'ordinary producer ledger unavailable')
+        claims = [r for r in listing['claims'] if r['isFreePrompt']]
+        if not claims:
+            continue
+        claim = hash64(max(claims, key=lambda r: (r['acceptedDaa'], r['claimId']))['claimId'])
+        responses = [c.call('getPalwClaimDetail', dict(claimHex=claim)) for c in clients]
+        if not all(r['available'] and r['found'] for r in responses):
+            continue
+        details = [json.loads(r['viewJson']) for r in responses]
+        if any(d['tipBlock'] != tip for d in details):
+            continue
+        row, clocks = details[0]['claim'], details[0]['courtClocks']
+        require(all(d['claim'] == row and d['courtClocks'] == clocks for d in details)
+                and row['freePrompt'] is True and row['claimId'] == claim and row['executorBond'] == bond,
+                'different native ordinary claim at the GC origin')
+        header = block_read(clients[0], tip)['header']
+        origin = dict(claim=claim, acceptedBlock=hash64(row['acceptedBlock']), acceptedDaa=row['acceptedDaa'],
+                      executorBond=bond, classId=hash64(row['classId']), traceRetentionDaa=clocks['traceRetentionDaa'],
+                      observedTip=tip, observedDaa=header['daaScore'], observedHeaderRoot=hash64(header['palwStateRoot']))
+        if all(c.call('getBlockDagInfo')['sink'] == tip for c in clients):
+            return origin
+    return None
+
+
+def check_gc_lineage(archive, origin, tip, completion=None):
+    # The claim can retire normally. Recheck the immutable headers on the
+    # archive's selected chain; the observation and acceptance must both survive.
+    for key in dict.fromkeys([origin['acceptedBlock'], origin['observedTip'], *([completion] if completion else [])]):
+        block = block_read(archive, key)
+        require(block['verboseData']['isChainBlock'], 'GC origin or observed cycles left selected history')
+        if key == origin['observedTip']:
+            require(block['header']['daaScore'] == origin['observedDaa']
+                    and block['header']['palwStateRoot'] == origin['observedHeaderRoot'], 'GC origin header changed')
+    require(archive.call('getBlockDagInfo')['sink'] == tip, 'selected tip moved during GC lineage read')
+
+
 def wait_for_paid_gc(paid, clients, expected, blocks, advance):
     """Keep producing on this ledger until both pruned nodes record two real material GC periods."""
     from check_pruned_retention_cycles import paid_material_cycles
     trial = paid.work / 'paid-final'
     logs = [paid.work / 'clock' / f'peer-{i}.log' for i in (1, 2)]
     peers = [c.call('getInfo')['p2pId'] for c in clients[1:]]
+    bootstrap = (paid.checkpoint or {}).get('bootstrap') or json.loads((paid.work / 'paid-bootstrap.json').read_bytes())
+    bonds = bootstrap['verifierBonds'][6:8]
+    require(len(set(bonds)) == 2, 'missing independent ordinary GC producers')
     origin = None
     next_read = 0
+    previous = (paid.checkpoint or {}).get('state', {}).get('relayReports', [])
+    saved = [Path(directory) / 'live-material-gc.json' for directory in previous]
+    for prior in saved:
+        if not prior.is_file():
+            continue
+        report = json.loads(prior.read_bytes())
+        require(report['genesis'] == expected['genesisHash'] and report['params'] == expected['consensusParamsId']
+                and report['dataDirectories'] == data_directories(paid) and report['cycles']['passed'],
+                'completed GC observation belongs to another stopped ledger')
+        source = Path(report['logTrial'])
+        require(source in map(Path, previous) and source.name == 'paid-final'
+                and json.loads((source / 'live-material-gc.json').read_bytes()) == report,
+                'GC observation cites a trial outside the paid relay lineage')
+        tip = clients[0].call('getBlockDagInfo')['sink']
+        check_gc_lineage(clients[0], report['origin'], tip, report['tip'])
+        publish(trial / 'live-material-gc.json', report)
+        return report
     for _ in blocks:
         paid.check()
         tip = clients[0].call('getBlockDagInfo')['sink']
         if origin is None:
-            cut = paid_capture_cut(paid, clients, tip, names=('earlier',))
-            if cut:
-                origin = cut['materials'][0]
+            origin = paid_gc_origin(clients, bonds, tip)
+            if origin:
                 start = origin['acceptedDaa']
                 period = origin['traceRetentionDaa'] - start
-                require(start >= 0 and period > 0, 'earlier signed capture lacks a retention period')
+                require(start >= 0 and period > 0, 'ordinary native claim lacks a retention period')
         if origin and monotonic() >= next_read:
             height = block_read(clients[0], tip)['header']['daaScore']
             if height >= origin['traceRetentionDaa'] + 1 + 2 * period:
                 report = paid_material_cycles(logs, expected['genesisHash'], expected['consensusParamsId'],
                                               peers, start, period)
                 if report['passed']:
-                    publish(trial / 'live-material-gc.json', dict(tip=tip, earlier=origin, cycles=report))
-                    return
+                    check_gc_lineage(clients[0], origin, tip)
+                    measured = dict(tip=tip, completionDaa=height, origin=origin, logTrial=str(trial.resolve()),
+                                    dataDirectories=data_directories(paid),
+                                    genesis=expected['genesisHash'], params=expected['consensusParamsId'], cycles=report)
+                    publish(trial / 'live-material-gc.json', measured)
+                    return measured
                 next_read = monotonic() + 5
         advance(None)
     raise TimeoutError('two observed material GC periods did not complete within the paid block budget')
@@ -393,14 +456,30 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
         _, award = read_state(fields, clients, tip, '--read-moe3-award',
                               [fields.claim, fields.attempt, fields.work, fields.model, fields.reservation])
         recheck_payment_edges(clients, tip, award, early)
+    measured = None
     if paid_profile(paid.job) == PAID_FAST:
         # Preserve an active workload until GC evidence is complete; retirement can
         # end a producer's model. Take the late, still-held original only afterwards.
-        wait_for_paid_gc(paid, clients, expected, blocks, advance)
+        measured = wait_for_paid_gc(paid, clients, expected, blocks, advance)
     settlement_duties(paid, clients, reader, config, trial, previous, advance, final, bool(receipts))
     # Only request the second original after the paid award has relayed. The
     # producer checks acceptance and release of the earlier claim before signing.
     captures = paid.data_root / 'paid-freeprompt'
+    if measured:
+        # Begin both evidentiary obligations only after settlement is observable,
+        # so the older row still exists when the stopped janitor verifies its roots.
+        for _ in blocks:
+            paid.check()
+            try:
+                ready = observe(fields, early=early, data_directories=data_directories(paid))
+            except AwaitingSettlement:
+                advance(None)
+                continue
+            check_gc_lineage(clients[0], measured['origin'], ready['selectedTip'], measured['tip'])
+            (captures / 'earlier-requested').touch(exist_ok=True)
+            break
+        else:
+            raise TimeoutError('settlement not observable before evidentiary captures')
     (captures / 'held-requested').touch(exist_ok=True)
     for iteration in blocks:
         paid.check()
@@ -415,6 +494,12 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
         except AwaitingSettlement:
             continue
         require(observed['selectedTip'] == tip, 'capture and settlement selected tips differ')
+        if measured:
+            check_gc_lineage(clients[0], measured['origin'], tip, measured['tip'])
+            require(measured['completionDaa'] <= min(r['acceptedDaa'] for r in captures_at_tip['materials']),
+                    'evidentiary capture predates the completed GC cycles')
+            captures_at_tip['gcOriginTip'] = measured['origin']['observedTip']
+            captures_at_tip['gcCompletionTip'] = measured['tip']
         publish(trial / 'freeprompt-originals.json', captures_at_tip)
         publish(trial / 'storage-at-settlement.json', storage_cut(paid, clients, observed['selectedTip']))
         publish(trial / 'settlement.json', observed)
