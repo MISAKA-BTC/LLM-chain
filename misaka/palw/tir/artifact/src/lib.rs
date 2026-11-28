@@ -451,11 +451,25 @@ impl PalwTirContainerV1 {
 
     /// Fill a caller-owned buffer with one complete tensor in wire byte order.
     pub fn read_tensor_into(&self, param: u16, layer: Option<u16>, dst: &mut [u8]) -> Result<()> {
+        self.read_tensor_into_checked(param, layer, dst, || Ok(()))
+    }
+
+    /// Check cooperative cancellation before each MiB of payload and after the final read.
+    pub fn read_tensor_into_checked(
+        &self, param: u16, layer: Option<u16>, dst: &mut [u8], mut check: impl FnMut() -> std::io::Result<()>,
+    ) -> Result<()> {
         let (off, len) = self.locate(param, layer).ok_or(PalwTirContainerError::NoSuchTensor { param, layer })?;
         if dst.len() as u64 != len {
             return Err(PalwTirContainerError::Bytes("destination length differs from tensor extent".into()));
         }
-        self.file.read_into(off, dst)
+        let mut offset = off;
+        for chunk in dst.chunks_mut(1 << 20) {
+            check()?;
+            self.file.read_into(offset, chunk)?;
+            offset += chunk.len() as u64;
+        }
+        check()?;
+        Ok(())
     }
 
     /// One instance as the evaluator's tensor.
@@ -579,6 +593,12 @@ mod tests {
             assert_eq!(e.offset % PALW_TIR_TENSOR_ALIGN_V1, 0);
             assert_eq!(c.read_tensor(e.param, e.layer).expect("tensor"), mp.tensors[&(e.param, e.layer)]);
         }
+        let mut buffer = [99; 64];
+        let interrupted = c.read_tensor_into_checked(0, None, &mut buffer, || Err(std::io::Error::other("cancelled")));
+        assert!(interrupted.unwrap_err().to_string().contains("cancelled"));
+        assert_eq!(buffer, [99; 64]);
+        c.read_tensor_into(0, None, &mut buffer).unwrap();
+        assert_eq!(buffer.as_slice(), mp.tensors[&(0, None)].to_le_bytes());
         let mut wrong_size = [99; 63];
         assert!(c.read_tensor_into(0, None, &mut wrong_size).is_err());
         assert_eq!(wrong_size, [99; 63]);

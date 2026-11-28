@@ -416,6 +416,113 @@
           "peak_rss_bytes": 341442560
         }
       }
+    },
+    "cooperative_deadline": {
+      "previous_report_and_logits_preserved_on_timeout": true,
+      "builds": {
+        "portable": {
+          "executable_sha256": "361049440e7c988ff2c78db4327f4fea84b42e87ec328209ada0495857a1ada6",
+          "cases": {
+            "dense": {
+              "stages": [
+                {
+                  "ms": 20,
+                  "exit": 124,
+                  "weights_loaded": false,
+                  "seconds": 0.874
+                },
+                {
+                  "ms": 2000,
+                  "exit": 124,
+                  "weights_loaded": true,
+                  "seconds": 2.346
+                },
+                {
+                  "ms": 600000,
+                  "exit": 0,
+                  "weights_loaded": true,
+                  "seconds": 18.569
+                }
+              ],
+              "logits_sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492"
+            },
+            "moe": {
+              "stages": [
+                {
+                  "ms": 20,
+                  "exit": 124,
+                  "weights_loaded": false,
+                  "seconds": 0.095
+                },
+                {
+                  "ms": 2000,
+                  "exit": 124,
+                  "weights_loaded": true,
+                  "seconds": 3.786
+                },
+                {
+                  "ms": 600000,
+                  "exit": 0,
+                  "weights_loaded": true,
+                  "seconds": 10.773
+                }
+              ],
+              "logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2"
+            }
+          }
+        },
+        "node": {
+          "executable_sha256": "399d265421e60fb30309925eb4f1777f2ea371a01f0cd896d1b90aff8af9e260",
+          "cases": {
+            "dense": {
+              "stages": [
+                {
+                  "ms": 20,
+                  "exit": 124,
+                  "weights_loaded": false,
+                  "seconds": 0.934
+                },
+                {
+                  "ms": 2000,
+                  "exit": 124,
+                  "weights_loaded": true,
+                  "seconds": 2.509
+                },
+                {
+                  "ms": 600000,
+                  "exit": 0,
+                  "weights_loaded": true,
+                  "seconds": 16.57
+                }
+              ],
+              "logits_sha256": "269f3c0ce8a6bfbb3a3979b3f333a51ef39d6b50a7d8f0c61b167c642d950492"
+            },
+            "moe": {
+              "stages": [
+                {
+                  "ms": 20,
+                  "exit": 124,
+                  "weights_loaded": false,
+                  "seconds": 0.179
+                },
+                {
+                  "ms": 2000,
+                  "exit": 124,
+                  "weights_loaded": true,
+                  "seconds": 2.959
+                },
+                {
+                  "ms": 600000,
+                  "exit": 0,
+                  "weights_loaded": true,
+                  "seconds": 15.642
+                }
+              ],
+              "logits_sha256": "2272ef0068c8f85607178204fbfdaf6f72234e2b83b1bfdac0a69dd5ee60dbb2"
+            }
+          }
+        }
+      }
     }
   }
 }

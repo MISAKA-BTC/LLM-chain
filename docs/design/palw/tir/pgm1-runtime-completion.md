@@ -205,6 +205,8 @@ CPU 常駐実行で重みを実行器の型付き配列に直接読むと、8 �
 
 常駐実行の `palw-tir-generate --resident-weight-limit-bytes N` は、ヘッダーから全テンソルの重みバイト数を合計し、予算を超えると重みを読む前に必要量を表示して終了する。この予算は重みのペイロードに適用する。SmolLM2-135M は 180,279,606 B、日本語 tiny Mixtral は 306,159,992 B で、各モデルとも 1 B 少ない設定で出力ファイルを作らず終了した。必要量ちょうどでは 8 位置の全語彙整数 logits が基準値と一致し、プロセス全体の最大 RSS はそれぞれ 211,533,824 B、341,442,560 B だった。[予算境界と実測値](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)
 
+常駐重み予算と `--deadline-ms` を併用できる。テンソル読み込み中は最大 1 MiB ごと、推論中は実行器の中断点で期限を確認する。CPU 通常ビルドと node-runtime・Metal 対応ビルドの CPU 経路で、SmolLM2-135M と日本語 Mixtral を検査した。各構成とも 20 ms の期限では重みの読み込み完了前、2 秒では読み込み完了後に終了コード 124 を返し、既存の logits と報告ファイルを保持した。同じ出力先で再実行すると全 8 位置の logits が一致した。経過時間には起動・終了を含み、期限は協調的に検査する。[構成別の終了状態と経過時間](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)
+
 QF1 の `replay-tiles`、`full-tiles`、`export-tiles` は、親の重みを読む前に追加重みのヘッダーを確認する。ファイル欠落、形式違い、途中で切れたヘッダー、通常ファイル以外、別の親 inventory の指定について、各コマンドが対象パスと原因を返し、標準出力に結果を書かずに終了した。推論時には実際に読み込んだ親と追加重みの内容も照合する。[15 件の診断と正常時の出力ハッシュ](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
 共通 worker の `palw-tir-generate --scalar-cpu` で、SmolLM2-360M と日本語 Mixtral の割当済み claim を各 1 件、チェックポイントなしで Panel 再実行した。スカラー投影はそれぞれ 24,416 回と 8,272 回。生成 ID・全 Readout 行・Trace・四 Root・Ticket が提出資料と一致した。Mixtral の最初の Readout 行を 1 ビット変更すると、位置 80・レーン 639 の不一致を検出し、結果の公開前に終了した。別の全語彙検査では SmolLM2-135M と同じ Mixtral の各 8 位置の整数 logits が保存済みの CPU・Metal 比較記録と一致した。[モデル識別子・割当・投影数・照合結果](../../../evidence/palw/pgm1-common-runtime/scalar-decoder-replay.json)

@@ -223,12 +223,15 @@ struct Args {
 }
 
 impl Args {
-    fn managed_execution(&self) -> bool {
+    fn uses_node_resources(&self) -> bool {
         self.publish_job.is_some()
             || self.kv_disk_bytes.is_some()
             || self.device_pool_directory.is_some()
             || self.projection_helper.is_some()
-            || self.deadline_ms.is_some()
+    }
+
+    fn managed_execution(&self) -> bool {
+        self.uses_node_resources() || self.deadline_ms.is_some()
     }
 }
 
@@ -366,7 +369,8 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
     if a.attempt_frame.is_some() && !a.describe_decoder && a.expect_decoder.is_none() {
         return Err("framed execution requires --expect-decoder or --describe-decoder".into());
     }
-    if a.weight_budget_bytes.is_some() || a.describe_decoder || a.expect_decoder.is_some() || a.managed_execution() {
+    let deadline_uses_pager = cfg!(feature = "node-runtime") && a.deadline_ms.is_some() && a.resident_weight_limit_bytes.is_none();
+    if a.weight_budget_bytes.is_some() || a.describe_decoder || a.expect_decoder.is_some() || a.uses_node_resources() || deadline_uses_pager {
         #[cfg(feature = "node-runtime")]
         {
             use misaka_palw_tir_exec::node::{TirArtifactV1, TirResidencyPolicyV1};
@@ -460,7 +464,9 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
         #[cfg(not(feature = "node-runtime"))]
         return Err("weight budgets and decoder specifications require the node-runtime build feature".into());
     }
+    control.check()?;
     let c = PalwTirContainerV1::open(&a.artifact).map_err(|e| e.to_string())?;
+    control.check()?;
     let weight_bytes = c.header.tensors.iter().try_fold(0u64, |sum, e| sum.checked_add(e.bytes))
         .ok_or("resident weight byte count overflow")?;
     if let Some(limit) = a.resident_weight_limit_bytes {
@@ -471,13 +477,15 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
     let plan = TirPlan::compile(&c.program).map_err(|e| e.to_string())?;
     let mut xp = TirParams::new(&plan);
     for e in &c.header.tensors {
+        control.check()?;
         let dtype = c.program.params[e.param as usize].dtype;
         let bytes = usize::try_from(e.bytes).map_err(|_| "tensor exceeds address space")?;
         let mut buf = misaka_palw_tir_exec::Buf::try_zeros(dtype, bytes / dtype.width())
             .map_err(|err| format!("cannot allocate {bytes} bytes for resident tensor {} at layer {:?}: {err}",
                                    c.program.params[e.param as usize].name, e.layer))?;
         let dst = buf.native_bytes_mut();
-        c.read_tensor_into(e.param, e.layer, dst).map_err(|e| e.to_string())?;
+        c.read_tensor_into_checked(e.param, e.layer, dst, || control.check().map_err(std::io::Error::other))
+            .map_err(|e| e.to_string())?;
         #[cfg(target_endian = "big")]
         for element in dst.chunks_exact_mut(dtype.width()) {
             element.reverse();
@@ -1398,7 +1406,7 @@ fn main() {
         if a.output_budget_bytes.is_some() && a.publish_job.is_none() && a.sequences.is_none() {
             return Err("output byte budget requires --publish-job or --sequences with --logits-out".into());
         }
-        if a.resident_weight_limit_bytes.is_some() && a.managed_execution() {
+        if a.resident_weight_limit_bytes.is_some() && a.uses_node_resources() {
             return Err("--resident-weight-limit-bytes requires resident loading".into());
         }
         if a.managed_execution() && a.prompts.is_none() && a.sequences.is_none() {
@@ -1409,7 +1417,7 @@ fn main() {
         }
         let managed = a.managed_execution();
         #[cfg(not(feature = "node-runtime"))]
-        if managed {
+        if a.uses_node_resources() {
             return Err("managed execution requires the node-runtime build feature".into());
         }
         #[cfg(feature = "node-runtime")]
