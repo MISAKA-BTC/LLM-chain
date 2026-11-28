@@ -112,6 +112,8 @@ S3後続DAA 6,445と8,181 Bの補助記録から旧DAA 5,834の8席の手数料�
 
 Step 2・3の統合収集で、保存したReplay前と成功Final後の消費記録を要求する（`fbecd39dd`）。claim・work・closeに加え親・状態root・carriage SHA-256を照合し、Replay前のcreditと支払等9フラグ・権利2件が未使用、Final後は両権利の所有者が当該claimであることを検査。全ドリル480件、12.004秒、終了0、同runの `paid-consumer-evidence-suite.log`。有償jobの両cutは未取得。`6d28cddec`はS3停止DBで旧ヘッダーに対応する各保存levelのfull/compact GHOSTDAG索引を後続世代と比較するreaderを追加。構文検査は終了0、現行readerのビルドと実比較、独立再計算・reachabilityの復元は未確認。
 
+Step 4のCourt回収確認を有償ジョブに接続（`381653ab5`）。受賞claimを申立ての対象から除き、別のBASE0 claimが予約済みFinalかつ回収前であることを確認する。選択された子の裁定ID・違反元bond・徴収額・発見者配分とburnを照合し、pruned試験の経済状態集計でも裁定と徴収を照合する。Python全481件が12.649秒、終了0（同runの `paid-separate-court-suite.log`）。Rustの実行検証、同一devnet上の別の違反claimと原資料、DAA 18,400以降の実申立て・徴収は未確認。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
