@@ -115,6 +115,24 @@ def selected_publication(clients, journal, tip, limit, budget):
     return None
 
 
+def publish_carriers(client, txs, *, journal_peers=None, restored_original=False):
+    """Check every retained pool for conflicts before sending missing carriers to the publishing peer."""
+    retained = [None] * len(txs)
+    if journal_peers is not None or restored_original:
+        for peer in journal_peers if journal_peers is not None else [client]:
+            entries = peer.call('getMempoolEntries', dict(includeOrphanPool=True, filterTransactionPool=False))['mempoolEntries']
+            pool = [entry['transaction'] for entry in entries]
+            if journal_peers is not None:
+                ids = published_ids(txs, pool)
+            else:
+                ids = [retained_carrier_id(tx, pool) for tx in txs]
+            if peer is client:
+                retained = ids
+    return [txid if txid is not None else
+            client.call('submitTransaction', dict(transaction=tx, allowOrphan=False))['transactionId']
+            for tx, txid in zip(txs, retained)]
+
+
 def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--fixture', type=Path, required=True)
@@ -220,7 +238,6 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                 # This durable boundary precedes any RPC publication. A failed
                 # inference can safely restart up to here without another ticket.
                 save('original-signed.json', built)
-            pool = []
             if journal:
                 selected = selected_publication(clients, journal, before, args.max_blocks, remaining)
                 if selected:
@@ -243,21 +260,8 @@ def main(argv=None, advance=None, *, resume=None, stop_at_mature=False):
                     require(current['replayVerified'] and current['daa'] >= current['drawDeadline']
                             and current['workOwner'] is None and current['attemptOwner'] is None,
                             'saved Final lacks an unconsumed verified work and attempt')
-                for peer in clients:
-                    entries = peer.call('getMempoolEntries', dict(includeOrphanPool=True, filterTransactionPool=False))['mempoolEntries']
-                    seen = [e['transaction'] for e in entries]
-                    published_ids(txs, seen)
-                    if peer is client:
-                        pool = seen
-            elif stage == 'original' and restored_original:
-                entries = client.call('getMempoolEntries',dict(includeOrphanPool=True,filterTransactionPool=False))['mempoolEntries']
-                pool = [entry['transaction'] for entry in entries]
-            def submit_missing(tx):
-                retained_id = published_ids([tx], pool)[0] if journal else retained_carrier_id(tx, pool)
-                if retained_id is not None:
-                    return retained_id
-                return client.call('submitTransaction', {'transaction':tx, 'allowOrphan':False})['transactionId']
-            ids = [submit_missing(tx) for tx in txs]
+            ids = publish_carriers(client, txs, journal_peers=clients if journal else None,
+                                   restored_original=stage == 'original' and restored_original)
             save(stage + '-submitted.json', {'before': before, 'transactionIds': ids, 'packet': built})
             if advance:
                 advance(ids[-1])
