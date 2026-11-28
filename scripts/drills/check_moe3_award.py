@@ -225,7 +225,7 @@ def recheck_payment_edges(peers, tip, award, early):
                     'accepted paid outputs differ at the final selected tip')
 
 
-def observe(args, *, payments_only=False, early=None):
+def observe(args, *, payments_only=False, early=None, data_directories=None):
     require(len(set(args.ports)) == 3, 'expected three distinct local peer ports')
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=port))) for port in args.ports]
@@ -245,12 +245,18 @@ def observe(args, *, payments_only=False, early=None):
                     and p['consensusParamsId'] == award['consensusParamsId'] for p in identities),
                 'peer genesis, profile, or import status mismatch')
         if early is not None:
-            require(not payments_only and node_ids == early['nodeIds'] and args.ports == early['ports'],
-                    'payment and settlement cuts belong to different peers')
+            require(not payments_only, 'settlement needs a payment observation')
+            if early['nodeIds'] != node_ids or early['ports'] != args.ports:
+                require(data_directories is not None and len(data_directories) == 3
+                        and early.get('dataDirectories') == data_directories
+                        and len({(d['device'], d['inode']) for d in data_directories}) == 3,
+                        'payment and settlement cuts belong to different ledgers')
+                for peer in peers:
+                    selected_archive_header(peer, early['selectedTip'])
             recheck_payment_edges(peers, tip, award, early)
             settlement = settled_payments(peers, tip, early['servicePayments'])
             require(sinks() == selected, 'selected tip moved during capture')
-            return dict(early, paymentObservationTip=early['selectedTip'], selectedTip=tip, award=award,
+            return dict(early, paymentObservationTip=early['selectedTip'], selectedTip=tip, award=award, nodeIds=node_ids, ports=args.ports,
                         carriage=capture, settlement=settlement)
         terminal = hash64(award['marketTerminal'])
         path = chain_read(peers[0], terminal, 4096, tip=tip, include_transactions=False)['addedChainBlockHashes']

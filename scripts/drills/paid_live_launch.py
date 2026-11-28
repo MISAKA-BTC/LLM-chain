@@ -30,16 +30,29 @@ def pinned_turn(path, parent):
             path.unlink()
 
 
+def data_directories(paid):
+    """Identify each in-place ledger across changes of process ID and RPC port."""
+    result = []
+    for i in range(3):
+        markers = list((paid.data_root / f'db-{i}').glob('*/datadir/meta/CURRENT'))
+        require(len(markers) == 1, 'cannot identify paid node data directory')
+        stat = markers[0].parent.parent.stat()
+        result.append(dict(device=stat.st_dev, inode=stat.st_ino))
+    require(len({(d['device'], d['inode']) for d in result}) == 3, 'paid peers share a data directory')
+    return result
+
+
 def storage_cut(paid, clients, tip):
     request = dict(processMetrics=False, connectionMetrics=False, bandwidthMetrics=False, consensusMetrics=True,
                    storageMetrics=True, customMetrics=False)
     rows = []
-    for peer in clients:
+    require(len(clients) == 3, 'paid storage sampling requires all three peers')
+    for peer, directory in zip(clients, data_directories(paid)):
         if peer.call('getBlockDagInfo')['sink'] != tip:
             raise ContextMoved('storage observation started at a different tip')
         metrics = peer.call('getMetrics', request)
         counters = metrics['consensusMetrics']
-        rows.append(dict(peer=peer.call('getInfo')['p2pId'],
+        rows.append(dict(peer=peer.call('getInfo')['p2pId'], dataDirectory=directory,
                          managedAllocatedBytes=metrics['storageMetrics']['storageSizeBytes'],
                          processedBlocks=counters['nodeBodiesProcessedCount'],
                          processedTransactions=counters['nodeTransactionsProcessedCount']))
