@@ -1129,12 +1129,17 @@ fn replay(
     Ok(())
 }
 
-fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: Option<u64>, projection_cache: Option<u64>) -> Result<()> {
+fn tiles(
+    parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: Option<u64>,
+    projection_cache: Option<u64>, deadline: Option<std::time::Instant>,
+) -> Result<()> {
     use kaspa_consensus_core::palw_qf1::{VOCAB, is_eos};
     use misaka_palw_sdk::qf1_local::residual_tiles::Candidate;
     use misaka_palw_tir_exec::{NoSink, Slice, TirExecutor};
     use sha2::{Digest, Sha256};
-    let job = job.map(|(path, limit)| prompt::open(Path::new(path), limit, None).map(|ids| (ids, limit))).transpose()?;
+    let control = misaka_palw_tir_exec::control::ExecutionControl::new(deadline);
+    control.check()?;
+    let job = job.map(|(path, limit)| prompt::open(Path::new(path), limit, deadline).map(|ids| (ids, limit))).transpose()?;
     let policy = standalone_weight_policy(weight_budget, projection_cache, 1, None)?;
     let policy = match weight_budget {
         Some(budget_bytes) => TirResidencyPolicyV1::CompositeBytes {
@@ -1142,7 +1147,13 @@ fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: O
         },
         None => policy,
     };
-    let parent = TirArtifactV1::open_with_residency(Path::new(parent), policy)?;
+    let parent = if deadline.is_some() {
+        TirArtifactV1::open_authenticated_with_rules(Path::new(parent), policy, Default::default(),
+            &|| control.check().map_err(str::to_owned), &mut |_, _| {})?
+    } else {
+        TirArtifactV1::open_with_residency(Path::new(parent), policy)?
+    };
+    control.check()?;
     let candidate = Candidate::over(&parent)?;
     let section = Path::new(section);
     if job.is_none() {
@@ -1191,15 +1202,18 @@ fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: O
     if let Some((ids, limit)) = job {
         let mut engine = TirExecutor::new(artifact.plan(), artifact.params())?;
         engine.set_fused(true);
-        let mut sink = NoSink;
+        let mut values = NoSink;
+        let mut checked = control.observe(&mut values);
+        let mut unobserved = NoSink;
+        let sink: &mut dyn misaka_palw_tir_exec::StepSink = if deadline.is_some() { &mut checked } else { &mut unobserved };
         for &token in &ids[..ids.len() - 1] {
-            engine.step_opt(token, &mut sink, false)?;
+            engine.step_opt(token, sink, false)?;
         }
         let mut token = *ids.last().unwrap();
         let mut answers = Vec::new();
         let mut hashes = Vec::new();
         for _ in 0..limit {
-            engine.step_opt(token, &mut sink, true)?;
+            engine.step_opt(token, sink, true)?;
             let (_, Slice::I32(logits)) = engine.logits() else { return Err("missing i32 logits".into()) };
             if logits.len() != VOCAB as usize {
                 return Err("vocabulary mismatch".into());
@@ -1240,7 +1254,9 @@ fn tiles(parent: &str, section: &str, job: Option<(&str, u32)>, weight_budget: O
         report["input_ids"] = json!(ids);
         report["stop"] = json!(if is_eos(token) { "Eos" } else { "Limit" });
     }
-    println!("{}", serde_json::to_string_pretty(&report)?);
+    let output = serde_json::to_string_pretty(&report)?;
+    control.check()?;
+    println!("{output}");
     Ok(())
 }
 
@@ -1307,8 +1323,9 @@ pub(crate) fn run() -> Result<()> {
         }
         [cmd, parent, section] if cmd == "full-tiles" || cmd == "export-tiles" => full_tiles(parent, section, cmd == "export-tiles"),
         [cmd, inventory, file] if cmd == "pack" => pack(Path::new(inventory), Path::new(file)),
-        [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None, None, None),
+        [cmd, parent, section] if cmd == "pack-tiles" => tiles(parent, section, None, None, None, None),
         [cmd, parent, section, input, limit, options @ ..] if cmd == "replay-tiles" => {
+            let started = std::time::Instant::now();
             let mut options = options;
             if let [backend, heap, rest @ ..] = options
                 && !backend.starts_with("--")
@@ -1321,16 +1338,21 @@ pub(crate) fn run() -> Result<()> {
             }
             let mut budget = None;
             let mut cache = None;
+            let mut deadline = None;
             while !options.is_empty() {
                 let [flag, bytes, rest @ ..] = options else { return Err("missing replay-tiles option value".into()) };
                 match flag.as_str() {
                     "--weight-budget-bytes" if budget.is_none() => budget = Some(bytes.parse()?),
                     "--projection-cache-bytes" if cache.is_none() => cache = Some(bytes.parse()?),
+                    "--job-timeout-ms" if deadline.is_none() => {
+                        deadline = Some(started.checked_add(std::time::Duration::from_millis(bytes.parse()?))
+                            .ok_or("QF1 job timeout out of range")?);
+                    }
                     _ => return Err("unknown or repeated replay-tiles option".into()),
                 }
                 options = rest;
             }
-            tiles(parent, section, Some((input, limit.parse()?)), budget, cache)
+            tiles(parent, section, Some((input, limit.parse()?)), budget, cache, deadline)
         }
         [cmd, parent] if cmd == "recover-originals" => {
             let reclaimed = misaka_palw_tir_exec::node::qf1::recover_retained_generations(Path::new(parent))?;
@@ -1480,7 +1502,7 @@ pub(crate) fn run() -> Result<()> {
             "check-readout-chunk <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <chunk-index> [--portable-tiles] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
-            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] | ",
+            "pack-tiles <parent> <new-section> | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--job-timeout-ms N] | ",
             "full-tiles <parent> <section> | export-tiles <parent> <section> (full binary to stdout)"
         )
         .into()),

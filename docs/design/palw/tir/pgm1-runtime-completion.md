@@ -197,6 +197,8 @@ QF1 8B の既存三ピア試験では、登録 tokenizer で元のジョブを�
 
 現在の `replay-tiles` は候補の必須重みを先に見積もり、残る予算内で投影タイルとキャッシュを決める。QF1 候補の重み予算の下限は 17,013,032 バイト（親の固定重み 15,359,744、追加重み 1,641,000、投影タイル 12,288）。実モデルで 1 入力・1 判断を実行し、CPU は下限ちょうどで全語彙 logits が従来の 256 MiB 参照と一致し、下限より 1 バイト少ないと重みの走査前に拒否した。同じ下限で Metal を要求した場合、この入力では GPU 処理が成立せず終了した。重み予算 64 MiB、キャッシュ上限 256 MiB では 45,912,064 バイトをキャッシュに割り当て、Metal 3,645 呼び出しで同じ logits を得た。これらは重みに割り当てた容量であり、実行プロセスの総メモリは別途必要となる。[予算境界と CPU・Metal の比較](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
 
+単独の QF1 タイル再実行には `replay-tiles --job-timeout-ms N` を指定できる。入力待ち、親モデルの読み込みと認証、推論中の演算境界、結果の出力直前で同じ単調時計の期限を確認する。期限に達した job はエラー終了し、部分的な回答を出力しない。実行中の GPU kernel や OS の I/O が戻るまでは停止に時間がかかる場合がある。 Qwen3-8B の入力 111 token・最大 3 token 生成では、重み予算 256 MiB の CPU 推論を 120 秒で中断した後、同じ入力を Metal で最初から再実行した。668.03 秒で得た 3 判断すべての生成 ID・全語彙 logits のハッシュ・停止理由が、以前に完走した CPU 実行と一致した。[期限と再実行の計測](../../../evidence/palw/pgm1-common-runtime/native-worker-repeat-quality.json)
+
 品質試験で 1 件の実行時間を制限するには `check_qf1_tile_quality.py --case-timeout-seconds N` を使う。実測では、保存済み 8 件を残したまま 9 件目（64 桁なしの加算）の QF1 worker を 1 秒の期限で打ち切り、未完の結果は出力されなかった。同じディレクトリで期限を 600 秒に延ばすと、その 1 件だけを Metal で実行し、119.50 秒で全 9 件の照合が完了した。再実行した報告の SHA-256 は保存済み測定の `4f48652fb0294302eb59dc998fe4e87888fd38186409dc696e3c4653fe2808de` に一致した。[各入力の固定済み報告ハッシュ](../../../evidence/palw/pgm1-common-runtime/quality-qf1-residual-tiles.json)
 
 再測定にはローカルの HF source・tokenizer・変換済み artifact を使用する。評価器はこれらの SHA-256 を固定値と照合する。測定機は M1 Max、Rust dev build、Rayon と FP32 の CPU はそれぞれ 3 スレッド。QF1 上限試験や他の評価と同じ実機で動かした。6 件の HEX64 生成から報告の公開・プロセス終了までの時間は SmolLM2 が 188.25 秒、日本語 Mixtral が 50.72 秒。FP32 版の測定と対照入力の実行時間はこの値の外にある。

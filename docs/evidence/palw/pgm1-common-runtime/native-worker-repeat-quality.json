@@ -179,5 +179,93 @@
     },
     "cpu_reference_executable_sha256": "ef64d6a9cce96f0546e5a413f1109ac24e4adc40e7cc70b8eb564153d5904d88",
     "executable_sha256": "d57e9d9776fe30e304aeb1f7adeb9067f3ccd1cc728e30a8d515e056b0f21a27"
+  },
+  "native_deadline": {
+    "cases": {
+      "expired_before_input": {
+        "timeout_ms": 0,
+        "wall_seconds": 2.292,
+        "stdout_bytes": 0,
+        "diagnostic": "Error: \"decoder execution deadline exceeded\""
+      },
+      "waiting_for_input": {
+        "timeout_ms": 150,
+        "wall_seconds": 0.159,
+        "stdout_bytes": 0,
+        "diagnostic": "Error: Custom { kind: TimedOut, error: \"QF1 execution deadline exceeded\" }"
+      },
+      "mapped_inventory": {
+        "timeout_ms": 500,
+        "wall_seconds": 0.511,
+        "stdout_bytes": 0,
+        "diagnostic": "Error: \"decoder execution deadline exceeded\""
+      },
+      "streamed_inventory": {
+        "timeout_ms": 500,
+        "wall_seconds": 0.522,
+        "stdout_bytes": 0,
+        "diagnostic": "Error: \"<model>: decoder execution deadline exceeded\""
+      },
+      "streamed_execution": {
+        "timeout_ms": 120000,
+        "wall_seconds": 120.016,
+        "stdout_bytes": 0,
+        "diagnostic": "Error: TirError { kind: Operand, msg: \"decoder execution deadline exceeded\" }"
+      },
+      "retry": {
+        "timeout_ms": 240000,
+        "wall_seconds": 56.057,
+        "stdout_bytes": 1310,
+        "diagnostic": ""
+      }
+    },
+    "output_ids": [
+      279
+    ],
+    "logits_sha256": [
+      "d46bc33e0175c4c71914e564a4778304ebd5d0ebfbc39b33a24837b27fac665d"
+    ],
+    "stop": "Limit",
+    "metal_answered_calls": 3645,
+    "same_job_metal_retry": {
+      "timeout_ms": 900000,
+      "wall_seconds": 668.03,
+      "input_tokens": 111,
+      "output_ids": [
+        17,
+        488,
+        220
+      ],
+      "logits_sha256": [
+        "ba49e39dd4df5f8ef71b4441c57d0fd1fb1bc7aeac088da07ed299995b4bedb2",
+        "37c6161caac7cc7ad1d05ad76aa85eb71f893911141ed44aedd2cee711b836d3",
+        "0b44601d07db06e83bcc794df4599827e54a7ced88e8388f07bf1c33e6f7f93d"
+      ],
+      "stop": "Limit",
+      "equal_to_prior_streamed_cpu_and_metal": [
+        "class",
+        "parent",
+        "descriptor",
+        "inventory",
+        "adapter_root",
+        "program_sha256",
+        "input_ids",
+        "output_ids",
+        "logits_sha256",
+        "stop"
+      ],
+      "weight_store": {
+        "budget_bytes": 268435456,
+        "floor_bytes": 17013032,
+        "pinned_bytes": 15359744,
+        "projection_read_bytes": 786738708480,
+        "projection_tile_bytes": 4194304,
+        "whole_reads": 0
+      },
+      "metal_answered_calls": 386847,
+      "metal_handed_back_calls": 0,
+      "report_sha256": "606c23fd35e1299a7223c5b5dd6a0448f49fc86e570c75dafb97690ee2a24c0d",
+      "executable_sha256": "fd3ba52900bdd15ea9078a056d8a8e7631346b12ce06ae91f6e5141a15080a80"
+    }
   }
 }
