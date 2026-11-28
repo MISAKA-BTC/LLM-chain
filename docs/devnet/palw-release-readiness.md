@@ -8,6 +8,14 @@
 
 11月28日の追加確認により、BMR1の恒久廃止・実burnは同じ新規有償台帳で確認する。通常運転で有罪裁定が生じない場合、個別Courtの49/51回収は独立した通常会計fixtureで照合する。旧Gate Cと旧MOE2も独立互換fixtureで扱う。有償受付、G14の独立再実行、受賞、MOE3決済、Pruned復元・複数GC周期には新しい台帳の実測が必要。
 
+### 11月28日更新　新規隔離台帳の実走前
+
+Step 4 の実装を `afa796a0d`、`63b2cc434` で接続した。2台の Pruned DB を個別に初期化し、各台で新規 IBD・再起動・巻き戻し・再適用を照合する。通常有罪案件がなければ、独立した Rust 会計試験から担保減額・回収額・立証者配分・burn・再回収額を採取する。恒久廃止には同じ有償台帳の BFT 裁決と burn の記録が必要。合格は実走後に判定する。
+
+`e0251b42a` で回収待機のブロック数上限テストの RPC 応答を修正。修正前は553件中1件エラー、修正後の `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/drills/tests` は553件成功、12.586秒、終了0。続く `4348d8677` と `f1baf74dc` により、各 Pruned ピアで保持期限後の連続2期間に実際の FreePrompt 回収・volume 実空き増加・回収待ち解消を要求した。変更後の Python 個別試験は `test_fast_paid_restore.py` 5件と `test_paid_live_material_cycles.py` 2件が終了0。
+
+短窓 genesis の実装は `38f29a205`。実行前に固定する EXEC の close/release/期限は 65/1600/2560、PANEL は 2000/3550/4800。通常の起動検査が照合する DNS 証拠の保持幅を 1,082 blue score とした（`e03d09d36`）。実証記録の保存先は `~/.local/share/misaka-devnet-maintenance/paid-fast-75h8_wag`。実走用の増加枠は volume 全体で 3 GiB、実空き下限は 12 GiB。旧 VM・S3 の削除は0件。この時点の実走合格は **0/5**。
+
 ## 11月28日の旧v9作業記録
 
 修正版 `testnet-launch-execution-plan.md` の公開条件で数えた完了は0/5。Step 1の新規v9有償台帳は容量ガードでDAA 2,158に停止。Archival 1台・Pruned 2台の全1,163 UTXOとMuHashが一致した。ドリル回帰544件が成功。検証用3本は原本復元・claimページ化・有償差分計測と停止DBのroot照合 `fccd0b9f6` を含めてビルド済み。PANELの自然成熟、有償Originalの受賞から決済までの実走は残る。既存S3の決済はDAA 8,703に保全済み。
