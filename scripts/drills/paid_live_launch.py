@@ -51,7 +51,8 @@ def storage_cut(paid, clients, tip):
 def finish(paid, clients, reader, config, directory, ports, expected, advance, final):
     trial = paid.work / 'paid-final'
     publish(trial / 'storage-at-final.json', storage_cut(paid, clients, final['selectedChild']))
-    run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_service')
+    run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_service',
+                   awarded_claim=final['claim'])
     service = authorize(paid, clients, reader, config, advance)
     publish(trial / 'service-plan.json', service)
 
@@ -82,7 +83,8 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
     relay = submit(Namespace(block=signed, source=source, genesis=expected['genesisHash'],
                              params=expected['consensusParamsId'], ports=ports))
     publish(trial / 'relay.json', relay)
-    run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_settlement_observation')
+    run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_settlement_observation',
+                   awarded_claim=final['claim'])
     close = json.loads((trial / 'close-submitted.json').read_text())['packet']
     packet = json.loads((trial / 'final-submitted.json').read_text())['packet']
     fields = Namespace(reader=reader, config=config, profile='fow1-paid-qf1-v1', ports=ports, claim=final['claim'],

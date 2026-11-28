@@ -351,9 +351,27 @@ pub(super) fn observe(params: &Params, state: &PalwChainStateV2, committed: Hash
     let bond = PalwBondKeyV2(palw_t12_drill_premine_outpoint_v1(&salt, actor.premine_index));
     let daa = state.last_point().ok_or("missing applied state")?.daa_score;
     let claim = state.claim(&id);
-    let collection = claim.and_then(|row| {
-        state.bmr1_court_collection(kaspa_consensus_core::palw_state_v2::palw_court_conviction_offence_id_v1(&row.bond.0, &id))
-    });
+    let mut collection = None;
+    if let Some(claim_row) = claim {
+        let judgement = kaspa_consensus_core::palw_state_v2::palw_court_conviction_offence_id_v1(&claim_row.bond.0, &id);
+        if let Some(charged) = state.bmr1_court_collection(judgement) {
+            let conviction = state.consumed_offence(&judgement).ok_or("Court collection has no consumed conviction")?;
+            if conviction.kind != kaspa_consensus_core::palw_offence_v1::PalwOffenceKindV1::CourtConviction
+                || conviction.claim_id != id || conviction.accused != claim_row.bond.0
+                || charged.claim != id || charged.funding != claim_row.bond || charged.offence.model != claim_row.class_id
+                || charged.offence.collected == 0 || conviction.collected != charged.offence.collected
+                || charged.finder_allocation.checked_add(charged.initial_burn) != Some(charged.offence.collected)
+            {
+                return Err("Court collection differs from the original claim, consumed conviction or collateral split".into());
+            }
+            collection = Some((charged.offence.collected, serde_json::json!({
+                "judgement":judgement,"claim":id,"model":claim_row.class_id,"fundingBond":charged.funding.0.to_string(),
+                "acceptedDaa":conviction.accepted_daa,"collectedSompi":charged.offence.collected,
+                "finderAllocationSompi":charged.finder_allocation,"initialBurnSompi":charged.initial_burn,
+                "firstLotIndex":charged.lot_index,"firstLotSequence":charged.lot_sequence,"plan":charged.offence.plan
+            })));
+        }
+    }
     let exam = palw_certification_id_v1(&id);
     let row: Option<PalwClaimCertificationRowV1> = state
         .kernel_route_state_v1()
@@ -386,8 +404,14 @@ pub(super) fn observe(params: &Params, state: &PalwChainStateV2, committed: Hash
             "drawn":row.as_ref().is_some_and(|r|r.draws.contains(&verifier)),
             "attested":row.as_ref().is_some_and(|r|r.attestations.iter().any(|a|a.verifier==verifier)),
             "gateCLotSompi":state.bmr1_gate_c_lot(id,bond).filter(|l|l.held).map(|l|l.remaining),
+            "traceRetentionDaa":claim.map(|r|r.trace_retention_daa),
+            "liabilityExpiryDaa":state.panel_liability(&id).map(|r|r.expiry_daa),
+            "firstPostFinalGainSompi":state.panel_liability(&id).filter(|r|r.free_prompt && r.voided_daa.is_none() && r.void_reason.is_none())
+                .filter(|_|claim.is_some_and(|r|matches!(r.phase,PalwClaimPhaseV2::Final{..})))
+                .map(|r|r.g_res_sompi.saturating_add(u128::from(r.escrowed_reward)).to_string()),
             "reserved":state.legacy_dispute_reservation_v1(&id,&bond).is_some(),
-            "collectedSompi":collection.filter(|c|c.claim==id).map(|c|c.offence.collected)
+            "collectedSompi":collection.as_ref().map(|(amount,_)|amount),
+            "courtCollection":collection.as_ref().map(|(_,receipt)|receipt)
         })
     );
     Ok(())

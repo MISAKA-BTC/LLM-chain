@@ -76,6 +76,10 @@ def run(args, log, *, peers=None, advance=None, check=None):
         initial_height = block_read(peers[0], before)['header']['blueScore']
         card = request['card']
         build_request = args.request.resolve()
+        if role == 'prosecute':
+            _, prior = read_state(args, peers, before, '--read-legacy-duty', [hash64(stage['claim']), str(card)])
+            require(prior['final'] and prior['reserved'] and prior['courtCollection'] is None,
+                    'expected a reserved Final without a previous Court collection')
         if role == 'attest':
             claim = hash64(stage['claim'])
             candidates = card if isinstance(card, list) else [card]
@@ -129,6 +133,11 @@ def run(args, log, *, peers=None, advance=None, check=None):
                     done = {'open': state['present'] and (state['unspent'] or 0) > 0,
                             'attest': state['attested'] and (state['gateCLotSompi'] or 0) > 0,
                             'reserve': state['reserved'], 'prosecute': (state['collectedSompi'] or 0) > 0}[role]
+                    # The carriage in the accepting header describes its parent. A child
+                    # must commit the acceptance before a missing conviction is conclusive.
+                    if role == 'prosecute' and tip != accepted[0]:
+                        require(done and state['courtCollection'] is not None,
+                                'accepted Court carrier did not produce the first funded conviction')
                     if done:
                         result = dict(accepted=accepted[0], selectedChild=tip, claim=claim, card=card, state=state, submitted=txid)
                         if role == 'open':
@@ -144,7 +153,7 @@ def run(args, log, *, peers=None, advance=None, check=None):
             time.sleep(0.25)
 
 
-def run_configured(paid, clients, reader, config, directory, advance, phase):
+def run_configured(paid, clients, reader, config, directory, advance, phase, awarded_claim):
     """Execute paid.job['legacy_duties'] under its existing host lease and controlled miner.
 
     Each list item has phase (before_service or before_settlement_observation),
@@ -181,6 +190,9 @@ def run_configured(paid, clients, reader, config, directory, advance, phase):
                 prior = json.loads((directory / ('legacy-' + duty[key] + '-result.json')).read_bytes())
                 require(field not in stage or stage[field] == prior[field], 'named duty output differs from request')
                 stage[field] = prior[field]
+        if stage['type'] in ('reserve', 'prosecute'):
+            require(hash64(stage['claim']) != hash64(awarded_claim),
+                    'the independent Court duty targets the paid award claim')
         request['stage'] = stage
         stem = 'legacy-' + name
         request_file = directory / (stem + '-request.json')

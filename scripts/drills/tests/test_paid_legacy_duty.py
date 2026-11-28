@@ -65,3 +65,15 @@ class LegacyAttestorDraw(unittest.TestCase):
     def test_draw_wait_consumes_submission_budget(self):
         with self.assertRaisesRegex(ValueError, 'no remaining block budget'):
             self.drive([1, 2], max_blocks=1)
+
+class PaidCourtTarget(unittest.TestCase):
+    def test_award_claim_rejected_before_reservation_or_prosecution(self):
+        award = 'e' * 128
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for stage in ('reserve', 'prosecute'):
+                item = dict(name='court', phase='before_service', request=dict(stage=dict(type=stage, claim=award)))
+                paid = SimpleNamespace(job={'legacy_duties': [item]}, check=lambda: None)
+                with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, 'paid award claim'):
+                    duty.run_configured(paid, [], None, None, directory, None, 'before_service', award)
+            self.assertEqual(list(directory.iterdir()), [])

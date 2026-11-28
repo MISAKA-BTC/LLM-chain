@@ -80,9 +80,13 @@ fn economic_inventory(state: &PalwChainStateV2) -> std::collections::BTreeMap<&'
             let judgement = Hash64::from_bytes(raw.try_into().unwrap());
             if let Some(collection) = state.bmr1_court_collection(judgement) {
                 assert_eq!(judgement, palw_court_conviction_offence_id_v1(&collection.funding.0, &collection.claim));
-                if collection.offence.collected > 0 {
-                    *rows.get_mut("courtCollection").unwrap() += 1;
-                }
+                let conviction = state.consumed_offence(&judgement).expect("Court collection lacks a consumed conviction");
+                assert_eq!(conviction.kind, kaspa_consensus_core::palw_offence_v1::PalwOffenceKindV1::CourtConviction);
+                assert_eq!((conviction.claim_id, conviction.accused), (collection.claim, collection.funding.0));
+                assert!(conviction.collected > 0);
+                assert_eq!(conviction.collected, collection.offence.collected);
+                assert_eq!(collection.finder_allocation.checked_add(collection.initial_burn), Some(conviction.collected));
+                *rows.get_mut("courtCollection").unwrap() += 1;
             }
         } else if key.len() == 129 && key[0] == b'U' {
             let model = Hash64::from_bytes(key[1..65].try_into().unwrap());
