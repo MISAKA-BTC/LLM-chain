@@ -43,7 +43,7 @@ class OrdinaryClaimObservationTests(unittest.TestCase):
         work.claim_phases = {str(i): (decided.copy(), None) for i in range(16)}
         terminal = dict(phase='voided', certification='pending', voidReason='BindTimeout',
                         reboundDaa=None, terminalDeadlineDaa=3000)
-        work.claims = Mock(return_value={**{str(i): terminal for i in range(2, 16)}, '0': dict(phase='provisional')})
+        work.claims = Mock(return_value={**{str(i): terminal for i in range(2, 16)}, '0': dict(phase='provisional', certification='pending')})
         work.observe = Mock(return_value=dict(daa=400, lifecycle='active', reason='', freshSeats=[],
                                               epochBudget=1, epochUsed=1, opportunity=False, admitted=False))
         def detail(method, args):
