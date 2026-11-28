@@ -147,9 +147,18 @@ pub fn targets(program: &[u8], spec: &[u8; 64], layer: u16) -> Result<Vec<(u16, 
 /// Enumerate committed layer tensors with fixed extents in canonical row-major order.
 /// Preparation checks the separate parameter, evaluation and opening budgets for the requested lane.
 pub fn tensor_targets(program: &[u8], spec: &[u8; 64], layer: u16) -> Result<Vec<(u16, Vec<u32>)>, String> {
+    tensor_targets_at(program, spec, layer, None)
+}
+
+/// Resolve history-dependent extents at the position of the disputed tile.
+pub fn tensor_targets_at(program: &[u8], spec: &[u8; 64], layer: u16, position: Option<u32>) -> Result<Vec<(u16, Vec<u32>)>, String> {
     let p = DecisionLogits::program(spec, program)?;
-    validate(&p).map_err(|e| e.to_string())?;
+    let info = validate(&p).map_err(|e| e.to_string())?;
     let block = *p.schedule.layers.get(usize::from(layer)).ok_or("unknown decoder layer")?;
+    if position.is_some_and(|pos| pos >= p.history_bound) {
+        return Err("position outside decoder history bound".into());
+    }
+    let height = position.and_then(|pos| misaka_palw_tir::demand::history_length_v1(&info, block, pos));
     Ok(p.blocks[block as usize]
         .nodes
         .iter()
@@ -164,7 +173,7 @@ pub fn tensor_targets(program: &[u8], spec: &[u8; 64], layer: u16) -> Result<Vec
                 .iter()
                 .map(|d| match d {
                     misaka_palw_tir::Dim::Fixed(n) => Some(*n),
-                    misaka_palw_tir::Dim::H => None,
+                    misaka_palw_tir::Dim::H => height.map(|h| h as u32),
                 })
                 .collect::<Option<Vec<_>>>()?;
             shape.iter().try_fold(1u32, |prod, n| prod.checked_mul(*n))?;
@@ -198,4 +207,31 @@ pub fn check(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<(i12
         let values = result.output.values(&q.attempt, &q.ticket, q.lane, &bytes)?;
         Ok((result.computed, values[(q.lane % 64) as usize]))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_shaped_lane_follows_the_window_at_the_disputed_position() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../../../consensus-vectors/tir-v1/programs/hist-window.json")).unwrap();
+        let hex = fixture["program_borsh_hex"].as_str().unwrap();
+        let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        let mut program = TirProgramV1::decode_canonical(&bytes).unwrap();
+        let block = &mut program.blocks[program.schedule.layers[0] as usize];
+        let node = block.nodes.iter().position(|n| n.out.has_h() && matches!(n.prim, misaka_palw_tir::Prim::Iota { .. })).unwrap();
+        block.nodes[node].commit = true;
+        // The committed Iota has shape [H, 1] and row values 1, 2, 3 for a window of three.
+        for (position, height) in [(0, 1), (1, 2), (2, 3), (19, 3)] {
+            let mut q =
+                Request { spec: [0; 64], attempt: [0; 32], ticket: [0; 32], position, layer: 0, node: node as u16, lane: height - 1 };
+            let result = evaluate(&program, &q, &mut |_, _, _| Err("unexpected parameter".into()), None).unwrap();
+            assert_eq!(result.computed, i128::from(height));
+            assert_eq!(result.coords, [(position, result.output.index(q.lane).unwrap())]);
+            q.lane = height;
+            assert!(evaluate(&program, &q, &mut |_, _, _| Ok(0), None).is_err());
+        }
+    }
 }

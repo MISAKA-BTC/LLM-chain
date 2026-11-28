@@ -1,7 +1,7 @@
 //! Compare two vocabulary lanes of the pinned post-block logits with the
 //! answer selected at the same decision. A better candidate refutes selection.
 use super::{OpenTile, TileIndex, array, check_token_path, open_position_tile, read_descriptor, take};
-use misaka_palw_tir::{DType, Dim, TirProgramV1, demand::history_length_v1};
+use misaka_palw_tir::{DType, TirProgramV1, demand::history_length_v1};
 
 pub struct DecisionLogits {
     spec: [u8; 64],
@@ -52,18 +52,13 @@ impl DecisionLogits {
             u16::MAX
         };
         let target = p.blocks[block as usize].nodes.get(node as usize).ok_or("unknown committed vector node")?;
-        let shape = target
-            .out
-            .shape
-            .iter()
-            .map(|d| match d {
-                Dim::Fixed(n) => Ok(*n),
-                Dim::H => Err("expected fixed tensor"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        if position >= p.history_bound {
+            return Err("position outside decoder history bound".into());
+        }
+        let h = history_length_v1(info, block, position).ok_or("invalid history block")?;
+        let shape: Vec<u32> = target.out.shape.iter().map(|d| d.at(h) as u32).collect();
         let width = shape.iter().try_fold(1u32, |n, d| n.checked_mul(*d)).ok_or("tensor lane offset overflow")?;
-        if position >= p.history_bound
-            || !target.commit
+        if !target.commit
             || (occurrence == schedule.layers.len() + 1 && node == p.logits && shape.as_slice() != [p.token_bound])
             || !target.out.dtype.committable()
         {
