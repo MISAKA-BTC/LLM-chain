@@ -122,6 +122,10 @@ Step 1の自然成熟済み既存checkpointの再利用可否を確認した。�
 
 S3の派生DAG索引の確認に `8ed205401` で `--cold-compare-retained-reachability STOPPED_REFERENCE_DB STOPPED_SUCCESSOR_DB` を追加。level 0の全旧ヘッダーと旧tip、直接親子、同じ親を持つhash順で隣接する子同士について、DAGと選択親ツリーの祖先関係を両方向で比較する。比較は旧保存索引を基準とし、あらゆるヘッダー対の照合や索引の独立再構築を含まない。Rust構文検査は終了0。ビルドと実DBでの比較は未実施、S3世代への変更は0件。
 
+Step 5の停止後検証を一括化した（`847a732f5`）。再現は `python3 scripts/drills/verify_stopped_paid_launch.py WORK_OR_RECEIPT LIBTEST SCRATCH_PARENT --paid-materials HELD.material EXPIRED.material`。元台帳を保持し、厳格な全資産・物理回収測定が成功してから同じ仕事の最終報告を生成する。現行のOriginal前のworkを渡す負例は停止結果の欠落で終了1、検証ディレクトリ新設0件。個別の成功・失敗を含むドリル491件、13.230秒、終了0。同runの `live-job-stopped-verifier-refusal.json`、`stopped-launch-driver-suite.log`。
+
+現行3台のown/foreign保持資料を先頭4バイトで分類。122パスのうちFPC1は0件。通常8KとBASE0 attemptの資料はこのFreePrompt試験の入力に使えない。`b55ef3f55`で型タグ・個別サイズ・合計予算を引渡しDBの複製前に検査する。原台帳の実attemptファイルを指定した事前検査はFPC1形式の不一致を検出した。元captureの全体検証と義務判定はRust側に残す。記録は `retained-material-formats-before-original.json` と `actual-attempt-preflight-rejection.json`。通常claimのDAA 2,145で受領0/5。元の実モデルdrawは生産者のクラス別計測で1回、累計1,220,791 ms。
+
 以下は今回を含めて公開候補判定まで7作業セッションを基本とし、失敗箇所の修正・再試験に最大3回を仮置きした見積もり。長時間運転をセッションの切れ目で再起動しない。保留中の条件や保持周期の長さによって工数・暦日は増える。公開作業は別途承認後に1回を見込む。
 
 | 回 | 対象 | その回を終える証拠 |
