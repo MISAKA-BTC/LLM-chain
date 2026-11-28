@@ -3268,7 +3268,9 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             ))
             .await?;
         for &expected_hash in chunk {
-            let msg = dequeue_with_timeout!(self.incoming_route, Payload::IbdBlock)?;
+            let msg = dequeue_with_timeout!(self.incoming_route, Payload::IbdBlock).inspect_err(|e| {
+                warn!("IBD waiting for full body {expected_hash} from {}: {e}", self.router);
+            })?;
             let block: Block = Versioned(self.header_format, msg).try_into()?;
             if block.hash() != expected_hash {
                 return Err(ProtocolError::OtherOwned(format!("expected block {} but got {}", expected_hash, block.hash())));
@@ -3303,7 +3305,9 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             ))
             .await?;
         for &expected_hash in chunk {
-            let msg = dequeue_with_timeout!(self.incoming_route, Payload::BlockBody)?;
+            let msg = dequeue_with_timeout!(self.incoming_route, Payload::BlockBody).inspect_err(|e| {
+                warn!("IBD waiting for compact body {expected_hash} from {}: {e}", self.router);
+            })?;
             // TODO (relaxed): make header queries in a batch.
             let blk_header = consensus.async_get_header(expected_hash).await.map_err(|err| {
                 // Conceptually this indicates local inconsistency, since we received the expected hashes via a local
