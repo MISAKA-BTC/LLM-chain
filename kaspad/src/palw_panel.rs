@@ -9528,6 +9528,7 @@ impl PalwPanelService {
         let mut held_before = false;
         // ADR-0074 Decision 1: the DAA the last canonical claim was committed at (0: never).
         let mut canonical_last_daa: u64 = 0;
+        let mut recover_capture_dir = self.config.canonical_capture_dir.as_deref();
         // ADR-0122 Decision 8: this bond's own claims' phases as last seen, so each change prints
         // one `event` line; and when they were last read (every 30 s is enough for phases that
         // move in hundreds of DAA).
@@ -9555,6 +9556,12 @@ impl PalwPanelService {
             if session.async_is_consensus_in_transitional_ibd_state().await {
                 self.pending_provider_http.lock().unwrap().take();
                 continue;
+            }
+            if let Some(dir) = recover_capture_dir {
+                match canonical_capture::recover_serving_links(dir, &self.config.retention_dir, &session) {
+                    Ok(()) => recover_capture_dir = None,
+                    Err(why) => debug!("[{PALW_PANEL}] canonical capture recovery pending: {why}"),
+                }
             }
             if let Some(PendingProviderMaterialV1 {
                 claim,

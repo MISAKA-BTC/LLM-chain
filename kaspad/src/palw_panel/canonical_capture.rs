@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
 use kaspa_consensusmanager::ConsensusProxy;
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -16,6 +16,60 @@ use std::{
 fn original_due(age: Duration, source: &PalwClaimSourceV2, phase: &PalwClaimPhaseV2) -> bool {
     matches!(source, PalwClaimSourceV2::FreePrompt { .. })
         && crate::palw_producer::retained_capture_prune_due_v1(Some(age), Some((source, phase)), Duration::MAX)
+}
+
+/// Restore the serving name of accepted originals on restart. A completed
+/// slot alone says nothing about whether the janitor already released it.
+pub(super) fn recover_serving_links(root: &Path, retention: &Path, session: &ConsensusProxy) -> Result<(), String> {
+    recover_links_if(root, retention, |id, age| {
+        session.with_consensus_api_v1(|api| {
+            if api.palw_material_gc_pinned_v1(id)? {
+                return Ok(true);
+            }
+            Ok(api.palw_derived_artifacts_v1(id).is_some_and(|(row, _, _)| {
+                matches!(row.source, PalwClaimSourceV2::FreePrompt { .. }) && !original_due(age, &row.source, &row.phase)
+            }))
+        })
+    })
+    .map_err(|err| err.to_string())
+}
+
+fn recover_links_if(
+    root: &Path,
+    retention: &Path,
+    required: impl Fn(Hash64, Duration) -> Result<bool, String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for name in ["held", "earlier"] {
+        let slot = root.join(name);
+        if !slot.try_exists()? {
+            continue;
+        }
+        let id: Hash64 = fs::read_to_string(slot.join("claim"))?.parse()?;
+        let target = crate::palw_producer::palw_retained_material_path(retention, &id);
+        if target.try_exists()? {
+            continue;
+        }
+        let source = slot.join(format!("{id}.material"));
+        let meta = fs::symlink_metadata(&source)?;
+        if !meta.is_file() || !(5..=64 << 20).contains(&meta.len()) {
+            return Err("invalid canonical capture in restart slot".into());
+        }
+        if !required(id, meta.modified()?.elapsed()?)? {
+            continue;
+        }
+        let mut magic = [0; 4];
+        fs::File::open(&source)?.read_exact(&mut magic)?;
+        if &magic != b"FPC1" {
+            return Err("invalid canonical capture header".into());
+        }
+        fs::create_dir_all(retention)?;
+        match fs::hard_link(source, target) {
+            Ok(()) => fs::File::open(retention)?.sync_all()?,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn next_slot(root: &Path, session: &ConsensusProxy) -> Result<PathBuf, String> {
@@ -89,6 +143,30 @@ pub(super) fn stage(slot: &Path, retention: &Path, id: Hash64, tx: &Transaction,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_relinks_only_still_required_originals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let retention = tmp.path().join("serve");
+        let held = Hash64::from_bytes([1; 64]);
+        let expired = Hash64::from_bytes([2; 64]);
+        for (slot, id) in [("held", held), ("earlier", expired)] {
+            let path = tmp.path().join(slot);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("claim"), id.to_string()).unwrap();
+            fs::write(path.join(format!("{id}.material")), b"FPC1capture").unwrap();
+        }
+        recover_links_if(tmp.path(), &retention, |_, _| Err("busy".into())).unwrap_err();
+        assert!(!retention.exists());
+        recover_links_if(tmp.path(), &retention, |id, _| Ok(id == held)).unwrap();
+        let path = retention.join(format!("{held}.material"));
+        assert_eq!(fs::read(&path).unwrap(), b"FPC1capture");
+        assert_eq!(
+            path.metadata().unwrap().modified().unwrap(),
+            tmp.path().join("held").join(format!("{held}.material")).metadata().unwrap().modified().unwrap()
+        );
+        assert!(!retention.join(format!("{expired}.material")).exists());
+    }
 
     #[test]
     fn late_capture_waits_for_first_original_to_be_collectible() {
