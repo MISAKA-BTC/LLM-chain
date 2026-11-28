@@ -46,6 +46,8 @@ TB1の成熟前の基準値。DAA 1,417で3台の同一選択tipを読取り前�
 
 先行の通常8K claim `ccb7a348…a2728` は2回目の受領期限1,594を越え、DAA 1,595で `ReceiptTimeout` によりvoided、認証はwithdrawnとなった。DAA 1,512の期限前と1,599の期限後にそれぞれ3ピアの `getPalwClaimDetail` 全応答が一致。両時点ともquanta付与・消費は0、支払待ち行とclaim固有決済はnull。期限後もescrowedRewardSompi欄は408,997,052,880、reservedSompi欄は2,471,600,230で、実際の返金・回収はこの表示からは判定できない。先行claimの実行と再抽選をここで終端として記録する。後続 `1311d3dc…51a553` は同じ台帳のDAA 1,597でpanel_bound、期限1,711。再現資料は同runの `first-claim-{pre,post}-deadline.json`（reopen.TjyugHHg配下）と `two-claim-panel-transitions.jsonl`。
 
+後続の通常8K claim `1311d3dc…51a553` は受領期限1,711の前、DAA 1,634で `receipt_licensed` に進んだ。DAA 1,643の同一tipで3台の `getPalwClaimDetail` と `getPalwPanelAssignments` が全項目一致。選出5席、台帳に計上されたValidは3席、coverage maskは0x0b。次のphase期限は1,754、Gate Cはpending、quanta付与・消費0、支払待ち行はnull。原記録は同runの `reopen.TjyugHHg/second-claim-licensed.json`。また先行claim失効後のDAA 1,610にpeer 1上の両claimのmaterialとanswer全4件がDAA 1,381時点と同じSHA-256だった。各組の合計割当は2,420,736 B。読取り専用の監視記録は同じ場所の `retention-after-void.jsonl`。失効直後の保持と、reorg・資料保持義務終了後の回収を個別に判定する。
+
 ## 2026-11-26 改訂後の公開候補設計
 
 現行のモデル追加・管理方針は [RFC-0007](../rfc/0007-bft-model-admission.md) と [RFC-0017](../rfc/0017-model-stop-and-retirement.md) に従う。以下の過去の試験と当時の残件は、各試験で用いたprofileの記録として読む。
