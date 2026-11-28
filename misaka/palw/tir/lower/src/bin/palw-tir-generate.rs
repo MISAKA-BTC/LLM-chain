@@ -987,7 +987,7 @@ fn run_loaded(
         #[cfg(feature = "node-runtime")]
         if let Some(writer) = &readout {
             let remaining = batch.as_ref().filter(|_| !exists).map(|cache| cache.remaining);
-            checkpoint::check_record_space(a, ids.len(), writer.source.width, remaining, selected)?;
+            checkpoint::check_record_space(a, plan, ids.len(), writer.source.width, remaining, selected)?;
         }
         // Release the KV reservations after the executor drops the pager.
         #[cfg(feature = "node-runtime")]

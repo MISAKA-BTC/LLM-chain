@@ -2,6 +2,24 @@
 //! position and checks its checksum before using the returned session.
 use super::*;
 
+/// Payload for a local decoder snapshot after this many complete positions.
+pub fn decoder_checkpoint_state_bytes(plan: &TirPlan, positions: u32) -> TirResult<u128> {
+    let placement = Placement::new(plan, positions)?;
+    let fixed: u128 = plan
+        .instances
+        .iter()
+        .filter(|inst| matches!(inst.kind, StateKind::Fixed { .. }))
+        .map(|inst| numel(&inst.shape) as u128 * inst.dtype.width() as u128)
+        .sum();
+    let mut bytes = fixed;
+    for &index in placement.by_occurrence.iter().flatten() {
+        if let StateKind::Hist { window } = plan.instances[index].kind {
+            bytes += u128::from(positions.min(window - 1)) * placement.extents[index].row_bytes as u128;
+        }
+    }
+    Ok(bytes)
+}
+
 impl KvSpill {
     pub(crate) fn checkpoint_bytes(&self, exec: &TirExecutor<'_>) -> u128 {
         exec.plan

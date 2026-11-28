@@ -1,4 +1,6 @@
 //! Read one decoder decision's final layer carry from the same step that supplies the logits.
+#[cfg(feature = "node")]
+pub use crate::exec::kv_spill::decoder_checkpoint_state_bytes;
 use crate::{NoSink, NodeValue, StepSink, TirExecutor, TirPlan};
 use misaka_palw_tir::{DType, Dim, TirError, TirErrorKind, TirResult};
 

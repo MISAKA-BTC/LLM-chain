@@ -83,5 +83,26 @@
         "report_sha256": "2fb8e5e7e47490813f5163c0a8c1180921e6be386cc7cf436c71ae488ec95a2b"
       }
     }
+  },
+  "prefill_checkpoint_budget": {
+    "runtime_sha256": "9dc9d4dcf9bd3f749acfece9c2d261920f974eedb7c3679283a8a29b69be7861",
+    "source_record": 31,
+    "ticket": "812ac142b2ac94499bd59ca4a49a1ffa209bc8ad739db06382470228e3eac05f",
+    "positions_at_snapshot": 80,
+    "checkpoint_bytes": 830180,
+    "checkpoint_sha256": "645c1f58266c7d562c0b3b7309364747a43f536059fe634e6627bff1f7fbbcdc",
+    "refused_before_execution_bytes": 830179,
+    "position_counts": {
+      "fresh": {
+        "executed_decode": 7,
+        "executed_prefill": 81,
+        "restored": 0
+      },
+      "restored": {
+        "executed_decode": 7,
+        "executed_prefill": 1,
+        "restored": 80
+      }
+    }
   }
 }

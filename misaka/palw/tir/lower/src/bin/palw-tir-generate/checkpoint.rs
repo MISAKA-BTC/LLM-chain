@@ -193,6 +193,7 @@ fn record_bytes(positions: usize, decisions: usize, width: u32) -> u128 {
 
 pub fn check_record_space(
     a: &Args,
+    plan: &TirPlan,
     input: usize,
     width: u32,
     batch_remaining: Option<u64>,
@@ -209,17 +210,20 @@ pub fn check_record_space(
         }
     }
     if selected && let Some(budget) = a.checkpoint_budget_bytes {
-        let minimum = if let Some(pos) = a.prefill_position {
-            record_bytes(pos.get() as usize, 0, width)
+        let (positions, decisions) = if let Some(pos) = a.prefill_position {
+            (pos.get() as usize, 0)
         } else if let Some(n) = a.decode_decision.filter(|n| a.eos.is_none() || n.get() == 1) {
-            record_bytes(at_decision(n.get() as usize)?, n.get() as usize, width)
+            (at_decision(n.get() as usize)?, n.get() as usize)
         } else {
             // EOS may end this run before the requested snapshot.
             return Ok(());
         };
-        if minimum > u128::from(budget) {
+        let pos = u32::try_from(positions).map_err(|_| "checkpoint position exceeds u32")?;
+        let state = misaka_palw_tir_exec::readout::decoder_checkpoint_state_bytes(plan, pos).map_err(|e| e.to_string())?;
+        let required = record_bytes(positions, decisions, width) + state;
+        if required > u128::from(budget) {
             return Err(format!(
-                "position checkpoint budget exceeded before record execution: need at least {minimum} bytes, {budget} remaining"
+                "position checkpoint budget exceeded before record execution: need {required} bytes, {budget} remaining"
             ));
         }
     }

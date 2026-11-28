@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 mod checkpoint;
+pub use checkpoint::decoder_checkpoint_state_bytes;
 mod prefill;
 pub(crate) use prefill::prefill_carry_quote;
 
@@ -528,6 +529,12 @@ mod tests {
         assert_eq!(exec.pos(), 8191);
         spill.step(&mut exec, 0, &mut NoSink, true).unwrap();
         assert_eq!(exec.pos(), 8192);
+        // The oldest row left the live window. The next checkpoint only stores 8,191 rows.
+        let quoted = decoder_checkpoint_state_bytes(&plan, exec.pos()).unwrap();
+        let mut saved = Vec::new();
+        spill.checkpoint(&mut exec, &mut saved, &|| Ok(())).unwrap();
+        assert_eq!(quoted, 8191 * 4);
+        assert_eq!(quoted, saved.len() as u128);
         assert_eq!(exec.logits().1.to_i128s(), reference.logits().1.to_i128s());
         assert_eq!(exec.logits().1.to_i128s(), vec![8191 * 8192 / 2]);
     }

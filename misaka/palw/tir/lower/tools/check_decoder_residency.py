@@ -1312,8 +1312,9 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     prefill_bytes = save.stat().st_size
     short = work / "prefill-short"
     refused = run(worker, *origin, "--save-prefill", short, "--prefill-position", 3, "--checkpoint-budget-bytes",
-                  prefill_bytes - 1, "--publish-job", dest, should_pass=False)
-    assert f"before writing: need {prefill_bytes} bytes" in refused.stderr and not short.exists() and not dest.exists()
+                  prefill_bytes - 1, "--progress-every", 1, "--publish-job", dest, should_pass=False)
+    assert f"before record execution: need {prefill_bytes} bytes" in refused.stderr and "decoder progress" not in refused.stderr
+    assert not short.exists() and not dest.exists()
     resumed = run(worker, *origin, "--publish-job", dest, "--resume-prefill", save)
     assert "resumed decoder prefill positions=3" in resumed.stderr
     assert json.loads((dest / "report.json").read_bytes())["records"] == [first]
@@ -1329,6 +1330,15 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
         restored = work / f"restored-{stop}"
         origin_args = [artifact, *snapshot_opts, "--prompts", single]
         run(worker, *origin_args, "--save-decode", checkpoint, "--decode-decision", 1, "--publish-job", generated)
+        size = checkpoint.stat().st_size
+        bounded = work / f"decode-{stop}-bounded"
+        bounded_job = work / f"output-{stop}-bounded"
+        save_args = [*origin_args, "--save-decode", bounded, "--decode-decision", 1, "--publish-job", bounded_job]
+        refused = run(worker, *save_args, "--checkpoint-budget-bytes", size - 1, "--progress-every", 1, should_pass=False)
+        assert f"before record execution: need {size} bytes" in refused.stderr and "decoder progress" not in refused.stderr
+        assert not bounded.exists() and not bounded_job.exists()
+        run(worker, *save_args, "--checkpoint-budget-bytes", size)
+        assert bounded.read_bytes() == checkpoint.read_bytes()
         run(worker, *origin_args, "--resume-decode", checkpoint, "--publish-job", restored)
         report = json.loads((generated / "report.json").read_bytes())
         assert report["records"][0]["work"]["stop"] == stop
