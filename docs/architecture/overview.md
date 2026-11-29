@@ -1,4 +1,4 @@
-# MISAKA の構成 — 採用済み設計の入口
+# LLMarket coin (LMC) の構成 — 採用済み設計の入口
 
 > **2026-11-08追加採択:** EXEC credit・事前公開schedule・通常時1 BPSの目標とcourt容量は [RFC-0048](../rfc/0014-exec-schedule-and-capacity.md) と [旧ADR-0216](../rfc/0014-exec-schedule-and-capacity.md) を参照してください。設計採択、実装、測定、有効化を区別します。
 

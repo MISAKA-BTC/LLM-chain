@@ -1,15 +1,15 @@
-<h1>misakas — post-quantum (PQ-only) Kaspa with proof of AI work</h1>
+<h1>LLMarket coin (LMC) — post-quantum (PQ-only) Kaspa with proof of AI work</h1>
 
-> **MISAKAの設計前提(すべての ADR・RFC・Spec の上位): [不可侵原則](docs/PRINCIPLES.md)** — 確率的に検出し、公開証拠で局所化し、決定論的に裁き、経済的に不正を抑止する。 *Probabilistic Detection. Public Localization. Deterministic Adjudication. Economic Deterrence.*
+> **LLMarket coin (旧 MISAKA) の設計前提(すべての ADR・RFC・Spec の上位): [不可侵原則](docs/PRINCIPLES.md)** — 確率的に検出し、公開証拠で局所化し、決定論的に裁き、経済的に不正を抑止する。 *Probabilistic Detection. Public Localization. Deterministic Adjudication. Economic Deterrence.*
 
-**misakas** is a post-quantum, **PQ-only** fork of [rusty-kaspa](https://github.com/kaspanet/rusty-kaspa). It replaces Kaspa's
+**LLMarket coin** (repository `misakas`) is a post-quantum, **PQ-only** fork of [rusty-kaspa](https://github.com/kaspanet/rusty-kaspa). It replaces Kaspa's
 secp256k1/Schnorr transaction authorization with **ML-DSA-87** (FIPS 204, NIST category 5) and makes every non-PQ path
 unrepresentable at the consensus, mempool and wallet layers. Blocks are produced by **PALW** (proof of AI work): bonded producers run
 registered models. At the G14 fence, payment requires both `Final` and claim-level `SecurityCertified` approval
 from selected validators under the stated honest-fraction assumption; local replay alone does not authorize credit. It is an independent
 network with its own genesis and is not compatible with Kaspa or any prior kaspa-pq chain state.
 
-The native token is **Misaka**, ticker **BILI** ([ADR-0174](docs/adr/0174-token-name-misaka-ticker-bili-address-prefix-unchanged.md)).
+The native token is **LLMarket coin**, ticker **LMC** (renamed from Misaka / MSK / BILI; historical note: [ADR-0174](docs/adr/0174-token-name-misaka-ticker-bili-address-prefix-unchanged.md)).
 Addresses keep the `misaka` prefix (`misaka…` mainnet, `misakatest…` testnet, `misakadev…` devnet). The node binary is still named
 `kaspad` and upstream crates keep their `kaspa-*` names.
 
@@ -21,10 +21,10 @@ kaspad --testnet --netsuffix=12
 
 The full-feature implementation is being integrated and is **not yet complete**. Completion requires executable normal paths, a coherent whole-candidate build, and the required tests. See the [implementation plan](docs/design/palw/integration/g14-17000/full-implementation-completion-2026-10-31.md) and [historical readiness record](docs/design/palw/integration/g14-17000/full-activation-17400-readiness-2026-10-28.md).
 
-The public t12 preset in this source tree schedules the all-model G14 Panel=1 migration at **DAA 18,640**.
-The [release manifest](release.json) records its genesis, params fingerprint `edf472294c89dab0…`,
-and schedule ID `4024a6e74d7aeb17…`. The retention candidate at DAA 20,000 is disabled because
-the public chain crossed that height without it. Older binaries can report a fork-ID mismatch even with a fresh data directory.
+The public t12 preset in this source tree schedules the all-model G14 Panel=1 migration at **DAA 18,640** and the
+ModelOne retention fence (`palw_model_panel_one_retention_v1`) at **DAA 22,649** (scheduled at DAA 22,449 + 200 after 4-node fleet sync on 2026-11-29).
+The [release manifest](release.json) records its genesis, params fingerprint `241937dfd6e2f501…`,
+and schedule ID `642f26da08a82b5d…`. Older binaries can report a fork-ID / schedule mismatch once the network crosses DAA 22,649.
 Full activation remains dormant.
 
 The [published G14-only candidate](https://github.com/MISAKA-BTC/misakas/releases/tag/testnet12-g14-17400-655b6cf3a)

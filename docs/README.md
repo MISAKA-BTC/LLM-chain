@@ -1,4 +1,4 @@
-# MISAKA documentation
+# LLMarket coin (LMC) documentation
 
 PALWの実行・検証・合意・経済・運用を、**RFC20本の設計**と**ADR20本の判断理由**に整理した文書群です。
 
