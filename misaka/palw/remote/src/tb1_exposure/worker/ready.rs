@@ -7,7 +7,7 @@ use kaspa_consensus_core::palw_tb1::{
     signatures::{READY_CONTEXT, ready_message},
     vss_holder::VssHolder,
 };
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87VerificationKey};
 
 impl BootstrapReleaseDuty {
     /// Read back this enrolled holder's durable Ready only while its VSS cut
@@ -52,7 +52,7 @@ impl BootstrapReleaseDuty {
         native: &dyn ConsensusApi,
         plan: &Tb1BootstrapPlan,
         params: &Params,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage: &[u8; 32],
         mut deliver: impl FnMut(&[u8; 64], u32, u32, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
@@ -81,7 +81,7 @@ impl BootstrapReleaseDuty {
         let Some(end) = end.filter(|_| head.blue_score == plan.exchange_blue) else { return Ok(()) };
         let round = &self.round;
         let slot = self.journal.slot;
-        let keys = plan.holder_keys.map(MLDSA65VerificationKey::new);
+        let keys = plan.holder_keys.map(MLDSA87VerificationKey::new);
         let coords = Tb1BootstrapPlan::coordinates();
         let roster = Tb1Roster { coordinates: &coords, holder_keys: &keys, f: 1 };
         let mut first_error = None;
@@ -121,7 +121,7 @@ impl Tb1ExposureJournal {
         native: &dyn ConsensusApi,
         plan: &Tb1BootstrapPlan,
         params: &Params,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage: &[u8; 32],
         round: &Tb1MiningRound,
         roster: Tb1Roster<'_>,
@@ -146,7 +146,7 @@ impl Tb1ExposureJournal {
         let msg = ready_message(&ready, params.max_block_mass as usize).ok_or_else(|| invalid("invalid TB1 Ready message"))?;
         let mut entropy = [0; 32];
         SystemRandom::new().fill(&mut entropy).map_err(|_| io::Error::other("TB1 Ready entropy unavailable"))?;
-        let sig = ml_dsa_65::sign(&key.signing_key, &msg, READY_CONTEXT, entropy).map_err(|_| invalid("TB1 Ready signing failed"))?;
+        let sig = ml_dsa_87::sign(&key.signing_key, &msg, READY_CONTEXT, entropy).map_err(|_| invalid("TB1 Ready signing failed"))?;
         let packet =
             encode_ready(&Tb1Ready { signature: sig.as_slice(), ..ready }).ok_or_else(|| invalid("invalid TB1 Ready carrier"))?;
         Ok(Some(packet))

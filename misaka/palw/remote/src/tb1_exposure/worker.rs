@@ -7,7 +7,7 @@ use kaspa_consensus_core::{
     palw_attempt_v2::palw_network_domain_v2_for,
     palw_tb1::{bootstrap::Tb1BootstrapPlan, freeze::Tb1MiningRound},
 };
-use libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{io, path::Path};
 
@@ -32,7 +32,7 @@ pub struct BootstrapReleaseDuty {
 }
 
 impl BootstrapReleaseDuty {
-    pub fn resume(params: &Params, plan: &Tb1BootstrapPlan, directory: &Path, key: &MLDSA65KeyPair) -> io::Result<[Self; 2]> {
+    pub fn resume(params: &Params, plan: &Tb1BootstrapPlan, directory: &Path, key: &MLDSA87KeyPair) -> io::Result<[Self; 2]> {
         if params.private_tb1_bootstrap_plan() != Some(plan.id()) {
             return Err(invalid("TB1 worker plan differs from isolated node genesis"));
         }
@@ -60,7 +60,7 @@ impl BootstrapReleaseDuty {
         stream: &mut (impl io::Read + io::Write),
         plan: &Tb1BootstrapPlan,
         params: &Params,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage: &[u8; 32],
     ) -> io::Result<()> {
         link.transfer_bootstrap(stream, &mut self.journal, plan, params, key, storage)
@@ -73,7 +73,7 @@ impl BootstrapReleaseDuty {
         &mut self,
         native: &dyn ConsensusApi,
         plan: &Tb1BootstrapPlan,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
         deliver: impl FnOnce(&Tb1MiningRound, u32, Hash64, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
@@ -192,7 +192,7 @@ impl ReleaseOutbox {
         &self,
         round: &[u8; 64],
         slot: u32,
-        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey,
+        key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey,
         packet: &[u8],
     ) -> io::Result<()> {
         use kaspa_consensus_core::palw_tb1::{
@@ -206,7 +206,7 @@ impl ReleaseOutbox {
                 return Err(invalid("TB1 release differs from outbox round or slot"));
             }
             let preimage = release_message(&signed.row, packet.len()).ok_or_else(|| invalid("invalid TB1 release message"))?;
-            libcrux_ml_dsa::ml_dsa_65::verify(key, &preimage, RELEASE_CONTEXT, signed.signature)
+            libcrux_ml_dsa::ml_dsa_87::verify(key, &preimage, RELEASE_CONTEXT, signed.signature)
                 .map_err(|_| invalid("invalid outbox release signature"))?;
             Ok(preimage)
         };
@@ -230,7 +230,7 @@ impl ReleaseOutbox {
         round: &[u8; 64],
         slot: u32,
         dealer: u32,
-        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey,
+        key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey,
         packet: &[u8],
     ) -> io::Result<()> {
         use kaspa_consensus_core::palw_tb1::ready_carrier::verify_ready_packet;
@@ -279,7 +279,7 @@ impl ReleaseOutbox {
         &self,
         close: Hash64,
         policy: &kaspa_consensus_core::palw_tb1::panel_policy::Tb1PanelPolicy,
-        assignments: &[(Hash64, &libcrux_ml_dsa::ml_dsa_65::MLDSA65Signature)],
+        assignments: &[(Hash64, &libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature)],
     ) -> io::Result<()> {
         if assignments.len() > usize::from(policy.max_originals) {
             return Err(invalid("PANEL assignments exceed policy capacity"));
@@ -293,7 +293,7 @@ impl ReleaseOutbox {
         policy: &kaspa_consensus_core::palw_tb1::panel_policy::Tb1PanelPolicy,
     ) -> io::Result<Vec<u8>> {
         let prefix = policy.carrier(close, &[]);
-        let width = 64 + std::mem::size_of::<libcrux_ml_dsa::ml_dsa_65::MLDSA65Signature>();
+        let width = 64 + std::mem::size_of::<libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature>();
         match Self::read_file(self.panel_path(close), prefix.len() + width * usize::from(policy.max_originals)) {
             Ok(packet) if packet.starts_with(&prefix) && (packet.len() - prefix.len()) % width == 0 => Ok(packet),
             Ok(_) => Err(invalid("invalid PANEL assignment envelope")),
@@ -326,18 +326,18 @@ mod tests {
         releases::{Tb1HolderRelease, Tb1ReleaseContext},
         signatures::{RELEASE_CONTEXT, release_message},
     };
-    use libcrux_ml_dsa::ml_dsa_65;
+    use libcrux_ml_dsa::ml_dsa_87;
 
     #[test]
     fn release_redelivery_preserves_the_first_signature_and_rejects_conflicts() {
         let dir = tempfile::tempdir().unwrap();
-        let key = ml_dsa_65::generate_key_pair([17; 32]);
+        let key = ml_dsa_87::generate_key_pair([17; 32]);
         let round = [3; 64];
         let sign = |freeze, entropy| {
             let context = Tb1ReleaseContext { round_ref: &round, qual_root: [8; 64], freeze_id: [freeze; 64] };
             let row = Tb1HolderRelease { context, holder_slot: 1, shares: &[] };
             let message = release_message(&row, 4096).unwrap();
-            let signature = ml_dsa_65::sign(&key.signing_key, &message, RELEASE_CONTEXT, [entropy; 32]).unwrap();
+            let signature = ml_dsa_87::sign(&key.signing_key, &message, RELEASE_CONTEXT, [entropy; 32]).unwrap();
             encode_release_batch(&[PublishedRelease { row, signature: &signature }], 1, 4096).unwrap()
         };
         let first = sign(7, 2);

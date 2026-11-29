@@ -108,7 +108,7 @@ impl<'t> DerivedExecInput<'t> {
         &self,
         native: &dyn ConsensusApi,
         body: &LocalOriginalBody,
-        owner: &MLDSA65Signature,
+        owner: &MLDSA87Signature,
         wire: &[u8],
     ) -> io::Result<(Hash64, StopOutcome)> {
         let original = self.verify_qf1_body(native, body, owner)?;
@@ -121,7 +121,7 @@ impl<'t> DerivedExecInput<'t> {
         native: &dyn ConsensusApi,
         receipt: Hash64,
         body: &LocalOriginalBody,
-        owner: &MLDSA65Signature,
+        owner: &MLDSA87Signature,
         w: &StopWitness,
     ) -> io::Result<LocalStopCase<'_, 't>> {
         self.check_live(native)?;
@@ -136,7 +136,7 @@ impl<'t> DerivedExecInput<'t> {
         native: &dyn ConsensusApi,
         receipt: Hash64,
         body: &LocalOriginalBody,
-        owner: &MLDSA65Signature,
+        owner: &MLDSA87Signature,
         w: &StopWitness,
     ) -> io::Result<LocalStopCase<'_, 't>> {
         let original = self.read_recorded_qf1_original(native, receipt, body, owner)?;

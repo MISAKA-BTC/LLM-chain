@@ -1,8 +1,8 @@
 {
   "schema": "misaka/release/v1",
   "network": "testnet-12",
-  "consensus_params_fingerprint": "241937dfd6e2f5011acca0f1000f26b4444ccfc59ba1541598b12f63f84db0dc",
-  "consensus_schedule_id": "642f26da08a82b5d24f37ee3471e7c592ed5a785fb84be5c0ae9793be23eda0a",
+  "consensus_params_fingerprint": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+  "consensus_schedule_id": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
   "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
   "consensus_frozen": false
 }

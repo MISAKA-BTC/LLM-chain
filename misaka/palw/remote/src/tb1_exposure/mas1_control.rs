@@ -3,7 +3,7 @@
 //! Roster selection, reservations and public activation are separate owning folds.
 use super::invalid;
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, palw_mas1::StopReason};
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65Signature, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
@@ -14,7 +14,7 @@ pub struct StopAuthority<'a> {
     pub epoch: u64,
     /// Native TB1 holder roster reference and corresponding dedicated control keys, in roster order.
     pub tb1_roster: [u8; 64],
-    pub keys: &'a [MLDSA65VerificationKey],
+    pub keys: &'a [MLDSA87VerificationKey],
     pub fault_budget: u32,
 }
 
@@ -111,7 +111,7 @@ impl StopCase {
 
 pub struct StopSignature<'a> {
     pub slot: u32,
-    pub signature: &'a MLDSA65Signature,
+    pub signature: &'a MLDSA87Signature,
 }
 
 /// Supplied by the trusted, local isolation profile (in production the native
@@ -191,7 +191,7 @@ impl<'a> OpenStopCase<'a> {
             if prior.is_some_and(|s| s >= row.slot) {
                 return Err(invalid("duplicated or unordered MAS1 control slots"));
             }
-            ml_dsa_65::verify(key, &self.body, SIGN_DOMAIN, row.signature).map_err(|_| invalid("invalid MAS1 control signature"))?;
+            ml_dsa_87::verify(key, &self.body, SIGN_DOMAIN, row.signature).map_err(|_| invalid("invalid MAS1 control signature"))?;
             h.update(row.slot.to_be_bytes());
             h.update(row.signature.as_slice());
             prior = Some(row.slot);

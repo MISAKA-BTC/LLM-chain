@@ -1557,7 +1557,7 @@ mod gc_duty_tests {
     #[test]
     fn fow1_panel_payees_follow_the_signed_close_and_approved_draw() {
         use crate::palw_tb1::{panel_payee, panel_reply_carrier::{actor_id, PanelReplayDuty}};
-        use libcrux_ml_dsa::{ml_dsa_65, ml_dsa_87};
+        use libcrux_ml_dsa::ml_dsa_87;
         let mut state = state();
         let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
         let extras = extras();
@@ -1567,14 +1567,14 @@ mod gc_duty_tests {
         let mut carriers = Vec::new();
         let mut selected = Vec::new();
         for n in [2, 3] {
-            let actor_key = ml_dsa_65::generate_key_pair([n; 32]);
+            let actor_key = ml_dsa_87::generate_key_pair([n; 32]);
             let bond_key = ml_dsa_87::generate_key_pair([n + 10; 32]);
             let actor = actor_id(&actor_key.verification_key);
             let bond = bond(u64::from(n));
             let record = state.bonds.get_mut(&bond).unwrap();
             record.pubkey = bond_key.verification_key.as_slice().to_vec();
             let msg = panel_payee::message(&chain, &freeze, actor, bond, record.payout_payload);
-            let consent = ml_dsa_65::sign(&actor_key.signing_key, &msg, panel_payee::DOMAIN, [n; 32]).unwrap();
+            let consent = ml_dsa_87::sign(&actor_key.signing_key, &msg, panel_payee::DOMAIN, [n; 32]).unwrap();
             let counter = ml_dsa_87::sign(&bond_key.signing_key, &msg, panel_payee::DOMAIN, [n; 32]).unwrap();
             let bytes = panel_payee::payload(&actor_key.verification_key, bond, record.payout_payload, &consent, &counter);
             carriers.push(crate::tx::Transaction::new(0, vec![], vec![], 0, crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, bytes));

@@ -64,9 +64,10 @@ impl ConsensusApi for CloseHistory<'_> {
 
 impl VirtualStateProcessor {
     pub(super) fn set_tb1_heartbeat_marker(&self, template: &mut kaspa_consensus_core::block::BlockTemplate) -> Result<(), RuleError> {
-        let Some(plan_id) = self.private_tb1_bootstrap_plan else { return Ok(()) };
+        let daa = template.block.header.daa_score;
+        let Some(plan_id) = self.palw_tb1_bootstrap_plan_at(daa) else { return Ok(()) };
         if !template.miner_data.extra_data.is_empty()
-            || self.private_moe2_registration_from.is_none_or(|from| template.block.header.daa_score < from)
+            || (self.private_moe2_registration_from.is_none_or(|from| daa < from) && self.palw_tb1_bootstrap_plan_at(daa).is_none())
         {
             return Ok(());
         }
@@ -79,7 +80,12 @@ impl VirtualStateProcessor {
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         };
-        let tag = match profile_transition_tag(&template.block.transactions, self.private_mad2_plan.is_some(), self.private_common_admission, self.private_public_material) {
+        let tag = match profile_transition_tag(
+            &template.block.transactions,
+            self.palw_mad2_plan_at(daa).is_some(),
+            self.palw_common_admission_active_at(daa),
+            self.palw_qf1_public_material_active_at(daa),
+        ) {
             Ok(Some(tag)) => tag,
             Ok(None) => {
                 if let Some(rules) = self.private_moe2_exec_rules
@@ -89,9 +95,9 @@ impl VirtualStateProcessor {
                     )
                 {
                     template.miner_data.extra_data.extend_from_slice(&marker);
-                } else if self.private_tb1_panel_policy.is_some()
+                } else if self.palw_tb1_panel_policy_at(daa).is_some()
                     && let Some(marker) = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::requested_verdict(&template.block.transactions)
-                    && self.tb1_template_parent_state(template.selected_parent_hash)?.qf1_terminal_verdict_pending(&marker, template.block.header.daa_score)
+                    && self.tb1_template_parent_state(template.selected_parent_hash)?.qf1_terminal_verdict_pending(&marker, daa)
                 {
                     template.miner_data.extra_data.extend_from_slice(&marker);
                 }
@@ -101,7 +107,7 @@ impl VirtualStateProcessor {
         };
         let tag = *tag;
         if &tag == mad2_authority::TAG {
-            if let Some(plan_id) = self.private_mad2_plan
+            if let Some(plan_id) = self.palw_mad2_plan_at(daa)
                 && let Some((marker, _, _)) = mad2_authority::assigned_enrollment(
                     &template.block.transactions,
                     plan_id,
@@ -168,7 +174,7 @@ impl VirtualStateProcessor {
         let parent = template.selected_parent_hash;
         let parent_state = || self.tb1_template_parent_state(parent);
         use kaspa_consensus_core::palw_tb1::{mad2_admission, mad2_quorum, mad2_proposal};
-        if self.private_common_admission && tag == mad2_admission::retirement::TAG {
+        if self.palw_common_admission_active_at(template.block.header.daa_score) && tag == mad2_admission::retirement::TAG {
             use crate::model::stores::virtual_state::VirtualStateStoreReader;
             use kaspa_consensus_core::utxo::utxo_view::UtxoView;
             let state = parent_state()?;
@@ -188,7 +194,7 @@ impl VirtualStateProcessor {
             }
             return Ok(());
         }
-        if self.private_common_admission && matches!(tag, mad2_admission::service::TAG | mad2_admission::review::TAG | mad2_admission::control::TAG | mad2_admission::PROPOSAL_TAG | mad2_admission::QUORUM_TAG | mad2_quorum::TAG | mad2_proposal::TAG) {
+        if self.palw_common_admission_active_at(template.block.header.daa_score) && matches!(tag, mad2_admission::service::TAG | mad2_admission::review::TAG | mad2_admission::control::TAG | mad2_admission::PROPOSAL_TAG | mad2_admission::QUORUM_TAG | mad2_quorum::TAG | mad2_proposal::TAG) {
             let state = parent_state()?;
             if let Some((marker, update)) = state.common_admission_update(
                 &template.block.transactions, self.palw_network_domain_v2().as_bytes(), template.block.header.daa_score,
@@ -296,7 +302,7 @@ impl VirtualStateProcessor {
             let Ok(case) = Qf1TerminalCarrier::from_block(&candidate) else { return Ok(()) };
             let reference = source.reference;
             let Some((origin, deadline)) = state.qf1_original_receipt(reference.claim) else { return Ok(()) };
-            if self.private_tb1_panel_policy.is_none() || state.tb1_exec_certificate(reference.close).is_none()
+            if self.palw_tb1_panel_policy_at(candidate.header.daa_score).is_none() || state.tb1_exec_certificate(reference.close).is_none()
                 || origin != case.original_block || candidate.header.daa_score >= deadline
             {
                 return Ok(());
@@ -328,7 +334,7 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::palw_tb1::panel_mismatch::TAG as MISMATCH_TAG;
         use kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG as APPROVAL_TAG;
         if matches!(tag, PUBLIC_END_REQUEST_TAG | REQUEST_TAG | REPLY_TAG | MISMATCH_TAG | APPROVAL_TAG) {
-            if tag != APPROVAL_TAG && self.private_tb1_panel_policy.is_none() { return Ok(()); }
+            if tag != APPROVAL_TAG && self.palw_tb1_panel_policy_at(candidate.header.daa_score).is_none() { return Ok(()); }
             let Ok(reference) = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::from_transactions(
                 candidate.transactions.iter(),
             ) else { return Ok(()) };
@@ -357,10 +363,10 @@ impl VirtualStateProcessor {
             return Ok(());
         }
         if tag == PANEL_CLOSE_TAG {
-            let Some(policy) = self.private_tb1_panel_policy else { return Ok(()) };
+            let Some(policy) = self.palw_tb1_panel_policy_at(candidate.header.daa_score) else { return Ok(()) };
             let history = CloseHistory(self);
             match kaspa_consensus_core::palw_tb1::panel_policy::pinned_panel_template_marker(
-                if self.native_redemption_params_v33.private_retained_exec_roots() { None } else { Some(&history) },
+                if self.palw_retained_exec_roots_active_at(candidate.header.daa_score) { None } else { Some(&history) },
                 policy,
                 rules.chain,
                 parent,
@@ -443,7 +449,7 @@ impl VirtualStateProcessor {
         candidate: &Block,
         parent: Hash64,
     ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
-        let Some(plan) = self.private_tb1_bootstrap_plan else { return Ok(None) };
+        let Some(plan) = self.palw_tb1_bootstrap_plan_at(candidate.header.daa_score) else { return Ok(None) };
         match kaspa_consensus_core::palw_tb1::bootstrap::verify_bootstrap_preparation(
             &CloseHistory(self),
             plan,
@@ -462,7 +468,7 @@ impl VirtualStateProcessor {
         parent: Hash64,
         state: &PalwChainStateV2,
     ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
-        let Some(policy) = self.private_tb1_panel_policy else { return Ok(None) };
+        let Some(policy) = self.palw_tb1_panel_policy_at(candidate.header.daa_score) else { return Ok(None) };
         let Some(rules) = self.private_moe2_exec_rules else { return Ok(None) };
         let history = CloseHistory(self);
         match kaspa_consensus_core::palw_tb1::panel_policy::verify_pinned_panel_close(

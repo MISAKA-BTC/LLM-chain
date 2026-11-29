@@ -10,7 +10,7 @@ use kaspa_consensus_core::{
     palw_tb1::mad2_admission::{retirement, review},
     tx::{Transaction, TransactionOutpoint, TransactionOutput},
 };
-use libcrux_ml_dsa::ml_dsa_65;
+use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{AdmissionEnrollment, AdmissionRoster, AdmissionSignature};
 use serde::Deserialize;
 use std::{error::Error, fs::File, io::Read, path::Path};
@@ -89,7 +89,7 @@ fn packet(api: &dyn ConsensusApi, cfg: &Config, dir: &Path, req: &Request, close
     let authority = api.palw_mad2_admission_authority(req.parent)?.ok_or("missing selected BFT authority")?;
     let daa = api.get_header(req.parent)?.daa_score;
     let chain = cfg.params.net.to_string();
-    let keys = (170..174u8).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect::<Vec<_>>();
+    let keys = (170..174u8).map(|i| ml_dsa_87::generate_key_pair([i; 32])).collect::<Vec<_>>();
     let public = keys.iter().map(|k| k.verification_key.clone()).collect::<Vec<_>>();
     let roster = AdmissionRoster { chain_id: &chain, genesis: req.genesis, epoch: 1, keys: &public, fault_budget: 1 };
     let enrollment = AdmissionEnrollment { accepting_block: authority.block, authorized_marker: authority.marker, max_roster: 64 };

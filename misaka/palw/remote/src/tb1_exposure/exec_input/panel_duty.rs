@@ -58,7 +58,7 @@ impl BranchExecInput<'_> {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         original: Hash64,
         instance: &LocalInstance<'_>,
-        key: &MLDSA65VerificationKey,
+        key: &MLDSA87VerificationKey,
     ) -> io::Result<[u8; 64]> {
         let point = state.last_point().ok_or_else(|| invalid("missing native PANEL parent"))?;
         let check_tip = || {
@@ -106,14 +106,14 @@ impl LocalReplayPolicy {
     }
     /// Private evidence file, in draw order: one ML-DSA-65 public key and
     /// signature per seat. The native receipt authenticates the decoded rows.
-    pub fn read_reply_evidence(self, mut input: impl io::Read) -> io::Result<Vec<(MLDSA65VerificationKey, MLDSA65Signature)>> {
+    pub fn read_reply_evidence(self, mut input: impl io::Read) -> io::Result<Vec<(MLDSA87VerificationKey, MLDSA87Signature)>> {
         let mut rows = Vec::new();
         for _ in 0..self.seats {
             let mut key = [0; PANEL_REPLY_KEY_BYTES];
             let mut signature = [0; PANEL_REPLY_SIGNATURE_BYTES];
             input.read_exact(&mut key)?;
             input.read_exact(&mut signature)?;
-            rows.push((MLDSA65VerificationKey::new(key), MLDSA65Signature::new(signature)));
+            rows.push((MLDSA87VerificationKey::new(key), MLDSA87Signature::new(signature)));
         }
         if input.bytes().next().transpose()?.is_some() {
             return Err(invalid("extra local PANEL reply evidence"));
@@ -232,7 +232,7 @@ impl LocalPanelCut {
         original: Hash64,
         policy: LocalReplayPolicy,
         block: Hash64,
-        replies: &[(&MLDSA65VerificationKey, &MLDSA65Signature)],
+        replies: &[(&MLDSA87VerificationKey, &MLDSA87Signature)],
     ) -> io::Result<()> {
         let tip = native.get_sink();
         let draw = self.recorded_draw(native, close, gate, batch, certificate, rows, q, limits, original, policy)?;
@@ -364,7 +364,7 @@ impl LocalReplayDraw {
         }
         Ok(())
     }
-    fn message(&self, key: &MLDSA65VerificationKey) -> io::Result<[u8; 64]> {
+    fn message(&self, key: &MLDSA87VerificationKey) -> io::Result<[u8; 64]> {
         let actor = actor_id(key);
         if !self.selected.contains(&actor) {
             return Err(invalid("actor not selected for local replay"));
@@ -378,7 +378,7 @@ impl LocalReplayDraw {
         &self,
         native: &dyn ConsensusApi,
         input: &DerivedExecInput<'_>,
-        key: &MLDSA65VerificationKey,
+        key: &MLDSA87VerificationKey,
         paths: &Qf1WorkerPaths<'_>,
         input_json: &std::path::Path,
     ) -> io::Result<std::process::Command> {
@@ -401,7 +401,7 @@ impl LocalReplayDraw {
         &self,
         native: &dyn ConsensusApi,
         input: &DerivedExecInput<'_>,
-        key: &MLDSA65VerificationKey,
+        key: &MLDSA87VerificationKey,
         paths: &Qf1WorkerPaths<'_>,
         deadline: std::time::Instant,
     ) -> io::Result<[u8; 64]> {
@@ -427,7 +427,7 @@ impl LocalReplayDraw {
         native: &dyn ConsensusApi,
         input: &DerivedExecInput<'_>,
         instance: &LocalInstance<'_>,
-        key: &MLDSA65VerificationKey,
+        key: &MLDSA87VerificationKey,
     ) -> io::Result<[u8; 64]> {
         self.live(native)?;
         let (body, owner) = read_published_qf1_original(native, self.receipt)?;
@@ -442,8 +442,8 @@ impl LocalReplayDraw {
         input: &DerivedExecInput<'_>,
         instance: &LocalInstance<'_>,
         body: &LocalOriginalBody,
-        owner: &MLDSA65Signature,
-        key: &MLDSA65VerificationKey,
+        owner: &MLDSA87Signature,
+        key: &MLDSA87VerificationKey,
     ) -> io::Result<[u8; 64]> {
         let msg = self.message(key)?;
         self.live(native)?;
@@ -460,9 +460,9 @@ impl LocalReplayDraw {
         self.live(native)?;
         Ok(msg)
     }
-    pub fn verify_reply(&self, native: &dyn ConsensusApi, key: &MLDSA65VerificationKey, sig: &MLDSA65Signature) -> io::Result<()> {
+    pub fn verify_reply(&self, native: &dyn ConsensusApi, key: &MLDSA87VerificationKey, sig: &MLDSA87Signature) -> io::Result<()> {
         let msg = self.message(key)?;
-        ml_dsa_65::verify(key, &msg, REPLAY_SIGNATURE_DOMAIN, sig).map_err(|_| invalid("invalid local PANEL reply"))?;
+        ml_dsa_87::verify(key, &msg, REPLAY_SIGNATURE_DOMAIN, sig).map_err(|_| invalid("invalid local PANEL reply"))?;
         self.live(native)
     }
 }
@@ -472,7 +472,7 @@ impl LocalReplayDraw {
     pub fn reply_commitment(
         &self,
         native: &dyn ConsensusApi,
-        replies: &[(&MLDSA65VerificationKey, &MLDSA65Signature)],
+        replies: &[(&MLDSA87VerificationKey, &MLDSA87Signature)],
     ) -> io::Result<[u8; 64]> {
         let (daa, tip) = self.branch(native)?;
         if daa >= self.deadline {
@@ -489,19 +489,19 @@ impl LocalReplayDraw {
     pub fn publish_replies(
         &self,
         native: &dyn ConsensusApi,
-        replies: &[(&MLDSA65VerificationKey, &MLDSA65Signature)],
+        replies: &[(&MLDSA87VerificationKey, &MLDSA87Signature)],
     ) -> io::Result<([u8; 64], Vec<u8>)> {
         Ok((self.reply_commitment(native, replies)?, encode_panel_replies(replies)))
     }
 
-    fn replies_marker(&self, replies: &[(&MLDSA65VerificationKey, &MLDSA65Signature)]) -> io::Result<[u8; 64]> {
+    fn replies_marker(&self, replies: &[(&MLDSA87VerificationKey, &MLDSA87Signature)]) -> io::Result<[u8; 64]> {
         panel_reply_commitment(&self.duty, &self.selected, replies)
     }
     pub fn read_replies(
         &self,
         native: &dyn ConsensusApi,
         block: Hash64,
-        replies: &[(&MLDSA65VerificationKey, &MLDSA65Signature)],
+        replies: &[(&MLDSA87VerificationKey, &MLDSA87Signature)],
     ) -> io::Result<()> {
         let (_, tip) = self.branch(native)?;
         let marker = self.replies_marker(replies)?;

@@ -11,7 +11,7 @@ use kaspa_consensus_core::{
         signatures::RELEASE_CONTEXT,
     },
 };
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair};
 use std::io;
 
 impl Tb1ExposureJournal {
@@ -23,7 +23,7 @@ impl Tb1ExposureJournal {
         close: kaspa_consensus_core::Hash64,
         purpose: kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose,
         shares: &[(usize, Tb1Field)],
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         randomness: [u8; 32],
     ) -> io::Result<Vec<u8>> {
         self.observe_branch(native)?;
@@ -41,7 +41,7 @@ impl Tb1ExposureJournal {
         close: kaspa_consensus_core::Hash64,
         round: &kaspa_consensus_core::palw_tb1::publication::SelectedHolderFreeze,
         shares: &[(usize, Tb1Field)],
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         randomness: [u8; 32],
     ) -> io::Result<Vec<u8>> {
         let qualified = round.prepared.qualification();
@@ -63,7 +63,7 @@ impl Tb1ExposureJournal {
         qualified: &Tb1Qualification<'_>,
         shares: &[(usize, Tb1Field)],
         message_limit: usize,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         randomness: [u8; 32],
     ) -> io::Result<Vec<u8>> {
         let context = Tb1ReleaseContext { round_ref: qualified.round_ref(), qual_root: qualified.root(), freeze_id: freeze.freeze_id };
@@ -93,7 +93,7 @@ impl Tb1HolderFreeze {
         let key = qualified.roster().holder_keys.get(signed.row.holder_slot).ok_or_else(|| invalid("TB1 holder outside roster"))?;
         let message =
             qualified.holder_release_message(&signed.row, key, message_limit).map_err(super::Tb1CustodyError::InvalidRelease)?;
-        ml_dsa_65::verify(key, &message, RELEASE_CONTEXT, signed.signature)
+        ml_dsa_87::verify(key, &message, RELEASE_CONTEXT, signed.signature)
             .map_err(|_| invalid("invalid TB1 holder packet signature"))?;
         Ok(record)
     }

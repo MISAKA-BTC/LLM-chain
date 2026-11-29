@@ -83,7 +83,7 @@ impl Tb1Qualification<'_> {
     pub fn holder_release_message(
         &self,
         row: &Tb1HolderRelease<'_>,
-        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey,
+        key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey,
         byte_limit: usize,
     ) -> Result<Vec<u8>, Tb1PolynomialError> {
         if row.context.round_ref != self.round_ref
@@ -270,16 +270,16 @@ mod tests {
             .collect()
     }
 
-    use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair, MLDSA65VerificationKey};
+    use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87VerificationKey};
     use std::sync::LazyLock;
-    static KEYS: LazyLock<Vec<MLDSA65KeyPair>> = LazyLock::new(|| (0..7).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect());
-    static PUBLIC: LazyLock<Vec<MLDSA65VerificationKey>> = LazyLock::new(|| KEYS.iter().map(|k| k.verification_key.clone()).collect());
+    static KEYS: LazyLock<Vec<MLDSA87KeyPair>> = LazyLock::new(|| (0..7).map(|i| ml_dsa_87::generate_key_pair([i; 32])).collect());
+    static PUBLIC: LazyLock<Vec<MLDSA87VerificationKey>> = LazyLock::new(|| KEYS.iter().map(|k| k.verification_key.clone()).collect());
     const CUT: Tb1ReleaseCut<'static> =
         Tb1ReleaseCut { context: EXEC, closed_at: 14, stable_at: 16, release_from: 17, deadline_exclusive: 25, certificate_at: 24 };
     const BYTE_LIMIT: usize = 4096;
 
     fn sign(slot: usize, message: &[u8], context: &[u8]) -> Vec<u8> {
-        ml_dsa_65::sign(&KEYS[slot].signing_key, message, context, [55; 32]).unwrap().as_slice().to_vec()
+        ml_dsa_87::sign(&KEYS[slot].signing_key, message, context, [55; 32]).unwrap().as_slice().to_vec()
     }
 
     fn signed_set<'a>(

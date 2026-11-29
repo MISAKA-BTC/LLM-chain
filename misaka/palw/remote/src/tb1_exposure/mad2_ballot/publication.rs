@@ -5,7 +5,7 @@ use kaspa_consensus_core::{block::Block, palw_tb1::qf1_work_carrier::CertifiedQf
 
 use kaspa_consensus_core::palw_tb1::mad2_proposal::TAG as PROPOSAL;
 use kaspa_consensus_core::palw_tb1::mad2_quorum::{self, LEGACY_TAG as QUORUM};
-const SIGNATURE_BYTES: usize = 3309; // ML-DSA-65
+const SIGNATURE_BYTES: usize = 4627; // ML-DSA-65
 const ROW_BYTES: usize = 4 + SIGNATURE_BYTES;
 
 fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
@@ -42,8 +42,8 @@ impl AdmissionRoster<'_> {
     /// are current. Reusing a seat on the same cut requires the identical vote.
     pub fn sign_model_retirement(
         &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, expected: &mad2_admission::retirement::Ballot,
-        directory: &std::path::Path, slot: u32, key: &MLDSA65KeyPair, randomness: [u8; 32],
-    ) -> io::Result<MLDSA65Signature> {
+        directory: &std::path::Path, slot: u32, key: &MLDSA87KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA87Signature> {
         let epoch = stable_import_epoch(native)?;
         let parent = native.get_sink();
         let (ballot, authority, _) = self.retirement_cut(native, enrollment, expected.case_id, parent)?;
@@ -104,8 +104,8 @@ impl AdmissionRoster<'_> {
     /// journal scope spans branches under the same enrolled authority.
     pub fn sign_service_plan(
         &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, plan: &mad2_admission::service::Plan,
-        directory: &std::path::Path, slot: u32, key: &MLDSA65KeyPair, randomness: [u8; 32],
-    ) -> io::Result<MLDSA65Signature> {
+        directory: &std::path::Path, slot: u32, key: &MLDSA87KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA87Signature> {
         use mad2_admission::service::PERIOD_DAA;
         let epoch = stable_import_epoch(native)?;
         let parent = native.get_sink();
@@ -129,8 +129,8 @@ impl AdmissionRoster<'_> {
     /// enrollment. The on-chain verifier checks the parent and period once more.
     pub fn sign_service_at_cut(&self, authority: kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt,
         parent: Hash64, daa: u64, plan: &mad2_admission::service::Plan, directory: &std::path::Path, slot: u32,
-        key: &MLDSA65KeyPair, randomness: [u8; 32],
-    ) -> io::Result<MLDSA65Signature> {
+        key: &MLDSA87KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA87Signature> {
         use mad2_admission::service::{DOMAIN, PERIOD_DAA};
         if plan.parent != parent || Some(plan.period) != (daa / PERIOD_DAA).checked_add(1)
             || authority.marker != self.commitment(64)? || plan.payees.len() != self.keys.len()
@@ -179,8 +179,8 @@ impl AdmissionRoster<'_> {
     /// Persist the assigned member's model review vote at this selected parent.
     pub fn sign_model_review(
         &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, terms: &mad2_admission::review::Terms,
-        directory: &std::path::Path, slot: u32, key: &MLDSA65KeyPair, randomness: [u8; 32],
-    ) -> io::Result<MLDSA65Signature> {
+        directory: &std::path::Path, slot: u32, key: &MLDSA87KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA87Signature> {
         let epoch = stable_import_epoch(native)?;
         let parent = native.get_sink();
         let authority = native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?
@@ -226,7 +226,7 @@ impl AdmissionRoster<'_> {
         let mut previous = None;
         for row in rows {
             let key = self.keys.get(row.slot as usize).ok_or_else(|| invalid("review slot outside assigned roster"))?;
-            if previous.is_some_and(|slot| slot >= row.slot) || ml_dsa_65::verify(key, &message, terms.action.domain(), row.signature).is_err() {
+            if previous.is_some_and(|slot| slot >= row.slot) || ml_dsa_87::verify(key, &message, terms.action.domain(), row.signature).is_err() {
                 return Err(invalid("invalid review signature or slot order"));
             }
             previous = Some(row.slot);
@@ -317,7 +317,7 @@ pub fn read_exec_registration_vote(
     native: &dyn ConsensusApi,
     parent: Hash64,
     context: &[u8],
-    signature: &MLDSA65Signature,
+    signature: &MLDSA87Signature,
     disclosure: &[u8],
 ) -> io::Result<Option<PublishedAdmissionVote>> {
     use kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration;
@@ -395,7 +395,7 @@ fn read_witnessed_qf1_work_vote(
     let keys = witness
         .keys
         .chunks_exact(PANEL_REPLY_KEY_BYTES)
-        .map(|key| MLDSA65VerificationKey::new(key.try_into().expect("fixed ML-DSA-65 key")))
+        .map(|key| MLDSA87VerificationKey::new(key.try_into().expect("fixed ML-DSA-65 key")))
         .collect::<Vec<_>>();
     let roster = AdmissionRoster { chain_id, genesis, epoch: witness.epoch, keys: &keys, fault_budget: witness.f };
     read_assigned_qf1_work_vote(native, &roster, work, accepted)
@@ -480,7 +480,7 @@ pub fn read_published_qf1_work_vote(
     let signatures = chunks
         .map(|row| {
             let (slot, signature) = row.split_first_chunk().expect("fixed MAD2 row");
-            (u32::from_be_bytes(*slot), MLDSA65Signature::new(signature.try_into().expect("fixed ML-DSA-65 signature")))
+            (u32::from_be_bytes(*slot), MLDSA87Signature::new(signature.try_into().expect("fixed ML-DSA-65 signature")))
         })
         .collect::<Vec<_>>();
     let rows = signatures.iter().map(|(slot, signature)| AdmissionSignature { slot: *slot, signature }).collect::<Vec<_>>();

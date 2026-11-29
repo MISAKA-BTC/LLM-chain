@@ -4,7 +4,6 @@
 use crate::palw_model_market_v1::moe2::settlement::{Moe2ExecSlot, Moe2PreDrawQuote};
 use crate::{Hash64, palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1};
 use libcrux_ml_dsa::{
-    ml_dsa_65::{self, MLDSA65Signature, MLDSA65VerificationKey},
     ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey},
 };
 use sha3::{Digest, Sha3_512};
@@ -42,7 +41,7 @@ pub struct ExecRegistration<'a> {
     pub policy: Hash64,
     pub difficulty: Hash64,
     pub accounting: Hash64,
-    pub owner: &'a [u8; 1952],
+    pub owner: &'a [u8; 2592],
     pub nonce: [u8; 32],
     pub target: [u8; 33],
     pub job_tokens: u32,
@@ -208,10 +207,10 @@ impl<'a> ExecRegistration<'a> {
 
     /// Read exactly one preimage and authenticate it. Neither of the existing
     /// private context domains supplies authority for a mining reservation.
-    pub fn verify(bytes: &'a [u8], signature: &MLDSA65Signature) -> Result<(Self, [u8; 64]), ExecRegistrationError> {
+    pub fn verify(bytes: &'a [u8], signature: &MLDSA87Signature) -> Result<(Self, [u8; 64]), ExecRegistrationError> {
         let key = registration_key(bytes);
         let row = Self::decode(bytes, key)?;
-        ml_dsa_65::verify(&MLDSA65VerificationKey::new(*row.owner), &key, REGISTRATION_DOMAIN, signature)
+        ml_dsa_87::verify(&MLDSA87VerificationKey::new(*row.owner), &key, REGISTRATION_DOMAIN, signature)
             .map_err(|_| ExecRegistrationError::OwnerSignature)?;
         Ok((row, key))
     }
@@ -312,7 +311,7 @@ pub fn input_set_root(
 /// must bound the outer carrier before borrowing these fixed-format records.
 pub struct SignedExecRegistration<'a> {
     pub context: &'a [u8],
-    pub owner_signature: &'a MLDSA65Signature,
+    pub owner_signature: &'a MLDSA87Signature,
     pub slot: u64,
     pub funding_ref: [u8; 64],
     pub quote_consent: Option<&'a MLDSA87Signature>,

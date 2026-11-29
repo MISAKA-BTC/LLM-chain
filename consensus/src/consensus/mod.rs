@@ -1519,10 +1519,14 @@ impl ConsensusApi for Consensus {
 
     fn palw_qf1_missing_original_page(&self, tip: BlockHash, after: Option<BlockHash>)
         -> std::io::Result<(Vec<(BlockHash, BlockHash)>, Option<BlockHash>)> {
-        if tip == self.config.params.genesis.hash || self.config.params.private_tb1_panel_policy().is_none() {
+        if tip == self.config.params.genesis.hash {
             return Ok((Vec::new(), None));
         }
         self.read_holder_state(tip, |state, _| {
+            let daa = state.last_point().map(|p| p.daa_score).unwrap_or(0);
+            if self.config.params.palw_tb1_panel_policy_at(daa).is_none() {
+                return Ok((Vec::new(), None));
+            }
             let (page, next) = state.qf1_live_original_page(after)?;
             let mut missing = Vec::new();
             for (claim, block) in page {
@@ -1538,10 +1542,10 @@ impl ConsensusApi for Consensus {
     fn palw_qf1_import_original(&self, tip: BlockHash, claim: BlockHash, block: Block) -> std::io::Result<()> {
         use kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial;
         use std::io::{Error, ErrorKind};
-        if self.config.params.private_tb1_panel_policy().is_none() { return Err(ErrorKind::Unsupported.into()); }
         self.read_holder_state(tip, |state, _| {
             let (expected, deadline) = state.qf1_original_receipt(claim).ok_or(ErrorKind::InvalidData)?;
             let daa = state.last_point().ok_or(ErrorKind::InvalidData)?.daa_score;
+            if self.config.params.palw_tb1_panel_policy_at(daa).is_none() { return Err(ErrorKind::Unsupported.into()); }
             if daa >= deadline { return Err(ErrorKind::WouldBlock.into()); }
             if self.storage.headers_store.get_header(expected).map_err(Error::other)?.hash != block.hash() {
                 return Err(ErrorKind::InvalidData.into());
@@ -1595,13 +1599,14 @@ impl ConsensusApi for Consensus {
         &self, parent: BlockHash,
     ) -> Result<Option<kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt>, String> {
         let params = &self.config.params;
-        if params.private_mad2_plan().is_none() { return Ok(None); }
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
             return Err("MAD2 authority requires ConsensusV2".into());
         };
         let (tip, state) = self.virtual_processor.palw_v2_reader_state(&bundle.state)
             .map_err(|e| e.to_string())?.ok_or("MAD2 selected state unavailable")?;
         if tip != parent { return Err("MAD2 selected parent changed".into()); }
+        let daa = state.last_point().map(|p| p.daa_score).unwrap_or(0);
+        if params.palw_mad2_plan_at(daa).is_none() { return Ok(None); }
         state.mad2_admission_authority().map(Some).ok_or_else(|| "MAD2 assigned authority not enrolled".into())
     }
 
@@ -1610,7 +1615,7 @@ impl ConsensusApi for Consensus {
     ) -> std::io::Result<()> {
         use kaspa_consensus_core::palw_model_market_v1::moe2::{Moe2WorkerPlan, award_reference::Moe2AwardSource};
         use std::io::{Error, ErrorKind};
-        if !self.config.params.private_fow1_public_final() { return Err(ErrorKind::Unsupported.into()); }
+        if !self.config.params.palw_fow1_public_final_active_at(daa) { return Err(ErrorKind::Unsupported.into()); }
         self.read_holder_state(parent, |state, _| {
             let original = state.moe3_template_original(job, daa).map_err(Error::other)?;
             let block = self.get_block(original).map_err(Error::other)?;
@@ -1637,7 +1642,8 @@ impl ConsensusApi for Consensus {
             return Err(Error::new(ErrorKind::InvalidInput, "MAD2 opening outside assigned network"));
         }
         self.read_holder_state(parent, |state, _| {
-            if params.private_common_admission() {
+            let daa = state.last_point().map(|p| p.daa_score).unwrap_or(0);
+            if params.palw_common_admission_active_at(daa) {
                 let daa = state.last_point().ok_or_else(|| Error::other("missing selected point"))?.daa_score;
                 let Some(proposal) = state.common_admission_pending(anchor, daa) else { return Ok(None) };
                 let authority = state.mad2_admission_authority().ok_or_else(|| Error::other("missing admission authority"))?;
@@ -1652,9 +1658,11 @@ impl ConsensusApi for Consensus {
     fn palw_bmr1_review_collateral(
         &self, parent: BlockHash, case_id: BlockHash,
     ) -> std::io::Result<Option<kaspa_consensus_core::palw_bmr1::ReviewCollateral>> {
-        if !self.config.params.private_common_admission() { return Err(std::io::ErrorKind::Unsupported.into()); }
         self.read_holder_state(parent, |state, _| {
             let point = state.last_point().ok_or_else(|| std::io::Error::other("missing BMR1 selected point"))?;
+            if !self.config.params.palw_common_admission_active_at(point.daa_score) {
+                return Err(std::io::ErrorKind::Unsupported.into());
+            }
             let Some(review) = state.bmr1_review_collateral(case_id, point.daa_score).map_err(std::io::Error::other)? else {
                 return Ok(None);
             };
@@ -1674,8 +1682,13 @@ impl ConsensusApi for Consensus {
     fn palw_common_admission_decision(
         &self, parent: BlockHash, accepted: BlockHash,
     ) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::mad2_admission::AdmissionDecision>> {
-        if !self.config.params.private_common_admission() { return Err(std::io::ErrorKind::Unsupported.into()); }
-        self.read_holder_state(parent, |state, _| Ok(state.common_admission_decision(accepted)))
+        self.read_holder_state(parent, |state, _| {
+            let daa = state.last_point().map(|p| p.daa_score).unwrap_or(0);
+            if !self.config.params.palw_common_admission_active_at(daa) {
+                return Err(std::io::ErrorKind::Unsupported.into());
+            }
+            Ok(state.common_admission_decision(accepted))
+        })
     }
 
     fn palw_mad2_latest_additional_ballot(

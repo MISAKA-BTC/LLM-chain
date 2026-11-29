@@ -1,6 +1,6 @@
 use super::*;
 use crate::palw_tb1::mad2_authority::roster_marker;
-use libcrux_ml_dsa::ml_dsa_65;
+use libcrux_ml_dsa::ml_dsa_87;
 
 fn transaction(payload: Vec<u8>) -> Transaction {
     Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
@@ -9,7 +9,7 @@ fn transaction(payload: Vec<u8>) -> Transaction {
 #[test]
 fn assigned_votes_bind_optional_measurement_independently_of_case_id() {
     let network = [42; 64];
-    let keys = (1..=4).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect::<Vec<_>>();
+    let keys = (1..=4).map(|i| ml_dsa_87::generate_key_pair([i; 32])).collect::<Vec<_>>();
     let id = Hash64::from_u64_word;
     let authority = AdmissionAuthorityReceipt {
         block: id(1),
@@ -48,7 +48,7 @@ fn assigned_votes_bind_optional_measurement_independently_of_case_id() {
             wire.extend_from_slice(anchor.as_byte_slice());
             wire.push(yes.into());
             for (i, key) in keys[..3].iter().enumerate() {
-                let sig = ml_dsa_65::sign(&key.signing_key, &message, SIGN_DOMAIN, [88; 32]).unwrap();
+                let sig = ml_dsa_87::sign(&key.signing_key, &message, SIGN_DOMAIN, [88; 32]).unwrap();
                 wire.extend_from_slice(&(i as u32).to_be_bytes());
                 wire.extend_from_slice(sig.as_slice());
                 if i == 1 {

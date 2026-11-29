@@ -3,7 +3,7 @@
 //! that assignment to the running chain and the first accepting block.
 use super::bootstrap::Tb1BootstrapPlan;
 use crate::{Hash64, block::Block, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
-use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 use sha3::{Digest, Sha3_512};
 use std::collections::BTreeSet;
 
@@ -19,7 +19,7 @@ pub fn assignment_terms(
     version: u64,
     epoch: u64,
     f: u32,
-    keys: &[MLDSA65VerificationKey],
+    keys: &[MLDSA87VerificationKey],
 ) -> Result<Vec<u8>, &'static str> {
     if f == 0 || (f as usize).checked_mul(3).and_then(|v| v.checked_add(1)) != Some(keys.len()) {
         return Err("invalid MAD2 roster");

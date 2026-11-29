@@ -2957,4 +2957,20 @@ IBM試験ノードは本文の途中まで保存して再開可能だが、そ�
 - **IBM 本番 (`misaka-t12-node0`) 復帰と旧 DB 保全**: 旧 IBM 台帳 `/root/.t12r-b0/misaka-testnet-12/datadir` (6.7 GiB) を `datadir.before-checkpoint-probe-20261129` として削除せず保全し、`palw-panel/` の署名履歴を維持したまま独立同期済み DB を配置。ADR-0025 の `--clear-quarantine` を 1 回のみ適用して解除後、次回起動用 drop-in から除去。`2026-11-29 12:30 JST` に全 4 台 (`Seat 5` / `Seat 7` / `Host 95` / `IBM node0`) が **DAA `22,449`、`isSynced=True`、`sink: e0f39940...`** で完全同期することを確認。
 - **`misakascan.com` 復旧**: `169.58.232.113` の `misakascan-relay95-g14-tunnel` を Host 95 同期済みポート (`35352`/`35354`) へ接続し、`kaspa-t11-db-filler` のカーソルを `vars` バックアップ (`/root/kaspa_t12_vars_backup_20261129.txt`) のうえ共通祖先 (DAA `19,245`) から再開、`nginx` の `/kaspa-hub`・`/kaspa-seed` も同期済みノードへ切替。公開 `/api/v1/health` が最新 DAA まで追従することを確認。
 - **DAA+200 fence (`22,649`) 設定と現行コード 4 台配備**: 4 台同期確認時点の DAA `22,449 + 200 = 22,649` に `PALW_T12_MODEL_PANEL_ONE_RETENTION_FENCE_DAA_V1` を設定し、`codex/public-one-honest-vertical` (`68146e94a` + fence 設定) を `rustc 1.97.1` で release ビルド (`kaspad-current-fence22649`, sha256 `bcfd3d577708c304974dded14326a5d92fc75e2a5acd4512813c18336a1ae7cb`, `--help` ALWAYS-ON DUTY 確認済み)。全 4 台へローリング配備し、全台 **DAA `22,463`、`isSynced=True`、`sink: 69d4e95f...`、`palw_model_panel_one_retention_v1 = 22649`**、params fingerprint `241937dfd6e2f5011acca0f1000f26b4444ccfc59ba1541598b12f63f84db0dc`、schedule ID `642f26da08a82b5d24f37ee3471e7c592ed5a785fb84be5c0ae9793be23eda0a` を確認。
-- **トークン名・ティッカー表記更新**: ユーザー向けドキュメント (`README.md`, `docs/README.md`, `docs/architecture/*`, `docs/operations/mining/testnet12-join-mining.md`) のトークン名を **LLMarket coin**、ティッカーを **LMC**（旧 Misaka / MSK / BILI、アドレスプレフィックスや CLI 名は維持）へ更新。
+- **トークン名・ティッカー表記更新**: ユーザー向けドキュメント (`README.md`, `docs/README.md`, `docs/architecture/*`, `docs/operations/mining/testnet12-join-mining.md`) のトークン名を **LLMarket coin**、ティッカーを **LMC**（アドレスプレフィックスや CLI 名は維持）へ更新。
+
+### 2026-11-29 全 RFC-0001〜0020 接続（ML-DSA-87 統一・QF1 解除・4 台 BFT 委員会・RPC 診断 5 ビュー）4 台配備完了
+
+- **ユーザー承認済み有効化項目**:
+  - `palw_common_admission_v1` (**DAA `22,760`**): Step 1〜3（RFC-0007 BFT モデル受入、RFC-0004 FOW1 単席公開最終化、RFC-0016 MOE3 50/20/20/5/5・AMM、RFC-0017 BMR1 担保回収・停止・burn）。既存稼働中モデルとの互換性を維持。
+  - `palw_full_protocol_v1` (**DAA `22,850`**): RFC-0005 **QF1 `REVIEW_HOLD` 解除**（ユーザー明示承認済み）、RFC-0006 TB1 / RFC-0007 MAD2 4 台 BFT 初期委員会（IBM `node0` / Seat 5 / Seat 7 / Host 95、`f=1`, `3f+1=4`）。
+  - **ML-DSA-87 統一**: `palw_tb1`・`misaka/palw/remote`・`misaka/palw/tb1-channel`・`kaspad/src/palw_tb1_holder*` および 4 台の委員会鍵（各ホスト `/root/t12-committee/`、`chmod 600`）すべてを **ML-DSA-87 (NIST Category 5)** へ統一。
+    - `TB1 Bootstrap / MAD2 Plan ID`: `d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f`
+    - `TB1 Panel=1 Policy ID`: `45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759`
+  - **RFC-0018 / RFC-0019 RPC 診断ビュー**: `getPalwFenceSchedule` (op 227) に `moe3-market`, `bmr1-retirement`, `mad2-admission`, `tb1-committee`, `pruned-storage` の 5 ビューを追加。
+- **ビルド・配備・4 台検証**:
+  - バイナリ: `kaspad-full-rfc20` (`rustc 1.97.1`, sha256 `a710f74f1dac805858a7a9c74ec0014b9be7e9e0064500bca2ff8b30f24add9b`, `--help` ALWAYS-ON DUTY 確認済み)。
+  - 全 4 台（Seat 5 → IBM `node0` → Host 95 → Seat 7）へ無停止ローリング配備完了。全台 **DAA `22,607`、`isSynced=True`、`sink: 8c029b892f527970...`、`pruning: a73f7aff34090d23...`** で完全一致。
+  - Params fingerprint: `4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e`
+  - Schedule ID: `150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d` (`750, ..., 18640, 22649, 22760, 22850`)
+  - `misakascan.com` 公開 `/api/v1/health` 正常追従確認済み。

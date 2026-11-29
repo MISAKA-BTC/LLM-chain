@@ -9057,6 +9057,41 @@ impl VirtualStateProcessor {
         self.palw_model_lines.is_some_and(|fence| fence.is_active(daa_score))
     }
 
+    /// Step 1–3 prospective fence (`palw_common_admission_v1`) or private MAD2 common-admission profile.
+    pub(in crate::pipeline::virtual_processor) fn palw_common_admission_active_at(&self, daa_score: u64) -> bool {
+        self.private_common_admission || self.palw_common_admission_v1.is_some_and(|fence| fence.is_active(daa_score))
+    }
+
+    /// Step 2 FOW1 public-final fence (follows `palw_common_admission_v1` or private FOW1 profile).
+    pub(in crate::pipeline::virtual_processor) fn palw_fow1_public_final_active_at(&self, daa_score: u64) -> bool {
+        self.native_redemption_params_v33.palw_fow1_public_final_active_at(daa_score)
+    }
+
+    /// Full RFC-0005..0020 public activation helpers (QF1 REVIEW_HOLD lifted, TB1/MAD2 4-node committee).
+    pub(in crate::pipeline::virtual_processor) fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<kaspa_consensus_core::Hash64> {
+        self.private_tb1_bootstrap_plan.or_else(|| self.native_redemption_params_v33.palw_tb1_bootstrap_plan_at(daa_score))
+    }
+
+    pub(in crate::pipeline::virtual_processor) fn palw_mad2_plan_at(&self, daa_score: u64) -> Option<kaspa_consensus_core::Hash64> {
+        self.private_mad2_plan.or_else(|| self.native_redemption_params_v33.palw_mad2_plan_at(daa_score))
+    }
+
+    pub(in crate::pipeline::virtual_processor) fn palw_tb1_panel_policy_at(&self, daa_score: u64) -> Option<kaspa_consensus_core::Hash64> {
+        self.private_tb1_panel_policy.or_else(|| self.native_redemption_params_v33.palw_tb1_panel_policy_at(daa_score))
+    }
+
+    pub(in crate::pipeline::virtual_processor) fn palw_qf1_public_material_active_at(&self, daa_score: u64) -> bool {
+        self.private_public_material || self.palw_full_protocol_v1.is_some_and(|f| f.is_active(daa_score))
+    }
+
+    pub(in crate::pipeline::virtual_processor) fn palw_qf1_filing_source_active_at(&self, daa_score: u64) -> bool {
+        self.private_filing_source || self.palw_full_protocol_v1.is_some_and(|f| f.is_active(daa_score))
+    }
+
+    pub(in crate::pipeline::virtual_processor) fn palw_retained_exec_roots_active_at(&self, daa_score: u64) -> bool {
+        self.native_redemption_params_v33.palw_retained_exec_roots_active_at(daa_score)
+    }
+
     pub(in crate::pipeline::virtual_processor) fn palw_model_immutable_v1_at(&self, daa_score: u64) -> bool {
         self.palw_model_immutable_v1.is_some_and(|f| f.is_active(daa_score))
     }

@@ -195,7 +195,7 @@ fn decode_work<'a>(
     let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
     let (space, binding, wire) = model.open_program(record, disclosure).map_err(Decode)?;
     if matches!(registration.profile, super::exec_registration::ExecRegistrationProfile::PrivatePaidQf1 { .. }) {
-        let owner = libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey::new(*registration.owner);
+        let owner = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*registration.owner);
         let actor = super::panel_reply_carrier::actor_id(&owner);
         if parent.qf1_panel_draw(source.reference.claim).is_none_or(|draw| draw.selected.contains(&actor)) {
             return Err(Decode("private paid QF1 requires a replay seat distinct from the EXEC owner"));

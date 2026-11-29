@@ -220,7 +220,7 @@ fn validate_bootstrap(salt: &PalwDrillSaltV1, plan: &Tb1BootstrapPlan, policy: &
     }
     let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     plan.rounds(domain.as_bytes()).map_err(|e| e.to_string())?;
-    use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey as PublicKey;
+    use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey as PublicKey;
     let provider = actor_id(&PublicKey::new(policy.material_provider));
     let candidates = &policy.candidates;
     if !(1..=16).contains(&policy.max_originals)
@@ -245,7 +245,7 @@ fn validate_bootstrap(salt: &PalwDrillSaltV1, plan: &Tb1BootstrapPlan, policy: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libcrux_ml_dsa::ml_dsa_65::generate_key_pair;
+    use libcrux_ml_dsa::ml_dsa_87::generate_key_pair;
 
     #[test]
     fn peers_pin_both_files_and_first_enrollment_is_exclusive() {

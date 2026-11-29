@@ -11,7 +11,7 @@ impl LocalOriginal<'_, '_> {
     /// Prepare the Original carrier only after its authenticated End openings
     /// are durable in the material responder's directory.
     pub fn retained_publication(
-        &self, native: &dyn ConsensusApi, signature: &MLDSA65Signature, directory: &std::path::Path,
+        &self, native: &dyn ConsensusApi, signature: &MLDSA87Signature, directory: &std::path::Path,
     ) -> io::Result<Vec<u8>> {
         let body = self.body();
         let wire = self.end_disclosure()?;
@@ -72,7 +72,7 @@ impl BranchExecInput<'_> {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         original: Hash64,
         max_blocks: usize,
-        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+        key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair,
         entropy: [u8; 32],
     ) -> io::Result<(Vec<u8>, [u8; 64])> {
         use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation};
@@ -99,8 +99,39 @@ impl BranchExecInput<'_> {
     /// verifier starts. The original filing deadline still applies.
     pub fn public_end_refutation_from_requests(
         &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        original: Hash64, mut remaining: usize,
+        original: Hash64, max_blocks: usize,
     ) -> io::Result<[Vec<u8>; 2]> {
+        self.check_shared_end(native, state, original, max_blocks)?
+            .ok_or_else(|| invalid("opening establishes no public refutation"))
+    }
+
+    pub(super) fn audit_public_end(
+        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        follow_up: PublicEndFollowUp, max_blocks: usize,
+    ) -> io::Result<PublicOriginalAudit> {
+        use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord::{LastChunk, End};
+        let original = follow_up.original;
+        let mut complete = true;
+        for record in [LastChunk, End] {
+            if state.qf1_public_answer_request(original, record).is_some() { continue; }
+            complete = false;
+            match super::material_request::public_end_material_request(native, self.parent, original, record) {
+                Ok(Some(request)) => return Ok(PublicOriginalAudit::RequestEndMaterial { request, follow_up }),
+                Ok(None) => {}
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => return Ok(PublicOriginalAudit::MismatchNeedsOpenings),
+                Err(error) => return Err(error),
+            }
+        }
+        if complete && let Some(filing) = self.check_shared_end(native, state, original, max_blocks)? {
+            return Ok(PublicOriginalAudit::End { filing });
+        }
+        Ok(PublicOriginalAudit::MismatchNeedsOpenings)
+    }
+
+    fn check_shared_end(
+        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64, mut remaining: usize,
+    ) -> io::Result<Option<[Vec<u8>; 2]>> {
         use kaspa_consensus_core::palw_tb1::{panel_material::PublicEndRecord::{End, LastChunk}, qf1_terminal_carrier::Qf1TerminalRelation};
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let (_, deadline) = state.qf1_original_receipt(original).ok_or_else(|| invalid("missing native QF1 Original"))?;
@@ -131,7 +162,7 @@ impl BranchExecInput<'_> {
             }
         }
         if crate::tb1_exposure::stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
-        self.public_terminal_refutation(native, state, original, Qf1TerminalRelation::End, &disclosure)
+        self.check_public_terminal_relation(native, state, original, Qf1TerminalRelation::End, &disclosure)
     }
 
     fn end_openings_from_history(
@@ -186,7 +217,7 @@ impl<'t> DerivedExecInput<'t> {
     /// Retain an authenticated disclosure even when it establishes a challenge.
     /// The Original ID includes the EXEC context and all four signed roots.
     pub fn retain_qf1_end_disclosure(
-        &self, native: &dyn ConsensusApi, body: &LocalOriginalBody, owner: &MLDSA65Signature,
+        &self, native: &dyn ConsensusApi, body: &LocalOriginalBody, owner: &MLDSA87Signature,
         wire: &[u8], directory: &std::path::Path,
     ) -> io::Result<(Hash64, TerminalOutcome)> {
         let checked = self.verify_qf1_end_disclosure(native, body, owner, wire)?;
@@ -199,7 +230,7 @@ impl<'t> DerivedExecInput<'t> {
         &self,
         native: &dyn ConsensusApi,
         body: &LocalOriginalBody,
-        owner: &MLDSA65Signature,
+        owner: &MLDSA87Signature,
         wire: &[u8],
     ) -> io::Result<(Hash64, TerminalOutcome)> {
         let original = self.verify_qf1_body(native, body, owner)?;
@@ -211,7 +242,7 @@ impl<'t> DerivedExecInput<'t> {
         native: &dyn ConsensusApi,
         receipt: Hash64,
         body: &LocalOriginalBody,
-        owner: &MLDSA65Signature,
+        owner: &MLDSA87Signature,
         wire: &[u8],
     ) -> io::Result<LocalTerminalCase<'_, 't>> {
         self.check_live(native)?;
@@ -226,7 +257,7 @@ impl<'t> DerivedExecInput<'t> {
         native: &dyn ConsensusApi,
         receipt: Hash64,
         body: &LocalOriginalBody,
-        owner: &MLDSA65Signature,
+        owner: &MLDSA87Signature,
         wire: &[u8],
     ) -> io::Result<LocalTerminalCase<'_, 't>> {
         let original = self.read_recorded_qf1_original(native, receipt, body, owner)?;

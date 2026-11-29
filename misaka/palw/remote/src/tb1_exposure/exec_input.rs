@@ -20,8 +20,8 @@ use kaspa_consensus_core::{
     },
 };
 #[cfg(feature = "private-tb1-tir")]
-use libcrux_ml_dsa::ml_dsa_65;
-use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_256, Sha3_512};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -111,7 +111,6 @@ mod history_budget_tests {
 pub mod moe2;
 use kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote;
 pub use kaspa_consensus_core::palw_tb1::qualification::QualifiedExecPanel;
-use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 
 pub use kaspa_consensus_core::palw_tb1::exec_registration::REGISTRATION_DOMAIN;
 
@@ -154,7 +153,7 @@ impl ExecInputTerms<'_> {
         &self,
         preparation: Hash64,
         rounds: &QualifiedExecPanel,
-        owner: &MLDSA65VerificationKey,
+        owner: &MLDSA87VerificationKey,
         max_tokens: usize,
     ) -> io::Result<Vec<u8>> {
         let n = u32::try_from(self.job_tokens.len()).map_err(|_| invalid("TB1 job too long"))?;
@@ -257,7 +256,7 @@ impl ExecInputTerms<'_> {
         &self,
         preparation: Hash64,
         rounds: &QualifiedExecPanel,
-        owner: &MLDSA65VerificationKey,
+        owner: &MLDSA87VerificationKey,
         max_tokens: usize,
     ) -> io::Result<[u8; 64]> {
         Ok(reg_key(&self.registration_preimage(preparation, rounds, owner, max_tokens)?))
@@ -267,8 +266,8 @@ impl ExecInputTerms<'_> {
 /// Slot and funding reference belong to the allocation envelope, outside C.
 pub struct SignedExecInput<'a> {
     pub terms: &'a ExecInputTerms<'a>,
-    pub owner: &'a MLDSA65VerificationKey,
-    pub signature: &'a MLDSA65Signature,
+    pub owner: &'a MLDSA87VerificationKey,
+    pub signature: &'a MLDSA87Signature,
     pub slot: u64,
     pub funding_ref: [u8; 64],
     pub quote_consent: Option<&'a MLDSA87Signature>,
@@ -278,8 +277,8 @@ struct RegisteredInput<'a> {
     context: Vec<u8>,
     terms: &'a ExecInputTerms<'a>,
     #[cfg(feature = "private-tb1-tir")]
-    owner: &'a MLDSA65VerificationKey,
-    signature: &'a MLDSA65Signature,
+    owner: &'a MLDSA87VerificationKey,
+    signature: &'a MLDSA87Signature,
     quote_consent: Option<&'a MLDSA87Signature>,
     funding_ref: [u8; 64],
 }
@@ -584,7 +583,7 @@ pub struct DerivedExecInput<'a> {
     #[cfg(feature = "private-tb1-tir")]
     context_digest: Hash64,
     #[cfg(feature = "private-tb1-tir")]
-    owner: &'a MLDSA65VerificationKey,
+    owner: &'a MLDSA87VerificationKey,
     #[cfg(feature = "private-tb1-tir")]
     slot: u64,
     tokens: Vec<u32>,
@@ -1051,7 +1050,7 @@ mod worker;
 pub use worker::{Qf1WorkerOriginal, Qf1WorkerPaths};
 #[cfg(feature = "private-tb1-tir")]
 pub use original::{
-    BranchQf1Execution, LOCAL_ORIGINAL_DOMAIN, LocalOriginal, LocalOriginalBody, PanelApprovedQf1Execution, PublicOriginalAudit, Qf1AwardPreparationError,
+    BranchQf1Execution, LOCAL_ORIGINAL_DOMAIN, LocalOriginal, LocalOriginalBody, PanelApprovedQf1Execution, PublicEndFollowUp, PublicOriginalAudit, Qf1AwardPreparationError,
 };
 
 #[cfg(feature = "private-tb1-tir")]

@@ -109,7 +109,7 @@ pub fn verify_selected(
     txs: &[Transaction],
     mut unspent_amount: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> Option<(Ballot, [u8; 64])> {
-    if !params.private_common_admission() {
+    if !params.palw_common_admission_active_at(daa) {
         return None;
     }
     let mut bytes = super::carrier(txs, TAG)?;

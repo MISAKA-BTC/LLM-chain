@@ -62,7 +62,9 @@ impl Moe2ExecCloseRules {
     pub fn from_params(config: &Params) -> Option<Self> {
         Some(Self {
             chain: palw_network_domain_v2_for(config.net.to_string().as_bytes(), Some(config.genesis.hash)).as_bytes(),
-            private_from: config.private_moe2_registration_from()?,
+            private_from: config
+                .private_moe2_registration_from()
+                .or_else(|| config.palw_full_protocol_v1_fence().map(|f| f.daa_score()))?,
             max_block_mass: config.max_block_mass,
         })
     }
@@ -284,7 +286,7 @@ pub fn verify_exec_close_with_rules(
                 let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else {
                     return Err(invalid("private paid execution requires the native Court"));
                 };
-                if !config.private_paid_qf1() || row.max_leaves > bundle.court.max_step_leaf_count()
+                if !config.palw_paid_qf1_active_at(point.daa_score) || row.max_leaves > bundle.court.max_step_leaf_count()
                     || row.class_id.to_string() != private_paid::CLASS || row.model_root.to_string() != private_paid::INVENTORY
                     || descriptor.to_string() != private_paid::DESCRIPTOR || row.tokenizer.to_string() != private_paid::TOKENIZER
                     || row.target != private_paid::TARGET || quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms

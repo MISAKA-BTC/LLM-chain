@@ -10,7 +10,7 @@ pub struct LocalSubmission<'a, 't> {
     pub input: &'a DerivedExecInput<'t>,
     pub block: Hash64,
     pub body: &'a LocalOriginalBody,
-    pub signature: &'a MLDSA65Signature,
+    pub signature: &'a MLDSA87Signature,
     pub material_reservation: Hash64,
 }
 
@@ -21,7 +21,7 @@ pub struct RecordedLocalSubmission<'a> {
     pub slot: u64,
     pub block: Hash64,
     pub body: &'a LocalOriginalBody,
-    pub signature: &'a MLDSA65Signature,
+    pub signature: &'a MLDSA87Signature,
     pub material_reservation: Hash64,
 }
 
@@ -32,7 +32,7 @@ pub struct PublishedLocalSubmission {
     pub material_reservation: Hash64,
 }
 
-type SuppliedOriginal<'a> = (&'a LocalOriginalBody, &'a MLDSA65Signature);
+type SuppliedOriginal<'a> = (&'a LocalOriginalBody, &'a MLDSA87Signature);
 
 pub struct LocalPanelInputs<'a> {
     /// Policy ID of this private draw and its duties. Eligibility is resolved

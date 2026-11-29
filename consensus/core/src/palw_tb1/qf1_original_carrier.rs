@@ -17,12 +17,12 @@ use crate::{
     palw_state_v2::PalwChainStateV2,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65Signature, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub(super) const TAG: &[u8; 8] = b"TB1ORG01";
 pub const QF1_ORIGINAL_BODY_BYTES: usize = 4 * (8 + 64) + 32;
-const SIGNATURE_BYTES: usize = 3309;
+const SIGNATURE_BYTES: usize = 4627;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Qf1OriginalCarrierError {
@@ -108,6 +108,12 @@ impl Qf1OriginalAdmission {
     /// Bind the selected ruleset at admission. A replay of this receipt uses its original generation.
     pub fn with_acceptance_rules(mut self, params: &crate::config::params::Params) -> Self {
         self.public_final = self.panel_intake.is_some() && params.private_fow1_public_final();
+        self
+    }
+
+    /// Bind the selected ruleset at admission for a specific DAA score, honoring prospective public fences.
+    pub fn with_acceptance_rules_at(mut self, params: &crate::config::params::Params, daa_score: u64) -> Self {
+        self.public_final = self.panel_intake.is_some() && params.palw_fow1_public_final_active_at(daa_score);
         self
     }
 
@@ -297,9 +303,9 @@ fn verify_original<'a>(
     {
         return Err("QF1 Original differs from its commitment or window");
     }
-    let key = MLDSA65VerificationKey::new(*registration.owner);
-    let signature = MLDSA65Signature::new(*original.signature);
-    ml_dsa_65::verify(&key, reference.claim.as_byte_slice(), b"MISAKA/private/QF1/local-original-signature/v1", &signature)
+    let key = MLDSA87VerificationKey::new(*registration.owner);
+    let signature = MLDSA87Signature::new(*original.signature);
+    ml_dsa_87::verify(&key, reference.claim.as_byte_slice(), b"MISAKA/private/QF1/local-original-signature/v1", &signature)
         .map_err(|_| "invalid native QF1 Original owner signature")?;
     Ok(original)
 }

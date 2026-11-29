@@ -7,7 +7,7 @@ use kaspa_core::{
     warn,
 };
 use kaspa_utils::triggers::SingleTrigger;
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair};
 use misaka_palw_remote::tb1_exposure::worker::{BootstrapReleaseDuty, ReleaseOutbox, panel_close_due};
 use std::{
     fs::OpenOptions,
@@ -30,7 +30,7 @@ pub(super) struct Holder {
     exchange: Option<VssExchange>,
     last_exchange_warning: Option<Instant>,
     duties: [BootstrapReleaseDuty; 2],
-    key: MLDSA65KeyPair,
+    key: MLDSA87KeyPair,
     storage: [u8; 32],
     plan: Tb1BootstrapPlan,
     outbox: ReleaseOutbox,
@@ -70,7 +70,7 @@ pub fn enroll_private_tb1_holder(params: &Params, root: &Path) -> io::Result<()>
     if params.private_tb1_bootstrap_plan() != Some(plan.id()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder plan differs from node genesis"));
     }
-    let key = ml_dsa_65::generate_key_pair(read_key(&root.join("signing.seed"))?);
+    let key = ml_dsa_87::generate_key_pair(read_key(&root.join("signing.seed"))?);
     let storage = read_key(&root.join("storage.key"))?;
     ReleaseOutbox::open(&root.join("outbox"))?;
     let slot = plan
@@ -147,7 +147,7 @@ impl Holder {
 
     fn open_bootstrap(params: &Params, root: &Path, fees: Option<ReadyFees>) -> io::Result<Self> {
         let plan: Tb1BootstrapPlan = read_configuration(&root.join("plan.borsh"))?;
-        let key = ml_dsa_65::generate_key_pair(read_key(&root.join("signing.seed"))?);
+        let key = ml_dsa_87::generate_key_pair(read_key(&root.join("signing.seed"))?);
         let storage = read_key(&root.join("storage.key"))?;
         let duties = BootstrapReleaseDuty::resume(params, &plan, &root.join("custody"), &key)?;
         let outbox = ReleaseOutbox::open(&root.join("outbox"))?;
@@ -488,7 +488,7 @@ mod tests {
         let mut params = kaspa_consensus_core::config::params::palw_t12_drill_params_v1(&salt);
         params.palw_model_market = Some(ForkActivation::new(1));
         (PALW_T12_G14_MODEL_TIER_ENTRY.set)(&mut params, Some(ForkActivation::new(1)));
-        let keys = [1, 2, 3, 4].map(|i| ml_dsa_65::generate_key_pair([i; 32]));
+        let keys = [1, 2, 3, 4].map(|i| ml_dsa_87::generate_key_pair([i; 32]));
         let mut plan = Tb1BootstrapPlan {
             isolation: Hash64::from_u64_word(64),
             holder_keys: keys.each_ref().map(|k| k.verification_key.as_slice().try_into().unwrap()),

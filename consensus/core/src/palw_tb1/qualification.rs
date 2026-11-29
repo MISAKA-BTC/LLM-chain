@@ -14,7 +14,7 @@ use crate::{
     block::Block,
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
 };
-use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
@@ -67,7 +67,7 @@ pub struct Tb1PublishedReadyWindow<'a> {
 #[derive(Clone, Copy)]
 pub struct Tb1Roster<'a> {
     pub coordinates: &'a [Tb1Field],
-    pub holder_keys: &'a [MLDSA65VerificationKey],
+    pub holder_keys: &'a [MLDSA87VerificationKey],
     pub f: usize,
 }
 
@@ -312,7 +312,7 @@ struct RetainedRound {
     round: Tb1MiningRound,
     root: [u8; 64],
     coordinates: Vec<[u8; 66]>,
-    holder_keys: Vec<[u8; 1952]>,
+    holder_keys: Vec<[u8; 2592]>,
     faults: u32,
     deadline_position: u64,
     dealers: Vec<u32>,
@@ -339,7 +339,7 @@ impl RetainedRound {
 
     fn restore(self) -> Option<PreparedTb1Round> {
         let coordinates = self.coordinates.iter().map(Tb1Field::from_bytes).collect::<Option<Vec<_>>>()?;
-        let holder_keys = self.holder_keys.into_iter().map(MLDSA65VerificationKey::new).collect();
+        let holder_keys = self.holder_keys.into_iter().map(MLDSA87VerificationKey::new).collect();
         let dealers = self.dealers.into_iter().map(|slot| slot as usize).collect();
         Some(PreparedTb1Round {
             round: self.round,
@@ -360,7 +360,7 @@ pub struct PreparedTb1Round {
     id: [u8; 64],
     root: [u8; 64],
     coordinates: Vec<Tb1Field>,
-    holder_keys: Vec<MLDSA65VerificationKey>,
+    holder_keys: Vec<MLDSA87VerificationKey>,
     faults: usize,
     deadline_position: u64,
     dealers: Vec<usize>,
@@ -389,7 +389,7 @@ pub(crate) struct RetainedExecPanelPreparation {
 }
 
 use crate::palw_native_resource_v1::wire::wire_struct;
-wire_struct!(RetainedRound; Tb1MiningRound, [u8; 64], Vec<[u8; 66]>, Vec<[u8; 1952]>, u32, u64, Vec<u32>);
+wire_struct!(RetainedRound; Tb1MiningRound, [u8; 64], Vec<[u8; 66]>, Vec<[u8; 2592]>, u32, u64, Vec<u32>);
 wire_struct!(RetainedExecPanelPreparation; RetainedRound, RetainedRound);
 
 impl RetainedExecPanelPreparation {

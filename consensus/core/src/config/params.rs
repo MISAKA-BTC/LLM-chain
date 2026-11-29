@@ -2476,6 +2476,15 @@ pub struct Params {
     /// from their original acceptance. Signed header pins/lotteries are unchanged.
     /// None preserves every historical claim and network; future activation only.
     pub palw_model_panel_one_retention_v1: Option<ForkActivation>,
+    /// Prospective activation fence for Step 1-3 integration (RFC-0007 BFT model admission,
+    /// FOW1/G14 single-seat public verification, MOE3 50/20/20/5/5 settlement, BMR1 collateral accounting).
+    /// None preserves every historical claim and network; future activation only.
+    pub palw_common_admission_v1: Option<ForkActivation>,
+    /// Prospective activation fence for full RFC-0005..0020 public integration:
+    /// QF1 (RFC-0005, REVIEW_HOLD lifted per user approval 2026-11-29), TB1 4-node committee (RFC-0006),
+    /// MAD2 4-node BFT committee authority (RFC-0007), and full Panel=1 public material/filing delivery.
+    /// None preserves every historical claim and network; future activation only.
+    pub palw_full_protocol_v1: Option<ForkActivation>,
     /// **G14 U06/U07 court clock v2 (DORMANT, lane g14p/court-clock; RFC-0026 §2-3, RFC-0014 2026-10-19 §B/§D, ADR-0198 A).** A claim
     /// whose ORIGINAL acceptance is at/after this height has every court clock derived from that acceptance (`a + 3,120` normal,
     /// `a + 10,000` once disputed — one rooted extension); older claims keep the old clock (T15). `None` on every shipped preset;
@@ -5219,6 +5228,107 @@ impl Params {
         self.palw_model_panel_one_retention_v1.filter(|f| *f != ForkActivation::never())
     }
 
+    pub fn palw_common_admission_v1_fence(&self) -> Option<ForkActivation> {
+        self.palw_common_admission_v1.filter(|f| *f != ForkActivation::never())
+    }
+
+    pub fn palw_common_admission_active_at(&self, daa_score: u64) -> bool {
+        self.private_common_admission()
+            || self.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(daa_score))
+    }
+
+    pub fn palw_fow1_public_final_active_at(&self, daa_score: u64) -> bool {
+        self.private_fow1_public_final()
+            || self.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(daa_score))
+    }
+
+    pub fn palw_full_protocol_v1_fence(&self) -> Option<ForkActivation> {
+        self.palw_full_protocol_v1.filter(|f| *f != ForkActivation::never())
+    }
+
+    pub fn palw_t12_public_tb1_plan_id_v1() -> crate::Hash64 {
+        PALW_T12_PUBLIC_TB1_PLAN_ID_HEX_V1.parse().expect("valid 64-byte hex TB1 plan id")
+    }
+
+    pub fn palw_t12_public_panel_policy_id_v1() -> crate::Hash64 {
+        PALW_T12_PUBLIC_PANEL_POLICY_ID_HEX_V1.parse().expect("valid 64-byte hex TB1 panel policy id")
+    }
+
+    pub fn palw_paid_qf1_active_at(&self, daa_score: u64) -> bool {
+        self.private_paid_qf1()
+            || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
+    }
+
+    pub fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        self.private_tb1_bootstrap_plan().or_else(|| {
+            self.palw_full_protocol_v1_fence()
+                .filter(|f| f.is_active(daa_score))
+                .map(|_| Self::palw_t12_public_tb1_plan_id_v1())
+        })
+    }
+
+    pub fn palw_mad2_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        self.private_mad2_plan().or_else(|| self.palw_tb1_bootstrap_plan_at(daa_score))
+    }
+
+    pub fn palw_tb1_panel_policy_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        self.private_tb1_panel_policy().or_else(|| {
+            self.palw_full_protocol_v1_fence()
+                .filter(|f| f.is_active(daa_score))
+                .map(|_| Self::palw_t12_public_panel_policy_id_v1())
+        })
+    }
+
+    pub fn palw_qf1_public_material_active_at(&self, daa_score: u64) -> bool {
+        self.private_qf1_public_material()
+            || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
+    }
+
+    pub fn palw_qf1_filing_source_active_at(&self, daa_score: u64) -> bool {
+        self.private_qf1_filing_source()
+            || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
+    }
+
+    pub fn palw_retained_exec_roots_active_at(&self, daa_score: u64) -> bool {
+        self.private_retained_exec_roots()
+            || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
+    }
+
+    pub fn validate_palw_full_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        use crate::palw_mode_v2::PalwModeV2Error;
+        let Some(at) = self.palw_full_protocol_v1_fence() else {
+            return Ok(());
+        };
+        let dependencies = [
+            self.palw_model_panel_one_v1_fence(),
+            self.palw_model_panel_one_retention_v1_fence(),
+            self.palw_common_admission_v1_fence(),
+        ];
+        if dependencies.iter().any(|f| f.is_none_or(|f| f == ForkActivation::never() || f.daa_score() > at.daa_score())) {
+            return Err(PalwModeV2Error::Invalid(
+                "palw_full_protocol_v1 requires ModelOne, retention, and palw_common_admission_v1 at or before its activation",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn validate_palw_common_admission_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        use crate::palw_mode_v2::PalwModeV2Error;
+        let Some(at) = self.palw_common_admission_v1_fence() else {
+            return Ok(());
+        };
+        let dependencies = [
+            self.palw_model_panel_one_v1_fence(),
+            self.palw_model_panel_one_retention_v1_fence(),
+        ];
+        if dependencies.iter().any(|f| f.is_none_or(|f| f == ForkActivation::never() || f.daa_score() > at.daa_score())) {
+            return Err(PalwModeV2Error::Invalid(
+                "palw_common_admission_v1 requires ModelOne and ModelOne retention at or before its activation",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn validate_palw_model_panel_one_retention_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
         use crate::palw_mode_v2::{PalwConsensusMode, PalwModeV2Error};
         let Some(at) = self.palw_model_panel_one_retention_v1_fence() else {
@@ -6338,6 +6448,8 @@ impl Params {
             palw_kernel_route_panel_one_v1: self.palw_kernel_route_panel_one_v1,
             palw_model_panel_one_v1: self.palw_model_panel_one_v1,
             palw_model_panel_one_retention_v1: self.palw_model_panel_one_retention_v1,
+            palw_common_admission_v1: self.palw_common_admission_v1,
+            palw_full_protocol_v1: self.palw_full_protocol_v1,
             palw_court_clock_v2: self.palw_court_clock_v2,
             palw_panel_da_disclosure_v1: self.palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1: self.palw_staged_float_constraint_v1,
@@ -7533,6 +7645,8 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_kernel_route_panel_one_v1: None,
     palw_model_panel_one_v1: None,
     palw_model_panel_one_retention_v1: None,
+    palw_common_admission_v1: None,
+    palw_full_protocol_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -7920,6 +8034,8 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_kernel_route_panel_one_v1: None,
     palw_model_panel_one_v1: None,
     palw_model_panel_one_retention_v1: None,
+    palw_common_admission_v1: None,
+    palw_full_protocol_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -8289,6 +8405,8 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_kernel_route_panel_one_v1: None,
     palw_model_panel_one_v1: None,
     palw_model_panel_one_retention_v1: None,
+    palw_common_admission_v1: None,
+    palw_full_protocol_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -11229,6 +11347,16 @@ pub fn palw_t12_shipped_params() -> Params {
 pub const PALW_T12_MODEL_PANEL_ONE_FENCE_DAA_V1: u64 = 18_640;
 /// Retention fence height scheduled at DAA 22,449 + 200 = 22,649 after 4-node sync (2026-11-29).
 pub const PALW_T12_MODEL_PANEL_ONE_RETENTION_FENCE_DAA_V1: u64 = 22_649;
+/// Step 1-3 integration fence (RFC-0007 BFT model admission, FOW1/G14 public verification,
+/// MOE3 settlement, BMR1 collateral accounting) scheduled at DAA 22,760 (~completion DAA + 200).
+pub const PALW_T12_COMMON_ADMISSION_FENCE_DAA_V1: u64 = 22_760;
+/// Full RFC-0005..0020 public activation fence (QF1 REVIEW_HOLD lifted per 2026-11-29 user approval,
+/// TB1/MAD2 4-node ML-DSA-87 committee pinned to IBM node0 / Seat 5 / Seat 7 / Host 95).
+pub const PALW_T12_FULL_PROTOCOL_FENCE_DAA_V1: u64 = 22_850;
+pub const PALW_T12_PUBLIC_TB1_PLAN_ID_HEX_V1: &str =
+    "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f";
+pub const PALW_T12_PUBLIC_PANEL_POLICY_ID_HEX_V1: &str =
+    "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759";
 
 /// The live DAA-18,400 ruleset before the all-model migration, for historical
 /// replay identities and fixtures that deliberately disarm its prerequisites.
@@ -11236,6 +11364,8 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     let mut params = palw_t12_shipped_params();
     params.palw_model_panel_one_v1 = None;
     params.palw_model_panel_one_retention_v1 = None;
+    params.palw_common_admission_v1 = None;
+    params.palw_full_protocol_v1 = None;
     params.sync_palw_g14_gates_v1();
     params
 }
@@ -12479,6 +12609,10 @@ fn try_t12_params_with_registry(
     params.palw_model_panel_one_v1 = Some(ForkActivation::new(PALW_T12_MODEL_PANEL_ONE_FENCE_DAA_V1));
     // Scheduled at DAA 22,649 (4-node synced DAA 22,449 + 200) on 2026-11-29.
     params.palw_model_panel_one_retention_v1 = Some(ForkActivation::new(PALW_T12_MODEL_PANEL_ONE_RETENTION_FENCE_DAA_V1));
+    // Scheduled at DAA 22,760 (Step 1-3 integration prospective fence) on 2026-11-29.
+    params.palw_common_admission_v1 = Some(ForkActivation::new(PALW_T12_COMMON_ADMISSION_FENCE_DAA_V1));
+    // Scheduled at DAA 22,850 (Full RFC-0005 QF1 REVIEW_HOLD lifted + RFC-0006/0007 4-node committee) on 2026-11-29.
+    params.palw_full_protocol_v1 = Some(ForkActivation::new(PALW_T12_FULL_PROTOCOL_FENCE_DAA_V1));
     params.sync_palw_g14_gates_v1();
     // **`palw_rc_arm_phase1` is NOT called here, and that is deliberate.** Its whole body is
     // "arm this if the preset left it dormant", and `palw_t12_arm_every_rule_from_genesis` has
@@ -13993,6 +14127,8 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_kernel_route_panel_one_v1: None,
     palw_model_panel_one_v1: None,
     palw_model_panel_one_retention_v1: None,
+    palw_common_admission_v1: None,
+    palw_full_protocol_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,

@@ -10,7 +10,7 @@ use kaspa_consensus_core::palw_tb1::{Tb1PolynomialError, qualification::Tb1Quali
 use kaspa_consensus_core::{
     Hash64, api::ConsensusApi, errors::consensus::ConsensusError, palw_native_settlement_v1::SettlementStopV1,
 };
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair, MLDSA65Signature, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::{
     fs::{File, OpenOptions},
@@ -163,7 +163,7 @@ fn verify_accepted_block(block: kaspa_consensus_core::block::Block, hash: Hash64
     Ok(block)
 }
 
-fn binding(round: &[u8], key: &MLDSA65VerificationKey) -> Result<[u8; 64], Tb1CustodyError> {
+fn binding(round: &[u8], key: &MLDSA87VerificationKey) -> Result<[u8; 64], Tb1CustodyError> {
     let length = u32::try_from(round.len()).map_err(|_| Tb1CustodyError::InvalidRound)?;
     if length == 0 {
         return Err(Tb1CustodyError::InvalidRound);
@@ -383,14 +383,14 @@ pub struct Tb1ExposureJournal {
     path: PathBuf,
     directory: File,
     id: [u8; 64],
-    key: MLDSA65VerificationKey,
+    key: MLDSA87VerificationKey,
     slot: u32,
 }
 
 impl Tb1ExposureJournal {
     /// Called at fresh enrollment, never as recovery from a missing journal.
     /// The custody directory must already exist and survive chain restoration.
-    pub fn provision(dir: &Path, round: &[u8], key: &MLDSA65VerificationKey, slot: u32) -> io::Result<()> {
+    pub fn provision(dir: &Path, round: &[u8], key: &MLDSA87VerificationKey, slot: u32) -> io::Result<()> {
         let id = binding(round, key)?;
         let directory = File::open(dir)?;
         let mut file = options().create_new(true).open(location(dir, &id))?;
@@ -400,11 +400,11 @@ impl Tb1ExposureJournal {
         Ok(())
     }
 
-    pub fn resume(dir: &Path, round: &[u8], key: &MLDSA65VerificationKey, slot: u32) -> io::Result<Self> {
+    pub fn resume(dir: &Path, round: &[u8], key: &MLDSA87VerificationKey, slot: u32) -> io::Result<Self> {
         Self::resume_with_anchor(dir, round, key, slot).map(|(journal, _)| journal)
     }
 
-    fn resume_with_anchor(dir: &Path, round: &[u8], key: &MLDSA65VerificationKey, slot: u32) -> io::Result<(Self, Option<Hash64>)> {
+    fn resume_with_anchor(dir: &Path, round: &[u8], key: &MLDSA87VerificationKey, slot: u32) -> io::Result<(Self, Option<Hash64>)> {
         let id = binding(round, key)?;
         let path = std::path::absolute(location(dir, &id))?;
         let file = options().open(&path)?;
@@ -545,9 +545,9 @@ impl Tb1ExposureJournal {
         qualified: &Tb1Qualification<'_>,
         row: &Tb1HolderRelease<'_>,
         byte_limit: usize,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         randomness: [u8; 32],
-    ) -> io::Result<MLDSA65Signature> {
+    ) -> io::Result<MLDSA87Signature> {
         use kaspa_consensus_core::palw_tb1::signatures::RELEASE_CONTEXT;
         self.check_halt()?;
         if key.verification_key.as_slice() != self.key.as_slice() {
@@ -555,9 +555,9 @@ impl Tb1ExposureJournal {
         }
         let epoch = stable_import_epoch(native)?;
         let message = self.reserve_at_epoch(native, freeze, qualified, row, byte_limit, epoch)?;
-        let signature = ml_dsa_65::sign(&key.signing_key, &message, RELEASE_CONTEXT, randomness)
+        let signature = ml_dsa_87::sign(&key.signing_key, &message, RELEASE_CONTEXT, randomness)
             .map_err(|_| invalid("TB1 holder release signing failed"))?;
-        ml_dsa_65::verify(&self.key, &message, RELEASE_CONTEXT, &signature)
+        ml_dsa_87::verify(&self.key, &message, RELEASE_CONTEXT, &signature)
             .map_err(|_| invalid("TB1 holder release signature differs from enrollment"))?;
         let saved = self.read_record()?.ok_or_else(|| invalid("missing TB1 release reservation"))?;
         freeze.check_window(self.check_exposed(native, &saved, epoch)?)?;

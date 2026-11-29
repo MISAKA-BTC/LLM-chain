@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{Hash64, api::ConsensusApi, block::Block, header::Header, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 use sha3::{Digest, Sha3_512};
 use std::io;
 
@@ -18,7 +18,7 @@ const MAX_READY: usize = 32;
 #[derive(Clone, BorshSerialize, BorshDeserialize)]
 pub struct Tb1BootstrapPlan {
     pub isolation: Hash64,
-    pub holder_keys: [[u8; 1952]; 4],
+    pub holder_keys: [[u8; 2592]; 4],
     pub exchange_blue: u64,
     pub complaint_blue: u64,
     pub reveal_blue: u64,
@@ -66,7 +66,7 @@ impl Tb1BootstrapPlan {
         {
             return Err(invalid("invalid isolated TB1 round schedule"));
         }
-        let keys = self.holder_keys.map(MLDSA65VerificationKey::new);
+        let keys = self.holder_keys.map(MLDSA87VerificationKey::new);
         let coords = Self::coordinates();
         let roster = Tb1Roster { coordinates: &coords, holder_keys: &keys, f: 1 };
         let roster_root = roster.root().map_err(|_| invalid("invalid isolated TB1 roster"))?;
@@ -198,7 +198,7 @@ fn with_plan_qualifications<T>(
         reveals_end: plan.reveal_blue,
         consistent_end: plan.consistent_blue,
     };
-    let keys = plan.holder_keys.map(MLDSA65VerificationKey::new);
+    let keys = plan.holder_keys.map(MLDSA87VerificationKey::new);
     let coords = Tb1BootstrapPlan::coordinates();
     let roster = Tb1Roster { coordinates: &coords, holder_keys: &keys, f: 1 };
     let dealers = dealer_bits.map(|bits| (0..4).filter(|slot| bits & (1 << slot) != 0).collect::<Vec<_>>());

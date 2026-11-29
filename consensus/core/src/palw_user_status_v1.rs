@@ -45,6 +45,12 @@ pub enum PalwStatusViewV1 {
     KernelJob(Hash64),
     /// Lane J1: view `kernel-result` — one kernel job's result tokens, provisional or certified.
     KernelResult(Hash64),
+    /// RFC-0016 / RFC-0019: view `moe3-market` — MOE3 market reserves and POSITION inventory for a model.
+    Moe3Market(Hash64),
+    /// RFC-0017 / RFC-0019: view `bmr1-retirement` — BMR1 stop/retirement and burned sompi for a model.
+    Bmr1Retirement(Hash64),
+    /// RFC-0007 / RFC-0019: view `mad2-admission` — enrolled BFT admission authority and optional model admission state.
+    Mad2Admission(Option<Hash64>),
 }
 
 /// **Every typed refusal / outcome code a participant can meet, with the plain reason the CLI prints.** Codes are the strings the
@@ -660,6 +666,68 @@ pub fn palw_status_view_json_v1(
         PalwStatusViewV1::KernelClasses => crate::palw_user_job_views_v1::palw_kernel_classes_json_v1(state, params, clock),
         PalwStatusViewV1::KernelJob(j) => crate::palw_user_job_views_v1::palw_kernel_job_json_v1(state, &j, clock),
         PalwStatusViewV1::KernelResult(j) => crate::palw_user_job_views_v1::palw_kernel_result_json_v1(state, &j, clock),
+        PalwStatusViewV1::Moe3Market(model) => {
+            let market = state.moe3_market(model);
+            Some(json!({
+                "version": PALW_USER_STATUS_VERSION_V1,
+                "kind": "palwMoe3Market",
+                "nowDaa": now,
+                "model": model,
+                "authorized": state.common_model_authorized(model),
+                "stopped": state.common_model_stopped(model),
+                "market": market.map(|m| json!({
+                    "virtualCash": m.virtual_cash.to_string(),
+                    "realCash": m.real_cash.to_string(),
+                    "seedFloor": m.seed_floor.to_string(),
+                    "inventory": m.inventory.to_string(),
+                    "holders": m.holders.to_string(),
+                    "retired": m.retired.to_string(),
+                    "issued": m.issued.to_string(),
+                })),
+            }))
+        }
+        PalwStatusViewV1::Bmr1Retirement(model) => {
+            let retirement = state.bmr1_retirement(model);
+            Some(json!({
+                "version": PALW_USER_STATUS_VERSION_V1,
+                "kind": "palwBmr1Retirement",
+                "nowDaa": now,
+                "model": model,
+                "stopped": state.common_model_stopped(model),
+                "retired": retirement.is_some(),
+                "retirement": retirement.map(|r| json!({
+                    "block": r.block,
+                    "daa": r.daa,
+                    "caseId": r.ballot.case_id,
+                    "burnedSompi": r.burned_misaka_sompi().map(|v| v.to_string()),
+                })),
+            }))
+        }
+        PalwStatusViewV1::Mad2Admission(model) => {
+            let authority = state.mad2_admission_authority();
+            let model_info = model.map(|m| {
+                let decision = state.effective_common_admission(m);
+                json!({
+                    "model": m,
+                    "authorized": state.common_model_authorized(m),
+                    "stopped": state.common_model_stopped(m),
+                    "effectiveAdmissionYes": decision.map(|d| d.yes),
+                    "effectiveAdmissionAnchor": decision.map(|d| d.anchor),
+                })
+            });
+            Some(json!({
+                "version": PALW_USER_STATUS_VERSION_V1,
+                "kind": "palwMad2Admission",
+                "nowDaa": now,
+                "authorityEnrolled": authority.is_some(),
+                "authority": authority.map(|a| json!({
+                    "block": a.block,
+                    "policy": a.policy,
+                    "version": a.version,
+                })),
+                "model": model_info,
+            }))
+        }
     }
 }
 

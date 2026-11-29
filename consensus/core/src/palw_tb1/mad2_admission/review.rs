@@ -159,13 +159,13 @@ pub fn verify(
 mod tests {
     use super::*;
     use crate::{palw_tb1::mad2_authority::roster_marker, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
-    use libcrux_ml_dsa::ml_dsa_65;
+    use libcrux_ml_dsa::ml_dsa_87;
 
     #[test]
     fn bmr1_case_open_and_reject_need_separate_quorums_and_keep_the_original_deadline() {
         let id = Hash64::from_u64_word;
         let network = [8; 64];
-        let keys = (1..=4).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect::<Vec<_>>();
+        let keys = (1..=4).map(|i| ml_dsa_87::generate_key_pair([i; 32])).collect::<Vec<_>>();
         let auth = AdmissionAuthorityReceipt {
             block: id(1),
             policy: id(2),
@@ -193,7 +193,7 @@ mod tests {
             wire.extend_from_slice(terms.parent.as_byte_slice());
             wire.push(1);
             for (slot, k) in keys.iter().take(n).enumerate() {
-                let sig = ml_dsa_65::sign(&k.signing_key, &signed.message(network, auth), domain, [19; 32]).unwrap();
+                let sig = ml_dsa_87::sign(&k.signing_key, &signed.message(network, auth), domain, [19; 32]).unwrap();
                 wire.extend_from_slice(&(slot as u32).to_be_bytes());
                 wire.extend_from_slice(sig.as_slice());
             }

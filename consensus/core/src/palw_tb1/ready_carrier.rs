@@ -50,7 +50,7 @@ pub fn verify_ready_packet<'a>(
     round: &[u8; 64],
     slot: u32,
     dealer: u32,
-    key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey,
+    key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey,
 ) -> Option<Tb1Ready<'a>> {
     let row = decode_ready(bytes, 0)?;
     if row.round_ref != round || row.holder_slot != slot as usize || row.dealer_slot != dealer as usize {

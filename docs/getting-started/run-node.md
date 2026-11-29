@@ -1,4 +1,4 @@
-# ノードを動かす — LLMarket coin (LMC) testnet-12 (DAA 22,649 fence 対応)
+# ノードを動かす — LLMarket coin (LMC) testnet-12 (DAA 22,649 / 22,760 / 22,850 fence 対応)
 
 ## 1. 起動コマンド
 
@@ -11,7 +11,7 @@
 ```
 
 - RPC は必ず `127.0.0.1` に限定し、外部へ直接公開しないでください。
-- 既存の `testnet-12` DB がある場合もそのまま継続起動できます（DAA `22,649` 未満では既存ルールと互換、DAA `22,649` 到達時に `palw_model_panel_one_retention_v1` が自動有効化されます）。
+- 既存の `testnet-12` DB がある場合もそのまま継続起動できます（DAA `22,649` で `palw_model_panel_one_retention_v1`、DAA `22,760` で `palw_common_admission_v1`、DAA `22,850` で `palw_full_protocol_v1` が自動有効化されます）。
 
 ## 2. コンセンサス識別子と同期状態の確認
 
@@ -19,9 +19,9 @@
 
 - **Network**: `testnet-12`
 - **Genesis**: `a27f8f44fe4d91a5…`
-- **Consensus params fingerprint**: `241937dfd6e2f5011acca0f1000f26b4444ccfc59ba1541598b12f63f84db0dc`
-- **Consensus fence schedule**: `750, 1000, 1300, 1700, 2000, 3600, 5300, 5395, 5490, 5585, 15500, 18400, 18640, 22649`
-- **Consensus schedule ID**: `642f26da08a82b5d24f37ee3471e7c592ed5a785fb84be5c0ae9793be23eda0a`
+- **Consensus params fingerprint**: `4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e`
+- **Consensus fence schedule**: `750, 1000, 1300, 1700, 2000, 3600, 5300, 5395, 5490, 5585, 15500, 18400, 18640, 22649, 22760, 22850`
+- **Consensus schedule ID**: `150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d`
 
 ## 3. 関連資料
 - [testnet-12 参加詳細手順](../operations/mining/testnet12-join-mining.md)

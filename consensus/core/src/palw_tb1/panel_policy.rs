@@ -19,7 +19,7 @@ use crate::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::io;
 
@@ -32,7 +32,7 @@ pub const MATERIAL_DOMAIN: &[u8] = b"MISAKA/private/TB1/PANEL/material-assignmen
 pub struct Tb1PanelPolicy {
     pub candidates: [(Hash64, u64); 3],
     pub seats: u32,
-    pub material_provider: [u8; 1952],
+    pub material_provider: [u8; 2592],
     pub max_originals: u8,
 }
 
@@ -56,7 +56,7 @@ impl Tb1PanelPolicy {
         )
     }
 
-    pub fn carrier(&self, close: Hash64, assignments: &[(Hash64, &MLDSA65Signature)]) -> Vec<u8> {
+    pub fn carrier(&self, close: Hash64, assignments: &[(Hash64, &MLDSA87Signature)]) -> Vec<u8> {
         let policy = borsh::to_vec(self).expect("fixed PANEL policy encoding");
         let mut bytes = [PANEL_CLOSE_TAG.as_slice(), close.as_byte_slice(), &policy].concat();
         for (material, signature) in assignments {
@@ -172,7 +172,7 @@ fn pinned_panel_close(
     {
         return Err(invalid("QF1 PANEL close outside the prepared round"));
     }
-    let provider = MLDSA65VerificationKey::new(policy.material_provider);
+    let provider = MLDSA87VerificationKey::new(policy.material_provider);
     let provider_id = actor_id(&provider);
     let is_candidate = |id| policy.candidates.iter().any(|&(actor, _)| actor == id);
     let exec_q = exec.qualification();

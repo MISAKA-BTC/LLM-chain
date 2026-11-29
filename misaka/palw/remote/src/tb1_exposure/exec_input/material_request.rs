@@ -1,5 +1,5 @@
 //! Selected PANEL material requests use the committed Original envelope and seat key.
-use super::{ConsensusApi, Hash64, MLDSA65Signature, invalid, io};
+use super::{ConsensusApi, Hash64, MLDSA87Signature, invalid, io};
 use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
 use kaspa_consensus_core::palw_tb1::qf1_original_carrier::Qf1OriginalCarrier;
 use kaspa_consensus_core::tx::{TransactionOutpoint, UtxoEntry};
@@ -52,7 +52,7 @@ pub fn end_material_request(
     close: Hash64,
     slot: u64,
     opening: EndOpening,
-    key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+    key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair,
     entropy: [u8; 32],
 ) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
     let tip = native.get_sink();
@@ -72,7 +72,7 @@ pub fn end_material_request_for_draw(
     tip: Hash64,
     draw: &kaspa_consensus_core::palw_tb1::panel_reply_carrier::PanelReplayDuty,
     opening: EndOpening,
-    key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+    key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair,
     entropy: [u8; 32],
 ) -> io::Result<(Vec<u8>, Moe2AwardReference)> {
     use kaspa_consensus_core::palw_tb1::{
@@ -100,7 +100,7 @@ pub fn end_material_request_for_draw(
     };
     let index = count.checked_sub(offset).ok_or_else(|| invalid("QF1 terminal opening outside trace"))?;
     let message = material_request_message(draw, actor, index);
-    let signature = libcrux_ml_dsa::ml_dsa_65::sign(&key.signing_key, &message, MATERIAL_REQUEST_DOMAIN, entropy)
+    let signature = libcrux_ml_dsa::ml_dsa_87::sign(&key.signing_key, &message, MATERIAL_REQUEST_DOMAIN, entropy)
         .map_err(|_| invalid("QF1 material request signing failed"))?;
     if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
@@ -229,8 +229,8 @@ pub(super) use crate::tb1_exposure::read_accepted_block;
 
 pub(super) fn decode_published_qf1_original(
     source: &kaspa_consensus_core::block::Block,
-) -> io::Result<(LocalOriginalBody, MLDSA65Signature)> {
+) -> io::Result<(LocalOriginalBody, MLDSA87Signature)> {
     let carrier = Qf1OriginalCarrier::from_block(source)
         .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("QF1 Original carrier: {why:?}")))?;
-    Ok((borsh::from_slice(carrier.body)?, MLDSA65Signature::new(*carrier.signature)))
+    Ok((borsh::from_slice(carrier.body)?, MLDSA87Signature::new(*carrier.signature)))
 }

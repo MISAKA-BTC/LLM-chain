@@ -4127,6 +4127,54 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let (available, found, now_daa, view_json) = palw_user_view_answer(answer);
             return Ok(GetPalwFenceScheduleResponse { available, found, now_daa, view_json });
         }
+        if request.view == "tb1-committee" {
+            if !request.key.is_empty() {
+                return Err(RpcError::General("view 'tb1-committee' takes no key".into()));
+            }
+            let session = self.consensus_manager.consensus().unguarded_session();
+            let now_daa = session.get_virtual_daa_score();
+            let params = &self.config.params;
+            let doc = serde_json::json!({
+                "version": 1,
+                "kind": "palwTb1Committee",
+                "nowDaa": now_daa,
+                "signatureAlgorithm": "ML-DSA-87",
+                "committeeSize": 4,
+                "faultToleranceF": 1,
+                "commonAdmissionFenceDaa": params.palw_common_admission_v1_fence().map(|f| f.daa_score()),
+                "commonAdmissionActiveNow": params.palw_common_admission_active_at(now_daa),
+                "fullProtocolFenceDaa": params.palw_full_protocol_v1_fence().map(|f| f.daa_score()),
+                "qf1ReviewHoldLifted": params.palw_full_protocol_v1_fence().is_some() || params.private_paid_qf1(),
+                "qf1ActiveNow": params.palw_paid_qf1_active_at(now_daa),
+                "tb1BootstrapPlanId": params.palw_tb1_bootstrap_plan_at(now_daa).map(|h| h.to_string()),
+                "mad2PlanId": params.palw_mad2_plan_at(now_daa).map(|h| h.to_string()),
+                "tb1PanelPolicyId": params.palw_tb1_panel_policy_at(now_daa).map(|h| h.to_string()),
+                "scheduledTb1PlanId": params.palw_full_protocol_v1_fence().map(|_| kaspa_consensus_core::config::params::PALW_T12_PUBLIC_TB1_PLAN_ID_HEX_V1),
+                "scheduledPanelPolicyId": params.palw_full_protocol_v1_fence().map(|_| kaspa_consensus_core::config::params::PALW_T12_PUBLIC_PANEL_POLICY_ID_HEX_V1),
+            });
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json: doc.to_string() });
+        }
+        if request.view == "pruned-storage" {
+            if !request.key.is_empty() {
+                return Err(RpcError::General("view 'pruned-storage' takes no key".into()));
+            }
+            let session = self.consensus_manager.consensus().unguarded_session();
+            let now_daa = session.get_virtual_daa_score();
+            let pruning_point = session.async_pruning_point().await;
+            let pruning_daa = session.async_get_header(pruning_point).await.ok().map(|h| h.daa_score);
+            let doc = serde_json::json!({
+                "version": 1,
+                "kind": "palwPrunedStorage",
+                "nowDaa": now_daa,
+                "isArchival": self.config.is_archival,
+                "pruningDepth": self.config.params.pruning_depth(),
+                "finalityDepth": self.config.params.finality_depth(),
+                "pruningPoint": pruning_point.to_string(),
+                "pruningPointDaa": pruning_daa,
+                "utxoIndex": self.config.utxoindex,
+            });
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json: doc.to_string() });
+        }
         use kaspa_consensus_core::palw_user_status_v1::PalwStatusViewV1 as V;
         let key = request.key.as_str();
         let no_key =
@@ -4154,10 +4202,15 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             "kernel-classes" => Some(no_key(V::KernelClasses)?),
             "kernel-job" => Some(V::KernelJob(palw_user_view_hash64("job", key)?)),
             "kernel-result" => Some(V::KernelResult(palw_user_view_hash64("job", key)?)),
+            "moe3-market" => Some(V::Moe3Market(palw_user_view_hash64("model", key)?)),
+            "bmr1-retirement" => Some(V::Bmr1Retirement(palw_user_view_hash64("model", key)?)),
+            "mad2-admission" if key.is_empty() => Some(V::Mad2Admission(None)),
+            "mad2-admission" => Some(V::Mad2Admission(Some(palw_user_view_hash64("model", key)?))),
             other => {
                 return Err(RpcError::General(format!(
                     "unknown view '{other}' (fence-schedule, claim-lifecycle, executor-claims-page, model-tier, arming, bond-budget, claim-budget, \
-                     model-allocation, capital-assignment, kernel-classes, kernel-job, kernel-result, panelDaDisclosure/v1)"
+                     model-allocation, capital-assignment, kernel-classes, kernel-job, kernel-result, moe3-market, bmr1-retirement, mad2-admission, \
+                     tb1-committee, pruned-storage, panelDaDisclosure/v1)"
                 )));
             }
         };

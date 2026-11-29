@@ -9,7 +9,6 @@ use crate::{
 };
 use borsh::BorshDeserialize;
 use libcrux_ml_dsa::{
-    ml_dsa_65::{self, MLDSA65Signature, MLDSA65VerificationKey},
     ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey},
 };
 use sha3::{Digest, Sha3_512};
@@ -31,10 +30,10 @@ pub fn message(chain: &[u8; 64], freeze: &[u8; 64], actor: Hash64, bond: PalwBon
 }
 
 pub fn payload(
-    actor: &MLDSA65VerificationKey,
+    actor: &MLDSA87VerificationKey,
     bond: PalwBondKeyV2,
     payout: Hash64,
-    replay_consent: &MLDSA65Signature,
+    replay_consent: &MLDSA87Signature,
     bond_consent: &MLDSA87Signature,
 ) -> Vec<u8> {
     let outpoint = borsh::to_vec(&bond).expect("fixed bond encoding");
@@ -81,7 +80,7 @@ pub(crate) fn read_close(
             return Err("too many private PANEL payees");
         }
         let (public, rest) = bytes.split_first_chunk().ok_or("short PANEL signer key")?;
-        let actor_key = MLDSA65VerificationKey::new(*public);
+        let actor_key = MLDSA87VerificationKey::new(*public);
         let actor = actor_id(&actor_key);
         bytes = rest;
         let bond = PalwBondKeyV2::deserialize(&mut bytes).map_err(|_| "invalid PANEL payee outpoint")?;
@@ -97,7 +96,7 @@ pub(crate) fn read_close(
         let bond_sig = bond_sig.try_into().map_err(|_| "invalid PANEL bond consent length")?;
         let bond_key = MLDSA87VerificationKey::new(record.pubkey.as_slice().try_into().map_err(|_| "invalid PANEL bond key")?);
         let signed = message(chain, freeze, actor, bond, record.payout_payload);
-        ml_dsa_65::verify(&actor_key, &signed, DOMAIN, &MLDSA65Signature::new(*actor_sig))
+        ml_dsa_87::verify(&actor_key, &signed, DOMAIN, &MLDSA87Signature::new(*actor_sig))
             .map_err(|_| "invalid PANEL actor consent")?;
         ml_dsa_87::verify(&bond_key, &signed, DOMAIN, &MLDSA87Signature::new(bond_sig)).map_err(|_| "invalid PANEL bond consent")?;
         rows.push((actor, bond, record.payout_payload));

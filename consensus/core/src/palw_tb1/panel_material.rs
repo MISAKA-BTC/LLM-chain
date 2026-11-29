@@ -13,7 +13,7 @@ use crate::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub const PUBLIC_END_REQUEST_TAG: &[u8; 8] = b"QF1PREQ1";
@@ -44,7 +44,7 @@ pub fn material_request_message(duty: &PanelReplayDuty, actor: Hash64, index: u6
         .into()
 }
 
-pub fn encode_material_request(key: &MLDSA65VerificationKey, index: u64, signature: &MLDSA65Signature) -> Vec<u8> {
+pub fn encode_material_request(key: &MLDSA87VerificationKey, index: u64, signature: &MLDSA87Signature) -> Vec<u8> {
     [REQUEST_TAG.as_slice(), &index.to_be_bytes(), key.as_slice(), signature.as_slice()].concat()
 }
 
@@ -134,8 +134,8 @@ impl VerifiedMaterialRequest {
         }
         let (index, fields) = payload(candidate, REQUEST_TAG)?.split_first_chunk::<8>()?;
         let index = u64::from_be_bytes(*index);
-        let (key, signature) = fields.split_first_chunk::<1952>()?;
-        let key = MLDSA65VerificationKey::new(*key);
+        let (key, signature) = fields.split_first_chunk::<2592>()?;
+        let key = MLDSA87VerificationKey::new(*key);
         let actor = actor_id(&key);
         if !duty.selected.contains(&actor) {
             return None;

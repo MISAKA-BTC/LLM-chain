@@ -616,6 +616,8 @@ mod tests {
             // Independent later fences are probed separately; neither changes the production codec or policy.
             "palw_model_panel_one_v1" => params.palw_model_panel_one_v1 = Some(at),
             "palw_model_panel_one_retention_v1" => params.palw_model_panel_one_retention_v1 = Some(at),
+            "palw_common_admission_v1" => params.palw_common_admission_v1 = Some(at),
+            "palw_full_protocol_v1" => params.palw_full_protocol_v1 = Some(at),
             "palw_bootstrap_activation" => params.palw_bootstrap_activation = Some(at),
             "palw_unavailable_abstains" => params.palw_unavailable_abstains = Some(at),
             "palw_bond_maturity" => {

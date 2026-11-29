@@ -145,7 +145,7 @@ impl Tb1ExposureJournal {
         purpose: Tb1MiningPurpose,
         plan: &Tb1BootstrapPlan,
         storage_key: &[u8; 32],
-        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+        key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair,
         randomness: [u8; 32],
     ) -> io::Result<Vec<u8>> {
         self.observe_branch(native)?;
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn reopen_requires_matching_enrollment_terminal_context_and_storage_key() {
-        let public = libcrux_ml_dsa::ml_dsa_65::generate_key_pair([9; 32]).verification_key;
+        let public = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([9; 32]).verification_key;
         let ready = Tb1Ready {
             round_ref: &[7; 64],
             dealer_slot: 1,

@@ -89,7 +89,7 @@ fn invalid(reason: &str) -> io::Error {
 }
 
 impl VssExchange {
-    pub(super) fn open(root: &Path, params: &Params, plan: &Tb1BootstrapPlan, key: &MLDSA65KeyPair) -> io::Result<Option<Self>> {
+    pub(super) fn open(root: &Path, params: &Params, plan: &Tb1BootstrapPlan, key: &MLDSA87KeyPair) -> io::Result<Option<Self>> {
         let file =
             match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join("vss-peers.json")) {
                 Ok(f) => f,
@@ -153,7 +153,7 @@ impl VssExchange {
         &mut self,
         plan: &Tb1BootstrapPlan,
         duties: &mut [BootstrapReleaseDuty; 2],
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage: &[u8; 32],
     ) -> io::Result<()> {
         let next = (0..self.routes.len())
@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn four_enrolled_workers_recover_all_dealer_pairs_and_cross_checks() {
-        let keys = [1, 2, 3, 4].map(|i| ml_dsa_65::generate_key_pair([i; 32]));
+        let keys = [1, 2, 3, 4].map(|i| ml_dsa_87::generate_key_pair([i; 32]));
         let plan = Tb1BootstrapPlan {
             isolation: Hash64::from_u64_word(17),
             holder_keys: keys.each_ref().map(|k| k.verification_key.as_slice().try_into().unwrap()),

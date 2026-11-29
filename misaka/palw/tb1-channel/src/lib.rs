@@ -1,6 +1,6 @@
 //! One private VSS record per authenticated exchange. No session keys,
 //! counters or resumption tickets survive a transport close or restart.
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair, MLDSA65Signature, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87Signature, MLDSA87VerificationKey};
 use libcrux_ml_kem::mlkem768::{self, MlKem768Ciphertext, MlKem768PublicKey};
 use ring::{
     aead, hkdf, hmac,
@@ -14,7 +14,7 @@ const DOMAIN: &[u8] = b"MISAKA/private/TB1/VSS/channel/v1";
 const SIGN_CONTEXT: &[u8] = b"MISAKA/TB1/VSS/channel/v1";
 const PK: usize = 1184;
 const CT: usize = 1088;
-const SIG: usize = 3309;
+const SIG: usize = 4627;
 const CONFIRM: usize = 32;
 
 #[derive(Clone, Copy)]
@@ -57,12 +57,12 @@ fn read<const N: usize>(stream: &mut impl Read) -> io::Result<[u8; N]> {
     stream.read_exact(&mut b)?;
     Ok(b)
 }
-fn sign(key: &MLDSA65KeyPair, msg: &[u8; 64]) -> io::Result<MLDSA65Signature> {
-    ml_dsa_65::sign(&key.signing_key, msg, SIGN_CONTEXT, random()?).map_err(|_| invalid("TB1 handshake signing failed"))
+fn sign(key: &MLDSA87KeyPair, msg: &[u8; 64]) -> io::Result<MLDSA87Signature> {
+    ml_dsa_87::sign(&key.signing_key, msg, SIGN_CONTEXT, random()?).map_err(|_| invalid("TB1 handshake signing failed"))
 }
-fn verify(stream: &mut impl Read, key: &MLDSA65VerificationKey, msg: &[u8; 64]) -> io::Result<()> {
-    let signature = MLDSA65Signature::new(read::<SIG>(stream)?);
-    ml_dsa_65::verify(key, msg, SIGN_CONTEXT, &signature).map_err(|_| invalid("TB1 handshake signature differs"))
+fn verify(stream: &mut impl Read, key: &MLDSA87VerificationKey, msg: &[u8; 64]) -> io::Result<()> {
+    let signature = MLDSA87Signature::new(read::<SIG>(stream)?);
+    ml_dsa_87::verify(key, msg, SIGN_CONTEXT, &signature).map_err(|_| invalid("TB1 handshake signature differs"))
 }
 struct Keys {
     traffic: aead::LessSafeKey,
@@ -92,7 +92,7 @@ impl Record {
             fields.checked_mul(66).filter(|&v| v <= u16::MAX as usize).ok_or_else(|| invalid("VSS record exceeds channel limit"))?;
         Ok(Self { round, dealer, sender, recipient, phase, sequence, bytes })
     }
-    fn context(&self, sender: &MLDSA65VerificationKey, recipient: &MLDSA65VerificationKey) -> [u8; 64] {
+    fn context(&self, sender: &MLDSA87VerificationKey, recipient: &MLDSA87VerificationKey) -> [u8; 64] {
         digest(&[
             b"record",
             &self.round,
@@ -112,8 +112,8 @@ impl Record {
     pub fn send(
         &self,
         stream: &mut (impl Read + Write),
-        sender: &MLDSA65KeyPair,
-        recipient: &MLDSA65VerificationKey,
+        sender: &MLDSA87KeyPair,
+        recipient: &MLDSA87VerificationKey,
         body: &[u8],
     ) -> io::Result<()> {
         if body.len() != self.bytes {
@@ -149,8 +149,8 @@ impl Record {
     pub fn receive<T>(
         &self,
         stream: &mut (impl Read + Write),
-        recipient: &MLDSA65KeyPair,
-        sender: &MLDSA65VerificationKey,
+        recipient: &MLDSA87KeyPair,
+        sender: &MLDSA87VerificationKey,
         accept: impl FnOnce(&[u8]) -> io::Result<T>,
     ) -> io::Result<T> {
         let context = self.context(sender, &recipient.verification_key);
@@ -223,10 +223,10 @@ mod tests {
             s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         }
         let record = |seq| Record::new([7; 64], 2, 0, 1, Phase::CrossCheck, seq, 1).unwrap();
-        let sk = ml_dsa_65::generate_key_pair([1; 32]);
-        let rk = ml_dsa_65::generate_key_pair([2; 32]);
+        let sk = ml_dsa_87::generate_key_pair([1; 32]);
+        let rk = ml_dsa_87::generate_key_pair([2; 32]);
         let spk = sk.verification_key.clone();
-        let rpk = if wrong_key { ml_dsa_65::generate_key_pair([3; 32]).verification_key } else { rk.verification_key.clone() };
+        let rpk = if wrong_key { ml_dsa_87::generate_key_pair([3; 32]).verification_key } else { rk.verification_key.clone() };
         let body = [17; 132];
         let join = thread::spawn(move || {
             let mut wire = Wire { socket: b, sent: vec![], flip: receiver_flip };
@@ -278,8 +278,8 @@ mod tests {
 
     #[test]
     fn context_encoding_binds_direction_phase_and_field_count() {
-        let s = MLDSA65VerificationKey::new([17; 1952]);
-        let r = MLDSA65VerificationKey::new([34; 1952]);
+        let s = MLDSA87VerificationKey::new([17; 2592]);
+        let r = MLDSA87VerificationKey::new([34; 2592]);
         let hash = Record::new([7; 64], 2, 0, 1, Phase::CrossCheck, 0, 1).unwrap().context(&s, &r);
         assert_eq!(
             hash,
@@ -305,8 +305,8 @@ mod tests {
             let mut socket = TcpStream::connect(addr.to_str().unwrap()).unwrap();
             socket.set_read_timeout(timeout).unwrap();
             socket.set_write_timeout(timeout).unwrap();
-            let recipient = ml_dsa_65::generate_key_pair([4; 32]);
-            let sender = ml_dsa_65::generate_key_pair([3; 32]).verification_key;
+            let recipient = ml_dsa_87::generate_key_pair([4; 32]);
+            let sender = ml_dsa_87::generate_key_pair([3; 32]).verification_key;
             record
                 .receive(&mut socket, &recipient, &sender, |body| {
                     if body == fields { Ok(()) } else { Err(invalid("test dealer fields differ")) }
@@ -340,8 +340,8 @@ mod tests {
         socket.set_nonblocking(false).unwrap();
         socket.set_read_timeout(timeout).unwrap();
         socket.set_write_timeout(timeout).unwrap();
-        let sender = ml_dsa_65::generate_key_pair([3; 32]);
-        let recipient = ml_dsa_65::generate_key_pair([4; 32]).verification_key;
+        let sender = ml_dsa_87::generate_key_pair([3; 32]);
+        let recipient = ml_dsa_87::generate_key_pair([4; 32]).verification_key;
         let sent = record.send(&mut socket, &sender, &recipient, &fields);
         drop(socket);
         let output = child.wait_with_output().unwrap();

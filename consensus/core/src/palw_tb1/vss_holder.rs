@@ -56,7 +56,7 @@ impl<'a> VssHolder<'a> {
         &self,
         round: &super::freeze::Tb1MiningRound,
         holder: u32,
-        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey,
+        key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey,
     ) -> bool {
         self.round == round.id()
             && self.holder == holder

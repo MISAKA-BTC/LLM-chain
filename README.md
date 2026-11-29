@@ -13,7 +13,7 @@ The native token is **LLMarket coin**, ticker **LMC**.
 Addresses keep the `misaka` technical prefix (`misaka…` mainnet, `misakatest…` testnet, `misakadev…` devnet). The node binary is named
 `kaspad` and upstream crates keep their `kaspa-*` names.
 
-## Current network: testnet-12 (post-DAA 22,649 fence)
+## Current network: testnet-12 (full RFC-0001..0020 prospective fences)
 
 ```bash
 cargo build --release --locked -p kaspad --features evm --bin kaspad
@@ -22,9 +22,11 @@ cargo build --release --locked -p kaspad --features evm --bin kaspad
 
 - **Consensus ruleset & fences**:
   - **G14 All-Model Panel=1 (`palw_model_panel_one_v1`)**: active from **DAA 18,640** ([RFC-0042](docs/rfc/0042-all-model-g14-panel-one.md)).
-  - **ModelOne retention (`palw_model_panel_one_retention_v1`)**: scheduled at **DAA 22,649** (DAA 22,449 + 200 after 4-node fleet sync on 2026-11-29).
-  - **[Release manifest](release.json)**: genesis `a27f8f44fe4d91a5…`, params fingerprint `241937dfd6e2f501…`, schedule ID `642f26da08a82b5d…`.
-  - Nodes built from older commits will diverge at DAA 22,649; build from `main` to join and stay synced past the fence.
+  - **ModelOne retention (`palw_model_panel_one_retention_v1`)**: scheduled at **DAA 22,649**.
+  - **Step 1–3 common admission / FOW1 / MOE3 / BMR1 (`palw_common_admission_v1`)**: scheduled at **DAA 22,760**.
+  - **Full RFC-0005..0020 protocol (`palw_full_protocol_v1`)**: scheduled at **DAA 22,850** — lifts QF1 (`RFC-0005`) `REVIEW_HOLD` and activates the 4-node **ML-DSA-87** TB1/MAD2 BFT committee (`RFC-0006` / `RFC-0007`, plan ID `d352aa5b91b37314…`, panel policy ID `45c05435508e0edc…`) alongside RFC-0018/0019 RPC diagnostic views (`moe3-market`, `bmr1-retirement`, `mad2-admission`, `tb1-committee`, `pruned-storage`).
+  - **[Release manifest](release.json)**: genesis `a27f8f44fe4d91a5…`, params fingerprint `4d2b4faf3ba1bfd7…`, schedule ID `150dfc19b6ba2782…`.
+  - Nodes built from older commits will diverge at DAA 22,649; build from `main` to join and stay synced across all scheduled fences.
 - **Model tiers, BFT model addition & burn pause** ([PRINCIPLES §9](docs/PRINCIPLES.md), [RFC-0007](docs/rfc/0007-bft-model-admission.md), [RFC-0053](docs/rfc/0053-additional-model-burn-pause.md)):
   - Genesis and annual-fork designated models carry weight `1.0`. Additional registered models are fixed at `0.3` without per-model quality screening; anyone may pause an additional model by burning LMC and only its registrant may unpause it by burning LMC.
   - Claim-level verification (Court, Gate C / `SecurityCertified`, per-claim drawn Panel verifiers) applies to every model tier.

@@ -24,7 +24,7 @@ pub(super) use super::material_request::{decode_published_qf1_original, read_acc
 pub(super) fn read_published_qf1_original(
     native: &dyn ConsensusApi,
     block: Hash64,
-) -> io::Result<(LocalOriginalBody, MLDSA65Signature)> {
+) -> io::Result<(LocalOriginalBody, MLDSA87Signature)> {
     let source = read_accepted_block(native, block)?;
     decode_published_qf1_original(&source)
 }
@@ -306,7 +306,7 @@ impl BranchExecInput<'_> {
         native: &dyn ConsensusApi,
         block: Hash64,
         body: &LocalOriginalBody,
-        sig: &MLDSA65Signature,
+        sig: &MLDSA87Signature,
         instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
     ) -> io::Result<BranchQf1Execution> {
         self.read_qf1_execution_with_work(native, block, body, sig, |input| input.local_work_key(instance).map_err(invalid_work))
@@ -317,7 +317,7 @@ impl BranchExecInput<'_> {
         native: &dyn ConsensusApi,
         block: Hash64,
         body: &LocalOriginalBody,
-        sig: &MLDSA65Signature,
+        sig: &MLDSA87Signature,
         work: impl FnOnce(&DerivedExecInput<'_>) -> io::Result<Hash64>,
     ) -> io::Result<BranchQf1Execution> {
         let input = &self.input;
@@ -344,7 +344,7 @@ impl BranchExecInput<'_> {
 impl LocalOriginalBody {
     /// Encode the body and its existing owner signature for a lifecycle
     /// transaction. The header's Original ID has its existing meaning.
-    pub fn publication_payload(&self, signature: &MLDSA65Signature) -> Vec<u8> {
+    pub fn publication_payload(&self, signature: &MLDSA87Signature) -> Vec<u8> {
         let mut body = [0; QF1_ORIGINAL_BODY_BYTES];
         borsh::BorshSerialize::serialize(self, &mut body.as_mut_slice()).expect("fixed-size QF1 Original body");
         Qf1OriginalCarrier { body: &body, signature: signature.as_slice().try_into().expect("fixed-size ML-DSA-65 signature") }
@@ -400,7 +400,7 @@ impl LocalOriginal<'_, '_> {
     }
 
     /// Verify the received owner's body by complete numerical replay.
-    pub fn verify(&self, native: &dyn ConsensusApi, body: &LocalOriginalBody, sig: &MLDSA65Signature) -> io::Result<()> {
+    pub fn verify(&self, native: &dyn ConsensusApi, body: &LocalOriginalBody, sig: &MLDSA87Signature) -> io::Result<()> {
         if body != &self.body() {
             return Err(invalid("different replayed local QF1 Original"));
         }
@@ -412,14 +412,14 @@ impl LocalOriginal<'_, '_> {
 impl DerivedExecInput<'_> {
     /// Bounded envelope checks only. X comes from the selected EXEC history.
     /// The signature commits Y/Z/TRACE; their numerical origin is checked by replay.
-    pub fn verify_qf1_body(&self, native: &dyn ConsensusApi, body: &LocalOriginalBody, sig: &MLDSA65Signature) -> io::Result<Hash64> {
+    pub fn verify_qf1_body(&self, native: &dyn ConsensusApi, body: &LocalOriginalBody, sig: &MLDSA87Signature) -> io::Result<Hash64> {
         self.check_live(native)?;
         let id = self.verify_original_body(body, sig)?;
         self.check_live(native)?;
         Ok(id)
     }
 
-    pub(super) fn verify_original_body(&self, body: &LocalOriginalBody, sig: &MLDSA65Signature) -> io::Result<Hash64> {
+    pub(super) fn verify_original_body(&self, body: &LocalOriginalBody, sig: &MLDSA87Signature) -> io::Result<Hash64> {
         self.checked_qf1_roots(body)?;
         self.verify_original_signature(body, sig)
     }
@@ -449,9 +449,9 @@ impl DerivedExecInput<'_> {
         Ok(roots)
     }
 
-    pub(super) fn verify_original_signature(&self, body: &LocalOriginalBody, sig: &MLDSA65Signature) -> io::Result<Hash64> {
+    pub(super) fn verify_original_signature(&self, body: &LocalOriginalBody, sig: &MLDSA87Signature) -> io::Result<Hash64> {
         let original = body.signing_id(self);
-        ml_dsa_65::verify(self.owner, original.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, sig)
+        ml_dsa_87::verify(self.owner, original.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, sig)
             .map_err(|_| invalid("invalid local Original owner signature"))?;
         Ok(original)
     }
@@ -463,7 +463,7 @@ impl DerivedExecInput<'_> {
         native: &dyn ConsensusApi,
         block: Hash64,
         body: &LocalOriginalBody,
-        sig: &MLDSA65Signature,
+        sig: &MLDSA87Signature,
     ) -> io::Result<Hash64> {
         self.check_live(native)?;
         let id = self.read_recorded_qf1_original(native, block, body, sig)?;
@@ -476,7 +476,7 @@ impl DerivedExecInput<'_> {
         native: &dyn ConsensusApi,
         block: Hash64,
         body: &LocalOriginalBody,
-        sig: &MLDSA65Signature,
+        sig: &MLDSA87Signature,
     ) -> io::Result<Hash64> {
         let (_, tip) = self.check_selected(native)?;
         let original = self.read_qf1_original_on_branch(native, tip, block, body, sig)?;
@@ -492,7 +492,7 @@ impl DerivedExecInput<'_> {
         selected_parent: Hash64,
         block: Hash64,
         body: &LocalOriginalBody,
-        sig: &MLDSA65Signature,
+        sig: &MLDSA87Signature,
     ) -> io::Result<Hash64> {
         let original = self.verify_original_body(body, sig)?;
         self.verify_original_block(native, selected_parent, block, original)?;
@@ -522,9 +522,44 @@ impl DerivedExecInput<'_> {
 /// Local monitoring result. Only a checked relation carries Court payloads.
 #[derive(Debug)]
 pub enum PublicOriginalAudit {
+    AlreadyRefuted,
     Matches,
     TraceGeometry { filing: [Vec<u8>; 2] },
+    End { filing: [Vec<u8>; 2] },
+    RequestEndMaterial { request: [Vec<u8>; 2], follow_up: PublicEndFollowUp },
     MismatchNeedsOpenings,
+}
+
+/// The accepted publication whose replay disagreed and whose geometry was consistent.
+#[derive(Clone, Copy, Debug)]
+pub struct PublicEndFollowUp {
+    pub(super) original: Hash64,
+    pub(super) block: Hash64,
+}
+
+impl PublicEndFollowUp {
+    /// Recheck the original receipt and its EXEC reference at the current tip
+    /// before consuming newly published responses. Model replay is unnecessary
+    /// while the exact same publication remains on the selected history.
+    pub fn resume(
+        self, inputs: &ExecInputBatch<'_>, native: &dyn ConsensusApi, state: &PalwChainStateV2,
+        max_close_bytes: usize, max_reply_blocks: usize,
+    ) -> io::Result<PublicOriginalAudit> {
+        let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+        let (block, branch) = inputs.live_original_branch(native, state, self.original, max_close_bytes)?;
+        if block != self.block || state.qf1_panel_approval_block(self.original).is_none() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let audit = if state.qf1_court_outcome(self.original) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted) {
+            PublicOriginalAudit::AlreadyRefuted
+        } else {
+            branch.audit_public_end(native, state, self, max_reply_blocks)?
+        };
+        if native.get_sink() != branch.parent() || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(audit)
+    }
 }
 
 impl<'a> ExecInputBatch<'a> {
@@ -548,18 +583,31 @@ impl<'a> ExecInputBatch<'a> {
     }
 
     /// Independently replay a discovered claim and localize a signed geometry
-    /// violation before requesting trace openings. Other mismatches stay unresolved.
+    /// violation or inspect published terminal openings. Unlocalized mismatches stay unresolved.
     pub fn audit_live_original(
         &self, native: &dyn ConsensusApi, state: &PalwChainStateV2, original: Hash64,
         max_close_bytes: usize, model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
     ) -> io::Result<PublicOriginalAudit> {
+        self.audit_live_original_with_budget(native, state, original, max_close_bytes, model, 64)
+    }
+
+    /// Limit the number of selected block bodies read to recover shared openings.
+    pub fn audit_live_original_with_budget(
+        &self, native: &dyn ConsensusApi, state: &PalwChainStateV2, original: Hash64,
+        max_close_bytes: usize, model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>, max_reply_blocks: usize,
+    ) -> io::Result<PublicOriginalAudit> {
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let (block, branch) = self.live_original_branch(native, state, original, max_close_bytes)?;
+        if state.qf1_court_outcome(original) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted) {
+            return Ok(PublicOriginalAudit::AlreadyRefuted);
+        }
         let (claimed, actual) = branch.replay_accepted_original(native, block, original, model)?;
         let result = if claimed == actual {
             PublicOriginalAudit::Matches
         } else if let Some(filing) = branch.public_trace_geometry_case(native, state, original, model)? {
             PublicOriginalAudit::TraceGeometry { filing }
+        } else if state.qf1_panel_approval_block(original).is_some() {
+            branch.audit_public_end(native, state, PublicEndFollowUp { original, block }, max_reply_blocks)?
         } else {
             PublicOriginalAudit::MismatchNeedsOpenings
         };

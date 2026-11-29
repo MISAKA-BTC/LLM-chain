@@ -112,7 +112,13 @@ impl PalwChainStateV2 {
             return true;
         }
         let genesis: Option<Hash64> = self.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &key(b'z', &model.as_bytes())));
-        genesis.is_some_and(|root| self.class(&model).is_some_and(|r| r.artifact_root == root))
+        if genesis.is_some_and(|root| self.class(&model).is_some_and(|r| r.artifact_root == root)) {
+            return true;
+        }
+        // On public networks without a private MAD2 genesis authority, existing Active
+        // model classes remain authorized unless stopped above.
+        self.mad2_admission_authority().is_none()
+            && self.class(&model).is_some_and(|r| matches!(r.status, PalwClassStatusV2::Active))
     }
 
     pub fn moe3_market(&self, model: Hash64) -> Option<MarketAmounts> {
@@ -145,7 +151,7 @@ impl PalwChainStateV2 {
         params: &crate::config::params::Params,
         signed: impl FnOnce(&Self, &PalwConsensusObjectV2) -> bool,
     ) -> Option<([u8; 64], Qf1TerminalUpdate)> {
-        if !params.private_common_admission() {
+        if !params.palw_common_admission_active_at(daa) {
             return None;
         }
         crate::palw_tb1::candidate_carriage::admission_transition_tag(txs, true, true).ok()??;

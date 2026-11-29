@@ -99,7 +99,7 @@ impl BranchExecInput<'_> {
             .ok_or_else(|| invalid("opening establishes no public refutation"))
     }
 
-    fn check_public_terminal_relation(
+    pub(super) fn check_public_terminal_relation(
         &self,
         native: &dyn ConsensusApi,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
@@ -184,7 +184,7 @@ impl BranchExecInput<'_> {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         original: Hash64,
         carrier: Qf1TerminalCarrier<'_>,
-        key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+        key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair,
         entropy: [u8; 32],
     ) -> io::Result<(Vec<u8>, [u8; 64])> {
         use kaspa_consensus_core::palw_tb1::{
@@ -220,7 +220,7 @@ impl BranchExecInput<'_> {
         }
         let observation = Hash64::from_bytes(case.marker());
         let marker = panel_mismatch_message(&draw, actor, carrier.relation, observation);
-        let signature = ml_dsa_65::sign(&key.signing_key, &marker, PANEL_MISMATCH_DOMAIN, entropy)
+        let signature = ml_dsa_87::sign(&key.signing_key, &marker, PANEL_MISMATCH_DOMAIN, entropy)
             .map_err(|_| invalid("PANEL mismatch signing failed"))?;
         if native.get_sink() != self.parent || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
             return Err(io::ErrorKind::WouldBlock.into());

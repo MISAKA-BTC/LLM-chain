@@ -12,7 +12,7 @@ use kaspa_consensus_core::{
         vss_holder::{VssHolder, bootstrap_dealer_pair},
     },
 };
-use libcrux_ml_dsa::ml_dsa_65::{MLDSA65KeyPair, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87KeyPair, MLDSA87VerificationKey};
 pub use misaka_palw_tb1_channel::Phase;
 use misaka_palw_tb1_channel::Record;
 use ring::{
@@ -31,8 +31,8 @@ pub struct BootstrapVssLink {
     sender: u32,
     recipient: u32,
     phase: Phase,
-    sender_key: MLDSA65VerificationKey,
-    recipient_key: MLDSA65VerificationKey,
+    sender_key: MLDSA87VerificationKey,
+    recipient_key: MLDSA87VerificationKey,
     record: Record,
 }
 
@@ -59,7 +59,7 @@ impl BootstrapVssLink {
             plan.holder_keys
                 .get(i as usize)
                 .copied()
-                .map(MLDSA65VerificationKey::new)
+                .map(MLDSA87VerificationKey::new)
                 .ok_or_else(|| invalid("VSS peer outside bootstrap roster"))
         };
         // Exactly one distribution and one cross-check per ordered pair and dealer.
@@ -75,7 +75,7 @@ impl BootstrapVssLink {
         journal: &mut Tb1ExposureJournal,
         plan: &Tb1BootstrapPlan,
         params: &Params,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage: &[u8; 32],
     ) -> io::Result<()> {
         let slot = journal.slot;
@@ -90,7 +90,7 @@ impl BootstrapVssLink {
         }
         let (row, column) = journal.stored_dealer_input(params, plan, self.round.purpose, self.dealer, key, storage)?;
         let coordinates = Tb1BootstrapPlan::coordinates();
-        let keys = plan.holder_keys.map(MLDSA65VerificationKey::new);
+        let keys = plan.holder_keys.map(MLDSA87VerificationKey::new);
         let roster = kaspa_consensus_core::palw_tb1::qualification::Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
         let mut holder = VssHolder::new(roster, self.round.id(), self.dealer, slot, &row, &column)?;
         if sending {
@@ -100,7 +100,7 @@ impl BootstrapVssLink {
         }
     }
 
-    fn enroll(&self, journal: &Tb1ExposureJournal, local: &MLDSA65KeyPair, sending: bool) -> io::Result<()> {
+    fn enroll(&self, journal: &Tb1ExposureJournal, local: &MLDSA87KeyPair, sending: bool) -> io::Result<()> {
         journal.check_halt()?;
         journal.check_journal_path()?;
         let (slot, key) = if sending { (self.sender, &self.sender_key) } else { (self.recipient, &self.recipient_key) };
@@ -217,7 +217,7 @@ impl BootstrapVssLink {
         &self,
         stream: &mut (impl Read + Write),
         journal: &mut Tb1ExposureJournal,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
         fields: impl IntoIterator<Item = Tb1Field>,
     ) -> io::Result<()> {
@@ -242,7 +242,7 @@ impl BootstrapVssLink {
         &self,
         stream: &mut (impl Read + Write),
         journal: &mut Tb1ExposureJournal,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
         apply: impl FnOnce([Tb1Field; N]) -> io::Result<T>,
     ) -> io::Result<T> {
@@ -258,7 +258,7 @@ impl BootstrapVssLink {
         &self,
         stream: &mut (impl Read + Write),
         journal: &mut Tb1ExposureJournal,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
         holder: &VssHolder<'_>,
     ) -> io::Result<()> {
@@ -275,7 +275,7 @@ impl BootstrapVssLink {
         &self,
         stream: &mut (impl Read + Write),
         journal: &mut Tb1ExposureJournal,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
         holder: &mut VssHolder<'_>,
     ) -> io::Result<()> {
@@ -287,7 +287,7 @@ impl BootstrapVssLink {
         }
         self.receive(stream, journal, key, storage_key, |[row, column]| holder.receive_cross_check(self.sender, (row, column)))
     }
-    fn polynomial_location(&self, journal: &Tb1ExposureJournal, key: &MLDSA65KeyPair) -> io::Result<(std::path::PathBuf, Vec<u8>)> {
+    fn polynomial_location(&self, journal: &Tb1ExposureJournal, key: &MLDSA87KeyPair) -> io::Result<(std::path::PathBuf, Vec<u8>)> {
         self.enroll(journal, key, true)?;
         if !matches!(self.phase, Phase::Dealer) || self.sender != self.dealer {
             return Err(invalid("expected own dealer enrollment"));
@@ -300,7 +300,7 @@ impl BootstrapVssLink {
 
     /// Initial setup only. Recovery reads the original polynomial and fails if
     /// storage is missing. Never rotate a dealer secret within its round.
-    pub fn provision_dealer(&self, journal: &mut Tb1ExposureJournal, key: &MLDSA65KeyPair, storage_key: &[u8; 32]) -> io::Result<()> {
+    pub fn provision_dealer(&self, journal: &mut Tb1ExposureJournal, key: &MLDSA87KeyPair, storage_key: &[u8; 32]) -> io::Result<()> {
         let (path, aad) = self.polynomial_location(journal, key)?;
         match Self::read_record(journal, storage_key, &path, &aad, 4 * 66) {
             Ok(saved) => return Self::reserve_record(journal, storage_key, &path, &aad, &saved),
@@ -327,7 +327,7 @@ impl BootstrapVssLink {
         &self,
         stream: &mut (impl Read + Write),
         journal: &mut Tb1ExposureJournal,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
     ) -> io::Result<()> {
         let (row, column) = self.dealer_pair_at(journal, key, storage_key, self.recipient)?;
@@ -338,7 +338,7 @@ impl BootstrapVssLink {
     pub fn local_dealer_pair(
         &self,
         journal: &Tb1ExposureJournal,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
     ) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
         self.dealer_pair_at(journal, key, storage_key, self.dealer)
@@ -347,7 +347,7 @@ impl BootstrapVssLink {
     fn dealer_pair_at(
         &self,
         journal: &Tb1ExposureJournal,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
         slot: u32,
     ) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
@@ -360,7 +360,7 @@ impl BootstrapVssLink {
         &self,
         stream: &mut (impl Read + Write),
         journal: &mut Tb1ExposureJournal,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
         row: [Tb1Field; 2],
         column: [Tb1Field; 2],
@@ -374,7 +374,7 @@ impl BootstrapVssLink {
         &self,
         stream: &mut (impl Read + Write),
         journal: &mut Tb1ExposureJournal,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
     ) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
         if !matches!(self.phase, Phase::Dealer) {
@@ -385,7 +385,7 @@ impl BootstrapVssLink {
     pub fn reopen_dealer_pair(
         &self,
         journal: &Tb1ExposureJournal,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
     ) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
         self.enroll(journal, key, false)?;
@@ -398,7 +398,7 @@ impl BootstrapVssLink {
     pub fn reopen_cross_check(
         &self,
         journal: &Tb1ExposureJournal,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage_key: &[u8; 32],
         holder: &mut VssHolder<'_>,
     ) -> io::Result<()> {
@@ -421,7 +421,7 @@ impl Tb1ExposureJournal {
         plan: &Tb1BootstrapPlan,
         purpose: Tb1MiningPurpose,
         dealer: u32,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage: &[u8; 32],
     ) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
         let slot = self.slot;

@@ -6,14 +6,14 @@ use super::{
     panel_reply_carrier::PANEL_REPLY_KEY_BYTES,
 };
 use crate::{Hash64, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65Signature, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub const TAG: &[u8; 8] = b"MAD2QC02";
 pub const LEGACY_TAG: &[u8; 8] = b"MAD2QC01";
 pub const SIGN_DOMAIN: &[u8] = b"MISAKA/private/MAD2/MODEL_ADMISSION/ballot/v1";
 pub const QUORUM_DOMAIN: &[u8] = b"MISAKA/private/MAD2/MODEL_ADMISSION/quorum/v1";
-const ROW: usize = 4 + 3309;
+const ROW: usize = 4 + 4627;
 
 pub fn ballot(proposal: [u8; 64], anchor: Hash64, decision: u8) -> [u8; 64] {
     Sha3_512::new()
@@ -110,9 +110,9 @@ pub(super) fn verify_rows(
             return None;
         }
         let offset = (slot as usize).checked_mul(PANEL_REPLY_KEY_BYTES)?;
-        let key = MLDSA65VerificationKey::new(*witness.keys.get(offset..)?.first_chunk()?);
-        let sig = MLDSA65Signature::new(signature.try_into().ok()?);
-        ml_dsa_65::verify(&key, &ballot, sign_domain, &sig).ok()?;
+        let key = MLDSA87VerificationKey::new(*witness.keys.get(offset..)?.first_chunk()?);
+        let sig = MLDSA87Signature::new(signature.try_into().ok()?);
+        ml_dsa_87::verify(&key, &ballot, sign_domain, &sig).ok()?;
         hash.update(row);
         prior = Some(slot);
     }

@@ -1609,7 +1609,7 @@ impl VirtualStateProcessor {
             let escrow_fence_active = self.palw_tir_public_conviction_v1.is_some_and(|f| f.is_active(pov_daa_score));
             let mut new_provisional_escrows: Vec<TransactionOutpoint> = Vec::new();
             for (validated_tx, original_index) in validated_transactions.iter() {
-                if self.private_common_admission && let Some(order) =
+                if self.palw_common_admission_active_at(pov_daa_score) && let Some(order) =
                     kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted(validated_tx, self.genesis.hash)
                 {
                     ctx.private_moe3_orders.push(order);
@@ -2334,7 +2334,9 @@ impl VirtualStateProcessor {
 
         let txs = self.block_transactions_store.get(header.hash).unwrap();
 
-        if self.private_moe2_registration_from.is_some_and(|from| header.daa_score >= from) {
+        if self.private_moe2_registration_from.is_some_and(|from| header.daa_score >= from)
+            || self.palw_tb1_bootstrap_plan_at(header.daa_score).is_some()
+        {
             use kaspa_consensus_core::{
                 coinbase::{MOE2_EXEC_AWARD_MARKER_TAG, palw_coinbase_marker, private_moe2_award_marker},
                 palw_exec_v2_anchor::{PALW_EXEC_V2_ANCHOR_MAGIC, PALW_EXEC_V2_MAX_HEADS},
@@ -2342,8 +2344,13 @@ impl VirtualStateProcessor {
                 palw_tb1::candidate_carriage::profile_transition_tag,
             };
             let extra = self.coinbase_manager.coinbase_extra_data(&txs[0].payload).map_err(BadCoinbasePayload)?;
-            let has_tb1_carrier = if self.private_tb1_panel_policy.is_some() {
-                profile_transition_tag(&txs, self.private_mad2_plan.is_some(), self.private_common_admission, self.private_public_material).map_err(|_| ConflictingPrivateTb1Transitions)?.is_some()
+            let has_tb1_carrier = if self.palw_tb1_panel_policy_at(header.daa_score).is_some() {
+                profile_transition_tag(
+                    &txs,
+                    self.palw_mad2_plan_at(header.daa_score).is_some(),
+                    self.palw_common_admission_active_at(header.daa_score),
+                    self.palw_qf1_public_material_active_at(header.daa_score),
+                ).map_err(|_| ConflictingPrivateTb1Transitions)?.is_some()
             } else {
                 false
             };
@@ -2574,7 +2581,7 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::palw_state_v2::moe3_award::{Award, TAG, funding_script};
         use kaspa_consensus_core::palw_tb1::{candidate_carriage::profile_transition_tag, panel_payee::PayeeError, qf1_work_carrier};
         use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
-        if !self.private_common_admission { return Ok(None); }
+        if !self.palw_common_admission_active_at(header.daa_score) { return Ok(None); }
         let txs = self.block_transactions_store.get(header.hash)
             .map_err(|_| LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
         if !txs.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG)) {
@@ -2642,7 +2649,9 @@ impl VirtualStateProcessor {
                 qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRuling},
             },
         };
-        if self.private_moe2_registration_from.is_none_or(|from| header.daa_score < from) {
+        if self.private_moe2_registration_from.is_none_or(|from| header.daa_score < from)
+            && !self.palw_common_admission_active_at(header.daa_score)
+        {
             return Ok(None);
         }
         let missing = |_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
@@ -2666,13 +2675,13 @@ impl VirtualStateProcessor {
         else {
             return Ok(None);
         };
-        if let Some(plan_id) = self.private_mad2_plan
+        if let Some(plan_id) = self.palw_mad2_plan_at(header.daa_score)
             && state.mad2_admission_authority().is_none()
             && let Some(receipt) = kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt::from_candidate(
                 &candidate, plan_id, self.palw_network_domain_v2().as_bytes(), marker,
             )
         {
-            if self.private_common_admission {
+            if self.palw_common_admission_active_at(header.daa_score) {
                 use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Object;
                 let genesis_models = self.palw_genesis_objects_v2.iter().filter_map(|object| match object {
                     Object::ClassRegistered { class_id, artifact_root, .. }
@@ -2684,7 +2693,7 @@ impl VirtualStateProcessor {
             }
             return Ok(Some(Qf1TerminalUpdate::AdmissionAuthority(receipt)));
         }
-        if self.private_common_admission {
+        if self.palw_common_admission_active_at(header.daa_score) {
             if let Some((ballot, quorum)) = kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
                 state, &self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(),
                 header.daa_score, &candidate.transactions, |point| funding_view.get(point).map(|entry| entry.amount),
@@ -2768,7 +2777,7 @@ impl VirtualStateProcessor {
                 let close = Block::from_arcs(close, body);
                 return Ok(Qf1OriginalAdmission::prepare_certified(&chain, state, source, &close, &candidate)
                     .ok()
-                    .map(|receipt| Qf1TerminalUpdate::Original(receipt.with_acceptance_rules(&self.native_redemption_params_v33))));
+                    .map(|receipt| Qf1TerminalUpdate::Original(receipt.with_acceptance_rules_at(&self.native_redemption_params_v33, header.daa_score))));
             }
             return Ok(Qf1OriginalAdmission::prepare(
                 &chain,
@@ -2829,7 +2838,7 @@ impl VirtualStateProcessor {
             palw_tb1::{candidate_carriage::profile_transition_tag, qf1_work_carrier::{FINAL_TAG, work_disclosure}},
             subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         };
-        if !self.native_redemption_params_v33.private_fow1_public_final() || !candidate.transactions.iter().any(|tx| {
+        if !self.palw_fow1_public_final_active_at(candidate.header.daa_score) || !candidate.transactions.iter().any(|tx| {
             tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == FINAL_TAG
         }) || profile_transition_tag(&candidate.transactions, true, true, self.private_public_material).ok() != Some(Some(FINAL_TAG)) {
             return Ok(None);

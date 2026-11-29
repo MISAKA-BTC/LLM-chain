@@ -8,7 +8,7 @@ use super::{
     signatures,
 };
 use crate::{Hash64, block::Block, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
-use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub const TAG: &[u8; 8] = b"TB1MIS01";
@@ -31,10 +31,10 @@ pub fn panel_mismatch_message(duty: &PanelReplayDuty, actor: Hash64, relation: Q
 }
 
 pub fn encode_panel_mismatch(
-    key: &MLDSA65VerificationKey,
+    key: &MLDSA87VerificationKey,
     relation: Qf1TerminalRelation,
     observation: Hash64,
-    signature: &MLDSA65Signature,
+    signature: &MLDSA87Signature,
 ) -> Vec<u8> {
     [TAG.as_slice(), &[relation.code()], observation.as_byte_slice(), key.as_slice(), signature.as_slice()].concat()
 }
@@ -73,11 +73,11 @@ impl PublishedPanelMismatch {
         }
         let (observation, fields) = fields.split_first_chunk::<64>()?;
         let observation = Hash64::from_bytes(*observation);
-        let (key, signature) = fields.split_first_chunk::<1952>()?;
+        let (key, signature) = fields.split_first_chunk::<2592>()?;
         if signature.len() != SIGNATURE_BYTES || carriers.next().is_some() || observation == Hash64::default() {
             return None;
         }
-        let key = MLDSA65VerificationKey::new(*key);
+        let key = MLDSA87VerificationKey::new(*key);
         let actor = actor_id(&key);
         if !duty.selected.contains(&actor) {
             return None;

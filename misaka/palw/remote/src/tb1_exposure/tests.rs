@@ -5,7 +5,7 @@ use kaspa_consensus_core::palw_tb1::{
     releases::{Tb1ReleaseContext, Tb1ReleaseCut, Tb1ReleaseSet, Tb1SignedRelease},
     signatures::{READY_CONTEXT, RELEASE_CONTEXT, ready_message},
 };
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair};
 use std::{collections::BTreeMap, fs, os::unix::process::ExitStatusExt, process::Command, sync::LazyLock};
 use tempfile::tempdir;
 
@@ -17,8 +17,8 @@ fn original() -> Tb1ReleaseContext<'static> {
 }
 const LIMIT: usize = 2048;
 const CHILD_DIR: &str = "MISAKA_PRIVATE_TB1_CUSTODY_TEST_DIRECTORY";
-static KEYS: LazyLock<Vec<MLDSA65KeyPair>> = LazyLock::new(|| (0..4).map(|slot| ml_dsa_65::generate_key_pair([slot; 32])).collect());
-static PUBLIC: LazyLock<Vec<MLDSA65VerificationKey>> = LazyLock::new(|| KEYS.iter().map(|k| k.verification_key.clone()).collect());
+static KEYS: LazyLock<Vec<MLDSA87KeyPair>> = LazyLock::new(|| (0..4).map(|slot| ml_dsa_87::generate_key_pair([slot; 32])).collect());
+static PUBLIC: LazyLock<Vec<MLDSA87VerificationKey>> = LazyLock::new(|| KEYS.iter().map(|k| k.verification_key.clone()).collect());
 static COORDINATES: LazyLock<Vec<Tb1Field>> = LazyLock::new(|| (1..=4).map(field).collect());
 
 // The reader fixture has selected chains 1-2-3 and 1-4-5. Signatures and storage are real.
@@ -107,7 +107,7 @@ fn qualified_for(round_ref: &[u8]) -> Tb1Qualification<'_> {
     let signatures: Vec<_> = ready
         .iter()
         .map(|r| {
-            ml_dsa_65::sign(&KEYS[r.holder_slot].signing_key, &ready_message(r, LIMIT).unwrap(), READY_CONTEXT, [52; 32]).unwrap()
+            ml_dsa_87::sign(&KEYS[r.holder_slot].signing_key, &ready_message(r, LIMIT).unwrap(), READY_CONTEXT, [52; 32]).unwrap()
         })
         .collect();
     for (row, sig) in ready.iter_mut().zip(&signatures) {

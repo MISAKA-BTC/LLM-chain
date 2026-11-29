@@ -10,7 +10,7 @@ use crate::{
     },
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65Signature, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::io;
 
@@ -19,12 +19,12 @@ use super::{
 };
 
 pub const TAG: &[u8; 8] = b"TB1RPL01";
-pub const PANEL_REPLY_KEY_BYTES: usize = 1952;
-pub const PANEL_REPLY_SIGNATURE_BYTES: usize = 3309;
+pub const PANEL_REPLY_KEY_BYTES: usize = 2592;
+pub const PANEL_REPLY_SIGNATURE_BYTES: usize = 4627;
 const REPLY_BYTES: usize = PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES;
 pub const REPLAY_SIGNATURE_DOMAIN: &[u8] = b"MISAKA/private/TB1/QF1/complete-replay/v1";
 
-pub fn actor_id(key: &MLDSA65VerificationKey) -> Hash64 {
+pub fn actor_id(key: &MLDSA87VerificationKey) -> Hash64 {
     Hash64::from_bytes(
         Sha3_512::new().chain_update(b"MISAKA/private/TB1/PANEL/actor/v1").chain_update(key.as_slice()).finalize().into(),
     )
@@ -120,7 +120,7 @@ impl PanelReplayCut<'_> {
 pub fn panel_reply_commitment(
     duty: &[u8; 64],
     selected: &[Hash64],
-    replies: &[(&MLDSA65VerificationKey, &MLDSA65Signature)],
+    replies: &[(&MLDSA87VerificationKey, &MLDSA87Signature)],
 ) -> io::Result<[u8; 64]> {
     let mut seats = selected.iter();
     let mut marker = Sha3_512::new().chain_update(b"MISAKA/private/TB1/PANEL/reply-set/v1").chain_update(duty);
@@ -129,7 +129,7 @@ pub fn panel_reply_commitment(
         if !seats.any(|&seat| seat == actor) {
             return Err(invalid("PANEL replies outside draw order"));
         }
-        ml_dsa_65::verify(key, &replay_message(duty, actor), REPLAY_SIGNATURE_DOMAIN, signature)
+        ml_dsa_87::verify(key, &replay_message(duty, actor), REPLAY_SIGNATURE_DOMAIN, signature)
             .map_err(|_| invalid("invalid local PANEL reply"))?;
         marker.update(actor.as_bytes());
         marker.update(signature.as_slice());
@@ -247,7 +247,7 @@ impl PanelReplayDuty {
             .chunks_exact(REPLY_BYTES)
             .map(|row| {
                 let (key, signature) = row.split_at(PANEL_REPLY_KEY_BYTES);
-                (MLDSA65VerificationKey::new(key.try_into().unwrap()), MLDSA65Signature::new(signature.try_into().unwrap()))
+                (MLDSA87VerificationKey::new(key.try_into().unwrap()), MLDSA87Signature::new(signature.try_into().unwrap()))
             })
             .collect();
         let rows: Vec<_> = replies.iter().map(|(key, signature)| (key, signature)).collect();
@@ -262,7 +262,7 @@ pub enum PanelReplyCarrierError {
     Encoding,
 }
 
-pub fn encode_panel_replies(replies: &[(&MLDSA65VerificationKey, &MLDSA65Signature)]) -> Vec<u8> {
+pub fn encode_panel_replies(replies: &[(&MLDSA87VerificationKey, &MLDSA87Signature)]) -> Vec<u8> {
     let mut payload = Vec::with_capacity(TAG.len() + replies.len() * REPLY_BYTES);
     payload.extend_from_slice(TAG);
     for (key, signature) in replies {

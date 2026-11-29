@@ -7,23 +7,23 @@ use super::{
     signatures::release_message,
 };
 use crate::{block::Block, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
-use libcrux_ml_dsa::ml_dsa_65::MLDSA65Signature;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 
 pub(super) const TAG: &[u8; 8] = b"TB1REL01";
-pub(super) const SIGNATURE_BYTES: usize = 3309;
+pub(super) const SIGNATURE_BYTES: usize = 4627;
 const SHARE_BYTES: usize = 4 + 66;
 const MIN_MESSAGE_BYTES: usize = 4 + 1 + 64 + 64 + 4 + 4;
 
 pub struct PublishedRelease<'a> {
     pub row: Tb1HolderRelease<'a>,
-    pub signature: &'a MLDSA65Signature,
+    pub signature: &'a MLDSA87Signature,
 }
 
 pub struct RetainedRelease<'a> {
     context: Tb1ReleaseContext<'a>,
     holder_slot: usize,
     shares: Vec<(usize, Tb1Field)>,
-    signature: MLDSA65Signature,
+    signature: MLDSA87Signature,
 }
 
 impl RetainedRelease<'_> {
@@ -96,7 +96,7 @@ pub fn decode_release_batch(
             return Err(Limit);
         }
         let message = take_bytes(&mut bytes, len)?;
-        let signature = MLDSA65Signature::new(*take(&mut bytes)?);
+        let signature = MLDSA87Signature::new(*take(&mut bytes)?);
         rows.push(decode_release(message, signature)?);
     }
     if !bytes.is_empty() {
@@ -105,7 +105,7 @@ pub fn decode_release_batch(
     Ok(rows)
 }
 
-fn decode_release(mut message: &[u8], signature: MLDSA65Signature) -> Result<RetainedRelease<'_>, ReleaseBatchCarrierError> {
+fn decode_release(mut message: &[u8], signature: MLDSA87Signature) -> Result<RetainedRelease<'_>, ReleaseBatchCarrierError> {
     use ReleaseBatchCarrierError::Encoding;
     let round_len = take_count(&mut message)?;
     if round_len == 0 {

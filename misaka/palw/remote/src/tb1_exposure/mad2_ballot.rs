@@ -9,7 +9,7 @@ pub use publication::{
 use super::{invalid, stable_import_epoch};
 use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, palw_attempt_v2::palw_network_domain_v2_for};
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair, MLDSA65Signature, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
@@ -20,7 +20,7 @@ pub struct AdmissionRoster<'a> {
     pub chain_id: &'a str,
     pub genesis: Hash64,
     pub epoch: u64,
-    pub keys: &'a [MLDSA65VerificationKey],
+    pub keys: &'a [MLDSA87VerificationKey],
     pub fault_budget: u32,
 }
 
@@ -60,7 +60,7 @@ pub enum Vote {
 
 pub struct AdmissionSignature<'a> {
     pub slot: u32,
-    pub signature: &'a MLDSA65Signature,
+    pub signature: &'a MLDSA87Signature,
 }
 
 pub struct AdmissionEnrollment {
@@ -123,7 +123,7 @@ impl<'a> OpenProposal<'a> {
     /// Sign only after re-opening this proposal on the supplied pinned state. Share
     /// the immutable per-authority, model and generation journal with the online signer.
     pub fn sign_common_carriage(&self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, directory: &std::path::Path,
-        slot: u32, key: &MLDSA65KeyPair, decision: Vote, randomness: [u8; 32]) -> io::Result<MLDSA65Signature> {
+        slot: u32, key: &MLDSA87KeyPair, decision: Vote, randomness: [u8; 32]) -> io::Result<MLDSA87Signature> {
         let open = Self::read_common_carriage(self.roster, state, self.anchor)?;
         if !self.common || self.proposal != open.proposal || self.vote_key != open.vote_key
             || self.roster.keys.get(slot as usize).map(|k|k.as_slice()) != Some(key.verification_key.as_slice()) {
@@ -242,10 +242,10 @@ impl<'a> OpenProposal<'a> {
         native: &dyn ConsensusApi,
         directory: &std::path::Path,
         slot: u32,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         decision: Vote,
         randomness: [u8; 32],
-    ) -> io::Result<MLDSA65Signature> {
+    ) -> io::Result<MLDSA87Signature> {
         let epoch = stable_import_epoch(native)?;
         let tip = native.get_sink();
         if self.roster.keys.get(slot as usize).map(|k| k.as_slice()) != Some(key.verification_key.as_slice())
@@ -287,7 +287,7 @@ impl<'a> OpenProposal<'a> {
             if prior.is_some_and(|slot| slot >= row.slot) {
                 return Err(invalid("duplicate or unordered MAD2 admission slot"));
             }
-            ml_dsa_65::verify(key, &ballot, self.sign_domain(), row.signature).map_err(|_| invalid("invalid MAD2 ballot signature"))?;
+            ml_dsa_87::verify(key, &ballot, self.sign_domain(), row.signature).map_err(|_| invalid("invalid MAD2 ballot signature"))?;
             h.update(row.slot.to_be_bytes());
             h.update(row.signature.as_slice());
             prior = Some(row.slot);
@@ -361,9 +361,9 @@ impl<'a> OpenProposal<'a> {
 }
 
 fn sign_reserved(
-    directory: &std::path::Path, vote_key: [u8; 64], slot: u32, key: &MLDSA65KeyPair,
+    directory: &std::path::Path, vote_key: [u8; 64], slot: u32, key: &MLDSA87KeyPair,
     ballot: [u8; 64], domain: &[u8], randomness: [u8; 32],
-) -> io::Result<MLDSA65Signature> {
+) -> io::Result<MLDSA87Signature> {
     use std::{
         fs::File,
         io::{Read, Write},
@@ -392,8 +392,8 @@ fn sign_reserved(
     record.sync_all()?;
     dir.sync_all()?;
     let sig =
-        ml_dsa_65::sign(&key.signing_key, &ballot, domain, randomness).map_err(|_| invalid("MAD2 ballot signing failed"))?;
-    ml_dsa_65::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+        ml_dsa_87::sign(&key.signing_key, &ballot, domain, randomness).map_err(|_| invalid("MAD2 ballot signing failed"))?;
+    ml_dsa_87::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
     let saved = record.metadata()?;
     let named = std::fs::symlink_metadata(path)?;
     if (saved.dev(), saved.ino()) != (named.dev(), named.ino()) {

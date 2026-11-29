@@ -89,7 +89,7 @@ struct PanelMaterial {
     public_scan: Option<public_scan::PublicScan>,
     spec: PanelMaterialFunding,
     points: [TransactionOutpoint; 2],
-    seat: Option<MLDSA65KeyPair>,
+    seat: Option<MLDSA87KeyPair>,
     retry_inputs: Option<(kaspa_consensus_core::Hash64, [TransactionOutpoint; 2])>,
     deferred_draw: bool,
     scan: Option<(kaspa_consensus_core::Hash64, Option<kaspa_consensus_core::Hash64>)>,
@@ -230,7 +230,7 @@ impl ReadyFees {
                     return Err(invalid("PANEL retry funding requires a named Original"));
                 }
                 let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
-                let seat = if spec.public_request { None } else { Some(ml_dsa_65::generate_key_pair(read_key(&root.join("panel-material.seed"))?)) };
+                let seat = if spec.public_request { None } else { Some(ml_dsa_87::generate_key_pair(read_key(&root.join("panel-material.seed"))?)) };
                 let public_scan = spec.public_request.then(|| public_scan::PublicScan::new(root));
                 Ok(PanelMaterial { public_scan, spec, points, seat, retry_inputs: None, scan: None, deferred_draw: false })
             })
