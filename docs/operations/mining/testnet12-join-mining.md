@@ -2,7 +2,7 @@
 
 > **版依存の資料です。** 今回CLI・稼働nodeを再検証していません。旧資格・旧数値を現在の設計へ流用せず、[状態](../../STATUS.md) と [画像・動画・改善の当面無効化](../../governance/post-mainnet-scope.md) を先に確認してください。
 
-> **Token identity (2026-11-29):** The token name is **LLMarket coin** and its ticker is **LMC** (renamed from Misaka / MSK / BILI; historical [ADR-0174](../../rfc/0001-principles-and-governance.md)). MSK / BILI in retained measurements, quotations, command/output examples, identifiers or chain-ID mnemonics are legacy labels for the same coin; this rename does not change amounts, units, protocol IDs, CLI binary names, or address prefixes (`misaka…` / `misakatest…`).
+> **Token identity & post-DAA 22,649 fence (2026-11-29):** The native token is **LLMarket coin** (ticker **LMC**). Build from `main` (ModelOne retention fence at DAA `22,649`, params fingerprint `241937dfd6e2f501…`, schedule ID `642f26da08a82b5d…`). Technical address prefixes (`misaka…` / `misakatest…`) and CLI binary names remain unchanged.
 
 **testnet-12 launched on 2026-09-25/26 JST** from release commit `0e8ec984e` (`rcore/int-3`, now
 `main`). The identity values below were checked against that release. Read

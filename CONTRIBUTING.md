@@ -76,5 +76,5 @@ Be respectful and constructive in discussions. We expect contributors to follow 
 
 ## Thank You
 
-Thanks for helping make misakas better. If you have questions, open a GitHub Issue on [MISAKA-BTC/misakas](https://github.com/MISAKA-BTC/misakas/issues).
+Thanks for helping make LLMarket coin (LMC) better. If you have questions, open a GitHub Issue on [LLM-chain](https://github.com/MISAKA-BTC/LLM-chain/issues).
 

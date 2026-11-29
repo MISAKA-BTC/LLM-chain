@@ -1,76 +1,68 @@
 <h1>LLMarket coin (LMC) — post-quantum (PQ-only) Kaspa with proof of AI work</h1>
 
-> **LLMarket coin (旧 MISAKA) の設計前提(すべての ADR・RFC・Spec の上位): [不可侵原則](docs/PRINCIPLES.md)** — 確率的に検出し、公開証拠で局所化し、決定論的に裁き、経済的に不正を抑止する。 *Probabilistic Detection. Public Localization. Deterministic Adjudication. Economic Deterrence.*
+> **LLMarket coin の設計前提(すべての ADR・RFC・Spec の上位): [不可侵原則](docs/PRINCIPLES.md)** — 確率的に検出し、公開証拠で局所化し、決定論的に裁き、経済的に不正を抑止する。 *Probabilistic Detection. Public Localization. Deterministic Adjudication. Economic Deterrence.*
 
-**LLMarket coin** (repository `misakas`) is a post-quantum, **PQ-only** fork of [rusty-kaspa](https://github.com/kaspanet/rusty-kaspa). It replaces Kaspa's
+**LLMarket coin** is a post-quantum, **PQ-only** fork of [rusty-kaspa](https://github.com/kaspanet/rusty-kaspa). It replaces Kaspa's
 secp256k1/Schnorr transaction authorization with **ML-DSA-87** (FIPS 204, NIST category 5) and makes every non-PQ path
 unrepresentable at the consensus, mempool and wallet layers. Blocks are produced by **PALW** (proof of AI work): bonded producers run
-registered models. At the G14 fence, payment requires both `Final` and claim-level `SecurityCertified` approval
-from selected validators under the stated honest-fraction assumption; local replay alone does not authorize credit. It is an independent
-network with its own genesis and is not compatible with Kaspa or any prior kaspa-pq chain state.
+registered models. Under the **G14** ruleset, payment requires both `Final` and claim-level `SecurityCertified` approval
+from randomly selected Panel verifiers under an explicitly stated honest-fraction assumption; local replay alone does not authorize credit.
+Cryptographic proofs of model computation (ZK, zk-SNARK/STARK, zkVM/zkML) are permanently excluded ([docs/PRINCIPLES.md §8](docs/PRINCIPLES.md)).
 
-The native token is **LLMarket coin**, ticker **LMC** (renamed from Misaka / MSK / BILI; historical note: [ADR-0174](docs/adr/0174-token-name-misaka-ticker-bili-address-prefix-unchanged.md)).
-Addresses keep the `misaka` prefix (`misaka…` mainnet, `misakatest…` testnet, `misakadev…` devnet). The node binary is still named
+The native token is **LLMarket coin**, ticker **LMC**.
+Addresses keep the `misaka` technical prefix (`misaka…` mainnet, `misakatest…` testnet, `misakadev…` devnet). The node binary is named
 `kaspad` and upstream crates keep their `kaspa-*` names.
 
-## Current network: testnet-12
+## Current network: testnet-12 (post-DAA 22,649 fence)
 
 ```bash
-kaspad --testnet --netsuffix=12
+cargo build --release --locked -p kaspad --features evm --bin kaspad
+./target/release/kaspad --testnet --netsuffix=12 --utxoindex
 ```
 
-The full-feature implementation is being integrated and is **not yet complete**. Completion requires executable normal paths, a coherent whole-candidate build, and the required tests. See the [implementation plan](docs/design/palw/integration/g14-17000/full-implementation-completion-2026-10-31.md) and [historical readiness record](docs/design/palw/integration/g14-17000/full-activation-17400-readiness-2026-10-28.md).
+- **Consensus ruleset & fences**:
+  - **G14 All-Model Panel=1 (`palw_model_panel_one_v1`)**: active from **DAA 18,640** ([RFC-0042](docs/rfc/0042-all-model-g14-panel-one.md)).
+  - **ModelOne retention (`palw_model_panel_one_retention_v1`)**: scheduled at **DAA 22,649** (DAA 22,449 + 200 after 4-node fleet sync on 2026-11-29).
+  - **[Release manifest](release.json)**: genesis `a27f8f44fe4d91a5…`, params fingerprint `241937dfd6e2f501…`, schedule ID `642f26da08a82b5d…`.
+  - Nodes built from older commits will diverge at DAA 22,649; build from `main` to join and stay synced past the fence.
+- **Model tiers, BFT model addition & burn pause** ([PRINCIPLES §9](docs/PRINCIPLES.md), [RFC-0007](docs/rfc/0007-bft-model-admission.md), [RFC-0053](docs/rfc/0053-additional-model-burn-pause.md)):
+  - Genesis and annual-fork designated models carry weight `1.0`. Additional registered models are fixed at `0.3` without per-model quality screening; anyone may pause an additional model by burning LMC and only its registrant may unpause it by burning LMC.
+  - Claim-level verification (Court, Gate C / `SecurityCertified`, per-claim drawn Panel verifiers) applies to every model tier.
+  - Fixed DNS-finality BFT validators are deprecated in the target design; per-claim drawn Panel verifiers handle consensus credit authentication.
+- **Finality & upcoming specifications**:
+  - Read the [launch note](docs/history/networks/testnet-12/t12-launch-2026-09-25.md) before relying on the chain — **never count blocks, blue-score depth or DAA as finality on testnet-12**; use finality depth or a `Final` PALW anchor with claim-level `SecurityCertified` approval.
+  - Zero-genesis-bond startup is specified in [RFC-0041](docs/rfc/0041-genesis-bond-free-bootstrap.md).
+  - Pending public activation: MAS1 ([RFC-0065](docs/rfc/0065-model-admission-screening-and-bft-stop.md)) and QF1 ([RFC-0066](docs/rfc/0066-qwen3-fow1-execution-and-readout.md)). Full activation remains dormant until its readiness gates pass.
 
-The public t12 preset in this source tree schedules the all-model G14 Panel=1 migration at **DAA 18,640** and the
-ModelOne retention fence (`palw_model_panel_one_retention_v1`) at **DAA 22,649** (scheduled at DAA 22,449 + 200 after 4-node fleet sync on 2026-11-29).
-The [release manifest](release.json) records its genesis, params fingerprint `241937dfd6e2f501…`,
-and schedule ID `642f26da08a82b5d…`. Older binaries can report a fork-ID / schedule mismatch once the network crosses DAA 22,649.
-Full activation remains dormant.
+## Quick start (post-DAA 22,649 join flow)
 
-The [published G14-only candidate](https://github.com/MISAKA-BTC/misakas/releases/tag/testnet12-g14-17400-655b6cf3a)
-is an earlier artifact. This source update includes parent-order fixes for initial sync. It does not establish live fleet deployment
-or claim-level settlement. See [RFC-0042 (AllModelG14PanelOne)](docs/rfc/0042-all-model-g14-panel-one.md)
-and [RFC-0042 (CourtSupplierConsent)](docs/rfc/0042-court-family-supplier-consent-and-native-reservation.md)
-for the separate designs. The [parallel-allocation record of 2026-11-02](docs/maintenance/numbering.md)
-explains their shared historical numbering.
-
-Read the [launch note](docs/history/networks/testnet-12/t12-launch-2026-09-25.md) before relying on the chain —
-**never count blocks, blue-score depth or DAA as finality on testnet-12**; use finality depth or a `Final` PALW anchor. Claim-level credit authorization remains a separate requirement.
-
-The adopted zero-genesis-bond startup path is described in [RFC-0041](docs/rfc/0041-genesis-bond-free-bootstrap.md); its final same-candidate validation is part of the implementation goal.
-
-New mining has two adopted specifications pending public activation. MAS1 defines mining admission and safety stops, and QF1 defines the Qwen3-8B A16 execution and readout. Model registration and market creation retain their existing rules. [RFC-0065](docs/rfc/0065-model-admission-screening-and-bft-stop.md) · [RFC-0066](docs/rfc/0066-qwen3-fow1-execution-and-readout.md)
-
-## Quick start
-
-| | |
+| Step | Guide |
 | --- | --- |
-| Build from source | [docs/getting-started/build.md](docs/getting-started/build.md) |
-| Run a node | [docs/getting-started/run-node.md](docs/getting-started/run-node.md) |
-| Mine (PALW producer) | [docs/getting-started/mining.md](docs/getting-started/mining.md) |
-| Run a validator | [docs/getting-started/validator.md](docs/getting-started/validator.md) |
-| Benchmarks and tests | [docs/getting-started/testing.md](docs/getting-started/testing.md) |
+| 1. Build from source | [docs/getting-started/build.md](docs/getting-started/build.md) |
+| 2. Run & sync a node | [docs/getting-started/run-node.md](docs/getting-started/run-node.md) |
+| 3. Mine (PALW producer & Panel) | [docs/getting-started/mining.md](docs/getting-started/mining.md) |
+| 4. Panel verifier vs legacy BFT validator | [docs/getting-started/validator.md](docs/getting-started/validator.md) |
+| 5. Benchmarks and tests | [docs/getting-started/testing.md](docs/getting-started/testing.md) |
 
 ## Documentation
 
 Start at the [documentation map](docs/README.md): architecture ([overview](docs/architecture/overview.md), [what is different from
 Kaspa](docs/architecture/differences-from-kaspa.md)), the [ADRs (50 books)](docs/adr-v2/README.md), [RFCs (20 books)](docs/rfc-v2/README.md), specs, design
-records, operations and retained history. The previous, much longer README (testnet-11 era) is kept in
-[docs/history/README-2026-10-12.md](docs/history/README-2026-10-12.md).
+records, operations and retained history.
 
 ## Repository layout
 
 Upstream rusty-kaspa components keep their places (`consensus/`, `crypto/`, `rpc/`, `protocol/`, `mining/`, `wallet/`, `database/`,
-`kaspad/`, `bridge/` (Stratum bridge), …). MISAKA-specific code is grouped under `misaka/`, and package names do not change.
+`kaspad/`, `bridge/` (Stratum bridge), …). LLMarket coin protocol crates live under `misaka/` (technical crate/directory prefix unchanged).
 
 | Path | Contents |
 | --- | --- |
-| `misaka/palw/` | PALW crates: `core`, `kernel`, `base0`, `sdk`, `gateway`, `agent`, `worker`, `remote`, `panel`, `security`, … and `tir/{core,exec,lower,artifact,conformance,sketch}` (package names stay `misaka-palw-*`) |
+| `misaka/palw/` | PALW crates: `core`, `kernel`, `base0`, `sdk`, `gateway`, `agent`, `worker`, `remote`, `panel`, `security`, … and `tir/{core,exec,lower,artifact,conformance,sketch}` |
 | `testing/reference/` | Independent second implementations (`palw-reference2`, `palw-tir-ref2`, `palw-base0-ref2`) |
 | `experiments/` | Isolated prototypes with their own workspace (`palw-tir-gpu`) |
 | `misaka/pq/` | Post-quantum `signer`, `validator`, `validator-core` and `miner` (packages `kaspa-pq-*`) |
 | `misaka/evm/` | EVM lane: `core` (package `kaspa-evm`), `indexer/{core,store-pg,service}`, Solidity `contracts` |
-| `misaka/apps/`, `misaka/endpoints/` | MISAKA applications (`cli` → binary `misaka`, `misaminer`, `dnsseeder`) and the endpoint list |
+| `misaka/apps/`, `misaka/endpoints/` | CLI (`misaka-cli`), miner, DNS seeder, and endpoint list |
 | `tools/drills/` | Drill harnesses (combined, gen, improve, tir, vertex) and `tools/` utilities |
 | [`scripts/`](scripts/README.md) | `ci-gates.sh` plus `ci/`, `release/`, `verify/`, `drills/`, `ops/`, `sim/` |
 | `docs/` | Documentation |

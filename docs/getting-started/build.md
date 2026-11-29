@@ -1,14 +1,23 @@
-# ビルドする
+# ビルドする — LLMarket coin (LMC)
 
-対象release / commitを固定し、その `Cargo.toml` とtoolchainを確認します。以下は元資料からの例で、今回実行検証していません。
+`main` ブランチ（DAA 22,649 fence 適用済み）からノードおよび CLI をビルドします。
+
+## 必須環境
+- **Rust**: `stable`（x86_64 Linux では `libcrux-platform` 依存のため **Rust 1.94+ / 1.97+** を使用してください）
+- **ビルドコマンド**:
 
 ```sh
-cargo build --release -p kaspad
-cargo build --release -p misaka-cli --bin misaka
+cargo build --release --locked -p kaspad --features evm --bin kaspad
+cargo build --release --locked -p misaka-cli --bin misaka
 ```
 
-package名misaka-cliとbinary名misakaを区別します。EVM等のfeatureは対象releaseと一致させます。
+## ビルド後の確認
+起動前に、常時有効 duty フラグとヘルプを確認します。
 
-OS別依存関係と旧worker構成は [整理前のビルド資料](https://github.com/MISAKA-BTC/misakas/blob/f839ef0dc0307b58ed6cc280e631b1e1d34f733c/docs/history/documentation/2026-10-17/getting-started/build.md)に保存しました。旧releaseの「latest」「live」やtestnet-11の値を現在の既定値としません。
+```sh
+./target/release/kaspad --help | grep -A1 -E -- '--palw-panel|--palw-round-lane|--palw-chain-classes'
+```
 
-[ノード接続](run-node.md) / [状態](../STATUS.md)。文書やcodeのmergeだけでは延期した画像・動画・改善を有効にしません。
+3 つすべてに `ALWAYS-ON DUTY` が表示されれば正常です。
+
+次へ: [ノードを動かす](run-node.md) / [設計状態](../STATUS.md)

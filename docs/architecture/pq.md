@@ -1,6 +1,6 @@
 # Post-quantum authorization
 
-LLMarket coin (LMC, legacy name MISAKA) is **PQ-only**: ML-DSA-87 (FIPS 204) replaces secp256k1/Schnorr, and every non-PQ path is unrepresentable at the consensus,
+LLMarket coin (LMC) is **PQ-only**: ML-DSA-87 (FIPS 204) replaces secp256k1/Schnorr, and every non-PQ path is unrepresentable at the consensus,
 mempool and wallet layers.
 
 - [kaspa-pq-spec.md](../spec/pq/kaspa-pq-spec.md) — specification

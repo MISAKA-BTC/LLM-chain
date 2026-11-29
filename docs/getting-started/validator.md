@@ -1,7 +1,10 @@
-# BFT validator — 旧資料の案内
+# 検証者参加 (Panel Verifier) と旧 BFT validator の扱い — LLMarket coin (LMC)
 
-新しい採用設計はBFT validatorを使用しません。[旧ADR-0180](../rfc/0001-principles-and-governance.md) / [RFC-0012](../rfc/0015-dag-blocks-and-settlement.md)。
-
-旧DNS-finality validator runbookと[旧導入手順](https://github.com/MISAKA-BTC/misakas/blob/f839ef0dc0307b58ed6cc280e631b1e1d34f733c/docs/history/documentation/2026-10-17/getting-started/validator.md)を保持しています。これらは新規導入の推奨ではありません。
-
-設計退役と稼働network上の退役は別です。移行・有効化を確認せず既存nodeや債務を停止・解除する指示ではありません。claimごとの抽選検証者は固定BFT集合と別です。[状態](../STATUS.md)。
+- **現行 G14 の検証方式**:
+  - 新しい採用設計は固定の DNS-finality BFT validator を使用しません（[RFC-0015](../rfc/0015-dag-blocks-and-settlement.md)）。
+  - 代わりに、担保（130,000 LMC 以上）を差し入れたノードから **claim ごとに抽選される Panel 検証者 (Panel seat)** が再実行・公開証拠検証を行い、`SecurityCertified` を承認します。
+  - 暗号学的計算証明（ZK 等）は使用せず、確率的検出・公開証拠局所化・決定論的 Court・経済的抑止で検証します（[PRINCIPLES §8](../PRINCIPLES.md)）。
+- **新規に検証へ参加する場合**:
+  - 旧 DNS-finality validator ではなく、[PALW producer / Panel 参加ガイド](mining.md) と [testnet-12 参加詳細資料](../operations/mining/testnet12-join-mining.md) に従って Panel 検証席として参加してください。
+- **モデル追加に関する BFT 方針**:
+  - モデル追加と運用方針は [docs/STATUS.md](../STATUS.md) および [RFC-0007](../rfc/0007-bft-model-admission.md) / [RFC-0053](../rfc/0053-additional-model-burn-pause.md) を参照してください。

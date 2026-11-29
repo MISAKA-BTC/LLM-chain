@@ -1,7 +1,12 @@
-# はじめに
+# はじめに — LLMarket coin (LMC) testnet-12 参加ガイド
 
-[ビルド](build.md) → [ノード接続](run-node.md) → [PALW採掘](mining.md)。試験は [testing.md](testing.md)。
+**DAA 22,649 fence（ModelOne retention）適用後の現行 `main` ブランチ** に合わせた参加手順です。
 
-この資料は現在の公開networkや最新版CLIを照会した結果ではありません。対象release / network、実際の `--help`、nodeのidentityを確認します。[状態](../STATUS.md)
+1. [ビルドする](build.md) — `main` から `kaspad` (`--features evm`) と CLI をビルド
+2. [ノードを動かす](run-node.md) — `testnet-12` へ接続し、params fingerprint / schedule ID と同期状態を確認
+3. [PALW producer / Panel として参加する](mining.md) — G14 Panel=1 規則の下での bond・採掘・検証参加
+4. [検証者 (Panel / 旧 BFT validator の位置づけ)](validator.md)
+5. [テスト・ベンチマーク](testing.md)
 
-当面の画像・動画・モデル改善は [無効・mainnet後へ延期](../governance/post-mainnet-scope.md)。旧BFT validatorは [履歴案内](validator.md)です。
+- 設計状態と公開有効化の境界は [docs/STATUS.md](../STATUS.md) を参照してください。
+- 画像・動画生成とモデル改善は [当面無効（mainnet 後へ延期）](../governance/post-mainnet-scope.md) です。
