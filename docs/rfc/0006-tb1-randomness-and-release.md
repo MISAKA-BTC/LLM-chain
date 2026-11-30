@@ -1,6 +1,6 @@
 # RFC-0006 — TB1：用途別乱数・公開・復元
 
-- 文書日付：2026-11-26（Asia/Tokyo）
+- 文書日付：2026-11-30（Asia/Tokyo）
 - 文書区分：**ADOPTED_DESIGN_NOT_ACTIVATED**。TB1の用途別秘密・suite・freeze・公開規則を維持する。
 - 判断理由：[ADR-0006](../adr/0006-threshold-randomness-and-custody.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -79,6 +79,8 @@ FreezeRecord = {
 `consumer_set_root`は用途ごとに、登録集合、Original集合、credit集合、roster候補集合等を指す。poolや重み等の全policy rootを含め、別用途の同形recordへのすり替えを拒否する。Cには先に決まるRoundRefだけを入れ、Cをleafに含む閉鎖集合Root、QualRoot、将来seed、署名、slot結果を同じCへ戻す自己参照を作らない。
 
 一つのRoundRefを一つの固定用途・一つのFreezeRecordに割り当てる。同じ秘密を複数のconsumer batchへ後付けしない。既知seedを見て新しいpool・target・候補を作る経路は拒否する。
+
+モデル別ルール更新を適用する新profileでは、EXEC登録Cに正規選択したrule hash/世代・実行descriptor・選択根拠を束縛する。更新後のruleを既知のEXEC値に付け替えない。PANEL側も元claimのruleとPanel義務を公開前に固定し、未来のPANEL値を元Ticketへ戻さない。旧新契約の切替は[RFC-0007](0007-bft-model-admission.md)のcut・有限drainを検査する。
 
 ## 3. suiteとcanonical値
 

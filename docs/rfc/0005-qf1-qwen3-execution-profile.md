@@ -1,6 +1,6 @@
 # RFC-0005 — QF1：Qwen3の具体的実行・Readout
 
-- 文書日付：2026-11-26（Asia/Tokyo）
+- 文書日付：2026-11-30（Asia/Tokyo）
 - 文書区分：**ADOPTED_DESIGN_NOT_ACTIVATED**。QF1の整数実行・codec・Readoutを継承し、モデル採用をBFTのみに統一する。
 - 判断理由：[ADR-0005](../adr/0005-qwen3-execution-and-readout.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -290,7 +290,7 @@ s = B2b_32(D_a || LE32(len(C_bytes)) || C_bytes
               || LE32(len(sigma_bytes)) || sigma_bytes)
 ```
 
-長さはu32範囲内かつ既存の事前上限以下。未来値をCへ逆流させない。TB1 sessionの選択、最初の正直shareより前のfreeze、固定targetはRFC-0006/0062のままである。
+長さはu32範囲内かつ既存の事前上限以下。未来値をCへ逆流させない。TB1 sessionの選択、最初の正直shareより前のfreeze、固定targetは[RFC-0006](0006-tb1-randomness-and-release.md)と[RFC-0004](0004-fow1-execution-and-ticket.md)に従う。
 
 ### 8.2 root
 
@@ -345,6 +345,8 @@ cache keyは少なくともnumeric artifact/program/profile、実入力prefix全
 未知演算、未定義codec、数値規則違反、有界checkerの欠落はYESでも免除しない。q YES、現在のpolicy/generation、停止なし、対象profileの有効化を確認する。既存の保留を文書更新だけで解除しない。評価専用実行のtraceに後から採掘報酬を付けない。
 
 全モデル共通の市場・係数1.0・BFT管理を適用する。genesis免除、fork特別経済、自動承認の経路を設けない。
+
+QF1のReadout又はtraceに計算省略経路が見つかった場合は、RFC-0007のモデル別ルール更新へ提案する。本書の37-vector、codec、位置、Stop関係を同じprofile IDのまま差し替えない。新しい不変descriptorとprofile識別を定義し、新規EXEC文脈にそのruleを固定する。重み・数値関数等を変える場合は別model instanceの通常採用経路を使う。現在の採掘保留、旧claimの契約、署名と責任は新ルールの記述だけでは解除・置換しない。
 
 ## 11. 追加量と有用仕事の会計
 

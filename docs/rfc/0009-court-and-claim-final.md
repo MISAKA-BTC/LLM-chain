@@ -1,6 +1,6 @@
 # RFC-0009 — Court・単独反証・claim Final
 
-- 文書日付：2026-11-26（Asia/Tokyo）
+- 文書日付：2026-11-30（Asia/Tokyo）
 - 文書区分：**DESIGN_SPECIFICATION**。採択済みの規則を統合する。提案に限る部分は該当節で明示する。
 - 判断理由：[ADR-0009](../adr/0009-bounded-court-and-verification-gated-final.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -11,6 +11,8 @@
 Courtは元Original、model/trace commitment、規範入力、対象position、演算、weight index、境界、担当義務を確認する。Nodeは全モデルを保持せず、認証された必要部分と有界局所再計算で判断する。
 
 weightの値だけを受け入れず、登録model rootへのopeningとindex/type/shapeを検査する。別モデルの小区間、別trace、未認証境界で作った反証を拒否する。Merkle openingは同一性であり、関係の正しさはcheckerが別に評価する。
+
+モデル別ルール更新を適用するclaimでは、元EXEC文脈のrule hash、実行descriptor、Panel duty、Court契約を解決する。現在の最新ruleではなく、元claimの規範関係で裁く。公式又は独自ランタイムのどちらが作った証拠でも、同じ認証・関係検査を行う。
 
 ## 2. 反証の完結性
 
@@ -31,6 +33,8 @@ collect_until、material_until、責任終端、reorg保持を別欄にする。
 適格反証はPanelの肯定承認より優先する。多数票で算術不一致を正常化しない。複数の矛盾したclaimがある場合は、それぞれの元commitmentに対する客観的違反を判断する。
 
 不一致箇所の対話局所化は任意である。すでに局所化された反証を直接受理し、相手の協力を必須にしない。単なるRootの相違だけではどちらが不正かを断定しない。
+
+公式バイナリと出力が異なること、改造版を使ったこと、推論が速かったことは、それだけでは局所反証にならない。旧ruleでは合法だった省略法を新ruleのcheckerへ渡して有罪を作らない。違反が成立する場合は、使用実装にかかわらず元署名と責任lotへ帰責する。未定義又は矛盾した規範は安全停止・正規更新へ送り、事後解釈によるslashを行わない。
 
 ## 5. 資料不足と帰責
 

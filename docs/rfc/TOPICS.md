@@ -5,7 +5,7 @@
 ## 原則・実行
 
 - [RFC-0001 — 設計原則・責務・適用範囲](0001-principles-and-governance.md)
-- [RFC-0002 — PALW-TIR・kernel・推論ランタイム](0002-tensor-ir-kernels-and-runtime.md)
+- [RFC-0002 — 共通PALWランタイム・実行契約・独自実装の責任](0002-tensor-ir-kernels-and-runtime.md)
 - [RFC-0003 — Job・tokenizer・決定論的生成](0003-jobs-tokenizers-and-generation.md)
 - [RFC-0004 — FOW1実行・Readout・Ticket・仕事の一回性](0004-fow1-execution-and-ticket.md)
 - [RFC-0005 — QF1：Qwen3の具体的実行・Readout](0005-qf1-qwen3-execution-profile.md)
@@ -13,7 +13,7 @@
 ## 乱数・モデル採用
 
 - [RFC-0006 — TB1：用途別乱数・公開・復元](0006-tb1-randomness-and-release.md)
-- [RFC-0007 — BFTによるモデル追加・採用](0007-bft-model-admission.md)
+- [RFC-0007 — BFTによるモデル採用・モデル別実行ルール更新](0007-bft-model-admission.md)
 
 ## 検証・Court・資格
 

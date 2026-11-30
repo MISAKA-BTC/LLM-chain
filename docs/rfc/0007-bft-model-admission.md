@@ -1,7 +1,7 @@
-# RFC-0007 — BFTによるモデル追加・採用
+# RFC-0007 — BFTによるモデル採用・モデル別実行ルール更新
 
-- 文書日付：2026-11-26（Asia/Tokyo）
-- 文書区分：**ADOPTED_DESIGN_NOT_ACTIVATED**。今回のユーザー指示により、モデル追加をBFT承認の一経路へ変更する。
+- 文書日付：2026-11-30（Asia/Tokyo）
+- 文書区分：**ADOPTED_DESIGN_NOT_ACTIVATED**。モデル追加をBFT承認に統一し、モデル別実行ルールの後続更新を専用決議として定める。
 - 判断理由：[ADR-0007](../adr/0007-bft-only-model-admission.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
 - 本文は実装の設計を定める。実装・実測・公開有効化の完了を示すものではない。
@@ -84,6 +84,8 @@ NOは当該proposalの不採用であり、別の有効な既存承認を取り�
 
 BFTは全モデルを管理するが、既存descriptorの重みや数値意味を上書きしない。変更したinstanceは別提案とする。停止・廃止の資産効果はRFC-0017の限定scopeに従う。
 
+採用後にMiner又はPanelが必須の計算を大幅に省略できる経路が見つかった場合、§10〜15の `MODEL_RULE_UPDATE` により、当該モデルに新しい実行・検証ルールを追加できる。旧descriptorの書換え、個別有罪の多数決、過去の採掘費用の事後推定に置き換えない。
+
 ## 8. 個別claimの検証
 
 BFT採用はモデルの利用認可であり、Minerの各計算の承認ではない。Panel完全再実行、Court、元期限、Final、公開Court条件、TB1、正規Ticket、権利消費、報酬会計を省略しない。
@@ -95,3 +97,114 @@ BFTの集合交差は所定の故障仮定の下で相反決定を防ぐ認可�
 activation前に署名codec、domain、roster権限、期限、容量、journal、旧claim cut、読み取り互換を確定する。既受理claimの元期限・責任・署名を変えず、旧自動承認を新BFT票として偽装しない。
 
 必須試験は、技術互換＋q YESでの追加、q未満/NO/期限切れの拒否、AUTO PASSだけでは追加不能、未知kernel＋YESの拒否、二重票、別scope、停止優先、genesisへの正規停止、reorg/restart、登録と市場の原子性、不正claimと公開Court条件未達の受賞の拒否である。
+
+## 10. モデル別ルール追加の目的と範囲
+
+対象は、Readoutの取り出し方、入力から中間状態への結合、trace coverage、Panelの照合関係等の弱点により、有用推論を実質的に省略して正しい採掘値又は承認を生成できる経路である。本書ではこれを「計算省略経路」と呼ぶ。単に公式実装より速い、GPUを使う、メモリが少ないという事実だけでは該当と断定しない。
+
+BFTは対象モデルの将来の試行に対して新しい規範関係を追加・置換できる。計算時間の自己申告や「公式ソフトを使った」という申告を追加して対処済みとしない。追加した関係は、実行入力、中間値、canonical trace、Readout、Ticket、Panel、Courtへ一貫して結合する。
+
+| 更新対象 | `MODEL_RULE_UPDATE`での条件 |
+| --- | --- |
+| Readoutの層・token位置・演算後の値、順序・codec | 通常推論に由来する値を指定し、新descriptor・四Root・Ticketへ束縛する |
+| traceに必要な中間値・境界・Stop/ReadoutEnd関係 | 全関係を既知の有界checkerで検査でき、資料・保持・搬送量を予約できる |
+| Panelの再実行・照合・反証生成義務 | 元claimの全量再実行を維持し、署名範囲・期限・lotへ束縛する |
+| checkerの選択・parameter、資料・資源契約 | すでにprotocolが許す演算と上界の範囲内。任意コードをロードしない |
+| 重み、programの数値意味、tokenizer、入力adapter、生成・停止関数の変更 | 別の不変model instanceとして通常のBFT採用へ。旧model IDを上書きしない |
+| 新primitive、新codec、新しいCourt算法、署名又はTicketのprotocol意味 | 先に明示的なNode upgradeとactivation。モデル票だけでは変更不可 |
+| 係数、coinbase率、資産burn、全体難易度、fork choice | この更新権限の対象外。対応する既存policyと権限へ分離する |
+
+後から「回答が一致すれば省略してよい」と全必須関係を外したり、採掘専用の無関係な重い枝を有用LLM計算の代わりに足したりしない。追加の関係を定めても、物理的な実行履歴や通常推論費用が必ず発生したという証明にはならない。
+
+## 11. モデルの管理対象と不変実行世代
+
+`model_registration_ref`は正規のモデル登録recordとその一意な市場を指す不変参照であり、実行descriptorのhashと区別する。既存profileで両者が同じIDへ束縛されている場合、activation時に旧IDから初期契約への一対一対応を明示する。旧IDのbytesや署名意味は変更しない。
+
+論理的な更新recordを次のように定める。名称は設計上のfield名であり、wire tag・署名domainの実byte割当ではない。
+
+```text
+ModelExecutionRule = {
+  chain_id, genesis_hash, model_registration_ref,
+  previous_rule_hash, generation,
+  immutable_execution_descriptor_hash,
+  panel_duty_contract_hash, court_contract_hash,
+  material_timing_resource_contract_hash,
+  work_identity_policy_ref, active_kernel_contract_digest
+}
+RuleHash = ContractHash(Enc(ModelExecutionRule))
+```
+
+すべての参照先はimmutableで、型・長さ・最大項目数・canonical順序を固定する。ruleは認証するBFT署名や将来のTicketを自身のhash入力へ含めない。正常な更新は前世代を特定し、generationを一つ進める。同じ前世代に対する競合更新を無条件に両方有効化しない。
+
+有用な入力→出力関数とartifactを保ったReadout・検証契約の更新は、同じ管理対象に新しい実行descriptorを追加し、市場、係数、既存資金を作り直さない。機能そのものが変わる場合は§10の別instance採用へ進む。世代番号や追加traceだけを理由に元の推論仕事を再発行しない。仕事同一性は[RFC-0004](0004-fow1-execution-and-ticket.md)に従う。
+
+## 12. 専用BFT決議
+
+### 12.1 提案と権限
+
+`MODEL_RULE_UPDATE`を明示的に許可されたnative rosterを使う。MODEL_ADMISSION、MODEL_STOP、BurnResume、Panel承認又はTB1の公開shareを更新票へ読み替えない。定足数、故障前提、YES/NO/未決の扱いは§5と同じとし、権限・署名domain・VoteKeyは用途を分ける。
+
+提案は対象の旧ruleと新rule、有限の資料・資源・移行plan、発効予定を固定する。原因分類、変更する関係、残る不確実性を記録する。省略法の再現資料や測定があればその対象digestを記録するが、数学的証明・全算法の費用下界・一律測定PASSをYES票の必須条件にしない。新契約の解釈に必要なdescriptorやchecker情報の欠落は、BaseCompatible違反として拒否する。
+
+```text
+ModelRuleUpdateBallot = {
+  action=MODEL_RULE_UPDATE, domain, codec,
+  chain_id, genesis_hash, proposal_id, canonical_open_anchor,
+  model_registration_ref, expected_previous_rule_hash,
+  expected_control_sequence, new_rule_hash, next_generation,
+  active_kernel_contract_digest, reason_record_hash,
+  activation_exec_epoch, transition_plan_hash,
+  policy_id, policy_version, roster_epoch, roster_root,
+  deadline, decision={YES,NO}
+}
+```
+
+認可対象をモデル名やownerだけで指定しない。相反票・同一票のコピー・別chain/世代/期限の票・失効したroster・変更済み前状態を拒否する。正直署名者は用途とproposalを含む同一VoteKeyへ相反署名せず、署名journalはrestart/reorgで未使用へ戻さない。
+
+同じmodel・期待前rule・次generationに対して、同時に有効なproposalをnativeで一つに制限する。先行proposalが正規に終了した後の再提案は新たな開始anchorと期限へ束縛し、終了済み票を再利用しない。相反する有効決定を検出した場合は更新を保留し、受信順又はローカル最新ファイルで選択しない。
+
+### 12.2 承認と発効
+
+更新proposalの状態は `PROPOSED → TECHNICALLY_COMPATIBLE → VOTING → APPROVED_PENDING → ACTIVE` とする。技術的拒否、q NO、期限切れ未決はそれぞれの不採用終端へ進む。承認時にrule本体と参照資料の同一性・上界を確認し、発効時も期待前状態・適用protocol・kernel契約を検査する。
+
+発効epochはproposal時に固定し、承認の正規包含と所定の安定条件の後、network policyの最低告知期間を確保する。条件に間に合わない決議を即時発効又は任意の次epochへずらさず、`ActivationWindowMissed`で終了して新proposalを要する。具体的なepoch単位、最低告知期間、安定条件、移行容量はactivation前のpolicyに固定する。
+
+更新承認と停止解除を分離する。停止中でも互換な新ruleを登録・発効できるが、MODEL_STOP、burn-pause、未解決hold、RETIREDを消さない。採掘再開には、別の正規解除とすべての稼働条件を必要とする。同batchの新停止を優先し、RETIREDからの復活に更新を利用しない。
+
+## 13. 試行への選択とTB1・Ticketへの結合
+
+1. 新規EXEC候補のnative受付点で、選択親の管理recordと発効scheduleから有効なruleを一意に選ぶ。Minerのversion指定はその一致検査に使い、旧新から有利な方を選ばせない。
+2. `model_registration_ref`、rule hash/世代、実行descriptor、選択根拠anchorを試行context Cへ束縛する。更新決議の署名bytes、ローカルruntime情報は入れない。
+3. ruleを含む候補集合・target・資源・元期限を、TB1 EXECの最初の正直share公開前にnative freezeする。閉鎖Rootや未来seedを先行Cへ戻す循環を作らない。
+4. 固定された契約で推論し、必要な中間値・Readout・traceをcanonical化して四RootとTicketへ結合する。新しい関係を当選確認後にだけ計算する検査へ移さない。
+5. 元claimとPanel義務をPANEL公開前に固定する。Panelは元claimのruleを再実行し、Court、Final、仕事会計、受賞・決済も同じruleを解決する。
+
+R_zやR_tauを追加しただけでは省略不能性を証明しない。新しい採掘用入力を当選照会前に準備する結合と、正しい入力を作る費用の評価を分ける。Panel固有の後続challengeを採る場合も、その義務をPANEL公開前に固定し、未来のPANEL値を元MinerのTicketへ循環参照させない。
+
+EXEC候補に固定したruleが受付時の正規選択と異なる場合、又は旧ruleの新規受付期限を過ぎた場合は受理しない。単なる提出拒否をslashとせず、既に署名した違反の裁定条件が別途成立する場合だけ個別責任へ進む。
+
+## 14. 切替・安全停止・旧claim
+
+移行planは新規受付cut、発効EXEC epoch、既freeze集合の取扱い、有限の旧受付・drain期限、候補数・資源上限、旧reader保持を固定する。旧ruleを使った将来roundの無制限な先行登録を認めず、native scheduleの有限prefreeze horizonと予約枠を検査する。
+
+発効cutを越えた旧候補の追加・変更・新たなfreezeは拒否する。cut前に正規freezeした候補だけは、元の署名・期限・原資内かつ移行planの許可範囲で旧ruleの受付へ進める。未freezeの旧候補は未成功として元契約の精算へ進み、同じ既知seedで新ruleへ作り直さない。新ruleを使うには新しい正規EXEC登録を行う。
+
+既受理claimの演算意味、Panel義務、通知期限、資料保持、責任lotを新ruleへ遡及置換しない。旧ruleの弱点が見つかった場合の成功効果の保留は、元契約が認める停止scopeに限定する。更新票だけで既確定blockや支払いを取り消さず、停止を有罪又は没収へ変換しない。旧ruleに適合した正しい高速計算に対し、更新後の条件を用いてCourt slashしない。
+
+chain上の発効・選択recordは通常のjournalでundo/redoし、全consumerとIBDが同じmappingを復元する。一方、BFT相反署名防止とTB1の公開済み乱数履歴はundoしない。reorgで旧mappingが戻っても、既に公開した乱数を使って異なる候補集合を再freezeしない。
+
+## 15. 更新の受入条件と保証範囲
+
+| 検査対象 | 必要な結果 |
+| --- | --- |
+| 既知checkerで表せる新Readout・trace | q YES、正規発効後、新規試行だけが新ruleへ一意に結合する |
+| q未満、NO、期限切れ、別用途票 | 更新・停止解除・新規採掘資格を作らない |
+| 未対応演算・未定義資源・競合前世代 | YES数にかかわらず技術的拒否又は正規の競合保留 |
+| 同じ入力で公式CPU/GPU・独自同値実装 | 全canonical値が一致し、実装名にかかわらず同じ受理結果 |
+| 旧ruleで成功する省略法 | 新ruleの具体的必須関係を満たさなければ拒否。旧正当claimを遡及処罰しない |
+| 新ruleでも完全に同値な省略法 | 検査だけで違反認定せず、再評価・停止・後続更新の対象に戻す |
+| Miner虚偽trace・Panel虚偽承認 | 元ruleの有界反証と両署名scopeにより、責任を個別裁定できる |
+| freeze・公開・発効の境界 | 既知seedでのルール選択、後付けtrace、同一仕事の二重発行を拒否する |
+| crash・reorg・pruned IBD | rule選択、停止、責任、旧claim、資金の状態を同じ枝で復元する |
+
+この機構は、発見したモデル固有の弱点へ将来の規則で対応するガバナンスである。BFTは科学的正しさを保証する装置ではなく、共通ランタイムも未知の短絡算法を不可能にする保証ではない。事前固定・集合凍結・局所反証・正直な監視者・資料取得・期限内包含という各前提を保つ。詳細な試験境界は[RFC-0020](0020-devnet-release-and-migration.md)へ接続する。

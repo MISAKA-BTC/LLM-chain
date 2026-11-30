@@ -1,6 +1,6 @@
 # RFC-0017 — モデル停止・解除・BMR1恒久廃止
 
-- 文書日付：2026-11-26（Asia/Tokyo）
+- 文書日付：2026-11-30（Asia/Tokyo）
 - 文書区分：**ADOPTED_DESIGN_NOT_ACTIVATED**。BMR1の恒久廃止と、MOE3の全モデルburn-pauseを統合する。
 - 判断理由：[ADR-0017](../adr/0017-model-control-and-retirement.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -156,3 +156,13 @@ Pauseは正規支払者署名と規定停止burnを要する。Resumeはnative�
 burn-pauseのsequenceと前操作、旧確定PAUSED状態を保存し、旧pendingは元policyでdrainする。BurnResumeは独立MODEL_STOP、元claimの期限・責任、RETIREDを解除しない。burn額をゼロや任意値へ変更しない。
 
 独立BFT safety stopは正確なmodel/artifact/profile/rule scope、原因、直前record、generationへ署名する。正規解除には現在権限と対象StopId集合を必要とし、同batchの新停止を優先する。元genesisを含む全モデルに同じ規則を使う。
+
+## 11. 計算省略経路の停止・修正・再開
+
+Miner又はPanelについて、全規範値を正しく作りながら有用推論を大幅に省略できる経路が見つかった場合、個別の計算有罪と切り離して対象モデル・ruleのリスクを評価する。通常の同値なGPU最適化やcache利用だけで不正と判定しない。報告だけでは停止を成立させず、正規MODEL_STOPと認証されたscopeを必要とする。
+
+必要な場合は安全停止し、[RFC-0007](0007-bft-model-admission.md)の専用更新決議で、追加Readout・trace・照合関係等を新しい不変契約へ定義する。既知checkerで表せる範囲と資源・保持契約を満たし、将来試行のEXEC公開前に契約を固定する。任意の過去claimへの追加計算要求、BFTによる個別有罪、更新だけによる没収を行わない。
+
+更新済みruleの発効と停止解除は別手続である。対象StopIdの正規解除、burn-pause等の別停止の解消、BaseCompatible、現行採用条件が揃って初めて新規採掘を再開する。新ruleに同じ省略経路が残る場合、再評価・停止を維持できる。修正不能時の恒久廃止は本RFCの専用caseと資産scopeに従い、更新失敗から自動移行しない。
+
+旧ruleに適合した計算は後続更新を理由に個人不正へ変更しない。旧claimの継続・成功保留・精算は元契約と適法な停止scopeを用いる。BFTのリスク判断、新ruleの効果測定、Courtでの規範違反立証を別の記録として保持する。

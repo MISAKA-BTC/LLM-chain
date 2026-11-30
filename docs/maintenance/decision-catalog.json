@@ -12,7 +12,7 @@
       "kind": "rfc",
       "number": "0002",
       "path": "docs/rfc/0002-tensor-ir-kernels-and-runtime.md",
-      "title": "RFC-0002 — PALW-TIR・kernel・推論ランタイム",
+      "title": "RFC-0002 — 共通PALWランタイム・実行契約・独自実装の責任",
       "status": "DESIGN_SPECIFICATION"
     },
     {
@@ -47,7 +47,7 @@
       "kind": "rfc",
       "number": "0007",
       "path": "docs/rfc/0007-bft-model-admission.md",
-      "title": "RFC-0007 — BFTによるモデル追加・採用",
+      "title": "RFC-0007 — BFTによるモデル採用・モデル別実行ルール更新",
       "status": "ADOPTED_DESIGN_NOT_ACTIVATED"
     },
     {
@@ -152,7 +152,7 @@
       "kind": "adr",
       "number": "0002",
       "path": "docs/adr/0002-deterministic-kernels-and-runtime.md",
-      "title": "ADR-0002 — 決定論的kernel・GPU・低RAMランタイムを選ぶ理由",
+      "title": "ADR-0002 — 共通PALWランタイムと独自実装の責任を選ぶ理由",
       "status": "DECISION_RATIONALE"
     },
     {
@@ -187,7 +187,7 @@
       "kind": "adr",
       "number": "0007",
       "path": "docs/adr/0007-bft-only-model-admission.md",
-      "title": "ADR-0007 — BFTだけのモデル追加・採用を選ぶ理由",
+      "title": "ADR-0007 — BFTによるモデル採用と後続ルール更新を選ぶ理由",
       "status": "DECISION_RATIONALE"
     },
     {

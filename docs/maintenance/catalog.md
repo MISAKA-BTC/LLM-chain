@@ -385,6 +385,8 @@
 - [design/palw/tir/launch/README.md](../design/palw/tir/launch/README.md)
 - [design/palw/tir/launch/native39-operations.md](../design/palw/tir/launch/native39-operations.md)
 - [design/palw/tir/model-adapter-v1.md](../design/palw/tir/model-adapter-v1.md)
+- [design/palw/tir/pgm1-runtime-completion.md](../design/palw/tir/pgm1-runtime-completion.md)
+- [design/palw/tir/pgm1-runtime-handoff.md](../design/palw/tir/pgm1-runtime-handoff.md)
 - [design/palw/tir/phase-f-integration.md](../design/palw/tir/phase-f-integration.md)
 - [design/palw/tir/ref2-findings.md](../design/palw/tir/ref2-findings.md)
 - [design/palw/tir/rfc0002-implementation.md](../design/palw/tir/rfc0002-implementation.md)
@@ -428,6 +430,7 @@
 ## devnet
 
 - [devnet/palw-release-readiness.md](../devnet/palw-release-readiness.md)
+- [devnet/testnet-launch-execution-plan.md](../devnet/testnet-launch-execution-plan.md)
 
 ## evidence
 

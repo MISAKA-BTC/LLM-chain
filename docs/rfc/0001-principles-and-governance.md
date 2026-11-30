@@ -1,6 +1,6 @@
 # RFC-0001 — 設計原則・責務・適用範囲
 
-- 文書日付：2026-11-26（Asia/Tokyo）
+- 文書日付：2026-11-30（Asia/Tokyo）
 - 文書区分：**DESIGN_SPECIFICATION**。採択済みの規則を統合する。提案に限る部分は該当節で明示する。
 - 判断理由：[ADR-0001](../adr/0001-principles-and-authority.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -32,7 +32,7 @@ LLM・モデル計算の正しさを示す暗号学的validity proofは使用し
 | Node / Court | 同一性・署名・有界局所関係・状態遷移の検査 | 未取得モデルの全体再実行をしたという主張 |
 | 選出外の監視者 | 公開資料の独立再実行、資料要求、個別反証 | BFTモデル採用 |
 | TB1 holder | 秘密準備・保持・規定時点での公開 | 台帳finality・任意の再抽選 |
-| BFTモデル管理者 | モデル採用YES/NO、規定の停止・解除・廃止 | 個別claim検証の免除、fork choice、reorg veto |
+| BFTモデル管理者 | モデル採用YES/NO、モデル別ルール更新、規定の停止・解除・廃止 | 個別claim検証の免除、遡及的な計算有罪認定、fork choice、reorg veto |
 
 署名domain・権限・bondを各役割に結合する。選出1席、実際の監視者数、Node数、BFT定足数を個別に記録する。
 
@@ -51,6 +51,8 @@ LLM・モデル計算の正しさを示す暗号学的validity proofは使用し
 全モデルは係数1.0、一意なPOSITION市場、同じモデル管理・停止規則を使う。genesisの初期manifestは起動状態であり、稼働後に追加する第三の経路ではない。genesisもBFT管理の対象とし、差は正規creatorが存在しない点だけとする。forkを名乗るモデルにも特別な経済分類や管理免除を与えない。
 
 BFT承認は採用判断である。G-COLL/G-COST/G-USEのUNKNOWNを証明済みPASSへ変更しない。未知kernel、壊れたcodec、未定義の数値意味、個別claimの不正をYESで免除しない。
+
+公式Miner・Panel・計算Validatorは[RFC-0002](0002-tensor-ir-kernels-and-runtime.md)の共通ランタイムを基準にする。独自実装の使用は許し、規範違反の責任は署名者が負う。計算を省略できるモデル固有の経路には[RFC-0007](0007-bft-model-admission.md)の将来世代のルール更新で対応し、旧規則に適合した計算を後から個人不正へ変えない。
 
 ## 6. 金銭と仕事の保存
 
