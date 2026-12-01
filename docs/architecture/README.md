@@ -4,9 +4,10 @@
 
 [総合入口](../README.md) / [状態](../STATUS.md)。
 
-## Architecture Specification
+## 現行設計と版別資料
 
-- [PALW Architecture Specification](palw-specification.md) — 0〜9章の統合仕様。モデル＝minerによるDAG並列ブロック生成を含む。
+- [現行アーキテクチャ](overview.md)・[現行20 RFC](../rfc/README.md)
+- [2026-11-03の統合案](palw-specification.md) — 当時の仕様・試験の読解用。
 
 ## 資料
 

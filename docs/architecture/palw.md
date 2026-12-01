@@ -1,11 +1,7 @@
-# PALW — 仕事・bond・検証・配分
+# PALWの仕事・bond・配分
 
-> **旧profileの版別資料。** 本文のコマンド・役割・数値は記録当時のものです。現在のG14・Court・参加条件は[参加ガイド](../getting-started/mining.md)、モデル採用・市場は[モデル運用](../operations/models/README.md)で確認してください。
+実行、G14、Court、受賞の順序は[構成表](overview.md)で確認する。診断時はモデル採用、モデル別配分、用途別bond、Court予約、Panel割当を独立に読み、元claim・選択親・期限を保存する。[RPC診断](../rfc/0019-clients-rpc-and-diagnostics.md)
 
-Bond が時間あたりの仕事・報酬の上限を決め、モデル計算はその枠を使うための正当な仕事です。[PRINCIPLES](../PRINCIPLES.md) / [状態](../STATUS.md)。
+全モデルに共通の係数1.0を用いる。モデル固有の実行profile、資産の準備金、配分枠、Ticket当選、保有POSITIONは個別に照合する。通常coinbaseではPanel・BFTのMISAKA役務に各5%、永久LPに20%、LP用POSITION購入に20%、Miner等のPOSITION購入に50%と規定の端数を配る。通常の購入・売却には別の手数料規則がある。[市場](../rfc/0016-position-market-and-rewards.md)
 
-[モデル階層](../spec/palw/model-tiers.md)、[配分](../spec/palw/model-allocation.md)、[bond 予算](../spec/palw/bond-budgets.md)、[ブロック機会](../spec/palw/block-opportunity.md)、[claim 認証](../spec/palw/claim-certification.md)に分けて読みます。
-
-モデルの旧資格審査を廃止しても claim の検証を省きません。階層係数0.3は、必ず総発行の30%を受け取るという意味でも、合意への無条件参加でもありません。
-
-当面の画像・動画とモデル改善は [延期・無効](../governance/post-mainnet-scope.md)。採用済み設計は [原則凍結](../governance/design-freeze.md)であり、Draft全文や過去の試験を今回の採用・有効化と扱いません。
+既受理claimの責任と未決済権利は受付時の契約に従う。障害復旧の際は元期限、モデル資料、署名journalと資産状態を同じDAG点で照合する。[保存・IBD](../rfc/0018-storage-pruning-and-ibd.md)

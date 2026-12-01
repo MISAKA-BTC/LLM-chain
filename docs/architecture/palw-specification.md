@@ -1,6 +1,6 @@
-# MISAKA Architecture Specification
+# 2026-11-03 PALW統合案（旧profileの資料）
 
-> **旧profileの版別資料。** 本文のコマンド・役割・数値は記録当時のものです。現在のG14・Court・参加条件は[参加ガイド](../getting-started/mining.md)、モデル採用・市場は[モデル運用](../operations/models/README.md)で確認してください。
+現行の設計・合格条件は[構成表](overview.md)と[現行20 RFC](../rfc/README.md)に従う。以下は2026-11-03時点の案と11月8日の改定記録であり、旧claim・旧試験を読むために保存する。
 
 > **2026-11-08追加採択:** EXEC credit・事前公開schedule・通常時1 BPSの目標とcourt容量は [RFC-0048](../rfc/0014-exec-schedule-and-capacity.md) と [旧ADR-0216](../rfc/0014-exec-schedule-and-capacity.md) を参照してください。設計採択、実装、測定、有効化を区別します。
 

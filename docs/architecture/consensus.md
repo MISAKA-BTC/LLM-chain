@@ -1,7 +1,7 @@
-# 合意・DAG・認証の責任分界
+# 合意・DAG・モデル管理の責任分界
 
-[旧ADR-0180](../rfc/0001-principles-and-governance.md) は PALW のみの合意と BFT validator 不使用の採用理由を記録します。DNS退役・legacy reader・移行は [RFC-0012](../rfc/0015-dag-blocks-and-settlement.md) を参照します。
+モデルBFTは採用や規定の管理操作について、固定rosterの相異なる署名者を数える。G14の1席は、選出された個別claimを完全再実行する役務である。[RFC-0007](../rfc/0007-bft-model-admission.md)・[RFC-0008](../rfc/0008-g14-panel-and-verification.md)
 
-[RFC-0018](../rfc/0011-gate-c-and-consensus-credit.md) の `Final` と `SecurityCertified` を区別し、claim ごとの認証と固定のBFT validator集合を同一視しません。Rule Eは [旧ADR-0178](../rfc/0015-dag-blocks-and-settlement.md)、物理生成機会は [RFC-0016](../rfc/0012-bonds-budgets-and-slashing.md)、予算は [旧ADR-0176](../rfc/0012-bonds-budgets-and-slashing.md#8-claim予約の分解と期間上限)。
+新規claimの適格な単独反証を公開Courtが扱い、元の期限と責任を維持する。独立Gate Cの証跡を使用できる範囲は、その条件で受理された既存claimの履歴と精算に限る。[RFC-0009](../rfc/0009-court-and-claim-final.md)・[RFC-0011](../rfc/0011-gate-c-and-consensus-credit.md)
 
-延期した画像・動画・改善が共通経路から開かないことと、残すテキスト・認証・会計の回帰は別途確認します。[延期方針](../governance/post-mainnet-scope.md) / [状態](../STATUS.md)。
+Nodeは選択親の状態から受賞資格、正規Ticket、予算と署名を検証し、仕事の一回消費とDAG受理を記録する。報酬が支出可能かは対応する決済frontierまで追跡する。モデルBFTの権限からfork choice・reorg veto・台帳finalityを除外する。[RFC-0015](../rfc/0015-dag-blocks-and-settlement.md)
