@@ -2429,6 +2429,7 @@ mod amendment_1 {
         let extras = claim_local_extras(xx());
         let mut b = TransitionBuilder::new(&before, &p, false, false, false, false, &extras);
         let point = ctx(41, 111, 41);
+        b.claim_local_lock_point_v6 = Some(point);
         palw_kernel_route_fold_v1::ensure_route_header(&mut b, &point).unwrap();
         let id = h64(900);
         let row = before.exec_v2_root_v1(&claim).unwrap().clone();
