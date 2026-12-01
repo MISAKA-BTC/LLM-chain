@@ -143,3 +143,7 @@ SmolLM2の登録済みbinding候補は、標準の単一入力・釣銭1出力�
 DAA 23,091のIBMで登録者自身の成熟済みcoinbase 0004533d…:2（6,081,608,351 sompi）を確認。bondやseat1の署名サービス用fee journalとは別の入力候補。上記手数料で同じ署名形式を使うと釣銭6,081,138,664、storage mass 0。小額候補1,000,665ではstorage mass 3,535,927となり標準上限480,000を超える。署名・使用・予約は未実施。証跡 smol-container/fee-coin-{candidate.json,mass.log}。
 
 有償EXECの分岐修正はcoreのcargo checkが終了0。対象回帰は切替未設定・切替直前・切替後の有償batch・投票混在拒否を検証して1件成功。同じテスト実行ファイルで切替前の履歴と切替後のfork IDの既存回帰も1件成功。公開testnetでの受付は未実証。
+
+DAA 23,078の全claimを再集計し、Qwenへの21/21拒否を native の palw_court_ingress_claim_admits_v1 で単独再現。bucket=0はこの分岐では外部申立用の予約上限を示す固定表示。予約中はReceiptLicensed 13、PanelBound 7、Provisional 1。旧追跡リストとの共通は17件で、4件のvoid後に23,050〜23,052で受理された4件が入っていた。phaseや新規受付を固定して時刻だけ進めると31,613は21/21、31,614で最初に空く。実際は終端・新規受付のたびに全予約を再集計する。証跡 hotfix-final-live/ingress-census.{rs,log}。
+
+稼働版 e4da2f2d6 の受付経路を照合。getPalwProducerFacts の21/21は Attempt の受付診断。認証済み有償QF1 Originalは EXEC close・certificate・PANEL準備・slot・署名を検査し、専用のintake/receiptへ記録する（utxo_validation.rs、qf1_original_carrier.rs、qf1_terminal_court.rs）。このOriginal入口は前記の旧予約数を直接照会しない。旧予約が空くまでFOW1検証を止める条件にはしない。DAA 23,078の同じrootで qf1_live_original_page を走査した結果0件（original-census.log）。過去全期間のFinal件数を示す値ではない。
