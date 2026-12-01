@@ -4,7 +4,11 @@
 
 ビルド対象は `e4da2f2d6b834118d8e531dde3e23b0304132dc5`、Linux x86_64 の kaspad SHA-256 は `c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87`。最終バイナリで親 ce4d0ccd から子 a65ac1e5 を選択し、再起動・再投入後も全152,302 UTXOのcommitmentと索引が一致した。最終リプレイの証跡manifest SHA-256 は `48e89aed014c6e730cfda6aacf73c1dbcd38261fc5672bd309e5da85f29bf191`。
 
-配備前調査では全4ノードが旧バイナリで親を選択し、同期未完了だった。復元世代の保全後、検証済みDBで切替、4台の同一DAG点で比較し、公開assetを再取得して照合する。
+配備前調査では全4ノードが旧バイナリで親を選択し、同期未完了だった。4台を協調停止し、旧DB・設定・バイナリと各席の役務を保全した。各サービスを別のappdirに切り替え、実行中のdigestを確認した。
+
+2026-12-02 JST に全4ノードが同期済みを返し、DAA 22,922 で同じ sink `b05eb12f43e4a518…`、ヘッダーの PALW root `c98a570118d58d94…`、UTXO commitment `f19675bae88c98ae…` を返した。全台で障害 heartbeat が selected chain にあり、claim は Final だった。モデル担当3台で Qwen 8K と SmolLM2-1.7B-Instruct を読み込んだ。後者は登録時の変換を再現し、完成ファイルの SHA-256 `23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f`、class ID、inventory root の一致を確認した。
+
+[Hotfix Pre-release](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-full-rfc20-mldsa87-bmr1-22920) のタグは上記ビルド対象 commit を指す。公開後に両 asset を再取得し、配備済み実行ファイルとバイト単位で照合した。DAA 22,923 では全4台が配分 epoch 6、Qwen の利用可能枠 0、次境界 DAA 23,440 を返した。次境界の到達・移行は実測待ち。
 
 ## BMR1の配備前検証
 
