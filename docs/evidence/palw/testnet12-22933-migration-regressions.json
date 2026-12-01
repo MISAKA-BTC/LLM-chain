@@ -44,14 +44,15 @@
     "palw-core-paths-da923f485.log": "2b1af2432e20a2aed43e8de10f5793208132cfaf696f49c392172769ac0bc3d6"
   },
   "macReplay": {
-    "sourceCommit": "71ef7f238",
+    "sourceCommit": "0b42e41d71198f34d34d4464be7728a996f199ed",
     "sameSelectedCarriage": true,
     "sameSimulatedRoot": true,
     "journalEntries": 15,
     "fundedRefundUndoRedoPassed": true,
     "mad2ConflictPassed": 2,
     "cutIdentityPassed": true,
-    "bmr1Passed": 16
+    "bmr1Passed": 16,
+    "report": "t12-mac-market-core-0b42e41d7.json"
   },
   "execOriginControlMeasurement": {
     "binary": "same Linux core test executable",
