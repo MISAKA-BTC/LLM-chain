@@ -4149,7 +4149,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 "timing": timing,
                 "signatureAlgorithm": "ML-DSA-87",
                 "committeeSize": 4,
-                "modelAdmissionBft": { "committeeSize": 4, "faultTolerance": 1, "quorum": 3 },
+                "modelAdmissionBft": { "rosterSizeRule": "3f+1", "quorumRule": "2f+1", "authorityView": "mad2-admission" },
                 "newFow1Panel": {
                     "policyId": params.palw_tb1_panel_policy_at(now_daa).map(|id| id.to_string()),
                     "claimRouteFromDaa": if params.private_paid_qf1() { Some(0) } else { params.palw_full_protocol_v1_fence().map(|f| f.daa_score()) },
