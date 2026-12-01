@@ -1129,6 +1129,9 @@ async fn native_preparation(profile: PreparationFixture) {
         cold.virtual_processor().palw_state_v2_store.read().load_tip_retained_v1(&node.bundle.state).unwrap().unwrap();
     assert_eq!((tip, restored.state_root()), (panel_certificate.hash(), certified.state_root()));
     let (restored_exec, restored_panel) = restored.tb1_exec_panel_preparation(preparation, tip).unwrap();
+    let restored_plan = kaspa_consensus_core::Hash64::from_bytes(restored_exec.round().schedule_id);
+    assert_eq!(restored.tb1_bootstrap_prepared_block(tip, restored_plan).unwrap(), Some(preparation));
+    assert!(restored.tb1_bootstrap_prepared_block(preparation, restored_plan).is_err());
     assert_eq!(restored_exec.qualification().root(), exec_q.root());
     assert_eq!(restored_panel.qualification().root(), panel_q.root());
     let restored_close = restored.tb1_exec_close_receipt(close.hash()).unwrap();

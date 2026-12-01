@@ -501,6 +501,32 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'C', &block.as_bytes()))
     }
 
+    /// The bootstrap profile has a single preparation height on the selected chain.
+    /// Read its retained row by prefix, bounded independently of chain age.
+    pub fn tb1_bootstrap_prepared_block(&self, tip: Hash64, plan: Hash64) -> std::io::Result<Option<Hash64>> {
+        if self.last_point().map(|p| p.block) != Some(tip) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
+        let rows = route.aux.range((TABLE, key(b'P', &[0; 64]))..=(TABLE, key(b'P', &[255; 64])));
+        // Long market-migration keys share the first byte. Bound the diagnostic
+        // work and report unavailable if the scan cannot establish absence.
+        const MAX_PROBE_ROWS: usize = 128;
+        for (index, ((_, row_key), _)) in rows.enumerate() {
+            if index == MAX_PROBE_ROWS {
+                return Err(std::io::Error::other("TB1 preparation diagnostic row budget exceeded"));
+            }
+            let Ok(digest) = <[u8; 64]>::try_from(&row_key[1..]) else { continue };
+            let block = Hash64::from_bytes(digest);
+            let (exec, panel) = self.tb1_exec_panel_preparation(block, tip)
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid retained TB1 preparation"))?;
+            if exec.round().schedule_id == plan.as_bytes() && panel.round().schedule_id == plan.as_bytes() {
+                return Ok(Some(block));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn tb1_exec_panel_preparation(&self, block: Hash64, selected_parent: Hash64) -> Option<(PreparedTb1Round, PreparedTb1Round)> {
         if self.last_point()?.block != selected_parent {
             return None;

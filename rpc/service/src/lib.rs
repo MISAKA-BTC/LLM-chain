@@ -4,3 +4,5 @@ pub mod palw_lane_view;
 pub mod service;
 
 mod tokenizer_registration;
+
+mod tb1_committee;

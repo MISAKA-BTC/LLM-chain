@@ -474,6 +474,11 @@ pub trait ConsensusApi: Send + Sync {
         None
     }
 
+    /// Authenticated bootstrap preparation on the selected ledger at exactly this tip.
+    fn palw_tb1_bootstrap_prepared_block(&self, _tip: BlockHash, _plan: BlockHash) -> std::io::Result<Option<BlockHash>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
+    }
+
     /// Read holder inputs from the local selected ledger at the requested tip.
     fn palw_tb1_holder_round(
         &self,

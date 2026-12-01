@@ -4117,16 +4117,35 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available, found, now_daa, view_json });
         }
         if request.view == "tb1-committee" {
-            if !request.key.is_empty() {
-                return Err(RpcError::General("view 'tb1-committee' takes no key".into()));
-            }
             let session = self.consensus_manager.consensus().unguarded_session();
-            let now_daa = session.get_virtual_daa_score();
+            let tip = session.async_get_sink().await;
+            let header = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?;
+            let now_daa = header.daa_score;
             let params = &self.config.params;
+            let pinned = params.palw_tb1_bootstrap_plan_at(now_daa);
+            let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                params.net.to_string().as_bytes(), Some(params.genesis.hash),
+            );
+            let timing = crate::tb1_committee::plan_timing(&request.key, pinned, chain, header.blue_score, now_daa)
+                .map_err(RpcError::General)?;
+            let prepared = if let Some(plan) = pinned {
+                Some(session.spawn_blocking(move |c| c.palw_tb1_bootstrap_prepared_block(tip, plan)).await)
+            } else { None };
+            let (prepared_block, prepared_status) = match prepared {
+                Some(Ok(Some(block))) => (Some(block), "prepared"),
+                Some(Ok(None)) => (None, "absent"),
+                Some(Err(_)) => (None, "unavailable"),
+                None => (None, "inactive"),
+            };
             let doc = serde_json::json!({
                 "version": 1,
                 "kind": "palwTb1Committee",
                 "nowDaa": now_daa,
+                "selectedTip": tip.to_string(),
+                "selectedTipBlueScore": header.blue_score,
+                "bootstrapPreparation": { "state": prepared_status, "block": prepared_block.map(|b| b.to_string()) },
+                "timingInput": if timing.is_some() { "verified_plan" } else { "supply_public_plan_borsh_hex_as_key" },
+                "timing": timing,
                 "signatureAlgorithm": "ML-DSA-87",
                 "committeeSize": 4,
                 "faultToleranceF": 1,

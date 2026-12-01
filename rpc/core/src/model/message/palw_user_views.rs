@@ -160,6 +160,7 @@ pub struct GetPalwFenceScheduleRequest {
     #[serde(default)]
     pub view: String,
     #[serde(default)]
+    /// For tb1-committee, empty or the public Borsh bootstrap plan encoded as hex.
     pub key: String,
 }
 
