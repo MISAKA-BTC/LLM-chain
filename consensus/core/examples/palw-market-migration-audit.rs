@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("usage: palw-market-migration-audit (--testnet12 | STATE_PARAMS.borsh) CARRIAGE.borsh EXPECTED_PALW_ROOT".into());
     };
     let root: Hash64 = expected_root.parse()?;
-    let carriage: PalwStateCarriageV2 = borsh::from_reader(BufReader::new(File::open(carriage_file)?))?;
+    let carriage: PalwStateCarriageV2 = borsh::from_reader(&mut BufReader::new(File::open(carriage_file)?))?;
     let lines: BTreeSet<_> = carriage
         .classes
         .keys()
@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(daa));
         carriage.into_state_v3(&bundle.state, Some(root), weightless, params.palw_canonical_work_daa())
     } else {
-        let params: PalwStateParamsV2 = borsh::from_reader(BufReader::new(File::open(params_file)?))?;
+        let params: PalwStateParamsV2 = borsh::from_reader(&mut BufReader::new(File::open(params_file)?))?;
         carriage.into_state(&params, Some(root))
     }
     .map_err(|error| format!("invalid carriage or selected root: {error}"))?;
