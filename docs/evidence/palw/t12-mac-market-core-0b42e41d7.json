@@ -1,0 +1,95 @@
+{
+  "sourceCommit": "0b42e41d71198f34d34d4464be7728a996f199ed",
+  "target": "aarch64-apple-darwin",
+  "toolchain": "rustc 1.93.0",
+  "testBinarySha256": "decf277f02d22adbfcf4b2c1843d458c5e1e3067d7e231d18a28e8f2aeac2536",
+  "sourceIdentification": {
+    "cargoStartedAt": "2026-12-02T02:15:09+09:00",
+    "nextFormattingCommit": "71ef7f238",
+    "nextFormattingCommitAt": "2026-12-02T02:15:57+09:00",
+    "sourceFile": "consensus/core/src/palw_state_v2/moe3_order.rs",
+    "executablePanicLocationLineColumns": [
+      [
+        336,
+        9
+      ],
+      [
+        340,
+        9
+      ],
+      [
+        342,
+        9
+      ]
+    ],
+    "formattedSourceLineColumns": [
+      [
+        368,
+        9
+      ],
+      [
+        374,
+        9
+      ],
+      [
+        378,
+        9
+      ]
+    ],
+    "method": "Read file/line/column triples from the test executable and compare the three refund assertions against both committed sources."
+  },
+  "runs": [
+    {
+      "name": "refund.log",
+      "passed": 1,
+      "failed": 0,
+      "exitCode": 0,
+      "sha256": "a24cceb1385abc985d5fd930138fb6f1a57032fa62020f9682ad039dcfb27a3a"
+    },
+    {
+      "name": "group-mad2_conflict.log",
+      "passed": 2,
+      "failed": 0,
+      "exitCode": 0,
+      "sha256": "69164ee8c1552db7cb2e08b0b0b6eaa1556900d0eebdf5804deb4e4726472c0d"
+    },
+    {
+      "name": "group-current_protocol_cut_preserves_history_and_identifies_the_new_rules.log",
+      "passed": 1,
+      "failed": 0,
+      "exitCode": 0,
+      "sha256": "a7297202a4b090a797570ae3dabd88c9ad01be9ca35f53a833d9b7ed2d040f02"
+    },
+    {
+      "name": "group-bmr1.log",
+      "passed": 16,
+      "failed": 0,
+      "exitCode": 0,
+      "sha256": "8428b7f01f5d7676fa778b5827d31e87781bf86290efd9da07dc497a75a4f184"
+    },
+    {
+      "name": "conversion-direct.log",
+      "passed": 1,
+      "failed": 0,
+      "exitCode": 0,
+      "sha256": "6310862c9720ebd8133ea408952cf37658a4e9c01ca8404d81f21bcedc014a26"
+    },
+    {
+      "name": "real-carriage-direct.log",
+      "passed": 1,
+      "failed": 0,
+      "exitCode": 0,
+      "sha256": "620debc971e8f3dfe8787a7d2ca8dc4af848adcc096e67e62b24e61d2e9475d1"
+    }
+  ],
+  "selectedCarriage": {
+    "daa": 22933,
+    "root": "f12d809d048705e75674678094e33470de2dd54fb789b27fea7f86b7c4a18c42d4c6ea52dd56d5d2cad1c49f4ab2b701be999fce6debb8540b5908efc019e96e",
+    "simulatedMigrationRoot": "3b6eb40279b9a1ad9d267e9ea500a88dcd0ef4998f159e305e69e1ef4efba2480e3218438f9248431ffe6a4ecd48c69e8412bb460526638f2ebe17f844c124c8",
+    "journalEntries": 15,
+    "qwenOriginalWhole": 10000,
+    "baseOriginalWhole": 198,
+    "basePending": 21
+  },
+  "scope": "Core unit regressions and an offline migration simulation from the authenticated DAA 22933 testnet-12 snapshot."
+}
