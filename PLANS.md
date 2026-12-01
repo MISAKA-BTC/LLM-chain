@@ -158,3 +158,5 @@ TB1 holder起動条件も確認。稼働版のenrollとHolder::openはいずれ�
 公開網のMOE3見積もり修正のcargo check終了0。切替前・切替時の未登録model拒否・旧planの範囲を確認する対象試験が成功。同一実行ファイルで同module全6件（新規1件を含む）成功。公開網の署名済みquote受付は未実証。
 
 holderの登録・再開は既存の32-byte seedに加え、同ホストの委員会鍵JSONを受理する実装を追加。展開済み鍵はseat indexとroster公開鍵を照合し、役務とは別domainのローカル鍵対検査に合格してから使用する。対象moduleの合成鍵試験2件とkaspad libのlocked/offline cargo checkが成功。実席の鍵は使用しておらず、稼働ホストの設定・custody・plan・台帳は変更していない。後継計画の認可と独立roundの準備は別途必要。
+
+登録・再開・VSS linkはnodeの同じbootstrap plan IDに照合し、Ready時は選択先端DAAでも照合する。4台でholderと同じ向き（小さい席→大きい席）の全6組を、Mac経由の一時SSH loopback転送で疎通確認。各ペアで異なる往復データが一致し、試験用SSH接続を終了した。実VSS秘密分散・Ready・新計画の公開は未実施。証跡 holder-vss-loopback-transport.json。
