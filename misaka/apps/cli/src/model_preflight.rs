@@ -116,9 +116,12 @@ pub async fn model_preflight(ctx: &Ctx, input: &Path, a: &ModelPreflightArgs) ->
     let node = if a.node {
         let reader = crate::palw_derived::connect(ctx).await?;
         let answer = reader.client.get_palw_model_registry().await;
-        let committee = reader.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
-            view: "tb1-committee".into(), key: String::new(),
-        }).await.ok().filter(|r| r.available && r.found)
+        let committee = reader
+            .client
+            .get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest { view: "tb1-committee".into(), key: String::new() })
+            .await
+            .ok()
+            .filter(|r| r.available && r.found)
             .and_then(|r| serde_json::from_str::<serde_json::Value>(&r.view_json).ok());
         let _ = reader.client.disconnect().await;
         let registry = answer.map_err(|e| {

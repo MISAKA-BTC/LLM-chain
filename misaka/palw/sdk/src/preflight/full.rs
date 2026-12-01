@@ -147,7 +147,11 @@ pub fn judge_full(
     }
     if let Some(node) = node {
         if network.is_some_and(|network| network != node.network) {
-            blockers.push(Blocker::new(Stage::Mine, "CLAIM_ADMISSION_PROFILE_UNKNOWN", "node registry facts belong to a different network"));
+            blockers.push(Blocker::new(
+                Stage::Mine,
+                "CLAIM_ADMISSION_PROFILE_UNKNOWN",
+                "node registry facts belong to a different network",
+            ));
             return (info, blockers);
         }
         if let Some(root) = &info.artifact_root {
@@ -176,11 +180,14 @@ pub fn judge_full(
                 match node.claim_schedule {
                     Some(ClaimSchedule::LegacyOnly) if node.network == *net => {}
                     Some(ClaimSchedule::Fow1From(from)) if node.network == *net => {
-                        if node.tip_daa >= from { continue; }
+                        if node.tip_daa >= from {
+                            continue;
+                        }
                     }
                     _ => {
                         blockers.push(Blocker::new(
-                            Stage::Mine, "CLAIM_ADMISSION_PROFILE_UNKNOWN",
+                            Stage::Mine,
+                            "CLAIM_ADMISSION_PROFILE_UNKNOWN",
                             "the same-network claim admission schedule is unavailable for this registered class",
                         ));
                         continue;
