@@ -5122,6 +5122,14 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 ..Default::default()
             });
         }
+        if self.config.params.palw_current_protocol_active_at(daa) {
+            return Ok(GetValidatorStatusResponse {
+                enabled: false,
+                mode: "retired".into(),
+                status_label: "DNS voting retired by palw_current_protocol_v1".into(),
+                ..Default::default()
+            });
+        }
         Ok(GetValidatorStatusResponse::default())
     }
 
