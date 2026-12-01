@@ -796,6 +796,7 @@ impl PalwFoldReadV1<'_> {
     /// `(V + seed) / supply`. The row's `closed_to_buys` is a record of its last move past the fence,
     /// not the gate: the gate is asked live (the 2026-09-25 Position review's #4).
     pub(super) fn model_buyback_market_v2(&self, line_id: &Hash64) -> Option<crate::palw_model_market_v1::PalwModelMarketV1> {
+        if self.state.moe3_legacy_market_migrated(*line_id) { return None; }
         let Some(fence_daa) = self.extras.model_virtual_v1 else {
             return self.state.model_markets.get(line_id).copied();
         };
@@ -915,6 +916,12 @@ impl PalwFoldReadV1<'_> {
         now_daa: u64,
         incoming: PalwGatedClaimV1,
     ) -> Result<(), PalwStateV2Error> {
+        if self.state.moe3_legacy_market_pending(*class_id) {
+            return Err(PalwStateV2Error::ClassNotRewardable {
+                class: *class_id, code: "MOE3_MARKET_MIGRATING",
+                why: "existing claim liabilities and whole-POSITION balances are being reconciled".into(),
+            });
+        }
         // RFC-0008 v2 (X8R): the composed run's test seam — empty in production (`test_admitted_class_v1`).
         if self.test_admitted_class_v1(class_id) {
             return Ok(());

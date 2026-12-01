@@ -694,6 +694,9 @@ pub fn palw_status_view_with_cut_v1(
                     crate::palw_model_market_v1::moe3::trade::Creator::Registered => "registered",
                 }),
                 "stopped": state.common_model_stopped(model),
+                "wholeMarketMigrationPending": state.moe3_legacy_market_pending(model),
+                "wholeMarketMigrated": state.moe3_legacy_market_migrated(model),
+                "historicalWholeMarket": state.moe3_legacy_market_history(model),
                 "market": market.map(|m| json!({
                     "virtualCash": m.virtual_cash.to_string(),
                     "realCash": m.real_cash.to_string(),

@@ -529,6 +529,7 @@ impl PalwChainStateV2 {
         fence_daa: u64,
         base_class_id: &Hash64,
     ) -> Option<crate::palw_model_market_v1::PalwModelMarketV1> {
+        if self.moe3_legacy_market_migrated(*line_id) { return None; }
         let row = self.model_markets.get(line_id);
         if let Some(market) = row
             && market.is_open()

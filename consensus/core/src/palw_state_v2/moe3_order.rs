@@ -60,7 +60,7 @@ impl Order {
     }
 }
 
-fn wallet_position(model: Hash64, payer: Hash64) -> Vec<u8> {
+pub(super) fn wallet_position(model: Hash64, payer: Hash64) -> Vec<u8> {
     let mut key = row(b'h', model.as_byte_slice());
     key.extend_from_slice(payer.as_byte_slice());
     key

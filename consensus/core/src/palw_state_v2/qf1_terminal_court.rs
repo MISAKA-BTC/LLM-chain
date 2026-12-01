@@ -64,6 +64,7 @@ impl NativeWireScanV1 for review::Action {
     }
 }
 use crate::palw_tb1::mad2_admission::retirement;
+wire_struct!(super::moe3_migration::Progress; Hash64, Hash64, bool, Option<Hash64>, u64);
 wire_struct!(crate::palw_bmr1::Offence; Hash64, Hash64, crate::palw_bmr1::Purpose, u64, u64, Hash64);
 wire_struct!(crate::palw_bmr1::CourtCollection; Hash64, PalwBondKeyV2, u64, u64, crate::palw_bmr1::Offence, u64, u64);
 wire_struct!(crate::palw_bmr1::ReceiptScope; Hash64, u32, u64, u128);
@@ -219,6 +220,15 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key.strip_prefix(super::moe3_migration::HISTORICAL).is_some_and(|id| id.len() == 64) {
+        return crate::palw_model_market_v1::PalwModelMarketV1::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(super::moe3_migration::PENDING).is_some_and(|id| id.len() == 64) {
+        return super::moe3_migration::Progress::scan_native_wire_v1(frame);
+    }
+    if key == super::moe3_migration::CURSOR || key.strip_prefix(super::moe3_migration::ACTIVE).is_some_and(|id| id.len() == 64) {
+        return Hash64::scan_native_wire_v1(frame);
+    }
     if key.len() == PUBLIC_ORIGINAL.len() + 64 && key.starts_with(PUBLIC_ORIGINAL) {
         return Hash64::scan_native_wire_v1(frame);
     }
@@ -887,7 +897,11 @@ pub(super) fn fold_terminal_court(
             if builder.state.mad2_admission_authority().is_some() { return Ok(()); }
             super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
             for (model, artifact) in genesis_models {
-                super::common_admission::install_genesis_market(builder, model, artifact)?;
+                if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
+                    super::moe3_migration::begin_genesis_market(builder, point, model, artifact)?;
+                } else {
+                    super::common_admission::install_genesis_market(builder, model, artifact)?;
+                }
             }
             return builder.write_kernel_row(TABLE, MAD2_AUTHORITY_KEY.to_vec(), Some(borsh::to_vec(&receipt).expect("fixed authority")));
         }

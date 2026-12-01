@@ -12014,6 +12014,7 @@ pub use qf1_terminal_court::{Mad2Undecided, Qf1CourtOutcome, Qf1OriginalVerifica
 pub(crate) mod private_moe2_settlement;
 pub mod moe3_award;
 pub mod moe3_order;
+mod moe3_migration;
 pub use private_moe2_settlement::{Moe2ExecAwardInputV1, Moe2ExecAwardV1, Moe2ExecCloseV1, Moe2ExecWorkerPayees, Moe2QuoteAnchorV1};
 mod evm_replay_settlements_owned_v2;
 mod evm_view_owned_v2;
@@ -16832,6 +16833,9 @@ fn apply_palw_transition_v7_inner(
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
     }
     if extras.private_common_admission {
+        if extras.current_protocol_cut.is_some_and(|cut| ctx.daa_score >= cut) {
+            moe3_migration::advance(&mut builder, ctx)?;
+        }
         for order in &extras.private_moe3_orders { moe3_order::fold(&mut builder, ctx, *order)?; }
         moe3_award::retry_market(&mut builder, ctx)?;
     }
@@ -22383,6 +22387,9 @@ fn model_seed_v1(
     seeder: &Hash64,
     msk_seed: u64,
 ) -> Result<crate::palw_model_market_v1::PalwModelMarketV1, PalwStateV2Error> {
+    if builder.state.legacy_market_order_closed(*line_id, ctx.block) {
+        return Err(PalwStateV2Error::ModelMarketMissing(*line_id));
+    }
     use crate::palw_model_market_v1::{PalwModelMarketV1, palw_model_seed_min_sompi};
     // **ADR-0120: the floor is the one in force at this block's DAA** — 100,000 MSK below
     // `palw_model_seed_v2`, 1,000,000 MSK past it. A line whose pledges were short when the fence
@@ -22486,6 +22493,9 @@ fn model_buy_v1(
     msk_in: u64,
     min_units_out: u64,
 ) -> Result<crate::palw_model_market_v1::PalwModelBuyQuoteV1, PalwStateV2Error> {
+    if builder.state.legacy_market_order_closed(*line_id, ctx.block) {
+        return Err(PalwStateV2Error::ModelMarketMissing(*line_id));
+    }
     use crate::palw_model_market_v1::palw_model_buy_quote_with;
     // **ADR-0042 Decision 10's queue has room, or this move does not happen** (audit M-10).
     // Checked first, before any read that could leave a half-applied move: the fee legs below are
@@ -22579,6 +22589,9 @@ fn model_sell_v1(
     // and nonce and there is no detached message to replay.
     signed_held_units: Option<u64>,
 ) -> Result<crate::palw_model_market_v1::PalwModelSellQuoteV1, PalwStateV2Error> {
+    if builder.state.legacy_market_order_closed(*line_id, ctx.block) {
+        return Err(PalwStateV2Error::ModelMarketMissing(*line_id));
+    }
     use crate::palw_model_market_v1::palw_model_sell_quote_with;
     // **ADR-0042 Decision 10's queue has room, or this move does not happen** (audit M-10).
     // Checked first, before any read that could leave a half-applied move: the fee legs below are
