@@ -1,5 +1,7 @@
 # tools/drills/tir — the D-F drill kit (RFC-0002 Phase F)
 
+This historical TIR fixture exercises the int-8/int-10 rules. Its seven-seat registry and staged lifecycle apply only to that fixture. Current G14 admission is specified in [RFC-0008](../../../docs/rfc/0008-g14-panel-and-verification.md).
+
 One salted testnet-12 drill chain on this Mac, loopback only. Usage, stages and every command are in the
 header of `df.sh` (`bash tools/drills/tir/df.sh` with no argument prints it); the layout (nodes, ports, classes) is
 `lib-df.sh`; the sampler is `dfwatch.py`.
