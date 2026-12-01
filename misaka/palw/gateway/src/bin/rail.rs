@@ -51,7 +51,6 @@ use kaspa_consensus_core::palw_derived_v1::{
 // `fp_claim_id_v3` is deliberately NOT imported here: ADR-0079 SA-2 moved the claim id the rail
 // signs behind `palw_fp_sign_gate::signable_claim_id`, so the rail cannot re-derive one that the
 // gate never checked.
-use kaspa_consensus_core::config::params::DEVNET_PARAMS;
 use kaspa_consensus_core::mass::MassCalculator;
 use kaspa_consensus_core::palw_freeprompt_v3::{PalwFpWorkerResultV3, PalwFreePromptCommitmentV3};
 use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
@@ -316,7 +315,7 @@ fn main() {
             }
             other => die(format!(
                 "unknown argument {other:?}\nusage: misaka-palw-fp-rail --artifact <outbox/fp-job-XXXX> [--print-claim] \
-                 [--bond-key-seed <file> [--print-bond-pubkey] --funding-outpoint <txid:index> --funding-amount <sompi> \
+                 [--bond-key-seed <file> [--print-bond-pubkey] --rpc <host:port> --funding-outpoint <txid:index> --funding-amount <sompi> \
                  [--fee <sompi>]] [--class-id <128hex>] [--class-leaves <u64>] \
                  [--submit --rpc <host:port> [--retention-dir <dir>] [--capture <material.bin>] [--dsl <fpd1>] \
                  [--anchor-ttl-daa <n>]]\n       misaka-palw-fp-rail --artifact <stem> --bond-key-seed <file> --funding-outpoint <txid:index> \
@@ -619,23 +618,10 @@ fn main() {
     if signer.public_key() != commitment.job.executor_pubkey.as_slice() {
         die("the bond key does not match the commitment's executor_pubkey — this key cannot sign this job".into());
     }
-    // **The class's canonical leaves, from the chain whenever a node is named.** The default was
-    // the floor's 7,708, and every model class's job is thousands of times that: the rail then
-    // derived the cap (64 quanta) for any real job and printed a `quanta`/`pwu` the chain never
-    // assigns — the numbers an operator reads to size the bond. The chain's own row is the only
-    // source that cannot disagree with the transition.
-    let class_leaves: u64 = match (class_leaves, rpc_endpoint.as_deref()) {
-        (Some(leaves), _) => leaves,
-        (None, Some(endpoint)) => chain_class_leaves(endpoint, commitment.job.class_id),
-        (None, None) => {
-            eprintln!(
-                "warning: --class-leaves was not given and there is no --rpc to read it from, so this uses the floor's 7708. \
-                 For a model class that misstates this job's quanta and pwu below: pass the class's pwu_per_inference \
-                 (kaspad --palw-dump-classes), or --rpc so the node is asked"
-            );
-            7_708
-        }
-    };
+    // A new commitment needs the network's current admission decision. Relay-only signing reads its first named relay.
+    let quote_endpoint = rpc_endpoint.as_deref().or_else(|| relay_endpoints.first().map(String::as_str)).unwrap_or_else(|| {
+        die("signing a new free-prompt commitment requires --rpc or --relay for its native admission quote".into())
+    });
     let funding_outpoint =
         parse_outpoint(&funding.unwrap_or_else(|| die("--funding-outpoint <txid:index> is required to sign".into())));
     // The funding UTXO is the bond key's own fee float — genesis and the registrar both pay it to
@@ -650,21 +636,6 @@ fn main() {
         die("the funding entry's script is not a form the mempool relays — the rail derived it wrongly".into());
     }
     let funding_entry = UtxoEntry::new(funding_amount, funding_spk.clone(), 0, false);
-
-    // The bundle the network runs decides the price table and the quantization — the rail reads
-    // the devnet bundle here because that is the only bundle that exists; an RC rail takes the
-    // network's own. The builder re-applies every stateless rule before spending a fee.
-    let bundle = kaspa_consensus_core::palw_fp_devnet_v3::palw_fp_devnet_bundle_v3(
-        commitment.job.class_id,
-        Hash64::from_u64_word(0xCA7),
-        Hash64::from_u64_word(0xC0757),
-        4_096,
-        Hash64::from_u64_word(0xA7),
-        kaspa_consensus_core::palw_fp_devnet_v3::palw_devnet_bond_registry_v1(
-            kaspa_consensus_core::palw_fp_devnet_v3::palw_v2_min_genesis_bonds_v1(),
-        ),
-    )
-    .unwrap_or_else(|e| die(format!("cannot construct the devnet bundle: {e}")));
 
     // **The prompt-commitment form, derived from the result rather than declared** (ADR-0081
     // Decision 3). The worker committed the job under its network's form; the ids match the job's
@@ -683,20 +654,14 @@ fn main() {
         )
     })
     .unwrap_or_else(|| die("the worker result's prompt ids do not commit to the job under either prompt-id form".into()));
-    // **ADR-0148: the chain's own price decides whether this claim earns a quantum**, wherever a
-    // node is named. Past the ADR-0145 bundle the ledger prices compute, and the leaves derivation
-    // below it said "earns no quanta" of a chat the chain priced at 17,883 (the 2026-09-20 Studio
-    // drill) — so the rail never carried it. The leaves rule stays for the offline path and for a
-    // node older than the op, where it is the only rule anyone can apply.
-    let chain_price = rpc_endpoint.as_deref().map(|endpoint| {
-        chain_fp_price(&rpc_runtime(), endpoint, &commitment, &result.prompt_token_ids, &result.output_token_ids)
-            .unwrap_or_else(|why| die(format!("native answer-aware price unavailable; nothing signed: {why}")))
-    });
-    let price = match &chain_price {
-        Some(answer) if !answer.priced => die(format!("the chain would refuse this commitment: {}", answer.refusal)),
-        Some(answer) => FpCommitmentPriceV1::Chain { quanta: answer.quanta, pwu: answer.pwu },
-        None => FpCommitmentPriceV1::Leaves { freeprompt: &bundle.freeprompt, class_canonical_leaves: class_leaves },
-    };
+    let chain_price = chain_fp_price(&rpc_runtime(), quote_endpoint, &commitment, &result.prompt_token_ids, &result.output_token_ids)
+        .unwrap_or_else(|why| die(format!("native answer-aware price unavailable; nothing signed: {why}")));
+    if !chain_price.priced {
+        die(format!("the chain would refuse this commitment: {}", chain_price.refusal));
+    }
+    let class_leaves = class_leaves.unwrap_or_else(|| chain_class_leaves(quote_endpoint, commitment.job.class_id));
+    let (quanta, pwu) = (chain_price.quanta, chain_price.pwu);
+    let price = FpCommitmentPriceV1::Chain { quanta, pwu };
     // **The class this claim is signed in, and the gate** (RFC-0009, 2026-10-08): the job's anchor and the chain's price came from the
     // node(s) named; a node on this machine is the user's own (FULL_NODE), any other — and every --relay — is their word
     // (UNVERIFIED_REMOTE), and the claim is signed only when the user named that class.
@@ -803,7 +768,7 @@ fn main() {
             1 << 20,
         )
         .unwrap_or_else(|e| die(format!("the node's TIR original plan does not decode: {e}")));
-        let current_daa = chain_price.as_ref().map_or(quote.quote_daa, |p| p.daa_score);
+        let current_daa = chain_price.daa_score;
         let sign = |message: &[u8], context: &[u8]| signer.sign_message(message, context);
         let pledges = kaspa_pq_validator_core::palw_tir_public_original_pledges_v1(
             &sign,
@@ -832,7 +797,7 @@ fn main() {
             // No staged public court here, or the claim requires no family: a plain carrier.
             return None;
         }
-        let native_price = chain_price.as_ref().unwrap_or_else(|| die("public binding requires native price context".into()));
+        let native_price = &chain_price;
         rail_answer_accounting::check_preclaim_price_context_v1(&quote, native_price).unwrap_or_else(|why| die(why));
         let daa = native_price.daa_score;
         let delegation_path = custody_delegation_path.as_ref().unwrap_or_else(|| {
@@ -869,8 +834,8 @@ fn main() {
             .unwrap_or_else(|e| die(format!("cannot sign the original public custody pledge: {e}")));
         Some((pledge, header, delegation, daa))
     });
-    let accounting_context = match chain_price.as_ref().filter(|quote| quote.accounting_active) {
-        Some(_) => Some(match (&protected, &tir_frame, &public) {
+    let accounting_context = if chain_price.accounting_active {
+        Some(match (&protected, &tir_frame, &public) {
             (Some((header, _, _)), _, _) => &header.job_context,
             (None, Some((_, header, _)), _) => header.job_context_v1(),
             (None, None, Some(public)) => public.1.job_context_v1(),
@@ -878,8 +843,9 @@ fn main() {
                 die("native accounting requires this rail's quoted public binding context; plain worker results carry no context"
                     .into())
             }
-        }),
-        None => None,
+        })
+    } else {
+        None
     };
     let build_plain = |fee: u64| {
         if let Some((header, material, quote)) = &protected {
@@ -984,18 +950,12 @@ fn main() {
     // build again at that fee unless the operator named one.
     let fee = fee.unwrap_or_else(|| {
         let probe = build(PALW_TX_FEE_FLOOR_SOMPI);
-        let calc = match chain_price.as_ref() {
-            Some(quote) => MassCalculator::new(
-                quote.mass_per_tx_byte,
-                quote.mass_per_script_pub_key_byte,
-                quote.mass_per_sig_op,
-                quote.storage_mass_parameter,
-            ),
-            None => {
-                let p = &DEVNET_PARAMS;
-                MassCalculator::new(p.mass_per_tx_byte, p.mass_per_script_pub_key_byte, p.mass_per_sig_op, p.storage_mass_parameter)
-            }
-        };
+        let calc = MassCalculator::new(
+            chain_price.mass_per_tx_byte,
+            chain_price.mass_per_script_pub_key_byte,
+            chain_price.mass_per_sig_op,
+            chain_price.storage_mass_parameter,
+        );
         relay_fee_for_compute_mass(calc.calc_non_contextual_masses(&probe.0).compute_mass).max(PALW_TX_FEE_FLOOR_SOMPI)
     });
     if funding_amount <= fee {
@@ -1011,14 +971,6 @@ fn main() {
     // the one library; not two commands an operator has to remember to run in order, and not a
     // shell-out. Every refusal below is named by `FpSubmitError`, including the SA-1(b) one that
     // fires when the node's DAA has passed this commitment's anchor deadline.
-    // The numbers the builder checked, from the source it checked them against — the leaves
-    // derivation here would contradict the chain past the bundle (and panic on its `None`).
-    let (quanta, pwu) = match price {
-        FpCommitmentPriceV1::Chain { quanta, pwu } => (quanta, pwu),
-        FpCommitmentPriceV1::Leaves { freeprompt, class_canonical_leaves } => freeprompt
-            .derive_quanta_and_pwu(commitment.work_leaves, class_canonical_leaves)
-            .expect("the builder already refused a sub-quantum job"),
-    };
     // Publish and read back the authorization before any carrier broadcast.
     // **RFC-0009: the redemption authorization**, signed once, for every quantum of this claim (`[0, quanta)`). A builder holding the file
     // can spend a winning quantum into its own block once `palw_receipt_spend_v4` is armed; the miner's PC need not be on. The file is not
@@ -1179,11 +1131,9 @@ fn main() {
         // as `--funding-outpoint`/`--funding-amount`. Null when the carrier left no change.
         "next_funding": next_funding,
         "class_leaves": class_leaves,
-        // Who priced it: "chain" (GetPalwFreePromptPrice, the fold's own function) or "leaves"
-        // (no node answered — the leaves era's rule).
-        "priced_by": if chain_price.is_some() { "chain" } else { "leaves" },
-        "priced_in_compute": chain_price.as_ref().map(|answer| answer.priced_in_compute),
-        "reserved_sompi": chain_price.as_ref().map(|answer| answer.reserved_sompi.clone()),
+        "priced_by": "chain",
+        "priced_in_compute": chain_price.priced_in_compute,
+        "reserved_sompi": chain_price.reserved_sompi,
         "material_file": submitted.as_ref().and_then(|s| s.material_file.clone()),
         // ADR-0084 Decision 5: the answer envelope beside the material, and the directory the
         // node serves both from — the fact that was missing when the first two public

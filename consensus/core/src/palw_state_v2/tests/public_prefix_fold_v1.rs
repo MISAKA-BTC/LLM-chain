@@ -1343,6 +1343,19 @@ fn prospective_public_job_retention_precedes_the_legacy_fence_and_survives_nativ
     assert_eq!(run(&object, &cut).unwrap().0.state_root(), state.state_root());
     cut.current_protocol_cut = Some(101);
     assert!(matches!(run(&object, &cut), Err(PalwStateV2Error::FreePromptAdmissionClosed(101))));
+    // A previously landed commitment crosses the cut with its contract, bond exposure and material intact.
+    let mut next = extras.clone();
+    next.current_protocol_cut = Some(102);
+    let advance = |rules: &PalwTransitionExtrasV1| {
+        apply_palw_transition_v2_with_extras(&state, &p, &ctx(3, 102, 3), &[], None, false, false, false, true, rules).unwrap().0
+    };
+    let after = advance(&next);
+    assert_eq!(after, advance(&extras));
+    let held = &state.claims[&id];
+    assert!(state.reserved_exposure(&held.bond) > 0);
+    assert_eq!(after.reserved_exposure(&held.bond), state.reserved_exposure(&held.bond));
+    assert_eq!(after.claims[&id].accepted_daa, held.accepted_daa);
+    assert_eq!(after.fp_public_jobs[&id], state.fp_public_jobs[&id]);
     let wire = borsh::to_vec(&body).unwrap();
     assert_eq!(state.fp_public_jobs.get(&id), Some(&wire));
     assert!(state.staged_claim_contract_v1(&id).is_some());

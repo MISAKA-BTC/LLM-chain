@@ -7184,6 +7184,15 @@ fn palw_fp_price_rpc_response_v2(
         ) => {
             return Err(RpcError::General(format!("native answer-aware price unavailable: {refusal}")));
         }
+        Err(refusal @ kaspa_consensus_core::palw_state_v2::PalwStateV2Error::FreePromptAdmissionClosed(_)) => {
+            GetPalwFreePromptPriceResponse {
+                available: true,
+                daa_score: answer.daa_score,
+                priced: false,
+                refusal: refusal.to_string(),
+                ..Default::default()
+            }
+        }
         Err(refusal) => GetPalwFreePromptPriceResponse {
             available: true,
             daa_score: answer.daa_score,
@@ -7225,6 +7234,14 @@ mod native_fp_quote_price_response_tests {
         ] {
             let failure = palw_fp_price_rpc_response_v2(answer(Err(fault)), false, class).unwrap_err();
             assert!(failure.to_string().contains("native answer-aware price unavailable"));
+        }
+        for tir_class in [false, true] {
+            let retired =
+                palw_fp_price_rpc_response_v2(answer(Err(PalwStateV2Error::FreePromptAdmissionClosed(6))), tir_class, class).unwrap();
+            assert!(retired.available && !retired.priced);
+            assert_eq!(retired.daa_score, 7);
+            assert_eq!(retired.refusal, "legacy free-prompt claim admission closed at DAA 6");
+            assert!(retired.bond_room_sompi.is_empty());
         }
         let semantic = palw_fp_price_rpc_response_v2(answer(Err(PalwStateV2Error::ZeroQuanta)), false, class).unwrap();
         assert!(semantic.available);

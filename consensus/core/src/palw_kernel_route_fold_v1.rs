@@ -2197,6 +2197,19 @@ pub(super) fn apply_kernel_route_object_authorized_v2(
         _ => {}
     }
     let Ok(object) = KernelRouteObjectV1::decode(bytes) else { return Ok(()) };
+    // These jobs open the user-paid escrow whose Final requires a separate kernel certification.
+    // An existing escrow keeps every seal, reveal, demand, attestation and settlement on its original terms.
+    if builder.extras.current_protocol_cut.is_some_and(|cut| ctx.daa_score >= cut)
+        && matches!(
+            &object,
+            KernelRouteObjectV1::PostJob { .. }
+                | KernelRouteObjectV1::PostPipelineJob { .. }
+                | KernelRouteObjectV1::PostTiledJob { .. }
+                | KernelRouteObjectV1::Spec { object: misaka_palw_kernel::spec::SpecObjectV1::PostJob { .. } }
+        )
+    {
+        return Err(refused("new legacy kernel job escrows are closed"));
+    }
     if !paid_enrollment {
         let job = match &object {
             KernelRouteObjectV1::CommitClaim { claim, .. } | KernelRouteObjectV1::CommitSegmentedClaim { claim, .. } => {

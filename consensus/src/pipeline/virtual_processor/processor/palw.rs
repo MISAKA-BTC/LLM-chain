@@ -4624,6 +4624,16 @@ impl VirtualStateProcessor {
         let daa_score = native_virtual.daa_score;
         drop(virtual_read);
         let answer_accounting_active = self.palw_fp_answer_accounting_v1.is_some_and(|f| f.is_active(daa_score));
+        if let Some(cut) = self.native_redemption_params_v33.palw_current_protocol_cut().filter(|cut| daa_score >= *cut) {
+            // Both forms of this quote precede a new 0x4a carrier. Reads and spends of accepted receipts use other APIs.
+            return Some(kaspa_consensus_core::palw_state_v2::PalwFpPriceAnswerV1 {
+                chain_point,
+                daa_score,
+                answer_accounting_active,
+                price: Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::FreePromptAdmissionClosed(cut)),
+                bond_room: None,
+            });
+        }
         let inputs = kaspa_consensus_core::palw_state_v2::PalwFpPriceInputsV1 {
             fp_derived_work_daa: self
                 .palw_fp_derived_work

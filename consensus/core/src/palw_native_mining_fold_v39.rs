@@ -451,6 +451,10 @@ fn commit(
     let next = counter(r, MINING_PRODUCER_SEQUENCE_KIND_V39, signer);
     let fin = master_final(r, &w.master).ok_or_else(|| bad("mining39 complete Master escrow Final absent"))?;
     let master = super::palw_native_master_fold_v39::record(r, w.master)?;
+    // A Master accepted on the old terms may finish and exercise its mining right in its original claim window.
+    if builder.extras.current_protocol_cut.is_some_and(|cut| master.admitted >= cut) {
+        return Err(bad("mining39 Gate C and receipt issuance are closed for a new Master"));
+    }
     let epoch = ctx.daa_score / policy.epoch_daa;
     let epoch_count = counter(r, MINING_EPOCH_KIND_V39, &(w.model, epoch));
     if !m.admits_claims(ctx.daa_score, policy.model_maturity_daa)

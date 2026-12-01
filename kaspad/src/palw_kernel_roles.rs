@@ -457,7 +457,16 @@ impl PalwPanelService {
         let sign = |k: &K| self.kernel_roles_signed_v1(network_domain, bond_key, k);
 
         // -- poster --
-        if let (Some((prompt, n)), false) = (&cfg.post_job, book.posted) {
+        let legacy_jobs_closed = params.palw_current_protocol_active_at(current_daa);
+        if legacy_jobs_closed {
+            court_outbox.retain_pending(|(_, round, response, object)| {
+                !(*round == PALW_KERNEL_PRODUCER_ROUND_V1
+                    && !*response
+                    && matches!(object, PalwConsensusObjectV2::KernelRouteV1 { bytes, .. }
+                        if bytes.get(1) == Some(&misaka_palw_kernel::route::TAG_POST_JOB_V1)))
+            });
+        }
+        if !legacy_jobs_closed && let (Some((prompt, n)), false) = (&cfg.post_job, book.posted) {
             let class = ledger.classes.keys().find(|c| model_of(c).is_some()).copied();
             match class {
                 Some(class) => {

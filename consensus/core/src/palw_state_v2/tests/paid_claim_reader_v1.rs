@@ -200,8 +200,25 @@ fn setup_world(
 
 #[test]
 fn native_lock_and_complete_receipts_are_visible_and_stale_receipts_refused() {
-    let (state, p, extras, a) = setup();
+    let (state, p, mut extras, a) = setup();
+    extras.current_protocol_cut = Some(5);
     let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &extras);
+    let fresh_job = misaka_palw_kernel::route::KernelRouteObjectV1::PostJob {
+        job: misaka_palw_kernel::job::KernelJobV1 {
+            class_binding_id: a.class.base_class,
+            prompt: vec![3],
+            max_new_tokens: 1,
+            decode: misaka_palw_kernel::job::DecodeRuleV1::Greedy,
+            nonce: [91; 64],
+        },
+    };
+    let root = b.state.state_root();
+    let result =
+        super::super::palw_kernel_route_fold_v1::apply_kernel_route_object_v1(&mut b, &ctx(5, 5, 5), &fresh_job.encode(), &a.producer);
+    assert!(
+        matches!(result, Err(PalwStateV2Error::KernelRouteRefused(reason)) if reason == "new legacy kernel job escrows are closed")
+    );
+    assert_eq!(b.state.state_root(), root);
     let enrollment = a.enrollment.id();
     let base = a.enrollment.base_claim;
     super::super::palw_claim_challenge_fold_v2::apply_paid_claim_v2(
