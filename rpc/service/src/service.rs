@@ -4140,6 +4140,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let doc = serde_json::json!({
                 "version": 1,
                 "kind": "palwTb1Committee",
+                "network": params.net.to_string(),
                 "nowDaa": now_daa,
                 "selectedTip": tip.to_string(),
                 "selectedTipBlueScore": header.blue_score,

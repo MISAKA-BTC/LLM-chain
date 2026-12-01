@@ -72,7 +72,7 @@ pub fn node_facts_of(network: &str, r: &kaspa_rpc_core::GetPalwModelRegistryResp
     NodeFacts {
         network: network.to_string(),
         tip_daa: r.tip_daa,
-        fow1_from_daa: None,
+        claim_schedule: None,
         seat_count: u32::from(r.seat_count),
         spare_seats: u32::from(r.spare_seats),
         bonds_with_headroom: r.bonds_with_headroom,
@@ -128,9 +128,13 @@ pub async fn model_preflight(ctx: &Ctx, input: &Path, a: &ModelPreflightArgs) ->
             return Err(CliError::new(exit::GENERIC, "the node keeps no PALW class state (not a ConsensusV2 network)"));
         }
         let mut facts = node_facts_of(&ctx.network, &registry);
-        if let Some(committee) = committee {
-            facts.fow1_from_daa = committee.pointer("/newFow1Panel/claimRouteFromDaa").and_then(|v| v.as_u64())
-                .or_else(|| committee.get("fullProtocolFenceDaa").and_then(|v| v.as_u64()));
+        if let Some(committee) = committee.filter(|doc| doc.get("network").and_then(|v| v.as_str()) == Some(facts.network.as_str())) {
+            use misaka_palw_sdk::preflight::node::ClaimSchedule;
+            facts.claim_schedule = match committee.pointer("/newFow1Panel/claimRouteFromDaa") {
+                Some(serde_json::Value::Null) => Some(ClaimSchedule::LegacyOnly),
+                Some(height) => height.as_u64().map(ClaimSchedule::Fow1From),
+                None => None,
+            };
         }
         if let Some(p) = &a.save_node_facts {
             std::fs::write(p, serde_json::to_string_pretty(&facts).unwrap_or_default())

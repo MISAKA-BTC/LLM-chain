@@ -33,15 +33,22 @@ pub struct NodeSeatingFact {
 }
 
 /// What a node said about the network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimSchedule {
+    LegacyOnly,
+    Fow1From(u64),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeFacts {
     /// The network the node runs (`testnet-12`).
     pub network: String,
     /// The node's tip, in DAA.
     pub tip_daa: u64,
-    /// Node's start of public FOW1/G14. Absent in old stored registry facts.
+    /// Absent when the node could not authenticate a same-network claim schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fow1_from_daa: Option<u64>,
+    pub claim_schedule: Option<ClaimSchedule>,
     pub seat_count: u32,
     pub spare_seats: u32,
     /// Bonds on the network with the headroom to be a seat.

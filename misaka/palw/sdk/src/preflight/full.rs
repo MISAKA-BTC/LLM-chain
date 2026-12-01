@@ -146,6 +146,10 @@ pub fn judge_full(
         info.declared = pack.declared.iter().map(|d| (d.network.clone(), d.class_id.clone())).collect();
     }
     if let Some(node) = node {
+        if network.is_some_and(|network| network != node.network) {
+            blockers.push(Blocker::new(Stage::Mine, "CLAIM_ADMISSION_PROFILE_UNKNOWN", "node registry facts belong to a different network"));
+            return (info, blockers);
+        }
         if let Some(root) = &info.artifact_root {
             for c in node.classes_over_root(root) {
                 info.on_chain.push(format!("{} ({})", c.class_id, c.state));
@@ -164,15 +168,24 @@ pub fn judge_full(
         }
         // A declared class already on the chain: its seats.
         for (net, id) in &info.declared {
-            // The original registry's possession and promotion floors only
-            // govern its claim generation. A FOW1 claim freezes its own pool.
-            if node.network == *net && node.fow1_from_daa.is_some_and(|from| node.tip_daa >= from) {
-                continue;
-            }
             if network.is_some_and(|n| n != net) {
                 continue;
             }
             if let Some(c) = node.class(id) {
+                use super::node::ClaimSchedule;
+                match node.claim_schedule {
+                    Some(ClaimSchedule::LegacyOnly) if node.network == *net => {}
+                    Some(ClaimSchedule::Fow1From(from)) if node.network == *net => {
+                        if node.tip_daa >= from { continue; }
+                    }
+                    _ => {
+                        blockers.push(Blocker::new(
+                            Stage::Mine, "CLAIM_ADMISSION_PROFILE_UNKNOWN",
+                            "the same-network claim admission schedule is unavailable for this registered class",
+                        ));
+                        continue;
+                    }
+                }
                 if c.ready_seats < c.required_ready_seats {
                     blockers.push(
                         Blocker::new(

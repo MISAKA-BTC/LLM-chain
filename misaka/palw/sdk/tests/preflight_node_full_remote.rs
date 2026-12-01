@@ -42,7 +42,7 @@ fn facts(tip: u64) -> NodeFacts {
     NodeFacts {
         network: "testnet-12".into(),
         tip_daa: tip,
-        fow1_from_daa: None,
+        claim_schedule: Some(misaka_palw_sdk::preflight::node::ClaimSchedule::LegacyOnly),
         seat_count: 5,
         spare_seats: 2,
         bonds_with_headroom: 14,
@@ -197,17 +197,26 @@ fn a_declared_class_already_on_the_chain_is_read_by_its_seats_and_its_independen
     let ind = blockers.iter().find(|b| b.code == "INDEPENDENT_OPERATORS").expect("independent");
     assert_eq!((ind.have, ind.need), (Some(1), Some(3)));
     let mut current = node.clone();
-    current.fow1_from_daa = Some(current.tip_daa);
+    use misaka_palw_sdk::preflight::node::ClaimSchedule;
+    current.claim_schedule = Some(ClaimSchedule::Fow1From(current.tip_daa));
     let (_, current_blockers) =
         judge_full(&FullInputs { pack: Some(pack_dir.clone()), artifact: None }, None, Some("testnet-12"), Some(&current));
     assert!(current_blockers.iter().all(|b| b.code != "READY_SEATS_INSUFFICIENT" && b.code != "INDEPENDENT_OPERATORS"));
-    current.fow1_from_daa = current.tip_daa.checked_add(1);
+    current.claim_schedule = Some(ClaimSchedule::Fow1From(current.tip_daa + 1));
     let (_, prior_blockers) =
         judge_full(&FullInputs { pack: Some(pack_dir.clone()), artifact: None }, None, Some("testnet-12"), Some(&current));
     assert!(prior_blockers.iter().any(|b| b.code == "READY_SEATS_INSUFFICIENT"));
+    let mut old_json = serde_json::to_value(&current).unwrap();
+    old_json.as_object_mut().unwrap().remove("claim_schedule");
+    let old: NodeFacts = serde_json::from_value(old_json).unwrap();
+    assert!(old.claim_schedule.is_none());
+    let (_, unknown) = judge_full(&FullInputs { pack: Some(pack_dir.clone()), artifact: None }, None, Some("testnet-12"), Some(&old));
+    assert!(unknown.iter().any(|b| b.code == "CLAIM_ADMISSION_PROFILE_UNKNOWN"));
+    assert!(unknown.iter().all(|b| b.code != "READY_SEATS_INSUFFICIENT" && b.code != "INDEPENDENT_OPERATORS"));
     // On another network the declared class is not the node's: nothing is said of its seats.
     let (_, other) = judge_full(&FullInputs { pack: Some(pack_dir), artifact: None }, None, Some("testnet-11"), Some(&node));
-    assert!(other.iter().all(|b| b.code != "READY_SEATS_INSUFFICIENT"), "{other:?}");
+    assert!(other.iter().any(|b| b.code == "CLAIM_ADMISSION_PROFILE_UNKNOWN"));
+    assert!(other.iter().all(|b| b.code != "READY_SEATS_INSUFFICIENT" && b.code != "ARTIFACT_ROOT_KNOWN"), "{other:?}");
     let _ = std::fs::remove_dir_all(work);
     let _ = std::fs::remove_dir_all(src);
 }
