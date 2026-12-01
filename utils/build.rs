@@ -1,82 +1,64 @@
 use duct::cmd;
-use std::env;
-use std::path::*;
+use std::{env, fs, path::Path};
 
-struct GitHead {
-    head_path: String,
-    head_ref_path: String,
-    full_hash: String,
-    short_hash: String,
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    cmd("git", args).dir(root).read().ok()
+}
+
+fn watch(path: &Path) {
+    println!("cargo::rerun-if-changed={}", path.display());
+}
+
+fn valid_commit(hash: &str) -> bool {
+    hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn commit(root: &Path) -> Option<(String, String)> {
+    let dot_git = root.join(".git");
+    if !dot_git.exists() {
+        return None; // A source archive might be extracted inside an unrelated repository.
+    }
+    if dot_git.is_file() {
+        watch(&dot_git);
+    }
+    let head = git(root, &["rev-parse", "--git-path", "HEAD"]).map_or_else(|| dot_git.join("HEAD"), |p| root.join(p));
+    watch(&head);
+
+    // Preserve loose-ref builds from a standalone checkout without the Git executable.
+    let head_text = fs::read_to_string(&head).ok();
+    let mut fallback = head_text.as_deref().map(str::trim).map(str::to_owned);
+    if let Some(name) = head_text.as_deref().and_then(|s| s.trim().strip_prefix("ref: ")) {
+        let loose = git(root, &["rev-parse", "--git-path", name]).map_or_else(|| dot_git.join(name), |p| root.join(p));
+        // Updating a packed branch creates a loose ref without touching packed-refs.
+        // Watching an existing ancestor catches that creation without perpetual rebuilds.
+        if let Some(existing) = loose.ancestors().find(|p| p.exists()) {
+            watch(existing);
+        }
+        if let Some(path) = git(root, &["rev-parse", "--git-path", "packed-refs"]) {
+            let packed = root.join(path);
+            if packed.is_file() {
+                watch(&packed);
+            }
+        }
+        fallback = fs::read_to_string(loose).ok().map(|s| s.trim().to_owned());
+    }
+    let full = git(root, &["rev-parse", "--verify", "HEAD^{commit}"]).or(fallback).filter(|s| valid_commit(s))?;
+    let short = git(root, &["rev-parse", "--short", &full]).unwrap_or_else(|| full[..7].to_owned());
+    Some((full, short))
 }
 
 fn main() {
-    let success = if env::var("RUSTY_KASPA_NO_COMMIT_HASH").is_err() {
-        if let Some(GitHead { head_path, head_ref_path, full_hash, short_hash }) = try_git_head() {
-            println!("cargo::rerun-if-changed={head_path}");
-            println!("cargo::rerun-if-changed={head_ref_path}");
-            println!("cargo:rustc-env=RUSTY_KASPA_GIT_FULL_COMMIT_HASH={full_hash}");
-            println!("cargo:rustc-env=RUSTY_KASPA_GIT_SHORT_COMMIT_HASH={short_hash}");
-            true
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    if !success {
-        println!("cargo:rustc-env=RUSTY_KASPA_GIT_FULL_COMMIT_HASH=");
-        println!("cargo:rustc-env=RUSTY_KASPA_GIT_SHORT_COMMIT_HASH=");
+    println!("cargo::rerun-if-env-changed=RUSTY_KASPA_NO_COMMIT_HASH");
+    println!("cargo::rerun-if-env-changed=RUSTY_KASPA_EXPECTED_COMMIT");
+    let manifest = env::var_os("CARGO_MANIFEST_DIR").unwrap();
+    let root = Path::new(&manifest).parent().unwrap();
+    let (full, short) = if env::var_os("RUSTY_KASPA_NO_COMMIT_HASH").is_some() { None } else { commit(root) }.unwrap_or_default();
+    if let Some(expected) = env::var_os("RUSTY_KASPA_EXPECTED_COMMIT") {
+        assert!(
+            valid_commit(&full) && expected.to_str() == Some(full.as_str()),
+            "expected Git commit {expected:?}, resolved {full:?}"
+        );
     }
-}
-
-fn try_git_head() -> Option<GitHead> {
-    let cargo_manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let path = cargo_manifest_dir.as_path().parent()?;
-
-    let full_hash = cmd!("git", "rev-parse", "HEAD").dir(path).read().ok().map(|full_hash| full_hash.trim().to_string());
-
-    let short_hash = cmd!("git", "rev-parse", "--short", "HEAD").dir(path).read().ok().map(|short_hash| short_hash.trim().to_string());
-
-    let git_folder = path.join(".git");
-    if git_folder.is_dir() {
-        let head_path = git_folder.join("HEAD");
-        if head_path.is_file() {
-            let head = std::fs::read_to_string(&head_path).ok()?;
-            if head.starts_with("ref: ") {
-                let head_ref_path = head.trim_start_matches("ref: ");
-                let head_ref_path = git_folder.join(head_ref_path.trim());
-                if head_ref_path.is_file() {
-                    if let (Some(full_hash), Some(short_hash)) = (full_hash, short_hash) {
-                        return Some(GitHead {
-                            head_path: head_path.to_str().unwrap().to_string(),
-                            head_ref_path: head_ref_path.to_str().unwrap().to_string(),
-                            full_hash,
-                            short_hash,
-                        });
-                    } else if let Ok(full_hash) = std::fs::read_to_string(&head_ref_path) {
-                        let full_hash = full_hash.trim().to_string();
-                        let short_hash = if full_hash.len() >= 7 {
-                            // this is not actually correct as short hash has a variable
-                            // length based on commit short hash collisions (which is)
-                            // why we attempt to use `git rev-parse` above. But since this
-                            // is for reference purposes only, we can live with it.
-                            full_hash[0..7].to_string()
-                        } else {
-                            full_hash.to_string()
-                        };
-
-                        return Some(GitHead {
-                            head_path: head_path.to_str().unwrap().to_string(),
-                            head_ref_path: head_ref_path.to_str().unwrap().to_string(),
-                            full_hash,
-                            short_hash,
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    None
+    println!("cargo:rustc-env=RUSTY_KASPA_GIT_FULL_COMMIT_HASH={full}");
+    println!("cargo:rustc-env=RUSTY_KASPA_GIT_SHORT_COMMIT_HASH={short}");
 }
