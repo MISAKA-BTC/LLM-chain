@@ -54,11 +54,13 @@ library MisakaModelAddresses {
     /// `data[0]` of every `sendAction` payload.
     uint8 internal constant ACTION_ENCODING_VERSION = 1;
 
-    /// Action ids: `data[1..4]`, a big-endian u24. Ids 3–255 are reserved.
+    /// Action ids: `data[1..4]`, a big-endian u24. Ids 1–4 have assigned encodings.
     uint24 internal constant ACTION_BUY = 1;
     uint24 internal constant ACTION_SELL = 2;
     /// ADR-0090: the seed that opens a line's market — `msg.value` is the whole of it.
     uint24 internal constant ACTION_SEED = 3;
+    /// Enabled from the configured PALW protocol cut.
+    uint24 internal constant ACTION_CLAIM_LEGACY_POSITION = 4;
     /// The least seed that OPENS a market below ADR-0162's fence, in sompi: 1,000,000 MSK where
     /// ADR-0120 is armed (testnet-12 from genesis), ADR-0090's 100,000 MSK before it. Read
     /// `IMisakaModelAMM.constants()`' third word for the value in force. A seed under it does not

@@ -101,7 +101,8 @@ id 1  buy   abi = abi.encode(bytes32 lineA, bytes32 lineB, uint256 minUnitsOut)
             msg.value = the gross MSK leg in wei, a nonzero multiple of 1e10
 id 2  sell  abi = abi.encode(bytes32 lineA, bytes32 lineB, uint256 unitsIn, uint256 minMskOutSompi)
             msg.value = 0
-3–255       reserved
+id 4 claim  abi.encode(lineA, lineB, recipientA, recipientB)  msg.value = 0
+5–255       reserved
 ```
 
 `IMRC20.buy` / `IMRC20.sell` are the same two actions with the line filled in by the address —

@@ -21,7 +21,11 @@ pragma solidity ^0.8.20;
 ///                       ADR-0162's fence collected toward the least seed, past it optional
 ///                       depth before the first trade)
 ///                       msg.value = 0
-///           3–255       reserved — no action founds a line, publishes a version, sets a
+///           id 4  claim abi = abi.encode(bytes32 lineA, bytes32 lineB, bytes32 recipientA,
+///                                        bytes32 recipientB); msg.value = 0.
+///                       After migration, claim the signing account's whole legacy POSITION
+///                       balance into the 64-byte native payout payload at 1e8 atoms per unit.
+///           5–255       reserved — no action founds a line, publishes a version, sets a
 ///                       role, registers a class or certifies a family: those are ML-DSA-87
 ///                       bond signatures on the UTXO side, and an EVM account has no bond.
 ///

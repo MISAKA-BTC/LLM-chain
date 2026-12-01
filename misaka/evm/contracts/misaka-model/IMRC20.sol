@@ -138,6 +138,9 @@ interface IMRC20 {
     /// (the first price where it opened the market; past ADR-0162, the deepened curve's).
     event Seeded(address indexed holder, uint256 mskIn, uint256 priceAfter);
 
+    /// A migrated market credited the signed native recipient with wholeUnits * 1e8 atoms.
+    event LegacyPositionClaimed(address indexed holder, uint256 wholeUnits);
+
     /// An action refused by the fold: `actionId` 1 (buy: `amount` = the gross sompi, refunded
     /// to `holder` at `C`) or 2 (sell: `amount` = `unitsIn`, which never left `holder`).
     /// `reason` is the fold's refusal reason as a `bytes32` tag (the tag set is the native
