@@ -23,6 +23,21 @@
 | 索引・状態・文書管理 | 16 |
 | 設計補助・旧提案 | 301 |
 
+## 開発入口と規約（上表の集計外）
+
+- [AGENTS.md](../../AGENTS.md)
+- [AGENTS_PALW_ADDENDUM.md](../../AGENTS_PALW_ADDENDUM.md)
+- [CLAUDE.md](../../CLAUDE.md)
+- [GOALS.md](../../GOALS.md)
+- [PALW_TESTNET_GOAL.md](../../PALW_TESTNET_GOAL.md)
+- [PLANS.md](../../PLANS.md)
+- [README.md](../../README.md)
+- [CONTRIBUTING.md](../../CONTRIBUTING.md)
+- [SECURITY.md](../../SECURITY.md)
+- [docs/AGENTS.md](../../docs/AGENTS.md)
+
+上記10件を含め、基準commitのMarkdownは713件。本文書そのものと後から追加した台帳は作成commit以降の資料として扱う。
+
 ## .github (2)
 
 | ファイル | 用途 |
