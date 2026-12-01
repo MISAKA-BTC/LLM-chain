@@ -4,10 +4,7 @@
 
 **LLMarket coin** is a post-quantum, **PQ-only** fork of [rusty-kaspa](https://github.com/kaspanet/rusty-kaspa). It replaces Kaspa's
 secp256k1/Schnorr transaction authorization with **ML-DSA-87** (FIPS 204, NIST category 5) and makes every non-PQ path
-unrepresentable at the consensus, mempool and wallet layers. Blocks are produced by **PALW** (proof of AI work): bonded producers run
-registered models. Under the **G14** ruleset, payment requires both `Final` and claim-level `SecurityCertified` approval
-from randomly selected Panel verifiers under an explicitly stated honest-fraction assumption; local replay alone does not authorize credit.
-Cryptographic proofs of model computation (ZK, zk-SNARK/STARK, zkVM/zkML) are permanently excluded ([docs/PRINCIPLES.md §8](docs/PRINCIPLES.md)).
+unrepresentable at the consensus, mempool and wallet layers. Bonded producers run registered models. The FOW1 execution profile binds the work and its Ticket. A selected G14 verifier re-executes the claim independently. Public challenges go to deterministic Court, and a node verifies Final, the winning Ticket and single consumption before accepting an award block. The verification assumptions and permanent exclusion of cryptographic proofs of model computation are in the [design principles](docs/PRINCIPLES.md).
 
 The native token is **LLMarket coin**, ticker **LMC**.
 Addresses keep the `misaka` technical prefix (`misaka…` mainnet, `misakatest…` testnet, `misakadev…` devnet). The node binary is named
@@ -20,36 +17,27 @@ cargo build --release --locked -p kaspad --features evm --bin kaspad
 ./target/release/kaspad --testnet --netsuffix=12 --utxoindex
 ```
 
-- **Consensus ruleset & fences**:
-  - **G14 All-Model Panel=1 (`palw_model_panel_one_v1`)**: active from **DAA 18,640** ([RFC-0042](docs/rfc/0042-all-model-g14-panel-one.md)).
-  - **ModelOne retention (`palw_model_panel_one_retention_v1`)**: scheduled at **DAA 22,649**.
-  - **Step 1–3 common admission / FOW1 / MOE3 / BMR1 (`palw_common_admission_v1`)**: scheduled at **DAA 22,760**.
-  - **Full RFC-0005..0020 protocol (`palw_full_protocol_v1`)**: scheduled at **DAA 22,850** — lifts QF1 (`RFC-0005`) `REVIEW_HOLD` and activates the 4-node **ML-DSA-87** TB1/MAD2 BFT committee (`RFC-0006` / `RFC-0007`, plan ID `d352aa5b91b37314…`, panel policy ID `45c05435508e0edc…`) alongside RFC-0018/0019 RPC diagnostic views (`moe3-market`, `bmr1-retirement`, `mad2-admission`, `tb1-committee`, `pruned-storage`).
-  - **[Release manifest](release.json)**: genesis `a27f8f44fe4d91a5…`, params fingerprint `4d2b4faf3ba1bfd7…`, schedule ID `150dfc19b6ba2782…`.
-  - Nodes built from older commits will diverge at DAA 22,649; build from `main` to join and stay synced across all scheduled fences.
-- **Model tiers, BFT model addition & burn pause** ([PRINCIPLES §9](docs/PRINCIPLES.md), [RFC-0007](docs/rfc/0007-bft-model-admission.md), [RFC-0053](docs/rfc/0053-additional-model-burn-pause.md)):
-  - Genesis and annual-fork designated models carry weight `1.0`. Additional registered models are fixed at `0.3` without per-model quality screening; anyone may pause an additional model by burning LMC and only its registrant may unpause it by burning LMC.
-  - Claim-level verification (Court, Gate C / `SecurityCertified`, per-claim drawn Panel verifiers) applies to every model tier.
-  - Fixed DNS-finality BFT validators are deprecated in the target design; per-claim drawn Panel verifiers handle consensus credit authentication.
-- **Finality & upcoming specifications**:
-  - Read the [launch note](docs/history/networks/testnet-12/t12-launch-2026-09-25.md) before relying on the chain — **never count blocks, blue-score depth or DAA as finality on testnet-12**; use finality depth or a `Final` PALW anchor with claim-level `SecurityCertified` approval.
-  - Zero-genesis-bond startup is specified in [RFC-0041](docs/rfc/0041-genesis-bond-free-bootstrap.md).
-  - Pending public activation: MAS1 ([RFC-0065](docs/rfc/0065-model-admission-screening-and-bft-stop.md)) and QF1 ([RFC-0066](docs/rfc/0066-qwen3-fow1-execution-and-readout.md)). Full activation remains dormant until its readiness gates pass.
+### Model governance and settlement
 
-## Quick start (post-DAA 22,649 join flow)
+- MAD2 admits a compatible model through a signed decision of its frozen roster. For `n = 3f + 1`, the quorum is `2f + 1` distinct members. DAG selection and individual claim approval have separate rules. [Model admission](docs/rfc/0007-bft-model-admission.md)
+- G14 assigns one eligible verifier other than the producer. The verifier checks the entire execution and signs the assignment. Public challengers can submit direct evidence. A prior claim keeps its original deadlines and liabilities. [G14](docs/rfc/0008-g14-panel-and-verification.md) · [Consensus credit](docs/rfc/0011-gate-c-and-consensus-credit.md)
+- Each admitted model has coefficient 1.0 and one MOE3 market. The issuance budget funds miner POSITION purchases (50%), permanent LP POSITION purchases (20%), LP cash (20%), Panel service (5%) and BFT service (5%). Use the RFC's integer formulas and eight-decimal POSITION units for reconciliation. [Markets and rewards](docs/rfc/0016-position-market-and-rewards.md)
+- Match the network, release binary and schedule to the [release manifest](release.json). For testnet-12, use the [current validation plan](PLANS.md) to distinguish scheduled rules, observed transitions and outstanding checks. [Award blocks and settlement](docs/rfc/0015-dag-blocks-and-settlement.md)
+
+## Quick start
 
 | Step | Guide |
 | --- | --- |
 | 1. Build from source | [docs/getting-started/build.md](docs/getting-started/build.md) |
 | 2. Run & sync a node | [docs/getting-started/run-node.md](docs/getting-started/run-node.md) |
 | 3. Mine (PALW producer & Panel) | [docs/getting-started/mining.md](docs/getting-started/mining.md) |
-| 4. Panel verifier vs legacy BFT validator | [docs/getting-started/validator.md](docs/getting-started/validator.md) |
+| 4. Panel verification and model governance | [docs/getting-started/validator.md](docs/getting-started/validator.md) |
 | 5. Benchmarks and tests | [docs/getting-started/testing.md](docs/getting-started/testing.md) |
 
 ## Documentation
 
 Start at the [documentation map](docs/README.md): architecture ([overview](docs/architecture/overview.md), [what is different from
-Kaspa](docs/architecture/differences-from-kaspa.md)), the [ADRs (50 books)](docs/adr-v2/README.md), [RFCs (20 books)](docs/rfc-v2/README.md), specs, design
+Kaspa](docs/architecture/differences-from-kaspa.md)), the [20 ADRs](docs/adr/README.md), [20 RFCs](docs/rfc/README.md), specs, design
 records, operations and retained history.
 
 ## Repository layout
