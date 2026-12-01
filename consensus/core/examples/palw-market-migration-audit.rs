@@ -1,5 +1,5 @@
 //! Audit an exported selected PALW carriage against its authenticated header root.
-//! Arguments: STATE_PARAMS.borsh CARRIAGE.borsh EXPECTED_PALW_ROOT.
+//! Arguments: --testnet12 or STATE_PARAMS.borsh, then CARRIAGE.borsh EXPECTED_PALW_ROOT.
 use std::{
     collections::BTreeSet,
     env,
@@ -18,10 +18,9 @@ use serde_json::json;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [params_file, carriage_file, expected_root] = args.as_slice() else {
-        return Err("usage: palw-market-migration-audit STATE_PARAMS.borsh CARRIAGE.borsh EXPECTED_PALW_ROOT".into());
+        return Err("usage: palw-market-migration-audit (--testnet12 | STATE_PARAMS.borsh) CARRIAGE.borsh EXPECTED_PALW_ROOT".into());
     };
     let root: Hash64 = expected_root.parse()?;
-    let params: PalwStateParamsV2 = borsh::from_reader(BufReader::new(File::open(params_file)?))?;
     let carriage: PalwStateCarriageV2 = borsh::from_reader(BufReader::new(File::open(carriage_file)?))?;
     let lines: BTreeSet<_> = carriage
         .classes
@@ -40,7 +39,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "holdingSinceDaa": carriage.model_position_since.get(&(line, owner)) })
         })
         .collect();
-    let state = carriage.into_state(&params, Some(root)).map_err(|error| format!("invalid carriage or selected root: {error}"))?;
+    let state = if params_file == "--testnet12" {
+        use kaspa_consensus_core::{
+            config::params::Params,
+            network::{NetworkId, NetworkType},
+            palw_mode_v2::PalwConsensusMode,
+        };
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+            return Err("testnet-12 requires PALW ConsensusV2".into());
+        };
+        let daa = carriage.last_point.as_ref().ok_or("carriage has no selected block")?.daa_score;
+        let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(daa));
+        carriage.into_state_v3(&bundle.state, Some(root), weightless, params.palw_canonical_work_daa())
+    } else {
+        let params: PalwStateParamsV2 = borsh::from_reader(BufReader::new(File::open(params_file)?))?;
+        carriage.into_state(&params, Some(root))
+    }
+    .map_err(|error| format!("invalid carriage or selected root: {error}"))?;
     let point = state.last_point().ok_or("carriage has no selected block")?;
     let mut models = Vec::new();
     for line in lines {
