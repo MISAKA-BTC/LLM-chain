@@ -100,3 +100,16 @@ run_peer_test --archival
 ```
 
 受信側の初期sinkはgenesis、配信側は同じ停止済み実チェックポイントの独立コピー。Archival では genesis・親・子の実本体も検査する。全履歴のbody保存、保持期限内Originalのcold refill、実TicketやPOSITION取引の会計には対象別の追加証跡が要る。配信元の履歴保存範囲や公開ルールにより genesis 起点で同期できない場合は、そのモードの試験を未達として経過ログを保存する。
+
+### DAA 22,920 の稼働チェーンとの照合
+
+4台のHotfixノードに対し、同一ブロックの選択親、ヘッダーのPALW・UTXO commitment、親のstate carriage、受理取引IDを照合した。[照合基準](../evidence/palw/testnet12-22920-peer-history-reference.json)を使い、reorg・pruned IBD・archival IBDの各実行結果を個別に比較する。`RUN_DIR` は各実行の出力ディレクトリ。終了済みの実行でリポジトリのルートから次を実行する。
+
+```bash
+jq -en --slurpfile ref docs/evidence/palw/testnet12-22920-peer-history-reference.json \
+  --slurpfile result "$RUN_DIR/verified.json" --slurpfile interval "$RUN_DIR/accepted.json" '
+  $ref[0] as $r | $interval[0] as $i |
+  $result[0].final == $r.reference and
+  $i.removedChainBlockHashes == [] and $i.addedChainBlockHashes == [$r.reference.block] and
+  [$i.acceptedTransactionIds[] | select(.acceptingBlockHash == $r.reference.block)] == [$r.accepted]'
+```

@@ -1,0 +1,45 @@
+{
+  "observedUtc": "2026-12-01T19:33:13.918156+00:00",
+  "network": "testnet-12",
+  "source": "four running BMR1 Hotfix peers",
+  "reference": {
+    "block": "a65ac1e5cb0f9c4d57faacc22ca4abe1ed8011b0b938a7bb48e6375d02150c19a8e509bbed8e943129915d930e56c7861277ec009ac087ae972aba782fbd1f8d",
+    "parent": "ce4d0ccd74c04669ca9b70e58f7df6b844cc7dba8899355c060f07e8786abea1cd69c24bf547882a7845287e0cc682bbb1baf57998002c2df541c46ce825f50f",
+    "daa": 22920,
+    "blue": 106036,
+    "palwCommitment": "1d4c7b72cfe53c10ee6e653216033d3220df5c37e902c1283ef834c40d0dac9831db7ee52061bce51e328e79a81bde3bb64384ac1282e21767e97787b67a85a6",
+    "utxoCommitment": "9e98c08dffaa951e58ef4b6bc46f014cf0cf2f8ddc054cdba08735cc5109bfc0b3e66e116e212c32f57378c5a45bf72342ae91eefb98670f44ea611e033ce077",
+    "parentState": "1d4c7b72cfe53c10ee6e653216033d3220df5c37e902c1283ef834c40d0dac9831db7ee52061bce51e328e79a81bde3bb64384ac1282e21767e97787b67a85a6",
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+    "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d"
+  },
+  "accepted": {
+    "acceptedTransactionIds": [
+      "1d9ab0bac74dd87bb092942e29f486a608ac5f1c5bba1acaeed56236712161cbe9ea60471399faac092ab137fc4c150dbf484915ed18bbe69591be21e3ba3ac8"
+    ],
+    "acceptingBlockHash": "a65ac1e5cb0f9c4d57faacc22ca4abe1ed8011b0b938a7bb48e6375d02150c19a8e509bbed8e943129915d930e56c7861277ec009ac087ae972aba782fbd1f8d"
+  },
+  "peers": [
+    {
+      "host": "misaka-ibm",
+      "peer": "cc05bb38-123b-48fa-aa53-9465deb635f5",
+      "synced": true
+    },
+    {
+      "host": "root@5.104.81.23",
+      "peer": "a7b39096-23f5-461b-b808-2499b56ae436",
+      "synced": true
+    },
+    {
+      "host": "root@169.58.232.113",
+      "peer": "304458af-afa2-4d11-ae7f-6c5525ab3d81",
+      "synced": true
+    },
+    {
+      "host": "root@95.111.236.186",
+      "peer": "c7dd6ae8-0971-47f6-985d-98654fb5fbec",
+      "synced": true
+    }
+  ]
+}
