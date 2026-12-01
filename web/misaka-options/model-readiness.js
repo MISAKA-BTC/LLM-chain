@@ -16,8 +16,8 @@
     if (model?.available !== true || model?.found !== true) return {label:'Unknown', tone:'dim', history, reason:'The node has not confirmed this class registration.'};
     const passing = probes.find(p => p?.available === true && p.bondKnown === true && p.notReadyReason === '');
     if (passing) return {label:'Ready', tone:'ok', history, reason:`The node permits an inspected registered bond to produce at DAA ${passing.daaScore}. This is eligibility, not proof that a producer is running or that the next claim will reach Final.`};
-    const required = Number(model.requiredReadySeats), ready = Number(model.readySeats);
-    const seats = Number.isFinite(required) && Number.isFinite(ready) ? `${ready}/${required} seats` : 'Seats unknown';
+    const ready = seatCount(model);
+    const seats = ready === null ? 'Seats unknown' : `${ready} registry-ready seats`;
     const refusal = probes.find(p => p?.available === true && p.bondKnown === true && p.notReadyReason)?.notReadyReason;
     if (refusal) return {label:'Not ready', tone:'warn', history, reason:`${seats}. Inspected bonds are not eligible: ${refusal}`};
     return {label:probeComplete ? 'Registered only' : 'Unknown', tone:'dim', history, reason:`${seats}. No inspected bond has a confirmed ready-to-produce verdict. ${model.reason || model.registryState || ''}`};
@@ -33,7 +33,10 @@
     const fresh = entry && Date.now() - entry.at < 45000;
     const count = fresh ? entry.readySeats : null;
     const required = fresh ? entry.requiredReadySeats : null;
-    const explanation = 'Chain-confirmed ready Panel seats for this model' + (Number.isSafeInteger(required) ? `; required: ${required}` : '') + '. This counts readiness records, not live connections or distinct operators. It does not by itself prove production eligibility.';
+    const details = ['Chain-confirmed readiness records'];
+    if (Number.isSafeInteger(required)) details.push(`Registry profile threshold ${required}`);
+    if (fresh && Number.isSafeInteger(entry.panelSize)) details.push(`Seats per new Panel ${entry.panelSize}`);
+    const explanation = details.join('. ') + '.';
     return `<span class="panel-ready-count" title="${escape(explanation)}">${count == null ? '—' : count}</span>`;
   }
   async function parallel(items, fn, width = 3) {
@@ -52,11 +55,15 @@
       const fleet = [...new Set((seats?.seats || []).map(s => s.bondOutpoint).filter(Boolean))].slice(0,16);
       const econ = new Map((economics?.available ? economics.classes || [] : []).map(e => [e.classId,e]));
       await parallel(ids, async classId => {
-        const model = await safe('getPalwModel', {classId});
+        const [model, panel] = await Promise.all([
+          safe('getPalwModel', {classId}),
+          safe('getPalwClassPanelStatus', {classId}),
+        ]);
+        const panelSize = panel?.available && panel.found ? panel.status?.panelSize : null;
         const owners = records.filter(r => (r.classId || r.lineId) === classId).map(r => r.row?.owner).filter(o => o?.transactionId).map(o => `${o.transactionId}:${o.index}`);
         const bonds = [...new Set([...owners,...fleet])].slice(0,16);
         const probes = [];
-        const entry = {at:Date.now(),readySeats:seatCount(model),requiredReadySeats:model?.requiredReadySeats,state:classify(model,[],econ.get(classId),false)};
+        const entry = {at:Date.now(),readySeats:seatCount(model),requiredReadySeats:model?.requiredReadySeats,panelSize,state:classify(model,[],econ.get(classId),false)};
         cache.set(classId,entry);
         notify(); // Panel count and registration/Final history never wait for all bond probes.
         // Always ask the consensus verdict. The built-in floor is explicitly not gated
@@ -72,7 +79,7 @@
             if (probe?.available === true && probe.bondKnown === true && probe.notReadyReason === '') permitted = true;
           },4);
         }
-        cache.set(classId,{at:Date.now(),readySeats:seatCount(model),requiredReadySeats:model?.requiredReadySeats,state:classify(model,probes,econ.get(classId),seats?.available === true && probes.every(Boolean))});
+        cache.set(classId,{...entry,at:Date.now(),state:classify(model,probes,econ.get(classId),seats?.available === true && probes.every(Boolean))});
         notify();
       });
       lastRefresh = Date.now();
