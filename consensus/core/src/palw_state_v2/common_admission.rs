@@ -376,7 +376,7 @@ pub(super) fn record_decision(
 /// Keep the current eligible approval separate from the historical registration
 /// pointer. Removing a conflicted generation must leave unrelated approvals live.
 /// Each update touches only the two adjacent YES decisions for that model.
-fn link_live_approval(builder: &mut TransitionBuilder<'_>, model: Hash64, block: Hash64) -> Result<(), PalwStateV2Error> {
+pub(super) fn link_live_approval(builder: &mut TransitionBuilder<'_>, model: Hash64, block: Hash64) -> Result<(), PalwStateV2Error> {
     let prior = builder.state.live_admission_block(model);
     if prior == Some(block) { return Ok(()); }
     if let Some(prior) = prior {

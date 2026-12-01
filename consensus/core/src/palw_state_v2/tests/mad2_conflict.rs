@@ -53,4 +53,26 @@ fn opposing_decisions_hold_only_the_signed_generation_inside_its_deadline() {
             assert!(common_admission::record_conflict(&mut b, &second, &opposite).is_err());
         }
     }
+
+    // Register three approvals for the same funded model. Withholding the
+    // middle generation must reconnect its two eligible neighbours.
+    let extras = PalwTransitionExtrasV1 { current_protocol_cut: Some(10), ..Default::default() };
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    let mut decisions = Vec::new();
+    for generation in 1..=3 {
+        let point = ctx(100 + generation, 10 + generation, 10 + generation);
+        let accepted = ctx(110 + generation, 10 + generation, 10 + generation);
+        let terms = AdmissionProposal { generation, proposal_id: h64(120 + generation), ..proposal };
+        let decision = AdmissionDecision { anchor: point.block, proposal: terms, yes: true, marker: [30; 64] };
+        common_admission::record_opening(&mut b, &point, &terms).unwrap();
+        common_admission::record_decision(&mut b, &accepted, &decision).unwrap();
+        common_admission::link_live_approval(&mut b, terms.model, accepted.block).unwrap();
+        decisions.push(decision);
+    }
+    for (idx, remaining) in [(1, Some(decisions[2])), (2, Some(decisions[0])), (0, None)] {
+        let opposite = AdmissionDecision { yes: false, marker: [32; 64], ..decisions[idx] };
+        let point = ctx(130 + idx as u64, 15, 15);
+        common_admission::record_conflict(&mut b, &point, &opposite).unwrap();
+        assert_eq!(b.state.effective_admission_at_cut(proposal.model, 15, Some(10)), remaining);
+    }
 }
