@@ -1,0 +1,117 @@
+{
+  "observedDate": "2026-12-02 Asia/Tokyo",
+  "network": "testnet-12",
+  "scope": "Offline registered SmolLM2 typed integer decoder and independent process replay on the same Mac and implementation. No live claim, FOW1 job, panel, block or settlement.",
+  "model": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+  "classId": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+  "selectedStateRoot": "f12d809d048705e75674678094e33470de2dd54fb789b27fea7f86b7c4a18c42d4c6ea52dd56d5d2cad1c49f4ab2b701be999fce6debb8540b5908efc019e96e",
+  "selectedStateDaa": 22933,
+  "artifactSha256": "23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f",
+  "artifactBytes": 1866691136,
+  "worker": "palw-tir-generate",
+  "workerSha256": "8969e3b954afcfc4171f76400e5e5b4b20f9d6ec0a0f6ce7e806e3233b1e893a",
+  "tokenizerSha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+  "decoderSpec": {
+    "block": 1,
+    "canonical_hex": "0352ec7c5b97f14426cbd3699b5d76d43ae96a335f6f88ffb7779cc3ab8ee8f5579301e9f9a7a264be7593b276a3322f6d248d791c1e3f25db5712e2ff616d0fd1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81874c140057c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac202000000000117000901f718000000080000",
+    "digest": "dec374c6cde9c591ebb587a3c35dd3fcd2009febf667f62260089aac86e11909354a89f1ebbee82940607f9a1793198b852029bdb7944421f085b39bb461eaaa",
+    "domain": "MISAKA/PALW/TIR/local-decoder-final-carry/v1",
+    "eos": null,
+    "inventory_leaves": 1330311,
+    "inventory_root": "d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81",
+    "layer": 23,
+    "max_new_tokens": 2,
+    "node": 265,
+    "program_blake2b512": "0352ec7c5b97f14426cbd3699b5d76d43ae96a335f6f88ffb7779cc3ab8ee8f5579301e9f9a7a264be7593b276a3322f6d248d791c1e3f25db5712e2ff616d0f",
+    "slot": 6391,
+    "tokenizer_id": "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2",
+    "width": 2048
+  },
+  "inputText": "2+2=",
+  "outputText": "4$",
+  "record": {
+    "generated": [
+      36,
+      20
+    ],
+    "input_ids": [
+      34,
+      27,
+      34,
+      45
+    ],
+    "trace_positions": [
+      {
+        "position": 0,
+        "root": "9f9727551bb9ef0cf0d686d6e39f83f1f3f953c6d056fe76e1aff3a87d9138961b25c02e306192e222da7260ab561853e193a9c3f83eea2c1c12de304dccd188",
+        "tiles": 20800
+      },
+      {
+        "position": 1,
+        "root": "7527e32bad41a58b8cbf4f00a7330a3dd37ff89c6a4513538b0c0d0e17d7ec03554134ebfa8081effca48e8ea076a6c1db2371c92529f31e79f274fc2f3e074d",
+        "tiles": 20800
+      },
+      {
+        "position": 2,
+        "root": "f946d48412e594c85f46925e3ba4b694a5124d61281b8190256d49c34c59fb4abd606e9a1241c35fe01111350a19e111bc118ac5c4e8979c24ba0f4200a2e340",
+        "tiles": 20800
+      },
+      {
+        "position": 3,
+        "readout_first_tile": 19968,
+        "root": "7712a78d2831fbf6adc1cd824943c986938ec25b4b2a9debb3a2b9320858b81c8bd4dec07c3ebcd58a5986039fe19d694edc193b51c75f807f7ff87eae11b1ba",
+        "tiles": 20800
+      },
+      {
+        "position": 4,
+        "readout_first_tile": 19968,
+        "root": "22a77ce16ac6c77fa45655b15ba478a40e9cb75ae4a12dc507130542a1bb1172b0221d5a0438dbe1f4a75a3f364fd1732b8a39e126b2119d79d85376e2123d09",
+        "tiles": 20800
+      }
+    ]
+  },
+  "readout": {
+    "block": 1,
+    "layer": 23,
+    "node": 265,
+    "profile": "final-layer-carry0-per-decision-i32le-v1",
+    "program_blake2b512": "0352ec7c5b97f14426cbd3699b5d76d43ae96a335f6f88ffb7779cc3ab8ee8f5579301e9f9a7a264be7593b276a3322f6d248d791c1e3f25db5712e2ff616d0f",
+    "rows": 2,
+    "slot": 6391,
+    "tokenizer_id": "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2",
+    "width": 2048
+  },
+  "readoutBytes": 16384,
+  "readoutSha256": "c8a9d4b4aaa3c243383387255544ed471d0758252755ba929a21c53b61e9ec8d",
+  "limits": {
+    "records": 1,
+    "newTokens": 2,
+    "artifactMaxContext": 512,
+    "fileSizeShellLimitBlocks": 16384,
+    "minimumFreeDiskGiB": 12,
+    "observedDiskFreeBytesAfter": 21531299840
+  },
+  "runs": [
+    {
+      "role": "producer",
+      "exitCode": 0,
+      "wallSeconds": 3.111,
+      "reportSha256": "35f585690180a1c16e3d4b28d43921fa276203e6292f5434dbd91b90cb0aea02",
+      "prefillPositionsPerSecond": 12.123399549866662,
+      "decodePositionsPerSecond": 11.472812823823727
+    },
+    {
+      "role": "independentReplay",
+      "exitCode": 0,
+      "wallSeconds": 3.066,
+      "reportSha256": "2a4d7cefeeb6ea9ad13b3b91e7f719517561e5b84ec29e0be383c2a46081a56d",
+      "prefillPositionsPerSecond": 12.528129565915972,
+      "decodePositionsPerSecond": 12.752364023678435
+    }
+  ],
+  "reproduction": [
+    "palw-tir-generate CLASS --new-tokens 2 --describe-decoder",
+    "palw-tir-generate CLASS --new-tokens 2 --expect-decoder DIGEST --trace-positions --prompts INPUT --readout-out ROWS --out REPORT",
+    "palw-tir-generate CLASS --new-tokens 2 --expect-decoder DIGEST --trace-positions --prompts REPORT --replay-inputs INDEPENDENT_INPUT --replay-readout ROWS --out CHECKED"
+  ]
+}
