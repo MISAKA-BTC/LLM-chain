@@ -160,7 +160,7 @@ def main():
         if args.old_tip:
             initial_status = rpc(42922, "getPalwNodeStatus")
             observer = stack.enter_context(closing(WsRpc(port=42922, timeout=60)))
-            observer.call("notifyVirtualChainChanged", {"command": "Start", "includeAcceptedTransactionIds": True})
+            observer.call("subscribe", {"VirtualChainChanged": {"include_accepted_transaction_ids": True}})
         server = start(stack, binary, root/"source", 42911, 42912, ["--outpeers=0"], False)
         require(await_sink([recv, server], 42912, root, deadline)["sink"] == args.pin, "source DB is not at pin")
         if args.old_tip:

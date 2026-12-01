@@ -56,7 +56,7 @@ sudo unshare --net bash -ec 'ip link set lo up; exec bash "$@"' isolated \
 
 ### IBM で古い実分岐を選択したコピーから P2P で合流する
 
-IBM の `/root/.t12r-b0/misaka-testnet-12/datadir.pre-resync-1793439634462` は既存の退避DB。物理使用量は 10,322,223,104 B、調査時に三つの RocksDB LOCK の利用プロセスはなかった。consensus-001 の CURRENT は MANIFEST-576746。最後に見つかった PALW tip WAL が指すブロックは DAA 18,433 の `24161fc7…` で、現行ノードへの読み取りでも本体を取得した。現行選択枝への RPC 差分は削除1件、初回ページ追加1,800件、共通親は `f7d4e8c7…`。試験は隔離コピーのノード自身が旧tipを選択していることを接続前に要求する。
+IBM の `/root/.t12r-b0/misaka-testnet-12/datadir.pre-resync-1793439634462` は既存の退避DB。物理使用量は 10,322,223,104 B、調査時に三つの RocksDB LOCK の利用プロセスはなかった。consensus-001 の CURRENT は MANIFEST-576746。最後に見つかった PALW tip WAL が指すブロックは DAA 18,433 の `24161fc7…` で、現行ノードへの読み取りでも本体を取得した。現行選択枝への RPC 差分は削除1件、初回ページ追加1,800件、共通親は `f7d4e8c7…`。このWALは途中の記録だった。退避元は当時の b0-restore-plan.json の originalForkDatabase と一致し、全ファイルのdigestを照合した隔離コピーを起動すると、接続前の getBlockDagInfo は DAA 18,441、sink 7632e597… を返した。再試験ではこの復元tipを固定し、接続前の再現、接続後の選択枝からの除去、正規枝との状態一致をそれぞれ検査する。
 
 正規枝入力を Seat 5 から IBM へコピーする場合は、Mac の bash で次を実行する。`RUN` は直前に成功した新候補の Seat 5 作業ディレクトリ名（例のプレースホルダを置換）とする。正規枝の試験プロセスが停止し、端末に PASS が返ったことを確認してから転送する。コピー対象はその隔離試験の datadir だけ。
 
@@ -75,7 +75,7 @@ IBM では `SOURCE_DB` に転送先の表示パスを設定する。2026-12-02 �
 
 ```bash
 OLD_DB=/root/.t12r-b0/misaka-testnet-12/datadir.pre-resync-1793439634462
-OLD_TIP=24161fc76b7a0c28e649ba6cc2f0cc3925e65537810d1b2c0e7ec1f1d88cfc59cd1635b84fcf25cc96301cb8a13c382e81bf795c76d949f39b01cf0f0f3b613b
+OLD_TIP=7632e597321fcdecbe5fba0fabd06a4227898cc258a64fb7328ecf048cb416f26ab4d3d242abaaa4fd4ad8d532b639c7d1f6786e99e19582eb1a4e12412cf42a
 CHILD=a65ac1e5cb0f9c4d57faacc22ca4abe1ed8011b0b938a7bb48e6375d02150c19a8e509bbed8e943129915d930e56c7861277ec009ac087ae972aba782fbd1f8d
 run_peer_test() {
   sudo unshare --net bash -ec 'ip link set lo up; exec python3 -B "$@"' isolated \
