@@ -49,13 +49,17 @@ fn refund_key(score: u64, txid: Hash64) -> Vec<u8> {
 }
 
 fn pending_refunds(state: &PalwChainStateV2) -> impl Iterator<Item = (&(u8, Vec<u8>), &Vec<u8>)> {
-    state.kernel_route.iter().flat_map(|r| r.aux.range((TABLE, DEFERRED.to_vec())..)
-        .take_while(|((table, k), _)| *table == TABLE && k.starts_with(DEFERRED)))
+    state.kernel_route.iter().flat_map(|r| {
+        r.aux.range((TABLE, DEFERRED.to_vec())..).take_while(|((table, k), _)| *table == TABLE && k.starts_with(DEFERRED))
+    })
 }
 
 pub fn buy_candidate(tx: &crate::tx::Transaction, genesis: Hash64) -> bool {
     tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-        && tx.payload.strip_prefix(TAG).and_then(|bytes| borsh::from_slice::<Order>(bytes).ok())
+        && tx
+            .payload
+            .strip_prefix(TAG)
+            .and_then(|bytes| borsh::from_slice::<Order>(bytes).ok())
             .is_some_and(|order| order.genesis == genesis && matches!(order.side, Side::Buy { gross, .. } if gross > 0))
 }
 
@@ -65,8 +69,12 @@ pub fn funded_buy(tx: &impl VerifiableTransaction, genesis: Hash64) -> bool {
 }
 
 pub fn funded_buy_in_view(tx: &crate::tx::Transaction, genesis: Hash64, view: &impl crate::utxo::utxo_view::UtxoView) -> bool {
-    if !buy_candidate(tx, genesis) { return false; }
-    let Some(entries) = tx.inputs.iter().map(|input| view.get(&input.previous_outpoint)).collect::<Option<Vec<_>>>() else { return false; };
+    if !buy_candidate(tx, genesis) {
+        return false;
+    }
+    let Some(entries) = tx.inputs.iter().map(|input| view.get(&input.previous_outpoint)).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
     Order::accepted_at(&crate::tx::PopulatedTransaction::new(tx, entries), genesis, true).is_some()
 }
 
@@ -75,14 +83,18 @@ pub struct RefundSlots(usize);
 
 impl RefundSlots {
     pub fn at_parent(state: &PalwChainStateV2) -> Self {
-        if state.kernel_route.is_none() { return Self(0); }
+        if state.kernel_route.is_none() {
+            return Self(0);
+        }
         Self(palw_model_payout_room_v1(state).saturating_sub(deferred_count(state) as usize))
     }
 
     pub fn reserve(&mut self) -> Result<(), PalwStateV2Error> {
         let Some(left) = self.0.checked_sub(1) else {
             return Err(PalwStateV2Error::ModelPayoutQueueFull {
-                held: PALW_V2_MAX_PENDING_PAYOUTS, want: 1, cap: PALW_V2_MAX_PENDING_PAYOUTS,
+                held: PALW_V2_MAX_PENDING_PAYOUTS,
+                want: 1,
+                cap: PALW_V2_MAX_PENDING_PAYOUTS,
             });
         };
         self.0 = left;
@@ -98,7 +110,12 @@ fn set_deferred_count(builder: &mut TransitionBuilder<'_>, count: u32) -> Result
     builder.write_kernel_row_encoded_v1(TABLE, DEFERRED_COUNT, (count > 0).then_some(&count))
 }
 
-fn queue_refund(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, txid: Hash64, row: PalwPayoutV2) -> Result<(), PalwStateV2Error> {
+fn queue_refund(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    txid: Hash64,
+    row: PalwPayoutV2,
+) -> Result<(), PalwStateV2Error> {
     if builder.check_model_payout_room(1).is_ok() {
         return builder.write_payout(palw_model_refund_payout_key_v1(&txid), Some(row));
     }
@@ -116,16 +133,24 @@ fn queue_refund(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2,
 pub(super) fn drain_refunds(builder: &mut TransitionBuilder<'_>) -> Result<(), PalwStateV2Error> {
     // Preserve claim/service queue priority and FIFO order between blocks. Movement creates no cash.
     for _ in 0..PALW_V2_MAX_PAYOUTS_PER_BLOCK {
-        if builder.check_model_payout_room(1).is_err() { break; }
-        let Some((( _, key), bytes)) = pending_refunds(&builder.state).next() else { break };
-        let txid = key.strip_prefix(DEFERRED).filter(|suffix| suffix.len() == REFUND_KEY_LEN)
-            .and_then(|suffix| suffix[8..].try_into().ok()).map(Hash64::from_bytes)
+        if builder.check_model_payout_room(1).is_err() {
+            break;
+        }
+        let Some(((_, key), bytes)) = pending_refunds(&builder.state).next() else { break };
+        let txid = key
+            .strip_prefix(DEFERRED)
+            .filter(|suffix| suffix.len() == REFUND_KEY_LEN)
+            .and_then(|suffix| suffix[8..].try_into().ok())
+            .map(Hash64::from_bytes)
             .ok_or(PalwStateV2Error::DeltaMismatch("invalid funded refund coordinate"))?;
         let row: PalwPayoutV2 = borsh::from_slice(bytes).map_err(|_| PalwStateV2Error::DeltaMismatch("invalid funded refund row"))?;
         let payout = palw_model_refund_payout_key_v1(&txid);
-        if builder.state.pending_payout(&payout).is_some() { return Err(PalwStateV2Error::DeltaMismatch("funded refund already queued")); }
+        if builder.state.pending_payout(&payout).is_some() {
+            return Err(PalwStateV2Error::DeltaMismatch("funded refund already queued"));
+        }
         let key = key.clone();
-        let count = deferred_count(&builder.state).checked_sub(1).ok_or(PalwStateV2Error::DeltaMismatch("missing funded refund count"))?;
+        let count =
+            deferred_count(&builder.state).checked_sub(1).ok_or(PalwStateV2Error::DeltaMismatch("missing funded refund count"))?;
         builder.write_payout(payout, Some(row))?;
         builder.write_kernel_row(TABLE, key, None)?;
         set_deferred_count(builder, count)?;
@@ -289,9 +314,8 @@ mod refund_tests {
         let id = Hash64::from_u64_word;
         let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, id(1), 4, 1000, 100, 1000, 0).unwrap();
         let mut state = PalwChainStateV2::genesis();
-        state.kernel_route = Some(PalwKernelRouteStateV1::new(
-            palw_kernel_route_policy_v1(id(1), id(2)), None, LedgerScalarsV1 { daa: 7, burned: 0 },
-        ));
+        state.kernel_route =
+            Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(1), id(2)), None, LedgerScalarsV1 { daa: 7, burned: 0 }));
         for n in 0..PALW_V2_MAX_PENDING_PAYOUTS {
             state.pending_payouts.insert(id(n as u64), PalwPayoutV2 { payload: id(1), amount: 6 });
         }
@@ -301,7 +325,13 @@ mod refund_tests {
         let point = PalwBlockContextV2 { block: id(50), daa_score: 11, blue_score: 10, subsidy: 0 };
         let txid = id(2001);
         let row = PalwPayoutV2 { payload: id(2002), amount: 73 };
-        let order = Order { genesis: id(1), model: id(3), bond: None, deadline: 9, side: Side::Buy { gross: 73, min_atoms: 1, sink_index: 0 } };
+        let order = Order {
+            genesis: id(1),
+            model: id(3),
+            bond: None,
+            deadline: 9,
+            side: Side::Buy { gross: 73, min_atoms: 1, sink_index: 0 },
+        };
         let action = AcceptedOrder(AuthenticatedAction::Trade { order, payer: row.payload, txid });
         fold(&mut b, &point, action).unwrap();
         assert_eq!(b.state.pending_payouts.len(), PALW_V2_MAX_PENDING_PAYOUTS);
@@ -328,7 +358,9 @@ mod refund_tests {
         for _ in 0..(2 + PALW_V2_MAX_PENDING_PAYOUTS / PALW_V2_MAX_PAYOUTS_PER_BLOCK) {
             // Use the same parent prefix as the native coinbase builder and its journaled consumer.
             for (_, p) in b.state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK) {
-                if p.payload == row.payload { paid_to_owner += p.amount; }
+                if p.payload == row.payload {
+                    paid_to_owner += p.amount;
+                }
             }
             super::super::block_preparation::queue_drain_workspace_v2::drain_consumed_queues_v2(&mut b, &point).unwrap();
             drain_refunds(&mut b).unwrap();
@@ -336,9 +368,13 @@ mod refund_tests {
         assert_eq!(paid_to_owner, row.amount);
         assert!(b.state.pending_payout(&refund).is_none());
         let paid = b.state.state_root();
-        for entry in b.entries.iter().rev() { apply_delta_entry(&mut b.state, entry, true).unwrap(); }
+        for entry in b.entries.iter().rev() {
+            apply_delta_entry(&mut b.state, entry, true).unwrap();
+        }
         assert_eq!(b.state.state_root(), root);
-        for entry in &b.entries { apply_delta_entry(&mut b.state, entry, false).unwrap(); }
+        for entry in &b.entries {
+            apply_delta_entry(&mut b.state, entry, false).unwrap();
+        }
         assert_eq!(b.state.state_root(), paid);
 
         let old_point = PalwBlockContextV2 { daa_score: 9, ..point };
