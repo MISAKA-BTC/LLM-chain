@@ -4630,7 +4630,7 @@ impl VirtualStateProcessor {
     /// pure aggregation core. No new store; recompute is reorg-safe.
     fn update_dns_state(&self, batch: &mut WriteBatch, sink: BlockHash) {
         // Preserve historical anchors for replay; no new live DNS confirmations after retirement.
-        if self.headers_store.get_daa_score(sink).is_ok_and(|daa| self.dns_retired_at(daa)) {
+        if self.headers_store.get_daa_score(sink).is_ok_and(|daa| self.dns_voting_retired_at(daa)) {
             return;
         }
         let Some(dns_params) = self.dns_params.as_ref() else {
@@ -4854,7 +4854,7 @@ impl VirtualStateProcessor {
         // ADR-0128 Decision 5: past the BFT fence (at the sink) the confirmed anchor is the newest
         // DNS-final one instead of the depth rule's; every other field above is kept as computed.
         // Below the fence, and wherever the fence is unset, the depth rule's state is written as is.
-        let new_state = match self.dns_bft_gate.filter(|gate| gate.activation.is_active(sink_daa) && !self.dns_retired_at(sink_daa)) {
+        let new_state = match self.dns_bft_gate.filter(|gate| gate.activation.is_active(sink_daa) && !self.dns_voting_retired_at(sink_daa)) {
             Some(gate) => self.dns_bft_confirmed_state(depth_state, prev_dns_state.as_ref(), sink, &bonds, dns_params, &gate),
             None => depth_state,
         };

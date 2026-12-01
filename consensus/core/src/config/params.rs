@@ -2485,6 +2485,8 @@ pub struct Params {
     /// MAD2 4-node BFT committee authority (RFC-0007), and full Panel=1 public material/filing delivery.
     /// None preserves every historical claim and network; future activation only.
     pub palw_full_protocol_v1: Option<ForkActivation>,
+    /// Prospective current-protocol cut. Earlier blocks keep their original acceptance contracts.
+    pub palw_current_protocol_v1: Option<ForkActivation>,
     /// **G14 U06/U07 court clock v2 (DORMANT, lane g14p/court-clock; RFC-0026 §2-3, RFC-0014 2026-10-19 §B/§D, ADR-0198 A).** A claim
     /// whose ORIGINAL acceptance is at/after this height has every court clock derived from that acceptance (`a + 3,120` normal,
     /// `a + 10,000` once disputed — one rooted extension); older claims keep the old clock (T15). `None` on every shipped preset;
@@ -5242,6 +5244,21 @@ impl Params {
             || self.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
+    pub fn palw_current_protocol_active_at(&self, daa_score: u64) -> bool {
+        self.palw_current_protocol_v1.is_some_and(|f| f != ForkActivation::never() && f.is_active(daa_score))
+    }
+
+    fn validate_palw_current_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if let Some(cut) = self.palw_current_protocol_v1.filter(|f| *f != ForkActivation::never())
+            && self.palw_full_protocol_v1_fence().is_none_or(|full| full.daa_score() >= cut.daa_score())
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "palw_current_protocol_v1 must follow full protocol activation",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn palw_full_protocol_v1_fence(&self) -> Option<ForkActivation> {
         self.palw_full_protocol_v1.filter(|f| *f != ForkActivation::never())
     }
@@ -5719,6 +5736,11 @@ impl Params {
 
     /// RFC-0012: evaluated at the authoritative context (incumbent for fork choice,
     /// accepting block for transactions/rewards, canonical sink for service duties).
+    /// Voting authority retires independently of the historical native/EVM settlement profile.
+    pub fn dns_voting_retired_at(&self, daa_score: u64) -> bool {
+        self.palw_dns_retired_at(daa_score) || self.palw_current_protocol_active_at(daa_score)
+    }
+
     pub fn palw_dns_retired_at(&self, daa_score: u64) -> bool {
         self.palw_dns_retirement.is_some_and(|r| r.activation.is_active(daa_score))
     }
@@ -6450,6 +6472,7 @@ impl Params {
             palw_model_panel_one_retention_v1: self.palw_model_panel_one_retention_v1,
             palw_common_admission_v1: self.palw_common_admission_v1,
             palw_full_protocol_v1: self.palw_full_protocol_v1,
+            palw_current_protocol_v1: self.palw_current_protocol_v1,
             palw_court_clock_v2: self.palw_court_clock_v2,
             palw_panel_da_disclosure_v1: self.palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1: self.palw_staged_float_constraint_v1,
@@ -7647,6 +7670,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_model_panel_one_retention_v1: None,
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
+    palw_current_protocol_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -8036,6 +8060,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_model_panel_one_retention_v1: None,
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
+    palw_current_protocol_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -8407,6 +8432,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_model_panel_one_retention_v1: None,
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
+    palw_current_protocol_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -11366,6 +11392,7 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_model_panel_one_retention_v1 = None;
     params.palw_common_admission_v1 = None;
     params.palw_full_protocol_v1 = None;
+    params.palw_current_protocol_v1 = None;
     params.sync_palw_g14_gates_v1();
     params
 }
@@ -14129,6 +14156,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_model_panel_one_retention_v1: None,
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
+    palw_current_protocol_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -14338,6 +14366,9 @@ mod consensus_params_id_tests;
 
 #[cfg(test)]
 mod model_panel_one_retention_config_tests;
+
+#[cfg(test)]
+mod current_protocol_config_tests;
 
 #[cfg(test)]
 mod fingerprint_probe {

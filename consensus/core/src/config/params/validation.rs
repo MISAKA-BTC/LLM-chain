@@ -305,6 +305,7 @@ impl Params {
         self.validate_palw_model_panel_one_retention_v1()?;
         self.validate_palw_common_admission_v1()?;
         self.validate_palw_full_protocol_v1()?;
+        self.validate_palw_current_protocol_v1()?;
         self.validate_palw_legacy_held_da_v2_in(records)?;
         // **ADR-0176 / ADR-0177's dormant fences** (`crate::palw_bond_budget_v1`): refused when armed.
         self.validate_palw_bond_budget_v1()?;

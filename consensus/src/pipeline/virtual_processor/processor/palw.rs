@@ -9083,6 +9083,10 @@ impl VirtualStateProcessor {
         self.private_tb1_bootstrap_plan.or_else(|| self.native_redemption_params_v33.palw_tb1_bootstrap_plan_at(daa_score))
     }
 
+    pub(in crate::pipeline::virtual_processor) fn palw_current_protocol_active_at(&self, daa_score: u64) -> bool {
+        self.native_redemption_params_v33.palw_current_protocol_active_at(daa_score)
+    }
+
     pub(in crate::pipeline::virtual_processor) fn palw_mad2_plan_at(&self, daa_score: u64) -> Option<kaspa_consensus_core::Hash64> {
         self.private_mad2_plan.or_else(|| self.native_redemption_params_v33.palw_mad2_plan_at(daa_score))
     }

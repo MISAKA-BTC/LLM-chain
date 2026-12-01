@@ -7,6 +7,10 @@ impl VirtualStateProcessor {
     /// keeping up with `sink`? Measured in blue score beyond the anchor's healthy distance — see
     /// [`dns_finality_fresh_for_bridge`] — and read the same way the deposit-claim RPC reads it,
     /// so the RPC never accepts a claim the template would then leave out, or the reverse.
+    pub(in crate::pipeline::virtual_processor) fn dns_voting_retired_at(&self, daa: u64) -> bool {
+        self.dns_retired_at(daa) || self.palw_current_protocol_active_at(daa)
+    }
+
     pub(in crate::pipeline::virtual_processor) fn dns_retired_at(&self, daa: u64) -> bool {
         self.palw_dns_retirement.is_some_and(|r| r.activation.is_active(daa))
     }
@@ -156,7 +160,7 @@ impl VirtualStateProcessor {
             Ok(daa) => daa,
             Err(_) => return Ok(DnsReorgOutcome::DominanceViolation),
         };
-        let dns_retired = self.dns_retired_at(incumbent_daa);
+        let dns_retired = self.dns_voting_retired_at(incumbent_daa);
         if !dns_retired && let Some(refusal) = self.dns_bft_gate_refusal(candidate, prev_sink) {
             return Ok(refusal);
         }
@@ -505,7 +509,7 @@ impl VirtualStateProcessor {
         // RFC-0012: once the virtual is past the retirement the DNS row is a frozen historical fact (nothing writes it any more),
         // and an anchor frozen below the fence must not keep releasing coinbases early in the mempool while the wallet — which
         // clears the shortcut when the node reports none — shows them pending. The long fallback still releases them by the DAA alone.
-        let retired = virtual_daa.is_some_and(|daa| self.dns_retired_at(daa));
+        let retired = virtual_daa.is_some_and(|daa| self.dns_voting_retired_at(daa));
         let confirmed_anchor_daa =
             if retired {
                 None
@@ -533,7 +537,7 @@ impl VirtualStateProcessor {
         finality_point: BlockHash,
     ) -> Option<BlockHash> {
         // Authority is selected by the incumbent, never by a candidate branch.
-        if self.headers_store.get_daa_score(prev_sink).ok().is_none_or(|daa| self.dns_retired_at(daa)) {
+        if self.headers_store.get_daa_score(prev_sink).ok().is_none_or(|daa| self.dns_voting_retired_at(daa)) {
             return None;
         }
         let dns_params = self.dns_params.as_ref()?;

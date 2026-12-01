@@ -14,6 +14,7 @@ use kaspa_txscript::ScriptPolicy;
 
 #[derive(Clone)]
 pub struct TransactionValidator {
+    palw_current_protocol_v1: Option<kaspa_consensus_core::config::params::ForkActivation>,
     palw_dns_retirement: Option<kaspa_consensus_core::palw_native_settlement_v1::PalwDnsRetirementV1>,
     /// **A-2 uniformity: the lifecycle kinds' owning fences** (`Params::palw_lifecycle_kind_fences_v1`). Isolation, which holds no
     /// height, judges a kind the live testnet-12 build cannot decode as that build judges its bytes; the header context asks the kind's
@@ -207,6 +208,7 @@ impl TransactionValidator {
         palw_held_context_fence: Option<kaspa_consensus_core::config::params::ForkActivation>,
     ) -> Self {
         Self {
+            palw_current_protocol_v1: None,
             palw_dns_retirement: None,
             palw_lifecycle_kind_fences: Default::default(),
             max_tx_inputs,
@@ -270,9 +272,24 @@ impl TransactionValidator {
         self
     }
 
+    pub fn with_current_protocol(mut self, cut: Option<kaspa_consensus_core::config::params::ForkActivation>) -> Self {
+        self.palw_current_protocol_v1 = cut.filter(|f| *f != kaspa_consensus_core::config::params::ForkActivation::never());
+        self
+    }
+
+    fn dns_voting_retired_at(&self, daa: u64) -> bool {
+        self.palw_dns_retirement.is_some_and(|r| r.activation.is_active(daa))
+            || self.palw_current_protocol_v1.is_some_and(|cut| cut.is_active(daa))
+    }
+
     pub(crate) fn check_dns_retirement(&self, tx: &kaspa_consensus_core::tx::Transaction, daa: u64) -> errors::TxResult<()> {
-        if self.palw_dns_retirement.is_some_and(|r| r.activation.is_active(daa))
+        if self.dns_voting_retired_at(daa)
             && kaspa_consensus_core::palw_native_settlement_v1::creates_dns_participation(&tx.subnetwork_id)
+        {
+            return Err(errors::TxRuleError::DnsParticipationRetired(tx.subnetwork_id.clone()));
+        }
+        if let Some(cut) = self.palw_current_protocol_v1.filter(|f| f.is_active(daa))
+            && !kaspa_consensus_core::palw_native_settlement_v1::dns_evidence_predates_cut(tx, cut.daa_score())
         {
             return Err(errors::TxRuleError::DnsParticipationRetired(tx.subnetwork_id.clone()));
         }
@@ -428,6 +445,7 @@ impl TransactionValidator {
         counters: Arc<TxScriptCacheCounters>,
     ) -> Self {
         Self {
+            palw_current_protocol_v1: None,
             palw_dns_retirement: None,
             palw_lifecycle_kind_fences: Default::default(),
             max_tx_inputs,

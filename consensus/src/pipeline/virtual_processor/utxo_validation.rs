@@ -2512,7 +2512,7 @@ impl VirtualStateProcessor {
         // committee beacon, the credit walk, the audit fee, the challenge slash) is gone, and no
         // shipped chain carried one of these transactions (ADR-0134 §2).
         self.check_compute_overlay_retired(&txs, header.daa_score)?;
-        if self.dns_retired_at(header.daa_score)
+        if self.dns_voting_retired_at(header.daa_score)
             && let Some(tx) =
                 txs.iter().find(|tx| kaspa_consensus_core::palw_native_settlement_v1::creates_dns_participation(&tx.subnetwork_id))
         {
@@ -3370,7 +3370,7 @@ impl VirtualStateProcessor {
         if daa_score < dns_params.dns_activation_daa_score {
             return (Vec::new(), Vec::new(), 0, 0);
         }
-        if self.dns_retired_at(daa_score) {
+        if self.dns_voting_retired_at(daa_score) {
             // Historical quality liabilities are paid once at their original finalization crossing.
             return (self.deferred_quality_bonus_outputs(dns_params, daa_score, selected_parent, bond_view), Vec::new(), 0, 0);
         }
@@ -3623,7 +3623,7 @@ impl VirtualStateProcessor {
         bond_view: &ActiveBondView,
         daa_score: u64,
     ) -> AttestationShardDecision {
-        if self.dns_retired_at(daa_score)
+        if self.dns_voting_retired_at(daa_score)
             && kaspa_consensus_core::palw_native_settlement_v1::creates_dns_participation(&tx.subnetwork_id)
         {
             return AttestationShardDecision::Drop {

@@ -48,7 +48,7 @@ impl TransactionValidator {
         self.check_dns_retirement(tx.tx(), pov_daa_score)?;
         let without_dns_anchor =
             dns_settlement.map(|s| DnsCoinbaseSettlement { long_maturity_daa: s.long_maturity_daa, confirmed_anchor_daa: None });
-        let dns_settlement = if self.palw_dns_retirement.is_some_and(|r| r.activation.is_active(pov_daa_score)) {
+        let dns_settlement = if self.dns_voting_retired_at(pov_daa_score) {
             without_dns_anchor.as_ref()
         } else {
             dns_settlement

@@ -81,6 +81,15 @@ pub fn legacy_dns_evidence_allowed_v1(r: PalwDnsRetirementV1, tx: &crate::tx::Tr
     if !r.activation.is_active(daa) {
         return true;
     }
+    if !matches!(tx.subnetwork_id, SUBNETWORK_ID_SLASHING_EVIDENCE | SUBNETWORK_ID_PRECOMMIT_EVIDENCE) {
+        return true;
+    }
+    daa.saturating_sub(r.activation.daa_score()) <= r.legacy_evidence_horizon_daa
+        && dns_evidence_predates_cut(tx, r.activation.daa_score())
+}
+
+/// Preserve original evidence deadlines for votes issued before the cut.
+pub fn dns_evidence_predates_cut(tx: &crate::tx::Transaction, cut: u64) -> bool {
     let targets = if tx.subnetwork_id == SUBNETWORK_ID_SLASHING_EVIDENCE {
         borsh::from_slice::<crate::dns_finality::SlashingEvidencePayload>(&tx.payload)
             .ok()
@@ -92,8 +101,7 @@ pub fn legacy_dns_evidence_allowed_v1(r: PalwDnsRetirementV1, tx: &crate::tx::Tr
     } else {
         return true;
     };
-    daa.saturating_sub(r.activation.daa_score()) <= r.legacy_evidence_horizon_daa
-        && targets.is_some_and(|(a, b)| a < r.activation.daa_score() && b < r.activation.daa_score())
+    targets.is_some_and(|(a, b)| a < cut && b < cut)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
@@ -1437,6 +1445,8 @@ mod tests {
             )
         };
         let r = PalwDnsRetirementV1 { activation: ForkActivation::new(100), settlement: policy(), legacy_evidence_horizon_daa: 10 };
+        assert!(dns_evidence_predates_cut(&tx(99), 100));
+        assert!(!dns_evidence_predates_cut(&tx(100), 100));
         assert!(legacy_dns_evidence_allowed_v1(r, &tx(99), 110));
         assert!(!legacy_dns_evidence_allowed_v1(r, &tx(99), 111));
         assert!(!legacy_dns_evidence_allowed_v1(r, &tx(100), 100));

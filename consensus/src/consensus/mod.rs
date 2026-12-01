@@ -3536,7 +3536,7 @@ impl ConsensusApi for Consensus {
     }
 
     fn get_dns_confirmation(&self) -> Option<DnsConfirmation> {
-        if self.config.params.palw_dns_retired_at(self.get_sink_daa_score_timestamp().daa_score) {
+        if self.config.params.dns_voting_retired_at(self.get_sink_daa_score_timestamp().daa_score) {
             return None;
         }
         // kaspa-pq Phase 10 (ADR-0009): build the DNS confirmation view from the
@@ -3580,7 +3580,7 @@ impl ConsensusApi for Consensus {
     }
 
     fn get_active_validator_set(&self) -> Option<ActiveValidatorSet> {
-        if self.config.params.palw_dns_retired_at(self.get_sink_daa_score_timestamp().daa_score) {
+        if self.config.params.dns_voting_retired_at(self.get_sink_daa_score_timestamp().daa_score) {
             return None;
         }
         // kaspa-pq Phase 13 (ADR-0017): all active-bond validators attest every
@@ -3609,7 +3609,7 @@ impl ConsensusApi for Consensus {
 
         let sink = self.get_sink();
         // RFC-0012: past the retirement no attestation is admitted, so no deficit can be cured — report none (lane R12, 2026-10-11).
-        if self.headers_store.get_daa_score(sink).is_ok_and(|daa| self.config.params.palw_dns_retired_at(daa)) {
+        if self.headers_store.get_daa_score(sink).is_ok_and(|daa| self.config.params.dns_voting_retired_at(daa)) {
             return Vec::new();
         }
         let anchors = self.virtual_processor.canonical_anchors_in_window(sink, dns_params, dns_params.stake_score_window_blue_score);
@@ -3689,7 +3689,7 @@ impl ConsensusApi for Consensus {
         from_epoch: u64,
         limit: usize,
     ) -> Vec<ValidatorAttestationTarget> {
-        if self.config.params.palw_dns_retired_at(self.get_sink_daa_score_timestamp().daa_score) {
+        if self.config.params.dns_voting_retired_at(self.get_sink_daa_score_timestamp().daa_score) {
             return Vec::new();
         }
         // kaspa-pq DNS v3 (batch): scan only the current stake-score window, not `[0, lifetime]`.
