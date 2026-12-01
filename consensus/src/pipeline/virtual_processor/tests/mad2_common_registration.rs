@@ -151,7 +151,7 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
     };
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let panel = native_fixture_panel_policy().0;
-    let safety_keys = (0..4).map(|i| ml_dsa_65::generate_key_pair([191 + i; 32])).collect::<Vec<_>>();
+    let safety_keys = (0..4).map(|i| ml_dsa_87::generate_key_pair([191 + i; 32])).collect::<Vec<_>>();
     let safety = kaspa_consensus_core::palw_tb1::mad2_admission::control::assignment(
         1,
         1,
@@ -221,7 +221,7 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         let message = control.message(rig.domain.as_bytes(), safety);
         for (slot, key) in safety_keys[..3].iter().enumerate() {
             payload.extend_from_slice(&(slot as u32).to_be_bytes());
-            payload.extend_from_slice(ml_dsa_65::sign(&key.signing_key, &message, control::SIGN_DOMAIN, [23; 32]).unwrap().as_slice());
+            payload.extend_from_slice(ml_dsa_87::sign(&key.signing_key, &message, control::SIGN_DOMAIN, [23; 32]).unwrap().as_slice());
         }
         stop = Some(publish(&mut rig, vec![payload]).await);
         assert_eq!(rig.chain.tip_state().1.common_model_authorized(genesis_model), sequence == 2);
@@ -247,7 +247,7 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         deadline_exclusive: daa + 100,
     };
     let candidate = registration::candidate_payload(&object).unwrap();
-    let keys = (0..4).map(|i| ml_dsa_65::generate_key_pair([170 + i; 32])).collect::<Vec<_>>();
+    let keys = (0..4).map(|i| ml_dsa_87::generate_key_pair([170 + i; 32])).collect::<Vec<_>>();
     let public = keys.iter().map(|p| p.verification_key.clone()).collect::<Vec<_>>();
     let chain = rig.config.params.net.to_string();
     let roster =
@@ -400,7 +400,7 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         let signatures = keys[..3]
             .iter()
             .map(|key| {
-                ml_dsa_65::sign(&key.signing_key, &terms.message(rig.domain.as_bytes(), authority), action.domain(), [24; 32]).unwrap()
+                ml_dsa_87::sign(&key.signing_key, &terms.message(rig.domain.as_bytes(), authority), action.domain(), [24; 32]).unwrap()
             })
             .collect::<Vec<_>>();
         let rows = signatures
@@ -423,7 +423,7 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
             let ballot = Ballot::from_review(roster.genesis, scope).unwrap();
             assert_eq!((ballot.parent, ballot.state_root, ballot.opening), (block, after.state_root(), block));
             assert!(roster.model_retirement_payload(rig.api().as_ref(), &enrollment, terms.case_id, &rows).is_err());
-            let signed: Vec<_> = keys[..3].iter().map(|k| ml_dsa_65::sign(
+            let signed: Vec<_> = keys[..3].iter().map(|k| ml_dsa_87::sign(
                 &k.signing_key, &ballot.message(rig.domain.as_bytes(), authority), SIGN_DOMAIN, [42; 32],
             ).unwrap()).collect();
             let retire_rows: Vec<_> = signed.iter().enumerate().map(|(slot, signature)| AdmissionSignature {
@@ -615,7 +615,7 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         deadline: after.last_point().unwrap().daa_score + 40,
     };
     let sign = |message: [u8; 64], domain: &[u8]| keys[..3].iter().map(|k|
-        ml_dsa_65::sign(&k.signing_key, &message, domain, [68; 32]).unwrap()
+        ml_dsa_87::sign(&k.signing_key, &message, domain, [68; 32]).unwrap()
     ).collect::<Vec<_>>();
     let approvals = sign(terms.message(rig.domain.as_bytes(), authority), terms.action.domain());
     let rows = approvals.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();

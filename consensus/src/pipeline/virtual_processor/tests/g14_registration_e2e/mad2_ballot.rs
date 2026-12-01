@@ -1,6 +1,6 @@
 use super::*;
 use crate::pipeline::virtual_processor::tests::new_miner_data;
-use libcrux_ml_dsa::ml_dsa_65;
+use libcrux_ml_dsa::ml_dsa_87;
 
 async fn include(env: &mut Env, marker: [u8; 64]) -> Block {
     let mut miner = new_miner_data();
@@ -15,7 +15,7 @@ async fn mad2_reads_yes_and_no_from_separate_native_proposals() {
     };
     let mut env = Env::over(t12_tir_config_strict_win(0));
     let dir = kaspa_database::utils::get_kaspa_tempdir();
-    let pairs = (0..4).map(|i| ml_dsa_65::generate_key_pair([180 + i; 32])).collect::<Vec<_>>();
+    let pairs = (0..4).map(|i| ml_dsa_87::generate_key_pair([180 + i; 32])).collect::<Vec<_>>();
     let public = pairs.iter().map(|p| p.verification_key.clone()).collect::<Vec<_>>();
     let chain_id = env.config.params.net.to_string();
     let roster =

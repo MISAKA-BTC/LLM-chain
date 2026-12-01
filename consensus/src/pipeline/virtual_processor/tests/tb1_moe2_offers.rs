@@ -13,7 +13,7 @@ use misaka_palw_remote::tb1_exposure::exec_input::{
 };
 
 pub(super) struct Signatures {
-    owner: ml_dsa_65::MLDSA65Signature,
+    owner: ml_dsa_87::MLDSA87Signature,
     funder: Option<ml_dsa_87::MLDSA87Signature>,
     reference: [u8; 64],
 }
@@ -22,16 +22,16 @@ impl Signatures {
     pub(super) fn read_or_sign(
         source: Option<&Path>,
         directory: &Path,
-        owner: &ml_dsa_65::MLDSA65KeyPair,
+        owner: &ml_dsa_87::MLDSA87KeyPair,
         key: [u8; 64],
         slot: u64,
         quoted: bool,
     ) -> Self {
         let file = source.unwrap_or(directory).join(format!("qf1-{slot}.sig"));
         let signature = if source.is_some() {
-            ml_dsa_65::MLDSA65Signature::new(std::fs::read(file).unwrap().as_slice().try_into().unwrap())
+            ml_dsa_87::MLDSA87Signature::new(std::fs::read(file).unwrap().as_slice().try_into().unwrap())
         } else {
-            let sig = ml_dsa_65::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, [85; 32]).unwrap();
+            let sig = ml_dsa_87::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, [85; 32]).unwrap();
             std::fs::write(file, sig.as_slice()).unwrap();
             sig
         };
@@ -54,7 +54,7 @@ impl Signatures {
     pub(super) fn entry<'a>(
         &'a self,
         terms: &'a ExecInputTerms<'a>,
-        owner: &'a ml_dsa_65::MLDSA65VerificationKey,
+        owner: &'a ml_dsa_87::MLDSA87VerificationKey,
         slot: u64,
     ) -> SignedExecInput<'a> {
         SignedExecInput {

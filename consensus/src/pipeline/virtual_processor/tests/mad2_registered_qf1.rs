@@ -19,11 +19,11 @@ pub(super) fn enrollment_for_policy(offset: u64, policy: Hash64) -> (kaspa_conse
         bootstrap::Tb1BootstrapPlan,
         mad2_authority::{assignment_digest, assignment_terms, enrollment_payload},
     };
-    let public = (0..4).map(|i| ml_dsa_65::generate_key_pair([170 + i; 32]).verification_key).collect::<Vec<_>>();
+    let public = (0..4).map(|i| ml_dsa_87::generate_key_pair([170 + i; 32]).verification_key).collect::<Vec<_>>();
     let terms = assignment_terms(policy, 1, 1, 1, &public).unwrap();
     let plan = Tb1BootstrapPlan {
         isolation: assignment_digest(&terms),
-        holder_keys: [1, 2, 3, 4].map(|i| ml_dsa_65::generate_key_pair([i; 32]).verification_key.as_slice().try_into().unwrap()),
+        holder_keys: [1, 2, 3, 4].map(|i| ml_dsa_87::generate_key_pair([i; 32]).verification_key.as_slice().try_into().unwrap()),
         exchange_blue: offset + 1,
         complaint_blue: offset + 3,
         reveal_blue: offset + 4,
@@ -372,7 +372,7 @@ pub(super) async fn vote_before_preparation(
     model: &ReadoutRegistration,
     program: &[u8],
 ) -> Hash64 {
-    let keys = (0..4).map(|i| ml_dsa_65::generate_key_pair([170 + i; 32])).collect::<Vec<_>>();
+    let keys = (0..4).map(|i| ml_dsa_87::generate_key_pair([170 + i; 32])).collect::<Vec<_>>();
     let public = keys.iter().map(|key| key.verification_key.clone()).collect::<Vec<_>>();
     let chain = node.config.params.net.to_string();
     let roster = AdmissionRoster { chain_id: &chain, genesis: node.config.params.genesis.hash, epoch: 1, keys: &public, fault_budget: 1 };
@@ -414,7 +414,7 @@ pub(super) async fn vote_before_preparation(
 pub(super) fn check_mining_intent(
     node: &mut Rig,
     rounds: &QualifiedExecPanel,
-    owner: &ml_dsa_65::MLDSA65KeyPair,
+    owner: &ml_dsa_87::MLDSA87KeyPair,
     local: &SignedExecInput<'_>,
     accepted: Hash64,
     evidence: Vec<u8>,
@@ -496,7 +496,7 @@ pub(super) async fn exercise(
     source: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource<'_>,
     work_wire: &[u8],
     context: &[u8],
-    signature: &ml_dsa_65::MLDSA65Signature,
+    signature: &ml_dsa_87::MLDSA87Signature,
     inputs: &misaka_palw_remote::tb1_exposure::exec_input::ExecInputBatch<'_>,
     slot: u64,
 ) {
@@ -517,7 +517,7 @@ pub(super) async fn exercise(
     let mut changed_wire = wire.to_vec();
     *changed_wire.last_mut().unwrap() ^= 1;
     assert!(node.api().palw_additional_qf1_kernel_contract(tip, model, &changed_wire).is_err());
-    let keys = (0..4).map(|i| ml_dsa_65::generate_key_pair([170 + i; 32])).collect::<Vec<_>>();
+    let keys = (0..4).map(|i| ml_dsa_87::generate_key_pair([170 + i; 32])).collect::<Vec<_>>();
     let public = keys.iter().map(|k| k.verification_key.clone()).collect::<Vec<_>>();
     let chain_id = node.config.params.net.to_string();
     let roster =
@@ -552,7 +552,7 @@ pub(super) async fn exercise(
     assert!(inputs.pre_draw_registration_vote(node.api().as_ref(), authority, u64::MAX, wire).is_err());
     assert_eq!(inputs.pre_draw_registration_vote(node.api().as_ref(), tip, slot, wire).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     assert_eq!(lookup(tip, signature).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-    let wrong_signature = ml_dsa_65::MLDSA65Signature::new([0; 3309]);
+    let wrong_signature = ml_dsa_87::MLDSA87Signature::new([0; _]);
     assert!(lookup(authority, &wrong_signature).is_err());
     let (_, enrolled) = node.chain.tip_state();
     let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(authority).unwrap();
@@ -608,7 +608,7 @@ pub(super) async fn exercise(
         let pending = OpenProposal::read_registered_qf1(cold.as_ref(), &roster, &enrollment, &proposal, anchor, model, wire).unwrap();
         assert!(OpenProposal::read_registered_qf1(cold.as_ref(), &roster, &enrollment, &wrong, anchor, model, wire).is_err());
         let sig = pending.sign_vote(cold.as_ref(), dir.path(), 0, &keys[0], Vote::Yes, [67; 32]).unwrap();
-        ml_dsa_65::verify(&keys[0].verification_key, &opened.ballot(Vote::Yes), kaspa_consensus_core::palw_tb1::mad2_quorum::SIGN_DOMAIN, &sig).unwrap();
+        ml_dsa_87::verify(&keys[0].verification_key, &opened.ballot(Vote::Yes), kaspa_consensus_core::palw_tb1::mad2_quorum::SIGN_DOMAIN, &sig).unwrap();
         assert!(pending.sign_vote(cold.as_ref(), dir.path(), 0, &keys[0], Vote::No, [67; 32]).is_err());
     }
     let sigs = keys[..3]

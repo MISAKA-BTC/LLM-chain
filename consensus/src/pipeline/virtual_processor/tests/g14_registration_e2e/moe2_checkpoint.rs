@@ -647,11 +647,11 @@ pub(super) async fn check_exec_settlement_rewind(
                     ),
                     Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no authenticated replay"))
                 ));
-                let panel = [[61; 32], [62; 32]].map(libcrux_ml_dsa::ml_dsa_65::generate_key_pair);
+                let panel = [[61; 32], [62; 32]].map(libcrux_ml_dsa::ml_dsa_87::generate_key_pair);
                 let selected = panel.each_ref().map(|key| actor_id(&key.verification_key));
                 let duty = [63; 64];
                 let signatures = std::array::from_fn::<_, 2, _>(|i| {
-                    libcrux_ml_dsa::ml_dsa_65::sign(
+                    libcrux_ml_dsa::ml_dsa_87::sign(
                         &panel[i].signing_key,
                         &replay_message(&duty, selected[i]),
                         REPLAY_SIGNATURE_DOMAIN,

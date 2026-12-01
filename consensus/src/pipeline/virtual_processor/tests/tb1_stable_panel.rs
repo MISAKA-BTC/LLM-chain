@@ -231,14 +231,14 @@ pub(super) fn provision(dir: &Path, child: Option<&Path>, slot: usize, id: &[u8;
 // The holder keys and the global verifier keys have independent roles. Each
 // verifier alone generates its session key; the pool exchange contains only public keys.
 pub(super) struct Actors {
-    mine: ml_dsa_65::MLDSA65KeyPair,
-    keys: std::collections::BTreeMap<Hash64, ml_dsa_65::MLDSA65VerificationKey>,
+    mine: ml_dsa_87::MLDSA87KeyPair,
+    keys: std::collections::BTreeMap<Hash64, ml_dsa_87::MLDSA87VerificationKey>,
     pub policy: LocalReplayPolicy,
 }
 
 impl Actors {
     pub(super) fn enroll(parent: &mut Option<UnixStream>, peers: &mut [(Child, UnixStream)]) -> Self {
-        let mine = ml_dsa_65::generate_key_pair(rand::random());
+        let mine = ml_dsa_87::generate_key_pair(rand::random());
         let public = mine.verification_key.as_slice().to_vec();
         let all = if let Some(s) = parent {
             send(s, &public);
@@ -256,7 +256,7 @@ impl Actors {
         let keys: std::collections::BTreeMap<_, _> = all
             .iter()
             .map(|bytes| {
-                let vk = ml_dsa_65::MLDSA65VerificationKey::new(bytes.as_slice().try_into().unwrap());
+                let vk = ml_dsa_87::MLDSA87VerificationKey::new(bytes.as_slice().try_into().unwrap());
                 (actor_id(&vk), vk)
             })
             .collect();
@@ -440,7 +440,7 @@ impl ColdPanelIntake {
         for ((public, sig), (_, _, expected)) in replies.iter().zip(&ranked) {
             assert_eq!(actor_id(public), *expected);
             let msg: [u8; 64] = Sha3_512::new().chain_update(duty).chain_update(expected.as_bytes()).finalize().into();
-            ml_dsa_65::verify(public, &msg, REPLAY_SIGNATURE_DOMAIN, sig).unwrap();
+            ml_dsa_87::verify(public, &msg, REPLAY_SIGNATURE_DOMAIN, sig).unwrap();
             commitment.update(expected.as_bytes());
             commitment.update(sig.as_slice());
         }
@@ -463,7 +463,7 @@ fn recover_cold_panel_seed(dir: &Path, meta: &ColdPanelReceipt, observation: &Te
     assert!(file.metadata().unwrap().len() <= 512 * 1024);
     let saved: ColdPanelSeed = serde_json::from_reader(file).unwrap();
     assert_eq!((saved.keys.len(), saved.ready.len(), saved.releases.len()), (4, 9, 3));
-    let public: Vec<_> = saved.keys.iter().map(|k| ml_dsa_65::MLDSA65VerificationKey::new(k.as_slice().try_into().unwrap())).collect();
+    let public: Vec<_> = saved.keys.iter().map(|k| ml_dsa_87::MLDSA87VerificationKey::new(k.as_slice().try_into().unwrap())).collect();
     let coordinates: Vec<_> = (1..=4).map(field).collect();
     let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &public, f: 1 };
     // The isolated unregistered fixture fixes these values before EXEC.
@@ -567,7 +567,7 @@ pub(super) async fn release<'t>(
     peers: &mut [(Child, UnixStream)],
     dir: &Path,
     slot: usize,
-    key: &ml_dsa_65::MLDSA65KeyPair,
+    key: &ml_dsa_87::MLDSA87KeyPair,
     q: &Tb1Qualification<'_>,
     id: &[u8; 64],
     panel_ready: &[Vec<u8>],
@@ -586,7 +586,7 @@ pub(super) async fn release<'t>(
     instance: &LocalInstance<'_>,
     metadata_fixture: Option<(&misaka_palw_tir_exec::node::TirArtifactV1, u16)>,
     body: &LocalOriginalBody,
-    owner: &ml_dsa_65::MLDSA65Signature,
+    owner: &ml_dsa_87::MLDSA87Signature,
     original: Hash64,
 ) {
     let marker = cut.commitment(close_parent);
@@ -780,7 +780,7 @@ pub(super) async fn release<'t>(
         } else if selected {
             Some((
                 actor,
-                ml_dsa_65::sign(&actors.mine.signing_key, &message.unwrap(), REPLAY_SIGNATURE_DOMAIN, rand::random())
+                ml_dsa_87::sign(&actors.mine.signing_key, &message.unwrap(), REPLAY_SIGNATURE_DOMAIN, rand::random())
                     .unwrap()
                     .as_slice()
                     .to_vec(),
@@ -806,7 +806,7 @@ pub(super) async fn release<'t>(
             }
             ordered
         };
-        let sigs: Vec<_> = ordered.iter().map(|(_, b)| ml_dsa_65::MLDSA65Signature::new(b.as_slice().try_into().unwrap())).collect();
+        let sigs: Vec<_> = ordered.iter().map(|(_, b)| ml_dsa_87::MLDSA87Signature::new(b.as_slice().try_into().unwrap())).collect();
         let replies: Vec<_> = ordered.iter().zip(&sigs).map(|((id, _), sig)| (&actors.keys[id], sig)).collect();
         if missing_trial {
             use std::io::ErrorKind;

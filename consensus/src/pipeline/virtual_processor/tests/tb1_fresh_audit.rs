@@ -25,7 +25,7 @@ const ROLES: [&str; 2] = ["audit", "panel"];
 pub(super) fn provision(
     scratch: &Path,
     ids: [&[u8; 64]; 2],
-    public: &[ml_dsa_65::MLDSA65VerificationKey],
+    public: &[ml_dsa_87::MLDSA87VerificationKey],
 ) -> ([[Hash64; 4]; 2], [[Hash64; 3]; 2]) {
     let root = PathBuf::from(std::env::var_os("MISAKA_PRIVATE_FRESH_CUSTODY_CREATE").expect("new custody directory"));
     private_dir(&root);
@@ -67,7 +67,7 @@ pub(super) fn observe(
     qualified: [&Tb1Qualification<'_>; 2],
     roots: [[Hash64; 4]; 2],
     seals: [[Hash64; 3]; 2],
-    public: &[ml_dsa_65::MLDSA65VerificationKey],
+    public: &[ml_dsa_87::MLDSA87VerificationKey],
     identity: Identity,
     reader: bool,
 ) {
@@ -132,7 +132,7 @@ pub(super) async fn replay_window(
     marker: [u8; 64],
     roots: [[Hash64; 4]; 2],
     seals: [[Hash64; 3]; 2],
-    keys: &[ml_dsa_65::MLDSA65KeyPair],
+    keys: &[ml_dsa_87::MLDSA87KeyPair],
     path: &Path,
 ) {
     use kaspa_consensus_core::{

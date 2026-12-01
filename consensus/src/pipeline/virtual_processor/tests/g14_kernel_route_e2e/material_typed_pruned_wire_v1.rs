@@ -544,7 +544,7 @@ async fn round16_sync_phase(receiver: &Path, phase: Round16Phase) {
         let dst_path = reserve_existing_entry_v1(dst_management.clone(), &dst_root);
         let seed_db = ConnBuilder::default().with_files_limit(20).with_db_path(dst_path).build().unwrap();
         let (tx, _rx) = async_channel::unbounded();
-        let seed = t12_genesis_chain_on(TestConsensus::with_db(seed_db, &cfg, tx), &cfg, bundle, &premine, &floats);
+        let seed = t12_genesis_chain_on(TestConsensus::with_db(seed_db, &cfg, tx), &cfg, &bundle, &premine, &floats);
         assert_eq!(seed.sink(), cfg.params.genesis.hash);
     }
     let (tx, _rx) = async_channel::unbounded();
@@ -1449,7 +1449,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     cfg: &Config,
     pair: &[kaspa_consensus_core::tx::Transaction],
     original: Hash64,
-    seat: &libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair,
+    seat: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair,
     request: Option<(misaka_palw_remote::tb1_exposure::exec_input::material_request::EndOpening, u8)>,
     received: Option<kaspa_consensus_core::block::MutableBlock>,
 ) -> kaspa_consensus_core::block::MutableBlock {

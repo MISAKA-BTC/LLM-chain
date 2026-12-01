@@ -4,7 +4,7 @@ use kaspa_consensus_core::{
     config::drill::{PalwDrillKeyRoleV1, PalwDrillKeyV1, palw_t12_drill_fee_float_outpoint_v1},
     palw_tb1::mad2_admission::{retirement, review},
 };
-use libcrux_ml_dsa::ml_dsa_65;
+use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{AdmissionEnrollment, AdmissionRoster, AdmissionSignature};
 use sha3::{Digest, Sha3_512};
 
@@ -46,7 +46,7 @@ pub(super) async fn append(
         deadline: last.daa_score.checked_add(40).unwrap(),
     };
     let chain = cfg.params.net.to_string();
-    let keys = (170..174u8).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect::<Vec<_>>();
+    let keys = (170..174u8).map(|i| ml_dsa_87::generate_key_pair([i; 32])).collect::<Vec<_>>();
     let public = keys.iter().map(|key| key.verification_key.clone()).collect::<Vec<_>>();
     let roster = AdmissionRoster { chain_id: &chain, genesis: cfg.params.genesis.hash, epoch: 1, keys: &public, fault_budget: 1 };
     let enrollment = AdmissionEnrollment { accepting_block: authority.block, authorized_marker: authority.marker, max_roster: 64 };

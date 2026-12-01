@@ -3,7 +3,7 @@ use super::*;
 use crate::pipeline::virtual_processor::tests::new_miner_data;
 use kaspa_consensus_core::palw_mas1::{Admission, Assessment, StopReason, new_mining_allowed};
 use kaspa_rpc_core::RpcRawBlock;
-use libcrux_ml_dsa::ml_dsa_65;
+use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::mas1_control::{
     MiningDescriptor, OpenStopCase, RiskReason, SIGN_DOMAIN, StopAuthority, StopCase, StopEnrollment, StopScope, StopSignature,
 };
@@ -34,7 +34,7 @@ pub(super) async fn exercise(
     remote: Option<&ControlReplay>,
     fork: &[Block],
 ) -> ControlReplay {
-    let pairs = (0..4).map(|i| ml_dsa_65::generate_key_pair([160 + i; 32])).collect::<Vec<_>>();
+    let pairs = (0..4).map(|i| ml_dsa_87::generate_key_pair([160 + i; 32])).collect::<Vec<_>>();
     let public = pairs.iter().map(|p| p.verification_key.clone()).collect::<Vec<_>>();
     let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
         env.config.params.net.to_string().as_bytes(),
@@ -67,9 +67,9 @@ pub(super) async fn exercise(
     let other = StopCase { scope: if rule_wide { StopScope::ArtifactProfile } else { StopScope::RuleVersion }, ..case };
     assert!(OpenStopCase::read(env.chain.ctx.consensus.as_ref(), &authority, &enrollment, &other, class_id, origin.hash()).is_err());
     let sigs: Vec<_> = if let Some(r) = remote {
-        r.signatures.iter().map(|s| ml_dsa_65::MLDSA65Signature::new(s.as_slice().try_into().unwrap())).collect()
+        r.signatures.iter().map(|s| ml_dsa_87::MLDSA87Signature::new(s.as_slice().try_into().unwrap())).collect()
     } else {
-        pairs[..3].iter().map(|p| ml_dsa_65::sign(&p.signing_key, opened.signing_body(), SIGN_DOMAIN, [73; 32]).unwrap()).collect()
+        pairs[..3].iter().map(|p| ml_dsa_87::sign(&p.signing_key, opened.signing_body(), SIGN_DOMAIN, [73; 32]).unwrap()).collect()
     };
     let rows: Vec<_> = sigs.iter().enumerate().map(|(i, s)| StopSignature { slot: i as u32, signature: s }).collect();
     assert!(opened.certificate_marker(&rows[..2]).is_err());

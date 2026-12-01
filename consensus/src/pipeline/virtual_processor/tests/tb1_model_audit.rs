@@ -22,7 +22,7 @@ pub(super) async fn registered_cut(
     shared: Option<&Path>,
     slot: usize,
     roster: Tb1Roster<'_>,
-    keys: &[ml_dsa_65::MLDSA65KeyPair],
+    keys: &[ml_dsa_87::MLDSA87KeyPair],
     model: Identity,
     exec: Tb1MiningRound,
     exec_q: &Tb1Qualification<'_>,
@@ -283,7 +283,7 @@ async fn registered_audit_history(mode: AuditHistory) {
     assert!(registered_state.model_market(&identity.class).is_some());
     let before = node.api().get_header(registered).unwrap();
     let policy = node.chain.bundle.state.rfc0018_v1().unwrap().certification;
-    let keys: Vec<_> = (1..=4).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect();
+    let keys: Vec<_> = (1..=4).map(|i| ml_dsa_87::generate_key_pair([i; 32])).collect();
     let public: Vec<_> = keys.iter().map(|k| k.verification_key.clone()).collect();
     let coordinates: Vec<_> = (1..=4).map(field).collect();
     let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &public, f: 1 };
@@ -362,7 +362,7 @@ async fn registered_audit_history(mode: AuditHistory) {
                 r.header.signatures[round][i].clone()
             } else {
                 let sig =
-                    ml_dsa_65::sign(&keys[row.holder_slot].signing_key, &ready_message(row, 2048).unwrap(), READY_CONTEXT, [9; 32])
+                    ml_dsa_87::sign(&keys[row.holder_slot].signing_key, &ready_message(row, 2048).unwrap(), READY_CONTEXT, [9; 32])
                         .unwrap()
                         .as_slice()
                         .to_vec();

@@ -90,7 +90,7 @@ fn configure(node: &Rig, root: &Path, actor: Hash64, assignment: &Assignment<'_>
     } else {
         let seed = [[91; 32], [92; 32], [93; 32]]
             .into_iter()
-            .find(|seed| actor_id(&ml_dsa_65::generate_key_pair(*seed).verification_key) == actor)
+            .find(|seed| actor_id(&ml_dsa_87::generate_key_pair(*seed).verification_key) == actor)
             .unwrap();
         write_seed(root, "panel-material.seed", seed);
         fees["panel_material"] = serde_json::json!({"outpoints": outpoints, "end_record": true});

@@ -204,7 +204,7 @@ async fn native_preparation(profile: PreparationFixture) {
     use kaspa_consensus_core::{palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis, palw_state_v2::revert_delta_v2};
     use misaka_palw_remote::tb1_exposure::delivery::HolderBatch;
 
-    let keys = [1, 2, 3, 4].map(|i| ml_dsa_65::generate_key_pair([i; 32]));
+    let keys = [1, 2, 3, 4].map(|i| ml_dsa_87::generate_key_pair([i; 32]));
     let public = keys.each_ref().map(|key| key.verification_key.clone());
     let plan = Tb1BootstrapPlan {
         isolation: Hash64::from_u64_word(64),
@@ -305,7 +305,7 @@ async fn native_preparation(profile: PreparationFixture) {
     };
     let signed = |dealer, sender, cut, broadcast| {
         let mut message = vss_broadcast_message(&panel_ref, dealer, sender, cut, broadcast);
-        let signature = ml_dsa_65::sign(&keys[sender as usize].signing_key, &message, VSS_PUBLIC_CONTEXT, [17; 32]).unwrap();
+        let signature = ml_dsa_87::sign(&keys[sender as usize].signing_key, &message, VSS_PUBLIC_CONTEXT, [17; 32]).unwrap();
         message.extend_from_slice(signature.as_slice());
         message
     };
@@ -458,7 +458,7 @@ async fn native_preparation(profile: PreparationFixture) {
         }
     }
     let sign_message = |slot: usize, mut message: Vec<u8>| {
-        let signature = ml_dsa_65::sign(&keys[slot].signing_key, &message, VSS_PUBLIC_CONTEXT, [17; 32]).unwrap();
+        let signature = ml_dsa_87::sign(&keys[slot].signing_key, &message, VSS_PUBLIC_CONTEXT, [17; 32]).unwrap();
         message.extend_from_slice(signature.as_slice());
         message
     };
@@ -633,7 +633,7 @@ async fn native_preparation(profile: PreparationFixture) {
                 assert_eq!(journal.recover_ready_share(&row, &storage_keys[holder_slot]).unwrap(), expected);
                 let slot = if wrong_key && holder_slot == 2 { 3 } else { holder_slot };
                 let message = ready_message(&row, 204).unwrap();
-                let signature = ml_dsa_65::sign(&keys[slot].signing_key, &message, READY_CONTEXT, [9; 32]).unwrap();
+                let signature = ml_dsa_87::sign(&keys[slot].signing_key, &message, READY_CONTEXT, [9; 32]).unwrap();
                 encode_ready(&Tb1Ready { signature: signature.as_slice(), ..row }).unwrap()
             })
             .collect::<Vec<_>>()
@@ -713,7 +713,7 @@ async fn native_preparation(profile: PreparationFixture) {
         &stored_panel.qualification(),
     )
     .unwrap();
-    let owner = ml_dsa_65::generate_key_pair([82; 32]);
+    let owner = ml_dsa_87::generate_key_pair([82; 32]);
     if let Some((model, accepted, program)) = intent {
         use misaka_palw_remote::tb1_exposure::{exec_input::ExecInputTerms, qf1::Qf1Prompt};
         let bytes = std::fs::read(std::env::var_os("MISAKA_PRIVATE_QF1_TOKENIZER").unwrap()).unwrap();
@@ -791,7 +791,7 @@ async fn native_preparation(profile: PreparationFixture) {
         return;
     }
     let reg_key = terms.registration_key(preparation, &rounds, &owner.verification_key, 16).unwrap();
-    let signature = ml_dsa_65::sign(&owner.signing_key, &reg_key, REGISTRATION_DOMAIN, [83; 32]).unwrap();
+    let signature = ml_dsa_87::sign(&owner.signing_key, &reg_key, REGISTRATION_DOMAIN, [83; 32]).unwrap();
     let entry = SignedExecInput {
         terms: &terms,
         owner: &owner.verification_key,
@@ -834,7 +834,7 @@ async fn native_preparation(profile: PreparationFixture) {
         q: &Tb1Qualification<'_>,
         plan: &Tb1BootstrapPlan,
         custody: &std::path::Path,
-        keys: &[ml_dsa_65::MLDSA65KeyPair],
+        keys: &[ml_dsa_87::MLDSA87KeyPair],
         storage_keys: &[[u8; 32]],
     ) -> (Block, [u8; 32]) {
         let round = closure.round;
@@ -1151,7 +1151,7 @@ use kaspa_consensus_core::palw_tb1::{
     releases::{Tb1HolderRelease, Tb1ReleaseContext},
     signatures::{READY_CONTEXT, RELEASE_CONTEXT, ready_message},
 };
-use libcrux_ml_dsa::ml_dsa_65;
+use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::{Tb1ExposureJournal, Tb1HolderFreeze};
 
 use kaspa_consensus_core::{
@@ -1201,7 +1201,7 @@ struct ReleaseRecord {
 struct DecodedRecord {
     holder: usize,
     shares: Vec<(usize, Tb1Field)>,
-    signature: ml_dsa_65::MLDSA65Signature,
+    signature: ml_dsa_87::MLDSA87Signature,
 }
 
 impl ReleaseRecord {
@@ -1219,7 +1219,7 @@ impl ReleaseRecord {
         DecodedRecord {
             holder: self.holder,
             shares: self.shares.iter().map(|(d, v)| (*d, Tb1Field::from_bytes(v.as_slice().try_into().unwrap()).unwrap())).collect(),
-            signature: ml_dsa_65::MLDSA65Signature::new(self.signature.as_slice().try_into().unwrap()),
+            signature: ml_dsa_87::MLDSA87Signature::new(self.signature.as_slice().try_into().unwrap()),
         }
     }
 }
@@ -1338,7 +1338,7 @@ fn field(v: usize) -> Tb1Field {
 fn qualified<'a>(
     round_ref: &'a [u8],
     roster: Tb1Roster<'a>,
-    keys: &[ml_dsa_65::MLDSA65KeyPair],
+    keys: &[ml_dsa_87::MLDSA87KeyPair],
     dealers: &'a [usize],
     session: u8,
     transcripts: Option<&[Hash64; 4]>,
@@ -1349,14 +1349,14 @@ fn qualified<'a>(
 fn qualified_recording_ready<'a>(
     round_ref: &'a [u8],
     roster: Tb1Roster<'a>,
-    keys: &[ml_dsa_65::MLDSA65KeyPair],
+    keys: &[ml_dsa_87::MLDSA87KeyPair],
     dealers: &'a [usize],
     session: u8,
     transcripts: Option<&[Hash64; 4]>,
     mut record: impl FnMut(&[u8]),
 ) -> Tb1Qualification<'a> {
     qualification_from_ready(round_ref, roster, dealers, session, transcripts, |_, r| {
-        let sig = ml_dsa_65::sign(&keys[r.holder_slot].signing_key, &ready_message(r, 2048).unwrap(), READY_CONTEXT, [9; 32]).unwrap();
+        let sig = ml_dsa_87::sign(&keys[r.holder_slot].signing_key, &ready_message(r, 2048).unwrap(), READY_CONTEXT, [9; 32]).unwrap();
         record(sig.as_slice());
         sig.as_slice().to_vec()
     })
@@ -1539,15 +1539,15 @@ fn native_court_expiry() -> Option<CourtExpiry> {
     }
 }
 
-fn native_fixture_panel_actors() -> [ml_dsa_65::MLDSA65KeyPair; 3] {
-    [[91; 32], [92; 32], [93; 32]].map(ml_dsa_65::generate_key_pair)
+fn native_fixture_panel_actors() -> [ml_dsa_87::MLDSA87KeyPair; 3] {
+    [[91; 32], [92; 32], [93; 32]].map(ml_dsa_87::generate_key_pair)
 }
 
-fn native_fixture_panel_policy() -> (kaspa_consensus_core::palw_tb1::panel_policy::Tb1PanelPolicy, ml_dsa_65::MLDSA65KeyPair) {
+fn native_fixture_panel_policy() -> (kaspa_consensus_core::palw_tb1::panel_policy::Tb1PanelPolicy, ml_dsa_87::MLDSA87KeyPair) {
     use kaspa_consensus_core::palw_tb1::{panel_policy::Tb1PanelPolicy, panel_reply_carrier::actor_id};
     let mut candidates = native_fixture_panel_actors().map(|key| (actor_id(&key.verification_key), 1));
     candidates.sort_unstable();
-    let provider = ml_dsa_65::generate_key_pair([96; 32]);
+    let provider = ml_dsa_87::generate_key_pair([96; 32]);
     (
         Tb1PanelPolicy {
             candidates,
@@ -1652,7 +1652,7 @@ fn selected_holder_release(
     close: Hash64,
     closure: &Tb1MiningClosure,
     q: &Tb1Qualification<'_>,
-    key: &ml_dsa_65::MLDSA65KeyPair,
+    key: &ml_dsa_87::MLDSA87KeyPair,
     slot: usize,
     shares: &[(usize, Tb1Field)],
 ) -> DecodedRecord {
@@ -1698,9 +1698,9 @@ async fn exercise_prepared_exec_certificate(
     close: &Block,
     closure: &Tb1MiningClosure,
     q: &Tb1Qualification<'_>,
-    keys: &[ml_dsa_65::MLDSA65KeyPair],
+    keys: &[ml_dsa_87::MLDSA87KeyPair],
     dealers: &[usize],
-    owner: &ml_dsa_65::MLDSA65SigningKey,
+    owner: &ml_dsa_87::MLDSA87SigningKey,
     slot: &kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot,
     registration: &[u8],
     inputs: &ExecInputBatch<'_>,
@@ -1787,7 +1787,7 @@ async fn exercise_prepared_exec_certificate(
             }
             let row = Tb1HolderRelease { context, holder_slot: slot, shares: &shares };
             let message = q.holder_release_message(&row, &key.verification_key, LIMITS.message_bytes).unwrap();
-            let signature = ml_dsa_65::sign(&key.signing_key, &message, RELEASE_CONTEXT, [94; 32]).unwrap();
+            let signature = ml_dsa_87::sign(&key.signing_key, &message, RELEASE_CONTEXT, [94; 32]).unwrap();
             DecodedRecord { holder: slot, shares, signature }
         })
         .collect();
@@ -2031,7 +2031,7 @@ async fn exercise_prepared_exec_certificate(
     }
     let original_template = |node: &mut Rig, attempt, body: &[u8; QF1_ORIGINAL_BODY_BYTES]| {
         let claim = signing_id(&chain, &slot.registration, slot.slot, &attempt, body);
-        let signature = ml_dsa_65::sign(
+        let signature = ml_dsa_87::sign(
             owner,
             claim.as_byte_slice(),
             misaka_palw_remote::tb1_exposure::exec_input::LOCAL_ORIGINAL_DOMAIN,
@@ -2054,6 +2054,9 @@ async fn exercise_prepared_exec_certificate(
         miner.extra_data = claim.as_byte_slice().to_vec();
         (claim, txids, stable_panel::heartbeat_with_transactions(node, miner, txs))
     };
+    let (_, before_original) = node.chain.tip_state();
+    let before_credit = (before_original.safe_weight(), before_original.safe_frontier(), before_original.settled_attempt_finals());
+    drop(before_original);
     if native_court_expiry() == Some(CourtExpiry::Clear) {
         let mut forged_ticket = body;
         forged_ticket[QF1_ORIGINAL_BODY_BYTES - 32..].fill(0);
@@ -2062,9 +2065,6 @@ async fn exercise_prepared_exec_certificate(
         await_certificate_fixture_checkpoint(node, &block.header).await;
         assert!(txids.iter().all(|id| block.transactions.iter().any(|tx| tx.id() == *id)));
         let (tip, state) = node.chain.tip_state();
-    let (_, before_original) = node.chain.tip_state();
-    let before_credit = (before_original.safe_weight(), before_original.safe_frontier(), before_original.settled_attempt_finals());
-    drop(before_original);
         assert_eq!(tip, block.hash());
         assert!(state.qf1_original_receipt(claim).is_none());
         assert!(state.qf1_panel_intake(close.hash(), tip).unwrap().next().is_none());
@@ -2129,6 +2129,13 @@ async fn exercise_prepared_exec_certificate(
         peer_log!("FOW1 independent replay found actual answer length {} against signed {}", actual.counts[1], claimed.counts[1]);
         return;
     }
+    let assert_no_fow1_credit = |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, work: Hash64| {
+        assert_eq!((state.safe_weight(), state.safe_frontier(), state.settled_attempt_finals()), before_credit);
+        assert!(!state.round_finals().1.values().any(|row| row.claim_id == original));
+        assert!(state.private_moe2_attempt_work(&correct_attempt).is_none());
+        assert!(state.private_moe2_work_claim(&work).is_none());
+        assert!(state.private_moe2_exec_settlement(&original).is_none());
+    };
     let mut fow1_subject = None;
     if native_court_expiry() == Some(CourtExpiry::Clear) {
         use kaspa_consensus_core::errors::block::RuleError::PrivateMoe2AwardMalformed;
@@ -2137,13 +2144,6 @@ async fn exercise_prepared_exec_certificate(
         let source = Moe2AwardSource::from_transactions(block.transactions.iter()).unwrap();
         let check = node.vp().check_private_moe2_award_ticket(&parent, source);
         if losing_ticket_fixture() {
-    let assert_no_fow1_credit = |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, work: Hash64| {
-        assert_eq!((state.safe_weight(), state.safe_frontier(), state.settled_attempt_finals()), before_credit);
-        assert!(!state.round_finals().1.values().any(|row| row.claim_id == original));
-        assert!(state.private_moe2_attempt_work(&correct_attempt).is_none());
-        assert!(state.private_moe2_work_claim(&work).is_none());
-        assert!(state.private_moe2_exec_settlement(&original).is_none());
-    };
             assert!(matches!(check, Err(PrivateMoe2AwardMalformed("QF1 Original Ticket misses the frozen EXEC target"))));
         } else {
             check.unwrap();
@@ -2215,7 +2215,7 @@ async fn exercise_prepared_exec_certificate(
                 palw_certification_id_v1, palw_kernel_claim_certification_id_v1, palw_native_certification_id_v39,
             };
             if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
-                let signature = ml_dsa_65::sign(owner, &slot.registration, REGISTRATION_DOMAIN, [97; 32]).unwrap();
+                let signature = ml_dsa_87::sign(owner, &slot.registration, REGISTRATION_DOMAIN, [97; 32]).unwrap();
                 mad2_registered_qf1::exercise(node, source, wire, registration, &signature, inputs, slot.slot).await;
                 return;
             }
@@ -2367,7 +2367,7 @@ async fn exercise_prepared_exec_certificate(
         // assignment to this admitted Original under the genesis-pinned key.
         let (_, _, row) = state.qf1_panel_intake(close.hash(), panel_parent).unwrap().next().unwrap().unwrap();
         let message = panel_policy.material_message(chain, close.hash(), original, &row, material);
-        let assignment = ml_dsa_65::sign(&provider.signing_key, &message, MATERIAL_DOMAIN, [97; 32]).unwrap();
+        let assignment = ml_dsa_87::sign(&provider.signing_key, &message, MATERIAL_DOMAIN, [97; 32]).unwrap();
         let mut consumers = Sha3_512::new()
             .chain_update(b"MISAKA/private/QF1/local-panel-inputs/v1")
             .chain_update(closure.consumer_set_root)
@@ -2570,9 +2570,9 @@ async fn exercise_prepared_exec_certificate(
         let actors = native_fixture_panel_actors();
         let selected: Vec<_> =
             draw.selected.iter().map(|&id| actors.iter().find(|key| actor_id(&key.verification_key) == id).unwrap()).collect();
-        let sign_reply = |key: &ml_dsa_65::MLDSA65KeyPair| {
+        let sign_reply = |key: &ml_dsa_87::MLDSA87KeyPair| {
             let message = replay_message(&draw.duty, actor_id(&key.verification_key));
-            ml_dsa_65::sign(&key.signing_key, &message, REPLAY_SIGNATURE_DOMAIN, [98; 32]).unwrap()
+            ml_dsa_87::sign(&key.signing_key, &message, REPLAY_SIGNATURE_DOMAIN, [98; 32]).unwrap()
         };
         let outsider = actors.iter().find(|key| !draw.selected.contains(&actor_id(&key.verification_key))).unwrap();
         let signatures: Vec<_> = if let Some((inputs, instance)) = replay {
@@ -2595,7 +2595,7 @@ async fn exercise_prepared_exec_certificate(
                 .iter()
                 .map(|key| {
                     let message = branch.replay_native_panel_message(api, &state, original, instance, &key.verification_key).unwrap();
-                    ml_dsa_65::sign(&key.signing_key, &message, REPLAY_SIGNATURE_DOMAIN, [98; 32]).unwrap()
+                    ml_dsa_87::sign(&key.signing_key, &message, REPLAY_SIGNATURE_DOMAIN, [98; 32]).unwrap()
                 })
                 .collect()
         } else {
@@ -2623,7 +2623,7 @@ async fn exercise_prepared_exec_certificate(
         if native_court_expiry() == Some(CourtExpiry::Clear) {
             let request_key = &selected[0].verification_key;
             let request_marker = material_request_message(&draw, actor_id(request_key), 0);
-            let signature = ml_dsa_65::sign(&selected[0].signing_key, &request_marker, MATERIAL_REQUEST_DOMAIN, [100; 32]).unwrap();
+            let signature = ml_dsa_87::sign(&selected[0].signing_key, &request_marker, MATERIAL_REQUEST_DOMAIN, [100; 32]).unwrap();
             let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
             let txs = stable_panel::evidence_transactions(
                 node,
@@ -2997,7 +2997,7 @@ async fn exercise_prepared_exec_certificate(
         let actor = actor_id(request_key);
         let (index, record, path) = if end_case { (trace_count - 2, chunk.as_slice(), &chunk_path) } else { (stop_index, stop.as_slice(), &stop_path) };
         let marker = material_request_message(&draw, actor, index);
-        let signature = ml_dsa_65::sign(&selected[0].signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [100; 32]).unwrap();
+        let signature = ml_dsa_87::sign(&selected[0].signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [100; 32]).unwrap();
         let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
         let material_template = |node: &mut Rig, payload: Vec<u8>| {
             let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
@@ -3006,7 +3006,7 @@ async fn exercise_prepared_exec_certificate(
         let payload = encode_material_request(request_key, index, &signature);
         use misaka_palw_remote::tb1_exposure::exec_input::end_case::{EndOpening, end_material_request, end_material_request_for_draw};
         let pool = end_case.then(|| stable_panel::panel_mempool(node));
-        let request_for = |node: &Rig, opening, key: &ml_dsa_65::MLDSA65KeyPair, entropy| {
+        let request_for = |node: &Rig, opening, key: &ml_dsa_87::MLDSA87KeyPair, entropy| {
             let api = node.api().as_ref();
             let tip = api.get_sink();
             let page = api.palw_qf1_material_duties(tip, actor_id(&key.verification_key), None, 1).unwrap();
@@ -3216,7 +3216,7 @@ async fn exercise_prepared_exec_certificate(
             let actor = actor_id(&other.verification_key);
             let index = trace_count - 1;
             let marker = material_request_message(&draw, actor, index);
-            let signature = ml_dsa_65::sign(&other.signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [0; 32]).unwrap();
+            let signature = ml_dsa_87::sign(&other.signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [0; 32]).unwrap();
             assert!(request_for(node, EndOpening::End, selected[0], [0; 32]).is_none());
             let process_pair = std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some();
             assert!(!reply_only || process_pair);
@@ -3312,9 +3312,9 @@ async fn exercise_prepared_exec_certificate(
             let (_, before_notice) = node.chain.tip_state();
             assert!(!before_notice.qf1_terminal_blocks_award(original));
             let observation = Hash64::from_u64_word(89);
-            let notice_template = |node: &mut Rig, key: &ml_dsa_65::MLDSA65KeyPair| {
+            let notice_template = |node: &mut Rig, key: &ml_dsa_87::MLDSA87KeyPair| {
                 let marker = panel_mismatch_message(&draw, actor_id(&key.verification_key), relation, observation);
-                let signature = ml_dsa_65::sign(&key.signing_key, &marker, PANEL_MISMATCH_DOMAIN, [99; 32]).unwrap();
+                let signature = ml_dsa_87::sign(&key.signing_key, &marker, PANEL_MISMATCH_DOMAIN, [99; 32]).unwrap();
                 let payload = encode_panel_mismatch(&key.verification_key, relation, observation, &signature);
                 let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
                 let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
@@ -3576,7 +3576,7 @@ async fn material_retry_block(
     manager: &kaspa_mining::manager::MiningManager,
     txs: Vec<kaspa_consensus_core::tx::Transaction>,
     original: Hash64,
-    seat: &ml_dsa_65::MLDSA65KeyPair,
+    seat: &ml_dsa_87::MLDSA87KeyPair,
     request: Option<(misaka_palw_remote::tb1_exposure::exec_input::material_request::EndOpening, u8)>,
     received: Option<kaspa_consensus_core::block::MutableBlock>,
 ) -> kaspa_consensus_core::block::MutableBlock {
@@ -3802,7 +3802,7 @@ async fn run(stable: bool, registered: bool) {
     let prefix_tip = node.api().get_header(node.chain.sink()).unwrap();
     let (daa_offset, blue_offset) = if registration.is_some() { (prefix_tip.daa_score, prefix_tip.blue_score) } else { (0, 0) };
     let template = node.beat();
-    let keys: Vec<_> = (1..=4).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect();
+    let keys: Vec<_> = (1..=4).map(|i| ml_dsa_87::generate_key_pair([i; 32])).collect();
     let public: Vec<_> = keys.iter().map(|kp| kp.verification_key.clone()).collect();
     let coordinates: Vec<_> = (1..=4).map(field).collect();
     let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &public, f: 1 };
@@ -3930,13 +3930,13 @@ async fn run(stable: bool, registered: bool) {
     if stable {
         terms.deadline_exclusive_daa = daa_offset + 60;
     }
-    let owner = ml_dsa_65::generate_key_pair([82; 32]);
+    let owner = ml_dsa_87::generate_key_pair([82; 32]);
     let key = terms.registration_key(parent, &rounds, &owner.verification_key, 16).unwrap();
     let owner_sig = if let Some(path) = std::env::var_os(READER_DIR) {
         let bytes = std::fs::read(Path::new(&path).join("input.sig")).unwrap();
-        ml_dsa_65::MLDSA65Signature::new(bytes.as_slice().try_into().unwrap())
+        ml_dsa_87::MLDSA87Signature::new(bytes.as_slice().try_into().unwrap())
     } else {
-        let sig = ml_dsa_65::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, [83; 32]).unwrap();
+        let sig = ml_dsa_87::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, [83; 32]).unwrap();
         std::fs::write(dir.path().join("input.sig"), sig.as_slice()).unwrap();
         sig
     };
@@ -3970,7 +3970,7 @@ async fn run(stable: bool, registered: bool) {
     assert!(ExecInputBatch::from_signed(node.api().as_ref(), parent, &other_rounds, &[], 4, 16).is_err());
     let early_terms = misaka_palw_remote::tb1_exposure::exec_input::ExecInputTerms { registration_anchor: genesis, ..terms };
     let early_key = early_terms.registration_key(parent, &rounds, &owner.verification_key, 16).unwrap();
-    let early_sig = ml_dsa_65::sign(&owner.signing_key, &early_key, REGISTRATION_DOMAIN, [83; 32]).unwrap();
+    let early_sig = ml_dsa_87::sign(&owner.signing_key, &early_key, REGISTRATION_DOMAIN, [83; 32]).unwrap();
     assert!(
         ExecInputBatch::from_signed(
             node.api().as_ref(),
@@ -3984,7 +3984,7 @@ async fn run(stable: bool, registered: bool) {
     );
     let other_key = terms.registration_key(parent, &other_rounds, &owner.verification_key, 16).unwrap();
     assert_ne!(other_key, key);
-    let wrong_pair_sig = ml_dsa_65::sign(&owner.signing_key, &other_key, REGISTRATION_DOMAIN, [83; 32]).unwrap();
+    let wrong_pair_sig = ml_dsa_87::sign(&owner.signing_key, &other_key, REGISTRATION_DOMAIN, [83; 32]).unwrap();
     assert!(
         ExecInputBatch::from_signed(
             node.api().as_ref(),
@@ -4389,7 +4389,7 @@ async fn run(stable: bool, registered: bool) {
                 let mut malleated = preimages[1].clone();
                 malleated.push(0);
                 let signature =
-                    ml_dsa_65::sign(&owner.signing_key, &registration_key(&malleated), REGISTRATION_DOMAIN, [91; 32]).unwrap();
+                    ml_dsa_87::sign(&owner.signing_key, &registration_key(&malleated), REGISTRATION_DOMAIN, [91; 32]).unwrap();
                 assert!(matches!(ExecRegistration::verify(&malleated, &signature), Err(ExecRegistrationError::Encoding)));
             }
             use kaspa_consensus_core::palw_state_v2::apply_delta_v2;
@@ -5046,7 +5046,7 @@ async fn run(stable: bool, registered: bool) {
         let (body, sig, stop_material, end_material, payload) = if let Some(s) = parent_socket.as_mut() {
             let (body, bytes, stop, end) =
                 receive::<(misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody, Vec<u8>, Vec<u8>, Vec<u8>)>(s);
-            (body, ml_dsa_65::MLDSA65Signature::new(bytes.as_slice().try_into().unwrap()), stop, end, Vec::new())
+            (body, ml_dsa_87::MLDSA87Signature::new(bytes.as_slice().try_into().unwrap()), stop, end, Vec::new())
         } else {
             let mut body = replay.body();
             if inconsistent_readout_fixture() {
@@ -5060,7 +5060,7 @@ async fn run(stable: bool, registered: bool) {
                 body.ticket = ticket(roots.each_ref()).unwrap();
             }
             let id = body.signing_id(&r);
-            let sig = ml_dsa_65::sign(
+            let sig = ml_dsa_87::sign(
                 &owner.signing_key,
                 id.as_byte_slice(),
                 misaka_palw_remote::tb1_exposure::exec_input::LOCAL_ORIGINAL_DOMAIN,
