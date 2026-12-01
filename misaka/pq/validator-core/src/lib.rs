@@ -2095,6 +2095,7 @@ impl ValidatorKey {
                 gross
             }
             Side::Sell { atoms, .. } if atoms > 0 => 0,
+            Side::ClaimLegacy if order.bond.is_none() => 0,
             _ => return Err("MOE3 order needs a positive amount and buy sink index zero".into()),
         };
         let change = sum_funding(fundings)?.checked_sub(cash).and_then(|n| n.checked_sub(fee)).ok_or("insufficient MOE3 funding")?;
@@ -4677,17 +4678,23 @@ mod rfc9_sighash_audit {
         let model = Hash64::from_bytes([0x44; 64]);
         let payer = Hash64::from_bytes(key.reward_spk_payload());
         let fee = 400_000;
-        for side in [Side::Buy { gross: 2_000_000, min_atoms: 11, sink_index: 0 }, Side::Sell { atoms: 11, min_net: 9 }] {
+        for side in [Side::Buy { gross: 2_000_000, min_atoms: 11, sink_index: 0 }, Side::Sell { atoms: 11, min_net: 9 }, Side::ClaimLegacy] {
             let order = Order { genesis, model, bond: None, deadline: 12, side };
             let tx = key.build_moe3_order_tx(order, &[(outpoint, entry.clone())], fee, 1_000_000_000_000).unwrap();
             assert_eq!(tx.payload, order.payload());
             assert_eq!(entry.amount - tx.outputs.iter().map(|o| o.value).sum::<u64>(), fee);
             match side {
                 Side::Buy { gross, .. } => assert_eq!(tx.outputs[0], TransactionOutput::new(gross, order.sink(payer))),
-                Side::Sell { .. } => assert_eq!(tx.outputs.len(), 1),
+                Side::Sell { .. } | Side::ClaimLegacy => assert_eq!(tx.outputs.len(), 1),
             }
             let signed = MutableTransaction::with_entries(tx, vec![entry.clone()]);
-            assert!(Order::accepted(&signed.as_verifiable(), genesis).is_some());
+            assert_eq!(Order::accepted(&signed.as_verifiable(), genesis).is_some(), side != Side::ClaimLegacy);
+            let accepted = Order::accepted_at(&signed.as_verifiable(), genesis, true).unwrap();
+            if side == Side::ClaimLegacy {
+                let (owner, got) = accepted.legacy_redemption().expect("signed legacy redemption");
+                assert_eq!(owner, kaspa_consensus_core::palw_model_market_v1::palw_model_holder_of_pubkey_v1(key.public_key()));
+                assert_eq!(got, payer);
+            }
             assert!(Order::accepted(&signed.as_verifiable(), model).is_none());
         }
     }

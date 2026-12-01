@@ -2239,6 +2239,17 @@ enum PalwCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Redeem this key's migrated whole POSITION into its native MOE3 wallet balance.
+    PositionClaimLegacy {
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        deadline: u64,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Sell MOE3 POSITION atoms and queue the native proceeds for the authenticated payer.
     PositionSell {
         #[command(flatten)]
@@ -4104,6 +4115,10 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::PositionBuy { key, model, gross_sompi, min_atoms, deadline, bond, yes }) => {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Buy { gross: gross_sompi, min_atoms, sink_index: 0 };
             Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
+        }
+        Command::Palw(PalwCmd::PositionClaimLegacy { key, model, deadline, yes }) => {
+            let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::ClaimLegacy;
+            Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, None, side, deadline, yes).await })
         }
         Command::Palw(PalwCmd::PositionSell { key, model, atoms, min_net_sompi, deadline, bond, yes }) => {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Sell { atoms, min_net: min_net_sompi };

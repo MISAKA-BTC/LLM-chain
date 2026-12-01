@@ -71,7 +71,7 @@ fn fund_order(
     );
     let cash = match order.side {
         Side::Buy { gross, .. } => gross,
-        Side::Sell { .. } => 0,
+        Side::Sell { .. } | Side::ClaimLegacy => 0,
     };
     candidates.sort_by_key(|(_, e)| std::cmp::Reverse(e.amount));
     let mut total = 0u64;
@@ -115,11 +115,24 @@ pub(crate) async fn trade(
         return Err(CliError::generic("order deadline outside the live DAA window"));
     }
     let key = source.load_key()?;
+    if side == Side::ClaimLegacy {
+        let owner = kaspa_consensus_core::palw_model_market_v1::palw_model_holder_of_pubkey_v1(key.public_key());
+        let balance = view(&node, "moe3-legacy-position", format!("{model}/{owner}")).await?;
+        let whole = number(&balance, "whole")?;
+        if balance["claimable"].as_bool() != Some(true) || whole == 0 {
+            return Err(CliError::generic("no migrated whole POSITION available for this signer"));
+        }
+        let payer = Hash64::from_bytes(key.reward_spk_payload());
+        let what = format!("Claim {whole} legacy POSITION for model {model} from {owner} into native wallet {payer}");
+        let order = Order { genesis: node.params.genesis.hash, model, bond: None, deadline, side };
+        return submit(ctx, &node, &key, order, what, yes).await;
+    }
     let market_doc = view(&node, "moe3-market", model.to_string()).await?;
     let (market, creator) = read_market(&market_doc)?;
     let trade = match side {
         Side::Buy { gross, .. } => market.buy_atoms(gross, creator),
         Side::Sell { atoms, .. } => market.sell_atoms(atoms, creator),
+        Side::ClaimLegacy => unreachable!("handled above"),
     }
     .map_err(|e| CliError::generic(format!("order refused: {e:?}")))?;
     match side {
@@ -143,14 +156,18 @@ pub(crate) async fn trade(
         return Err(CliError::generic("bond payout address differs from the order signer"));
     }
     let order = Order { genesis: node.params.genesis.hash, model, bond, deadline, side };
-    let addr = key.funding_address(node.params.prefix());
-    let inputs = crate::palw_fp::spendable_candidates_v1(&node, &addr).await?;
-    let (tx, fee) = fund_order(&node, &key, order, inputs)?;
     let what = format!(
         "MOE3 {:?}, model {model}, owner {owner}, deadline {deadline}, quote {} atoms, gross {} sompi, net {}, burn {}, creator {}",
         side, trade.atoms, trade.cash.gross, trade.cash.net, trade.cash.burn, trade.cash.registrant
     );
-    let result = crate::palw_model::submit_move(ctx, &node, tx, fee, &what, yes).await;
+    submit(ctx, &node, &key, order, what, yes).await
+}
+
+async fn submit(ctx: &Ctx, node: &NodeView, key: &ValidatorKey, order: Order, what: String, yes: bool) -> CliResult {
+    let addr = key.funding_address(node.params.prefix());
+    let inputs = crate::palw_fp::spendable_candidates_v1(node, &addr).await?;
+    let (tx, fee) = fund_order(node, key, order, inputs)?;
+    let result = crate::palw_model::submit_move(ctx, node, tx, fee, &what, yes).await;
     let _ = node.client.disconnect().await;
     result
 }

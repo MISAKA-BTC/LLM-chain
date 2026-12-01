@@ -1610,7 +1610,7 @@ impl VirtualStateProcessor {
             let mut new_provisional_escrows: Vec<TransactionOutpoint> = Vec::new();
             for (validated_tx, original_index) in validated_transactions.iter() {
                 if self.palw_common_admission_active_at(pov_daa_score) && let Some(order) =
-                    kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted(validated_tx, self.genesis.hash)
+                    kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_at(validated_tx, self.genesis.hash, self.palw_current_protocol_active_at(pov_daa_score))
                 {
                     ctx.private_moe3_orders.push(order);
                 }

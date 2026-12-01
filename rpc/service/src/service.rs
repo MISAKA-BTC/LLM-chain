@@ -4192,11 +4192,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             "kernel-job" => Some(V::KernelJob(palw_user_view_hash64("job", key)?)),
             "kernel-result" => Some(V::KernelResult(palw_user_view_hash64("job", key)?)),
             "moe3-market" => Some(V::Moe3Market(palw_user_view_hash64("model", key)?)),
-            "moe3-wallet" | "moe3-bond" => {
+            "moe3-wallet" | "moe3-bond" | "moe3-legacy-position" => {
                 let (model, owner) = key.split_once('/').ok_or_else(|| RpcError::General("MOE3 balance key requires model/owner".into()))?;
                 let model = palw_user_view_hash64("model", model)?;
                 Some(if request.view == "moe3-wallet" {
                     V::Moe3Wallet(model, palw_user_view_hash64("payer", owner)?)
+                } else if request.view == "moe3-legacy-position" {
+                    V::Moe3LegacyPosition(model, palw_user_view_hash64("legacy owner", owner)?)
                 } else {
                     V::Moe3Bond(model, palw_user_view_bond(owner)?)
                 })
@@ -4208,7 +4210,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             other => {
                 return Err(RpcError::General(format!(
                     "unknown view '{other}' (fence-schedule, claim-lifecycle, executor-claims-page, model-tier, arming, bond-budget, claim-budget, \
-                     model-allocation, capital-assignment, kernel-classes, kernel-job, kernel-result, moe3-market, moe3-wallet, moe3-bond, moe3-award, bmr1-retirement, mad2-admission, \
+                     model-allocation, capital-assignment, kernel-classes, kernel-job, kernel-result, moe3-market, moe3-wallet, moe3-bond, moe3-legacy-position, moe3-award, bmr1-retirement, mad2-admission, \
                      tb1-committee, pruned-storage, panelDaDisclosure/v1)"
                 )));
             }

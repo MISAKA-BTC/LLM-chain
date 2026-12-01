@@ -48,6 +48,7 @@ pub enum PalwStatusViewV1 {
     /// RFC-0016 / RFC-0019: view `moe3-market` — MOE3 market reserves and POSITION inventory for a model.
     Moe3Market(Hash64),
     Moe3Wallet(Hash64, Hash64),
+    Moe3LegacyPosition(Hash64, Hash64),
     Moe3Bond(Hash64, PalwBondKeyV2),
     Moe3Award(Hash64),
     /// RFC-0017 / RFC-0019: view `bmr1-retirement` — BMR1 stop/retirement and burned sompi for a model.
@@ -712,6 +713,11 @@ pub fn palw_status_view_with_cut_v1(
             "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Wallet",
             "selectedBlock": state.last_point().map(|p| p.block), "model": model, "payer": payer,
             "marketExists": state.moe3_market(model).is_some(), "atoms": state.moe3_wallet_atoms(model, payer).to_string(),
+        })),
+        PalwStatusViewV1::Moe3LegacyPosition(model, owner) => Some(json!({
+            "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3LegacyPosition",
+            "selectedBlock": state.last_point().map(|p| p.block), "model": model, "legacyOwner": owner,
+            "claimable": state.moe3_legacy_market_migrated(model), "whole": state.model_position(&model, &owner).to_string(),
         })),
         PalwStatusViewV1::Moe3Bond(model, bond) => Some(json!({
             "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Bond",

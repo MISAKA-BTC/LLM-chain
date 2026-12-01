@@ -82,6 +82,10 @@ fn push_data2<const N: usize>(bytes: &[u8]) -> Option<(&[u8; N], &[u8])> {
 
 /// Authenticate the canonical first P2PKH input, including the payload and all outputs.
 pub(crate) fn authenticated_first_payer(tx: &impl crate::tx::VerifiableTransaction) -> Option<Hash64> {
+    authenticated_first_payer_key(tx).map(|(owner, _)| owner)
+}
+
+pub(crate) fn authenticated_first_payer_key(tx: &impl crate::tx::VerifiableTransaction) -> Option<(Hash64, &[u8; MLDSA87_PUBKEY_LEN])> {
     use crate::hashing::{sighash::{calc_mldsa87_signature_hash, Mldsa87SigHashReusedValuesUnsync}, sighash_type::SIG_HASH_ALL};
     use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
     let entry = tx.utxo(0)?;
@@ -95,10 +99,10 @@ pub(crate) fn authenticated_first_payer(tx: &impl crate::tx::VerifiableTransacti
         return None;
     }
     let hash = calc_mldsa87_signature_hash(tx, 0, SIG_HASH_ALL, &Mldsa87SigHashReusedValuesUnsync::new());
-    let key = MLDSA87VerificationKey::new(*key);
+    let verifier = MLDSA87VerificationKey::new(*key);
     let signature = MLDSA87Signature::new(signature[..MLDSA87_SIGNATURE_LEN].try_into().ok()?);
-    ml_dsa_87::verify(&key, hash.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", &signature).ok()?;
-    Some(owner)
+    ml_dsa_87::verify(&verifier, hash.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", &signature).ok()?;
+    Some((owner, key))
 }
 
 #[cfg(test)]
