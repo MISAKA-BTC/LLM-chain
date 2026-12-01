@@ -129,3 +129,17 @@ Mac Studio の [SmolLM2 1.7B 実推論](docs/evidence/palw/t12-smollm2-instruct-
 ## 現行の Archival IBD 用の実履歴
 
 稼働4台の pruning point は DAA 6,350。直前の DAA 6,349 は4台ともヘッダーのみだった。Seat 7 ホストの補助ノード（loopback RPC 26314、観測時 DAA 19,224）には同じブロックの3取引が残っている。同ホストの停止済み旧DBからも当該ブロックの取引行を読み出し、51,095 bytesを保存した。補助ノードの3取引IDとヘッダーのMerkle root、旧DB行のSHA256を[照合記録](docs/evidence/palw/testnet12-archival-source-6349.json)に記載した。Archival受信側でこのブロックの3取引と順序を比較する。この1件の取得だけでは genesis からの全履歴保持は未確認。
+
+## testnet-12 有償Claimのモデル配分（DAA 23,078）
+
+4ノードで一致した台帳root `722aeecd1d9f…` を復元した。資本割当表は全体で0行。現行epoch 6の配分行はBASEのみ。以後の取引・Duty変更を仮定せず同じ状態で次のepochを計算しても、DAA 23,440の配分行はBASEのみだった。epoch 6中に新規の資本割当が受理された場合、seasoning 1により算入は最短epoch 8（DAA 24,160）。実際のepoch 7の観測とは区別する。再現ソースと出力は運用証跡 hotfix-final-live/allocation-census.{rs,log}。
+
+同じ状態コピーで既存bond :1へのQwen初回割当を試算。epoch 6受理・他の変化なしの条件で、epoch 8末（DAA 24,879）の1,000,000単位に必要な割当は342,986,777 sompi。1 sompi下げると999,999単位。所有者のML-DSA-87署名・独立した手数料入力のある取引が必要。実取引は未送信。証跡 hotfix-final-live/allocation-amount.{rs,log}。
+
+有償EXEC closeで、支払い用QF1と投票intentが同じprivate genesis判定を通り、公開testnetで固定instanceの検証に到達する前に拒否されることを配備版ソースで確認。候補では将来のcurrent protocol切替後に限り、有効な支払い用QF1をdescriptor開示検証へ渡す。混在batchの投票intentは拒否し、正規YES、資金、固定instance、checkerの後続検証を維持する。対象試験は public_paid_disclosure_respects_cut_and_excludes_ballot_intent。
+
+SmolLM2の登録済みbinding候補は、標準の単一入力・釣銭1出力のcarrierでpayload 19,374 bytes、compute mass 37,575、transient mass 107,460。稼働版と同じfee式で469,687 sompiを見積もった。署名長を固定したローカル計測であり台帳受理は未確認。証跡 smol-container/binding-carrier-mass.{rs,log}。
+
+DAA 23,091のIBMで登録者自身の成熟済みcoinbase 0004533d…:2（6,081,608,351 sompi）を確認。bondやseat1の署名サービス用fee journalとは別の入力候補。上記手数料で同じ署名形式を使うと釣銭6,081,138,664、storage mass 0。小額候補1,000,665ではstorage mass 3,535,927となり標準上限480,000を超える。署名・使用・予約は未実施。証跡 smol-container/fee-coin-{candidate.json,mass.log}。
+
+有償EXECの分岐修正はcoreのcargo checkが終了0。対象回帰は切替未設定・切替直前・切替後の有償batch・投票混在拒否を検証して1件成功。同じテスト実行ファイルで切替前の履歴と切替後のfork IDの既存回帰も1件成功。公開testnetでの受付は未実証。

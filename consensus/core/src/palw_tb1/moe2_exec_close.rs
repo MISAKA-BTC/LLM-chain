@@ -35,6 +35,23 @@ pub fn ballot_program_payload(
     Ok(bytes)
 }
 
+fn exec_disclosure_count(config: &Params, daa: u64, profiles: impl Iterator<Item = ExecRegistrationProfile>) -> io::Result<usize> {
+    let mut intent_count = 0;
+    for profile in profiles {
+        let allowed = match profile {
+            ExecRegistrationProfile::Qf1BallotIntent { .. } => config.private_mad2_exec_intent(),
+            ExecRegistrationProfile::PrivatePaidQf1 { .. } => config.private_mad2_exec_intent()
+                || (config.palw_current_protocol_active_at(daa) && config.palw_paid_qf1_active_at(daa)),
+            _ => continue,
+        };
+        if !allowed {
+            return Err(invalid("EXEC registration profile outside its activation rules"));
+        }
+        intent_count += 1;
+    }
+    Ok(intent_count)
+}
+
 fn ballot_programs(block: &Block, max_entries: usize) -> io::Result<BTreeMap<Hash64, &[u8]>> {
     use crate::{palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
     let mut programs = BTreeMap::new();
@@ -229,12 +246,8 @@ pub fn verify_exec_close_with_rules(
 
     let mut slots = Vec::new();
     let mut mining_eligibility = Ok(());
-    let intent_count = rows.values().filter(|row| matches!(row.profile,
-        ExecRegistrationProfile::Qf1BallotIntent { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. })).count();
+    let intent_count = exec_disclosure_count(config, point.daa_score, rows.values().map(|row| row.profile))?;
     let programs = if intent_count > 0 {
-        if !config.private_mad2_exec_intent() {
-            return Err(invalid("EXEC ballot intent outside private MAD2 rules"));
-        }
         ballot_programs(block, intent_count)?
     } else {
         BTreeMap::new()
@@ -399,4 +412,24 @@ pub fn check_registered_quote(quote: &Moe2PreDrawQuote, artifact: Hash64, regist
         return Err(invalid("MOE2 quote differs from registered model at preparation"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod disclosure_tests {
+    use super::*;
+    use crate::config::params::{ForkActivation, palw_t12_shipped_params};
+
+    #[test]
+    fn public_paid_disclosure_respects_cut_and_excludes_ballot_intent() {
+        let mut params = palw_t12_shipped_params();
+        let cut = params.palw_full_protocol_v1_fence().unwrap().daa_score() + 10_000;
+        let h = Hash64::from_bytes([7; 64]);
+        let paid = ExecRegistrationProfile::PrivatePaidQf1 { accepted: h, descriptor: h, source: h };
+        let intent = ExecRegistrationProfile::Qf1BallotIntent { accepted: h, descriptor: h, source: h };
+        assert!(exec_disclosure_count(&params, cut, [paid].into_iter()).is_err());
+        params.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
+        assert!(exec_disclosure_count(&params, cut - 1, [paid].into_iter()).is_err());
+        assert_eq!(exec_disclosure_count(&params, cut, [paid, paid].into_iter()).unwrap(), 2);
+        assert!(exec_disclosure_count(&params, cut, [paid, intent].into_iter()).is_err());
+    }
 }
