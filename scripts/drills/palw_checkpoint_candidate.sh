@@ -18,6 +18,9 @@ export PYTHONDONTWRITEBYTECODE=1
 [[ $(sha256sum "$binary" | cut -d' ' -f1) == "$digest" ]]
 grep -aqF -- "$commit" "$binary"
 base=$archive/replay/wal-image/misaka-testnet-12/datadir
+wsrpc=${PALW_REPLAY_WSRPC:-/root/wsrpc.py}
+wsrpc=$(realpath -e "$wsrpc")
+export PYTHONPATH="$(dirname "$wsrpc")${PYTHONPATH:+:$PYTHONPATH}"
 expected=$archive/evidence
 manifest=$expected/checkpoint-files.sha256
 [[ $(sha256sum "$manifest" | cut -d' ' -f1) == c1b37dfabe1eef9a73cd4382bd6d52c800616608e78f4f34f584577c17ab8de6 ]]
@@ -62,7 +65,7 @@ start_node() {
     for _ in {1..180}; do
         kill -0 "$pid"
         if grep -q 'Consensus startup: block processors started' "$1" &&
-            python3 /root/wsrpc.py 127.0.0.1 42212 getBlockDagInfo >/dev/null 2>&1; then return; fi
+            python3 "$wsrpc" 127.0.0.1 42212 getBlockDagInfo >/dev/null 2>&1; then return; fi
         sleep 2
     done
     return 1
