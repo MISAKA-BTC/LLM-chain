@@ -39,14 +39,21 @@
       "exitCode": 0,
       "requestSha256": "315fb0ee6a050038fee714c3786dc173bc385509a168d671c5bffda611e97d1d",
       "responseSha256": "9c3dad2661cc37acb976cbaa9ac8f68b8cce0a38d5ea7de1603ebde16d9a1553",
-      "wallSeconds": 9.833
+      "wallSeconds": 9.833,
+      "workerModelLoadMs": 6785,
+      "workerExecuteMs": 1152
     },
     {
       "inputArm": "TokenIds",
       "exitCode": 0,
       "requestSha256": "c935e8e65bd13b5f78276ef095c6a7daedffbe433340e3d4bf85142f35e59225",
       "responseSha256": "665d1309ceef6a033a6a06d4283efe3ae987233eabe16631b8954e06dfc9ad6b",
-      "wallSeconds": 9.79
+      "wallSeconds": 9.79,
+      "workerModelLoadMs": 6775,
+      "workerExecuteMs": 1135
     }
-  ]
+  ],
+  "retainedJob": "ebf2798088acb5cf62103dc98a609d318d895d82ab19d05e5f3dff3da6bf3dc3388bb0937f2bde9e51c2f798a5ca207023349a7e11615b5d7d634a0c40cbce22",
+  "retainedMaterialSha256": "3238217285140d46e3b0cc8dad50850e5a2c3cbed30a1f4e46a1d7bfc683d544",
+  "retainedBytes": 1230107
 }
