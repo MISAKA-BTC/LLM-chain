@@ -24,6 +24,10 @@ Mac Studio の [Qwen 実行と独立再実行](docs/evidence/palw/t12-genesis-qw
 
 IBM上の `f246652a1` のTB1 fixture検査は旧ML-DSA-65呼出しによる型不一致20件で終了101。`e7a4156e4` で修正した。統合版 `3e4e85113` のバイナリ型検査は、遷移フィールド追加に対するネイティブ資源走査の不足で終了101。`b3c59a0e7` は新フィールドと引換enumの走査を追加。修正後のビルド、実台帳再生、配備の成功判定は保留。
 
+IBM の `b3c59a0e7` で `cargo check --locked -j2 -p kaspad -p misaka-cli -p kaspa-pq-validator --bins --features kaspad/private-integration-clock --example tb1-ready-fixture` が成功。journal SHA-256 は `2a69de468806cc6b8c9e5abfe24152c82cb75c09afe012040f34ba54a93ef6ca`。Python 回帰は `07020eea9` で546件成功、ログ SHA-256 は `8f2570bdf7d258d5270bc762a4a1a00c0c2d51fb5c52d51652fe4bb5b5a5d9e2`。Rust テスト全体と最終候補の配備判定は別途記録する。
+
+Mac Studio の [SmolLM2 1.7B 実推論](docs/evidence/palw/t12-smollm2-instruct-local-replay-2026-12-02.json)でも、登録済みartifactを別プロセスで2回開き、実出力、5位置のtrace rootと16,384 bytes のReadoutが一致した。生成3.111秒・再実行3.066秒。公開FOW1の認可と照合するdescriptorは未確認。
+
 ### 完了チェックリスト（1/15）
 
 - [ ] Qwen の epoch 更新と Court 受付枠
