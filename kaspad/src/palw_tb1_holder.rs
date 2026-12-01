@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod holder_key;
 mod ready_fees;
 mod vss_exchange;
 use kaspa_consensus_core::config::Config;
@@ -68,7 +69,7 @@ pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
     if holder_plan_at(params, u64::MAX) != Some(plan.id()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder plan differs from node genesis"));
     }
-    let key = ml_dsa_87::generate_key_pair(read_key(&root.join("signing.seed"))?);
+    let key = holder_key::load(root, &plan.holder_keys)?;
     let storage = read_key(&root.join("storage.key"))?;
     ReleaseOutbox::open(&root.join("outbox"))?;
     let slot = plan
@@ -148,7 +149,7 @@ impl Holder {
         if holder_plan_at(params, u64::MAX) != Some(plan.id()) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "TB1 holder plan differs from configured schedule"));
         }
-        let key = ml_dsa_87::generate_key_pair(read_key(&root.join("signing.seed"))?);
+        let key = holder_key::load(root, &plan.holder_keys)?;
         let storage = read_key(&root.join("storage.key"))?;
         let duties = BootstrapReleaseDuty::resume(params, &plan, &root.join("custody"), &key)?;
         let outbox = ReleaseOutbox::open(&root.join("outbox"))?;

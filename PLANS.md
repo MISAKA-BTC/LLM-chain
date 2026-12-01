@@ -156,3 +156,5 @@ TB1委員会の4ホストで、各seatの既存ML-DSA-87鍵ファイル（0600�
 TB1 holder起動条件も確認。稼働版のenrollとHolder::openはいずれもprivateな32-byte signing.seedから鍵を再生成する。4台の確認済み委員会JSONには4,896-byteの展開済み署名鍵があり、そのままでは入力形式が異なる。/root・/etc/misaka・/var/lib/misaka の深さ5までの検索（DB・ビルド領域を除外）では signing.seed は0件。別保管の原seedの有無は未確認。後継計画の承認時には実際のholder入力・新しいround別custodyまで確認する。
 
 公開網のMOE3見積もり修正のcargo check終了0。切替前・切替時の未登録model拒否・旧planの範囲を確認する対象試験が成功。同一実行ファイルで同module全6件（新規1件を含む）成功。公開網の署名済みquote受付は未実証。
+
+holderの登録・再開は既存の32-byte seedに加え、同ホストの委員会鍵JSONを受理する実装を追加。展開済み鍵はseat indexとroster公開鍵を照合し、役務とは別domainのローカル鍵対検査に合格してから使用する。対象moduleの合成鍵試験2件とkaspad libのlocked/offline cargo checkが成功。実席の鍵は使用しておらず、稼働ホストの設定・custody・plan・台帳は変更していない。後継計画の認可と独立roundの準備は別途必要。

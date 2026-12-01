@@ -4,7 +4,7 @@
 
 公開 testnet-12 の network ID と genesis hash の双方を確認し、合意に設定済みの full-protocol fence から plan と PANEL policy を取得する。隔離ネットワークではその genesis の plan を使う。起動時の plan 照合・journal 再開と、選択先端での VSS、Ready、release と資金付き carrier の公開は別々に検査する。fork 高さ、署名 domain、計画の id、選出規則に変更はない。
 
-各 holder には、同一 plan.borsh、登録済み本人の signing.seed、独立の storage.key、outbox が必要。両鍵は所有者専用モードの 32 byte regular file。新規 custody のみ、正規の公開ノードと同じ network 引数で kaspad の `--palw-tb1-enroll-dir=<dir>` を実行する。各席で一回だけ dealer と exposure journal を永続化する。既存 custody は元のまま `--palw-tb1-holder-dir=<dir>` で resume する。使用履歴が不明な identity の custody を再作成しない。
+各 holder は同一の `plan.borsh`、本人の署名鍵、独立した32バイトの `storage.key`、`outbox` を使う。署名鍵は32バイトの `signing.seed` を優先する。展開済み委員会鍵を持つ席は、seedがない場合に同ホストの鍵JSONを `committee-seat.json` として使用できる。開発版のholderはseatIndexと公開鍵をplanのrosterに照合し、ローカルで署名・検証して鍵対の一致を確認する。いずれの鍵ファイルも所有者専用の通常ファイルとする。新規 custody のみ、正規の公開ノードと同じ network 引数で kaspad の `--palw-tb1-enroll-dir=<dir>` を実行する。各席で一回だけ dealer と exposure journal を永続化する。既存 custody は元のまま `--palw-tb1-holder-dir=<dir>` で resume する。使用履歴が不明な identity の custody を再作成しない。
 
 VSS の vss-peers.json は roster 順の四つの SocketAddr。各 holder が自分の slot に bind し、認証後に dealer distribution と cross-check を完了する。Ready 等の台帳への包含には、対応する台帳の実際の fee UTXO、ready-fee.seed、上限付き ready-fees.json が必要。後続の公開には preparation、batch/certificate、および PANEL close の資金と policy に一致する material assignment が必要。個別 slot の起動数は Ready 受理数に含めない。
 
