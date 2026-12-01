@@ -42,5 +42,24 @@
   "logs": {
     "palw-real-core-da923f485.log": "da615fea7c1bc7d87cf3de22ddccfd81ac9db4581b72e78e832225ad2e5f5544",
     "palw-core-paths-da923f485.log": "2b1af2432e20a2aed43e8de10f5793208132cfaf696f49c392172769ac0bc3d6"
+  },
+  "macReplay": {
+    "sourceCommit": "71ef7f238",
+    "sameSelectedCarriage": true,
+    "sameSimulatedRoot": true,
+    "journalEntries": 15,
+    "fundedRefundUndoRedoPassed": true,
+    "mad2ConflictPassed": 2,
+    "cutIdentityPassed": true,
+    "bmr1Passed": 16
+  },
+  "execOriginControlMeasurement": {
+    "binary": "same Linux core test executable",
+    "baselineMaxRssKiB": 79324,
+    "oneParentMaxRssKiB": 76640,
+    "oneParentMedianMicroseconds": 125.511,
+    "oneParentSamples": 6,
+    "oneParentHeaderBytes": 1454,
+    "logSha256": "251149c21cca6e91f5967bc988050a7f8a5e028a92dd4e1b7d621e1327f5ece0"
   }
 }
