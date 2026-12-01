@@ -183,6 +183,10 @@ fn delayed_registered_attempt_gets_one_real_signature_approval_and_final() {
         &lane(),
     )
     .unwrap();
+    let licensed_view = crate::palw_user_views_v1::palw_claim_detail_json_v1(&s, &p, &id, &Default::default(), None).unwrap();
+    assert_eq!(licensed_view["awaitsCapacityAudit"], false);
+    let indexed = licensed_view["scheduledSweepDaas"].as_array().unwrap();
+    assert!(indexed.iter().any(|daa| daa.as_u64().is_some_and(|at| at > 106 && at <= 127)));
     let disclose = palw_da_disclose_window_daa_v1(&p);
     let beyond_raw = env.attempt.trace_retention_daa - disclose + 1;
     assert!(

@@ -359,6 +359,8 @@ pub fn palw_claim_detail_json_v1(
         "tipBlock": tip.map(|p| p.block.to_string()),
         "claim": claim_row_json(&row, claim.accepted_blue_score),
         "bindBackstopDaa": opt_u64(bind_backstop),
+        "scheduledSweepDaas": state.claim_deadlines_v2(*claim_id).collect::<Vec<_>>(),
+        "awaitsCapacityAudit": crate::palw_audit_door_v1::palw_capacity_awaits_audit_v1(params, claim, state.audit_status_of_v1(claim_id)),
         // Read from the same immutable snapshot as origin/phase. These are
         // consumed indices, not currently winning or spendable tickets; an
         // auditor must separately match the receipt block's signed envelope.
@@ -387,7 +389,8 @@ pub fn palw_claim_detail_json_v1(
         "notes": [
             "For a provisional claim under R-core+, phaseDeadlineDaa shows the earliest anchor slot when available. G14 single-seat binding uses the post-commit span seed instead. bindBackstopDaa gives the sweep deadline.",
             "For an Attempt, acceptedBlock identifies the carrier. acceptedDaa and acceptedBlueScore identify its fold on the selected chain.",
-            "Final is not SecurityCertified: only a certified claim carries consensus credit (RFC-0018 Gate C)",
+            "scheduledSweepDaas lists indexed sweep entries on this branch. At each entry the fold evaluates the claim under its acceptance rules.",
+            "For historical claims governed by Gate C, certification and Final are distinct.",
         ],
     }))
 }

@@ -5233,7 +5233,7 @@ impl PalwChainStateV2 {
         debug_assert_eq!(removed, reverse);
     }
 
-    pub(super) fn claim_deadlines_v2(&self, claim: Hash64) -> impl Iterator<Item = u64> + '_ {
+    pub(crate) fn claim_deadlines_v2(&self, claim: Hash64) -> impl Iterator<Item = u64> + '_ {
         self.deadlines_by_claim.range((claim, 0)..=(claim, u64::MAX)).map(|&(_, deadline)| deadline)
     }
 
