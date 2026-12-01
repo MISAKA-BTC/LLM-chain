@@ -1,5 +1,7 @@
 # Requesting a model, and what happens to a request
 
+> **旧profileの版別資料。** 本文のコマンド・役割・数値は記録当時のものです。現在のG14・Court・参加条件は[参加ガイド](../../getting-started/mining.md)、モデル採用・市場は[モデル運用](README.md)で確認してください。
+
 > **Token identity (2026-10-07):** The token name is **Misaka** and its ticker is **BILI** ([旧ADR-0174](../../rfc/0001-principles-and-governance.md)). MSK in retained measurements, quotations, command/output examples, identifiers or chain-ID mnemonics is a legacy label for the same coin; it does not change amounts, units, protocol IDs or address prefixes.
 
 A request is the door 旧ADR-0096 Decision 13 puts on a path that already existed end to end and had

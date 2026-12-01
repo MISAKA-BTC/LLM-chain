@@ -11,7 +11,7 @@
 ```
 
 - RPC は必ず `127.0.0.1` に限定し、外部へ直接公開しないでください。
-- 既存の `testnet-12` DB がある場合もそのまま継続起動できます（DAA `22,649` で `palw_model_panel_one_retention_v1`、DAA `22,760` で `palw_common_admission_v1`、DAA `22,850` で `palw_full_protocol_v1` が自動有効化されます）。
+- 既存DBを引き継ぐ場合は、対象候補とDBの互換性・バックアップ・復元手順を確認します。下記の識別子はこの版のrelease.jsonの値です。後続候補の追加cutや公開有効化は対象commitと実ノードで照合します。
 
 ## 2. コンセンサス識別子と同期状態の確認
 

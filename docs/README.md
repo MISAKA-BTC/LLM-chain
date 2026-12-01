@@ -8,6 +8,7 @@ PALWの実行・検証・合意・経済・運用を、**RFC20本の設計**と*
 - [RFC — 何をどう実装するか](rfc/README.md)
 - [ADR — なぜその設計を選んだか](adr/README.md)
 - [目的別入口](INDEX.md)
+- [全Markdownの適用範囲・参照順・ファイル別一覧](maintenance/markdown-inventory.md)
 - [採択・提案・有効化の区別](STATUS.md)
 - [文書検査・差替え手順](maintenance/README.md)
 

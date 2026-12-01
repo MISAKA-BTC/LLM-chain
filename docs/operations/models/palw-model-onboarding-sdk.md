@@ -1,5 +1,7 @@
 # The PALW model-onboarding SDK (`misaka-palw-sdk`)
 
+> **旧profileの版別資料。** 本文のコマンド・役割・数値は記録当時のものです。現在のG14・Court・参加条件は[参加ガイド](../../getting-started/mining.md)、モデル採用・市場は[モデル運用](README.md)で確認してください。
+
 > **版依存の資料です。** 今回CLI・稼働nodeを再検証していません。旧資格・旧数値を現在の設計へ流用せず、[状態](../../STATUS.md) と [画像・動画・改善の当面無効化](../../governance/post-mainnet-scope.md) を先に確認してください。
 
 > **PALW共通前提 — 2026-10-10:** [旧ADR-0176](../../rfc/0012-bonds-budgets-and-slashing.md#8-claim予約の分解と期間上限)を適用する。確率的検証・公開反証・客観裁定に加え、bondと共通DAA期間がclaim発行能力、ブロック数、報酬総額、Final後の確定weightの上限を決める。

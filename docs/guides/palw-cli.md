@@ -1,5 +1,7 @@
 # PALW CLI ガイド — `misaka palw` で claim・court・bond・fence を読み、object を作って出す
 
+> **旧profileの版別資料。** 本文のコマンド・役割・数値は記録当時のものです。現在のG14・Court・参加条件は[参加ガイド](../getting-started/mining.md)、モデル採用・市場は[モデル運用](../operations/models/README.md)で確認してください。
+
 > **位置づけ:** 利用者・運用者向けの手引き。合意規則・fence・パラメーターは変更しない。
 > 読み取りは node のローカル RPC(ops 225–228)だけを使い、どの規則もその結果を読まない。
 > 設計側の対応表は [PALW user interactions survey](../design/palw/tooling/palw-user-interactions.md)。

@@ -1,5 +1,7 @@
 # testnet-12 参加の手引き(G14 flag day 以降)
 
+> **旧profileの版別資料。** 本文のコマンド・役割・数値は記録当時のものです。現在のG14・Court・参加条件は[参加ガイド](../getting-started/mining.md)、モデル採用・市場は[モデル運用](../operations/models/README.md)で確認してください。
+
 対象: testnet-12 に参加する人。full node 運用者、node を持たない miner、job の投稿者、モデルの登録者、外部の告発者、wallet の保有者。
 最終確認: 2026-10-27、branch `claude/ux-consistency`(基点 `ffabfcb55`)。
 

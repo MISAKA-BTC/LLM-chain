@@ -1,9 +1,9 @@
 # ビルドする — LLMarket coin (LMC)
 
-`main` ブランチ（DAA 22,649 fence 適用済み）からノードおよび CLI をビルドします。
+対象リリースまたは候補のcommitを固定してノードおよび CLI をビルドします。
 
 ## 必須環境
-- **Rust**: `stable`（x86_64 Linux では `libcrux-platform` 依存のため **Rust 1.94+ / 1.97+** を使用してください）
+- **Rust**: 対象commitの [rust-toolchain.toml](../../rust-toolchain.toml) を確認し、実際に使用した版とtargetを記録してください。
 - **ビルドコマンド**:
 
 ```sh
@@ -18,6 +18,6 @@ cargo build --release --locked -p misaka-cli --bin misaka
 ./target/release/kaspad --help | grep -A1 -E -- '--palw-panel|--palw-round-lane|--palw-chain-classes'
 ```
 
-3 つすべてに `ALWAYS-ON DUTY` が表示されれば正常です。
+表示はそのバイナリのCLI設定です。ネットワークでの有効化は起動時のネットワーク識別子と該当profileの状態で確認します。
 
 次へ: [ノードを動かす](run-node.md) / [設計状態](../STATUS.md)

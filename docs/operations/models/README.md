@@ -1,9 +1,7 @@
-# モデルの変換・固定登録
+# モデル資材・採用・市場
 
-先に[モデル階層](../../spec/palw/model-tiers.md)を読みます。登録時から固定0.3、年次指定でのみ1.0、旧モデル資格審査なしという採択済み改定を優先します。
+登録済みモデルを使う場合、選択枝のclassと登録済みartifact rootにローカル資材を照合する。新規採用はMAD2のBFT決定・BaseCompatibleが必要。変換成功や保有者の申告だけで採用状態を変更しない。[モデル採用](../../rfc/0007-bft-model-admission.md) · [モデル資料](../../rfc/0010-materials-and-funded-delivery.md)
 
-[変換・追加runbook](palw-add-a-model-runbook.md) / [SDK](palw-model-onboarding-sdk.md) / [モデル要求](model-requests.md)。旧testnetの説明・コマンドを含むため対象releaseで確認します。
+MOE3ではgenesisを含む全モデルの係数は1.0、モデルごとに市場は一つ。移行前の残高・支払・責任は元契約に従う。登録、配分枠、採掘資格、claimの成功、報酬決済はそれぞれの状態を確認する。[市場](../../rfc/0016-position-market-and-rewards.md) · [停止・廃止](../../rfc/0017-model-stop-and-retirement.md)
 
-[旧ADR-0075系のfamily/class認証資料](../../maintenance/README.md#削除した文書への参照)は版依存の保存資料です。kernel conformance、旧モデル資格審査、claimのGate Cを同一視しません。
-
-RFC-0004の改善protocolはmainnet後へ延期・無効です。普通の固定登録・不変性まで停止せず、画像・動画profileを利用可能にする入口も開きません。[正式方針](../../governance/post-mainnet-scope.md)。
+旧profileの変換例・入力形式は[追加runbook](palw-add-a-model-runbook.md)、[SDK](palw-model-onboarding-sdk.md)、[モデル要求](model-requests.md)に保存している。旧版の審査・MOE2市場・画像や動画profileを新規採用手順に用いない。[提供範囲](../../governance/post-mainnet-scope.md)

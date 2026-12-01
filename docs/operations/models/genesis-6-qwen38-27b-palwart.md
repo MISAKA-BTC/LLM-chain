@@ -1,5 +1,7 @@
 # genesis #6(Qwen3.8-27B)を PALWART3 にして genesis モデルにする手順
 
+> **旧profileの版別資料。** 本文のコマンド・役割・数値は記録当時のものです。現在のG14・Court・参加条件は[参加ガイド](../../getting-started/mining.md)、モデル採用・市場は[モデル運用](README.md)で確認してください。
+
 対象は genesis リスト(`scripts/genesis/genesis8_models.json`)の **#6** に固定されたモデルです。別の 27B(別の repo、別の revision、別の量子化)を変換しても genesis モデルにはなりません。genesis の 1.0 tier は genesis・年次フォークの catalog に載ったものだけで、catalog には registry に固定された入力から作った PALWART3 の root しか入りません。
 
 | 項目 | 値 |

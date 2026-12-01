@@ -1,5 +1,7 @@
 # MISAKA Architecture Specification
 
+> **旧profileの版別資料。** 本文のコマンド・役割・数値は記録当時のものです。現在のG14・Court・参加条件は[参加ガイド](../getting-started/mining.md)、モデル採用・市場は[モデル運用](../operations/models/README.md)で確認してください。
+
 > **2026-11-08追加採択:** EXEC credit・事前公開schedule・通常時1 BPSの目標とcourt容量は [RFC-0048](../rfc/0014-exec-schedule-and-capacity.md) と [旧ADR-0216](../rfc/0014-exec-schedule-and-capacity.md) を参照してください。設計採択、実装、測定、有効化を区別します。
 
 > **2026-11-08 の適用範囲:** 下の本文・状態表は2026-11-03の統合仕様と、その時点の照合範囲を保持します。今回採択した新しい claim / profile には [RFC-v2-0016〜0020](../rfc/README.md)、[旧ADR-0215](../rfc/0009-court-and-claim-final.md)、[公開裁定の方針 v0.2](../design/palw/consensus/public-adjudication-policy-v0.2.md) の明示改定を適用します。状態は **ADOPTED_DESIGN_NOT_ACTIVATED** であり、実装・測定・activation の完了を示しません。

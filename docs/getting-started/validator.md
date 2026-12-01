@@ -1,10 +1,5 @@
-# 検証者参加 (Panel Verifier) と旧 BFT validator の扱い — LLMarket coin (LMC)
+# Panel検証者とモデルBFT
 
-- **現行 G14 の検証方式**:
-  - 新しい採用設計は固定の DNS-finality BFT validator を使用しません（[RFC-0015](../rfc/0015-dag-blocks-and-settlement.md)）。
-  - 代わりに、担保（130,000 LMC 以上）を差し入れたノードから **claim ごとに抽選される Panel 検証者 (Panel seat)** が再実行・公開証拠検証を行い、`SecurityCertified` を承認します。
-  - 暗号学的計算証明（ZK 等）は使用せず、確率的検出・公開証拠局所化・決定論的 Court・経済的抑止で検証します（[PRINCIPLES §8](../PRINCIPLES.md)）。
-- **新規に検証へ参加する場合**:
-  - 旧 DNS-finality validator ではなく、[PALW producer / Panel 参加ガイド](mining.md) と [testnet-12 参加詳細資料](../operations/mining/testnet12-join-mining.md) に従って Panel 検証席として参加してください。
-- **モデル追加に関する BFT 方針**:
-  - モデル追加と運用方針は [docs/STATUS.md](../STATUS.md) および [RFC-0007](../rfc/0007-bft-model-admission.md) / [RFC-0053](../rfc/0053-additional-model-burn-pause.md) を参照してください。
+G14では正規に選出された1席が元claimの仕事を完全再実行して署名する。選出外の参加者も公開資料を取得し、異議期限内に公開Courtへ反証を提出できる。各ノードは選択枝で資料義務・異議期限・Court終端を確認する。[参加条件](mining.md) · [G14](../rfc/0008-g14-panel-and-verification.md) · [合意credit](../rfc/0011-gate-c-and-consensus-credit.md)
+
+モデルの採用・停止・解除・恒久廃止には用途別の権限・署名domainがある。モデルBFTの決定で個別claimやDAG選択を確定する権限は付与されない。旧DNS-finality validatorの起動手順は履歴用である。[モデル採用](../rfc/0007-bft-model-admission.md) · [DAG](../rfc/0015-dag-blocks-and-settlement.md) · [停止と廃止](../rfc/0017-model-stop-and-retirement.md)

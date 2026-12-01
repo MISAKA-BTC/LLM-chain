@@ -1,8 +1,8 @@
 # はじめに — LLMarket coin (LMC) testnet-12 参加ガイド
 
-**DAA 22,649 fence（ModelOne retention）適用後の現行 `main` ブランチ** に合わせた参加手順です。
+対象commitのビルド・接続と、現行RFCで採択した参加条件を確認する入口です。公開ネットワークの適用版はノードの識別子と対象リリースから確認します。
 
-1. [ビルドする](build.md) — `main` から `kaspad` (`--features evm`) と CLI をビルド
+1. [ビルドする](build.md) — 対象commitから `kaspad` (`--features evm`) と CLI をビルド
 2. [ノードを動かす](run-node.md) — `testnet-12` へ接続し、params fingerprint / schedule ID と同期状態を確認
 3. [PALW producer / Panel として参加する](mining.md) — G14 Panel=1 規則の下での bond・採掘・検証参加
 4. [検証者 (Panel / 旧 BFT validator の位置づけ)](validator.md)

@@ -1,5 +1,7 @@
 # PALW — 仕事・bond・検証・配分
 
+> **旧profileの版別資料。** 本文のコマンド・役割・数値は記録当時のものです。現在のG14・Court・参加条件は[参加ガイド](../getting-started/mining.md)、モデル採用・市場は[モデル運用](../operations/models/README.md)で確認してください。
+
 Bond が時間あたりの仕事・報酬の上限を決め、モデル計算はその枠を使うための正当な仕事です。[PRINCIPLES](../PRINCIPLES.md) / [状態](../STATUS.md)。
 
 [モデル階層](../spec/palw/model-tiers.md)、[配分](../spec/palw/model-allocation.md)、[bond 予算](../spec/palw/bond-budgets.md)、[ブロック機会](../spec/palw/block-opportunity.md)、[claim 認証](../spec/palw/claim-certification.md)に分けて読みます。
