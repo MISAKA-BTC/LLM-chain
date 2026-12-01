@@ -366,3 +366,23 @@
 | [moe3.rs](../../consensus/core/src/palw_model_market_v1/moe3.rs) · `coupled_models_use_the_same_lp_allocation_and_canonical_ties`、`service_remainder_follows_committed_seat_order` | 複数モデルの結合配分、同順位時の順序、余り、上限・重複・overflowを検証。役務支払いはcommit済み席順に従う。 |
 | [moe3.rs](../../consensus/core/src/palw_model_market_v1/moe3.rs) · `quote_matches_reference_grid_and_conserves_assets`、`quote_checks_limits_seed_supply_and_effective_reserve` | 異なる原資を参照整数計算と照合し、cash・POSITION atomsと在庫・reserveの保存及び失敗境界を確認する。 |
 | `moe3_buy_and_sell_sign_the_real_lifecycle_order_and_native_cash`、`selected_parent_markers_close_only_the_migrating_lines_in_both_views` | 前者はnative署名済み売買と原資、後者は移行済み旧市場の二重書き込み防止。対象バイナリ実行記録は[Mac回帰証跡](../evidence/palw/t12-mac-market-bda35594e.json)。実公開ブロックのsource・新規市場の前後残高・税/手数料・取引IDは別の実網証跡が必要。 |
+
+### モデル改善の退役境界と未決事項
+
+`8ecc05d7b` でtestnet-12の公開設定と改善objectの受付・foldを追跡した。延期は採択済みだが、RFC-0020が求める既存契約のcut/drain、専用の将来DAA、過去に署名・入金した権利を閉じる移行規則は特定できなかった。元fenceは実台帳の再生と旧ネットワーク識別子に必要である。この調査は新規の合意規則や配備設定を追加しない。[延期の範囲](../governance/post-mainnet-scope.md) · [移行条件](../rfc/0020-devnet-release-and-migration.md)
+
+| 対象と判定地点 | 現在の意味 | 切替前に確定する事項と対応試験 |
+| --- | --- | --- |
+| 70 `ModelLineImprovementPolicySet` | 署名はline・sequence・policyを拘束する。新規lineの `Some`、稼働中の更新、退出要求を取り消す `Some`、退出を始める `None` が同一tagを使う。 | 元署名の更新権・取消権と退出権をどこまで維持するか。cut前後の未登録・稼働中・退出待ち・退出済み、同blockに競合する操作を個別試験する。元の遅延をresetしない。 |
+| 71/72 `HardCaseSubmitted` / `DataUseOptIn` | 元claimを参照する改善資料の提供・利用同意。元claimが実在することだけでは、これから結ぶ改善契約まで既契約とは決まらない。 | 元claim・元同意・改善側caseのどの時点を基準にするか。cut前同意/後の提出、その逆、既に受理した資料の利用・異議・期限を試験する。 |
+| 73/74/75/86 setterのcommit・reveal・鍵、hard-case鍵開示 | commitと開示は別object。後の開示で元の期限付き資料義務を果たす。 | 既存commitを締切直前/直後に開示する場合と、cut後に初めてcommitする場合。他branchのcommitを流用できないこと、元期限と違反処理を試験する。 |
+| 76/77/78/79 dataset登録、teachingのcommit・reveal、teacher licence登録 | 資料の登録・公開・利用権を別々に残す。登録済みIDや親artifactだけでは登録・公開・新たな利用権の全てが同時に成立しない。 | 開いているepochに既に約束した資料の範囲、新規dataset/利用権の許否を決める。旧commitの公開、旧licenceの利用、cut後の新規申請・重複申請を個別検証する。 |
+| 80 `CandidateSubmitted` と評価job/DA | 旧epochの募集期間中に新しいcandidateを受け付ける。登録後は評価資料、異議や確定・支払いが続く。tag 83等のpipeline資料要求は別に判定される。 | cut前に開始し未締切のepochを募集完了まで進めるか。受理済みcandidateへの供給・反証、元期限、honest/default終端を試験する。共通のtext実行や他のCourt契約を止めない。 |
+| 81 `LineageHeadRolledBack` | 元lineの過去の決定を対象とした署名済みrollback。新規候補を登録する操作と権限・効果が異なる。 | 過去のpromotionに対する正規rollback・期限・branch巻戻しを維持する範囲を定める。無関係なline、二重実行、reorg再適用を試験する。 |
+| 82 `ImprovementPoolFunded` | carrierの実sink、line、amount、output indexが対応し、拒否時には元fundingの返却先も関係する。 | cut後の追加入金、既存スポンサー・保有者の権利、入金済みで未配分の残余の処理を定める。mempool/template/UTXOとaccepted object・返金queueの一回性、満杯、再起動、reorg、IBDを照合する。objectだけ無視してfundingを消失させない。 |
+| objectのないepoch更新 | `advance_improvement_line_v1` はvesting後に `open_epoch` を調べる。既存epochは `step_epoch_v1`、idle lineは `step_idle_v1` から次epochを生成できる。 | 新規carrier拒否だけでは次epochが止まらない。cutをまたぐidle/open/pending change/退出待ち、同fold内の既存epoch終了・次epoch開始、selected parentの順序、空blockの進行を試験する。 |
+| 精算・解約・残余 | 元の `dissolve_if_done_v1` は退出の実効DAA、open epochなし、未vestingなし、pool holdなし、旧epoch掃除完了を待ち、ownerがいる場合にpool残余をそのownerへcreditする。 | 退役だけを理由とした強制退出、残余の返金先変更またはburnには規範上の根拠が必要。head/epoch/grant/hold/refund/earningsのreplay・undo、冷復元後の一致を検証する。 |
+
+実装の入口は[virtual processorの署名・支払チェック](../../consensus/src/pipeline/virtual_processor/processor/palw_validate/improvement.rs)、[accepted carrierと返金](../../consensus/src/pipeline/virtual_processor/processor/palw_accept.rs)、[foldでの改善object判定](../../consensus/core/src/palw_state_v2.rs)、[各tagのdispatch](../../consensus/core/src/palw_state_v2/objects.rs)である。資金保存は[入金sink照合](../../consensus/core/src/palw_improve_pool_v1.rs)、資料の引継ぎは[material fold](../../consensus/core/src/palw_improve_material_fold_v1.rs)、epoch生成・退出・vestingは[line fold](../../consensus/core/src/palw_improve_fold_v1.rs)が担当する。
+
+リリース判定では、上表の移行条件が合意された場合に限り、専用の将来cut未設定での既存fingerprint・schedule・保存済みroot・公開再生が一致し、設定した場合には切替より前の正規処理が同一であることを確認する。新旧境界・混在判定の試験は未実行である。
