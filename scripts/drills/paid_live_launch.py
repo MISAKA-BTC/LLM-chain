@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 
 from check_moe3_award import AwaitingSettlement, observe
-from paid_legacy_duty import run_configured
+from paid_model_retirement import apply as apply_retirement
 from paid_moe3_service import authorize
 from paid_moe3_source import capture, publish
 from protected_claim_observation import block_read, chain_read, hash64, require
@@ -232,8 +232,6 @@ def first_relay(paid, clients, reader, config, directory, ports, expected, advan
     trial = paid.work / 'paid-final'
     publish(trial / 'settlement-duty-policy.json', duty_policy(paid))
     publish(trial / 'storage-at-final.json', storage_cut(paid, clients, final['selectedChild']))
-    run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_service',
-                   awarded_claim=final['claim'])
     service = authorize(paid, clients, reader, config, advance)
     publish(trial / 'service-plan.json', service)
 
@@ -328,28 +326,15 @@ def recover_relay(paid, clients, expected, final, trial):
 
 
 def duty_policy(paid):
-    duties = []
-    for duty in paid.job.get('legacy_duties', []):
-        request = duty['request']
-        if isinstance(request, str):
-            path = Path(request)
-            require(path.is_absolute() and path.stat().st_size <= 65536, 'invalid legacy duty request file')
-            request = json.loads(path.read_bytes())
-        duties.append(dict(duty, request=request))
-    return dict(duties=duties, **{k: paid.job[k] for k in ('legacy_retirement', 'legacy_market_seed_cap_sompi')
-                                  if k in paid.job})
+    # Match the format sealed by earlier paid jobs for restart comparison.
+    return dict(duties=[], **{k: paid.job[k] for k in ('legacy_retirement',) if k in paid.job})
 
 
 def settlement_duties(paid, clients, reader, config, trial, previous, advance, final, paid_before):
     import hashlib
 
     policy = duty_policy(paid)
-    names = [d['name'] for d in policy['duties'] if d['phase'] == 'before_settlement_observation']
-    files = [f'legacy-{name}{suffix}' for name in names for suffix in ('-request.json', '.jsonl', '-result.json')]
-    if 'legacy_retirement' in policy:
-        files.append('live-retirement.json')
-    if 'legacy_market_seed_cap_sompi' in policy:
-        files.append('legacy-market.json')
+    files = ['live-retirement.json'] if 'legacy_retirement' in policy else []
     policy_file = previous[0] / 'settlement-duty-policy.json' if previous else None
     if policy_file and policy_file.exists():
         require(json.loads(policy_file.read_bytes()) == policy, 'optional paid job duties changed on restart')
@@ -374,25 +359,8 @@ def settlement_duties(paid, clients, reader, config, trial, previous, advance, f
     require(not any((p / name).exists() for p in previous for name in [*files, 'settlement-duties-started.json'])
             and (not paid_before or policy_file.is_file()),
             'previous optional duty submission has no durable completion receipt')
-    held_source = {}
-    if any(d.get('attest_held_original') for d in policy['duties']):
-        # The normal producer opens this bounded slot only after the earlier
-        # original can be released. A restart while waiting has no duty to repeat.
-        (paid.data_root / 'paid-freeprompt/held-requested').touch(exist_ok=True)
-        for step in range(paid.job['max_blocks'] + 1):
-            paid.check()
-            tip = clients[0].call('getBlockDagInfo')['sink']
-            captures = paid_capture_cut(paid, clients, tip)
-            if captures is not None:
-                held = captures['materials'][0]
-                require(hash64(held['claim']) != final['claim'], 'held Gate C claim equals the paid award')
-                held_source['held_original'] = held
-                break
-            require(step < paid.job['max_blocks'], 'held Gate C original exceeded the block budget')
-            advance(None)
     publish(trial / 'settlement-duties-started.json', reward)
-    run_configured(paid, clients, reader, config, directory=trial, advance=advance, phase='before_settlement_observation',
-                   awarded_claim=final['claim'], **held_source)
+    apply_retirement(paid, clients, reader, config, trial, advance)
     tips = {c.call('getBlockDagInfo')['sink'] for c in clients}
     require(len(tips) == 1, 'duty completion needs one agreed tip')
     publish(trial / 'settlement-duties-complete.json', dict(job=reward, policy=policy, tip=tips.pop(),
@@ -447,8 +415,7 @@ def finish(paid, clients, reader, config, directory, ports, expected, advance, f
         else:
             raise TimeoutError('service payments were not accepted within the block budget')
 
-    if receipts and (any(d['phase'] == 'before_settlement_observation' for d in paid.job.get('legacy_duties', []))
-                     or 'legacy_retirement' in paid.job or 'legacy_market_seed_cap_sompi' in paid.job):
+    if receipts and 'legacy_retirement' in paid.job:
         # An optional duty can spend another fee input. Establish that its
         # preceding payment has already occurred before entering that phase.
         from check_moe3_award import read_state, recheck_payment_edges

@@ -328,13 +328,6 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
             if paid.checkpoint:
                 final_receipt = paid.resume(generator, config, ports[12:15], advance)
             else:
-                if 'legacy_market_seed_cap_sompi' in paid.job:
-                    from paid_legacy_market import preflight
-                    from paid_moe3_source import publish
-                    parent, market = preflight(paid, clients, generator, config)
-                    publish(work / 'legacy-market-before-maturity.json',
-                            dict(genesis=meta['genesis'], observedAt=parent, state=market,
-                                 seedCapSompi=paid.job['legacy_market_seed_cap_sompi'], feeCapSompi=paid.job['fee_cap']))
                 final_receipt = paid.execute(generator, config, meta, ports[12:15], prepared_child, advance)
             if 'matureState' in final_receipt:
                 require(agreed(clients,expected)['sink'] == final_receipt['matureState']['tip'], 'mature cut moved before stopping')

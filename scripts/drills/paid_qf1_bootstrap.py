@@ -51,14 +51,10 @@ class PaidBootstrap:
     def __init__(self, path, work):
         self.job = json.loads(path.read_text())
         paid_profile(self.job)
-        if self.job.get('legacy_duties') or {'legacy_retirement', 'legacy_market_seed_cap_sompi'}.intersection(self.job):
-            require(self.job.get('launch_award') is True, 'configured settlement duties require the paid award run')
-        if 'legacy_duties' in self.job:
-            from paid_legacy_duty import validate_duty_order
-            from paid_mature_checkpoint import launch_terms
-            validate_duty_order(self.job['legacy_duties'])
-            # Keep the same request bytes throughout a multi-day run.
-            self.job['legacy_duties'] = launch_terms(self.job)['duties']
+        require(not self.job.get('legacy_duties') and 'legacy_market_seed_cap_sompi' not in self.job,
+                'legacy Gate C/Court duties and market seeding are closed to paid launch jobs')
+        if 'legacy_retirement' in self.job:
+            require(self.job.get('launch_award') is True, 'configured retirement requires the paid award run')
         for field in ('artifact', 'tokenizer', 'job'):
             self.job[field] = str(Path(self.job[field]).resolve(strict=True))
         for field in ('limits', 'price_limits', 'decode_limit', 'max_leaves', 'deadline_exclusive', 'quote_deadline',

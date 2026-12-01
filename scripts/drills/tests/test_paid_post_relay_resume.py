@@ -199,11 +199,10 @@ class PostRelayRecovery(unittest.TestCase):
         self.assertEqual(json.loads((fresh / 'settlement.json').read_bytes()), settlement)
 
     def test_previously_started_duty_cannot_be_applied_again(self):
-        self.paid.job['legacy_duties'] = [dict(name='court', request=dict(stage='prosecute'),
-                                               phase='before_settlement_observation')]
+        self.paid.job['legacy_retirement'] = dict(model=digest(42))
         publish(self.trial / 'settlement-duty-policy.json', launch.duty_policy(self.paid))
         publish(self.trial / 'settlement-duties-started.json', {k: self.final[k] for k in ('claim', 'attempt', 'work')})
-        with patch.object(launch, 'run_configured') as submit_duty:
+        with patch.object(launch, 'apply_retirement') as submit_duty:
             with self.assertRaisesRegex(ValueError, 'no durable completion'):
                 launch.settlement_duties(self.paid, self.peers, 'reader', self.trial, self.paid.work,
                                          [self.trial], Mock(), self.final, True)
