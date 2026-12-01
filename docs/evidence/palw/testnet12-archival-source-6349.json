@@ -1,0 +1,97 @@
+{
+  "observedUtc": "2026-12-01T19:36:23.806311+00:00",
+  "nodes": [
+    {
+      "host": "misaka-ibm",
+      "peer": "cc05bb38-123b-48fa-aa53-9465deb635f5",
+      "pruningPoint": {
+        "hash": "43f1acadc72ae2c962d26642d27691852385595814115ec832712f94b5df29fb8706e2902573641a75704f082e5ccbe4ac9f6bbc0b6b609b868d7d525f27dbe4",
+        "daa": 6350,
+        "selected": true,
+        "headerOnly": false,
+        "transactionCount": 1
+      },
+      "sample": {
+        "hash": "0d09f21698c2f3eca819b8e9c8f44bb5374b70ed7bcd7e4816fda9fa8b4ec2bf107d503aa3f21eb3afbead24789cf0a122dccb1ffc554c1711be1f16b87a5667",
+        "daa": 6349,
+        "selected": true,
+        "headerOnly": true,
+        "transactionCount": 0
+      }
+    },
+    {
+      "host": "root@5.104.81.23",
+      "peer": "a7b39096-23f5-461b-b808-2499b56ae436",
+      "pruningPoint": {
+        "hash": "43f1acadc72ae2c962d26642d27691852385595814115ec832712f94b5df29fb8706e2902573641a75704f082e5ccbe4ac9f6bbc0b6b609b868d7d525f27dbe4",
+        "daa": 6350,
+        "selected": true,
+        "headerOnly": false,
+        "transactionCount": 1
+      },
+      "sample": {
+        "hash": "0d09f21698c2f3eca819b8e9c8f44bb5374b70ed7bcd7e4816fda9fa8b4ec2bf107d503aa3f21eb3afbead24789cf0a122dccb1ffc554c1711be1f16b87a5667",
+        "daa": 6349,
+        "selected": true,
+        "headerOnly": true,
+        "transactionCount": 0
+      }
+    },
+    {
+      "host": "root@169.58.232.113",
+      "peer": "304458af-afa2-4d11-ae7f-6c5525ab3d81",
+      "pruningPoint": {
+        "hash": "43f1acadc72ae2c962d26642d27691852385595814115ec832712f94b5df29fb8706e2902573641a75704f082e5ccbe4ac9f6bbc0b6b609b868d7d525f27dbe4",
+        "daa": 6350,
+        "selected": true,
+        "headerOnly": false,
+        "transactionCount": 1
+      },
+      "sample": {
+        "hash": "0d09f21698c2f3eca819b8e9c8f44bb5374b70ed7bcd7e4816fda9fa8b4ec2bf107d503aa3f21eb3afbead24789cf0a122dccb1ffc554c1711be1f16b87a5667",
+        "daa": 6349,
+        "selected": true,
+        "headerOnly": true,
+        "transactionCount": 0
+      }
+    },
+    {
+      "host": "root@95.111.236.186",
+      "peer": "c7dd6ae8-0971-47f6-985d-98654fb5fbec",
+      "pruningPoint": {
+        "hash": "43f1acadc72ae2c962d26642d27691852385595814115ec832712f94b5df29fb8706e2902573641a75704f082e5ccbe4ac9f6bbc0b6b609b868d7d525f27dbe4",
+        "daa": 6350,
+        "selected": true,
+        "headerOnly": false,
+        "transactionCount": 1
+      },
+      "sample": {
+        "hash": "0d09f21698c2f3eca819b8e9c8f44bb5374b70ed7bcd7e4816fda9fa8b4ec2bf107d503aa3f21eb3afbead24789cf0a122dccb1ffc554c1711be1f16b87a5667",
+        "daa": 6349,
+        "selected": true,
+        "headerOnly": true,
+        "transactionCount": 0
+      }
+    }
+  ],
+  "auxiliaryBodySource": {
+    "host": "169.58.232.113",
+    "rpcPort": 26314,
+    "peer": "2527fda5-1312-4682-952c-6f681097db21",
+    "sink": "0938632c5532b52df8b981acb0f6dea00bf07560dff56daf115f1de49584ab956c2222804d4aa2d53ce589456f20b1643a3eda387a804fbb52b6bfed80b25cb2",
+    "pruningPoint": "87de44a1d6084e2a8791800f55a9b3008191f5e9b291a1bcad64a26e367b74e8cd7c98fa0a499f9b99cba352a63f83b2bafc89a5d781497c17597b1571b3d56b",
+    "blockHash": "0d09f21698c2f3eca819b8e9c8f44bb5374b70ed7bcd7e4816fda9fa8b4ec2bf107d503aa3f21eb3afbead24789cf0a122dccb1ffc554c1711be1f16b87a5667",
+    "txMerkleRoot": "31f6eebb609831bc1a68bc863fb4d65d1762b7d8a4164f299afec168290e1dbba04626081150830a3a72f906d35a5c863842bc79fbe722f9147acbf058f4ba67",
+    "transactionIds": [
+      "5920ab34f9da9b51b7219fec4cf97300b95425690599cf57258f14537c34d94eb6eb431135a846f3677b9b37254c3feec14b038d4e3d401c7a551f085d8d72dd",
+      "6570bfbcb1be6d24328a8062d2d153b67a13ff0a8000ab68c07230f9f26423712e8b50cd55a7606808694ccffbebe179a5e42bb1e8a54ec6b86e35b0201dce58",
+      "7612c1270dbf69e0679a67146128a24bde32e2b8fb9894de11370a1c146b3319a5918d04e3d538954932fe6e89730e895dec69a0b6febe804e34d6684fe080ae"
+    ]
+  },
+  "stoppedDbRow": {
+    "db": "/root/.t12r-b6/misaka-testnet-12/datadir.pre-resync-1793452278317/consensus/consensus-001",
+    "tablePrefix": "02",
+    "recordBytes": 51095,
+    "sha256": "20581160b617ee5558341f403f014a8e5d7ee7877c618f84b06b286f4e8cb4ea"
+  }
+}

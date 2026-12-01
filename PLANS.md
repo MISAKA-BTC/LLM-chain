@@ -97,3 +97,7 @@ Mac Studio の [SmolLM2 1.7B 実推論](docs/evidence/palw/t12-smollm2-instruct-
 `testnet-launch-execution-plan.md` の今回の実装では、主担当が Step 1 と全体の統合を進め、Step 2・3・4 は各 1 体のエージェントが並行してコード実装まで担当する。3 担当ともビルドと試験実行は行わない。主担当は各 Step の実装が済んだ時点で `docs/devnet/palw-release-readiness.md` に変更内容と未検証項目を記録する。途中の短時間検証を求める従来の記述には、この計画に限り本節を優先する。
 
 検証用バイナリの作成と試験実行は、Step 5 までの実装がすべて揃ってからまとめて行う。ビルド前に devnet の実空き容量と必要な作業領域を確認・確保し、同じ実装版で各 Step の短時間試験、統合試験、継続負荷試験の順に行う。結果・終了コード・実測値を各 Step の記録に追記し、該当する合格条件を確認した時点で検証完了とする。
+
+### Archival IBD 用の実履歴
+
+稼働4台の pruning point は DAA 6,350。直前の DAA 6,349 は4台ともヘッダーのみだった。Seat 7 ホストの補助ノード（loopback RPC 26314、観測時 DAA 19,224）には同じブロックの3取引が残っている。同ホストの停止済み旧DBからも当該ブロックの取引行を読み出し、51,095 bytesを保存した。補助ノードの3取引IDとヘッダーのMerkle root、旧DB行のSHA256を[照合記録](docs/evidence/palw/testnet12-archival-source-6349.json)に記載した。Archival受信側でこのブロックの3取引と順序を比較する。この1件の取得だけでは genesis からの全履歴保持は未確認。
