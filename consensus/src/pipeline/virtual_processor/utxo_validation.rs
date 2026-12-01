@@ -1279,7 +1279,7 @@ impl VirtualStateProcessor {
             }
             None => Ok(None),
         };
-        use kaspa_consensus_core::palw_state_v2::moe3_order::{RefundSlots, buy_candidate, funded_buy};
+        use kaspa_consensus_core::palw_state_v2::moe3_order::{RefundSlots, buy_candidate};
         let current_market = self.palw_current_protocol_active_at(pov_daa_score);
         let mut available_refund_slots = None;
         let mut applied_relay_debits = 0;
@@ -1431,14 +1431,7 @@ impl VirtualStateProcessor {
             if current_market && validated_transactions.iter().any(|(tx, _)| buy_candidate(tx.tx, self.genesis.hash)) {
                 let state = case_source_state.ok_or_else(|| NativeCoverageV1::unsupported::<Self>("MOE3 refund admission", "selected PALW state unavailable"))?;
                 let slots = body_slots.get_or_insert_with(|| RefundSlots::at_parent(state));
-                let before = validated_transactions.len();
-                validated_transactions.retain(|(tx, _)| !funded_buy(tx, self.genesis.hash) || slots.reserve().is_ok());
-                if validated_transactions.len() != before {
-                    inner_multiset = MuHash::new();
-                    for (tx, _) in &validated_transactions {
-                        inner_multiset.combine(&MuHash::from_transaction(tx, pov_daa_score));
-                    }
-                }
+                reserve_funded_buys(&mut validated_transactions, &mut inner_multiset, pov_daa_score, self.genesis.hash, slots);
             }
 
             // TKR fee effects are evaluated on a body-local branch. The
@@ -4653,11 +4646,55 @@ pub(super) fn palw_finality_collectible_fee_v1(tx: &Transaction, collectible: u6
     if active && tx.outputs.iter().any(|o| parse_evm_deposit_lock(&o.script_public_key).is_some()) { collectible } else { 0 }
 }
 
+fn reserve_funded_buys(
+    txs: &mut SmallVec<[(ValidatedTransaction<'_>, u32); 2]>,
+    multiset: &mut MuHash,
+    score: u64,
+    genesis: kaspa_consensus_core::Hash64,
+    slots: &mut kaspa_consensus_core::palw_state_v2::moe3_order::RefundSlots,
+) {
+    let before = txs.len();
+    txs.retain(|(tx, _)| !kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy(tx, genesis) || slots.reserve().is_ok());
+    if txs.len() != before {
+        *multiset = MuHash::new();
+        for (tx, _) in txs.iter() {
+            multiset.combine(&MuHash::from_transaction(tx, score));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use itertools::Itertools;
 
     use super::*;
+
+    #[test]
+    fn unreserved_buy_does_not_spend_inputs_collect_fees_or_contribute_to_the_multiset() {
+        use kaspa_consensus_core::{
+            Hash64, mldsa87_primitives::p2pkh_mldsa87_spk, palw_state_v2::{PalwChainStateV2, moe3_order::{Order, Side, RefundSlots}},
+        };
+        use kaspa_pq_validator_core::{ValidatorKey, VALIDATOR_SEED_LEN};
+        let key = ValidatorKey::from_seed([12; VALIDATOR_SEED_LEN]);
+        let entry = UtxoEntry::new(5_000_000, p2pkh_mldsa87_spk(&key.reward_spk_payload()), 0, false);
+        let genesis = Hash64::from_u64_word(12);
+        let model = Hash64::from_u64_word(11);
+        let trade = Order { genesis, model, bond: None, deadline: 24, side: Side::Buy { gross: 2_000_000, min_atoms: 1, sink_index: 0 } };
+        let make = |i, order| key.build_moe3_order_tx(order, &[(TransactionOutpoint::new(Hash64::from_u64_word(i), 0), entry.clone())], 400_000, 1_000_000_000_000).unwrap();
+        let paid = make(1, trade);
+        let foreign = make(2, Order { genesis: model, ..trade });
+        let mut body = smallvec![
+            (ValidatedTransaction { tx: &paid, entries: vec![entry.clone()], calculated_fee: 400_000 }, 1),
+            (ValidatedTransaction { tx: &foreign, entries: vec![entry], calculated_fee: 400_000 }, 2)
+        ];
+        let mut hash = MuHash::from_transaction(&body[1].0, 13);
+        let expected = hash.clone().finalize();
+        hash.combine(&MuHash::from_transaction(&body[0].0, 13));
+        let mut unavailable = RefundSlots::at_parent(&PalwChainStateV2::genesis());
+        reserve_funded_buys(&mut body, &mut hash, 13, genesis, &mut unavailable);
+        assert_eq!(hash.finalize(), expected);
+        assert_eq!(body.iter().map(|(tx, index)| (tx.tx.id(), *index, tx.calculated_fee)).collect::<Vec<_>>(), vec![(foreign.id(), 2, 400_000)]);
+    }
 
     #[test]
     fn test_rayon_reduce_retains_order() {
