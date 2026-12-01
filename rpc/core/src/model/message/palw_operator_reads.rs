@@ -2360,7 +2360,8 @@ pub struct GetPalwModelRegistryResponse {
     pub panel_inflight_replay: String,
     pub panel_horizon_spans: u64,
     pub final_work_epochs: u64,
-    /// **Version 2** (RFC-0002 Part II §II.7.4): what blocks each class and at which stage, for every class that has something
+    /// **Version 2** (historical registry profile): reasons within the registry lifecycle. New FOW1 admission has its own
+    /// selected-profile and bond-specific verdict. Lists the registry stage for every class that has something
     /// blocking it. Appended last: a reader of version 1 stops before it. A node of version 1 serves none; derive the same
     /// reading from `classes` with [`crate::model::palw_registry_blockings`].
     #[serde(default)]

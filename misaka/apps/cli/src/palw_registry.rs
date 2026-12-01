@@ -1,4 +1,4 @@
-//! **`misaka palw registry` — ADR-0135's permissionless model registry as the node holds it.**
+//! **`misaka palw registry` — the historical ADR-0135 model registry as the node holds it.**
 //!
 //! The node answers `getPalwModelRegistry` (op 186) with each class's lifecycle row (state, the
 //! work read off its graph, the profile derived from it, the last boundary's reading), the seats
@@ -114,6 +114,9 @@ pub(crate) fn render(r: &GetPalwModelRegistryResponse) -> String {
     } else {
         &r.blocking
     };
+    if !blocking.is_empty() || !r.seating.is_empty() {
+        out.push_str("Legacy registry diagnostics. For a new claim, inspect its Panel profile and the bond-specific producer verdict.\n");
+    }
     for b in blocking {
         out.push_str(&format!(
             "    {} ▸ {}: {}{} — {}\n        next: {}\n",
