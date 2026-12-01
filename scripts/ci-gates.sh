@@ -332,8 +332,7 @@ gate_workflow_parity() {
 }
 
 # Nested PALW modules and production that follows a test item stay inside the mergeset scan.
-# The same-chain note keeps its six recovery paths. This is a fast gate, so ci.yaml's existing
-# `bash scripts/ci-gates.sh --group fast` runs it without a new one-line gate spelling.
+# Fast CI runs the paid-trial, retention, fleet-pin and reorg regressions alongside the epoch/receipt writer check.
 gate_palw_boundaries() {
     python3 "$REPO_ROOT/scripts/ci/test_check_palw_mergeset_access.py" || return $?
     (

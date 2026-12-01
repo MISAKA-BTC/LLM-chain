@@ -30,3 +30,16 @@
 |[arming証跡生成](../release/gen_t12_17000_records.py)・[旧ドリルの固定入力](profiles/tfo3)|履歴上の有効化記録と既存fixtureを当時の規則で再現する。旧heightやnumeric gateを現行公開合格に引き継がない。|
 
 今回の実行範囲はローカルのPython回帰、CIのPALW境界・workflow parity・toolchain pin、変更シェルの構文検査。旧有償シェルのフル再走、Rustビルド、GitHub Actions上の全OS、実testnetの経済経路はこの検査の対象外。
+
+## 全追跡ファイルから非Rust試験・設定を探す
+
+[非Rustファイル索引](../../docs/maintenance/index_nonrust_files.py)はGitのindexを読み、各ファイルのパス、探索用の分類、今回実査した判定範囲をTSVで出力する。Rustは[Rust試験宣言索引](../../docs/maintenance/index_test_conditions.py)、Markdownは[Markdown対応表](../../docs/maintenance/markdown-inventory.md)に委ねる。それ以外はファイル名、拡張子、ディレクトリで除外しない。CIの設定、シェル、実行可能ファイル、バイナリfixture、同梱データ、evidence内の版別コピーも各1行で取得できる。
+
+```sh
+python3 docs/maintenance/index_nonrust_files.py > /tmp/palw-nonrust-files.tsv
+python3 docs/maintenance/index_nonrust_files.py --summary
+```
+
+基準 `a36c4b13c` に索引スクリプト自身を加えた追跡状態で、5,287ファイルのパス一致と重複のないことをGit一覧で照合した。内訳はテスト・fixture・vector区画1,997、evidence区画1,185、その他追跡1,170、設定・データ候補588、ツール・入力244、同梱依存76、CI 27。探索用の分類にはディレクトリ名を用いるので、区画の件数をテストケース数や採択数として使わない。
+
+`review_scope` の付いた30件は本表の調査で個別に確認したファイル。fast-ciはCIの検査内容、private-paid-profilesは隔離試験の受付とprofile、award-and-retentionは支払と保持、four-peer-pin-and-isolated-recoveryは4者の状態比較と隔離での復旧、historical-fixtureは旧契約や旧判定の適用範囲を示す。いずれもその範囲に限った実査で、各ファイル全体や全featureの監査とは別に扱う。残る5,257件の `index-only` は追跡を確認した項目で、現行仕様への採否や試験の成否は未確認。個別の実行結果は上表および候補の試験ログで確認する。
