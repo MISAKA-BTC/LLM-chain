@@ -130,3 +130,14 @@ reinterpret legacy terminology as permission to violate this decision.
 ## testnet-12 PALW 実証
 
 本作業には[複数担当の開発・検証規約](AGENTS_PALW_ADDENDUM.md)を適用する。設計の正本は現行 RFC・ADR 各20本とする。
+
+## 配布用releaseの集約とビルド管理
+
+- 担当者は個別worktreeで実装、不要経路の削除、対象crateの `cargo check`・テスト、必要な隔離実行を進める。主担当は差分を統合し、現行ADR・RFCの正常経路との接続、未採択の仕様、参加者・資源の不足を区別して記録する。統合・対象試験後にソースを固定し、配布用releaseは原則1回作る。最終試験で修正が必要なら、影響範囲を再検証して作り直す。
+- 本体をコンパイルする前に、実際のビルド環境で `utils/build.rs` が生成する40桁のcommitを期待値と照合し、空欄・不一致で停止する。取得処理はGitが解決したHEADを使用し、通常ブランチ、detached HEAD、linked worktree、packed refsを小さなGit fixtureで試験する。HEAD・ref・packed refs・関連環境変数の変更で再取得されることも確認する。
+- ソースcommit、作業ツリーの差分、Cargo.lock、toolchain、target、features、profile、flagsを確定し、ビルド中のcheckoutを固定する。ログ・監視出力はcheckout外に保存する。完成した実行ファイルの埋め込みfull commitとSHA256を照合し、package version・短縮hash・文書や検査スクリプトのcommitと区別して記録する。
+- 主担当が重いLinuxビルド・テストを一元管理する。同じtarget-dirへの重いCargo処理は直列化し、同じ環境・キャッシュ・テスト実行ファイルを再利用する。文書やPythonドリルのみの変更には既存バイナリを使う。テストfilterで短くなるのは対象テストの実行であり、テストバイナリ自体のコンパイルとは区別する。
+- package、binary、必要なtarget・featuresを明示する。ノード用の基本形は `cargo build --locked --release -p kaspad --bin kaspad --timings` とし、対象環境で必要なEVM等の指定を維持する。CLIは更新が必要な成果物だけを追加する。予定したビルドでtimings・CPU・メモリ・I/O・ロック待ち・再コンパイル対象を記録し、実測から改善を選ぶ。
+- キャッシュ削除やcompiler・linker・flags・profileの変更は理由を記録する。`RUSTC_WRAPPER` や `sccache` の導入前にSource profileの受理条件を検証する。source digest、署名・commitment検証、EVM、overflow-checksを維持する。
+- 廃止経路は生成・受付の入口、実行本体、worker、設定、module宣言、専用依存まで調べて除去する。現行の共通部品、既存債務、undo/redo、履歴再生・IBDは維持する。製品ライブラリ内のテスト支援コードは呼び出し元を確認して分離する。
+- 進行中の候補ビルドは進捗・用途を確認して隔離試験に再利用する。最終成果物で実台帳・restart・reorg・IBDを確認し、OS・CPU・ABIが互換のノードに同じSHA256のバイナリを配布する。実testnetでのClaim・報酬決済・POSITION売買は配備後に確認する。個別のcommit、digest、DAA、ホスト、試験結果はGOALS.md・PLANS.mdに記録する。
