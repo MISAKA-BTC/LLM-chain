@@ -150,5 +150,5 @@ for ((i=1; i<NODES; i++)); do
 done
 skipped="$(grep -h "is not the derived" "$WORK_DIR"/node-*.log 2>/dev/null | wc -l | tr -d ' ')"
 [ "$skipped" = 0 ] || die "$skipped merged-work skip(s) name a pwu that is 'not the derived' — ADR-0149 §6 regressed"
-log "PASS — the partitions forked, one side's selected chain was replaced ($removed_a / $removed_b chain blocks), all $NODES nodes"
+log "PASS [isolated legacy receipt reorg] — the partitions forked, one side's selected chain was replaced ($removed_a / $removed_b chain blocks), all $NODES nodes"
 log "       converged on one sink and agree on the registry rows and the chat's claim $ref_claim; no merged attempt was skipped"

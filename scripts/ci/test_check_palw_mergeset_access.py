@@ -49,6 +49,8 @@ def main() -> int:
             "consensus/core/src/palw_after_test.rs",
             "#[cfg(test)]\nfn fixture() {\n    let _ = header.mergeset_reds;\n}\nfn production() {}\n",
         )
+        write(root, "kaspad/src/palw_external_fixture.rs",
+              "//! Out-of-line fixture.\n#![cfg(test)]\nfn observe() { let _ = h.mergeset_reds; }\n")
         clean = run(root)
         if clean.returncode != 0:
             raise SystemExit(clean.stderr)

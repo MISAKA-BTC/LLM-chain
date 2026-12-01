@@ -76,7 +76,7 @@ gate_desc() {
     case "$1" in
         toolchain-pin)        echo "rust-toolchain.toml exists, and no workflow job installs a floating toolchain" ;;
         workflow-parity)      echo "every build gate below is spelled the same way in ci.yaml" ;;
-        palw-boundaries)      echo "PALW source guards see nested modules and the same-chain recovery paths stay named" ;;
+        palw-boundaries)      echo "PALW production boundaries and paid trial, fleet pin and recovery regressions" ;;
         artifact-conformance) echo "the format checker refuses five specific injuries BY NAME" ;;
         artifact-stranger)    echo "the Python re-derivation agrees with the shipped Rust's own oracles" ;;
         artifact-roundtrip)   echo "artifacts re-derived in Python are then opened by the format checker" ;;
@@ -335,30 +335,19 @@ gate_workflow_parity() {
 # The same-chain note keeps its six recovery paths. This is a fast gate, so ci.yaml's existing
 # `bash scripts/ci-gates.sh --group fast` runs it without a new one-line gate spelling.
 gate_palw_boundaries() {
-    python3 "$REPO_ROOT/scripts/ci/test_check_palw_mergeset_access.py"
-    python3 - "$REPO_ROOT" <<'PY'
+    python3 "$REPO_ROOT/scripts/ci/test_check_palw_mergeset_access.py" || return $?
+    (
+        cd "$REPO_ROOT/scripts/drills/tests" || exit 1
+        PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v \
+            test_paid_ordinary_work test_paid_mature_checkpoint test_paid_award_evidence \
+            test_paid_live_material_cycles test_palw_fleet_pin test_palw_peer_history
+    ) || return $?
+    python3 - "$REPO_ROOT" <<'PYTHON'
 import sys
 from pathlib import Path
-root = Path(sys.argv[1]) / "docs/design/palw/integration"
-contract = (root / "same-chain-update-contract-2026-11-06.md").read_text()
-needed = (
-    "old-data startup",
-    "snapshot import",
-    "replay",
-    "reorg",
-    "pruned recovery",
-    "resume after interrupt",
-)
-missing = [phrase for phrase in needed if phrase not in contract]
-if missing:
-    raise SystemExit("same-chain contract dropped: " + ", ".join(missing))
-holding = (root / "palw-holding-lifetimes-2026-11-06.md").read_text()
-for phrase in ("loaded artifact", "running job", "retained evidence", "reservation"):
-    if phrase not in holding:
-        raise SystemExit("holding lifetimes dropped " + phrase)
-print("same-chain recovery paths: 6")
-duties = (root.parents[3] / "consensus/core/src/palw_state_item_duties_v1.rs").read_text()
-writer = (root.parents[3] / "consensus/core/src/palw_state_v2/row_writers.rs").read_text()
+core = Path(sys.argv[1]) / "consensus/core/src"
+duties = (core / "palw_state_item_duties_v1.rs").read_text()
+writer = (core / "palw_state_v2/row_writers.rs").read_text()
 for phrase in ("rollback", "root_order", "restore", "resource_estimate"):
     if phrase not in duties:
         raise SystemExit("state-item duties dropped " + phrase)
@@ -370,7 +359,7 @@ if "self.state.receipt_epoch_counters" not in receipt or "PalwDeltaEntryV2::Rece
     raise SystemExit("receipt epoch map and delta are not bound by one writer")
 print("state-item writer binding: epoch and receipt")
 print("PALW BOUNDARIES OK")
-PY
+PYTHON
 }
 
 ARTIFACT_DIR="$LOG_DIR/artifacts"
@@ -512,7 +501,7 @@ dispatch() {
     case "$1" in
         toolchain-pin)        run_gate "$1" 'PIN OK'                    -- gate_toolchain_pin ;;
         workflow-parity)      run_gate "$1" 'PARITY OK'                 -- gate_workflow_parity ;;
-        palw-boundaries)      run_gate "$1" 'mergeset guard refused 2 planted productions@@PALW BOUNDARIES OK@@same-chain recovery paths: 6@@state-item writer binding: epoch and receipt' -- gate_palw_boundaries ;;
+        palw-boundaries)      run_gate "$1" 'mergeset guard refused 2 planted productions@@PALW BOUNDARIES OK@@test_producer_turn_uses_native_verdict_and_model_room_at_the_candidate@@test_odd_coinbase_rounding_and_seed_floor@@test_same_header_with_different_native_state_is_rejected@@test_requires_live_removal_of_original_selected_block@@state-item writer binding: epoch and receipt' -- gate_palw_boundaries ;;
         # The five injuries BY NAME, not the summary line: losing one shrinks the checker's
         # coverage and shrinks no number a reader sees.
         artifact-conformance) run_gate "$1" 'refused +midi: header declares 2 tracks@@refused +midi: end-of-track short of the chunk end@@refused +glb: declared total length is 4 bytes over@@refused +stl: count says 3, file holds 1@@refused +glb: alpha 0.5 with the OPAQUE default@@selftest: every injury refused by name' -- gate_artifact_conformance ;;

@@ -271,7 +271,7 @@ while ! step_expired; do
   sleep 15
 done
 [ "$a" = "$b" ] || gave_up "the fresh node to hold node-1's rows ($a vs $b)"
-log "PASS — the nodes restarted from their datadirs, the class produced, its claim reached Final through the registry's panels, the lifecycle left probation, and a fresh node synced to the same rows"
+log "PASS [isolated legacy registry Final] — the nodes restarted from their datadirs, the class produced, its claim reached Final through the registry's panels, the lifecycle left probation, and a fresh node synced to the same rows"
 log "the nodes are left running for the operator (kill them with: pkill -f '$WORK_DIR/node-')"
 trap - EXIT
 exit 0

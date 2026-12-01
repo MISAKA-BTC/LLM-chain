@@ -43,6 +43,12 @@ def semantic_paths(root: Path) -> set[Path]:
 def production_lines(source: str) -> list[tuple[int, str]]:
     """Drop `#[cfg(test)]` items. Keep every production line that follows them."""
     lines = source.splitlines()
+    for line in lines:
+        prefix = line.strip()
+        if prefix == "#![cfg(test)]":
+            return []
+        if prefix and not prefix.startswith(("//", "#![")):
+            break
     index = 0
     kept: list[tuple[int, str]] = []
     while index < len(lines):

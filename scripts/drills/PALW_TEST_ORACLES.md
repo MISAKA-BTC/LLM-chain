@@ -18,3 +18,15 @@
 * [有償証跡の統合](collect_paid_launch_evidence.py)の旧v9用Gate C lot・旧市場seed再生は、過去の台帳に含まれる実債務の検査。fast用検査は現行G14・MOE3を使う。隔離3台の署名・実行・決済証跡から公開4ノードの経済実証を完了扱いしない。
 * [G14旧ドリル](g14_tnode_slice.py)のT18、[旧モデル審査シミュレータ](../sim/misaka-palw-rfc0017-eligibility-sim.py)、[旧登録テスト](../../tests/hf-onboarding/summarize.py)のL0–L4は、各歴史的fixture・設定での検査。公開G14の正常経路、モデル審査制度、BFT認可、旧receipt抽選の採用根拠から除外する。
 * [旧receipt支払観測試験](tests/test_protected_receipt_payout.py)は既発行権利と決済を保全する。正規FOW1 Ticketの新規当選には対応するFinal、Ticket、block、消費の実記録を要する。
+
+## CI・シェルとfixtureの接続
+
+|入口|判定の対象|
+|---|---|
+|[GitHub CI](../../.github/workflows/ci.yaml)のno-compiler job → [fast / palw-boundaries](../ci-gates.sh)|productionのDAG参照とepoch/receiptの履歴writerを検査。通常ターンのnative拒否・配分、短窓genesisと既存checkpoint、報酬丸めと権利の対応、GC中の資料、4者のpin、実分岐からの復旧について、drillsのPython回帰を実行する。公開ノードの実運転とは別に記録する。|
+|[mergeset検査](../ci/check-palw-mergeset-access.py)・[自己試験](../ci/test_check_palw_mergeset_access.py)|明示的なcrate/module内側のtest属性を読む。外付けの旧receipt試験がDAGの生データを読む場合とproductionからの読み取りを区別。ファイル名で除外しない。|
+|[旧Studio](misaka-studio-economy-e2e.sh)・[旧Studio分岐](misaka-studio-economy-reorg.sh)・[旧マーケット](misaka-palw-model-market-devnet-e2e.sh)|隔離devnetの旧受付・独立receipt支払い、旧市場と履歴分岐の試験。PASSに対象を表示する。現在の経済経路では同じFinalのTicket、MOE3の報酬と実購入・実売却の記録を照合する。|
+|[registry](misaka-palw-model-registry-devnet-drill.sh)・[Final](misaka-palw-model-registry-devnet-finals.sh)・[障害復帰](misaka-palw-model-registry-devnet-faults.sh)|旧genesisの席数とprobationを再現する隔離試験。旧ルールへの到達を保持する。現行のMAD2認可やG14一席の公開受付は、規範表に記載した別の入口で検査する。|
+|[arming証跡生成](../release/gen_t12_17000_records.py)・[旧ドリルの固定入力](profiles/tfo3)|履歴上の有効化記録と既存fixtureを当時の規則で再現する。旧heightやnumeric gateを現行公開合格に引き継がない。|
+
+今回の実行範囲はローカルのPython回帰、CIのPALW境界・workflow parity・toolchain pin、変更シェルの構文検査。旧有償シェルのフル再走、Rustビルド、GitHub Actions上の全OS、実testnetの経済経路はこの検査の対象外。

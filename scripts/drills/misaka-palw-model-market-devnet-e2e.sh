@@ -428,4 +428,4 @@ fi
 log "==== verdict ===="
 fail=0
 for l in "${verdict[@]}"; do log "$l"; case "$l" in FAIL*) fail=1;; esac; done
-[ "$fail" -eq 0 ] && log "PASS: the model market drill held on both lanes and across the partition" || die "the drill failed — see $WORK_DIR (node logs, out/)"
+[ "$fail" -eq 0 ] && log "PASS [isolated legacy market]: the model market drill held on both lanes and across the partition" || die "the drill failed — see $WORK_DIR (node logs, out/)"

@@ -501,6 +501,6 @@ regression this step is here to separate from crossing it."
   log "5b/6 the bundle at $ECONOMY_AT is crossed; tip $eco_daa then $moved, and all $NODES nodes are past it"
 fi
 
-log "6/6 PASS — the registry armed at $REGISTRY_AT$([ -n "$ECONOMY_AT" ] && echo ", the ADR-0145 economic bundle crossed at $ECONOMY_AT with the chain still producing" || echo ""), the rows opened at the boundary, the grace passed with the base class ACTIVE and the chain producing, and a restarted node holds the same rows$([ -n "$CLASS_ID" ] && echo "; the second class was registered and proved" || echo " (no second class: the proof path was not exercised)")"
+log "6/6 PASS [isolated legacy model registry] — the registry armed at $REGISTRY_AT$([ -n "$ECONOMY_AT" ] && echo ", the ADR-0145 economic bundle crossed at $ECONOMY_AT with the chain still producing" || echo ""), the rows opened at the boundary, the grace passed with the base class ACTIVE and the chain producing, and a restarted node holds the same rows$([ -n "$CLASS_ID" ] && echo "; the second class was registered and proved" || echo " (no second class: the proof path was not exercised)")"
 log "evidence: $WORK_DIR/node-*.log, $WORK_DIR/out/"
 exit 0

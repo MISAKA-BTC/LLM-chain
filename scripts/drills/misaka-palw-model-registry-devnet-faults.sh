@@ -299,5 +299,5 @@ else
   log "    (skipped: needs MINER_BIN and HEARTBEAT_NODE)"
 fi
 
-log "5/5 PASS — an operator outage held the class alone with the chain producing, a seat without its artifact proved nothing, the returning seats brought the class back through probation, and the DAA clock survived the hash lane going down"
+log "5/5 PASS [isolated legacy registry lifecycle] — an operator outage held the class alone with the chain producing, a seat without its artifact proved nothing, the returning seats brought the class back through probation, and the DAA clock survived the hash lane going down"
 exit 0

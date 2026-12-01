@@ -473,6 +473,6 @@ wait_for "[ -n \"\$(rows 1)\" ] && [ \"\$(rows 1)\" = \"\$(rows $IBD_NODE)\" ]" 
 log "9/9 OK — the late node synced to DAA $(daa_of "$IBD_NODE"), holds the same registry rows, and the chat's claim as final"
 
 for i in 1 "$IBD_NODE"; do cli "$i" palw registry --output json > "$WORK_DIR/out/registry-node-$i.json" 2>/dev/null || true; done
-log "PASS — a chat typed into MISAKA Studio became a Final free-prompt claim and a receipt block, on a chain with the"
+log "PASS [isolated legacy free-prompt and receipt] — a chat typed into MISAKA Studio became a Final free-prompt claim and a receipt block, on a chain with the"
 log "       ADR-0145 bundle, the registry and the work target armed at $ECONOMY_AT; the class was admitted by a network-"
 log "       drawn jury; and a node syncing from genesis agrees. Evidence: $WORK_DIR"
