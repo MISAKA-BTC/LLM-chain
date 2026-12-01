@@ -13781,6 +13781,7 @@ pub fn palw_model_payout_room_v1(state: &PalwChainStateV2) -> usize {
 /// while room remains — in transaction order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PalwModelCarrierBudgetV1 {
+    buy_refunds: Option<moe3_order::RefundSlots>,
     room: usize,
     used: usize,
 }
@@ -13788,17 +13789,26 @@ pub struct PalwModelCarrierBudgetV1 {
 impl PalwModelCarrierBudgetV1 {
     /// The room the next block leaves at `state` ([`palw_model_payout_room_v1`]), none spent yet.
     pub fn at_tip(state: &PalwChainStateV2) -> Self {
-        Self { room: palw_model_payout_room_v1(state), used: 0 }
+        Self { room: palw_model_payout_room_v1(state), used: 0, buy_refunds: None }
+    }
+
+    pub fn for_parent(state: &PalwChainStateV2, current: bool) -> Self {
+        let mut budget = Self::at_tip(state);
+        budget.buy_refunds = current.then(|| moe3_order::RefundSlots::at_parent(state));
+        budget
     }
 
     /// A budget of `room` rows — for a caller that computed the room itself (tests).
     pub fn with_room(room: usize) -> Self {
-        Self { room, used: 0 }
+        Self { room, used: 0, buy_refunds: None }
     }
 
     /// Take `tx`'s rows from the budget, or refuse it with the fold's own error when they do not
     /// fit. Every transaction that is not a market carrier is `Ok` and takes nothing.
     pub fn admit(&mut self, tx: &crate::tx::Transaction) -> Result<(), PalwStateV2Error> {
+        if let Some(slots) = &mut self.buy_refunds && moe3_order::is_funded_buy(tx) {
+            return slots.reserve();
+        }
         let Some(rows) = palw_model_carrier_payout_rows_v1(tx) else { return Ok(()) };
         if self.used.saturating_add(rows) > self.room {
             let held = PALW_V2_MAX_PENDING_PAYOUTS.saturating_sub(self.room).saturating_add(self.used);
@@ -16842,6 +16852,7 @@ fn apply_palw_transition_v7_inner(
     if extras.private_common_admission {
         if extras.current_protocol_cut.is_some_and(|cut| ctx.daa_score >= cut) {
             moe3_migration::advance(&mut builder, ctx)?;
+            moe3_order::drain_refunds(&mut builder)?;
         }
         for order in &extras.private_moe3_orders { moe3_order::fold(&mut builder, ctx, *order)?; }
         moe3_award::retry_market(&mut builder, ctx)?;

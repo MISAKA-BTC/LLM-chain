@@ -1279,6 +1279,9 @@ impl VirtualStateProcessor {
             }
             None => Ok(None),
         };
+        use kaspa_consensus_core::palw_state_v2::moe3_order::{RefundSlots, is_funded_buy};
+        let current_market = self.palw_current_protocol_active_at(pov_daa_score);
+        let mut available_refund_slots = None;
         let mut applied_relay_debits = 0;
         let selected_parent_transactions = self.block_transactions_store.get(ctx.selected_parent()).unwrap();
         let validated_coinbase = ValidatedTransaction::new_coinbase(&selected_parent_transactions[0]);
@@ -1421,6 +1424,22 @@ impl VirtualStateProcessor {
                 });
             let (mut validated_transactions, mut inner_multiset) =
                 self.validate_transactions_with_muhash_in_parallel(txs, &composed_view, pov_daa_score, validation_flags, bond_filter);
+
+            // Reserve before accepting a deposit. A skipped buy contributes no fee, input spend,
+            // output or MuHash. Transactions in one body are already validated as independent.
+            let mut body_slots = available_refund_slots;
+            if current_market && validated_transactions.iter().any(|(tx, _)| is_funded_buy(tx.tx)) {
+                let state = case_source_state.ok_or_else(|| NativeCoverageV1::unsupported::<Self>("MOE3 refund admission", "selected PALW state unavailable"))?;
+                let slots = body_slots.get_or_insert_with(|| RefundSlots::at_parent(state));
+                let before = validated_transactions.len();
+                validated_transactions.retain(|(tx, _)| !is_funded_buy(tx.tx) || slots.reserve().is_ok());
+                if validated_transactions.len() != before {
+                    inner_multiset = MuHash::new();
+                    for (tx, _) in &validated_transactions {
+                        inner_multiset.combine(&MuHash::from_transaction(tx, pov_daa_score));
+                    }
+                }
+            }
 
             // TKR fee effects are evaluated on a body-local branch. The
             // ordinary fold still owns Part acceptance and every other lane.
@@ -1565,6 +1584,7 @@ impl VirtualStateProcessor {
                 }
             }
 
+            if body_admitted { available_refund_slots = body_slots; }
             let tokenizer_body = if body_admitted {
                 tokenizer_trial.map(|trial| trial.commit())
             } else {

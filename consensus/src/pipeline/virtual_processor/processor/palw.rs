@@ -137,7 +137,7 @@ impl VirtualStateProcessor {
         // full — the fold would refuse it and have no row to pay it back from, and its MSK would stay
         // in the sink. A fresh budget: this one carrier against the room the next block leaves. The
         // template carries one budget across its carriers as well (`palw_template_market_budget`).
-        kaspa_consensus_core::palw_state_v2::PalwModelCarrierBudgetV1::at_tip(state).admit(tx).err().map(|full| {
+        kaspa_consensus_core::palw_state_v2::PalwModelCarrierBudgetV1::for_parent(state, self.palw_current_protocol_active_at(virtual_daa_score)).admit(tx).err().map(|full| {
             format!("{full}: its move or its refund would overflow the payout queue (P-B1: refunds count against the cap)")
         })
     }
@@ -535,7 +535,7 @@ impl VirtualStateProcessor {
         }
         let state_params = self.palw_state_params_v2.as_ref()?;
         let (_, state) = self.palw_v2_reader_state(state_params).ok().flatten()?;
-        Some(kaspa_consensus_core::palw_state_v2::PalwModelCarrierBudgetV1::at_tip(&state))
+        Some(kaspa_consensus_core::palw_state_v2::PalwModelCarrierBudgetV1::for_parent(&state, self.palw_current_protocol_active_at(virtual_daa_score)))
     }
 
     /// ADR-0109 Decision 3: the PALW bond gate at the virtual tip — the bonds the registry holds

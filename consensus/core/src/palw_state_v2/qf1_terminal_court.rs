@@ -220,6 +220,10 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key == super::moe3_order::DEFERRED_COUNT { return u32::scan_native_wire_v1(frame); }
+    if key.strip_prefix(super::moe3_order::DEFERRED).is_some_and(|s| s.len() == 72) {
+        return PalwPayoutV2::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(super::moe3_migration::HISTORICAL).is_some_and(|id| id.len() == 64) {
         return crate::palw_model_market_v1::PalwModelMarketV1::scan_native_wire_v1(frame);
     }
