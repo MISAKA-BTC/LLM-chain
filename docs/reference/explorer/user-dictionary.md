@@ -39,7 +39,7 @@ Calling it "User AI Request" would name the answer after the question. It is **"
 `tooltip` is the one-sentence hover. `technical` is what the Technical view and every
 copy-to-clipboard still print.
 
-For current claim admission, use the selected G14 policy, the designated nonproducer replay seat and the public Court under [RFC-0008](../../rfc/INDEX.md). For current block awards use the FOW1 Ticket and its recorded consumption. The legacy labels below describe records from their original profiles.
+For current claim admission, use the selected G14 policy, the designated nonproducer replay seat and the public Court under [RFC-0008](../../rfc/0008-g14-panel-and-verification.md). For current block awards use the FOW1 Ticket and its recorded consumption. The legacy labels below describe records from their original profiles.
 
 ### Lanes and block kinds
 

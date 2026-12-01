@@ -23,6 +23,10 @@
 | 索引・状態・文書管理 | 16 |
 | 設計補助・旧提案 | 301 |
 
+## 棚卸しで追加した文書
+
+基準commitの703件と下記の開発入口10件に加え、この索引、[Rust試験の契約](../devnet/palw-rust-test-contracts.md)、[有償ドリル・CIの合格条件](../../scripts/drills/PALW_TEST_ORACLES.md)が今回の追加分。計716件。過去の試験報告は取得時のprofile、commit、台帳を保持する。
+
 ## 開発入口と規約（上表の集計外）
 
 - [AGENTS.md](../../AGENTS.md)

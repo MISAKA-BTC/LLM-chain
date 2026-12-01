@@ -1,5 +1,12 @@
 # 実装計画と進捗
 
+## 現行仕様に合わせた試験条件の棚卸し（2026-12-02）
+
+- [Markdownの適用範囲](docs/maintenance/markdown-inventory.md)、[20組の設計要件](docs/devnet/palw-testnet-spec-audit.md)、[Rust試験の受付契約](docs/devnet/palw-rust-test-contracts.md)、[有償ドリル・CIの期待値](scripts/drills/PALW_TEST_ORACLES.md)を全担当の検査入口とする。静的分類と実行結果を別々に記録する。
+- 新規の有償ドリルはproducerのネイティブ判定とモデル別配分を確認する。epochのproduced/budgetやregistryの席数からClaimの可否を推定する旧ゲートを削除した。ExplorerとSDKにはprofile別の診断を使用する。既存契約の責任・支払、旧wireと履歴の再生試験は保持する。
+- G14では実際のOriginalの署名者と、別に採掘bondがある場合のproducerを選出候補から除けることを検証する。既存の固定行には登録ownerの公開鍵がなく、pruned nodeは旧bodyの取得を保証できない。既存cutから新しいrowを書いて過去のcommitmentを変える案は採用せず、将来の切替と旧履歴の再現性を実証するまで配備を保留する。
+- 文書・診断の修正を理由に配布バイナリを作り直さない。必要な対象試験を終え、実装と仕様の未解決事項を閉じたcommitを最終候補とする。
+
 ## testnet-12 PALW 実証
 
 基準 main は `f010b24a0276b3219ec3324cc80a8c001664cc84`。Hotfix のタグ対象からの差分は AGENTS.md、GOALS.md、PLANS.md のみ。ノードの配備記録は次節を参照。作業は仕様・BFT・旧経路の照合から開始し、Claim・市場・運用の担当を順次加える。主担当が統合、試験、配備、実取引を管理する。
