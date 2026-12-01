@@ -163,12 +163,14 @@ journalctl -u <unit> --since -10min -o cat | grep -E 'Consensus params fingerpri
 5. `KERNEL_REGISTER_CLASS_FILE=` に戻し → stage → b1 restart(flag を外す)。
 (`upgrade` は同じ REV で動いている node を再起動しないので、1 node の flag 変更は stage + その unit の restart で行う。)
 
-### 7.2 最初の Panel=1 job → Final → Gate C → 支払い
+### 7.2 DAA 17,400版のposter-funded kernel jobと支払い
+
+この手順は当時のkernel契約専用。現行PALWの実ブロックと報酬は新規G14・公開CourtによるFinalから正規Ticket当選、他ノード受理、一回消費、決済を追う。[現行参加条件](../../docs/getting-started/mining.md)
 1. poster(既定 b1): `NODE_EXTRA_ARGS_B1="--palw-kernel-model=/root/palw-class/wide128-v1-7.palwkm --palw-kernel-post-job=<tok,tok,..>:<max_new_tokens>"`
    で stage → restart(fee は b1 の `--palw-fee-outpoint`、escrow は poster 払い、claim 担保 1,080 MSK)。
 2. producer: `--palw-kernel-producer`(kernel model を持つ node。必要なら同じく `NODE_EXTRA_ARGS_B<id>`)。
 3. 観察: `getPalwKernelRows` / `getPalwKernelClaim {claimId}`(seal → reveal → Panel=1 verdict)、`getPalwKernelFinals`
-   (`standing = Standing`)、`CHECK_G14=1 ./check-fleet.sh`。Gate C(`SecurityCertified`)の後に escrow から 1 回だけ支払い。
+   (`standing = Standing`)、`CHECK_G14=1 ./check-fleet.sh`。この旧契約ではGate C(`SecurityCertified`)の後に escrow から 1 回だけ支払い。
    受取の UTXO を wallet CLI で spend して終わり。kernel claim は B = F = 0(合意重みなし)。
 4. 終わったら `NODE_EXTRA_ARGS_B*` を空に戻し stage + restart。
 5. 止める条件: `ConvictedAfterFinal` / `DaForfeitedAfterFinal` が正直な job で出る、node の panic、fp の不一致。

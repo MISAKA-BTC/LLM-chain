@@ -4,7 +4,11 @@
 公開 t12（`wss://misakascan.com/kaspa`）に対して手で走らせ、動くことだけを確かめた（02:10 JST、tip DAA 70:
 bound 139 件すべて anchor 一致、chain は 2 page で sink まで、exit 0）。
 
-## 何をするか
+## 対象の抽選と観測結果の読み方
+
+このスクリプトは旧anchor方式のproducerとPanel席の相関を測る。現行の正規割当は元claimと凍結集合、用途別TB1の公開、G14選出1席のassignmentを選択枝で照合する。旧registryのready件数・アンカーの一致・統計の終了コードでは、正規割当・完全再実行・Courtの受付余力は判定できない。[TB1](../../docs/rfc/0006-tb1-randomness-and-release.md) · [G14](../../docs/rfc/0008-g14-panel-and-verification.md)
+
+## 旧anchorの観測方法
 
 公開 t12 を JSON wRPC で **読むだけ**の monitor。送るのは read call だけで、node の状態は何も変えない
 （`getBlockDagInfo`、`getPalwNodeStatus`、`getPalwModelRegistry`、`getPalwPanelSeats`、`getPalwClaims`、

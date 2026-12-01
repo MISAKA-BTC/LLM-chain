@@ -1,5 +1,7 @@
 # testnet-12 再 genesis（R-core+）— 4 ホスト配備計画
 
+2026年9月の再genesis計画。以下のDNS-finality validator数・稼働手順は当時の記録で、現行モデルBFTのroster・採用・DAG確定条件には使用しない。[モデルBFT](../../docs/rfc/0007-bft-model-admission.md) · [DAG・決済](../../docs/rfc/0015-dag-blocks-and-settlement.md)
+
 作成: 2026-09-23（5a559459 時点）。**2026-09-25 に R-core+（ADR-0152 v3.1）向けに更新**: 基準は統合線 `rcore/int-3`
 @ `a0af3c92`、この kit は branch `rcore/release-prep`。**この kit はまだ何も実行していない。リモートには一切触れていない**
 （この更新で実行したのは Mac 上の `bash -n`・launch script の生成と `--check`・`probe-identity-local.sh` だけ）。

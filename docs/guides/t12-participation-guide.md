@@ -18,7 +18,7 @@ DAA 16,600 で、次の一覧(`PALW_T12_G14_17000_FENCES_V1`)が一緒に武装�
 | 区分 | fence | 参加者への影響 |
 |---|---|---|
 | Panel=1 kernel slice | `palw_kernel_route_panel_one_v1`、`palw_probabilistic_constraints_v1`、`palw_provider_court_v1`、`palw_bond_budget_v1`、`palw_claim_hard_deadline_v1`、`palw_settlement_once_v1` | kernel route の claim を Panel 1 席で受理する。claim 担保は 1,080 MSK |
-| Gate C | `palw_independently_work_certified_v1` | 未認証の claim は fork choice・決済を進めない(全モデル共通) |
+| この版の旧Gate C | `palw_independently_work_certified_v1` | この旧契約のcreditは元profileの認証条件を満たしてから適用する |
 | 6 family | `palw_legacy_public_filer_v1`、`palw_legacy_held_da_v2`、`palw_staged_public_court_v1`、`palw_staged_tir_route_v1`、`palw_tir_public_conviction_v1`、`palw_court_outsider_lane_v1`、`palw_court_clock_v2`、`palw_court_capacity_v1` ほか | Legacy・FP 制約/prefix/tokenizer/selection などの公開告発経路が開く |
 | PanelDa | `palw_panel_da_disclosure_v1` | 非公開プロンプトの claim は、期限までの開示が必須 |
 | 全体 | `palw_g14_route_required_v1` | 経路が武装していない family は新規報酬なし |
@@ -82,7 +82,7 @@ palw-remote-miner --network testnet-12 --rpc nodeA:17210,nodeB:17210,nodeC:17210
 
 ## 3. job の投稿者
 
-### 3.1 kernel route(Panel=1)
+### 3.1 当時のposter-funded kernel route（Panel=1）
 
 - 現状は node の flag で投稿する: `kaspad … --palw-kernel-model <artifact> --palw-kernel-post-job <tok,tok,..>:<max_new_tokens> --palw-fee-outpoint <outpoint>`。
 - kernel claim は B = F = 0(合意重みなし)。支払いは job escrow から、Gate C の認証後に一度だけ。
@@ -116,8 +116,7 @@ misaka palw claim <claim>            # 旧い読み取り(op 225 が無い node 
 | kernel class の登録(kernel route) | `kaspad --palw-kernel-register-class <.register-class.bin>`(`--palw-kernel-register-class-dry-run` で確認) |
 | 登録済みの一覧・係数 | `misaka model list` / `misaka palw model-show` |
 
-- genesis と年次フォークで指定されたモデルは係数 1.0。後から登録したモデルは、登録した時点から 0.3 に固定される。モデル単位の審査はない。
-- claim 単位の検証(court、Gate C)は全モデルで行われる。
+この表の登録・kernelコマンドは旧版用。新規採用にはBaseCompatibleとモデルBFTの決定が必要で、genesisを含む全モデルの係数は1.0。既受理の旧claimは元契約の署名・期限に従い、新規G14は選出1席の完全再実行と公開Courtで確認する。[モデル採用](../rfc/0007-bft-model-admission.md) · [合意credit](../rfc/0011-gate-c-and-consensus-credit.md)
 
 ## 5. 外部の告発者
 

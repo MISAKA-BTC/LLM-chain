@@ -164,7 +164,9 @@ palw-class manifest --network testnet-12 --check qwen36-35b-a3b-2m.palwart   # �
 
 ## 5. 登録する（Step 4）
 
-### 推奨: `misaka model add`（登録 → block lane 認証 → prompt lane 認証 → LIVE を再開可能に）
+### 旧版の `misaka model add`（family認証・bindを使用した手順）
+
+新規モデルの提案から採用までを進める場合は、descriptor・BaseCompatibleを確認し、当該提案に対するBFT決定と選択枝での正規登録を照合する。当節の旧版コマンドやfamily認証で採用を成立させることはできない。[現行の採用手順](model-requests.md)
 
 ```bash
 misaka --network testnet-12 model add                                   # 引数無し: catalog を一覧
@@ -224,7 +226,7 @@ kaspad --testnet --netsuffix=12 --utxoindex --appdir=<稼働中の node の appd
 registration carrier …`）。artifact の形状が複数の行に合うときは model id を必ず与える。
 起動時には `PALW bond …: run it in exactly ONE process …` が WARN で出る。
 
-### 認証を手でやる場合（`misaka model add` がやっていること）
+### 当時のfamily認証を手で行った場合（`misaka model add` がやっていること）
 
 ```bash
 # family（lane ごとに 1 回。chain に既にあれば FamilyAlreadyCertified で拒否される）

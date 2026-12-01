@@ -1,5 +1,7 @@
 # A5 node adapters
 
+このA5記録のGate Cは当時の契約型が要求する入力である。既受理claimは元profileの署名・期限・未決責任を保全する。新規G14の選出1席による完全再実行、公開反証、資料義務とCourt終端は[RFC-0008](../../../docs/rfc/0008-g14-panel-and-verification.md)・[RFC-0011](../../../docs/rfc/0011-gate-c-and-consensus-credit.md)に従う。
+
 共通契約 v2/r1とA0 TIR annexを使い、A5のleafを実Node検査結果・既存精算checkerへ接続する。
 このcrateはnode側だけに置く。依存方向は `node → core + exec + accounting leaf` で、coreがexecutorに依存する循環を作らない。
 namespaceはA0 `42a60b840` で予約済みだが、native新claimの受付、rooted row生成、公開網の有効化は未完成である。
@@ -44,7 +46,7 @@ core bundleの失敗時だけread-only probeで欠落/破損componentを特定�
 `tir::TirCreditView` はA1のprivate-field `CheckedTerminal` を所有する。外からPassed flagやrelation数を入れてterminalを作れない。
 認証済みResultと現在のadmitted bindingに対して、scope/result/output/dependencies、A0のselector、
 `coverage_plan_id(... exact_derivation_id(), mandatory_relations)`、全数を照合する。
-Mismatchは信用にならず、現在のGate C・fraud・満期・責任・資金・全祖先はleafの同一predicateでさらに確認する。
+Mismatchは信用にならず、この版の契約に結び付くGate C・fraud・満期・責任・資金・全祖先はleafの同一predicateでさらに確認する。
 その共通必要条件に加え、`authorize_entitlement(binding, usage)` をtrusted rooted viewへ委譲する。
 実A1 terminalとP承認が揃っても、paid契約にないDagWeight/WorkReceipt/Rule E等の権利は生まれない。
 rootは要求用途、祖先はDependencyの既存権利を確認し、port欠落は全用途を拒否する。

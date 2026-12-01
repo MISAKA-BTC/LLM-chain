@@ -1,5 +1,7 @@
 # A5: Positive Court の信用・会計・依存関係
 
+このA5記録のGate Cは当時の契約型が要求する入力である。既受理claimは元profileの署名・期限・未決責任を保全する。新規G14の選出1席による完全再実行、公開反証、資料義務とCourt終端は[RFC-0008](../../../docs/rfc/0008-g14-panel-and-verification.md)・[RFC-0011](../../../docs/rfc/0011-gate-c-and-consensus-credit.md)に従う。
+
 2026-10-31。A0 common contract **version 2 / revision 1** に対する先行実装。
 `CreditGate` と `AtomicCourtStore` の接続口を実装した。後続のnode crateで、実A1検査terminalと既存escrow精算checkerへの接続まで検証した。
 **native新claim受付・全consumer・永続化の接続完了ではない。**
@@ -28,7 +30,7 @@ native の信用認証と資金受付は、未接続の間は必ず拒否する�
 
 1. 新署名resultに結び付いたclaim/case/result/output/dependenciesと、network/ruleset/branch。
 2. A1が導出して受付時に固定したplan・必須relation数と、A1/A4によるローカル検査の完了結果。
-3. 現Gate Cの抽選検証者承認、適格fraudの状態、既存の満期・責任・carrier・資金条件。
+3. この版の契約で要求するGate Cの抽選検証者承認、適格fraudの状態、既存の満期・責任・carrier・資金条件。
 4. 署名された依存commitmentから認証した正規の親一覧。空一覧も認証する。再利用stateのexport identity/root/位置/model/tokenizer/layoutの照合は、このadapterの責任。
 5. `authorize_entitlement(binding, usage)` による用途別の既存権利。actual origin・paid/mining契約と現在条件から解決し、未実装の既定portは全用途を拒否する。
 
@@ -48,7 +50,7 @@ WorkerPaymentやSettlementの許可をRewardへ転用せず、native最終consum
 CreditUseにserialization/wire/domainは追加していない。
 
 公開DTOの `PositivePassed`、任意のGate C boolean、旧claim IDの認証rowだけでは許可しない。
-Gate Cの正直な割合の前提は既存規則のまま維持する。モデルの階層・登録モデルの審査をこの判定へ加えない。
+旧Gate C対象では元契約の正直な割合の前提を維持する。モデルの階層・登録モデルの審査をこの判定へ加えない。
 `CreditAuthorization` はviewを借用する内部型であり、constructor・deserialize・native支払権限を持たない。
 leafの `UnavailableNativeCredit` は、全用途を `MissingNativeResultBinding` として拒否する。
 node crateの `TirCreditView` は実A1terminal・署名済み新result・A0 canonical selector/planを照合する。

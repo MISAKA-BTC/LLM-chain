@@ -60,7 +60,7 @@ misaka palw claim-detail 3fa1…(128 hex)
 | 行 | 意味 |
 |---|---|
 | `phase … ends by itself at DAA N` | 現在の phase と、その phase が自動で終わる DAA(`palw_claim_phase_deadline_v1`)。court や告発があると保留される |
-| `certification (Gate C)` | `not-governed` / `pending` / `certified` / `revoked` などの認証状態。**Final と SecurityCertified は別の状態**で、合意 credit を生むのは認証済み claim だけ |
+| `certification (Gate C)` | `not-governed` / `pending` / `certified` / `revoked` などの認証状態。旧Gate C契約のFinal・認証状態を区別する。新規claimはG14・資料義務・公開Courtの選択枝上の結果を確認する |
 | `claim-local settlement` | RFC-0023 の claim ごとの settlement。fence が休眠中は `-` |
 | `accusation pending` | 告発が係属しているか。係属中は、不正以外の理由による終了(期限切れ・引き直し)が止まる |
 | `receipt pause` | Gate C が管轄する claim の受領窓の一時停止(aux 145 の行) |
