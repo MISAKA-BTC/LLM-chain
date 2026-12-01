@@ -247,7 +247,12 @@ impl Moe2PreDrawQuote {
     ) -> Result<(u64, crate::palw_bond_budget_v1::PalwBudgetAskV1), Moe2SettlementError> {
         use crate::palw_mode_v2::PalwConsensusMode;
         use Moe2SettlementError::UnknownClaimContext;
-        let from = config.private_moe2_registration_from().ok_or(UnknownClaimContext)?;
+        let from = match self.plan {
+            Moe2WorkerPlan::Moe3Atoms => crate::palw_tb1::moe2_exec_close::Moe2ExecCloseRules::from_params(config)
+                .filter(|rules| rules.private_from <= daa)
+                .map(|rules| rules.private_from),
+            _ => config.private_moe2_registration_from(),
+        }.ok_or(UnknownClaimContext)?;
         let PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else { return Err(UnknownClaimContext) };
         self.budget_ask_at_state(&bundle.state, from, state, daa)
     }
@@ -1242,6 +1247,23 @@ mod tests {
                 .unwrap();
         }
         book.settle(claim, position, anchor, funding, &mut budget, &mut journal)
+    }
+
+    #[test]
+    fn public_exec_quote_preview_uses_close_fence_and_checks_model() {
+        use Moe2SettlementError::{UnknownClaimContext, UnknownRegistration};
+        let config = crate::config::params::palw_t12_shipped_params();
+        let from = config.palw_full_protocol_v1_fence().unwrap().daa_score();
+        let state = PalwChainStateV2::genesis();
+        let quote = Moe2PreDrawQuote {
+            model: h(1), artifact_root: h(2), funding_bond: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(3), 0)),
+            policy: h(4), quote_anchor: h(5), valid_from: from - 1, deadline: from + 1, limits: LIMITS,
+            plan: Moe2WorkerPlan::Moe3Atoms, price_limits: Moe2PriceLimits { max_output_slippage_bps: 0, max_purchase_impact_bps: 0 },
+        };
+        assert_eq!(quote.budget_ask_at(&config, &state, from - 1), Err(UnknownClaimContext));
+        assert_eq!(quote.budget_ask_at(&config, &state, from), Err(UnknownRegistration));
+        let legacy = Moe2PreDrawQuote { plan: Moe2WorkerPlan::Miner, ..quote };
+        assert_eq!(legacy.budget_ask_at(&config, &state, from), Err(UnknownClaimContext));
     }
 
     #[test]

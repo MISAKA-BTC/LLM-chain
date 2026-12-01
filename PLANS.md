@@ -147,3 +147,12 @@ DAA 23,091のIBMで登録者自身の成熟済みcoinbase 0004533d…:2（6,081,
 DAA 23,078の全claimを再集計し、Qwenへの21/21拒否を native の palw_court_ingress_claim_admits_v1 で単独再現。bucket=0はこの分岐では外部申立用の予約上限を示す固定表示。予約中はReceiptLicensed 13、PanelBound 7、Provisional 1。旧追跡リストとの共通は17件で、4件のvoid後に23,050〜23,052で受理された4件が入っていた。phaseや新規受付を固定して時刻だけ進めると31,613は21/21、31,614で最初に空く。実際は終端・新規受付のたびに全予約を再集計する。証跡 hotfix-final-live/ingress-census.{rs,log}。
 
 稼働版 e4da2f2d6 の受付経路を照合。getPalwProducerFacts の21/21は Attempt の受付診断。認証済み有償QF1 Originalは EXEC close・certificate・PANEL準備・slot・署名を検査し、専用のintake/receiptへ記録する（utxo_validation.rs、qf1_original_carrier.rs、qf1_terminal_court.rs）。このOriginal入口は前記の旧予約数を直接照会しない。旧予約が空くまでFOW1検証を止める条件にはしない。DAA 23,078の同じrootで qf1_live_original_page を走査した結果0件（original-census.log）。過去全期間のFinal件数を示す値ではない。
+
+FOW1有償EXEC closeの予約は `block_units=0` で、署名済みquoteの正の `max_reward` 全額（sompi）が必要。DAA 23,078の実stateではbootstrap終了、Qwen・SmolLM2ともmodel_available=0 sompi、BASEは229,500,694,107,360 sompi。342,986,777 sompiの資本割当試算は旧1量子のブロック機会を目標にした値で、今回の有償Finalの必要額には使わない。資本割当の送信は保留。証跡 model-room.log。
+またremote EXEC事前見積もりのbudget_ask_atがprivate genesisを必須として、公開網の正規MOE3 quoteを市場・予算検査前に拒否していた。ローカル修正ではMOE3のみnative closeと同じ有効化条件を読み、従来planは既存の条件を維持。対象回帰を実行中。
+
+TB1委員会の4ホストで、各seatの既存ML-DSA-87鍵ファイル（0600）の公開鍵欄・seat ID・担当ホストと公開manifestが一致。公開鍵digestは4種類、manifestは同一。各ホスト内で形式と長さのみ確認、秘密値の転送・署名は未実施。旧planの本人認証資材であって、新規ROLE/VSSの準備済み証跡・後継plan認可ではない。証跡 tb1-seat-inventory.json。
+
+TB1 holder起動条件も確認。稼働版のenrollとHolder::openはいずれもprivateな32-byte signing.seedから鍵を再生成する。4台の確認済み委員会JSONには4,896-byteの展開済み署名鍵があり、そのままでは入力形式が異なる。/root・/etc/misaka・/var/lib/misaka の深さ5までの検索（DB・ビルド領域を除外）では signing.seed は0件。別保管の原seedの有無は未確認。後継計画の承認時には実際のholder入力・新しいround別custodyまで確認する。
+
+公開網のMOE3見積もり修正のcargo check終了0。切替前・切替時の未登録model拒否・旧planの範囲を確認する対象試験が成功。同一実行ファイルで同module全6件（新規1件を含む）成功。公開網の署名済みquote受付は未実証。
