@@ -164,6 +164,11 @@ pub fn judge_full(
         }
         // A declared class already on the chain: its seats.
         for (net, id) in &info.declared {
+            // The original registry's possession and promotion floors only
+            // govern its claim generation. A FOW1 claim freezes its own pool.
+            if node.network == *net && node.fow1_from_daa.is_some_and(|from| node.tip_daa >= from) {
+                continue;
+            }
             if network.is_some_and(|n| n != net) {
                 continue;
             }

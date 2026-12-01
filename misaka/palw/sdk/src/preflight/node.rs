@@ -39,6 +39,9 @@ pub struct NodeFacts {
     pub network: String,
     /// The node's tip, in DAA.
     pub tip_daa: u64,
+    /// Node's start of public FOW1/G14. Absent in old stored registry facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fow1_from_daa: Option<u64>,
     pub seat_count: u32,
     pub spare_seats: u32,
     /// Bonds on the network with the headroom to be a seat.

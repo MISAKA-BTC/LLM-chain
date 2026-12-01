@@ -690,9 +690,9 @@ pub(crate) async fn readiness(ctx: &Ctx, _profile: Profile, class_id: String) ->
     }
     println!("class_id         {}", resp.class_id);
     println!("registry         {}", resp.registry_state);
-    println!("readySeats       {} / {}", resp.ready_seats, resp.required_ready_seats);
+    println!("legacy registry ready seats   {} / {}", resp.ready_seats, resp.required_ready_seats);
     if resp.ready_seats < resp.required_ready_seats {
-        println!("code             {}", PalwModelRegistrationCodeV1::ReadySeatsInsufficient.code());
+        println!("legacy registry status        {}", PalwModelRegistrationCodeV1::ReadySeatsInsufficient.code());
     }
     println!("{:<18}{:<10}{:<12}{:<12}REASON", "SEAT", "READY", "PROVED", "EXPIRES");
     for s in &resp.seats {

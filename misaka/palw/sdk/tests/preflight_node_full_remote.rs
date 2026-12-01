@@ -42,6 +42,7 @@ fn facts(tip: u64) -> NodeFacts {
     NodeFacts {
         network: "testnet-12".into(),
         tip_daa: tip,
+        fow1_from_daa: None,
         seat_count: 5,
         spare_seats: 2,
         bonds_with_headroom: 14,
@@ -195,6 +196,15 @@ fn a_declared_class_already_on_the_chain_is_read_by_its_seats_and_its_independen
     assert_eq!((seats.have, seats.need), (Some(3), Some(7)));
     let ind = blockers.iter().find(|b| b.code == "INDEPENDENT_OPERATORS").expect("independent");
     assert_eq!((ind.have, ind.need), (Some(1), Some(3)));
+    let mut current = node.clone();
+    current.fow1_from_daa = Some(current.tip_daa);
+    let (_, current_blockers) =
+        judge_full(&FullInputs { pack: Some(pack_dir.clone()), artifact: None }, None, Some("testnet-12"), Some(&current));
+    assert!(current_blockers.iter().all(|b| b.code != "READY_SEATS_INSUFFICIENT" && b.code != "INDEPENDENT_OPERATORS"));
+    current.fow1_from_daa = current.tip_daa.checked_add(1);
+    let (_, prior_blockers) =
+        judge_full(&FullInputs { pack: Some(pack_dir.clone()), artifact: None }, None, Some("testnet-12"), Some(&current));
+    assert!(prior_blockers.iter().any(|b| b.code == "READY_SEATS_INSUFFICIENT"));
     // On another network the declared class is not the node's: nothing is said of its seats.
     let (_, other) = judge_full(&FullInputs { pack: Some(pack_dir), artifact: None }, None, Some("testnet-11"), Some(&node));
     assert!(other.iter().all(|b| b.code != "READY_SEATS_INSUFFICIENT"), "{other:?}");

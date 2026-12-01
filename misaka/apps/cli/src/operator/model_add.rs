@@ -744,7 +744,7 @@ async fn walk(
         flow.row(
             if model.registry_state.starts_with("Active") { Severity::Ok } else { Severity::Info },
             "registry",
-            format!("{} · {} of {} ready seats", model.registry_state, model.ready_seats, model.required_ready_seats),
+            format!("{} · {} of {} legacy registry ready seats", model.registry_state, model.ready_seats, model.required_ready_seats),
         );
         doc.insert("registry_state".into(), model.registry_state.into());
     }

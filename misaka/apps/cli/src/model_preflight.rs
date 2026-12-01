@@ -72,6 +72,7 @@ pub fn node_facts_of(network: &str, r: &kaspa_rpc_core::GetPalwModelRegistryResp
     NodeFacts {
         network: network.to_string(),
         tip_daa: r.tip_daa,
+        fow1_from_daa: None,
         seat_count: u32::from(r.seat_count),
         spare_seats: u32::from(r.spare_seats),
         bonds_with_headroom: r.bonds_with_headroom,
@@ -115,6 +116,10 @@ pub async fn model_preflight(ctx: &Ctx, input: &Path, a: &ModelPreflightArgs) ->
     let node = if a.node {
         let reader = crate::palw_derived::connect(ctx).await?;
         let answer = reader.client.get_palw_model_registry().await;
+        let committee = reader.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+            view: "tb1-committee".into(), key: String::new(),
+        }).await.ok().filter(|r| r.available && r.found)
+            .and_then(|r| serde_json::from_str::<serde_json::Value>(&r.view_json).ok());
         let _ = reader.client.disconnect().await;
         let registry = answer.map_err(|e| {
             CliError::new(exit::CONNECTION, format!("getPalwModelRegistry: {e} (a node built before ADR-0135 does not serve it)"))
@@ -122,7 +127,11 @@ pub async fn model_preflight(ctx: &Ctx, input: &Path, a: &ModelPreflightArgs) ->
         if !registry.available {
             return Err(CliError::new(exit::GENERIC, "the node keeps no PALW class state (not a ConsensusV2 network)"));
         }
-        let facts = node_facts_of(&ctx.network, &registry);
+        let mut facts = node_facts_of(&ctx.network, &registry);
+        if let Some(committee) = committee {
+            facts.fow1_from_daa = committee.pointer("/newFow1Panel/claimRouteFromDaa").and_then(|v| v.as_u64())
+                .or_else(|| committee.get("fullProtocolFenceDaa").and_then(|v| v.as_u64()));
+        }
         if let Some(p) = &a.save_node_facts {
             std::fs::write(p, serde_json::to_string_pretty(&facts).unwrap_or_default())
                 .map_err(|e| CliError::new(exit::GENERIC, format!("{}: {e}", p.display())))?;

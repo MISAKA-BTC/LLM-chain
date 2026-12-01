@@ -80,7 +80,7 @@ fn render_local(c: &RpcPalwLocalPanelClass) -> String {
 fn render_class_explorer(s: &RpcPalwClassPanelStatus) -> String {
     let name = if s.model_name.is_empty() { short_id(&s.class_id) } else { s.model_name.clone() };
     format!(
-        "{name}\n{} Ready / {} required\n{} seats per claim\n{} receipts required\n{} full + {} segment verification\n{} claims inflight\n",
+        "{name}\nlegacy registry ready seats: {} / {}\n{} seats per claim\n{} receipts required\n{} full + {} segment verification\n{} claims inflight\n",
         s.ready_seats,
         s.required_ready_seats,
         s.panel_size,
@@ -96,8 +96,8 @@ fn render_class_chain(s: &RpcPalwClassPanelStatus) -> String {
     let mut out = String::new();
     out.push_str(&format!("{name}\n"));
     out.push_str(&format!("registry state       {}\n", s.registry_state));
-    out.push_str(&format!("requiredReadySeats   {}\n", s.required_ready_seats));
-    out.push_str(&format!("readySeats           {}\n", s.ready_seats));
+    out.push_str(&format!("legacyRegistryRequiredReadySeats {}\n", s.required_ready_seats));
+    out.push_str(&format!("legacyRegistryReadySeats {}\n", s.ready_seats));
     out.push_str(&format!("bondedSeats          {}\n", s.bonded_seats));
     out.push_str(&format!("selectedPanelSeats   {}\n", s.selected_panel_seats));
     out.push_str(&format!("validReceiptSeats    {}\n", s.valid_receipt_seats));
