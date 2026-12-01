@@ -94,6 +94,7 @@ pub const PALW_EVM_ACTION_SELL: u32 = 2;
 /// ADR-0090 Decision 3: the seed that opens a line's market — the call's value, at least
 /// `PALW_MODEL_SEED_MIN_SOMPI_V1`, becomes the reserve.
 pub const PALW_EVM_ACTION_SEED: u32 = 3;
+pub const PALW_EVM_ACTION_CLAIM_LEGACY_POSITION: u32 = 4;
 
 /// The four bytes of `keccak256("sendAction(bytes)")` — the writer's one function (Decision 5).
 /// Spelled here, in the crate every client already links, so a wallet or a CLI can build the
@@ -156,6 +157,15 @@ pub fn send_action_sell_calldata(line: &Hash64, units_in: u64, min_msk_out_sompi
     send_action_calldata(&data)
 }
 
+/// Claim an existing EVM holder's entire whole-POSITION balance into their chosen native wallet.
+pub fn send_action_claim_legacy_position_calldata(line: &Hash64, recipient: &Hash64) -> Vec<u8> {
+    let mut data = vec![PALW_EVM_MARKET_ACTION_ENCODING_V1];
+    data.extend_from_slice(&PALW_EVM_ACTION_CLAIM_LEGACY_POSITION.to_be_bytes()[1..]);
+    data.extend_from_slice(line.as_byte_slice());
+    data.extend_from_slice(recipient.as_byte_slice());
+    send_action_calldata(&data)
+}
+
 // ---- identities (Decisions 6 and 7) ------------------------------------------------------------
 
 pub const PALW_EVM_HOLDER_DOMAIN_V1: &[u8] = b"misaka-palw/model-market/holder/evm/v1";
@@ -198,6 +208,7 @@ pub enum PalwEvmMarketActionKindV1 {
     },
     /// ADR-0090: the whole `gross_sompi` is the seed.
     Seed,
+    ClaimLegacyPosition { recipient: Hash64 },
 }
 
 impl PalwEvmMarketActionKindV1 {
@@ -206,6 +217,7 @@ impl PalwEvmMarketActionKindV1 {
             Self::Buy { .. } => PALW_EVM_ACTION_BUY,
             Self::Sell { .. } => PALW_EVM_ACTION_SELL,
             Self::Seed => PALW_EVM_ACTION_SEED,
+            Self::ClaimLegacyPosition { .. } => PALW_EVM_ACTION_CLAIM_LEGACY_POSITION,
         }
     }
 }
@@ -292,7 +304,7 @@ impl PalwEvmSettlementV1 {
     /// A buy's and a seed's value sits in the writer's escrow until the settlement burns or
     /// refunds it; a sell moved nothing in.
     pub fn carries_escrow(&self) -> bool {
-        self.action != PALW_EVM_ACTION_SELL
+        self.action != PALW_EVM_ACTION_SELL && self.action != PALW_EVM_ACTION_CLAIM_LEGACY_POSITION
     }
     pub fn is_buy(&self) -> bool {
         self.action == PALW_EVM_ACTION_BUY
@@ -308,6 +320,8 @@ impl PalwEvmSettlementV1 {
 /// by the RPC at the simulated head, so `eth_call` registers the same handlers (parity).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PalwEvmMarketFencesV1 {
+    /// Accept owner-directed claims on migrated whole-POSITION balances.
+    pub legacy_position_claim: bool,
     /// `Params::palw_model_market` (ADR-0087 D6).
     pub market_active: bool,
     /// `Params::palw_model_lines` (ADR-0088 D11).

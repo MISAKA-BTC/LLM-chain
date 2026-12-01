@@ -22708,6 +22708,19 @@ fn apply_evm_market_actions(builder: &mut TransitionBuilder<'_>, ctx: &PalwBlock
     for action in actions {
         let holder = evm_holder_v1(crate::evm::EVM_CHAIN_ID, &action.account);
         let (escrow_sompi, outcome) = match action.kind {
+            PalwEvmMarketActionKindV1::ClaimLegacyPosition { recipient } => {
+                let active = builder.extras.current_protocol_cut.is_some_and(|cut| ctx.daa_score >= cut);
+                if !active || action.gross_sompi != 0 || recipient == Hash64::default() {
+                    return Err(PalwStateV2Error::DeltaMismatch("invalid EVM legacy POSITION claim"));
+                }
+                let units = moe3_migration::claim_legacy_position(builder, action.line_id, holder, recipient)?;
+                let outcome = if units == 0 {
+                    PalwEvmSettlementOutcomeV1::Refused { reason: crate::evm::model_market::refusal::RELEASES_NOTHING }
+                } else {
+                    PalwEvmSettlementOutcomeV1::Filled { units, gross_sompi: 0, net_sompi: 0, price_after_sompi: 0 }
+                };
+                (0, outcome)
+            }
             PalwEvmMarketActionKindV1::Buy { min_units_out } => {
                 match model_buy_v1(builder, ctx, &action.line_id, &holder, action.gross_sompi, min_units_out) {
                     Ok(quote) => (

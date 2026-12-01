@@ -1937,6 +1937,7 @@ mod tests {
                 evm_active,
                 leg_v2_active: false,
                 seed_v2_active: false,
+                legacy_position_claim: false,
                 audit_2026_09_23_active: false,
                 virtual_v1_from: None,
             },
@@ -2015,6 +2016,38 @@ mod tests {
             res.market_actions.len() < kaspa_consensus_core::evm::model_market::MAX_MARKET_ACTIONS_PER_EVM_BLOCK,
             "and the BLOCK bound is untouched — this is a second, finer bound, not a lowered one"
         );
+    }
+
+    #[test]
+    fn legacy_position_claim_uses_the_signing_account_and_never_escrows_value() {
+        use kaspa_consensus_core::evm::model_market::{send_action_claim_legacy_position_calldata, PalwEvmMarketActionKindV1};
+        let line = kaspa_consensus_core::Hash64::from_u64_word(7);
+        let recipient = kaspa_consensus_core::Hash64::from_bytes([0x68; 64]);
+        let writer = crate::model_market::writer_address();
+        let calldata = send_action_claim_legacy_position_calldata(&line, &recipient);
+        let fee = EVM_INITIAL_BASE_FEE as u128;
+        let (from, valid) = signed_call(0x11, 0, writer, 0, 100_000, fee, calldata.clone());
+        let (_, with_value) = signed_call(0x11, 1, writer, 1, 100_000, fee, calldata);
+        let accepted = [cand(valid, 0xAA), cand(with_value, 0xAA)];
+        let payload = EvmExecutionPayload { evm_coinbase: EvmAddress::from_bytes([0xFE; 20]), ..Default::default() };
+        let view = line_view(line);
+        for active in [false, true] {
+            let mut market = market_input(&view, true, &[]);
+            market.fences.legacy_position_claim = active;
+            let input = EvmBlockInput { market, ..input_v2(&payload, &accepted) };
+            let (result, mut db) = execute_block_evm(funded_seed(from, HUGE_SEED), &input).unwrap();
+            assert_eq!(result.receipts[0].succeeded, active);
+            assert!(!result.receipts[1].succeeded);
+            assert_eq!(result.market_actions.len(), usize::from(active));
+            if active {
+                let action = result.market_actions[0];
+                assert_eq!(action.kind, PalwEvmMarketActionKindV1::ClaimLegacyPosition { recipient });
+                assert_eq!(action.account, EvmAddress::from_bytes(from.into_array()));
+                assert_eq!(action.line_id, line);
+                assert_eq!(action.gross_sompi, 0);
+            }
+            assert_eq!(db.basic(writer).unwrap().map(|a| a.balance).unwrap_or_default(), U256::ZERO);
+        }
     }
 
     #[test]

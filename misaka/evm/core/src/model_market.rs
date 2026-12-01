@@ -37,7 +37,7 @@
 use kaspa_consensus_core::evm::model_market::{
     MAX_MARKET_ACTIONS_PER_EVM_BLOCK, MAX_MARKET_ACTIONS_PER_EVM_BLOCK_PER_ACCOUNT, MISAKA_MODEL_AMM_PRECOMPILE,
     MISAKA_MODEL_POSITION_PRECOMPILE, MISAKA_MODEL_REGISTRY_PRECOMPILE, MISAKA_MODEL_WRITER, PALW_EVM_ACTION_BUY,
-    PALW_EVM_ACTION_SEED, PALW_EVM_ACTION_SELL, PALW_EVM_MARKET_ACTION_ENCODING_V1, PALW_EVM_WRITER_GAS_V1, PalwEvmMarketActionKindV1,
+    PALW_EVM_ACTION_SEED, PALW_EVM_ACTION_SELL, PALW_EVM_ACTION_CLAIM_LEGACY_POSITION, PALW_EVM_MARKET_ACTION_ENCODING_V1, PALW_EVM_WRITER_GAS_V1, PalwEvmMarketActionKindV1,
     PalwEvmMarketActionV1, PalwEvmMarketFencesV1, PalwEvmSettlementOutcomeV1, PalwEvmSettlementV1, PalwEvmViewV1, evm_holder_v1,
     facade_address_v1,
 };
@@ -543,6 +543,7 @@ enum Action {
     },
     /// ADR-0090: the seed — the call's value is the whole of it.
     Seed,
+    ClaimLegacyPosition { recipient: Hash64 },
 }
 
 /// What a facade call turned out to be.
@@ -1155,6 +1156,13 @@ fn decode_action_bytes(data: &[u8]) -> Result<(Hash64, Action), Malformed> {
                 Action::Sell { units_in: U256::from_be_slice(&abi[64..96]), min_msk_out_sompi: U256::from_be_slice(&abi[96..128]) },
             ))
         }
+        PALW_EVM_ACTION_CLAIM_LEGACY_POSITION if abi.len() == 128 => {
+            let recipient = hash_from_words(&abi[64..96], &abi[96..128]);
+            if recipient == Hash64::default() {
+                return Err(Malformed);
+            }
+            Ok((hash_from_words(&abi[..32], &abi[32..64]), Action::ClaimLegacyPosition { recipient }))
+        }
         PALW_EVM_ACTION_SEED => {
             if abi.len() != 64 {
                 return Err(Malformed);
@@ -1237,6 +1245,12 @@ pub fn decode_action_log(log: &Log, seq: u32) -> Option<PalwEvmMarketActionV1> {
         }
         Some(u64::from_be_bytes(w[24..].try_into().ok()?))
     };
+    if id == u64::from(PALW_EVM_ACTION_CLAIM_LEGACY_POSITION) {
+        let recipient = hash_from_words(&record[68..100], &record[100..132]);
+        return (recipient != Hash64::default()).then_some(PalwEvmMarketActionV1 {
+            seq, account, line_id, kind: PalwEvmMarketActionKindV1::ClaimLegacyPosition { recipient }, gross_sompi: 0,
+        });
+    }
     let w3 = field(68)?;
     let w4 = field(100)?;
     let (kind, gross_sompi) = match id as u32 {
@@ -1272,6 +1286,9 @@ pub fn decode_action_log(log: &Log, seq: u32) -> Option<PalwEvmMarketActionV1> {
 pub fn settlement_log(s: &PalwEvmSettlementV1) -> EvmLog {
     let holder = EvmH256::from_bytes(word_address(&to_address(&s.account)));
     let (topic, data) = match s.outcome {
+        PalwEvmSettlementOutcomeV1::Filled { units, .. } if s.action == PALW_EVM_ACTION_CLAIM_LEGACY_POSITION => {
+            (keccak256(b"LegacyPositionClaimed(address,uint256)"), Out::default().u64(units).finish())
+        }
         // ADR-0090: `Seeded(holder, mskIn, priceAfter)` — the whole escrow became the reserve.
         PalwEvmSettlementOutcomeV1::Filled { price_after_sompi, .. } if s.is_seed() => {
             (seeded_topic(), Out::default().u64(s.escrow_sompi).u64(price_after_sompi).finish())
@@ -1354,6 +1371,9 @@ pub fn register_market_handlers<EXT, DB: Database>(handler: &mut EvmHandler<'_, 
                     return Ok(oog(gas, memory));
                 }
                 let decoded = match decode_send_action(&inputs.input) {
+                    Ok((_, Action::ClaimLegacyPosition { .. })) if !market.fences.legacy_position_claim => {
+                        return Ok(revert(errors::bad_input(), gas, memory));
+                    }
                     Ok(d) => d,
                     Err(Malformed) => return Ok(revert(errors::bad_input(), gas, memory)),
                 };
@@ -1422,6 +1442,12 @@ fn write_frame<EXT, DB: Database>(
     let scale = U256::from(EVM_NATIVE_SCALE);
     let fits = |v: U256| -> Option<u64> { u64::try_from(v).ok() };
     let (id, w3, w4, gross_sompi) = match action {
+        Action::ClaimLegacyPosition { .. } => {
+            if !value.is_zero() {
+                return Ok(revert(errors::bad_value(), gas, memory));
+            }
+            (PALW_EVM_ACTION_CLAIM_LEGACY_POSITION, 0, 0, 0)
+        }
         Action::Buy { min_units_out } => {
             if value.is_zero() || !(value % scale).is_zero() {
                 return Ok(revert(errors::bad_value(), gas, memory));
@@ -1503,7 +1529,10 @@ fn write_frame<EXT, DB: Database>(
             Err(e) => return Err(e),
         }
     }
-    let record = action_record(id, &line, w3, w4);
+    let mut record = action_record(id, &line, w3, w4);
+    if let Action::ClaimLegacyPosition { recipient } = action {
+        record[68..].copy_from_slice(recipient.as_byte_slice());
+    }
     inner.journaled_state.log(Log {
         address: writer,
         data: LogData::new_unchecked(
@@ -1609,6 +1638,7 @@ mod tests {
                     evm_active: true,
                     leg_v2_active,
                     seed_v2_active: false,
+                    legacy_position_claim: false,
                     audit_2026_09_23_active: false,
                     virtual_v1_from: None,
                 },
@@ -1655,6 +1685,7 @@ mod tests {
                 evm_active: true,
                 leg_v2_active: false,
                 seed_v2_active: false,
+                legacy_position_claim: false,
                 audit_2026_09_23_active: false,
                 virtual_v1_from: None,
             },
@@ -1714,6 +1745,7 @@ mod tests {
             evm_active: true,
             leg_v2_active: false,
             seed_v2_active: false,
+            legacy_position_claim: false,
             audit_2026_09_23_active: false,
             virtual_v1_from: None,
         };
@@ -1773,6 +1805,7 @@ mod tests {
             evm_active: true,
             leg_v2_active: true,
             seed_v2_active: false,
+            legacy_position_claim: false,
             audit_2026_09_23_active: true,
             virtual_v1_from,
         };
@@ -1844,6 +1877,7 @@ mod tests {
                 evm_active: true,
                 leg_v2_active: false,
                 seed_v2_active: false,
+                legacy_position_claim: false,
                 audit_2026_09_23_active: audit,
                 virtual_v1_from: None,
             };
@@ -1875,6 +1909,7 @@ mod tests {
                 evm_active: true,
                 leg_v2_active: false,
                 seed_v2_active: false,
+                legacy_position_claim: false,
                 audit_2026_09_23_active: false,
                 virtual_v1_from: None,
             },

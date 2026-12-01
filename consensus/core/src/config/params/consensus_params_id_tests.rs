@@ -3877,6 +3877,7 @@ fn no_evm_window_exists_below_all_three_model_fences() {
             leg_v2_active: bits & 1 != 0,
             seed_v2_active: bits & 2 != 0,
             // Nor does the 2026-09-23 audit: it changes what `market().exists` means (P10).
+            legacy_position_claim: false,
             audit_2026_09_23_active: bits & 4 != 0,
             // Nor does ADR-0162: it changes what a quote and `constants()` say.
             virtual_v1_from: (bits & 1 != 0).then_some(1_000),
