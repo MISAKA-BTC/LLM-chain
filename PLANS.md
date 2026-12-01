@@ -30,6 +30,8 @@ Mac Studio の [SmolLM2 1.7B 実推論](docs/evidence/palw/t12-smollm2-instruct-
 
 [DAA 22,933 の移行試験](docs/evidence/palw/testnet12-22933-migration-regressions.json)をLinuxの `da923f485` で実行した。実台帳のコピーで15件のjournalを適用・逆適用・再適用し、両方の状態rootが一致した。Qwenの旧名義10,000 POSITIONを保存し、baseは未決21件があるため移行待ち、同じ旧名義の198 POSITIONと全claimを保存した。署名付き実取引は送信していない。関連回帰は227成功、失敗0、グループ内ignored 2件。実carriage試験は明示起動で成功した。
 
+配備候補 `bda35594e` 自体でも、Macのcore 229件、EVM 22件、validator 1件が成功した。coreグループのignored 2件は個別に起動し、実carriageで同じ移行rootを再現した。資源probeはbaselineとone-parentで成功。署名・旧市場の選択親に関する5件と、実行形式・ログのdigestを[配備候補の試験記録](docs/evidence/palw/t12-mac-market-bda35594e.json)にまとめた。
+
 ### 完了チェックリスト（1/15）
 
 - [ ] Qwen の epoch 更新と Court 受付枠

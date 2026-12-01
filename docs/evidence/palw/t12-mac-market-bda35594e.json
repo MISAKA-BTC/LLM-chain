@@ -68,5 +68,37 @@
       "logSha256": "cae3aa9dd8a4a7f7311eade68b52edb060ee7863ea9820d6a91c9a1d97ce1389"
     }
   ],
-  "scope": "Local Rust library tests using a detached clean worktree. Live testnet claims, market trades and settlements are outside these measurements."
+  "scope": "Local Rust library tests using a detached clean worktree. Live testnet claims, market trades and settlements are outside these measurements.",
+  "additionalSelectedRegressions": [
+    {
+      "log": "exec-resource-baseline.log",
+      "outerHarnessResult": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6166 filtered out; finished in 0.88s",
+      "sha256": "b014922527dcb04fd93d06369dcfd1e9a7b33cad3773fd9e9fd5c1c73c79e7b9"
+    },
+    {
+      "log": "exec-resource-one-parent.log",
+      "outerHarnessResult": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6166 filtered out; finished in 0.00s",
+      "sha256": "fc8be50d4e50b6ffa6d4c344ec8a11626a9f73b2dac84d06606e62a2c81c3129"
+    },
+    {
+      "log": "full-paths-kaspa_consensus_core-b5040699a95dd697.log",
+      "outerHarnessResult": "test result: ok. 229 passed; 0 failed; 2 ignored; 0 measured; 5936 filtered out; finished in 9.50s",
+      "sha256": "5472ff67598795bd244b878aa6d30f61b1f562234fe60249986fe41527d3e48e"
+    },
+    {
+      "log": "full-paths-kaspa_evm-3147866fc86abc9e.log",
+      "outerHarnessResult": "test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 82 filtered out; finished in 0.13s",
+      "sha256": "39f5f2f1facfbea964078f7d32dd2690a4c83cb67c6b28340632308d937b8c93"
+    },
+    {
+      "log": "full-paths-kaspa_pq_validator_core-7bdfc07e0f155607.log",
+      "outerHarnessResult": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 58 filtered out; finished in 0.12s",
+      "sha256": "80d80af9554a49d023113d6333fd2d9fcd71b59326ad48a57481857af99bf9a7"
+    },
+    {
+      "log": "real-carriage-22933.log",
+      "outerHarnessResult": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6166 filtered out; finished in 0.04s",
+      "sha256": "72202ba0064b04b93fc34123c975d24ecfa838958985e07fb2d35901ca6050e7"
+    }
+  ]
 }
