@@ -344,6 +344,9 @@ pub(super) fn apply_registration(
         if builder.state.model_market(&model).is_some() {
             return Err(refused("legacy market requires reserve migration"));
         }
+        if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
+            super::moe3_migration::close_unused_whole_market(builder, point, model)?;
+        }
         builder.write_kernel_row(
             TABLE,
             key(b'n', &model.as_bytes()),

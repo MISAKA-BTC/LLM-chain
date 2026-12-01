@@ -13843,14 +13843,21 @@ pub fn palw_model_market_carrier_refusal_v1(
             Err(refused) => Some(refused),
         };
     }
-    let line_id = match payload.object {
-        PalwConsensusObjectV2::ModelSeed { line_id, .. } | PalwConsensusObjectV2::ModelBuy { line_id, .. }
-            if payload.version == PALW_LIFECYCLE_TX_VERSION_V2 =>
-        {
-            line_id
-        }
+    if payload.version != PALW_LIFECYCLE_TX_VERSION_V2 {
+        return None;
+    }
+    let (line_id, sell) = match payload.object {
+        PalwConsensusObjectV2::ModelSeed { line_id, .. } | PalwConsensusObjectV2::ModelBuy { line_id, .. } => (line_id, false),
+        PalwConsensusObjectV2::ModelSell { line_id, .. } => (line_id, true),
         _ => return None,
     };
+    // A transaction newly mined after this selected parent cannot spend a closed whole-unit market.
+    if state.moe3_legacy_market_migrated(line_id) || state.moe3_legacy_market_pending(line_id) {
+        return Some(PalwStateV2Error::ModelMarketMissing(line_id));
+    }
+    if sell {
+        return None;
+    }
     let class_id = state.model_line_or_founding(&line_id)?.class_id;
     palw_model_market_admits_v1(state, params, &extras(), &class_id).err()
 }

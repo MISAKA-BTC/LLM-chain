@@ -64,6 +64,20 @@ pub(super) fn begin_genesis_market(
     builder.write_kernel_row_encoded_v1(TABLE, &row(PENDING, model), Some(&progress))
 }
 
+/// A newly approved model with no old market, balance or scheduled migration uses only its atom market.
+pub(super) fn close_unused_whole_market(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    model: Hash64,
+) -> Result<(), PalwStateV2Error> {
+    let has_holder =
+        builder.state.model_positions.range((model, Hash64::default())..).next().is_some_and(|((line, _), _)| *line == model);
+    if has_holder || builder.state.model_market(&model).is_some() || builder.state.moe3_legacy_market_pending(model) {
+        return Err(PalwStateV2Error::TirRegistrationRefused("whole market requires authenticated migration"));
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &row(ACTIVE, model), Some(&point.block))
+}
+
 fn next_pending(state: &PalwChainStateV2) -> Option<Hash64> {
     let route = state.kernel_route.as_ref()?;
     let last: Option<Hash64> = route.aux_row(TABLE, CURSOR);
@@ -192,6 +206,8 @@ pub(super) fn claim_legacy_position(
         .checked_add(atoms)
         .ok_or(PalwStateV2Error::DeltaMismatch("legacy POSITION redemption overflow"))?;
     builder.write_model_position((line, owner), 0)?;
+    // Zero closes the legacy tenure; the terminal zero branch does not use the DAA argument.
+    builder.touch_model_position_tenure((line, owner), whole, 0, 0)?;
     builder.write_kernel_row_encoded_v1(TABLE, &super::moe3_order::wallet_position(line, recipient), Some(&credited))?;
     Ok(whole)
 }
