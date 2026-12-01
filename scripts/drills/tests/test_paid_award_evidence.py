@@ -39,6 +39,21 @@ class PaidAwardEvidenceTests(unittest.TestCase):
                 with self.subTest(key=key), patch.dict(row['economic'], {key:value}), self.assertRaises(ValueError):
                     check_restored_market_fill(observation, rows)
 
+    def test_odd_coinbase_rounding_and_seed_floor(self):
+        award = dict(coinbaseSompi=101, panelSompi=5, bftSompi=5, lpCashSompi=20,
+                     purchaseSompi=71, grossAtoms='702', lpAtoms='197', minerAtoms='505')
+        before = dict(realCash=25, virtualCash=5, inventory=1000, retired=0, holders=0,
+                      issued=1000, seedFloor=25, minerPosition=0)
+        after = dict(before, realCash=116, inventory=495, holders=505, minerPosition=505)
+        result = check_trade(before, after, award)
+        self.assertEqual(result['minerPurchaseSompi'], 51)
+        with self.assertRaisesRegex(ValueError, 'parent quote'):
+            check_trade(before, after, dict(award, lpAtoms='200', minerAtoms='502'))
+        with self.assertRaisesRegex(ValueError, 'seed floor'):
+            check_trade(dict(before, seedFloor=26), dict(after, seedFloor=26), award)
+        with self.assertRaisesRegex(ValueError, 'POSITION balance'):
+            check_trade(dict(before, minerPosition=1), dict(after, minerPosition=506), award)
+
     def test_restart_preserves_allocation_interval_and_resets_counter_interval(self):
         def cut(tip, boot, count, allocation):
             return dict(tip=tip, nodes=[dict(peer=boot + str(i), dataDirectory=dict(device=7, inode=i+300),

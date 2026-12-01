@@ -189,6 +189,11 @@ def check_trade(before, after, award):
             and miner_budget == coinbase - panel - bft - 2 * lp_purchase,
             'market and worker legs do not allocate every source sompi')
     for cut in (before, after):
+        require(int(cut['realCash']) >= int(cut['seedFloor']) >= 0 and int(cut['virtualCash']) >= 0,
+                'selected market reserve violates the seed floor')
+        require(int(cut['inventory']) >= 1 and int(cut['retired']) >= 0
+                and 0 <= int(cut['minerPosition']) <= int(cut['holders']),
+                'invalid POSITION balance or inventory')
         require(sum(int(cut[k]) for k in ('inventory', 'holders', 'retired')) == int(cut['issued']),
                 'selected market POSITION supply does not close')
     inventory = int(before['inventory'])
