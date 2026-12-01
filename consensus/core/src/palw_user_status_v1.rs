@@ -47,6 +47,9 @@ pub enum PalwStatusViewV1 {
     KernelResult(Hash64),
     /// RFC-0016 / RFC-0019: view `moe3-market` — MOE3 market reserves and POSITION inventory for a model.
     Moe3Market(Hash64),
+    Moe3Wallet(Hash64, Hash64),
+    Moe3Bond(Hash64, PalwBondKeyV2),
+    Moe3Award(Hash64),
     /// RFC-0017 / RFC-0019: view `bmr1-retirement` — BMR1 stop/retirement and burned sompi for a model.
     Bmr1Retirement(Hash64),
     /// RFC-0007 / RFC-0019: view `mad2-admission` — enrolled BFT admission authority and optional model admission state.
@@ -672,6 +675,7 @@ pub fn palw_status_view_json_v1(
                 "version": PALW_USER_STATUS_VERSION_V1,
                 "kind": "palwMoe3Market",
                 "nowDaa": now,
+                "selectedBlock": state.last_point().map(|p| p.block),
                 "model": model,
                 "authorized": state.common_model_authorized(model),
                 "stopped": state.common_model_stopped(model),
@@ -686,6 +690,32 @@ pub fn palw_status_view_json_v1(
                 })),
             }))
         }
+        PalwStatusViewV1::Moe3Wallet(model, payer) => Some(json!({
+            "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Wallet",
+            "selectedBlock": state.last_point().map(|p| p.block), "model": model, "payer": payer,
+            "marketExists": state.moe3_market(model).is_some(), "atoms": state.moe3_wallet_atoms(model, payer).to_string(),
+        })),
+        PalwStatusViewV1::Moe3Bond(model, bond) => Some(json!({
+            "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Bond",
+            "selectedBlock": state.last_point().map(|p| p.block), "model": model,
+            "bond": crate::palw_user_views_v1::palw_bond_key_text_v1(&bond),
+            "marketExists": state.moe3_market(model).is_some(), "atoms": state.moe3_position_atoms(model, bond).to_string(),
+        })),
+        PalwStatusViewV1::Moe3Award(claim) => Some(json!({
+            "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Award",
+            "selectedBlock": state.last_point().map(|p| p.block), "claim": claim,
+            "receipt": state.moe3_award_receipt(claim).map(|r| json!({
+                "source": r.source, "block": r.block, "model": r.model, "work": r.work,
+                "reservation": r.reservation, "miner": crate::palw_user_views_v1::palw_bond_key_text_v1(&r.miner),
+                "workConsumed": state.moe3_work_consumed(r.work),
+                "coinbaseSompi": r.coinbase.to_string(), "purchaseSompi": r.purchase.to_string(),
+                "lpSompi": r.lp_cash.to_string(), "panelSompi": r.panel.to_string(),
+                "bftSompi": r.bft.to_string(), "bftAuthority": r.bft_authority,
+                "bftPaid": r.bft_paid, "deadlineDaa": r.deadline, "marketTerminal": r.market_terminal,
+                "unallocatedSompi": r.unallocated_cash.to_string(), "grossAtoms": r.gross_atoms.to_string(),
+                "lpAtoms": r.lp_atoms.to_string(), "minerAtoms": r.miner_atoms.to_string(),
+            })),
+        })),
         PalwStatusViewV1::Bmr1Retirement(model) => {
             let retirement = state.bmr1_retirement(model);
             Some(json!({

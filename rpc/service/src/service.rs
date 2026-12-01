@@ -1082,12 +1082,14 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Err(RpcError::ConsensusInTransitionalIbdState);
         }
         use kaspa_consensus_core::palw_state_v2::moe3_award;
-        let (script_public_key, miner_extra, funding_job) = if self.config.params.private_fow1_public_final()
-            && self.palw_drill_pay_payloads.is_some() && request.extra_data.starts_with(moe3_award::SOURCE_REQUEST)
-        {
-            // The usual PQ keyring check above restricts the requested drill
-            // payout namespace. This explicit request dedicates the source's
-            // entire worker destination to one job under this salted genesis.
+        let funding_requested = request.extra_data.starts_with(moe3_award::SOURCE_REQUEST)
+            && (self.config.params.private_fow1_public_final() && self.palw_drill_pay_payloads.is_some()
+                || self.palw_drill_pay_payloads.is_none()
+                    && self.config.params.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(session.get_virtual_daa_score())));
+        let (script_public_key, miner_extra, funding_job) = if funding_requested {
+            // The request dedicates this template's worker destination to a
+            // single job. The selected-parent and candidate-DAA checks below
+            // verify the Original and its reserved slot before returning it.
             let job = moe3_award::source_template_reference(self.config.params.genesis.hash, &request.extra_data)
                 .map_err(|why| RpcError::General(why.to_owned()))?;
             (moe3_award::funding_script(self.config.params.genesis.hash, job), &[][..], Some(job))
@@ -4190,13 +4192,23 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             "kernel-job" => Some(V::KernelJob(palw_user_view_hash64("job", key)?)),
             "kernel-result" => Some(V::KernelResult(palw_user_view_hash64("job", key)?)),
             "moe3-market" => Some(V::Moe3Market(palw_user_view_hash64("model", key)?)),
+            "moe3-wallet" | "moe3-bond" => {
+                let (model, owner) = key.split_once('/').ok_or_else(|| RpcError::General("MOE3 balance key requires model/owner".into()))?;
+                let model = palw_user_view_hash64("model", model)?;
+                Some(if request.view == "moe3-wallet" {
+                    V::Moe3Wallet(model, palw_user_view_hash64("payer", owner)?)
+                } else {
+                    V::Moe3Bond(model, palw_user_view_bond(owner)?)
+                })
+            }
+            "moe3-award" => Some(V::Moe3Award(palw_user_view_hash64("claim", key)?)),
             "bmr1-retirement" => Some(V::Bmr1Retirement(palw_user_view_hash64("model", key)?)),
             "mad2-admission" if key.is_empty() => Some(V::Mad2Admission(None)),
             "mad2-admission" => Some(V::Mad2Admission(Some(palw_user_view_hash64("model", key)?))),
             other => {
                 return Err(RpcError::General(format!(
                     "unknown view '{other}' (fence-schedule, claim-lifecycle, executor-claims-page, model-tier, arming, bond-budget, claim-budget, \
-                     model-allocation, capital-assignment, kernel-classes, kernel-job, kernel-result, moe3-market, bmr1-retirement, mad2-admission, \
+                     model-allocation, capital-assignment, kernel-classes, kernel-job, kernel-result, moe3-market, moe3-wallet, moe3-bond, moe3-award, bmr1-retirement, mad2-admission, \
                      tb1-committee, pruned-storage, panelDaDisclosure/v1)"
                 )));
             }
