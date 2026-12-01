@@ -72,12 +72,12 @@ impl PalwChainStateV2 {
     }
 
     /// Fee entitlement is bound to the admitted class and its immutable origin.
-    pub fn moe3_creator(&self, model: Hash64) -> Option<Creator> {
+    pub fn moe3_creator(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Option<Creator> {
         let class = self.class(&model)?;
         let genesis: Option<Hash64> = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'z', &model.as_bytes()));
         match (genesis, class.registrant_bond) {
             (Some(root), None) if root == class.artifact_root => Some(Creator::Genesis),
-            (None, Some(_)) if self.effective_common_admission(model).is_some() => Some(Creator::Registered),
+            (None, Some(_)) if self.effective_admission_at_cut(model, daa, cut).is_some() => Some(Creator::Registered),
             _ => None,
         }
     }
@@ -88,7 +88,7 @@ impl PalwChainStateV2 {
             crate::palw_model_market_v1::PalwModelSellWindowV1::Live)
             || !self.model_mining_authorized_at_cut(order.model, daa, cut) { return None; }
         let market = self.moe3_market(order.model)?;
-        let creator = self.moe3_creator(order.model)?;
+        let creator = self.moe3_creator(order.model, daa, cut)?;
         let (held, out_key) = if let Some(bond) = order.bond {
             if self.bond(&bond)?.payout_payload != payer { return None; }
             (self.moe3_position_atoms(order.model, bond), position(order.model, bond))
