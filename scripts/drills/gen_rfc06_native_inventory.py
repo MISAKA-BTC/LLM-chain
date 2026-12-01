@@ -439,6 +439,7 @@ OWNER_NATIVE_HEAP.update({
 # These model-control and MOE3 order visitors live beside their fields.
 OWNER_NATIVE_HEAP.update({
     'crate::palw_state_v2::moe3_order::AcceptedOrder',
+    'crate::palw_state_v2::moe3_order::AuthenticatedAction',
     'crate::palw_state_v2::moe3_order::Order',
     'crate::palw_state_v2::moe3_order::Side',
     'crate::palw_model_pause_v1::ModelPauseModeV1',

@@ -90,6 +90,7 @@ manual.update({
     # Verified fold inputs; their signed carriers have independent wire types.
     'crate::palw_model_pause_v1::carrier::FundedControl',
     'crate::palw_state_v2::moe3_order::AcceptedOrder',
+    'crate::palw_state_v2::moe3_order::AuthenticatedAction',
     'crate::palw_positive_contract_v2::tfp1_original::manifest_carrier::ManifestRequestCarrierScopeV1',
     'crate::palw_positive_contract_v2::tfp1_original::manifest_carrier::ManifestRequestCarrierContextV1',
     'crate::palw_positive_contract_v2::tfp1_original::manifest_carrier::replay::ManifestRequestFeeV1',
