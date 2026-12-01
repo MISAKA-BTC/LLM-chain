@@ -413,7 +413,9 @@ A new chain cannot confirm it is doing work until a floor producer is up with se
 A producer that has held for 30 minutes logs `NOT PRODUCING for N min — holding: <reason>` at ERROR.
 The reason is the part to read.
 
-### `E-MODEL-NOT-ADMITTING`
+### `E-MODEL-NOT-ADMITTING` in the legacy registry profile
+
+For current G14, check the profile returned by `getPalwClassPanelStatus`. The pre-ready floor is zero. Check the eligible nonproducer replay seat for the actual claim, the current model allocation and the Court capacity separately. The diagnostics below describe the older admission profile.
 
 `mining status` / `doctor`: **"Not mining: the chain admits no new claim of this class now."** The
 chain's own class gate refused. The producer checks this gate before it spends an inference, so it
@@ -429,7 +431,7 @@ carries the chain's detail. To see which case you are in:
 
 The finding's own hint says `misaka panel list`. The command is `misaka palw panel list`.
 
-## 8. The model lifecycle
+## 8. Historical registry lifecycle
 
 The floor (BASE-0) is always `Active`. A model class moves through these states at each span
 boundary:

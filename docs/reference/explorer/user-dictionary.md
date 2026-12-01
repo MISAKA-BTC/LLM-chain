@@ -39,6 +39,8 @@ Calling it "User AI Request" would name the answer after the question. It is **"
 `tooltip` is the one-sentence hover. `technical` is what the Technical view and every
 copy-to-clipboard still print.
 
+For current claim admission, use the selected G14 policy, the designated nonproducer replay seat and the public Court under [RFC-0008](../../rfc/INDEX.md). For current block awards use the FOW1 Ticket and its recorded consumption. The legacy labels below describe records from their original profiles.
+
 ### Lanes and block kinds
 
 | today | display | tooltip | technical |
@@ -61,11 +63,11 @@ copy-to-clipboard still print.
 | Registrant bond | **Producer Deposit** | Collateral the worker locks; it is slashed if the work is proven wrong. | `bond · outpoint txid:index` |
 | Producer | **AI Worker** | The machine that ran the model for this block. | `producer bond` |
 | Claim | **AI Work** | One unit of model work the chain is tracking. | `claim · PalwClaimStateV2` |
-| Licensed claim | **Verified AI Work** | Enough independent checkers agreed the work was done correctly. | `ReceiptLicensed` |
+| Licensed claim | **Verified AI Work** | Read the signed approval under the claim’s assigned profile. G14 uses one selected seat for full replay. | `ReceiptLicensed` |
 | Final claim | **Settled AI Work** | The challenge window closed with no successful dispute. | `Final { final_daa }` |
 | Voided claim | **Rejected AI Work** | The work never completed — no panel could check it, or it failed. | `Voided { reason }` |
-| Ready seats | **Checkers ready** | How many machines are holding this model right now and can verify work on it. | `readySeatsNow / requiredReadySeats` |
-| Panel | **Checkers** | The independent machines drawn to verify one piece of work. | `panel · PALW_V2_PANEL_SEATS` |
+| Ready seats | **Checkers ready** | Registry-reported seats for the historical profile. G14 requires zero pre-ready seats. | `readySeatsNow / requiredReadySeats` |
+| Panel | **Checkers** | For G14, one eligible seat distinct from the producer replays the complete claim. | `panel · PALW_V2_PANEL_SEATS` |
 | Execution lane / round / permit | **Work slots** | How many pieces of AI work the network will accept this round. | `getPalwRoundLane · 旧ADR-0125` |
 | Domain quota | **Share of work slots** | The fraction of slots this model's work may take. | `quotaPermille` |
 
@@ -97,12 +99,12 @@ Default is **Simple**. The toggle is per reader and remembered; it never changes
 reads from the node, only which layer is drawn. **Technical shows the Simple values too** — it is an
 addition, not a replacement, so a researcher never has to switch back to see the human name.
 
-A model page in Simple:
+Historical registry example in Simple (illustrative values from the old profile):
 
 ```
 Qwen 2.5 1.5B @512        ● Active
 Lightweight model · reasoning and chat
-Checkers ready      8 of 7
+Legacy registry seats  8 of 7
 Share of work slots 48.9 %
 Model size          ~1.7 GB
 Last AI work        18 s ago
