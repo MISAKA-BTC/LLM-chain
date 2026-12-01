@@ -262,8 +262,8 @@ function llmInCell(text, ids, anchorDerived){
 }
 // **What the page says when the chain committed something and nobody has demanded it.**
 //
-// A claim puts roots on chain; the bytes behind them live with the executor and reach the five
-// drawn seats over an authenticated pull. That is the rule (ADR-0077 Decision 16), and since
+// A claim puts roots on chain; the bytes behind them live with the executor and reach the
+// assigned verifiers over an authenticated pull. That is the rule (ADR-0077 Decision 16), and since
 // 2026-09-06 this page follows it instead of reading the executor's retention over its shoulder.
 // A piece becomes public exactly when somebody DEMANDS it — a data-availability accusation the
 // executor answers on chain (ADR-0062) — and the demand costs the accuser if the answer comes.
@@ -3745,24 +3745,16 @@ function renderLlm(){
     <div class="note">Readiness counts and per-claim panel assignments are separate. The connected node reports its own requirement;
       no fixed seven-seat or 3-of-5 rule is assumed for every route. File holdings do not establish claim approval.</div>
     <div id="llmSeatMatrix" class="tblscroll"></div>
-    <h2 class="sec">The lifecycle a claim walks</h2>
+    <h2 class="sec">FOW1 claim and award lifecycle</h2>
     <div class="palw-flow" style="margin-bottom:6px">
-      <div class="palw-stage ok"><span class="n">1</span><div class="t">Submitted</div><div class="d">A producer runs the class's model and mines the block with the execution committed in its header (roots over trace, output and execution).</div></div>
-      <div class="palw-stage ok"><span class="n">2</span><div class="t">Panel bound</div><div class="d">The route-selected bonded seats are drawn on-chain (<code>PanelBound</code>) — the producer cannot pick its judges.</div></div>
-      <div class="palw-stage ok"><span class="n">3</span><div class="t">Verified</div><div class="d">Each seat re-derives the job from the served material and signs a receipt: <b>Valid</b>, <b>Unavailable</b> or <b>Incapable</b>.</div></div>
-      <div class="palw-stage ok"><span class="n">4</span><div class="t">Approved</div><div class="d"><code>ReceiptLicensed</code> carries the route-required quorum of signed receipts; a withholding producer gets <code>ProducerDefaulted</code> and is slashed.</div></div>
-      <div class="palw-stage wait"><span class="n">5</span><div class="t">Final</div><div class="d">A licensed claim can still be disputed in court; after the applicable timing and court rules it becomes <b>Final</b>. G14 liability can continue after Final. Under Gate C only <b>SecurityCertified</b> claims receive consensus credit.</div></div>
+      <div class="palw-stage ok"><span class="n">1</span><div class="t">Submitted</div><div class="d">The producer executes the admitted model and submits the signed claim with its execution commitments.</div></div>
+      <div class="palw-stage ok"><span class="n">2</span><div class="t">Panel bound</div><div class="d">The fixed draw selects one eligible verifier other than the producer.</div></div>
+      <div class="palw-stage ok"><span class="n">3</span><div class="t">Verified</div><div class="d">The assigned verifier re-executes the complete job against its immutable inputs and compares the required outputs.</div></div>
+      <div class="palw-stage ok"><span class="n">4</span><div class="t">Approved</div><div class="d">The verifier signs its approval. Public participants can request material and submit direct counterevidence to Court.</div></div>
+      <div class="palw-stage wait"><span class="n">5</span><div class="t">Final</div><div class="d">Follow the original deadlines and Court result to Final. An award requires the winning FOW1 Ticket, its one-time consumption and DAG acceptance. Track settlement at the payment frontier.</div></div>
     </div>
     <div class="sec-row"><h2 class="sec">Submitted LLM work</h2><span class="sec-more dim" id="llmSubCount"></span></div>
-    <div class="note" style="margin-top:4px">The <b>input</b> of an attempt-lane job is not chosen by anyone: it is a
-      prompt derived deterministically from the block's own position, the class and the producer's bond (the anchor) —
-      that is what makes it a lottery ticket nobody can pre-compute, and why it reads as random tokens. The
-      <b>output</b> is what the model actually generated from it — a <b>single token</b>: on testnet-12 an
-      attempt's job is its class's canonical prefill with one generated token (ADR-0117, one forward pass),
-      the smallest unit that proves the model ran over the whole prompt, since up to five seats re-execute
-      every claim and the material carries a full logits row per generated token. This lane certifies
-      inference; long-form generation belongs to the free-prompt lane. Every panel seat re-derives both
-      halves before signing.</div>
+    <div class="note" style="margin-top:4px">Historical attempt-lane rows use the execution and receipt formats in force when each claim was accepted. To verify a FOW1 award, follow its model, input, Readout, Ticket, selected block and payment records.</div>
     <div class="note" style="margin-top:4px"><b>What this page shows, and what the chain publishes — two different
       things.</b> A claim puts COMMITMENTS on chain for its ANSWER — the roots over its trace, its output and its
       execution — and those bytes stay with the executor, reaching the selected seats over an authenticated pull.
