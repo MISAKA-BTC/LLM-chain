@@ -22,6 +22,10 @@ expected=$archive/evidence
 manifest=$expected/checkpoint-files.sha256
 [[ $(sha256sum "$manifest" | cut -d' ' -f1) == c1b37dfabe1eef9a73cd4382bd6d52c800616608e78f4f34f584577c17ab8de6 ]]
 [[ ! $scratch/ == "$archive/"* && ! -L $base && -z $(find "$base" -type l -print -quit) ]]
+mapfile -d '' locks < <(find "$base" -name LOCK -print0)
+[[ ${#locks[@]} -gt 0 ]]
+command -v fuser >/dev/null
+if fuser -s "${locks[@]}"; then echo "checkpoint open by another process" >&2; exit 1; fi
 size=$(du --apparent-size -sB1 "$base" | cut -f1)
 free=$(df -B1 --output=avail "$scratch" | tail -1)
 # Full independent copy, 2 GiB for compaction and logs, plus the project's 12 GiB free-space floor.
@@ -51,7 +55,7 @@ stop_node() {
 }
 trap 'if [[ -n $pid ]]; then kill -TERM "$pid" 2>/dev/null || true; wait "$pid" || true; fi' EXIT
 start_node() {
-    HOME="$stage" TMPDIR="$stage" "$binary" --testnet --netsuffix=12 "--appdir=$app" "--palw-class-artifact=$model" --utxoindex --nogrpc --nodnsseed \
+    env -i PATH="$PATH" HOME="$stage" TMPDIR="$stage" "$binary" --testnet --netsuffix=12 "--appdir=$app" "--palw-class-artifact=$model" --utxoindex --nogrpc --nodnsseed \
         --disable-upnp --outpeers=0 --listen=127.0.0.1:42211 --rpclisten-json=127.0.0.1:42212 \
         --palw-host-memory-share=3221225472 --ram-scale=0.1 --async-threads=2 --enable-unsynced-mining >"$1" 2>&1 &
     pid=$!

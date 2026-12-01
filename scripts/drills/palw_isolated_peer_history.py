@@ -1,0 +1,200 @@
+"""Run an isolated historical P2P sync from a fresh receiver or an actual old branch."""
+import argparse
+from contextlib import ExitStack, closing
+import hashlib
+import mmap
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+
+from misaka_wrpc_json import WsRpc
+from palw_fleet_pin import selected
+from protected_claim_observation import hash64, require
+
+GIB = 1024**3
+RESERVE = 12 * GIB
+
+
+def rpc(port, method, params=None):
+    with closing(WsRpc(port=port, timeout=60)) as client:
+        return client.call(method, params)
+
+
+def await_sink(processes, port, scratch, deadline, expected=None):
+    while time.monotonic() < deadline:
+        for proc in processes:
+            require(proc.poll() is None, f"node {proc.pid} exited {proc.returncode}")
+        require(shutil.disk_usage(scratch).free > RESERVE, "reached 12 GiB free-space floor")
+        try:
+            dag = rpc(port, "getBlockDagInfo")
+        except (ConnectionError, OSError, EOFError):
+            time.sleep(2)
+            continue
+        require(dag["network"] == "testnet-12", "unexpected network")
+        if expected is None or dag["sink"] == expected:
+            return dag
+        time.sleep(5)
+    raise RuntimeError(f"timed out waiting for RPC {port} sink {expected}")
+
+
+def observe_removal(client, old_tip, processes, root, deadline):
+    while time.monotonic() < deadline:
+        require(all(proc.poll() is None for proc in processes), "a peer exited before the selected-chain change")
+        require(shutil.disk_usage(root).free > RESERVE, "reached 12 GiB free-space floor")
+        if not client.buf and not select.select([client.sock], [], [], 5)[0]:
+            continue
+        opcode, payload = client._recv_frame()
+        if opcode in (9, 10):
+            continue
+        require(opcode == 1, "event subscription closed before the branch change")
+        message = json.loads(payload)
+        if message.get("method") == "virtualChainChangedNotification":
+            event = message["params"]["VirtualChainChanged"]
+            if old_tip in event["removedChainBlockHashes"]:
+                (root / "observed-removal.json").write_text(json.dumps(event))
+                return
+    raise RuntimeError("no live notification removed the original tip")
+
+
+def checked_manifest(src):
+    files = sorted(src.rglob("*"))
+    require((src / "meta/CURRENT").is_file() and all(not p.is_symlink() for p in files),
+            f"expected a stopped datadir without symlinks at {src}")
+    locks = [str(p) for p in files if p.name == "LOCK"]
+    require(locks and subprocess.run(["fuser", "-s", *locks]).returncode == 1, f"DB locks in use or absent: {src}")
+    manifest = {}
+    for path in files:
+        if path.is_file():
+            with path.open("rb") as f:
+                manifest[str(path.relative_to(src))] = hashlib.file_digest(f, "sha256").hexdigest()
+    return manifest
+
+
+def copy_database(src, app):
+    dest = app / "misaka-testnet-12/datadir"
+    dest.mkdir(parents=True)
+    if src is not None:
+        original = checked_manifest(src)
+        subprocess.run(["cp", "-a", "--reflink=auto", f"{src}/.", str(dest)], check=True)
+        require(original == checked_manifest(dest) == checked_manifest(src), "database changed during copy")
+        (app.parent / (app.name + "-input.json")).write_text(json.dumps(original, sort_keys=True))
+
+
+def start(stack, binary, app, p2p, port, peers, archival):
+    log = stack.enter_context((app.parent / (app.name + ".log")).open("xb"))
+    proc = subprocess.Popen([
+        str(binary), "--testnet", "--netsuffix=12", f"--appdir={app}", "--utxoindex", "--nogrpc",
+        "--nodnsseed", "--disable-upnp", f"--listen=127.0.0.1:{p2p}", f"--rpclisten-json=127.0.0.1:{port}",
+        "--palw-host-memory-share=3221225472", "--ram-scale=0.1", "--async-threads=2",
+        *peers, *(["--archival"] if archival else []),
+    ], cwd=app.parent, env={"PATH": os.environ["PATH"], "HOME": str(app.parent), "TMPDIR": str(app.parent)}, stdout=log, stderr=subprocess.STDOUT)
+    def stop():
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait()
+    stack.callback(stop)
+    return proc
+
+
+def pinned(port, block):
+    with closing(WsRpc(port=port, timeout=90)) as client:
+        header = selected(client, block)
+        page = client.call("getPalwStateCarriage", dict(blockHash=block, offset=0, limitBytes=1024))
+        require(page["available"] and page["header"]["hash"] == block and page["parentHeader"]["hash"] == header["parent"]
+                and page["totalBytes"] > 0 and page["offset"] == 0, "pinned state unavailable")
+        status = client.call("getPalwNodeStatus")
+        require(status["importSessionAvailable"] and status["pruningImportStable"] and
+                status["importSessionPhase"] in ("legacy-stable", "idle"), "incomplete import")
+        return {**header, "parentState": hash64(page["stateRoot"]), "genesis": status["genesisHash"],
+                "params": status["consensusParamsId"], "schedule": status["consensusScheduleId"]}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--binary", type=Path, required=True)
+    ap.add_argument("--sha256", required=True)
+    ap.add_argument("--commit", required=True)
+    ap.add_argument("--source-db", type=Path, required=True, help="sealed canonical datadir")
+    ap.add_argument("--old-db", type=Path, help="sealed off-branch datadir for reorg")
+    ap.add_argument("--old-tip", type=hash64)
+    ap.add_argument("--pin", type=hash64, required=True, help="expected source tip")
+    ap.add_argument("--archival", action="store_true", help="start receiver in archival mode")
+    ap.add_argument("--scratch", type=Path, required=True)
+    ap.add_argument("--timeout", type=int, default=21600)
+    args = ap.parse_args()
+    require({n for _, n in socket.if_nameindex()} == {"lo"}, "loopback-only network namespace required")
+    require(bool(args.old_db) == bool(args.old_tip), "old DB and exact old tip must be supplied together")
+    require(re.fullmatch(r"[0-9a-f]{40}", args.commit) and re.fullmatch(r"[0-9a-f]{64}", args.sha256), "invalid commit/digest")
+    binary = args.binary.resolve(strict=True)
+    with binary.open("rb") as f:
+        require(hashlib.file_digest(f, "sha256").hexdigest() == args.sha256, "candidate digest differs")
+    with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
+        require(mapped.find(args.commit.encode("ascii")) >= 0, "candidate lacks embedded full commit")
+    source = args.source_db.resolve(strict=True)
+    old = args.old_db.resolve(strict=True) if args.old_db else None
+    scratch = args.scratch.resolve(strict=True)
+    datasets = [source] + ([old] if old else [])
+    require(all(not scratch.is_relative_to(d) for d in datasets), "scratch must lie outside the source databases")
+    sizes = [int(subprocess.check_output(["du", "--apparent-size", "-sB1", d]).split()[0]) for d in datasets]
+    require(shutil.disk_usage(scratch).free > RESERVE + sizes[0] + max(sizes) + 2*GIB, "insufficient copy and sync space")
+    root = Path(tempfile.mkdtemp(prefix="palw-peer-history.", dir=scratch))
+    print(f"Retained evidence and private DB copies: {root}", flush=True)
+    copy_database(source, root / "source")
+    copy_database(old, root / "receiver")
+    deadline = time.monotonic() + args.timeout
+    with ExitStack() as stack:
+        recv = start(stack, binary, root/"receiver", 42921, 42922, ["--connect=127.0.0.1:42911"], args.archival)
+        before = await_sink([recv], 42922, root, deadline)
+        (root / "before.json").write_text(json.dumps(before))
+        expected = args.old_tip or rpc(42922, "getPalwNodeStatus")["genesisHash"]
+        require(before["sink"] == expected and expected != args.pin, "receiver did not start at expected original state")
+        if args.old_tip:
+            initial_status = rpc(42922, "getPalwNodeStatus")
+            observer = stack.enter_context(closing(WsRpc(port=42922, timeout=60)))
+            observer.call("notifyVirtualChainChanged", {"command": "Start", "includeAcceptedTransactionIds": True})
+        server = start(stack, binary, root/"source", 42911, 42912, ["--outpeers=0"], False)
+        require(await_sink([recv, server], 42912, root, deadline)["sink"] == args.pin, "source DB is not at pin")
+        if args.old_tip:
+            observe_removal(observer, args.old_tip, [recv, server], root, deadline)
+            observer.close()
+        await_sink([recv, server], 42922, root, deadline, args.pin)
+        actual, reference = pinned(42922, args.pin), pinned(42912, args.pin)
+        require(actual == reference, "pin differs on receiver and source")
+        if args.archival:
+            historical = {}
+            for h in [actual["genesis"], actual["parent"], args.pin]:
+                b = rpc(42922, "getBlock", {"hash": h, "includeTransactions": True})["block"]
+                require(b["header"]["hash"] == h and not b["verboseData"]["isHeaderOnly"] and b["transactions"],
+                        f"archival receiver lost body at {h}")
+                historical[h] = len(b["transactions"])
+            (root / "archival-sampled-body-counts.json").write_text(json.dumps(historical))
+        # Check the actual accepted transaction IDs for the last step on both independently executed views.
+        common = dict(startHash=actual["parent"], includeAcceptedTransactionIds=True)
+        interval = rpc(42922, "getVirtualChainFromBlock", common)
+        require(interval == rpc(42912, "getVirtualChainFromBlock", common)
+                and args.pin in interval["addedChainBlockHashes"] and not interval["removedChainBlockHashes"]
+                and any(row["acceptingBlockHash"] == args.pin for row in interval["acceptedTransactionIds"]), "acceptance mismatch")
+        (root / "accepted.json").write_text(json.dumps(interval))
+        if args.old_tip:
+            final_status = rpc(42922, "getPalwNodeStatus")
+            require(initial_status["importSessionEpoch"] == final_status["importSessionEpoch"],
+                    "receiver imported a new pruning generation during branch replacement")
+            change = rpc(42922, "getVirtualChainFromBlock", dict(startHash=args.old_tip, includeAcceptedTransactionIds=True))
+            removed = change["removedChainBlockHashes"]
+            require(removed and removed[0] == args.old_tip and change["addedChainBlockHashes"], "old selected tip never left")
+            (root / "reorg-first-page.json").write_text(json.dumps(change))
+        report = dict(commit=args.commit, sha256=args.sha256, before=expected, final=actual, archival=args.archival,
+                      removedFirstPage=len(removed) if args.old_tip else 0)
+        (root / "verified.json").write_text(json.dumps(report, indent=2))
+        print(json.dumps(report), flush=True)
+
+
+if __name__ == "__main__":
+    main()

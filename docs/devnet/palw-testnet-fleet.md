@@ -27,3 +27,76 @@ python3 scripts/drills/palw_fleet_pin.py --block "$BLOCK" --ports 26314 26344 26
 - 4 ノード比較ツールは四つの独立した RPC 入口を必要とする。隔離環境の二台比較では、同じノードを重複指定せず、各プロセスの getBlock と getPalwStateCarriage から同じ値を直接照合する。元の DB や既存の署名履歴に巻き戻した古いコピーを上書きしない。
 
 公開候補の全4台配備、候補での再起動・実 reorg・Pruned IBD、新しい実支払いは、主担当が各実行log・ID・照合結果を記録した時点で完了する。
+
+## 保存した実分岐からの隔離試験（2026-12-02）
+
+Seat 5 の履歴作業ルートは
+`/root/Documents/Codex/2026-12-01/bmr1-release-p4-fault-ibd-1`。
+`replay/wal-image/misaka-testnet-12/datadir` は DAA 22,919 の親で、全ファイルが
+`evidence/checkpoint-files.sha256` と一致した。manifest 自身の SHA256 は
+`c1b37dfabe1eef9a73cd4382bd6d52c800616608e78f4f34f584577c17ab8de6`。
+旧 `run_history_ibd.sh`、`run_pair_ibd.sh` は前回の証跡と DB に書くため、新規試験には以下の専用ドライバを使う。
+
+### Seat 5 で実 heartbeat を再生して restart する
+
+以下の `CHECKOUT` は検証ツールを含む checkout の絶対パス、`BIN`、`SHA`、`PIN` は主担当が確認した候補実行ファイルの絶対パス、SHA256、40 桁のビルド元 commit とする。チェックポイントは単独で約 6.44 GB。作業ディスクの事前条件は入力の論理長に 14 GiB を加えた空き容量。起動前に元DBのLOCKが使われていないことを確認する。
+
+```bash
+HIST=/root/Documents/Codex/2026-12-01/bmr1-release-p4-fault-ibd-1
+BASE="$HIST/replay/wal-image/misaka-testnet-12/datadir"
+mapfile -d '' locks < <(find "$BASE" -name LOCK -print0)
+test "${#locks[@]}" -gt 0
+if fuser -s "${locks[@]}"; then exit 1; fi
+sudo unshare --net bash -ec 'ip link set lo up; exec bash "$@"' isolated \
+  "$CHECKOUT/scripts/drills/palw_checkpoint_candidate.sh" "$HIST" "$BIN" "$SHA" "$PIN" /var/tmp
+```
+
+合格時には新しい `/var/tmp/palw-candidate.*/` のフルパスが表示される。
+実 heartbeat `a65ac1e5…` を提出し、旧ClaimのFinalとPanel exposure、同じ子の再提出前後の状態、永続tip・delta・152,302 UTXOの再計算を検査する。再現時の総額は 1,007,724,449,593,467,540 sompi。子選択後の停止済み `replay/candidate/misaka-testnet-12/datadir` が次の試験の正規枝入力になる。
+
+### IBM で古い実分岐を選択したコピーから P2P で合流する
+
+IBM の `/root/.t12r-b0/misaka-testnet-12/datadir.pre-resync-1793439634462` は既存の退避DB。物理使用量は 10,322,223,104 B、調査時に三つの RocksDB LOCK の利用プロセスはなかった。consensus-001 の CURRENT は MANIFEST-576746。最後に見つかった PALW tip WAL が指すブロックは DAA 18,433 の `24161fc7…` で、現行ノードへの読み取りでも本体を取得した。現行選択枝への RPC 差分は削除1件、初回ページ追加1,800件、共通親は `f7d4e8c7…`。試験は隔離コピーのノード自身が旧tipを選択していることを接続前に要求する。
+
+正規枝入力を Seat 5 から IBM へコピーする場合は、Mac の bash で次を実行する。`RUN` は直前に成功した新候補の Seat 5 作業ディレクトリ名（例のプレースホルダを置換）とする。正規枝の試験プロセスが停止し、端末に PASS が返ったことを確認してから転送する。コピー対象はその隔離試験の datadir だけ。
+
+```bash
+set -euo pipefail
+[[ $RUN =~ ^palw-candidate\.[a-zA-Z0-9]+$ ]]
+TRANSFER=$(ssh misaka-ibm 'mktemp -d /var/tmp/palw-canonical.XXXXXXXX')
+[[ $TRANSFER =~ ^/var/tmp/palw-canonical\.[a-zA-Z0-9]+$ ]]
+ssh -i ~/.ssh/claude_key root@5.104.81.23 \
+  "tar -C /var/tmp/$RUN/replay/candidate/misaka-testnet-12 -cf - datadir" \
+  | ssh misaka-ibm "tar -C $TRANSFER -xf -"
+echo "$TRANSFER/datadir"
+```
+
+IBM では `SOURCE_DB` に転送先の表示パスを設定する。2026-12-02 調査時の /var/tmp 空きは約54.2 GB。ドライバは複製と同期用の余裕を見積もり、実行中も空き12 GiBを下回ると両方の隔離ノードを終了する。それぞれの試験は別々に実行し、開始時に残容量を再計測する。ドライバと `misaka_wrpc_json.py`、`palw_fleet_pin.py`、`protected_claim_observation.py` は同じ scripts/drills ディレクトリから実行する。
+
+```bash
+OLD_DB=/root/.t12r-b0/misaka-testnet-12/datadir.pre-resync-1793439634462
+OLD_TIP=24161fc76b7a0c28e649ba6cc2f0cc3925e65537810d1b2c0e7ec1f1d88cfc59cd1635b84fcf25cc96301cb8a13c382e81bf795c76d949f39b01cf0f0f3b613b
+CHILD=a65ac1e5cb0f9c4d57faacc22ca4abe1ed8011b0b938a7bb48e6375d02150c19a8e509bbed8e943129915d930e56c7861277ec009ac087ae972aba782fbd1f8d
+run_peer_test() {
+  sudo unshare --net bash -ec 'ip link set lo up; exec python3 -B "$@"' isolated \
+    "$CHECKOUT/scripts/drills/palw_isolated_peer_history.py" \
+    --binary "$BIN" --sha256 "$SHA" --commit "$PIN" --source-db "$SOURCE_DB" \
+    --pin "$CHILD" --scratch /var/tmp "$@"
+}
+run_peer_test --old-db "$OLD_DB" --old-tip "$OLD_TIP"
+```
+
+出力は新規 `/var/tmp/palw-peer-history.*/` に保存する。入力DBのLOCK検査とファイルmanifest照合後に、双方を新しいappdirで起動する。受信側の旧sinkを観測してから配信側を起動し、loopbackだけで接続する。両系の同一pinのPALW・UTXO・内部root、同じ最終区間の受理トランザクションIDと順序を確認する。受信側で事前購読した選択枝の変更通知に旧tipが含まれ、pruning import世代が維持されていることも要求する。
+`before.json`、`observed-removal.json`、`reorg-first-page.json`、`accepted.json`、`verified.json`、両ノードのlogと入力manifestを保存する。
+`removedChainBlockHashes` が空の場合、または旧sinkが初期観測と異なる場合は失敗になる。
+
+### genesis からの Pruned / Archival IBD
+
+同じIBM用変数と関数により、毎回空の受信appdirで個別実行する。
+
+```bash
+run_peer_test
+run_peer_test --archival
+```
+
+受信側の初期sinkはgenesis、配信側は同じ停止済み実チェックポイントの独立コピー。Archival では genesis・親・子の実本体も検査する。全履歴のbody保存、保持期限内Originalのcold refill、実TicketやPOSITION取引の会計には対象別の追加証跡が要る。配信元の履歴保存範囲や公開ルールにより genesis 起点で同期できない場合は、そのモードの試験を未達として経過ログを保存する。
