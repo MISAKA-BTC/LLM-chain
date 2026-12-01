@@ -246,10 +246,18 @@ impl IbdFlow {
                 // after an overlapping pruning import, without requiring another announcement.
                 let ctx = self.ctx.clone();
                 let session = ctx.consensus().unguarded_session();
-                // Leave the refill pending when this instance crosses the public activation during IBD.
-                if ctx.config.params.palw_tb1_panel_policy_at(session.get_virtual_daa_score()).is_some() {
-                    ctx.qf1_cold_material.refill(&session, |tip| self.sync_qf1_original_material(&session, tip)).await?;
-                }
+                let pinned_session = &session;
+                let policy = &ctx.config.params;
+                let flow = &mut *self;
+                ctx.qf1_cold_material.refill(&session, |tip| async move {
+                    // Use the selected tip of the same stable import view as the material inventory.
+                    let daa = pinned_session.async_get_header(tip).await?.daa_score;
+                    if policy.palw_tb1_panel_policy_at(daa).is_none() {
+                        return Ok(false);
+                    }
+                    flow.sync_qf1_original_material(pinned_session, tip).await?;
+                    Ok(true)
+                }).await?;
             }
             // Two things can wake this flow. Its peer offering a chain to sync from, or a
             // nomination to go check what some peer is claiming. Only one IBD runs at a time, but

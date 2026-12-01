@@ -1,0 +1,58 @@
+import sys
+from pathlib import Path
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from palw_fleet_pin import observe
+
+
+def h(number):
+    return f"{number:0128x}"
+
+
+class Node:
+    def __init__(self, peer):
+        self.peer = str(peer)
+        self.root = h(8)
+        self.selected = iter([True, True])
+
+    def call(self, method, params=None):
+        if method == "getInfo":
+            return dict(isSynced=True, p2pId=self.peer)
+        if method == "getPalwNodeStatus":
+            return dict(importSessionAvailable=True, pruningImportStable=True, importSessionPhase="idle",
+                        genesisHash=h(1), consensusParamsId="12"*32, consensusScheduleId="34"*32, importSessionEpoch=2)
+        if method == "getBlock":
+            return dict(block=dict(header=dict(hash=h(2), daaScore=28, blueScore=56, palwStateRoot=h(3), utxoCommitment=h(4)),
+                             verboseData=dict(hash=h(2), isChainBlock=next(self.selected), selectedParentHash=h(5))))
+        if method == "getPalwStateCarriage":
+            return dict(available=True, offset=0, totalBytes=2000, header=dict(hash=h(2)), parentHeader=dict(hash=h(5)),
+                        stateRoot=self.root)
+        if method == "getBlockDagInfo":
+            return dict(sink=h(100+int(self.peer)), virtualDaaScore=29)
+        raise AssertionError(method)
+
+
+class FleetPinTest(unittest.TestCase):
+    def setUp(self):
+        self.nodes = [Node(i) for i in range(4)]
+
+    def test_concurrent_tips_can_share_verified_parent_state(self):
+        report = observe(self.nodes, h(2))
+        self.assertEqual(report["checkpoint"]["parentStateRoot"], h(8))
+        self.assertEqual(len({row["sink"] for row in report["nodes"]}), 4)
+
+    def test_same_header_with_different_native_state_is_rejected(self):
+        self.nodes[2].root = h(9)
+        with self.assertRaisesRegex(ValueError, "pinned ledger"):
+            observe(self.nodes, h(2))
+
+    def test_pin_leaves_selected_branch_during_reads(self):
+        self.nodes[0].selected = iter([True, False])
+        with self.assertRaisesRegex(ValueError, "not selected"):
+            observe(self.nodes, h(2))
+
+    def test_same_peer_seen_twice_is_rejected(self):
+        self.nodes[3].peer = self.nodes[0].peer
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            observe(self.nodes, h(2))

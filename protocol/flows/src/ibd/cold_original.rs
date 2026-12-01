@@ -6,10 +6,10 @@ use std::{future::Future, sync::Weak};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
-pub(crate) struct ColdOriginalRefill(Mutex<Option<Weak<dyn ConsensusApi>>>);
+pub(crate) struct ColdOriginalRefill(Mutex<Option<(Weak<dyn ConsensusApi>, u64)>>);
 
 impl ColdOriginalRefill {
-    pub(super) async fn refill<F: Future<Output = Result<(), ProtocolError>>>(
+    pub(super) async fn refill<F: Future<Output = Result<bool, ProtocolError>>>(
         &self,
         session: &ConsensusProxy,
         download: impl FnOnce(BlockHash) -> F,
@@ -17,13 +17,12 @@ impl ColdOriginalRefill {
         // Other peer flows must remain free to finish IBD while this peer fetches.
         let Ok(mut completed) = self.0.try_lock() else { return Ok(()) };
         let instance = session.weak_consensus_api_v1();
-        if completed.as_ref().is_some_and(|previous| previous.ptr_eq(&instance)) {
+        let Some(view) = stable_view(session).await? else { return Ok(()) };
+        if completed.as_ref().is_some_and(|(previous, epoch)| previous.ptr_eq(&instance) && *epoch == view.0) {
             return Ok(());
         }
-        let Some(view) = stable_view(session).await? else { return Ok(()) };
-        download(view.1).await?;
-        if stable_view(session).await? == Some(view) {
-            *completed = Some(instance);
+        if download(view.1).await? && stable_view(session).await? == Some(view) {
+            *completed = Some((instance, view.0));
         }
         Ok(())
     }
@@ -89,7 +88,7 @@ mod tests {
                 // A simultaneous peer must not stall behind this download.
                 refill.refill(&session, |_| async { panic!("concurrent fetch") }).await?;
                 view.0.lock().unwrap().0.epoch += 1;
-                Ok(())
+                Ok(true)
             })
             .await
             .unwrap();
@@ -99,30 +98,35 @@ mod tests {
                 assert_eq!(tip, BlockHash::default());
                 async {
                     *view.1.lock().unwrap() = alternate;
-                    Ok(())
+                    Ok(true)
                 }
             })
             .await
             .unwrap();
+        // A selected tip before public activation must not consume its instance's refill.
+        refill.refill(&session, |_| async { Ok(false) }).await.unwrap();
         let mut runs = 0;
         refill
             .refill(&session, |_| async {
                 runs += 1;
-                Ok(())
+                Ok(true)
             })
             .await
             .unwrap();
         assert_eq!(runs, 1);
         refill.refill(&session, |_| async { panic!("cache already supplied") }).await.unwrap();
+        view.0.lock().unwrap().0.epoch += 1;
+        refill.refill(&session, |_| async { runs += 1; Ok(true) }).await.unwrap();
+        assert_eq!(runs, 2);
         let replacement = Arc::new(View(State::new(view.pruning_import_status().unwrap()), State::new(view.get_sink())));
         let new_session = ConsensusProxy::new_without_session_guard(replacement);
         refill
             .refill(&new_session, |_| async {
                 runs += 1;
-                Ok(())
+                Ok(true)
             })
             .await
             .unwrap();
-        assert_eq!(runs, 2);
+        assert_eq!(runs, 3);
     }
 }
