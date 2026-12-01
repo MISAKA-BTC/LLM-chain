@@ -1940,10 +1940,10 @@ pub struct RpcPalwModelLifecycle {
     pub eligibility_exams_passed: u32,
     /// Exam attempts consumed by the class's lineage (all registrations of the same weights).
     pub eligibility_lineage_attempts: u32,
-    /// **ADR-0179 (wire version 4): the model's tier** — `not-governed` below `palw_model_tier_v1` (every shipped network), `approved`
+    /// **Historical ADR-0179 tier (wire version 4)** — `not-governed` below `palw_model_tier_v1`, `approved`
     /// (genesis or an annual fork listing: 1.0) or `registered` (fixed 0.3 from registration; no review ever raises it).
     pub model_tier: String,
-    /// The tier's allocation coefficient `c_m`, permille (1000 below the fence and for `approved`).
+    /// The historical tier's allocation coefficient `c_m`, permille (1000 below the fence and for `approved`).
     pub model_tier_permille: u32,
 }
 

@@ -1447,7 +1447,7 @@ enum PalwCmd {
         json: bool,
     },
     /// **A claim's lifecycle** (op 227 `getPalwFenceSchedule`, view kind `claim-lifecycle`): Final, SecurityCertified, held or voided, each
-    /// with its typed code AND a plain reason; the Gate C draw (approvals of k, m drawn, negatives, veto), its deadline and the held
+    /// with its typed code AND a plain reason; a legacy contract’s Gate C draw (approvals of k, m drawn, negatives, veto), its deadline and the held
     /// reward; whether a new attempt of the claim's class would be refused now (e.g. `G14_ROUTE_ABSENT`). Takes a chain claim id or
     /// a kernel-route claim id. Read-only; a node built before the view kinds refuses the request.
     Lifecycle {
@@ -1457,8 +1457,8 @@ enum PalwCmd {
         #[arg(long)]
         json: bool,
     },
-    /// **The model tier** (op 227 view `model-tier`): genesis / annual-fork models 1.0, registered models 0.3 — each class's tier,
-    /// where it comes from, its coefficient c, and the registered tier's aggregate cap κ. Read-only.
+    /// Historical model-tier records (op 227). Shows the original coefficient, source and aggregate cap.
+    /// Under RFC-0016, all admitted models have coefficient 1.0.
     ModelTier {
         /// One class (128 hex); every class when omitted.
         #[arg(long)]
@@ -1467,7 +1467,7 @@ enum PalwCmd {
         json: bool,
     },
     /// **What is armed** (op 227 view `arming`): each G14 route family armed for a claim accepted now (unframed / framed with TFP1),
-    /// Gate C's height and m/k, and the pinned arming records and typed waivers (a waiver is never a pass). Read-only.
+    /// the historical Gate C fence and m/k, and the pinned arming records and typed waivers (a waiver is never a pass). Read-only.
     Arming {
         #[arg(long)]
         json: bool,

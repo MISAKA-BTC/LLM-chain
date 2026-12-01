@@ -3,7 +3,7 @@
 //!
 //! * `palw lifecycle <CLAIM>` — op 227 `getPalwFenceSchedule`, view kind `claim-lifecycle`: Final / SecurityCertified / held / void, the typed
 //!   code and its reason, the Gate C draws and approvals (k of m), the deadline, the held reward. A kernel-route claim id works too.
-//! * `palw model-tier [--class <C>]` — op 227 view `model-tier`: each class's tier (1.0 / 0.3), its source, `c` and `κ`.
+//! * `palw model-tier [--class <C>]` — op 227 view `model-tier`: each class's historical tier (1.0 / 0.3), its source, `c` and `κ`.
 //! * `palw arming` — op 227 view `arming`: each G14 route family armed now, Gate C's m/k, the pinned records and typed waivers.
 //! * `palw budget --bond <B> | --claim <C> | --model [<M>] | --assignment <B>` — op 227 views `bond-budget`, `claim-budget`, `model-allocation`, `capital-assignment` (the readers design ops 250–253 named).
 //! * `palw explain <CODE>` — offline: the plain reason for a refusal / outcome code (`G14_ROUTE_ABSENT`, `pending`, …).
@@ -150,7 +150,7 @@ pub(crate) fn render_model_tier(doc: &Value) -> String {
     let f = &doc["fence"];
     let mut out = if f.is_object() {
         format!(
-            "model tier fence: from DAA {}  active {}  registered c = {}‰  κ = {}‰  catalog editions {}\n",
+            "legacy model tier fence: from DAA {}  active {}  registered c = {}‰  κ = {}‰  catalog editions {}\n",
             text(&f["fromDaa"]),
             text(&f["active"]),
             text(&f["registeredCPermille"]),
@@ -158,7 +158,7 @@ pub(crate) fn render_model_tier(doc: &Value) -> String {
             f["catalogEditions"].as_array().map_or(0, |a| a.len())
         )
     } else {
-        "model tier fence: not scheduled (every model weighs 1.0)\n".to_string()
+        "legacy model tier fence: not scheduled\n".to_string()
     };
     for c in doc["classes"].as_array().into_iter().flatten() {
         out += &format!("  {}  {} ({})  c = {}‰\n", text(&c["classId"]), text(&c["tier"]), text(&c["source"]), text(&c["cPermille"]));
@@ -166,7 +166,7 @@ pub(crate) fn render_model_tier(doc: &Value) -> String {
     if doc["truncated"] == true {
         out += &format!("  … {} classes in all\n", text(&doc["classCount"]));
     }
-    out += "  the tier is an economic right only: every claim still needs SecurityCertified\n";
+    out += "  historical tier records retain their original coefficients. RFC-0016 assigns coefficient 1.0 to all admitted models.\n";
     out
 }
 
@@ -186,7 +186,7 @@ pub(crate) fn render_arming(doc: &Value) -> String {
     }
     let c = &doc["gateC"];
     out += &format!(
-        "  Gate C: from DAA {}  in force {}  m/k {}/{}  veto {}\n",
+        "  Legacy Gate C: from DAA {}  in force {}  m/k {}/{}  veto {}\n",
         text(&c["fromDaa"]),
         text(&c["inForce"]),
         text(&c["m"]),
