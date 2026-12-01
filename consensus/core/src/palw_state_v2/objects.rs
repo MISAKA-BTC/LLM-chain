@@ -4143,7 +4143,7 @@ fn apply_object_batch_10_v1(
             )?;
             let class = builder.state.classes.get(class_id).ok_or(PalwStateV2Error::MissingClass(*class_id))?;
             if matches!(class.status, PalwClassStatusV2::Frozen { .. })
-                || (builder.extras.private_common_admission && !builder.state.common_model_mining_authorized(*class_id, ctx.daa_score)) {
+                || (builder.extras.private_common_admission && !builder.state.model_mining_authorized_at_cut(*class_id, ctx.daa_score, builder.extras.current_protocol_cut)) {
                 return Err(PalwStateV2Error::FrozenClass(*class_id));
             }
             // Ordinary (eval=None) legacy free-prompt generation has no wide

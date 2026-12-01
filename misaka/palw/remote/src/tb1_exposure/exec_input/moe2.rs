@@ -157,8 +157,8 @@ impl ClosedMoe2Quote {
         let header = native.get_header(tip).map_err(io::Error::other)?;
         let offer = self.slot.quote;
         let anchor = anchor_state.last_point().ok_or_else(|| invalid("missing MOE3 anchor"))?;
-        if anchor.block != offer.quote_anchor || !anchor_state.common_model_mining_authorized(offer.model, anchor.daa_score)
-            || !execution_parent.common_model_mining_authorized(offer.model, header.daa_score)
+        if anchor.block != offer.quote_anchor || !anchor_state.model_mining_authorized_at_cut(offer.model, anchor.daa_score, config.palw_current_protocol_cut())
+            || !execution_parent.model_mining_authorized_at_cut(offer.model, header.daa_score, config.palw_current_protocol_cut())
             || !(offer.valid_from..=offer.deadline).contains(&header.daa_score)
         {
             return Err(invalid("MOE3 market unavailable at the selected position"));

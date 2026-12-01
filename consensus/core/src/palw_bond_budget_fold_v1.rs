@@ -2499,6 +2499,7 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
             let params = builder.params;
             // RFC-0006 (RFC06-1): the roll reads every bond and rewrites every model row and every seasoning assignment.
             let common_admission = builder.extras.private_common_admission;
+            let current_protocol_cut = builder.extras.current_protocol_cut;
             if common_admission && policy.average.is_none() {
                 return Err(PalwStateV2Error::InvalidParams("common allocation requires the capital average"));
             }
@@ -2512,7 +2513,7 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
                 };
                 let eligible_capital = |model: &Hash64, capital: u128| {
                     if common_admission {
-                        return if state.common_model_mining_authorized(*model, now) { capital } else { 0 };
+                        return if state.model_mining_authorized_at_cut(*model, now, current_protocol_cut) { capital } else { 0 };
                     }
                     let class =
                         if state.class(model).is_some() { Some(*model) } else { state.model_line(model).map(|line| line.class_id) };

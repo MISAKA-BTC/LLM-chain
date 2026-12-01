@@ -930,6 +930,11 @@ pub(super) fn fold_terminal_court(
             if builder.state.qf1_original_verification_at(original.original, point.daa_score).is_some() {
                 return Ok(());
             }
+            if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut)
+                && !builder.state.model_mining_authorized_at_cut(original.class, point.daa_score, builder.extras.current_protocol_cut)
+            {
+                return Err(mismatch("QF1 Original requires current model authorization"));
+            }
             if crate::palw_model_pause_v1::blocks_new_effect(&builder.state, builder.params, original.class, point.daa_score) {
                 return Err(mismatch("QF1 Original targets a burn-paused additional model"));
             }

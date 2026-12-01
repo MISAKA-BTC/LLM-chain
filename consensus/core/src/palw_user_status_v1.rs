@@ -632,6 +632,16 @@ pub fn palw_status_view_json_v1(
     view: PalwStatusViewV1,
     clock: &PalwUserViewClockV1,
 ) -> Option<Value> {
+    palw_status_view_with_cut_v1(state, params, view, clock, None)
+}
+
+pub fn palw_status_view_with_cut_v1(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    view: PalwStatusViewV1,
+    clock: &PalwUserViewClockV1,
+    cut: Option<u64>,
+) -> Option<Value> {
     let now = clock.next_daa;
     match view {
         PalwStatusViewV1::ClaimLifecycle(c) => palw_claim_lifecycle_json_v1(state, params, &c, clock),
@@ -677,7 +687,7 @@ pub fn palw_status_view_json_v1(
                 "nowDaa": now,
                 "selectedBlock": state.last_point().map(|p| p.block),
                 "model": model,
-                "authorized": state.common_model_authorized(model),
+                "authorized": state.model_authorized_at_cut(model, now, cut),
                 "stopped": state.common_model_stopped(model),
                 "market": market.map(|m| json!({
                     "virtualCash": m.virtual_cash.to_string(),
@@ -739,7 +749,7 @@ pub fn palw_status_view_json_v1(
                 let decision = state.effective_common_admission(m);
                 json!({
                     "model": m,
-                    "authorized": state.common_model_authorized(m),
+                    "authorized": state.model_authorized_at_cut(m, now, cut),
                     "stopped": state.common_model_stopped(m),
                     "effectiveAdmissionYes": decision.map(|d| d.yes),
                     "effectiveAdmissionAnchor": decision.map(|d| d.anchor),

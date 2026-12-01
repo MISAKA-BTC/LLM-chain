@@ -4838,7 +4838,9 @@ impl ConsensusApi for Consensus {
         view: kaspa_consensus_core::palw_user_status_v1::PalwStatusViewV1,
     ) -> Result<Option<(u64, Option<String>)>, String> {
         self.virtual_processor.palw_user_view_v1_impl(|state, params, clock, _| {
-            kaspa_consensus_core::palw_user_status_v1::palw_status_view_json_v1(state, params, view, clock).map(|doc| doc.to_string())
+            kaspa_consensus_core::palw_user_status_v1::palw_status_view_with_cut_v1(
+                state, params, view, clock, self.config.params.palw_current_protocol_cut(),
+            ).map(|doc| doc.to_string())
         })
     }
 

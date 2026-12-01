@@ -5244,8 +5244,12 @@ impl Params {
             || self.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
+    pub fn palw_current_protocol_cut(&self) -> Option<u64> {
+        self.palw_current_protocol_v1.filter(|f| *f != ForkActivation::never()).map(|f| f.daa_score())
+    }
+
     pub fn palw_current_protocol_active_at(&self, daa_score: u64) -> bool {
-        self.palw_current_protocol_v1.is_some_and(|f| f != ForkActivation::never() && f.is_active(daa_score))
+        self.palw_current_protocol_cut().is_some_and(|cut| daa_score >= cut)
     }
 
     fn validate_palw_current_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {

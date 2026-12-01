@@ -69,7 +69,11 @@ impl PalwChainStateV2 {
     }
 
     pub fn common_model_mining_authorized(&self, model: Hash64, daa: u64) -> bool {
-        self.common_model_authorized(model) && !self.retirement_review(model).is_some_and(|r| r.active(daa))
+        self.model_mining_authorized_at_cut(model, daa, None)
+    }
+
+    pub fn model_mining_authorized_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> bool {
+        self.model_authorized_at_cut(model, daa, cut) && !self.retirement_review(model).is_some_and(|r| r.active(daa))
     }
 
     fn safety_next(&self, control: &mad2_admission::control::Control) -> Option<u64> {
@@ -105,6 +109,10 @@ impl PalwChainStateV2 {
     }
 
     pub fn common_model_authorized(&self, model: Hash64) -> bool {
+        self.model_authorized_at_cut(model, 0, None)
+    }
+
+    pub fn model_authorized_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> bool {
         if self.common_model_stopped(model) {
             return false;
         }
@@ -115,9 +123,9 @@ impl PalwChainStateV2 {
         if genesis.is_some_and(|root| self.class(&model).is_some_and(|r| r.artifact_root == root)) {
             return true;
         }
-        // On public networks without a private MAD2 genesis authority, existing Active
-        // model classes remain authorized unless stopped above.
-        self.mad2_admission_authority().is_none()
+        // Pre-cut work used the legacy Active class until the authority enrolled.
+        cut.is_none_or(|cut| daa < cut)
+            && self.mad2_admission_authority().is_none()
             && self.class(&model).is_some_and(|r| matches!(r.status, PalwClassStatusV2::Active))
     }
 

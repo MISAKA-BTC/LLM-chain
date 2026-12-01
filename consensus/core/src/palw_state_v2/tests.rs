@@ -8560,6 +8560,15 @@ fn palw_v2_a_zero_activation_is_immediate() {
     assert_eq!(s1.class_share_permille(&h64(1)), Some(1000));
 }
 
+#[test]
+fn a_legacy_active_class_requires_explicit_admission_for_new_work_at_the_cut() {
+    let p = params();
+    let (state, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &register_class_and_bond(), None);
+    assert!(state.model_mining_authorized_at_cut(h64(1), 100, Some(101)));
+    assert!(!state.model_mining_authorized_at_cut(h64(1), 101, Some(101)));
+    assert!(state.common_model_mining_authorized(h64(1), 100));
+}
+
 // ---- P0-11: the lifecycle objects reach a chain through transactions ----
 
 /// **The liveness this network did not have.** A claim finalizes because a BLOCK can carry
@@ -29286,6 +29295,7 @@ mod evm_market {
     fn extras(actions: Vec<PalwEvmMarketActionV1>) -> PalwTransitionExtrasV1 {
         PalwTransitionExtrasV1 {
             private_common_admission: false,
+            current_protocol_cut: None,
             common_admission_from_daa: None,
             common_admission_kernel: None,
             private_moe2_registration: false,
@@ -29617,6 +29627,7 @@ mod evm_market {
         // Below the fence the same actions write nothing.
         let dormant = PalwTransitionExtrasV1 {
             private_common_admission: false,
+            current_protocol_cut: None,
             common_admission_from_daa: None,
             common_admission_kernel: None,
             private_moe2_registration: false,

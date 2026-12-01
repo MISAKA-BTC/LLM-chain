@@ -252,6 +252,13 @@ pub fn verify_exec_close_with_rules(
             return Err(invalid("EXEC input outside its registration history or policy"));
         }
         let Some(quote) = row.quote else { continue };
+        let cut = config.palw_current_protocol_cut();
+        if config.palw_current_protocol_active_at(point.daa_score)
+            && (!parent.model_mining_authorized_at_cut(row.class_id, point.daa_score, cut)
+                || !preparation_state.model_mining_authorized_at_cut(row.class_id, preparation.daa_score, cut))
+        {
+            return Err(invalid("EXEC registration lacks current model authorization"));
+        }
         if !(quote.valid_from..=quote.deadline).contains(&point.daa_score) {
             return Err(invalid("MOE2 quote outside original window at EXEC close"));
         }

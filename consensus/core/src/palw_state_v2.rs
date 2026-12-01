@@ -21757,6 +21757,8 @@ pub fn palw_model_refund_payout_key_v1(carrier: &crate::tx::TransactionId) -> Ha
 pub struct PalwTransitionExtrasV1 {
     /// Assigned RFC-0007 role on an isolated genesis and its active technical contract.
     pub private_common_admission: bool,
+    /// First DAA requiring an explicit genesis or MAD2 decision for new work.
+    pub current_protocol_cut: Option<u64>,
     /// DAA at which a reservation is a BMR1 lot. `Some(0)` is a private profile that
     /// reserved lots from genesis. `None` with `private_common_admission` means this
     /// transition itself is under that profile and every reservation it releases was
@@ -23696,7 +23698,7 @@ fn apply_attempt(
     }
     let class = builder.state.classes.get(&attempt.class_id).ok_or(PalwStateV2Error::MissingClass(attempt.class_id))?;
     if matches!(class.status, PalwClassStatusV2::Frozen { .. })
-        || (builder.extras.private_common_admission && !builder.state.common_model_mining_authorized(attempt.class_id, ctx.daa_score)) {
+        || (builder.extras.private_common_admission && !builder.state.model_mining_authorized_at_cut(attempt.class_id, ctx.daa_score, builder.extras.current_protocol_cut)) {
         return Err(PalwStateV2Error::FrozenClass(attempt.class_id));
     }
     // This legacy claim path has no wide reader/court adapter. It must refuse
