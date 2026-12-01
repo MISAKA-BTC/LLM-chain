@@ -1,0 +1,20 @@
+# PALW試験の判定範囲
+
+基準コミットは `7461628a6`。節ごとの正本・実装・テスト対応は[現行20 RFC/ADRの対照表](../../docs/devnet/palw-testnet-spec-audit.md)を参照。この表は、スクリプトやfixtureを実行したとき、どの観測までを根拠にできるかを示す。公開testnetの実行結果は別途、同じ候補バイナリと実IDで記録する。
+
+|現行RFC / ADR|実装と試験入口|確認できる範囲と公開実測に必要な証跡|
+|---|---|---|
+|01・07・17 モデル・権限|[MAD2登録試験](../../consensus/src/pipeline/virtual_processor/tests/mad2_common_registration.rs)、[登録モデルQF1試験](../../consensus/src/pipeline/virtual_processor/tests/mad2_registered_qf1.rs)、[BMR1](../../consensus/core/src/palw_state_v2/bmr1.rs)|テストの登録・burn結果はfixture内。testnetは対象モデル・artifact・selected parent、genesis定義または署名済みMAD2決定、現状態を確認。追加モデルの未認可は実行待ち。|
+|02・03・05 モデル実行|[A16 conformance](../../misaka/palw/tir/conformance/tests/a16.rs)、[HF onboarding](../../tests/hf-onboarding/summarize.py)|整数経路の適合と、隔離genesisの登録再生を個別に評価。登録・ローカル出力から本番用ClaimやQF1の公開有効化を推定しない。公開実行では採用済みdescriptor、job、モデル、実行時readoutを結ぶ。|
+|12・13・14 配分・資本|[通常8Kターン](paid_ordinary_work.py)、[回帰](tests/test_paid_ordinary_work.py)、[producer verdict](../../consensus/core/src/palw_producer_v2.rs)、[モデル配分](../../consensus/core/src/palw_bond_budget_v1/allocation_v3.rs)|補助ターンの開始可否を観測。native拒否、同一tipの配分、次epoch、bondを記録。旧produced数の単純比較、3/7・5席・7席、特定DAA通過を公開合格の代用にしない。ロール時の新配分と実Claim受理を再読。MWA1提案値は公開判定に含めない。|
+|04・06・08・09・10・11 ClaimとFinal|[TB1入口](tb1_ready_peers.py)、[terminal試験](../../consensus/src/pipeline/virtual_processor/tests/qf1_terminal_records.rs)、[G14一席](../../consensus/core/src/palw_state_v2/tests/g14_model_panel_one_v1.rs)、[Court](../../consensus/core/src/palw_state_v2/qf1_terminal_court.rs)|TB1 holder・dealerの閾値とG14の選出一席は別の役務。Original、選出席の完全再実行、資料可用性、Court、Finalを同一claimで結ぶ。Court 21/21は容量の観測。旧claimのGate C読取りは原契約の責任処理専用。|
+|04・15・16 Ticket・DAG・報酬|[試験決済照合](check_moe3_award.py)、[有償証跡統合](collect_paid_launch_evidence.py)、[リンク回帰](tests/test_paid_award_evidence.py)、[一回決済試験](../../consensus/core/src/palw_state_v2/tests/settlement_once_v1.rs)|fast有償試験は隔離3台。公開は同一claim・Finalのwork/attempt、正規Ticket、受理block、消費・決済記録を4実ノードで追跡。rewardの各脚をsompiで再計算し、POSITIONのatoms、丸め、在庫・供給を照合する。|
+|16 POSITION・移行|[注文](../../consensus/core/src/palw_state_v2/moe3_order.rs)、[移行](../../consensus/core/src/palw_state_v2/moe3_migration.rs)、[会計](check_moe3_award.py)|awardの自動購入とは別に、正規アカウントの買い・売り各注文、約定ID、価格、数量、手数料、前後残高を確認。過去MOE2のseed・保留注文・移行償還は履歴保全用。|
+|18・19・20 再起動・同期|[候補台帳とrestart](palw_checkpoint_candidate.sh)、[隔離reorg/IBD](palw_isolated_peer_history.py)、[4ノードpin](palw_fleet_pin.py)、[pin回帰](tests/test_palw_fleet_pin.py)|同一selected block・親・state commitment、genesis・schedule・paramsを比較。実分岐コピーでの再選択、空ディレクトリからのIBD、停止再開後の一致を区別。単なるDAA一致・RPC稼働は合格にならない。|
+
+## 互換資料と隔離プロファイル
+
+* [有償checkpoint](paid_mature_checkpoint.py)は古いprofile未記載の署名条件をv9として照合する。新規有償ジョブは短窓fastを既定にし、明示したprofileと既存checkpoint・ジョブの整合を確認する。旧v9の長窓成熟を新規の公開条件に使わない。
+* [有償証跡の統合](collect_paid_launch_evidence.py)の旧v9用Gate C lot・旧市場seed再生は、過去の台帳に含まれる実債務の検査。fast用検査は現行G14・MOE3を使う。隔離3台の署名・実行・決済証跡から公開4ノードの経済実証を完了扱いしない。
+* [G14旧ドリル](g14_tnode_slice.py)のT18、[旧モデル審査シミュレータ](../sim/misaka-palw-rfc0017-eligibility-sim.py)、[旧登録テスト](../../tests/hf-onboarding/summarize.py)のL0–L4は、各歴史的fixture・設定での検査。公開G14の正常経路、モデル審査制度、BFT認可、旧receipt抽選の採用根拠から除外する。
+* [旧receipt支払観測試験](tests/test_protected_receipt_payout.py)は既発行権利と決済を保全する。正規FOW1 Ticketの新規当選には対応するFinal、Ticket、block、消費の実記録を要する。

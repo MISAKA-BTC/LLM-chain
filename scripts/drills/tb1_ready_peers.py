@@ -63,8 +63,12 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
     if isinstance(paid_job, Path):
         from palw_devnet_volume import volume_writer
         from paid_qf1_bootstrap import PaidBootstrap
-        paid = PaidBootstrap(paid_job, work)
-        require(profile == paid_profile(paid.job) and quorum, 'paid job and selected private quorum profile must agree')
+        if resume is not None and profile is None:
+            sealed = resume / ('paid-bootstrap.json' if before_original else 'paid-mature-checkpoint.json')
+            profile = paid_profile(json.loads(sealed.read_bytes()).get('terms', {}))
+        paid = PaidBootstrap(paid_job, work, profile=profile)
+        profile = paid_profile(paid.job)
+        require(quorum, 'paid job requires a private quorum profile')
         with volume_writer(work, paid.floor, paid.growth):
             with paid.monitor_volume():
                 if resume is not None:
@@ -91,6 +95,7 @@ def run(binary, generator, work, metal, profile, quorum=False, resume=None, prod
                 return dict(testKind='retained-native-maturity-input', tip=result['matureState']['tip'],
                             checkpoint=str(work/'paid-mature-checkpoint.json'), nodeExitCodes=result['exitCodes'])
             return result
+    profile = profile or 'tb1-native-v1'
     paid = paid_job
     if paid:
         require(profile in PAID_PROFILES and quorum and not any((producer, panels, maturity_schedule)),
@@ -611,7 +616,7 @@ if __name__ == '__main__':
     for option in ('node', 'generator', 'work'):
         parser.add_argument('--'+option, type=Path, required=True)
     parser.add_argument('--metal', action='store_true', help='use the local bounded Metal nonce search')
-    parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1', *PAID_PROFILES], default='tb1-native-v1')
+    parser.add_argument('--profile', choices=['tb1-v1', 'tb1-native-v1', 'tb1-short-v1', *PAID_PROFILES], help='paid jobs use their bound profile; fresh unlabelled paid jobs use the short window')
     parser.add_argument('--maturity-schedule', action='store_true', help='pin later release deadlines in a fresh quorum genesis')
     parser.add_argument('--paid-job', type=Path, help='fresh three-peer paid trial JSON with artifact, tokenizer, job, limits, '
                         'price_limits, decode_limit, max_leaves, deadline_exclusive, quote_deadline, timeout, max_blocks, fee_cap, node_cap_bytes; max_total_blocks caps the entire fresh native-maturity run (defaults to max_blocks); launch_award=true with stopped_reader extends through stopped UTXO comparison')

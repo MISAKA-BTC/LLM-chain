@@ -2,13 +2,39 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paid_ordinary_work import CLASS, OrdinaryWork
+from paid_ordinary_work import CLASS, ROOT, OrdinaryWork
 
 
 class OrdinaryClaimObservationTests(unittest.TestCase):
+    def test_producer_turn_uses_native_verdict_and_model_room_at_the_candidate(self):
+        work = OrdinaryWork.__new__(OrdinaryWork)
+        work.seat = {'bond': 'producer:0'}
+        cl = dict(classId=CLASS, artifactRoot=ROOT, registeredDaa=0, isBaseClass=False, held=True)
+        registry = dict(classes=[dict(cl, state='active', readySeatsNow=3, requiredReadySeats=7, reason='')], readiness=[])
+        facts = dict(artifactRoot=ROOT, available=True, bondKnown=True, chainPoint='tip', daaScore=99,
+                     notReadyReason='', epochBudgetBlocks=0, epochProducedBlocks=0, bondCollateral=12,
+                     bondCommitted=0, bondProducerFloorShortfall=None)
+        model = dict(model=CLASS, availableBlockUnits=100)
+        allocation = dict(tipBlock='tip', models=[model], truncated=False, epoch={'sumA':'5'},
+                          nextAllocationEpochDaa=100, blockUnitsPerBlock=100)
+        client = Mock()
+        calls = dict(getPalwClasses=dict(classes=[cl]), getPalwModelRegistry=registry, getPalwProducerFacts=facts)
+        client.call.side_effect = lambda method, *args: calls[method]
+        with patch('paid_ordinary_work.native_view', side_effect=lambda _, name, *args: allocation if name == 'model-allocation' else {}):
+            self.assertTrue(work.observe(client, 'tip')['admitted'])
+            model['availableBlockUnits'] = 0
+            self.assertFalse(work.observe(client, 'tip')['admitted'])
+            facts['daaScore'] = 100
+            pending = work.observe(client, 'tip')
+            self.assertTrue(pending['admitted'])
+            self.assertTrue(pending['allocationRollDue'])
+            self.assertEqual(pending['allocation']['availableBlockUnits'], 0)
+            facts['notReadyReason'] = 'class not admitting'
+            self.assertFalse(work.observe(client, 'tip')['admitted'])
+
     def test_reopen_reads_all_claims_across_empty_and_truncated_pages(self):
         work = OrdinaryWork.__new__(OrdinaryWork)
         work.seat = {'bond': 'operator'}

@@ -52,22 +52,27 @@ class OrdinaryWork:
         model = next((r for r in allocation['models'] if r['model'] == CLASS), None)
         if allocation['truncated'] and not model:
             detail = native_view(client, 'model-allocation', CLASS, optional=True)
-            model = detail['models'][0] if detail else None
+            if detail:
+                require(detail['tipBlock'] == tip, 'allocation detail moved')
+                model = next((r for r in detail['models'] if r['model'] == CLASS), None)
         epoch = allocation['epoch']
         bootstrap = epoch is None or int(epoch['sumA']) == 0
         units = model['availableBlockUnits'] if model else None
-        enough = bootstrap or (model is not None and (units is None or int(units) >= allocation['blockUnitsPerBlock']))
+        next_epoch = allocation['nextAllocationEpochDaa']
+        rolling = next_epoch is not None and facts['daaScore'] >= next_epoch
+        enough = bootstrap or rolling or (model is not None and (units is None or int(units) >= allocation['blockUnitsPerBlock']))
         fresh = sorted(f"{r['bondTxid']}:{r['bondIndex']}" for r in registry['readiness']
                        if r['classId'] == CLASS and r['fresh'] and not r['notReadyReason'])
-        admitted = (cl['held'] and fresh and not facts['notReadyReason']
-                    and facts['epochBudgetBlocks'] > facts['epochProducedBlocks'] and enough)
+        # This permits a bounded producer turn. The native verdict applies the active
+        # epoch policy; registry seats and historical budget counters are diagnostics.
+        admitted = not facts['notReadyReason'] and enough
         return dict(tip=tip, daa=facts['daaScore'], classId=CLASS, artifactRoot=ROOT, artifactSha256=SHA256,
                     heldClass=cl['held'], lifecycle=row['state'], readySeats=row['readySeatsNow'],
                     reason=facts['notReadyReason'], registryReason=row['reason'], requiredSeats=row['requiredReadySeats'],
                     freshSeats=fresh, epochUsed=facts['epochProducedBlocks'], epochBudget=facts['epochBudgetBlocks'],
                     bond=self.seat['bond'], collateral=facts['bondCollateral'], committed=facts['bondCommitted'],
                     floorShortfall=facts['bondProducerFloorShortfall'], capital=assignment, allocation=model,
-                    bootstrapAllocation=bootstrap, opportunity=enough, blockUnitsPerBlock=allocation['blockUnitsPerBlock'],
+                    bootstrapAllocation=bootstrap, allocationRollDue=rolling, opportunity=enough, blockUnitsPerBlock=allocation['blockUnitsPerBlock'],
                     admitted=bool(admitted))
 
     def claims(self, clients, tip):

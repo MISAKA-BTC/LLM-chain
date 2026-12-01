@@ -1,5 +1,5 @@
 """Enroll and register the paid Qwen class on a fresh three-peer selected chain."""
-from paid_profiles import paid_profile
+from paid_profiles import PAID_FAST, paid_profile
 from contextlib import contextmanager
 import json
 import os
@@ -48,11 +48,13 @@ def panel_maturity_projection(plan, header, baseline, elapsed, remaining, wall_m
 
 
 class PaidBootstrap:
-    def __init__(self, path, work):
+    def __init__(self, path, work, *, profile=None):
         self.job = json.loads(path.read_text())
-        paid_profile(self.job)
         require(not self.job.get('legacy_duties') and 'legacy_market_seed_cap_sompi' not in self.job,
                 'legacy Gate C/Court duties and market seeding are closed to paid launch jobs')
+        self.job.setdefault('profile', profile or PAID_FAST)
+        selected = paid_profile(self.job)
+        require(profile is None or selected == profile, 'paid job and selected private profile must agree')
         if 'legacy_retirement' in self.job:
             require(self.job.get('launch_award') is True, 'configured retirement requires the paid award run')
         for field in ('artifact', 'tokenizer', 'job'):

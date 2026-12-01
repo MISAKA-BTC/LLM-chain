@@ -10,7 +10,7 @@ Levels (each needs every lower one):
   L3 registered  the client U's own signed registration folded on the devnet
   L4 replayed    A, B and C agree on the class row, the registry and the state proof at one pinned block, after a restart of B and on a
                  fresh node Z that joined by IBD
-  L5 eligible    conformance + DA + G14 hold ON THE CHAIN — this build has no chain state for any of the three (see g14-gates.json)
+  L5 eligible    outside the scope of this historical registration drill
   L6 useful work a real claim of the class executed, verified, Final, reward attributed
 """
 import json
@@ -50,15 +50,16 @@ lv["L4"] = lv["L3"] and bool(cs.get("all_agree")) and all(checks.get(k) is True 
 bc = pv.get("beacon_conformance") or {}
 gates = {
     "schema": "misaka.h1.g14-gates.v1",
-    "statement": "What the chain can say about this class's eligibility. A gate the chain has no state for is GAP, never PASS.",
+    "evidence_scope": "isolated historical class registration and replay",
+    "statement": "L0–L4 describe evidence for this drill genesis. Current model admission requires a MAD2 decision.",
     "static_admission": {"status": "PASS" if lv["L3"] else ("NOT_RUN" if not lv["L2"] else "FAIL"),
                          "source": "the node's own gate admitted the IR registration (palw_tir_registration_preflight_at_v1) and the fold kept it"},
     "kernel_route": {"status": "KERNEL_NOT_ACTIVE", "detail": ((pf.get("declared") or {}).get("kernel") or {}),
-                     "source": "preflight: K2-TIR-v1 shipped KERNEL_NOT_ACTIVE; the kernel route is not folded by this build's node"},
+                     "source": "historical K2-TIR-v1 registration profile"},
     "beacon_conformance": {"status": "SYNTHETIC_ONLY" if bc.get("label") == "SYNTHETIC_BEACON_CONFORMANCE_PASS" else ("NOT_RUN" if not bc else "FAIL"),
-                           "label": bc.get("label"), "chain_state": "GAP: no on-chain ConformanceCommitmentV1, no beacon-facts RPC (BEACON_UNAVAILABLE)"},
+                           "label": bc.get("label"), "chain_state": "GAP: this drill collects synthetic conformance facts"},
     "da": {"status": "GAP", "detail": "no artifact-holding seats were run for this class; readiness/possession is lifecycle, not G14 DA"},
-    "public_prosecution_complete": {"status": "GAP", "detail": "G14_INCOMPLETE: the lifecycle step into Prefetching/Probation/Active consults seats/readiness/panel only (registration-e2e-record GAP-6); no plan/kernel binding in the class id (GAP-7)"},
+    "public_prosecution_complete": {"status": "GAP", "detail": "This drill does not collect a paid G14 replay, Court or Final for a claim."},
     "registry_lifecycle": {"state": ((cs.get("nodes") or {}).get("A") or {}).get("registry_row", {}) and ((cs.get("nodes") or {}).get("A") or {}).get("registry_row", {}).get("state"),
                            "class_status": (((cs.get("nodes") or {}).get("A") or {}).get("class_row") or {}).get("status"),
                            "note": "a registered class is not eligible; RegisteredDormant/Candidate is never L5"},
@@ -69,7 +70,7 @@ json.dump(gates, open(os.path.join(EV, "g14-gates.json"), "w"), indent=1)
 reached = max([k for k, v in lv.items() if v], default="none", key=lambda k: int(k[1:]))
 blockers = [f"{f['category']} {f['code']} ({f['stage']}, owner {f['owner']})" for f in fails]
 next_gate = {"none": "L0 source", "L0": "L1 shape", "L1": "L2 artifact", "L2": "L3 registration", "L3": "L4 replay",
-             "L4": "L5 (G14_INCOMPLETE + BEACON_UNAVAILABLE + DA: no chain state)"}.get(reached, "-")
+             "L4": "Outside this drill: selected-parent MAD2 admission and claim-specific G14 replay"}.get(reached, "-")
 lines = [
     f"# {RUN} — {model.get('repo')}@{(model.get('revision') or '')[:12]}",
     "",

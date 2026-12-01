@@ -444,7 +444,7 @@ def collect(args):
     require(len({tip, hash64(rollback['tip']), hash64(reapplied['tip'])}) == 3,
             'rollback and reapply did not record distinct selected tips')
     require(market['binarySha256'] == restored['binarySha256'], 'storage results use different fixture binaries')
-    return dict(profile=handoff['profile'], **identity,
+    return dict(evidenceScope='isolated-three-peer-paid-trial', profile=handoff['profile'], **identity,
                 pendingConsumerCut=pending_consumers['selectedChild'], finalConsumerCut=final_consumers['selectedChild'],
                 consensusParamsId=award['consensusParamsId'],
                 awardBlock=relay['awardBlock'], source=relay['source'], selectedTip=tip, appliedStateRoot=hash64(handoff['stateRoot']),

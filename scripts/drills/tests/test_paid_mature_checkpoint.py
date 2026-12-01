@@ -66,6 +66,19 @@ class MatureCheckpointTests(unittest.TestCase):
                     PaidBootstrap(path, self.resume.work)
                 self.assertFalse(self.resume.work.exists())
 
+    def test_new_paid_job_uses_fast_windows_and_existing_profile_is_checked(self):
+        from paid_profiles import PAID_FAST, PAID_V9
+        from paid_qf1_bootstrap import PaidBootstrap
+        path = self.source / 'controller-job.json'
+        job = dict(self.resume.job, timeout=10, max_blocks=20, node_cap_bytes=128,
+                   min_free_bytes=1, max_growth_bytes=1)
+        path.write_text(json.dumps(job))
+        self.assertEqual(PaidBootstrap(path, self.resume.work).job['profile'], PAID_FAST)
+        self.assertEqual(PaidBootstrap(path, self.resume.work, profile=PAID_V9).job['profile'], PAID_V9)
+        path.write_text(json.dumps(dict(job, profile=PAID_FAST)))
+        with self.assertRaisesRegex(ValueError, 'profile must agree'):
+            PaidBootstrap(path, self.resume.work, profile=PAID_V9)
+
     def test_retirement_requires_the_award_route_before_startup(self):
         from paid_qf1_bootstrap import PaidBootstrap
         path = self.source / 'controller-job.json'
