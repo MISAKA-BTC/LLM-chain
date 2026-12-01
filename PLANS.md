@@ -20,6 +20,10 @@ Mac Studio の [Qwen 実行と独立再実行](docs/evidence/palw/t12-genesis-qw
 
 統合ブランチでは、MAD2 新規認可と旧 DNS 退役の将来切替、公開 TB1 holder、Pruned 再取得、MOE3 の資金用 template・残高照会・署名付き売買 CLI、旧 FreePrompt 新規受付の終了を実装中。将来切替 DAA は未設定。統合した Python 回帰544件と市場の準備席 UI テストが成功。Rust・実台帳検証は対象 commit ごとに記録する。
 
+統合候補には署名付き旧POSITION引換、認証済みgenesis市場の段階移行、MAD2相反quorumによる新規権限保留、旧Kernelジョブ・receipt・Gate Cの新規入口閉鎖を取り込んだ。新規切替は公開設定で未指定。旧保有者の認証、未決債務、移行の可逆性を検証中。
+
+IBM上の `f246652a1` のTB1 fixture検査は旧ML-DSA-65呼出しによる型不一致20件で終了101。`e7a4156e4` で修正した。統合版 `3e4e85113` のバイナリ型検査は、遷移フィールド追加に対するネイティブ資源走査の不足で終了101。`b3c59a0e7` は新フィールドと引換enumの走査を追加。修正後のビルド、実台帳再生、配備の成功判定は保留。
+
 ### 完了チェックリスト（1/15）
 
 - [ ] Qwen の epoch 更新と Court 受付枠
