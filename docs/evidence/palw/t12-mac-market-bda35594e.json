@@ -1,0 +1,72 @@
+{
+  "sourceCommit": "bda35594e2a0b5d71fa9ae58fca63cc0e213e1ba",
+  "target": "aarch64-apple-darwin",
+  "toolchain": "rustc 1.93.0",
+  "profile": "test, unoptimized, debug info disabled",
+  "rawEvidenceDirectory": "mac-market-bda35594e",
+  "binaries": [
+    {
+      "package": "kaspa-pq-validator-core",
+      "executable": "kaspa_pq_validator_core-7bdfc07e0f155607",
+      "sha256": "a06fb68b362f555135572d48e4b6d9c5b9c42aebb023c47fc89548e75cfa4f5f"
+    },
+    {
+      "package": "kaspa-evm",
+      "executable": "kaspa_evm-3147866fc86abc9e",
+      "sha256": "8f427be9547e2f799e9995785bcc2dafd7896e96e04dc5faaa0ea2dc8aead45e"
+    },
+    {
+      "package": "kaspa-consensus-core",
+      "executable": "kaspa_consensus_core-b5040699a95dd697",
+      "sha256": "83ae1ba8256043aae117ad7814779e34dd17068a67c8375b1778afb19967195b"
+    }
+  ],
+  "tests": [
+    {
+      "package": "kaspa-pq-validator-core",
+      "name": "rfc9_sighash_audit::moe3_buy_and_sell_sign_the_real_lifecycle_order_and_native_cash",
+      "exitCode": 0,
+      "passed": 1,
+      "failed": 0,
+      "log": "bda-moe3_buy_and_sell_sign_the_real_lifecycle_order_and_native_cash.log",
+      "logSha256": "9d5dc2316a0bab495960f41c74dfb729db6f18e7b2157ea237c002a70c23a47f"
+    },
+    {
+      "package": "kaspa-evm",
+      "name": "executor::tests::legacy_position_claim_uses_the_signing_account_and_never_escrows_value",
+      "exitCode": 0,
+      "passed": 1,
+      "failed": 0,
+      "log": "bda-legacy_position_claim_uses_the_signing_account_and_never_escrows_value.log",
+      "logSha256": "61826d0ddcccef43728bd2eec1df9f415e38500ef0f8bc37b3acfc5d0265f6e2"
+    },
+    {
+      "package": "kaspa-evm",
+      "name": "executor::tests::p_b3_the_writer_refuses_a_seed_or_a_buy_the_fold_would_refuse_and_never_a_sell",
+      "exitCode": 0,
+      "passed": 1,
+      "failed": 0,
+      "log": "bda-p_b3_the_writer_refuses_a_seed_or_a_buy_the_fold_would_refuse_and_never_a_sell.log",
+      "logSha256": "e9f7ba22feaa2751c11a7ae72d10c25d62244b669b37e23df763c65a1329833f"
+    },
+    {
+      "package": "kaspa-evm",
+      "name": "model_market::tests::adr0162_the_window_reads_every_line_as_an_open_market_on_the_virtual_reserve",
+      "exitCode": 0,
+      "passed": 1,
+      "failed": 0,
+      "log": "bda-adr0162_the_window_reads_every_line_as_an_open_market_on_the_virtual_reserve.log",
+      "logSha256": "f7b19b555aab106bbaed70159b297ba39db919d598030fceef17d3b03138fabf"
+    },
+    {
+      "package": "kaspa-consensus-core",
+      "name": "palw_state_v2::evm_view_owned_v2::tests::selected_parent_markers_close_only_the_migrating_lines_in_both_views",
+      "exitCode": 0,
+      "passed": 1,
+      "failed": 0,
+      "log": "bda-selected_parent_markers_close_only_the_migrating_lines_in_both_views.log",
+      "logSha256": "cae3aa9dd8a4a7f7311eade68b52edb060ee7863ea9820d6a91c9a1d97ce1389"
+    }
+  ],
+  "scope": "Local Rust library tests using a detached clean worktree. Live testnet claims, market trades and settlements are outside these measurements."
+}
