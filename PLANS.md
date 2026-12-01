@@ -14,6 +14,12 @@ TB1 初期準備の候補には blue score 107,017 かつ DAA 22,950 未満が�
 
 4台の同一 child ヘッダーが認証する DAA 22,933 の親 state を全ページ取得した。全台の3,106,829 bytes の SHA-256、UTXO commitment と PALW root が一致。配備済み Hotfix の core ライブラリで carriage を復元し、全7クラスのうち旧市場の実体は Qwen と base の2件、holder は各1件と確認した。Qwen は在庫311,587・保有10,000・retired 178,413、base は241,077・198・258,725。各市場500,000 POSITION の保存式と8桁換算を個別に照合した。[全保有者、旧claim、4台のcommitment](docs/evidence/palw/testnet12-palw-market-precut-22933.json)
 
+DAA 22,940 の同一 tip で [Court 予約21件](docs/evidence/palw/testnet12-court-reservations-22940.json)を個別に読んだ。予約の hard deadline は31,613〜32,921。期限当日も予約に数える。台帳の各 claim が現状のままなら配分境界23,440で空席は生じない。Final・void など正規の状態遷移により先に解放され得る。
+
+Mac Studio の [Qwen 実行と独立再実行](docs/evidence/palw/t12-genesis-qwen-a16-local-replay-2026-12-02.json)で、既存 FreePrompt の5つの commitment と保持資料1,230,107 bytes が一致。現在の公開プロファイルに接続する FOW1 descriptor とモデル固有の Readout は未確定。SmolLM2 は登録済み artifact をローカル worker が開けたが、実台帳の MAD2 YES は未確認。
+
+統合ブランチでは、MAD2 新規認可と旧 DNS 退役の将来切替、公開 TB1 holder、Pruned 再取得、MOE3 の資金用 template・残高照会・署名付き売買 CLI、旧 FreePrompt 新規受付の終了を実装中。将来切替 DAA は未設定。統合した Python 回帰544件と市場の準備席 UI テストが成功。Rust・実台帳検証は対象 commit ごとに記録する。
+
 ### 完了チェックリスト（1/15）
 
 - [ ] Qwen の epoch 更新と Court 受付枠

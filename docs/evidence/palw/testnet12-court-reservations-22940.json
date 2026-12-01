@@ -1,0 +1,175 @@
+{
+  "start": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+  "end": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+  "daa": 22940,
+  "members": [
+    {
+      "claim": "24a9f2da46bb75680c1ee1d0baaa4bb4547816a5fbe0002a43e12e9f453d78bed9cbdf9717ab2389e9476a36ecf8127c9b07fd6a2bb6281aeaee708cc2ec3635",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "panel_bound",
+      "acceptedDaa": 22451,
+      "hard": 25571,
+      "reserveHard": 32451
+    },
+    {
+      "claim": "2703c89d071d46c0bc0683cba11ff1b12cb17dcccbb1196dff73bab8f9fcb6124ea60f9589bfe0664fa1f7fc500c1ae0fe3541e5520d4dd240f592d498c28987",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "panel_bound",
+      "acceptedDaa": 22449,
+      "hard": 25569,
+      "reserveHard": 32449
+    },
+    {
+      "claim": "293fbaf41a174e684921694bcaffd09f08d39c18159026ee5f7408f59f6dd876185a387d08cd53862d96b29d9ff31fec312dcdd4e3f216c1cd4f5f326c795d8c",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 22387,
+      "hard": 25507,
+      "reserveHard": 32387
+    },
+    {
+      "claim": "3c4e21a0d879a432768405349d93b3eae05fbe6bee24a5e2efe45b61dafcdd07bdd82faf7c69443794747e035daab126cc641c4c175f8273a429368acebcdbaf",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 22383,
+      "hard": 25503,
+      "reserveHard": 32383
+    },
+    {
+      "claim": "3c8614bb37d90378b0f7f1b8172052b604d6eb80d37cebd2dfd5a34dc165b8fb0fee8a4105b8641caca68adb5b0deb01d0593c3061539d7336e173067ba21582",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "panel_bound",
+      "acceptedDaa": 22387,
+      "hard": 25507,
+      "reserveHard": 32387
+    },
+    {
+      "claim": "4d6d609f63ce20a1bba0502cb2b21f1d98d1077462400915aa184eb12630c23d73112f085e8a46b857e1a193484ddc9227520aebd8b285c64622730dbb19bf8a",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 22386,
+      "hard": 25506,
+      "reserveHard": 32386
+    },
+    {
+      "claim": "54c20c02ec4b41c2f02bffae2c7d67953549686fc64f26dcb21d2fbf9c4e07cd8f85f1c2fed12fb49a1751b76266ec79da931576037fac4838aa38fafc2fa8f6",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 22382,
+      "hard": 25502,
+      "reserveHard": 32382
+    },
+    {
+      "claim": "62187f8674009f1f0921f5c9439b08c3201489f2d7c49bc47cf82d313e9c4106532db0c537024cf0d1dbab9463223d3e871cbff649625a2e1a4fdf31c10e99e8",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 21617,
+      "hard": 24737,
+      "reserveHard": 31617
+    },
+    {
+      "claim": "6d0668047668bc000a5f9c54c7b68a18bad4559f000dee39742ff7f30546f3e7634f7ac10ae6645be95f96d1ce689ef9210aade260eaa0955dce85d181c8eaff",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 22380,
+      "hard": 25500,
+      "reserveHard": 32380
+    },
+    {
+      "claim": "7a02c087bf1719ed192ca4f609c163ca39b3bce50a53751de5335a3b22cf71a3909bf587a259bbcfd997e4fc2e50ccadffcb091f7f4d87b7cb3df38920323dfd",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "panel_bound",
+      "acceptedDaa": 22383,
+      "hard": 25503,
+      "reserveHard": 32383
+    },
+    {
+      "claim": "902f01202240b67ac8a76a4d60c862566943c3e87bce37f8b2846f5e5f9fdb9a00442905335399d0f7296f3e3d624a10672b4111620e06dcbe28ee0a968c6528",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 21614,
+      "hard": 24734,
+      "reserveHard": 31614
+    },
+    {
+      "claim": "91ab89b75d253ac2c9927a59a72e972fec0f9a41069e15be6bf6a169cd1f8e09afc5e35305493b9856765d68b0db17f4e35ddb7b099f02ea0c946a809b501acf",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 22385,
+      "hard": 25505,
+      "reserveHard": 32385
+    },
+    {
+      "claim": "a61f0d2872bc5f5611dbd4df16e2c5b9e34bd58ab1a8d38948203ef9db63740b8072725e5d3d08eea79981cc6490df971226e77c7975aebd88edce7755b8e9cc",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "panel_bound",
+      "acceptedDaa": 22388,
+      "hard": 25508,
+      "reserveHard": 32388
+    },
+    {
+      "claim": "b1da07d35c059f9e4940e8a505b3fab00f2bed0730b708db19b39cd499c444fa8c4e0cfdaade7966ee5668896d3caf82bbce15e8e48edbe508fb1c97480360a9",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "panel_bound",
+      "acceptedDaa": 22384,
+      "hard": 25504,
+      "reserveHard": 32384
+    },
+    {
+      "claim": "bf26fb3f0f8c773bbae67d799ff083259c692e371ff25dc1235970968ad81843605407bcbbbaa75a864610c3ad9b8667ccd81451389f4b210e214460abf6ab34",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "panel_bound",
+      "acceptedDaa": 22450,
+      "hard": 25570,
+      "reserveHard": 32450
+    },
+    {
+      "claim": "c85afecf9d9b6f2765820a3484aca89a24738fa887d7ae22a9e06f436812472788485c9c70376ca66c3bf36054d01cf505af4ce7733ad214347abcb2138bedcf",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 21613,
+      "hard": 24733,
+      "reserveHard": 31613
+    },
+    {
+      "claim": "caff796e46a4f37d4ea22737e2ecd7560e65741ff909ee9792568e4ae51e68babdb0af53feb5165b91e0d296b04db4f3dafe170363eed955d4eff7d337a30f2b",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 22386,
+      "hard": 25506,
+      "reserveHard": 32386
+    },
+    {
+      "claim": "d6d08df852326693205913f31f38b4a169479aaadaa41f3ab62520f49c9676df5e25f9804bb084eff18d0aad632a8824aac00824d9d0f09dc5d0c6088e70649c",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "provisional",
+      "acceptedDaa": 22921,
+      "hard": 26041,
+      "reserveHard": 32921
+    },
+    {
+      "claim": "e4700a295d5eaf097fee99dca0a4534bf5624b4c6871fcba2b965827f1b3199752ed938f78442a97fc77925ca3f32d2befcc3556063f4a689c9cee715beec64e",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 21616,
+      "hard": 24736,
+      "reserveHard": 31616
+    },
+    {
+      "claim": "f00d464aaa10547c7ea76eb8bb9b59b840e8d6bd4280720f14c0124eea1d06221415ec76c34a6a1b5a318593bb08cdf5604a6421b9ac9aedd5491b199cabe30c",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "receipt_licensed",
+      "acceptedDaa": 22382,
+      "hard": 25502,
+      "reserveHard": 32382
+    },
+    {
+      "claim": "fea451420a63e9fbf26073abee9062513fc111c204fcc23ac123c059a9977823f74ea8e9f327e65af36e6736ccd76d89500f8350843a572949e3f258340a9c85",
+      "tip": "7178a1a6bfb46b620fc48bee638a17544345cb47e3321cb7b8a976f14b1b466e3e9989cc51819904f634c9636baceee4d95686caca10423ee106520ab4c4b923",
+      "phase": "panel_bound",
+      "acceptedDaa": 22384,
+      "hard": 25504,
+      "reserveHard": 32384
+    }
+  ]
+}
