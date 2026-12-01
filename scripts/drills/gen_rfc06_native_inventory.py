@@ -436,6 +436,13 @@ OWNER_NATIVE_HEAP.update({
     'crate::palw_positive_contract_v2::AcceptedOrigin',
     'crate::palw_positive_contract_v2::AggregateBudget',
 })
+# These model-control visitors live next to their fields in the owner modules.
+OWNER_NATIVE_HEAP.update({
+    'crate::palw_model_pause_v1::ModelPauseModeV1',
+    'crate::palw_model_pause_v1::ModelPauseStateV1',
+    'crate::palw_model_pause_v1::carrier::Receipt',
+    'crate::palw_model_pause_v1::carrier::FundedControl',
+})
 manual.update(OWNER_NATIVE_HEAP)
 private={}; public=[]
 for item,code,is_private in generated:

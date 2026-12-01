@@ -1495,6 +1495,13 @@ pub(crate) fn transition_node_unit_v1() -> u64 {
     n = n.max(std::mem::size_of::<crate::palw_native_resource_v1::typed::BTreeNodeEnvelopeV1<crate::Hash64, u32>>() as u64);
     n = n.max(std::mem::size_of::<crate::palw_native_resource_v1::typed::BTreeNodeEnvelopeV1<crate::Hash64, u64>>() as u64);
     n = n.max(std::mem::size_of::<
+        crate::palw_native_resource_v1::typed::BTreeNodeEnvelopeV1<crate::palw_bmr1::DutyLot, crate::palw_bmr1::DutyOwner>,
+    >() as u64);
+    n = n.max(
+        std::mem::size_of::<crate::palw_native_resource_v1::typed::BTreeNodeEnvelopeV1<crate::palw_bmr1::RetirementLotKey, ()>>()
+            as u64,
+    );
+    n = n.max(std::mem::size_of::<
         crate::palw_native_resource_v1::typed::BTreeNodeEnvelopeV1<
             crate::palw_capacity_s567_v1::PalwCapacityLedgerKeyV1,
             crate::palw_capacity_s567_v1::PalwCapacityLedgerRowV1,

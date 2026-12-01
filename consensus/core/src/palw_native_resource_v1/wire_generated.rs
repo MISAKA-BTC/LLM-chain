@@ -21,7 +21,11 @@ impl NativeWireScanV1 for crate::evm::model_market::PalwEvmMarketActionKindV1 {
                 Ok(sum)
             }
             2 => Ok(NativeWireShapeV1::default()),
-            3 => crate::Hash64::scan_native_wire_v1(reader),
+            3 => {
+                let mut sum = NativeWireShapeV1::default();
+                sum = sum.merge(<crate::Hash64 as NativeWireScanV1>::scan_native_wire_v1(reader)?)?;
+                Ok(sum)
+            }
             _ => Err(crate::palw_native_resource_v1::wire::wire_bad("unknown Borsh enum variant")),
         }
     }
@@ -3167,7 +3171,8 @@ impl NativeWireScanV1 for crate::palw_model_market_v1::moe2::Moe2WorkerPlan {
         reader.step()?;
         match reader.byte()? {
             0 => Ok(NativeWireShapeV1::default()),
-            1 | 2 => Ok(NativeWireShapeV1::default()),
+            1 => Ok(NativeWireShapeV1::default()),
+            2 => Ok(NativeWireShapeV1::default()),
             _ => Err(crate::palw_native_resource_v1::wire::wire_bad("unknown Borsh enum variant")),
         }
     }
@@ -3178,6 +3183,18 @@ wire_struct!(crate::palw_model_market_v1::moe2::settlement::Moe2NativeExecSettle
 wire_struct!(crate::palw_model_market_v1::moe2::settlement::Moe2Position; crate::palw_state_v2::PalwBlockContextV2, u32);
 wire_struct!(crate::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote; crate::palw_state_v2::PalwBondKeyV2, crate::Hash64, crate::Hash64, crate::Hash64, crate::Hash64, u64, u64, crate::palw_model_market_v1::moe2::Moe2QuantityLimits, crate::palw_model_market_v1::moe2::Moe2WorkerPlan, crate::palw_model_market_v1::moe2::Moe2PriceLimits);
 wire_struct!(crate::palw_model_market_v1::moe2::settlement::Moe2SettledReward; crate::palw_model_market_v1::moe2::Moe2RewardAllocation, u64, u64, Option<u64>);
+impl NativeWireScanV1 for crate::palw_model_pause_v1::ModelPauseModeV1 {
+    fn scan_native_wire_v1<R: std::io::Read>(reader: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+        reader.step()?;
+        match reader.byte()? {
+            0 => Ok(NativeWireShapeV1::default()),
+            1 => Ok(NativeWireShapeV1::default()),
+            _ => Err(crate::palw_native_resource_v1::wire::wire_bad("unknown Borsh enum variant")),
+        }
+    }
+}
+wire_struct!(crate::palw_model_pause_v1::ModelPauseStateV1; crate::Hash64, crate::Hash64, u64, crate::palw_model_pause_v1::ModelPauseModeV1);
+wire_struct!(crate::palw_model_pause_v1::carrier::Receipt; crate::palw_model_pause_v1::ModelPauseStateV1, crate::Hash64);
 wire_struct!(crate::palw_model_refutation_seal_v4::ModelRefutationSealRowV4; u16, [u8;64], u64, u64, u64, u64);
 wire_struct!(crate::palw_model_registry_v1::PalwBondMaturityFoldV1; u64, Option<u64>);
 wire_struct!(crate::palw_model_registry_v1::PalwDerivedProfileV1; u16, u32, u32, u32, u32, u64, u64);

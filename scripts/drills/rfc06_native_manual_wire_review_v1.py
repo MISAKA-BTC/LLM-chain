@@ -37,7 +37,9 @@ PINNED = {
 # aux151 key/value before allocation and rejects duplicate aux keys. Both the
 # direct decoder and shape adapter reject descending Positive key order before
 # map collection; the shape adapter additionally checks literal VALUE identity.
-'crate::palw_kernel_route_v1::PalwKernelRouteStateV1': ('adapter','383b7a1e87ec03c49e890c86dff6c5b4f9767e20e19a910a2e91a1989734b604'),
+# The three encoded fields remain header, ledger rows, and aux. The restore
+# decoder rebuilds two skipped BMR1 indexes, budgeted by the table 212 adapter.
+'crate::palw_kernel_route_v1::PalwKernelRouteStateV1': ('adapter','d0090296d627ab1d99d3657d39526e4f33387c38c7d78f3d73b28d83d1f2f8d8'),
 # Claude 2026-10-22: shared request intent: derived order; signature length exactly ML-DSA-87.
 'crate::palw_court_shared_tir_frontier_v1::SignedSharedRequestV1': ('reviewed-field-layout','71cf3dc5061b5f7d67717d6aa541b520a745f8183aa7e62af6585738e9afae8d'),
 # Claude 2026-10-22: tag 178 shared op: derived enum framing (u8 variant, fields in order, u32-length vecs); every bound checked before allocation.
