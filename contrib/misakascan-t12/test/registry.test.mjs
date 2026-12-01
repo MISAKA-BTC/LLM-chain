@@ -12,6 +12,14 @@ test('crossing a height does not establish G14 activation on the old live rulese
   assert.doesNotMatch(html, /node advertises the G14/);
   assert.match(ctx.registryProtocolView({}, 19000), /not established/);
 });
+test('the claim guide distinguishes G14 replay, model admission and historical Gate C', () => {
+  const html = ctx.claimRulesView();
+  assert.match(html, /MAD2.*distinct signers/);
+  assert.match(html, /allocation coefficient <b>1\.0/);
+  assert.match(html, /one eligible verifier other than the producer/);
+  assert.match(html, /Independent Gate C certification applies to legacy contracts/);
+});
+
 test('unavailable settlement never renders default values as an affirmative result', () => {
   const html = ctx.registrySettlementView({available:false, settled:true, depth:0});
   assert.match(html, /Settlement unavailable/);
