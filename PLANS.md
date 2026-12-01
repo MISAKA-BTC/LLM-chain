@@ -12,6 +12,8 @@ TB1 初期準備の候補には blue score 107,017 かつ DAA 22,950 未満が�
 
 [20組の仕様と実装の対応表](docs/devnet/palw-testnet-spec-audit.md)と[旧経路の整理記録](docs/devnet/palw-testnet-legacy-routes.md)を作成。有償ドリルの旧 Gate C/Court・市場 seed の生成を除去し、540件の Python 回帰が成功。DNS signer と独立 sidecar の新規生成入口を除去した。公開コンセンサスの切替は別工程。
 
+4台の同一 child ヘッダーが認証する DAA 22,933 の親 state を全ページ取得した。全台の3,106,829 bytes の SHA-256、UTXO commitment と PALW root が一致。配備済み Hotfix の core ライブラリで carriage を復元し、全7クラスのうち旧市場の実体は Qwen と base の2件、holder は各1件と確認した。Qwen は在庫311,587・保有10,000・retired 178,413、base は241,077・198・258,725。各市場500,000 POSITION の保存式と8桁換算を個別に照合した。[全保有者、旧claim、4台のcommitment](docs/evidence/palw/testnet12-palw-market-precut-22933.json)
+
 ### 完了チェックリスト（1/15）
 
 - [ ] Qwen の epoch 更新と Court 受付枠
