@@ -19,3 +19,12 @@
 - 旧 `palw_dns_retirement` は Rule E、旧 92%/8% carve、native/EVM settlement policy と組み合わさる別の合意規則。共通 cut でそれらすべてを暗黙に発効させない。旧品質債務の支払い、MOE3 の新規原資、EVM frontier は候補の同一台帳で個別に照合する。
 - 共通 cut 以降に最初の採否が確定した提案は、元の投票期限内に同じ提案・anchor・凍結 roster の相反する有効 quorum を提出すると、YES/NO 両方の block を記録し、その提案による新規権限を保留する。既存 claim の精算と別提案の承認を保つ。決定順・期限・cut 前の決定は opposing_decisions_hold_only_the_signed_generation_inside_its_deadline で検査する。元の投票期限後の evidence window、roster 更新と復帰条件は未実装。
 - 追加の境界回帰は `current_protocol_cut_preserves_history_and_identifies_the_new_rules` と `a_legacy_active_class_requires_explicit_admission_for_new_work_at_the_cut`。BMR1 審理の固有 domain と原期限には `bmr1_case_open_and_reject_need_separate_quorums_and_keep_the_original_deadline` がある。これらの実行結果、再起動、実台帳 replay、全ノードの一致は統合側の証跡によって判定する。
+
+
+### 証拠期限、委員の復帰、継続役務
+
+RFC-0007 §§5–9 は提案前の roster 固定、投票期限による未決終了、矛盾した quorum の保留、署名 journal の永続化を規定する。現行20件のRFCと対応ADRには、投票後に別途証拠提出を認める日数、委員を交替・復帰させる署名者や必要票数を定めたMAD2手続きがない。旧DNSの14日とvertexの1,200 DAAは各々の別契約に属する。
+
+RFC-0012 §1 と RFC-0016・0017 は役務bondの区分、正規期間の前に認証した有限planへのBFT 5%の支払い、元の予約と期限を定める。各委員に対する新しい稼働率の数値や自動復帰を定義していない。候補では元期間、凍結 roster の署名、所定の席数、事前選択された支払先を検証する。
+
+mad2-admission の latestProposal は採否、期限未決、矛盾保留を selected branch の原記録から表示する。古い終端決定で逆引き索引がない場合は HISTORICAL_OUTCOME_UNINDEXED と表示する。モデル全体の認可と各提案の結果は別項目。新しい索引5種類には台帳snapshotの型検査を用意した。

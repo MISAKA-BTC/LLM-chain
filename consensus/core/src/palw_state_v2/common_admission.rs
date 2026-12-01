@@ -15,11 +15,25 @@ fn retirement_key(prefix: &[u8], id: Hash64) -> Vec<u8> {
 
 // Selected-chain indices for decisions made under the current cut. The immutable
 // decision row is retained for historical claims and opposing-quorum evidence.
-const FIRST_DECISION: &[u8] = b"MAD2/first/";
-const CONFLICT: &[u8] = b"MAD2/conflict/";
-const LIVE_HEAD: &[u8] = b"MAD2/live/";
-const PRIOR_YES: &[u8] = b"MAD2/prior/";
-const NEXT_YES: &[u8] = b"MAD2/next/";
+pub(super) const FIRST_DECISION: &[u8] = b"MAD2/first/";
+pub(super) const CONFLICT: &[u8] = b"MAD2/conflict/";
+pub(super) const LIVE_HEAD: &[u8] = b"MAD2/live/";
+pub(super) const PRIOR_YES: &[u8] = b"MAD2/prior/";
+pub(super) const NEXT_YES: &[u8] = b"MAD2/next/";
+
+/// Selected-branch view. Earlier terminal decisions do not always have a reverse
+/// index, so a closed historical opening can have an unknown result.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AdmissionProposalStatus {
+    pub anchor: Hash64,
+    pub generation: u64,
+    pub state: &'static str,
+    pub deadline_exclusive: Option<u64>,
+    pub decision_block: Option<Hash64>,
+    #[serde(skip)]
+    pub opposing_quorums: Option<(Hash64, Hash64)>,
+}
 
 impl PalwChainStateV2 {
     pub fn bmr1_retirement(&self, model: Hash64) -> Option<retirement::Record> {
@@ -167,9 +181,26 @@ impl PalwChainStateV2 {
         }
     }
 
-    pub fn latest_admission_conflict(&self, model: Hash64) -> Option<(Hash64, Hash64)> {
-        let (anchor, _): (Hash64, u64) = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'm', &model.as_bytes()))?;
-        self.common_admission_conflict(anchor)
+    pub(crate) fn latest_admission_status(&self, model: Hash64, daa: u64) -> Option<AdmissionProposalStatus> {
+        let route = self.kernel_route.as_ref()?;
+        let (anchor, generation): (Hash64, u64) = route.aux_row(TABLE, &key(b'm', &model.as_bytes()))?;
+        let opening: Option<AdmissionProposal> = route.aux_row(TABLE, &key(b'j', &anchor.as_bytes()));
+        let decision = self.first_admission_decision(anchor);
+        let opposing_quorums = self.common_admission_conflict(anchor);
+        let state = if opposing_quorums.is_some() {
+            "CONFLICT_HELD"
+        } else if let Some((_, vote)) = decision {
+            if vote.yes { "BFT_APPROVED" } else { "REJECTED_BY_VOTE" }
+        } else if let Some(proposal) = opening {
+            if daa < proposal.deadline_exclusive { "VOTING" } else { "EXPIRED_UNDECIDED" }
+        } else {
+            "HISTORICAL_OUTCOME_UNINDEXED"
+        };
+        Some(AdmissionProposalStatus {
+            anchor, generation, state, opposing_quorums,
+            deadline_exclusive: opening.or_else(|| decision.map(|(_, vote)| vote.proposal)).map(|proposal| proposal.deadline_exclusive),
+            decision_block: decision.map(|(block, _)| block),
+        })
     }
 
     pub fn common_admission_conflict(&self, anchor: Hash64) -> Option<(Hash64, Hash64)> {

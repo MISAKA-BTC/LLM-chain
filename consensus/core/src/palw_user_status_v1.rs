@@ -756,13 +756,15 @@ pub fn palw_status_view_with_cut_v1(
             let authority = state.mad2_admission_authority();
             let model_info = model.map(|m| {
                 let decision = state.effective_admission_at_cut(m, now, cut);
+                let latest = state.latest_admission_status(m, now);
                 json!({
                     "model": m,
                     "authorized": state.model_authorized_at_cut(m, now, cut),
                     "stopped": state.common_model_stopped(m),
                     "effectiveAdmissionYes": decision.map(|d| d.yes),
                     "effectiveAdmissionAnchor": decision.map(|d| d.anchor),
-                    "latestProposalConflictingQuorums": state.latest_admission_conflict(m).map(|(yes, no)| json!({"yesBlock":yes,"noBlock":no})),
+                    "latestProposal": latest.as_ref(),
+                    "latestProposalConflictingQuorums": latest.as_ref().and_then(|p| p.opposing_quorums).map(|(yes, no)| json!({"yesBlock":yes,"noBlock":no})),
                 })
             });
             Some(json!({

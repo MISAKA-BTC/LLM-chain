@@ -245,6 +245,15 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
             _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid MOE3 award row key")),
         };
     }
+    use super::common_admission::{CONFLICT, FIRST_DECISION, LIVE_HEAD, NEXT_YES, PRIOR_YES};
+    if let Some(prefix) = key.len().checked_sub(64).map(|len| &key[..len]) {
+        match prefix {
+            FIRST_DECISION | PRIOR_YES | NEXT_YES => return Hash64::scan_native_wire_v1(frame),
+            CONFLICT => return <(Hash64, Hash64)>::scan_native_wire_v1(frame),
+            LIVE_HEAD => return Option::<Hash64>::scan_native_wire_v1(frame),
+            _ => {}
+        }
+    }
     if key.strip_prefix(b"BMR1/producer-contract/").is_some_and(|id| id.len() == 64) {
         return bool::scan_native_wire_v1(frame);
     }

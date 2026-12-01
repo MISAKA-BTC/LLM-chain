@@ -34,12 +34,17 @@ fn opposing_decisions_hold_only_the_signed_generation_inside_its_deadline() {
             let extras = PalwTransitionExtrasV1 { current_protocol_cut: Some(cut), ..Default::default() };
             let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
             common_admission::record_opening(&mut b, &opening, &proposal).unwrap();
+            assert_eq!(b.state.latest_admission_status(proposal.model, 19).unwrap().state, "VOTING");
+            assert_eq!(b.state.latest_admission_status(proposal.model, 20).unwrap().state, "EXPIRED_UNDECIDED");
             common_admission::record_decision(&mut b, &first, &decision).unwrap();
             assert_eq!(b.state.common_admission_pending(opening.block, 12), None);
+            let status = b.state.latest_admission_status(proposal.model, 12).unwrap();
             if cut == 12 {
+                assert_eq!(status.state, "HISTORICAL_OUTCOME_UNINDEXED");
                 assert!(common_admission::record_conflict(&mut b, &second, &opposite).is_err());
                 continue;
             }
+            assert_eq!(status.state, if yes { "BFT_APPROVED" } else { "REJECTED_BY_VOTE" });
             assert!(common_admission::record_conflict(&mut b, &second, &decision).is_err());
             let changed = AdmissionDecision { proposal: AdmissionProposal { generation: 2, ..proposal }, ..opposite };
             assert!(common_admission::record_conflict(&mut b, &second, &changed).is_err());
@@ -47,6 +52,7 @@ fn opposing_decisions_hold_only_the_signed_generation_inside_its_deadline() {
             common_admission::record_conflict(&mut b, &second, &opposite).unwrap();
             let pair = if yes { (first.block, second.block) } else { (second.block, first.block) };
             assert_eq!(b.state.common_admission_conflict(opening.block), Some(pair));
+            assert_eq!(b.state.latest_admission_status(proposal.model, 12).unwrap().state, "CONFLICT_HELD");
             assert_eq!(b.state.common_admission_decision(first.block), Some(decision));
             assert_eq!(b.state.common_admission_decision(second.block), Some(opposite));
             assert_eq!(b.state.effective_admission_at_cut(proposal.model, 12, Some(cut)), None);
@@ -74,5 +80,28 @@ fn opposing_decisions_hold_only_the_signed_generation_inside_its_deadline() {
         let point = ctx(130 + idx as u64, 15, 15);
         common_admission::record_conflict(&mut b, &point, &opposite).unwrap();
         assert_eq!(b.state.effective_admission_at_cut(proposal.model, 15, Some(10)), remaining);
+    }
+}
+
+#[test]
+fn admission_index_rows_round_trip_through_the_snapshot_resource_scanner() {
+    use super::super::common_admission::{CONFLICT, FIRST_DECISION, LIVE_HEAD, NEXT_YES, PRIOR_YES};
+    use crate::palw_native_resource_v1::NativeWireReaderV1;
+    let scan = |key: &[u8], bytes: &[u8]| {
+        let mut frame = NativeWireReaderV1::new(bytes, bytes.len() as u64);
+        super::super::qf1_terminal_court::scan_row(key, &mut frame).is_ok() && frame.remaining() == 0
+    };
+    for (prefix, bytes) in [
+        (FIRST_DECISION, borsh::to_vec(&h64(3)).unwrap()),
+        (PRIOR_YES, borsh::to_vec(&h64(4)).unwrap()),
+        (NEXT_YES, borsh::to_vec(&h64(5)).unwrap()),
+        (CONFLICT, borsh::to_vec(&(h64(6), h64(7))).unwrap()),
+        (LIVE_HEAD, borsh::to_vec(&Some(h64(8))).unwrap()),
+        (LIVE_HEAD, borsh::to_vec(&None::<Hash64>).unwrap()),
+    ] {
+        let key = [prefix, h64(1).as_byte_slice()].concat();
+        assert!(scan(&key, &bytes));
+        assert!(!scan(&key[..key.len() - 1], &bytes));
+        assert!(!scan(&key, &bytes[..bytes.len() - 1]));
     }
 }
