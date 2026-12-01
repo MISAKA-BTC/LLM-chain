@@ -1,0 +1,52 @@
+{
+  "observedDate": "2026-12-02 Asia/Tokyo",
+  "scope": "Local native FreePrompt replay; FOW1 Readout, TB1, G14 and Ticket unverified",
+  "networkPreset": "testnet-12",
+  "worker": "palw-a16-fp-worker",
+  "workerSha256": "4c01f708de24c82e27ca7acaacd6bc880ce8cf67c882200e35bfc2a4937b5960",
+  "artifactSha256": "b73600cfeef3f54fd6e9f6a831c504588aa3b20ea2506ae824799206201e8ac8",
+  "tokenizerFileSha256": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+  "classId": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+  "inventoryRoot": "88096dc177826d880c1c5fca4ec93cffe5ab51af108ed169a8e03cd4726308f91263f79f81904b043327bfa277e3558b1656f14259f6dd33603a9f91871aae20",
+  "runtimeManifest": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+  "tokenizerId": "fa9a43521e324f8482d88a2f4147ae2321202db8806b7c039322fc8a3d265ab482c35e0ab1bd2819b86d50449b0270db435823b002aef001c07a8c7c10a649bb",
+  "inputText": "2+2=",
+  "promptIds": [
+    17,
+    10,
+    17,
+    28
+  ],
+  "outputIds": [
+    56419,
+    28733
+  ],
+  "decodeLimit": 2,
+  "stopReasonByte": 0,
+  "stepLeaves": 553072,
+  "traceEvents": 2,
+  "traceChunks": 1,
+  "observedNativeRoots": {
+    "trace": "f5c61446f92e8c0989fc472d6b8ae5b60f15990fee479d592045019a691b48720c7db2f3e19b9ae939b49112d04a606ada83ae65f09ec77efaa6edfc126d23db",
+    "output": "bda13508f5b88452d5b28665afc2d0f919b324e627a430cc6e846ab0f24c04eff1c96b6fe7059c02abc81586565dbbd55bededd014c066d5dcae0105e577f340",
+    "schedule": "4991f7b3e8ab8b826af6595227c8e328bd931814b3f2b34ecc0e814c1843930adaa6adbcd9f3665e75cf9a3fc678bb504b3dccde1b16de3a206099441351f8ec",
+    "execution": "c0aa3e0788fee28c732195f8ea782abda7f66cda4c5e94a688f08694b931646559502cc4c53732e24cb42ae519ee5e4b08b9e39ba5f1d7a0bd035738bd5118b3",
+    "traceManifest": "a927d334fe33684cfc103d408380efb88e6f362987dde2c6dbc29e1db5e53cd46cf367ef6160628fc19e7f7d45dbe1cad06f38a19910257bc641b5a1f8cb0c1c"
+  },
+  "runs": [
+    {
+      "inputArm": "Text",
+      "exitCode": 0,
+      "requestSha256": "315fb0ee6a050038fee714c3786dc173bc385509a168d671c5bffda611e97d1d",
+      "responseSha256": "9c3dad2661cc37acb976cbaa9ac8f68b8cce0a38d5ea7de1603ebde16d9a1553",
+      "wallSeconds": 9.833
+    },
+    {
+      "inputArm": "TokenIds",
+      "exitCode": 0,
+      "requestSha256": "c935e8e65bd13b5f78276ef095c6a7daedffbe433340e3d4bf85142f35e59225",
+      "responseSha256": "665d1309ceef6a033a6a06d4283efe3ae987233eabe16631b8954e06dfc9ad6b",
+      "wallSeconds": 9.79
+    }
+  ]
+}
