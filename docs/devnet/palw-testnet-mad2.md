@@ -1,0 +1,21 @@
+# testnet-12 のモデル認可と DNS の履歴互換
+
+対象は Hotfix 統合版 `f010b24a0276b3219ec3324cc80a8c001664cc84` からの差分。表の「確認」はソース到達性を表す。実台帳の取引、署名、ノード起動、最終ビルドの結果は統合試験の記録と対応付ける。
+
+| 要件 | 入口と実装 | 到達条件と確認 |
+| --- | --- | --- |
+| RFC-0007 §2–6 の認可 | `palw_tb1/mad2_authority.rs`, `mad2_admission.rs`, `mad2_admission/registration.rs`, `palw_state_v2/common_admission.rs` | plan が委員会の鍵集合と順序を固定し、同一 network・authority・世代・期限・kernel の提案を受理する。技術条件を満たした YES のみ登録へ進む。genesis は manifest と一致する専用 record を使う。 |
+| roster・署名 | `mad2_quorum::Witness::decode`, `ballot_rows`, `verify_rows` | 委員は 3f+1、f≥1。相異なる整列済み slot の ML-DSA-87 署名を 2f+1 以上必要とする。YES と NO は別メッセージ。受理済み roster を投票中に変更する入口はない。 |
+| 署名時の台帳照合 | `Consensus::palw_mad2_pending_marker`, `remote/src/tb1_exposure/mad2_ballot.rs` | 選択親と import 世代を確認する。公開共通認可を DAA で判定し、保留中の正規提案の commitment を返す。従来の私設 ledger の有無は旧契約で判定する。永続署名 journal は独立のローカル状態。 |
+| 新規 work と配分 | `model_mining_authorized_at_cut`, `palw_bond_budget_fold_v1`, `moe2_exec_close`, `palw_state_v2/objects.rs` | 共通 cut 後、新規仕事には有効な決定または manifest record が必要。旧 Active class のみでは配分資本や新規受付の根拠にならない。 |
+| RFC-0007 §7・RFC-0017 | `mad2_admission/{control,review,retirement}.rs`, `palw_state_v2/common_admission.rs` | 停止・解除は専用 safety 権限の commitment、対象、世代、直前状態、期限を検査。廃止審理の開始と裁定はそれぞれ固有の署名 domain を持つ。既存の市場や債務を退役時に一律除去しない。 |
+| RFC-0016・0017 の BFT 役務 | `mad2_admission/service.rs`, `palw_state_v2/moe3_award.rs` | 期間の直前に権限 roster の署名で支払い先の順序と原資対応を決める。BFT の新規役務分と旧 DNS の参加報酬は別の会計。 |
+| RFC-0015 §1 の DAG 権限 | `virtual_processor/{dns_bft,processor/dns}.rs`, `transaction_validator::check_dns_retirement` | 共通 cut から DNS 新規 bond・prevote・precommit を受け付けず、現行 sink の cut 判定で DNS による veto・優先 tip・新規 anchor 確定を終了する。既存 PALW の候補比較を使う。 |
+| 旧参加経路 | `kaspad/src/{args,daemon}.rs`, `misaka/pq/validator`, `misaka/apps/cli` | 能動 DNS signer、起動引数、旧 stake の作成・二重署名サブコマンド、セットアップの bond 発行・service 作成を除去。履歴照会と未解放の bond の正規 exit は維持する。 |
+
+## 互換と検証境界
+
+- `palw_current_protocol_v1` の高さは候補の出荷設定では未設定。有限の高さを装着すると fingerprint・schedule・fork ID に反映される。ルール適用前の block と claim は元の受付世代に従う。旧 DNS 支払・未決の品質債務・アンボンド・元の期限内の証拠・reorg/IBD に必要な codec と状態遷移は、該当する履歴または債務を受け入れる間は保持する。
+- 旧 `palw_dns_retirement` は Rule E、旧 92%/8% carve、native/EVM settlement policy と組み合わさる別の合意規則。共通 cut でそれらすべてを暗黙に発効させない。旧品質債務の支払い、MOE3 の新規原資、EVM frontier は候補の同一台帳で個別に照合する。
+- 有効な相反 quorum の検出と evidence window、roster 更新/復帰には現行 RFC-0007 の要求と既存実装の差がある。最初の決定は保留行を閉じるため、既存の journal の二重署名防止だけでは、反対 quorum の受理・保留を実証できない。新しい委員を自動補充したり、定足数を下げたりする手続きはない。公開値や回復方法の決定には仕様上の根拠が必要。
+- 追加の境界回帰は `current_protocol_cut_preserves_history_and_identifies_the_new_rules` と `a_legacy_active_class_requires_explicit_admission_for_new_work_at_the_cut`。BMR1 審理の固有 domain と原期限には `bmr1_case_open_and_reject_need_separate_quorums_and_keep_the_original_deadline` がある。これらの実行結果、再起動、実台帳 replay、全ノードの一致は統合側の証跡によって判定する。
