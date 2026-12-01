@@ -8218,12 +8218,27 @@ impl<'a> TransitionBuilder<'a> {
     /// floor armed between the binding and this block cannot release more than binding reserved.
     pub(super) fn release_seat_duties(&mut self, claim_id: &Hash64) -> Result<(), PalwStateV2Error> {
         let Some(row) = self.state.panel_duties.get(claim_id).cloned() else { return Ok(()) };
+        // Pauses can advance the deadline anchor. The current binding's recorded DAA
+        // and any receipt credited to this duty row also bound the reservation time.
+        // A redraw replaces the duty row, so receipts from prior draws cannot qualify.
+        let bound = self.state.panels.get(claim_id).map(|panel| {
+            let recorded = self.state.panel_v3.as_ref()
+                .and_then(|state| state.claim(claim_id))
+                .and_then(|record| record.binding_history.last())
+                .filter(|binding| binding.panel_seed_v3 == panel.anchor)
+                .map(|binding| binding.bound_daa);
+            recorded.unwrap_or(panel.bound_daa).min(panel.bound_daa)
+        });
+        let bound = bound.into_iter().chain(row.seats.values().copied().filter(|daa| *daa != 0)).min();
         for seat in row.seats.keys() {
             let current = self.state.reserved_exposure.get(seat).copied().unwrap_or(0);
             let next = current.checked_sub(row.seat_exposure).ok_or(PalwStateV2Error::Overflow("seat exposure underflow"))?;
             if self.extras.private_common_admission && row.seat_exposure != 0 {
-                let model = self.state.claim(claim_id).ok_or(PalwStateV2Error::DeltaMismatch("BMR1 panel duty claim missing"))?.class_id;
-                super::bmr1::duty_exposure(self, super::bmr1::Duty::PanelSeat, *claim_id, model, *seat, row.seat_exposure, false)?;
+                let pointer = super::bmr1::duty_pointer_present(&self.state, super::bmr1::Duty::PanelSeat, *claim_id, *seat);
+                if pointer || super::bmr1::bmr1_reservation_required_v1(&self.extras, bound) {
+                    let model = self.state.claim(claim_id).ok_or(PalwStateV2Error::DeltaMismatch("BMR1 panel duty claim missing"))?.class_id;
+                    super::bmr1::duty_exposure(self, super::bmr1::Duty::PanelSeat, *claim_id, model, *seat, row.seat_exposure, false)?;
+                }
             }
             self.write_exposure(*seat, if next == 0 { None } else { Some(next) })?;
         }

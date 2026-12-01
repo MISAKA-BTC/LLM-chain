@@ -414,6 +414,10 @@ pub struct PalwKernelRouteStateV1 {
     /// Live registrant and mining lots by model. Rebuilt from canonical BMR1 rows.
     #[borsh(skip)]
     pub(crate) retirement_lots: std::collections::BTreeSet<crate::palw_bmr1::RetirementLotKey>,
+    /// Each active duty pointer has exclusive use of one lot. Derived from the
+    /// existing aux rows on restore and maintained in both delta directions.
+    #[borsh(skip)]
+    pub(crate) duty_lot_owners: BTreeMap<crate::palw_bmr1::DutyLot, crate::palw_bmr1::DutyOwner>,
     /// Derived from canonical Open Assignment and Result rows. The canonical
     /// aux rows alone are serialized and hashed.
     #[borsh(skip)]
@@ -635,12 +639,28 @@ impl PalwKernelRouteStateV1 {
             .map(|&(_, _, subject)| subject)
     }
 
-    pub(crate) fn update_retirement_index(&mut self, key: &(u8, Vec<u8>), next: Option<&[u8]>) -> std::io::Result<()> {
+    pub(crate) fn update_bmr1_indexes(&mut self, key: &(u8, Vec<u8>), next: Option<&[u8]>) -> std::io::Result<()> {
         if crate::palw_bmr1::is_lot_row(key.0, &key.1) {
             let decode = |raw: &[u8]| crate::palw_bmr1::retirement_index_key(&key.1, raw);
             let previous = self.aux.get(key).map(|raw| decode(raw)).transpose()?.flatten();
             let next = next.map(decode).transpose()?.flatten();
             update_derived_index(&mut self.retirement_lots, previous, next);
+        }
+        if crate::palw_bmr1::is_duty_pointer(key.0, &key.1) {
+            let decode = |raw: &[u8]| crate::palw_bmr1::duty_pointer(&key.1, raw);
+            let old = self.aux.get(key).map(|raw| decode(raw)).transpose()?;
+            let new = next.map(decode).transpose()?;
+            if old.is_some_and(|(lot, owner)| self.duty_lot_owners.get(&lot) != Some(&owner))
+                || new.is_some_and(|(lot, owner)| self.duty_lot_owners.get(&lot).is_some_and(|found| *found != owner))
+            {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "BMR1 lot belongs to another duty"));
+            }
+            if let Some((lot, _)) = old {
+                self.duty_lot_owners.remove(&lot);
+            }
+            if let Some((lot, owner)) = new {
+                self.duty_lot_owners.insert(lot, owner);
+            }
         }
         Ok(())
     }
@@ -710,6 +730,7 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
         let count = u32::deserialize_reader(reader)?;
         let mut aux = BTreeMap::new();
         let mut retirement_lots = std::collections::BTreeSet::new();
+        let mut duty_lot_owners = BTreeMap::new();
         let mut positive_job_owners_v2 = std::collections::BTreeSet::new();
         let mut positive_gate_c_schedule_v2 = std::collections::BTreeSet::new();
         // Positive keys must be canonical BEFORE BTreeMap can sort/collapse
@@ -758,6 +779,12 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
             if crate::palw_bmr1::is_lot_row(table, &key) {
                 retirement_lots.extend(crate::palw_bmr1::retirement_index_key(&key, &value)?);
             }
+            if crate::palw_bmr1::is_duty_pointer(table, &key) {
+                let (lot, owner) = crate::palw_bmr1::duty_pointer(&key, &value)?;
+                if duty_lot_owners.insert(lot, owner).is_some() {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "duplicate BMR1 duty lot"));
+                }
+            }
             if aux.insert((table, key), value).is_some() {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "duplicate kernel aux key"));
             }
@@ -767,6 +794,7 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
             rows,
             aux,
             retirement_lots,
+            duty_lot_owners,
             positive_job_owners_v2,
             positive_gate_c_schedule_v2,
             ledger_cache: KernelLedgerCacheV1::default(),
@@ -933,6 +961,7 @@ impl PalwKernelRouteStateV1 {
             rows: LedgerRowsV1::new(),
             aux: BTreeMap::new(),
             retirement_lots: Default::default(),
+            duty_lot_owners: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
             ledger_cache: KernelLedgerCacheV1::default(),
@@ -949,6 +978,7 @@ impl PalwKernelRouteStateV1 {
             aux: BTreeMap::new(),
             ledger_cache: KernelLedgerCacheV1::default(),
             retirement_lots: Default::default(),
+            duty_lot_owners: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
         }
@@ -1597,6 +1627,7 @@ impl PalwKernelRouteStateV1 {
             rows: LedgerRowsV1::new(),
             aux: BTreeMap::new(),
             retirement_lots: Default::default(),
+            duty_lot_owners: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
             ledger_cache: KernelLedgerCacheV1::default(),
@@ -1606,7 +1637,7 @@ impl PalwKernelRouteStateV1 {
                 route.rows.insert((table, key), row).is_some()
             } else {
                 let key = (table, key);
-                route.update_retirement_index(&key, Some(&row)).map_err(|error| error.to_string())?;
+                route.update_bmr1_indexes(&key, Some(&row)).map_err(|error| error.to_string())?;
                 route
                     .update_positive_aux_indexes_v2(&key, Some(&row))
                     .map_err(|why| format!("invalid Positive indexed row: {why:?}"))?;

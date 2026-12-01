@@ -225,17 +225,21 @@ impl Duty {
         }
     }
 
-    fn key(self, claim: Hash64, bond: PalwBondKeyV2) -> Vec<u8> {
-        let mut key = Vec::with_capacity(134);
-        key.push(b'K');
-        key.push(match self {
+    fn tag(self) -> u8 {
+        match self {
             Self::Executor => 1,
             Self::PanelSeat => 2,
             Self::GateCAttestor => 3,
             Self::Producer => 4,
             Self::ReceiptRights => 5,
             Self::Escrow => 6,
-        });
+        }
+    }
+
+    fn key(self, claim: Hash64, bond: PalwBondKeyV2) -> Vec<u8> {
+        let mut key = Vec::with_capacity(134);
+        key.push(b'K');
+        key.push(self.tag());
         key.extend_from_slice(claim.as_byte_slice());
         key.extend_from_slice(bond.0.transaction_id.as_byte_slice());
         key.extend_from_slice(&bond.0.index.to_be_bytes());
@@ -403,6 +407,21 @@ impl PalwChainStateV2 {
     }
 }
 
+/// Test row presence before decoding so a malformed pointer follows the checked release path.
+pub(super) fn duty_pointer_present(state: &PalwChainStateV2, duty: Duty, claim: Hash64, bond: PalwBondKeyV2) -> bool {
+    state.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, duty.key(claim, bond))))
+}
+
+/// A reservation taken at `established` has a BMR1 lot only when common admission
+/// was already in force. An unknown establishment point cannot be treated as legacy.
+pub(super) fn bmr1_reservation_required_v1(extras: &PalwTransitionExtrasV1, established: Option<u64>) -> bool {
+    match (extras.common_admission_from_daa, established) {
+        (Some(from), Some(at)) => at >= from,
+        (Some(_), None) => true,
+        (None, _) => extras.private_common_admission,
+    }
+}
+
 pub(super) fn registration_exposure(
     builder: &mut TransitionBuilder<'_>,
     model: Hash64,
@@ -411,8 +430,17 @@ pub(super) fn registration_exposure(
 ) -> Result<(), PalwStateV2Error> {
     let amount = builder.params.registration_exposure_sompi();
     let pointer = key(b'J', &model.as_bytes());
-    if !take && builder.state.bmr1_registrant_lot(model).is_none() && builder.state.effective_common_admission(model).is_none() {
-        return Ok(());
+    if !take && !builder.state.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, pointer.clone()))) {
+        let registered = builder.state.class(&model).map(|row| row.registered_daa);
+        // A profile-wide flag does not name the reservation block. Keep the
+        // previous exemption there. A public fence does: a class registered
+        // after it must still have its lot.
+        if !bmr1_reservation_required_v1(&builder.extras, registered)
+            || (builder.extras.common_admission_from_daa.is_none() && builder.state.effective_common_admission(model).is_none())
+        {
+            return Ok(());
+        }
+        return Err(PalwStateV2Error::DeltaMismatch("BMR1 missing active lot pointer"));
     }
     move_hold(builder, model, bond, Purpose::Registrant, pointer, amount, take)
 }
@@ -443,7 +471,18 @@ fn move_hold(
     take: bool,
 ) -> Result<(), PalwStateV2Error> {
     let refused = PalwStateV2Error::DeltaMismatch;
-    let active: Option<(PalwBondKeyV2, u64)> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &pointer));
+    let route = builder.state.kernel_route.as_ref();
+    let raw = route.and_then(|r| r.aux.get(&(TABLE, pointer.clone())));
+    let active: Option<(PalwBondKeyV2, u64)> = raw.map(|bytes| borsh::from_slice(bytes)).transpose()
+        .map_err(|_| refused("invalid BMR1 active lot pointer"))?;
+    if crate::palw_bmr1::is_duty_pointer(TABLE, &pointer)
+        && let (Some(route), Some(raw)) = (route, raw)
+    {
+        let (lot, owner) = crate::palw_bmr1::duty_pointer(&pointer, raw).map_err(|_| refused("invalid BMR1 duty funding"))?;
+        if route.duty_lot_owners.get(&lot) != Some(&owner) {
+            return Err(refused("BMR1 lot belongs to another duty"));
+        }
+    }
     if purpose.subject_to_retirement() && builder.state.bmr1_retirement(model).is_some() {
         if take {
             return Err(refused("new mining or registrar lot after retirement"));
@@ -477,10 +516,14 @@ fn move_hold(
     } else {
         let (funding, index) = active.ok_or(refused("BMR1 missing active lot pointer"))?;
         let lot = builder.state.bmr1_lot(funding, index).ok_or(refused("BMR1 missing active lot"))?;
-        if lot.funding != bond || lot.model != model || lot.purpose != purpose || lot.remaining != amount {
+        if funding != bond || lot.index != index || lot.funding != bond || lot.model != model || lot.purpose != purpose || lot.remaining != amount {
             return Err(refused("BMR1 release scope mismatch"));
         }
         let source = builder.state.bmr1_source(bond).ok_or(refused("BMR1 missing lot source"))?;
+        let backing = builder.state.bond(&bond).ok_or(refused("BMR1 missing lot funding"))?;
+        if lot.owner != source.owner || source.owner != backing.operator_id || source.funding != bond {
+            return Err(refused("BMR1 lot funding identity changed"));
+        }
         // The same lifecycle edge that closes the reservation clears its hold.
         if lot.purpose.subject_to_retirement() && let Some(case) = review_hold::scheduled_case(&builder.state, model) {
             (source, review_hold::detach(builder,case,lot)?)
@@ -491,4 +534,34 @@ fn move_hold(
     builder.write_kernel_row(TABLE, source_key(bond), Some(borsh::to_vec(&source).expect("fixed source")))?;
     builder.write_kernel_row(TABLE, lot_key(bond, lot.index), Some(borsh::to_vec(&lot).expect("fixed lot")))?;
     builder.write_kernel_row(TABLE, pointer, take.then(|| borsh::to_vec(&(bond, lot.index)).expect("fixed lot pointer")))
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+
+    #[test]
+    fn bmr1_panel_lot_has_one_claim_owner_across_restore_and_revert() {
+        let id = Hash64::from_u64_word;
+        let bond = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(1), 0));
+        let policy = palw_kernel_route_policy_v1(id(2), id(3));
+        let mut route = PalwKernelRouteStateV1::new(policy, None, Default::default());
+        let original = route.clone();
+        let first = (TABLE, Duty::PanelSeat.key(id(4), bond));
+        let second = (TABLE, Duty::PanelSeat.key(id(5), bond));
+        let pointer = borsh::to_vec(&(bond, 1u64)).unwrap();
+        route.update_bmr1_indexes(&first, Some(&pointer)).unwrap();
+        route.aux.insert(first.clone(), pointer.clone());
+        let encoded = borsh::to_vec(&route).unwrap();
+        let mut restored: PalwKernelRouteStateV1 = borsh::from_slice(&encoded).unwrap();
+        assert_eq!(restored, route);
+        assert!(restored.update_bmr1_indexes(&second, Some(&pointer)).is_err());
+        assert_eq!(restored, route);
+        restored.aux.insert(second, pointer);
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&restored).unwrap()).is_err());
+        route.update_bmr1_indexes(&first, None).unwrap();
+        route.aux.remove(&first);
+        assert_eq!(route, original);
+    }
 }

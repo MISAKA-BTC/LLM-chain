@@ -29286,6 +29286,7 @@ mod evm_market {
     fn extras(actions: Vec<PalwEvmMarketActionV1>) -> PalwTransitionExtrasV1 {
         PalwTransitionExtrasV1 {
             private_common_admission: false,
+            common_admission_from_daa: None,
             common_admission_kernel: None,
             private_moe2_registration: false,
             private_moe2_exec_close: None,
@@ -29616,6 +29617,7 @@ mod evm_market {
         // Below the fence the same actions write nothing.
         let dormant = PalwTransitionExtrasV1 {
             private_common_admission: false,
+            common_admission_from_daa: None,
             common_admission_kernel: None,
             private_moe2_registration: false,
             private_moe2_exec_close: None,

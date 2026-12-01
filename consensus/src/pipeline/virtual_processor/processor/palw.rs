@@ -9062,6 +9062,17 @@ impl VirtualStateProcessor {
         self.private_common_admission || self.palw_common_admission_v1.is_some_and(|fence| fence.is_active(daa_score))
     }
 
+    /// DAA from which a collateral reservation is a BMR1 lot. A private profile uses 0.
+    /// A public fence uses its own height so earlier reservations stay on the ordinary ledger.
+    pub(in crate::pipeline::virtual_processor) fn common_admission_from_daa_v1(&self) -> Option<u64> {
+        if self.private_common_admission {
+            return Some(0);
+        }
+        self.palw_common_admission_v1
+            .filter(|fence| *fence != kaspa_consensus_core::config::params::ForkActivation::never())
+            .map(|fence| fence.daa_score())
+    }
+
     /// Step 2 FOW1 public-final fence (follows `palw_common_admission_v1` or private FOW1 profile).
     pub(in crate::pipeline::virtual_processor) fn palw_fow1_public_final_active_at(&self, daa_score: u64) -> bool {
         self.native_redemption_params_v33.palw_fow1_public_final_active_at(daa_score)

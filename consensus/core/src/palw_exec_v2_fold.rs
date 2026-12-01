@@ -1334,11 +1334,23 @@ fn release_executor_exposure_v2(
     id: &Hash64,
     root: &PalwWorkRootV2,
 ) -> Result<(), PalwStateV2Error> {
-    for bond in builder.state.exec_v2_participants_v1(id, root) {
+    // The first accepted slice opens the worker's single reservation. Its DAA
+    // can differ from both the root's opening and later slices by that worker.
+    let mut first_slice = std::collections::BTreeMap::<PalwBondKeyV2, u64>::new();
+    for (_, slice) in builder.state.exec_v2.slices.range((*id, 0)..=(*id, u32::MAX)) {
+        if root.extra_executors.binary_search(&slice.executor).is_ok() {
+            first_slice.entry(slice.executor).and_modify(|at| *at = (*at).min(slice.accepted_daa)).or_insert(slice.accepted_daa);
+        }
+    }
+    for (bond, accepted) in first_slice {
         let held = builder.state.reserved_exposure.get(&bond).copied().unwrap_or(0);
         let next =
             held.checked_sub(root.executor_exposure).ok_or(PalwStateV2Error::Overflow("exec v2 executor exposure underflow"))?;
-        super::bmr1::duty_exposure(builder, super::bmr1::Duty::Executor, *id, root.class_id, bond, root.executor_exposure, false)?;
+        if super::bmr1::bmr1_reservation_required_v1(builder.extras, Some(accepted))
+            || super::bmr1::duty_pointer_present(&builder.state, super::bmr1::Duty::Executor, *id, bond)
+        {
+            super::bmr1::duty_exposure(builder, super::bmr1::Duty::Executor, *id, root.class_id, bond, root.executor_exposure, false)?;
+        }
         builder.write_exposure(bond, if next == 0 { None } else { Some(next) })?;
     }
     Ok(())

@@ -22,7 +22,11 @@ fn lot(state: &PalwChainStateV2, claim: Hash64, bond: PalwBondKeyV2) -> Result<O
     let invalid = || PalwStateV2Error::DeltaMismatch("invalid BMR1 producer lot pointer");
     let (source, index): (PalwBondKeyV2, u64) = borsh::from_slice(raw).map_err(|_| invalid())?;
     let lot = state.bmr1_lot(source, index).ok_or_else(invalid)?;
-    if source != bond || lot.funding != bond || lot.index != index || lot.purpose != Purpose::Mining {
+    if source != bond || lot.funding != bond || lot.index != index || lot.purpose != Purpose::Mining
+        || route.duty_lot_owners.get(&(source, index)) != Some(&(Duty::Producer.tag(), claim))
+        || state.bmr1_source(bond).is_none_or(|row| row.funding != bond || row.owner != lot.owner)
+        || state.bond(&bond).is_none_or(|row| row.operator_id != lot.owner)
+    {
         return Err(invalid());
     }
     Ok(Some(lot))
@@ -96,12 +100,24 @@ pub(in crate::palw_state_v2) fn move_escrow(
         return formula::claim_change(builder, claim.bond, id, claim.class_id, old, new);
     }
     let marker = key(b'x', &id.as_bytes());
-    let index: Option<u64> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &marker));
-    if before.is_some() && index.is_none() {
-        return Ok(());
-    }
+    let index: Option<u64> = builder.state.kernel_route.as_ref()
+        .and_then(|route| route.aux.get(&(TABLE, marker.clone())))
+        .map(|raw| borsh::from_slice(raw).map_err(|_| PalwStateV2Error::DeltaMismatch("invalid BMR1 escrow marker")))
+        .transpose()?;
     let old = before.map_or(0, |c| escrow_amount(builder, c));
     let new = after.map_or(0, |c| escrow_amount(builder, c));
+    if before.is_some() && index.is_none() {
+        // Escrow opened before common admission has no lot. A reservation that
+        // should have opened one cannot disappear on release.
+        if super::duty_pointer_present(&builder.state, Duty::Escrow, id, claim.bond) || old > 0
+            && super::bmr1_reservation_required_v1(builder.extras, Some(claim.accepted_daa))
+        {
+            return Err(PalwStateV2Error::DeltaMismatch("BMR1 missing escrow marker"));
+        }
+        if !super::bmr1_reservation_required_v1(builder.extras, Some(claim.accepted_daa)) {
+            return Ok(());
+        }
+    }
     if old != new {
         if old > 0 {
             duty_exposure(builder, Duty::Escrow, id, claim.class_id, claim.bond, old, false)?;
@@ -154,15 +170,14 @@ pub(in crate::palw_state_v2) fn principal(
     let mut principal = claim.reserved;
     if formula {
         principal = principal.checked_add(claim.rights_reserved).ok_or(PalwStateV2Error::Overflow("mining principal and rights"))?;
-    } else if claim.rights_reserved != 0
-        && (take
-            || builder
-                .state
-                .kernel_route
-                .as_ref()
-                .is_some_and(|r| r.aux.contains_key(&(TABLE, Duty::ReceiptRights.key(id, claim.bond)))))
-    {
-        duty_exposure(builder, Duty::ReceiptRights, id, claim.class_id, claim.bond, claim.rights_reserved, take)?;
+    } else if claim.rights_reserved != 0 {
+        let pointer_present = super::duty_pointer_present(&builder.state, Duty::ReceiptRights, id, claim.bond);
+        let required = super::bmr1_reservation_required_v1(&builder.extras, Some(claim.accepted_daa));
+        if take || pointer_present {
+            duty_exposure(builder, Duty::ReceiptRights, id, claim.class_id, claim.bond, claim.rights_reserved, take)?;
+        } else if required {
+            return Err(PalwStateV2Error::DeltaMismatch("BMR1 missing active lot pointer"));
+        }
     }
     if take {
         duty_exposure(builder, Duty::Producer, id, claim.class_id, claim.bond, principal, true)?;
@@ -172,8 +187,16 @@ pub(in crate::palw_state_v2) fn principal(
         }
         return Ok(());
     }
-    // Untagged historical claims complete under their original contract.
-    let Some(row) = lot(&builder.state, id, claim.bond)? else { return Ok(()) };
+    // A producer lot is opened at claim acceptance. One accepted before common
+    // admission completes on the ordinary ledger. One accepted after it must still name its lot.
+    let Some(row) = lot(&builder.state, id, claim.bond)? else {
+        if !super::bmr1_reservation_required_v1(&builder.extras, Some(claim.accepted_daa))
+            || (principal == 0 && indexed_contract(&builder.state, id))
+        {
+            return Ok(());
+        }
+        return Err(PalwStateV2Error::DeltaMismatch("BMR1 missing active lot pointer"));
+    };
     // Retain attribution beyond release only while Court can still name the claim.
     remember_surviving_contract(builder, id)?;
     if row.remaining == 0 && builder.state.bmr1_retirement(claim.class_id).is_some() {

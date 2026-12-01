@@ -537,6 +537,13 @@ fn close_attestor_lot(
     if !matches!(row_key.first().copied(), Some(CERTIFICATION_CLAIM_PREFIX_V1 | CERTIFICATION_FOW1_PREFIX_V1 | CERTIFICATION_NATIVE_MINING_PREFIX_V39)) {
         return Ok(None);
     }
+    if !super::bmr1::bmr1_reservation_required_v1(builder.extras, Some(lock.locked_daa))
+        && !super::bmr1::duty_pointer_present(&builder.state, super::bmr1::Duty::GateCAttestor, Hash64::from_bytes(lock.claim), lock.seat)
+    {
+        // The original lock used ordinary exposure, but newer outstanding lots
+        // on this bond still limit what Court may collect.
+        return Ok(builder.state.bmr1_source(lock.seat));
+    }
     let row = row_of::<PalwClaimCertificationRowV1>(&builder.state, row_key).ok_or_else(|| refuse("missing Gate C lot certification"))?;
     if row.claim != lock.claim {
         return Err(refuse("Gate C lot belongs to another claim"));

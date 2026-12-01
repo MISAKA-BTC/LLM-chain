@@ -21757,6 +21757,12 @@ pub fn palw_model_refund_payout_key_v1(carrier: &crate::tx::TransactionId) -> Ha
 pub struct PalwTransitionExtrasV1 {
     /// Assigned RFC-0007 role on an isolated genesis and its active technical contract.
     pub private_common_admission: bool,
+    /// DAA at which a reservation is a BMR1 lot. `Some(0)` is a private profile that
+    /// reserved lots from genesis. `None` with `private_common_admission` means this
+    /// transition itself is under that profile and every reservation it releases was
+    /// taken under it. A public fence uses its own height, so a reservation bound
+    /// before the fence stays on the ordinary exposure ledger.
+    pub common_admission_from_daa: Option<u64>,
     pub common_admission_kernel: Option<Hash64>,
     /// Isolated RFC-0064 registration cohort. No shipped network selects this
     /// path. Classification uses the active catalog in the native state params.
@@ -24396,7 +24402,7 @@ fn apply_kernel_route_row_v1(
     if actual != expected.as_ref() {
         return Err(PalwStateV2Error::DeltaMismatch("a kernel route row does not match the delta's expectation"));
     }
-    kernel.update_retirement_index(&k, install.as_deref()).map_err(|_| PalwStateV2Error::DeltaMismatch("BMR1 lot key mismatch"))?;
+    kernel.update_bmr1_indexes(&k, install.as_deref()).map_err(|_| PalwStateV2Error::DeltaMismatch("BMR1 lot key mismatch"))?;
     kernel
         .update_positive_aux_indexes_v2(&k, install.as_deref())
         .map_err(|_| PalwStateV2Error::DeltaMismatch("a Positive indexed row does not match its canonical key"))?;
@@ -27135,6 +27141,7 @@ impl PalwStateCarriageV2 {
                         .map(|(key, row)| (key.clone(), row.clone()))
                         .collect(),
                     retirement_lots: route.retirement_lots.clone(),
+                    duty_lot_owners: route.duty_lot_owners.clone(),
                     positive_job_owners_v2: route.positive_job_owners_v2.clone(),
                     positive_gate_c_schedule_v2: route.positive_gate_c_schedule_v2.clone(),
                     ledger_cache: Default::default(),

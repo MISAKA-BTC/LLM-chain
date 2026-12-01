@@ -91,6 +91,12 @@ fn world_with(p: PalwStateParamsV2) -> (PalwStateParamsV2, PalwChainStateV2, Has
     world_with_panel(p, true)
 }
 
+fn set_fixture_claim_job(state: &mut PalwChainStateV2, claim: Hash64, job: Hash64) {
+    let mut row = state.claim(&claim).expect("fixture claim").clone();
+    row.job_identity = job;
+    state.replace_claim_row_v2(claim, Some(row));
+}
+
 fn world_with_panel(p: PalwStateParamsV2, bind_panel: bool) -> (PalwStateParamsV2, PalwChainStateV2, Hash64) {
     let mut objects = register_class_and_bond();
     // The producer's bond posts enough for more than one claim (the second-claim tests).
@@ -106,7 +112,7 @@ fn world_with_panel(p: PalwStateParamsV2, bind_panel: bool) -> (PalwStateParamsV
     let (mut s1, _) = apply_door(&s0, &p, &funded, &[], Some(&env), &xx()).expect("the claim lands");
     if !bind_panel {
         assert!(matches!(s1.claim(&claim).unwrap().phase, PalwClaimPhaseV2::Provisional));
-        s1.claims.get_mut(&claim).unwrap().job_identity = h64(JOB);
+        set_fixture_claim_job(&mut s1, claim, h64(JOB));
         return (p, s1, claim);
     }
     let (mut s2, _) = apply_door(
@@ -121,7 +127,7 @@ fn world_with_panel(p: PalwStateParamsV2, bind_panel: bool) -> (PalwStateParamsV
     assert!(matches!(s2.claim(&claim).unwrap().phase, PalwClaimPhaseV2::PanelBound { .. }));
     assert!(s2.claim(&claim).unwrap().escrowed_reward > 0, "the claim escrows a reward");
     // Surgery: the fixture's attempt records no job identity (that is the attribution fence's), so write the one the session binds.
-    s2.claims.get_mut(&claim).expect("the claim").job_identity = h64(JOB);
+    set_fixture_claim_job(&mut s2, claim, h64(JOB));
     (p, s2, claim)
 }
 
@@ -2820,6 +2826,56 @@ mod amendment_1 {
 
     fn carry_all(p: &PalwStateParamsV2, s: &PalwChainStateV2, slices: &[KernelSlice]) -> PalwChainStateV2 {
         fold_slices(p, s, 50, 120, slices.iter().map(|k| k.covered.clone()).collect())
+    }
+
+    #[test]
+    fn bmr1_panel_release_requires_lot_from_binding_fence() {
+        let (params, parent, claim, _, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);
+        let bond = bond_key(20);
+        let seat = PalwPanelSeatV2 { bond, operator_id: parent.bond(&bond).unwrap().operator_id };
+        let extras = PalwTransitionExtrasV1 { private_common_admission: true, common_admission_from_daa: Some(120), ..Default::default() };
+        // Build a real ordinary reservation, then release it with common admission active.
+        // At the fence the same untagged reservation must be rejected as inconsistent.
+        for (bound_daa, legacy) in [(119, true), (120, false)] {
+            let ordinary = PalwTransitionExtrasV1::default();
+            let mut bound = TransitionBuilder::new(&parent, &params, false, false, false, false, &ordinary);
+            let seats = vec![seat.clone()];
+            bound.write_panel(claim, Some(PalwPanelStateV2 { anchor: claim, seats: seats.clone(), bound_daa })).unwrap();
+            let before = bound.state.reserved_exposure.get(&bond).copied().unwrap_or(0);
+            bound.reserve_seat_duties_with(claim, &seats, 7, bound_daa).unwrap();
+            let mut release = TransitionBuilder::new(&bound.state, &params, false, false, false, false, &extras);
+            if legacy {
+                release.release_seat_duties(&claim).unwrap();
+                release.release_seat_duties(&claim).unwrap();
+                assert_eq!(release.state.reserved_exposure.get(&bond).copied().unwrap_or(0), before);
+                assert_eq!(release.state.bmr1_source(bond), bound.state.bmr1_source(bond));
+            } else {
+                assert!(matches!(release.release_seat_duties(&claim), Err(PalwStateV2Error::DeltaMismatch("BMR1 missing active lot pointer"))));
+                assert_eq!(release.state.reserved_exposure.get(&bond), Some(&(before + 7)));
+                assert!(release.state.panel_duties.contains_key(&claim));
+            }
+        }
+    }
+
+    #[test]
+    fn bmr1_panel_release_checks_amount_and_preserves_other_reservations() {
+        use crate::palw_state_v2::bmr1::{Duty, duty_exposure};
+        let (params, parent, claim, _, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);
+        let bond = bond_key(20);
+        let seat = PalwPanelSeatV2 { bond, operator_id: parent.bond(&bond).unwrap().operator_id };
+        let model = parent.claim(&claim).unwrap().class_id;
+        let extras = PalwTransitionExtrasV1 { private_common_admission: true, common_admission_from_daa: Some(120), ..Default::default() };
+        let mut builder = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        builder.reserve_seat_duties_with(claim, &[seat], 7, 120).unwrap();
+        let reserved = builder.state.bmr1_source(bond).unwrap();
+        let lot = builder.state.bmr1_lot(bond, reserved.sequence).unwrap();
+        assert!(duty_exposure(&mut builder, Duty::PanelSeat, claim, model, bond, 8, false).is_err());
+        assert_eq!(builder.state.bmr1_source(bond), Some(reserved));
+        assert_eq!(builder.state.bmr1_lot(bond, reserved.sequence), Some(lot));
+        builder.release_seat_duties(&claim).unwrap();
+        builder.release_seat_duties(&claim).unwrap();
+        assert_eq!(builder.state.bmr1_source(bond).unwrap().reserved, reserved.reserved - 7);
+        assert_eq!(builder.state.bmr1_lot(bond, reserved.sequence).unwrap().remaining, 0);
     }
 
     #[test]

@@ -157,6 +157,23 @@ impl ReviewCollateral {
 
 pub(crate) type RetirementLotKey = (Hash64, PalwBondKeyV2, u64);
 
+pub(crate) type DutyLot = (PalwBondKeyV2, u64);
+pub(crate) type DutyOwner = (u8, Hash64);
+
+pub(crate) fn is_duty_pointer(table: u8, key: &[u8]) -> bool {
+    table == crate::palw_state_v2::qf1_terminal_court::TABLE && key.len() == 134 && key[0] == b'K' && matches!(key[1], 1..=6)
+}
+
+/// Decode the existing claim/role/bond key and its funding/index value.
+pub(crate) fn duty_pointer(key: &[u8], raw: &[u8]) -> std::io::Result<(DutyLot, DutyOwner)> {
+    let (bond, index): DutyLot = borsh::from_slice(raw)?;
+    if index == 0 || bond.0.transaction_id.as_byte_slice() != &key[66..130] || bond.0.index.to_be_bytes() != key[130..134] {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "BMR1 duty funding mismatch"));
+    }
+    let claim = Hash64::from_bytes(key[2..66].try_into().expect("64-byte claim"));
+    Ok(((bond, index), (key[1], claim)))
+}
+
 pub(crate) fn is_lot_row(table: u8, key: &[u8]) -> bool {
     table == crate::palw_state_v2::qf1_terminal_court::TABLE && key.len() == 77 && key[0] == b'L'
 }
