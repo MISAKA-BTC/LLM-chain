@@ -5,6 +5,7 @@
 - DAA 23,031で4台の選択tip・配備SHA256が一致。登録済みSmolLM2の実推論と別プロセスでの再実行は出力2 tokenと位置別記録が一致した。DAA 23,034の登録者bondはActive。元の登録を保持する検証用PALWART3の未署名bindingまで作成。永続結合と新規Claimの送信は未実施。
 - 既存予約21件はすべてBASE classの旧契約。DAA 23,035でFinal 0、PanelBound 7、ReceiptLicensed 12、Provisional 2。Provisional 2件にはpost-commit seedがなく、backstop DAAは23,521と23,552。PanelBound 7件はapproval basis 0、receiptのphase期限は23,049が4件・23,521が3件。ReceiptLicensedの12件はbasis 1。全12件でopen Courtは0件、phaseDeadlineDaaはnull。配備版palw_claim_phase_deadline_v1はこのphaseで監査受領数が未達のときに限りnullを返す。旧契約のcapacity auditがFinal前の未達条件である。旧Gate Cの認証は全21件pending。
 - 登録済みSmolLM2の実artifactをSDKで開き、配備版と同じ `ReadoutBinding::from_step_space` に渡した。語彙49,152・context 512・24層に対し固定QF1は151,936・8,192・36層を要求し、`QF1 vocabulary, positions or depth differ` で拒否。コンテナ結合の署名と有償Readoutの採択は別工程。RFC-0004 §2・0007に従い対象モデル用descriptor、checker、資源上界を結合し、BaseCompatibleの検査とBFT決定に付す。
+- Claimのindexed sweepとcapacity audit待ちを表示する変更 `314a524c8` の署名・Final回帰1件が成功。配分係数は `750e13ad1` で確定epochの適用規則と旧tier参考値を分けた。切替境界回帰1件成功、統合後のRPC serviceのoffline cargo checkも終了0。実網への有効化前。
 - 配分epoch 6の開始22,720はcommon admissionの切替22,760より前。配分はBASE classの1行のみ。DAA 23,037でPanel席と対象producerから取得した異なる10 bondのcapital-assignmentは全てeffective/pendingなし。検証者側の資本・過去epochの全bondは別集計。Qwenの現在値はauthorized=true・effective YESなし、SmolLM2はauthorized=false。両方の受付には固定TB1計画の期限切れ、登録済みQwen・SmolLM2と有償EXECの固定class/descriptorの不一致が残る。次epochの配分は未観測。
 
 ## 現行仕様に合わせた試験条件の棚卸し（2026-12-02）
