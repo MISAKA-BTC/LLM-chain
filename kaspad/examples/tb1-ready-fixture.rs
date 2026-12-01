@@ -231,7 +231,7 @@ fn build_close(
         },
         tx::TransactionOutpoint,
     };
-    use libcrux_ml_dsa::ml_dsa_65;
+    use libcrux_ml_dsa::ml_dsa_87;
     use misaka_palw_remote::tb1_exposure::exec_input::{ExecInputTerms, REGISTRATION_DOMAIN};
     const MODEL_ROOT: &str = "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4";
     const CLASS_ID: &str = "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625";
@@ -261,10 +261,10 @@ fn build_close(
         open_daa: 0,
         deadline_exclusive_daa: rounds.panel().deadline_exclusive_daa.checked_add(25).ok_or("registration deadline overflow")?,
     };
-    let owner = ml_dsa_65::generate_key_pair([82; 32]);
+    let owner = ml_dsa_87::generate_key_pair([82; 32]);
     let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, 16)?;
     let key = kaspa_consensus_core::palw_tb1::exec_registration::registration_key(&context);
-    let signature = ml_dsa_65::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, [83; 32]).map_err(|_| "owner signature")?;
+    let signature = ml_dsa_87::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, [83; 32]).map_err(|_| "owner signature")?;
     let funding_ref = funding_tx.as_bytes();
     let row = SignedExecRegistration { context: &context, owner_signature: &signature, slot: 7, funding_ref, quote_consent: None };
     let root = input_set_root(preparation, rounds.commitment(), &[(7, (key, funding_ref))].into()).map_err(|_| "input root")?;
@@ -418,7 +418,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let params = fixture_params(&salt, config, profile)?;
         let policy: Tb1PanelPolicy = borsh::from_slice(&fs::read(config.join("panel.borsh"))?)?;
         let seed = [5; 32]; // First candidate in the fixture's key schedule.
-        let actor = actor_id(&libcrux_ml_dsa::ml_dsa_65::generate_key_pair(seed).verification_key);
+        let actor = actor_id(&libcrux_ml_dsa::ml_dsa_87::generate_key_pair(seed).verification_key);
         if Some(policy.id()) != params.private_tb1_panel_policy() || !policy.candidates.iter().any(|&(id, weight)| id == actor && weight > 0) {
             return Err("material seat is absent from the pinned PANEL policy".into());
         }
@@ -478,7 +478,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("unknown fixture funding or schedule mode".into()),
     };
     let salt = PalwDrillSaltV1::from_bytes([31; 32]).unwrap();
-    let keys = [1, 2, 3, 4, 5, 6, 7, 8].map(|i| libcrux_ml_dsa::ml_dsa_65::generate_key_pair([i; 32]).verification_key);
+    let keys = [1, 2, 3, 4, 5, 6, 7, 8].map(|i| libcrux_ml_dsa::ml_dsa_87::generate_key_pair([i; 32]).verification_key);
     let mut candidates = [4, 5, 6].map(|i| (actor_id(&keys[i]), 1));
     candidates.sort();
     let profile = std::env::args().nth(2).unwrap_or_else(|| "tb1-v1".to_owned());
@@ -494,7 +494,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // from the TB1 holders, provider and the G14 replay candidates.
     use kaspa_consensus_core::palw_tb1::{mad2_admission::control, mad2_authority};
     let admission_terms = if public_final {
-        let keys = |first: u8| (first..first + 4).map(|i| libcrux_ml_dsa::ml_dsa_65::generate_key_pair([i; 32]).verification_key).collect::<Vec<_>>();
+        let keys = |first: u8| (first..first + 4).map(|i| libcrux_ml_dsa::ml_dsa_87::generate_key_pair([i; 32]).verification_key).collect::<Vec<_>>();
         let safety = keys(191);
         let assignment = control::assignment(1, 1, safety.iter().map(|key| key.as_slice())).ok_or("invalid fixture safety roster")?;
         Some(mad2_authority::assignment_terms(assignment, 1, 1, 1, &keys(170))?)
@@ -636,7 +636,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         write_seed("producer.seed",card[5].bond.seed)?;
         write_seed("owner.seed",[82;32])?;
         for i in 5..=7u8 {
-            let actor=actor_id(&libcrux_ml_dsa::ml_dsa_65::generate_key_pair([i;32]).verification_key);
+            let actor=actor_id(&libcrux_ml_dsa::ml_dsa_87::generate_key_pair([i;32]).verification_key);
             let name=format!("panel-{i}.seed");write_seed(&name,[i;32])?;
             panel.insert(actor.to_string(),serde_json::json!(dir.join(name).canonicalize()?));
         }

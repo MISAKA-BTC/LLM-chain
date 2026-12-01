@@ -16,7 +16,7 @@ use kaspa_consensus_core::{
     },
     tx::{TransactionOutpoint, UtxoEntry},
 };
-use libcrux_ml_dsa::{ml_dsa_65, ml_dsa_87};
+use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::{
     exec_input::ExecInputTerms,
     qf1::{Qf1Prompt, Qf1Use},
@@ -151,7 +151,7 @@ pub(super) fn build(
         32 << 20,
         32 << 10,
     )?;
-    let owner = ml_dsa_65::generate_key_pair(seed(&request.owner_seed)?);
+    let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
     let terms = ExecInputTerms {
         qf1: Some(Qf1Use::PrivatePaid { prompt: &prompt, accepted: request.accepted }),
         registration_anchor: preparation,
@@ -176,7 +176,7 @@ pub(super) fn build(
     };
     let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, qf1::CONTEXT as usize)?;
     let key = registration_key(&context);
-    let signature = ml_dsa_65::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, randomness()?).map_err(|_| "owner signature")?;
+    let signature = ml_dsa_87::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, randomness()?).map_err(|_| "owner signature")?;
     let funding_ref = Moe2ExecSlot::consent_ref(key, request.slot);
     let consent = ml_dsa_87::sign(&funder.signing_key, &funding_ref, Moe2ExecSlot::CONSENT_DOMAIN, randomness()?)
         .map_err(|_| "funding signature")?;
@@ -341,12 +341,12 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, holder_config: 
         if signing_id(&chain, &registration.key, request.slot, &attempt, wire.body) != reference.claim {
             return Err("Original claim identity differs".into());
         }
-        let key = ml_dsa_65::MLDSA65VerificationKey::new(*registration.owner);
-        ml_dsa_65::verify(
+        let key = ml_dsa_87::MLDSA87VerificationKey::new(*registration.owner);
+        ml_dsa_87::verify(
             &key,
             reference.claim.as_byte_slice(),
             LOCAL_ORIGINAL_DOMAIN,
-            &ml_dsa_65::MLDSA65Signature::new(*wire.signature),
+            &ml_dsa_87::MLDSA87Signature::new(*wire.signature),
         )
         .map_err(|_| "Original owner signature differs")?;
         Ok((reference, *wire.body, accepted))
@@ -361,7 +361,7 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, holder_config: 
             if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&point.daa_score) {
                 return Err("Original window closed".into());
             }
-            let owner = ml_dsa_65::generate_key_pair(seed(&owner_seed)?);
+            let owner = ml_dsa_87::generate_key_pair(seed(&owner_seed)?);
             let producer = ml_dsa_87::generate_key_pair(seed(&producer_seed)?);
             let producer_bond = PalwBondKeyV2(producer_bond);
             let bond = state.bond(&producer_bond).ok_or("missing producer bond")?;
@@ -379,7 +379,7 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, holder_config: 
             }
             let bytes = borsh::to_vec(&body)?;
             let claim = signing_id(&chain, &registration.key, request.slot, &attempt, bytes.as_slice().try_into()?);
-            let sig = ml_dsa_65::sign(&owner.signing_key, claim.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, randomness()?)
+            let sig = ml_dsa_87::sign(&owner.signing_key, claim.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, randomness()?)
                 .map_err(|_| "Original signature")?;
             if params.private_paid_qf1_fast() {
                 misaka_palw_remote::tb1_exposure::exec_input::end_case::persist_paid_end(
@@ -429,7 +429,7 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, holder_config: 
         Operation::Replay { original_block, panel_seed, fee } => {
             let (reference, original, accepted) = read_original(&original_block)?;
             let draw = state.qf1_panel_draw(reference.claim).ok_or("PANEL draw pending")?;
-            let panel = ml_dsa_65::generate_key_pair(seed(&panel_seed)?);
+            let panel = ml_dsa_87::generate_key_pair(seed(&panel_seed)?);
             let actor = actor_id(&panel.verification_key);
             if draw.selected.as_slice() != [actor]
                 || draw.original_block != accepted
@@ -443,7 +443,7 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, holder_config: 
             if borsh::to_vec(&replayed)?.as_slice() != original {
                 return Err("independent replay disagrees with the accepted Original".into());
             }
-            let sig = ml_dsa_65::sign(&panel.signing_key, &replay_message(&draw.duty, actor), REPLAY_SIGNATURE_DOMAIN, randomness()?)
+            let sig = ml_dsa_87::sign(&panel.signing_key, &replay_message(&draw.duty, actor), REPLAY_SIGNATURE_DOMAIN, randomness()?)
                 .map_err(|_| "PANEL signature")?;
             let replies = [(&panel.verification_key, &sig)];
             let marker = Hash64::from_bytes(panel_reply_commitment(&draw.duty, &draw.selected, &replies)?);
@@ -562,7 +562,7 @@ pub(super) fn before_original(params: &Params, state: &PalwChainStateV2, committ
     }
     let request: Request = serde_json::from_slice(&read(terms.as_ref(),64 << 10)?)?;
     let ExecRegistrationProfile::PrivatePaidQf1 { descriptor, .. } = row.profile else { return Err("wrong profile".into()) };
-    let owner = ml_dsa_65::generate_key_pair(seed(&request.owner_seed)?);
+    let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
     if row.owner.as_slice() != owner.verification_key.as_slice() || request.slot != slot || request.deadline_exclusive != row.deadline_exclusive_daa
         || row.nonce != request.nonce || row.max_leaves != request.max_leaves || row.decode_tokens != request.decode_limit
         || ExecCloseCarrier::closure_from_block(&close, 64 << 20).map_err(|_| "invalid EXEC closure")?.commitment(request.parent) != receipt.freeze_id || row.beneficiary != request.beneficiary || row.accounting != request.accounting
@@ -626,8 +626,8 @@ pub(super) fn inspect_end(params: &Params, state: &PalwChainStateV2, args: &[Str
         if reference.attempt != attempt || signing_id(&chain,&registration.key,reference.slot,&attempt,wire.body) != claim {
             return Err("signed Original ID or attempt differs".into());
         }
-        ml_dsa_65::verify(&ml_dsa_65::MLDSA65VerificationKey::new(*registration.owner),claim.as_byte_slice(),
-            LOCAL_ORIGINAL_DOMAIN,&ml_dsa_65::MLDSA65Signature::new(*wire.signature)).map_err(|_| "Original signature differs")?;
+        ml_dsa_87::verify(&ml_dsa_87::MLDSA87VerificationKey::new(*registration.owner),claim.as_byte_slice(),
+            LOCAL_ORIGINAL_DOMAIN,&ml_dsa_87::MLDSA87Signature::new(*wire.signature)).map_err(|_| "Original signature differs")?;
         let body: LocalOriginalBody = borsh::from_slice(wire.body)?;
         let mut disclosure = Vec::new();
         let mut replies = Vec::new();

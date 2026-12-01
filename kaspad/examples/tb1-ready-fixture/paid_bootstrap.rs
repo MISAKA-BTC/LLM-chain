@@ -13,7 +13,7 @@ use kaspa_consensus_core::{
     palw_tir_class_v1::{PALW_TIR_CLASS_REGISTRATION_MLDSA87_CONTEXT_V1, palw_tir_class_registration_message_v1},
     tx::TransactionOutpoint,
 };
-use libcrux_ml_dsa::{ml_dsa_65, ml_dsa_87};
+use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{AdmissionRoster, AdmissionSignature, OpenProposal, Vote};
 use std::collections::BTreeMap;
 
@@ -185,7 +185,7 @@ pub(super) fn phase(
             {
                 return Err("pending proposal differs from checked real registration".into());
             }
-            let keys = (170..174u8).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect::<Vec<_>>();
+            let keys = (170..174u8).map(|i| ml_dsa_87::generate_key_pair([i; 32])).collect::<Vec<_>>();
             let public = keys.iter().map(|k| k.verification_key.clone()).collect::<Vec<_>>();
             let roster = AdmissionRoster { chain_id: &chain, genesis: params.genesis.hash, epoch: 1, keys: &public, fault_budget: 1 };
             let ballot = OpenProposal::read_common_carriage(&roster, state, anchor)?;
@@ -216,7 +216,7 @@ pub(super) fn phase(
             let period = (daa / PERIOD_DAA).checked_add(1).ok_or("service period overflow")?;
             if state.moe3_service_plan(period).is_some() { return Err("period already authorized".into()); }
             let authority = state.mad2_admission_authority().ok_or("missing service authority")?;
-            let keys = (170..174u8).map(|i| ml_dsa_65::generate_key_pair([i; 32])).collect::<Vec<_>>();
+            let keys = (170..174u8).map(|i| ml_dsa_87::generate_key_pair([i; 32])).collect::<Vec<_>>();
             let public = keys.iter().map(|k| k.verification_key.clone()).collect::<Vec<_>>();
             let roster = AdmissionRoster { chain_id: &chain, genesis: params.genesis.hash, epoch: 1, keys: &public, fault_budget: 1 };
             let cards = palw_t12_drill_cards_v1(&salt);
