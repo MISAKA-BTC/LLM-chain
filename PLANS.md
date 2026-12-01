@@ -1,5 +1,11 @@
 # 実装計画と進捗
 
+## 稼働Hotfixでの新規Claimと既存予約（2026-12-02）
+
+- DAA 23,031で4台の選択tip・配備SHA256が一致。登録済みSmolLM2の実推論と別プロセスでの再実行は出力2 tokenと位置別記録が一致した。DAA 23,034の登録者bondはActive。元の登録を保持する検証用PALWART3の未署名bindingまで作成。永続結合と新規Claimの送信は未実施。
+- 既存予約21件はすべてBASE classの旧契約。DAA 23,035でFinal 0、PanelBound 7、ReceiptLicensed 12、Provisional 2。Provisional 2件にはpost-commit seedがなく、backstop DAAは23,521と23,552。PanelBound 7件はapproval basis 0、receiptのphase期限は23,049が4件・23,521が3件。ReceiptLicensedの12件はbasis 1。旧RPCは当該phaseのdeadline欄を常にnullとするため、これだけでsweep停止とは判定できない。旧Gate Cの認証は全21件pending。
+- 配分epoch 6の開始22,720はcommon admissionの切替22,760より前。配分はBASE classの1行のみ。DAA 23,037でPanel席と対象producerから取得した異なる10 bondのcapital-assignmentは全てeffective/pendingなし。検証者側の資本・過去epochの全bondは別集計。Qwenの現在値はauthorized=true・effective YESなし、SmolLM2はauthorized=false。両方の受付には固定TB1計画の期限切れ、登録済みQwen・SmolLM2と有償EXECの固定class/descriptorの不一致が残る。次epochの配分は未観測。
+
 ## 現行仕様に合わせた試験条件の棚卸し（2026-12-02）
 
 - [Markdownの適用範囲](docs/maintenance/markdown-inventory.md)、[20組の設計要件](docs/devnet/palw-testnet-spec-audit.md)、[Rust試験の受付契約](docs/devnet/palw-rust-test-contracts.md)、[有償ドリル・CIの期待値](scripts/drills/PALW_TEST_ORACLES.md)を全担当の検査入口とする。静的分類と実行結果を別々に記録する。
