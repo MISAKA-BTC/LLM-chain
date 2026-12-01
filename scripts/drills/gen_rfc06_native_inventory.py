@@ -436,8 +436,11 @@ OWNER_NATIVE_HEAP.update({
     'crate::palw_positive_contract_v2::AcceptedOrigin',
     'crate::palw_positive_contract_v2::AggregateBudget',
 })
-# These model-control visitors live next to their fields in the owner modules.
+# These model-control and MOE3 order visitors live beside their fields.
 OWNER_NATIVE_HEAP.update({
+    'crate::palw_state_v2::moe3_order::AcceptedOrder',
+    'crate::palw_state_v2::moe3_order::Order',
+    'crate::palw_state_v2::moe3_order::Side',
     'crate::palw_model_pause_v1::ModelPauseModeV1',
     'crate::palw_model_pause_v1::ModelPauseStateV1',
     'crate::palw_model_pause_v1::carrier::Receipt',
