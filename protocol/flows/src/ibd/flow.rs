@@ -237,14 +237,19 @@ impl IbdFlow {
     }
 
     async fn start_impl(&mut self) -> Result<(), ProtocolError> {
-        let refill_originals = !self.ctx.config.is_archival && self.ctx.config.params.private_tb1_panel_policy().is_some();
+        let params = &self.ctx.config.params;
+        let refill_originals = !self.ctx.config.is_archival
+            && (params.private_tb1_panel_policy().is_some() || params.palw_full_protocol_v1_fence().is_some());
         loop {
             if refill_originals {
                 // A cold peer can already share our sink. The idle recheck below also wakes us
                 // after an overlapping pruning import, without requiring another announcement.
                 let ctx = self.ctx.clone();
                 let session = ctx.consensus().unguarded_session();
-                ctx.qf1_cold_material.refill(&session, |tip| self.sync_qf1_original_material(&session, tip)).await?;
+                // Leave the refill pending when this instance crosses the public activation during IBD.
+                if ctx.config.params.palw_tb1_panel_policy_at(session.get_virtual_daa_score()).is_some() {
+                    ctx.qf1_cold_material.refill(&session, |tip| self.sync_qf1_original_material(&session, tip)).await?;
+                }
             }
             // Two things can wake this flow. Its peer offering a chain to sync from, or a
             // nomination to go check what some peer is claiming. Only one IBD runs at a time, but
