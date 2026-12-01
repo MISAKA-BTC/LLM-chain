@@ -246,7 +246,7 @@ mod tests {
                 fs::set_permissions(p, fs::Permissions::from_mode(0o600)).unwrap();
             }
             fs::create_dir(dir.join("outbox")).unwrap();
-            enroll_private_tb1_holder(&params, dir).unwrap();
+            enroll_tb1_holder(&params, dir).unwrap();
             drop(reserved);
             holders.push(Holder::open(&params, dir).unwrap());
         }

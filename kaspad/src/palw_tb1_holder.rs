@@ -1,6 +1,5 @@
-//! Isolated bootstrap holder. An explicit directory selects the enrolled
-//! identity and the plan pinned by this node's genesis.
-use kaspa_consensus_core::{api::ConsensusApi, config::params::Params, palw_tb1::bootstrap::Tb1BootstrapPlan};
+//! Release and material holders for the configured bootstrap plan.
+use kaspa_consensus_core::{api::ConsensusApi, config::params::Params, palw_tb1::bootstrap::{Tb1BootstrapPlan, holder_panel_policy_at, holder_plan_at}};
 use kaspa_consensusmanager::ConsensusManager;
 use kaspa_core::{
     task::service::{AsyncService, AsyncServiceFuture},
@@ -59,15 +58,14 @@ fn read_configuration<T: borsh::BorshDeserialize>(path: &Path) -> io::Result<T> 
     borsh::from_slice(&bytes)
 }
 
-#[cfg(feature = "private-integration-config")]
-pub fn enroll_private_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
+pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
     use kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for;
     use misaka_palw_remote::tb1_exposure::{
         Tb1ExposureJournal,
         vss_link::{BootstrapVssLink, Phase},
     };
     let plan: Tb1BootstrapPlan = read_configuration(&root.join("plan.borsh"))?;
-    if params.private_tb1_bootstrap_plan() != Some(plan.id()) {
+    if holder_plan_at(params, u64::MAX) != Some(plan.id()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder plan differs from node genesis"));
     }
     let key = ml_dsa_87::generate_key_pair(read_key(&root.join("signing.seed"))?);
@@ -147,13 +145,16 @@ impl Holder {
 
     fn open_bootstrap(params: &Params, root: &Path, fees: Option<ReadyFees>) -> io::Result<Self> {
         let plan: Tb1BootstrapPlan = read_configuration(&root.join("plan.borsh"))?;
+        if holder_plan_at(params, u64::MAX) != Some(plan.id()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "TB1 holder plan differs from configured schedule"));
+        }
         let key = ml_dsa_87::generate_key_pair(read_key(&root.join("signing.seed"))?);
         let storage = read_key(&root.join("storage.key"))?;
         let duties = BootstrapReleaseDuty::resume(params, &plan, &root.join("custody"), &key)?;
         let outbox = ReleaseOutbox::open(&root.join("outbox"))?;
         let exchange = VssExchange::open(root, params, &plan, &key)?;
         if let Some(panel) = fees.as_ref().and_then(|f| f.panel_close.as_ref())
-            && params.private_tb1_panel_policy() != Some(panel.policy.id())
+            && holder_panel_policy_at(params, u64::MAX) != Some(panel.policy.id())
         {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "PANEL publisher policy differs from genesis"));
         }
@@ -176,8 +177,8 @@ enum Worker {
 
 impl ConfiguredHolder {
     pub(super) fn open(params: &Params, root: &Path) -> io::Result<Self> {
-        if params.private_tb1_bootstrap_plan().is_none() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires an isolated bootstrap genesis"));
+        if holder_plan_at(params, u64::MAX).is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires a configured bootstrap plan"));
         }
         let mut fees = ReadyFees::open(root)?;
         let lease = if fees.as_ref().is_some_and(|f| !f.material_tasks().is_empty()) {
@@ -188,7 +189,7 @@ impl ConfiguredHolder {
             None
         };
         let worker = if let Some(material) = fees.take_if(|plan| plan.material_only_genesis.is_some()) {
-            if params.private_tb1_panel_policy().is_none()
+            if holder_panel_policy_at(params, u64::MAX).is_none()
                 || material.material_only_genesis != Some(params.genesis.hash)
                 || material.requires_exchange()
                 || material.material_tasks().is_empty()
@@ -220,26 +221,24 @@ impl AsyncService for HolderService {
                 let instance = self.manager.consensus();
                 let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
                 let holder = self.holder.clone();
+                let config = self.config.clone();
                 let (exchange_open, fees_open, material_tasks) = session
                     .spawn_blocking(move |api| {
-                        let mut holder = holder.lock().unwrap();
-                        let holder = match &mut holder.worker {
-                            Worker::Material { fees, .. } => {
-                                return (
-                                    false,
-                                    false,
-                                    if api.is_consensus_in_transitional_ibd_state() { vec![] } else { fees.material_tasks() },
-                                );
-                            }
-                            Worker::Bootstrap(holder) => holder,
-                        };
-                        holder.poll(api);
                         if api.is_consensus_in_transitional_ibd_state() {
                             return (false, false, Vec::new());
                         }
                         let Ok(head) = api.get_header(api.get_sink()) else {
                             return (false, false, Vec::new());
                         };
+                        if holder_plan_at(&config.params, head.daa_score).is_none() {
+                            return (false, false, Vec::new());
+                        }
+                        let mut holder = holder.lock().unwrap();
+                        let holder = match &mut holder.worker {
+                            Worker::Material { fees } => return (false, false, fees.material_tasks()),
+                            Worker::Bootstrap(holder) => holder,
+                        };
+                        holder.poll(api);
                         (
                             holder.exchange.is_some() && head.blue_score < holder.plan.exchange_blue,
                             holder.fees.as_ref().is_some_and(|fees| {
@@ -326,7 +325,8 @@ impl HolderService {
                 };
                 let tip = api.get_sink();
                 let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
-                if !stable
+                if holder_plan_at(&config.params, api.get_header(tip).map_err(io::Error::other)?.daa_score).is_none()
+                    || !stable
                     || status.active.is_some()
                     || status.utxos_started
                     || status.utxos_imported
@@ -388,7 +388,8 @@ impl HolderService {
                     let Some(fees) = fees else { return Ok(None) };
                     let tip = api.get_sink();
                     let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
-                    if !stable
+                    if holder_plan_at(&config.params, api.get_header(tip).map_err(io::Error::other)?.daa_score).is_none()
+                        || !stable
                         || status.active.is_some()
                         || status.utxos_started
                         || status.utxos_imported
@@ -467,12 +468,34 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
-    fn shipped_genesis_refuses_worker_before_opening_keys() {
-        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+    fn unarmed_genesis_refuses_worker_before_opening_keys() {
+        let mut params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        params.palw_full_protocol_v1 = None;
         let directory = tempfile::tempdir().unwrap();
         let error = Holder::open(&params, directory.path()).err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn shipped_plan_is_bound_to_public_genesis_and_activation() {
+        use kaspa_consensus_core::config::params::PALW_T12_FULL_PROTOCOL_FENCE_DAA_V1 as AT;
+        let mut params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        assert_eq!(holder_plan_at(&params, AT - 1), None);
+        assert_eq!(holder_plan_at(&params, AT), Some(Params::palw_t12_public_tb1_plan_id_v1()));
+        assert_eq!(holder_panel_policy_at(&params, AT), Some(Params::palw_t12_public_panel_policy_id_v1()));
+        let dir = tempfile::tempdir().unwrap();
+        let plan = Tb1BootstrapPlan {
+            isolation: params.genesis.hash, holder_keys: [[0; 2592]; 4],
+            exchange_blue: 1, complaint_blue: 2, reveal_blue: 3, consistent_blue: 4, ready_blue: 5,
+            rounds: [[7, 9, 10], [11, 12, 13]],
+        };
+        std::fs::write(dir.path().join("plan.borsh"), borsh::to_vec(&plan).unwrap()).unwrap();
+        assert_eq!(Holder::open(&params, dir.path()).err().unwrap().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(enroll_tb1_holder(&params, dir.path()).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        params.genesis = kaspa_consensus_core::config::genesis::SIMNET_GENESIS;
+        assert_eq!(holder_plan_at(&params, AT), None);
+        assert_eq!(holder_panel_policy_at(&params, AT), None);
     }
 
     #[test]

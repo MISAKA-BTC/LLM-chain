@@ -328,7 +328,11 @@ impl ReadyFees {
             _ if answer.spec.retry_from_change => None,
             _ => return Ok(None),
         };
-        if matches!(answer.spec.actor, AnswerActor::Public(_)) && !config.params.private_qf1_public_material() {
+        if matches!(answer.spec.actor, AnswerActor::Public(_))
+            && !kaspa_consensus_core::palw_tb1::bootstrap::holder_public_material_at(
+                &config.params, native.get_header(tip).map_err(io::Error::other)?.daa_score,
+            )
+        {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let original = if let Some(original) = answer.spec.original {
@@ -636,7 +640,9 @@ impl ReadyFees {
         let daa = native.get_virtual_daa_score();
         if head.blue_score != plan.ready_blue
             || daa >= plan.rounds[0][1]
-            || config.params.private_moe2_registration_from().is_none_or(|from| daa < from)
+            || config.params.private_moe2_registration_from().map_or_else(
+                || holder_plan_at(&config.params, daa).is_none(), |from| daa < from,
+            )
         {
             return Ok(None);
         }

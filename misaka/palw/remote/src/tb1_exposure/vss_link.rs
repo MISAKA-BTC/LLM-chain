@@ -46,7 +46,7 @@ impl BootstrapVssLink {
         recipient: u32,
         phase: Phase,
     ) -> io::Result<Self> {
-        if params.private_tb1_bootstrap_plan() != Some(plan.id()) || dealer as usize >= plan.holder_keys.len() {
+        if kaspa_consensus_core::palw_tb1::bootstrap::holder_plan_at(params, u64::MAX) != Some(plan.id()) || dealer as usize >= plan.holder_keys.len() {
             return Err(invalid("VSS link differs from node bootstrap"));
         }
         let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));

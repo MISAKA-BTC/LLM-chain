@@ -1,0 +1,19 @@
+# testnet-12 TB1 holder と FOW1 実行条件
+
+## 公開 holder
+
+公開 testnet-12 の network ID と genesis hash の双方を確認し、合意に設定済みの full-protocol fence から plan と PANEL policy を取得する。隔離ネットワークではその genesis の plan を使う。起動時の plan 照合・journal 再開と、選択先端での VSS、Ready、release と資金付き carrier の公開は別々に検査する。fork 高さ、署名 domain、計画の id、選出規則に変更はない。
+
+各 holder には、同一 plan.borsh、登録済み本人の signing.seed、独立の storage.key、outbox が必要。両鍵は所有者専用モードの 32 byte regular file。新規 custody のみ、正規の公開ノードと同じ network 引数で kaspad の `--palw-tb1-enroll-dir=<dir>` を実行する。各席で一回だけ dealer と exposure journal を永続化する。既存 custody は元のまま `--palw-tb1-holder-dir=<dir>` で resume する。使用履歴が不明な identity の custody を再作成しない。
+
+VSS の vss-peers.json は roster 順の四つの SocketAddr。各 holder が自分の slot に bind し、認証後に dealer distribution と cross-check を完了する。Ready 等の台帳への包含には、対応する台帳の実際の fee UTXO、ready-fee.seed、上限付き ready-fees.json が必要。後続の公開には preparation、batch/certificate、および PANEL close の資金と policy に一致する material assignment が必要。個別 slot の起動数は Ready 受理数に含めない。
+
+## 固定窓
+
+稼働 plan の exchange blue は 107000、Ready blue は 107016。bootstrap.rs の with_published_qualifications は準備の親 blue が 107016、子 blue が 107017、子 DAA が 22950 未満であることを要求する。EXEC close は blue 107100、release DAA の範囲は [22950,23500)。PANEL close は blue 107200、release DAA の範囲は [23000,23600)。同一 selected branch が各条件を満たす必要がある。準備の固定位置を通過して未成立なら、その plan から新しい位置に準備を付け替えることはできない。別 schedule は新しい合意上の plan・round とその移行条件を必要とする。
+
+## 実モデルと報酬の未接続点
+
+- RFC-0004 と RFC-0005 の EXEC registration は palw_tb1/exec_registration.rs で識別する。moe2_exec_close.rs の verify_exec_close_with_rules は支払可能な予約を PrivatePaidQf1 の固定 descriptor、inventory、tokenizer、target と、受付・close 両方の common YES、MOE3 市場、checker program に限定する。Qf1BallotIntent、TirByte3、Qf1Local の各分岐は受賞予約を拒否する。
+- palw_tb1/qf1_original_carrier.rs は Qf1Local と PrivatePaidQf1 の Original を処理する。登録済み Qwen2.5 A16 8K と SmolLM2 は、この固定の Qwen3 8B identity とは異なる。登録資料を別モデルに読み替えることも、旧 FreePrompt receipt の成功を FOW1 Ticket の実測とすることもできない。
+- 登録済み2モデルについて、各 native execution と同じ tokenizer・入力規約・Readout・四 root・局所 checker を結合した有償 profile、同じモデルの G14 完全再実行、公開 Court/Final、正規 Ticket を消費する受賞経路の実証が残る。generic TIR の model_root チェックだけを緩めて有償化してはならない。

@@ -23,6 +23,15 @@ pub fn main() {
     init_allocator_with_default_settings();
 
     let args = parse_args();
+    if let Some(directory) = &args.palw_tb1_enroll_dir {
+        let mut config = kaspa_consensus_core::config::Config::new(args.network().into());
+        args.apply_to_config(&mut config);
+        if let Err(error) = kaspad_lib::enroll_tb1_holder(&config.params, directory.as_ref()) {
+            eprintln!("TB1 enrollment failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     // int-10.2 D1: `--palw-host-pinner` is a process that holds the host's pinned class artifacts and
     // nothing else — no chain, no appdir, no bond — so their page cache is charged to its own cgroup and not

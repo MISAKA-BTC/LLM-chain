@@ -62,7 +62,7 @@ impl BootstrapReleaseDuty {
             return Ok(());
         }
         self.journal.observe_branch(native)?;
-        if params.private_tb1_bootstrap_plan() != Some(plan.id()) {
+        if kaspa_consensus_core::palw_tb1::bootstrap::holder_plan_at(params, head.daa_score) != Some(plan.id()) {
             return Err(invalid("TB1 Ready plan differs from genesis"));
         }
         let epoch = stable_import_epoch(native)?;

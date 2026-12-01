@@ -33,8 +33,8 @@ pub struct BootstrapReleaseDuty {
 
 impl BootstrapReleaseDuty {
     pub fn resume(params: &Params, plan: &Tb1BootstrapPlan, directory: &Path, key: &MLDSA87KeyPair) -> io::Result<[Self; 2]> {
-        if params.private_tb1_bootstrap_plan() != Some(plan.id()) {
-            return Err(invalid("TB1 worker plan differs from isolated node genesis"));
+        if kaspa_consensus_core::palw_tb1::bootstrap::holder_plan_at(params, u64::MAX) != Some(plan.id()) {
+            return Err(invalid("TB1 worker plan differs from configured node schedule"));
         }
         let slot = plan
             .holder_keys
