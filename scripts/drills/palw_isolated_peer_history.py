@@ -126,12 +126,14 @@ def main():
     ap.add_argument("--old-tip", type=hash64)
     ap.add_argument("--pin", type=hash64, required=True, help="expected source tip")
     ap.add_argument("--archival", action="store_true", help="start receiver in archival mode")
+    ap.add_argument("--archival-reference", type=Path, help="check the retained historical body against a captured peer")
     ap.add_argument("--scratch", type=Path, required=True)
     ap.add_argument("--timeout", type=int, default=21600)
     args = ap.parse_args()
     require({n for _, n in socket.if_nameindex()} == {"lo"}, "loopback-only network namespace required")
     require(bool(args.old_db) == bool(args.old_tip), "old DB and exact old tip must be supplied together")
     require(re.fullmatch(r"[0-9a-f]{40}", args.commit) and re.fullmatch(r"[0-9a-f]{64}", args.sha256), "invalid commit/digest")
+    require(args.archival or args.archival_reference is None, "archival reference requires archival receiver")
     binary = args.binary.resolve(strict=True)
     with binary.open("rb") as f:
         require(hashlib.file_digest(f, "sha256").hexdigest() == args.sha256, "candidate digest differs")
@@ -174,6 +176,16 @@ def main():
                 require(b["header"]["hash"] == h and not b["verboseData"]["isHeaderOnly"] and b["transactions"],
                         f"archival receiver lost body at {h}")
                 historical[h] = len(b["transactions"])
+            if args.archival_reference:
+                reference = json.loads(args.archival_reference.read_text())["auxiliaryBodySource"]
+                block = hash64(reference["blockHash"])
+                body = rpc(42922, "getBlock", {"hash": block, "includeTransactions": True})["block"]
+                ids = [tx["verboseData"]["transactionId"] for tx in body["transactions"]]
+                require(body["header"]["hash"] == block and body["header"]["hashMerkleRoot"] == reference["txMerkleRoot"]
+                        and body["verboseData"]["isChainBlock"] and not body["verboseData"]["isHeaderOnly"]
+                        and ids and ids == reference["transactionIds"], "archival receiver lacks the referenced transactions")
+                historical[block] = len(ids)
+                (root / "archival-referenced-transaction-ids.json").write_text(json.dumps(ids))
             (root / "archival-sampled-body-counts.json").write_text(json.dumps(historical))
         # Check the actual accepted transaction IDs for the last step on both independently executed views.
         common = dict(startHash=actual["parent"], includeAcceptedTransactionIds=True)
