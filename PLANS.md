@@ -1,5 +1,29 @@
 # 実装計画と進捗
 
+## testnet-12 PALW 実証
+
+基準 main は `f010b24a0276b3219ec3324cc80a8c001664cc84`。Hotfix のタグ対象からの差分は AGENTS.md、GOALS.md、PLANS.md のみ。ノードの配備記録は次節を参照。作業は仕様・BFT・旧経路の照合から開始し、Claim・市場・運用の担当を順次加える。主担当が統合、試験、配備、実取引を管理する。
+
+2026-12-02 01:04 JST の監視で node0 の DAA は 22,927。Qwen 準備席 4/7、配分 epoch 6 の残枠 0/1,000,000、Court 21/21。次の配分境界は 23,440。準備席、配分、Court を個別に追跡する。
+
+### 完了チェックリスト（0/15）
+
+- [ ] Qwen の epoch 更新と Court 受付枠
+- [ ] 現行 ADR・RFC の全経路一覧
+- [ ] 不要経路の削除
+- [ ] MAD2 統一と旧 DNS/BFT 廃止
+- [ ] 全現行経路の回帰試験
+- [ ] 最終候補の4台配備と同一 DAG 点の commitment
+- [ ] 実 LLM 計算と Claim 受付
+- [ ] G14・Court・Final 成立
+- [ ] Ticket 当選と PALW 実ブロック生成
+- [ ] 4台で受理、一回消費
+- [ ] 報酬配分・POSITION への反映
+- [ ] POSITION 実購入
+- [ ] POSITION 実売却
+- [ ] restart・reorg・IBD
+- [ ] 監査提出用コード・証跡整理
+
 ## BMR1 最終成果物と4ノード切替
 
 ビルド対象は `e4da2f2d6b834118d8e531dde3e23b0304132dc5`、Linux x86_64 の kaspad SHA-256 は `c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87`。最終バイナリで親 ce4d0ccd から子 a65ac1e5 を選択し、再起動・再投入後も全152,302 UTXOのcommitmentと索引が一致した。最終リプレイの証跡manifest SHA-256 は `48e89aed014c6e730cfda6aacf73c1dbcd38261fc5672bd309e5da85f29bf191`。

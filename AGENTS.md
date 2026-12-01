@@ -126,3 +126,7 @@ reinterpret legacy terminology as permission to violate this decision.
 ## 2026-11-21 ユーザー改定 — 新規採掘の MAS1
 
 新規採掘に限り [RFC-0065](docs/rfc/0065-model-admission-screening-and-bft-stop.md) を優先する。登録・既存係数・市場、旧 claim の責任と原期限を維持する。新規採掘の検査・停止は MAS1、Qwen3 の実行形式は [RFC-0066](docs/rfc/0066-qwen3-fow1-execution-and-readout.md) に従う。公開有効化は別途決定する。
+
+## testnet-12 PALW 実証
+
+本作業には[複数担当の開発・検証規約](AGENTS_PALW_ADDENDUM.md)を適用する。設計の正本は現行 RFC・ADR 各20本とする。
