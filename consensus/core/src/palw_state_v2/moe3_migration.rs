@@ -195,3 +195,93 @@ pub(super) fn claim_legacy_position(
     builder.write_kernel_row_encoded_v1(TABLE, &super::moe3_order::wallet_position(line, recipient), Some(&credited))?;
     Ok(whole)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::params::Params;
+    use crate::network::{NetworkId, NetworkType};
+    use crate::palw_mode_v2::PalwConsensusMode;
+
+    #[test]
+    fn converted_supply_and_partial_pledge_preserve_each_independent_leg() {
+        let mut old = PalwModelMarketV1::seed_v1(1, 100_000, Hash64::from_u64_word(2));
+        old.position_units -= 14;
+        old.retired_units = 4;
+        let m = converted(Some(old), 10).unwrap();
+        assert_eq!((m.real_cash, m.virtual_cash, m.seed_floor), (100_000, 0, 100_000));
+        assert_eq!(m.holders, 10 * POSITION_ATOMS_PER_WHOLE);
+        assert_eq!(m.retired, 4 * POSITION_ATOMS_PER_WHOLE);
+        assert!(converted(Some(old), 9).is_err());
+        let pledge = PalwModelMarketV1::pledge_v1(1, 37, Hash64::from_u64_word(3));
+        let partial = converted(Some(pledge), 0).unwrap();
+        assert_eq!((partial.real_cash, partial.seed_floor), (37, 37));
+        assert_eq!(partial.inventory, partial.issued);
+        assert!(converted(Some(pledge), 1).is_err());
+        assert!(converted(None, 1).is_err());
+    }
+
+    /// Local journal simulation on an authenticated pre-cut state. No voting, signing or live transactions.
+    #[test]
+    #[ignore = "requires the authenticated testnet-12 DAA 22933 carriage (PALW_MARKET_CARRIAGE)"]
+    fn testnet12_existing_qwen_and_base_migration_journal() {
+        let path = std::env::var_os("PALW_MARKET_CARRIAGE").expect("set PALW_MARKET_CARRIAGE to the DAA 22933 carriage");
+        let f = std::fs::File::open(path).unwrap();
+        let c: PalwStateCarriageV2 = borsh::from_reader(&mut std::io::BufReader::new(f)).unwrap();
+        let network = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let PalwConsensusMode::ConsensusV2(bundle) = &network.palw_consensus_mode else { panic!("expected testnet-12 PALW") };
+        let root: Hash64 = "f12d809d048705e75674678094e33470de2dd54fb789b27fea7f86b7c4a18c42d4c6ea52dd56d5d2cad1c49f4ab2b701be999fce6debb8540b5908efc019e96e".parse().unwrap();
+        let last = *c.last_point.as_ref().unwrap();
+        assert_eq!(last.daa_score, 22933);
+        let weightless = network.palw_uncertified_weightless.is_some_and(|f| f.is_active(last.daa_score));
+        let state = c.into_state_v3(&bundle.state, Some(root), weightless, network.palw_canonical_work_daa()).unwrap();
+        let qwen: Hash64 = "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01".parse().unwrap();
+        let base: Hash64 = "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8".parse().unwrap();
+        let owner: Hash64 = "6967a71212a1c4e68fde1628b9206a18b2ca7ce88e207b72f37e3ac88b0bb7974b55cf21f34551c386e84c21aa2f53fa3b2893f67612c5449e6933aa74333079".parse().unwrap();
+        assert_eq!((state.model_position(&qwen, &owner), state.model_position(&base, &owner)), (10_000, 198));
+        assert_eq!(state.claims.values().filter(|c| can_change_legacy_reserve(c, base)).count(), 21);
+        assert_eq!(state.claims.values().filter(|c| can_change_legacy_reserve(c, qwen)).count(), 0);
+        let extras = PalwTransitionExtrasV1::default();
+        let mut b = TransitionBuilder::new(&state, &bundle.state, false, false, weightless, false, &extras);
+        let mut point = PalwBlockContextV2 {
+            block: Hash64::from_u64_word(1),
+            daa_score: last.daa_score + 1,
+            blue_score: last.blue_score + 1,
+            subsidy: 0,
+        };
+        for m in [qwen, base] {
+            begin_genesis_market(&mut b, &point, m, state.class(&m).unwrap().artifact_root).unwrap();
+        }
+        for i in 2..12 {
+            point.block = Hash64::from_u64_word(i);
+            point.daa_score += 1;
+            advance(&mut b, &point).unwrap();
+        }
+        let m = b.state.moe3_market(qwen).unwrap();
+        assert_eq!((m.virtual_cash, m.real_cash, m.seed_floor), (0, 161246540513507, 100000000000000));
+        assert_eq!((m.inventory, m.holders, m.retired), (31158700000000, 1000000000000, 17841300000000));
+        assert_eq!(b.state.moe3_legacy_market_history(qwen).as_ref(), state.model_market(&qwen));
+        assert!(b.state.model_market(&qwen).is_none());
+        assert!(b.state.moe3_legacy_market_pending(base));
+        assert!(b.state.moe3_market(base).is_none());
+        assert_eq!(b.state.model_market(&base), state.model_market(&base));
+        assert_eq!(b.state.model_positions, state.model_positions);
+        assert_eq!(b.state.model_position_since, state.model_position_since);
+        assert_eq!(b.state.claims, state.claims);
+        assert_eq!(b.state.pending_payouts, state.pending_payouts);
+        let migrated = b.state.state_root();
+        assert_ne!(migrated, root);
+        for entry in b.entries.iter().rev() {
+            apply_delta_entry(&mut b.state, entry, true).unwrap();
+        }
+        assert_eq!(b.state.state_root(), root);
+        for entry in &b.entries {
+            apply_delta_entry(&mut b.state, entry, false).unwrap();
+        }
+        assert_eq!(b.state.state_root(), migrated);
+        eprintln!(
+            "selected={root} simulated={migrated} qwen_units=10000 base_units=198 base_pending_claims=21 journal_entries={}",
+            b.entries.len()
+        );
+    }
+}
