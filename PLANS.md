@@ -160,3 +160,7 @@ TB1 holder起動条件も確認。稼働版のenrollとHolder::openはいずれ�
 holderの登録・再開は既存の32-byte seedに加え、同ホストの委員会鍵JSONを受理する実装を追加。展開済み鍵はseat indexとroster公開鍵を照合し、役務とは別domainのローカル鍵対検査に合格してから使用する。対象moduleの合成鍵試験2件とkaspad libのlocked/offline cargo checkが成功。実席の鍵は使用しておらず、稼働ホストの設定・custody・plan・台帳は変更していない。後継計画の認可と独立roundの準備は別途必要。
 
 登録・再開・VSS linkはnodeの同じbootstrap plan IDに照合し、Ready時は選択先端DAAでも照合する。4台でholderと同じ向き（小さい席→大きい席）の全6組を、Mac経由の一時SSH loopback転送で疎通確認。各ペアで異なる往復データが一致し、試験用SSH接続を終了した。実VSS秘密分散・Ready・新計画の公開は未実施。証跡 holder-vss-loopback-transport.json。
+
+IBM隔離reorg試験は観測窓3,600秒で旧tip除去通知がなく終了1（systemd failed / MainPID 0）。受信ログにはUTXO検証198件、最終照合ファイルなし。枝切替後のroot一致は未検証。公開ノードには変更なし。証跡 isolated-reorg-1h-result.json。
+
+DAA 23,104、IBMの同じsinkに挟んだtb1-committee RPCで scheduledTb1PlanId / tb1BootstrapPlanId / mad2PlanId がすべて期限切れd352aa5b…のまま。公開設定の palw_mad2_plan_at は palw_tb1_bootstrap_plan_at の値を使用し、MAD2 enrollment のtemplate生成・候補検証双方がこれを参照する。従ってTB1 pinの単純な置換は未登録MAD2の認可payloadまで変える。復旧方針にはTB1後継の認可主体、過去の有効期間、新旧planの境界、MAD2の既存roster・署名domainの扱いを明示する。現行4席の鍵の所在やq=3だけではこの変更を認可できない。
