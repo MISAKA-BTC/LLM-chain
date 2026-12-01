@@ -4,6 +4,8 @@
 
 基準 main は `f010b24a0276b3219ec3324cc80a8c001664cc84`。Hotfix のタグ対象からの差分は AGENTS.md、GOALS.md、PLANS.md のみ。ノードの配備記録は次節を参照。作業は仕様・BFT・旧経路の照合から開始し、Claim・市場・運用の担当を順次加える。主担当が統合、試験、配備、実取引を管理する。
 
+2026-12-02 04:29 JST、IBM で候補 `bda35594e` の初回 release コンパイルが 125分04秒で終了。後段の埋め込み commit 検査でサービスは終了コード1となった。独立クローンの detached HEAD を `utils/build.rs` が解決できず、full/short hash が空だった。初回出力は隔離し、同じ commit のローカルブランチで再ビルドを開始した。再試行の Cargo 出力で full hash `bda35594e2a0b5d71fa9ae58fca63cc0e213e1ba` を確認。最終実行ファイルの digest・埋め込み照合と実台帳試験は別途記録する。
+
 2026-12-02 01:04 JST の監視で node0 の DAA は 22,927。Qwen 準備席 4/7、配分 epoch 6 の残枠 0/1,000,000、Court 21/21。次の配分境界は 23,440。準備席、配分、Court を個別に追跡する。
 
 [4台の基準観測と委員会計画](docs/evidence/palw/testnet12-palw-baseline-20261202.json)。DAA 22,929 の MAD2 authority は未登録。Qwen の effectiveAdmissionYes は null、MOE3 市場は未生成だが、旧市場には実残高がある。RFC-0016 に従う残高・LP・端数・供給の移行照合が必要。SmolLM2 の同じ RPC は authorized=false。公開 manifest の plan ID と assignment digest を生 bytes から再計算し、enrollment payload と4席の公開鍵順序を照合した。
