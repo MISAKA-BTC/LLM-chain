@@ -1893,6 +1893,16 @@ impl VirtualStateProcessor {
         let Some(dns_params) = self.dns_params.as_ref() else {
             return false;
         };
+        if self.headers_store.get_daa_score(sink).is_ok_and(|daa| self.palw_current_protocol_active_at(daa)) {
+            use crate::model::stores::evm::EvmCanonicalHeadsStoreReader;
+            let heads = self.evm_heads_store.read().get().ok();
+            let safe = heads.filter(|h| h.latest_head() == Some(sink)).and_then(|h| h.safe_head());
+            return safe.zip(self.headers_store.get_blue_score(sink).ok()).is_some_and(|(safe, blue)| {
+                kaspa_consensus_core::dns_finality::dns_finality_fresh_for_bridge(
+                    true, safe, self.headers_store.get_blue_score(safe).ok(), blue, dns_params,
+                )
+            });
+        }
         let Ok(state) = self.dns_state_store.read().get() else {
             return false;
         };
@@ -3333,6 +3343,36 @@ impl VirtualStateProcessor {
             store.set_native_finalized_publication_batch(batch, publication).unwrap();
             store.set_native_batch(batch, Some(snapshot)).unwrap();
             store.set_batch(batch, heads).unwrap();
+            return;
+        }
+        if self.headers_store.get_daa_score(sink).is_ok_and(|daa| self.palw_current_protocol_active_at(daa)) {
+            // The selected PALW state supplies the common safe prefix. Only an executed
+            // member of that prefix can be published, including the pruning-point anchor.
+            let executed = |block: BlockHash| {
+                self.headers_store.get_header(block).is_ok_and(|header| {
+                    self.evm_header_store.get(block).is_ok_and(|evm| evm.commitment_root() == header.evm_commitment_root)
+                })
+            };
+            let latest = executed(sink).then_some(sink);
+            let safe = latest.and_then(|_| {
+                let state = self.palw_candidate_state_v2_checked(sink).ok()?;
+                if state.last_point()?.block != sink { return None; }
+                let (_, frontier) = state.safe_frontier();
+                (frontier != BlockHash::default()
+                    && self.reachability_service.try_is_chain_ancestor_of(frontier, sink).unwrap_or(false)
+                    && executed(frontier)).then_some(frontier)
+            });
+            let finalized = safe.and_then(|frontier| {
+                let pruning = self.pruning_point_store.read().pruning_point().ok()?;
+                (self.reachability_service.try_is_chain_ancestor_of(pruning, frontier).unwrap_or(false)
+                    && executed(pruning)).then_some(pruning)
+            });
+            let heads = kaspa_consensus_core::evm::CanonicalEvmHeads {
+                latest: latest.unwrap_or_default(),
+                safe: safe.unwrap_or_default(),
+                finalized: finalized.unwrap_or_default(),
+            };
+            self.evm_heads_store.write().set_batch(batch, heads).unwrap();
             return;
         }
         // A legal rollback across the fence restores the legacy derivation. Reader gates hide native labels.
@@ -6731,7 +6771,7 @@ impl VirtualStateProcessor {
             // The retired-DNS sidecar sets latest to the verified execution and
             // clears confidence labels. Native settlement cannot derive heads
             // from a published view while this UTXO import is incomplete.
-            if new_pruning_point != self.genesis.hash && self.dns_retired_at(new_pruning_point_header.daa_score) {
+            if new_pruning_point != self.genesis.hash && self.dns_voting_retired_at(new_pruning_point_header.daa_score) {
                 VirtualEvmHeads::KeepImported
             } else {
                 VirtualEvmHeads::DeriveFromSelection
@@ -6950,7 +6990,7 @@ impl VirtualStateProcessor {
             let prev = heads_write.get().ok();
             let latest = prev.as_ref().map(|h| h.latest).unwrap_or(pruning_point);
             let safe = prev.as_ref().map(|h| h.safe).unwrap_or(pruning_point);
-            let retired = self.headers_store.get_daa_score(pruning_point).is_ok_and(|daa| self.dns_retired_at(daa));
+            let retired = self.headers_store.get_daa_score(pruning_point).is_ok_and(|daa| self.dns_voting_retired_at(daa));
             let heads = if retired {
                 kaspa_consensus_core::evm::CanonicalEvmHeads {
                     latest: pruning_point,

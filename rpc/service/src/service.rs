@@ -5019,48 +5019,66 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         // The template's own predicate (`bridge_finality_is_fresh` in the virtual processor), read
         // the same way: blue score, beyond the anchor's healthy distance below the sink. A claim
         // this accepts is one the template will carry, and the reverse.
-        let dns_confirmation = session.async_get_dns_confirmation().await;
-        let sink_blue_score = session.async_get_sink_blue_score().await;
-        let (bridge_finality_fresh, anchor_distance) = match (dns_confirmation.as_ref(), self.config.params.dns_params.as_ref()) {
-            (Some(c), Some(dns)) => {
-                let anchor_blue_score = if c.last_dns_confirmed_anchor == Default::default() {
-                    None
+        if self.config.params.palw_current_protocol_active_at(sink_daa) && !self.config.params.palw_dns_retired_at(sink_daa) {
+            if self.config.evm_bridge_finality_effective() == kaspa_consensus_core::evm::EvmBridgeFinalityPolicy::Pause {
+                let sink = session.async_get_sink().await;
+                let heads = session.clone().spawn_blocking(|c| c.get_evm_canonical_heads()).await?;
+                let safe = heads.filter(|heads| heads.latest_head() == Some(sink)).and_then(|heads| heads.safe_head());
+                let fresh = if let (Some(safe), Some(policy)) = (safe, self.config.params.dns_params.as_ref()) {
+                    let blue = session.async_get_header(sink).await?.blue_score;
+                    let anchor = session.async_get_header(safe).await.ok().map(|header| header.blue_score);
+                    kaspa_consensus_core::dns_finality::dns_finality_fresh_for_bridge(true, safe, anchor, blue, policy)
                 } else {
-                    session.async_get_header(c.last_dns_confirmed_anchor).await.ok().map(|header| header.blue_score)
+                    false
                 };
-                (
-                    kaspa_consensus_core::dns_finality::dns_finality_fresh_for_bridge(
-                        c.dns_confirmed,
-                        c.last_dns_confirmed_anchor,
-                        anchor_blue_score,
-                        sink_blue_score,
-                        dns,
-                    ),
-                    anchor_blue_score.map(|anchor| {
-                        (
-                            sink_blue_score.saturating_sub(anchor),
-                            kaspa_consensus_core::dns_finality::dns_bridge_max_anchor_distance_blue_score(dns),
-                        )
-                    }),
-                )
-            }
-            _ => (false, None),
-        };
-        // ADR-0109 Decision 2: under `Label` (the default) a stale anchor refuses nothing here — the
-        // claim waits in the queue like any other; under `Pause` the pre-ADR refusal stands.
-        if !self.config.params.palw_dns_retired_at(sink_daa)
-            && !bridge_finality_fresh
-            && self.config.evm_bridge_finality_effective() == kaspa_consensus_core::evm::EvmBridgeFinalityPolicy::Pause
-        {
-            return Err(RpcError::RpcSubsystem(format!(
-                "EVM bridge is paused: DNS finality is unconfirmed or stale at sink daa {sink_daa} ({}); retry after validators advance a fresh DNS-confirmed anchor",
-                match (dns_confirmation.as_ref().map(|c| c.dns_confirmed), anchor_distance) {
-                    (Some(false), _) => "DNS finality is not confirmed".to_string(),
-                    (_, Some((distance, bound))) =>
-                        format!("the confirmed anchor is {distance} blue below the sink; the bridge allows {bound}"),
-                    _ => "no DNS-confirmed anchor this node can read".to_string(),
+                if !fresh {
+                    return Err(RpcError::RpcSubsystem("EVM bridge is paused pending a recent executed PALW safe frontier".into()));
                 }
-            )));
+            }
+        } else {
+            let dns_confirmation = session.async_get_dns_confirmation().await;
+            let sink_blue_score = session.async_get_sink_blue_score().await;
+            let (bridge_finality_fresh, anchor_distance) = match (dns_confirmation.as_ref(), self.config.params.dns_params.as_ref()) {
+                (Some(c), Some(dns)) => {
+                    let anchor_blue_score = if c.last_dns_confirmed_anchor == Default::default() {
+                        None
+                    } else {
+                        session.async_get_header(c.last_dns_confirmed_anchor).await.ok().map(|header| header.blue_score)
+                    };
+                    (
+                        kaspa_consensus_core::dns_finality::dns_finality_fresh_for_bridge(
+                            c.dns_confirmed,
+                            c.last_dns_confirmed_anchor,
+                            anchor_blue_score,
+                            sink_blue_score,
+                            dns,
+                        ),
+                        anchor_blue_score.map(|anchor| {
+                            (
+                                sink_blue_score.saturating_sub(anchor),
+                                kaspa_consensus_core::dns_finality::dns_bridge_max_anchor_distance_blue_score(dns),
+                            )
+                        }),
+                    )
+                }
+                _ => (false, None),
+            };
+            // ADR-0109 Decision 2: under `Label` (the default) a stale anchor refuses nothing here — the
+            // claim waits in the queue like any other; under `Pause` the pre-ADR refusal stands.
+            if !self.config.params.palw_dns_retired_at(sink_daa)
+                && !bridge_finality_fresh
+                && self.config.evm_bridge_finality_effective() == kaspa_consensus_core::evm::EvmBridgeFinalityPolicy::Pause
+            {
+                return Err(RpcError::RpcSubsystem(format!(
+                    "EVM bridge is paused: DNS finality is unconfirmed or stale at sink daa {sink_daa} ({}); retry after validators advance a fresh DNS-confirmed anchor",
+                    match (dns_confirmation.as_ref().map(|c| c.dns_confirmed), anchor_distance) {
+                        (Some(false), _) => "DNS finality is not confirmed".to_string(),
+                        (_, Some((distance, bound))) =>
+                            format!("the confirmed anchor is {distance} blue below the sink; the bridge allows {bound}"),
+                        _ => "no DNS-confirmed anchor this node can read".to_string(),
+                    }
+                )));
+            }
         }
 
         // §14.2: queue locally AND gossip the lock outpoint for P2P relay, so the
