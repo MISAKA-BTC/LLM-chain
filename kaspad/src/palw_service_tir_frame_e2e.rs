@@ -1,4 +1,4 @@
-//! **T-N1 at node level (G14 acceptance test A for the TIR route)**: an IR class onboarded through the PQ mempool and the production
+//! **T-N1 historical TIR fixture (the original test plan called this G14 acceptance test A)**: an IR class onboarded through the PQ mempool and the production
 //! template on testnet-12's own ruleset — registered, its family certified, its lane certified, its layout published, its admission
 //! jury seated on the seats' readiness proofs and its probation passed by IR attempts going `Final`, to `Active` — then free-prompt
 //! claims on it carried as ORIGINAL TIR frames (`TFP1`).
@@ -7,6 +7,8 @@
 //! (`palw_tir_v1`, `palw_staged_public_court_v1`, `palw_staged_tir_route_v1`, `palw_tir_public_conviction_v1` with the TEST-ONLY frame
 //! cost — NOT a measurement — and the parent's `palw_legacy_public_filer_v1`) armed in the fixture while the shipping activation
 //! validator still refuses them (asserted). Nothing else of the class's path is substituted: every object rides a real carrier.
+#![cfg(test)]
+
 use super::*;
 use kaspa_consensus_core::palw_model_registry_v1::PalwModelLifecycleV1;
 use std::path::PathBuf;
