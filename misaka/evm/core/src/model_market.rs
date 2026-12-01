@@ -659,6 +659,10 @@ impl MarketHandlers {
         }
     }
 
+    fn legacy_market_closed(&self, line: &Hash64) -> bool {
+        self.fences.legacy_position_claim && self.view.line(line).is_some_and(|row| row.legacy_market_closed)
+    }
+
     /// The market row a quote is taken against: the fold's row, or — for a line the fold knows
     /// but nobody has seeded — a zero row that quotes nothing (ADR-0090: a market opens by a seed).
     /// `None` for a line the fold does not know. The bool is `exists`.
@@ -669,6 +673,9 @@ impl MarketHandlers {
     /// founding or the fence, whichever is later), and it `exists`. The floor's founding line is not
     /// in the view, so it is opened by nothing here either.
     fn market_row(&self, line: &Hash64) -> Option<(PalwModelMarketV1, bool)> {
+        if self.legacy_market_closed(line) {
+            return None;
+        }
         if let Some(fence_daa) = self.fences.virtual_v1_from {
             let founded = self.view.line(line)?.founded_daa;
             let market = kaspa_consensus_core::palw_model_market_v1::palw_model_market_in_force_v2(
@@ -895,7 +902,8 @@ impl MarketHandlers {
         Ok(match selector {
             x if x == s.market => {
                 let a = Args::parse(input, 2)?;
-                match self.market_row(&a.hash64(0)) {
+                let line = a.hash64(0);
+                match self.market_row(&line) {
                     Some((m, exists)) => {
                         let out = Out::default()
                             .u64(m.opened_daa)
@@ -923,7 +931,11 @@ impl MarketHandlers {
                         // are its own curve's.
                         if self.fences.virtual_v1_from.is_some() { out.u64(m.virtual_sompi).finish() } else { out.finish() }
                     }
-                    None => Out::default().zeros(if self.fences.virtual_v1_from.is_some() { 12 } else { 11 }).finish(),
+                    None => Out::default()
+                        .zeros(7)
+                        .bool(self.legacy_market_closed(&line))
+                        .zeros(if self.fences.virtual_v1_from.is_some() { 4 } else { 3 })
+                        .finish(),
                 }
             }
             x if x == s.price_of => {
@@ -1058,7 +1070,7 @@ impl MarketHandlers {
             }
             x if x == s.circulating => {
                 Args::parse(input, 0)?;
-                Out::default().u64(row.map(|m| m.sold_units).unwrap_or(0)).finish()
+                Out::default().u64(self.view.markets.get(line).map(|m| m.sold_units).unwrap_or(0)).finish()
             }
             x if x == s.price => {
                 Args::parse(input, 0)?;
@@ -1489,6 +1501,9 @@ fn write_frame<EXT, DB: Database>(
     if market.view.line(&line).is_none() {
         return Ok(revert(errors::unknown_line(), gas, memory));
     }
+    if id != PALW_EVM_ACTION_CLAIM_LEGACY_POSITION && market.legacy_market_closed(&line) {
+        return Ok(revert(errors::market_not_active(), gas, memory));
+    }
     // **The 2026-09-23 Position route matrix, P-B3: the fold's lifecycle gate, before the escrow.**
     // A seed or a buy of a line whose class the registry has not admitted is refused by the fold
     // (`ModelClassNotEligible`, settled as `Refused { NOT_ACTIVE }` with the escrow refunded one
@@ -1725,6 +1740,7 @@ mod tests {
         let line = Hash64::from_u64_word(9);
         let class = Hash64::from_u64_word(3);
         let row = PalwEvmLineRowV1 {
+            legacy_market_closed: false,
             class_id: class,
             owner_payload: None,
             developer_payload: None,
@@ -1786,6 +1802,7 @@ mod tests {
         const MSK: u64 = 100_000_000;
         let line = Hash64::from_u64_word(9);
         let row = PalwEvmLineRowV1 {
+            legacy_market_closed: false,
             class_id: Hash64::from_u64_word(3),
             owner_payload: None,
             developer_payload: None,
@@ -1822,6 +1839,16 @@ mod tests {
             let Ok(out) = MarketHandlers::new(view.clone(), f, 1).amm(&input) else { panic!("the window answers") };
             (0..out.len() / 32).map(|i| abi::read_u64(&out, i).unwrap()).collect::<Vec<u64>>()
         };
+        let mut migrated = fresh.clone();
+        std::sync::Arc::make_mut(&mut migrated).lines[0].1.legacy_market_closed = true;
+        let cut = PalwEvmMarketFencesV1 { legacy_position_claim: true, ..past };
+        assert_eq!(ask(&migrated, past, sel().market, None), ask(&fresh, past, sel().market, None));
+        let retired = ask(&migrated, cut, sel().market, None);
+        assert_eq!(retired.len(), 12);
+        assert_eq!((retired[7], retired[8], retired[11]), (1, 0, 0));
+        for (selector, amount) in [(sel().price_of, None), (sel().quote_buy_of, Some(V)), (sel().quote_sell_of, Some(1))] {
+            assert!(ask(&migrated, cut, selector, amount).iter().all(|&word| word == 0));
+        }
         assert_eq!(ask(&fresh, past, sel().constants, None)[2], V, "past the fence: the virtual reserve");
         assert_eq!(ask(&fresh, below, sel().constants, None)[2], PALW_MODEL_SEED_MIN_SOMPI_V1, "below: the least seed");
         let m = ask(&fresh, past, sel().market, None);

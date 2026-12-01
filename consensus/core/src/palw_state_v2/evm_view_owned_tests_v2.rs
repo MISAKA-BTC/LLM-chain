@@ -83,6 +83,26 @@ fn historical_evm_view_draft_payload_matches_existing_projection() {
     assert!(larger.evm_view_quote_v2().unwrap().persistent_bytes > before.persistent_bytes);
 }
 #[test]
+fn selected_parent_markers_close_only_the_migrating_lines_in_both_views() {
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+    let mut state = fixture();
+    let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(hash(1), hash(2)), None, Default::default());
+    for (prefix, line) in [(moe3_migration::PENDING, hash(6)), (moe3_migration::ACTIVE, hash(2))] {
+        let key = [prefix, line.as_byte_slice()].concat();
+        route.aux.insert((qf1_terminal_court::TABLE, key), vec![1]);
+    }
+    state.kernel_route = Some(route);
+    let raw = state.evm_view_v1(crate::evm::EVM_CHAIN_ID, hash(1));
+    let source = NativeRetainedV1::retain_existing_v1(state).unwrap();
+    let owned = source.evm_view_owned_v2(crate::evm::EVM_CHAIN_ID, hash(1), Default::default()).unwrap();
+    assert_eq!(&**owned, &raw);
+    assert!(raw.line(&hash(6)).unwrap().legacy_market_closed);
+    assert!(raw.line(&hash(2)).unwrap().legacy_market_closed);
+    assert!(!raw.line(&hash(7)).unwrap().legacy_market_closed);
+    assert_eq!(raw.position(&hash(2), &hash(4)), 11);
+}
+
+#[test]
 fn historical_evm_view_draft_reason_matches_legacy_all_modes_and_lifecycles() {
     use crate::palw_model_registry_v1::*;
     let mut s = fixture();

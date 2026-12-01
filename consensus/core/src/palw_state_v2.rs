@@ -13866,7 +13866,7 @@ pub fn palw_model_market_carrier_refusal_v1(
         _ => return None,
     };
     // A transaction newly mined after this selected parent cannot spend a closed whole-unit market.
-    if state.moe3_legacy_market_migrated(line_id) || state.moe3_legacy_market_pending(line_id) {
+    if state.legacy_market_closed_for_new_order(line_id) {
         return Some(PalwStateV2Error::ModelMarketMissing(line_id));
     }
     if sell {

@@ -320,7 +320,7 @@ impl PalwEvmSettlementV1 {
 /// by the RPC at the simulated head, so `eth_call` registers the same handlers (parity).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PalwEvmMarketFencesV1 {
-    /// Accept owner-directed claims on migrated whole-POSITION balances.
+    /// Enforce whole-market migration and accept owner-directed claims on migrated POSITION balances.
     pub legacy_position_claim: bool,
     /// `Params::palw_model_market` (ADR-0087 D6).
     pub market_active: bool,
@@ -390,6 +390,8 @@ pub struct PalwEvmClassRowV1 {
 /// A line row as served (ADR-0088 D1), with bond payloads resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PalwEvmLineRowV1 {
+    /// Selected-parent migration (pending or completed). Independent of the line's registry status.
+    pub legacy_market_closed: bool,
     pub class_id: Hash64,
     pub owner_payload: Option<Hash64>,
     pub developer_payload: Option<Hash64>,
@@ -527,6 +529,7 @@ mod tests {
     fn the_view_answers_by_id_and_by_facade() {
         let line = Hash64::from_u64_word(3);
         let row = PalwEvmLineRowV1 {
+            legacy_market_closed: false,
             class_id: line,
             owner_payload: None,
             developer_payload: None,

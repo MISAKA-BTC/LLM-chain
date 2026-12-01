@@ -136,6 +136,11 @@ impl PalwChainStateV2 {
         // The intermediate line tree coexists with the final line Vec. Group
         // cardinality indexes coexist with final proposal/evaluation arrays.
         let mut scratch = nodes::<Hash64, PalwEvmLineRowV1>(l)?;
+        if l != 0 && self.kernel_route.is_some() {
+            // A line probes the selected parent's pending and migrated markers sequentially.
+            let prefix = moe3_migration::PENDING.len().max(moe3_migration::ACTIVE.len());
+            scratch = add(scratch, bytes::<u8>(prefix + size_of::<Hash64>())?)?;
+        }
         scratch = add(scratch, nodes::<Hash64, usize>(p)?)?;
         scratch = add(scratch, nodes::<(Hash64, u32), usize>(e)?)?;
         Ok(NativeEvmViewQuoteV2 { persistent_bytes: persistent, scratch_bytes: scratch })
@@ -214,10 +219,11 @@ impl PalwChainStateV2 {
         }
         let mut lines: BTreeMap<Hash64, PalwEvmLineRowV1> = BTreeMap::new();
         let mut versions: BTreeMap<(Hash64, u32), PalwEvmVersionRowV1> = BTreeMap::new();
-        let line_row = |line: &crate::palw_model_lines_v1::PalwModelLineV1| {
+        let line_row = |id: Hash64, line: &crate::palw_model_lines_v1::PalwModelLineV1| {
             let mut name = Vec::with_capacity(line.name.len());
             name.extend_from_slice(&line.name);
             PalwEvmLineRowV1 {
+                legacy_market_closed: self.legacy_market_closed_for_new_order(id),
                 class_id: line.class_id,
                 owner_payload: payload_of(line.owner),
                 developer_payload: payload_of(line.developer_bond()),
@@ -268,12 +274,12 @@ impl PalwChainStateV2 {
                 && let Some(line) = self.model_line_or_founding(id)
                 && let Some(v1) = self.model_version(id, 1)
             {
-                lines.insert(*id, line_row(&line));
+                lines.insert(*id, line_row(*id, &line));
                 versions.insert((*id, 1), version_row(&v1));
             }
         }
         for (id, line) in self.model_lines.iter() {
-            lines.insert(*id, line_row(line));
+            lines.insert(*id, line_row(*id, line));
             for ((_, n), v) in self.model_versions.range((*id, 0)..=(*id, u32::MAX)) {
                 versions.insert((*id, *n), version_row(v));
             }

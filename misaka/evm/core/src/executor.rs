@@ -1898,6 +1898,7 @@ mod tests {
     fn line_view(line: kaspa_consensus_core::Hash64) -> std::sync::Arc<PalwEvmViewV1> {
         use kaspa_consensus_core::evm::model_market::PalwEvmLineRowV1;
         let row = PalwEvmLineRowV1 {
+            legacy_market_closed: false,
             class_id: line,
             owner_payload: None,
             developer_payload: None,
@@ -2030,7 +2031,8 @@ mod tests {
         let (_, with_value) = signed_call(0x11, 1, writer, 1, 100_000, fee, calldata);
         let accepted = [cand(valid, 0xAA), cand(with_value, 0xAA)];
         let payload = EvmExecutionPayload { evm_coinbase: EvmAddress::from_bytes([0xFE; 20]), ..Default::default() };
-        let view = line_view(line);
+        let mut view = line_view(line);
+        std::sync::Arc::make_mut(&mut view).lines[0].1.legacy_market_closed = true;
         for active in [false, true] {
             let mut market = market_input(&view, true, &[]);
             market.fences.legacy_position_claim = active;
@@ -2228,6 +2230,22 @@ mod tests {
         assert!(res.receipts.iter().all(|r| r.succeeded), "testnet-11's writer: nothing new reverts");
         assert_eq!(res.market_actions.len(), 3);
         assert_eq!(db.basic(writer).unwrap().unwrap().balance, U256::from(12 * scale));
+
+        // The migration closes this line's old exchange on the common protocol cut. Each action reverts before booking.
+        let mut migrated = (*open).clone();
+        migrated.lines[0].1.legacy_market_closed = true;
+        let migrated = std::sync::Arc::new(migrated);
+        for active in [false, true] {
+            let mut market = market_input(&migrated, true, &[]);
+            market.fences.legacy_position_claim = active;
+            let input = EvmBlockInput { market, ..input_v2(&payload, &accepted) };
+            let (res, mut db) = execute_block_evm(funded_seed(from, HUGE_SEED), &input).unwrap();
+            assert_eq!(res.header.accepted_tx_count, 3);
+            assert!(res.receipts.iter().all(|receipt| receipt.succeeded != active));
+            assert_eq!(res.market_actions.len(), if active { 0 } else { 3 });
+            let escrow = db.basic(writer).unwrap().map(|account| account.balance).unwrap_or_default();
+            assert_eq!(escrow, if active { U256::ZERO } else { U256::from(12 * scale) });
+        }
 
         // Past it, the line's class refused by the gate: the seed and the buy revert with no escrow,
         // the sell queues.

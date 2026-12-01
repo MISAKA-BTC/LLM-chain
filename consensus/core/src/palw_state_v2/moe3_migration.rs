@@ -40,6 +40,11 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, row(PENDING, model))))
     }
 
+    /// New orders read the selected parent's markers. An order already in its settlement queue uses its original terms.
+    pub(crate) fn legacy_market_closed_for_new_order(&self, line: Hash64) -> bool {
+        self.moe3_legacy_market_pending(line) || self.moe3_legacy_market_migrated(line)
+    }
+
     fn migration_progress(&self, model: Hash64) -> Option<Progress> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &row(PENDING, model))
     }

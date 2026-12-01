@@ -22,7 +22,7 @@ macro_rules! heap {
 }
 heap!(PalwEvmClassRowV1; status, share_permille, budget_blocks, canonical_leaves, is_base, registrant_payload,
     registered_daa, certified_attempt, certified_fp, roots_in_force);
-heap!(PalwEvmLineRowV1; class_id, owner_payload, developer_payload, maintainer_payload, name, founded_daa, current,
+heap!(PalwEvmLineRowV1; legacy_market_closed, class_id, owner_payload, developer_payload, maintainer_payload, name, founded_daa, current,
     versions_published, preview_count, contributor_permille_of_leg, status);
 heap!(PalwEvmVersionRowV1; root, parent, adopted_from, runtime_hash, dataset_commitment, training_config_hash,
     notes_hash, published_daa, published_by_payload, status, until_daa, attempt_claims, fp_claims, work_leaves,
@@ -41,6 +41,7 @@ mod tests {
         view.lines.push((
             crate::Hash64::from_u64_word(1),
             PalwEvmLineRowV1 {
+                legacy_market_closed: false,
                 class_id: crate::Hash64::default(),
                 owner_payload: None,
                 developer_payload: None,
