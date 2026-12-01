@@ -308,3 +308,61 @@
 | 新規 | [palw_blocking.rs](../../rpc/core/src/model/palw_blocking.rs) · `retained_lifecycle_rows_are_not_admission_requirements_when_the_registry_is_inactive` | 5席・3票 | RPCのreadiness・eligibility・選出済み・geometryの表示/差分や旧状態のinactive時非遮断を検証。表示の7が新規割当閾値であるとはassertしない。 |
 | 新規 | [palw_blocking.rs](../../rpc/core/src/model/palw_blocking.rs) · `the_independence_floor_is_named_once_possession_holds` | 7席 | palw_registry_blockingsがRPCのresponse.blocking、CLIのregistry/model表示へ整形する。fixtureの7 ready・5 neededは履歴診断値。consensusのclaim受付、G14割当、定足数更新を呼ばない。 |
 | 互換 | [pipeline.rs](../../testing/positive-court-a7/tests/pipeline.rs) · `checked_math_does_not_replace_gate_c_funding_maturity_or_current_fraud_state` | 旧Gate C | 旧A5のRootedCreditView/用途別entitlement・fraud・資金をfixtureで設定。sevenは他の用途の数の場合があり、Panel席数に転用しない。 |
+
+## 追加確認した成功条件
+
+以下は前節の抽出件数とは独立した仕様別の照合である。基準は同じ `5518a9418`。歴史試験が必要とするフラグと、現在の規範で必要とされる実行条件を分けた。
+
+### Courtの直接反証と任意の対話
+
+新規成功には選出1席の完全再実行、資料義務、異議期限、Court終端が必要である。十分に局所化した反証は第三者が直接提出できる。相手の協力や対話の往復数は成功条件に含まない。対話して局所化した経路も許容される。[RFC-0008](../rfc/0008-g14-panel-and-verification.md) · [RFC-0009 §3](../rfc/0009-court-and-claim-final.md)
+
+| 試験 | 入力・期待値と範囲 |
+| --- | --- |
+| [rfc15_panel_free.rs](../../consensus/src/pipeline/virtual_processor/tests/g14_kernel_route_e2e/rfc15_panel_free.rs) · `rfc15_e2e_a_direct_proof_lands_over_another_bonds_open_demand` | OPVの元claimについて他者の資料要求が既に開いていても、局所化された反証を受理する。要求者と反証者を区別する。旧kernel rigで直接受付の不変条件を確認する試験。 |
+| [k2_ledger_route.rs](../../misaka/palw/kernel/tests/k2_ledger_route.rs) · `a_direct_proof_inside_the_grace_pre_empts_final_whether_sessions_are_settled_or_still_open` | grace内の同じ反証が、既存sessionの終了有無によらず成功Finalに優先する。未解決sessionを完了させる条件を課していない。 |
+| [g14_model_panel_one_v1.rs](../../consensus/core/src/palw_state_v2/tests/g14_model_panel_one_v1.rs) · `full_scope_signature_and_unique_seat_are_mandatory` | 本人の正規署名と1席のscopeを検査する。上二件の異なるfixtureの結果を、公開FOW1での単一claimの直接反証・決済の実証には合算できない。 |
+
+### MAD2の人数・Evidenceと旧DNS stake
+
+新規モデルの採否には凍結rosterを使う。`Witness::decode` は `f>0` と `3f+1` 鍵分の長さを要求し、選択親のauthorityとepoch・roster commitmentを照合した署名票を数える。採否は `2f+1` の正規席の票で決まり、旧DNSのstake量をこの票数に算入しない。投票対象と元期限はproposalに束縛する。[MAD2 quorum](../../consensus/core/src/palw_tb1/mad2_quorum.rs) · [RFC-0007](../rfc/0007-bft-model-admission.md) · [RFC-0015](../rfc/0015-dag-blocks-and-settlement.md)
+
+| 試験 | 入力・期待値と範囲 |
+| --- | --- |
+| [mad2_conflict.rs](../../consensus/core/src/palw_state_v2/tests/mad2_conflict.rs) · `opposing_decisions_hold_only_the_signed_generation_inside_its_deadline`、`admission_index_rows_round_trip_through_the_snapshot_resource_scanner` | 反対決定を同じ署名generation・元期限に結び保留する。snapshotのindex rowも検証する。後者はオンライン署名者のjournal永続化試験とは別である。 |
+| [mad2_common_registration.rs](../../consensus/src/pipeline/virtual_processor/tests/mad2_common_registration.rs) · `common_model_registration_creates_one_market_with_measurement` / `without_measurement`（同名の前半を付す） | 共通helperが4席のrosterで署名済み取引を通常のテストノードへ公開し、3鍵による決定と市場を確認する。4/3はf=1の具体形。測定添付は任意。 |
+| [dns_bft_v1.rs](../../consensus/core/src/dns_bft_v1.rs) · `the_floor_halts_rather_than_leaks` | 旧stake bookの5名・total stake=500・floor未達を検証する旧契約。別の[cut識別試験](../../consensus/core/src/config/params/current_protocol_config_tests.rs)は旧投票停止の境界を確認する。 |
+
+オンライン署名者は同一authority/model/generationのjournalを全branchで共有する。ノードが矛盾を検出する試験、署名者側の永続化、運用中のroster交替はそれぞれ別の条件。元投票期限後の独立Evidence windowの期間と委員交替・復帰の具体的認証条件は現行正本で未指定であり、旧DNSの14日を代入して合格にしない。[署名入口](../../misaka/palw/remote/src/tb1_exposure/mad2_ballot.rs) · [委員会の仕様・実装照合](palw-testnet-mad2.md)
+
+### モデルの一時停止・正規解除・恒久廃止
+
+同一model/rootのBMR1恒久廃止は終端であり、再採用や単なる解除で復活しない。独立安全停止の解除は対象StopIdと現在権限に結び、burn-pauseの解除では規定burnと専用権限を確認する。個人のCourt責任とモデルの恒久廃止は別に計上する。[RFC-0017](../rfc/0017-model-stop-and-retirement.md) · [control検証](../../consensus/core/src/palw_tb1/mad2_admission/control.rs)
+
+| 試験 | 入力・期待値と範囲 |
+| --- | --- |
+| [mad2_common_registration.rs](../../consensus/src/pipeline/virtual_processor/tests/mad2_common_registration.rs) · `common_model_registration_creates_one_market_without_measurement` / `common_model_registration_creates_one_market_with_measurement` | helperはcontrolのpredecessorと署名domainを設定。廃止時には別slot署名・誤sequenceを拒否し、3票で対象市場が閉じ、他市場を保存し、当該classの新規採掘認可が消えることを検査する。 |
+| [review.rs](../../consensus/core/src/palw_tb1/mad2_admission/review.rs) · `bmr1_case_open_and_reject_need_separate_quorums_and_keep_the_original_deadline` | openingとrejectの票を分離し、元期限時点・期限延長・別artifact・廃止済み対象の再openingを拒否する。 |
+| [palw_bmr1.rs](../../consensus/core/src/palw_bmr1.rs) · `retirement_pool_counts_only_actual_cash_at_the_execution_cut`、`verification_can_only_be_collected_for_its_own_offence` | 廃止時の実reserveと検証lotの個別違反だけを徴収対象にする。旧Gate C用検証bondが登場してもモデル廃止の一律burnには加えない。 |
+
+### 画像・動画、モデル改善、MWA1
+
+画像・動画採掘とモデル改善はmainnet後へ延期され、自動有効化は採択されていない。MWA1は提案であり、仕事量メータの数値を公開合格・実報酬の必須条件にしない。[適用範囲](../governance/post-mainnet-scope.md) · [RFC-0013](../rfc/0013-model-work-accounting.md)
+
+| 試験 | 判定 |
+| --- | --- |
+| [g14_close_gates.rs](../../consensus/core/tests/g14_close_gates.rs) · `n4_v5_image_and_panel_da_claims_take_no_new_reward` | 元N4 profileでV5 imageとPanelDa commitを `N4_NONPUBLIC_EVIDENCE` で拒否し、元fence前は受理する。全動画carrierの拒否を検証する試験ではない。 |
+| [palw_improvement_v1_fence.rs](../../consensus/core/tests/palw_improvement_v1_fence.rs) · `every_ruleset_leaves_it_dormant_but_testnet12s_int11_release_which_arms_it_at_h` | `armed_rows()` は過去の定数だけでなく `Params::from(testnet-12)`、shipped preset、salted drillを含む。各々がHで旧改善fenceをactiveとすることを明示的に要求する。 |
+| [palw_improve_composite.rs](../../consensus/core/tests/palw_improve_composite.rs) · `the_fold_refuses_composite_openings_below_the_improvement_fence` | 元fence前の拒否用。foldの `palw_improvement_object_name_v1` 分岐では元fence activeかつlandedなobjectを後段へ渡す。旧識別子の再生維持だけでは将来cut後の新規受付停止が保証されない。[object判定](../../consensus/core/src/palw_state_v2.rs) |
+
+**実装との要照合点。** 現行公開方針の無効化と、実際にtestnet-12 presetでarmedな旧improvement fenceを区別する。新規carrierは生成・mempool・foldでの拒否を同じcutで確認し、元claim・未決資金のdrainは元の規則で確認する。画像/動画の変換、text用共通kernel試験、MWA1の提案式による算術例だけでは新規採掘・支払いの有効化にならない。この調査ではMWA1という名称のRust試験宣言は見つからなかった。
+
+### POSITIONの原子単位・報酬配分
+
+`POSITION_ATOMS_PER_WHOLE = 100_000_000`。配分元をCとして、BFT 5%、Panel 5%、通貨側LP 20%、LP用POSITION購入予算20%、残額をMiner側POSITION購入予算にする。最後の残額に通貨端数を含む。実際の受取POSITION数は整数quoteと価格で決まり、額面の50%を通貨のままMinerに振り込む式ではない。[RFC-0016](../rfc/0016-position-market-and-rewards.md) · [配分・単位](../../consensus/core/src/palw_model_market_v1/moe3.rs) · [注文と手数料](../../consensus/core/src/palw_model_market_v1/moe3/trade.rs)
+
+| 試験 | 入力・期待値と範囲 |
+| --- | --- |
+| [moe3.rs](../../consensus/core/src/palw_model_market_v1/moe3.rs) · `coupled_models_use_the_same_lp_allocation_and_canonical_ties`、`service_remainder_follows_committed_seat_order` | 複数モデルの結合配分、同順位時の順序、余り、上限・重複・overflowを検証。役務支払いはcommit済み席順に従う。 |
+| [moe3.rs](../../consensus/core/src/palw_model_market_v1/moe3.rs) · `quote_matches_reference_grid_and_conserves_assets`、`quote_checks_limits_seed_supply_and_effective_reserve` | 異なる原資を参照整数計算と照合し、cash・POSITION atomsと在庫・reserveの保存及び失敗境界を確認する。 |
+| `moe3_buy_and_sell_sign_the_real_lifecycle_order_and_native_cash`、`selected_parent_markers_close_only_the_migrating_lines_in_both_views` | 前者はnative署名済み売買と原資、後者は移行済み旧市場の二重書き込み防止。対象バイナリ実行記録は[Mac回帰証跡](../evidence/palw/t12-mac-market-bda35594e.json)。実公開ブロックのsource・新規市場の前後残高・税/手数料・取引IDは別の実網証跡が必要。 |
