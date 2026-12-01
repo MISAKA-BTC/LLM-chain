@@ -95,6 +95,36 @@ fn allocation_view_reports_only_models_and_their_remaining_block_units() {
     assert_eq!(check_lead(&state, boundary), Ok(()));
 }
 
+#[test]
+fn allocation_coefficient_uses_the_recorded_epoch_and_keeps_the_historical_tier() {
+    use crate::config::params::{palw_t12_shipped_params, PALW_T12_COMMON_ADMISSION_FENCE_DAA_V1 as CUT};
+    use crate::palw_user_status_v1::palw_model_allocation_with_network_v1;
+
+    let network = palw_t12_shipped_params();
+    let tier = network.palw_model_tier_v1.as_ref().unwrap().mirror();
+    let mut mirror = mirror(1, None);
+    mirror.allocation = Some((1, PalwModelAllocationPolicyV1::decided_unapproved_v3()));
+    let mut budget = PalwBondBudgetStateV1::new(1, &mirror.policy);
+    let model = h64(777);
+    let weight = PalwAllocationWeightV1::from_u64(1);
+    budget.models.insert(model, PalwModelBudgetRowV1 { epoch: 4, capital: 1, weight, reserved_sompi: 0 });
+    let params = params().with_bond_budget(Some(mirror)).with_model_tier_v1(Some(tier));
+    let (mut state, _) = apply_palw_transition_v3(
+        &PalwChainStateV2::genesis(), &params, &ctx(1, CUT, 1), &[], PalwBlockWorkV3::None,
+    ).unwrap();
+    state.bond_budget = Some(budget);
+    let read = |state: &PalwChainStateV2, network| {
+        palw_model_allocation_with_network_v1(state, &params, Some(&model), CUT + 1, network).unwrap()["models"][0].clone()
+    };
+    for (index, start_daa, coefficient) in [(4, CUT - 1, 300), (4, CUT, 1000), (5, CUT, 300), (4, CUT + 1, 300)] {
+        state.bond_budget.as_mut().unwrap().header.allocation = Some(PalwAllocationEpochV1 { index, start_daa, sum_a: weight, accrued_sompi: 0 });
+        let row = read(&state, Some(&network));
+        assert_eq!(row["cPermille"], coefficient);
+        assert_eq!(row["historicalTierCPermille"], 300);
+        assert_eq!(read(&state, None)["cPermille"], 300);
+    }
+}
+
 fn carriage_bytes(state: &PalwChainStateV2) -> Vec<u8> {
     borsh::to_vec(&PalwStateCarriageV2::from_state(state)).expect("a carriage serializes")
 }

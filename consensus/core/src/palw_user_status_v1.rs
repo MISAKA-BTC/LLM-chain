@@ -528,6 +528,16 @@ pub fn palw_model_allocation_json_v1(
     model: Option<&Hash64>,
     now: u64,
 ) -> Option<Value> {
+    palw_model_allocation_with_network_v1(state, params, model, now, None)
+}
+
+pub fn palw_model_allocation_with_network_v1(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    model: Option<&Hash64>,
+    now: u64,
+    network: Option<&crate::config::params::Params>,
+) -> Option<Value> {
     let engine = state.bond_budget();
     let policy = params.bond_budget().and_then(|mirror| mirror.allocation_at(now));
     let is_model = |row: &crate::palw_bond_budget_v1::PalwModelBudgetRowV1| {
@@ -545,8 +555,19 @@ pub fn palw_model_allocation_json_v1(
             budget.check_model_block_room_v1(mirror, &id, now, crate::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1).is_ok()
         })
     });
+    let epoch = engine.and_then(|b| b.header.allocation);
+    // The row's weight was frozen when this epoch rolled. A prospective DAA
+    // may already be across the fence while the selected parent still holds the prior roll.
+    let uniform_epoch = epoch.filter(|e| {
+        e.start_daa > 0
+            && state.last_point().is_some_and(|tip| e.start_daa <= tip.daa_score)
+            && params.bond_budget().and_then(|b| b.allocation_at(e.start_daa)).is_some_and(|p| p.average.is_some())
+            && network.is_some_and(|p| p.palw_common_admission_active_at(e.start_daa))
+    });
     let model_json = |id: &Hash64, row: &crate::palw_bond_budget_v1::PalwModelBudgetRowV1| {
         let tier = crate::palw_model_tier_v1::palw_model_tier_of_model_v1(state, params, id, now);
+        let raw_coefficient = crate::palw_model_tier_v1::palw_model_tier_coefficient_permille_v1(params.model_tier_v1(), tier, now);
+        let uniform = uniform_epoch.is_some_and(|e| row.epoch == e.index);
         json!({
             "model": id.to_string(),
             "epoch": row.epoch,
@@ -556,7 +577,9 @@ pub fn palw_model_allocation_json_v1(
             "availableSompi": engine.map(|b| b.model_available(id)),
             "availableBlockUnits": engine.zip(policy).and_then(|(b, p)| b.model_block_room_v1(p, id, now)),
             "tier": tier.name(),
-            "cPermille": crate::palw_model_tier_v1::palw_model_tier_coefficient_permille_v1(params.model_tier_v1(), tier, now),
+            "historicalTierCPermille": raw_coefficient,
+            "cPermille": if uniform { crate::palw_model_tier_v1::PALW_MODEL_TIER_APPROVED_PERMILLE_V1 } else { raw_coefficient },
+            "coefficientSource": if uniform { "commonAdmissionEpoch" } else { "historicalTierView" },
         })
     };
     let (rows, total): (Vec<Value>, usize) = match (engine, model) {
@@ -577,7 +600,6 @@ pub fn palw_model_allocation_json_v1(
     if model.is_some() && rows.is_empty() && engine.is_some() {
         return None;
     }
-    let epoch = engine.and_then(|b| b.header.allocation);
     Some(budget_doc(
         "palwModelAllocation",
         params,
