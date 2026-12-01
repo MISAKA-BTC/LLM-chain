@@ -4072,6 +4072,9 @@ fn apply_object_batch_10_v1(
             public_job,
             eval,
         } => {
+            if let Some(cut) = builder.extras.current_protocol_cut.filter(|cut| ctx.daa_score >= *cut) {
+                return Err(PalwStateV2Error::FreePromptAdmissionClosed(cut));
+            }
             crate::palw_claim_local_v1::prefix_v1::check_admission_v1(
                 &builder.state,
                 builder.params,

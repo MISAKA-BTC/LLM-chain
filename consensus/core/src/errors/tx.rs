@@ -110,6 +110,9 @@ pub enum TxRuleError {
     #[error("DNS participation subnetwork {0} is retired by RFC-0012")]
     DnsParticipationRetired(SubnetworkId),
 
+    #[error("legacy free-prompt commitment admission closed at DAA {0}")]
+    FreePromptAdmissionClosed(u64),
+
     #[error("DNS evidence is outside the retired role's finite historical window")]
     DnsLegacyEvidenceOutsideWindow,
 

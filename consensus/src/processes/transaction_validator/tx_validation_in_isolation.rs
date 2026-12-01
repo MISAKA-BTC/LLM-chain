@@ -31,6 +31,12 @@ impl TransactionValidator {
         if tx.subnetwork_id != SUBNETWORK_ID_PALW_FP_COMMITMENT {
             return Ok(Cow::Borrowed(&tx.payload));
         }
+        // This subnetwork opens a new claim. Existing Panel and Court duties use distinct carriers.
+        if let (Some(at), Some(cut)) = (daa, self.palw_current_protocol_v1)
+            && cut.is_active(at)
+        {
+            return Err(TxRuleError::FreePromptAdmissionClosed(cut.daa_score()));
+        }
         let active = |fence: Option<ForkActivation>| fence.is_some_and(|f| daa.is_none_or(|at| f.is_active(at)));
         let outer = if tx.payload.starts_with(b"FPR2") {
             if !active(self.palw_prefix_dependency_fence) {

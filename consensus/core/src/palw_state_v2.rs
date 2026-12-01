@@ -10087,6 +10087,8 @@ impl PalwCourtCloseGroupV2 {
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum PalwStateV2Error {
+    #[error("legacy free-prompt claim admission closed at DAA {0}")]
+    FreePromptAdmissionClosed(u64),
     /// Local construction capacity is not a consensus object or block fault.
     #[error("local native construction capacity: {0}")]
     NativeResource(crate::palw_native_resource_v1::NativeCoverageV1),
