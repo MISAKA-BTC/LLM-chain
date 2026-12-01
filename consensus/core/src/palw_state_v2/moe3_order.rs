@@ -53,10 +53,21 @@ fn pending_refunds(state: &PalwChainStateV2) -> impl Iterator<Item = (&(u8, Vec<
         .take_while(|((table, k), _)| *table == TABLE && k.starts_with(DEFERRED)))
 }
 
-pub fn is_funded_buy(tx: &crate::tx::Transaction) -> bool {
+pub fn buy_candidate(tx: &crate::tx::Transaction, genesis: Hash64) -> bool {
     tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
         && tx.payload.strip_prefix(TAG).and_then(|bytes| borsh::from_slice::<Order>(bytes).ok())
-            .is_some_and(|order| matches!(order.side, Side::Buy { .. }))
+            .is_some_and(|order| order.genesis == genesis && matches!(order.side, Side::Buy { gross, .. } if gross > 0))
+}
+
+/// All consumers use the normal acceptance boundary, including the ALL signature and order-bound cash output.
+pub fn funded_buy(tx: &impl VerifiableTransaction, genesis: Hash64) -> bool {
+    buy_candidate(tx.tx(), genesis) && Order::accepted_at(tx, genesis, true).is_some()
+}
+
+pub fn funded_buy_in_view(tx: &crate::tx::Transaction, genesis: Hash64, view: &impl crate::utxo::utxo_view::UtxoView) -> bool {
+    if !buy_candidate(tx, genesis) { return false; }
+    let Some(entries) = tx.inputs.iter().map(|input| view.get(&input.previous_outpoint)).collect::<Option<Vec<_>>>() else { return false; };
+    Order::accepted_at(&crate::tx::PopulatedTransaction::new(tx, entries), genesis, true).is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

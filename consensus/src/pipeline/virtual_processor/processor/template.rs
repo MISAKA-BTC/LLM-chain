@@ -127,7 +127,7 @@ impl VirtualStateProcessor {
         // again here, a refused carrier is `InvalidInBlockTemplate` — the mining manager evicts it —
         // rather than mined into a fold that drops it. Node-local like the mempool check: a block
         // another node mines is judged by the fold alone. `None` below the audit fence (testnet-11).
-        if let Some(refusal) = self.palw_mempool_market_refusal(tx, virtual_state.daa_score) {
+        if let Some(refusal) = self.palw_mempool_market_refusal(tx, virtual_state.daa_score, utxo_view) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwModelMarketNotEligible(refusal));
         }
         // **MSK-26A: never lead a template with a DNS slashing/precommit evidence that is not genuine
@@ -509,7 +509,11 @@ impl VirtualStateProcessor {
             std::collections::HashSet::new();
         let mut market_room_for = |tx: &Transaction| -> bool {
             match market_budget.as_mut() {
-                Some(budget) => budget.admit(tx).is_ok(),
+                Some(budget) => {
+                    let paid = self.palw_current_protocol_active_at(virtual_state.daa_score) &&
+                        kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view(tx, self.genesis.hash, virtual_utxo_view);
+                    budget.admit_authenticated(tx, paid).is_ok()
+                }
                 None => true,
             }
         };

@@ -5971,7 +5971,7 @@ impl VirtualStateProcessor {
         // **The 2026-09-23 Position route matrix, P-B3:** a seed or a buy the fold would refuse on its
         // class's registry lifecycle is refused here, before it relays; the template asks again
         // (`validate_block_template_transaction`), because the lifecycle can move after admission.
-        if let Some(refusal) = self.palw_mempool_market_refusal(&mutable_tx.tx, virtual_daa_score) {
+        if let Some(refusal) = self.palw_mempool_market_refusal(&mutable_tx.tx, virtual_daa_score, virtual_utxo_view) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwModelMarketNotEligible(refusal));
         }
         // **MSK-26A: this fleet never relays a DNS slashing/precommit evidence that is not genuine at

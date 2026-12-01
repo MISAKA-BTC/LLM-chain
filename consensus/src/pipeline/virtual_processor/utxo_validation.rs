@@ -1279,7 +1279,7 @@ impl VirtualStateProcessor {
             }
             None => Ok(None),
         };
-        use kaspa_consensus_core::palw_state_v2::moe3_order::{RefundSlots, is_funded_buy};
+        use kaspa_consensus_core::palw_state_v2::moe3_order::{RefundSlots, buy_candidate, funded_buy};
         let current_market = self.palw_current_protocol_active_at(pov_daa_score);
         let mut available_refund_slots = None;
         let mut applied_relay_debits = 0;
@@ -1428,11 +1428,11 @@ impl VirtualStateProcessor {
             // Reserve before accepting a deposit. A skipped buy contributes no fee, input spend,
             // output or MuHash. Transactions in one body are already validated as independent.
             let mut body_slots = available_refund_slots;
-            if current_market && validated_transactions.iter().any(|(tx, _)| is_funded_buy(tx.tx)) {
+            if current_market && validated_transactions.iter().any(|(tx, _)| buy_candidate(tx.tx, self.genesis.hash)) {
                 let state = case_source_state.ok_or_else(|| NativeCoverageV1::unsupported::<Self>("MOE3 refund admission", "selected PALW state unavailable"))?;
                 let slots = body_slots.get_or_insert_with(|| RefundSlots::at_parent(state));
                 let before = validated_transactions.len();
-                validated_transactions.retain(|(tx, _)| !is_funded_buy(tx.tx) || slots.reserve().is_ok());
+                validated_transactions.retain(|(tx, _)| !funded_buy(tx, self.genesis.hash) || slots.reserve().is_ok());
                 if validated_transactions.len() != before {
                     inner_multiset = MuHash::new();
                     for (tx, _) in &validated_transactions {

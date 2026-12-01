@@ -13806,7 +13806,11 @@ impl PalwModelCarrierBudgetV1 {
     /// Take `tx`'s rows from the budget, or refuse it with the fold's own error when they do not
     /// fit. Every transaction that is not a market carrier is `Ok` and takes nothing.
     pub fn admit(&mut self, tx: &crate::tx::Transaction) -> Result<(), PalwStateV2Error> {
-        if let Some(slots) = &mut self.buy_refunds && moe3_order::is_funded_buy(tx) {
+        self.admit_authenticated(tx, false)
+    }
+
+    pub fn admit_authenticated(&mut self, tx: &crate::tx::Transaction, funded_buy: bool) -> Result<(), PalwStateV2Error> {
+        if let Some(slots) = &mut self.buy_refunds && funded_buy {
             return slots.reserve();
         }
         let Some(rows) = palw_model_carrier_payout_rows_v1(tx) else { return Ok(()) };

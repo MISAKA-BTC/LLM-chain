@@ -4687,6 +4687,24 @@ mod rfc9_sighash_audit {
                 Side::Buy { gross, .. } => assert_eq!(tx.outputs[0], TransactionOutput::new(gross, order.sink(payer))),
                 Side::Sell { .. } | Side::ClaimLegacy => assert_eq!(tx.outputs.len(), 1),
             }
+            if matches!(side, Side::Buy { .. }) {
+                use kaspa_consensus_core::palw_state_v2::moe3_order::{funded_buy, funded_buy_in_view};
+                use kaspa_consensus_core::utxo::utxo_collection::UtxoCollection;
+                let view = UtxoCollection::from([(outpoint, entry.clone())]);
+                assert!(funded_buy_in_view(&tx, genesis, &view));
+                assert!(!funded_buy_in_view(&tx, model, &view));
+                // Sign a valid native transfer whose output goes to the payer, not the contract sink.
+                let mut outputs = tx.outputs.clone();
+                outputs[0].script_public_key = entry.script_public_key.clone();
+                let wrong_sink = key.sign_funded_multi(&[(outpoint, entry.clone())], outputs,
+                    kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, order.payload(), 1_000_000_000_000).unwrap();
+                assert!(!funded_buy_in_view(&wrong_sink, genesis, &view));
+                let wrong_sink = MutableTransaction::with_entries(wrong_sink, vec![entry.clone()]);
+                assert!(!funded_buy(&wrong_sink.as_verifiable(), genesis));
+                let mut invalid_sig = tx.clone();
+                invalid_sig.inputs[0].signature_script[10] ^= 1;
+                assert!(!funded_buy_in_view(&invalid_sig, genesis, &view));
+            }
             let signed = MutableTransaction::with_entries(tx, vec![entry.clone()]);
             assert_eq!(Order::accepted(&signed.as_verifiable(), genesis).is_some(), side != Side::ClaimLegacy);
             let accepted = Order::accepted_at(&signed.as_verifiable(), genesis, true).unwrap();

@@ -91,13 +91,15 @@ impl VirtualStateProcessor {
     /// registry before it applies objects (fold step 1d), so the answer can be one lifecycle step
     /// behind the fold's, in either direction. A carrier that slips through that step is refused by
     /// the fold like any other; past the audit fence that refusal is refunded (P-B1).
-    pub(super) fn palw_mempool_market_refusal(&self, tx: &Transaction, virtual_daa_score: u64) -> Option<String> {
+    pub(super) fn palw_mempool_market_refusal(&self, tx: &Transaction, virtual_daa_score: u64, view: &impl UtxoView) -> Option<String> {
         if !self.palw_market_gated_at(tx, virtual_daa_score) {
             return None;
         }
         let state_params = self.palw_state_params_v2.as_ref()?;
         let (chain_point, state) = self.palw_v2_reader_state(state_params).ok().flatten()?;
-        self.palw_mempool_market_refusal_with(tx, virtual_daa_score, chain_point, &state)
+        let paid = self.palw_current_protocol_active_at(virtual_daa_score) &&
+            kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view(tx, self.genesis.hash, view);
+        self.palw_mempool_market_refusal_with(tx, virtual_daa_score, chain_point, &state, paid)
     }
 
     /// Whether [`Self::palw_mempool_market_refusal`] asks anything of `tx` at `virtual_daa_score`: a
@@ -117,6 +119,7 @@ impl VirtualStateProcessor {
         virtual_daa_score: u64,
         chain_point: kaspa_consensus_core::BlockHash,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        funded_buy: bool,
     ) -> Option<String> {
         let state_params = self.palw_state_params_v2.as_ref()?;
         if let Some(refusal) =
@@ -137,7 +140,7 @@ impl VirtualStateProcessor {
         // full — the fold would refuse it and have no row to pay it back from, and its MSK would stay
         // in the sink. A fresh budget: this one carrier against the room the next block leaves. The
         // template carries one budget across its carriers as well (`palw_template_market_budget`).
-        kaspa_consensus_core::palw_state_v2::PalwModelCarrierBudgetV1::for_parent(state, self.palw_current_protocol_active_at(virtual_daa_score)).admit(tx).err().map(|full| {
+        kaspa_consensus_core::palw_state_v2::PalwModelCarrierBudgetV1::for_parent(state, self.palw_current_protocol_active_at(virtual_daa_score)).admit_authenticated(tx, funded_buy).err().map(|full| {
             format!("{full}: its move or its refund would overflow the payout queue (P-B1: refunds count against the cap)")
         })
     }
@@ -458,7 +461,7 @@ impl VirtualStateProcessor {
         };
         txs.iter()
             .zip(spendable)
-            .map(|(tx, spendable)| {
+            .map(|(tx, (spendable, _))| {
                 if !spendable {
                     return None;
                 }
@@ -484,11 +487,11 @@ impl VirtualStateProcessor {
         };
         txs.iter()
             .zip(spendable)
-            .map(|(tx, spendable)| {
+            .map(|(tx, (spendable, funded_buy))| {
                 if !spendable || !self.palw_market_gated_at(tx, virtual_daa) {
                     return None;
                 }
-                self.palw_mempool_market_refusal_with(tx, virtual_daa, chain_point, &state)
+                self.palw_mempool_market_refusal_with(tx, virtual_daa, chain_point, &state, funded_buy)
             })
             .collect()
     }
@@ -506,7 +509,7 @@ impl VirtualStateProcessor {
         u64,
         kaspa_consensus_core::BlockHash,
         Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>,
-        Vec<bool>,
+        Vec<(bool, bool)>,
     )> {
         let state_params = self.palw_state_params_v2.as_ref()?;
         let virtual_read = self.virtual_stores.read();
@@ -515,9 +518,14 @@ impl VirtualStateProcessor {
         if chain_point != virtual_state.ghostdag_data.selected_parent {
             return None;
         }
-        let spendable: Vec<bool> = txs
+        let spendable: Vec<(bool, bool)> = txs
             .iter()
-            .map(|tx| tx.inputs.iter().all(|input| UtxoView::get(&virtual_read.utxo_set, &input.previous_outpoint).is_some()))
+            .map(|tx| {
+                let spendable = tx.inputs.iter().all(|input| UtxoView::get(&virtual_read.utxo_set, &input.previous_outpoint).is_some());
+                let funded_buy = spendable && self.palw_current_protocol_active_at(virtual_state.daa_score)
+                    && kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view(tx, self.genesis.hash, &virtual_read.utxo_set);
+                (spendable, funded_buy)
+            })
             .collect();
         Some((virtual_state.daa_score, chain_point, state, spendable))
     }
