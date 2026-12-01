@@ -6,7 +6,9 @@
 
 2026-12-02 04:29 JST、IBM で候補 `bda35594e` の初回 release コンパイルが 125分04秒で終了。後段の埋め込み commit 検査でサービスは終了コード1となった。独立クローンの detached HEAD を `utils/build.rs` が解決できず、full/short hash が空だった。初回出力は隔離し、同じ commit のローカルブランチで再ビルドを開始した。再試行の Cargo 出力で full hash `bda35594e2a0b5d71fa9ae58fca63cc0e213e1ba` を確認。最終実行ファイルの digest・埋め込み照合と実台帳試験は別途記録する。
 
-2026-12-02 01:04 JST の監視で node0 の DAA は 22,927。Qwen 準備席 4/7、配分 epoch 6 の残枠 0/1,000,000、Court 21/21。次の配分境界は 23,440。準備席、配分、Court を個別に追跡する。
+2026-12-02 01:04 JST の監視で node0 の DAA は 22,927。旧モデルレジストリのQwen readiness表示 4/7、配分 epoch 6 の残枠 0/1,000,000、Court 21/21。次の配分境界は 23,440。G14の割当、配分、Court を個別に追跡する。
+
+DAA 23,020 のIBM実測では、同一Qwen classの `getPalwClassPanelStatus` は `G14PanelOne`、panelSize=1、requiredReadySeats=0、selectedPanelSeats=0、activeAssignments=0。対して `getPalwModelReadiness` の3/7は旧レジストリのHeld・復帰用の数値。RFC-0008の新規Claimではproducerを除く適格な1席の選出と完全再実行・承認を確認する。7席への到達を合格条件や受付拒否理由に数えない。DAA 23,019で観測した新規受付の拒否理由はCourt枠21/21であり、配分残枠は別途0だった。
 
 [4台の基準観測と委員会計画](docs/evidence/palw/testnet12-palw-baseline-20261202.json)。DAA 22,929 の MAD2 authority は未登録。Qwen の effectiveAdmissionYes は null、MOE3 市場は未生成だが、旧市場には実残高がある。RFC-0016 に従う残高・LP・端数・供給の移行照合が必要。SmolLM2 の同じ RPC は authorized=false。公開 manifest の plan ID と assignment digest を生 bytes から再計算し、enrollment payload と4席の公開鍵順序を照合した。
 
