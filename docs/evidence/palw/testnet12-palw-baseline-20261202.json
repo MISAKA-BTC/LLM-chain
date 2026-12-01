@@ -1,0 +1,375 @@
+{
+  "gitRefs": {
+    "refs/heads/main": "f010b24a0276b3219ec3324cc80a8c001664cc84",
+    "refs/tags/testnet12-full-rfc20-mldsa87-bmr1-22920": "e4da2f2d6b834118d8e531dde3e23b0304132dc5"
+  },
+  "hotfixBaseline": [
+    {
+      "unit": "misaka-t12-node0.service",
+      "digest": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87",
+      "pinned": {
+        "hash": "a810d7c6d2b63033dd9326dc8c01288bb1719dfc0ad41500bbd60ddff60532682e0eb3f35362eb4c27d6a45697da2c82a61bdc33a3c3a756a73931b3a629ea27",
+        "daa": 22921,
+        "palw": "7b4040e969ae43c5b330f9c4e6e2e962f5d8f555813a42c0159a8874a8f4d333823ccc9ecfba646a7da7e3123c5a9ffda67a8b613005a11bf4144fc9a00e5b13",
+        "utxo": "9e98c08dffaa951e58ef4b6bc46f014cf0cf2f8ddc054cdba08735cc5109bfc0b3e66e116e212c32f57378c5a45bf72342ae91eefb98670f44ea611e033ce077",
+        "selected": true,
+        "parent": "616e750481949b9103e41a9d004366803350bd463e88e2c11b0b4fd7c252d5d7335ee2c23daf73e17b95ecd5ec892d771d5607079c3ffdb586cf806ef2f2b917"
+      }
+    },
+    {
+      "unit": "misaka-t12-seat5.service",
+      "digest": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87",
+      "pinned": {
+        "hash": "a810d7c6d2b63033dd9326dc8c01288bb1719dfc0ad41500bbd60ddff60532682e0eb3f35362eb4c27d6a45697da2c82a61bdc33a3c3a756a73931b3a629ea27",
+        "daa": 22921,
+        "palw": "7b4040e969ae43c5b330f9c4e6e2e962f5d8f555813a42c0159a8874a8f4d333823ccc9ecfba646a7da7e3123c5a9ffda67a8b613005a11bf4144fc9a00e5b13",
+        "utxo": "9e98c08dffaa951e58ef4b6bc46f014cf0cf2f8ddc054cdba08735cc5109bfc0b3e66e116e212c32f57378c5a45bf72342ae91eefb98670f44ea611e033ce077",
+        "selected": true,
+        "parent": "616e750481949b9103e41a9d004366803350bd463e88e2c11b0b4fd7c252d5d7335ee2c23daf73e17b95ecd5ec892d771d5607079c3ffdb586cf806ef2f2b917"
+      }
+    },
+    {
+      "unit": "misaka-t12-seat7.service",
+      "digest": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87",
+      "pinned": {
+        "hash": "a810d7c6d2b63033dd9326dc8c01288bb1719dfc0ad41500bbd60ddff60532682e0eb3f35362eb4c27d6a45697da2c82a61bdc33a3c3a756a73931b3a629ea27",
+        "daa": 22921,
+        "palw": "7b4040e969ae43c5b330f9c4e6e2e962f5d8f555813a42c0159a8874a8f4d333823ccc9ecfba646a7da7e3123c5a9ffda67a8b613005a11bf4144fc9a00e5b13",
+        "utxo": "9e98c08dffaa951e58ef4b6bc46f014cf0cf2f8ddc054cdba08735cc5109bfc0b3e66e116e212c32f57378c5a45bf72342ae91eefb98670f44ea611e033ce077",
+        "selected": true,
+        "parent": "616e750481949b9103e41a9d004366803350bd463e88e2c11b0b4fd7c252d5d7335ee2c23daf73e17b95ecd5ec892d771d5607079c3ffdb586cf806ef2f2b917"
+      }
+    },
+    {
+      "unit": "kaspad-t12.service",
+      "digest": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87",
+      "pinned": {
+        "hash": "a810d7c6d2b63033dd9326dc8c01288bb1719dfc0ad41500bbd60ddff60532682e0eb3f35362eb4c27d6a45697da2c82a61bdc33a3c3a756a73931b3a629ea27",
+        "daa": 22921,
+        "palw": "7b4040e969ae43c5b330f9c4e6e2e962f5d8f555813a42c0159a8874a8f4d333823ccc9ecfba646a7da7e3123c5a9ffda67a8b613005a11bf4144fc9a00e5b13",
+        "utxo": "9e98c08dffaa951e58ef4b6bc46f014cf0cf2f8ddc054cdba08735cc5109bfc0b3e66e116e212c32f57378c5a45bf72342ae91eefb98670f44ea611e033ce077",
+        "selected": true,
+        "parent": "616e750481949b9103e41a9d004366803350bd463e88e2c11b0b4fd7c252d5d7335ee2c23daf73e17b95ecd5ec892d771d5607079c3ffdb586cf806ef2f2b917"
+      }
+    }
+  ],
+  "monitor": {
+    "utc": "2026-12-01T16:13:25.221208+00:00",
+    "nodes": [
+      {
+        "unit": "misaka-t12-node0.service",
+        "utc": "2026-12-01T16:13:24.548674+00:00",
+        "daa": 22930,
+        "sink": "3772676a78912e62da6b4db8dc7412b2128e8af02f2f1873963dd0f8a354c27b2f25385e11263313d23fc4d7e6f3bfdc503445eb02ae45627ffc7d7afec8b7de",
+        "synced": true,
+        "usedEpoch": 6,
+        "nextBoundary": 23440,
+        "allocationTip": "3772676a78912e62da6b4db8dc7412b2128e8af02f2f1873963dd0f8a354c27b2f25385e11263313d23fc4d7e6f3bfdc503445eb02ae45627ffc7d7afec8b7de",
+        "availableUnits": 0,
+        "requiredUnits": 1000000,
+        "producerEpoch": 22,
+        "produced": 0,
+        "budget": 1,
+        "reason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01)]",
+        "ready": 4,
+        "requiredSeats": 7,
+        "freeBytes": 56371662848,
+        "peers": [
+          [
+            "5.104.81.23",
+            108
+          ],
+          [
+            "169.58.232.113",
+            108
+          ],
+          [
+            "95.111.236.186",
+            108
+          ]
+        ]
+      },
+      {
+        "unit": "misaka-t12-seat5.service",
+        "utc": "2026-12-01T16:13:22.605043+00:00",
+        "daa": 22930,
+        "sink": "3772676a78912e62da6b4db8dc7412b2128e8af02f2f1873963dd0f8a354c27b2f25385e11263313d23fc4d7e6f3bfdc503445eb02ae45627ffc7d7afec8b7de",
+        "synced": true,
+        "usedEpoch": 6,
+        "nextBoundary": 23440,
+        "allocationTip": "3772676a78912e62da6b4db8dc7412b2128e8af02f2f1873963dd0f8a354c27b2f25385e11263313d23fc4d7e6f3bfdc503445eb02ae45627ffc7d7afec8b7de",
+        "availableUnits": 0,
+        "requiredUnits": 1000000,
+        "producerEpoch": 22,
+        "produced": 0,
+        "budget": 1,
+        "reason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01)]",
+        "ready": 4,
+        "requiredSeats": 7,
+        "freeBytes": 22697807872,
+        "peers": [
+          [
+            "169.58.232.113",
+            108
+          ],
+          [
+            "95.111.236.186",
+            108
+          ],
+          [
+            "169.58.39.220",
+            108
+          ]
+        ]
+      },
+      {
+        "unit": "misaka-t12-seat7.service",
+        "utc": "2026-12-01T16:13:25.163303+00:00",
+        "daa": 22930,
+        "sink": "3772676a78912e62da6b4db8dc7412b2128e8af02f2f1873963dd0f8a354c27b2f25385e11263313d23fc4d7e6f3bfdc503445eb02ae45627ffc7d7afec8b7de",
+        "synced": true,
+        "usedEpoch": 6,
+        "nextBoundary": 23440,
+        "allocationTip": "3772676a78912e62da6b4db8dc7412b2128e8af02f2f1873963dd0f8a354c27b2f25385e11263313d23fc4d7e6f3bfdc503445eb02ae45627ffc7d7afec8b7de",
+        "availableUnits": 0,
+        "requiredUnits": 1000000,
+        "producerEpoch": 22,
+        "produced": 0,
+        "budget": 1,
+        "reason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01)]",
+        "ready": 4,
+        "requiredSeats": 7,
+        "freeBytes": 87091171328,
+        "peers": [
+          [
+            "169.58.39.220",
+            108
+          ],
+          [
+            "95.111.236.186",
+            108
+          ],
+          [
+            "5.104.81.23",
+            108
+          ]
+        ]
+      },
+      {
+        "unit": "kaspad-t12.service",
+        "utc": "2026-12-01T16:13:24.884308+00:00",
+        "daa": 22930,
+        "sink": "3772676a78912e62da6b4db8dc7412b2128e8af02f2f1873963dd0f8a354c27b2f25385e11263313d23fc4d7e6f3bfdc503445eb02ae45627ffc7d7afec8b7de",
+        "synced": true,
+        "usedEpoch": 6,
+        "nextBoundary": 23440,
+        "allocationTip": "3772676a78912e62da6b4db8dc7412b2128e8af02f2f1873963dd0f8a354c27b2f25385e11263313d23fc4d7e6f3bfdc503445eb02ae45627ffc7d7afec8b7de",
+        "availableUnits": 0,
+        "requiredUnits": 1000000,
+        "producerEpoch": 22,
+        "produced": 0,
+        "budget": 1,
+        "reason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01)]",
+        "ready": 4,
+        "requiredSeats": 7,
+        "freeBytes": 20738154496,
+        "peers": [
+          [
+            "5.104.81.23",
+            108
+          ],
+          [
+            "169.58.39.220",
+            108
+          ],
+          [
+            "169.58.232.113",
+            108
+          ]
+        ]
+      }
+    ]
+  },
+  "admissionAndMarkets": {
+    "sink": "cc47f452c25ee7e8b9727b55d8283b84a8ce383b28921c6684521a5ea1baf08ad45a2933fe10aff18ba1b3422b7c03945c856c6e62e3ad32a95543902278e431",
+    "committee": {
+      "committeeSize": 4,
+      "commonAdmissionActiveNow": true,
+      "commonAdmissionFenceDaa": 22760,
+      "faultToleranceF": 1,
+      "fullProtocolFenceDaa": 22850,
+      "kind": "palwTb1Committee",
+      "mad2PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+      "nowDaa": 22928,
+      "qf1ActiveNow": true,
+      "qf1ReviewHoldLifted": true,
+      "scheduledPanelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+      "scheduledTb1PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+      "signatureAlgorithm": "ML-DSA-87",
+      "tb1BootstrapPlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+      "tb1PanelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+      "version": 1
+    },
+    "admission": {
+      "authority": null,
+      "authorityEnrolled": false,
+      "kind": "palwMad2Admission",
+      "model": null,
+      "nowDaa": 22929,
+      "version": 1
+    },
+    "models": {
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "admission": {
+          "authority": null,
+          "authorityEnrolled": false,
+          "kind": "palwMad2Admission",
+          "model": {
+            "authorized": true,
+            "effectiveAdmissionAnchor": null,
+            "effectiveAdmissionYes": null,
+            "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+            "stopped": false
+          },
+          "nowDaa": 22929,
+          "version": 1
+        },
+        "market": {
+          "authorized": true,
+          "kind": "palwMoe3Market",
+          "market": null,
+          "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+          "nowDaa": 22929,
+          "stopped": false,
+          "version": 1
+        }
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "admission": {
+          "authority": null,
+          "authorityEnrolled": false,
+          "kind": "palwMad2Admission",
+          "model": {
+            "authorized": false,
+            "effectiveAdmissionAnchor": null,
+            "effectiveAdmissionYes": null,
+            "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+            "stopped": false
+          },
+          "nowDaa": 22929,
+          "version": 1
+        },
+        "market": {
+          "authorized": false,
+          "kind": "palwMoe3Market",
+          "market": null,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "nowDaa": 22929,
+          "stopped": false,
+          "version": 1
+        }
+      }
+    }
+  },
+  "separateLegacyMarketRead": {
+    "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+      "found": true,
+      "opened": false,
+      "mskReserve": 0,
+      "positionUnits": 500000
+    },
+    "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+      "found": true,
+      "opened": false,
+      "mskReserve": 0,
+      "positionUnits": 500000
+    },
+    "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+      "found": true,
+      "opened": false,
+      "mskReserve": 0,
+      "positionUnits": 500000
+    },
+    "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+      "found": true,
+      "opened": false,
+      "mskReserve": 0,
+      "positionUnits": 500000
+    },
+    "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+      "found": true,
+      "opened": true,
+      "mskReserve": 161246540513507,
+      "positionUnits": 311587
+    },
+    "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+      "found": true,
+      "opened": true,
+      "mskReserve": 209621251435763,
+      "positionUnits": 241077
+    },
+    "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+      "found": true,
+      "opened": false,
+      "mskReserve": 0,
+      "positionUnits": 500000
+    }
+  },
+  "publicManifest": {
+    "sha256": "dc13a3c372ca5553f83ea5f891589bc0fa0b9a34eac0bcc92da92926c6b11405",
+    "planId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+    "isolation": "cafa59aa94820ae4e7e7bbbde916fac199615ce9836b1e39109b9c4123bea98a4a2c76a12f992eacedeed2ed68861ab934189051c040822df5e481827c3b0ac1",
+    "panelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+    "exchangeBlue": 107000,
+    "readyBlue": 107016,
+    "rounds": [
+      [
+        107100,
+        22950,
+        23500
+      ],
+      [
+        107200,
+        23000,
+        23600
+      ]
+    ]
+  },
+  "clockSamples": [
+    {
+      "hash": "3772676a78912e62da6b4db8dc7412b2128e8af02f2f1873963dd0f8a354c27b2f25385e11263313d23fc4d7e6f3bfdc503445eb02ae45627ffc7d7afec8b7de",
+      "daa": 22930,
+      "blue": 106058
+    },
+    {
+      "hash": "e57c3d73c73abb2f35a19fe7ffdfa24072bb524387d1fa94dd5b13d11413275c2e68830622dd261b480e1ba2cac05a64101a6a70a5e833e91e96960efc0db635",
+      "daa": 22928,
+      "blue": 106055
+    },
+    {
+      "hash": "02662e3809c80bafc7439fd04ce770f2ba4d7598f294c05664665bd8e244f0902d2d6923d1fce895714dd8ac0f3217d471de0b6f0748fff1608e7de4d40ad35b",
+      "daa": 22926,
+      "blue": 106051
+    },
+    {
+      "hash": "594d5647b87ef5f20e1194e9c136c43ee9495654d6d07de2c1a4a7a1d0af1aaede2bb10a0afa8eb803b6e8d111cf79434eb0cb6eee76c59410874f1d13e8bdd0",
+      "daa": 22924,
+      "blue": 106047
+    },
+    {
+      "hash": "0175989dd358f5f912c0901877a5392568a451b7effede71c3f04c71c9bc592017681991d74e70f2624f65fbbe6d7f491dc51a292615747375357abed78cd1ae",
+      "daa": 22922,
+      "blue": 106042
+    },
+    {
+      "hash": "035ccdfd8ce564bd6dbfd7f2ef5d9553a8ecd955e4a349811f784c2ae9a59f9c12c837630790365c512a7b7038cfba9f25f0f51bb4766a4d49c73054b0001a2d",
+      "daa": 22920,
+      "blue": 106037
+    },
+    {
+      "hash": "c5464158892dc7c259e07b131fbbe50c833b8325cc000e53c48dc5bf3ee7368cb6b0b59a2d202ba3fb269f230a1b34be76c81470f0a573d4617aa1b2fe931195",
+      "daa": 22918,
+      "blue": 106033
+    }
+  ]
+}

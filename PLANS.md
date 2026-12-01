@@ -6,10 +6,16 @@
 
 2026-12-02 01:04 JST の監視で node0 の DAA は 22,927。Qwen 準備席 4/7、配分 epoch 6 の残枠 0/1,000,000、Court 21/21。次の配分境界は 23,440。準備席、配分、Court を個別に追跡する。
 
-### 完了チェックリスト（0/15）
+[4台の基準観測と委員会計画](docs/evidence/palw/testnet12-palw-baseline-20261202.json)。DAA 22,929 の MAD2 authority は未登録。Qwen の effectiveAdmissionYes は null、MOE3 市場は未生成だが、旧市場には実残高がある。RFC-0016 に従う残高・LP・端数・供給の移行照合が必要。SmolLM2 の同じ RPC は authorized=false。公開 manifest の plan ID と assignment digest を生 bytes から再計算し、enrollment payload と4席の公開鍵順序を照合した。
+
+TB1 初期準備の候補には blue score 107,017 かつ DAA 22,950 未満が必要。実測した selected parent は DAA 22,918 / blue 106,033 から DAA 22,930 / blue 106,058 までだった。二つの時計の進行は独立に観測する。
+
+[20組の仕様と実装の対応表](docs/devnet/palw-testnet-spec-audit.md)と[旧経路の整理記録](docs/devnet/palw-testnet-legacy-routes.md)を作成。有償ドリルの旧 Gate C/Court・市場 seed の生成を除去し、540件の Python 回帰が成功。DNS signer と独立 sidecar の新規生成入口を除去した。公開コンセンサスの切替は別工程。
+
+### 完了チェックリスト（1/15）
 
 - [ ] Qwen の epoch 更新と Court 受付枠
-- [ ] 現行 ADR・RFC の全経路一覧
+- [x] 現行 ADR・RFC の全経路一覧（静的照合）
 - [ ] 不要経路の削除
 - [ ] MAD2 統一と旧 DNS/BFT 廃止
 - [ ] 全現行経路の回帰試験
