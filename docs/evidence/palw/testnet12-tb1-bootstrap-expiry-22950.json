@@ -1,0 +1,56 @@
+{
+  "planReadyBlue": 107016,
+  "requiredPreparationBlue": 107017,
+  "execOpeningDaa": 22950,
+  "selectedProof": [
+    {
+      "hash": "55efbb214c5586e0c6b07f0405eda53434568d43055e20d67faaabe8df74c810156351a8457d68f3d15457462f0013ec3f4da3e5be392144af495426206325b8",
+      "daa": 22950,
+      "blue": 106098,
+      "selectedParent": "265f079e219f36a1ffd5c22d646f43a0934a69cceb4760c9d76d09767a62e3f661c92356fbc7fcb329aa536bdce4b912addd346e9c58f264162dcdcd88200785",
+      "selected": true
+    },
+    {
+      "hash": "265f079e219f36a1ffd5c22d646f43a0934a69cceb4760c9d76d09767a62e3f661c92356fbc7fcb329aa536bdce4b912addd346e9c58f264162dcdcd88200785",
+      "daa": 22949,
+      "blue": 106097,
+      "selectedParent": "6070e446dee82677dec1084932e4d59569f8f920d0670ee857713e345f2002141abff3524b22f069e4a59880056e8b3522a2a7778384cc3812ddaba164e8b45f",
+      "selected": true
+    }
+  ],
+  "peers": [
+    {
+      "unit": "misaka-t12-node0.service",
+      "synced": true,
+      "confirmed": [
+        "55efbb214c5586e0c6b07f0405eda53434568d43055e20d67faaabe8df74c810156351a8457d68f3d15457462f0013ec3f4da3e5be392144af495426206325b8",
+        "265f079e219f36a1ffd5c22d646f43a0934a69cceb4760c9d76d09767a62e3f661c92356fbc7fcb329aa536bdce4b912addd346e9c58f264162dcdcd88200785"
+      ]
+    },
+    {
+      "unit": "misaka-t12-seat5.service",
+      "synced": true,
+      "confirmed": [
+        "55efbb214c5586e0c6b07f0405eda53434568d43055e20d67faaabe8df74c810156351a8457d68f3d15457462f0013ec3f4da3e5be392144af495426206325b8",
+        "265f079e219f36a1ffd5c22d646f43a0934a69cceb4760c9d76d09767a62e3f661c92356fbc7fcb329aa536bdce4b912addd346e9c58f264162dcdcd88200785"
+      ]
+    },
+    {
+      "unit": "misaka-t12-seat7.service",
+      "synced": true,
+      "confirmed": [
+        "55efbb214c5586e0c6b07f0405eda53434568d43055e20d67faaabe8df74c810156351a8457d68f3d15457462f0013ec3f4da3e5be392144af495426206325b8",
+        "265f079e219f36a1ffd5c22d646f43a0934a69cceb4760c9d76d09767a62e3f661c92356fbc7fcb329aa536bdce4b912addd346e9c58f264162dcdcd88200785"
+      ]
+    },
+    {
+      "unit": "kaspad-t12.service",
+      "synced": true,
+      "confirmed": [
+        "55efbb214c5586e0c6b07f0405eda53434568d43055e20d67faaabe8df74c810156351a8457d68f3d15457462f0013ec3f4da3e5be392144af495426206325b8",
+        "265f079e219f36a1ffd5c22d646f43a0934a69cceb4760c9d76d09767a62e3f661c92356fbc7fcb329aa536bdce4b912addd346e9c58f264162dcdcd88200785"
+      ]
+    }
+  ],
+  "planId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f"
+}

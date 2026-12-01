@@ -8,7 +8,7 @@
 
 [4台の基準観測と委員会計画](docs/evidence/palw/testnet12-palw-baseline-20261202.json)。DAA 22,929 の MAD2 authority は未登録。Qwen の effectiveAdmissionYes は null、MOE3 市場は未生成だが、旧市場には実残高がある。RFC-0016 に従う残高・LP・端数・供給の移行照合が必要。SmolLM2 の同じ RPC は authorized=false。公開 manifest の plan ID と assignment digest を生 bytes から再計算し、enrollment payload と4席の公開鍵順序を照合した。
 
-TB1 初期準備の候補には blue score 107,017 かつ DAA 22,950 未満が必要。実測した selected parent は DAA 22,918 / blue 106,033 から DAA 22,930 / blue 106,058 までだった。二つの時計の進行は独立に観測する。
+TB1 初期準備の候補には blue score 107,017 かつ DAA 22,950 未満が必要。実測した selected parent は DAA 22,918 / blue 106,033 から DAA 22,930 / blue 106,058 までだった。4台が認証した境界は DAA 22,949 / Blue 106,097 → DAA 22,950 / Blue 106,098。元の準備窓は満了した。RFC-0006 §9 の新材料・新roundが必要で、公開計画の確定権限は現行仕様に未規定。[4台の境界ヘッダー記録](docs/evidence/palw/testnet12-tb1-bootstrap-expiry-22950.json)
 
 [20組の仕様と実装の対応表](docs/devnet/palw-testnet-spec-audit.md)と[旧経路の整理記録](docs/devnet/palw-testnet-legacy-routes.md)を作成。有償ドリルの旧 Gate C/Court・市場 seed の生成を除去し、540件の Python 回帰が成功。DNS signer と独立 sidecar の新規生成入口を除去した。公開コンセンサスの切替は別工程。
 
