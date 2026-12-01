@@ -313,8 +313,16 @@ mod refund_tests {
         assert_eq!(deferred_count(&b.state), 0);
         let refund = palw_model_refund_payout_key_v1(&txid);
         assert_eq!(b.state.pending_payout(&refund), Some(&row));
-        b.write_payout(refund, None).unwrap(); // the existing coinbase drain removes the paid row
-        drain_refunds(&mut b).unwrap();
+        let mut paid_to_owner = 0;
+        for _ in 0..(2 + PALW_V2_MAX_PENDING_PAYOUTS / PALW_V2_MAX_PAYOUTS_PER_BLOCK) {
+            // Use the same parent prefix as the native coinbase builder and its journaled consumer.
+            for (_, p) in b.state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK) {
+                if p.payload == row.payload { paid_to_owner += p.amount; }
+            }
+            super::super::block_preparation::queue_drain_workspace_v2::drain_consumed_queues_v2(&mut b, &point).unwrap();
+            drain_refunds(&mut b).unwrap();
+        }
+        assert_eq!(paid_to_owner, row.amount);
         assert!(b.state.pending_payout(&refund).is_none());
         let paid = b.state.state_root();
         for entry in b.entries.iter().rev() { apply_delta_entry(&mut b.state, entry, true).unwrap(); }
