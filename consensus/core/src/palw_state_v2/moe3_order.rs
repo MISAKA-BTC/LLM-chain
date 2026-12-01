@@ -82,11 +82,11 @@ impl PalwChainStateV2 {
         }
     }
 
-    fn order_quote(&self, accepted: AcceptedOrder, daa: u64) -> Option<(Trade, u128, Vec<u8>)> {
+    fn order_quote(&self, accepted: AcceptedOrder, daa: u64, cut: Option<u64>) -> Option<(Trade, u128, Vec<u8>)> {
         let AcceptedOrder { order, payer, .. } = accepted;
         if !matches!(crate::palw_model_market_v1::palw_model_sell_window_v1(daa, order.deadline),
             crate::palw_model_market_v1::PalwModelSellWindowV1::Live)
-            || !self.common_model_mining_authorized(order.model, daa) { return None; }
+            || !self.model_mining_authorized_at_cut(order.model, daa, cut) { return None; }
         let market = self.moe3_market(order.model)?;
         let creator = self.moe3_creator(order.model)?;
         let (held, out_key) = if let Some(bond) = order.bond {
@@ -118,7 +118,7 @@ pub(super) fn fold(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContext
         }
         Ok(())
     };
-    let Some((trade, held, out_key)) = builder.state.order_quote(accepted, point.daa_score) else { return refund(builder) };
+    let Some((trade, held, out_key)) = builder.state.order_quote(accepted, point.daa_score, builder.extras.current_protocol_cut) else { return refund(builder) };
     let selling = matches!(order.side, Side::Sell { .. });
     if builder.check_model_payout_room(TransitionBuilder::model_payout_rows_would_add(selling, false)).is_err() {
         return refund(builder);

@@ -13,6 +13,14 @@ fn retirement_key(prefix: &[u8], id: Hash64) -> Vec<u8> {
     [prefix, id.as_byte_slice()].concat()
 }
 
+// Selected-chain indices for decisions made under the current cut. The immutable
+// decision row is retained for historical claims and opposing-quorum evidence.
+const FIRST_DECISION: &[u8] = b"MAD2/first/";
+const CONFLICT: &[u8] = b"MAD2/conflict/";
+const LIVE_HEAD: &[u8] = b"MAD2/live/";
+const PRIOR_YES: &[u8] = b"MAD2/prior/";
+const NEXT_YES: &[u8] = b"MAD2/next/";
+
 impl PalwChainStateV2 {
     pub fn bmr1_retirement(&self, model: Hash64) -> Option<retirement::Record> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &retirement_key(b"BMR1/retired-model/", model))
@@ -116,7 +124,7 @@ impl PalwChainStateV2 {
         if self.common_model_stopped(model) {
             return false;
         }
-        if self.effective_common_admission(model).is_some() {
+        if self.effective_admission_at_cut(model, daa, cut).is_some() {
             return true;
         }
         let genesis: Option<Hash64> = self.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &key(b'z', &model.as_bytes())));
@@ -140,6 +148,37 @@ impl PalwChainStateV2 {
 
     pub fn common_admission_decision(&self, accepted: Hash64) -> Option<AdmissionDecision> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'k', &accepted.as_bytes()))
+    }
+
+    fn admission_index<T: borsh::BorshDeserialize>(&self, prefix: &[u8], id: Hash64) -> Option<T> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &retirement_key(prefix, id))
+    }
+
+    fn live_admission_block(&self, model: Hash64) -> Option<Hash64> {
+        self.admission_index::<Option<Hash64>>(LIVE_HEAD, model)
+            .unwrap_or_else(|| self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'v', &model.as_bytes())))
+    }
+
+    pub fn effective_admission_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Option<AdmissionDecision> {
+        if cut.is_some_and(|at| daa >= at) {
+            self.live_admission_block(model).and_then(|block| self.common_admission_decision(block))
+        } else {
+            self.effective_common_admission(model)
+        }
+    }
+
+    pub fn latest_admission_conflict(&self, model: Hash64) -> Option<(Hash64, Hash64)> {
+        let (anchor, _): (Hash64, u64) = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'm', &model.as_bytes()))?;
+        self.common_admission_conflict(anchor)
+    }
+
+    pub fn common_admission_conflict(&self, anchor: Hash64) -> Option<(Hash64, Hash64)> {
+        self.admission_index(CONFLICT, anchor)
+    }
+
+    fn first_admission_decision(&self, anchor: Hash64) -> Option<(Hash64, AdmissionDecision)> {
+        let block = self.admission_index(FIRST_DECISION, anchor)?;
+        Some((block, self.common_admission_decision(block)?))
     }
 
     pub fn common_admission_pending(&self, anchor: Hash64, daa: u64) -> Option<AdmissionProposal> {
@@ -202,7 +241,18 @@ impl PalwChainStateV2 {
             mad2_admission::registration::compatible(&p, txs, params, self, daa, signed)?;
             return Some((p.commitment(authority), Qf1TerminalUpdate::CommonOpening(Box::new(p))));
         }
-        let vote = mad2_admission::verify(|anchor| self.common_admission_pending(anchor, daa), network, authority, daa, txs)?;
+        let current = params.palw_current_protocol_active_at(daa);
+        let vote = mad2_admission::verify(
+            |anchor| self.common_admission_pending(anchor, daa).or_else(|| {
+                if !current || self.common_admission_conflict(anchor).is_some() { return None; }
+                Some(self.first_admission_decision(anchor)?.1.proposal)
+            }),
+            network, authority, daa, txs,
+        )?;
+        if current && let Some((_, first)) = self.first_admission_decision(vote.anchor) {
+            if first.proposal != vote.proposal || first.yes == vote.yes { return None; }
+            return Some((vote.marker, Qf1TerminalUpdate::CommonConflict(Box::new(vote))));
+        }
         if mad2_admission::registration::active_kernel(params, daa) != Some(vote.proposal.kernel_contract) {
             return None;
         }
@@ -246,6 +296,7 @@ pub(super) fn apply_registration(
     let head: Option<(Hash64, u64)> = route.aux_row(TABLE, &key(b'm', &model.as_bytes()));
     let kernel = builder.extras.common_admission_kernel.ok_or_else(|| refused("inactive common admission kernel"))?;
     if !vote.yes
+        || builder.state.common_admission_conflict(vote.anchor).is_some()
         || point.daa_score >= vote.proposal.deadline_exclusive
         || head != Some((vote.anchor, vote.proposal.generation))
         || builder.state.retired_artifact(vote.proposal.artifact_root)
@@ -267,6 +318,9 @@ pub(super) fn apply_registration(
             key(b'n', &model.as_bytes()),
             Some(borsh::to_vec(&MarketAmounts::at_registration()).expect("fixed market")),
         )?;
+    }
+    if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
+        link_live_approval(builder, model, block)?;
     }
     builder.write_kernel_row(TABLE, key(b'v', &model.as_bytes()), Some(borsh::to_vec(&block).expect("decision pointer")))?;
     builder.write_kernel_row(TABLE, key(b'o', &model.as_bytes()), None)
@@ -294,6 +348,10 @@ pub(super) fn record_decision(
     if builder.state.common_admission_pending(vote.anchor, point.daa_score) != Some(vote.proposal) {
         return Err(PalwStateV2Error::DeltaMismatch("common ballot opening changed"));
     }
+    let current = builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut);
+    if current {
+        builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(FIRST_DECISION, vote.anchor), Some(&point.block))?;
+    }
     builder.write_kernel_row(TABLE, key(b'j', &vote.anchor.as_bytes()), None)?;
     if vote.yes && !builder.state.retired_artifact(vote.proposal.artifact_root) && !builder.state.common_model_stopped(vote.proposal.model) {
         let model = vote.proposal.model;
@@ -302,6 +360,9 @@ pub(super) fn record_decision(
         let existing = builder.state.class(&model).is_some_and(|r| r.artifact_root == vote.proposal.artifact_root)
             && builder.state.tir_class_v1(&model).is_some()
             && builder.state.moe3_market(model).is_some();
+        if current && existing {
+            link_live_approval(builder, model, point.block)?;
+        }
         let pointer = if existing { b'v' } else { b'o' };
         builder.write_kernel_row(
             TABLE,
@@ -310,6 +371,49 @@ pub(super) fn record_decision(
         )?;
     }
     builder.write_kernel_row(TABLE, key(b'k', &point.block.as_bytes()), Some(borsh::to_vec(&vote).expect("bounded ballot")))
+}
+
+/// Keep the current eligible approval separate from the historical registration
+/// pointer. Removing a conflicted generation must leave unrelated approvals live.
+/// Each update touches only the two adjacent YES decisions for that model.
+fn link_live_approval(builder: &mut TransitionBuilder<'_>, model: Hash64, block: Hash64) -> Result<(), PalwStateV2Error> {
+    let prior = builder.state.live_admission_block(model);
+    if prior == Some(block) { return Ok(()); }
+    if let Some(prior) = prior {
+        builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(NEXT_YES, prior), Some(&block))?;
+        builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(PRIOR_YES, block), Some(&prior))?;
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(LIVE_HEAD, model), Some(&Some(block)))
+}
+
+pub(super) fn record_conflict(
+    builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, opposite: &AdmissionDecision,
+) -> Result<(), PalwStateV2Error> {
+    let invalid = PalwStateV2Error::DeltaMismatch("opposing quorum differs from the retained MAD2 decision");
+    let (first_block, first) = builder.state.first_admission_decision(opposite.anchor).ok_or(invalid)?;
+    if first.anchor != opposite.anchor || first.proposal != opposite.proposal || first.yes == opposite.yes
+        || point.daa_score >= first.proposal.deadline_exclusive || builder.state.common_admission_conflict(first.anchor).is_some()
+    {
+        return Err(PalwStateV2Error::DeltaMismatch("MAD2 conflict no longer open for this proposal"));
+    }
+    let model = first.proposal.model;
+    let heads = if first.yes { (first_block, point.block) } else { (point.block, first_block) };
+    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(CONFLICT, first.anchor), Some(&heads))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &key(b'k', &point.block.as_bytes()), Some(opposite))?;
+    if !first.yes { return Ok(()); }
+    let prior: Option<Hash64> = builder.state.admission_index(PRIOR_YES, first_block);
+    let next: Option<Hash64> = builder.state.admission_index(NEXT_YES, first_block);
+    if let Some(next) = next {
+        builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(PRIOR_YES, next), prior.as_ref())?;
+        builder.write_kernel_row(TABLE, retirement_key(NEXT_YES, first_block), None)?;
+    } else if builder.state.live_admission_block(model) == Some(first_block) {
+        builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(LIVE_HEAD, model), Some(&prior))?;
+    }
+    if let Some(prior) = prior {
+        builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(NEXT_YES, prior), next.as_ref())?;
+        builder.write_kernel_row(TABLE, retirement_key(PRIOR_YES, first_block), None)?;
+    }
+    Ok(())
 }
 
 pub(super) fn apply_review(

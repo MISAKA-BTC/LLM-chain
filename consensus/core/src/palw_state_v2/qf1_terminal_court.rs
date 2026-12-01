@@ -334,6 +334,7 @@ pub enum Qf1TerminalUpdate {
     ModelSafety(crate::palw_tb1::mad2_admission::control::Control),
     CommonOpening(Box<AdmissionProposal>),
     CommonDecision(Box<AdmissionDecision>),
+    CommonConflict(Box<AdmissionDecision>),
     AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
     Preparation(PreparedExecPanelCandidate),
     ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>),
@@ -850,6 +851,9 @@ pub(super) fn fold_terminal_court(
         }
         Qf1TerminalUpdate::CommonOpening(p) if builder.extras.private_common_admission => {
             return super::common_admission::record_opening(builder, point, &p);
+        }
+        Qf1TerminalUpdate::CommonConflict(vote) if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) => {
+            return super::common_admission::record_conflict(builder, point, &vote);
         }
         Qf1TerminalUpdate::CommonDecision(vote) if builder.extras.private_common_admission => {
             return super::common_admission::record_decision(builder, point, &vote);

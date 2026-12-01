@@ -308,7 +308,7 @@ pub fn verify_exec_close_with_rules(
                     let model = ReadoutRegistration::from_exec(&row).map_err(invalid)?;
                     for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
                         let decision = state.common_admission_decision(accepted).ok_or_else(|| invalid("missing signed common vote"))?;
-                        if !decision.yes || state.effective_common_admission(row.class_id) != Some(decision)
+                        if !decision.yes || state.effective_admission_at_cut(row.class_id, daa, config.palw_current_protocol_cut()) != Some(decision)
                             || !state.common_model_mining_authorized(row.class_id, daa)
                             || state.moe3_market(row.class_id).is_none()
                             || decision.proposal.descriptor != descriptor || decision.proposal.artifact_root != row.model_root

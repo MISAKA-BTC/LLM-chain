@@ -17,5 +17,5 @@
 
 - `palw_current_protocol_v1` の高さは候補の出荷設定では未設定。有限の高さを装着すると fingerprint・schedule・fork ID に反映される。ルール適用前の block と claim は元の受付世代に従う。旧 DNS 支払・未決の品質債務・アンボンド・元の期限内の証拠・reorg/IBD に必要な codec と状態遷移は、該当する履歴または債務を受け入れる間は保持する。
 - 旧 `palw_dns_retirement` は Rule E、旧 92%/8% carve、native/EVM settlement policy と組み合わさる別の合意規則。共通 cut でそれらすべてを暗黙に発効させない。旧品質債務の支払い、MOE3 の新規原資、EVM frontier は候補の同一台帳で個別に照合する。
-- 有効な相反 quorum の検出と evidence window、roster 更新/復帰には現行 RFC-0007 の要求と既存実装の差がある。最初の決定は保留行を閉じるため、既存の journal の二重署名防止だけでは、反対 quorum の受理・保留を実証できない。新しい委員を自動補充したり、定足数を下げたりする手続きはない。公開値や回復方法の決定には仕様上の根拠が必要。
+- 共通 cut 以降に最初の採否が確定した提案は、元の投票期限内に同じ提案・anchor・凍結 roster の相反する有効 quorum を提出すると、YES/NO 両方の block を記録し、その提案による新規権限を保留する。既存 claim の精算と別提案の承認を保つ。決定順・期限・cut 前の決定は opposing_decisions_hold_only_the_signed_generation_inside_its_deadline で検査する。元の投票期限後の evidence window、roster 更新と復帰条件は未実装。
 - 追加の境界回帰は `current_protocol_cut_preserves_history_and_identifies_the_new_rules` と `a_legacy_active_class_requires_explicit_admission_for_new_work_at_the_cut`。BMR1 審理の固有 domain と原期限には `bmr1_case_open_and_reject_need_separate_quorums_and_keep_the_original_deadline` がある。これらの実行結果、再起動、実台帳 replay、全ノードの一致は統合側の証跡によって判定する。

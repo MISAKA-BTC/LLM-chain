@@ -42,6 +42,7 @@ mod paid_claim_reader_v1;
 mod paid_claim_trap_v1;
 // RFC08 08-B: native claim fees held from Final to the liability horizon (dormant; kernel route aux 144).
 mod native_liability_hold_v1;
+mod mad2_conflict;
 // G14 lane r5-f02-wire: tag 178 dispatch, the F02 post-Final default / hold / recovery, the per-claim court index, bottom evidence.
 mod r5_f02_wire_v1;
 // G14 r6 D4: native post-Final duty clocks (text29 / funded v11).
