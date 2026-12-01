@@ -28,6 +28,8 @@ IBM の `b3c59a0e7` で `cargo check --locked -j2 -p kaspad -p misaka-cli -p kas
 
 Mac Studio の [SmolLM2 1.7B 実推論](docs/evidence/palw/t12-smollm2-instruct-local-replay-2026-12-02.json)でも、登録済みartifactを別プロセスで2回開き、実出力、5位置のtrace rootと16,384 bytes のReadoutが一致した。生成3.111秒・再実行3.066秒。公開FOW1の認可と照合するdescriptorは未確認。
 
+[DAA 22,933 の移行試験](docs/evidence/palw/testnet12-22933-migration-regressions.json)をLinuxの `da923f485` で実行した。実台帳のコピーで15件のjournalを適用・逆適用・再適用し、両方の状態rootが一致した。Qwenの旧名義10,000 POSITIONを保存し、baseは未決21件があるため移行待ち、同じ旧名義の198 POSITIONと全claimを保存した。署名付き実取引は送信していない。関連回帰は227成功、失敗0、グループ内ignored 2件。実carriage試験は明示起動で成功した。
+
 ### 完了チェックリスト（1/15）
 
 - [ ] Qwen の epoch 更新と Court 受付枠

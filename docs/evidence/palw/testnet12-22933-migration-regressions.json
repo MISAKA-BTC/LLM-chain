@@ -1,0 +1,46 @@
+{
+  "commit": "da923f48551e201c4b216d023f2eebc35d52d3a2",
+  "scope": "Offline migration and regression on the authenticated four-peer carriage. The synthetic migration point was never submitted to testnet.",
+  "compiler": "Linux x86_64 rustc using the recorded 48 dependency artifacts of the installed Hotfix core tests",
+  "testExecutableSha256": "45a9a856c0a088837ddfe2e2c8b356d8be0035439465f9866554eccaa4101cfa",
+  "carriageDaa": 22933,
+  "carriageSha256": "0c21b5dc423e87d40b5297df2b3ebb8759d276e56ed66f900ace338c7b47281e",
+  "parentRoot": "f12d809d048705e75674678094e33470de2dd54fb789b27fea7f86b7c4a18c42d4c6ea52dd56d5d2cad1c49f4ab2b701be999fce6debb8540b5908efc019e96e",
+  "simulatedRoot": "3b6eb40279b9a1ad9d267e9ea500a88dcd0ef4998f159e305e69e1ef4efba2480e3218438f9248431ffe6a4ecd48c69e8412bb460526638f2ebe17f844c124c8",
+  "qwenLegacyHolderWholeUnits": 10000,
+  "baseLegacyHolderWholeUnits": 198,
+  "basePendingClaims": 21,
+  "journalEntries": 15,
+  "undoRecoveredOriginalRoot": true,
+  "reapplyRecoveredSimulatedRoot": true,
+  "transactionsBroadcast": 0,
+  "regressions": {
+    "passed": 227,
+    "failed": 0,
+    "ignoredInGroup": 2,
+    "filters": [
+      "prospective_public_job",
+      "native_lock_and_complete",
+      "mad2",
+      "moe3",
+      "palw_tb1::",
+      "exec_v2",
+      "g14_model_panel_one",
+      "fow1",
+      "ticket",
+      "bmr1"
+    ],
+    "separateTests": [
+      "authenticated 22933 carriage",
+      "funded refund",
+      "MAD2 conflict",
+      "partial pledge",
+      "cut identity",
+      "BMR1"
+    ]
+  },
+  "logs": {
+    "palw-real-core-da923f485.log": "da615fea7c1bc7d87cf3de22ddccfd81ac9db4581b72e78e832225ad2e5f5544",
+    "palw-core-paths-da923f485.log": "2b1af2432e20a2aed43e8de10f5793208132cfaf696f49c392172769ac0bc3d6"
+  }
+}
