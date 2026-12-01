@@ -49,10 +49,10 @@ or signing key is included in that backup.
 ## Production readiness (2026-10-06)
 
 `model-readiness.js` is a no-build, injected-RPC provider shared with the deployed Hub.
-Explore models replaces Opening (locked) with **Panel ready** and adds **Readiness**
-between Versions and Status. Panel ready is `getPalwModel.readySeats`: current
+Explore models replaces Opening (locked) with **Registry seats** and adds **Readiness**
+between Versions and Status. Registry seats uses `getPalwModel.readySeats` and shows
 chain-confirmed readiness records, not an online-connection or distinct-operator count.
-Missing RPC evidence is a dash, never a fabricated zero.
+The tooltip reads the Panel size and pre-ready requirement separately from `getPalwClassPanelStatus`. For G14 these are one and zero respectively. A dash indicates unavailable registry data.
 
 Ready requires a successful `getPalwProducerFacts` response with `withBond: true`,
 `available: true`, `bondKnown: true` and an explicitly empty `notReadyReason`.

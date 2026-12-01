@@ -25,12 +25,13 @@ assert.equal(seatCount({...model,readySeats:-1}),null);
   await refresh([rec], async method => {
     if (method === 'getPalwModel') return {...model,readySeats:0};
     if (method === 'getPalwPanelSeats') return {available:true,seats:[]};
-    if (method === 'getPalwClassPanelStatus') return {available:true,found:true,status:{panelSize:1}};
+    if (method === 'getPalwClassPanelStatus') return {available:true,found:true,status:{panelSize:1,requiredReadySeats:0}};
     return {available:true,classes:[]};
   });
   assert.match(panelCell(rec),/>0<\/span>/);
   assert.match(panelCell(rec),/Registry profile threshold 7/);
   assert.match(panelCell(rec),/Seats per new Panel 1/);
+  assert.match(panelCell(rec),/Pre-ready seats required for this Panel profile 0/);
   const missing = {classId:'b'.repeat(128)};
   await refresh([missing], async () => { throw new Error('RPC down'); });
   assert.match(panelCell(missing),/>—<\/span>/);

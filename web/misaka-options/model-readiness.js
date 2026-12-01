@@ -33,9 +33,10 @@
     const fresh = entry && Date.now() - entry.at < 45000;
     const count = fresh ? entry.readySeats : null;
     const required = fresh ? entry.requiredReadySeats : null;
-    const details = ['Chain-confirmed readiness records'];
+    const details = ['Registry readiness records'];
     if (Number.isSafeInteger(required)) details.push(`Registry profile threshold ${required}`);
     if (fresh && Number.isSafeInteger(entry.panelSize)) details.push(`Seats per new Panel ${entry.panelSize}`);
+    if (fresh && Number.isSafeInteger(entry.panelRequiredReady)) details.push(`Pre-ready seats required for this Panel profile ${entry.panelRequiredReady}`);
     const explanation = details.join('. ') + '.';
     return `<span class="panel-ready-count" title="${escape(explanation)}">${count == null ? '—' : count}</span>`;
   }
@@ -59,11 +60,11 @@
           safe('getPalwModel', {classId}),
           safe('getPalwClassPanelStatus', {classId}),
         ]);
-        const panelSize = panel?.available && panel.found ? panel.status?.panelSize : null;
+        const panelStatus = panel?.available && panel.found ? panel.status : null;
         const owners = records.filter(r => (r.classId || r.lineId) === classId).map(r => r.row?.owner).filter(o => o?.transactionId).map(o => `${o.transactionId}:${o.index}`);
         const bonds = [...new Set([...owners,...fleet])].slice(0,16);
         const probes = [];
-        const entry = {at:Date.now(),readySeats:seatCount(model),requiredReadySeats:model?.requiredReadySeats,panelSize,state:classify(model,[],econ.get(classId),false)};
+        const entry = {at:Date.now(),readySeats:seatCount(model),requiredReadySeats:model?.requiredReadySeats,panelSize:panelStatus?.panelSize,panelRequiredReady:panelStatus?.requiredReadySeats,state:classify(model,[],econ.get(classId),false)};
         cache.set(classId,entry);
         notify(); // Panel count and registration/Final history never wait for all bond probes.
         // Always ask the consensus verdict. The built-in floor is explicitly not gated
@@ -86,7 +87,7 @@
     })().finally(() => { pending = null; });
     return pending;
   }
-  const phoneCell = rec => `<div class="production-phone">${cell(rec,true)} <small>· Panel ${panelCell(rec)}</small></div>`;
+  const phoneCell = rec => `<div class="production-phone">${cell(rec,true)} <small>· Registry seats ${panelCell(rec)}</small></div>`;
   const api = {cell,panelCell,phoneCell,refresh,classify,seatCount};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MISAKA_READINESS = api;
