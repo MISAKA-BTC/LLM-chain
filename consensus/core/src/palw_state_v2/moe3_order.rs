@@ -71,19 +71,24 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &wallet_position(model, payer))).unwrap_or(0)
     }
 
+    /// Fee entitlement is bound to the admitted class and its immutable origin.
+    pub fn moe3_creator(&self, model: Hash64) -> Option<Creator> {
+        let class = self.class(&model)?;
+        let genesis: Option<Hash64> = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'z', &model.as_bytes()));
+        match (genesis, class.registrant_bond) {
+            (Some(root), None) if root == class.artifact_root => Some(Creator::Genesis),
+            (None, Some(_)) if self.effective_common_admission(model).is_some() => Some(Creator::Registered),
+            _ => None,
+        }
+    }
+
     fn order_quote(&self, accepted: AcceptedOrder, daa: u64) -> Option<(Trade, u128, Vec<u8>)> {
         let AcceptedOrder { order, payer, .. } = accepted;
         if !matches!(crate::palw_model_market_v1::palw_model_sell_window_v1(daa, order.deadline),
             crate::palw_model_market_v1::PalwModelSellWindowV1::Live)
             || !self.common_model_mining_authorized(order.model, daa) { return None; }
         let market = self.moe3_market(order.model)?;
-        let class = self.class(&order.model)?;
-        let genesis: Option<Hash64> = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'z', &order.model.as_bytes()));
-        let creator = match (genesis, class.registrant_bond) {
-            (Some(root), None) if root == class.artifact_root => Creator::Genesis,
-            (None, Some(_)) if self.effective_common_admission(order.model).is_some() => Creator::Registered,
-            _ => return None,
-        };
+        let creator = self.moe3_creator(order.model)?;
         let (held, out_key) = if let Some(bond) = order.bond {
             if self.bond(&bond)?.payout_payload != payer { return None; }
             (self.moe3_position_atoms(order.model, bond), position(order.model, bond))

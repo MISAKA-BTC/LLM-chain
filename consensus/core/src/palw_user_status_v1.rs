@@ -688,6 +688,11 @@ pub fn palw_status_view_with_cut_v1(
                 "selectedBlock": state.last_point().map(|p| p.block),
                 "model": model,
                 "authorized": state.model_authorized_at_cut(model, now, cut),
+                "tradingAuthorized": market.is_some() && state.common_model_mining_authorized(model, now),
+                "creator": state.moe3_creator(model).map(|creator| match creator {
+                    crate::palw_model_market_v1::moe3::trade::Creator::Genesis => "genesis",
+                    crate::palw_model_market_v1::moe3::trade::Creator::Registered => "registered",
+                }),
                 "stopped": state.common_model_stopped(model),
                 "market": market.map(|m| json!({
                     "virtualCash": m.virtual_cash.to_string(),
@@ -709,6 +714,7 @@ pub fn palw_status_view_with_cut_v1(
             "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Bond",
             "selectedBlock": state.last_point().map(|p| p.block), "model": model,
             "bond": crate::palw_user_views_v1::palw_bond_key_text_v1(&bond),
+            "payoutPayload": state.bond(&bond).map(|b| b.payout_payload),
             "marketExists": state.moe3_market(model).is_some(), "atoms": state.moe3_position_atoms(model, bond).to_string(),
         })),
         PalwStatusViewV1::Moe3Award(claim) => Some(json!({

@@ -2051,7 +2051,7 @@ impl ValidatorKey {
         if change > 0 {
             outputs.push(TransactionOutput::new(change, self_spk));
         }
-        self.sign_native_multi(fundings, outputs, storage_mass_parameter)
+        self.sign_funded_multi(fundings, outputs, SUBNETWORK_ID_NATIVE, vec![], storage_mass_parameter)
     }
 
     /// Build a fee-funded, signed NATIVE CONSOLIDATE: spend `fundings` (all at this
@@ -2073,22 +2073,56 @@ impl ValidatorKey {
         }
         let self_spk = fundings[0].1.script_public_key.clone();
         let outputs = vec![TransactionOutput::new(total - fee, self_spk)];
-        self.sign_native_multi(fundings, outputs, storage_mass_parameter)
+        self.sign_funded_multi(fundings, outputs, SUBNETWORK_ID_NATIVE, vec![], storage_mass_parameter)
+    }
+
+    /// Sign an RFC-0016 order under the normal input signature domain.
+    /// The buy deposit is the order-bound output at index zero, followed by change.
+    pub fn build_moe3_order_tx(
+        &self,
+        order: kaspa_consensus_core::palw_state_v2::moe3_order::Order,
+        fundings: &[(TransactionOutpoint, UtxoEntry)],
+        fee: u64,
+        storage_mass_parameter: u64,
+    ) -> Result<Transaction, String> {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::Side;
+        let first = fundings.first().ok_or("MOE3 order needs a funding input")?;
+        let payer = kaspa_consensus_core::Hash64::from_bytes(self.reward_spk_payload());
+        let mut outputs = Vec::new();
+        let cash = match order.side {
+            Side::Buy { gross, sink_index: 0, .. } if gross > 0 => {
+                outputs.push(TransactionOutput::new(gross, order.sink(payer)));
+                gross
+            }
+            Side::Sell { atoms, .. } if atoms > 0 => 0,
+            _ => return Err("MOE3 order needs a positive amount and buy sink index zero".into()),
+        };
+        let change = sum_funding(fundings)?.checked_sub(cash).and_then(|n| n.checked_sub(fee)).ok_or("insufficient MOE3 funding")?;
+        if change > 0 {
+            outputs.push(TransactionOutput::new(change, first.1.script_public_key.clone()));
+        }
+        if outputs.is_empty() {
+            return Err("MOE3 sell fee exhausts its funding".into());
+        }
+        self.sign_funded_multi(fundings, outputs, kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            order.payload(), storage_mass_parameter)
     }
 
     /// Shared tail for native, self-funded multi-input txs: assemble the inputs,
     /// commit the KIP-9 value-based storage mass, then sign EACH input under
     /// [`MLDSA87_TX_CONTEXT`] (all inputs spend the same self funding script).
-    fn sign_native_multi(
+    fn sign_funded_multi(
         &self,
         fundings: &[(TransactionOutpoint, UtxoEntry)],
         outputs: Vec<TransactionOutput>,
+        subnetwork: SubnetworkId,
+        payload: Vec<u8>,
         storage_mass_parameter: u64,
     ) -> Result<Transaction, String> {
         let inputs: Vec<TransactionInput> =
             fundings.iter().map(|(op, _)| TransactionInput::new(*op, vec![], MAX_TX_IN_SEQUENCE_NUM, 1)).collect();
         let entries: Vec<UtxoEntry> = fundings.iter().map(|(_, e)| e.clone()).collect();
-        let tx = Transaction::new(TX_VERSION, inputs, outputs, 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+        let tx = Transaction::new(TX_VERSION, inputs, outputs, 0, subnetwork, 0, payload);
         let storage_mass = MassCalculator::new(0, 0, 0, storage_mass_parameter)
             .calc_contextual_masses(&PopulatedTransaction::new(&tx, entries.clone()))
             .ok_or_else(|| "contextual mass not computable for the native tx".to_string())?
@@ -2219,7 +2253,7 @@ impl ValidatorKey {
             return Err(format!("the lock's {} sompi does not cover the fee {fee}", lock.1.amount));
         }
         let outputs = vec![TransactionOutput::new(lock.1.amount - fee, own)];
-        self.sign_native_multi(std::slice::from_ref(&lock), outputs, storage_mass_parameter)
+        self.sign_funded_multi(std::slice::from_ref(&lock), outputs, SUBNETWORK_ID_NATIVE, vec![], storage_mass_parameter)
     }
 
     /// Mass-based fee (sompi) for an `n_inputs`-funded deposit-lock tx — the
@@ -4632,6 +4666,30 @@ mod rfc9_sighash_audit {
     fn funding(k: &ValidatorKey) -> (TransactionOutpoint, UtxoEntry) {
         let spk = pay_to_address_script(&k.funding_address(Prefix::Testnet));
         (TransactionOutpoint::new(Hash64::from_bytes([0xA1; 64]), 3), UtxoEntry::new(5_000_000, spk, 10, false))
+    }
+
+    #[test]
+    fn moe3_buy_and_sell_sign_the_real_lifecycle_order_and_native_cash() {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::{Order, Side};
+        let key = key();
+        let (outpoint, entry) = funding(&key);
+        let genesis = Hash64::from_bytes([0x12; 64]);
+        let model = Hash64::from_bytes([0x44; 64]);
+        let payer = Hash64::from_bytes(key.reward_spk_payload());
+        let fee = 400_000;
+        for side in [Side::Buy { gross: 2_000_000, min_atoms: 11, sink_index: 0 }, Side::Sell { atoms: 11, min_net: 9 }] {
+            let order = Order { genesis, model, bond: None, deadline: 12, side };
+            let tx = key.build_moe3_order_tx(order, &[(outpoint, entry.clone())], fee, 1_000_000_000_000).unwrap();
+            assert_eq!(tx.payload, order.payload());
+            assert_eq!(entry.amount - tx.outputs.iter().map(|o| o.value).sum::<u64>(), fee);
+            match side {
+                Side::Buy { gross, .. } => assert_eq!(tx.outputs[0], TransactionOutput::new(gross, order.sink(payer))),
+                Side::Sell { .. } => assert_eq!(tx.outputs.len(), 1),
+            }
+            let signed = MutableTransaction::with_entries(tx, vec![entry.clone()]);
+            assert!(Order::accepted(&signed.as_verifiable(), genesis).is_some());
+            assert!(Order::accepted(&signed.as_verifiable(), model).is_none());
+        }
     }
 
     /// The two pushes the builder wrote: `<sig ‖ hashtype>` then `<pubkey>` (both above 75 bytes, so OP_PUSHDATA2).

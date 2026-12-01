@@ -55,6 +55,7 @@ mod palw_line;
 /// RFC-0008 PAV3 (2026-10-15 round 3): `palw material-session draft|sign|seal` — a prospective native session enrollment.
 mod palw_material_session;
 mod palw_model;
+mod palw_position;
 mod palw_model_ops;
 mod palw_panel;
 mod palw_panel_da;
@@ -2217,6 +2218,45 @@ enum PalwCmd {
         #[arg(long)]
         wait: bool,
     },
+    /// Buy MOE3 POSITION atoms from a model's permanent pool with a signed native order.
+    PositionBuy {
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        model: String,
+        /// Gross native amount including the trading fees, in sompi.
+        #[arg(long)]
+        gross_sompi: u64,
+        /// Minimum accepted quantity, in 10^-8 POSITION atoms.
+        #[arg(long)]
+        min_atoms: u128,
+        /// Last acceptable DAA score.
+        #[arg(long)]
+        deadline: u64,
+        /// Use the bond balance controlled by this payout key.
+        #[arg(long)]
+        bond: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Sell MOE3 POSITION atoms and queue the native proceeds for the authenticated payer.
+    PositionSell {
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        atoms: u128,
+        /// Minimum net proceeds, in sompi.
+        #[arg(long)]
+        min_net_sompi: u64,
+        #[arg(long)]
+        deadline: u64,
+        #[arg(long)]
+        bond: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
     /// **ADR-0087: buy positions of a line from its curve.** The carrier pays `--msk` into the
     /// line's sink; the fold credits the net leg to the curve (5 % burned, and 1 % to the line's
     /// owner — 5 % past ADR-0114's fence; the preview prints the schedule the node serves) and
@@ -4060,6 +4100,14 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(feature = "evm-send")]
         Command::Palw(PalwCmd::ModelEvmSeed { key, line, msk, gas_limit, max_fee, nonce, yes, wait }) => {
             Box::pin(async move { evm_send::model_evm_seed(&ctx, &key.source(), &line, &msk, gas_limit, max_fee, nonce, yes, wait) })
+        }
+        Command::Palw(PalwCmd::PositionBuy { key, model, gross_sompi, min_atoms, deadline, bond, yes }) => {
+            let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Buy { gross: gross_sompi, min_atoms, sink_index: 0 };
+            Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
+        }
+        Command::Palw(PalwCmd::PositionSell { key, model, atoms, min_net_sompi, deadline, bond, yes }) => {
+            let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Sell { atoms, min_net: min_net_sompi };
+            Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
         }
         Command::Palw(PalwCmd::ModelBuy { key, line, msk, min_positions, slippage, yes }) => Box::pin(async move {
             {
