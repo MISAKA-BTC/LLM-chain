@@ -788,7 +788,7 @@
       <section class="top">
         <div>
           <h1 data-i18n="title">Join the MISAKA testnet with buttons</h1>
-          <div class="muted" data-i18n="subtitle">Prepare the VPS, start the node, watch sync, and continue into validator setup from the browser. Bond submission still asks for confirmation.</div>
+          <div class="muted" data-i18n="subtitle">Prepare the VPS, start the node, check synchronization and inspect existing bonds.</div>
         </div>
         <div class="actions">
           <button id="btn-quick-refresh" onclick="refreshLiveState(true)" data-i18n="quickRefresh">Refresh status</button>
@@ -1312,7 +1312,7 @@
       },
       en: {
         title: 'Join the MISAKA testnet with buttons',
-        subtitle: 'Prepare the VPS, start the node, watch sync, and continue into validator setup from the browser. Bond submission still asks for confirmation.',
+        subtitle: 'Prepare the VPS, start the node, check synchronization and inspect existing bonds.',
         languageChoiceTitle: 'Choose language',
         languageChoiceBody: 'You can change this later from the sidebar.',
         publicIpTitle: 'VPS public IP',
@@ -1997,15 +1997,6 @@
       }
       hint.classList.add('ok');
       hint.textContent = fmt('bondHintReady', { balance: gate.fundingBalanceMsk || '-', amount: amountText });
-    }
-
-    function canCreateBondNow() {
-      const amountSompi = currentBondAmountSompi();
-      if (!gate.validatorKey || gate.validatorBond || amountSompi === null || amountSompi <= 0) return false;
-      if (gate.fundingBalanceSompi !== null && gate.fundingBalanceSompi !== undefined) {
-        return gate.fundingBalanceSompi >= amountSompi;
-      }
-      return false;
     }
 
     function setMinerThreadOptions(options, recommended) {

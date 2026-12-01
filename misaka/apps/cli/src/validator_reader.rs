@@ -210,10 +210,10 @@ async fn status(ctx: &Ctx, args: StatusArgs, named_network: Option<&str>) -> Cli
         ),
         (None, _) => (
             paint::dim("○ NOT A VALIDATOR — no stake bond named here (--stake-bond, or ~/.misaka/validator.toml)"),
-            Some("misaka validator setup".into()),
+            Some("misaka validator bonds --all".into()),
         ),
         (Some(bond), Some(Ok(b))) if !b.available => {
-            (paint::red(&format!("✗ BOND NOT FOUND — {bond} is not in the stake registry")), Some("misaka validator setup".into()))
+            (paint::red(&format!("✗ BOND NOT FOUND — {bond} is not in the stake registry")), Some("misaka validator bonds --all".into()))
         }
         (Some(_), Some(Ok(b))) if b.effective_status == "active" => {
             let dns = match &dns_read {
@@ -236,7 +236,7 @@ async fn status(ctx: &Ctx, args: StatusArgs, named_network: Option<&str>) -> Cli
                     paint::yellow(&format!(
                         "◐ BONDED, NOT ATTESTING — the bond is active ({amount}) and nothing on this host signs for it"
                     )),
-                    Some(crate::operator::wizard::validator_command(network, &file)),
+                    Some("misaka validator unbond --help".into()),
                 ),
             }
         }

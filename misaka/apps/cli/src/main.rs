@@ -398,9 +398,6 @@ struct SetupCliArgs {
     /// setup writes a profile; this flag remains for compatibility and clearer operator intent).
     #[arg(long)]
     verify_artifact: bool,
-    /// The validator's stake in BILI (validator setup; default: the network's minimum bond).
-    #[arg(long, value_name = "BILI")]
-    amount: Option<String>,
     /// Answer yes to every question: make the key, register the bond, declare, write the file.
     #[arg(long)]
     yes: bool,
@@ -411,7 +408,6 @@ struct SetupCliArgs {
 
 impl SetupCliArgs {
     fn into_setup(self, network: Option<String>, rpc: Option<String>) -> Result<operator::wizard::SetupArgs, CliError> {
-        let amount = self.amount.as_deref().map(parse_msk_to_sompi).transpose()?;
         Ok(operator::wizard::SetupArgs {
             network,
             rpc,
@@ -424,7 +420,6 @@ impl SetupCliArgs {
             artifacts: self.artifacts,
             fee_outpoint: self.fee_outpoint,
             verify_artifact: self.verify_artifact,
-            amount,
             yes: self.yes,
             no_wait: self.no_wait,
         })
