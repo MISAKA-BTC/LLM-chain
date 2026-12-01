@@ -1,0 +1,102 @@
+//! Audit an exported selected PALW carriage against its authenticated header root.
+//! Arguments: STATE_PARAMS.borsh CARRIAGE.borsh EXPECTED_PALW_ROOT.
+use std::{
+    collections::BTreeSet,
+    env,
+    fs::File,
+    io::{self, BufReader},
+};
+
+use kaspa_consensus_core::{
+    Hash64,
+    palw_model_market_v1::moe3::POSITION_ATOMS_PER_WHOLE,
+    palw_state_v2::{PalwStateCarriageV2, PalwStateParamsV2},
+    palw_user_views_v1::{palw_bond_key_text_v1, palw_claim_phase_text_v1},
+};
+use serde_json::json;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let [params_file, carriage_file, expected_root] = args.as_slice() else {
+        return Err("usage: palw-market-migration-audit STATE_PARAMS.borsh CARRIAGE.borsh EXPECTED_PALW_ROOT".into());
+    };
+    let root: Hash64 = expected_root.parse()?;
+    let params: PalwStateParamsV2 = borsh::from_reader(BufReader::new(File::open(params_file)?))?;
+    let carriage: PalwStateCarriageV2 = borsh::from_reader(BufReader::new(File::open(carriage_file)?))?;
+    let lines: BTreeSet<_> = carriage
+        .classes
+        .keys()
+        .chain(carriage.model_markets.keys())
+        .chain(carriage.model_positions.keys().map(|(line, _)| line))
+        .chain(carriage.model_lines.keys())
+        .copied()
+        .collect();
+    let holders: Vec<_> = carriage
+        .model_positions
+        .iter()
+        .map(|(&(line, owner), &units)| {
+            json!({ "line": line, "legacyOwner": owner, "whole": units.to_string(),
+            "atoms": (u128::from(units) * POSITION_ATOMS_PER_WHOLE).to_string(),
+            "holdingSinceDaa": carriage.model_position_since.get(&(line, owner)) })
+        })
+        .collect();
+    let state = carriage.into_state(&params, Some(root)).map_err(|error| format!("invalid carriage or selected root: {error}"))?;
+    let point = state.last_point().ok_or("carriage has no selected block")?;
+    let mut models = Vec::new();
+    for line in lines {
+        let materialized = state.model_market(&line);
+        let amounts = match materialized {
+            Some(m) if m.is_open() => Some(
+                state
+                    .moe3_amounts_from_whole_market(&line)
+                    .map_err(|why| format!("{line}: invalid legacy holder or reserve accounting: {why:?}"))?
+                    .ok_or("opened market disappeared")?,
+            ),
+            _ => None,
+        };
+        if amounts.is_none() && state.model_position_rows_of_line(&line) != 0 {
+            return Err(format!("{line}: legacy holdings without an open market").into());
+        }
+        let class = state.class(&line);
+        let pause = state.model_burn_receipt(line);
+        models.push(json!({
+            "line": line, "artifact": class.map(|c| c.artifact_root),
+            "registrantBond": class.and_then(|c| c.registrant_bond).as_ref().map(palw_bond_key_text_v1),
+            "materializedWholeMarket": materialized,
+            "moe3AlreadyExists": state.moe3_market(line).is_some(),
+            "controlStopped": state.common_model_stopped(line),
+            "pause": pause.map(|r| json!({"operation": r.operation, "paused": r.paused(), "generation": r.generation()})),
+            "convertedAmounts": amounts.map(|a| json!({
+                "virtualSompi": a.virtual_cash.to_string(), "realSompi": a.real_cash.to_string(),
+                "lockedSeedSompi": a.seed_floor.to_string(), "inventoryAtoms": a.inventory.to_string(),
+                "holderAtoms": a.holders.to_string(), "retiredAtoms": a.retired.to_string(), "issuedAtoms": a.issued.to_string(),
+            })),
+        }));
+    }
+    let claims: Vec<_> = state
+        .claims_iter()
+        .map(|(id, c)| {
+            let (phase, phase_daa, reason) = palw_claim_phase_text_v1(&c.phase);
+            json!({"claim": id, "class": c.class_id, "acceptedBlock": c.accepted_block,
+            "acceptedDaa": c.accepted_daa, "phase": phase, "phaseDaa": phase_daa, "reason": reason,
+            "bond": palw_bond_key_text_v1(&c.bond), "originalReserved": c.reserved.to_string(),
+            "originalEscrowedReward": c.escrowed_reward.to_string()})
+        })
+        .collect();
+    let payouts: Vec<_> = state
+        .pending_payouts_iter()
+        .map(|(id, p)| {
+            json!({
+                "key": id, "payee": p.payload, "sompi": p.amount.to_string(),
+            })
+        })
+        .collect();
+    serde_json::to_writer(
+        io::stdout().lock(),
+        &json!({
+            "version": 1, "selectedBlock": point.block, "daa": point.daa_score, "palwRoot": root,
+            "models": models, "legacyHoldings": holders, "retainedClaims": claims, "queuedNativePayouts": payouts,
+        }),
+    )?;
+    Ok(())
+}
