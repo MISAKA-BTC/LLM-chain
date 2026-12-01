@@ -585,7 +585,7 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
     // Normal Args validation sees no public drill flag in this construction
     // path. Reuse its actual key checks against the Config's salt anyway.
     crate::palw_drill::palw_drill_keys_are_drill_only_v1(args, &PalwDrillKeyringV1::new(*salt)).map_err(|error| error.to_string())?;
-    for outpoint in [&args.palw_producer_bond, &args.palw_fee_outpoint, &args.stake_bond].into_iter().flatten() {
+    for outpoint in [&args.palw_producer_bond, &args.palw_fee_outpoint].into_iter().flatten() {
         let outpoint = crate::palw_producer::parse_outpoint(outpoint).map_err(|error| error.to_string())?;
         if palw_t12_public_genesis_txid_v1(&outpoint.transaction_id) {
             return Err("a private probe must never name a public genesis monetary outpoint".into());

@@ -1,6 +1,6 @@
 [package]
 name = "kaspa-pq-validator"
-description = "Kaspa-PQ validator sidecar (ADR-0011): connects to a local node over 127.0.0.1 wRPC and attests when its stake bond is active"
+description = "Legacy DNS stake-bond inspection, funding and unbond tools"
 publish = false
 rust-version.workspace = true
 version.workspace = true

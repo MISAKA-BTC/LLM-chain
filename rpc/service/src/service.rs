@@ -96,15 +96,6 @@ use workflow_rpc::server::WebSocketCounters as WrpcServerCounters;
 /// from this instance to registered services and backwards should occur
 /// by adding respectively to the registered service a Collector and a
 /// Subscriber.
-/// kaspa-pq Phase 11 (ADR-0010): bridges the in-process validator service (defined in
-/// the `kaspad` crate) to the RPC layer without a circular dependency — `kaspad`
-/// implements this trait for its `ValidatorService`, and `RpcCoreService` holds an
-/// optional `dyn` to serve `getValidatorStatus`.
-#[async_trait]
-pub trait ValidatorStatusProvider: Send + Sync {
-    async fn rpc_validator_status(&self) -> GetValidatorStatusResponse;
-}
-
 /// **What this node's build knows about a PALW class** — its model and the context its canonical
 /// job runs at. `getPalwClassContexts` asks it for a class whose declaration this node did not index
 /// (a genesis class carries none), and for the model id of one it did. Defined here, beside the
@@ -562,8 +553,6 @@ pub struct RpcCoreService {
     fee_estimate_cache: ExpiringCache<RpcFeeEstimate>,
     fee_estimate_verbose_cache: ExpiringCache<kaspa_mining::errors::MiningManagerResult<GetFeeEstimateExperimentalResponse>>,
     mining_rule_engine: Arc<MiningRuleEngine>,
-    /// kaspa-pq Phase 11: optional bridge to the in-process validator service.
-    validator_status_provider: Option<Arc<dyn ValidatorStatusProvider>>,
     /// `getPalwClassContexts`: the build's class ledger, where the node has one.
     palw_class_ledger_provider: Option<Arc<dyn PalwClassLedgerProvider>>,
     /// **A testnet-12 drill's drill-only pay addresses** (ADR-0152 §8.2; P2-12 review finding 6):
@@ -822,7 +811,6 @@ impl RpcCoreService {
         grpc_tower_counters: Arc<TowerConnectionCounters>,
         system_info: SystemInfo,
         mining_rule_engine: Arc<MiningRuleEngine>,
-        validator_status_provider: Option<Arc<dyn ValidatorStatusProvider>>,
     ) -> Self {
         // This notifier UTXOs subscription granularity to index-processor or consensus notifier
         let policies = match index_notifier {
@@ -908,7 +896,6 @@ impl RpcCoreService {
             fee_estimate_cache: ExpiringCache::new(Duration::from_millis(500), Duration::from_millis(1000)),
             fee_estimate_verbose_cache: ExpiringCache::new(Duration::from_millis(500), Duration::from_millis(1000)),
             mining_rule_engine,
-            validator_status_provider,
             palw_class_ledger_provider: None,
             palw_drill_pay_payloads,
         }
@@ -5123,12 +5110,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 ..Default::default()
             });
         }
-        // kaspa-pq Phase 11 (ADR-0010): delegate to the in-process validator service when
-        // present (`--enable-validator`); `enabled: false` otherwise.
-        Ok(match &self.validator_status_provider {
-            Some(provider) => provider.rpc_validator_status().await,
-            None => GetValidatorStatusResponse::default(),
-        })
+        Ok(GetValidatorStatusResponse::default())
     }
 
     async fn get_validator_attestation_target_call(

@@ -409,17 +409,6 @@ struct SetupCliArgs {
     no_wait: bool,
 }
 
-/// `misaka validator setup` — parsed from the passthrough's own arguments, so the sidecar's
-/// subcommands keep working as they are.
-#[derive(clap::Parser, Debug)]
-#[command(
-    about = "Set this host up as a DNS-finality validator: key, node, funds, stake bond, then ~/.misaka/validator.toml. Running it again resumes."
-)]
-struct ValidatorSetupCli {
-    #[command(flatten)]
-    setup: SetupCliArgs,
-}
-
 impl SetupCliArgs {
     fn into_setup(self, network: Option<String>, rpc: Option<String>) -> Result<operator::wizard::SetupArgs, CliError> {
         let amount = self.amount.as_deref().map(parse_msk_to_sompi).transpose()?;
@@ -4300,39 +4289,20 @@ async fn run_cli() -> std::process::ExitCode {
                 {
                     // Help lists what is served here and what the sidecar serves — clap's own stub named
                     // only itself and pointed back at itself (ADR-0122 §8.2).
-                    println!("The DNS-finality validator.\n");
-                    println!("Served by misaka:");
-                    println!("  setup     key → node → funds → stake bond → ~/.misaka/validator.toml, then the command that runs it");
-                    println!("  status    what this validator is doing (and why not), from ~/.misaka/validator.toml or --stake-bond");
-                    println!("  bonds     the stake-bond registry (--owner, --status, --all)\n");
-                    println!("Forwarded to kaspa-pq-validator (beside misaka, or MISAKA_VALIDATOR_BIN):");
-                    println!("  keygen · bond · unbond · run · balance     misaka validator <subcommand> --help for each\n");
-                    println!("Start here: misaka validator setup   (misaka --network testnet-10 validator setup for another network)");
+                    println!("Historical DNS validator bonds");
+                    println!("  status · bonds · keygen · unbond · balance");
                     Ok(())
                 }
             })
         }
-        Command::Validator(p) if p.args.first().is_some_and(|a| a == "setup") => Box::pin(async move {
-            {
-                // ADR-0122 §8.2: the guided setup, in front of the sidecar's own subcommands.
-                match ValidatorSetupCli::try_parse_from(
-                    std::iter::once("misaka validator setup".to_string()).chain(p.args[1..].iter().cloned()),
-                ) {
-                    Ok(cli) => match cli.setup.into_setup(named_network.clone(), ctx.rpc.clone()) {
-                        Ok(a) => operator::wizard::run(ctx, operator::wizard::Purpose::Validate, a).await,
-                        Err(e) => Err(e),
-                    },
-                    Err(e) => {
-                        let _ = e.print();
-                        Err(CliError::new(if e.use_stderr() { exit::CONFIG } else { exit::SUCCESS }, String::new()))
-                    }
-                }
-            }
-        }),
         Command::Validator(p) => Box::pin(async move {
             match validator_reader::maybe_handle(ctx, &p.args, named_network.as_deref()).await {
                 Some(result) => result,
-                None => forward::validator(ctx, &p.args),
+                None if p.args.first().is_some_and(|arg| matches!(arg.as_str(), "keygen" | "unbond" | "balance" | "spam")) => {
+                    forward::validator(ctx, &p.args)
+                }
+                None => Err(CliError::new(exit::CONFIG, "Unknown or retired DNS validator command")),
+
             }
         }),
         #[cfg(feature = "evm-send")]

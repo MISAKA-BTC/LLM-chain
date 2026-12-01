@@ -78,7 +78,6 @@ pub mod palw_verified_resync;
 #[cfg(feature = "private-integration-config")]
 pub mod private_integration;
 pub mod storage_capacity;
-pub mod validator_service;
 
 #[cfg(test)]
 mod workspace_default_members {

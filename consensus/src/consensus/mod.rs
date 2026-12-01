@@ -1632,7 +1632,7 @@ impl ConsensusApi for Consensus {
     ) -> std::io::Result<Option<[u8; 64]>> {
         use std::io::{Error, ErrorKind};
         let params = &self.config.params;
-        if !params.private_mad2_ballot_ledger() {
+        if !params.private_mad2_ballot_ledger() && params.palw_common_admission_v1_fence().is_none() && !params.private_common_admission() {
             return Err(ErrorKind::Unsupported.into());
         }
         let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
@@ -1642,13 +1642,13 @@ impl ConsensusApi for Consensus {
             return Err(Error::new(ErrorKind::InvalidInput, "MAD2 opening outside assigned network"));
         }
         self.read_holder_state(parent, |state, _| {
-            let daa = state.last_point().map(|p| p.daa_score).unwrap_or(0);
+            let daa = state.last_point().ok_or_else(|| Error::other("missing selected point"))?.daa_score;
             if params.palw_common_admission_active_at(daa) {
-                let daa = state.last_point().ok_or_else(|| Error::other("missing selected point"))?.daa_score;
                 let Some(proposal) = state.common_admission_pending(anchor, daa) else { return Ok(None) };
                 let authority = state.mad2_admission_authority().ok_or_else(|| Error::other("missing admission authority"))?;
                 return Ok(Some(proposal.commitment(authority)));
             }
+            if !params.private_mad2_ballot_ledger() { return Err(ErrorKind::Unsupported.into()); }
             let Some(proposal) = state.mad2_open_proposal(anchor) else { return Ok(None) };
             let authority = state.mad2_admission_authority().ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing MAD2 authority"))?;
             Ok(Some(proposal.commitment(authority.block, authority.marker)))

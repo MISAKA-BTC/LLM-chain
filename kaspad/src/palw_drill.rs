@@ -765,7 +765,6 @@ pub fn palw_drill_validate_args_v1(args: &Args) -> ConfigResult<()> {
     for (flag, value) in [
         ("--palw-producer-bond", &args.palw_producer_bond),
         ("--palw-fee-outpoint", &args.palw_fee_outpoint),
-        ("--stake-bond", &args.stake_bond),
     ] {
         if let Some(outpoint) = value.as_deref().and_then(|s| crate::palw_producer::parse_outpoint(s).ok())
             && palw_t12_public_genesis_txid_v1(&outpoint.transaction_id)
@@ -795,16 +794,6 @@ pub(crate) fn palw_drill_keys_are_drill_only_v1(args: &Args, ring: &PalwDrillKey
             return Err(refused(format!(
                 "--palw-producer-key={path} is not a bond key of drill {salt_id} (bond keys 0..{PALW_DRILL_KEYRING_SPAN_V1}). A drill signs \
                  with drill-only keys, never a card key: take a seed from the keyring --palw-drill-write-keyring writes"
-            )));
-        }
-    }
-    if let Some(path) = args.validator_key.as_deref() {
-        let seed = kaspa_pq_validator_core::load_validator_seed(path).map_err(|e| refused(format!("--validator-key: {e}")))?;
-        let key = kaspa_pq_validator_core::ValidatorKey::from_seed(seed);
-        if ring.find_validator_pubkey(key.public_key()).is_none() {
-            return Err(refused(format!(
-                "--validator-key={path} is not a validator key of drill {salt_id} (validator keys 0..{PALW_DRILL_KEYRING_SPAN_V1}). A \
-                 drill's attestations are signed with drill-only keys: take a seed from the keyring's `validator` rows"
             )));
         }
     }
@@ -1708,7 +1697,6 @@ mod tests {
         let other = PalwDrillKeyringV1::new(PalwDrillSaltV1::from_bytes([0x35; 32]).unwrap());
         let drill_bond = seed_file(dir.path(), "drill-bond", &ring.key(PalwDrillKeyRoleV1::Bond, 3).seed);
         let drill_operator = seed_file(dir.path(), "drill-operator", &ring.key(PalwDrillKeyRoleV1::Operator, 3).seed);
-        let drill_validator = seed_file(dir.path(), "drill-validator", &ring.key(PalwDrillKeyRoleV1::Validator, 0).seed);
         let foreign_bond = seed_file(dir.path(), "foreign-bond", &other.key(PalwDrillKeyRoleV1::Bond, 3).seed);
         let heartbeat = ring.key(PalwDrillKeyRoleV1::Heartbeat, 0).address(Prefix::Testnet).to_string();
         let payout = ring.key(PalwDrillKeyRoleV1::Payout, 1).address(Prefix::Testnet).to_string();
@@ -1735,20 +1723,8 @@ mod tests {
             format!("--palw-producer-bond={}:{}", drill_seat.transaction_id, drill_seat.index),
             format!("--palw-producer-pay-address={payout}"),
             format!("--palw-heartbeat-miner-address={heartbeat}"),
-            format!("--validator-key={drill_validator}"),
-            format!("--stake-bond={}:{}", drill_seat.transaction_id, drill_seat.index),
         ]);
         assert!(palw_drill_validate_args_v1(&ok).is_ok(), "{:?}", palw_drill_validate_args_v1(&ok));
-
-        // Review finding 6: the validator key and the stake bond are drill-only too.
-        for (extra, needle) in [
-            (format!("--validator-key={drill_bond}"), "is not a validator key of drill"),
-            (format!("--validator-key={foreign_bond}"), "is not a validator key of drill"),
-            (format!("--stake-bond={}:{}", public_seat.transaction_id, public_seat.index), "names public testnet-12's genesis txid"),
-        ] {
-            let why = refusal(&node(std::slice::from_ref(&extra)));
-            assert!(why.contains(needle), "{extra}: {why}");
-        }
 
         // Review finding 2: the EVM fee recipient is one of the drill's EVM accounts.
         #[cfg(feature = "evm")]

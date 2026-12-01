@@ -2916,10 +2916,9 @@ fn artifact_roots(network: &str, path: &Path) -> Result<Vec<(String, String)>, S
 /// **`misaka init`** — what should this machine do? Then the setup for that purpose, or the
 /// commands that are that purpose.
 pub(crate) async fn init(ctx: &crate::node::Ctx, args: SetupArgs) -> CliResult {
-    let purposes: [(&str, &str); 5] = [
+    let purposes: [(&str, &str); 4] = [
         ("Mine", "produce blocks and earn rewards — a bond locks collateral"),
         ("Verify", "sit on panels and judge other miners' claims — not paid; it is how claims become final"),
-        ("Validate", "a DNS-finality validator — a stake bond, attesting every epoch"),
         ("Add a model", "register a class, certify it, open its market"),
         ("Hold positions", "buy or sell a model's positions"),
     ];
@@ -2938,8 +2937,7 @@ pub(crate) async fn init(ctx: &crate::node::Ctx, args: SetupArgs) -> CliResult {
         usize::MAX => Err(CliError::new(exit::NOT_READY, String::new())),
         0 => run(ctx, Purpose::Mine, args).await,
         1 => run(ctx, Purpose::Verify, args).await,
-        2 => run(ctx, Purpose::Validate, args).await,
-        3 => {
+        2 => {
             println!();
             println!("  misaka model add                 this build's catalog, and which models the chain holds");
             println!("  misaka model add <model>         register it and certify its lanes — drills and files a family only when");

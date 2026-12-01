@@ -47,7 +47,6 @@ pub(super) async fn verify_socket_evidence(
         Default::default(),
         kaspa_utils::sysinfo::SystemInfo::default(),
         rules,
-        None,
     ));
     let notified = notify.clone();
     let notify_task = tokio::spawn(async move { notified.start().await.unwrap() });
