@@ -21,6 +21,7 @@ impl NativeWireScanV1 for crate::evm::model_market::PalwEvmMarketActionKindV1 {
                 Ok(sum)
             }
             2 => Ok(NativeWireShapeV1::default()),
+            3 => crate::Hash64::scan_native_wire_v1(reader),
             _ => Err(crate::palw_native_resource_v1::wire::wire_bad("unknown Borsh enum variant")),
         }
     }
