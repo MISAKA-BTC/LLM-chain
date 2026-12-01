@@ -1,7 +1,7 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';
 import {runOnce,GENESIS,losslessJson,canonicalBond,rpcFailure} from '../jobs-publisher.mjs';
-const fixture=JSON.parse(await fs.readFile(new URL('../../../docs/evidence/palw/model-panel-one-2026-10-31/jobs-export-481352-input.json',import.meta.url),'utf8')).blocks[0];
-const expected=JSON.parse(await fs.readFile(new URL('../../../docs/evidence/palw/model-panel-one-2026-10-31/jobs-export-481352-expected.json',import.meta.url),'utf8'));
+const fixture=JSON.parse(await fs.readFile(new URL('./fixtures/jobs-export-481352-input.json',import.meta.url),'utf8')).blocks[0];
+const expected=JSON.parse(await fs.readFile(new URL('./fixtures/jobs-export-481352-expected.json',import.meta.url),'utf8'));
 const hash=n=>n.toString(16).padStart(128,'0'),SINK=hash(900),MID=hash(899);
 const heartbeat=(h,parent,blue=80000)=>({header:{hash:h,daaScore:19000,blueScore:blue,timestamp:1793470000000,powAlgoId:8},verboseData:{selectedParentHash:parent,isChainBlock:true}});
 const oldRow={block:hash(700),claim:hash(701),class_id:expected.class_id,executor_bond:hash(702)+':0',execution_root:hash(703),ts:1,daa:1};
@@ -60,7 +60,7 @@ test('RPC budget and run deadline preserve the previous feed',async t=>{
 });
 
 test('actual immutable exporter CLI output is normalized without inventing admission or decoding text',async t=>{
- const smoke=JSON.parse(await fs.readFile(new URL('../../../docs/evidence/palw/model-panel-one-2026-10-31/jobs-publisher-exporter-481352-cli-smoke.json',import.meta.url),'utf8'));
+ const smoke=JSON.parse(await fs.readFile(new URL('./fixtures/jobs-publisher-exporter-481352-cli-smoke.json',import.meta.url),'utf8'));
  const {o}=await setup(t);await runOnce(o,{rpc:source(),exporter:async(_exe,args)=>{await fs.writeFile(args[7],JSON.stringify(smoke.output))}});
  const row=JSON.parse(await fs.readFile(o.output,'utf8')).rows.find(r=>r.block===fixture.header.hash);
  assert.equal(row.claim,expected.claim);assert.equal(row.class_id,expected.class_id);assert.equal(row.executor_bond,canonicalBond(smoke.output.rows[0].executor_bond));assert.equal(row.executor_bond,smoke.output.rows[0].executor_bond.slice(1,-1).replace(', ',':'));

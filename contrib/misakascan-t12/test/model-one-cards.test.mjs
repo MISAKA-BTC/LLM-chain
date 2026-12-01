@@ -16,7 +16,8 @@ function context(){
 test('only the explicit whole-claim all-model single-seat arming record enables the new view', () => {
   const ctx=context();vm.runInContext(policyHelpers,ctx);
   assert.equal(ctx.llmModelOneArmed(arming(armedRow)),true);
-  for(const read of [null,{}, {__unsupported:true}, {available:false,found:true}, {available:true,found:false}, {available:true,found:true,viewJson:'{'}, arming({...armedRow,armed:false}), arming({...armedRow,allModels:false}), arming({...armedRow,seatCount:5}), arming({...armedRow,scope:'sampled'}), arming({...armedRow,family:'kernelRoutePanelOne'})]) assert.equal(ctx.llmModelOneArmed(read),false);
+  assert.equal(ctx.llmModelOneArmed(arming({...armedRow,armed:false})),false);
+  for(const read of [null,{}, {__unsupported:true}, {available:false,found:true}, {available:true,found:false}, {available:true,found:true,viewJson:'{'}, arming({...armedRow,allModels:false}), arming({...armedRow,seatCount:5}), arming({...armedRow,scope:'sampled'}), arming({...armedRow,family:'kernelRoutePanelOne'})]) assert.equal(ctx.llmModelOneArmed(read),null);
 });
 async function classCards(read, available=true){
   const elements={llmClasses:{innerHTML:''},llmSeatMatrix:{innerHTML:''}};
@@ -43,11 +44,18 @@ test('active G14 renders class facts with ready=0 and withBond=false without ass
   assert.match(el.llmSeatMatrix.innerHTML,/historical readiness · not an admission gate/);
   assert.match(el.llmSeatMatrix.innerHTML,/Readiness records.*do not gate new claims/);
 });
-test('inactive or unknown arming preserves the legacy readiness hold renderer', async () => {
-  for(const read of [arming({...armedRow,armed:false}),{__unsupported:true},{}]){
+test('inactive arming preserves the legacy readiness hold renderer', async () => {
+  for(const read of [arming({...armedRow,armed:false})]){
     const el=await classCards(read);assert.match(el.llmClasses.innerHTML,/OFF — Held · ready 0 \/ 7/);assert.doesNotMatch(el.llmClasses.innerHTML,/G14 · 1 seat/);assert.match(el.llmSeatMatrix.innerHTML,/chain ready \(need requiredReadySeats\)/);
   }
 });
 test('active policy does not fabricate class availability from an unavailable producer-facts read', async () => {
   const el=await classCards(arming(armedRow),false);assert.match(el.llmClasses.innerHTML,/class unavailable on this node/);assert.doesNotMatch(el.llmClasses.innerHTML,/>class available</);assert.match(el.llmClasses.innerHTML,/card off/);
+});
+
+test('unread policy cannot turn a historical Held row into an admission refusal', async () => {
+  const el = await classCards({__unsupported:true});
+  assert.match(el.llmClasses.innerHTML, /Panel policy unavailable/);
+  assert.doesNotMatch(el.llmClasses.innerHTML, /OFF — Held|G14 · 1 seat/);
+  assert.match(el.llmSeatMatrix.innerHTML, /Panel policy unknown/);
 });

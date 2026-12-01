@@ -576,11 +576,8 @@ function showErrFor(gen, msg, ctx){ if (gen === routeGen) showErr(msg, ctx); }
      getPalwSettlement      ADR-0127  whether what the chain accepted at a DAA score is settled,
                                       counted in Final PALW anchors rather than in blocks
 
-   **The readiness number is the point of the registry view.** Past ADR-0135's fence the chain
-   records who is ready: `readySeatsNow` is recomputed at the tip, and `requiredReadySeats` is
-   what the class needs (panel seat_count 5 + spare 2 = 7 for every live class). The LLM Jobs
-   page renders that same count. The hand-kept roster there is deployment only — a seat that
-   holds the file is not Ready until it files SeatReadinessProved.
+   Registry seat counts describe the lifecycle profile stored for that class. For a new
+   G14 claim the node reports the active Panel policy and its assignment separately.
 
    Everything rendered is a count, an identifier, a lifecycle state or a DAA score — the "shown"
    half of docs/reference/explorer/README.md. No prompt and no answer passes through this file.
@@ -677,9 +674,9 @@ function registryProtocolView(node, tipDaa) {
 }
 function claimRulesView() {
   return `<div class="note"><b>Current protocol specification</b><br>
-    Genesis / annual-fork designated models have allocation coefficient <b>1.0</b>; later registrations have <b>0.3</b> immediately, with no model review, probation, promotion, renewal or expiry. Only annual-fork designation changes a registered model to 1.0.
-    <br>Verification is per claim for every model. An enabled <b>G14 Panel=1</b> route can reach <b>Final with one selected panel seat</b>, subject to its receipts, disclosure, court and timing rules. Panel size is route-specific; seven ready seats and 3-of-5 receipts are not universal requirements.
-    <br><b>Final and SecurityCertified are separate.</b> Under Gate C, consensus and settlement credit require the selected verifiers' approvals and the public accusation window, under an explicit honest-stake assumption. Final or a matching local replay alone does not grant that credit. G14 permits public evidence and deterministic court action, including after Final within the applicable liability window.</div>`;
+    MAD2 admits compatible models by a quorum of distinct signers on its frozen roster. All admitted models have allocation coefficient <b>1.0</b> and one POSITION market each.
+    <br>G14 selects one eligible verifier other than the producer for full re-execution. Public evidence can be submitted directly to Court. Follow the original claim through Final, the FOW1 Ticket, award acceptance and settlement.
+    <br>Earlier claims retain the duties and deadlines of their acceptance profile. Independent Gate C certification applies to legacy contracts.</div>`;
 }
 function registrySettlementView(s) {
   const heading = `<h2 class="sec">Settlement <span style="font-size:13px;color:var(--mut)">PALW · node report</span></h2>`;
@@ -691,13 +688,13 @@ function registrySettlementView(s) {
     ["Credited anchor depth", `${num(s.depth)}${s.depthIsLowerBound ? " (lower bound)" : ""}`],
     ["Pending anchors", num(s.pendingAnchors)], ["Safe frontier DAA", num(s.safeFrontierDaa)],
     ["Final without certification", s.uncertifiedFinalAnchors == null ? "not reported" : num(s.uncertifiedFinalAnchors)],
-    ["Gate C premise", premise ? esc(premise) : "not reported by this node; certification is not inferred"],
+    ["Legacy Gate C premise", premise ? esc(premise) : "not reported by this node; certification is not inferred"],
   ];
   const native = s.nativeSettlement;
   const nativeHtml = s.dnsRetiredAt != null ? `<p>DNS validator role retired at DAA ${num(s.dnsRetiredAt)}.</p>` + (native
     ? `<div class="cards">${["latest", "safe", "finalized"].map(k => `<div class="card"><div class="k">${k}</div><div class="v sm">${native[k] ? linkBlock(native[k]) : "unavailable"}</div></div>`).join("")}</div>${native.stop ? `<div class="note">Native settlement: ${esc(native.stop)}</div>` : ""}${native.stop === "finalizedConflict" ? '<div class="note"><b>Safety alarm:</b> finalized-head conflict; safe/finalized labels are withheld by the node.</div>' : ""}`
     : '<div class="note">Native settlement snapshot unavailable.</div>') : "";
-  return heading + `<p style="color:var(--mut)">Depth follows this node's credited PALW anchors. Heartbeats and block counts do not establish settlement. Under Gate C only SecurityCertified claims count; Final alone is insufficient.</p>` + nativeHtml +
+  return heading + `<p style="color:var(--mut)">Depth follows this node's credited PALW anchors. Heartbeats and block counts do not establish settlement. For legacy Gate C contracts only SecurityCertified claims count; Final alone is insufficient.</p>` + nativeHtml +
     `<div class="kv">${rows.map(([k,v]) => `<div class="row"><div class="key">${k}</div><div class="val">${v}</div></div>`).join("")}</div>` +
     (typeof nativeReadinessView === "function" ? nativeReadinessView(s.nativeReadiness) : "");
 }
@@ -725,7 +722,7 @@ async function renderRegistry() {
         <span style="display:block;color:var(--mut);margin:2px 0 8px">${esc(d.name ? d.sub : "Registered execution class")}${m && Number(m.nCtx) > 0 ? ` · context ${num(m.nCtx)}` : ""}</span>
         <span style="display:block">${c.isBaseClass ? "Built-in idle fallback" : `${num(c.inflightClaims || c.inflightNow || 0)} claims in flight`}</span>
         <span style="display:block;color:var(--mut)">Node-reported state: ${stateBadge(c.state)}</span>
-        ${c.isBaseClass ? '<span style="display:block">Readiness not gated</span>' : `<span style="display:block">Ready seats ${c.readySeatsNow == null ? "unavailable" : num(c.readySeatsNow)} · node requirement ${c.requiredReadySeats == null ? "unavailable" : num(c.requiredReadySeats)}</span>`}
+        ${c.isBaseClass ? '<span style="display:block">Readiness not gated</span>' : `<span style="display:block">Registry readiness ${c.readySeatsNow == null ? "unavailable" : num(c.readySeatsNow)} · registry threshold ${c.requiredReadySeats == null ? "unavailable" : num(c.requiredReadySeats)}</span>`}
         ${size ? `<span style="display:block;color:var(--mut)">Artifact ${esc(size)}</span>` : ""}
         <span style="display:block;margin-top:6px;color:var(--mut)" class="mono">${esc(short(id, 8))}</span></a>`;
     }).join("");
@@ -1158,7 +1155,7 @@ async function renderModelClass(arg){
   const kv = [];
   if (okm) {
     kv.push(["Status", stateBadge(m.registryState || m.classStatus)], ["Model", esc(m.modelName || scanClaimClassName(classId))],
-      ["Context", num(m.nCtx)], ["Ready seats / required", `${num(m.readySeats)} / ${num(m.requiredReadySeats)}`],
+      ["Context", num(m.nCtx)], ["Legacy registry readiness / threshold", `${num(m.readySeats)} / ${num(m.requiredReadySeats)}`],
       ["Claims in flight", num(m.inflightClaims)], ["Share", (Number(m.sharePermille) / 10).toFixed(1) + " %"],
       ["Artifact root", `<span class="hash">${esc(short(m.artifactRoot, 14))}</span>`]);
   } else if (regRow) {
@@ -3496,13 +3493,7 @@ function fmtDur(sec){ sec=Math.max(0,Math.floor(sec)); const m=Math.floor(sec/60
    transactions (PanelBound / ReceiptLicensed / ProducerDefaulted / Court*). Decoders mirror
    consensus/core/src/palw_attempt_v2.rs and palw_state_v2.rs field-for-field. The page renders
    the record; approval itself follows the claim's route-required signed receipts. */
-// Two different numbers, never interchangeable.
-// PANEL_DRAW / PANEL_QUORUM: a claim already admitted draws 5 bonded seats and needs 3 Valid
-// receipts (ReceiptLicensed). Below 3 holders a licensed claim cannot form and the block defaults.
-// requiredReadySeats (registry): a class is minable only after that many seats have proved
-// possession on chain (SeatReadinessProved). The globals are seat_count 5 + spare 2 = 7 for
-// every live class. Prefetching / Held / Registered admit nothing — even if five operators
-// have the file. The roster below is deployment; readySeatsNow is the chain's count.
+// Geometry for the historical multi-seat renderer. G14 reads its own arming record.
 const PANEL_DRAW = 5;
 const PANEL_QUORUM = 3;
 // Optional launch-era host labels only. Class membership, readiness, eligibility and assignments
@@ -3824,15 +3815,17 @@ cargo build --release --bin qwen25-convert --bin palw-class
 // New-claim admission policy comes from the node's explicit arming view.
 // A height, a historical readiness row, or a missing read does not establish G14.
 function llmModelOneArmed(read){
-  if (!read || read.__unsupported || read.__error || read.available !== true || read.found !== true) return false;
+  if (!read || read.available !== true || read.found !== true) return null;
   let view;
-  try { view = typeof read.viewJson === "string" ? JSON.parse(read.viewJson) : null; } catch { return false; }
-  if (!view || !Array.isArray(view.routeFamilies)) return false;
-  return view.routeFamilies.some(r => r && r.family === "g14ModelPanelOne" && r.armed === true &&
-    r.allModels === true && r.seatCount === 1 && r.scope === "whole-claim");
+  try { view = JSON.parse(read.viewJson); } catch { return null; }
+  const route = Array.isArray(view?.routeFamilies) && view.routeFamilies.find(r => r?.family === "g14ModelPanelOne");
+  if (!route || typeof route.armed !== "boolean") return null;
+  if (!route.armed) return false;
+  return route.allModels === true && route.seatCount === 1 && route.scope === "whole-claim" ? true : null;
 }
 function llmModelOneClassDisplay(armed, c, facts){
-  if (!armed) return null;  // retain the historical renderer when policy is inactive or unread
+  if (armed === false) return null;
+  if (armed === null) return {available:false, status:'<span class="dim">Panel policy unavailable</span>'};
   const available = !!facts && facts.available === true;
   const route = c.tag === "floor" ? "" : '<span class="pill blue" title="One randomly selected verifier checks the whole new claim; court and certification rules remain">G14 · 1 seat · whole claim</span> ';
   const state = available ? (c.tag === "floor" ? "floor class available" : "class available") : "class unavailable on this node";
@@ -3925,20 +3918,14 @@ async function refreshLlmInner(){
   if (wEl) wEl.innerHTML = !(bSum || wSum) ? "" : `
     <div class="wbar-wrap">
       <div class="wbar-head">
-        <span class="wbar-title">Class ratios — issuance vs chain weight</span>
-        <span class="wbar-big">LLM classes: <b class="amt-in">${fmtP(llmB)}%</b> <span class="dim" style="font-size:12px;font-weight:400">of block issuance</span> · <b class="amt-in">${fmtP(llmW)}%</b> <span class="dim" style="font-size:12px;font-weight:400">of chain weight</span></span>
+        <span class="wbar-title">Producer epoch counters by class</span>
+        <span class="wbar-big">LLM classes: <b class="amt-in">${fmtP(llmB)}%</b> <span class="dim" style="font-size:12px;font-weight:400">of class block budgets</span> · <b class="amt-in">${fmtP(llmW)}%</b> <span class="dim" style="font-size:12px;font-weight:400">of reported PWU budget</span></span>
       </div>
-      <div class="wbar-row"><span class="wbar-lbl" title="the epoch's per-class block budgets from the on-chain share table — every block earns the SAME subsidy carve, so MSK issuance follows these block counts; as LLM production grows the retarget walks the floor's share down toward its liveness minimum (20‰ = 2% on testnet-12)">issuance (block budget)</span><div class="wbar">${bSum ? wRows.map(r=>wSeg(r,r.budget,bSum,"the epoch's block budget","blocks")).join("") : '<i class="none">no budgets visible</i>'}</div></div>
-      <div class="wbar-row"><span class="wbar-lbl" title="pwu per block × epoch block budget — what the claims WEIGH in consensus (chain security, reorg depth, slash exposure), not what they pay">chain weight (pwu)</span><div class="wbar">${wSum ? wRows.map(r=>wSeg(r,r.designed,wSum,"the epoch weight budget","pwu")).join("") : '<i class="none">no weight visible</i>'}</div></div>
+      <div class="wbar-row"><span class="wbar-lbl" title="Epoch budget reported by getPalwProducerFacts">class block budget</span><div class="wbar">${bSum ? wRows.map(r=>wSeg(r,r.budget,bSum,"the epoch's block budget","blocks")).join("") : '<i class="none">no budgets visible</i>'}</div></div>
+      <div class="wbar-row"><span class="wbar-lbl" title="Reported PWU per block multiplied by the class epoch budget">epoch PWU budget</span><div class="wbar">${wSum ? wRows.map(r=>wSeg(r,r.designed,wSum,"the epoch weight budget","pwu")).join("") : '<i class="none">no weight visible</i>'}</div></div>
       <div class="wbar-row"><span class="wbar-lbl" title="pwu × blocks actually produced in the running epoch — resets at the epoch boundary">weight produced now</span><div class="wbar">${rSum ? wRows.map(r=>wSeg(r,r.realized,rSum,"the weight produced so far","pwu")).join("") : '<i class="none">no blocks yet this epoch</i>'}</div></div>
-      <div class="wbar-legend">${wRows.map(r=>`<span><span class="swatch" style="background:${r.color}"></span>${esc(r.c.name)} <span class="dim">issuance</span> <b>${fmtP(bSum?r.budget/bSum*100:0)}%</b> · <span class="dim">weight</span> <b>${fmtP(wSum?r.designed/wSum*100:0)}%</b> <span class="dim">· ${num(r.pwu)} pwu/block${r.mult?` · ×${num(r.mult)} floor`:""}${r.c.tag==="floor"?" · liveness backbone":""}</span></span>`).join("")}</div>
-      <div class="wbar-note">Every block earns the <b>same subsidy carve</b> whatever its class — PALW pay is a carve of the fixed
-        emission, never an addition to it (an attempt-lane chain block's reward sits in <b>escrow until its claim is Final</b>;
-        a voided claim burns it). So <b>issuance follows block counts</b>: the on-chain share table budgets each class's blocks
-        per epoch, and as LLM production grows the per-class retarget walks the floor's share down toward its <b>liveness
-        minimum</b> (20‰ = 2% on testnet-12). <b>Consensus follows pwu</b>: a claim weighs its class's verified work units, so chain security is carried
-        almost entirely by the LLM classes even while the model-free floor — the liveness backbone — mines most blocks. An
-        LLM block budget pays the same per block as the floor's, to any producer whose class the registry admits.</div>
+      <div class="wbar-legend">${wRows.map(r=>`<span><span class="swatch" style="background:${r.color}"></span>${esc(r.c.name)} <span class="dim">block budget</span> <b>${fmtP(bSum?r.budget/bSum*100:0)}%</b> · <span class="dim">weight</span> <b>${fmtP(wSum?r.designed/wSum*100:0)}%</b> <span class="dim">· ${num(r.pwu)} pwu/block${r.mult?` · ×${num(r.mult)} floor`:""}${r.c.tag==="floor"?" · liveness backbone":""}</span></span>`).join("")}</div>
+      <div class="wbar-note">Produced and budget are epoch counters from producer facts. Read the model allocation and the selected claim's Ticket, award and settlement records to verify a block opportunity or payment.</div>
     </div>`;
 
   const fc = document.getElementById("llmClasses");
@@ -3947,14 +3934,7 @@ async function refreshLlmInner(){
     const prod = f ? `${num(f.epochProducedBlocks)} / ${num(f.epochBudgetBlocks)}` : "—";
     const pwu  = f ? num(f.pwu) : "—";
     const ok   = f && f.available;
-    // **Can a miner actually earn in this class right now?** Four gates, in the order they
-    // bite: the chain must hold the class (available); the registry must admit claims
-    // (Probation / ActiveLimited / Active — Prefetching and Held do not); `readySeatsNow`
-    // must meet `requiredReadySeats` (class-derived — 7 for light tiers, higher for held 2M;
-    // not the 5-seat panel draw); enough panel seats must
-    // still hold the artifact to form a 3-of-5 licence; and the per-class epoch must have
-    // opened a block budget (a class registered mid-epoch shows 0/0 until the next 1000-DAA
-    // retarget boundary). Operator "holds" is not Ready.
+    // Keep historical registry and receipt-licence diagnostics scoped to the old route.
     const nVer = (panelByClass.get(c.id) || []).filter(s => s.eligible === true).length;
     const row = llmReg.byId[String(c.id).toLowerCase()] || null;
     const ready = row && row.readySeatsNow != null ? Number(row.readySeatsNow) : null;
@@ -3984,7 +3964,7 @@ async function refreshLlmInner(){
       <div class="v sm">${esc(modelText)}</div>
       <div class="sub">${status}</div>
       <div class="sub">epoch: <b>${prod}</b> blocks · claims ${pwu} pwu/block</div>
-      <div class="sub">issuance <b>${fmtP(bSum?wRows[i].budget/bSum*100:0)}%</b> of epoch blocks · weight <b>${fmtP(wSum?wRows[i].designed/wSum*100:0)}%</b>${wRows[i].mult?` · ×${num(wRows[i].mult)} floor pwu`:""}</div>
+      <div class="sub">class budget <b>${fmtP(bSum?wRows[i].budget/bSum*100:0)}%</b> of epoch blocks · weight <b>${fmtP(wSum?wRows[i].designed/wSum*100:0)}%</b>${wRows[i].mult?` · ×${num(wRows[i].mult)} floor pwu`:""}</div>
       <div class="sub mono" title="${esc(c.id)}">class ${esc(short(c.id,8))} · <a href="#/models/${esc(c.id)}">panel &amp; claims →</a></div></div>`;
   }).join("");
   const sm = document.getElementById("llmSeatMatrix");
@@ -4013,12 +3993,13 @@ async function refreshLlmInner(){
       const rows = panelByClass.get(c.id) || [];
       return `<td>${rows.some(s => s.assigned == null) ? "—" : num(rows.reduce((n,s) => n + Number(s.assigned || 0), 0))}</td>`;
     }).join("")}</tr>
-    <tr class="sumrow"><td class="dim">${modelOneArmed ? "historical readiness · not an admission gate" : "chain ready (need requiredReadySeats)"}</td>${classes.map(c=>{
+    <tr class="sumrow"><td class="dim">${modelOneArmed === null ? "registry readiness · Panel policy unknown" : modelOneArmed ? "historical readiness · not an admission gate" : "chain ready (need requiredReadySeats)"}</td>${classes.map(c=>{
       if (c.tag === "floor") return `<td class="dim" title="every node verifies the floor; it is not readiness-gated">not gated</td>`;
       const row = llmReg.byId[String(c.id).toLowerCase()] || null;
       const ready = row && row.readySeatsNow != null ? Number(row.readySeatsNow) : null;
-      const need  = row && row.requiredReadySeats != null ? Number(row.requiredReadySeats) : 7;
-      if (ready == null) return `<td class="dim">— / ${num(need)}</td>`;
+      const need  = row && row.requiredReadySeats != null ? Number(row.requiredReadySeats) : null;
+      if (modelOneArmed !== false || ready == null || need == null)
+        return `<td class="dim">${ready == null ? "—" : num(ready)} / ${need == null ? "—" : num(need)}</td>`;
       const ok = ready >= need;
       return `<td>${ok ? `<b class="amt-in">${num(ready)}</b>` : `<b class="bad">${num(ready)}</b>`} / ${num(need)}</td>`;
     }).join("")}</tr>
