@@ -2437,7 +2437,13 @@ mod amendment_1 {
         b.write_kernel_row(1, borsh::to_vec(&id).unwrap(), Some(vec![1])).unwrap();
         b.write_exec_root(id, None).unwrap();
         b.write_kernel_row(1, borsh::to_vec(&id).unwrap(), None).unwrap();
-        palw_claim_local_fold_v1::retain_changed_claim_context_v1(
+        // The cloned row belongs to an earlier admission. Its journal is suitable
+        // for archive projection, but cannot authenticate a new native admission.
+        let below = p.clone().with_claim_local_settlement_from_daa(None);
+        let mut archive = TransitionBuilder::new(&before, &below, false, false, false, false, &extras);
+        archive.state = b.state.clone();
+        archive.entries = b.entries.clone();
+        let admission = palw_claim_local_fold_v1::retain_changed_claim_context_v1(
             &mut b,
             &before,
             &point,
@@ -2445,9 +2451,10 @@ mod amendment_1 {
             PalwBlockWorkV3::None,
             &[],
             Hash64::default(),
-        )
-        .unwrap();
-        let f = claim_local_frame(&b.state, 41);
+        );
+        assert!(matches!(admission, Err(PalwStateV2Error::CarriageInconsistent(reason)) if reason == "EXEC original root differs from actual admission clock"));
+        palw_claim_local_fold_v1::retain_changed_claim_projection_fixture_v1(&mut archive, &before, &point, &[]).unwrap();
+        let f = claim_local_frame(&archive.state, 41);
         assert_eq!(
             f.native_changes.iter().map(|c| c.owner).collect::<Vec<_>>(),
             vec![
