@@ -52,6 +52,9 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(freeze['minimum'], freeze['maximum'])
         self.assertEqual(freeze['maximum']['payloadBytesPerRecord'], 236)
         self.assertEqual(report['fourOperationalKeyBindings']['records'], 4)
+        exchange = report['privateExchange']
+        self.assertEqual((exchange['bytesPerDealerExchange'], exchange['bytesPerCrossCheck']), (9238, 9106))
+        self.assertEqual(exchange['logicalBytesThreeRounds'], 3 * (12*9238 + 48*9106))
         custody = report['privateCustody']
         self.assertEqual(custody['logicalBytesPerSeatPerRound'], 4*312 + 12*180 + 4*114 + 4*(212+3521))
         self.assertEqual(custody['logicalBytesFourSeatsThreeRounds'], 12 * custody['logicalBytesPerSeatPerRound'])

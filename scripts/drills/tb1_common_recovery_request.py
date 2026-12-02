@@ -129,8 +129,20 @@ def capacity_review(proposal):
                'crossChecks': (12, sealed(2)), 'qualifiedShares': (4, sealed(1)),
                'reservedReadyBodies': (4, ready_bytes - 3309), 'signedReadyPackets': (4, ready_bytes)}
     per_seat_round = sum(n * width for n, width in custody.values())
+    # successor_exchange writes one four-byte route prefix per TCP stream;
+    # tb1-channel exchanges a KEM offer/ciphertext, two ML-DSA-65 signatures,
+    # two confirmation MACs and one AEAD tag. Count each exchange once.
+    handshake = 4 + 1184 + 1088 + 2 * 3309 + 2 * 32 + 16
+    dealer_exchange = handshake + 4 * 66
+    cross_exchange = handshake + 2 * 66
+    per_round = 12 * dealer_exchange + 48 * cross_exchange
     return dict(blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
+                privateExchange=dict(dealerRowsPerRound=12, crossChecksPerRound=48,
+                    bytesPerDealerExchange=dealer_exchange, bytesPerCrossCheck=cross_exchange,
+                    logicalBytesPerRound=per_round, logicalBytesThreeRounds=3 * per_round,
+                    scope='Four participating seats, both stream directions, one successful transfer per directed route. '
+                          'Excludes retries and network headers; these bytes consume no public carrier Mass.'),
                 privateCustody=dict(filesPerSeatPerRound={kind: dict(count=n, bytesPerFile=width) for kind, (n, width) in custody.items()},
                     logicalBytesPerSeatPerRound=per_seat_round, logicalBytesFourSeatsThreeRounds=12 * per_seat_round,
                     scope='One completed exchange per purpose, four Ready dealers, one branch. Excludes exposure journals, '

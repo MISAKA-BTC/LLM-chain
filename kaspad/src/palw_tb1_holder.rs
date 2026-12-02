@@ -477,7 +477,9 @@ impl AsyncService for HolderService {
                         let holder = match &mut holder.worker {
                             Worker::Material { fees } => return (false, false, fees.material_tasks()),
                             Worker::Successor(exchange) => {
-                                if config.params.palw_t12_initial_recovery_active_at(head.daa_score) {
+                                if config.params.palw_t12_initial_recovery_active_at(head.daa_score)
+                                    || config.params.palw_tb1_common_roles_active_at(head.daa_score)
+                                {
                                     exchange.poll(api);
                                 }
                                 return (false, false, Vec::new());

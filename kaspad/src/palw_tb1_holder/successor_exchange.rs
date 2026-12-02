@@ -20,16 +20,53 @@ use std::{
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Settings {
+struct PinnedSettings {
     slot: usize,
     peers: [SocketAddr; 4],
     successor: Hash64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommonPeers {
+    listen: SocketAddr,
+    legacy_journal_slot: Option<usize>,
+    // Transport hints only. The selected binding authenticates each channel.
+    endpoints: std::collections::BTreeMap<Hash64, SocketAddr>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Settings {
+    Pinned(PinnedSettings),
+    Follow(CommonPeers),
+}
+
+fn check_peers(peers: &[SocketAddr; 4]) -> io::Result<()> {
+    if peers.iter().enumerate().any(|(i, p)| p.port() == 0 || peers[..i].contains(p)) {
+        return Err(io::Error::other("expected four distinct successor endpoints"));
+    }
+    Ok(())
+}
+
+impl CommonPeers {
+    fn route(&self, keys: &[[u8; 1952]; 4], local: &[u8]) -> io::Result<Option<(usize, [SocketAddr; 4])>> {
+        use kaspa_consensus_core::palw_tb1::common_keys::channel_commitment;
+        let Some(slot) = keys.iter().position(|key| key.as_slice() == local) else { return Ok(None) };
+        let mut peers = [self.listen; 4];
+        for (i, key) in keys.iter().enumerate().filter(|(i, _)| *i != slot) {
+            peers[i] = *self.endpoints.get(&channel_commitment(key)).ok_or_else(|| io::Error::other("missing selected TB1 peer endpoint"))?;
+        }
+        check_peers(&peers)?;
+        Ok(Some((slot, peers)))
+    }
 }
 
 pub(super) struct Exchange {
     settings: Settings,
     root: PathBuf,
     listener: TcpListener,
+    current_assignment: Option<Hash64>,
     cursor: usize,
     done: [bool; 120],
     accept_first: bool,
@@ -55,19 +92,27 @@ impl Exchange {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        if !file.metadata()?.is_file() || file.metadata()?.len() > 4096 || params.genesis.hash != PALW_T12_GENESIS.hash {
+        if !file.metadata()?.is_file() || file.metadata()?.len() > 65536 || params.genesis.hash != PALW_T12_GENESIS.hash {
             return Err(io::Error::other("invalid testnet-12 successor configuration"));
         }
-        let settings: Settings = serde_json::from_reader(file.take(4097))?;
-        if settings.slot >= 4 || settings.peers.iter().enumerate().any(|(i, p)| p.port() == 0 || settings.peers[..i].contains(p)) {
-            return Err(io::Error::other("expected four distinct successor endpoints"));
-        }
-        let listener = TcpListener::bind(settings.peers[settings.slot])?;
+        let settings: Settings = serde_json::from_reader(file.take(65537))?;
+        let listen = match &settings {
+            Settings::Pinned(p) if p.slot < 4 => { check_peers(&p.peers)?; p.peers[p.slot] }
+            Settings::Follow(p) if p.listen.port() != 0 && p.legacy_journal_slot.is_none_or(|s| s < 4) => {
+                if p.legacy_journal_slot.is_none() && root.join("testnet12-successor-custody").try_exists()? {
+                    return Err(io::Error::other("existing successor custody needs its original legacy_journal_slot"));
+                }
+                p.listen
+            }
+            _ => return Err(io::Error::other("invalid successor listener or pinned seat")),
+        };
+        let listener = TcpListener::bind(listen)?;
         listener.set_nonblocking(true)?;
         Ok(Some(Self {
             settings,
             root: root.into(),
             listener,
+            current_assignment: None,
             cursor: 0,
             done: [false; 120],
             accept_first: true,
@@ -81,6 +126,26 @@ impl Exchange {
             common_journals: Default::default(),
             released: [None; 3],
         }))
+    }
+
+    fn pinned_slot(&self) -> io::Result<usize> {
+        match &self.settings {
+            Settings::Pinned(p) => Ok(p.slot),
+            Settings::Follow(_) => Err(io::Error::other("legacy successor needs a pinned seat")),
+        }
+    }
+
+    fn begin_assignment(&mut self, assignment: Hash64) {
+        if self.current_assignment == Some(assignment) { return; }
+        self.current_assignment = Some(assignment);
+        self.cursor = 0;
+        self.done.fill(false);
+        self.ready_cuts = [[None; 4]; 3];
+        self.released = [None; 3];
+        self.checked_joint = None;
+        self.last_joint_attempt = None;
+        self.correction_cuts = [None; 3];
+        self.consistency_cuts = [[None; 4]; 3];
     }
 
     pub(super) fn poll(&mut self, native: &dyn ConsensusApi) {
@@ -98,29 +163,43 @@ impl Exchange {
             return Ok(());
         }
         let tip = native.get_sink();
-        self.common_journals.observe(native, &self.root)?;
-        self.release_journals.observe(native, &self.root, self.settings.slot, || {
-            let seed = read_key(&self.root.join("successor-signing.seed"))?;
-            Ok(ml_dsa_65::generate_key_pair(seed).verification_key)
-        })?;
+        let common = self.common_journals.observe(native, &self.root);
+        let previous_slot = match &self.settings {
+            Settings::Pinned(p) => Some(p.slot),
+            Settings::Follow(p) => p.legacy_journal_slot,
+        };
+        let legacy = previous_slot.map_or(Ok(()), |slot| {
+            self.release_journals.observe(native, &self.root, slot, || {
+                let seed = read_key(&self.root.join("successor-signing.seed"))?;
+                Ok(ml_dsa_65::generate_key_pair(seed).verification_key)
+            })
+        });
+        common.and(legacy)?;
         use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
         let Some(source) = native.palw_tb1_role_source(tip)? else { return Ok(()) };
         let head = native.get_header(tip).map_err(io::Error::other)?;
-        let (plan, correction_result) = match &source {
+        let (plan, correction_result, slot, peers) = match &source {
             RoleSource::Common(epoch) => {
-                if epoch.assignment != self.settings.successor
-                    || !native.is_chain_ancestor_of(epoch.activated_at,native.finality_point()).map_err(io::Error::other)? {
+                if !native.is_chain_ancestor_of(epoch.activated_at,native.finality_point()).map_err(io::Error::other)? {
                     return Ok(());
                 }
-                let slot = self.settings.slot;
                 let key = ml_dsa_65::generate_key_pair(read_key(&self.root.join("successor-signing.seed"))?);
+                let (slot, peers) = match &self.settings {
+                    Settings::Pinned(p) if p.successor == epoch.assignment => (p.slot, p.peers),
+                    Settings::Pinned(_) => return Ok(()),
+                    Settings::Follow(directory) => match directory.route(&epoch.keys, key.verification_key.as_slice())? {
+                        Some(route) => route,
+                        None => return Ok(()),
+                    },
+                };
+                self.begin_assignment(epoch.assignment);
                 if key.verification_key.as_slice() != epoch.keys[slot].as_slice() {
                     return Err(io::Error::other("operational key differs from selected common duty"));
                 }
                 let storage = read_key(&self.root.join("storage.key"))?;
                 use misaka_palw_remote::tb1_exposure::successor_dealer::common;
                 common::prepare(&self.root, epoch, slot, &storage, head.blue_score)?;
-                let result = self.prepare_common_ready(native, tip, &head, epoch, &key, &storage);
+                let result = self.prepare_common_ready(native, tip, &head, epoch, slot, &key, &storage);
                 let directory = common::directory(&self.root, epoch);
                 for purpose in RecoveryPurpose::ORDERED {
                     let index = purpose.ordinal() as usize;
@@ -146,24 +225,26 @@ impl Exchange {
                         self.released[index]=Some(close);
                     }
                 }
-                (&epoch.plan, result)
+                (&epoch.plan, result, slot, peers)
             }
             RoleSource::Legacy(receipt) => {
-                if receipt.statement.successor != self.settings.successor
+                let Settings::Pinned(p) = &self.settings else { return Ok(()) };
+                let (slot, peers) = (p.slot, p.peers);
+                if receipt.statement.successor != p.successor
                     || !native.is_chain_ancestor_of(receipt.block,native.finality_point()).map_err(io::Error::other)? {
                     return Ok(());
                 }
+                self.begin_assignment(receipt.statement.successor);
                 let result = self.prepare_corrections(native, tip, head.blue_score, receipt)
                     .and(self.prepare_holder_phase(native, tip, head.blue_score, receipt))
                     .and(self.restore_joint_if_due(native, tip, &head, receipt));
                 self.release_if_requested(native, receipt, head.daa_score)?;
-                (&receipt.plan,result)
+                (&receipt.plan,result, slot, peers)
             }
         };
         let eligible = |p: usize| head.blue_score < plan.rounds[p].vss_and_freeze_blue[0]
             && head.daa_score < plan.rounds[p].release_from_daa;
         if !(0..3).any(eligible) { return correction_result; }
-        let slot = self.settings.slot;
         // First try all dealer routes, then the same directed pairs for each of four dealers.
         let total = self.done.len();
         let next = (0..total).map(|n| (self.cursor + n) % total).find(|&i| i % 4 > slot && !self.done[i] && eligible((i % 24) / 8));
@@ -188,7 +269,7 @@ impl Exchange {
             let peer = i % 4;
             let (sender, recipient) = if i % 8 < 4 { (slot, peer) } else { (peer, slot) };
             let h = [((i % 24) / 8) as u8, sender as u8, recipient as u8, (i / 24) as u8];
-            let mut stream = TimedStream::new(TcpStream::connect_timeout(&self.settings.peers[peer], timeout)?, timeout)?;
+            let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
             stream.write_all(&h)?;
             (stream, h, Some(i))
         } else {
@@ -221,8 +302,12 @@ impl Exchange {
         match &source {
             RoleSource::Legacy(receipt) => self.transfer(receipt,purpose,phase.checked_sub(1),sender,r,&mut stream)?,
             RoleSource::Common(epoch) => {
-                let public = |slot| -> io::Result<MLDSA65VerificationKey> {
-                    let bytes = read_configuration(&self.root.join(format!("channel-{slot}-{}.pub", purpose.name())))?;
+                let public = |slot: usize| -> io::Result<MLDSA65VerificationKey> {
+                    let name = match &self.settings {
+                        Settings::Pinned(_) => format!("channel-{slot}-{}.pub", purpose.name()),
+                        Settings::Follow(_) => format!("channel-{}.pub", epoch.channels[slot][purpose.ordinal() as usize]),
+                    };
+                    let bytes = read_configuration(&self.root.join(name))?;
                     Ok(MLDSA65VerificationKey::new(bytes))
                 };
                 let local = ml_dsa_65::generate_key_pair(read_key(&self.root.join(format!("channel-{}.seed", purpose.name())))?);
@@ -239,12 +324,11 @@ impl Exchange {
 
     fn prepare_common_ready(
         &mut self, native: &dyn ConsensusApi, tip: Hash64, head: &kaspa_consensus_core::header::Header,
-        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, slot: usize,
         key: &ml_dsa_65::MLDSA65KeyPair, storage: &[u8;32],
     ) -> io::Result<()> {
         use kaspa_consensus_core::palw_tb1::ready_carrier::SUCCESSOR_READY_CONTEXT;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common;
-        let slot = self.settings.slot;
         let dir = common::directory(&self.root,epoch);
         let mut error = None;
         for (i,purpose) in RecoveryPurpose::ORDERED.into_iter().enumerate() {
@@ -293,7 +377,7 @@ impl Exchange {
             };
             if self.released[i] == Some(close) { continue; }
             let (slot, storage) = super::successor_seat(&self.root, receipt)?;
-            if slot != self.settings.slot { return Err(io::Error::other("successor release slot differs")); }
+            if slot != self.pinned_slot()? { return Err(io::Error::other("successor release slot differs")); }
             let journal = self.release_journals.for_release(receipt, purpose, slot)?;
             let key = ml_dsa_65::generate_key_pair(read_key(&self.root.join("successor-signing.seed"))?);
             let packet = sign_successor_release(native, &self.root, receipt, purpose, close, slot, &storage, &key, journal)?;
@@ -322,7 +406,7 @@ impl Exchange {
         }
         self.last_joint_attempt = Some((joint.block, Instant::now()));
         let (holder, storage) = super::successor_seat(&self.root, receipt)?;
-        if holder != self.settings.slot {
+        if holder != self.pinned_slot()? {
             return Err(io::Error::other("successor exchange slot differs from the custody signer"));
         }
         misaka_palw_remote::tb1_exposure::successor_dealer::restore_joint_custody(native, &self.root, receipt, &joint, holder, &storage)?;
@@ -334,7 +418,7 @@ impl Exchange {
 
     fn prepare_corrections(&mut self, native: &dyn ConsensusApi, tip: Hash64, blue: u64, receipt: &RecoveryReceipt) -> io::Result<()> {
         use kaspa_consensus_core::palw_tb1::vss_public::successor_complaint_cut;
-        let dealer = self.settings.slot;
+        let dealer = self.pinned_slot()?;
         for purpose in RecoveryPurpose::ORDERED {
             let i = purpose.ordinal() as usize;
             let scores = receipt.plan.rounds[i].vss_and_freeze_blue;
@@ -404,7 +488,7 @@ impl Exchange {
                     receipt,
                     purpose,
                     dealer,
-                    self.settings.slot,
+                    self.pinned_slot()?,
                     &storage,
                     scores[boundary] - scores[0],
                 );
@@ -456,7 +540,7 @@ impl Exchange {
         let link = DealerChannel::open(receipt, purpose, cross_dealer, (sender, &dl, public(sender)?), (r, &rl, public(r)?))?;
         let key = ml_dsa_65::generate_key_pair(read_key(&self.root.join(format!("channel-{}.seed", purpose.name())))?);
         let storage = read_key(&self.root.join("storage.key"))?;
-        if self.settings.slot == sender {
+        if self.pinned_slot()? == sender {
             link.send(stream, &key, &self.root, &storage)
         } else {
             link.receive(stream, &key, &self.root, &storage)
@@ -494,4 +578,26 @@ pub(super) fn retain_once(directory: &Path, name: &str, bytes: &[u8]) -> io::Res
     }
     std::fs::File::open(directory)?.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod common_peer_tests {
+    use super::*;
+    use kaspa_consensus_core::palw_tb1::common_keys::channel_commitment;
+
+    #[test]
+    fn selected_key_follows_seat_rotation_and_new_peer() {
+        let keys = [[1; 1952], [2; 1952], [3; 1952], [4; 1952], [5; 1952]];
+        let addresses = [9101, 9102, 9103, 9104, 9105].map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
+        let peers = CommonPeers {
+            listen: addresses[0],
+            legacy_journal_slot: None,
+            endpoints: keys.iter().zip(addresses).skip(1).map(|(key, addr)| (channel_commitment(key), addr)).collect(),
+        };
+        let mut epoch = [keys[3], keys[0], keys[4], keys[1]];
+        assert_eq!(peers.route(&epoch, &keys[0]).unwrap(), Some((1, [addresses[3], addresses[0], addresses[4], addresses[1]])));
+        epoch[0] = [9; 1952];
+        assert!(peers.route(&epoch, &keys[0]).is_err());
+        assert!(peers.route(&epoch, &keys[2]).unwrap().is_none());
+    }
 }
