@@ -14,6 +14,7 @@ class FundingTests(unittest.TestCase):
         root, index = source.split(':')
         parent = {'transactionId': root, 'index': int(index)}
         tx = {'verboseData': {'transactionId':txid}, 'inputs':[{'previousOutpoint': parent}],
+              'payload':'0100af0100' + CLASS + CONTAINER + '0300',
               'outputs':[{'value':amount - 469687, 'scriptPublicKey':SCRIPT}], 'subnetworkId':'4b' + '00'*19}
         rpc = Mock()
         rpc.call.return_value = {'block':{'transactions':[tx]}}
@@ -21,6 +22,12 @@ class FundingTests(unittest.TestCase):
             db = Path(directory)/'admission.sqlite'
             reserve(db, [('binding',txid,source,469687)])
             self.assertEqual(authorized_value(txid+':0',rpc,{txid:block},db), amount-469687)
+            binding = tx['payload']
+            for wrong in ['4d41443241553031', '0100af0100' + CLASS + '00' * 64]:
+                tx['payload'] = wrong
+                with self.assertRaisesRegex(ValueError, 'authorized stage'):
+                    authorized_value(txid+':0', rpc, {txid:block}, db)
+            tx['payload'] = binding
             tx['outputs'][0]['value'] -= 1
             with self.assertRaisesRegex(ValueError,'ancestry value'):
                 authorized_value(txid+':0',rpc,{txid:block},db)

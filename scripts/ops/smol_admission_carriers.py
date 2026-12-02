@@ -34,7 +34,9 @@ ROOTS = {
     '0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2': 6081608351,
     '0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1': 243264334061,
 }
-TAGS = {'enrollment': b'MAD2AU01', 'proposal': b'MAD2PR02', 'disclosure': b'MAD2HX01', 'vote': b'MAD2QC03'}
+# Native lifecycle version (u16 LE), object discriminant 175, binding version (u16 LE), class and root.
+BINDING_PREFIX = bytes.fromhex('0100af0100' + CLASS + CONTAINER)
+TAGS = {'binding': BINDING_PREFIX, 'enrollment': b'MAD2AU01', 'proposal': b'MAD2PR02', 'disclosure': b'MAD2HX01', 'vote': b'MAD2QC03'}
 COMMANDS = {'enrollment': '--t12-enroll-mad2', 'proposal': '--t12-propose-hex64', 'vote': '--t12-vote-hex64'}
 
 
@@ -76,7 +78,10 @@ def authorized_value(outpoint, rpc, history, db, depth=0):
     body = block(rpc, history[txid], True)
     matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
     require(len(matches) == 1, 'missing unique change transaction in named source block')
-    source, change = payment(matches[0])
+    tx = matches[0]
+    require(stage in TAGS and bytes.fromhex(tx['payload']).startswith(TAGS[stage]),
+            'change ancestor payload differs from its authorized stage')
+    source, change = payment(tx)
     require(source == expected_source and 0 < fee <= LIMITS[stage], 'ancestor differs from reserved source or fee')
     require(authorized_value(source, rpc, history, db, depth+1) == change + fee, 'incorrect change ancestry value')
     return change
