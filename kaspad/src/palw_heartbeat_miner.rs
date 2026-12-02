@@ -43,8 +43,8 @@
 
 #[cfg(feature = "private-integration-clock")]
 mod private_heartbeat;
-#[cfg(feature = "private-integration-clock")]
 mod submitted_child;
+mod local_mad2;
 
 use kaspa_consensus_core::coinbase::MinerData;
 use kaspa_consensus_core::network::NetworkId;
@@ -288,6 +288,7 @@ pub struct PalwHeartbeatMinerConfig {
 
 pub struct PalwHeartbeatMinerService {
     config: PalwHeartbeatMinerConfig,
+    local_mad2_path: Option<std::path::PathBuf>,
     consensus_manager: Arc<ConsensusManager>,
     mining_manager: MiningManagerProxy,
     flow_context: Arc<FlowContext>,
@@ -353,7 +354,10 @@ impl PalwHeartbeatMinerService {
         } else {
             None
         };
+        let local_mad2_path = (config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12))
+            .then(|| std::env::var_os("MISAKA_T12_HEARTBEAT_MAD2_PACKET")).flatten().map(std::path::PathBuf::from);
         Self {
+            local_mad2_path,
             config,
             consensus_manager,
             mining_manager,
@@ -598,7 +602,7 @@ impl PalwHeartbeatMinerService {
         if permit.is_some_and(|permit| permit.transaction_id.is_some()) {
             mining.clear_cached_template();
         }
-        let template = mining.get_block_template(session, miner_data).await.map_err(|e| format!("no block template: {e}"))?;
+        let template = mining.clone().get_block_template(session, miner_data.clone()).await.map_err(|e| format!("no block template: {e}"))?;
         #[cfg(feature = "private-integration-clock")]
         if let Some(permit) = permit {
             if template.selected_parent_hash != permit.sink || template.block.header.daa_score != permit.daa {
@@ -615,8 +619,29 @@ impl PalwHeartbeatMinerService {
                 }
             }
         }
-        let (mut template, earliest) =
-            session.heartbeat_adapt_block_template(template).map_err(|e| format!("the lane refused the template: {e}"))?;
+        let adapted = self.local_mad2_candidate(session, &template, miner_data).await;
+        let (mut template, earliest, local_packet) = match adapted {
+            Ok(Some((template, earliest))) => (template, earliest, true),
+            result => {
+                if let Err(reason) = result {
+                    warn!("[{PALW_HEARTBEAT}] local MAD2 packet deferred: {reason}");
+                }
+                // An independently relayed copy in the normal pool must not turn an
+                // operator's all-or-nothing request into a fee-only inclusion here.
+                if let Some(path) = &self.local_mad2_path
+                    && template.block.transactions.len() > 1
+                    && let Some(packet) = local_mad2::LocalMad2::read(path).map_err(|e| e.to_string())?
+                    && packet.overlaps(&template.block.transactions[1..])
+                {
+                    self.say_hold(Some("ordinary template contains a locally reserved MAD2 transaction".into()));
+                    self.wait_for_slot(MIN_WAIT_MS).await;
+                    return Ok(PassOutcomeV1::Waited);
+                }
+                let (template, earliest) = session.heartbeat_adapt_block_template(template)
+                    .map_err(|e| format!("the lane refused the template: {e}"))?;
+                (template, earliest, false)
+            }
+        };
         let cursor_governs =
             self.flow_context.config.params.palw_clock_cursor.is_some_and(|fence| fence.is_active(template.block.header.daa_score));
         let now = kaspa_core::time::unix_now();
@@ -756,6 +781,17 @@ impl PalwHeartbeatMinerService {
         }
         template.block.header.nonce = nonce;
         template.block.header.finalize();
+        if local_packet {
+            let path = self.local_mad2_path.as_deref().expect("operator packet path");
+            if !local_mad2::LocalMad2::read(path).map_err(|e| e.to_string())?.is_some_and(|packet| packet.matches(&template))
+                || session.async_get_sink().await != template.selected_parent_hash
+                || session.get_virtual_parents() != template.block.header.direct_parents().iter().copied().collect::<kaspa_consensus_core::BlockHashSet>()
+            {
+                return Ok(PassOutcomeV1::Superseded);
+            }
+            submitted_child::write(path, template.selected_parent_hash.as_bytes(), template.block.header.hash.as_bytes())
+                .map_err(|e| format!("local MAD2 child journal unavailable: {e}"))?;
+        }
         let role = HeartbeatRoleV1::of(
             template.block.header.daa_score,
             template.selected_parent_daa_score,

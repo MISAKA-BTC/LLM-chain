@@ -1684,6 +1684,24 @@ impl MiningManagerProxy {
         consensus.clone().spawn_blocking(move |c| self.inner.get_block_template(c, &miner_data)).await
     }
 
+    /// Constructs a local operator's funded MAD2 carrier pair without placing either
+    /// transaction in the public mempool or shared template cache. The caller checks
+    /// exact inclusion and the native admission marker after heartbeat adaptation.
+    pub async fn build_local_mad2_template(
+        self,
+        consensus: &ConsensusProxy,
+        miner_data: MinerData,
+        transactions: [Transaction; 2],
+    ) -> Result<BlockTemplate, BlockRuleError> {
+        use crate::mempool::model::frontier::selectors::TakeAllSelector;
+        consensus.clone().spawn_blocking(move |c| {
+            let selector = TakeAllSelector::new(transactions.into_iter().map(Arc::new).collect());
+            c.build_block_template_with_evm(
+                miner_data, Box::new(selector), TemplateBuildMode::Standard, self.inner.build_evm_template_data(c),
+            )
+        }).await
+    }
+
     /// Refresh a template after out-of-band submission to a controlled miner.
     pub fn clear_cached_template(&self) {
         self.inner.block_template_cache.clear();
