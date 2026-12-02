@@ -243,12 +243,8 @@ impl CommonRoleJournals {
             let statement = ShortFreeze { network: PALW_T12_GENESIS.hash, ruleset: policy, assignment: expected,
                 purpose, round, close, freeze_id: Hash64::from_bytes(freeze.freeze_id) };
             statement.check_depth(native, tip)?;
-            // Pin the authority once per cohort. The per-purpose close can be much newer.
-            for origin in epoch.key_blocks.iter().chain(std::iter::once(&epoch.activated_at)) {
-                if !native.is_chain_ancestor_of(*origin, head.pruning_point).map_err(io::Error::other)?
-                    || !native.is_chain_ancestor_of(*origin, close).map_err(io::Error::other)? {
-                    return Ok(None);
-                }
+            if !statement.cohort_is_stable(native, &epoch, head.pruning_point)? {
+                return Ok(None);
             }
             match native.palw_tb1_short_freeze(tip, round)? {
                 None => {

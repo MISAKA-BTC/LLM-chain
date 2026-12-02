@@ -162,6 +162,21 @@ impl ShortFreeze {
         Ok(())
     }
 
+    /// The short profile pins the assignment and every operational key on the
+    /// same stable history. Voters and the accepting node use the same cut.
+    pub fn cohort_is_stable(
+        &self, native: &dyn ConsensusApi, epoch: &super::vss_public::successor_ready::CommonVssEpoch, pruning: Hash64,
+    ) -> io::Result<bool> {
+        for origin in epoch.key_blocks.iter().chain(std::iter::once(&epoch.activated_at)) {
+            if !native.is_chain_ancestor_of(*origin, pruning).map_err(io::Error::other)?
+                || !native.is_chain_ancestor_of(*origin, self.close).map_err(io::Error::other)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Only purpose and close are lookup hints. Every signed byte is reconstructed at the selected parent.
     pub fn verify_at_parent(
         params: &crate::config::params::Params,
@@ -186,12 +201,8 @@ impl ShortFreeze {
         }
         statement.check_depth(native, parent)?;
         let pruning = native.get_header(parent).map_err(io::Error::other)?.pruning_point;
-        for origin in epoch.key_blocks.iter().chain(std::iter::once(&epoch.activated_at)) {
-            if !native.is_chain_ancestor_of(*origin, pruning).map_err(io::Error::other)?
-                || !native.is_chain_ancestor_of(*origin, close).map_err(io::Error::other)?
-            {
-                return Err(bad("short freeze roster or keys not fixed before close"));
-            }
+        if !statement.cohort_is_stable(native, &epoch, pruning)? {
+            return Err(bad("short freeze roster or keys not fixed before close"));
         }
         statement.check_votes(payload, |seat| Ok(MLDSA87VerificationKey::new(epoch.keys[usize::from(seat)])))?;
         Ok(VerifiedFreeze { round: statement.round, block, parent, close, freeze_id: statement.freeze_id })

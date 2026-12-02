@@ -350,3 +350,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - ROLE後継割当のNode検証を短時間profileに接続。元round・close・FreezeIdに一致するfreeze証明の受理blockがshare batchの選択親以前にあることを確認してから、既存のVSS再構成・ROLE選出・担保検査に進む。EXEC/PANEL/ROLEの資金付きbatch作成でも、短時間profileでは一致する証明を要求。未知の予約policyは拒否。旧ROLEは元のfinality条件で再生。Rustの証明不一致・欠落の回帰を追加し、変更4ファイルの構文と差分を確認。EXEC/PANELのNode側publication切替・実行回帰・実testnetは未完。
 - 218ecc135で短時間TB1のEXEC/PANEL公開証明をテンプレート生成・台帳受付に接続。share batchの選択親までに、同じclose・freezeの証明が受理されたことを検査する。遅延・別枝・履歴欠落のRust回帰を追加し構文確認。実行は未実施。新世代の鍵登録・ROLE引継ぎblockのpruning到達待ちは別に残り、世代開始から10分の公開は未実証。
 - 初回共通TB1の署名前レビュー（--timing-rpc-port）に短時間profile専用の世代準備見積りを追加。最新の割当・4鍵がpruning点に入るまでの1回の待機を共有し、3観測区間のDAA速度と各用途の排他期限から余裕を表示する。DAA 23,346の既存観測なら約69.2〜71.7日。Python回帰14件成功、合意条件・署名・配備の変更なし。
+- RFC/ADR-0006に長期の世代準備待機を外す未採択案を追加。初回認可は後継の鍵資料にも署名し、通常交代は独立ROLEで決まった後継の資料を前任3/4が認証する。親世代ごとに署名を一意にロックする前提、累積鍵侵害の限界、欠員時の停止と容量・IBD試験を明記。現方式の鍵・割当の安定判定はHolderとNodeで共通化しRust構文と差分を確認。実行試験・採択・発効は未実施。
