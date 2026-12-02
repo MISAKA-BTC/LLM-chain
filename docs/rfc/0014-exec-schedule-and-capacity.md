@@ -24,6 +24,8 @@ MWA1の仕事量Wからcreditを導く部分は**提案**である。採用す�
 
 ScheduleIdは対象集合、authority、seed、割当、未来slotを束縛する。署名されたpermit/slotと取引の接続先を別に結合する。通常tip伸長では割当を変更せず、個別取消は対象permitだけを無効にする。
 
+未発効の共通carrier実装のScheduleId v1は、ASCII domain `MISAKA/PALW/SCHEDULE/id/v1`、固定長Borshの `ScheduleFreeze`、freeze block（64 B）、独立SCHEDULE seed（32 B）、割当結果のcommitment（64 B）を順に連結してSHA3-512で求める。freezeにはネットワーク、世代、round、roster、対象credit集合、予約、割当policy、未来slot範囲が入る。同じfreeze・seed・割当を認証する署名者の組合せでIDは変わらない。公開証明とその包含先は別途照合する。割当commitmentは当該policyに従って認証済み集合からreaderが再計算する必要がある。
+
 予定表の公開先行期間、生成期間、包含猶予、closeを別に定める。 共通carrierではfreezeとその後の公開が別々のglobal slotを使う。予約する最初のslotは、freeze時のRateClockより未来で、かつfreezeの署名slot＋1＋公開先行期間以上を必要とする。公開時は実際の公開slotから先行期間を再確認する。validatorは到着した壁時計秒だけで有効性を決めず、署名slot・canonical authority・包含境界を検査する。
 
 ## 4. 共通carrierと1 BPS

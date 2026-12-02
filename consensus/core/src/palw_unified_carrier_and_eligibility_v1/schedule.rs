@@ -38,6 +38,18 @@ pub struct ScheduleFreeze {
     pub end_slot_exclusive: u64,
 }
 
+impl ScheduleFreeze {
+    /// RFC-0014 §3. Bind the authenticated allocation to the frozen inputs.
+    /// Different subsets certifying the same seed must produce the same ID.
+    pub fn schedule_id(&self, freeze_block: Hash64, seed: &[u8; 32], allocation_root: Hash64) -> Hash64 {
+        use sha3::{Digest, Sha3_512};
+        let freeze = borsh::to_vec(self).expect("fixed-width SCHEDULE freeze");
+        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/PALW/SCHEDULE/id/v1")
+            .chain_update(freeze).chain_update(freeze_block.as_byte_slice())
+            .chain_update(seed).chain_update(allocation_root.as_byte_slice()).finalize().into())
+    }
+}
+
 /// Identifies the exact signed consumer and use of a frozen credit.
 #[derive(Clone, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ScheduledSpend {
@@ -102,6 +114,7 @@ pub struct VerifiedScheduleSpend {
     pub freeze_block: Hash64,
     pub certificate_id: Hash64,
     pub seed: [u8; 32],
+    pub allocation_root: Hash64,
     pub spend: ScheduledSpend,
 }
 
