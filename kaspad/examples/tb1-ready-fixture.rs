@@ -145,6 +145,17 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             println!("{}", serde_json::json!({"exchangeEnd": point.block, "round": receipt.round_ref(purpose), "transaction": tx}));
             return Ok(());
         }
+        if action == "fund-correction" {
+            use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+            let [purpose, holder, funding] = extra else { return Err("expected PURPOSE HOLDER FUNDING_JSON".into()) };
+            let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose.as_str()).ok_or("unknown VSS purpose")?;
+            if point.blue_score != receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[1] {
+                return Err("expected state at the successor complaint deadline".into());
+            }
+            let tx = paid_qf1::fund_correction(&params, directory.as_ref(), &receipt, purpose, holder.parse()?, point.block, funding.as_ref())?;
+            println!("{}", serde_json::json!({"complaintEnd": point.block, "round": receipt.round_ref(purpose), "transaction": tx}));
+            return Ok(());
+        }
         if action == "fund-consistent" {
             use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
             let [purpose, dealer, funding] = extra else { return Err("expected PURPOSE DEALER FUNDING_JSON at the reveal deadline".into()) };

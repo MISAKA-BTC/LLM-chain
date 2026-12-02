@@ -262,7 +262,8 @@ fn ready_record(
     record.aad.extend(b"/ready/");
     record.aad.extend(end.end_anchor);
     record.aad.extend(end.transcript_root);
-    record.path.set_extension(format!("ready-{}", kaspa_consensus_core::Hash64::from_bytes(end.end_anchor)));
+    let name = blake2b_simd::blake2b(&record.aad).to_hex();
+    record.path.set_file_name(format!("ready-{name}"));
     Ok(record)
 }
 

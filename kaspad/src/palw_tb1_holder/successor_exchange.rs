@@ -229,7 +229,8 @@ impl Exchange {
                 return Ok(());
             }
             if !bodies.is_empty() {
-                self.store_draft(&format!("unsigned-reveals-{}-{}-{dealer}.borsh", complaints.round(), complaints.cut()), &bodies)?;
+                let digests: Vec<_> = bodies.iter().map(|body| blake2b_simd::blake2b(body).as_bytes().to_vec()).collect();
+                self.store_draft(&format!("reveals-{}-{}-{dealer}", complaints.round(), complaints.cut()), &digests)?;
             }
             self.correction_cuts[i] = Some(complaints.cut());
         }
@@ -237,7 +238,7 @@ impl Exchange {
     }
 
     fn store_draft(&self, name: &str, bodies: &[Vec<u8>]) -> io::Result<()> {
-        retain_once(&self.root.join("testnet12-successor-custody"), name, &borsh::to_vec(bodies)?)
+        retain_once(&self.root.join("testnet12-successor-custody"), &draft_filename(name), &borsh::to_vec(bodies)?)
     }
 
     fn prepare_holder_phase(
@@ -286,7 +287,7 @@ impl Exchange {
                 }
                 if let Some(body) = body {
                     let phase = if ready { "ready" } else { "consistent" };
-                    self.store_draft(&format!("unsigned-{phase}-{}-{cut}-{dealer}.borsh", receipt.round_ref(purpose)), &[body])?;
+                    self.store_draft(&format!("{phase}-{}-{cut}-{dealer}", receipt.round_ref(purpose)), &[body])?;
                 }
                 if ready {
                     self.ready_cuts[i][dealer] = Some(cut);
@@ -322,6 +323,12 @@ impl Exchange {
             link.receive(stream, &key, &self.root, &storage)
         }
     }
+}
+
+// A round and cut each occupy 128 hex characters. Keep both in the lookup
+// digest so the stored filename fits a single filesystem component.
+pub(super) fn draft_filename(name: &str) -> String {
+    format!("unsigned-{}.borsh", blake2b_simd::blake2b(name.as_bytes()).to_hex())
 }
 
 /// Sync the record and directory before returning, including on identical retries.

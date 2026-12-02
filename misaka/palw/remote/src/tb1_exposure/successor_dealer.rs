@@ -206,6 +206,24 @@ fn cross_values((row, column): ([Tb1Field; 2], [Tb1Field; 2]), peer: usize) -> [
     [r, c]
 }
 
+/// Reopen a dealer correction covered by the locally retained complaint cut.
+pub fn holder_correction(
+    root: &Path, receipt: &RecoveryReceipt, purpose: RecoveryPurpose, dealer: usize, holder: usize,
+    storage: &[u8; 32], cut: kaspa_consensus_core::Hash64, allowed: &[Vec<u8>],
+) -> io::Result<Vec<u8>> {
+    use kaspa_consensus_core::palw_tb1::vss_public::{VssBroadcast, successor_broadcast_message};
+    let coordinate = *Tb1BootstrapPlan::coordinates().get(holder).ok_or_else(|| invalid("unknown correction holder"))?;
+    let coeffs = coefficients(&mut open_file(root)?, receipt, dealer, purpose, storage)?;
+    let (row, column) = bootstrap_dealer_pair(coeffs, coordinate);
+    let body = successor_broadcast_message(receipt, purpose, dealer as u32, dealer as u32, cut,
+        VssBroadcast::Reveal { holder: holder as u32, row: &row, column: &column });
+    let digest = blake2b_simd::blake2b(&body);
+    if !allowed.iter().any(|entry| entry.as_slice() == digest.as_bytes()) {
+        return Err(invalid("no verified correction for this holder at the complaint deadline"));
+    }
+    Ok(body)
+}
+
 /// Protocol 5.6 round 4. Each reveal is derived from the original polynomial
 /// only when a signed complaint misstates the complainant's own evaluations.
 pub fn correction_messages(

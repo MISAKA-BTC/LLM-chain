@@ -155,6 +155,23 @@ pub fn sign_successor_complaint(
     sign_reserved_successor(root, receipt, holder, message.clone(), SUCCESSOR_PUBLIC_CONTEXT)
 }
 
+/// Release only a correction the local exchange derived from a signed complaint.
+pub fn sign_successor_correction(
+    root: &Path, receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, holder: usize, cut: kaspa_consensus_core::Hash64,
+) -> io::Result<Vec<u8>> {
+    let (dealer, storage) = successor_seat(root, receipt)?;
+    let round = receipt.round_ref(purpose);
+    let directory = root.join("testnet12-successor-custody");
+    let name = successor_exchange::draft_filename(&format!("reveals-{round}-{cut}-{dealer}"));
+    let allowed: Vec<Vec<u8>> = read_configuration(&directory.join(name))?;
+    let body = misaka_palw_remote::tb1_exposure::successor_dealer::holder_correction(
+        root, receipt, purpose, dealer, holder, &storage, cut, &allowed,
+    )?;
+    successor_exchange::retain_once(&directory, &format!("reserved-reveals-{round}-{dealer}"), &borsh::to_vec(&allowed)?)?;
+    sign_reserved_successor(root, receipt, dealer, body, kaspa_consensus_core::palw_tb1::vss_public::SUCCESSOR_PUBLIC_CONTEXT)
+}
+
 /// Sign the consistency statement produced by the local private cross-checks
 /// and the selected public correction cut. The statement contains no shares.
 pub fn sign_successor_consistency(
@@ -202,7 +219,7 @@ fn sign_successor_draft(
     context: &[u8],
 ) -> io::Result<Vec<u8>> {
     let directory = root.join("testnet12-successor-custody");
-    let draft: Vec<Vec<u8>> = read_configuration(&directory.join(format!("unsigned-{draft_name}.borsh")))?;
+    let draft: Vec<Vec<u8>> = read_configuration(&directory.join(successor_exchange::draft_filename(draft_name)))?;
     if draft.as_slice() != std::slice::from_ref(&message) {
         return Err(io::Error::other("statement differs from verified local TB1 draft"));
     }
