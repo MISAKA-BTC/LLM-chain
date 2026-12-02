@@ -2487,6 +2487,8 @@ pub struct Params {
     pub palw_full_protocol_v1: Option<ForkActivation>,
     /// Prospective current-protocol cut. Earlier blocks keep their original acceptance contracts.
     pub palw_current_protocol_v1: Option<ForkActivation>,
+    /// Testnet-12 transition from dedicated TB1 enrollment to common bonded duties.
+    pub palw_tb1_common_roles_v1: Option<ForkActivation>,
     /// Initial TB1 recovery and registered HEX64 boundary on testnet-12. Dormant unless adopted.
     pub palw_t12_initial_recovery_v1: Option<ForkActivation>,
     /// RFC-0004 winner-only intake, fixed at funded registration. Dormant on shipped networks.
@@ -5274,10 +5276,15 @@ impl Params {
                 "palw_current_protocol_v1 must follow full protocol activation",
             ));
         }
-        if self.palw_t12_initial_recovery_v1.is_some_and(|at| at != ForkActivation::never())
+        if self.palw_tb1_common_roles_v1.is_some_and(|at| at != ForkActivation::never())
             && !self.is_palw_testnet12_genesis()
         {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery requires testnet-12"));
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("common TB1 roles require testnet-12"));
+        }
+        if let Some(at) = self.palw_t12_initial_recovery_v1.filter(|at| *at != ForkActivation::never())
+            && !self.palw_tb1_common_roles_active_at(at.daa_score())
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery requires common roles at its activation"));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
             && !self.is_palw_testnet12_genesis()
@@ -5309,14 +5316,9 @@ impl Params {
     /// Prospective testnet-12 boundary at the block accepting a new duty.
     /// Existing lease settlement and previously accepted rounds keep their original terms.
     pub fn palw_tb1_common_roles_cut(&self) -> Option<u64> {
-        const TESTNET12_COMMON_ROLES_DAA: Option<u64> = None;
-        if self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
-            && self.net == crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12)
-        {
-            TESTNET12_COMMON_ROLES_DAA
-        } else {
-            None
-        }
+        if self.is_palw_testnet12_genesis() {
+            self.palw_tb1_common_roles_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
+        } else { None }
     }
 
     /// Generation one's base params fingerprint is frozen with its adopted capacity
@@ -6567,6 +6569,7 @@ impl Params {
             palw_common_admission_v1: self.palw_common_admission_v1,
             palw_full_protocol_v1: self.palw_full_protocol_v1,
             palw_current_protocol_v1: self.palw_current_protocol_v1,
+            palw_tb1_common_roles_v1: self.palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1: self.palw_t12_initial_recovery_v1,
             palw_ticket_qualified_panel_v1: self.palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
@@ -7768,6 +7771,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -8161,6 +8165,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -8536,6 +8541,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -11499,6 +11505,7 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_common_admission_v1 = None;
     params.palw_full_protocol_v1 = None;
     params.palw_current_protocol_v1 = None;
+    params.palw_tb1_common_roles_v1 = None;
     params.palw_t12_initial_recovery_v1 = None;
     params.palw_ticket_qualified_panel_v1 = None;
     params.palw_moe3_market_burn_v2 = None;
@@ -14268,6 +14275,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,

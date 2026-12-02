@@ -429,3 +429,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 有償 HEX64 の Miner・G14 再実行が、認証済み EXEC close 内の一意な descriptor disclosure から base・frame を直接取得するよう統合。従来のローカル指定は照合用に維持。SmolLM2 候補の実 wire から base 218 B・frame 272 B と descriptor の一致を確認。Rust 構文・差分のみ確認、ビルド・公開推論は未実施。
 - 有償HEX64でG14完全再実行が出力したjob token IDをFinal・Awardの作成端末へ引き渡せるようにした。両端末はEXEC枠の署名対象の件数・prompt rootに照合し、規定の公開用token開示を生成する。従来の元job・tokenizer方式は維持。Rust構文・差分を確認、ビルド・公開Finalは未実施。
 - 公開IBMのDAA 23,512にて getPalwNodeStatus の fenceSchedule 末尾は22,850、schedule ID は 150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d。preの初回TB1復旧（登録済みHEX64認可でも使用）の関数内固定Noneを独立の合意パラメータに移し、Params・schedule・fork IDに接続。全presetは未設定。境界前後・対象network・未設定の回帰を追加し、Rust構文と差分を確認。公開境界採択・ビルド・台帳有効化は未実施。
+- 共通Bond役務の境界をtestnet-12専用の合意パラメータ・fork scheduleに接続。公開初回復旧だけを先に有効にすると旧専任leaseと旧復旧carrierを受け付ける期間が生じるため、共通役務が初回復旧時に既に有効であることを設定検証で要求。RFC-0006に明記、未指定・逆順・同時境界の回帰条件を追加。Rust構文・差分を確認、公開値は未設定。

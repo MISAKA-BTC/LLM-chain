@@ -66,6 +66,12 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
 
     let cut = 99_876;
     scheduled.palw_t12_initial_recovery_v1 = Some(ForkActivation::new(cut));
+    assert!(scheduled.validate_palw_current_protocol_v1().is_err());
+    scheduled.palw_tb1_common_roles_v1 = Some(ForkActivation::new(cut + 1));
+    assert!(scheduled.validate_palw_current_protocol_v1().is_err());
+    scheduled.palw_tb1_common_roles_v1 = Some(ForkActivation::new(cut));
+    assert!(!scheduled.palw_tb1_common_roles_active_at(cut - 1));
+    assert!(scheduled.palw_tb1_common_roles_active_at(cut));
     assert!(scheduled.validate_palw_current_protocol_v1().is_ok());
     assert!(!scheduled.palw_t12_initial_recovery_active_at(cut - 1));
     assert!(scheduled.palw_t12_initial_recovery_active_at(cut));
@@ -76,6 +82,7 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     assert_ne!(fork_id_v1(&scheduled, cut).fired, fork_id_v1(&old, cut).fired);
 
     let mut wrong_network = super::MAINNET_PARAMS.clone();
+    wrong_network.palw_tb1_common_roles_v1 = scheduled.palw_tb1_common_roles_v1;
     wrong_network.palw_t12_initial_recovery_v1 = scheduled.palw_t12_initial_recovery_v1;
     assert!(!wrong_network.palw_t12_initial_recovery_active_at(cut));
     assert!(wrong_network.validate_palw_current_protocol_v1().is_err());
