@@ -273,6 +273,22 @@ fn reserve_panel_result(seed_path: &Path, duty: &[u8; 64], approves: bool) -> st
     Ok(())
 }
 
+/// Reopen the G14 work and Court state at the DAA used for this Final review.
+pub fn review_final(
+    params: &Params, state: &PalwChainStateV2, parent: Hash64, daa: u64, source: Moe2AwardSource<'_>,
+    close: &kaspa_consensus_core::block::Block, original: &kaspa_consensus_core::block::Block, disclosure: &[u8],
+) -> Result<[u8; 64], Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::{palw_state_v2::Qf1TerminalUpdate, palw_tb1::qf1_work_carrier::resolve_final_work};
+    if !params.palw_fow1_public_final_active_at(daa) {
+        return Err("public FOW1 Final is inactive".into());
+    }
+    let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+    let work = resolve_final_work(&network.as_bytes(), state, source, close, original, disclosure)
+        .map_err(|why| format!("invalid HEX64 Final disclosure: {why:?}"))?;
+    Qf1TerminalUpdate::fow1_final_marker(state, parent, daa, &work, params.palw_current_protocol_cut())
+        .ok_or_else(|| "Final requires a completed replay, closed Court window and eligible funded work".into())
+}
+
 pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     prepare_at(params, state, path, None)
 }
@@ -496,7 +512,7 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
             "sourceParent":point.block,"claim":job.reference.claim,"work":work,"transactionIds":txids,"transactions":txs}}));
     }
     if let Operation::Final { original_block, fees: [a, b, c], .. } = request.operation {
-        use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG, final_from_disclosure};
+        use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG};
         let original = accepted_body(&original_block, 64 << 20)?;
         let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
         source.reference.check_execution_slot(source.reference.claim, attempt, &slot)?;
@@ -504,17 +520,14 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
         for token in ids {
             disclosure.extend_from_slice(&token.to_le_bytes());
         }
-        let (marker, _) =
-            final_from_disclosure(&chain, state, point.block, *point, source, &close, &original, &disclosure[TAG.len()..], params.palw_current_protocol_cut())
-                .map_err(|why| format!("invalid HEX64 Final disclosure: {why:?}"))?
-                .ok_or("Final requires a completed replay, closed Court window and eligible funded work")?;
+        let marker = review_final(params, state, point.block, intake_daa, source, &close, &original, &disclosure[TAG.len()..])?;
         let txs = [
             fund(&config, a, FINAL_TAG.to_vec())?,
             fund(&config, b, source.reference.encode().to_vec())?,
             fund(&config, c, disclosure)?,
         ];
         return Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
-            "attempt":hex(&attempt),"descriptor":descriptor,"result":{"claim":source.reference.claim,"marker":hex(&marker),"transactions":txs}}));
+            "attempt":hex(&attempt),"descriptor":descriptor,"reviewDaa":intake_daa,"result":{"claim":source.reference.claim,"marker":hex(&marker),"transactions":txs}}));
     }
     let open_execution = || -> Result<_, Box<dyn std::error::Error>> {
         let artifact = TirArtifactV1::open(request.artifact.as_deref().ok_or("execution requires the registered artifact")?)?;

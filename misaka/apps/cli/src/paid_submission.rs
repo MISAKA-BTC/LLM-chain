@@ -620,7 +620,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("selected tip changed during G14 reply review; retry the signed packet"));
         }
     }
-    use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, resolve_final_work, work_disclosure};
+    use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, work_disclosure};
     if native.iter().any(|tx| tx.payload.starts_with(FINAL_TAG)) {
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_tb1::candidate_carriage};
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
@@ -642,13 +642,8 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let original = node.client.get_block(original, true).await.map_err(error)?;
         let close = kaspa_consensus_core::block::Block::try_from(close).map_err(error)?;
         let original = kaspa_consensus_core::block::Block::try_from(original).map_err(error)?;
-        let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-            node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
-        );
-        let work = resolve_final_work(&network.as_bytes(), &live.state, source, &close, &original, disclosure)
-            .map_err(|why| error(format!("invalid Final disclosure: {why:?}")))?;
-        Qf1TerminalUpdate::fow1_final_marker(&live.state, live.parent, daa, &work, node.params.palw_current_protocol_cut())
-            .ok_or_else(|| error("selected Claim is no longer eligible for Final"))?;
+        misaka_cli::paid_hex64::review_final(&node.params, &live.state, live.parent, daa, source, &close, &original, disclosure)
+            .map_err(error)?;
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
             return Err(error("selected tip changed during Final review; retry the signed packet"));
         }
