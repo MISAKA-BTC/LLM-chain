@@ -199,7 +199,7 @@ pub(super) fn build(
         1,
         params.max_block_mass as usize,
     )
-    .map_err(|_| "invalid signed paid close")?;
+    .map_err(|e| format!("invalid signed paid close: {e:?}, context bytes {}, block mass limit {}", context.len(), params.max_block_mass))?;
     let (layout, metadata): (Vec<u8>, qf1::ReadoutMetadata) = borsh::from_slice(&instance.program_disclosure()?)?;
     let program =
         kaspa_consensus_core::palw_tb1::moe2_exec_close::ballot_program_payload(descriptor, &borsh::from_slice(&layout)?, &metadata)?;

@@ -6,7 +6,7 @@ use crate::{
     Hash64,
     palw_bond_budget_v1::{PalwBudgetClaimRowV1, PalwBudgetOriginV1, PalwBudgetVectorV1},
     palw_state_v2::PalwChainStateV2,
-    palw_tb1::exec_close_carrier::{ExecCloseCarrier, MAX_CONTEXT_BYTES},
+    palw_tb1::exec_close_carrier::{ExecCloseCarrier, valid_context_size},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
 };
@@ -133,7 +133,7 @@ impl Moe2AwardReference {
     /// The original registration context can come with the candidate when
     /// the close's body is no longer available. V1 keeps its archive lookup.
     pub fn encode_with_registration(&self, context: &[u8]) -> Result<Vec<u8>, Moe2AwardReferenceError> {
-        if context.is_empty() || context.len() > MAX_CONTEXT_BYTES {
+        if !valid_context_size(context) {
             return Err(Moe2AwardReferenceError::Encoding);
         }
         let mut payload = self.encode().to_vec();
@@ -171,7 +171,7 @@ impl<'a> Moe2AwardSource<'a> {
         if payload.starts_with(TAG) {
             return Moe2AwardReference::decode(payload).map(Self::archived);
         }
-        let context = payload.get(LENGTH..).filter(|bytes| !bytes.is_empty() && bytes.len() <= MAX_CONTEXT_BYTES).ok_or(Encoding)?;
+        let context = payload.get(LENGTH..).filter(|bytes| valid_context_size(bytes)).ok_or(Encoding)?;
         Ok(Self { reference: Moe2AwardReference::read_fields(payload), context: Some(context) })
     }
 

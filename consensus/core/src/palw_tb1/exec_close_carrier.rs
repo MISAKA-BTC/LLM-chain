@@ -20,7 +20,20 @@ use std::collections::BTreeMap;
 pub const EXEC_CLOSE_CARRIER_TAG: &[u8; 8] = b"TB1EXC01";
 const OWNER_SIGNATURE_BYTES: usize = 4627;
 const FUNDER_SIGNATURE_BYTES: usize = 4627;
-pub(crate) const MAX_CONTEXT_BYTES: usize = 4096;
+const LEGACY_CONTEXT_LIMIT: usize = 4096;
+// The fixed paid preimage carries the 2,592-byte owner key, three profile roots,
+// twelve common roots and a fixed-size signed pre-draw quote (395 B).
+// A quote serializes a transaction outpoint, four hashes, two deadlines, six
+// quantity limits, one worker-plan discriminant and the two price limits.
+const QUOTE_BYTES: usize = (64 + 4) + 4 * 64 + 2 * 8 + 6 * 8 + 1 + 2 + 4;
+const PAID_CONTEXT_BYTES: usize = super::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN.len()
+    + 3 * 64 + 12 * 64 + 2592 + 32 + 33 + 4 * 4 + 3 * 8
+    + super::exec_registration::MOE2_QUOTE_DOMAIN.len() + QUOTE_BYTES;
+
+pub(crate) fn valid_context_size(context: &[u8]) -> bool {
+    (1..=LEGACY_CONTEXT_LIMIT).contains(&context.len())
+        || (context.len() == PAID_CONTEXT_BYTES && context.starts_with(super::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecCloseCarrierError {
@@ -84,14 +97,17 @@ impl<'a> RecordBytes<'a> {
         let slot = u64::from_be_bytes(take(bytes)?);
         let funding_ref = take(bytes)?;
         let len = usize::from(u16::from_be_bytes(take(bytes)?));
-        if len == 0 || len > MAX_CONTEXT_BYTES {
+        if len == 0 || len > PAID_CONTEXT_BYTES {
             return Err(Limit);
         }
         let (context, tail) = bytes.split_at_checked(len).ok_or(Encoding)?;
+        if !valid_context_size(context) {
+            return Err(Limit);
+        }
         *bytes = tail;
         let owner_signature = take_ref(bytes)?;
         let quote_consent = match take::<1>(bytes)? {
-            [0] => None,
+            [0] if len <= LEGACY_CONTEXT_LIMIT => None,
             [1] => Some(take_ref(bytes)?),
             _ => return Err(Encoding),
         };
@@ -100,6 +116,10 @@ impl<'a> RecordBytes<'a> {
 }
 
 impl<'a> ExecCloseCarrier<'a> {
+    pub(super) fn requires_paid_context_support(&self) -> bool {
+        self.records.iter().any(|r| r.context.len() > LEGACY_CONTEXT_LIMIT)
+    }
+
     pub fn closure_from_block(block: &'a Block, max_bytes: usize) -> Result<Tb1MiningClosure, ExecCloseCarrierError> {
         Ok(Self::header_from_block(block, max_bytes)?.closure)
     }
@@ -249,7 +269,7 @@ impl<'a> ExecCloseCarrier<'a> {
         context: &[u8],
     ) -> Result<(Hash64, Moe2ExecSlot), ExecCloseCarrierError> {
         use ExecCloseCarrierError::*;
-        if context.is_empty() || context.len() > MAX_CONTEXT_BYTES {
+        if !valid_context_size(context) {
             return Err(Limit);
         }
         let registration = ExecRegistration::decode(context, registration_key(context)).map_err(Registration)?;
@@ -280,7 +300,7 @@ impl<'a> ExecCloseCarrier<'a> {
         u16::try_from(rows.len()).map_err(|_| Limit)?;
         let header = EXEC_CLOSE_CARRIER_TAG.len() + borsh::object_length(closure).map_err(|_| Encoding)? + 64 + 64 + 2;
         rows.into_iter().try_fold(header, |size, (context, consent)| {
-            if !(1..=MAX_CONTEXT_BYTES).contains(&context) {
+            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !(context == PAID_CONTEXT_BYTES && consent) {
                 return Err(Limit);
             }
             let bytes = 8 + 64 + 2 + context + OWNER_SIGNATURE_BYTES + 1 + usize::from(consent) * FUNDER_SIGNATURE_BYTES;
@@ -298,7 +318,7 @@ impl<'a> ExecCloseCarrier<'a> {
     ) -> Result<Vec<u8>, ExecCloseCarrierError> {
         use ExecCloseCarrierError::*;
         let count = u16::try_from(records.len()).map_err(|_| Limit)?;
-        if records.len() > max_records {
+        if records.len() > max_records || records.iter().any(|row| !valid_context_size(row.context)) {
             return Err(Limit);
         }
         if closure.round.purpose != Tb1MiningPurpose::Exec {

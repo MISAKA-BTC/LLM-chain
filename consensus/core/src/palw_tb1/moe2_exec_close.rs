@@ -210,6 +210,9 @@ pub fn verify_exec_close_with_rules(
     let byte_cap = usize::try_from(rules.max_block_mass).map_err(|_| invalid("EXEC carrier budget overflow"))?;
     let evidence_error = |why| io::Error::new(io::ErrorKind::InvalidData, format!("invalid EXEC close carrier: {why:?}"));
     let carrier = ExecCloseCarrier::from_block(block, max_records, byte_cap).map_err(evidence_error)?;
+    if carrier.requires_paid_context_support() && !config.palw_current_protocol_active_at(point.daa_score) {
+        return Err(invalid("paid EXEC context exceeds the historical close bound"));
+    }
     let closure = &carrier.closure;
     if carrier.qualified_rounds.as_bytes() != rounds.commitment()
         || closure.round.id() != rounds.exec().id()

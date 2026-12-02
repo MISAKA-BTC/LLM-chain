@@ -172,3 +172,11 @@ RFC-0006 §9.1・ADR-0006にtestnet-12初回ROLE成立前の復旧規則を追�
 隔離3ピアを既存バイナリと実Qwen3-8Bで起動。genesis c6cc755d…のDAA 2におけるpaid-proposeで、最も広い行のCourtが524 DAA必要、窓520で拒否。モデル登録・Claim前の停止。新しい隔離genesisだけに528 DAAを指定した候補を検証中。実行記録は bmr1-rollout.J2Tg2n6p/evidence/tb1-final-fast.WxU9TR/retry.log。
 
 合成鍵による復旧3署名・4署名の検証、2席・重複・別本文・Ready署名の拒否に成功。Rust本文とPython独立vectorの長さ・digestが一致（軽量試験2件）。後継計画の実署名と合意適用は未実施。
+
+DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。配分照会のvirtual DAAは23,112でBASEのみ。以前の21 Claimを個別再照会するとReceiptLicensed 13、PanelBound 3、Provisional 1、Voided 4。現在の総予約数への換算は行わない。短窓の登録資料は524 DAAちょうどでも拒否され、528で全体のnative登録事前検査成功（最大close 4,267,545 B、4,194,304 terminal MAC、5 operands）。旧診断の524は厳密不等号の境界。
+
+登録済みSmolLM2-1.7Bで有償descriptor審査用のローカル計算。既知のテストattemptで100入力tokenから [36,2] とEOSを生成。CPU 267.188秒、別プロセスによるMetal再実行111.097秒。hex64-work-v1の四Root・Ticketを照合し、Endと位置99のReadout検査が成功、変更laneと別Ticketを拒否。候補decoder digest daeaf10f…、Ticket 3854e26b…。公開TB1のseed、MAD2 YES、実Claimは使用していない。証跡 tb1-final-fast.WxU9TR/{public-admission.json,window-preflight.log,smol-review-result.json}。
+
+2026-12-02 方針更新。以後の試験は公開testnet-12で実施する。全実装の統合とユーザーの明示許可まで全ビルドを保留する。指示前に開始した隔離runは、ローカルdebugビルド終了0、3ピアのTB1準備後、有償EXEC closeの符号化で終了1。対象ソースを照合し、固定有償contextは4,150 B、旧受付上限は4,096 Bと判明。正規の有償形式に限定した修正を作業中。現在の公開規則での履歴検証を保つため、新規受付はcurrent protocolの有効化境界で分ける。追加コンパイル・配備・公開Claimは未実施。
+
+有償EXECの署名対象4,150 Bを、closeの生成・読取り・予約照合で扱う実装修正を統合。4,096 Bを超えるclose行は固定有償domain・正確な長さ・資金提供者の同意署名を要求し、台帳での新規受付にはcurrent protocolの有効化を要求する。差分の静的確認のみ完了。ビルド・実ネットワークでの受理確認は未実施。
