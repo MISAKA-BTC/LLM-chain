@@ -89,7 +89,7 @@ impl Reservation {
     /// Necessary lower bounds for the public carriers of one four-seat VSS
     /// exchange. A selected blue score can contain at most one selected block.
     /// Scores may skip; this check cannot guarantee delivery by the deadline.
-    fn admits_public_carriers(&self, params: &Params, partition: Resources) -> bool {
+    fn admits_public_carriers(&self, params: &Params, partition: Resources, reserve_transport: bool) -> bool {
         use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
         let native = NativeCarriageMassParamsV22::from_consensus_params(params);
         if partition.0[..2].iter().any(|&limit| limit > native.max_block_mass) {
@@ -114,6 +114,7 @@ impl Reservation {
                 let window = &purpose[phase];
                 let per_block = (window.resources.0[0] / mass.compute_mass.max(1))
                     .min(window.resources.0[1] / mass.transient_mass.max(1));
+                let per_block = if reserve_transport { per_block.min(window.resources.0[4] / payload) } else { per_block };
                 // Release and certificate each require one indivisible carrier.
                 // Do not convert DAA windows to a count of selected blocks.
                 if per_block == 0 || (phase <= 4 && count.div_ceil(per_block) > window.end - window.start) {
@@ -129,7 +130,7 @@ impl Reservation {
             let Ok(mass) = native.non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..envelope })
                 else { return false };
             let slice = self.windows[purpose.ordinal() as usize][5].resources;
-            if mass.compute_mass > slice.0[0] || mass.transient_mass > slice.0[1] {
+            if mass.compute_mass > slice.0[0] || mass.transient_mass > slice.0[1] || (reserve_transport && payload > slice.0[4]) {
                 return false;
             }
         }
@@ -282,7 +283,7 @@ impl Allocation {
             return Ok(None);
         }
         let Some(reservation) = Reservation::make(policy, assignment, plan, blue, daa, evidence_end) else { return Ok(None) };
-        if !reservation.admits_public_carriers(params, policy.partition) || (policy.short_freeze && !reservation.admits_short_freeze(params)) { return Ok(None); }
+        if !reservation.admits_public_carriers(params, policy.partition, policy.authenticated_handover) || (policy.short_freeze && !reservation.admits_short_freeze(params)) { return Ok(None); }
         if policy.authenticated_handover && !reservation.admits_handover(params) { return Ok(None); }
         let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
         let prior = state.tb1_open_stage_assignments()?;
@@ -345,15 +346,15 @@ mod tests {
                 window.end = window.start + 64;
             }
         }
-        assert!(plan.admits_public_carriers(params, cap));
+        assert!(plan.admits_public_carriers(params, cap, false));
         let ready = &mut plan.windows[0][4];
         ready.resources.0[1] = 49_320; // 29,964 + 4 * 4,839 = one Ready.
         ready.end = ready.start + 15;
-        assert!(!plan.admits_public_carriers(params, cap));
+        assert!(!plan.admits_public_carriers(params, cap, false));
         plan.windows[0][4].end += 1;
-        assert!(plan.admits_public_carriers(params, cap));
+        assert!(plan.admits_public_carriers(params, cap, false));
         plan.windows[0][4].resources.0[1] -= 1;
-        assert!(!plan.admits_public_carriers(params, cap));
+        assert!(!plan.admits_public_carriers(params, cap, false));
     }
 
     #[test]
@@ -369,10 +370,32 @@ mod tests {
             let index = purpose.ordinal() as usize;
             let required = 29_964 + 4 * bytes;
             reservation.windows[index][5].resources.0[1] = required - 1;
-            assert!(!reservation.admits_public_carriers(params, cap));
+            assert!(!reservation.admits_public_carriers(params, cap, false));
             reservation.windows[index][5].resources.0[1] = required;
-            assert!(reservation.admits_public_carriers(params, cap));
+            assert!(reservation.admits_public_carriers(params, cap, false));
         }
+    }
+
+    #[test]
+    fn handover_profile_reserves_wire_bytes_for_each_complete_public_carrier() {
+        let params = &crate::config::params::TESTNET_PARAMS;
+        let cap = Resources([params.max_block_mass; DIMENSIONS]);
+        let mut reservation = example();
+        for window in reservation.windows.iter_mut().flatten() {
+            window.resources = cap;
+            window.end = window.start + 64;
+        }
+        // Eight blue scores for 16 Ready records need two complete payloads per block.
+        let ready = &mut reservation.windows[1][4];
+        ready.end = ready.start + 8;
+        ready.resources.0[4] = 2 * 4839;
+        assert!(reservation.admits_public_carriers(params, cap, true));
+        reservation.windows[1][4].resources.0[4] -= 1;
+        assert!(!reservation.admits_public_carriers(params, cap, true));
+        assert!(reservation.admits_public_carriers(params, cap, false));
+        reservation.windows[1][4].resources = cap;
+        reservation.windows[2][5].resources.0[4] = 235;
+        assert!(!reservation.admits_public_carriers(params, cap, true));
     }
 
     #[test]

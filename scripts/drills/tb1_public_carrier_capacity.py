@@ -17,6 +17,9 @@ def check_public_carriers(profile, proposal):
             raise ValueError(f'{purpose} {name} must fit {records} complete carrier(s) in its block slice '
                              f"(compute {load['computeMass']}, transient {load['transientMass']})")
 
+        if profile.get('publicationPolicy') == 'TB1HCR01' and phases[purpose][phase][4] < records * payload:
+            raise ValueError(f'{purpose} {name} requires {records * payload} public payload bytes per block')
+
     rounds = proposal['rounds']
     for purpose in phases:
         cuts = rounds[purpose]['vssAndFreezeBlue']
