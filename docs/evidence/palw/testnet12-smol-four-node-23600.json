@@ -1,0 +1,62 @@
+{
+  "observedUtc": "2026-12-02T21:57:52.720986+00:00",
+  "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+  "nodes": [
+    "misaka-ibm",
+    "root@5.104.81.23",
+    "root@95.111.236.186",
+    "root@169.58.232.113"
+  ],
+  "identicalResponses": {
+    "network": "testnet-12",
+    "hash": "cec730ee6f6163658c7f95e5f5538f29868dee6f1b4997c562aa4fd0e40310f60a21540842789ffef3bbec7b13404ba3d4ad0d1c080689bd95eee88b7bd66c75",
+    "parent": "6d304fd1faf9a3c50d0d81bf99fc4e9f458938a289dad64011b6c448d021023a1fbaafe15ca46af61c8a6b582b0ccef9740fdf892a90fc7422607eea03d2548f",
+    "root": "742781c71aa84b44706de43aa3b48b258b3956bff299bc46dbec9f0134b74602e8c6354b52dbdef2bb4ef9f8a873c50c7dddeef7c43da3605f2c7d30b8640ac9",
+    "daa": 23600,
+    "selected": true,
+    "stable": true,
+    "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+    "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+    "views": {
+      "mad2-admission": {
+        "found": true,
+        "available": true,
+        "daa": 23601,
+        "data": {
+          "authority": null,
+          "authorityEnrolled": false,
+          "kind": "palwMad2Admission",
+          "model": {
+            "authorized": false,
+            "effectiveAdmissionAnchor": null,
+            "effectiveAdmissionYes": null,
+            "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+            "stopped": false
+          },
+          "nowDaa": 23601,
+          "version": 1
+        }
+      },
+      "moe3-market": {
+        "found": true,
+        "available": true,
+        "daa": 23601,
+        "data": {
+          "authorized": false,
+          "kind": "palwMoe3Market",
+          "market": null,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "nowDaa": 23601,
+          "stopped": false,
+          "version": 1
+        }
+      },
+      "model-allocation": {
+        "found": false,
+        "available": true,
+        "daa": 23601,
+        "data": null
+      }
+    }
+  }
+}
