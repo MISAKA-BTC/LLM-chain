@@ -237,9 +237,13 @@ fn key(prefix: &[u8], id: Hash64) -> Vec<u8> {
     [prefix, id.as_byte_slice()].concat()
 }
 
-fn future_schedule(first_slot: u64, carrier: &UnifiedCarrierV1) -> bool {
-    // A carrier may arrive within the grace period for its signed slot.
+fn future_schedule(first_slot: u64, carrier: &UnifiedCarrierV1, publication_lead_slots: u64) -> bool {
+    // The freeze consumes its signed global slot. Even the earliest distinct
+    // publication carrier must use a later slot and allow the full lead.
     first_slot > carrier.rate_clock_slot()
+        && carrier.global_slot.checked_add(1)
+            .and_then(|publication| publication.checked_add(publication_lead_slots))
+            .is_some_and(|earliest| earliest <= first_slot)
 }
 
 fn timely_publication(slot: u64, freeze: &ScheduleFreeze, policy: &SchedulePolicy) -> bool {
@@ -382,7 +386,7 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
                 }
                 let used = [LOCK, work.as_byte_slice(), hold.freeze.reservation.as_byte_slice()].concat();
                 if hold.freeze_block != ctx.block || !matches_policy(&hold.freeze, &policy, network)
-                    || !future_schedule(hold.freeze.first_slot, carrier) || builder.state.exec_credit_hold(*work).is_some()
+                    || !future_schedule(hold.freeze.first_slot, carrier, policy.publication_lead_slots) || builder.state.exec_credit_hold(*work).is_some()
                     || builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, used.clone()))) {
                     return Err(bad("invalid or repeated EXEC reservation"));
                 }
@@ -436,10 +440,13 @@ mod schedule_binding_tests {
             rate_clock_ms: 12_000, payload_wire_bytes: 0, payload_flow: Default::default(),
         };
         assert!(GlobalPermitBookV1::check_carrier_window(&carrier, UAI1_CARRIER_SLOT_MS_V1, 2, &Default::default()).is_ok());
-        assert!(!future_schedule(11, &carrier));
-        assert!(!future_schedule(12, &carrier));
-        assert!(future_schedule(13, &carrier));
-        assert!(future_schedule(12, &UnifiedCarrierV1 { rate_clock_ms: 11_999, ..carrier }));
+        assert!(!future_schedule(11, &carrier, 1));
+        assert!(!future_schedule(12, &carrier, 1));
+        assert!(future_schedule(13, &carrier, 1));
+        assert!(future_schedule(12, &UnifiedCarrierV1 { rate_clock_ms: 11_999, ..carrier }, 1));
+        assert!(!future_schedule(13, &carrier, 3));
+        assert!(future_schedule(14, &carrier, 3));
+        assert!(!future_schedule(u64::MAX, &carrier, u64::MAX));
     }
 
     #[test]
