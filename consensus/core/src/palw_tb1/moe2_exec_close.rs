@@ -358,18 +358,23 @@ pub fn verify_exec_close_with_rules(
                 let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else {
                     return Err(invalid("private paid execution requires the native Court"));
                 };
-                let legacy_instance = row.class_id.to_string() == private_paid::CLASS && row.model_root.to_string() == private_paid::INVENTORY
-                    && descriptor.to_string() == private_paid::DESCRIPTOR && row.tokenizer.to_string() == private_paid::TOKENIZER;
                 let hex64 = matches!(row.profile, ExecRegistrationProfile::RegisteredPaidHex64 { .. });
                 if hex64 && !recovered_schedule {
                     return Err(invalid("registered HEX64 requires the authorized successor schedule"));
                 }
-                if !config.palw_paid_qf1_active_at(point.daa_score) || row.max_leaves > bundle.court.max_step_leaf_count()
-                    || !(legacy_instance || recovered_schedule)
-                    || row.target != private_paid::TARGET || quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms
+                if !recovered_schedule && (row.class_id.to_string() != private_paid::CLASS || row.model_root.to_string() != private_paid::INVENTORY
+                    || descriptor.to_string() != private_paid::DESCRIPTOR || row.tokenizer.to_string() != private_paid::TOKENIZER)
+                {
+                    return Err(invalid("legacy EXEC registration differs from its fixed instance"));
+                }
+                let (snapshot, target) = config.palw_paid_registration_target(point.daa_score)
+                    .ok_or_else(|| invalid("no adopted target for paid EXEC registration"))?;
+                if row.max_leaves > bundle.court.max_step_leaf_count() || row.target != target
+                    || (row.ticket_qualified_panel && row.difficulty != snapshot)
+                    || quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms
                     || quote.limits.max_reward == 0 || quote.deadline < row.deadline_exclusive_daa
                 {
-                    return Err(invalid("paid QF1 genesis, fixed instance, target or funding window differs"));
+                    return Err(invalid("paid EXEC resource bound, difficulty snapshot or funding window differs"));
                 }
                 // Share validation only across identical signed model openings.
                 let terms = (accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves, hex64, row.vocab, row.max_positions, row.job_tokens, row.decode_tokens, row.ticket_qualified_panel);
@@ -380,8 +385,10 @@ pub fn verify_exec_close_with_rules(
                     let program = programs.get(&descriptor).ok_or_else(|| invalid("missing paid QF1 checker disclosure"))?;
                     let model = ReadoutRegistration::from_exec(&row).map_err(invalid)?;
                     for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
-                        let decision = state.common_admission_decision(accepted).ok_or_else(|| invalid("missing signed common vote"))?;
-                        if !decision.yes || state.effective_admission_at_cut(row.class_id, daa, config.palw_current_protocol_cut()) != Some(decision)
+                        let (decision_block, decision) = state.effective_admission_receipt_at_cut(row.class_id, daa, cut)
+                            .ok_or_else(|| invalid("missing effective signed common vote"))?;
+                        if crate::palw_model_pause_v1::blocks_new_effect(state, &bundle.state, row.class_id, daa)
+                            || !decision.yes || decision_block != accepted
                             || !state.model_mining_authorized_at_cut(row.class_id, daa, config.palw_current_protocol_cut())
                             || state.moe3_market(row.class_id).is_none()
                             || decision.proposal.model != row.class_id || decision.proposal.descriptor != descriptor || decision.proposal.artifact_root != row.model_root

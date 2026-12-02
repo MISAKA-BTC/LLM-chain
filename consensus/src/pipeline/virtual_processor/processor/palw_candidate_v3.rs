@@ -650,6 +650,7 @@ impl VirtualStateProcessor {
             // ADR-0125: the permits this block accepted, as decided above.
             if let Some(verdicts) = ctx.palw_round_verdicts.as_ref() {
                 extras.round_permit_uses = verdicts.uses.clone();
+                extras.merged_exec_carriers = verdicts.scheduled.clone();
             }
             extras.round_fee_incomes = ctx.palw_round_fee_incomes.clone();
             // G14 lane escrow-rfc08: the qualified escrow spends UTXO acceptance admitted, settled by the fold
@@ -665,7 +666,12 @@ impl VirtualStateProcessor {
             if let Some(resolved) = exec_resolved {
                 let (anchor, slices) = self.palw_exec_v2_fold_inputs(resolved, point.daa_score);
                 extras.exec_v2_anchor = Some(anchor);
-                extras.exec_v2_covered = slices;
+                extras.exec_v2_covered = if extras.exec_schedule_policy.is_some() {
+                    let permitted: std::collections::BTreeSet<_> = extras.merged_exec_carriers.iter()
+                        .filter(|c| c.spend().is_some_and(|s| s.purpose == kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Slice))
+                        .map(|c| c.block()).collect();
+                    slices.into_iter().filter(|s| permitted.contains(&s.carrier)).collect()
+                } else { slices };
             }
             // ADR-0152 v3.1 J-1: the anchor this block's own attempt answers.
             extras.own_job_anchor = own_job_anchor;

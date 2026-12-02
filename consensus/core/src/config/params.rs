@@ -5324,10 +5324,35 @@ impl Params {
 
     /// Applied at the block that accepts the funded EXEC registration, before seed publication.
     pub fn palw_ticket_qualified_panel_active_at(&self, registration_daa: u64) -> bool {
-        const ACTIVATION_DAA: Option<u64> = None;
-        self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
-            && self.net == crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12)
-            && ACTIVATION_DAA.is_some_and(|from| registration_daa >= from)
+        self.winner_registration_policy().is_some_and(|policy| registration_daa >= policy.activation_daa)
+    }
+
+    fn winner_registration_policy(&self) -> Option<crate::palw_tb1::winner_capacity::WinnerRegistrationPolicy> {
+        if self.genesis.hash != crate::config::genesis::PALW_T12_GENESIS.hash
+            || self.net != crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12)
+        {
+            return None;
+        }
+        crate::palw_tb1::winner_capacity::TESTNET12_WINNER_REGISTRATION.filter(|policy| {
+            policy.material_stock_bytes != 0
+                && crate::palw_tb1::exec_registration::exec_target_threshold(&policy.target).is_some()
+        })
+    }
+
+    pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
+        let winner = self.winner_registration_policy()?;
+        crate::palw_unified_carrier_and_eligibility_v1::schedule::TESTNET12_SCHEDULE_POLICY
+            .filter(|p| p.activation_daa >= winner.activation_daa && p.credit_lifetime_daa != 0
+                && p.publication_lead_slots != 0 && p.max_schedule_slots != 0 && p.max_reservation_changes != 0)
+    }
+
+    /// Difficulty snapshot and strict 257-bit threshold for a new funded registration.
+    pub fn palw_paid_registration_target(&self, close_daa: u64) -> Option<(crate::Hash64, [u8; 33])> {
+        if let Some(policy) = self.winner_registration_policy().filter(|policy| close_daa >= policy.activation_daa) {
+            return Some((policy.difficulty_snapshot, policy.target));
+        }
+        self.palw_paid_qf1_active_at(close_daa)
+            .then_some((self.genesis.hash, crate::palw_qf1::private_paid::TARGET))
     }
 
     pub fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {

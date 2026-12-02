@@ -2981,6 +2981,27 @@ impl Params {
             h.write(b"palw_gdn_key_heads");
             h.write(activation.daa_score().to_le_bytes());
         }
+        if let Some(policy) = self.winner_registration_policy() {
+            h.write(b"palw_ticket_qualified_winner_registration_v1");
+            h.write(policy.activation_daa.to_le_bytes());
+            h.write(policy.difficulty_snapshot.as_byte_slice());
+            h.write(policy.target);
+            h.write(policy.material_stock_bytes.to_le_bytes());
+            if let Some(schedule) = self.palw_winner_schedule_policy() {
+                h.write(b"palw_winner_exec_schedule_v1");
+                h.write(schedule.activation_daa.to_le_bytes());
+                h.write(schedule.generation.to_le_bytes());
+                h.write(schedule.purpose_domain.as_byte_slice());
+                h.write(schedule.allocation_policy.as_byte_slice());
+                h.write(schedule.credit_lifetime_daa.to_le_bytes());
+                h.write(schedule.permit_lifetime_slots.to_le_bytes());
+                h.write(schedule.publication_lead_slots.to_le_bytes());
+                h.write(schedule.max_schedule_slots.to_le_bytes());
+                h.write(schedule.max_reservation_changes.to_le_bytes());
+                h.write(schedule.carrier_network);
+                for dimension in schedule.flow_cap.as_array() { h.write(dimension.to_le_bytes()); }
+            }
+        }
         if let Some(cut) = self.palw_tb1_common_roles_cut() {
             if let Some(ruleset) = crate::palw_tb1::common_rebootstrap::authorized_ruleset(self) {
                 h.write(b"palw_tb1_common_recovery_ruleset_v2");

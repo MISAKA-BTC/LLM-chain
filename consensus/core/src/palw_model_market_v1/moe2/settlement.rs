@@ -272,6 +272,9 @@ impl Moe2PreDrawQuote {
             return Err(OutsideWindow);
         }
         if self.plan == Moe2WorkerPlan::Moe3Atoms {
+            if crate::palw_model_pause_v1::blocks_new_effect(state, params, self.model, daa) {
+                return Err(ModelBurnPaused);
+            }
             self.check_common_market(state, daa, protocol_cut)?;
             if self.valid_from < from || params.bond_budget().is_none_or(|b| !b.active_at(daa) || b.policy.digest() != self.policy)
                 || state.bond_budget().is_none_or(|b| b.header.policy_digest != self.policy)

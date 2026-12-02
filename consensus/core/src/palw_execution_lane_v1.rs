@@ -910,6 +910,8 @@ pub fn palw_execution_permit_of_v2(
 /// the node's sink state grants them, and which of them its chain has already accepted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PalwExecRoundViewV1 {
+    /// Present only for a live TB1 assignment; binds signing to the template's anchor.
+    pub scheduled: Option<crate::palw_state_v2::exec_carrier::PlannedPermit>,
     pub round: u64,
     /// The span of the anchor a round block built now hangs from — the schedule these permits come
     /// from.

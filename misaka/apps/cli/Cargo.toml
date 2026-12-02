@@ -19,6 +19,10 @@ path = "src/main.rs"
 borsh.workspace = true
 kaspa-addresses.workspace = true
 kaspa-consensus-core.workspace = true
+kaspa-consensus.workspace = true
+libcrux-ml-dsa.workspace = true
+misaka-palw-tir-exec = { path = "../../palw/tir/exec", features = ["node"] }
+tempfile.workspace = true
 kaspa-pq-validator-core.workspace = true
 misaka-endpoints.workspace = true
 kaspa-rpc-core.workspace = true
@@ -87,6 +91,7 @@ kaspa-hashes = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [features]
+private-paid-fixture = ["misaka-palw-remote/private-tb1-tir"]
 evm-send = ["dep:alloy-consensus", "dep:alloy-signer", "dep:alloy-signer-local", "dep:alloy-eips", "dep:alloy-primitives", "dep:alloy-sol-types", "dep:kaspa-bip32", "dep:kaspa-hashes"]
 
 [dev-dependencies]

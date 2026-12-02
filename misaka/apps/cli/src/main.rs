@@ -36,6 +36,8 @@ mod ollama;
 /// ADR-0122: `mining`, `doctor`, `work` — the operator surface over the components.
 mod operator;
 mod pack_gate;
+#[cfg(unix)]
+mod paid_submission;
 mod palw_activation_pool;
 mod palw_batch;
 mod palw_capacity_shadow;
@@ -429,6 +431,35 @@ impl SetupCliArgs {
 
 #[derive(Subcommand, Debug)]
 enum MiningCmd {
+    /// Register a funded HEX64 slot against the selected PREPARED EXEC/PANEL pair.
+    #[cfg(unix)]
+    RegisterPaidHex64 {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        preparation: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        request: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
+    /// Prepare the signed carriers for a registered HEX64 mining or Court stage at a pinned header.
+    #[cfg(unix)]
+    PaidHex64 {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        request: std::path::PathBuf,
+        /// Atomically save the signed stage packet for submission or retry.
+        #[arg(long)]
+        output_packet: Option<std::path::PathBuf>,
+    },
+    /// Send an already signed HEX64 stage packet to the node's transaction pool.
+    #[cfg(unix)]
+    SubmitPaidHex64 {
+        #[arg(long)]
+        packet: std::path::PathBuf,
+    },
     /// Set this host up to mine, step by step: node, model, key, funds, bond, artifact, seats, fee
     /// output, then ~/.misaka/mining.toml. Running it again resumes where it stopped.
     Setup(SetupCliArgs),
@@ -3365,6 +3396,37 @@ async fn run_cli() -> std::process::ExitCode {
                 Ok(a) => operator::wizard::init(ctx, a).await,
                 Err(e) => Err(e),
             }
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::RegisterPaidHex64 { pinned_block, preparation, request, output_packet }) => Box::pin(async move {
+            let node = wallet::connect(ctx).await?;
+            let fail = |why: String| CliError::new(exit::GENERIC, why);
+            let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned_block)
+                .await.map_err(fail)?;
+            let rounds = view.state.tb1_prepared_mining_pair(preparation, view.parent).map_err(|e| fail(e.to_string()))?
+                .ok_or_else(|| fail("no qualified EXEC/PANEL preparation at the selected parent".into()))?;
+            let packet = misaka_cli::paid_registration::prepare(&node.params, &view.state, preparation, &rounds, &request)
+                .map_err(|e| fail(e.to_string()))?;
+            paid_submission::save(&output_packet, pinned_block, node.params.genesis.hash, &packet)?;
+            println!("{packet}");
+            Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::PaidHex64 { pinned_block, request, output_packet }) => Box::pin(async move {
+            let node = wallet::connect(ctx).await?;
+            let verified = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned_block)
+                .await.map_err(|why| CliError::new(exit::GENERIC, why))?;
+            let packet = misaka_cli::paid_hex64::prepare(&node.params, &verified.state, &request)
+                .map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
+            if let Some(path) = output_packet {
+                paid_submission::save(&path, pinned_block, node.params.genesis.hash, &packet)?;
+            }
+            println!("{packet}");
+            Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::SubmitPaidHex64 { packet }) => Box::pin(async move {
+            paid_submission::submit(ctx, &packet).await
         }),
         Command::Mining(MiningCmd::Setup(args)) => Box::pin(async move {
             match args.into_setup(named_network.clone(), ctx.rpc.clone()) {

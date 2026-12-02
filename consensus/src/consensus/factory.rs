@@ -322,7 +322,13 @@ fn orphan_consensus_dirs(root: &std::path::Path, store: &MultiConsensusManagemen
     Ok(orphans)
 }
 
+/// Bind the reader to this exact database. Active and staging generations may
+/// coexist at different selected prefixes during pruning-point import.
+pub type ExecCarrierReaderFactory = dyn Fn(&Arc<DB>) -> ConsensusCreationResult<
+    Arc<dyn kaspa_consensus_core::palw_state_v2::exec_carrier::CarrierSource>> + Send + Sync;
+
 pub struct Factory {
+    carrier_reader: Option<Arc<ExecCarrierReaderFactory>>,
     management_store: Arc<RwLock<MultiConsensusManagementStore>>,
     config: Config,
     db_root_dir: PathBuf,
@@ -405,6 +411,7 @@ impl Factory {
         let management_store = Arc::new(RwLock::new(MultiConsensusManagementStore::new(management_db)));
         management_store.write().set_is_archival_node(config.is_archival);
         let factory = Self {
+            carrier_reader: None,
             management_store,
             config,
             db_root_dir,
@@ -423,6 +430,19 @@ impl Factory {
         };
         factory.delete_inactive_consensus_entries();
         factory
+    }
+
+    pub fn with_exec_carrier_reader(mut self, reader: Arc<ExecCarrierReaderFactory>) -> Self {
+        self.carrier_reader = Some(reader);
+        self
+    }
+
+    fn attach_exec_carrier_reader(&self, consensus: &Consensus, db: &Arc<DB>) -> ConsensusCreationResult<()> {
+        if let Some(reader) = &self.carrier_reader {
+            consensus.install_exec_carrier_source(reader(db)?)
+                .map_err(|why| kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("EXEC carrier reader", why))?;
+        }
+        Ok(())
     }
 
     /// **RocksDB footprint bounds**: on only when the node runs under a storage budget
@@ -610,6 +630,8 @@ impl ConsensusFactory for Factory {
             self.mining_rules.clone(),
         )?);
 
+        self.attach_exec_carrier_reader(&consensus, &db)?;
+
         // We write the new active entry only once the instance was created successfully.
         // This way we can safely avoid processing genesis in future process runs
         if is_new_consensus {
@@ -706,7 +728,10 @@ impl ConsensusFactory for Factory {
             self.tx_script_cache_counters.clone(),
             entry.creation_timestamp,
             self.mining_rules.clone(),
-        ) {
+        ).and_then(|consensus| {
+            self.attach_exec_carrier_reader(&consensus, &db)?;
+            Ok(consensus)
+        }) {
             Ok(consensus) => Arc::new(consensus),
             Err(unavailable) => {
                 // No staging instance or worker was published. Release its DB

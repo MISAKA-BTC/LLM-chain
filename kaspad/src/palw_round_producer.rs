@@ -140,7 +140,13 @@ impl PalwRoundProducerService {
         // blocks for one permit burn the permit and slash the bond, whoever's crash caused them. Past
         // it, the highest round this run TRIED: a round refused once (the median time passed it) is
         // not tried again, and rounds are only ever tried in ascending order.
-        let mut last_round = last_signed_round(&self.config.last_signed_round_path);
+        let mut last_round = match last_signed_round(&self.config.last_signed_round_path) {
+            Ok(round) => round,
+            Err(err) => {
+                warn!("[{PALW_ROUND_PRODUCER}] cannot read permit signing journal: {err}");
+                return;
+            }
+        };
         // The wall-clock round last looked at: the view is read once a round, not once a poll.
         let mut polled_round = 0u64;
         let mut produced = 0u64;
@@ -187,7 +193,7 @@ impl PalwRoundProducerService {
                     continue;
                 };
                 last_round = round;
-                match self.produce(&session, key, bond, network_domain, round, permit.index).await {
+                match self.produce(&session, key, bond, network_domain, round, permit.index, view.scheduled.as_ref()).await {
                     Ok(hash) => {
                         produced += 1;
                         trace!("[{PALW_ROUND_PRODUCER}] round {round} permit {} → {hash} (#{produced})", permit.index);
@@ -214,6 +220,7 @@ impl PalwRoundProducerService {
         network_domain: kaspa_hashes::Hash64,
         round: u64,
         permit_index: u16,
+        scheduled: Option<&kaspa_consensus_core::palw_state_v2::exec_carrier::PlannedPermit>,
     ) -> Result<kaspa_consensus_core::BlockHash, String> {
         let payload =
             session.palw_bond_payout_payload_v2(bond).ok_or_else(|| "the bond is not registered on this node's chain".to_string())?;
@@ -243,6 +250,16 @@ impl PalwRoundProducerService {
         .ok_or_else(|| format!("no nonce in {NONCES_PER_ROUND_BLOCK} tries"))?;
         // ADR-0125 §7.3: the round is recorded BEFORE it is signed. A crash between the two costs this
         // round's permit; the other order could sign one permit twice across a restart.
+        if let Some(plan) = scheduled {
+            let current = session.palw_round_view_v1(round).and_then(|view| view.scheduled);
+            if current.as_ref() != Some(plan) || adapted.selected_parent_hash != plan.template_anchor
+                || plan.producer != bond || plan.index != permit_index {
+                return Err("scheduled permit or template anchor changed before signing".into());
+            }
+            let mut slot_path = self.config.last_signed_round_path.as_os_str().to_owned();
+            slot_path.push(".global-slot");
+            record_signed_round(std::path::Path::new(&slot_path), plan.slot)?;
+        }
         record_signed_round(&self.config.last_signed_round_path, round)?;
         // The anchor a v2 envelope signs is the chain block the round block hangs from: the template's own selected parent.
         let anchor = adapted.selected_parent_hash;
@@ -363,17 +380,42 @@ fn rounds_to_sign_v1(schedule: Option<&PalwExecScheduleV1>, bond: &PalwBondKeyV2
 }
 
 /// The last round this producer recorded before signing, or 0 when nothing was.
-fn last_signed_round(path: &std::path::Path) -> u64 {
-    std::fs::read_to_string(path).ok().and_then(|text| text.trim().parse::<u64>().ok()).unwrap_or(0)
+fn last_signed_round(path: &std::path::Path) -> std::io::Result<u64> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text.trim().parse().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e),
+    }
 }
 
-/// Record `round` before signing for it. A failure refuses the signature: a round this node cannot
-/// remember signing is a round a restart could sign again.
+/// Serialize reservations against a stable sibling inode. Re-read under the lock so
+/// that two producers sharing the journal cannot sign competing payloads for one round.
 fn record_signed_round(path: &std::path::Path, round: u64) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    std::fs::write(path, round.to_string()).map_err(|e| format!("cannot record round {round} before signing it (not signing): {e}"))
+    use crate::palw_retention::{RetainedPublication, publish_retained_file};
+    let reserve = || -> std::io::Result<()> {
+        let parent = path.parent().ok_or_else(|| std::io::Error::other("missing journal directory"))?;
+        std::fs::create_dir_all(parent)?;
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        let lock = options.open(lock_path)?;
+        #[cfg(not(windows))]
+        let _guard = crate::palw_host_ledger::PalwHostFlockV1::acquire(lock)?;
+        #[cfg(windows)]
+        let _guard = lock;
+        if round <= last_signed_round(path)? {
+            return Err(std::io::Error::other("permit round already reserved"));
+        }
+        publish_retained_file(path, round.to_string().as_bytes(), RetainedPublication::DurableReplace)?;
+        Ok(())
+    };
+    reserve().map_err(|e| format!("cannot reserve permit round {round}: {e}"))
 }
 
 impl AsyncService for PalwRoundProducerService {
@@ -478,12 +520,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("palw-round-producer-test-{}", std::process::id()));
         let path = dir.join("state").join("palw-round-last-signed");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(last_signed_round(&path), 0, "nothing recorded");
+        assert_eq!(last_signed_round(&path).unwrap(), 0, "nothing recorded");
         record_signed_round(&path, 41).expect("recorded");
         record_signed_round(&path, 42).expect("recorded");
-        assert_eq!(last_signed_round(&path), 42, "the last round signed survives the restart");
+        assert!(record_signed_round(&path, 42).is_err());
+        assert!(record_signed_round(&path, 41).is_err());
+        assert_eq!(last_signed_round(&path).unwrap(), 42, "the last round signed survives the restart");
         std::fs::write(&path, "not a round").unwrap();
-        assert_eq!(last_signed_round(&path), 0, "an unreadable record reads as none");
+        assert!(last_signed_round(&path).is_err());
+        assert!(record_signed_round(&path, 43).is_err());
         let blocked = dir.join("a-file");
         std::fs::write(&blocked, "").unwrap();
         assert!(record_signed_round(&blocked.join("under-a-file"), 43).is_err(), "no record, no signature");

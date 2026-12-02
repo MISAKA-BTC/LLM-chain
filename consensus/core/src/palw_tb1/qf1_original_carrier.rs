@@ -104,7 +104,7 @@ pub struct Qf1OriginalAdmission {
 #[derive(Clone)]
 pub(crate) struct CertifiedQf1Original {
     /// Recheck the exact signed slot against the live fold before indexing its winner.
-    pub winner_reservation: Option<(Moe2AwardReference, Hash64)>,
+    pub winner_reservation: Option<(Moe2AwardReference, Hash64, Hash64)>,
     pub executor_actor: Hash64,
     pub close: Hash64,
     pub slot: u64,
@@ -186,13 +186,13 @@ impl Qf1OriginalAdmission {
         Self::check_certified_slot_open(parent, reference.close, reference.slot, block.header.blue_score)?;
         let (original, registration, funding_ref, _) = authenticate_certified_original(chain, parent, source, close, block)?;
         let winner_reservation = if registration.ticket_qualified_panel {
-            let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile else {
+            let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = registration.profile else {
                 return Err("winner-only Original requires a registered HEX64 decoder");
             };
             let decoder = winner_material_decoder(close, descriptor, &registration, parent, reference)?;
             decoder.check_work_counts(registration.job_tokens, registration.max_leaves, original.counts_and_roots().0)?;
             check_winner_funding(reference, parent, block.header.daa_score, &registration, close.header.daa_score)?;
-            Some((reference, descriptor))
+            Some((reference, descriptor, accepted))
         } else { None };
         let consent = super::exec_registration::producer_consent_message(chain, &registration.key, reference.slot);
         let producer = super::exec_registration::original_producer(&block.transactions, parent, registration.beneficiary, &consent);
@@ -235,12 +235,39 @@ pub fn winner_material_decoder(
     Ok(decoder)
 }
 
+/// Eligibility for a new funded winner, evaluated before inference and again
+/// on the live fold before transferring the reserved Court capacity.
+pub fn check_winner_intake_authority(
+    state: &PalwChainStateV2,
+    params: &crate::palw_state_v2::PalwStateParamsV2,
+    cut: Option<u64>,
+    daa: u64,
+    registration: (Hash64, Hash64, Hash64),
+    producer: crate::palw_state_v2::PalwBondKeyV2,
+) -> Result<(), &'static str> {
+    let (class, accepted, descriptor) = registration;
+    if !state.model_mining_authorized_at_cut(class, daa, cut)
+        || crate::palw_model_pause_v1::blocks_new_effect(state, params, class, daa)
+        || !state.effective_admission_receipt_at_cut(class, daa, cut)
+            .is_some_and(|(block, decision)| block == accepted && decision.yes && decision.proposal.descriptor == descriptor)
+    {
+        return Err("winner lacks effective mining authorization for its signed model decision");
+    }
+    if !state.bond(&producer).is_some_and(|bond|
+        crate::palw_state_v2::palw_bond_may_take_work_v2(bond, params.min_collateral_sompi()))
+    {
+        return Err("winner producer bond cannot take new work");
+    }
+    Ok(())
+}
+
 /// Match the original funding obligation before mining or admitting a v2 winner.
 pub fn check_winner_funding(
     reference: Moe2AwardReference, state: &PalwChainStateV2, daa: u64, registration: &ExecRegistration<'_>, close_daa: u64,
 ) -> Result<(), &'static str> {
     let funds = reference.parent_reservation(state, daa)?;
     let quote = registration.quote.ok_or("winner registration requires a signed funding quote")?;
+    state.check_unassigned_winner_slot(quote.deadline, reference.reservation)?;
     if funds.bond != quote.funding_bond || funds.model.map(|row| row.0) != Some(registration.class_id)
         || funds.reserved.reward_sompi != quote.limits.max_reward || funds.accepted_daa != close_daa
         || funds.origin.moe2_exec_expiry() != quote.deadline.checked_add(1)
@@ -453,7 +480,7 @@ mod tests {
         assert!(admission.clone().bind_original_policy(true, true).is_none());
         assert!(admission.clone().bind_original_policy(false, true).unwrap().public_final);
         let reference = Moe2AwardReference { claim: id(2), attempt: [1; 32], close: id(5), slot: 0, reservation: id(8) };
-        intake.winner_reservation = Some((reference, id(9)));
+        intake.winner_reservation = Some((reference, id(9), id(10)));
         admission.panel_intake = Some(intake);
         assert!(admission.bind_original_policy(true, true).unwrap().public_final);
     }

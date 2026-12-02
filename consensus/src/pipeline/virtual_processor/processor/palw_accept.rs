@@ -4209,8 +4209,13 @@ impl VirtualStateProcessor {
         let testnet_common_tb1 = common_admission
             && self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(daa_score)
             && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa_score);
+        let exec_schedule_policy = self.exec_schedule_policy_at(daa_score);
         let mut extras = kaspa_consensus_core::palw_state_v2::PalwTransitionExtrasV1 {
             testnet_common_tb1,
+            merged_exec_carriers: Vec::new(),
+            exec_carrier: exec_schedule_policy.as_ref()
+                .and_then(|policy| self.exec_carrier_source.get().map(|source| source.resolve(point, policy))),
+            exec_schedule_policy,
             testnet_winner_contracts: testnet_common_tb1
                 && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa_score),
             private_common_admission: common_admission && point.block != self.genesis.hash,

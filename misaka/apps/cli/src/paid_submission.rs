@@ -1,0 +1,72 @@
+//! Persist the exact fee-paying signatures before the first RPC send.
+use crate::{CliError, CliResult, node::Ctx, exit, wallet};
+use kaspa_consensus_core::{Hash64, hashing::tx::hash, tx::Transaction};
+use kaspa_rpc_core::{RpcTransaction, api::rpc::RpcApi};
+use serde::{Deserialize, Serialize};
+use std::{fs::File, path::Path};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedStage {
+    genesis: Hash64,
+    pinned_block: Hash64,
+    source_parent: Hash64,
+    transactions: Vec<RpcTransaction>,
+}
+
+fn error(reason: impl ToString) -> CliError {
+    CliError::new(exit::GENERIC, reason.to_string())
+}
+
+pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_json::Value) -> CliResult {
+    let result = packet.get("result").unwrap_or(packet);
+    let transactions = serde_json::from_value(result["transactions"].clone()).map_err(error)?;
+    let source_parent = serde_json::from_value(packet["point"].clone()).map_err(error)?;
+    let stage = SignedStage { genesis, pinned_block, source_parent, transactions };
+    let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut pending = tempfile::NamedTempFile::new_in(directory).map_err(error)?;
+    serde_json::to_writer(&mut pending, &stage).map_err(error)?;
+    pending.as_file().sync_all().map_err(error)?;
+    pending.persist_noclobber(path).map_err(error)?;
+    File::open(directory).and_then(|dir| dir.sync_all()).map_err(error)
+}
+
+pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
+    let stage: SignedStage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
+    let node = wallet::connect(ctx).await?;
+    if stage.genesis != node.params.genesis.hash {
+        return Err(error("signed stage belongs to another genesis"));
+    }
+    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, stage.pinned_block)
+        .await.map_err(error)?;
+    let pinned = node.client.get_block(stage.pinned_block, false).await.map_err(error)?;
+    if !pinned.verbose_data.is_some_and(|block| block.is_chain_block && block.hash == stage.pinned_block
+        && block.selected_parent_hash == stage.source_parent)
+    {
+        return Err(error("the signed stage preparation is outside the selected chain"));
+    }
+    if view.parent != stage.source_parent {
+        return Err(error("signed stage differs from its pinned parent"));
+    }
+    // Parse the whole group before the first send. RPC accepts individual carriers.
+    let native = stage.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+    if native.is_empty() || native.iter().any(|tx| tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
+        return Err(error("stage has no funded lifecycle group"));
+    }
+    for (wire, expected) in stage.transactions.into_iter().zip(&native) {
+        let id = expected.id();
+        match node.client.submit_transaction(wire, false).await {
+            Ok(actual) if actual == id => (),
+            Ok(_) => return Err(error("node returned a different carrier ID")),
+            Err(reason) => {
+                let live = node.client.get_mempool_entry(id, false, false).await
+                    .ok().and_then(|entry| Transaction::try_from(entry.transaction).ok());
+                if !live.is_some_and(|tx| hash(&tx) == hash(expected)) {
+                    return Err(error(format!("carrier {id}: {reason}")));
+                }
+            }
+        }
+    }
+    println!("{}", serde_json::json!({"transactionIds":native.iter().map(Transaction::id).collect::<Vec<_>>()}));
+    Ok(())
+}

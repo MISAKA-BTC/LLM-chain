@@ -121,7 +121,12 @@ impl PalwChainStateV2 {
         let model = row.model.ok_or("missing MOE3 reservation model")?.0;
         let subject = self.qf1_final_attempt_owner(&job.attempt).ok_or("missing MOE3 Final for attempt")?;
         let receipt = self.fow1_public_final_receipt(&subject.as_bytes()).ok_or("missing MOE3 Final receipt")?;
-        if receipt.claim != job.claim || !self.model_mining_authorized_at_cut(model, daa, protocol_cut) || self.moe3_market(model).is_none()
+        let permitted = if self.tb1_winner_close_assignment(job.close).is_some() {
+            !self.common_model_stopped(model) && !self.retirement_review(model).is_some_and(|case| case.active(daa))
+        } else {
+            self.model_mining_authorized_at_cut(model, daa, protocol_cut)
+        };
+        if receipt.claim != job.claim || !permitted || self.moe3_market(model).is_none()
             || self.qf1_terminal_blocks_award(job.claim) || self.qf1_court_outcome_at(job.claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
         {
             return Err("MOE3 funding request has no available Final for its reservation");
@@ -139,6 +144,16 @@ impl PalwChainStateV2 {
 
     pub fn moe3_position_atoms(&self, model: Hash64, miner: PalwBondKeyV2) -> u128 {
         self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &position(model, miner))).unwrap_or_default()
+    }
+
+    /// Work with an issued EXEC right. All identities are read from the same
+    /// post-award journal, including after an imported native snapshot.
+    pub fn winner_exec_credit(&self, work: Hash64) -> Option<(AwardReceipt, Hash64, u64)> {
+        let route = self.kernel_route.as_ref()?;
+        let claim = route.aux_row::<Hash64>(TABLE, &row(b'w', work.as_byte_slice()))?;
+        let receipt = self.moe3_award_receipt(claim)?;
+        let expiry = route.aux_row::<u64>(TABLE, &row(b'e', work.as_byte_slice()))?;
+        (receipt.work == work).then_some((receipt, claim, expiry))
     }
 
     pub fn moe3_work_consumed(&self, work: Hash64) -> bool {
@@ -244,7 +259,7 @@ impl Award {
             || work.registered_readout().0 != source.block
             || anchor.last_point().is_none_or(|p| p.block != slot.quote.quote_anchor
                 || !anchor.model_mining_authorized_at_cut(subject.class, p.daa_score, protocol_cut))
-            || !parent.model_mining_authorized_at_cut(subject.class, source.daa_score, protocol_cut)
+            || !parent.paid_work_authorized(&subject, source.daa_score, protocol_cut)
             || source_sompi == 0 || source_sompi > source.subsidy || source_sompi > slot.quote.limits.max_reward
         {
             return Err("MOE3 award differs from its signed source or quote");
@@ -275,7 +290,7 @@ pub(super) fn apply(
     let daa = point.daa_score;
     let slot = award.slot;
     if !builder.extras.private_common_admission || parent.last_point().map(|p| p.block) != Some(award.source)
-        || !builder.state.model_mining_authorized_at_cut(model, daa, builder.extras.current_protocol_cut)
+        || !builder.state.paid_work_authorized(&subject, daa, builder.extras.current_protocol_cut)
         || builder.state.qf1_court_outcome_at(reference.claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
         || builder.state.qf1_terminal_blocks_award(reference.claim)
         || builder.state.private_moe2_exec_settlement(&reference.claim).is_some()
@@ -356,6 +371,16 @@ pub(super) fn apply(
     receipt.check_conservation().map_err(bad)?;
     builder.write_kernel_row_encoded_v1(TABLE, &claim, Some(&receipt))?;
     for k in uses { builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&reference.claim))?; }
+    // A mature paid work has exactly one source row, regardless of how its
+    // market leg settles. Market retries never run the mint again.
+    if builder.extras.testnet_winner_contracts && parent.tb1_winner_close_assignment(reference.close).is_some()
+        && builder.state.model_mining_authorized_at_cut(model, daa, builder.extras.current_protocol_cut)
+        && let Some(policy) = builder.extras.exec_schedule_policy
+        && policy.credit_lifetime_daa != 0 && daa >= policy.activation_daa
+    {
+        let expiry = daa.checked_add(policy.credit_lifetime_daa).ok_or(bad("EXEC credit expiry overflow"))?;
+        builder.write_kernel_row_encoded_v1(TABLE, &row(b'e', work.as_byte_slice()), Some(&expiry))?;
+    }
     Ok(())
 }
 
