@@ -22,7 +22,7 @@ use misaka_palw_tir_exec::{
     readout::DecoderReadout,
 };
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::{fs::File, io::{BufWriter, Write}, path::{Path, PathBuf}};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +59,7 @@ enum Operation {
     Replay {
         original_block: PathBuf,
         panel_seed: PathBuf,
+        replay_directory: Option<PathBuf>,
         fees: [Funding; 2],
     },
 }
@@ -149,6 +150,7 @@ fn infer(
     tokens: &[u32],
     limit: u32,
     eos: Option<u32>,
+    mut journal: Option<&mut dyn Write>,
 ) -> Result<(LocalOriginalBody, Vec<u32>), Box<dyn std::error::Error>> {
     let (&first, rest) = tokens.split_first().ok_or("empty HEX64 input")?;
     let source = DecoderReadout::resolve(artifact.plan())?;
@@ -170,7 +172,12 @@ fn infer(
             source.step_with_trace(&mut exec, token, &mut row, &mut trace)?;
         }
         let (tiles, root) = trace.commitment(&descriptor.as_bytes())?;
-        work.position(pos, tiles, root, trace.readout_first_tile().map(|index| (index, row.as_slice())))?;
+        let first_tile = trace.readout_first_tile();
+        work.position(pos, tiles, root, first_tile.map(|index| (index, row.as_slice())))?;
+        if let Some(out) = journal.as_deref_mut() {
+            write_replay_row(out, &serde_json::json!({"position":pos,"token":token,"tiles":tiles,"root":root,
+                "readoutFirstTile":first_tile,"readoutHex":first_tile.map(|_| hex(&row))}))?;
+        }
         if let Some(input) = next {
             token = input;
             continue;
@@ -194,6 +201,39 @@ fn infer(
     let result = work.finish(&generated, eos, limit)?;
     artifact.check_weights_unmodified()?;
     Ok((LocalOriginalBody { counts: result.counts, roots: result.roots, ticket: result.ticket }, generated))
+}
+
+fn write_replay_row(out: &mut dyn Write, row: &serde_json::Value) -> std::io::Result<()> {
+    serde_json::to_writer(&mut *out, row)?;
+    out.write_all(b"\n")
+}
+
+fn retain_replay(file: tempfile::NamedTempFile, directory: &Path, duty: &[u8; 64]) -> std::io::Result<PathBuf> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let path = directory.join(format!("g14-{}.jsonl", hex(duty)));
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(&path) {
+        Ok(_) => (),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let mut pending = File::open(e.file.path())?;
+            let mut saved = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
+            let remaining = pending.metadata()?.len();
+            if !saved.metadata()?.is_file() || saved.metadata()?.len() != remaining {
+                return Err(std::io::Error::other("conflicting retained replay"));
+            }
+            let mut a = [0; 8192];
+            let mut b = [0; 8192];
+            loop {
+                let n = pending.read(&mut a)?;
+                if n == 0 { break; }
+                saved.read_exact(&mut b[..n])?;
+                if a[..n] != b[..n] { return Err(std::io::Error::other("conflicting retained replay")); }
+            }
+        }
+        Err(e) => return Err(e.error),
+    }
+    File::open(directory)?.sync_all()?;
+    Ok(path)
 }
 
 pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -344,8 +384,8 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         return Err("local decoder differs from the certified EXEC terms".into());
     }
     let input = decoder.input_tokens(&frame, &attempt, &ids)?;
-    let run = || -> Result<_, Box<dyn std::error::Error>> {
-        let (body, answer) = infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos)?;
+    let run = |journal: Option<&mut dyn Write>| -> Result<_, Box<dyn std::error::Error>> {
+        let (body, answer) = infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos, journal)?;
         decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts)?;
         Ok((body, answer))
     };
@@ -371,7 +411,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             {
                 return Err("Original signing authority differs".into());
             }
-            let (body, answer) = run()?;
+            let (body, answer) = run(None)?;
             let encoded = borsh::to_vec(&body)?;
             let claim = signing_id(&chain, &registration.key, request.slot, &attempt, encoded.as_slice().try_into()?);
             let sig = ml_dsa_87::sign(&owner.signing_key, claim.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, randomness()?)
@@ -389,7 +429,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             serde_json::json!({"claim":claim,"marker":claim,"body":body,"answer":answer,"transactions":[fund(&config,a,body.publication_payload(&sig))?,
                 fund(&config,b,reference)?,fund(&config,c,producer_consent_payload(&key,&consent))?]})
         }
-        Operation::Replay { original_block, panel_seed, fees: [reply_fee, reference_fee] } => {
+        Operation::Replay { original_block, panel_seed, replay_directory, fees: [reply_fee, reference_fee] } => {
             if reply_fee.point == reference_fee.point {
                 return Err("replay and Original reference fee inputs must be distinct".into());
             }
@@ -413,16 +453,28 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
                 return Err("G14 assignment, actor or window differs".into());
             }
             let wire = Qf1OriginalCarrier::from_block(&original).map_err(|_| "missing Original body")?;
-            let (body, answer) = run()?;
+            let directory = replay_directory.as_deref().unwrap_or_else(|| path.parent()
+                .filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")));
+            let mut pending = tempfile::NamedTempFile::new_in(directory)?;
+            let mut journal = BufWriter::new(pending.as_file_mut());
+            write_replay_row(&mut journal, &serde_json::json!({"version":1,"chain":Hash64::from_bytes(chain),
+                "claim":reference.claim,"original":original.hash(),"close":close.hash(),"duty":hex(&draw.duty),
+                "actor":actor,"deadline":draw.deadline,"descriptor":descriptor,"attempt":hex(&attempt),
+                "inventory":inventory,"inputTokens":input,"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos}))?;
+            let (body, answer) = run(Some(&mut journal))?;
             if borsh::to_vec(&body)?.as_slice() != wire.body
                 || signing_id(&chain, &registration.key, request.slot, &attempt, wire.body) != reference.claim
             {
                 return Err("full replay differs from the admitted Original".into());
             }
+            write_replay_row(&mut journal, &serde_json::json!({"body":body,"answer":answer}))?;
+            journal.flush()?;
+            drop(journal);
+            let retained = retain_replay(pending, directory, &draw.duty)?;
             let sig = ml_dsa_87::sign(&panel.signing_key, &replay_message(&draw.duty, actor), REPLAY_SIGNATURE_DOMAIN, randomness()?)
                 .map_err(|_| "G14 signature")?;
             let replies = [(&panel.verification_key, &sig)];
-            serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,
+            serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,"retainedReplay":retained,
                 "marker":Hash64::from_bytes(panel_reply_commitment(&draw.duty,&draw.selected,&replies)?),
                 "transactions":[fund(&config,reply_fee,encode_panel_replies(&replies))?,
                     fund(&config,reference_fee,reference.encode().to_vec())?]})
