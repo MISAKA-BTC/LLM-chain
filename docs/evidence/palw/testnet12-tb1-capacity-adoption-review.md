@@ -120,3 +120,11 @@ Mac（Apple M1 Max）の保存済みdebugテスト `kaspad_lib-275d295895bc5950`
 | 呼出し確認 | Mach-Oを `ctypes.CDLL` で開き、`_ZN14libcrux_ml_dsa9ml_dsa_658portable6verify17hb6faf74edb73058dE` を解決。このバイナリのABIで鍵・本文・長さ・context・長さ・署名を渡した。正しい入力で成功、本文の1バイト変更とcontextの変更はいずれも拒否。戻り値は順に4、2、2。これは特定バイナリのRust ABIの観測であり、他のビルドに転用しない。 |
 | 測定 | ウォームアップ5回、同一鍵・本文・署名で32回×7群。各群の `perf_counter_ns` の差を32で割った1回平均（ms）は順に5.837、5.498、5.464、5.452、5.557、5.452、5.457。全224回成功。 |
 | 適用範囲 | 同じ入力を繰り返した場合の検証関数のみ。4ノードでのrelease性能、公開carrierのデコードや履歴I/O、VSS復元・他の本文長には外挿しない。合意パラメータとして採択する場合には、対象ノード・最終profileで対応するクラスを較正する。[Ready受付](../../../consensus/core/src/palw_tb1/ready_carrier.rs) |
+
+## 公開期限を確定する前のnative安定条件
+
+b41615d69で公開経路を照合した。共通holderのreleaseは、closeが選択親のpruning点とnative finality点の両方の祖先であることを要求する。Node側のpublicationは元closeがNativeSettlementSnapshotV1.finalizedの祖先であることを要求する。このfinalizedはnative_settlement.rsの検証済みpruning点から導かれる。holderのpruning検査だけを除いてもNodeのcertificate検証の待機は解消しない。
+
+署名する計画はEXECと、実行・Original集合閉鎖後のPANELについて、この安定化に届く期限を持つ必要がある。既測約69〜72日/回はその時点の進行速度による外挿であり、期限保証ではない。短期公開Finalのために別のnative安定条件を採用する場合、対象profile・新規登録への有効化境界・reorg時の秘密曝露保護・Nodeとholderの同じ検証条件を設計判断として確定する必要がある。ローカル時計や署名多数決で代替する変更は行っていない。
+
+照合元は common/release.rs の公開ゲート、publication.rs の check_finalized_branch、virtual_processor/native_settlement.rs の native_evaluate_at_boundary と native_finalized_readiness。
