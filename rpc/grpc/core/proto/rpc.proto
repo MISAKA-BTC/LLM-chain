@@ -32,8 +32,40 @@ enum AddressVersion {
 // RPCError represents a generic non-internal error.
 //
 // Receivers of any ResponseMessage are expected to check whether its error field is not null.
+enum DiagnosticCode {
+  DIAG_UNKNOWN = 0;
+  DIAG_HALTED = 1;
+  DIAG_CORRUPT = 2;
+  DIAG_NOT_FINALIZED = 3;
+  DIAG_OUTSIDE_WINDOW = 4;
+  DIAG_ALREADY_CONSUMED = 5;
+  DIAG_CONFLICT = 6;
+  DIAG_NATIVE_UNAVAILABLE = 7;
+  DIAG_FUNDING_MISMATCH = 8;
+  DIAG_DISCONNECTED = 9;
+  DIAG_ROUTE_IS_FULL = 10;
+  DIAG_UNSUPPORTED = 11;
+  DIAG_INVALID_REQUEST = 12;
+}
+enum RetryClass {
+  RETRY_NEVER = 0;
+  RETRY_AFTER_STATE_CHANGE = 1;
+  RETRY_AFTER_RECOVERY = 2;
+  RETRY_RECONNECT = 3;
+  RETRY_REPLAN = 4;
+}
+message RpcDiagnostic {
+  DiagnosticCode code = 1;
+  RetryClass retry = 2;
+  optional string claim = 3;
+  optional string caseId = 4;
+  optional string parent = 5;
+  optional string root = 6;
+  repeated string sources = 7;
+}
 message RPCError {
   string message = 1;
+  RpcDiagnostic diagnostic = 2;
 }
 
 message RpcBlock {
@@ -3767,5 +3799,33 @@ message GetPalwTokenizerRegistrationStatusResponseMessage {
   bool available = 1;
   bool found = 2;
   string observation_json = 3;
+  RPCError error = 1000;
+}
+
+message GetMoe3PositionRequestMessage {
+  string parent = 1;
+  string model = 2;
+  string owner = 3;
+  string spender = 4;
+  string bond_txid = 5;
+  uint32 bond_index = 6;
+}
+
+message GetMoe3PositionResponseMessage {
+  string parent = 1;
+  string root = 2;
+  string model = 3;
+  string quantity_profile = 4;
+  uint32 decimals = 5;
+  string balance_atoms = 6;
+  string allowance_atoms = 7;
+  string next_nonce = 8;
+  string inventory_atoms = 9;
+  string holder_atoms = 10;
+  string retired_atoms = 11;
+  string issued_atoms = 12;
+  string real_sompi = 13;
+  string virtual_sompi = 14;
+  string seed_floor_sompi = 15;
   RPCError error = 1000;
 }

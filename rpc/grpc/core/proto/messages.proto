@@ -87,6 +87,7 @@ message KaspadRequest {
     GetPalwFreePromptClaimRequestMessage getPalwFreePromptClaimRequest = 1140;
     GetPalwPendingChunkGroupRequestMessage getPalwPendingChunkGroupRequest = 1142;
     GetPalwModelMarketRequestMessage getPalwModelMarketRequest = 1144;
+    GetMoe3PositionRequestMessage getMoe3PositionRequest = 1340;
     GetPalwModelPositionsRequestMessage getPalwModelPositionsRequest = 1146;
     GetPalwModelLineRequestMessage getPalwModelLineRequest = 1148;
     GetPalwModelVersionRequestMessage getPalwModelVersionRequest = 1150;
@@ -232,6 +233,7 @@ message KaspadResponse {
     GetPalwFreePromptClaimResponseMessage getPalwFreePromptClaimResponse = 1141;
     GetPalwPendingChunkGroupResponseMessage getPalwPendingChunkGroupResponse = 1143;
     GetPalwModelMarketResponseMessage getPalwModelMarketResponse = 1145;
+    GetMoe3PositionResponseMessage getMoe3PositionResponse = 1341;
     GetPalwModelPositionsResponseMessage getPalwModelPositionsResponse = 1147;
     GetPalwModelLineResponseMessage getPalwModelLineResponse = 1149;
     GetPalwModelVersionResponseMessage getPalwModelVersionResponse = 1151;

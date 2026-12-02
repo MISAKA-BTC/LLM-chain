@@ -179,7 +179,53 @@ impl Deref for Consensus {
     }
 }
 
+pub(crate) fn reader_store_io_error(error: kaspa_database::prelude::StoreError) -> std::io::Error {
+    use kaspa_database::prelude::StoreError;
+    use std::io::{Error, ErrorKind};
+    let kind = match &error {
+        StoreError::DbError(db) if db.kind() == rocksdb::ErrorKind::Corruption => ErrorKind::InvalidData,
+        StoreError::DataInconsistency(_) | StoreError::DeserializationError(_)
+        | StoreError::KeyAlreadyExists(_) | StoreError::HashAlreadyExists(_) => ErrorKind::InvalidData,
+        StoreError::KeyNotFound(_) | StoreError::LocalResourceUnavailable(_) | StoreError::DbError(_) => ErrorKind::WouldBlock,
+    };
+    Error::new(kind, error)
+}
+
 impl Consensus {
+    /// A legacy receipt predates the outpoint index. Resolve its authenticated body without changing historical state.
+    fn historical_moe3_funding(
+        &self, claim: BlockHash, receipt: &kaspa_consensus_core::palw_state_v2::moe3_award::AwardReceipt,
+    ) -> std::io::Result<Option<serde_json::Value>> {
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_state_v2::moe3_award::funding_script,
+        };
+        use std::io::{Error, ErrorKind};
+        let body = self.block_transactions_store.get(receipt.block).optional().map_err(reader_store_io_error)?;
+        let Some(body) = body else { return Ok(None) };
+        let header = self.headers_store.get_header(receipt.block).map_err(reader_store_io_error)?;
+        if header.hash != receipt.block || header.hash_merkle_root != calc_hash_merkle_root(body.iter()) {
+            return Err(Error::new(ErrorKind::InvalidData, "archived award body differs from its committed header"));
+        }
+        let reference = Moe2AwardReference::from_transactions(body.iter())
+            .map_err(|error| Error::new(ErrorKind::InvalidData, error.reason()))?;
+        if reference.claim != claim || reference.reservation != receipt.reservation {
+            return Err(Error::new(ErrorKind::InvalidData, "archived award names another claim or reservation"));
+        }
+        let coinbase = body.first().filter(|tx| tx.is_coinbase())
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "archived award is missing its coinbase"))?;
+        let script = funding_script(self.config.params.genesis.hash, reference);
+        let mut matches = coinbase.outputs.iter().enumerate().filter(|(_, out)| out.script_public_key == script && out.value >= receipt.coinbase);
+        let (index, output) = matches.next().ok_or_else(|| Error::new(ErrorKind::InvalidData, "archived award funding missing"))?;
+        if matches.next().is_some() { return Err(Error::new(ErrorKind::InvalidData, "ambiguous archived award funding")); }
+        let source = self.headers_store.get_header(receipt.source).optional().map_err(reader_store_io_error)?;
+        Ok(Some(serde_json::json!({
+            "transactionId": coinbase.id(), "index": u32::try_from(index).map_err(Error::other)?,
+            "outputSompi": output.value.to_string(), "sourceDaa": source.map(|h| h.daa_score.to_string()),
+            "sourcePolicy": "original-v1", "attempt": faster_hex::hex_string(&reference.attempt),
+        })))
+    }
+
     fn read_holder_state<T>(
         &self, tip: BlockHash, read: impl FnOnce(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2, usize) -> std::io::Result<T>,
     ) -> std::io::Result<T> {
@@ -189,7 +235,7 @@ impl Consensus {
             return Err(Error::new(ErrorKind::Unsupported, "TB1 requires PALW ConsensusV2"));
         };
         let pending = || Error::new(ErrorKind::WouldBlock, "TB1 selected ledger unavailable at requested tip");
-        let (at, state) = self.virtual_processor.palw_v2_reader_state(&bundle.state).map_err(Error::other)?.ok_or_else(pending)?;
+        let (at, state) = self.virtual_processor.palw_v2_reader_state(&bundle.state).map_err(reader_store_io_error)?.ok_or_else(pending)?;
         if at != tip || self.get_sink() != tip {
             return Err(pending());
         }
@@ -1790,20 +1836,33 @@ impl ConsensusApi for Consensus {
         state.mad2_admission_authority().map(Some).ok_or_else(|| "MAD2 assigned authority not enrolled".into())
     }
 
+    fn moe3_position_view(
+        &self, parent: BlockHash, model: BlockHash, owner: BlockHash, spender: BlockHash,
+        bond: Option<kaspa_consensus_core::palw_state_v2::PalwBondKeyV2>,
+    ) -> std::io::Result<kaspa_consensus_core::palw_state_v2::moe3_order::PositionView> {
+        self.read_holder_state(parent, |state, _| state.moe3_position_view(model, owner, spender, bond)
+            .map_err(|error| kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(state.state_root(), error)))
+    }
+
     fn palw_moe3_check_funding_source(
         &self, parent: BlockHash, daa: u64, job: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     ) -> std::io::Result<()> {
         use kaspa_consensus_core::palw_model_market_v1::moe2::{Moe2WorkerPlan, award_reference::Moe2AwardSource};
         use std::io::{Error, ErrorKind};
         if !self.config.params.palw_fow1_public_final_active_at(daa) { return Err(ErrorKind::Unsupported.into()); }
+        use kaspa_consensus_core::palw_state_v2::moe3_award::{FundingError, SelectedStateError};
         self.read_holder_state(parent, |state, _| {
-            let original = state.moe3_template_original(job, daa, self.config.params.palw_current_protocol_cut()).map_err(Error::other)?;
-            let block = self.get_block(original).map_err(Error::other)?;
-            let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|e| Error::other(e.reason()))?;
-            if source.reference != job { return Err(Error::other("MOE3 funding request differs from the accepted Original")); }
-            let (slot, _) = self.virtual_processor.read_private_moe2_reserved_terms(parent, source).map_err(Error::other)?;
-            if slot.quote.plan != Moe2WorkerPlan::Moe3Atoms { return Err(Error::other("funding request names a legacy MOE2 job")); }
-            Ok(())
+            let read = || {
+                let original = state.moe3_funding_status(job, daa, self.config.params.palw_current_protocol_cut())
+                    .map_err(FundingError::into_io)?;
+                let block = self.get_block(original).map_err(Error::other)?;
+                let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|e| Error::new(ErrorKind::InvalidData, e.reason()))?;
+                if source.reference != job { return Err(Error::new(ErrorKind::InvalidInput, FundingError::SourceMismatch)); }
+                let (slot, _) = self.virtual_processor.read_private_moe2_reserved_terms(parent, source).map_err(Error::other)?;
+                if slot.quote.plan != Moe2WorkerPlan::Moe3Atoms { return Err(Error::new(ErrorKind::Unsupported, "funding request names a legacy MOE2 job")); }
+                Ok(())
+            };
+            read().map_err(|error| SelectedStateError::attach(state.state_root(), error))
         })
     }
 
@@ -5016,17 +5075,27 @@ impl ConsensusApi for Consensus {
     fn palw_status_view_v1(
         &self,
         view: kaspa_consensus_core::palw_user_status_v1::PalwStatusViewV1,
-    ) -> Result<Option<(u64, Option<String>)>, String> {
-        self.virtual_processor.palw_user_view_v1_impl(|state, params, clock, _| {
-            if let kaspa_consensus_core::palw_user_status_v1::PalwStatusViewV1::ModelAllocation(model) = view {
-                return kaspa_consensus_core::palw_user_status_v1::palw_model_allocation_with_network_v1(
+    ) -> std::io::Result<Option<(u64, Option<String>)>> {
+        use kaspa_consensus_core::palw_user_status_v1::{self as views, PalwStatusViewV1};
+        self.virtual_processor.palw_user_view_typed(|state, params, clock, _| {
+            if let PalwStatusViewV1::ModelAllocation(model) = view {
+                return Ok(views::palw_model_allocation_with_network_v1(
                     state, params, model.as_ref(), clock.next_daa, Some(&self.config.params),
-                ).map(|doc| doc.to_string());
+                ).map(|doc| doc.to_string()));
             }
-            kaspa_consensus_core::palw_user_status_v1::palw_status_view_with_cut_v1(
-                state, params, view, clock, self.config.params.palw_current_protocol_cut(),
-            ).map(|doc| doc.to_string())
-        })
+            let mut doc = views::palw_status_view_with_cut_v1(state, params, view, clock, self.config.params.palw_current_protocol_cut());
+            if let PalwStatusViewV1::Moe3Award(claim) = view
+                && let Some(doc) = doc.as_mut()
+                && let Some(receipt) = state.moe3_award_receipt(claim)
+                && state.moe3_issued_funding(claim).is_none()
+            {
+                let funding = self.historical_moe3_funding(claim, &receipt)
+                    .map_err(|error| kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(state.state_root(), error))?;
+                doc["fundingEvidence"] = if funding.is_some() { "awardBlock" } else { "awardBlockUnavailable" }.into();
+                doc["fundingOutput"] = funding.unwrap_or(serde_json::Value::Null);
+            }
+            Ok(doc.map(|doc| doc.to_string()))
+        })?.map(|(daa, view)| view.map(|value| (daa, value))).transpose()
     }
 
     fn palw_claim_detail_v1(&self, claim: kaspa_consensus_core::Hash64) -> Result<Option<(u64, Option<String>)>, String> {
@@ -5052,12 +5121,12 @@ impl ConsensusApi for Consensus {
     fn palw_court_state_v1(
         &self,
         target: kaspa_consensus_core::palw_user_views_v1::PalwCourtTargetV1,
-    ) -> Result<Option<(u64, Option<String>)>, String> {
+    ) -> std::io::Result<Option<(u64, Option<String>)>> {
         if let kaspa_consensus_core::palw_user_views_v1::PalwCourtTargetV1::BatchStop { claim } = target {
-            return self.virtual_processor.palw_batch_stop_quote_v1_impl(claim);
+            return self.virtual_processor.palw_batch_stop_quote_v1_impl(claim).map_err(std::io::Error::other);
         }
         if let kaspa_consensus_core::palw_user_views_v1::PalwCourtTargetV1::BatchVerifyNumerical { claim } = target {
-            return self.virtual_processor.palw_batch_numerical_verify_quote_v1_impl(claim);
+            return self.virtual_processor.palw_batch_numerical_verify_quote_v1_impl(claim).map_err(std::io::Error::other);
         }
         use kaspa_consensus_core::palw_user_views_v1::PalwCourtTargetV1 as Target;
         if matches!(
@@ -5066,9 +5135,9 @@ impl ConsensusApi for Consensus {
                 | Target::BatchTerminalPlainOutputV2 { .. }
                 | Target::BatchPlainOutputFullIdsOpenV2 { .. }
         ) {
-            return self.virtual_processor.palw_batch_plain_output_quote_v2_impl(target);
+            return self.virtual_processor.palw_batch_plain_output_quote_v2_impl(target).map_err(std::io::Error::other);
         }
-        self.virtual_processor.palw_user_view_v1_impl(|state, params, clock, _| {
+        self.virtual_processor.palw_user_view_typed(|state, params, clock, _| {
             let declaration = self.config.params.palw_protected_planning_v3_at(clock.next_daa).map(|fence| fence.declaration);
             kaspa_consensus_core::palw_user_views_v1::palw_court_state_json_with_planning_v3(state, params, target, clock, declaration)
                 .map(|doc| doc.to_string())

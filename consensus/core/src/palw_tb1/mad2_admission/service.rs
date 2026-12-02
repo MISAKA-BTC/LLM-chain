@@ -8,7 +8,7 @@ use sha3::{Digest, Sha3_512};
 pub const TAG: &[u8; 8] = b"MOE3BFT1";
 pub const DOMAIN: &[u8] = b"MISAKA/private/MOE3/BFT-service-period/v1";
 pub const PERIOD_DAA: u64 = 64;
-const MAX_SEATS: usize = 64;
+pub(crate) const MAX_SEATS: usize = 64;
 
 #[derive(Clone, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct Plan {

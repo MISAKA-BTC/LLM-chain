@@ -80,6 +80,16 @@ impl<T> CachedDbItem<T> {
         }
     }
 
+    /// Stage a value under the normal singleton key. The owner invalidates the
+    /// shared cache only after the enclosing database batch commits.
+    pub fn stage_write(&self, mut writer: impl DbWriter, item: &T) -> Result<(), StoreError>
+    where
+        T: Serialize,
+    {
+        writer.put(&self.key, bincode::serialize(item)?)?;
+        Ok(())
+    }
+
     pub fn write(&mut self, mut writer: impl DbWriter, item: &T) -> Result<(), StoreError>
     where
         T: Clone + Serialize,

@@ -34,6 +34,7 @@ impl VirtualStateProcessor {
         state: &PalwChainStateV2,
         boundary_blue: u64,
     ) -> Result<(), PalwStateV2Error> {
+        state.check_moe3_funding_policy(&self.native_redemption_params_v33)?;
         kaspa_consensus_core::palw_state_v2::validate_fact_archives_context_v1(state, &self.native_redemption_params_v33)?;
         let Some(row) = read_native39_settlement_checkpoint_v1(state)? else { return Ok(()) };
         let invalid = |why: &str| PalwStateV2Error::CarriageInconsistent(why.into());

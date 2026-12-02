@@ -577,7 +577,18 @@ impl RpcCoreService {
             return Ok((false, false, 0, String::new()));
         }
         let session = self.consensus_manager.consensus().unguarded_session();
-        let answer = session.spawn_blocking(move |c| c.palw_status_view_v1(view)).await.map_err(RpcError::General)?;
+        let claim = match view {
+            kaspa_consensus_core::palw_user_status_v1::PalwStatusViewV1::Moe3Award(claim) => Some(claim),
+            _ => None,
+        };
+        let (parent, answer) = session.spawn_blocking(move |c| {
+            let parent = c.get_sink();
+            let answer = c.palw_status_view_v1(view);
+            if c.get_sink() == parent { (parent, answer) } else {
+                (parent, Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "selected parent changed during status read")))
+            }
+        }).await;
+        let answer = answer.map_err(|error| moe3_rpc_error(error, parent, claim))?;
         Ok(palw_user_view_answer(answer))
     }
 
@@ -1082,17 +1093,24 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Err(RpcError::ConsensusInTransitionalIbdState);
         }
         use kaspa_consensus_core::palw_state_v2::moe3_award;
-        let funding_requested = request.extra_data.starts_with(moe3_award::SOURCE_REQUEST)
+        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic};
+        let expiry_burn = request.extra_data.starts_with(moe3_award::SOURCE_REQUEST_V2);
+        let legacy_source = request.extra_data.starts_with(moe3_award::SOURCE_REQUEST);
+        if request.extra_data.starts_with(b"MOE3SRC") && !expiry_burn && !legacy_source {
+            return Err(moe3_invalid_request(None, "unknown MOE3 source contract".into()));
+        }
+        let funding_requested = (expiry_burn || legacy_source)
             && (self.config.params.private_fow1_public_final() && self.palw_drill_pay_payloads.is_some()
                 || self.palw_drill_pay_payloads.is_none()
                     && self.config.params.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(session.get_virtual_daa_score())));
+        if expiry_burn && !funding_requested { return Err(RpcError::UnsupportedFeature); }
         let (script_public_key, miner_extra, funding_job) = if funding_requested {
             // The request dedicates this template's worker destination to a
             // single job. The selected-parent and candidate-DAA checks below
             // verify the Original and its reserved slot before returning it.
             let job = moe3_award::source_template_reference(self.config.params.genesis.hash, &request.extra_data)
-                .map_err(|why| RpcError::General(why.to_owned()))?;
-            (moe3_award::funding_script(self.config.params.genesis.hash, job), &[][..], Some(job))
+                .map_err(|why| moe3_invalid_request(None, why.to_owned()))?;
+            (moe3_award::source_script(self.config.params.genesis.hash, job, expiry_burn), &[][..], Some(job))
         } else {
             (kaspa_txscript::pay_to_address_script(&request.pay_address), request.extra_data.as_slice(), None)
         };
@@ -1101,17 +1119,24 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let block_template = self.mining_manager.clone().get_block_template(&session, miner_data).await?;
 
         if let Some(job) = funding_job {
+            let parent = block_template.selected_parent_hash;
             let tx = &block_template.block.transactions[COINBASE_TRANSACTION_INDEX];
             // A template with no declared subsidy cannot fund a MOE3 source.
             if !tx.is_coinbase() || !tx.payload.get(8..16).and_then(|b| <[u8; 8]>::try_from(b).ok())
                 .is_some_and(|encoded| u64::from_le_bytes(encoded) > 0)
             {
-                return Err(RpcError::General("MOE3 source template has no worker subsidy".into()));
+                let mut diagnostic = RpcDiagnostic::new(DiagnosticCode::FundingMismatch, RetryClass::Replan,
+                    "MOE3 source template has no worker subsidy".into());
+                diagnostic.claim = Some(job.claim);
+                diagnostic.parent = Some(parent);
+                return Err(RpcError::Diagnostic(Box::new(diagnostic)));
             }
-            let parent = block_template.selected_parent_hash;
             let daa = block_template.block.header.daa_score;
+            if self.config.params.moe3_market_burn_active(daa) != expiry_burn {
+                return Err(moe3_invalid_request(Some(parent), "MOE3 source request differs from activation at source DAA".into()));
+            }
             session.spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job))
-                .await.map_err(|e| RpcError::General(e.to_string()))?;
+                .await.map_err(|error| moe3_rpc_error(error, parent, Some(job.claim)))?;
         }
 
         // Check coinbase tx payload length
@@ -1567,6 +1592,36 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             .to_string(),
             declarer_bond: format!("{}:{}", group.declarer.0.transaction_id, group.declarer.0.index),
             deposit: group.deposit,
+        })
+    }
+
+    async fn get_moe3_position_call(
+        &self, _connection: Option<&DynRpcConnection>, request: GetMoe3PositionRequest,
+    ) -> RpcResult<GetMoe3PositionResponse> {
+        use kaspa_consensus_core::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+        let parent = request.parent.parse().map_err(|_| moe3_invalid_request(None, "invalid selected parent".into()))?;
+        let id = |value: &str, field: &str| value.parse::<kaspa_consensus_core::Hash64>()
+            .map_err(|_| moe3_invalid_request(Some(parent), format!("invalid {field}")));
+        let model = id(&request.model, "MOE3 model")?;
+        let owner = id(&request.owner, "POSITION owner")?;
+        let spender = id(&request.spender, "POSITION spender")?;
+        let bond = if request.bond_txid.is_empty() {
+            if request.bond_index != 0 { return Err(moe3_invalid_request(Some(parent), "missing bond transaction id".into())); }
+            None
+        } else {
+            Some(PalwBondKeyV2(TransactionOutpoint::new(id(&request.bond_txid, "bond transaction")?, request.bond_index)))
+        };
+        let session = self.consensus_manager.consensus().unguarded_session();
+        let view = session.spawn_blocking(move |c| c.moe3_position_view(parent, model, owner, spender, bond))
+            .await.map_err(|error| moe3_rpc_error(error, parent, None))?;
+        Ok(GetMoe3PositionResponse {
+            parent: parent.to_string(), root: view.root.to_string(), model: model.to_string(),
+            quantity_profile: "MOE3".into(), decimals: 8,
+            balance_atoms: view.balance.to_string(), allowance_atoms: view.allowance.to_string(), next_nonce: view.next_nonce.to_string(),
+            inventory_atoms: view.market.inventory.to_string(), holder_atoms: view.market.holders.to_string(),
+            retired_atoms: view.market.retired.to_string(), issued_atoms: view.market.issued.to_string(),
+            real_sompi: view.market.real_cash.to_string(), virtual_sompi: view.market.virtual_cash.to_string(),
+            seed_floor_sompi: view.market.seed_floor.to_string(),
         })
     }
 
@@ -4057,7 +4112,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 return Err(RpcError::General("Batch Court quotes require operator RPC".into()));
             }
             let target = palw_batch_quote_target(&request)?;
-            let permit = BATCH_QUOTE.try_acquire().map_err(|_| RpcError::General("Batch Court quote is busy".into()))?;
+            let permit = BATCH_QUOTE.try_acquire().map_err(|_| RpcError::from(Box::new(kaspa_rpc_core::error::RpcDiagnostic::new(kaspa_rpc_core::error::DiagnosticCode::RouteIsFull, kaspa_rpc_core::error::RetryClass::AfterRecovery, "Batch Court quote is busy".into()))))?;
             (target, Some(permit))
         } else {
             let target = match (
@@ -4074,9 +4129,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                     target: palw_batch_view_target(&request.batch_target)?,
                 },
                 (_, _, false, _) | (_, _, _, false) => {
-                    return Err(RpcError::General("a Batch response needs a claim, batch ordinal and material target".into()));
+                    return Err(moe3_invalid_request(None, "a Batch response needs a claim, batch ordinal and material target".into()));
                 }
-                _ => return Err(RpcError::General("name exactly one of a claim id or a court session id".into())),
+                _ => return Err(moe3_invalid_request(None, "name exactly one of a claim id or a court session id".into())),
             };
             (target, None)
         };
@@ -4084,13 +4139,25 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwCourtStateResponse::default());
         }
         let session = self.consensus_manager.consensus().unguarded_session();
-        let answer = session
+        let claim = request.claim_hex.parse().ok();
+        let case = request.session_hex.parse().ok();
+        let (parent, answer) = session
             .spawn_blocking(move |c| {
                 let _permit = permit;
-                c.palw_court_state_v1(target)
+                let parent = c.get_sink();
+                let answer = c.palw_court_state_v1(target);
+                if c.get_sink() == parent {
+                    (parent, answer)
+                } else {
+                    (parent, Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "selected parent changed during Court read")))
+                }
             })
-            .await
-            .map_err(RpcError::General)?;
+            .await;
+        let answer = answer.map_err(|error| {
+            let mut diagnostic = moe3_rpc_error(error, parent, claim);
+            if let RpcError::Diagnostic(detail) = &mut diagnostic { detail.case_id = case; }
+            diagnostic
+        })?;
         let (available, found, now_daa, view_json) = palw_user_view_answer(answer);
         Ok(GetPalwCourtStateResponse { available, found, now_daa, view_json })
     }
@@ -6692,22 +6759,22 @@ pub fn palw_capacity_shadow_response_v1(
 /// A 64-byte id named in a user-view request: exactly 128 hex digits, checked before any state is read.
 fn palw_user_view_hash64(what: &str, hex: &str) -> RpcResult<kaspa_consensus_core::Hash64> {
     if hex.len() != 128 {
-        return Err(RpcError::General(format!("{what} id must be 128 hex digits (a 64-byte id), got {}", hex.len())));
+        return Err(moe3_invalid_request(None, format!("{what} id must be 128 hex digits (a 64-byte id), got {}", hex.len())));
     }
     let mut bytes = [0u8; 64];
-    faster_hex::hex_decode(hex.as_bytes(), &mut bytes).map_err(|e| RpcError::General(format!("{what} id: {e}")))?;
+    faster_hex::hex_decode(hex.as_bytes(), &mut bytes).map_err(|e| moe3_invalid_request(None, format!("{what} id: {e}")))?;
     Ok(kaspa_consensus_core::Hash64::from_bytes(bytes))
 }
 
 fn palw_batch_view_ordinal(text: &str) -> RpcResult<u64> {
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(RpcError::General("Batch ordinal or target index must be decimal u64 text".into()));
+        return Err(moe3_invalid_request(None, "Batch ordinal or target index must be decimal u64 text".into()));
     }
-    text.parse().map_err(|_| RpcError::General("Batch ordinal or target index exceeds u64".into()))
+    text.parse().map_err(|_| moe3_invalid_request(None, "Batch ordinal or target index exceeds u64".into()))
 }
 
 fn palw_batch_view_target(text: &str) -> RpcResult<kaspa_consensus_core::palw_court_shared_material_intake_v1::MaterialTargetV1> {
-    text.parse().map_err(|why: &'static str| RpcError::General(why.into()))
+    text.parse().map_err(|why: &'static str| moe3_invalid_request(None, why.into()))
 }
 
 fn palw_batch_quote_target(
@@ -6716,7 +6783,7 @@ fn palw_batch_quote_target(
     use kaspa_consensus_core::palw_court_shared_material_intake_v1::BATCH_STOP_ORDINAL_V1;
     use kaspa_consensus_core::{palw_batch_court_v1::MAX_BATCH_RANGES_V1, palw_user_views_v1::PalwCourtTargetV1};
     let invalid = || {
-        RpcError::General("a Batch quote needs a claim and stop, verify-numerical or verify-plain-output-v2, or a claim, ordinal and notice/leaf/target=bytes or notice/stop-full-ids".into())
+        moe3_invalid_request(None, "a Batch quote needs a claim and stop, verify-numerical or verify-plain-output-v2, or a claim, ordinal and notice/leaf/target=bytes or notice/stop-full-ids".into())
     };
     if !request.session_hex.is_empty() || !request.batch_target.is_empty() || request.batch_open.len() > 4_096 {
         return Err(invalid());
@@ -7133,6 +7200,49 @@ fn palw_claim_row_vesting_fields(
 
 /// A 128-hex `Hash64` off the wire, or an error naming the field — a malformed id is a request
 /// error, never an absence (the integration test pins the difference).
+fn moe3_invalid_request(parent: Option<kaspa_hashes::Hash64>, message: String) -> RpcError {
+    use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic};
+    let mut detail = RpcDiagnostic::new(DiagnosticCode::InvalidRequest, RetryClass::Never, message);
+    detail.parent = parent;
+    RpcError::Diagnostic(Box::new(detail))
+}
+
+fn moe3_rpc_error(error: std::io::Error, parent: kaspa_hashes::Hash64, claim: Option<kaspa_hashes::Hash64>) -> RpcError {
+    use kaspa_rpc_core::error::{DiagnosticCode as Code, RetryClass as Retry, RpcDiagnostic};
+    use std::{error::Error, io::ErrorKind};
+    let (code, retry) = match error.kind() {
+        ErrorKind::WouldBlock => (Code::NativeUnavailable, Retry::AfterStateChange),
+        ErrorKind::NotFound => (Code::NotFinalized, Retry::AfterStateChange),
+        ErrorKind::InvalidData => (Code::Corrupt, Retry::AfterRecovery),
+        ErrorKind::TimedOut => (Code::OutsideWindow, Retry::Never),
+        ErrorKind::AlreadyExists => (Code::AlreadyConsumed, Retry::Never),
+        ErrorKind::PermissionDenied | ErrorKind::InvalidInput => (Code::Conflict, Retry::Replan),
+        ErrorKind::Unsupported => (Code::Unsupported, Retry::Never),
+        _ => (Code::Unknown, Retry::Never),
+    };
+    use kaspa_consensus_core::palw_state_v2::moe3_award::{FundingError, SelectedStateError};
+    let selected = error.get_ref().and_then(|cause| cause.downcast_ref::<SelectedStateError>());
+    let source_error = selected.map(|context| &context.source).unwrap_or(&error);
+    let funding = source_error.get_ref().and_then(|cause| cause.downcast_ref::<FundingError>());
+    let (code, retry) = match funding {
+        Some(FundingError::Halted) => (Code::Halted, Retry::AfterStateChange),
+        Some(FundingError::Refuted(_)) => (Code::Conflict, Retry::Never),
+        Some(FundingError::SourceMismatch) => (Code::FundingMismatch, Retry::Never),
+        Some(FundingError::Reservation(..)) | None => (code, retry),
+    };
+    let mut detail = RpcDiagnostic::new(code, retry, error.to_string());
+    if let Some(FundingError::Refuted(case)) = funding { detail.case_id = Some(*case); }
+    detail.root = selected.map(|context| context.root);
+    detail.parent = Some(parent);
+    detail.claim = claim;
+    let mut source = error.get_ref().map(|e| e as &dyn Error);
+    while let Some(cause) = source {
+        detail.sources.push(cause.to_string());
+        source = cause.source();
+    }
+    RpcError::Diagnostic(Box::new(detail))
+}
+
 fn parse_hash64(text: &str, what: &str) -> RpcResult<kaspa_hashes::Hash64> {
     text.parse::<kaspa_hashes::Hash64>().map_err(|_| RpcError::General(format!("{what} '{text}' is not a 128-hex Hash64")))
 }

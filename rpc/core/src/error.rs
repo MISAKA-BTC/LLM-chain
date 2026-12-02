@@ -13,8 +13,92 @@ use workflow_core::channel::ChannelError;
 
 use crate::{RpcHash, RpcTransactionId, SubmitBlockRejectReason, api::ctl::RpcState};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[repr(i32)]
+pub enum DiagnosticCode {
+    Unknown = 0,
+    Halted = 1,
+    Corrupt = 2,
+    NotFinalized = 3,
+    OutsideWindow = 4,
+    AlreadyConsumed = 5,
+    Conflict = 6,
+    NativeUnavailable = 7,
+    FundingMismatch = 8,
+    Disconnected = 9,
+    RouteIsFull = 10,
+    Unsupported = 11,
+    InvalidRequest = 12,
+}
+
+impl DiagnosticCode {
+    pub fn from_wire(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Unknown),
+            1 => Some(Self::Halted),
+            2 => Some(Self::Corrupt),
+            3 => Some(Self::NotFinalized),
+            4 => Some(Self::OutsideWindow),
+            5 => Some(Self::AlreadyConsumed),
+            6 => Some(Self::Conflict),
+            7 => Some(Self::NativeUnavailable),
+            8 => Some(Self::FundingMismatch),
+            9 => Some(Self::Disconnected),
+            10 => Some(Self::RouteIsFull),
+            11 => Some(Self::Unsupported),
+            12 => Some(Self::InvalidRequest),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[repr(i32)]
+pub enum RetryClass {
+    Never = 0,
+    AfterStateChange = 1,
+    AfterRecovery = 2,
+    Reconnect = 3,
+    Replan = 4,
+}
+
+impl RetryClass {
+    pub fn from_wire(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Never),
+            1 => Some(Self::AfterStateChange),
+            2 => Some(Self::AfterRecovery),
+            3 => Some(Self::Reconnect),
+            4 => Some(Self::Replan),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, Error)]
+#[error("{code:?}: {message}")]
+pub struct RpcDiagnostic {
+    pub code: DiagnosticCode,
+    pub retry: RetryClass,
+    pub message: String,
+    pub claim: Option<RpcHash>,
+    pub case_id: Option<RpcHash>,
+    pub parent: Option<RpcHash>,
+    pub root: Option<RpcHash>,
+    pub sources: Vec<String>,
+}
+
+impl RpcDiagnostic {
+    pub fn new(code: DiagnosticCode, retry: RetryClass, message: String) -> Self {
+        Self { code, retry, message, claim: None, case_id: None, parent: None, root: None, sources: Vec::new() }
+    }
+}
+
 #[derive(Clone, Debug, Error)]
 pub enum RpcError {
+    #[error(transparent)]
+    Diagnostic(#[from] Box<RpcDiagnostic>),
+
     #[error("Not implemented")]
     NotImplemented,
 
@@ -176,3 +260,36 @@ impl From<serde_wasm_bindgen::Error> for RpcError {
 }
 
 pub type RpcResult<T> = std::result::Result<T, crate::RpcError>;
+
+
+impl RpcError {
+    pub fn diagnostic(&self) -> Option<RpcDiagnostic> {
+        let (code, retry) = match self {
+            Self::Diagnostic(detail) => return Some((**detail).clone()),
+            Self::SubmitBlockError(SubmitBlockRejectReason::RouteIsFull) => (DiagnosticCode::RouteIsFull, RetryClass::AfterRecovery),
+            Self::ConsensusInTransitionalIbdState => (DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange),
+            Self::UnsupportedFeature | Self::NotImplemented => (DiagnosticCode::Unsupported, RetryClass::Never),
+            _ => return None,
+        };
+        Some(RpcDiagnostic::new(code, retry, self.to_string()))
+    }
+
+    // Both wRPC encodings preserve the server's text field. The JSON envelope
+    // is identified by its versioned key, independently of the display message.
+    pub fn wrpc_message(&self) -> String {
+        match self.diagnostic() {
+            Some(detail) => serde_json::json!({ "misakaRpcErrorV1": detail }).to_string(),
+            None => self.to_string(),
+        }
+    }
+
+    pub fn from_wrpc_message(message: &str) -> Option<Self> {
+        #[derive(serde::Deserialize)]
+        struct Envelope {
+            #[serde(rename = "misakaRpcErrorV1")]
+            detail: RpcDiagnostic,
+        }
+        let envelope = serde_json::from_str::<Envelope>(message).ok()?;
+        Some(Self::Diagnostic(Box::new(envelope.detail)))
+    }
+}

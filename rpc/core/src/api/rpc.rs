@@ -602,6 +602,12 @@ pub trait RpcApi: Sync + Send + AnySync {
         Ok(GetPalwPendingChunkGroupResponse::default())
     }
 
+    async fn get_moe3_position_call(
+        &self, _connection: Option<&DynRpcConnection>, _request: GetMoe3PositionRequest,
+    ) -> RpcResult<GetMoe3PositionResponse> {
+        Err(RpcError::NotImplemented)
+    }
+
     /// ADR-0087 Decision 8: a line's model market as the tip holds it (ADR-0088 Decision 9: keyed
     /// by line; a class id names the class's founding line).
     async fn get_palw_model_market(&self, line_id: String) -> RpcResult<GetPalwModelMarketResponse> {

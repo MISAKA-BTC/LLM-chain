@@ -16864,6 +16864,7 @@ fn apply_palw_transition_v7_inner(
         }
         for order in &extras.private_moe3_orders { moe3_order::fold(&mut builder, ctx, *order)?; }
         moe3_award::retry_market(&mut builder, ctx)?;
+        moe3_award::market_expiry::advance(&mut builder, parent, ctx)?;
     }
     if let Some(award) = moe3_award {
         if private_moe2_award.is_some() { return Err(PalwStateV2Error::DeltaMismatch("multiple award contracts")); }
@@ -27298,6 +27299,9 @@ impl PalwStateCarriageV2 {
                 "carriage version {} is not {}",
                 self.version, PALW_STATE_V2_VERSION
             )));
+        }
+        if let Some(route) = &self.kernel_route {
+            route.check_moe3_snapshot(Some(&self.pending_payouts)).map_err(|error| PalwStateV2Error::CarriageInconsistent(error.to_string()))?;
         }
         for (class_id, row) in &self.class_semantics {
             let Some(class) = self.classes.get(class_id) else {

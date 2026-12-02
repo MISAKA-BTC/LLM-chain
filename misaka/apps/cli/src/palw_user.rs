@@ -197,6 +197,7 @@ pub(crate) enum BuildCmd {
 // ---- reads -----------------------------------------------------------------------------------------------------------------------
 
 pub(crate) fn read_error(op_name: &str, op: u16, fallback: &str, e: &kaspa_rpc_core::RpcError) -> CliError {
+    if e.diagnostic().is_some() { return CliError::rpc(e, CliError::new(if rpc_error_is_connection_loss(e) { exit::COMPONENT_DOWN } else { exit::GENERIC }, e.to_string())); }
     if rpc_error_is_connection_loss(e) {
         CliError::new(
             exit::COMPONENT_DOWN,

@@ -2578,10 +2578,22 @@ impl VirtualStateProcessor {
             Option<u64>,
         ) -> Option<String>,
     {
+        self.palw_user_view_typed(view).map_err(|error| error.to_string())
+    }
+
+    pub fn palw_user_view_typed<F, T>(&self, view: F) -> std::io::Result<Option<(u64, T)>>
+    where
+        F: FnOnce(
+            &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+            &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+            &kaspa_consensus_core::palw_user_views_v1::PalwUserViewClockV1,
+            Option<u64>,
+        ) -> T,
+    {
         let Some(params) = self.palw_state_params_v2.as_ref() else {
             return Ok(None);
         };
-        let Some((_, state)) = self.palw_v2_reader_state(params).map_err(|e| e.to_string())? else {
+        let Some((_, state)) = self.palw_v2_reader_state(params).map_err(crate::consensus::reader_store_io_error)? else {
             return Ok(None);
         };
         let next_daa = self.palw_next_block_daa_for_reads(&state);

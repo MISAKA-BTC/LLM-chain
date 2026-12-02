@@ -108,7 +108,10 @@ async function pool(items, n, fn) {
 function bi(v) {
   if (typeof v === 'bigint') return v;
   if (v == null || v === '') return 0n;
-  if (typeof v === 'number') return BigInt(Math.trunc(v));
+  if (typeof v === 'number') {
+    if (!Number.isSafeInteger(v)) throw new RangeError('Expected an exact integer quantity');
+    return BigInt(v);
+  }
   if (typeof v === 'boolean') return v ? 1n : 0n;
   const s = String(v).trim();
   if (/^-?0x[0-9a-f]+$/i.test(s)) return BigInt(s);
@@ -395,7 +398,7 @@ function replacementFees(order, baseFee) {
 // What eth_getTransactionByHash says was signed: the nonce and fees a replacement needs, and the bytes.
 function signedFacts(tx) {
   return {
-    nonce: Number(bi(tx.nonce)), gas: bi(tx.gas).toString(), value: bi(tx.value).toString(), to: tx.to ? String(tx.to).toLowerCase() : null,
+    nonce: bi(tx.nonce).toString(), gas: bi(tx.gas).toString(), value: bi(tx.value).toString(), to: tx.to ? String(tx.to).toLowerCase() : null,
     maxFeePerGas: bi(tx.maxFeePerGas != null ? tx.maxFeePerGas : tx.gasPrice).toString(),
     maxPriorityFeePerGas: bi(tx.maxPriorityFeePerGas).toString(),
     raw: rawTxFromRpc(tx), rawTried: true,
@@ -628,6 +631,17 @@ const CLASS_STATUS_CODE = { 0: 'Active', 1: 'Frozen', 2: 'Registered', 3: 'Dorma
 const status = { wrpc: 'idle', wrpcErr: '', evm: 'idle', evmErr: '', listeners: new Set() };
 function setStatus(patch) { Object.assign(status, patch); for (const fn of status.listeners) { try { fn(); } catch (e) { /* ignore */ } } }
 
+function wrpcFailure(wire) {
+  const message = typeof wire === 'string' ? wire : wire.message || 'wRPC error';
+  let envelope;
+  try { envelope = JSON.parse(message); } catch { return new Error(message); }
+  const detail = envelope && envelope.misakaRpcErrorV1;
+  if (!detail || typeof detail.code !== 'string' || typeof detail.retry !== 'string') return new Error(message);
+  const error = new Error(detail.message);
+  error.diagnostic = detail;
+  return error;
+}
+
 class WRpc {
   constructor(url) { this.url = url; this.ws = null; this.pending = new Map(); this.nextId = 1; this.opening = null; this.failures = 0; this.nextTry = 0; }
   connect() {
@@ -665,8 +679,8 @@ class WRpc {
     if (msg == null || msg.id == null) return;               // a notification, or noise
     const p = this.pending.get(msg.id); if (!p) return;
     this.pending.delete(msg.id);
-    if (msg.error) p.reject(new Error(typeof msg.error === 'string' ? msg.error : (msg.error.message || 'wRPC error')));
-    else if (msg.params && msg.params.error) p.reject(new Error(String(msg.params.error)));
+    if (msg.error) p.reject(wrpcFailure(msg.error));
+    else if (msg.params && msg.params.error) p.reject(wrpcFailure(msg.params.error));
     else p.resolve(msg.params == null ? {} : msg.params);
   }
   async call(method, params, timeoutMs) {
@@ -695,11 +709,18 @@ const evm = {
       const res = await fetch(this.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: this.nextId++, method, params: params || [] }), signal: ctrl.signal });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const body = safeParse(await res.text());
-      if (body.error) throw new Error(body.error.message || 'EVM RPC error');
+      if (body.error) {
+        const error = new Error(body.error.message || 'EVM RPC error');
+        error.rpcError = body.error;
+        error.code = body.error.code;
+        error.data = body.error.data;
+        throw error;
+      }
       setStatus({ evm: 'up', evmErr: '' });
       return body.result;
     } catch (e) {
-      if (!/revert|execution|invalid|gas|nonce|insufficient|unknown|exist|reason/i.test(e.message)) setStatus({ evm: 'down', evmErr: e.message });
+      if (e.rpcError) setStatus({ evm: 'up', evmErr: '' });
+      else setStatus({ evm: 'down', evmErr: e.message });
       throw e;
     } finally { clearTimeout(timer); }
   },
@@ -1040,12 +1061,12 @@ function ordersTableHtml(list, changing) {
 }
 // Send `tx` in place of `order`: its nonce, fees that outbid it. Records the replacement and returns its hash.
 async function replaceOrder(order, tx, extra) {
-  if (order.nonce == null || order.maxFeePerGas == null) {
+  if (order.nonce == null || (typeof order.nonce === 'number' && !Number.isSafeInteger(order.nonce)) || order.maxFeePerGas == null) {
     const t = await evm.rpc('eth_getTransactionByHash', [order.hash]).catch(() => null);
     if (t) txlog.update(order.hash, signedFacts(t));
     order = txlog.list.find((x) => x.hash === order.hash) || order;
   }
-  if (order.nonce == null || order.maxFeePerGas == null) throw new Error('The node no longer serves this order, so its nonce and fee are unknown: it cannot be replaced from here.');
+  if (order.nonce == null || (typeof order.nonce === 'number' && !Number.isSafeInteger(order.nonce)) || order.maxFeePerGas == null) throw new Error('The node no longer serves this order, so its nonce and fee are unknown: it cannot be replaced from here.');
   const head = await evm.rpc('eth_getBlockByNumber', ['latest', false]).catch(() => null);
   const fees = replacementFees(order, head && head.baseFeePerGas);
   const full = Object.assign({ from: order.from, nonce: toHex(order.nonce), maxFeePerGas: toHex(fees.maxFeePerGas), maxPriorityFeePerGas: toHex(fees.maxPriorityFeePerGas) }, tx);
@@ -1053,8 +1074,10 @@ async function replaceOrder(order, tx, extra) {
   let hash;
   try { hash = String(await wallet.sendTx(full)).toLowerCase(); }
   catch (e) {
-    // the node refuses a nonce a block already used: the order was carried before the replacement arrived
-    if (/nonce (is )?too low|nonce.*(used|below)|already been used/i.test(String(e && e.message))) throw new Error('Too late: a block carried the order before the ' + (extra.kind === 'cancel' ? 'cancel' : 'change') + ' reached a node, so it will settle as sent.');
+    const carried = await evm.rpc('eth_getTransactionReceipt', [order.hash]).catch(() => null);
+    if (carried && carried.blockHash) {
+      throw new Error('The original order was already included in block ' + carried.blockHash + '.', { cause: e });
+    }
     throw e;
   }
   txlog.add(Object.assign({ hash, from: order.from, lineId: order.lineId, label: order.label, sentAt: Date.now(), status: 'sent', nonce: order.nonce, replaces: order.hash, maxFeePerGas: fees.maxFeePerGas.toString(), maxPriorityFeePerGas: fees.maxPriorityFeePerGas.toString() }, extra));
@@ -1063,10 +1086,10 @@ async function replaceOrder(order, tx, extra) {
   const sent = await evm.rpc('eth_getTransactionByHash', [hash]).catch(() => null);
   if (sent) {
     txlog.update(hash, signedFacts(sent));
-    if (Number(bi(sent.nonce)) !== order.nonce) {
+    if (bi(sent.nonce) !== bi(order.nonce)) {
       txlog.update(hash, { replaces: null, nonceIgnored: true });
       txlog.update(order.hash, { replacedBy: null });
-      toast('The wallet signed with nonce ' + Number(bi(sent.nonce)) + ', not the order\'s ' + order.nonce + ', so the order was not replaced' + (extra.kind === 'cancel' ? ' (the zero-value transfer to yourself moves nothing).' : ': this is a second order.'), 'bad', 'Wallet');
+      toast('The wallet signed with nonce ' + bi(sent.nonce).toString() + ', not the order\'s ' + order.nonce + ', so the order was not replaced' + (extra.kind === 'cancel' ? ' (the zero-value transfer to yourself moves nothing).' : ': this is a second order.'), 'bad', 'Wallet');
     }
   }
   return hash;
@@ -1605,7 +1628,7 @@ async function pollTransactions() {
     open.sort((a, b) => (b.replaces ? 1 : 0) - (a.replaces ? 1 : 0));
     const nonces = new Map();
     const latestNonce = async (acct) => {
-      if (!nonces.has(acct)) nonces.set(acct, Number(bi(await evm.rpc('eth_getTransactionCount', [acct, 'latest']))));
+      if (!nonces.has(acct)) nonces.set(acct, bi(await evm.rpc('eth_getTransactionCount', [acct, 'latest'])));
       return nonces.get(acct);
     };
     for (const t of open) {
@@ -1633,7 +1656,7 @@ async function followTx(hash, latestNonce) {
       if (t.kind === 'cancel') t = txlog.update(t.hash, { status: ok ? 'done' : 'reverted', blockNumber: bn });
       // whatever else was signed with this nonce can never be carried now
       for (const x of txlog.list) {
-        if (x.hash !== t.hash && x.from === t.from && x.nonce != null && x.nonce === t.nonce && OPEN.has(x.status)) endReplaced(x, t);
+        if (x.hash !== t.hash && x.from === t.from && t.nonce != null && x.nonce != null && bi(x.nonce) === bi(t.nonce) && OPEN.has(x.status)) endReplaced(x, t);
       }
       if (t.kind === 'cancel') return;
       t = txlog.update(t.hash, { status: ok ? 'queued' : 'reverted', blockNumber: bn, gasUsed: bi(r.gasUsed).toString() });
@@ -1641,10 +1664,10 @@ async function followTx(hash, latestNonce) {
       if (!ok) return;
     } else {
       // Not carried. Was its nonce used by another transaction? Then it never will be.
-      if (t.nonce != null && (await latestNonce(t.from)) > t.nonce) {
+      if (t.nonce != null && (await latestNonce(t.from)) > bi(t.nonce)) {
         // The nonce read came after the receipt read: a block may have carried THIS one in between.
         if (await evm.rpc('eth_getTransactionReceipt', [t.hash]).catch(() => null)) return;   // the next look reads it
-        let winner = txlog.list.find((x) => x.hash !== t.hash && x.from === t.from && x.nonce === t.nonce && FINAL_OK.has(x.status));
+        let winner = txlog.list.find((x) => x.hash !== t.hash && x.from === t.from && t.nonce != null && x.nonce != null && bi(x.nonce) === bi(t.nonce) && FINAL_OK.has(x.status));
         // our own replacement, carried but not read yet: its receipt names what happened
         if (!winner && t.replacedBy) {
           const rr = await evm.rpc('eth_getTransactionReceipt', [t.replacedBy]).catch(() => null);
@@ -3100,7 +3123,7 @@ function pageDocs() {
     <h2>A store opens with the model, and nobody has to deposit anything</h2>
     <p>A <b>line</b> is a model in the store's sense: a class (a registered model graph), an owner (a bond, the chain's post-quantum identity) and a name. Every class has a founding line whose id is the class id. <b>Every line has a store from the moment it is added</b> (ADR-0162): the class's registration adds its founding line, and founding a line adds the others. The store opens on a <b>virtual reserve</b> of ${fmtMsk(VIRTUAL_V2_SOMPI, 0)} BILI: a number the curve prices with, which <b>no object ever pays to anyone</b>, so nobody has to lock BILI for a store to exist. <b>Joins start when the chain approves the model</b> — its class <code>Active</code> in status and in the registry's lifecycle; until then the store shows its price and its floor beside the status 承認待ち · trading starts at approval, and a join is refused. Leaving is never refused. A <b>seed</b> is optional: anyone may lock BILI into a store before its first trade (on the EVM through the facade's <code>seed()</code>, on the UTXO side with <code>misaka palw model-seed</code>); it deepens the pool and raises the floor, it is <b>locked for good</b> (no withdrawal, no LP token, no admin), whoever pays it receives <b>no membership</b> and nothing back, and it is <b>at their risk</b>: a model the chain never approves never trades, and its seed stays locked. After the first trade a seed is refused, because it would raise the price of memberships already out and their holders could sell part of it back out.</p>
     <h2>A membership is whole, and it cannot be handed to anyone</h2>
-    <p>Every store opens with <b>${fmtPos(supply)} memberships</b>, fixed at the opening and forever, and a membership is a <b>whole number</b>: one unit, no fraction (<code>decimals() = 0</code>). A join that would release less than one releases nothing and is refused; a leave names whole memberships. <b>There is no transfer</b> between people, on the chain or on the EVM: the facade's <code>transfer</code>, <code>approve</code> and <code>allowance</code> revert, and a contract can never hold one. So a membership cannot be scalped, lent or resold — the only way in is to pay the protocol, and the only way out is to give it back to the protocol.</p>
+    <p>Every legacy EVM store opens with <b>${fmtPos(supply)} memberships</b>, fixed at the opening and forever, and a membership is a <b>whole number</b>: one unit, no fraction (<code>decimals() = 0</code>). A join that would release less than one releases nothing and is refused; a leave names whole memberships. <b>There is no transfer</b> between people, on the chain or on the EVM: the facade's <code>transfer</code>, <code>approve</code> and <code>allowance</code> revert, and a contract can never hold one. This rule applies to legacy memberships. The <a href="#/position">native MOE3 POSITION</a> ledger supports eight-decimal balances, direct transfers and allowances.</p>
     <h2>What a membership costs</h2>
     <p>The price is not set by anyone and there is no other buyer or seller: each line's store is a constant-product curve over <code>X = virtual reserve + real reserve</code>. <code>X × memberships = K</code>, where <code>K</code> is taken from the row as it stands at every move, so the product can only stay or grow. The price at any moment is <code>X / memberships still in the curve</code>; there is no other price. The first price is <code>virtual reserve / ${fmtPos(supply)}</code> (${fmtPrice(first)} BILI). A join adds its net leg to the real reserve and releases <code>memberships − ⌈K / X′⌉</code>; a leave returns memberships and pays <code>X − ⌈K / memberships′⌉</code>, and <b>never more than the real reserve above the locked seed</b> — nobody is ever paid out of the virtual reserve or a seed. <b>Joining raises the price for the next member; leaving lowers it.</b></p>
     <p><b>The floor.</b> Because the product never falls, the price can never go under <code>(virtual reserve + seed) / ${fmtPos(supply)}</code> — the price with every membership back in the curve — and that floor only rises, with every seed paid before the first trade and every membership mining retires. The real reserve never falls under the locked seed, by any sequence of joins and leaves. What the floor does not promise is that the reserve can pay everyone that price: the last member out is paid at the curve's own slope.</p>
@@ -3806,7 +3829,79 @@ async function pageClaim(arg) {
   await refresh();
   every(15000, refresh);
 }
-const PAGES = { store: pageStore, portfolio: pagePortfolio, lines: pageLines, line: pageLine, leaderboard: pageLeaderboard, add: pageAdd, docs: pageDocs, dev: pageDev, me:pageMyProfile, claim: pageClaim };
+function pagePosition() {
+  $('#main').innerHTML = `<section class="panel"><h1>Native POSITION</h1>
+    <form id="positionAccount">
+      <label>Model ID <input name="model" required pattern="[0-9a-fA-F]{128}"></label>
+      <label>Owner payload <input name="owner" required pattern="[0-9a-fA-F]{128}"></label>
+      <label>Allowance spender payload <input name="spender" required pattern="[0-9a-fA-F]{128}"></label>
+      <button>Read wallet balance and allowance</button>
+    </form><pre id="positionResult" role="status"></pre>
+    <h2>Prepare a native wallet action</h2>
+    <form id="positionAction">
+      <label>Operation <select name="operation"><option>transfer</option><option>approve</option><option>transferFrom</option></select></label>
+      <label id="actionTargetLabel">Recipient payload</label><input aria-labelledby="actionTargetLabel" name="target" required pattern="[0-9a-fA-F]{128}">
+      <label id="actionOwner" hidden>Owner payload <input name="owner" pattern="[0-9a-fA-F]{128}"></label>
+      <label>POSITION amount <input name="amount" type="text" inputmode="decimal" required placeholder="0.00000001"></label>
+      <button>Prepare SDK action JSON</button>
+    </form><pre id="actionResult" role="status"></pre></section>`;
+  const form = $('#positionAction');
+  function selectAction() {
+    const op = form.elements.operation.value;
+    $('#actionTargetLabel').textContent = op === 'approve' ? 'Spender payload' : 'Recipient payload';
+    $('#actionOwner').hidden = op !== 'transferFrom';
+    form.elements.owner.disabled = op !== 'transferFrom';
+    form.elements.owner.required = op === 'transferFrom';
+    $('#actionResult').textContent = '';
+  }
+  form.elements.operation.addEventListener('change', selectAction);
+  selectAction();
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const { operation, amount, owner, target } = Object.fromEntries(new FormData(form));
+    const result = $('#actionResult');
+    if (!/^(0|[1-9][0-9]{0,30})([.][0-9]{1,8})?$/.test(amount)) {
+      result.textContent = 'Enter a non-negative POSITION amount with up to eight decimal places.';
+      return;
+    }
+    const atoms = parseDec(amount, 8);
+    if (atoms >= (1n << 128n)) { result.textContent = 'Amount exceeds the POSITION limit.'; return; }
+    const action = { operation, atoms: atoms.toString() };
+    action[operation === 'approve' ? 'spender' : 'recipient'] = target.toLowerCase();
+    if (operation === 'transferFrom') action.owner = owner.toLowerCase();
+    result.textContent = JSON.stringify(action);
+  });
+  const output = $('#positionResult');
+  let generation = 0;
+  $('#positionAccount').addEventListener('submit', async event => {
+    event.preventDefault();
+    const run = ++generation;
+    const params = Object.fromEntries(new FormData(event.target));
+    output.textContent = 'Reading selected parent…';
+    try {
+      const { sink: parent } = await rpc('getSink', {});
+      const view = await rpc('getMoe3Position', { ...params, parent, bondTxid: '', bondIndex: 0 });
+      if (view.parent !== parent || view.model !== params.model.toLowerCase() || view.quantityProfile !== 'MOE3' || view.decimals !== 8) {
+        throw new Error('POSITION response differs from the requested parent, model or quantity profile');
+      }
+      function quantity(value) {
+        if (typeof value !== 'string' || !/^(0|[1-9][0-9]{0,38})$/.test(value) || BigInt(value) >= (1n << 128n)) {
+          throw new Error('Invalid POSITION atom quantity');
+        }
+        const digits = value.padStart(9, '0');
+        return digits.slice(0, -8) + '.' + digits.slice(-8);
+      }
+      if (generation === run) output.textContent = [
+        'Balance  ' + quantity(view.balanceAtoms) + ' POSITION',
+        'Allowance  ' + quantity(view.allowanceAtoms) + ' POSITION',
+        'Next owner nonce  ' + view.nextNonce, 'Parent  ' + parent, 'State root  ' + view.root,
+      ].join('\n');
+    } catch (err) {
+      if (generation === run) output.textContent = err.diagnostic ? JSON.stringify(err.diagnostic, null, 2) : err.message;
+    }
+  });
+}
+const PAGES = { position: pagePosition, store: pageStore, portfolio: pagePortfolio, lines: pageLines, line: pageLine, leaderboard: pageLeaderboard, add: pageAdd, docs: pageDocs, dev: pageDev, me:pageMyProfile, claim: pageClaim };
 async function route() {
   const first = parseHash();
   // Links printed before the store was called a store still exist, in wallets, chats and the

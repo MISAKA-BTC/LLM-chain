@@ -257,7 +257,7 @@ impl PalwChainStateV2 {
         let authority = self.mad2_admission_authority()?;
         let route = self.kernel_route.as_ref()?;
         if let Some((plan, marker)) = mad2_admission::service::Plan::verify(txs, network, authority, self.last_point()?.block, daa) {
-            if self.moe3_service_plan(plan.period).is_some() { return None; }
+            if self.read_service_plan(plan.period).ok()?.is_some() { return None; }
             return Some((marker, Qf1TerminalUpdate::Moe3ServicePlan { authority: authority.block, plan }));
         }
         if let Some(case) = review::verify(txs, network, authority, self.last_point()?.block, daa, |terms| self.review_context(terms))
@@ -424,14 +424,18 @@ pub(super) fn record_decision(
         let registered = builder.state.class(&model).is_some_and(|r| r.artifact_root == vote.proposal.artifact_root)
             && builder.state.tir_class_v1(&model).is_some();
         if current && hex64_opening && registered && builder.state.moe3_market(model).is_none() {
-            // This class is already registered. Only an empty legacy market can be closed
-            // here; a funded legacy market requires its own authenticated migration.
-            super::moe3_migration::close_unused_whole_market(builder, point, model)?;
-            builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&MarketAmounts::at_registration()))?;
+            if builder.state.model_market(&model).is_some() {
+                if !builder.state.moe3_legacy_market_pending(model) {
+                    super::moe3_migration::begin_whole_market(builder, point, model, vote.proposal.artifact_root)?;
+                }
+            } else {
+                super::moe3_migration::close_unused_whole_market(builder, point, model)?;
+                builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&MarketAmounts::at_registration()))?;
+            }
         }
         // Reapproval on an already initialized market leaves inventory, balances,
         // and the original registration intact. A NO never consumes a live approval.
-        let existing = registered && builder.state.moe3_market(model).is_some();
+        let existing = registered && (builder.state.moe3_market(model).is_some() || builder.state.moe3_legacy_market_pending(model));
         if current && existing {
             link_live_approval(builder, model, point.block)?;
         }

@@ -142,13 +142,19 @@ pub mod exit {
 /// A CLI error that carries the process exit code to surface.
 #[derive(Debug)]
 pub struct CliError {
+    pub diagnostic: Option<kaspa_rpc_core::error::RpcDiagnostic>,
     pub code: i32,
     pub msg: String,
 }
 impl CliError {
     pub fn new(code: i32, msg: impl Into<String>) -> Self {
-        Self { code, msg: msg.into() }
+        Self { code, msg: msg.into(), diagnostic: None }
     }
+    pub fn rpc(error: &kaspa_rpc_core::error::RpcError, fallback: Self) -> Self {
+        let Some(detail) = error.diagnostic() else { return fallback };
+        Self { code: fallback.code, msg: detail.to_string(), diagnostic: Some(detail) }
+    }
+
     pub fn generic(msg: impl Into<String>) -> Self {
         Self::new(exit::GENERIC, msg)
     }
@@ -2224,6 +2230,65 @@ enum PalwCmd {
         #[arg(long)]
         wait: bool,
     },
+    /// Submit a signed native POSITION Transfer order.
+    PositionTransfer {
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        recipient: kaspa_consensus_core::Hash64,
+        #[arg(long, value_parser = misaka_palw_sdk::moe3_position::atoms)]
+        atoms: u128,
+        #[arg(long)]
+        nonce: u64,
+        #[arg(long)]
+        deadline: u64,
+        #[arg(long)]
+        bond: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Submit a signed native POSITION Approve order.
+    PositionApprove {
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        spender: kaspa_consensus_core::Hash64,
+        #[arg(long, value_parser = misaka_palw_sdk::moe3_position::atoms)]
+        atoms: u128,
+        #[arg(long)]
+        nonce: u64,
+        #[arg(long)]
+        deadline: u64,
+        #[arg(long)]
+        bond: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Submit a signed native POSITION TransferFrom order.
+    PositionTransferFrom {
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        owner: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        recipient: kaspa_consensus_core::Hash64,
+        #[arg(long, value_parser = misaka_palw_sdk::moe3_position::atoms)]
+        atoms: u128,
+        #[arg(long)]
+        nonce: u64,
+        #[arg(long)]
+        deadline: u64,
+        #[arg(long)]
+        bond: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Buy MOE3 POSITION atoms from a model's permanent pool with a signed native order.
     PositionBuy {
         #[command(flatten)]
@@ -2234,7 +2299,7 @@ enum PalwCmd {
         #[arg(long)]
         gross_sompi: u64,
         /// Minimum accepted quantity, in 10^-8 POSITION atoms.
-        #[arg(long)]
+        #[arg(long, value_parser = misaka_palw_sdk::moe3_position::atoms)]
         min_atoms: u128,
         /// Last acceptable DAA score.
         #[arg(long)]
@@ -2262,7 +2327,7 @@ enum PalwCmd {
         key: KeyArgs,
         #[arg(long)]
         model: String,
-        #[arg(long)]
+        #[arg(long, value_parser = misaka_palw_sdk::moe3_position::atoms)]
         atoms: u128,
         /// Minimum net proceeds, in sompi.
         #[arg(long)]
@@ -4119,6 +4184,18 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::ModelEvmSeed { key, line, msk, gas_limit, max_fee, nonce, yes, wait }) => {
             Box::pin(async move { evm_send::model_evm_seed(&ctx, &key.source(), &line, &msk, gas_limit, max_fee, nonce, yes, wait) })
         }
+        Command::Palw(PalwCmd::PositionTransfer { key, model, recipient, atoms, nonce, deadline, bond, yes }) => {
+            let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Transfer { recipient, atoms, nonce };
+            Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
+        }
+        Command::Palw(PalwCmd::PositionApprove { key, model, spender, atoms, nonce, deadline, bond, yes }) => {
+            let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Approve { spender, atoms, nonce };
+            Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
+        }
+        Command::Palw(PalwCmd::PositionTransferFrom { key, model, owner, recipient, atoms, nonce, deadline, bond, yes }) => {
+            let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::TransferFrom { owner, recipient, atoms, nonce };
+            Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
+        }
         Command::Palw(PalwCmd::PositionBuy { key, model, gross_sompi, min_atoms, deadline, bond, yes }) => {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Buy { gross: gross_sompi, min_atoms, sink_index: 0 };
             Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
@@ -4473,7 +4550,8 @@ async fn run_cli() -> std::process::ExitCode {
             // Errors always go to stderr (never swallowed by --quiet); in JSON
             // mode emit a machine-readable error object too.
             if ctx.output == OutputFormat::Json {
-                let obj = serde_json::json!({ "ok": false, "error": e.msg, "exitCode": e.code });
+                let mut obj = serde_json::json!({ "ok": false, "error": e.msg, "exitCode": e.code });
+                if let Some(diagnostic) = e.diagnostic { obj["diagnostic"] = serde_json::json!(diagnostic); }
                 eprintln!("{obj}");
             } else {
                 eprintln!("error: {}", e.msg);

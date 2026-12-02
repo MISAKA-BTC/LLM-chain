@@ -382,8 +382,12 @@ impl PalwChainStateV2 {
             let deadline = key.get(8..16).and_then(|bytes| bytes.try_into().ok()).map(u64::from_be_bytes)
                 .ok_or("invalid winner slot deadline")?;
             let owner = borsh::from_slice::<Option<Hash64>>(owner_bytes).map_err(|_| "invalid winner slot owner")?;
-            if deadline < now && !owner.is_some_and(|claim| self.qf1_material_obligation_open(claim)) {
-                continue;
+            if deadline < now {
+                match owner {
+                    Some(claim) if self.winner_material_retained(claim, now)
+                        .map_err(|_| "invalid winner material retention state")? => {}
+                    _ => continue,
+                }
             }
             let id = key.get(16..).and_then(|bytes| bytes.try_into().ok()).ok_or("invalid winner slot key")?;
             let size = self.winner_work_material_bytes(Hash64::from_bytes(id)).ok_or("missing winner material quantity")?;
@@ -443,11 +447,13 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
             else { break };
         let owner = borsh::from_slice::<Option<Hash64>>(bytes).map_err(|_| refused("invalid winner Court reservation owner"))?;
         start = Excluded((table, key.clone()));
-        if owner.is_some_and(|claim| builder.state.qf1_material_obligation_open(claim)) {
-            continue;
-        }
+        
         let key: [u8; 80] = key.as_slice().try_into().map_err(|_| refused("invalid winner Court reservation key"))?;
         let reservation = Hash64::from_bytes(key[16..].try_into().expect("fixed winner slot key"));
+        if let Some(claim) = owner {
+            if builder.state.winner_material_retained(claim, now)? { continue; }
+            super::qf1_terminal_court::compact_closed_material(builder, claim, now)?;
+        }
         if builder.state.winner_work_material_bytes(reservation).is_some() {
             builder.write_kernel_row_encoded_v1::<u64>(table, &public_material_key(reservation), None)?;
         }

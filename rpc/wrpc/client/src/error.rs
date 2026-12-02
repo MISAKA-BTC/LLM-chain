@@ -122,27 +122,23 @@ impl From<Error> for JsValue {
 //     }
 // }
 
-/// **Whether a call's error is this client's report that the WebSocket went away under it** — the
-/// one sign a caller has that a node closed the connection instead of answering (a node built
-/// before an op drops the WebSocket on it; MISAKA's operator CLI reads that as "the node predates
-/// the op").
-///
-/// The generated `RpcApi` methods flatten every transport error into
-/// `RpcError::RpcSubsystem(e.to_string())` (`kaspa_rpc_macros`' wRPC client), so the variant is gone
-/// by the time a caller sees it; this compares against the two errors' own renderings, which is
-/// what the flattening kept. A request pending when the socket closed fails with
-/// [`workflow_rpc::client::error::Error::Disconnect`] (the protocol's `handle_disconnect`); one
-/// issued after it fails with `WebSocketError::NotConnected`. Nothing else matches: a timeout, or a
-/// node's own refusal (which crosses the wire as a response, not as a closed socket), is not a
-/// lost connection.
-///
-/// **Why not `is_connected()` after the error**: the client reconnects by itself (`reconnect` is
-/// set once `connect` succeeds), and the pending request is failed from another task, so the flag a
-/// caller reads after the error may not have dropped yet, or may already be up again — a dropped
-/// connection then reads as a refusal (review of ADR-0152 P2-10, finding 2).
+pub(crate) fn from_transport_error(error: RpcError) -> kaspa_rpc_core::error::RpcError {
+    use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError as CoreError};
+    use workflow_rpc::error::ServerError;
+    match &error {
+        RpcError::Disconnect | RpcError::WebSocketError(WebSocketError::NotConnected) =>
+            CoreError::Diagnostic(Box::new(RpcDiagnostic::new(DiagnosticCode::Disconnected, RetryClass::Reconnect, error.to_string()))),
+        RpcError::RpcCall(ServerError::Text(text)) | RpcError::ServerError(ServerError::Text(text)) =>
+            CoreError::from_wrpc_message(text).unwrap_or_else(|| CoreError::RpcSubsystem(error.to_string())),
+        RpcError::JsonServerError(json) => serde_json::to_value(json).ok()
+            .and_then(|v| CoreError::from_wrpc_message(v.get("message")?.as_str()?))
+            .unwrap_or_else(|| CoreError::RpcSubsystem(error.to_string())),
+        _ => CoreError::RpcSubsystem(error.to_string()),
+    }
+}
+
 pub fn rpc_error_is_connection_loss(error: &kaspa_rpc_core::error::RpcError) -> bool {
-    let kaspa_rpc_core::error::RpcError::RpcSubsystem(text) = error else { return false };
-    *text == RpcError::Disconnect.to_string() || *text == RpcError::WebSocketError(WebSocketError::NotConnected).to_string()
+    matches!(error, kaspa_rpc_core::error::RpcError::Diagnostic(d) if d.code == kaspa_rpc_core::error::DiagnosticCode::Disconnected)
 }
 
 #[cfg(test)]
@@ -152,7 +148,7 @@ mod tests {
 
     /// Flattened exactly as the generated `RpcApi` methods flatten a transport error.
     fn flattened(e: RpcError) -> KaspaRpcError {
-        KaspaRpcError::RpcSubsystem(e.to_string())
+        from_transport_error(e)
     }
 
     /// **A closed socket reads as lost; a timeout, a node's refusal and any other text do not.**

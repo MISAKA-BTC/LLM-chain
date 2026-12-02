@@ -20,6 +20,7 @@ use crate::{
 
 #[derive(Clone)]
 pub struct Store {
+    db: Arc<DB>,
     utxoindex_tips_store: DbUtxoIndexTipsStore,
     circulating_supply_store: DbCirculatingSupplyStore,
     utxos_by_script_public_key_store: DbUtxoSetByScriptPublicKeyStore,
@@ -28,6 +29,7 @@ pub struct Store {
 impl Store {
     pub fn new(db: Arc<DB>) -> Self {
         Self {
+            db: db.clone(),
             utxoindex_tips_store: DbUtxoIndexTipsStore::new(db.clone()),
             circulating_supply_store: DbCirculatingSupplyStore::new(db.clone()),
             utxos_by_script_public_key_store: DbUtxoSetByScriptPublicKeyStore::new(db, CachePolicy::Empty),
@@ -89,6 +91,22 @@ impl Store {
         self.utxos_by_script_public_key_store.get_all_outpoints()
     }
 
+    /// Publish the selected virtual UTXOs, exact circulating sum and tips as one generation.
+    pub fn commit_virtual_diff(&mut self, added: &UtxoSetByScriptPublicKey, removed: &UtxoSetByScriptPublicKey,
+        delta: crate::model::CirculatingSupplyDiff, tips: BlockHashSet) -> StoreResult<()> {
+        use kaspa_database::prelude::BatchDbWriter;
+        let supply = super::supply::apply_delta(self.get_circulating_supply()?, delta)?;
+        let mut batch = rocksdb::WriteBatch::default();
+        self.utxos_by_script_public_key_store.remove_with(BatchDbWriter::new(&mut batch), removed)?;
+        self.utxos_by_script_public_key_store.add_with(BatchDbWriter::new(&mut batch), added)?;
+        self.circulating_supply_store.stage(&mut batch, &supply)?;
+        self.utxoindex_tips_store.stage(&mut batch, &Arc::new(tips))?;
+        self.db.write(batch)?;
+        self.circulating_supply_store.published();
+        self.utxoindex_tips_store.published();
+        Ok(())
+    }
+
     pub fn update_utxo_state(
         &mut self,
         to_add: &UtxoSetByScriptPublicKey,
@@ -120,7 +138,7 @@ impl Store {
         self.circulating_supply_store.get()
     }
 
-    pub fn update_circulating_supply(&mut self, circulating_supply_diff: i64, try_reset_on_err: bool) -> StoreResult<u64> {
+    pub fn update_circulating_supply(&mut self, circulating_supply_diff: crate::model::CirculatingSupplyDiff, try_reset_on_err: bool) -> StoreResult<u64> {
         let res = self.circulating_supply_store.update_circulating_supply(circulating_supply_diff);
         if try_reset_on_err && res.is_err() {
             self.delete_all()?;

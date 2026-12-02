@@ -3,7 +3,7 @@
 The buy and sell must name the awarded miner bond. --end is a selected child
 committing a state at or after both acceptances. This verifies accepted order
 IDs, terms and the aggregate market and miner-bond movement at each acceptance.
-A matching interval still needs order-specific payout evidence for the sale.
+The sale also requires its order-keyed net payout row and accepted native coinbase output.
 """
 import argparse
 from contextlib import closing, ExitStack
@@ -53,6 +53,8 @@ def selected_orders(rpc, final, end, txids, maximum):
 
 def order_delta(before, after, order):
     """Compare the observed market/bond movement with a registered model order quote."""
+    remaining = int(order['deadline']) - int(after['stateDaa'])
+    require(0 <= remaining <= int(order['maxWindowDaa']), 'order outside its signed acceptance window')
     real, virtual, inventory = (int(before[k]) for k in ('realCash', 'virtualCash', 'inventory'))
     reserve = real + virtual
     terms = order['terms']
@@ -82,6 +84,40 @@ def order_delta(before, after, order):
     for key, delta in changes.items():
         require(int(after[key]) - int(before[key]) == delta, f'order interval differs from quote in {key}')
     return dict(atoms=str(atoms), grossSompi=gross, burnSompi=burn, creatorSompi=creator, netSompi=net)
+
+
+def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_acceptance):
+    """Follow this order's native queue key from insertion to the accepted output."""
+    prior_cut, prior = read_queue(accepting)
+    key = prior['key']
+    require(prior['row'] is None, 'sale-net key already present before acceptance')
+    expected = dict(payload=payee, amount=net)
+    first = chain.index(accepting) + 1
+    admission_cut = None
+    for i in range(first, len(chain)):
+        payment = chain[i]
+        cut, view = read_queue(payment)
+        require(cut['parent'] == chain[i - 1] and view['key'] == key and view['row'] == expected,
+                'named sale-net row missing or changed: check move index, recipient and amount')
+        if admission_cut is None:
+            admission_cut = cut
+        if not view['scheduled']:
+            continue
+        require(i + 1 < len(chain), 'scheduled sale payment needs a later selected acceptance')
+        child = chain[i + 1]
+        output_cut, opened = read_output(payment)
+        require(output_cut == cut and opened['key'] == key and opened['row'] == expected and opened['scheduled'],
+                'sale payment opening differs from its schedule')
+        out = opened['output']
+        require(out and out['block'] == payment and out['amount'] == net, 'incorrect sale coinbase output')
+        check_acceptance(payment, child, out['txid'])
+        drained_cut, drained = read_queue(child)
+        require(drained_cut['parent'] == payment and drained['key'] == key and drained['row'] is None,
+                'paid sale row did not drain')
+        return dict(queueKey=key, recipient=payee, netSompi=net, beforeOrder=prior_cut,
+                    afterOrder=admission_cut, scheduledIn=cut, drainedIn=drained_cut,
+                    output=out, outpoint=f"{out['txid']}:{out['index']}", acceptingBlock=child)
+    raise ValueError('sale-net payment has not been scheduled within the selected interval')
 
 
 def collect(args, peers):
@@ -173,6 +209,39 @@ def collect(args, peers):
                                       afterCarriage=after_cut, after=after)
     result['allocation'] = allocation
     result['orderMarketDeltas'] = movements
+    # Keep the verified order evidence if the chain ends before the sale pays.
+    write_new(args.output/'order-market-evidence.json', result)
+    sell = movements['sell']
+    daa = sell['after']['stateDaa']
+    move_index = args.sell_move_index
+    require(move_index is None or 0 <= move_index < 2**32, 'sale move index outside native u32')
+    if move_index is None:
+        _, located = read_committed_state(args.fixture, '-', 'testnet-12', peers, sell['child'], '--read-t12-sell-payout',
+                                          [SMOL, args.sell_tx, str(daa), 'auto'])
+        move_index = located['moveIndex']
+    queue_fields = [SMOL, args.sell_tx, str(daa), str(move_index)]
+
+    def queue_at(block, files=()):
+        return read_committed_state(args.fixture, '-', 'testnet-12', peers, block, '--read-t12-sell-payout',
+                                    [*queue_fields, *files])
+
+    def open_output(block):
+        file = args.output/'sale-payment-block.json'
+        write_new(file, block_read(peers[0], block, True))
+        return queue_at(block, [str(file)])
+
+    def accepted_coinbase(block, child, txid):
+        for peer in peers:
+            payment_chain, ids = selected_orders(peer, block, child, [txid], 1)
+            require(payment_chain == [block, child] and ids[txid] == child, 'coinbase acceptance differs among nodes')
+
+    result['salePayment'] = dict(orderTx=args.sell_tx, acceptingDaa=daa, moveIndex=move_index,
+                                 **sale_payment(chain, sell['acceptingBlock'], claim['payout'], sell['quote']['netSompi'],
+                                                queue_at, open_output, accepted_coinbase))
+    closing_view = observe(peers, args.end)
+    require(closing_view['checkpoint'] == last['checkpoint'] and
+            [(n['peer'], n['importEpoch']) for n in closing_view['nodes']] ==
+            [(n['peer'], n['importEpoch']) for n in last['nodes']], 'terminal state changed during payout proof')
     write_new(args.output/'order-series.json',result)
     return result
 
@@ -183,6 +252,8 @@ if __name__ == '__main__':
     parser.add_argument('--fixture',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--max-blocks',type=int,default=4096)
+    parser.add_argument('--sell-move-index', type=int,
+                        help='exact native market move index (default: search indices 0 through 1023)')
     parser.add_argument('--attempt',required=True)
     for field in ('claim','marker','final-child','end','buy-source','buy-tx','sell-source','sell-tx'):
         parser.add_argument('--'+field,type=hash64,required=True)

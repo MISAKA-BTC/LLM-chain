@@ -644,6 +644,13 @@ pub trait ConsensusApi: Send + Sync {
         Err("MAD2 authority state unavailable".into())
     }
 
+    fn moe3_position_view(
+        &self, _parent: BlockHash, _model: Hash64, _owner: Hash64, _spender: Hash64,
+        _bond: Option<crate::palw_state_v2::PalwBondKeyV2>,
+    ) -> std::io::Result<crate::palw_state_v2::moe3_order::PositionView> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_moe3_check_funding_source(
         &self, _parent: BlockHash, _daa: u64, _job: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     ) -> std::io::Result<()> {
@@ -2348,7 +2355,7 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_status_view_v1(
         &self,
         _view: crate::palw_user_status_v1::PalwStatusViewV1,
-    ) -> Result<Option<(u64, Option<String>)>, String> {
+    ) -> std::io::Result<Option<(u64, Option<String>)>> {
         Ok(None)
     }
 
@@ -2363,7 +2370,7 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_court_state_v1(
         &self,
         _target: crate::palw_user_views_v1::PalwCourtTargetV1,
-    ) -> Result<Option<(u64, Option<String>)>, String> {
+    ) -> std::io::Result<Option<(u64, Option<String>)>> {
         Ok(None)
     }
 

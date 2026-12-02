@@ -51,6 +51,11 @@ impl PalwChainStateV2 {
         if self.moe3_market(model).is_some() {
             return Ok(());
         }
+        if let Some(class) = self.class(&model)
+            && class.registrant_bond.is_some() && self.model_market(&model).is_some()
+            && !self.moe3_legacy_market_migrated(model) {
+            return Ok(());
+        }
         self.check_unused_whole_market(model)
     }
 
@@ -79,6 +84,20 @@ pub(super) fn begin_genesis_market(
     artifact: Hash64,
 ) -> Result<(), PalwStateV2Error> {
     builder.state.check_admission_genesis_market(model, artifact, true)?;
+    if builder.state.check_unused_whole_market(model).is_ok() && builder.state.claims.is_empty() {
+        super::common_admission::install_genesis_market(builder, model, artifact)?;
+        return close_unused_whole_market(builder, point, model);
+    }
+    begin_whole_market(builder, point, model, artifact)
+}
+
+pub(super) fn begin_whole_market(
+    builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, model: Hash64, artifact: Hash64,
+) -> Result<(), PalwStateV2Error> {
+    if builder.state.moe3_legacy_market_pending(model) || builder.state.moe3_legacy_market_migrated(model)
+        || builder.state.moe3_market(model).is_some() {
+        return Err(PalwStateV2Error::DeltaMismatch("duplicate MOE3 migration"));
+    }
     let progress = Progress { started_block: point.block, artifact, holders_done: false, after: None, holder_units: 0 };
     builder.write_kernel_row_encoded_v1(TABLE, &row(PENDING, model), Some(&progress))
 }
@@ -192,7 +211,11 @@ pub(super) fn advance(builder: &mut TransitionBuilder<'_>, point: &PalwBlockCont
     let old = builder.state.model_market(&model).copied();
     let amounts = converted(old, p.holder_units)?;
     builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&amounts))?;
-    builder.write_kernel_row_encoded_v1(TABLE, &key(b'z', &model.as_bytes()), Some(&p.artifact))?;
+    let class = builder.state.class(&model).ok_or(PalwStateV2Error::DeltaMismatch("migration class disappeared"))?;
+    if class.artifact_root != p.artifact { return Err(PalwStateV2Error::DeltaMismatch("migration artifact changed")); }
+    if class.registrant_bond.is_none() {
+        builder.write_kernel_row_encoded_v1(TABLE, &key(b'z', &model.as_bytes()), Some(&p.artifact))?;
+    }
     // Retain the complete old row (pledge, cumulative fees and buybacks included)
     // outside the live AMM. Unredeemed holder rows remain under their original identities.
     if let Some(old) = old {
@@ -217,15 +240,15 @@ pub(super) fn claim_legacy_position(
         return Ok(0);
     }
     let atoms = u128::from(whole) * POSITION_ATOMS_PER_WHOLE;
-    let credited = builder
-        .state
-        .moe3_wallet_atoms(line, recipient)
+    let account = super::moe3_order::wallet_position(line, recipient);
+    let balance: u128 = builder.state.position_value(&account)?;
+    let credited = balance
         .checked_add(atoms)
         .ok_or(PalwStateV2Error::DeltaMismatch("legacy POSITION redemption overflow"))?;
     builder.write_model_position((line, owner), 0)?;
     // Zero closes the legacy tenure; the terminal zero branch does not use the DAA argument.
     builder.touch_model_position_tenure((line, owner), whole, 0, 0)?;
-    builder.write_kernel_row_encoded_v1(TABLE, &super::moe3_order::wallet_position(line, recipient), Some(&credited))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &account, Some(&credited))?;
     Ok(whole)
 }
 

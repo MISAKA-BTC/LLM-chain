@@ -3962,6 +3962,10 @@ impl VirtualStateProcessor {
         let virtual_bits = self.window_manager.calculate_difficulty_bits(&virtual_ghostdag_data, &virtual_daa_window);
         let virtual_past_median_time = self.window_manager.calc_past_median_time(&virtual_ghostdag_data)?.0;
 
+        ctx.moe3_market_burn = virtual_palw_state.as_ref().map(|s| s.moe3_due_market_burn(daa)).transpose()
+            .map_err(|why| PalwLocalTransitionFaultV1::Resource(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 expiry parent", why))
+                .into_rule_error_v1())?.flatten();
         ctx.palw_v2_locked_bonds = virtual_palw_state
             .as_ref()
             .map(|state| self.palw_v2_locked_bond_outpoints(state, virtual_daa_window.daa_score))

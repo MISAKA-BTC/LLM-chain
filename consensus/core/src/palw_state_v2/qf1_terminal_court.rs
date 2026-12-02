@@ -114,6 +114,9 @@ wire_struct!(crate::palw_bmr1::RetirementLotScope; Hash64, u32, u128, u128);
 wire_struct!(crate::palw_bmr1::OpeningAssets; review::Record, AdmissionAuthorityReceipt, [u8; 64], crate::palw_bmr1::RetirementLotScope, MarketAmounts);
 wire_struct!(crate::palw_tb1::mad2_admission::service::Plan; Hash64, u64, Vec<Hash64>);
 wire_struct!(super::moe3_award::PendingMarket; Hash64, Hash64, Hash64, Vec<u8>, crate::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote, MarketAmounts);
+wire_struct!(super::moe3_award::IssuedFunding; crate::tx::TransactionOutpoint, u64, [u8; 32], u64, Option<(Hash64, u64)>);
+wire_struct!(crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference; Hash64, [u8; 32], Hash64, u64, Hash64);
+wire_struct!(super::moe3_award::market_expiry::MarketBurn; Hash64, crate::tx::TransactionOutpoint, crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference, u64, u64, u64, u64);
 wire_struct!(super::moe3_award::AwardReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKeyV2, u64, u64, u64, u64, u64, Hash64, bool, u64, Option<Hash64>, u64, u128, u128, u128);
 wire_struct!(MarketAmounts; u128, u128, u128, u128, u128, u128, u128);
 wire_struct!(ReadoutMetadata; Hash64, u16, [Hash64; ROLES]);
@@ -261,6 +264,16 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    use super::moe3_award::market_expiry as expiry;
+    if key == expiry::CURSOR { return Hash64::scan_native_wire_v1(frame); }
+    if key == expiry::TOTAL { return u128::scan_native_wire_v1(frame); }
+    if key.strip_prefix(expiry::PENDING).is_some_and(|id| id.len() == 64) { return <(u64, super::moe3_award::PendingMarket)>::scan_native_wire_v1(frame); }
+    if key.strip_prefix(expiry::DEADLINE).is_some_and(|id| id.len() == 72) {
+        return if frame.remaining() == 0 { Ok(NativeWireShapeV1::default()) } else { Err(std::io::ErrorKind::InvalidData.into()) };
+    }
+    if key.strip_prefix(expiry::BURN).is_some_and(|id| id.len() == 64) {
+        return <(Hash64, expiry::MarketBurn)>::scan_native_wire_v1(frame);
+    }
     if key == super::moe3_order::DEFERRED_COUNT { return u32::scan_native_wire_v1(frame); }
     if key.strip_prefix(super::moe3_order::DEFERRED).is_some_and(|s| s.len() == 72) {
         return PalwPayoutV2::scan_native_wire_v1(frame);
@@ -290,10 +303,16 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         return PublicFinalReceipt::scan_native_wire_v1(frame);
     }
     if key == super::moe3_award::RETRY { return super::moe3_award::PendingMarket::scan_native_wire_v1(frame); }
-    if let Some(rest) = key.strip_prefix(b"MOE3") && matches!(rest.len(), 9 | 33 | 65 | 129 | 133) {
+    if let Some(rest) = key.strip_prefix(b"MOE3") && matches!(rest.len(), 9 | 33 | 65 | 69 | 129 | 133 | 262 | 266) {
         return match (rest.first(), rest.len()) {
             (Some(b'f'), 9) => <(Hash64, crate::palw_tb1::mad2_admission::service::Plan)>::scan_native_wire_v1(frame),
+            (Some(b'O'), 69) => Hash64::scan_native_wire_v1(frame),
+            (Some(b'G'), 65) => <(Hash64, u64)>::scan_native_wire_v1(frame),
+            (Some(b'U'), 65) => super::moe3_award::IssuedFunding::scan_native_wire_v1(frame),
             (Some(b'r'), 65) => super::moe3_award::AwardReceipt::scan_native_wire_v1(frame),
+            (Some(b'N'), 129) => u64::scan_native_wire_v1(frame),
+            (Some(b'A'), 262) if rest[1..].starts_with(b"MOE3h") => u128::scan_native_wire_v1(frame),
+            (Some(b'A'), 266) if rest[1..].starts_with(b"MOE3p") => u128::scan_native_wire_v1(frame),
             (Some(b'p'), 133) | (Some(b'h'), 129) => u128::scan_native_wire_v1(frame),
             (Some(b'w' | b's'), 65) | (Some(b'a'), 33) => Hash64::scan_native_wire_v1(frame),
             _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid MOE3 award row key")),
@@ -398,7 +417,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         return bool::scan_native_wire_v1(frame);
     }
     if key.len() == 129 && key[0] == b'M' {
-        return PanelMaterialCase::scan_native_wire_v1(frame);
+        return if frame.remaining() == 80 {
+            <(Hash64, u64, u64)>::scan_native_wire_v1(frame)
+        } else { PanelMaterialCase::scan_native_wire_v1(frame) };
     }
     if key.len() == 33 && key[0] == b'T' {
         return Hash64::scan_native_wire_v1(frame);
@@ -1163,6 +1184,10 @@ impl PalwChainStateV2 {
     pub fn qf1_pending_material_case(&self, original: Hash64, actor: Hash64) -> std::io::Result<Option<PanelMaterialCase>> {
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(bytes) = route.aux.get(&(TABLE, material_key(original, actor))) else { return Ok(None) };
+        if bytes.len() == 80 {
+            let _: (Hash64, u64, u64) = borsh::from_slice(bytes)?;
+            return Ok(None);
+        }
         let case: PanelMaterialCase = borsh::from_slice(bytes)?;
         let daa = self.last_point().ok_or(std::io::ErrorKind::InvalidData)?.daa_score;
         Ok((case.pending && daa < case.deadline && !self.qf1_court_status(original).refuted).then_some(case))
@@ -1173,7 +1198,12 @@ impl PalwChainStateV2 {
     pub fn qf1_public_answer_request(
         &self, original: Hash64, record: crate::palw_tb1::panel_material::PublicEndRecord,
     ) -> Option<Hash64> {
-        let case: PanelMaterialCase = self.kernel_route.as_ref()?.aux_row(TABLE, &material_key(original, record.request_key(original)))?;
+        let bytes = self.kernel_route.as_ref()?.aux.get(&(TABLE, material_key(original, record.request_key(original))))?;
+        if bytes.len() == 80 {
+            let (request, from_end, _): (Hash64, u64, u64) = borsh::from_slice(bytes).ok()?;
+            return (from_end == record as u64).then_some(request);
+        }
+        let case: PanelMaterialCase = borsh::from_slice(bytes).ok()?;
         (!case.pending && case.index.checked_add(record as u64) == Some(case.count)).then_some(case.request)
     }
 
@@ -1191,14 +1221,20 @@ impl PalwChainStateV2 {
             .aux
             .range((TABLE, prefix.clone())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&prefix))
-            .any(|(_, bytes)| borsh::from_slice::<PanelMaterialCase>(bytes).map_or(true, |case| case.pending))
+            .any(|(_, bytes)| bytes.len() != 80 && borsh::from_slice::<PanelMaterialCase>(bytes).map_or(true, |case| case.pending))
     }
 
     pub fn qf1_answered_trace_opening<'a>(
         &self, original: Hash64, reply: &'a crate::block::Block, from_end: u64,
     ) -> Option<(&'a [u8], &'a [u8])> {
         let actor = material_reply_actor(reply)?;
-        let case = self.kernel_route.as_ref()?.aux_row(TABLE, &material_key(original, actor))?;
+        let bytes = self.kernel_route.as_ref()?.aux.get(&(TABLE, material_key(original, actor)))?;
+        if bytes.len() == 80 {
+            let (request, position, deadline): (Hash64, u64, u64) = borsh::from_slice(bytes).ok()?;
+            if position != from_end { return None; }
+            return crate::palw_tb1::panel_material::answered_record(reply, original, request, deadline);
+        }
+        let case = borsh::from_slice(bytes).ok()?;
         crate::palw_tb1::panel_material::answered_opening(reply, original, &case, from_end)
     }
 
@@ -1276,10 +1312,58 @@ impl PalwChainStateV2 {
         self.qf1_court_holds_open(original, &self.qf1_court_status(original))
     }
 
+    pub(super) fn winner_material_retained(&self, claim: Hash64, now: u64) -> Result<bool, PalwStateV2Error> {
+        if self.qf1_material_obligation_open(claim) || self.claim_lot_pins_material(claim, now)? {
+            return Ok(true);
+        }
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(false) };
+        let prefix = key(b'M', &claim.as_bytes());
+        for (_, raw) in route.aux.range((TABLE, prefix.clone())..)
+            .take_while(|((table, k), _)| *table == TABLE && k.starts_with(&prefix)) {
+            if raw.len() == 80 { continue; }
+            let case: PanelMaterialCase = borsh::from_slice(raw)
+                .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid retained material case"))?;
+            if now <= case.deadline { return Ok(true); }
+        }
+        let Some(raw) = route.aux.get(&(TABLE, super::moe3_award::row(b'r', claim.as_byte_slice()))) else { return Ok(false) };
+        let receipt: super::moe3_award::AwardReceipt = borsh::from_slice(raw)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("corrupt winner award receipt"))?;
+        receipt.check_conservation().map_err(PalwStateV2Error::DeltaMismatch)?;
+        if let Some((owner, liability_until)) = self.moe3_consumed_slot(receipt.reservation)? {
+            if owner != claim { return Err(PalwStateV2Error::DeltaMismatch("MOE3 signed slot belongs to another award")); }
+            if now <= liability_until { return Ok(true); }
+        }
+        // Once the award and evidence windows close, immutable source, service and
+        // award rows retain protected balances. No later plan can create a service right.
+        Ok(now <= receipt.deadline || receipt.market_terminal.is_none())
+    }
+
     pub fn qf1_terminal_blocks_award(&self, original: Hash64) -> bool {
         let status = self.qf1_court_status(original);
         status.refuted || self.qf1_court_holds_open(original, &status)
     }
+}
+
+/// After the signed slot, award and all material/liability references have
+/// closed, keep the original request pointer for lookup and replay exclusion.
+pub(super) fn compact_closed_material(
+    builder: &mut TransitionBuilder<'_>, claim: Hash64, now: u64,
+) -> Result<(), PalwStateV2Error> {
+    // The owner checked winner_material_retained before releasing the deadline index.
+    let prefix = key(b'M', &claim.as_bytes());
+    let mut cursor = std::ops::Bound::Included((TABLE, prefix.clone()));
+    while let Some(route) = &builder.state.kernel_route {
+        let Some(((t, k), bytes)) = route.aux.range((cursor, std::ops::Bound::Unbounded)).next() else { break };
+        if *t != TABLE || !k.starts_with(&prefix) { break; }
+        cursor = std::ops::Bound::Excluded((TABLE, k.clone()));
+        if k.len() != 129 || bytes.len() == 80 { continue; }
+        let case: PanelMaterialCase = borsh::from_slice(bytes).map_err(|_| PalwStateV2Error::DeltaMismatch("corrupt material case"))?;
+        if case.pending || now <= case.deadline { continue; }
+        let from_end = case.count.checked_sub(case.index).ok_or(PalwStateV2Error::DeltaMismatch("invalid material index"))?;
+        let key = k.clone();
+        builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&(case.request, from_end, case.deadline)))?;
+    }
+    Ok(())
 }
 
 pub(super) fn fold_model_burns(
@@ -1391,7 +1475,7 @@ pub(super) fn fold_terminal_court(
             use crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
             if selected_parent != Some(plan.parent) || point.daa_score / PERIOD_DAA + 1 != plan.period
                 || builder.state.mad2_admission_authority().map(|a| a.block) != Some(authority)
-                || builder.state.moe3_service_plan(plan.period).is_some()
+                || builder.state.read_service_plan(plan.period)?.is_some()
             { return Err(mismatch("MOE3 service plan changed")); }
             return builder.write_kernel_row_encoded_v1(TABLE, &super::moe3_award::row(b'f', &plan.period.to_be_bytes()), Some(&(authority, plan)));
         }

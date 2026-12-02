@@ -134,6 +134,7 @@ pub(super) struct UtxoProcessingContext<'a> {
     pub ghostdag_data: Refs<'a, GhostdagData>,
     pub multiset_hash: MuHash,
     pub mergeset_diff: UtxoDiff,
+    pub moe3_market_burn: Option<kaspa_consensus_core::palw_state_v2::moe3_award::market_expiry::MarketBurn>,
     /// Executed EVM result owned by this disposable UTXO acceptance. A native
     /// fee restart drops it together with its bridge effects; PALW and commit
     /// must read the current owner rather than an earlier local result.
@@ -577,6 +578,7 @@ impl<'a> UtxoProcessingContext<'a> {
             reserve_accrual: 0,
             reserve_balance_after: 0,
             palw_v2_payout_outputs: Default::default(),
+            moe3_market_burn: None,
             palw_v2_locked_bonds: Default::default(),
             palw_v2_escrow_withheld: 0,
             palw_v2_merged_escrow_withheld: BlockHashMap::default(),
@@ -1981,6 +1983,26 @@ impl VirtualStateProcessor {
         // from genesis everywhere (the 4-way reserve/victim split is the part
         // fenced behind `pos_v2_activation_daa_score` — see below).
         self.apply_slashing_side_effects(ctx, selected_parent_utxo_view, selected_parent_bond_view, pov_daa_score);
+        if let Some(effect) = ctx.moe3_market_burn {
+            let fail = |why: &str| NativeCoverageV1::unsupported::<Self>("MOE3 issued market funding", why);
+            let composed = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+            let entry = composed.get(&effect.outpoint).ok_or_else(|| fail("reserved coinbase output missing"))?;
+            if !self.native_redemption_params_v33.moe3_market_burn_active(effect.source_daa)
+                || effect.claim != effect.reference.claim || !entry.is_coinbase || entry.amount != effect.input_sompi || effect.burned_sompi == 0
+                || effect.burned_sompi > entry.amount || effect.deadline >= pov_daa_score
+                || entry.script_public_key != kaspa_consensus_core::palw_state_v2::moe3_award::source_script(self.genesis.hash, effect.reference, true) {
+                return Err(fail("expired source differs from its bound coinbase output"));
+            }
+            let change = effect.remainder_output();
+            if change.is_some_and(|(out, _)| composed.get(&out).is_some()) { return Err(fail("duplicate MOE3 burn remainder")); }
+            ctx.mergeset_diff.remove_utxo(&effect.outpoint, &entry).map_err(|_| fail("MOE3 output debit failed"))?;
+            ctx.multiset_hash.remove_utxo(&effect.outpoint, &entry);
+            if let Some((outpoint, amount)) = change {
+                let remainder = UtxoEntry { amount, ..entry };
+                ctx.mergeset_diff.add_utxo(outpoint, remainder.clone()).map_err(|_| fail("MOE3 remainder credit failed"))?;
+                ctx.multiset_hash.add_utxo(&outpoint, &remainder);
+            }
+        }
         Ok(())
     }
 
@@ -2591,7 +2613,7 @@ impl VirtualStateProcessor {
         &self, ctx: &UtxoProcessingContext<'_>, parent: &PalwChainStateV2,
         header: &Header, non_daa: &BlockHashSet,
     ) -> BlockProcessResult<Option<kaspa_consensus_core::palw_state_v2::moe3_award::Award>> {
-        use kaspa_consensus_core::palw_state_v2::moe3_award::{Award, TAG, funding_script};
+        use kaspa_consensus_core::palw_state_v2::moe3_award::{Award, TAG, source_script};
         use kaspa_consensus_core::palw_tb1::{candidate_carriage::profile_transition_tag, panel_payee::PayeeError, qf1_work_carrier};
         use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
         if !self.palw_common_admission_active_at(header.daa_score) { return Ok(None); }
@@ -2609,7 +2631,9 @@ impl VirtualStateProcessor {
         let reference = source.reference;
         let parent_hash = ctx.selected_parent();
         let worker = ctx.mergeset_rewards.get(&parent_hash).ok_or(PrivateMoe2AwardUnresolved)?;
-        let script = funding_script(self.genesis.hash, reference);
+        let source_daa = parent.last_point().ok_or(PrivateMoe2AwardUnresolved)?.daa_score;
+        let expiry_burn = self.native_redemption_params_v33.moe3_market_burn_active(source_daa);
+        let script = source_script(self.genesis.hash, reference, expiry_burn);
         if non_daa.contains(&parent_hash) || ctx.palw_v2_unentitled_blues.contains(&parent_hash)
             || ctx.palw_v2_receipt_v4_payouts.contains_key(&parent_hash)
             || self.palw_round_blocks_of(&ctx.ghostdag_data).contains(&parent_hash)
@@ -2623,8 +2647,11 @@ impl VirtualStateProcessor {
         let c = subsidy.checked_sub(ctx.palw_v2_escrow_withheld).filter(|v| *v > 0)
             .ok_or(PrivateMoe2AwardMalformed("MOE3 source subsidy already allocated"))?;
         let coinbase = txs.first().filter(|tx| tx.is_coinbase()).ok_or(PrivateMoe2AwardMalformed("MOE3 award coinbase absent"))?;
-        let mut deposits = coinbase.outputs.iter().filter(|out| out.script_public_key == script && out.value >= c);
-        if deposits.next().is_none() || deposits.next().is_some() {
+        let mut deposits = coinbase.outputs.iter().enumerate().filter(|(_, out)| out.script_public_key == script && out.value >= c);
+        let (index, output) = deposits.next().ok_or(PrivateMoe2AwardMalformed("MOE3 source output missing"))?;
+        let index = u32::try_from(index).map_err(|_| PrivateMoe2AwardMalformed("MOE3 funding output index overflow"))?;
+        let funding = TransactionOutpoint::new(coinbase.id(), index);
+        if deposits.next().is_some() {
             return Err(PrivateMoe2AwardMalformed("MOE3 source requires one identifiable funded output"));
         }
         reference.check_parent_unspent(parent).map_err(PrivateMoe2AwardMalformed)?;
@@ -2643,7 +2670,7 @@ impl VirtualStateProcessor {
             })?;
         }
         let anchor = self.restore_private_moe2_price_state(parent, price)?;
-        Award::from_work(parent, &anchor, slot, c, &work, self.native_redemption_params_v33.palw_current_protocol_cut()).map(Some).map_err(PrivateMoe2AwardMalformed)
+        Award::from_work(parent, &anchor, slot, c, funding, output.value, expiry_burn, &work, self.native_redemption_params_v33.palw_current_protocol_cut()).map(Some).map_err(PrivateMoe2AwardMalformed)
     }
 
     /// The private Court uses the existing case carrier and funded award

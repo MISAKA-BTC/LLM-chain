@@ -348,3 +348,8 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1SFR01の3票集約を資金付き取引の作成入口とNodeの台帳遷移へ接続。元share公開と同じ選択枝のPREPARED／ROLEから署名本文を再構成し、共通役務の予約policy、元期限、3席の署名、closeの深度と鍵の由来を照合する。台帳はroundごとに受理block・close・FreezeIdを1回記録し、pruned carriageの固定幅走査も追加。票順の正規化・重複席・短い票のRust回帰を追加し、変更Rust 6ファイルの構文・差分を確認。型検査・Rust試験・実収録・share放出・Finalは未実施。
 - 短時間方式のHolderで、元roundの証明受理行にclose・FreezeIdが一致してからEXEC/PANEL/ROLEのshareを署名する経路を接続。署名前の曝露予約と署名直後の再照合を共通化し、再起動時に版付きmanifest・専用journal IDを照合。closeの枝落ちは当該roundに永続停止を記録し、確実に記録できた場合は他roundの再開を妨げない。証明なし・不一致・再起動・枝落ちのRust回帰を追加し構文確認。容量レビューのmanifest差分を含むPython対象11件成功。Nodeの公開batchと最終公開証明の短時間ゲート、実行回帰、公開Finalは未完。ビルド・署名・配備なし。
 - ROLE後継割当のNode検証を短時間profileに接続。元round・close・FreezeIdに一致するfreeze証明の受理blockがshare batchの選択親以前にあることを確認してから、既存のVSS再構成・ROLE選出・担保検査に進む。EXEC/PANEL/ROLEの資金付きbatch作成でも、短時間profileでは一致する証明を要求。未知の予約policyは拒否。旧ROLEは元のfinality条件で再生。Rustの証明不一致・欠落の回帰を追加し、変更4ファイルの構文と差分を確認。EXEC/PANELのNode側publication切替・実行回帰・実testnetは未完。
+
+- MOE3 復元監査：新規発行契約の未決市場原資が旧単発 retry 行へ移された状態を、checkpoint・carriage 共通検査で拒否する。旧原資の期限後拘束を維持。ソース差分のみ。復元・reorg・IBD の実行確認は未実施。
+- MOE3 成立時の POSITION 配分検査を ae5b8dc9e から統合。購入額と LP 配分額から整数丸めで両受取量を再計算し、合計を維持した 1 atom の付け替えを拒否する回帰ケースを収録。Rust 試験の実行はビルド承認後。
+- POSITION 売却代金の照合を df2a23bb5・99dca58c6 から統合。注文由来の payout 行を coinbase の順序付きバッチ・出力 index・消費まで追う。Python の対象7試験成功。Rust ビルド、4ノード実決済は未実施。
+- POSITION 実証で受理直後の選択状態 DAA と署名済み注文期限を照合。期限超過・許容窓超過は残高差が正しくても拒否。最大窓は Rust 正本から取得。Python 対象8試験成功、公開取引は未実施。

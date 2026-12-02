@@ -2610,7 +2610,7 @@ impl TryFrom<&protowire::SubmitBlockResponseMessage> for kaspa_rpc_core::SubmitB
         if let Some(ref err) = item.error {
             match report {
                 SubmitBlockReport::Success => {
-                    if err.message == RpcError::SubmitBlockError(SubmitBlockRejectReason::RouteIsFull).to_string() {
+                    if err.diagnostic.as_ref().is_some_and(|d| d.code == kaspa_rpc_core::error::DiagnosticCode::RouteIsFull as i32) {
                         Ok(Self { report: SubmitBlockReport::Reject(SubmitBlockRejectReason::RouteIsFull) })
                     } else {
                         Err(err.into())
@@ -5364,27 +5364,21 @@ mod tests {
                 Ok(SubmitBlockResponse { report: SubmitBlockReport::Reject(SubmitBlockRejectReason::BlockInvalid) }),
                 SubmitBlockResponseMessage {
                     reject_reason: RejectReason::BlockInvalid as i32,
-                    error: Some(protowire::RpcError {
-                        message: RpcError::SubmitBlockError(SubmitBlockRejectReason::BlockInvalid).to_string(),
-                    }),
+                    error: Some(RpcError::SubmitBlockError(SubmitBlockRejectReason::BlockInvalid).into()),
                 },
             ),
             Test::new(
                 Ok(SubmitBlockResponse { report: SubmitBlockReport::Reject(SubmitBlockRejectReason::IsInIBD) }),
                 SubmitBlockResponseMessage {
                     reject_reason: RejectReason::IsInIbd as i32,
-                    error: Some(protowire::RpcError {
-                        message: RpcError::SubmitBlockError(SubmitBlockRejectReason::IsInIBD).to_string(),
-                    }),
+                    error: Some(RpcError::SubmitBlockError(SubmitBlockRejectReason::IsInIBD).into()),
                 },
             ),
             Test::new(
                 Ok(SubmitBlockResponse { report: SubmitBlockReport::Reject(SubmitBlockRejectReason::RouteIsFull) }),
                 SubmitBlockResponseMessage {
                     reject_reason: RejectReason::None as i32, // This rpc core reject reason has no matching protowire variant
-                    error: Some(protowire::RpcError {
-                        message: RpcError::SubmitBlockError(SubmitBlockRejectReason::RouteIsFull).to_string(),
-                    }),
+                    error: Some(RpcError::SubmitBlockError(SubmitBlockRejectReason::RouteIsFull).into()),
                 },
             ),
         ];
@@ -6755,3 +6749,66 @@ mod protected_original_quote_tests {
         }
     }
 }
+
+from!(item: &kaspa_rpc_core::GetMoe3PositionRequest, protowire::GetMoe3PositionRequestMessage, {
+    Self {
+        parent: item.parent.clone(),
+        model: item.model.clone(),
+        owner: item.owner.clone(),
+        spender: item.spender.clone(),
+        bond_txid: item.bond_txid.clone(),
+        bond_index: item.bond_index,
+    }
+});
+
+try_from!(item: &protowire::GetMoe3PositionRequestMessage, kaspa_rpc_core::GetMoe3PositionRequest, {
+    Self {
+        parent: item.parent.clone(),
+        model: item.model.clone(),
+        owner: item.owner.clone(),
+        spender: item.spender.clone(),
+        bond_txid: item.bond_txid.clone(),
+        bond_index: item.bond_index,
+    }
+});
+
+from!(item: RpcResult<&kaspa_rpc_core::GetMoe3PositionResponse>, protowire::GetMoe3PositionResponseMessage, {
+    Self {
+        parent: item.parent.clone(),
+        root: item.root.clone(),
+        model: item.model.clone(),
+        quantity_profile: item.quantity_profile.clone(),
+        decimals: item.decimals,
+        balance_atoms: item.balance_atoms.clone(),
+        allowance_atoms: item.allowance_atoms.clone(),
+        next_nonce: item.next_nonce.clone(),
+        inventory_atoms: item.inventory_atoms.clone(),
+        holder_atoms: item.holder_atoms.clone(),
+        retired_atoms: item.retired_atoms.clone(),
+        issued_atoms: item.issued_atoms.clone(),
+        real_sompi: item.real_sompi.clone(),
+        virtual_sompi: item.virtual_sompi.clone(),
+        seed_floor_sompi: item.seed_floor_sompi.clone(),
+        error: None,
+    }
+});
+
+try_from!(item: &protowire::GetMoe3PositionResponseMessage, RpcResult<kaspa_rpc_core::GetMoe3PositionResponse>, {
+    Self {
+        parent: item.parent.clone(),
+        root: item.root.clone(),
+        model: item.model.clone(),
+        quantity_profile: item.quantity_profile.clone(),
+        decimals: item.decimals,
+        balance_atoms: item.balance_atoms.clone(),
+        allowance_atoms: item.allowance_atoms.clone(),
+        next_nonce: item.next_nonce.clone(),
+        inventory_atoms: item.inventory_atoms.clone(),
+        holder_atoms: item.holder_atoms.clone(),
+        retired_atoms: item.retired_atoms.clone(),
+        issued_atoms: item.issued_atoms.clone(),
+        real_sompi: item.real_sompi.clone(),
+        virtual_sompi: item.virtual_sompi.clone(),
+        seed_floor_sompi: item.seed_floor_sompi.clone(),
+    }
+});

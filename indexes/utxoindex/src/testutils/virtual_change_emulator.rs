@@ -74,10 +74,8 @@ impl VirtualChangeEmulator {
         self.virtual_parents = new_tips.clone();
         self.tips = BlockHashSet::from_iter(new_tips.iter().cloned());
 
-        // Force monotonic
-        if new_circulating_supply_diff > 0 {
-            self.circulating_supply += new_circulating_supply_diff as CirculatingSupply;
-        }
+        self.circulating_supply = CirculatingSupply::try_from(i128::from(self.circulating_supply) + new_circulating_supply_diff)
+            .expect("emulated supply must fit u64");
 
         self.selected_parent_blue_score = rng.r#gen();
         self.daa_score = rng.r#gen();

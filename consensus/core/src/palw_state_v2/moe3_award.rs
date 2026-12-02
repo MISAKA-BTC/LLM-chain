@@ -4,11 +4,65 @@ use super::*;
 use super::qf1_terminal_court::{TABLE, key};
 use crate::palw_model_market_v1::{
     moe2::{award_reference::Moe2AwardReference, settlement::{Moe2ExecSlot, Moe2WorkerRelease}},
-    moe3::{MarketAmounts, reservation::ReservationBook},
+    moe3::{MarketAmounts, purchased_position_split, reservation::ReservationBook},
 };
 use crate::palw_security_certification_v1::Fow1CertificationSubjectV1;
 use crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work;
 use crate::tx::ScriptPublicKey;
+
+/// A selected-state failure carries its authenticated root through the node's I/O boundary.
+#[derive(Debug, thiserror::Error)]
+#[error("{source}")]
+pub struct SelectedStateError {
+    pub root: Hash64,
+    #[source]
+    pub source: std::io::Error,
+}
+
+impl SelectedStateError {
+    pub fn attach(root: Hash64, source: std::io::Error) -> std::io::Error {
+        std::io::Error::new(source.kind(), Self { root, source })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FundingError {
+    #[error("MOE3 model stopped by common admission")]
+    Halted,
+    #[error("MOE3 funding request differs from the accepted Original")]
+    SourceMismatch,
+    #[error("MOE3 claim refuted in Court case {0}")]
+    Refuted(Hash64),
+    #[error("{1}")]
+    Reservation(std::io::ErrorKind, &'static str),
+}
+
+impl From<(std::io::ErrorKind, &'static str)> for FundingError {
+    fn from((kind, reason): (std::io::ErrorKind, &'static str)) -> Self { Self::Reservation(kind, reason) }
+}
+
+impl FundingError {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Reservation(_, reason) => reason,
+            Self::Refuted(_) => "MOE3 claim refuted by Court",
+            Self::Halted => "MOE3 model stopped by common admission",
+            Self::SourceMismatch => "MOE3 funding differs from the accepted Original",
+        }
+    }
+
+    pub fn into_io(self) -> std::io::Error {
+        use std::io::ErrorKind;
+        let kind = match &self {
+            Self::Reservation(kind, _) => *kind,
+            Self::Halted => ErrorKind::PermissionDenied,
+            Self::Refuted(_) | Self::SourceMismatch => ErrorKind::InvalidInput,
+        };
+        std::io::Error::new(kind, self)
+    }
+}
+
+pub mod market_expiry;
 
 pub const TAG: &[u8; 8] = b"MOE3PAY1";
 
@@ -16,8 +70,12 @@ pub const TAG: &[u8; 8] = b"MOE3PAY1";
 /// job reference. Spending it would require an ML-DSA verification key whose
 /// address hash is this prescribed digest. No such key is generated.
 pub fn funding_script(genesis: Hash64, reference: Moe2AwardReference) -> ScriptPublicKey {
+    source_script(genesis, reference, false)
+}
+
+pub fn source_script(genesis: Hash64, reference: Moe2AwardReference, expiry_burn: bool) -> ScriptPublicKey {
     use sha3::{Digest, Sha3_512};
-    let payload = Sha3_512::new().chain_update(b"MISAKA/private/MOE3/PQ-source/v1")
+    let payload = Sha3_512::new().chain_update(if expiry_burn { b"MISAKA/private/MOE3/PQ-source/v2" } else { b"MISAKA/private/MOE3/PQ-source/v1" })
         .chain_update(genesis.as_bytes()).chain_update(reference.encode()).finalize().into();
     crate::mldsa87_primitives::p2pkh_mldsa87_spk(&payload)
 }
@@ -26,14 +84,21 @@ pub fn funding_script(genesis: Hash64, reference: Moe2AwardReference) -> ScriptP
 /// these request bytes do not consume the coinbase extra-data budget.
 pub const SOURCE_REQUEST: &[u8; 8] = b"MOE3SRC1";
 
+pub const SOURCE_REQUEST_V2: &[u8; 8] = b"MOE3SRC2";
+
 pub fn source_template_request(genesis: Hash64, reference: Moe2AwardReference) -> Vec<u8> {
+    source_template_request_at(genesis, reference, false)
+}
+
+pub fn source_template_request_at(genesis: Hash64, reference: Moe2AwardReference, expiry_burn: bool) -> Vec<u8> {
+    let tag = if expiry_burn { SOURCE_REQUEST_V2 } else { SOURCE_REQUEST };
     // gRPC represents extra_data as a UTF-8 string, whereas wRPC uses bytes.
     let wire = [genesis.as_byte_slice().as_slice(), reference.encode().as_slice()].concat();
-    [SOURCE_REQUEST.as_slice(), faster_hex::hex_string(&wire).as_bytes()].concat()
+    [tag.as_slice(), faster_hex::hex_string(&wire).as_bytes()].concat()
 }
 
 pub fn source_template_reference(genesis: Hash64, request: &[u8]) -> Result<Moe2AwardReference, &'static str> {
-    let hex = request.strip_prefix(SOURCE_REQUEST).ok_or("missing MOE3 source request tag")?;
+    let hex = request.strip_prefix(SOURCE_REQUEST).or_else(|| request.strip_prefix(SOURCE_REQUEST_V2)).ok_or("missing MOE3 source request tag")?;
     let mut wire = [0; 64 + Moe2AwardReference::ENCODED_LEN];
     if hex.len() != 2 * wire.len() || faster_hex::hex_decode(hex, &mut wire).is_err() {
         return Err("invalid MOE3 source request encoding");
@@ -58,9 +123,9 @@ pub struct AwardReceipt {
     pub bft_authority: Hash64,
     pub bft_paid: bool,
     pub deadline: u64,
-    /// None while the one permitted market retry is pending.
+    /// Filled when the source contract reaches its market terminal.
     pub market_terminal: Option<Hash64>,
-    /// Amount permanently left in the source’s designated P2PKH sink.
+    /// Unused market cash at terminal decision. A v2 burn receipt records its disposal.
     pub unallocated_cash: u64,
     pub gross_atoms: u128,
     pub lp_atoms: u128,
@@ -83,7 +148,14 @@ impl AwardReceipt {
         match (self.market_terminal, self.gross_atoms) {
             (None, 0) if self.unallocated_cash == 0 => Ok(()),
             (Some(_), 0) if self.unallocated_cash == market => Ok(()),
-            (Some(_), n) if n > 0 && self.unallocated_cash == 0 => Ok(()),
+            (Some(_), n) if n > 0 && self.unallocated_cash == 0 => {
+                let split = purchased_position_split(n, self.lp_cash.into(), self.purchase.into())
+                    .map_err(|_| "MOE3 invalid filled POSITION purchase")?;
+                if split != (self.lp_atoms, self.miner_atoms) {
+                    return Err("MOE3 receipt differs from the LP and miner purchase split");
+                }
+                Ok(())
+            }
             _ => Err("MOE3 terminal market does not account for its source cash"),
         }
     }
@@ -94,6 +166,21 @@ pub(super) fn row(kind: u8, id: &[u8]) -> Vec<u8> {
     bytes.push(kind);
     bytes.extend_from_slice(id);
     bytes
+}
+
+#[derive(Clone, Copy, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct IssuedFunding {
+    pub outpoint: crate::tx::TransactionOutpoint,
+    pub output_value: u64,
+    pub attempt: [u8; 32],
+    pub source_daa: u64,
+    pub expiry_close_slot: Option<(Hash64, u64)>,
+}
+
+pub(crate) fn funding_owner_key(outpoint: crate::tx::TransactionOutpoint) -> Vec<u8> {
+    let mut key = row(b'O', outpoint.transaction_id.as_byte_slice());
+    key.extend_from_slice(&outpoint.index.to_be_bytes());
+    key
 }
 
 pub(super) fn position(model: Hash64, miner: PalwBondKeyV2) -> Vec<u8> {
@@ -109,6 +196,7 @@ impl PalwChainStateV2 {
         let route = self.kernel_route.as_ref()?;
         let receipt: AwardReceipt = route.aux_row(TABLE, &row(b'r', claim.as_byte_slice()))?;
         receipt.market_terminal?;
+        receipt.check_conservation().ok()?;
         let uses = [row(b's', receipt.source.as_byte_slice()), row(b'w', receipt.work.as_byte_slice()), row(b'a', attempt)];
         uses.iter().all(|k| route.aux_row::<Hash64>(TABLE, k) == Some(claim)).then_some(receipt)
     }
@@ -116,21 +204,73 @@ impl PalwChainStateV2 {
     /// Resolve a template commitment against an unspent slot and its accepted
     /// Final. Candidate acceptance still reprices and checks the complete work.
     pub fn moe3_template_original(&self, job: Moe2AwardReference, daa: u64, protocol_cut: Option<u64>) -> Result<Hash64, &'static str> {
-        job.check_parent_unspent(self)?;
-        let row = job.parent_reservation(self, daa)?;
-        let model = row.model.ok_or("missing MOE3 reservation model")?.0;
-        let subject = self.qf1_final_attempt_owner(&job.attempt).ok_or("missing MOE3 Final for attempt")?;
-        let receipt = self.fow1_public_final_receipt(&subject.as_bytes()).ok_or("missing MOE3 Final receipt")?;
-        if receipt.claim != job.claim || !self.model_mining_authorized_at_cut(model, daa, protocol_cut) || self.moe3_market(model).is_none()
-            || self.qf1_terminal_blocks_award(job.claim) || self.qf1_court_outcome_at(job.claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
-        {
-            return Err("MOE3 funding request has no available Final for its reservation");
+        self.moe3_funding_status(job, daa, protocol_cut).map_err(|error| error.reason())
+    }
+
+    pub fn moe3_funding_status(
+        &self, job: Moe2AwardReference, daa: u64, protocol_cut: Option<u64>,
+    ) -> Result<Hash64, FundingError> {
+        use std::io::ErrorKind::*;
+        job.check_parent_unspent(self).map_err(|reason| (AlreadyExists, reason))?;
+        let row = job.reservation_status(self, daa)?;
+        let model = row.model.ok_or((InvalidData, "MOE3 reservation lacks its model"))?.0;
+        let subject = self.qf1_final_attempt_owner(&job.attempt).ok_or((NotFound, "missing MOE3 Final for attempt"))?;
+        let receipt = self.fow1_public_final_receipt(&subject.as_bytes()).ok_or((NotFound, "missing MOE3 Final receipt"))?;
+        if receipt.claim != job.claim { return Err((InvalidInput, "MOE3 Final belongs to another claim").into()); }
+        if self.common_model_stopped(model) { return Err(FundingError::Halted); }
+        if !self.model_mining_authorized_at_cut(model, daa, protocol_cut) || self.moe3_market(model).is_none() {
+            return Err((PermissionDenied, "MOE3 model unavailable for funding").into());
         }
-        self.fow1_public_original(job.claim).ok_or("missing MOE3 registered Original")
+        if self.qf1_court_outcome_at(job.claim, daa) == Some(Qf1CourtOutcome::Refuted) {
+            return Err(match self.qf1_first_refutation(job.claim) {
+                Some(receipt) => FundingError::Refuted(receipt.case),
+                None => (InvalidData, "missing MOE3 Court refutation receipt").into(),
+            });
+        }
+        if self.qf1_terminal_blocks_award(job.claim)
+            || self.qf1_court_outcome_at(job.claim, daa) != Some(Qf1CourtOutcome::ReplayVerified) {
+            return Err((WouldBlock, "MOE3 funding requires a released Court decision").into());
+        }
+        self.fow1_public_original(job.claim).ok_or(FundingError::Reservation(NotFound, "missing MOE3 registered Original"))
     }
 
     pub fn moe3_service_plan(&self, period: u64) -> Option<(Hash64, crate::palw_tb1::mad2_admission::service::Plan)> {
-        self.kernel_route.as_ref()?.aux_row(TABLE, &row(b'f', &period.to_be_bytes()))
+        self.read_service_plan(period).ok().flatten()
+    }
+
+    pub(super) fn read_service_plan(&self, period: u64)
+        -> Result<Option<(Hash64, crate::palw_tb1::mad2_admission::service::Plan)>, PalwStateV2Error>
+    {
+        let route = self.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing MOE3 service ledger"))?;
+        let Some(bytes) = route.aux.get(&(TABLE, row(b'f', &period.to_be_bytes()))) else { return Ok(None) };
+        decode_service_plan(period, bytes).map(Some).map_err(|error| PalwStateV2Error::CarriageInconsistent(error.to_string()))
+    }
+
+    /// Check restored source contracts against the network's immutable issuance boundary.
+    pub fn check_moe3_funding_policy(&self, params: &crate::config::params::Params) -> Result<(), PalwStateV2Error> {
+        let Some(route) = &self.kernel_route else { return Ok(()) };
+        let prefix = row(b'U', &[]);
+        for (_, raw) in route.aux.range((TABLE, prefix.clone())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&prefix)) {
+            let funding: IssuedFunding = borsh::from_slice(raw)
+                .map_err(|e| PalwStateV2Error::CarriageInconsistent(e.to_string()))?;
+            if funding.expiry_close_slot.is_some() != params.moe3_market_burn_active(funding.source_daa) {
+                return Err(PalwStateV2Error::CarriageInconsistent("MOE3 source contract differs from network issuance boundary".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Compact consumption record for the signed EXEC reservation after its budget row retires.
+    pub fn moe3_consumed_slot(&self, reservation: Hash64) -> Result<Option<(Hash64, u64)>, PalwStateV2Error> {
+        let Some(route) = &self.kernel_route else { return Ok(None) };
+        route.aux.get(&(TABLE, row(b'G', reservation.as_byte_slice())))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("corrupt MOE3 consumed EXEC slot"))
+    }
+
+    pub fn moe3_issued_funding(&self, claim: Hash64) -> Option<IssuedFunding> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &row(b'U', claim.as_byte_slice()))
     }
 
     pub fn moe3_award_receipt(&self, claim: Hash64) -> Option<AwardReceipt> {
@@ -150,10 +290,27 @@ impl PalwChainStateV2 {
     }
 }
 
-pub(super) const RETRY: &[u8] = b"MOE3/retry/v1";
+/// The count precedes the seat vector in the canonical Borsh frame. Bound it
+/// before allocation just as the roster verifier does on the funding path.
+pub(crate) fn decode_service_plan(
+    period: u64, bytes: &[u8],
+) -> std::io::Result<(Hash64, crate::palw_tb1::mad2_admission::service::Plan)> {
+    use crate::palw_tb1::mad2_admission::service::{Plan, MAX_SEATS};
+    use std::io::{Error, ErrorKind};
+    const FIXED: usize = 64 + 64 + 8 + 4;
+    let bad = || Error::new(ErrorKind::InvalidData, "invalid MOE3 period service plan");
+    let count = bytes.get(FIXED - 4..FIXED).and_then(|field| field.try_into().ok())
+        .map(u32::from_le_bytes).ok_or_else(bad)? as usize;
+    if !(1..=MAX_SEATS).contains(&count) || bytes.len() != FIXED + count * 64 { return Err(bad()); }
+    let (authority, plan): (Hash64, Plan) = borsh::from_slice(bytes)?;
+    if plan.period != period || plan.payees.iter().any(|payee| *payee == Hash64::default()) { return Err(bad()); }
+    Ok((authority, plan))
+}
+
+pub(crate) const RETRY: &[u8] = b"MOE3/retry/v1";
 
 #[derive(Clone, Debug, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub(super) struct PendingMarket {
+pub(crate) struct PendingMarket {
     claim: Hash64,
     source_root: Hash64,
     reservation_digest: Hash64,
@@ -162,15 +319,45 @@ pub(super) struct PendingMarket {
     anchor: MarketAmounts,
 }
 
+impl PendingMarket {
+    pub(crate) fn claim(&self) -> Hash64 { self.claim }
+
+    /// An expired or stopped order must authenticate the same source as a fill.
+    /// Otherwise a damaged checkpoint could turn an unrelated reservation into unused cash.
+    pub(crate) fn checked_source(&self, receipt: &AwardReceipt) -> Result<ReservationBook, &'static str> {
+        receipt.check_conservation()?;
+        if receipt.market_terminal.is_some() || receipt.model != self.offer.model
+            || receipt.deadline != self.offer.deadline || self.offer.valid_from > self.offer.deadline {
+            return Err("MOE3 retry differs from the original award or signed window");
+        }
+        let mut book = ReservationBook::default();
+        book.restore_source(receipt.source, self.source_root, self.reservation_digest, &self.reservation_bytes)
+            .map_err(|_| "MOE3 pending source commitment differs")?;
+        let reservation = book.get(receipt.source).ok_or("MOE3 pending source absent")?;
+        let allocation = reservation.allocation();
+        let budget = allocation.models.get(&receipt.model).ok_or("MOE3 pending model absent")?;
+        if allocation.models.len() != 1 || reservation.coinbase() != u128::from(receipt.coinbase)
+            || allocation.verification != u128::from(receipt.panel) || allocation.bft != u128::from(receipt.bft)
+            || budget.purchase() != u128::from(receipt.purchase) || budget.lp_leg() != u128::from(receipt.lp_cash) {
+            return Err("MOE3 retry allocation differs from its authenticated award");
+        }
+        Ok(book)
+    }
+}
+
 fn market_quote(
     reservation: &crate::palw_model_market_v1::moe3::reservation::SourceReservation,
     offer: &crate::palw_model_market_v1::moe2::settlement::Moe2PreDrawQuote,
-    anchor: &MarketAmounts, live: &MarketAmounts,
+    anchor: &MarketAmounts, live: &MarketAmounts, retry_capacity: bool,
 ) -> Result<Option<crate::palw_model_market_v1::moe3::MarketQuote>, PalwStateV2Error> {
     use crate::palw_model_market_v1::moe3::{Refusal, reservation::ReservationError};
     match reservation.quote_signed(offer, anchor, live) {
         Ok(quote) => Ok(Some(quote)),
         Err(ReservationError::Accounting(Refusal::OutsideQuote | Refusal::LiquidityDust)) => Ok(None),
+        // A sound live market can lack headroom for this particular purchase. An invalid
+        // source or live reserve must still fail, even if its first symptom was overflow.
+        Err(ReservationError::Accounting(Refusal::Overflow))
+            if retry_capacity && anchor.effective_reserve().is_ok() && live.effective_reserve().is_ok() => Ok(None),
         Err(_) => Err(PalwStateV2Error::DeltaMismatch("invalid MOE3 reserve or quote")),
     }
 }
@@ -178,14 +365,16 @@ fn market_quote(
 fn install_market(
     builder: &mut TransitionBuilder<'_>, block: Hash64, receipt: &mut AwardReceipt, quote: crate::palw_model_market_v1::moe3::MarketQuote,
 ) -> Result<(), PalwStateV2Error> {
-    let atoms = builder.state.moe3_position_atoms(receipt.model, receipt.miner).checked_add(quote.miner_atoms)
+    let account = position(receipt.model, receipt.miner);
+    let held: u128 = builder.state.position_value(&account)?;
+    let atoms = held.checked_add(quote.miner_atoms)
         .ok_or(PalwStateV2Error::Overflow("MOE3 position atoms"))?;
     receipt.market_terminal = Some(block);
     receipt.gross_atoms = quote.gross_atoms;
     receipt.lp_atoms = quote.lp_atoms;
     receipt.miner_atoms = quote.miner_atoms;
     builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &receipt.model.as_bytes()), Some(&quote.after))?;
-    builder.write_kernel_row_encoded_v1(TABLE, &position(receipt.model, receipt.miner), Some(&atoms))
+    builder.write_kernel_row_encoded_v1(TABLE, &account, Some(&atoms))
 }
 
 /// A source funds at most one market retry, on the very next selected block.
@@ -193,20 +382,18 @@ fn install_market(
 /// opening review can be overtaken by previously reserved market spending.
 pub(super) fn retry_market(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
     let bad = PalwStateV2Error::DeltaMismatch;
-    let Some(pending) = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row::<PendingMarket>(TABLE, RETRY)) else { return Ok(()) };
+    let Some(raw) = builder.state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, RETRY.to_vec()))) else { return Ok(()) };
+    let pending: PendingMarket = borsh::from_slice(raw).map_err(|_| bad("corrupt MOE3 pending market"))?;
     let mut receipt = builder.state.moe3_award_receipt(pending.claim).ok_or(bad("MOE3 pending award absent"))?;
-    if receipt.market_terminal.is_some() || receipt.model != pending.offer.model { return Err(bad("MOE3 pending award mismatch")); }
+    let book = pending.checked_source(&receipt).map_err(bad)?;
     let mut quote = None;
-    if point.daa_score <= receipt.deadline && builder.state.model_mining_authorized_at_cut(receipt.model, point.daa_score, builder.extras.current_protocol_cut)
+    if (pending.offer.valid_from..=pending.offer.deadline).contains(&point.daa_score) && builder.state.model_mining_authorized_at_cut(receipt.model, point.daa_score, builder.extras.current_protocol_cut)
         && !builder.state.qf1_terminal_blocks_award(pending.claim)
         && builder.state.qf1_court_outcome_at(pending.claim, point.daa_score) == Some(Qf1CourtOutcome::ReplayVerified)
     {
-        let mut book = ReservationBook::default();
-        book.restore_source(receipt.source, pending.source_root, pending.reservation_digest, &pending.reservation_bytes)
-            .map_err(|_| bad("MOE3 pending source commitment differs"))?;
         let reservation = book.get(receipt.source).ok_or(bad("MOE3 pending source absent"))?;
         let market = builder.state.moe3_market(receipt.model).ok_or(bad("MOE3 pending market absent"))?;
-        quote = market_quote(reservation, &pending.offer, &pending.anchor, &market)?;
+        quote = market_quote(reservation, &pending.offer, &pending.anchor, &market, false)?;
     }
     if let Some(trade) = quote {
         install_market(builder, point.block, &mut receipt, trade)?;
@@ -226,6 +413,9 @@ pub struct Award {
     slot: Moe2ExecSlot,
     anchor_market: MarketAmounts,
     source_sompi: u64,
+    funding: crate::tx::TransactionOutpoint,
+    output_value: u64,
+    expiry_burn: bool,
     panel: Vec<(PalwBondKeyV2, u64)>,
 }
 
@@ -235,7 +425,7 @@ impl Award {
     /// ticket, public Readout and authenticated PANEL directions.
     pub fn from_work(
         parent: &PalwChainStateV2, anchor: &PalwChainStateV2, slot: Moe2ExecSlot,
-        source_sompi: u64, work: &CertifiedQf1Work<'_>, protocol_cut: Option<u64>,
+        source_sompi: u64, funding: crate::tx::TransactionOutpoint, output_value: u64, expiry_burn: bool, work: &CertifiedQf1Work<'_>, protocol_cut: Option<u64>,
     ) -> Result<Self, &'static str> {
         let subject = work.certification_subject();
         let source = parent.last_point().ok_or("MOE3 source absent")?;
@@ -245,7 +435,7 @@ impl Award {
             || anchor.last_point().is_none_or(|p| p.block != slot.quote.quote_anchor
                 || !anchor.model_mining_authorized_at_cut(subject.class, p.daa_score, protocol_cut))
             || !parent.model_mining_authorized_at_cut(subject.class, source.daa_score, protocol_cut)
-            || source_sompi == 0 || source_sompi > source.subsidy || source_sompi > slot.quote.limits.max_reward
+            || source_sompi == 0 || source_sompi > output_value || source_sompi > source.subsidy || source_sompi > slot.quote.limits.max_reward
         {
             return Err("MOE3 award differs from its signed source or quote");
         }
@@ -256,7 +446,7 @@ impl Award {
             if seats.is_empty() { return Err("missing MOE3 approved Panel seats"); }
             crate::palw_model_market_v1::moe3::service_payments(&seats, panel_total).collect()
         };
-        Ok(Self { source: source.block, subject, slot, source_sompi, panel,
+        Ok(Self { source: source.block, subject, slot, source_sompi, funding, output_value, expiry_burn, panel,
             anchor_market: anchor.moe3_market(subject.class).ok_or("missing MOE3 price anchor")? })
     }
 }
@@ -319,13 +509,17 @@ pub(super) fn apply(
     book.reserve(parent, c.into(), &[(model, 1)], None).map_err(|_| bad("MOE3 source reservation refused"))?;
     let reservation = book.get(award.source).ok_or(bad("MOE3 source missing"))?;
     let market = builder.state.moe3_market(model).ok_or(bad("MOE3 market missing"))?;
-    let quote = market_quote(reservation, &slot.quote, &award.anchor_market, &market)?;
+    let quote = market_quote(reservation, &slot.quote, &award.anchor_market, &market, award.expiry_burn)?;
     let allocation = reservation.allocation();
     let budget = allocation.models[&model];
-    let authority = builder.state.mad2_admission_authority().ok_or(bad("MOE3 BFT service owner absent"))?;
-    let period = parent.last_point().ok_or(bad("MOE3 service source missing"))?.daa_score / crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
-    let service = parent.moe3_service_plan(period);
-    if service.as_ref().is_some_and(|(owner, plan)| *owner != authority.block || plan.period != period || plan.payees.is_empty()) {
+    // Service ownership and payment terms belong to the same source cut.
+    let source_bound = builder.extras.current_protocol_cut.is_some_and(|cut| daa >= cut);
+    let authority_state = if source_bound { parent } else { &builder.state };
+    let authority = authority_state.mad2_admission_authority().ok_or(bad("MOE3 BFT service owner absent"))?;
+    let source_daa = parent.last_point().ok_or(bad("MOE3 service source missing"))?.daa_score;
+    let period = source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
+    let service = parent.read_service_plan(period)?;
+    if service.as_ref().is_some_and(|(owner, _)| *owner != authority.block) {
         return Err(bad("MOE3 service plan differs from source authority"));
     }
     let mut receipt = AwardReceipt { source: award.source, block: point.block, work, model, reservation: reference.reservation,
@@ -351,9 +545,30 @@ pub(super) fn apply(
         let (digest, bytes) = reservation.checkpoint();
         let pending = PendingMarket { claim: reference.claim, source_root: reservation.source_point().1,
             reservation_digest: digest, reservation_bytes: bytes, offer: slot.quote, anchor: award.anchor_market };
-        builder.write_kernel_row_encoded_v1(TABLE, RETRY, Some(&pending))?;
+        if award.expiry_burn {
+            market_expiry::enqueue(builder, &pending, daa)?;
+        } else {
+            builder.write_kernel_row_encoded_v1(TABLE, RETRY, Some(&pending))?;
+        }
     }
     receipt.check_conservation().map_err(bad)?;
+    if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
+        // An output may contain fees as well as subsidy. Only the separately
+        // authenticated coinbase leg belongs to the award.
+        let key = row(b'U', reference.claim.as_byte_slice());
+        let owner_key = funding_owner_key(award.funding);
+        if builder.state.kernel_route.as_ref().is_some_and(|r|
+            r.aux.contains_key(&(TABLE, owner_key.clone())) || r.aux.contains_key(&(TABLE, key.clone()))) {
+            return Err(bad("MOE3 issued output already reserved"));
+        }
+        if builder.state.moe3_consumed_slot(reference.reservation)?.is_some() {
+            return Err(bad("MOE3 EXEC reservation already consumed"));
+        }
+        builder.write_kernel_row_encoded_v1(TABLE, &row(b'G', reference.reservation.as_byte_slice()), Some(&(reference.claim, horizon)))?;
+        builder.write_kernel_row_encoded_v1(TABLE, &owner_key, Some(&reference.claim))?;
+        let funding = IssuedFunding { outpoint: award.funding, output_value: award.output_value, attempt: reference.attempt, source_daa, expiry_close_slot: award.expiry_burn.then_some((reference.close, reference.slot)) };
+        builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&funding))?;
+    }
     builder.write_kernel_row_encoded_v1(TABLE, &claim, Some(&receipt))?;
     for k in uses { builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&reference.claim))?; }
     Ok(())
@@ -380,5 +595,26 @@ mod funding_tests {
         let mut corrupt = request;
         *corrupt.last_mut().unwrap() = b'!';
         assert!(source_template_reference(genesis, &corrupt).is_err());
+    }
+}
+
+#[cfg(test)]
+mod conservation_tests {
+    use super::*;
+
+    #[test]
+    fn filled_receipt_rejects_shifted_atoms_with_the_same_total() {
+        let id = Hash64::from_u64_word(1);
+        let mut receipt = AwardReceipt {
+            source: id, block: id, work: id, model: id, reservation: id,
+            miner: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id, 0)),
+            coinbase: 101, purchase: 71, lp_cash: 20, panel: 5, bft: 5,
+            bft_authority: id, bft_paid: true, deadline: 100, market_terminal: Some(id),
+            unallocated_cash: 0, gross_atoms: 702, lp_atoms: 197, miner_atoms: 505,
+        };
+        receipt.check_conservation().unwrap();
+        receipt.lp_atoms += 1;
+        receipt.miner_atoms -= 1;
+        assert!(receipt.check_conservation().is_err());
     }
 }

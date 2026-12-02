@@ -53,7 +53,7 @@ pub(super) fn market(state: &PalwChainStateV2, committed: Hash64, args: &[String
     println!(
         "{}",
         json!({
-            "committedRoot":committed, "realCash":pool.real_cash.to_string(), "virtualCash":pool.virtual_cash.to_string(),
+            "committedRoot":committed, "stateDaa":state.last_point().ok_or("missing market point")?.daa_score, "realCash":pool.real_cash.to_string(), "virtualCash":pool.virtual_cash.to_string(),
             "seedFloor":pool.seed_floor.to_string(), "inventory":pool.inventory.to_string(), "holders":pool.holders.to_string(),
             "retired":pool.retired.to_string(), "issued":pool.issued.to_string(),
             "minerPosition":state.moe3_position_atoms(model, miner).to_string()
@@ -113,7 +113,8 @@ pub(super) fn public_position(
                 ("sell", Side::Sell { atoms, min_net }) => json!({"atoms":atoms.to_string(), "minNetSompi":min_net}),
                 _ => return Err("wrong POSITION order side".into()),
             };
-            Some(json!({"txid":id,"sourceBlock":block.hash(),"side":side,"terms":legs,"deadline":order.deadline}))
+            Some(json!({"txid":id,"sourceBlock":block.hash(),"side":side,"terms":legs,"deadline":order.deadline,
+                "maxWindowDaa":kaspa_consensus_core::palw_model_market_v1::PALW_MODEL_SELL_MAX_WINDOW_DAA_V1}))
         }
         _ => return Err("order evidence requires block, transaction ID and side".into()),
     };
@@ -150,15 +151,19 @@ fn network_args(args: &[String]) -> Result<(Params, &[String]), Box<dyn std::err
 pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-        palw_state_v2::moe3_award::{funding_script, source_template_request},
+        palw_state_v2::moe3_award::{source_script, source_template_request_at},
     };
     let (params, fields) = network_args(args)?;
     let (fields, parent) = match fields {
         [args @ .., flag, parent] if flag == "--parent" => (args, Some(parent.parse::<Hash64>()?)),
         _ => (fields, None),
     };
+    let (fields, expiry_burn) = match fields {
+        [rest @ .., flag, source_daa] if flag == "--source-daa" => (rest, params.moe3_market_burn_active(source_daa.parse()?)),
+        _ => (fields, false),
+    };
     let [claim, attempt, close, slot, reservation] = fields else {
-        return Err("expected CONFIG [--profile PROFILE] CLAIM ATTEMPT CLOSE SLOT RESERVATION [--parent HASH]".into());
+        return Err("expected CONFIG [--profile PROFILE] CLAIM ATTEMPT CLOSE SLOT RESERVATION [--source-daa DAA] [--parent HASH]".into());
     };
     let mut attempt_id = [0; 32];
     if attempt.len() != 64 {
@@ -173,12 +178,12 @@ pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::
         reservation: reservation.parse()?,
     };
     let genesis = params.genesis.hash;
-    let extra = String::from_utf8(source_template_request(genesis, reference))?;
+    let extra = String::from_utf8(source_template_request_at(genesis, reference, expiry_burn))?;
     if let Some(parent) = parent {
         println!("{}", json!({"parent":parent,"extraData":extra}));
     } else {
         println!("{}", json!({"genesis":genesis,"extraData":extra,
-            "expectedMinerScript":faster_hex::hex_string(funding_script(genesis, reference).script())}));
+            "expectedMinerScript":faster_hex::hex_string(source_script(genesis, reference, expiry_burn).script())}));
     }
     Ok(())
 }
@@ -191,7 +196,7 @@ pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         header::Header,
         merkle::calc_hash_merkle_root,
         palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-        palw_state_v2::moe3_award::{TAG, funding_script},
+        palw_state_v2::moe3_award::{TAG, source_script},
         subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         tx::Transaction,
     };
@@ -209,6 +214,7 @@ pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         return Err("award body capture exceeds size bound".into());
     }
     let blocks: [(RpcHeader, Vec<RpcTransaction>); 2] = serde_json::from_slice(&bytes)?;
+    let source_daa = blocks[0].0.daa_score;
     let mut bodies = Vec::new();
     for ((header, transactions), expected) in blocks.into_iter().zip([source, award]) {
         let header: Header = header.try_into()?;
@@ -229,7 +235,7 @@ pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
     {
         return Err("candidate funding reference differs from the award".into());
     }
-    let script = funding_script(params.genesis.hash, reference);
+    let script = source_script(params.genesis.hash, reference, params.moe3_market_burn_active(source_daa));
     let worker = CoinbaseManager::new(
         params.coinbase_payload_script_public_key_max_len,
         params.max_coinbase_payload_len,
@@ -310,4 +316,83 @@ pub(super) fn queue(state: &PalwChainStateV2, committed: Hash64, payees: &[Strin
     }
     println!("{}", json!({"committedRoot":committed,"rows":rows}));
     Ok(())
+}
+
+/// Read the native sale-net row and optionally open its scheduled coinbase output.
+pub(super) fn sell_payout(
+    state: &PalwChainStateV2, committed: Hash64, args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, moe3_order::sell_payout_key};
+    let [model, txid, daa, index, body @ ..] = args else {
+        return Err("expected MODEL ORDER_TX ACCEPTING_DAA MOVE_INDEX [PAYMENT_BLOCK_JSON]".into());
+    };
+    let model = model.parse()?;
+    let txid = txid.parse()?;
+    let daa = daa.parse()?;
+    let payout_key = |i| sell_payout_key(daa, i, &model, &txid);
+    let index: u32 = if index == "auto" {
+        // Local discovery bound only. An operator can supply any exact u32 move index.
+        let mut matches = (0..1024).filter(|&i| state.pending_payout(&payout_key(i)).is_some());
+        let found = matches.next().ok_or("sale-net row absent in first 1024 move indices; supply verified --sell-move-index")?;
+        if matches.next().is_some() { return Err("ambiguous native sale-net rows".into()); }
+        found
+    } else {
+        index.parse()?
+    };
+    let key = payout_key(index);
+    let row = state.pending_payout(&key);
+    let rank = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).position(|(k, _)| *k == key);
+    let scheduled = rank.is_some();
+    let output = match body {
+        [] => None,
+        [file] if scheduled => {
+            let row = row.ok_or("missing scheduled sell payout")?;
+            let block = super::paid_qf1::accepted_body(file.as_ref(), 64 << 20)?;
+            let coinbase = block.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing native coinbase")?;
+            let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&row.payload.as_bytes());
+            let batch: Vec<_> = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).map(|(_, payout)| {
+                kaspa_consensus_core::tx::TransactionOutput::new(
+                    payout.amount, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payout.payload.as_bytes()),
+                )
+            }).collect();
+            let vout = scheduled_vout(&coinbase.outputs, &batch, rank.ok_or("sale outside scheduled batch")?)?;
+            Some(json!({"block":block.hash(),"txid":coinbase.id(),"index":vout,"script":script,"amount":row.amount}))
+        }
+        _ => return Err("expected one authenticated body for a scheduled sale payout".into()),
+    };
+    println!("{}", json!({"committedRoot":committed,"key":key,"moveIndex":index,"scheduled":scheduled,
+        "row":row.map(|p| json!({"payload":p.payload,"amount":p.amount})),"output":output}));
+    Ok(())
+}
+
+/// Coinbase rendering writes this ordered batch contiguously, ahead of any inclusion bounty.
+fn scheduled_vout<T: PartialEq>(outputs: &[T], batch: &[T], rank: usize) -> Result<usize, &'static str> {
+    if rank >= batch.len() {
+        return Err("sale outside scheduled batch");
+    }
+    // Only the optional inclusion bounty may follow the queue. Other rewards precede it.
+    let mut starts = [0usize, 1].into_iter().filter_map(|trailing| {
+        let end = outputs.len().checked_sub(trailing)?;
+        let start = end.checked_sub(batch.len())?;
+        (&outputs[start..end] == batch).then_some(start)
+    });
+    let start = starts.next().ok_or("scheduled payout batch absent from coinbase")?;
+    if starts.next().is_some() {
+        return Err("ambiguous scheduled payout batch");
+    }
+    Ok(start + rank)
+}
+
+#[cfg(test)]
+mod sell_payout_tests {
+    use super::scheduled_vout;
+
+    #[test]
+    fn ordered_batch_identifies_repeated_payments_and_refuses_ambiguous_offsets() {
+        let batch = [10, 5, 5];
+        assert_eq!(scheduled_vout(&[5, 10, 5, 5], &batch, 1), Ok(2));
+        assert_eq!(scheduled_vout(&[5, 10, 5, 5, 7], &batch, 2), Ok(3));
+        assert!(scheduled_vout(&[5, 5, 5], &[5, 5], 0).is_err());
+        assert!(scheduled_vout(&[10, 5, 5, 7, 8], &batch, 1).is_err());
+    }
 }

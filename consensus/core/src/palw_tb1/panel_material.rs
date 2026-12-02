@@ -350,15 +350,19 @@ fn material_opening(bytes: &[u8]) -> Option<(Hash64, &[u8], &[u8])> {
 pub(crate) fn answered_opening<'a>(
     block: &'a Block, original: Hash64, case: &PanelMaterialCase, from_end: u64,
 ) -> Option<(&'a [u8], &'a [u8])> {
-    if Moe2AwardReference::from_transactions(block.transactions.iter()).ok()?.claim != original {
-        return None;
-    }
-    if case.pending || case.index.checked_add(from_end)? != case.count || block.header.daa_score >= case.deadline {
-        return None;
-    }
+    if case.pending || case.index.checked_add(from_end)? != case.count { return None; }
+    answered_record(block, original, case.request, case.deadline)
+}
+
+/// All references authenticated by the original reply survive material-case compaction.
+pub(crate) fn answered_record(
+    block: &Block, original: Hash64, request: Hash64, deadline: u64,
+) -> Option<(&[u8], &[u8])> {
+    if Moe2AwardReference::from_transactions(block.transactions.iter()).ok()?.claim != original
+        || block.header.daa_score >= deadline { return None; }
     let bytes = payload(block, REPLY_TAG)?;
     let (_, record, path) = material_opening(bytes)?;
-    let marker = material_reply_marker(original, case.request, &[REPLY_TAG.as_slice(), bytes].concat());
+    let marker = material_reply_marker(original, request, &[REPLY_TAG.as_slice(), bytes].concat());
     if qf1_marker(block)? != marker {
         return None;
     }
