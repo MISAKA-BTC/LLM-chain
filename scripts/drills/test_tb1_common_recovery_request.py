@@ -25,6 +25,22 @@ def proposal():
 
 
 class CommonRecoveryTest(unittest.TestCase):
+    def test_reviewed_stage_policy_binds_every_slice(self):
+        from hashlib import sha3_512
+        from struct import pack
+        values = list(range(168))
+        wanted = sha3_512(b'MISAKA/TB1/stage-capacity-policy/v1' + pack('<168QH', *values, 3)).hexdigest()
+        rows = [values[i:i+6] for i in range(0, 168, 6)]
+        phases = dict(ROLE=rows[19:], EXEC=rows[1:10], PANEL=rows[10:19])
+        profile = dict(partition=rows[0], phases=phases, maxOpenAssignments=3)
+        self.assertEqual(r.reviewed_stage_policy(profile, wanted)['encodedBytes'], 1346)
+        phases['ROLE'][-1][-1] += 1
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            r.reviewed_stage_policy(profile, wanted)
+        phases['ROLE'].pop()
+        with self.assertRaisesRegex(ValueError, 'nine'):
+            r.reviewed_stage_policy(profile, wanted)
+
     def test_wire(self):
         body = r.body_for(proposal(), 200)
         self.assertEqual(len(body), 1452)

@@ -39,6 +39,31 @@ def fields(obj, names):
         raise ValueError(f'expected exactly these fields: {names}')
 
 
+def reviewed_stage_policy(profile, expected_id):
+    """Encode the exact Rust stage_capacity::Policy fields in Borsh order."""
+    fields(profile, 'partition phases maxOpenAssignments')
+    phases = profile['phases']
+    fields(phases, 'EXEC PANEL ROLE')
+    encoded = bytearray()
+
+    def append_resources(row):
+        if not isinstance(row, list) or len(row) != 6:
+            raise ValueError('expected six resource columns per TB1 slice')
+        encoded.extend(struct.pack('<6Q', *(uint(value) for value in row)))
+
+    append_resources(profile['partition'])
+    for purpose in ('EXEC', 'PANEL', 'ROLE'):
+        if not isinstance(phases[purpose], list) or len(phases[purpose]) != 9:
+            raise ValueError('expected nine ordered TB1 phases per purpose')
+        for row in phases[purpose]:
+            append_resources(row)
+    encoded.extend(struct.pack('<H', uint(profile['maxOpenAssignments'], 16)))
+    actual = hash_bytes('MISAKA/TB1/stage-capacity-policy/v1', encoded)
+    if actual != digest(expected_id, 64):
+        raise ValueError('stage resource table differs from the proposed signed policy')
+    return dict(stagePolicyId=actual.hex(), encodedBytes=len(encoded), profile=profile)
+
+
 def recovery_ruleset(config):
     fields(config, 'baseConsensusParamsId initialRecoveryActivationDaa commonRolesActivationDaa stagePolicyId')
     return hashlib.sha3_256(
@@ -282,6 +307,7 @@ def main():
     p.add_argument('--approved-assignment', help='assignment digest from independent review')
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
     p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with 192 selected testnet-12 intervals')
+    p.add_argument('--stage-policy', type=Path, help='compare the reviewed capacity table with the signed stagePolicyId')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
     try:
@@ -296,6 +322,9 @@ def main():
         witness = args.validator_witness.read_bytes() if args.validator_witness else b''
         if witness:
             raise ValueError("all-bond recovery requires an empty roster witness")
+        reviewed_policy = None
+        if args.stage_policy:
+            reviewed_policy = reviewed_stage_policy(json.loads(args.stage_policy.read_bytes()), proposal['ruleset']['stagePolicyId'])
         loads = capacity_review(proposal)
         timing = None
         if args.timing_rpc_port is not None:
@@ -329,7 +358,7 @@ def main():
             with args.body_out.open('xb') as dst:
                 dst.write(body)
         print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
-                              context=COMMON_RECOVERY_CONTEXT, signedRuleset=body[64:96].hex(), assignment=assignment, bodyBytes=len(body), publicCarrierMassReview=loads, observedTiming=timing,
+                              context=COMMON_RECOVERY_CONTEXT, signedRuleset=body[64:96].hex(), assignment=assignment, bodyBytes=len(body), publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,
                               roster=body[312:376].hex(), schedule=body[824:888].hex(),
                               chainChecksPending=['activation and predecessor state', 'anchor stability',
                                                  'inclusion DAA and blue', 'funded bond eligibility and duty capacity']),
