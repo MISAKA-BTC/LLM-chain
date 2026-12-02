@@ -1,0 +1,222 @@
+{
+  "observedAt": "2026-12-02T17:24:33.965127+00:00",
+  "sourceCommit": "976fceb158a6226e884adbfbc123ac3d15c8cddd",
+  "profile": "TB1HCR01",
+  "method": "One synthetic completed four-ready-dealer assignment per seat, including three releases, handover and cold channel cache. Independent random file contents of the reviewed lengths in four isolated temp directories on devices checked against open node SST files. File allocation uses st_blocks times 512 after fsync. Each layout uses five subdirectories plus its root. Directory overhead is layout-dependent. Excludes actual custody, database, reorg, Court and snapshots.",
+  "layout": {
+    "filesPerSeatPerRound": {
+      "ownPolynomial": {
+        "count": 1,
+        "bytesPerFile": 312
+      },
+      "incomingRows": {
+        "count": 3,
+        "bytesPerFile": 312
+      },
+      "crossChecks": {
+        "count": 12,
+        "bytesPerFile": 180
+      },
+      "qualifiedShares": {
+        "count": 4,
+        "bytesPerFile": 114
+      },
+      "reservedReadyBodies": {
+        "count": 4,
+        "bytesPerFile": 212
+      },
+      "signedReadyPackets": {
+        "count": 4,
+        "bytesPerFile": 4839
+      },
+      "shortVoteReservation": {
+        "count": 1,
+        "bytesPerFile": 457
+      },
+      "shortVote": {
+        "count": 4,
+        "bytesPerFile": 4628
+      },
+      "shortCertificate": {
+        "count": 1,
+        "bytesPerFile": 14277
+      },
+      "exposureJournal": {
+        "count": 1,
+        "bytesPerFile": 412
+      },
+      "signedRelease": {
+        "count": 1,
+        "bytesPerFile": 5111
+      }
+    },
+    "sharedFilesPerSeat": {
+      "marker": {
+        "count": 1,
+        "bytesPerFile": 64
+      },
+      "journalManifest": {
+        "count": 1,
+        "bytesPerFile": 2793
+      },
+      "miningReleaseRequests": {
+        "count": 2,
+        "bytesPerFile": 64
+      },
+      "ownerBindingBody": {
+        "count": 1,
+        "bytesPerFile": 3045
+      },
+      "handoverVoteJournal": {
+        "count": 1,
+        "bytesPerFile": 920
+      },
+      "handoverVotes": {
+        "count": 4,
+        "bytesPerFile": 4628
+      },
+      "handoverPacket": {
+        "count": 1,
+        "bytesPerFile": 14292
+      }
+    },
+    "coldChannelCachePerSeat": {
+      "count": 12,
+      "bytesPerFile": 2592
+    },
+    "logicalBytesPerSeatExcludingCache": 228265,
+    "logicalBytesPerSeatWithColdCache": 259369,
+    "additionalAbortBytesPerExposedRound": 64,
+    "scope": "One selected assignment after all three releases, four Ready dealers, local owner binding and two mining requests. The authenticated profile includes the completed predecessor vote journal, up to four retained votes and one assembled packet per seat. Channel keys are shared across assignments. Excludes keys held by the operator, old duties, competing Ready ends, open Court cases, snapshots and allocation overhead."
+  },
+  "nodes": {
+    "misaka-ibm": {
+      "groups": {
+        "EXEC": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "PANEL": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "ROLE": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "shared": {
+          "files": 11,
+          "logicalBytes": 39754,
+          "allocatedFileBytes": 73728
+        },
+        "cache": {
+          "files": 12,
+          "logicalBytes": 31104,
+          "allocatedFileBytes": 49152
+        }
+      },
+      "fsBlockBytes": 4096,
+      "allocatedDirectoryBytes": 49152,
+      "openDatabaseOnSameDevice": true
+    },
+    "root@5.104.81.23": {
+      "groups": {
+        "EXEC": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "PANEL": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "ROLE": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "shared": {
+          "files": 11,
+          "logicalBytes": 39754,
+          "allocatedFileBytes": 73728
+        },
+        "cache": {
+          "files": 12,
+          "logicalBytes": 31104,
+          "allocatedFileBytes": 49152
+        }
+      },
+      "fsBlockBytes": 4096,
+      "allocatedDirectoryBytes": 49152,
+      "openDatabaseOnSameDevice": true
+    },
+    "root@95.111.236.186": {
+      "groups": {
+        "EXEC": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "PANEL": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "ROLE": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "shared": {
+          "files": 11,
+          "logicalBytes": 39754,
+          "allocatedFileBytes": 73728
+        },
+        "cache": {
+          "files": 12,
+          "logicalBytes": 31104,
+          "allocatedFileBytes": 49152
+        }
+      },
+      "fsBlockBytes": 4096,
+      "allocatedDirectoryBytes": 49152,
+      "openDatabaseOnSameDevice": true
+    },
+    "root@169.58.232.113": {
+      "groups": {
+        "EXEC": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "PANEL": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "ROLE": {
+          "files": 36,
+          "logicalBytes": 62837,
+          "allocatedFileBytes": 196608
+        },
+        "shared": {
+          "files": 11,
+          "logicalBytes": 39754,
+          "allocatedFileBytes": 73728
+        },
+        "cache": {
+          "files": 12,
+          "logicalBytes": 31104,
+          "allocatedFileBytes": 49152
+        }
+      },
+      "fsBlockBytes": 4096,
+      "allocatedDirectoryBytes": 49152,
+      "openDatabaseOnSameDevice": true
+    }
+  }
+}
