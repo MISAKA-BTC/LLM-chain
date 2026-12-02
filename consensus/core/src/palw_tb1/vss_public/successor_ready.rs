@@ -128,6 +128,19 @@ pub struct RetainedReadyCut {
     pub holder_masks: [u8; 4],
 }
 
+impl RetainedReadyCut {
+    /// Every qualified column in roster order, including dealers for which a
+    /// particular holder missed the public Ready window.
+    pub fn qualified_ends(&self) -> impl Iterator<Item = (usize, Tb1VssEnd)> + '_ {
+        self.ends.iter().zip(self.holder_masks).enumerate().filter_map(|(dealer, (end, mask))| {
+            let (root, anchor) = (*end)?;
+            (mask.count_ones() >= 3).then_some((dealer, Tb1VssEnd {
+                transcript_root: root.as_bytes(), end_anchor: anchor.as_bytes(),
+            }))
+        })
+    }
+}
+
 #[derive(Clone, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct JointReadyReceipt {
     pub block: Hash64,

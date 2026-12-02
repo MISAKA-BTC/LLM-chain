@@ -204,6 +204,13 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             return Ok(());
         }
         if !extra.is_empty() { return Err("unexpected successor custody arguments".into()); }
+        if action == "check-joint" {
+            let joint = state.tb1_successor_joint_ready()?.ok_or("missing joint Ready in selected state")?;
+            let (holder, [exec, panel]) = kaspad_lib::check_successor_joint_custody(directory.as_ref(), &receipt, &joint)?;
+            println!("{}", serde_json::json!({"plan":joint.plan, "jointReadyBlock":joint.block, "selectedState":point.block,
+                "holder":holder, "verifiedExecDealers":exec, "verifiedPanelDealers":panel}));
+            return Ok(());
+        }
         let initialize = match action.as_str() {
             "provision" => true,
             "check" => false,

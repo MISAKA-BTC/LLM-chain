@@ -287,15 +287,12 @@ pub fn restore_joint_custody(
     joint: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::JointReadyReceipt,
     holder: usize, storage: &[u8; 32],
 ) -> io::Result<()> {
-    use kaspa_consensus_core::palw_tb1::{qualification::Tb1VssEnd, vss_public::successor_ready::restore_ready_share};
+    use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::restore_ready_share;
     if !joint.matches_recovery(receipt) {
         return Err(invalid("joint Ready differs from the authorized successor"));
     }
     for (cut, purpose) in joint.rounds.iter().zip([RecoveryPurpose::Exec, RecoveryPurpose::Panel]) {
-        for (dealer, mask) in cut.holder_masks.iter().enumerate() {
-            if mask.count_ones() < 3 { continue; }
-            let (root_hash, anchor) = cut.ends[dealer].ok_or_else(|| invalid("qualified dealer lacks VSS end"))?;
-            let end = Tb1VssEnd { transcript_root: root_hash.as_bytes(), end_anchor: anchor.as_bytes() };
+        for (dealer, end) in cut.qualified_ends() {
             let record = ready_record(root, receipt, purpose, dealer, holder, end)?;
             match record.read::<1>(storage) {
                 Ok(_) => continue,

@@ -118,6 +118,28 @@ pub fn successor_dealer_custody(
     Ok((slot, available, checks))
 }
 
+/// Authenticate every column this seat would need in an EXEC or PANEL
+/// release. Report only dealer slots, never decrypted field elements.
+pub fn check_successor_joint_custody(
+    root: &Path, recovery: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    joint: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::JointReadyReceipt,
+) -> io::Result<(usize, [Vec<usize>; 2])> {
+    use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+    if !joint.matches_recovery(recovery) {
+        return Err(io::Error::other("joint Ready differs from the authorized successor"));
+    }
+    let (holder, storage) = successor_seat(root, recovery)?;
+    let mut columns: [Vec<usize>; 2] = Default::default();
+    for ((cut, slots), purpose) in joint.rounds.iter().zip(&mut columns).zip([RecoveryPurpose::Exec, RecoveryPurpose::Panel]) {
+        for (dealer, end) in cut.qualified_ends() {
+            misaka_palw_remote::tb1_exposure::successor_dealer::check_ready_custody(root, recovery, purpose, dealer, holder, end, &storage)
+                .map_err(|e| io::Error::new(e.kind(), format!("{} dealer {dealer} at holder {holder}: {e}", purpose.name())))?;
+            slots.push(dealer);
+        }
+    }
+    Ok((holder, columns))
+}
+
 fn successor_seat(root:&Path, receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt) -> io::Result<(usize,[u8;32])> {
     let seed = read_key(&root.join("successor-signing.seed"))?;
     let storage = read_key(&root.join("storage.key"))?;
