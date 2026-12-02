@@ -60,13 +60,13 @@ pub(super) fn retain(
 ) -> io::Result<()> {
     let record = Delivery::new(root, receipt, purpose, dealer, recipient)?;
     if let Some(peer) = peer {
-        save(record.cross(peer, receipt)?, storage, body, decode_fields::<2>(body)?)
+        save(&record.cross(peer, receipt)?, storage, body, decode_fields::<2>(body)?)
     } else {
-        save(record, storage, body, decode_fields::<4>(body)?)
+        save(&record, storage, body, decode_fields::<4>(body)?)
     }
 }
 
-fn save<const N: usize>(record: Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N]) -> io::Result<()> {
+fn save<const N: usize>(record: &Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N]) -> io::Result<()> {
     let directory = File::open(record.path.parent().expect("custody directory"))?;
     // SAFETY: directory owns the descriptor through the final fsync. A crash releases the lock.
     if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX) } != 0 {
@@ -179,11 +179,7 @@ pub fn consistency_message(
     storage: &[u8; 32],
     max_span: u64,
 ) -> io::Result<(kaspa_consensus_core::Hash64, Option<Vec<u8>>)> {
-    let (row, column) = received_pair(root, receipt, purpose, dealer, holder, storage)?;
-    let mut incoming = [None; 4];
-    for (peer, value) in incoming.iter_mut().enumerate().filter(|(peer, _)| *peer != holder) {
-        *value = Some(Delivery::new(root, receipt, purpose, dealer, holder)?.cross(peer, receipt)?.read(storage)?);
-    }
+    let ((row, column), incoming) = holder_inputs(root, receipt, purpose, dealer, holder, storage)?;
     kaspa_consensus_core::palw_tb1::vss_public::successor_consistency(
         native,
         parent,
@@ -196,4 +192,64 @@ pub fn consistency_message(
         &incoming,
         max_span,
     )
+}
+
+type HolderInputs = (([Tb1Field; 2], [Tb1Field; 2]), [Option<[Tb1Field; 2]>; 4]);
+fn holder_inputs(
+    root: &Path,
+    receipt: &RecoveryReceipt,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    storage: &[u8; 32],
+) -> io::Result<HolderInputs> {
+    let (row, column) = received_pair(root, receipt, purpose, dealer, holder, storage)?;
+    let mut incoming = [None; 4];
+    for (peer, value) in incoming.iter_mut().enumerate().filter(|(peer, _)| *peer != holder) {
+        *value = Some(Delivery::new(root, receipt, purpose, dealer, holder)?.cross(peer, receipt)?.read(storage)?);
+    }
+    Ok(((row, column), incoming))
+}
+
+pub fn retained_ready_message(
+    native: &dyn kaspa_consensus_core::api::ConsensusApi,
+    parent: kaspa_consensus_core::Hash64,
+    root: &Path,
+    receipt: &RecoveryReceipt,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    storage: &[u8; 32],
+    max_span: u64,
+) -> io::Result<(kaspa_consensus_core::Hash64, Option<Vec<u8>>)> {
+    use kaspa_consensus_core::palw_tb1::{
+        qualification::Tb1Ready, ready_carrier::successor_ready_message, vss_public::successor_ready_share,
+    };
+    let ((row, column), incoming) = holder_inputs(root, receipt, purpose, dealer, holder, storage)?;
+    let round = receipt.round_ref(purpose);
+    let (cut, outcome) = successor_ready_share(native, parent, round, purpose, dealer, holder, &row, &column, &incoming, max_span)?;
+    let Some((end, value)) = outcome else {
+        return Ok((cut, None));
+    };
+    let mut record = Delivery::new(root, receipt, purpose, dealer, holder)?;
+    record.aad.extend(b"/ready/");
+    record.aad.extend(end.end_anchor);
+    record.aad.extend(end.transcript_root);
+    record.path.set_extension(format!("ready-{cut}"));
+    let bytes = Zeroizing::new(value.to_bytes());
+    save(&record, storage, &bytes[..], [value])?;
+    if record.read::<1>(storage)? != [value] {
+        return Err(invalid("stored successor Ready share differs"));
+    }
+    let round_bytes = round.as_bytes();
+    let message = successor_ready_message(&Tb1Ready {
+        round_ref: &round_bytes,
+        dealer_slot: dealer,
+        holder_slot: holder,
+        end,
+        position: 0,
+        signature: &[],
+    })
+    .ok_or_else(|| invalid("invalid successor Ready coordinates"))?;
+    Ok((cut, Some(message)))
 }

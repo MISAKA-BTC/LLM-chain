@@ -28,8 +28,12 @@ pub(super) fn ready_from_block(block: &Block) -> impl Iterator<Item = Tb1Ready<'
 
 // Position is supplied by the containing block. Off-chain handoff uses zero.
 fn decode_ready(bytes: &[u8], position: u64) -> Option<Tb1Ready<'_>> {
-    let payload = bytes.strip_prefix(TAG)?;
-    if payload.len() != READY_MESSAGE_BYTES + SIGNATURE_BYTES || payload[..4] != 64u32.to_be_bytes() {
+    decode(bytes, position, TAG, SIGNATURE_BYTES)
+}
+
+fn decode<'a>(bytes: &'a [u8], position: u64, tag: &[u8; 8], signature_bytes: usize) -> Option<Tb1Ready<'a>> {
+    let payload = bytes.strip_prefix(tag.as_slice())?;
+    if payload.len() != READY_MESSAGE_BYTES + signature_bytes || payload[..4] != 64u32.to_be_bytes() {
         return None;
     }
     Some(Tb1Ready {
@@ -58,4 +62,42 @@ pub fn verify_ready_packet<'a>(
     }
     let msg = ready_message(&row, READY_MESSAGE_BYTES)?;
     super::signatures::verify(key, row.signature, &msg, super::signatures::READY_CONTEXT).then_some(row)
+}
+
+pub const SUCCESSOR_READY_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/Ready/v1";
+const SUCCESSOR_TAG: &[u8; 8] = b"TB1RDY02";
+
+pub fn successor_ready_message(row: &Tb1Ready<'_>) -> Option<Vec<u8>> {
+    if row.round_ref.len() != 64 || row.dealer_slot >= 4 || row.holder_slot >= 4 {
+        return None;
+    }
+    Some([SUCCESSOR_TAG.as_slice(), &ready_message(row, READY_MESSAGE_BYTES)?].concat())
+}
+
+/// Verify the message with the key from the authorized roster and the end
+/// independently resolved by the caller for this selected-chain dealer.
+pub fn verify_successor_ready<'a>(
+    payload: &'a [u8],
+    receipt: &super::rebootstrap::RecoveryReceipt,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    dealer: usize,
+    end: Tb1VssEnd,
+    position: u64,
+) -> Option<Tb1Ready<'a>> {
+    use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
+    let row = decode(payload, position, SUCCESSOR_TAG, 3309)?;
+    let scores = receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+    if row.round_ref != receipt.round_ref(purpose).as_byte_slice()
+        || dealer >= 4
+        || row.dealer_slot != dealer
+        || row.end != end
+        || position <= scores[3]
+        || position > scores[4]
+    {
+        return None;
+    }
+    let key = MLDSA65VerificationKey::new(receipt.holders.get(row.holder_slot)?.key);
+    let message = payload.get(..8 + READY_MESSAGE_BYTES)?;
+    portable::verify(&key, message, SUCCESSOR_READY_CONTEXT, &MLDSA65Signature::new(row.signature.try_into().ok()?)).ok()?;
+    Some(row)
 }

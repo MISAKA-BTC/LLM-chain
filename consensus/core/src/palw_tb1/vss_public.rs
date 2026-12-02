@@ -372,7 +372,7 @@ pub fn successor_complaint_cut(
     let receipt = native.palw_tb1_initial_recovery(parent)?.ok_or_else(|| io::Error::other("missing successor receipt"))?;
     let round = receipt.round_ref(purpose);
     let (transcript, cut) = successor_phase(native, parent, &receipt, purpose, dealer, max_span, 1)?;
-    Ok(SuccessorComplaints { round, dealer, cut, rows: transcript.complaints })
+    Ok(SuccessorComplaints { round, dealer, cut: cut[1], rows: transcript.complaints })
 }
 
 fn successor_phase(
@@ -383,7 +383,7 @@ fn successor_phase(
     dealer: usize,
     max_span: u64,
     last_cut: usize,
-) -> io::Result<(PublicTranscript, Hash64)> {
+) -> io::Result<(PublicTranscript, [Hash64; 4])> {
     let scores = receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
     let window = VssPublicWindow {
         exchange_end: Hash64::default(),
@@ -403,7 +403,7 @@ fn successor_phase(
         last_cut,
         Some(scores[0]),
     )?;
-    Ok((transcript, cuts[last_cut]))
+    Ok((transcript, cuts))
 }
 
 /// Make a Consistent statement only from the selected reveal cut and the
@@ -426,14 +426,11 @@ pub fn successor_consistency(
         return Err(io::Error::other("private exchange differs from selected successor"));
     }
     let (transcript, cut) = successor_phase(native, parent, &receipt, purpose, dealer, max_span, 2)?;
-    let outgoing = |peer: usize| super::vss_holder::cross_check_values(row, column, coords[peer]);
-    for peer in (0..coords.len()).filter(|&peer| peer != holder) {
-        let [r, c] = incoming[peer].ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing successor cross-check"))?;
-        let own = outgoing(peer);
-        if own != (c, r) && transcript.complaints.get(&(holder, peer)) != Some(&own) {
-            return Ok((cut, None));
-        }
+    let cut = cut[2];
+    if !local_complaints_included(&transcript, holder, row, column, incoming)? {
+        return Ok((cut, None));
     }
+    let outgoing = |peer: usize| super::vss_holder::cross_check_values(row, column, coords[peer]);
     if !transcript.has_complaints() || !transcript.resolved_joint_complaints() || transcript.reveals.contains_key(&holder) {
         return Ok((cut, None));
     }
@@ -444,6 +441,55 @@ pub fn successor_consistency(
         }
     }
     Ok((cut, Some(successor_broadcast_message(&receipt, purpose, dealer as u32, holder as u32, cut, VssBroadcast::Consistent))))
+}
+
+fn local_complaints_included(
+    transcript: &PublicTranscript,
+    holder: usize,
+    row: &[Tb1Field; 2],
+    column: &[Tb1Field; 2],
+    incoming: &[Option<[Tb1Field; 2]>; 4],
+) -> io::Result<bool> {
+    let coords = super::bootstrap::Tb1BootstrapPlan::coordinates();
+    let outgoing = |peer: usize| super::vss_holder::cross_check_values(row, column, coords[peer]);
+    for peer in (0..coords.len()).filter(|&peer| peer != holder) {
+        let [r, c] = incoming[peer].ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing successor cross-check"))?;
+        let own = outgoing(peer);
+        if own != (c, r) && transcript.complaints.get(&(holder, peer)) != Some(&own) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub fn successor_ready_share(
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    expected_round: Hash64,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    row: &[Tb1Field; 2],
+    column: &[Tb1Field; 2],
+    incoming: &[Option<[Tb1Field; 2]>; 4],
+    max_span: u64,
+) -> io::Result<(Hash64, Option<(Tb1VssEnd, Tb1Field)>)> {
+    let receipt = native.palw_tb1_initial_recovery(parent)?.ok_or_else(|| io::Error::other("missing successor receipt"))?;
+    if expected_round != receipt.round_ref(purpose) || holder >= receipt.holders.len() || dealer >= receipt.holders.len() {
+        return Err(io::Error::other("private exchange differs from selected successor"));
+    }
+    let (transcript, cuts) = successor_phase(native, parent, &receipt, purpose, dealer, max_span, 3)?;
+    if !local_complaints_included(&transcript, holder, row, column, incoming)? || !transcript.passed(3) {
+        return Ok((cuts[3], None));
+    }
+    let value = transcript.reveals.get(&holder).map_or(row[0], |fields| fields[0]);
+    Ok((
+        cuts[3],
+        Some((
+            Tb1VssEnd { transcript_root: transcript.root(&expected_round.as_bytes(), dealer, &cuts), end_anchor: cuts[3].as_bytes() },
+            value,
+        )),
+    ))
 }
 
 fn read_public(

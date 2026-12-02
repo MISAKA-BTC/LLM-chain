@@ -36,6 +36,7 @@ pub(super) struct Exchange {
     last_warning: Option<Instant>,
     correction_cuts: [Option<Hash64>; 3],
     consistency_cuts: [[Option<Hash64>; 4]; 3],
+    ready_cuts: [[Option<Hash64>; 4]; 3],
 }
 
 impl Exchange {
@@ -68,6 +69,7 @@ impl Exchange {
             last_warning: None,
             correction_cuts: [None; 3],
             consistency_cuts: [[None; 4]; 3],
+            ready_cuts: [[None; 4]; 3],
         }))
     }
 
@@ -93,7 +95,7 @@ impl Exchange {
             return Ok(());
         }
         let head = native.get_header(tip).map_err(io::Error::other)?;
-        let correction_result = self.prepare_corrections(native, tip, head.blue_score, &receipt).and(self.prepare_consistency(
+        let correction_result = self.prepare_corrections(native, tip, head.blue_score, &receipt).and(self.prepare_holder_phase(
             native,
             tip,
             head.blue_score,
@@ -227,21 +229,32 @@ impl Exchange {
         Ok(())
     }
 
-    fn prepare_consistency(&mut self, native: &dyn ConsensusApi, tip: Hash64, blue: u64, receipt: &RecoveryReceipt) -> io::Result<()> {
+    fn prepare_holder_phase(
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        blue: u64,
+        receipt: &RecoveryReceipt,
+    ) -> io::Result<()> {
         for purpose in RecoveryPurpose::ORDERED {
             let i = purpose.ordinal() as usize;
             let scores = receipt.plan.rounds[i].vss_and_freeze_blue;
-            if blue < scores[2] || blue >= scores[3] {
+            let ready = blue >= scores[3];
+            let boundary = if ready { 4 } else { 3 };
+            if blue < scores[2] || blue >= scores[boundary] {
                 continue;
             }
+            use misaka_palw_remote::tb1_exposure::successor_dealer::{consistency_message, retained_ready_message};
+            let prepare = if ready { retained_ready_message } else { consistency_message };
             let storage = read_key(&self.root.join("storage.key"))?;
             for dealer in 0..receipt.holders.len() {
-                if let Some(cut) = self.consistency_cuts[i][dealer]
+                let prior = if ready { self.ready_cuts[i][dealer] } else { self.consistency_cuts[i][dealer] };
+                if let Some(cut) = prior
                     && native.is_chain_ancestor_of(cut, tip).map_err(io::Error::other)?
                 {
                     continue;
                 }
-                let result = misaka_palw_remote::tb1_exposure::successor_dealer::consistency_message(
+                let result = prepare(
                     native,
                     tip,
                     &self.root,
@@ -250,7 +263,7 @@ impl Exchange {
                     dealer,
                     self.settings.slot,
                     &storage,
-                    scores[3] - scores[0],
+                    scores[boundary] - scores[0],
                 );
                 let (cut, body) = match result {
                     Ok(value) => value,
@@ -261,9 +274,14 @@ impl Exchange {
                     return Ok(());
                 }
                 if let Some(body) = body {
-                    self.store_draft(&format!("unsigned-consistent-{}-{cut}-{dealer}.borsh", receipt.round_ref(purpose)), &[body])?;
+                    let phase = if ready { "ready" } else { "consistent" };
+                    self.store_draft(&format!("unsigned-{phase}-{}-{cut}-{dealer}.borsh", receipt.round_ref(purpose)), &[body])?;
                 }
-                self.consistency_cuts[i][dealer] = Some(cut);
+                if ready {
+                    self.ready_cuts[i][dealer] = Some(cut);
+                } else {
+                    self.consistency_cuts[i][dealer] = Some(cut);
+                }
             }
         }
         Ok(())
