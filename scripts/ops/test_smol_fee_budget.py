@@ -4,7 +4,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from smol_fee_budget import LIMITS, TOTAL, reserve
+from smol_fee_budget import LIMITS, TOTAL, lookup, reserve
 
 
 class FeeBudgetTests(unittest.TestCase):
@@ -29,6 +29,16 @@ class FeeBudgetTests(unittest.TestCase):
             reserve(self.db, [self.rows[s] for s in stages])
         with sqlite3.connect(self.db) as connection:
             self.assertEqual(connection.execute('SELECT COUNT(*), SUM(fee) FROM reservations').fetchone(), (5, TOTAL))
+
+    def test_resume_uses_existing_journal_only(self):
+        with self.assertRaises(sqlite3.OperationalError):
+            lookup(self.db, 'binding')
+        self.assertFalse(self.db.exists())
+        stage, txid, point, fee = self.rows['binding']
+        reserve(self.db, [self.rows[stage]])
+        self.assertEqual(lookup(self.db, stage), dict(txid=txid, outpoint=point, fee=fee))
+        with self.assertRaises(ValueError):
+            lookup(self.db, 'vote')
 
     def test_pair_rolls_back_on_conflict(self):
         proposal, disclosure = self.rows['proposal'], self.rows['disclosure']

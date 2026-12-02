@@ -41,7 +41,8 @@ for path, expected in (
     if digest.hexdigest() != expected:
         raise SystemExit(f"SHA256 mismatch: {path}")
 PYHASH
-work=$(mktemp -d)
+work="${BUDGET_DB:?}.binding"
+mkdir -m 700 -- "$work"
 cap=469687
 binding=(tir-container-binding --network testnet-12 --artifact "${ARTIFACT:?}" --container "${CONTAINER:?}"
   --expect-class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 --expect-root d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81 --expect-container-root 2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be)
@@ -66,11 +67,21 @@ fee=$(jq -er '.total_fee_sompi' "$work/preview.json")
 python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" reserve binding "$txid" "$fee_input" "$fee"
 ```
 
-ここまでで署名済みbindingとfee予約が揃う。運用担当は公開条件と元の支出承認を照合した後、同じシェル・同じファイルで次の1件を送る。
+署名後・予約前に中断した場合は、同じ作業ディレクトリで署名済み object と unsigned/signed JSON の照合から再開し、preview と reserve を完了する。reserve は同一の取引 ID・入力・費用で再実行できる。
+
+ここまでで署名済みbindingとfee予約が揃う。運用担当は公開条件と元の支出承認を照合した後、次の1件を送る。再開時も同じ永続 BUDGET_DB（絶対パス）と隣接する署名済み binding.object を使用する。送信結果が不明なら先に予約 ID の収録・mempool 状態を確認する。新しいシェルでは上記の check_smol_migration と fee_input を定義し、最新の同一親の照合資料を設定する。
 
 ```bash
+set -euo pipefail
+umask 077
+work="${BUDGET_DB:?}.binding"
+reservation=$(python3 scripts/ops/smol_fee_budget.py --db "$BUDGET_DB" lookup binding)
+txid=$(jq -er --arg p "$fee_input" 'select(.outpoint == $p and .fee > 0 and .fee <= 469687) | .txid' <<<"$reservation")
+fee=$(jq -er '.fee' <<<"$reservation")
 check_smol_migration
-"${preview[@]}" --expected-carrier-txid "$txid" --yes > "$work/submitted.json"
+misaka --network testnet-12 --rpc "${WRPC:?}" --output json palw submit-object \
+  --object "$work/binding.object" --key-file "${REGISTRANT_KEY:?}" --fee-outpoint "$fee_input" \
+  --maximum-total-fee-sompi "$fee" --expected-carrier-txid "$txid" --yes > "$work/submitted.json"
 ```
 
 CLIは送信直前に、指定UTXOが使用可能であること、手数料上限、再構成したIDが予約と一致することを検査する。応答が失われた場合は予約を維持し、同じIDをmempoolと選択枝で追跡する。次の支払前に同IDの収録と対象classに対するcontainer rootの台帳受付を確認し、実費・確定釣銭outpointを共通予算に反映する。

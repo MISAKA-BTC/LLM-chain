@@ -5,6 +5,8 @@ The caller verifies the selected-chain input, its authorization and the signed
 transaction's actual fee before reserving. Reservations survive reorgs.
 """
 import argparse
+import json
+from pathlib import Path
 import re
 import sqlite3
 from contextlib import closing
@@ -45,13 +47,29 @@ def reserve(db, entries):
             raise ValueError("approved combined fee exceeded")
 
 
+def lookup(db, stage):
+    """Recover a reserved transaction after restart without creating a budget."""
+    uri = Path(db).resolve().as_uri() + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True)) as connection:
+        row = connection.execute("SELECT txid, outpoint, fee FROM reservations WHERE stage=?", (stage,)).fetchone()
+    if row is None:
+        raise ValueError(f"{stage} has no reserved transaction")
+    return dict(txid=row[0], outpoint=row[1], fee=row[2])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True)
-    parser.add_argument("command", choices=["reserve"])
-    parser.add_argument("stage", choices=LIMITS)
-    parser.add_argument("txid")
-    parser.add_argument("outpoint")
-    parser.add_argument("fee", type=int)
+    commands = parser.add_subparsers(dest="command", required=True)
+    write = commands.add_parser("reserve")
+    write.add_argument("stage", choices=LIMITS)
+    write.add_argument("txid")
+    write.add_argument("outpoint")
+    write.add_argument("fee", type=int)
+    read = commands.add_parser("lookup")
+    read.add_argument("stage", choices=LIMITS)
     args = parser.parse_args()
-    reserve(args.db, [(args.stage, args.txid, args.outpoint, args.fee)])
+    if args.command == "lookup":
+        print(json.dumps(lookup(args.db, args.stage)))
+    else:
+        reserve(args.db, [(args.stage, args.txid, args.outpoint, args.fee)])
