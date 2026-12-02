@@ -679,7 +679,7 @@ pub(super) fn fund_successor_batch(
         _ => return Err("expected EXEC, PANEL or ROLE".into()),
     };
     let packets = paths.iter().map(|path| read(path.as_ref(), MAX_SUCCESSOR_PACKET_BYTES)).collect::<Result<Vec<_>, _>>()?;
-    let payload = assemble_successor_batch(state, direction, close, &packets)?;
+    let payload = assemble_successor_batch(params, state, direction, close, &packets)?;
     let fee = recovery_fee_input(state, funding)?;
     let tx = fund(&Config::new(params.clone()), fee, payload)?;
     let parent = state.last_point().ok_or("missing selected parent")?.block;

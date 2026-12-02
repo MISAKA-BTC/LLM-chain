@@ -288,7 +288,7 @@ pub(super) fn selected_release(state: &crate::palw_state_v2::PalwChainStateV2, p
 
 /// Assemble previously released message/signature pairs for a selected close.
 pub fn assemble_successor_batch(
-    state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
+    params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
     packets: &[Vec<u8>],
 ) -> std::io::Result<Vec<u8>> {
     use super::releases::roster_signature_matches;
@@ -297,6 +297,7 @@ pub fn assemble_successor_batch(
         return Err(bad("expected three or four distinct holder packets"));
     }
     let SelectedRelease { source, round_ref, qual_root, freeze_id, qualified } = selected_release(state, purpose, close)?;
+    super::short_freeze::ReleaseAuthority::at_close(params, state, &source, purpose, close, crate::Hash64::from_bytes(freeze_id))?;
     let common = source.common_suite();
     let (tag, signature_bytes) = batch_format(common);
     let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root, freeze_id };

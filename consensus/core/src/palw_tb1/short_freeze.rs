@@ -10,6 +10,44 @@ pub const VOTE_BYTES: usize = 1 + 4627;
 const MESSAGE_BYTES: usize = 6 * 64 + 1;
 pub const CERTIFICATE_BYTES: usize = TAG.len() + MESSAGE_BYTES + 3 * VOTE_BYTES;
 
+/// Publication authority selected by the original assignment. A missing short certificate
+/// is an error even when the close also satisfies the legacy depth.
+pub enum ReleaseAuthority {
+    NativeFinality,
+    ShortCertificate(Hash64),
+}
+
+impl ReleaseAuthority {
+    pub fn at_close(
+        params: &crate::config::params::Params,
+        state: &PalwChainStateV2,
+        source: &super::common_role::RoleSource,
+        purpose: RecoveryPurpose,
+        close: Hash64,
+        freeze: Hash64,
+    ) -> io::Result<Self> {
+        let super::common_role::RoleSource::Common(epoch) = source else { return Ok(Self::NativeFinality) };
+        let Some(original) = epoch.capacity_policy else { return Ok(Self::NativeFinality) };
+        let policy = params
+            .palw_tb1_stage_capacity_policy()
+            .filter(|p| p.id() == original)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unrecognized original TB1 capacity policy"))?;
+        if !policy.short_freeze {
+            return Ok(Self::NativeFinality);
+        }
+        Self::from_receipt(state.tb1_short_freeze(epoch.round_ref(purpose))?, close, freeze)
+    }
+
+    fn from_receipt(receipt: Option<[Hash64; 3]>, close: Hash64, freeze: Hash64) -> io::Result<Self> {
+        match receipt {
+            Some([block, accepted_close, id]) if accepted_close == close && id == freeze && block != close => {
+                Ok(Self::ShortCertificate(block))
+            }
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "missing matching short freeze certificate before release")),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct VerifiedFreeze {
     pub(crate) round: Hash64,
@@ -189,6 +227,17 @@ impl ShortFreeze {
 mod tests {
     use super::*;
     use libcrux_ml_dsa::ml_dsa_87;
+
+    #[test]
+    fn release_authority_requires_original_close_and_commitment() {
+        let id = Hash64::from_u64_word;
+        let (block, close, freeze) = (id(4), id(3), id(2));
+        for receipt in [None, Some([block, id(1), freeze]), Some([block, close, id(1)]), Some([close, close, freeze])] {
+            assert!(ReleaseAuthority::from_receipt(receipt, close, freeze).is_err());
+        }
+        assert!(matches!(ReleaseAuthority::from_receipt(Some([block, close, freeze]), close, freeze),
+            Ok(ReleaseAuthority::ShortCertificate(b)) if b == block));
+    }
 
     #[test]
     fn exactly_three_ordered_seats_approve_one_statement() {

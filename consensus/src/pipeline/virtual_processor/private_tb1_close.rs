@@ -537,7 +537,18 @@ impl VirtualStateProcessor {
                 { return Ok(None); }
                 let block = history.get_block(batch).map_err(unavailable)?;
                 let pre_batch = history.get_ghostdag_data(batch).map_err(unavailable)?.selected_parent;
-                if !self.tb1_recovery_anchor_at_parent(pre_batch, freeze.block).map_err(unavailable)?.1 { return Ok(None); }
+                use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, short_freeze::ReleaseAuthority};
+                let Some(authority) = private_tb1_evidence_result(ReleaseAuthority::at_close(params, state, &recovery,
+                    RecoveryPurpose::Role, freeze.block, freeze.id()))? else { return Ok(None) };
+                let ready_for_publication = match authority {
+                    ReleaseAuthority::NativeFinality => self.tb1_recovery_anchor_at_parent(pre_batch, freeze.block).map_err(unavailable)?.1,
+                    ReleaseAuthority::ShortCertificate(certificate) => {
+                        // The lookup state includes later blocks. Prove the certificate already existed
+                        // when the batch could first expose its shares on this branch.
+                        certificate == pre_batch || history.is_chain_ancestor_of(certificate, pre_batch).map_err(unavailable)?
+                    }
+                };
+                if !ready_for_publication { return Ok(None); }
                 let stable = history.get_header(pre_batch).map_err(unavailable)?;
                 let closed = history.get_header(freeze.block).map_err(unavailable)?;
                 let Some(ready) = private_tb1_evidence_result(recovery.read_ready(&history, freeze.parent, cut, span))? else { return Ok(None) };
