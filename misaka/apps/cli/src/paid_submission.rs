@@ -461,10 +461,27 @@ fn panel_policy_context(params: &kaspa_consensus_core::config::params::Params, d
     Ok((policy, chain.as_bytes()))
 }
 
+pub async fn review_panel_intake(ctx: &Ctx, pinned: Hash64, close: Hash64) -> CliResult {
+    let node = wallet::connect(ctx).await?;
+    let (view, head) = selected_carriage(&node, pinned).await?;
+    let (policy_id, chain) = panel_policy_context(&node.params, head.daa_score)?;
+    let (_, target, rows) = kaspa_consensus_core::palw_tb1::panel_policy::common_panel_intake(
+        &view.state, view.parent, chain, close, policy_id, head.blue_score, head.daa_score,
+    ).map_err(error)?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("PANEL intake changed")); }
+    let originals: Vec<_> = rows.into_iter().map(|(slot, claim, row)| serde_json::json!({
+        "slot":slot, "claim":claim, "originalBlock":row.original_block, "deadlineDaa":row.deadline,
+        "registration":row.registration, "fundingRef":row.funding_ref,
+    })).collect();
+    println!("{}", serde_json::json!({"pinnedBlock":pinned,"stateParent":view.parent,"execClose":close,
+        "policy":policy_id,"closeBlueScore":target,"originals":originals}));
+    Ok(())
+}
+
 pub async fn prepare_panel_assignments(
     ctx: &Ctx, pinned: Hash64, close: Hash64, materials: &Path, provider_seed: &Path, output: &Path,
 ) -> CliResult {
-    use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, review_common_panel_close, testnet12_panel_policy};
+    use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, common_panel_intake, review_common_panel_close};
     use libcrux_ml_dsa::ml_dsa_87;
     use misaka_cli::paid_hex64::{randomness, read, seed};
     use std::io::Write;
@@ -476,9 +493,10 @@ pub async fn prepare_panel_assignments(
     let node = wallet::connect(ctx).await?;
     let (view, head) = selected_carriage(&node, pinned).await?;
     let (policy_id, chain) = panel_policy_context(&node.params, head.daa_score)?;
-    let policy = testnet12_panel_policy().map_err(error)?;
+    let (policy, _, intake) = common_panel_intake(&view.state, view.parent, chain, close, policy_id, head.blue_score, head.daa_score)
+        .map_err(error)?;
     let supplied: Vec<Material> = serde_json::from_slice(&read(materials, 64 << 10).map_err(error)?).map_err(error)?;
-    if policy.id() != policy_id || supplied.len() > usize::from(policy.max_originals)
+    if supplied.len() != intake.len()
         || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("PANEL policy, assignment count or selected tip differs"));
     }
@@ -486,12 +504,9 @@ pub async fn prepare_panel_assignments(
     if signer.verification_key.as_slice() != policy.material_provider.as_slice() {
         return Err(error("PANEL provider key differs from the selected policy"));
     }
-    let mut intake = view.state.qf1_panel_intake(close, view.parent).ok_or_else(|| error("missing selected PANEL intake"))?;
     let mut signatures = Vec::new();
-    for item in supplied {
-        let (_, claim, row) = intake.next().ok_or_else(|| error("extra provider assignment"))?.map_err(error)?;
-        if claim != item.claim || row.original_block != item.original_block || item.material == Hash64::default()
-            || head.daa_score >= row.deadline {
+    for (item, (_, claim, row)) in supplied.into_iter().zip(intake) {
+        if claim != item.claim || row.original_block != item.original_block || item.material == Hash64::default() {
             return Err(error("material differs from the ordered live Original"));
         }
         let msg = policy.material_message(chain, close, claim, &row, item.material);
@@ -499,7 +514,6 @@ pub async fn prepare_panel_assignments(
             .map_err(|_| error("PANEL material signature failed"))?;
         signatures.push((item.material, sig));
     }
-    if intake.next().is_some() { return Err(error("missing provider assignment")); }
     let rows: Vec<_> = signatures.iter().map(|(material, sig)| (*material, sig)).collect();
     let packet = policy.carrier(close, &rows);
     let (_, target, _) = review_common_panel_close(&view.state, view.parent, chain, policy_id, &packet, head.blue_score, head.daa_score)

@@ -617,6 +617,14 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// List admitted Originals in PANEL close order at the selected sink.
+    #[cfg(unix)]
+    ReviewTb1PanelIntake {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        exec_close: kaspa_consensus_core::Hash64,
+    },
     /// Sign the complete selected G14 intake with the policy's material-provider key.
     #[cfg(unix)]
     PrepareTb1PanelAssignments {
@@ -3841,6 +3849,10 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1JointReady { pinned_block, assignment, funding, output_packet }) => Box::pin(async move {
             paid_submission::fund_tb1_joint_ready(ctx, pinned_block, assignment, &funding, &output_packet).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewTb1PanelIntake { pinned_block, exec_close }) => Box::pin(async move {
+            paid_submission::review_panel_intake(ctx, pinned_block, exec_close).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareTb1PanelAssignments { pinned_block, exec_close, materials, provider_seed, output }) => Box::pin(async move {

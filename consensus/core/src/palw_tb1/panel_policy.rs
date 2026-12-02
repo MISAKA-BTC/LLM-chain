@@ -99,6 +99,7 @@ pub fn testnet12_panel_policy() -> io::Result<Tb1PanelPolicy> {
 }
 
 /// Check the published policy preimage before admitting a winner-only EXEC batch.
+/// Check the published policy preimage before admitting a winner-only EXEC batch.
 pub(super) fn check_testnet12_registration_capacity(policy_id: Option<Hash64>, originals: usize) -> io::Result<()> {
     let policy = testnet12_panel_policy()?;
     let limit = usize::from(policy.max_originals);
@@ -182,6 +183,35 @@ pub fn review_common_panel_close(
 ) -> io::Result<(Hash64, u64, Vec<(Hash64, Hash64)>)> {
     let payload = packet.strip_prefix(PANEL_CLOSE_TAG).ok_or_else(|| invalid("missing PANEL close tag"))?;
     let (close, policy, assignments) = decode_panel_payload(payload, policy_id)?;
+    let target = common_panel_window(state, parent, chain, close, &policy, tip_blue, daa)?;
+    let materials = checked_material_assignments(state, parent, chain, close, &policy, assignments, daa)?;
+    Ok((close, target, materials))
+}
+
+/// Read the exact ordered intake for an operator preparing the common G14 close.
+pub fn common_panel_intake(
+    state: &PalwChainStateV2, parent: Hash64, chain: [u8; 64], close: Hash64,
+    policy_id: Hash64, tip_blue: u64, daa: u64,
+) -> io::Result<(Tb1PanelPolicy, u64, Vec<(u64, Hash64, Qf1PanelOriginal)>)> {
+    let policy = testnet12_panel_policy()?;
+    if policy.id() != policy_id { return Err(invalid("selected PANEL policy differs from the testnet-12 policy")); }
+    let target = common_panel_window(state, parent, chain, close, &policy, tip_blue, daa)?;
+    let intake = state.qf1_panel_intake(close, parent).ok_or_else(|| invalid("missing selected PANEL intake"))?;
+    let mut rows = Vec::new();
+    for entry in intake {
+        let (slot, claim, row) = entry.map_err(io::Error::other)?;
+        if rows.len() >= usize::from(policy.max_originals) || daa >= row.deadline {
+            return Err(invalid("PANEL intake exceeds policy capacity or contains an expired Original"));
+        }
+        rows.push((slot, claim, row));
+    }
+    Ok((policy, target, rows))
+}
+
+fn common_panel_window(
+    state: &PalwChainStateV2, parent: Hash64, chain: [u8; 64], close: Hash64,
+    policy: &Tb1PanelPolicy, tip_blue: u64, daa: u64,
+) -> io::Result<u64> {
     let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing accepted EXEC close"))?;
     let epoch = state.tb1_common_prepared_epoch(receipt.preparation)?.ok_or_else(|| invalid("missing common preparation"))?;
     let pair = state.tb1_prepared_mining_pair(receipt.preparation, parent)?.ok_or_else(|| invalid("missing prepared PANEL round"))?;
@@ -193,8 +223,7 @@ pub fn review_common_panel_close(
     {
         return Err(invalid("common G14 policy, selected EXEC or remaining close window differs"));
     }
-    let materials = checked_material_assignments(state, parent, chain, close, &policy, assignments, daa)?;
-    Ok((close, panel.close_blue_score, materials))
+    Ok(panel.close_blue_score)
 }
 
 /// Public closes can straddle activation. Their EXEC roots are retained only
