@@ -142,7 +142,7 @@ pub(super) fn build(
         || current.as_ref() != Some(&decision)
         || decision.proposal.descriptor != descriptor
         || decision.proposal.artifact_root != inventory
-        || !state.common_model_mining_authorized(class, point.daa_score)
+        || !state.model_mining_authorized_at_cut(class, point.daa_score, params.palw_current_protocol_cut())
         || (quote.model, quote.artifact_root, quote.plan) != (class, inventory, Moe2WorkerPlan::Moe3Atoms)
         || quote.limits.max_reward == 0
         || quote.deadline < request.deadline_exclusive

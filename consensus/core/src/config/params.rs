@@ -5318,6 +5318,13 @@ impl Params {
             || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
+    /// Historical Final and public-End validation used the private material flag.
+    /// Public replicas switch to the DAA schedule together at the protocol cut.
+    pub fn palw_final_material_validation_at(&self, daa_score: u64) -> bool {
+        self.private_qf1_public_material() || (self.palw_current_protocol_active_at(daa_score)
+            && self.palw_qf1_public_material_active_at(daa_score))
+    }
+
     pub fn palw_qf1_filing_source_active_at(&self, daa_score: u64) -> bool {
         self.private_qf1_filing_source()
             || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))

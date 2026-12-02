@@ -307,7 +307,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             disclosure.extend_from_slice(&token.to_le_bytes());
         }
         let (marker, _) =
-            final_from_disclosure(&chain, state, point.block, *point, source, &close, &original, &disclosure[TAG.len()..])
+            final_from_disclosure(&chain, state, point.block, *point, source, &close, &original, &disclosure[TAG.len()..], params.palw_current_protocol_cut())
                 .map_err(|why| format!("invalid HEX64 Final disclosure: {why:?}"))?
                 .ok_or("Final requires a completed replay, closed Court window and eligible funded work")?;
         let txs = [
@@ -350,7 +350,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         Operation::Original { owner_seed, producer_seed, producer_bond, fees: [a, b, c] } => {
             Moe2AwardReference::for_slot(Hash64::default(), attempt, &slot).check_parent_reservation(state, point.daa_score)?;
             if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&point.daa_score)
-                || !state.common_model_mining_authorized(registration.class_id, point.daa_score)
+                || !state.model_mining_authorized_at_cut(registration.class_id, point.daa_score, params.palw_current_protocol_cut())
             {
                 return Err("Original intake closed".into());
             }

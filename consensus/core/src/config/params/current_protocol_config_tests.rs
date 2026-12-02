@@ -21,6 +21,9 @@ fn current_protocol_cut_preserves_history_and_identifies_the_new_rules() {
     assert_ne!(candidate.consensus_schedule_id(), shipped.consensus_schedule_id());
     assert_eq!(fork_id_v1(&candidate, cut - 1).fired, fork_id_v1(&shipped, cut - 1).fired);
     assert_ne!(fork_id_v1(&candidate, cut).fired, fork_id_v1(&shipped, cut).fired);
+    assert!(candidate.palw_qf1_public_material_active_at(cut - 1));
+    assert!(!candidate.palw_final_material_validation_at(cut - 1));
+    assert!(candidate.palw_final_material_validation_at(cut));
     assert!(!candidate.dns_voting_retired_at(cut - 1));
     assert!(candidate.dns_voting_retired_at(cut));
     assert!(!candidate.palw_dns_retired_at(cut));

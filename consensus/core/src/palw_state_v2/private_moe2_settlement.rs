@@ -53,7 +53,7 @@ pub(super) fn fold_exec_close_v1(
     for slot in &close.slots {
         let refuse = |why| PalwStateV2Error::BondBudgetRefused(format!("MOE2 EXEC slot {}: {why:?}", slot.slot));
         let (capital, ask) =
-            slot.quote.budget_ask_at_state(builder.params, close.private_from, &builder.state, point.daa_score).map_err(refuse)?;
+            slot.quote.budget_ask_at_state(builder.params, close.private_from, &builder.state, point.daa_score, builder.extras.current_protocol_cut).map_err(refuse)?;
         builder
             .bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, writes| {
                 slot.reserve_budget(budget, policy, capital, ask, writes)

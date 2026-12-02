@@ -2600,7 +2600,7 @@ impl VirtualStateProcessor {
         if !txs.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG)) {
             return Ok(None);
         }
-        if profile_transition_tag(&txs, true, true, self.private_public_material).map_err(|_| ConflictingPrivateTb1Transitions)? != Some(TAG)
+        if profile_transition_tag(&txs, true, true, self.native_redemption_params_v33.palw_final_material_validation_at(header.daa_score)).map_err(|_| ConflictingPrivateTb1Transitions)? != Some(TAG)
             || !txs.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == TAG)
         {
             return Err(ConflictingPrivateTb1Transitions);
@@ -2853,7 +2853,7 @@ impl VirtualStateProcessor {
         };
         if !self.palw_fow1_public_final_active_at(candidate.header.daa_score) || !candidate.transactions.iter().any(|tx| {
             tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == FINAL_TAG
-        }) || profile_transition_tag(&candidate.transactions, true, true, self.private_public_material).ok() != Some(Some(FINAL_TAG)) {
+        }) || profile_transition_tag(&candidate.transactions, true, true, self.native_redemption_params_v33.palw_final_material_validation_at(candidate.header.daa_score)).ok() != Some(Some(FINAL_TAG)) {
             return Ok(None);
         }
         let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else { return Ok(None) };
@@ -2873,7 +2873,7 @@ impl VirtualStateProcessor {
             subsidy: self.coinbase_manager.calc_block_subsidy(daa),
         };
         use kaspa_consensus_core::{palw_native_resource_v1::NativeDecodeErrorV1, palw_tb1::qf1_work_carrier::{final_from_disclosure, WorkError}};
-        match final_from_disclosure(&self.palw_network_domain_v2().as_bytes(), state, parent, point, source, &close, &original, wire) {
+        match final_from_disclosure(&self.palw_network_domain_v2().as_bytes(), state, parent, point, source, &close, &original, wire, self.native_redemption_params_v33.palw_current_protocol_cut()) {
             Ok(update) => Ok(update),
             Err(NativeDecodeErrorV1::Resource(why)) => Err(PalwLocalTransitionFaultV1::Resource(why)),
             Err(NativeDecodeErrorV1::Decode(WorkError::History)) => Err(PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable)),
@@ -2896,7 +2896,7 @@ impl VirtualStateProcessor {
             return Ok(None);
         }
         let request = VerifiedMaterialRequest::for_template(&draw, parent, candidate).or_else(|| {
-            if self.private_public_material
+            if self.native_redemption_params_v33.palw_final_material_validation_at(candidate.header.daa_score)
                 && state.qf1_court_outcome(reference.claim) != Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted)
             { VerifiedMaterialRequest::public_end_for_template(&draw, parent, candidate) } else { None }
         });

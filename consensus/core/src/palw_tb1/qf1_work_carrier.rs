@@ -171,10 +171,10 @@ pub fn resolve_certified_work<'a>(
 /// A Final can record a verified HEX64 execution before Ticket selection. Return only a Final transition.
 pub fn final_from_disclosure(
     chain: &[u8; 64], parent: &PalwChainStateV2, selected_parent: Hash64, point: crate::palw_state_v2::PalwBlockContextV2,
-    source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &[u8],
+    source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &[u8], protocol_cut: Option<u64>,
 ) -> Result<Option<([u8; 64], crate::palw_state_v2::Qf1TerminalUpdate)>, NativeDecodeErrorV1<WorkError>> {
     let work = resolve_work(chain, parent, source, close, original, disclosure, true)?;
-    Ok(crate::palw_state_v2::Qf1TerminalUpdate::successful_fow1_final(parent, selected_parent, point, &work))
+    Ok(crate::palw_state_v2::Qf1TerminalUpdate::successful_fow1_final(parent, selected_parent, point, &work, protocol_cut))
 }
 
 fn resolve_work<'a>(

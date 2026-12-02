@@ -185,8 +185,9 @@ impl Qf1TerminalUpdate {
         parent: Hash64,
         point: PalwBlockContextV2,
         work: &crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'_>,
+        protocol_cut: Option<u64>,
     ) -> Option<([u8; 64], Self)> {
-        let marker = Self::fow1_final_marker(state, parent, point.daa_score, work)?;
+        let marker = Self::fow1_final_marker(state, parent, point.daa_score, work, protocol_cut)?;
         Some((marker, Self::SuccessFinal(Fow1SuccessfulFinalV1 { parent, point, subject: work.certification_subject() })))
     }
 
@@ -195,11 +196,12 @@ impl Qf1TerminalUpdate {
         parent: Hash64,
         daa: u64,
         work: &crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'_>,
+        protocol_cut: Option<u64>,
     ) -> Option<[u8; 64]> {
         let subject = work.certification_subject();
         let (work_parent, _, _) = work.registered_readout();
         if work_parent != parent || !state.last_point().is_some_and(|point| point.block == parent && point.daa_score <= daa)
-            || !state.common_model_mining_authorized(subject.class, daa)
+            || !state.model_mining_authorized_at_cut(subject.class, daa, protocol_cut)
             || state.fow1_public_final_cut(&subject, daa).is_none()
             || state.qf1_final_work_owner(subject.work).is_some()
             || state.qf1_final_attempt_owner(&subject.source.attempt).is_some()
@@ -1167,7 +1169,7 @@ pub(super) fn fold_terminal_court(
                     .ok_or(mismatch("FOW1 Final lacks selected one-seat replay and closed public Court"))?;
                 let row = subject.source.parent_reservation(&builder.state, point.daa_score).map_err(mismatch)?;
                 if !row.model.is_some_and(|(model, _)| model == subject.class) || row.liability_sompi == 0
-                    || !builder.state.common_model_mining_authorized(subject.class, point.daa_score)
+                    || !builder.state.model_mining_authorized_at_cut(subject.class, point.daa_score, builder.extras.current_protocol_cut)
                     || !builder.state.bond(&receipt.miner).is_some_and(|bond| matches!(bond.status, PalwBondStatusV2::Active))
                 {
                     return Err(mismatch("FOW1 Final lost its funding, admission or active producer"));

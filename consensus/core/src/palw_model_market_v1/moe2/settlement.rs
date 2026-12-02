@@ -254,7 +254,7 @@ impl Moe2PreDrawQuote {
             _ => config.private_moe2_registration_from(),
         }.ok_or(UnknownClaimContext)?;
         let PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else { return Err(UnknownClaimContext) };
-        self.budget_ask_at_state(&bundle.state, from, state, daa)
+        self.budget_ask_at_state(&bundle.state, from, state, daa, config.palw_current_protocol_cut())
     }
 
     pub(crate) fn budget_ask_at_state(
@@ -263,6 +263,7 @@ impl Moe2PreDrawQuote {
         from: u64,
         state: &PalwChainStateV2,
         daa: u64,
+        protocol_cut: Option<u64>,
     ) -> Result<(u64, PalwBudgetAskV1), Moe2SettlementError> {
         use crate::palw_bond_budget_v1::palw_bond_budget_export_cap_v1;
         use crate::palw_state_v2::palw_bond_may_take_work_v2;
@@ -271,7 +272,7 @@ impl Moe2PreDrawQuote {
             return Err(OutsideWindow);
         }
         if self.plan == Moe2WorkerPlan::Moe3Atoms {
-            self.check_common_market(state, daa)?;
+            self.check_common_market(state, daa, protocol_cut)?;
             if self.valid_from < from || params.bond_budget().is_none_or(|b| !b.active_at(daa) || b.policy.digest() != self.policy)
                 || state.bond_budget().is_none_or(|b| b.header.policy_digest != self.policy)
             {
@@ -296,8 +297,8 @@ impl Moe2PreDrawQuote {
         Ok((capital, PalwBudgetAskV1 { block_units: 0, final_weight: 0, reward_sompi, liability_sompi }))
     }
 
-    fn check_common_market(&self, state: &PalwChainStateV2, daa: u64) -> Result<(), Moe2SettlementError> {
-        if self.plan != Moe2WorkerPlan::Moe3Atoms || !state.common_model_mining_authorized(self.model, daa)
+    fn check_common_market(&self, state: &PalwChainStateV2, daa: u64, protocol_cut: Option<u64>) -> Result<(), Moe2SettlementError> {
+        if self.plan != Moe2WorkerPlan::Moe3Atoms || !state.model_mining_authorized_at_cut(self.model, daa, protocol_cut)
             || state.class(&self.model).is_none_or(|class| class.artifact_root != self.artifact_root || self.valid_from < class.registered_daa)
             || state.moe3_market(self.model).is_none()
         {
