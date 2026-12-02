@@ -61,6 +61,30 @@ class CommonRecoveryTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     r.review_role_continuation(plan, terms, opening)
 
+    def test_handover_certificate_needs_simultaneous_retention(self):
+        old = proposal()
+        new = proposal()
+        for schedule in new['rounds'].values():
+            schedule.update(vssAndFreezeBlue=[600, 660, 720, 780, 840, 900],
+                            releaseFromDaa=350, deadlineExclusiveDaa=360)
+        new.update(validFromDaa=300, evidenceUntilExclusive=415)
+        phases = {purpose: [[1]*6 for _ in range(9)] for purpose in old['rounds']}
+        for stages in phases.values():
+            stages[8][5] = 10
+        profile = dict(phases=phases, partition=[100]*6, maxOpenAssignments=2)
+        overlap = r.certificate_overlap_capacity(profile, old, new)
+        # At DAA 274 the old three releases and certificates still reserve six
+        # units alongside 60 retained units. Three new blue slices add three.
+        self.assertEqual(overlap['required'][5], 69)
+        profile['partition'][5] = 68
+        for plan in (old, new):
+            r.single_assignment_capacity(profile, plan)
+        with self.assertRaisesRegex(ValueError, 'column 5'):
+            r.certificate_overlap_capacity(profile, old, new)
+        profile.update(maxOpenAssignments=1, partition=[100]*6)
+        with self.assertRaisesRegex(ValueError, 'two simultaneous'):
+            r.certificate_overlap_capacity(profile, old, new)
+
     def test_signing_artifacts_require_explicit_policy(self):
         script = Path(r.__file__).resolve()
         with tempfile.TemporaryDirectory() as tmp:
@@ -140,6 +164,7 @@ class CommonRecoveryTest(unittest.TestCase):
                 r.main()
             report = json.loads(out.getvalue())
             self.assertIn('required', report['roleContinuation']['singleAssignmentCapacity'])
+            self.assertIn('required', report['roleContinuation']['certificateOverlapLowerBound'])
             narrow_plan = json.loads(json.dumps(plan))
             narrow_terms, narrow_schedule = continuation(narrow_plan, complaint_width=30)
             with self.assertRaisesRegex(ValueError, 'EXEC complaint must fit 2 complete carrier'):

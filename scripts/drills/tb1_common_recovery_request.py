@@ -86,8 +86,7 @@ def reviewed_stage_policy(profile, expected_id):
     return dict(stagePolicyId=actual.hex(), encodedBytes=len(encoded), profile=profile)
 
 
-def single_assignment_capacity(profile, proposal):
-    """Peak for this signed schedule alone, in native reservation column order."""
+def assignment_windows(profile, proposal, accepted_blue, accepted_daa):
     if profile['maxOpenAssignments'] == 0:
         raise ValueError('no open TB1 assignment fits the profile')
     blue, daa = [], []
@@ -96,16 +95,19 @@ def single_assignment_capacity(profile, proposal):
         cuts = schedule['vssAndFreezeBlue']
         if not cuts[0] or cuts[-1] == 2**64 - 1:
             raise ValueError(f'{purpose} has no representable preparation window')
-        # All acceptance points before the earliest cut give the same first-stage overlap.
         ends = [n + 1 for n in cuts]
-        for phase, (start, end) in enumerate(zip([0] + ends[:-1], ends)):
+        for phase, (start, end) in enumerate(zip([accepted_blue] + ends[:-1], ends)):
             blue.append((start, end, stages[phase]))
         for phase in (6, 7):
             daa.append((schedule['releaseFromDaa'], schedule['deadlineExclusiveDaa'], stages[phase]))
-        daa.append((proposal['validFromDaa'], proposal['evidenceUntilExclusive'], stages[8]))
+        daa.append((accepted_daa, proposal['evidenceUntilExclusive'], stages[8]))
         if not stages[8][5] or any(not any(row) for row in stages):
             raise ValueError(f'{purpose} has an empty stage or no retained storage')
 
+    return blue, daa
+
+
+def calendar_capacity(profile, blue, daa):
     def peak(windows):
         starts = {start for start, _, _ in windows}
         return [max(sum(row[i] for lo, hi, row in windows if lo <= start < hi) for start in starts)
@@ -115,9 +117,33 @@ def single_assignment_capacity(profile, proposal):
     required = [b + d for b, d in zip(blue_peak, daa_peak)]
     for i, (need, limit) in enumerate(zip(required, profile['partition'])):
         if need > limit:
-            raise ValueError(f'TB1 column {i}: this assignment needs {need}, partition allows {limit}')
+            raise ValueError(f'TB1 column {i}: calendar needs {need}, partition allows {limit}')
     return dict(bluePeak=blue_peak, daaPeak=daa_peak, required=required,
                 partitionRemaining=[limit - need for need, limit in zip(required, profile['partition'])])
+
+
+def single_assignment_capacity(profile, proposal):
+    """Peak for this signed schedule alone, in native reservation column order."""
+    return calendar_capacity(profile, *assignment_windows(profile, proposal, 0, proposal['validFromDaa']))
+
+
+def certificate_overlap_capacity(profile, predecessor, successor):
+    """Necessary capacity at ordinary certification, before the old ROLE window ends."""
+    role = predecessor['rounds']['ROLE']
+    end = min(role['deadlineExclusiveDaa'], predecessor['serviceUntilExclusive'])
+    if role['releaseFromDaa'] >= end:
+        raise ValueError('no predecessor ROLE window for the handover certificate')
+    if profile['maxOpenAssignments'] < 2:
+        raise ValueError('handover certification requires two simultaneous TB1 assignments')
+    # The latest legal cut on each independent axis minimizes outstanding work.
+    # A selected block at this pair is not guaranteed to exist.
+    daa = end - 1
+    blue = min(r['vssAndFreezeBlue'][0] for r in successor['rounds'].values()) - 1
+    old_blue, old_daa = assignment_windows(profile, predecessor, 0, predecessor['validFromDaa'])
+    new_blue, new_daa = assignment_windows(profile, successor, blue, daa)
+    def remaining(windows, now):
+        return [(max(lo, now), hi, row) for lo, hi, row in windows if hi > now]
+    return calendar_capacity(profile, remaining(old_blue, blue) + new_blue, remaining(old_daa, daa) + new_daa)
 
 
 def external_mass_review(profile, protected):
@@ -660,6 +686,8 @@ def review_role_continuation(proposal, terms, opening, profile=None):
         successor = dict(rounds=rounds, validFromDaa=first, evidenceUntilExclusive=evidence)
         check_public_carriers(profile, successor)
         review['singleAssignmentCapacity'] = single_assignment_capacity(profile, successor)
+        if profile.get('publicationPolicy') == 'TB1HCR01':
+            review['certificateOverlapLowerBound'] = certificate_overlap_capacity(profile, proposal, successor)
     return review
 
 
