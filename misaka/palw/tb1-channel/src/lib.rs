@@ -1,5 +1,6 @@
 //! One private VSS record per authenticated exchange. No session keys,
 //! counters or resumption tickets survive a transport close or restart.
+use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair, MLDSA65Signature, MLDSA65VerificationKey};
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87Signature, MLDSA87VerificationKey};
 use libcrux_ml_kem::mlkem768::{self, MlKem768Ciphertext, MlKem768PublicKey};
 use ring::{
@@ -12,8 +13,10 @@ use zeroize::Zeroizing;
 
 const DOMAIN: &[u8] = b"MISAKA/private/TB1/VSS/channel/v1";
 const SIGN_CONTEXT: &[u8] = b"MISAKA/TB1/VSS/channel/v1";
+const SUCCESSOR_SIGN_CONTEXT: &[u8] = b"MISAKA/TB1/VSS/channel/ML-DSA-65/v1";
 const PK: usize = 1184;
 const CT: usize = 1088;
+#[cfg(all(test, unix))]
 const SIG: usize = 4627;
 const CONFIRM: usize = 32;
 
@@ -57,13 +60,53 @@ fn read<const N: usize>(stream: &mut impl Read) -> io::Result<[u8; N]> {
     stream.read_exact(&mut b)?;
     Ok(b)
 }
-fn sign(key: &MLDSA87KeyPair, msg: &[u8; 64]) -> io::Result<MLDSA87Signature> {
-    ml_dsa_87::sign(&key.signing_key, msg, SIGN_CONTEXT, random()?).map_err(|_| invalid("TB1 handshake signing failed"))
+// Local configuration chooses the authentication suite before reading any peer bytes.
+trait ChannelSigner {
+    type Public;
+    fn public_bytes(public: &Self::Public) -> &[u8];
+    fn local_public(&self) -> &Self::Public;
+    fn write_signature(&self, stream: &mut impl Write, msg: &[u8; 64]) -> io::Result<()>;
+    fn verify(stream: &mut impl Read, public: &Self::Public, msg: &[u8; 64]) -> io::Result<()>;
 }
-fn verify(stream: &mut impl Read, key: &MLDSA87VerificationKey, msg: &[u8; 64]) -> io::Result<()> {
-    let signature = MLDSA87Signature::new(read::<SIG>(stream)?);
-    ml_dsa_87::verify(key, msg, SIGN_CONTEXT, &signature).map_err(|_| invalid("TB1 handshake signature differs"))
+
+impl ChannelSigner for MLDSA87KeyPair {
+    type Public = MLDSA87VerificationKey;
+    fn public_bytes(public: &Self::Public) -> &[u8] {
+        public.as_slice()
+    }
+    fn local_public(&self) -> &Self::Public {
+        &self.verification_key
+    }
+    fn write_signature(&self, stream: &mut impl Write, msg: &[u8; 64]) -> io::Result<()> {
+        let sig =
+            ml_dsa_87::sign(&self.signing_key, msg, SIGN_CONTEXT, random()?).map_err(|_| invalid("TB1 handshake signing failed"))?;
+        stream.write_all(sig.as_slice())
+    }
+    fn verify(stream: &mut impl Read, public: &Self::Public, msg: &[u8; 64]) -> io::Result<()> {
+        let sig = MLDSA87Signature::new(read(stream)?);
+        ml_dsa_87::verify(public, msg, SIGN_CONTEXT, &sig).map_err(|_| invalid("TB1 handshake signature differs"))
+    }
 }
+
+impl ChannelSigner for MLDSA65KeyPair {
+    type Public = MLDSA65VerificationKey;
+    fn public_bytes(public: &Self::Public) -> &[u8] {
+        public.as_slice()
+    }
+    fn local_public(&self) -> &Self::Public {
+        &self.verification_key
+    }
+    fn write_signature(&self, stream: &mut impl Write, msg: &[u8; 64]) -> io::Result<()> {
+        let sig = ml_dsa_65::sign(&self.signing_key, msg, SUCCESSOR_SIGN_CONTEXT, random()?)
+            .map_err(|_| invalid("TB1 handshake signing failed"))?;
+        stream.write_all(sig.as_slice())
+    }
+    fn verify(stream: &mut impl Read, public: &Self::Public, msg: &[u8; 64]) -> io::Result<()> {
+        let sig = MLDSA65Signature::new(read(stream)?);
+        ml_dsa_65::verify(public, msg, SUCCESSOR_SIGN_CONTEXT, &sig).map_err(|_| invalid("TB1 handshake signature differs"))
+    }
+}
+
 struct Keys {
     traffic: aead::LessSafeKey,
     confirm: hmac::Key,
@@ -92,7 +135,7 @@ impl Record {
             fields.checked_mul(66).filter(|&v| v <= u16::MAX as usize).ok_or_else(|| invalid("VSS record exceeds channel limit"))?;
         Ok(Self { round, dealer, sender, recipient, phase, sequence, bytes })
     }
-    fn context(&self, sender: &MLDSA87VerificationKey, recipient: &MLDSA87VerificationKey) -> [u8; 64] {
+    fn context(&self, sender: &[u8], recipient: &[u8]) -> [u8; 64] {
         digest(&[
             b"record",
             &self.round,
@@ -102,8 +145,8 @@ impl Record {
             &[self.phase as u8],
             &self.sequence.to_be_bytes(),
             &(self.bytes as u32).to_be_bytes(),
-            sender.as_slice(),
-            recipient.as_slice(),
+            sender,
+            recipient,
         ])
     }
 
@@ -116,13 +159,33 @@ impl Record {
         recipient: &MLDSA87VerificationKey,
         body: &[u8],
     ) -> io::Result<()> {
+        self.send_record(stream, sender, recipient, body)
+    }
+
+    pub fn send_successor(
+        &self,
+        stream: &mut (impl Read + Write),
+        sender: &MLDSA65KeyPair,
+        recipient: &MLDSA65VerificationKey,
+        body: &[u8],
+    ) -> io::Result<()> {
+        self.send_record(stream, sender, recipient, body)
+    }
+
+    fn send_record<K: ChannelSigner>(
+        &self,
+        stream: &mut (impl Read + Write),
+        sender: &K,
+        recipient: &K::Public,
+        body: &[u8],
+    ) -> io::Result<()> {
         if body.len() != self.bytes {
             return Err(invalid("VSS body length differs from record"));
         }
-        let context = self.context(&sender.verification_key, recipient);
+        let context = self.context(K::public_bytes(sender.local_public()), K::public_bytes(recipient));
         let pk = MlKem768PublicKey::from(read::<PK>(stream)?);
         let offer = digest(&[b"offer", &context, pk.as_slice()]);
-        verify(stream, recipient, &offer)?;
+        K::verify(stream, recipient, &offer)?;
         if !mlkem768::validate_public_key(&pk) {
             return Err(invalid("invalid TB1 ML-KEM public key"));
         }
@@ -130,7 +193,7 @@ impl Record {
         let transcript = digest(&[b"exchange", &offer, ct.as_slice()]);
         let keys = Keys::new(secret, &transcript)?;
         stream.write_all(ct.as_slice())?;
-        stream.write_all(sign(sender, &transcript)?.as_slice())?;
+        sender.write_signature(stream, &transcript)?;
         stream.flush()?;
         hmac::verify(&keys.confirm, &transcript, &read::<CONFIRM>(stream)?)
             .map_err(|_| invalid("TB1 receiver key confirmation failed"))?;
@@ -153,15 +216,35 @@ impl Record {
         sender: &MLDSA87VerificationKey,
         accept: impl FnOnce(&[u8]) -> io::Result<T>,
     ) -> io::Result<T> {
-        let context = self.context(sender, &recipient.verification_key);
+        self.receive_record(stream, recipient, sender, accept)
+    }
+
+    pub fn receive_successor<T>(
+        &self,
+        stream: &mut (impl Read + Write),
+        recipient: &MLDSA65KeyPair,
+        sender: &MLDSA65VerificationKey,
+        accept: impl FnOnce(&[u8]) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.receive_record(stream, recipient, sender, accept)
+    }
+
+    fn receive_record<K: ChannelSigner, T>(
+        &self,
+        stream: &mut (impl Read + Write),
+        recipient: &K,
+        sender: &K::Public,
+        accept: impl FnOnce(&[u8]) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let context = self.context(K::public_bytes(sender), K::public_bytes(recipient.local_public()));
         let kem = mlkem768::generate_key_pair(random()?);
         let offer = digest(&[b"offer", &context, kem.pk()]);
         stream.write_all(kem.pk())?;
-        stream.write_all(sign(recipient, &offer)?.as_slice())?;
+        recipient.write_signature(stream, &offer)?;
         stream.flush()?;
         let ct = MlKem768Ciphertext::from(read::<CT>(stream)?);
         let transcript = digest(&[b"exchange", &offer, ct.as_slice()]);
-        verify(stream, sender, &transcript)?;
+        K::verify(stream, sender, &transcript)?;
         let keys = Keys::new(mlkem768::decapsulate(kem.private_key(), &ct), &transcript)?;
         stream.write_all(hmac::sign(&keys.confirm, &transcript).as_ref())?;
         stream.flush()?;
@@ -280,7 +363,7 @@ mod tests {
     fn context_encoding_binds_direction_phase_and_field_count() {
         let s = MLDSA87VerificationKey::new([17; 2592]);
         let r = MLDSA87VerificationKey::new([34; 2592]);
-        let hash = Record::new([7; 64], 2, 0, 1, Phase::CrossCheck, 0, 1).unwrap().context(&s, &r);
+        let hash = Record::new([7; 64], 2, 0, 1, Phase::CrossCheck, 0, 1).unwrap().context(s.as_slice(), r.as_slice());
         assert_eq!(
             hash,
             [
@@ -289,7 +372,7 @@ mod tests {
                 127, 76, 208, 251, 68, 149, 210, 142, 74, 39, 147, 170, 12
             ]
         );
-        assert_ne!(Record::new([7; 64], 2, 1, 0, Phase::CrossCheck, 0, 1).unwrap().context(&r, &s), hash);
+        assert_ne!(Record::new([7; 64], 2, 1, 0, Phase::CrossCheck, 0, 1).unwrap().context(r.as_slice(), s.as_slice()), hash);
         assert!(Record::new([7; 64], 2, 0, 1, Phase::Dealer, 0, 1).is_err());
         assert!(Record::new([7; 64], 2, 2, 1, Phase::Dealer, 0, usize::MAX).is_err());
     }
@@ -345,7 +428,12 @@ mod tests {
         let sent = record.send(&mut socket, &sender, &recipient, &fields);
         drop(socket);
         let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "sender: {sent:?}, peer: {} {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "sender: {sent:?}, peer: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
         sent.unwrap();
     }
