@@ -373,3 +373,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 公開SmolLM2の売却証跡をdf2a23bb5で統合。注文txid・model・受付DAA・move indexに対応する支払行を四者の同一carriageで追跡し、売却net・coinbase出力・選択枝での受理・queue消費を照合する。同額同宛先が複数でも、先頭最大8行の台帳順とcoinbase末尾の任意のinclusion bountyを照合して位置が一意なら採用し、複数の位置が残れば拒否する。注文観測Python試験7件成功、Rustの位置境界試験を追加して構文確認。公開売買・支払実績は未取得。
 - 初回TB1後継計画の署名前レビューで、公開tipから各用途の最初のblue cutまで最低2の余裕と、認可期限DAA（終端を含まない）を同時に照合。HCR01＋timing RPC指定時、選択tipが既に超過していれば署名資料の出力を停止。観測した後続ヘッダ増分で受付可能・窓超過・観測不足を区別する。対象Python試験20件成功。実計画値、正規3署名、公開有効化は未確定。
 - DAA 23,469のIBMで既存21件の共通classをPALW-BASE-0/rc（build_ledger、isBaseClass=true）と照合。TIR登録が必要なTirShardCourtAccusedの計測値はこの旧契約の必須量から除外できる。署名済みローカルCourt取引のseal・filingを比較資料に追加。BASEの全搬送上限・公開容量値の採択は未完了。
+
+- TB1 容量レビューに旧 BASE-0 の class 別 close と署名済み申立ての条件付き Mass を記録。13件の保存済み replay は三根一致、実 leaf のサイズは未測定。
