@@ -167,3 +167,33 @@ pub fn complaint_messages(
     }
     Ok(messages)
 }
+
+pub fn consistency_message(
+    native: &dyn kaspa_consensus_core::api::ConsensusApi,
+    parent: kaspa_consensus_core::Hash64,
+    root: &Path,
+    receipt: &RecoveryReceipt,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    storage: &[u8; 32],
+    max_span: u64,
+) -> io::Result<(kaspa_consensus_core::Hash64, Option<Vec<u8>>)> {
+    let (row, column) = received_pair(root, receipt, purpose, dealer, holder, storage)?;
+    let mut incoming = [None; 4];
+    for (peer, value) in incoming.iter_mut().enumerate().filter(|(peer, _)| *peer != holder) {
+        *value = Some(Delivery::new(root, receipt, purpose, dealer, holder)?.cross(peer, receipt)?.read(storage)?);
+    }
+    kaspa_consensus_core::palw_tb1::vss_public::successor_consistency(
+        native,
+        parent,
+        receipt.round_ref(purpose),
+        purpose,
+        dealer,
+        holder,
+        &row,
+        &column,
+        &incoming,
+        max_span,
+    )
+}

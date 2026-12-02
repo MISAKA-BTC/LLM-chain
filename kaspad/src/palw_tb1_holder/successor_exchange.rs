@@ -35,6 +35,7 @@ pub(super) struct Exchange {
     accept_first: bool,
     last_warning: Option<Instant>,
     correction_cuts: [Option<Hash64>; 3],
+    consistency_cuts: [[Option<Hash64>; 4]; 3],
 }
 
 impl Exchange {
@@ -66,6 +67,7 @@ impl Exchange {
             accept_first: true,
             last_warning: None,
             correction_cuts: [None; 3],
+            consistency_cuts: [[None; 4]; 3],
         }))
     }
 
@@ -91,7 +93,12 @@ impl Exchange {
             return Ok(());
         }
         let head = native.get_header(tip).map_err(io::Error::other)?;
-        let correction_result = self.prepare_corrections(native, tip, head.blue_score, &receipt);
+        let correction_result = self.prepare_corrections(native, tip, head.blue_score, &receipt).and(self.prepare_consistency(
+            native,
+            tip,
+            head.blue_score,
+            &receipt,
+        ));
         let eligible = |p: usize| {
             head.blue_score < receipt.plan.rounds[p].vss_and_freeze_blue[0] && head.daa_score < receipt.plan.rounds[p].release_from_daa
         };
@@ -186,31 +193,78 @@ impl Exchange {
                 return Ok(());
             }
             if !bodies.is_empty() {
-                let directory = self.root.join("testnet12-successor-custody");
-                let path = directory.join(format!("unsigned-reveals-{}-{}-{dealer}.borsh", complaints.round(), complaints.cut()));
-                let bytes = borsh::to_vec(&bodies)?;
-                let mut pending = tempfile::NamedTempFile::new_in(&directory)?;
-                pending.write_all(&bytes)?;
-                pending.as_file().sync_all()?;
-                match pending.persist_noclobber(&path) {
-                    Ok(_) => (),
-                    Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-                        let mut saved = Vec::new();
-                        OpenOptions::new()
-                            .read(true)
-                            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                            .open(&path)?
-                            .take(bytes.len() as u64 + 1)
-                            .read_to_end(&mut saved)?;
-                        if saved != bytes {
-                            return Err(io::Error::other("conflicting stored successor correction"));
-                        }
-                    }
-                    Err(e) => return Err(e.error),
-                }
-                std::fs::File::open(directory)?.sync_all()?;
+                self.store_draft(&format!("unsigned-reveals-{}-{}-{dealer}.borsh", complaints.round(), complaints.cut()), &bodies)?;
             }
             self.correction_cuts[i] = Some(complaints.cut());
+        }
+        Ok(())
+    }
+
+    fn store_draft(&self, name: &str, bodies: &[Vec<u8>]) -> io::Result<()> {
+        let directory = self.root.join("testnet12-successor-custody");
+        let path = directory.join(name);
+        let bytes = borsh::to_vec(bodies)?;
+        let mut pending = tempfile::NamedTempFile::new_in(&directory)?;
+        pending.write_all(&bytes)?;
+        pending.as_file().sync_all()?;
+        match pending.persist_noclobber(&path) {
+            Ok(_) => (),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+                let mut saved = Vec::new();
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(&path)?
+                    .take(bytes.len() as u64 + 1)
+                    .read_to_end(&mut saved)?;
+                if saved != bytes {
+                    return Err(io::Error::other("conflicting stored successor phase record"));
+                }
+            }
+            Err(e) => return Err(e.error),
+        }
+        std::fs::File::open(directory)?.sync_all()?;
+        Ok(())
+    }
+
+    fn prepare_consistency(&mut self, native: &dyn ConsensusApi, tip: Hash64, blue: u64, receipt: &RecoveryReceipt) -> io::Result<()> {
+        for purpose in RecoveryPurpose::ORDERED {
+            let i = purpose.ordinal() as usize;
+            let scores = receipt.plan.rounds[i].vss_and_freeze_blue;
+            if blue < scores[2] || blue >= scores[3] {
+                continue;
+            }
+            let storage = read_key(&self.root.join("storage.key"))?;
+            for dealer in 0..receipt.holders.len() {
+                if let Some(cut) = self.consistency_cuts[i][dealer]
+                    && native.is_chain_ancestor_of(cut, tip).map_err(io::Error::other)?
+                {
+                    continue;
+                }
+                let result = misaka_palw_remote::tb1_exposure::successor_dealer::consistency_message(
+                    native,
+                    tip,
+                    &self.root,
+                    receipt,
+                    purpose,
+                    dealer,
+                    self.settings.slot,
+                    &storage,
+                    scores[3] - scores[0],
+                );
+                let (cut, body) = match result {
+                    Ok(value) => value,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                };
+                if native.get_sink() != tip {
+                    return Ok(());
+                }
+                if let Some(body) = body {
+                    self.store_draft(&format!("unsigned-consistent-{}-{cut}-{dealer}.borsh", receipt.round_ref(purpose)), &[body])?;
+                }
+                self.consistency_cuts[i][dealer] = Some(cut);
+            }
         }
         Ok(())
     }
