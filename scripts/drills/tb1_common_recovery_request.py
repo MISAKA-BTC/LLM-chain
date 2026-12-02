@@ -214,14 +214,15 @@ def initial_carrier_packing(recovery, bindings, protected):
     key = carrier_load(1, bindings['payloadBytesPerRecord'])
     binding_fee = control_fee(key['payloadBytesPerRecord'])
     bounds = {}
+    headroom = {}
     recovery_fees = {}
     totals = {}
     for label, load in [('threeSignatures', recovery['minimum']), ('fourSignatures', recovery['maximum'])]:
-        fits = all(max(key[field], load[field]) <= limit for field, limit in zip(fields, available))
-        bounds[label] = 1 + bindings['records'] if fits else None
+        headroom[label] = {field: limit - max(key[field], load[field]) for field, limit in zip(fields, available)}
+        bounds[label] = 1 + bindings['records'] if min(headroom[label].values()) >= 0 else None
         recovery_fees[label] = control_fee(load['payloadBytesPerRecord'])
         totals[label] = recovery_fees[label] + bindings['records'] * binding_fee
-    return dict(minimumBlocks=bounds, protectedMassApplied=protected is not None,
+    return dict(minimumBlocks=bounds, headroomAfterLargestCarrier=headroom, protectedMassApplied=protected is not None,
                 feesSompi=dict(recovery=recovery_fees, perKeyBinding=binding_fee,
                                keyBindings=bindings['records'], total=totals),
                 scope='One recovery block followed by one block per selected seat. Each transaction '
@@ -871,6 +872,12 @@ def main():
         assignment = hash_bytes(context, body).hex()
         loads = capacity_review(proposal, short_freeze=short, authenticated_handover=key_bound,
                                 protected_mass=args.protected_block_mass)
+        if key_bound and reviewing:
+            packing = loads['initialCarrierPacking']
+            label = 'fourSignatures' if len(args.signature) == 4 else 'threeSignatures'
+            if packing['minimumBlocks'][label] is None:
+                raise ValueError(f"initial recovery or key binding cannot fit beside protected block Mass: "
+                                 f"{packing['headroomAfterLargestCarrier'][label]}")
         if short and reviewing and not loads['paidOriginalWindow']['fitsEarliestOriginal']:
             raise ValueError('short-freeze plan cannot include a paid Original before PANEL close (minimum blue gap 8)')
         timing = None
