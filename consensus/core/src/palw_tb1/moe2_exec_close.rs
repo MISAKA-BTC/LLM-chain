@@ -279,7 +279,7 @@ pub fn verify_exec_close_with_rules(
             {
                 return Err(invalid("EXEC/PANEL round pair differs from the authorized successor"));
             }
-            if !parent.tb1_joint_ready_at_preparation(&at_close, carrier.preparation, preparation_state)? {
+            if !parent.tb1_qualified_at_preparation(&at_close, carrier.preparation, preparation_state, rounds)? {
                 return Err(invalid("successor EXEC preparation lacks both selected Ready cuts"));
             }
         }

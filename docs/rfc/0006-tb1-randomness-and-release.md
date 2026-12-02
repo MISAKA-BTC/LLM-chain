@@ -234,6 +234,8 @@ testnet-12のこの後継計画では、PANELのfreeze policyに現行の一席�
 
 後継の共同Ready記録要求は、lifecycle payloadにASCII `TB1JRD01` と後継計画ID（64 B）を格納する。候補の選択親から、計画に固定したEXEC・PANEL両Ready期限のブロックを特定する。各用途で全4 dealerの公開VSS終端、同一終端への相異なるReady署名席を再構成する。各用途で3席以上のReadyを得たdealerが3以上あり、包含時にも全holder leaseの担保が裏付けられる場合に、一度だけ記録する。記録には親・収録block・計画、各用途のRoundRef・期限block・全dealerの終端と署名席bit集合を保持する。署名者・dealerのsubsetをcarrierで指定できない。これは共同の資格記録であり、役務容量・資料可用性や後続のfreeze・releaseにはそれぞれの受付条件を適用する。
 
+後継EXEC/PANELの各QualRootは、共同Readyの当該用途のcutと、選択状態にある4席の役務leaseに束縛する。resources参照のdigestは、ASCII `MISAKA/TB1/testnet12/lease-resources/v1`、RoundRef、roster順に各席のlease IDと当該用途のcontrol予約ID（各64 B）を連結したSHA3-512。QualRootはASCII `MISAKA/TB1/testnet12/qualification/v1`、当該cutのBorsh encoding（RoundRef、期限block、dealer順の4件の任意終端、それぞれtranscript rootとend anchor、4席分の署名を表すdealer別mask 4 B）、resources参照digestを連結したSHA3-512とする。各予約の実体・役務容量・資料可用性はPREPARED記録時に別途検証する。
+
 初回後継計画のVSS用RoundRef v1は、ASCII `MISAKA/TB1/testnet12/successor-round/v1`、genesis (64 B)、consensusParamsId (32 B)、suite (64 B)、role epoch（初回復旧世代1、u64 LE）、purpose名の長さ（u8）とASCII名、logical round（EXEC=0、PANEL=1、ROLE=2、u64 LE）、roster commitment・後継plan ID（各64 B）を順に連結したSHA3-512とする。日程は後継plan IDが固定する。同じ計画の再包含で識別子を変えない。各roundはこの識別子で独立した秘密材料を準備する。
 
 復旧carrier v1のpayloadはASCII `TB1RCV01`、署名本文376 B、後継計画512 B、元計画10520 B、後継roster開示8064 B、後継4席の所有署名13236 B、旧席番号昇順の3または4個の署名行（席u8と署名4627 B）を連結する。署名行数は全長から一意に求め、余剰byteは拒否する。検証時は元計画bytesから固定plan IDを再計算する。包含DAAは受付区間の下限を含み、上限を含まない。

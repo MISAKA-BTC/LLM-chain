@@ -550,13 +550,47 @@ impl PalwChainStateV2 {
             .map(|bytes| borsh::from_slice(bytes)).transpose()
     }
 
+    /// Commit the complete qualified cuts and the purpose-specific capacity
+    /// references from the original four leases. Resolving actual capacity is
+    /// a separate prerequisite to recording PREPARED.
+    pub fn tb1_successor_qualification_roots(
+        &self, recovery: &RecoveryReceipt, ready: &JointReadyReceipt,
+    ) -> std::io::Result<[[u8; 64]; 2]> {
+        use sha3::{Digest, Sha3_512};
+        let invalid = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+        if !ready.matches_recovery(recovery) {
+            return Err(invalid("joint Ready differs from recovery"));
+        }
+        let mut resources = [Sha3_512::new(), Sha3_512::new()];
+        for (hash, cut) in resources.iter_mut().zip(&ready.rounds) {
+            hash.update(b"MISAKA/TB1/testnet12/lease-resources/v1");
+            hash.update(cut.round.as_byte_slice());
+        }
+        let daa = self.last_point().ok_or_else(|| invalid("missing selected state point"))?.daa_score;
+        let leases = self.tb1_recovery_lease_backing(&recovery.holders, &recovery.plan, daa)?
+            .ok_or_else(|| invalid("successor lease lots or capacity references unavailable"))?;
+        for (holder, (lease, _)) in recovery.holders.iter().zip(leases) {
+            for (i, hash) in resources.iter_mut().enumerate() {
+                hash.update(holder.lease.as_byte_slice());
+                hash.update(lease.control_reservations[i].as_byte_slice());
+            }
+        }
+        let mut roots = [[0; 64]; 2];
+        for ((root, cut), resource) in roots.iter_mut().zip(&ready.rounds).zip(resources) {
+            *root = Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/qualification/v1")
+                .chain_update(borsh::to_vec(cut)?).chain_update(resource.finalize()).finalize().into();
+        }
+        Ok(roots)
+    }
+
     /// The two snapshots are the selected parents of EXEC close and preparation.
     /// The preparation block itself may record the joint Ready cuts.
-    pub fn tb1_joint_ready_at_preparation(
+    pub fn tb1_qualified_at_preparation(
         &self, recovery: &RecoveryReceipt, preparation: Hash64, preparation_parent: &Self,
+        rounds: &crate::palw_tb1::qualification::QualifiedExecPanel,
     ) -> std::io::Result<bool> {
         let Some(ready) = self.tb1_successor_joint_ready()? else { return Ok(false) };
-        if !ready.matches_recovery(recovery) {
+        if preparation_parent.tb1_successor_qualification_roots(recovery, &ready)? != [rounds.exec_qual(), rounds.panel_qual()] {
             return Ok(false);
         }
         if ready.block == preparation {
