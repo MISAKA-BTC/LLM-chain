@@ -3753,12 +3753,7 @@ async fn run_cli() -> std::process::ExitCode {
                 return Err(fail("model vote requires public testnet-12".into()));
             }
             let node = wallet::connect(ctx).await?;
-            let status = node.client.get_palw_node_status().await.map_err(|e| fail(e.to_string()))?;
-            if status.genesis_hash != node.params.genesis.hash.to_string()
-                || status.consensus_params_id != node.params.consensus_params_id().to_string()
-                || status.consensus_schedule_id != node.params.consensus_schedule_id().to_string() {
-                return Err(fail("running node and ballot use different consensus profiles".into()));
-            }
+            paid_submission::check_mad2_profile(&node).await?;
             let (view, head) = paid_submission::selected_carriage(&node, pinned_block).await?;
             let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
                 view: "mad2-admission".into(), key: model.to_string(),
@@ -3786,12 +3781,7 @@ async fn run_cli() -> std::process::ExitCode {
                 return Err(fail("committee review requires public testnet-12".into()));
             }
             let node = wallet::connect(ctx).await?;
-            let status = node.client.get_palw_node_status().await.map_err(|e| fail(e.to_string()))?;
-            if status.genesis_hash != node.params.genesis.hash.to_string()
-                || status.consensus_params_id != node.params.consensus_params_id().to_string()
-                || status.consensus_schedule_id != node.params.consensus_schedule_id().to_string() {
-                return Err(fail("running node and committee review use different consensus profiles".into()));
-            }
+            paid_submission::check_mad2_profile(&node).await?;
             let (view, head) = paid_submission::selected_carriage(&node, pinned_block).await?;
             let review = misaka_cli::mad2_enrollment::review_at(&node.params, &view.state, head.daa_score, &manifest, class)
                 .map_err(|e| fail(e.to_string()))?;

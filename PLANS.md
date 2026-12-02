@@ -562,3 +562,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1復旧のオフラインPython回帰33件成功（OpenSSL ML-DSA-87、skipなし）。使い捨て旧席鍵で1・2署名の部分照合、定足数未満の組立拒否、席番号を取り違えた署名の拒否、3署名certificateの全バイト（manifest・席順・署名列）を照合。実運用の前任署名と公開台帳での受理は未確認。
 - IBM公開testnetの選択sink a4d084b495809f4c（DAA 23,611、判定23,612）でSmolLM2の委員会未登録・認可なし・市場なし・モデル配分行なしを照合。別の選択sink 1af2c4efb8d166ad で承認済み2原資（0004533d…:2＝6,081,608,351 sompi、00022210…:1＝243,264,334,061 sompi）の金額・登録者script一致、mempool／orphan poolに使用入力なし。各照会中sink不変。初回binding候補rootの採択を確認中。支払・署名は未実施。
 - IBMの公開JSON wRPCを所有するkaspad実体は既配備e4da2f2版のSHA256 c06b3e6b…と一致。稼働版のParamsには市場移行用palw_current_protocol_v1がなく、統合版の公開既定値も未設定。SmolLM2のroot採択後も、5取引の支出には市場移行の発効が必要。委員会登録の共通レビューと直接の資金付きfixtureが、共通認可・市場移行の両方の発効と1件以上のgenesis市場の全件適格性を要求するよう統一。Rust構文と差分のみ確認。
+- MAD2の通常CLIで委員会登録・個別投票に使っていたgenesis／合意params ID／schedule IDの照合を共通化し、提案＋開示と正式定足数票の搬送取引にも適用した。現在sinkのcarriage取得・手数料署名より前に接続先とローカル設定の相違を拒否する。Rust構文と差分のみ確認。公開取引作成・送信・配備は未実施。

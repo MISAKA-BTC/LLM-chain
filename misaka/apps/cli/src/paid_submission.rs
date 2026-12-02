@@ -71,10 +71,21 @@ pub(crate) async fn selected_carriage(
     Ok((view, block.header))
 }
 
+pub(crate) async fn check_mad2_profile(node: &wallet::NodeView) -> CliResult {
+    let status = node.client.get_palw_node_status().await.map_err(error)?;
+    if status.genesis_hash != node.params.genesis.hash.to_string()
+        || status.consensus_params_id != node.params.consensus_params_id().to_string()
+        || status.consensus_schedule_id != node.params.consensus_schedule_id().to_string() {
+        return Err(error("running node and MAD2 operation use different consensus profiles"));
+    }
+    Ok(())
+}
+
 /// Use the current sink when preparing a funded MAD2 proposal or quorum.
 pub(crate) async fn mad2_intake_carriage(
     node: &wallet::NodeView, pinned: Hash64,
 ) -> Result<(kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1, kaspa_rpc_core::RpcHeader), CliError> {
+    check_mad2_profile(node).await?;
     let carriage = selected_carriage(node, pinned).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("MAD2 packet preparation requires the current selected sink"));
@@ -91,12 +102,6 @@ pub async fn fund_mad2_enrollment(
         return Err(error("MAD2 enrollment funding requires public testnet-12"));
     }
     let node = wallet::connect(ctx).await?;
-    let status = node.client.get_palw_node_status().await.map_err(error)?;
-    if status.genesis_hash != node.params.genesis.hash.to_string()
-        || status.consensus_params_id != node.params.consensus_params_id().to_string()
-        || status.consensus_schedule_id != node.params.consensus_schedule_id().to_string() {
-        return Err(error("running node and enrollment use different consensus profiles"));
-    }
     let (view, head) = mad2_intake_carriage(&node, pinned).await?;
     if !node.params.palw_current_protocol_active_at(head.daa_score) || !node.params.palw_common_admission_active_at(head.daa_score) {
         return Err(error("market migration and common admission must be active before funding"));
