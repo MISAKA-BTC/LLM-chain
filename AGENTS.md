@@ -63,3 +63,9 @@
 - キャッシュ削除やcompiler・linker・flags・profileの変更は理由を記録する。`RUSTC_WRAPPER` や `sccache` の導入前にSource profileの受理条件を検証する。source digest、署名・commitment検証、EVM、overflow-checksを維持する。
 - 廃止経路は生成・受付の入口、実行本体、worker、設定、module宣言、専用依存まで調べて除去する。現行の共通部品、既存債務、undo/redo、履歴再生・IBDは維持する。製品ライブラリ内のテスト支援コードは呼び出し元を確認して分離する。
 - 進行中の候補ビルドは進捗・用途を確認して隔離試験に再利用する。最終成果物で実台帳・restart・reorg・IBDを確認し、OS・CPU・ABIが互換のノードに同じSHA256のバイナリを配布する。実testnetでのClaim・報酬決済・POSITION売買は配備後に確認する。個別のcommit、digest、DAA、ホスト、試験結果はGOALS.md・PLANS.mdに記録する。
+
+## testnet-12 有償Claim・G14・Final Goalの実行規則（2026-12-02）
+
+このGoalは単一担当で進め、実行試験は公開testnet-12を使用する。必要な実装をすべて統合し、対象commit・変更範囲・ビルド対象をユーザーに提示する。ビルドを開始できるのは、全実装の完了後、ユーザーからそのビルドの明示許可を受けた時だけとする。
+
+この条件はMac・IBM・他のVPS、debug・release・試験用・補助ツールの全ビルドと再ビルドに適用する。実装途中は既存バイナリによるtestnet観測、ソース編集、静的な差分確認を進める。コンパイルを伴う `cargo check`、`cargo test`、直接の `rustc`、自動ジョブからの起動にも同じ条件を適用する。このGoalでは従来の途中ビルド・隔離devnet試験の手順より本節を優先する。
