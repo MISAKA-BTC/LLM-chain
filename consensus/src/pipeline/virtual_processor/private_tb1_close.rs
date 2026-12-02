@@ -444,6 +444,41 @@ impl VirtualStateProcessor {
         private_tb1_evidence_result(result.map(|(marker, _)| marker))
     }
 
+    pub(super) fn resolve_initial_tb1_recovery(
+        &self,
+        candidate: &Block,
+        parent: Hash64,
+        state: &PalwChainStateV2,
+    ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::palw_tb1::rebootstrap::{RecoveryReceipt, certificate_from_block};
+        if !self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(candidate.header.daa_score) {
+            return Ok(None);
+        }
+        let Ok(Some((statement, plan))) = certificate_from_block(candidate, self.palw_native_ruleset_id) else {
+            return Ok(None);
+        };
+        if state.tb1_initial_recovery().is_some()
+            || self.palw_tb1_bootstrap_plan_at(candidate.header.daa_score) != Some(statement.predecessor)
+            || plan.rounds.iter().any(|r| r.vss_and_freeze_blue[0] <= candidate.header.blue_score)
+        {
+            return Ok(None);
+        }
+        let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+        if state.tb1_bootstrap_prepared_block(parent, statement.predecessor).map_err(unavailable)?.is_some() {
+            return Ok(None);
+        }
+        let header = self.headers_store.get_header(parent).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+        let data = self.ghostdag_store.get_data(parent).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+        let finality = self.depth_manager.calc_finality_point(&data, header.pruning_point);
+        if !self.reachability_service.try_is_chain_ancestor_of(statement.stable_anchor, finality)
+            .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?
+        {
+            return Ok(None);
+        }
+        let receipt = RecoveryReceipt { block: candidate.hash(), parent, statement, plan };
+        Ok(Some(Qf1TerminalUpdate::Recovery(Box::new(receipt))))
+    }
+
     pub(super) fn resolve_private_tb1_preparation(
         &self,
         candidate: &Block,

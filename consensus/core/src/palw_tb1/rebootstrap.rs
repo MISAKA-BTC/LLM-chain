@@ -15,7 +15,7 @@ pub const DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/rebootstrap/v1";
 
 /// Public schedule in EXEC, PANEL, ROLE order. Each round has independent
 /// VSS exchange, complaint, reveal, consistency, ready and freeze positions.
-#[derive(BorshDeserialize, BorshSerialize)]
+#[derive(Clone, BorshDeserialize, BorshSerialize)]
 pub struct RecoveryRound {
     pub vss_and_freeze_blue: [u64; 6],
     pub release_from_daa: u64,
@@ -23,7 +23,7 @@ pub struct RecoveryRound {
     pub freeze_policy: Hash64,
 }
 
-#[derive(BorshDeserialize, BorshSerialize)]
+#[derive(Clone, BorshDeserialize, BorshSerialize)]
 pub struct RecoveryPlan {
     pub suite: Hash64,
     pub roster: Hash64,
@@ -66,6 +66,22 @@ pub struct RecoveryStatement {
     pub valid_from_daa: u64,
     pub deadline_exclusive_daa: u64,
 }
+
+/// Retain the complete approved schedule so a pruned node can use it after a
+/// restart. The singleton row represents generation one of the pinned original plan.
+#[derive(Clone, BorshDeserialize, BorshSerialize)]
+pub struct RecoveryReceipt {
+    pub block: Hash64,
+    pub parent: Hash64,
+    pub statement: RecoveryStatement,
+    pub plan: RecoveryPlan,
+}
+
+use crate::palw_native_resource_v1::wire::wire_struct;
+wire_struct!(RecoveryRound; [u64; 6], u64, u64, Hash64);
+wire_struct!(RecoveryPlan; Hash64, Hash64, [RecoveryRound; 3]);
+wire_struct!(RecoveryStatement; Hash64, Hash, Hash64, u64, Hash64, Hash64, Hash64, u64, u64);
+wire_struct!(RecoveryReceipt; Hash64, Hash64, RecoveryStatement, RecoveryPlan);
 
 impl RecoveryStatement {
     pub fn verify_certificate(&self, plan: &Tb1BootstrapPlan, successor_plan: &RecoveryPlan, ruleset: Hash, signatures: &[(u8, &[u8])]) -> Result<(), &'static str> {
@@ -127,6 +143,9 @@ pub fn read_recovery_certificate(
     let predecessor = borsh::from_slice(predecessor).map_err(|_| "invalid original plan")?;
     let votes: Vec<_> = votes.chunks_exact(SEAT_ROW).map(|row| (row[0], &row[1..])).collect();
     statement.verify_certificate(&predecessor, &successor, ruleset, &votes)?;
+    if statement.valid_from_daa < predecessor.rounds[0][1] {
+        return Err("recovery opens before original preparation expires");
+    }
     Ok((statement, successor))
 }
 

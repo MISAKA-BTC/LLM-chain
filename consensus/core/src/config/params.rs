@@ -5280,6 +5280,14 @@ impl Params {
             || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
+    /// The one-time public recovery boundary is pending adoption.
+    pub fn palw_t12_initial_recovery_active_at(&self, daa_score: u64) -> bool {
+        const ACTIVATION_DAA: Option<u64> = None;
+        self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
+            && self.net == crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12)
+            && ACTIVATION_DAA.is_some_and(|from| daa_score >= from)
+    }
+
     pub fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
         self.initial_tb1_plan_at(daa_score)
     }

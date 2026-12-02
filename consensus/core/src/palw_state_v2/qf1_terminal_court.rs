@@ -23,6 +23,8 @@ use crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt;
 
 use crate::palw_tb1::{mad2_proposal::{ModelClass, Proposal}, mad2_quorum::VerifiedBallot};
 
+use crate::palw_tb1::rebootstrap::RecoveryReceipt;
+const TB1_RECOVERY_KEY: &[u8] = b"TB1/testnet12/initial-recovery/v1";
 const MAD2_AUTHORITY_KEY: &[u8] = b"mad2-authority";
 
 pub(crate) const TABLE: u8 = 212;
@@ -287,6 +289,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.len() == 69 && key[0] == b'F' { return crate::palw_bmr1::Source::scan_native_wire_v1(frame); }
     if key.len() == 77 && key[0] == b'L' { return crate::palw_bmr1::Lot::scan_native_wire_v1(frame); }
+    if key == TB1_RECOVERY_KEY { return RecoveryReceipt::scan_native_wire_v1(frame); }
     if key == MAD2_AUTHORITY_KEY {
         return AdmissionAuthorityReceipt::scan_native_wire_v1(frame);
     }
@@ -359,6 +362,7 @@ pub enum Qf1TerminalUpdate {
     CommonDecision(Box<AdmissionDecision>),
     CommonConflict(Box<AdmissionDecision>),
     AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
+    Recovery(Box<RecoveryReceipt>),
     Preparation(PreparedExecPanelCandidate),
     ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>),
     ExecCertificate(ExecCertificateReceipt),
@@ -449,6 +453,10 @@ impl PalwChainStateV2 {
 
     pub fn mad2_verified_ballot(&self, accepted: Hash64) -> Option<VerifiedBallot> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'q', &accepted.as_bytes()))
+    }
+
+    pub fn tb1_initial_recovery(&self) -> Option<RecoveryReceipt> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, TB1_RECOVERY_KEY)
     }
 
     pub fn mad2_admission_authority(&self) -> Option<AdmissionAuthorityReceipt> {
@@ -974,6 +982,22 @@ pub(super) fn fold_terminal_court(
             }
             let receipt = borsh::to_vec(&close).expect("fixed TB1 EXEC close receipt");
             return builder.write_kernel_row(TABLE, key(b'E', &point.block.as_bytes()), Some(receipt));
+        }
+        Qf1TerminalUpdate::Recovery(receipt) => {
+            let statement = &receipt.statement;
+            if receipt.block != point.block || Some(receipt.parent) != selected_parent
+                || statement.genesis != crate::config::genesis::PALW_T12_GENESIS.hash
+                || statement.predecessor != crate::config::params::Params::palw_t12_public_tb1_plan_id_v1()
+                || statement.generation != 1
+                || !(statement.valid_from_daa..statement.deadline_exclusive_daa).contains(&point.daa_score)
+            {
+                return Err(mismatch("TB1 recovery differs from its inclusion context"));
+            }
+            if builder.state.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, TB1_RECOVERY_KEY.to_vec()))) {
+                return Err(mismatch("initial TB1 recovery already consumed"));
+            }
+            super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
+            return builder.write_kernel_row_encoded_v1(TABLE, TB1_RECOVERY_KEY, Some(receipt.as_ref()));
         }
         Qf1TerminalUpdate::Preparation(preparation)
             if preparation.block == point.block && selected_parent == Some(preparation.parent) =>
