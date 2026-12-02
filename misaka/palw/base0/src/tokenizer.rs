@@ -18,7 +18,10 @@
 //! reproduced here rather than delegated, because the failure mode of delegating it is a silent
 //! version bump that re-tokenizes every prompt.
 //!
-//! ## The pre-tokenizer pattern, and why it is hand-written
+//! The registered SmolLM2 BPE file uses a different input adapter: its normalizer
+//! is null, and its individual-digit splitter precedes the GPT-2 ByteLevel regex.
+//!
+//! ## The Qwen pre-tokenizer pattern, and why it is hand-written
 //!
 //! ```text
 //! (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
@@ -117,8 +120,15 @@ pub struct AddedToken {
     pub special: bool,
 }
 
+#[derive(Clone, Copy)]
+enum InputProfile {
+    Qwen,
+    DigitsByteLevel,
+}
+
 /// The loaded tokenizer.
 pub struct QwenTokenizer {
+    profile: InputProfile,
     vocab: HashMap<String, u32>,
     /// id → token string, for decoding.
     tokens: BTreeMap<u32, String>,
@@ -137,6 +147,20 @@ impl QwenTokenizer {
     pub fn from_json(bytes: &[u8]) -> Result<Self, TokenizerError> {
         kaspa_consensus_core::palw_tokenizer_rendering_v1::PalwQwenRenderingMapV1::parse(bytes).map_err(TokenizerError::Malformed)?;
         let root = kaspa_consensus_core::palw_tokenizer_rendering_v1::palw_unique_json_v1(bytes).map_err(TokenizerError::Malformed)?;
+        // The registered SmolLM2 tokenizer splits digits first, then uses
+        // ByteLevel's GPT-2 pattern, and preserves the original Unicode bytes.
+        let digits_byte_level = serde_json::json!({
+            "type": "Sequence",
+            "pretokenizers": [
+                {"type": "Digits", "individual_digits": true},
+                {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": true}
+            ]
+        });
+        let profile = if root["normalizer"].is_null() && root["pre_tokenizer"] == digits_byte_level {
+            InputProfile::DigitsByteLevel
+        } else {
+            InputProfile::Qwen
+        };
         let model = root.get("model").ok_or(TokenizerError::Malformed("no model"))?;
         let vocab_json = model.get("vocab").and_then(|v| v.as_object()).ok_or(TokenizerError::Malformed("no model.vocab"))?;
 
@@ -197,7 +221,7 @@ impl QwenTokenizer {
 
         let byte_to_char = byte_to_char_table();
         let char_to_byte = byte_to_char.iter().enumerate().map(|(b, c)| (*c, b as u8)).collect();
-        Ok(Self { vocab, tokens, token_count, merges, added, byte_to_char, char_to_byte, source_len: bytes.len() })
+        Ok(Self { profile, vocab, tokens, token_count, merges, added, byte_to_char, char_to_byte, source_len: bytes.len() })
     }
 
     /// Build from a GGUF's `tokenizer.ggml.*` metadata.
@@ -243,6 +267,7 @@ impl QwenTokenizer {
         let char_to_byte = byte_to_char.iter().enumerate().map(|(b, c)| (*c, b as u8)).collect();
         let source_len = tokens.iter().map(|t| t.len()).sum::<usize>() + merges.iter().map(|m| m.len()).sum::<usize>();
         Ok(Self {
+            profile: InputProfile::Qwen,
             vocab,
             tokens: tokens.iter().enumerate().map(|(id, token)| (id as u32, token.clone())).collect(),
             token_count: tokens.len(),
@@ -370,8 +395,15 @@ impl QwenTokenizer {
     }
 
     fn encode_ordinary(&self, text: &str, out: &mut Vec<u32>) -> Result<(), TokenizerError> {
-        let normalized: String = text.nfc().collect();
-        for piece in pre_tokenize(&normalized) {
+        let normalized: String;
+        let pieces = match self.profile {
+            InputProfile::Qwen => {
+                normalized = text.nfc().collect();
+                pre_tokenize(&normalized)
+            }
+            InputProfile::DigitsByteLevel => digits_byte_level(text),
+        };
+        for piece in pieces {
             let mapped: String = piece.bytes().map(|b| self.byte_to_char[b as usize]).collect();
             for token in self.bpe(&mapped) {
                 let id = *self.vocab.get(&token).ok_or_else(|| TokenizerError::Unrepresentable(token.clone()))?;
@@ -514,6 +546,51 @@ pub fn pre_tokenize(text: &str) -> Vec<&str> {
         at = end;
     }
     pieces
+}
+
+/// A digit is an isolated pre-token before the GPT-2 regex runs. In
+/// particular, whitespace immediately before it ends a ByteLevel segment.
+fn digits_byte_level(text: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    for (i, digit) in text.char_indices().filter(|(_, ch)| ch.is_numeric()) {
+        byte_level_segment(&text[start..i], &mut pieces);
+        start = i + digit.len_utf8();
+        pieces.push(&text[i..start]);
+    }
+    byte_level_segment(&text[start..], &mut pieces);
+    pieces
+}
+
+// The number branch of the standard ByteLevel regex is already isolated.
+// Try its case-sensitive contractions, optional ASCII space plus letters or
+// punctuation, then whitespace (leaving the last space before a non-space).
+fn byte_level_segment<'a>(mut text: &'a str, pieces: &mut Vec<&'a str>) {
+    while !text.is_empty() {
+        let body = text.strip_prefix(' ').unwrap_or(text);
+        let prefix = text.len() - body.len();
+        let mut width = 0;
+        if let Some(suffix) = ["'s", "'t", "'re", "'ve", "'m", "'ll", "'d"].iter().find(|&&s| text.starts_with(s)) {
+            width = suffix.len();
+        } else if let Some(first) = body.chars().next().filter(|&ch| !is_space(ch)) {
+            let letters = is_letter(first);
+            width =
+                prefix + body.chars().take_while(|&ch| !is_space(ch) && is_letter(ch) == letters).map(char::len_utf8).sum::<usize>();
+        }
+        if width == 0 {
+            let mut last = 0;
+            for ch in text.chars().take_while(|&ch| is_space(ch)) {
+                last = ch.len_utf8();
+                width += last;
+            }
+            if width < text.len() && width > last {
+                width -= last;
+            }
+        }
+        let (piece, tail) = text.split_at(width);
+        pieces.push(piece);
+        text = tail;
+    }
 }
 
 /// The seven alternatives, in order. Returns the end offset of the first that matches at `at`, or
@@ -877,6 +954,23 @@ mod tests {
         // Space is one of the holes, and GPT-2 fills it with U+0120 — the `Ġ` that prefixes every
         // word-initial token in the file.
         assert_eq!(table[b' ' as usize], 'Ġ');
+    }
+
+    #[test]
+    fn registered_smol_preserves_source_bytes_and_applies_digits_before_byte_level() {
+        assert_eq!(digits_byte_level("IT'S 12  α\n beta"), ["IT", "'", "S", " ", "1", "2", " ", " α", "\n", " beta"]);
+        assert_eq!(digits_byte_level("we're.\nAⅧ2"), ["we", "'re", ".", "\n", "A", "Ⅷ", "2"]);
+        let vocab: BTreeMap<String, u32> = byte_to_char_table().iter().enumerate().map(|(i, ch)| (ch.to_string(), i as u32)).collect();
+        let json = serde_json::json!({
+            "model": {"type": "BPE", "vocab": vocab, "merges": []},
+            "normalizer": null,
+            "pre_tokenizer": {"type":"Sequence","pretokenizers":[
+                {"type":"Digits","individual_digits":true},
+                {"type":"ByteLevel","add_prefix_space":false,"trim_offsets":true,"use_regex":true}
+            ]}
+        });
+        let tokenizer = QwenTokenizer::from_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+        assert_eq!(tokenizer.encode_without_specials("e\u{301}").unwrap(), [101, 204, 129]);
     }
 
     /// The pre-tokenizer's pieces must concatenate back to the input, for every input. Anything
