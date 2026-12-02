@@ -1565,6 +1565,30 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_funded_mining_duty(&self, tip: BlockHash, assignment: BlockHash, seat: usize, close: BlockHash,
+        purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose)
+        -> std::io::Result<Option<(kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+            kaspa_consensus_core::palw_tb1::vss_public::successor_ready::JointReadyReceipt)>> {
+        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+        self.read_funded_tb1_state(tip, |state, unspent| {
+            let Some(point) = state.last_point() else { return Ok(None) };
+            if !state.tb1_mining_duty_backed(assignment, seat, point.daa_score, unspent).map_err(std::io::Error::other)? {
+                return Ok(None);
+            }
+            let exec = match purpose {
+                RecoveryPurpose::Exec if state.tb1_exec_certificate(close).is_none() => Some(close),
+                RecoveryPurpose::Panel if state.tb1_panel_certificate(close).is_none() =>
+                    state.tb1_panel_close(close).and_then(|row| row.exec_close_for(close)),
+                _ => None,
+            };
+            let Some(prep) = exec.and_then(|id| state.tb1_exec_close_receipt(id).and_then(|row| row.preparation_for(id)))
+                else { return Ok(None) };
+            let Some(epoch) = state.tb1_common_prepared_epoch(prep)?.filter(|e| e.assignment == assignment) else { return Ok(None) };
+            Ok(state.tb1_common_joint_ready(assignment)?.filter(|joint| joint.block == prep && joint.matches_common(&epoch))
+                .map(|joint| (epoch, joint)))
+        })
+    }
+
     fn palw_tb1_joint_ready(&self, tip: BlockHash) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::vss_public::successor_ready::JointReadyReceipt>> {
         self.read_holder_state(tip, |state, _| {
             use kaspa_consensus_core::palw_tb1::common_role::RoleSource;

@@ -165,6 +165,17 @@ pub fn request_successor_release(
     successor_exchange::retain_once(&root.join("testnet12-successor-custody"), &format!("release-request-{round}"), &borsh::to_vec(&close)?)
 }
 
+// Operators rotating the operational key can keep the original seed in the
+// original assignment directory. Signing still verifies the selected public key.
+fn common_mining_signer(root: &Path, directory: &Path) -> io::Result<libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair> {
+    let seed = match read_key(&directory.join("operational-signing.seed")) {
+        Ok(seed) => seed,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => read_key(&root.join("successor-signing.seed"))?,
+        Err(e) => return Err(e),
+    };
+    Ok(libcrux_ml_dsa::ml_dsa_65::generate_key_pair(seed))
+}
+
 /// Queue a selected common-duty close in the assignment's own custody directory.
 pub fn request_common_release(
     root: &Path, epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
@@ -172,11 +183,11 @@ pub fn request_common_release(
 ) -> io::Result<()> {
     use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
     if matches!(purpose, RecoveryPurpose::Role) { return Err(io::Error::other("expected EXEC or PANEL")); }
-    let signer = libcrux_ml_dsa::ml_dsa_65::generate_key_pair(read_key(&root.join("successor-signing.seed"))?);
+    let directory = misaka_palw_remote::tb1_exposure::successor_dealer::common::directory(root, epoch);
+    let signer = common_mining_signer(root, &directory)?;
     if !epoch.keys.iter().any(|key| key.as_slice() == signer.verification_key.as_slice()) {
         return Err(io::Error::other("signer has no seat in this common assignment"));
     }
-    let directory = misaka_palw_remote::tb1_exposure::successor_dealer::common::directory(root, epoch);
     let round = epoch.round_ref(purpose);
     successor_exchange::retain_once(&directory, &format!("release-request-{round}"), &borsh::to_vec(&close)?)
 }

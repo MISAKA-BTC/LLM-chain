@@ -29,6 +29,25 @@ impl PalwChainStateV2 {
             .transpose()
     }
 
+    /// A past cohort can still serve its original close while the selected
+    /// operator's service lot and underlying UTXO fully cover the obligation.
+    pub fn tb1_mining_duty_backed(&self, id: Hash64, seat: usize, daa: u64,
+        mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>) -> Result<bool, PalwStateV2Error> {
+        let Some(duty) = self.tb1_common_service_duty(id)? else { return Ok(false) };
+        let Some(&(owner, key)) = duty.seats.get(seat) else { return Ok(false) };
+        if daa >= duty.service_until_exclusive || duty.exposure_sompi == 0 { return Ok(false); }
+        let Some(route) = &self.kernel_route else { return Ok(false) };
+        let Some((funding, index)) = route.aux_row::<(PalwBondKeyV2, u64)>(TABLE, &Duty::CommonService.key(id, key))
+            else { return Ok(false) };
+        let (Some(bond), Some(lot), Some(source)) = (self.bond(&key), self.bmr1_lot(key, index), self.bmr1_source(key))
+            else { return Ok(false) };
+        Ok(funding == key && bond.operator_id == owner && source.funding == key && source.owner == owner
+            && lot.funding == key && lot.owner == owner && lot.model == id && lot.index == index && lot.held
+            && lot.purpose == Purpose::CommonService && lot.remaining == duty.exposure_sompi
+            && source.sequence >= index && source.reserved >= lot.remaining && source.reserved <= bond.collateral
+            && unspent(&key.0).is_some_and(|amount| amount >= bond.collateral))
+    }
+
     /// The shared court can authorize recovery only against the selected
     /// signer's still-held service lot, preserving other liabilities.
     pub fn tb1_common_court_lot(&self, id: Hash64, seat: u8, case: Hash64) -> Result<Option<CourtLot>, PalwStateV2Error> {

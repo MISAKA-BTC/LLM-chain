@@ -2907,6 +2907,11 @@ mod amendment_1 {
         assert!(common_tb1::bind(&mut b, &point, id, &duplicate, 140, 145, 1).is_err());
         assert!(b.state.tb1_common_service_duty(id).unwrap().is_none());
         common_tb1::bind(&mut b, &point, id, &roster, 140, 145, 1).unwrap();
+        let collateral = b.state.bond(&roster[0].1).unwrap().collateral;
+        assert!(b.state.tb1_mining_duty_backed(id, 0, 139, |p| (*p == roster[0].1.0).then_some(collateral)).unwrap());
+        assert!(!b.state.tb1_mining_duty_backed(id, 0, 139, |_| None).unwrap());
+        assert!(!b.state.tb1_mining_duty_backed(id, 0, 140, |_| Some(collateral)).unwrap());
+        assert!(!b.state.tb1_mining_duty_backed(id, 4, 139, |_| Some(collateral)).unwrap());
         assert_eq!(b.state.bmr1_source(roster[0].1).unwrap().reserved, prior + 1);
         assert!(common_tb1::bind(&mut b, &point, id, &roster, 140, 145, 1).is_err());
         for case in [fixture_id(522), fixture_id(523)] {

@@ -228,7 +228,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         };
         let assignment = state.tb1_common_preparation_assignment(preparation.ok_or("missing selected close")?)
             .ok_or("close has no common preparation")?;
-        let Some(RoleSource::Common(epoch)) = RoleSource::selected(&state)? else { return Err("missing selected common duty".into()) };
+        let Some(RoleSource::Common(epoch)) = RoleSource::for_schedule(&state, assignment)? else { return Err("missing original common duty".into()) };
         if assignment != epoch.assignment { return Err("close belongs to another common duty".into()); }
         let pair = QualifiedExecPanel::from_common_state(&state, &epoch)?;
         let round = if matches!(purpose, RecoveryPurpose::Exec) { pair.exec() } else { pair.panel() };

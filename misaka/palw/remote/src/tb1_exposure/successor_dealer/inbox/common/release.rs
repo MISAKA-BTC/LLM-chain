@@ -101,6 +101,15 @@ impl CommonRoleJournals {
         result
     }
 
+    /// Process at most one durable cohort per worker tick. Legacy single-ROLE
+    /// manifests carry no mining journal and never become mining authority.
+    pub fn next_mining_cohort(&self, after: Option<Hash64>) -> Option<(Hash64, usize, [Hash64; 2])> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let bounds = (after.map_or(Unbounded, Excluded), Unbounded);
+        let (id, journals) = self.0.range(bounds).chain(self.0.iter()).find(|(_, journals)| journals.len() == 3)?;
+        Some((*id, journals[0].1.slot as usize, [journals[0].0, journals[1].0]))
+    }
+
     pub fn release(
         &mut self,
         native: &dyn ConsensusApi,
@@ -115,7 +124,13 @@ impl CommonRoleJournals {
         self.observe(native, root)?;
         let import_epoch = stable_import_epoch(native)?;
         let tip = native.get_sink();
-        let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None) };
+        let (epoch, mining_joint) = if matches!(purpose, RecoveryPurpose::Role) {
+            let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None) };
+            (epoch, None)
+        } else {
+            let Some((epoch, joint)) = native.palw_tb1_funded_mining_duty(tip, expected, seat, close, purpose)? else { return Ok(None) };
+            (epoch, Some(joint))
+        };
         if epoch.assignment != expected || epoch.keys.get(seat).map(|k| k.as_slice()) != Some(key.verification_key.as_slice()) {
             return Err(invalid("common ROLE release key or assignment differs"));
         }
@@ -180,7 +195,7 @@ impl CommonRoleJournals {
             use kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose;
             let mining = if matches!(purpose, RecoveryPurpose::Exec) { Tb1MiningPurpose::Exec } else { Tb1MiningPurpose::Panel };
             let selected = native.palw_tb1_holder_freeze(tip, close, mining)?;
-            let joint = native.palw_tb1_joint_ready(tip)?.ok_or_else(|| invalid("missing common joint Ready"))?;
+            let joint = mining_joint.ok_or_else(|| invalid("missing original common joint Ready"))?;
             let r = selected.prepared.round();
             let cut = &joint.rounds[purpose.ordinal() as usize];
             if selected.close != close

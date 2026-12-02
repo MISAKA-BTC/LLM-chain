@@ -514,6 +514,14 @@ pub trait ConsensusApi: Send + Sync {
         -> std::io::Result<Option<(crate::palw_tb1::common_role::CommonRoleFreeze, usize)>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "common ROLE freeze unavailable"))
     }
+    /// Resolve the still-funded original common mining obligation at this selected tip.
+    fn palw_tb1_funded_mining_duty(&self, _tip: BlockHash, _assignment: BlockHash, _seat: usize, _close: BlockHash,
+        _purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose)
+        -> std::io::Result<Option<(crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+            crate::palw_tb1::vss_public::successor_ready::JointReadyReceipt)>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "original common mining duty unavailable"))
+    }
+
     fn palw_tb1_joint_ready(&self, _tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::vss_public::successor_ready::JointReadyReceipt>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
     }

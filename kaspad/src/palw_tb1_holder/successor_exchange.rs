@@ -67,6 +67,8 @@ pub(super) struct Exchange {
     root: PathBuf,
     listener: TcpListener,
     current_assignment: Option<Hash64>,
+    mining_cursor: Option<Hash64>,
+    written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
     cursor: usize,
     done: [bool; 120],
     accept_first: bool,
@@ -113,6 +115,8 @@ impl Exchange {
             root: root.into(),
             listener,
             current_assignment: None,
+            mining_cursor: None,
+            written_mining: Default::default(),
             cursor: 0,
             done: [false; 120],
             accept_first: true,
@@ -157,6 +161,42 @@ impl Exchange {
         }
     }
 
+    fn serve_mining_requests(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
+        let Some((assignment, seat, rounds)) = self.common_journals.next_mining_cohort(self.mining_cursor)
+            else { return Ok(()) };
+        self.mining_cursor = Some(assignment);
+        let directory = self.root.join(format!("common-tb1-{assignment}"));
+        let mut result = Ok(());
+        for (purpose, round) in [RecoveryPurpose::Exec, RecoveryPurpose::Panel].into_iter().zip(rounds) {
+            let mut process = || -> io::Result<Option<(Hash64, Hash64)>> {
+                let close = match read_configuration::<Hash64>(&directory.join(format!("release-request-{round}"))) {
+                    Ok(close) => close,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Err(e) => return Err(e),
+                };
+                if self.written_mining.contains(&(round, close)) { return Ok(None); }
+                let key = super::common_mining_signer(&self.root, &directory)?;
+                let storage = read_key(&self.root.join("storage.key"))?;
+                let Some((signed_round, signed_close, packet)) = self.common_journals.release(
+                    native, &self.root, assignment, purpose, close, seat, &key, &storage)?
+                    else { return Ok(None) };
+                if (signed_round, signed_close) != (round, close) {
+                    return Err(io::Error::other("original TB1 mining request differs from signed journal"));
+                }
+                let locator = format!("common-role-release-{round}-{close}-{seat}");
+                let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());
+                retain_once(&directory, &name, &packet)?;
+                Ok(Some((round, close)))
+            };
+            match process() {
+                Ok(Some(done)) => { self.written_mining.insert(done); }
+                Ok(None) => (),
+                Err(e) => result = result.and(Err(e)),
+            }
+        }
+        result
+    }
+
     fn tick(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
         let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
         if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported {
@@ -175,6 +215,14 @@ impl Exchange {
             })
         });
         common.and(legacy)?;
+        // Service accepted mining closes even when this node has no seat in the new cohort.
+        // A stale request must not interrupt the current epoch's VSS or ROLE work.
+        if let Err(e) = self.serve_mining_requests(native) {
+            if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                kaspa_core::warn!("[palw-tb1-holder] original common mining duty: {e}");
+                self.last_warning = Some(Instant::now());
+            }
+        }
         use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
         let Some(source) = native.palw_tb1_role_source(tip)? else { return Ok(()) };
         let head = native.get_header(tip).map_err(io::Error::other)?;
@@ -201,29 +249,20 @@ impl Exchange {
                 common::prepare(&self.root, epoch, slot, &storage, head.blue_score)?;
                 let result = self.prepare_common_ready(native, tip, &head, epoch, slot, &key, &storage);
                 let directory = common::directory(&self.root, epoch);
-                for purpose in RecoveryPurpose::ORDERED {
-                    let index = purpose.ordinal() as usize;
-                    let schedule = &epoch.plan.rounds[index];
-                    if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score) { continue; }
-                    let round = epoch.round_ref(purpose);
-                    let close = if matches!(purpose, RecoveryPurpose::Role) {
-                        let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)? else { continue };
-                        freeze.block
-                    } else {
-                        match read_configuration::<Hash64>(&directory.join(format!("release-request-{round}"))) {
-                            Ok(v) => v,
-                            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                            Err(e) => return Err(e),
-                        }
-                    };
-                    if self.released[index] != Some(close)
-                        && let Some((round, close, packet)) = self.common_journals.release(native,&self.root,epoch.assignment,purpose,close,slot,&key,&storage)?
-                    {
-                        let locator = format!("common-role-release-{round}-{close}-{slot}");
-                        let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());
-                        retain_once(&directory,&name,&packet)?;
-                        self.released[index]=Some(close);
-                    }
+                let purpose = RecoveryPurpose::Role;
+                let index = purpose.ordinal() as usize;
+                let schedule = &epoch.plan.rounds[index];
+                let round = epoch.round_ref(purpose);
+                if (schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score)
+                    && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
+                    && self.released[index] != Some(freeze.block)
+                    && let Some((round, close, packet)) = self.common_journals.release(
+                        native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage)?
+                {
+                    let locator = format!("common-role-release-{round}-{close}-{slot}");
+                    let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());
+                    retain_once(&directory, &name, &packet)?;
+                    self.released[index] = Some(close);
                 }
                 (&epoch.plan, result, slot, peers)
             }
