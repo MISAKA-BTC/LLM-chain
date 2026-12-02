@@ -18,6 +18,7 @@ from pathlib import Path
 from tb1_recovery_request import (
     COMMON_RECOVERY_CONTEXT, GENESIS, PREDECESSOR,
     carrier_load, digest, peak_interval_load, public_capacity_review, verify_detached,
+    observe_timing, publication_depths, timing_review,
 )
 
 
@@ -136,8 +137,19 @@ def capacity_review(proposal):
     dealer_exchange = handshake + 4 * 66
     cross_exchange = handshake + 2 * 66
     per_round = 12 * dealer_exchange + 48 * cross_exchange
+    # Lower bound on the per-block slice: a control transaction cannot be
+    # split between blocks, even when its window-average Mass would fit.
+    floors = {}
+    for stage in report['publicVssStageEnvelopes']:
+        width = stage['throughBlue'] - stage['afterBlue']
+        count = -(-stage['maxDistinctRecords'] // width)
+        floors.setdefault(stage['purpose'], {})[stage['stage']] = carrier_load(count, stage['payloadBytesPerRecord'])
+    for purpose in rounds:
+        floors[purpose]['releaseBatch'] = batch['fourHoldersFourDealers']
+        floors[purpose]['certificateOrAssignment'] = carrier_load(1, report['certificateReferencePayloadBytes'])
     return dict(blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
+                minimumBlockSliceForStageMaximum=floors,
                 privateExchange=dict(dealerRowsPerRound=12, crossChecksPerRound=48,
                     bytesPerDealerExchange=dealer_exchange, bytesPerCrossCheck=cross_exchange,
                     logicalBytesPerRound=per_round, logicalBytesThreeRounds=3 * per_round,
@@ -190,6 +202,7 @@ def main():
     p.add_argument('--signature', action='append', default=[], metavar='ORIGINAL_SLOT=FILE')
     p.add_argument('--approved-assignment', help='assignment digest from independent review')
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
+    p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with 192 selected testnet-12 intervals')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
     try:
@@ -205,6 +218,17 @@ def main():
         if witness:
             raise ValueError("all-bond recovery requires an empty roster witness")
         loads = capacity_review(proposal)
+        timing = None
+        if args.timing_rpc_port is not None:
+            from contextlib import closing
+            from misaka_wrpc_json import WsRpc
+            with closing(WsRpc(port=args.timing_rpc_port, timeout=10)) as rpc:
+                samples = observe_timing(rpc)
+                depths = publication_depths(rpc, samples[0])
+                timing = timing_review(samples, proposal['rounds'], depths)
+                timing['remainingDaaBeforeRecoveryExpiry'] = proposal['deadlineExclusiveDaa'] - samples[0][2]
+                timing['scope'] = 'Observed selected-header timing; future inclusion, exact blue cuts and finality are not guaranteed.'
+
         if args.carrier_out:
             if not args.approved_assignment:
                 raise ValueError('assembly requires --approved-assignment')
@@ -229,7 +253,7 @@ def main():
             with args.body_out.open('xb') as dst:
                 dst.write(body)
         print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
-                              context=COMMON_RECOVERY_CONTEXT, assignment=assignment, bodyBytes=len(body), publicCarrierMassReview=loads,
+                              context=COMMON_RECOVERY_CONTEXT, assignment=assignment, bodyBytes=len(body), publicCarrierMassReview=loads, observedTiming=timing,
                               roster=body[312:376].hex(), schedule=body[824:888].hex(),
                               chainChecksPending=['activation and predecessor state', 'anchor stability',
                                                  'inclusion DAA and blue', 'funded bond eligibility and duty capacity']),

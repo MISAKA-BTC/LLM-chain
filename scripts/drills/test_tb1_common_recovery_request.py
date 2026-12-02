@@ -55,6 +55,12 @@ class CommonRecoveryTest(unittest.TestCase):
         exchange = report['privateExchange']
         self.assertEqual((exchange['bytesPerDealerExchange'], exchange['bytesPerCrossCheck']), (9238, 9106))
         self.assertEqual(exchange['logicalBytesThreeRounds'], 3 * (12*9238 + 48*9106))
+        self.assertEqual(report['minimumBlockSliceForStageMaximum']['EXEC']['ready'], r.carrier_load(4, 3521))
+        short = proposal()
+        short['rounds']['EXEC']['vssAndFreezeBlue'][4] = 115
+        floors = r.capacity_review(short)['minimumBlockSliceForStageMaximum']['EXEC']
+        self.assertEqual(floors['ready'], r.carrier_load(6, 3521))
+        self.assertEqual(floors['releaseBatch']['records'], 1)
         custody = report['privateCustody']
         self.assertEqual(custody['logicalBytesPerSeatPerRound'], 4*312 + 12*180 + 4*114 + 4*(212+3521))
         self.assertEqual(custody['logicalBytesFourSeatsThreeRounds'], 12 * custody['logicalBytesPerSeatPerRound'])

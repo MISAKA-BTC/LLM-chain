@@ -79,6 +79,43 @@ impl Reservation {
         )
     }
 
+    /// Necessary lower bounds for the public carriers of one four-seat VSS
+    /// exchange. A selected blue score can contain at most one selected block.
+    /// Scores may skip; this check cannot guarantee delivery by the deadline.
+    fn admits_public_carriers(&self, params: &Params, partition: Resources) -> bool {
+        use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
+        let native = NativeCarriageMassParamsV22::from_consensus_params(params);
+        if partition.0[..2].iter().any(|&limit| limit > native.max_block_mass) {
+            return false;
+        }
+        let envelope = super::winner_capacity::funded_control_envelope();
+        let frame = 8 + 64 + 64 + 4 + 4 + 1 + 3309;
+        let release_message = 4 + 3 * 64 + 4 + 4 + 4 * (4 + 66);
+        let stages = [
+            (1, 48u64, frame + 4 + 2 * 66),
+            (2, 16, frame + 4 + 4 * 66),
+            (3, 16, frame),
+            (4, 16, 8 + super::ready_carrier::READY_MESSAGE_BYTES as u64 + 3309),
+            (6, 1, 8 + 4 + 4 * (4 + release_message + 3309)),
+            (7, 1, 8 + 2 * 64),
+        ];
+        for (phase, count, payload) in stages {
+            let Ok(mass) = native.non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..envelope })
+                else { return false };
+            for purpose in &self.windows {
+                let window = &purpose[phase];
+                let per_block = (window.resources.0[0] / mass.compute_mass.max(1))
+                    .min(window.resources.0[1] / mass.transient_mass.max(1));
+                // Release and certificate each require one indivisible carrier.
+                // Do not convert DAA windows to a count of selected blocks.
+                if per_block == 0 || (phase <= 4 && count.div_ceil(per_block) > window.end - window.start) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn make(policy: &Policy, assignment: Hash64, plan: &RecoveryPlan, blue: u64, daa: u64, evidence_end: u64) -> Option<Self> {
         let blank = Window { start: 0, end: 0, resources: Resources([0; DIMENSIONS]) };
         let mut windows = [[blank; PHASES]; 3];
@@ -193,6 +230,7 @@ impl Allocation {
             return Ok(None);
         }
         let Some(reservation) = Reservation::make(policy, assignment, plan, blue, daa, evidence_end) else { return Ok(None) };
+        if !reservation.admits_public_carriers(params, policy.partition) { return Ok(None); }
         let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
         let prior = state.tb1_open_stage_assignments()?;
         if prior.windows(2).any(|w| w[0] >= w[1]) || prior.len() > usize::from(u16::MAX) {
@@ -239,6 +277,28 @@ mod tests {
             max_open_assignments: 2,
         };
         Reservation::make(&policy, Hash64::default(), &plan, 9, 10, 30).unwrap()
+    }
+
+    #[test]
+    fn ready_records_must_fit_as_whole_carriers_on_the_signed_blue_clock() {
+        let params = &crate::config::params::TESTNET_PARAMS;
+        let cap = Resources([params.max_block_mass; DIMENSIONS]);
+        let mut plan = example();
+        for phases in &mut plan.windows {
+            for window in phases.iter_mut() {
+                window.resources = cap;
+                window.end = window.start + 64;
+            }
+        }
+        assert!(plan.admits_public_carriers(params, cap));
+        let ready = &mut plan.windows[0][4];
+        ready.resources.0[1] = 44_048; // 29,964 + 4 * 3,521 = one Ready.
+        ready.end = ready.start + 15;
+        assert!(!plan.admits_public_carriers(params, cap));
+        plan.windows[0][4].end += 1;
+        assert!(plan.admits_public_carriers(params, cap));
+        plan.windows[0][4].resources.0[1] -= 1;
+        assert!(!plan.admits_public_carriers(params, cap));
     }
 
     #[test]

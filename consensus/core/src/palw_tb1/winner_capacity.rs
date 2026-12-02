@@ -13,6 +13,22 @@ use crate::{
 /// obligations. The public activation requires a measured allocation.
 pub const TESTNET12_WINNER_MATERIAL_STOCK_BYTES: Option<u64> = None;
 
+/// One funded lifecycle transaction, one ML-DSA-87 input and one change output.
+pub(super) fn funded_control_envelope() -> NativeCarrierEnvelopeV22 {
+    let signature = MLDSA87_SIGNATURE_LEN as u64;
+    let key = MLDSA87_PUBKEY_LEN as u64;
+    NativeCarrierEnvelopeV22 {
+        max_payload_bytes: 0,
+        max_inputs: 1,
+        max_outputs: 1,
+        // Two PUSHDATA2 prefixes, signature+sighash and public key.
+        max_signature_script_bytes: 3 + signature + 1 + 3 + key,
+        max_output_script_bytes: p2pkh_mldsa87_spk(&[0; 64]).script().len() as u64,
+        max_sig_ops: 1,
+        max_storage_mass: 0,
+    }
+}
+
 pub fn winner_stage_masses(
     params: &Params,
     context_bytes: usize,
@@ -35,16 +51,7 @@ pub fn winner_stage_masses(
     let reply = [material_reply, reference];
     let final_packets = [8, reference, 8 + 4 * u64::from(job_tokens)];
     let native = NativeCarriageMassParamsV22::from_consensus_params(params);
-    let envelope = NativeCarrierEnvelopeV22 {
-        max_payload_bytes: 0,
-        max_inputs: 1,
-        max_outputs: 1,
-        // Two PUSHDATA2 prefixes, signature+sighash and public key.
-        max_signature_script_bytes: 3 + signature + 1 + 3 + key,
-        max_output_script_bytes: p2pkh_mldsa87_spk(&[0; 64]).script().len() as u64,
-        max_sig_ops: 1,
-        max_storage_mass: 0,
-    };
+    let envelope = funded_control_envelope();
     let stage = |name, payloads: &[u64]| {
         let mut compute = 0u64;
         let mut transient = 0u64;
