@@ -606,3 +606,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 2026-12-03 08:20 JST、公開4ノードの異なるpeerで選択block 7a976802291f5c98…（DAA 23631、blue 107477）のPALW commitment・復元親root（08bf1d7e3d7443b5…）・UTXO commitment（3b522639c8b1143b…）が一致。全4台でscheduledTb1PlanIdは旧d352aa5b…、tb1-recovery-anchorはunknown view。Seat 7の正規JSONポートは26354、同ホストの26314は別プロセス。前任署名・取引送信なし。
 - SmolLM2のMAD2採択監査で、承認候補のprogram disclosure、model、inventory、containerから登録参照を再計算し、選択台帳のregistrationRefと署名済み開示payloadを照合。Python対象試験23件成功。IBMで前後sink一致（DAA 23632）、登録者の承認済み2 UTXOは額・script一致、mempool消費なし。委員会未登録・YESなし。既配備RPCにはselectedBlockがなく、前後sink照合は採択証明に用いていない。支出・ビルドなし。
 - SmolLM2採択監査で、台帳のkernel contractと委員会policy、署名時のReadout・世代・期限からMAD2PR02本文を再構成し、収録取引と照合。委員会の開設blockとroster markerを含む提案commitmentも再計算する。kernel・rosterを個別に変えた場合の拒否を確認し、対象Python試験23件成功。公開YES・有償Claimは未実証。
+- 通常ROLE交代の既存193ブロック標本を再利用。前任期限をclose＋8 DAAとした案では、最初の交換締切をclose＋20 blueにすると、両端を観測した173窓で切替後の最短145.669秒、標本外9窓。4席のVSS完了時間は未実測。旧pruning待機の外挿を容量審査資料で履歴として明示。稼働設定・ビルド変更なし。
