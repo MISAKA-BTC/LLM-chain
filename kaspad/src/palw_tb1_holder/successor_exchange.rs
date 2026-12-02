@@ -234,7 +234,7 @@ impl Exchange {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        let Some(statement) = native.palw_tb1_handover_ballot(tip, epoch.assignment, seat, opening)? else { return Ok(None) };
+        let Some((statement, opening)) = native.palw_tb1_handover_ballot(tip, epoch.assignment, seat, opening)? else { return Ok(None) };
         let current = || handover_votes::current(native, tip, import_epoch);
         let message = statement.message();
         current()?;
@@ -245,8 +245,9 @@ impl Exchange {
         current()?;
         let mut vote = vec![seat as u8];
         vote.extend_from_slice(sig.as_slice());
-        retain_once(&self.root, &handover_votes::name(&statement, seat), &vote)?;
-        Ok(Some(handover_votes::Ballot { statement, own_vote: vote }))
+        let directory = handover_votes::directory(&self.root, &statement)?;
+        retain_once(&directory, &handover_votes::name(&statement, seat), &vote)?;
+        Ok(Some(handover_votes::Ballot { directory, statement, opening, own_vote: vote }))
     }
 
     fn tick(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
@@ -359,7 +360,7 @@ impl Exchange {
             if let (RoleSource::Common(epoch), Some(ballot)) = (&source, &self.ballot)
                 && self.last_ballot_tip == Some((tip, status.epoch))
             {
-                let exchange = self.vote_exchange.poll(&self.listener, &self.root, ballot, slot, &peers, &epoch.keys,
+                let exchange = self.vote_exchange.poll(&self.listener, ballot, slot, &peers, &epoch.keys,
                     || handover_votes::current(native, tip, status.epoch));
                 return correction_result.and(exchange);
             }

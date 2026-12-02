@@ -5,12 +5,17 @@ use super::{TimedStream, retain_once};
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
-    palw_tb1::common_role::handover::authorization::{Statement, VOTE_BYTES},
+    palw_tb1::common_role::handover::{
+        ScheduleOpening,
+        authorization::{CERTIFICATE_BYTES, Statement, VOTE_BYTES},
+    },
 };
 use std::{
+    fs::OpenOptions,
     io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
-    path::Path,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -19,7 +24,9 @@ const IO_TIMEOUT: Duration = Duration::from_millis(500);
 const SEND_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(super) struct Ballot {
+    pub directory: PathBuf,
     pub statement: Statement,
+    pub opening: ScheduleOpening,
     pub own_vote: Vec<u8>,
 }
 
@@ -27,6 +34,7 @@ pub(super) struct Ballot {
 pub(super) struct Exchange {
     next_peer: usize,
     last_send: Option<Instant>,
+    quorum: Option<Hash64>,
 }
 
 pub(super) fn current(native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64) -> io::Result<()> {
@@ -43,15 +51,27 @@ pub(super) fn current(native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64)
     Ok(())
 }
 
+/// Split the two 128-digit identifiers across components so each fits NAME_MAX.
+pub(super) fn directory(root: &Path, statement: &Statement) -> io::Result<PathBuf> {
+    let dir = root.join(format!("handover-{}", statement.genesis));
+    match std::fs::create_dir(&dir) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e),
+    }
+    OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&dir)?;
+    std::fs::File::open(root)?.sync_all()?;
+    Ok(dir)
+}
+
 pub(super) fn name(statement: &Statement, seat: usize) -> String {
-    format!("handover-{}-{}-{seat}.vote", statement.genesis, statement.parent_authority)
+    format!("{}-{seat}.vote", statement.parent_authority)
 }
 
 impl Exchange {
     pub fn poll(
         &mut self,
         listener: &TcpListener,
-        root: &Path,
         ballot: &Ballot,
         seat: usize,
         peers: &[SocketAddr; 4],
@@ -65,13 +85,14 @@ impl Exchange {
             Ok((socket, _)) => TimedStream::new(socket, IO_TIMEOUT).and_then(|mut stream| {
                 let (signer, vote) = receive(&mut stream, &ballot.statement, seat, keys)?;
                 check_view()?;
-                retain_once(root, &name(&ballot.statement, signer), &vote)
+                retain_once(&ballot.directory, &name(&ballot.statement, signer), &vote)
             }),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
             Err(e) => Err(e),
         };
+        let quorum = self.collect_quorum(ballot, keys, &check_view);
         if self.last_send.is_some_and(|t| t.elapsed() < SEND_INTERVAL) {
-            return incoming;
+            return incoming.and(quorum);
         }
         check_view()?;
         let peer = self.next_peer;
@@ -81,8 +102,55 @@ impl Exchange {
         let outgoing = TcpStream::connect_timeout(&peers[peer], IO_TIMEOUT)
             .and_then(|s| TimedStream::new(s, IO_TIMEOUT))
             .and_then(|mut stream| send(&mut stream, &ballot.statement, seat, peer, &ballot.own_vote));
-        incoming.and(outgoing)
+        incoming.and(quorum).and(outgoing)
     }
+
+    fn collect_quorum(&mut self, ballot: &Ballot, keys: &[[u8; 2592]; 4], check_view: impl Fn() -> io::Result<()>) -> io::Result<()> {
+        let statement = &ballot.statement;
+        let id = statement.id();
+        if self.quorum == Some(id) {
+            return Ok(());
+        }
+        let root = &ballot.directory;
+        let filename = format!("{}.packet", statement.parent_authority);
+        // A restarted aggregator may have four votes while its durable packet has a
+        // different valid set of three. Authenticate the existing signed rows before reuse.
+        if let Some(packet) = read_record::<CERTIFICATE_BYTES>(&root.join(&filename))? {
+            statement.verify_packet(&ballot.opening, keys, &packet)?;
+        } else {
+            let mut records = Vec::with_capacity(4);
+            for seat in 0..4 {
+                let vote = match read_record::<VOTE_BYTES>(&root.join(name(statement, seat))) {
+                    Ok(vote) => vote,
+                    Err(e) if e.kind() == io::ErrorKind::InvalidData => None,
+                    Err(e) => return Err(e),
+                };
+                records.push(vote);
+            }
+            let slots = std::array::from_fn(|i| records[i].as_ref().map(|v| v.as_slice()));
+            let Some(packet) = statement.packet_from_votes(&ballot.opening, keys, slots)? else { return Ok(()) };
+            check_view()?;
+            retain_once(root, &filename, &packet)?;
+        }
+        check_view()?;
+        self.quorum = Some(id);
+        Ok(())
+    }
+}
+
+fn read_record<const N: usize>(path: &Path) -> io::Result<Option<[u8; N]>> {
+    let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != N as u64 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 ballot file length"));
+    }
+    let mut data = [0; N];
+    file.read_exact(&mut data)?;
+    Ok(Some(data))
 }
 
 fn send(w: &mut impl Write, statement: &Statement, from: usize, to: usize, vote: &[u8]) -> io::Result<()> {
@@ -125,6 +193,16 @@ mod tests {
     #[test]
     fn accepts_independent_three_seat_route_and_rejects_mismatched_peer_rows() {
         let h = Hash64::from_u64_word;
+        let opening = ScheduleOpening {
+            blue_stride: 3,
+            daa_stride: 5,
+            rounds: std::array::from_fn(|_| kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound {
+                vss_and_freeze_blue: [1, 2, 3, 4, 5, 6],
+                release_from_daa: 14,
+                deadline_exclusive_daa: 19,
+                freeze_policy: h(22),
+            }),
+        };
         let statement = Statement {
             genesis: h(11),
             policy: h(12),
@@ -136,12 +214,13 @@ mod tests {
             generation: 8,
             key_commitments: [h(19); 4],
             plan: h(20),
-            schedule: h(21),
+            schedule: opening.commitment(),
             deadline_exclusive_daa: 80,
         };
         let keys = [1, 2, 3, 4].map(|i| ml_dsa_87::generate_key_pair([i; 32]));
         let pubkeys = keys.each_ref().map(|k| k.verification_key.as_slice().try_into().unwrap());
         let root = tempfile::tempdir().unwrap();
+        let directory = directory(root.path(), &statement).unwrap();
         for signer in [1, 2, 3] {
             let mut vote = vec![signer as u8];
             vote.extend_from_slice(
@@ -151,8 +230,8 @@ mod tests {
             send(&mut wire, &statement, signer, 0, &vote).unwrap();
             let (from, verified) = receive(&mut wire.as_slice(), &statement, 0, &pubkeys).unwrap();
             assert_eq!(from, signer);
-            retain_once(root.path(), &name(&statement, from), &verified).unwrap();
-            assert_eq!(std::fs::read(root.path().join(name(&statement, from))).unwrap(), vote);
+            retain_once(&directory, &name(&statement, from), &verified).unwrap();
+            assert_eq!(std::fs::read(directory.join(name(&statement, from))).unwrap(), vote);
             assert!(receive(&mut wire[..wire.len() - 1].as_ref(), &statement, 0, &pubkeys).is_err());
             assert!(receive(&mut wire.as_slice(), &statement, 2, &pubkeys).is_err());
             wire[4] = (signer % 3 + 1) as u8;
@@ -161,5 +240,18 @@ mod tests {
             wire[6] ^= 1;
             assert!(receive(&mut wire.as_slice(), &statement, 0, &pubkeys).is_err());
         }
+        let mut vote = vec![0];
+        vote.extend_from_slice(ml_dsa_87::sign(&keys[0].signing_key, &statement.message(), DOMAIN, [0; 32]).unwrap().as_slice());
+        let ballot = Ballot { statement, directory, opening, own_vote: vote };
+        let path = ballot.directory.join(format!("{}.packet", ballot.statement.parent_authority));
+        Exchange::default().collect_quorum(&ballot, &pubkeys, || Ok(())).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        retain_once(&ballot.directory, &name(&ballot.statement, 0), &ballot.own_vote).unwrap();
+        Exchange::default().collect_quorum(&ballot, &pubkeys, || Ok(())).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        let mut damaged = saved;
+        damaged[0] ^= 1;
+        std::fs::write(&path, damaged).unwrap();
+        assert!(Exchange::default().collect_quorum(&ballot, &pubkeys, || Ok(())).is_err());
     }
 }
