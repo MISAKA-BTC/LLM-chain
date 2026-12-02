@@ -127,3 +127,14 @@ PY
 ```
 
 G14 の実再実行で承認取引を作成すると、公開用の --execute-t12-hex64 は result.jobTokenIds に元ジョブの token ID 列を返す。Final または Award の作成端末では、この配列を operation.job_token_ids に渡し、トップレベルの job と tokenizer を省略できる。配列は枠に登録された件数と prompt root の両方に一致する必要がある。要求 JSON の既存上限は64 KiBで、長い配列には従来の job・tokenizer ファイル入力を使用する。Panel 承認の台帳受理と Court の終結は Final 作成時に別途検証される。
+
+### 通常CLIからの委員会・市場照会
+
+`PINNED_BLOCK` に照会時の sink、`MANIFEST` に公開委員会 manifest、`CLASS` に対象 SmolLM2 class ID を指定する。
+
+```bash
+misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining review-mad2-enrollment \
+  --pinned-block "${PINNED_BLOCK:?}" --manifest "${MANIFEST:?}" --class "${CLASS:?}"
+```
+
+`selectedParent` と `daa` は指定ブロックが確約した親状態を示す。`authorityEnrolled` は既登録の有無、`enrolledAuthorityMatchesManifest` は既登録委員会との一致を示す。`genesisMarkets` で各市場の移行状態を、`bindingReview` で対象classの登録者とcontainerを確認する。照会には手数料入力や鍵は不要。

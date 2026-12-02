@@ -44,84 +44,20 @@ pub(super) fn enroll_mad2(
     funding: Option<&std::path::Path>,
     review_class: Option<Hash64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for, palw_tb1::mad2_authority};
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PublicCommittee {
-        network: String,
-        plan_id: Hash64,
-        mad2_enrollment_payload_hex: String,
-    }
-
-    let point = state.last_point().ok_or("missing selected parent")?;
-    let plan = params.palw_mad2_plan_at(point.daa_score).ok_or("MAD2 plan is inactive")?;
-    let authority = state.mad2_admission_authority();
-    let enrolled = authority.is_some();
-    let mut genesis_rows = Vec::new();
-    let mut ready = !enrolled;
-    if params.palw_common_admission_active_at(point.daa_score) {
-        use kaspa_consensus_core::{palw_mode_v2::PalwConsensusMode, palw_state_v2::PalwConsensusObjectV2 as Object};
-        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing genesis manifest".into()); };
-        let migrate = params.palw_current_protocol_active_at(point.daa_score);
-        for object in &bundle.genesis_objects {
-            match object {
-                Object::ClassRegistered { class_id, artifact_root, .. }
-                | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
-                | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => {
-                    let eligibility = state.check_admission_genesis_market(*class_id, *artifact_root, migrate);
-                    ready &= eligibility.is_ok();
-                    genesis_rows.push(serde_json::json!({
-                        "model":class_id, "artifact":artifact_root, "wholeMarket":state.model_market(class_id),
-                        "migrationPending":state.moe3_legacy_market_pending(*class_id),
-                        "migrationCompleted":state.moe3_legacy_market_migrated(*class_id),
-                        "moe3Exists":state.moe3_market(*class_id).is_some(),
-                        "marketEligibleUnderMigrationRules":state.check_admission_genesis_market(*class_id, *artifact_root, true).is_ok(),
-                        "enrollmentMarketError":eligibility.err().map(|e| format!("{e:?}")),
-                    }));
-                }
-                _ => {}
-            }
-        }
-    }
-    let manifest: PublicCommittee = serde_json::from_slice(&read(manifest, 256 << 10)?)?;
-    if manifest.network != "testnet-12" || manifest.plan_id != plan {
-        return Err("public committee manifest differs from selected testnet-12 plan".into());
-    }
-    let encoded = manifest.mad2_enrollment_payload_hex.as_bytes();
-    if !encoded.len().is_multiple_of(2) { return Err("invalid enrollment hex length".into()); }
-    let mut payload = vec![0; encoded.len() / 2];
-    faster_hex::hex_decode(encoded, &mut payload)?;
-    let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-    let (marker, policy, version) = mad2_authority::assigned_payload(&payload, plan, domain.as_bytes())
-        .ok_or("MAD2 assignment differs from the committed plan")?;
+    let review = misaka_cli::mad2_enrollment::review(params, state, manifest, review_class)?;
+    let report = review.report;
     let Some(funding) = funding else {
-        let binding = review_class.map(|id| -> Result<_, &'static str> {
-            let registered = state.class(&id).ok_or("requested binding class is not registered")?;
-            state.tir_class_v1(&id).ok_or("requested binding class has no TIR record")?;
-            let bound = kaspa_consensus_core::palw_tir_container_v1::palw_tir_bound_container_v1(state, id);
-            let signer = kaspa_consensus_core::palw_tir_container_v1::palw_tir_container_registrant_v1(state, &id)?
-                .map(|(key, bond)| {
-                    let payload = kaspa_hashes::blake2b_512_address_payload(&bond.pubkey);
-                    let address = kaspa_addresses::Address::new(params.prefix(), kaspa_addresses::Version::PubKeyHashMlDsa87, &payload.as_bytes());
-                    serde_json::json!({"outpoint":format!("{}:{}", key.0.transaction_id, key.0.index), "address":address.to_string()})
-                });
-            Ok(serde_json::json!({"class":id,"inventory":registered.artifact_root,"container":bound.map(|row| row.container_root),
-                "activeRegistrant":signer}))
-        }).transpose()?;
-        println!("{}", serde_json::json!({"selectedParent":point.block, "daa":point.daa_score, "plan":plan,
-            "policy":policy, "version":version, "rosterMarker":Hash64::from_bytes(marker), "authorityEnrolled":enrolled,
-            "enrolledAuthorityMatchesManifest":authority.as_ref().is_some_and(|a| a.marker == marker && a.policy == policy && a.version == version),
-            "consensusParamsId":params.consensus_params_id().to_string(), "consensusScheduleId":params.consensus_schedule_id().to_string(),
-            "genesisHash":params.genesis.hash, "bindingReview":binding, "marketAndAuthorityPreflightPassed":ready, "migrationActivationDaa":params.palw_current_protocol_cut(),
-            "coinbaseSpendMaturityDaa":params.coinbase_spend_maturity(), "genesisMarkets":genesis_rows, "payloadBytes":payload.len()}));
+        println!("{report}");
         return Ok(());
     };
-    if !ready { return Err(format!("MAD2 enrollment unavailable: authorityEnrolled={enrolled}, genesisMarkets={genesis_rows:?}").into()); }
+    if !review.enrollment_ready {
+        return Err(format!("MAD2 enrollment unavailable: {report}").into());
+    }
     let fees = recovery_fee_input(state, funding)?;
-    let tx = fund(&Config::new(params.clone()), fees, payload)?;
+    let tx = fund(&Config::new(params.clone()), fees, review.payload)?;
     let id = kaspa_consensus_core::tx::Transaction::try_from(tx.clone())?.id();
-    println!("{}", serde_json::json!({"transactionId":id,"selectedParent":point.block, "plan":plan, "policy":policy,
-        "version":version, "rosterMarker":Hash64::from_bytes(marker), "transaction":tx}));
+    println!("{}", serde_json::json!({"transactionId":id,"selectedParent":report["selectedParent"],"plan":report["plan"],
+        "policy":report["policy"],"version":report["version"],"rosterMarker":report["rosterMarker"],"transaction":tx}));
     Ok(())
 }
 
