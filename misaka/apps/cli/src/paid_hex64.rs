@@ -280,6 +280,16 @@ pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result
 /// Online callers also pin the selected child that commits the supplied parent state.
 pub fn prepare_at(params: &Params, state: &PalwChainStateV2, path: &Path, pinned_block: Option<Hash64>)
     -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    prepare_with_tip(params, state, path, pinned_block, None)
+}
+
+pub fn prepare_at_header(params: &Params, state: &PalwChainStateV2, path: &Path, header: &kaspa_rpc_core::RpcHeader)
+    -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    prepare_with_tip(params, state, path, Some(header.hash), Some((header.blue_score, header.daa_score)))
+}
+
+fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinned_block: Option<Hash64>, tip_scores: Option<(u64, u64)>)
+    -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let request: Request = serde_json::from_slice(&read(path, 64 << 10)?)?;
     let point = state.last_point().ok_or("missing selected testnet-12 point")?;
     if !params.palw_t12_initial_recovery_active_at(point.daa_score) {
@@ -310,19 +320,22 @@ pub fn prepare_at(params: &Params, state: &PalwChainStateV2, path: &Path, pinned
         close_daa: close.header.daa_score,
         quote: registration.quote.ok_or("missing paid quote")?,
     };
+    // The selected header commits its parent state. A new Original can only
+    // be included after the header itself, even if that parent still had time.
+    let (tip_blue, intake_daa) = tip_scores.unwrap_or((point.blue_score, point.daa_score));
     if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }) {
-        let earliest_blue = point.blue_score.checked_add(1).ok_or("no possible child blue score")?;
+        let earliest_blue = tip_blue.checked_add(1).ok_or("no possible child blue score")?;
         Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
         let funding = Moe2AwardReference::for_slot(Hash64::default(), attempt, &slot);
         if registration.ticket_qualified_panel {
-            check_winner_funding(funding, state, point.daa_score, &registration, close.header.daa_score)?;
+            check_winner_funding(funding, state, intake_daa, &registration, close.header.daa_score)?;
             winner_material_decoder(&close, descriptor, &registration, state, funding)?;
         } else {
-            funding.check_parent_reservation(state, point.daa_score)?;
+            funding.check_parent_reservation(state, intake_daa)?;
         }
-        if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&point.daa_score)
-            || !state.model_mining_authorized_at_cut(registration.class_id, point.daa_score, params.palw_current_protocol_cut())
-            || !state.effective_admission_receipt_at_cut(registration.class_id, point.daa_score, params.palw_current_protocol_cut())
+        if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&intake_daa)
+            || !state.model_mining_authorized_at_cut(registration.class_id, intake_daa, params.palw_current_protocol_cut())
+            || !state.effective_admission_receipt_at_cut(registration.class_id, intake_daa, params.palw_current_protocol_cut())
                 .is_some_and(|(block, decision)| block == accepted && decision.yes && decision.proposal.descriptor == descriptor)
         {
             return Err("Original intake closed".into());
@@ -545,7 +558,7 @@ pub fn prepare_at(params: &Params, state: &PalwChainStateV2, path: &Path, pinned
                 let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
                     return Err("winner mining requires native state rules".into());
                 };
-                check_winner_intake_authority(state, &bundle.state, params.palw_current_protocol_cut(), point.daa_score,
+                check_winner_intake_authority(state, &bundle.state, params.palw_current_protocol_cut(), intake_daa,
                     (registration.class_id, accepted, descriptor), key)?;
             }
             let bond = state.bond(&key).ok_or("missing producer bond")?;
