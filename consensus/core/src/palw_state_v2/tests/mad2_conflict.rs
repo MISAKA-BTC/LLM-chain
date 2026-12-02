@@ -85,13 +85,14 @@ fn opposing_decisions_hold_only_the_signed_generation_inside_its_deadline() {
 
 #[test]
 fn admission_index_rows_round_trip_through_the_snapshot_resource_scanner() {
-    use super::super::common_admission::{CONFLICT, FIRST_DECISION, LIVE_HEAD, NEXT_YES, PRIOR_YES};
+    use super::super::common_admission::{CONFLICT, FIRST_DECISION, LIVE_HEAD, NEXT_YES, PRIOR_YES, REGISTERED_HEX64_OPENING};
     use crate::palw_native_resource_v1::NativeWireReaderV1;
     let scan = |key: &[u8], bytes: &[u8]| {
         let mut frame = NativeWireReaderV1::new(bytes, bytes.len() as u64);
         super::super::qf1_terminal_court::scan_row(key, &mut frame).is_ok() && frame.remaining() == 0
     };
     for (prefix, bytes) in [
+        (REGISTERED_HEX64_OPENING, borsh::to_vec(&h64(2)).unwrap()),
         (FIRST_DECISION, borsh::to_vec(&h64(3)).unwrap()),
         (PRIOR_YES, borsh::to_vec(&h64(4)).unwrap()),
         (NEXT_YES, borsh::to_vec(&h64(5)).unwrap()),

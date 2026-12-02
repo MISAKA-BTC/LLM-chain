@@ -127,6 +127,12 @@ pub fn open_registered_hex64(
     (bound.bound_daa <= daa && bound.inner_leaf_count == u64::from(decoded.spec.inventory_leaves)).then_some(decoded)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RegistrationOpening {
+    NewRegistration,
+    RegisteredHex64,
+}
+
 pub(crate) fn compatible(
     proposal: &AdmissionProposal,
     transactions: &[crate::tx::Transaction],
@@ -134,7 +140,7 @@ pub(crate) fn compatible(
     state: &crate::palw_state_v2::PalwChainStateV2,
     daa: u64,
     signed: impl FnOnce(&crate::palw_state_v2::PalwChainStateV2, &PalwConsensusObjectV2) -> bool,
-) -> Option<()> {
+) -> Option<RegistrationOpening> {
     use crate::palw_mode_v2::PalwConsensusMode;
     use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
     use crate::palw_state_v2::PalwCertifiedLaneV1;
@@ -150,7 +156,8 @@ pub(crate) fn compatible(
             return None;
         }
         let wire = super::carrier(transactions, HEX64_TAG)?;
-        return open_registered_hex64(proposal, state, wire, params, daa).map(|_| ());
+        if !params.palw_current_protocol_active_at(daa) { return None; }
+        return open_registered_hex64(proposal, state, wire, params, daa).map(|_| RegistrationOpening::RegisteredHex64);
     }
     let bytes = super::carrier(transactions, CANDIDATE_TAG)?;
     // Lifecycle tag 61 is the existing TIR registration. Reject other object
@@ -170,5 +177,5 @@ pub(crate) fn compatible(
     let families = state.chain_certified_families(PalwCertifiedLaneV1::Attempt);
     crate::palw_tir_registration_dispatch_v1::palw_tir_registration_preflight_selected_at_v1(params, bundle, &object, daa, &families)
         .ok()?;
-    proposal.matches_registration(&object, kernel).then_some(())
+    proposal.matches_registration(&object, kernel).then_some(RegistrationOpening::NewRegistration)
 }

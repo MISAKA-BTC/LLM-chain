@@ -15,6 +15,7 @@ fn retirement_key(prefix: &[u8], id: Hash64) -> Vec<u8> {
 
 // Selected-chain indices for decisions made under the current cut. The immutable
 // decision row is retained for historical claims and opposing-quorum evidence.
+pub(super) const REGISTERED_HEX64_OPENING: &[u8] = b"MAD2/registered-hex64-opening/";
 pub(super) const FIRST_DECISION: &[u8] = b"MAD2/first/";
 pub(super) const CONFLICT: &[u8] = b"MAD2/conflict/";
 pub(super) const LIVE_HEAD: &[u8] = b"MAD2/live/";
@@ -274,8 +275,8 @@ impl PalwChainStateV2 {
             if p.generation != self.next_admission_generation(p.model, daa)? {
                 return None;
             }
-            mad2_admission::registration::compatible(&p, txs, params, self, daa, signed)?;
-            return Some((p.commitment(authority), Qf1TerminalUpdate::CommonOpening(Box::new(p))));
+            let opening = mad2_admission::registration::compatible(&p, txs, params, self, daa, signed)?;
+            return Some((p.commitment(authority), Qf1TerminalUpdate::CommonOpening(Box::new(p), opening)));
         }
         let current = params.palw_current_protocol_active_at(daa);
         let vote = mad2_admission::verify(
@@ -405,13 +406,23 @@ pub(super) fn record_decision(
         builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(FIRST_DECISION, vote.anchor), Some(&point.block))?;
     }
     builder.write_kernel_row(TABLE, key(b'j', &vote.anchor.as_bytes()), None)?;
+    let model = vote.proposal.model;
+    let hex64_opening = builder.state.admission_index::<Hash64>(REGISTERED_HEX64_OPENING, model) == Some(vote.anchor);
+    if hex64_opening {
+        builder.write_kernel_row(TABLE, retirement_key(REGISTERED_HEX64_OPENING, model), None)?;
+    }
     if vote.yes && !builder.state.retired_artifact(vote.proposal.artifact_root) && !builder.state.common_model_stopped(vote.proposal.model) {
-        let model = vote.proposal.model;
+        let registered = builder.state.class(&model).is_some_and(|r| r.artifact_root == vote.proposal.artifact_root)
+            && builder.state.tir_class_v1(&model).is_some();
+        if current && hex64_opening && registered && builder.state.moe3_market(model).is_none() {
+            // This class is already registered. Only an empty legacy market can be closed
+            // here; a funded legacy market requires its own authenticated migration.
+            super::moe3_migration::close_unused_whole_market(builder, point, model)?;
+            builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&MarketAmounts::at_registration()))?;
+        }
         // Reapproval on an already initialized market leaves inventory, balances,
         // and the original registration intact. A NO never consumes a live approval.
-        let existing = builder.state.class(&model).is_some_and(|r| r.artifact_root == vote.proposal.artifact_root)
-            && builder.state.tir_class_v1(&model).is_some()
-            && builder.state.moe3_market(model).is_some();
+        let existing = registered && builder.state.moe3_market(model).is_some();
         if current && existing {
             link_live_approval(builder, model, point.block)?;
         }

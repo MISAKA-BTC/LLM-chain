@@ -255,7 +255,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     use super::common_admission::{CONFLICT, FIRST_DECISION, LIVE_HEAD, NEXT_YES, PRIOR_YES};
     if let Some(prefix) = key.len().checked_sub(64).map(|len| &key[..len]) {
         match prefix {
-            FIRST_DECISION | PRIOR_YES | NEXT_YES => return Hash64::scan_native_wire_v1(frame),
+            FIRST_DECISION | PRIOR_YES | NEXT_YES | super::common_admission::REGISTERED_HEX64_OPENING => return Hash64::scan_native_wire_v1(frame),
             CONFLICT => return <(Hash64, Hash64)>::scan_native_wire_v1(frame),
             LIVE_HEAD => return Option::<Hash64>::scan_native_wire_v1(frame),
             _ => {}
@@ -365,7 +365,7 @@ pub enum Qf1TerminalUpdate {
     RetirementReview(Box<review::AuthorizedReview>),
     ModelRetirement(Box<(crate::palw_tb1::mad2_admission::retirement::Ballot, [u8; 64])>),
     ModelSafety(crate::palw_tb1::mad2_admission::control::Control),
-    CommonOpening(Box<AdmissionProposal>),
+    CommonOpening(Box<AdmissionProposal>, crate::palw_tb1::mad2_admission::registration::RegistrationOpening),
     CommonDecision(Box<AdmissionDecision>),
     CommonConflict(Box<AdmissionDecision>),
     AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
@@ -978,7 +978,10 @@ pub(super) fn fold_terminal_court(
             { return Err(mismatch("MOE3 service plan changed")); }
             return builder.write_kernel_row_encoded_v1(TABLE, &super::moe3_award::row(b'f', &plan.period.to_be_bytes()), Some(&(authority, plan)));
         }
-        Qf1TerminalUpdate::CommonOpening(p) if builder.extras.private_common_admission => {
+        Qf1TerminalUpdate::CommonOpening(p, opening) if builder.extras.private_common_admission => {
+            if opening == crate::palw_tb1::mad2_admission::registration::RegistrationOpening::RegisteredHex64 {
+                builder.write_kernel_row_encoded_v1(TABLE, &[super::common_admission::REGISTERED_HEX64_OPENING, p.model.as_byte_slice()].concat(), Some(&point.block))?;
+            }
             return super::common_admission::record_opening(builder, point, &p);
         }
         Qf1TerminalUpdate::CommonConflict(vote) if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) => {
