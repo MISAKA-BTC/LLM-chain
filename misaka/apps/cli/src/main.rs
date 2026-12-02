@@ -3710,8 +3710,8 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareMad2ModelProposal { pinned_block, candidate, request, output_packet }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
-            let (view, _) = paid_submission::selected_carriage(&node, pinned_block).await?;
-            let packet = misaka_cli::paid_hex64::prepare_proposal(&node.params, &view.state, &candidate, &request)
+            let (view, head) = paid_submission::mad2_intake_carriage(&node, pinned_block).await?;
+            let packet = misaka_cli::paid_hex64::prepare_proposal_at(&node.params, &view.state, head.daa_score, &candidate, &request)
                 .map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
             paid_submission::save(&output_packet, pinned_block, node.params.genesis.hash, &packet)?;
             println!("{packet}");
@@ -3720,8 +3720,8 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareMad2ModelQuorum { pinned_block, manifest, request, output_packet }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
-            let (view, _) = paid_submission::selected_carriage(&node, pinned_block).await?;
-            let packet = misaka_cli::mad2_vote::prepare_quorum_packet(&node.params, &view.state, &manifest, &request)
+            let (view, head) = paid_submission::mad2_intake_carriage(&node, pinned_block).await?;
+            let packet = misaka_cli::mad2_vote::prepare_quorum_packet(&node.params, &view.state, head.daa_score, &manifest, &request)
                 .map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
             paid_submission::save(&output_packet, pinned_block, node.params.genesis.hash, &packet)?;
             println!("{packet}");
@@ -3757,7 +3757,7 @@ async fn run_cli() -> std::process::ExitCode {
                 || node.client.get_block_dag_info().await.map_err(|e| fail(e.to_string()))?.sink != pinned_block {
                 return Err(fail("model proposal is no longer open at the pinned sink".into()));
             }
-            let signature = misaka_cli::mad2_vote::sign(&node.params, &view.state, &manifest, candidate,
+            let signature = misaka_cli::mad2_vote::sign(&node.params, &view.state, head.daa_score, &manifest, candidate,
                 anchor, commitment, decision == "yes", slot, directory).map_err(|e| fail(e.to_string()))?;
             println!("{signature}");
             Ok(())

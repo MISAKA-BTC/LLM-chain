@@ -67,18 +67,18 @@ pub fn prepare(
     request: &Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let request: Request = serde_json::from_slice(&read(request, 128 << 10)?)?;
-    prepare_request(params, state, manifest, request)
+    prepare_request(params, state, state.last_point().ok_or("missing selected parent")?.daa_score, manifest, request)
 }
 
 /// Package existing member signatures without opening any member signing key.
 pub fn prepare_quorum_packet(
-    params: &Params, state: &PalwChainStateV2, manifest: &Path, request: &Path,
+    params: &Params, state: &PalwChainStateV2, intake_daa: u64, manifest: &Path, request: &Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let request: Request = serde_json::from_slice(&read(request, 128 << 10)?)?;
     if !matches!(&request.operation, Operation::Assemble { .. }) {
         return Err("quorum publication requires previously signed votes".into());
     }
-    let mut report = prepare_request(params, state, manifest, request)?;
+    let mut report = prepare_request(params, state, intake_daa, manifest, request)?;
     let tx = report.as_object_mut().and_then(|fields| fields.remove("transaction")).ok_or("missing funded quorum")?;
     report["transactions"] = serde_json::json!([tx]);
     report["point"] = report["selectedParent"].clone();
@@ -86,22 +86,22 @@ pub fn prepare_quorum_packet(
 }
 
 pub fn sign(
-    params: &Params, state: &PalwChainStateV2, manifest: &Path, candidate: PathBuf,
+    params: &Params, state: &PalwChainStateV2, intake_daa: u64, manifest: &Path, candidate: PathBuf,
     anchor: Hash64, expected_commitment: Hash64, yes: bool, slot: u32, directory: PathBuf,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_request(params, state, manifest, Request {
+    prepare_request(params, state, intake_daa, manifest, Request {
         anchor, expected_commitment, candidate, yes, operation: Operation::Sign { slot, directory },
     })
 }
 
 fn prepare_request(
-    params: &Params, state: &PalwChainStateV2, manifest: &Path, request: Request,
+    params: &Params, state: &PalwChainStateV2, intake_daa: u64, manifest: &Path, request: Request,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let manifest: Manifest = serde_json::from_slice(&read(manifest, 256 << 10)?)?;
     let candidate: Candidate = serde_json::from_slice(&read(&request.candidate, 1 << 20)?)?;
     let point = state.last_point().ok_or("missing selected parent")?;
     let authority = state.mad2_admission_authority().ok_or("no enrolled model authority")?;
-    let proposal = state.common_admission_pending(request.anchor, point.daa_score).ok_or("no pending proposal at anchor")?;
+    let proposal = state.common_admission_pending(request.anchor, intake_daa).ok_or("no pending proposal at anchor")?;
     if manifest.network != "testnet-12"
         || candidate.network != manifest.network
         || request.expected_commitment != Hash64::from_bytes(proposal.commitment(authority))
@@ -110,13 +110,13 @@ fn prepare_request(
     {
         return Err("pending vote differs from the chosen network, candidate or proposal commitment".into());
     }
-    if !registration::registered_hex64_active(params, point.daa_score)
+    if !registration::registered_hex64_active(params, intake_daa)
         || !state.registered_hex64_opening_matches(proposal.model, request.anchor)
     {
         return Err("selected anchor has no active registered HEX64 opening".into());
     }
     let disclosure = decode(&candidate.program_disclosure_hex)?;
-    registration::open_registered_hex64(&proposal, state, &disclosure, params, point.daa_score)
+    registration::open_registered_hex64(&proposal, state, &disclosure, params, intake_daa)
         .ok_or("selected proposal does not bind the supplied HEX64 definition")?;
     if request.yes {
         // A vote can close a proposal while a stop prevents the native fold from installing the approval.
@@ -177,7 +177,7 @@ fn prepare_request(
                 manifest.network.as_bytes(), Some(params.genesis.hash),
             );
             let (marker, update) = state.common_admission_update(
-                &[native], network.as_bytes(), point.daa_score, params, |_, _| false,
+                &[native], network.as_bytes(), intake_daa, params, |_, _| false,
             ).ok_or("funded MAD2 quorum rejected at the selected parent")?;
             let kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::CommonDecision(decision) = update else {
                 return Err("funded MAD2 quorum did not produce a pending model decision".into());
@@ -185,7 +185,7 @@ fn prepare_request(
             if decision.anchor != request.anchor || decision.proposal != proposal || decision.yes != request.yes {
                 return Err("funded MAD2 decision differs from the reviewed ballot".into());
             }
-            Ok(serde_json::json!({"transactionId":id,"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"decisionMarker":Hash64::from_bytes(marker),"deadlineExclusive":proposal.deadline_exclusive,"transaction":tx}))
+            Ok(serde_json::json!({"transactionId":id,"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"reviewDaa":intake_daa,"decisionMarker":Hash64::from_bytes(marker),"deadlineExclusive":proposal.deadline_exclusive,"transaction":tx}))
         }
     }
 }

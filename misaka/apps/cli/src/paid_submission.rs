@@ -71,6 +71,17 @@ pub(crate) async fn selected_carriage(
     Ok((view, block.header))
 }
 
+/// Use the current sink when preparing a funded MAD2 proposal or quorum.
+pub(crate) async fn mad2_intake_carriage(
+    node: &wallet::NodeView, pinned: Hash64,
+) -> Result<(kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1, kaspa_rpc_core::RpcHeader), CliError> {
+    let carriage = selected_carriage(node, pinned).await?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("MAD2 packet preparation requires the current selected sink"));
+    }
+    Ok(carriage)
+}
+
 pub async fn fund_tb1_recovery(
     ctx: &Ctx, pinned: Hash64, port: u16, approved: Hash64, certificate: &Path, funding: &Path, output: &Path,
 ) -> CliResult {

@@ -710,6 +710,13 @@ pub fn propose(
 pub fn prepare_proposal(
     params: &Params, state: &PalwChainStateV2, candidate_path: &Path, request_path: &Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let daa = state.last_point().ok_or("missing selected parent")?.daa_score;
+    prepare_proposal_at(params, state, daa, candidate_path, request_path)
+}
+
+pub fn prepare_proposal_at(
+    params: &Params, state: &PalwChainStateV2, intake_daa: u64, candidate_path: &Path, request_path: &Path,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         palw_qf1::ReadoutMetadata,
         palw_tb1::mad2_admission::{AdmissionProposal, registration},
@@ -740,10 +747,10 @@ pub fn prepare_proposal(
     let request: ProposalRequest = serde_json::from_slice(&read(request_path, 64 << 10)?)?;
     check_fee_inputs(state, &request.fees)?;
     let [opening_fee, disclosure_fee] = request.fees;
-    if candidate.network != "testnet-12" || request.deadline_exclusive <= point.daa_score {
+    if candidate.network != "testnet-12" || request.deadline_exclusive <= intake_daa {
         return Err("expected testnet-12 candidate and a future deadline".into());
     }
-    if !registration::registered_hex64_active(params, point.daa_score) {
+    if !registration::registered_hex64_active(params, intake_daa) {
         return Err("registered HEX64 requires both the initial recovery and current protocol activation boundaries".into());
     }
     let authority = state.mad2_admission_authority().ok_or("MAD2 authority is not enrolled")?;
@@ -758,14 +765,14 @@ pub fn prepare_proposal(
         registration_ref: registration::hex64_registration_ref(candidate.class_id, candidate.inventory_root, bound.container_root, &wire),
         readout: ReadoutMetadata { manifest: bound.container_root, final_norm: u16::MAX, scales: [Hash64::default(); kaspa_consensus_core::palw_qf1::ROLES] },
         descriptor: candidate.descriptor,
-        kernel_contract: registration::active_kernel(params, point.daa_score).ok_or("inactive TIR kernel")?,
+        kernel_contract: registration::active_kernel(params, intake_daa).ok_or("inactive TIR kernel")?,
         measurement_ref: request.measurement_ref,
         policy: authority.policy,
         policy_version: authority.version,
-        generation: state.next_admission_generation(candidate.class_id, point.daa_score).ok_or("model cannot open a new generation")?,
+        generation: state.next_admission_generation(candidate.class_id, intake_daa).ok_or("model cannot open a new generation")?,
         deadline_exclusive: request.deadline_exclusive,
     };
-    if state.effective_admission_at_cut(proposal.model, point.daa_score, params.palw_current_protocol_cut()).is_some_and(|decision| {
+    if state.effective_admission_at_cut(proposal.model, intake_daa, params.palw_current_protocol_cut()).is_some_and(|decision| {
         decision.yes && decision.proposal.descriptor == proposal.descriptor
             && decision.proposal.registration_ref == proposal.registration_ref && decision.proposal.kernel_contract == proposal.kernel_contract
     }) {
@@ -778,10 +785,10 @@ pub fn prepare_proposal(
     let native = transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>()?;
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     // Registered HEX64 is checked against the historical class. This command never proposes a new class registration.
-    let (marker, _) = state.common_admission_update(&native, network.as_bytes(), point.daa_score, params, |_, _| false)
+    let (marker, _) = state.common_admission_update(&native, network.as_bytes(), intake_daa, params, |_, _| false)
         .ok_or("proposal or disclosure rejected at the selected parent")?;
     if marker != proposal.commitment(authority) { return Err("unexpected proposal commitment".into()); }
-    Ok(serde_json::json!({"point":point.block,"selectedParent":point.block,"proposalId":proposal.proposal_id,"descriptor":proposal.descriptor,
+    Ok(serde_json::json!({"point":point.block,"selectedParent":point.block,"reviewDaa":intake_daa,"proposalId":proposal.proposal_id,"descriptor":proposal.descriptor,
         "transactionIds":[native[0].id(),native[1].id()],"generation":proposal.generation,"deadlineExclusive":proposal.deadline_exclusive,"commitment":Hash64::from_bytes(marker),
         "transactions":transactions}))
 }
