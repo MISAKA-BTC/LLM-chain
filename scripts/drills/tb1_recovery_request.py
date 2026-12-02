@@ -29,6 +29,19 @@ def statement(genesis, ruleset, anchor, successor, rounds, valid_from, deadline)
                      digest(rounds, 64), struct.pack('<QQ', valid_from, deadline)))
 
 
+def read_lease_terms(terms):
+    if len(terms) != 2500:
+        raise ValueError('expected canonical 2500-byte public lease terms')
+    return (terms[:76], terms[140:2092],
+            [terms[i:i + 64] for i in range(2092, 2284, 64)],
+            [terms[i:i + 64] for i in range(2284, 2476, 64)],
+            struct.unpack_from('<3Q', terms, 2476))
+
+
+def lease_digest(terms):
+    return hashlib.sha3_512(b'MISAKA/TB1/testnet12/holder-lease/v1' + terms).digest()
+
+
 def public_plan(path, valid_from, deadline):
     """Encode public terms in native Borsh order; never read holder signing keys."""
     config = json.loads(path.read_bytes())
@@ -53,15 +66,11 @@ def public_plan(path, valid_from, deadline):
         last_deadline = max(last_deadline, end)
     opening = bytearray()
     lots, reservations = set(), set()
+    canonical_terms = {}
     begin, stop = valid_from, min(deadline, earliest_release)
     for name in config['leaseTerms']:
         terms = (path.parent / name).read_bytes()
-        if len(terms) != 2500:
-            raise ValueError('expected canonical 2500-byte public lease terms')
-        amount, start, end = struct.unpack_from('<3Q', terms, 2476)
-        lot = terms[:76]
-        channels = [terms[i:i + 64] for i in range(2092, 2284, 64)]
-        seats = [terms[i:i + 64] for i in range(2284, 2476, 64)]
+        lot, key, channels, seats, (amount, start, end) = read_lease_terms(terms)
         if (lot in lots or not any(lot[68:]) or not amount or start >= end or end < last_deadline
                 or not all(map(any, channels + seats)) or len(set(channels)) != 3
                 or len(set(seats)) != 3 or reservations.intersection(seats)):
@@ -69,12 +78,14 @@ def public_plan(path, valid_from, deadline):
         lots.add(lot)
         reservations.update(seats)
         begin, stop = max(begin, start), min(stop, end)
-        opening.extend(hashlib.sha3_512(b'MISAKA/TB1/testnet12/holder-lease/v1' + terms).digest())
-        opening.extend(terms[140:2092])
+        lease = lease_digest(terms)
+        canonical_terms[lease] = terms
+        opening.extend(lease)
+        opening.extend(key)
     if begin >= stop:
         raise ValueError('no common inclusion DAA for certificate, leases and future releases')
     roster = hashlib.sha3_512(b'MISAKA/TB1/testnet12/successor-roster/v1' + opening).digest()
-    return digest(config['suite'], 64) + roster + rows, bytes(opening)
+    return digest(config['suite'], 64) + roster + rows, bytes(opening), canonical_terms
 
 
 def observe_timing(rpc, anchor=None):
@@ -99,7 +110,7 @@ def observe_timing(rpc, anchor=None):
     return rows
 
 
-def review_registered_leases(rpc, leases, schedules, valid_from, deadline):
+def review_registered_leases(rpc, leases, keys, schedules, valid_from, deadline, canonical_terms):
     dag = rpc.call('getBlockDagInfo')
     if dag['network'] != 'testnet-12':
         raise ValueError('expected the public testnet-12 RPC')
@@ -128,7 +139,15 @@ def review_registered_leases(rpc, leases, schedules, valid_from, deadline):
         if (report['point'] != tip or int(response['nowDaa']) != tip_daa or row['id'] != lease_id or row['collateralBacked'] is not True
                 or int(row['untilExclusiveDaa']) < required_end):
             raise ValueError(f'lease backing or coverage unavailable for slot {slot} at {tip}')
-        ids = {digest(value, 64) for value in row['controlReservationIds']}
+        terms = digest(row['leaseTermsHex'], 2500) if 'leaseTermsHex' in row else canonical_terms.get(lease)
+        if terms is None:
+            raise ValueError(f'lease terms unavailable at slot {slot}; supply --public-plan with the public lease files')
+        _, holder_key, _, ordered, quantities = read_lease_terms(terms)
+        reported = [digest(value, 64) for value in row['controlReservationIds']]
+        if (lease_digest(terms) != lease or holder_key != keys[slot] or ordered != reported
+                or quantities != tuple(int(row[field]) for field in ('amountSompi', 'fromDaa', 'untilExclusiveDaa'))):
+            raise ValueError(f'lease preimage, holder key, ordered reservations or quantities differ at slot {slot}')
+        ids = set(ordered)
         if len(ids) != 3 or ids & reservations:
             raise ValueError(f'conflicting control reservation IDs at slot {slot}')
         reservations.update(ids)
@@ -270,9 +289,10 @@ def main():
         parser.error('recovery interval opens before original EXEC preparation expires')
     if bool(args.plan) != bool(args.roster):
         parser.error('--plan requires --roster; --public-plan derives its own roster')
+    canonical_terms = {}
     if args.public_plan:
         try:
-            successor_plan, opening = public_plan(args.public_plan, args.valid_from, args.deadline)
+            successor_plan, opening, canonical_terms = public_plan(args.public_plan, args.valid_from, args.deadline)
         except (ValueError, TypeError, OSError) as error:
             parser.error(str(error))
     else:
@@ -338,7 +358,7 @@ def main():
         from misaka_wrpc_json import WsRpc
         rpc = WsRpc(port=args.lease_rpc_port, timeout=10)
         try:
-            registered = review_registered_leases(rpc, leases, review, args.valid_from, args.deadline)
+            registered = review_registered_leases(rpc, leases, keys, review, args.valid_from, args.deadline, canonical_terms)
         finally:
             rpc.close()
     if args.carrier_out:

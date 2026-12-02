@@ -4131,7 +4131,8 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let row = lease.map(|(lease, backed)| serde_json::json!({
                 "id": id, "owner": lease.owner, "collateralBacked": backed, "lotIndex": lease.lot_index,
                 "amountSompi": lease.amount_sompi, "fromDaa": lease.from_daa, "untilExclusiveDaa": lease.until_exclusive_daa,
-                "controlReservationIds": lease.control_reservations
+                "controlReservationIds": lease.control_reservations,
+                "leaseTermsHex": faster_hex::hex_string(&borsh::to_vec(&lease).expect("fixed-size holder lease serializes"))
             }));
             return Ok(GetPalwFenceScheduleResponse { available: true, found, now_daa: daa,
                 view_json: serde_json::json!({"point":tip, "lease":row}).to_string() });
