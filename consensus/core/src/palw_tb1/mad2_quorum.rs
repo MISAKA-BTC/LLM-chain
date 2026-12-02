@@ -107,6 +107,30 @@ impl<'a> Witness<'a> {
 }
 
 impl Witness<'_> {
+    pub(super) fn authenticated_member_ballot(&self, network: [u8; 64], authority: AdmissionAuthorityReceipt,
+        message: [u8; 64], domain: &[u8]) -> Option<u32> {
+        let keys = self.keys.chunks_exact(PANEL_REPLY_KEY_BYTES);
+        if roster_marker(network, self.epoch, self.f, keys) != authority.marker { return None; }
+        let row = self.quorum.get(65..)?;
+        if row.len() != ROW { return None; }
+        let (index, signature) = row.split_first_chunk()?;
+        let slot = u32::from_be_bytes(*index);
+        let offset = (slot as usize).checked_mul(PANEL_REPLY_KEY_BYTES)?;
+        verify_signature(self.keys.get(offset..)?.first_chunk()?, &message, domain, signature)?;
+        Some(slot)
+    }
+
+    pub(crate) fn signer_rows(&self) -> impl Iterator<Item = (u32, &[u8])> + '_ {
+        self.quorum.get(65..).unwrap_or_default().chunks_exact(ROW).map(|row| {
+            let (slot, signature) = row.split_first_chunk().expect("fixed signer row");
+            (u32::from_be_bytes(*slot), signature)
+        })
+    }
+
+    pub(crate) fn slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.signer_rows().map(|(slot, _)| slot)
+    }
+
     /// Signatures in a retained, verified quorum remain ordered by slot.
     pub(crate) fn signature_for_slot(&self, slot: u32) -> Option<&[u8]> {
         self.quorum.get(65..)?.chunks_exact(ROW).find_map(|row| {

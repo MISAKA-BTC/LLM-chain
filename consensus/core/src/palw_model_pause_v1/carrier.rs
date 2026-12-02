@@ -39,7 +39,7 @@ impl Control {
     pub fn bft_resume_terms(&self, state: &PalwChainStateV2, params: &crate::config::params::Params)
         -> Option<(crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt, Hash64)> {
         let point = state.last_point()?;
-        let profile = params.mainnet_model_profile_at(point.daa_score)?;
+        let profile = state.model_governance_profile_at(params, point.daa_score)?;
         let authority = state.mad2_admission_authority()?;
         let expected_network = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
         let previous = state.model_burn_receipt(self.intent.class)?;

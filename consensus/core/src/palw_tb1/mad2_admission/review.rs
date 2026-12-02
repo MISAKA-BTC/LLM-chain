@@ -130,6 +130,11 @@ impl AuthorizedReview {
     }
 }
 
+pub(crate) fn carrier_terms(txs: &[Transaction]) -> Option<Terms> {
+    let mut bytes = super::carrier(txs, TAG)?;
+    Terms::deserialize(&mut bytes).ok()
+}
+
 pub fn verify(
     txs: &[Transaction],
     network: [u8; 64],

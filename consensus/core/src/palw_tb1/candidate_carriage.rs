@@ -57,7 +57,7 @@ pub fn transition_tag_for_profile(transactions: &[Transaction], mad2_assigned: b
         .filter_map(|tx| tx.payload.first_chunk::<8>())
         .filter(|tag| {
             TRANSITION_TAGS.contains(tag)
-                || (scoped_safety && common && *tag == super::mad2_admission::control::SCOPED_TAG)
+                || (scoped_safety && common && [super::mad2_admission::control::SCOPED_TAG, super::mad2_rotation::TAG, super::mad2_admission::SETTLED_TAG, super::mad2_admission::MEMBER_TAG, super::mad2_admission::COMMIT_TAG, super::mad2_admission::EVIDENCE_TAG].contains(tag))
                 || (common && public_material && *tag == super::qf1_work_carrier::FINAL_TAG)
                 || (common && *tag == crate::palw_state_v2::moe3_award::TAG)
                 || (public_material && *tag == panel_material::PUBLIC_END_REQUEST_TAG)

@@ -397,7 +397,7 @@ pub fn dns_bft_counted_set_v1(
             .get(&b.bond_outpoint)
             .copied()
             .unwrap_or_else(|| b.activation_daa_score.max(window_lower_edge_daa));
-        anchor_daa_score.saturating_sub(last) >= rules.t_leak_daa
+        crate::palw_tb1::mad2_authority::silence_daa(anchor_daa_score, last) >= rules.t_leak_daa
     };
     let leaked: Vec<TransactionOutpoint> = active.iter().filter(|b| leaked_at(b)).map(|b| b.bond_outpoint).collect();
     let retained_validators = active.iter().filter(|b| !leaked_at(b)).map(|b| b.validator_pubkey_hash).collect::<BTreeSet<_>>().len();

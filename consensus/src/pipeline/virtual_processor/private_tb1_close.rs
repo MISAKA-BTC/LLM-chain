@@ -143,6 +143,26 @@ impl VirtualStateProcessor {
             Err(_) => return Ok(()),
         };
         let tag = *tag;
+        if &tag == kaspa_consensus_core::palw_tb1::mad2_rotation::TAG {
+            use crate::model::stores::virtual_state::VirtualStateStoreReader;
+            use kaspa_consensus_core::utxo::utxo_view::UtxoView;
+            let parent = template.selected_parent_hash;
+            let state = self.tb1_template_parent_state(parent)?;
+            let stores = self.virtual_stores.read();
+            let view = stores.state.get().map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
+            let parents = template.block.header.direct_parents();
+            if view.ghostdag_data.selected_parent != parent || view.parents.len() != parents.len()
+                || !parents.iter().all(|hash| view.parents.contains(hash)) {
+                return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
+            }
+            if let Some(profile) = self.native_redemption_params_v33.mainnet_model_profile_at(daa)
+                && let Some(rotation) = kaspa_consensus_core::palw_tb1::mad2_rotation::verify(&state, profile,
+                    self.palw_network_domain_v2().as_bytes(), &template.block.transactions, template.block.header.hash, daa,
+                    |point| stores.utxo_set.get(point).map(|entry| entry.amount)) {
+                template.miner_data.extra_data.extend_from_slice(&rotation.marker());
+            }
+            return Ok(());
+        }
         if &tag == mad2_authority::TAG {
             if let Some(plan_id) = self.palw_mad2_plan_at(daa)
                 && let Some((marker, policy, version)) = mad2_authority::assigned_enrollment(
@@ -182,6 +202,10 @@ impl VirtualStateProcessor {
                 | kaspa_consensus_core::palw_tb1::mad2_admission::service::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::retirement::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::review::TAG
+                | kaspa_consensus_core::palw_tb1::mad2_admission::SETTLED_TAG
+                | kaspa_consensus_core::palw_tb1::mad2_admission::MEMBER_TAG
+                | kaspa_consensus_core::palw_tb1::mad2_admission::COMMIT_TAG
+                | kaspa_consensus_core::palw_tb1::mad2_admission::EVIDENCE_TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::control::SCOPED_TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::control::TAG
                 | kaspa_consensus_core::palw_tb1::mad2_admission::PROPOSAL_TAG
@@ -250,7 +274,7 @@ impl VirtualStateProcessor {
             }
             return Ok(());
         }
-        if self.palw_common_admission_active_at(template.block.header.daa_score) && matches!(tag, mad2_admission::service::TAG | mad2_admission::review::TAG | mad2_admission::control::TAG | mad2_admission::control::SCOPED_TAG | mad2_admission::PROPOSAL_TAG | mad2_admission::QUORUM_TAG | mad2_quorum::TAG | mad2_proposal::TAG) {
+        if self.palw_common_admission_active_at(template.block.header.daa_score) && matches!(tag, mad2_admission::SETTLED_TAG | mad2_admission::MEMBER_TAG | mad2_admission::COMMIT_TAG | mad2_admission::EVIDENCE_TAG | mad2_admission::service::TAG | mad2_admission::review::TAG | mad2_admission::control::TAG | mad2_admission::control::SCOPED_TAG | mad2_admission::PROPOSAL_TAG | mad2_admission::QUORUM_TAG | mad2_quorum::TAG | mad2_proposal::TAG) {
             let state = parent_state()?;
             if let Some((marker, update)) = state.common_admission_update(
                 &template.block.transactions, self.palw_network_domain_v2().as_bytes(), template.block.header.daa_score,

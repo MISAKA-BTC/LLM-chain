@@ -14,6 +14,7 @@ pub mod freeze;
 pub mod mad2_admission;
 pub mod mad2_authority;
 pub mod mad2_profile;
+pub mod mad2_rotation;
 pub mod mad2_proposal;
 pub mod mad2_quorum;
 pub mod moe2_exec_close;

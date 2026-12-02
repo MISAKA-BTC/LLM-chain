@@ -1494,8 +1494,7 @@ impl VirtualStateProcessor {
             // Project on a body-local prefix. A refused Round discards all of its controls.
             let mut burn_trial: Vec<(TransactionId, FundedControl)> = Vec::new();
             let governance = self.native_redemption_params_v33.mainnet_model_profile_at(pov_daa_score);
-            if let Some(policy) = governance.and_then(|profile| profile.burn_policy()).or(self.private_model_burn_policy)
-            {
+            if governance.is_some() || self.private_model_burn_policy.is_some() {
                 for (offset, (tx, index)) in validated_transactions.iter().enumerate() {
                     if ctx.private_model_burns.len() + burn_trial.len() >= model_burn::MAX_FUNDED_CONTROLS {
                         break;
@@ -1505,8 +1504,14 @@ impl VirtualStateProcessor {
                     let state = case_source_state.ok_or_else(unavailable)?;
                     // Public burn policy takes effect at its genesis-committed fence,
                     // including before the first funded committee has enrolled.
-                    let Some(policy_id) = governance.map(|profile| profile.policy_id)
-                        .or_else(|| state.mad2_admission_authority().map(|authority| authority.policy)) else { continue };
+                    let (policy_id, policy) = if governance.is_some() {
+                        let selected = state.model_governance_profile_at(&self.native_redemption_params_v33, pov_daa_score)
+                            .ok_or_else(unavailable)?;
+                        (selected.policy_id, selected.burn_policy().ok_or_else(unavailable)?)
+                    } else {
+                        let Some(authority) = state.mad2_admission_authority() else { continue };
+                        (authority.policy, self.private_model_burn_policy.ok_or_else(unavailable)?)
+                    };
                     let bundle = self.palw_v2_bundle.as_ref().ok_or_else(unavailable)?;
                     let previous = burn_trial.iter().rev().map(|(_, control)| control)
                         .chain(ctx.private_model_burns.iter().rev()).find(|control| control.receipt.class() == class)
@@ -2707,6 +2712,12 @@ impl VirtualStateProcessor {
         else {
             return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point).map(|entry| entry.amount));
         };
+        if let Some(profile) = self.native_redemption_params_v33.mainnet_model_profile_at(header.daa_score)
+            && let Some(rotation) = kaspa_consensus_core::palw_tb1::mad2_rotation::verify(
+                state, profile, self.palw_network_domain_v2().as_bytes(), &candidate.transactions,
+                header.hash, header.daa_score, |point| funding_view.get(point).map(|entry| entry.amount)) {
+            return Ok((rotation.marker() == marker).then(|| Qf1TerminalUpdate::ModelRotation(rotation)));
+        }
         if let Some(plan_id) = self.palw_mad2_plan_at(header.daa_score)
             && state.mad2_admission_authority().is_none()
             && let Some(receipt) = kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt::from_candidate(

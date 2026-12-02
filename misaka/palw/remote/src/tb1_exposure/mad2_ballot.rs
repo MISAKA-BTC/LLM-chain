@@ -85,12 +85,12 @@ impl<'a> OpenProposal<'a> {
     pub fn read_common(native: &dyn ConsensusApi, roster: &'a AdmissionRoster<'a>, enrollment: &AdmissionEnrollment, proposal: &AdmissionProposal, anchor: Hash64) -> io::Result<Self> {
         let epoch = stable_import_epoch(native)?;
         let tip = native.get_sink();
-        let authority = native.palw_mad2_admission_authority(tip).map_err(io::Error::other)?
-            .ok_or_else(|| invalid("missing common admission authority"))?;
-        if authority.block != enrollment.accepting_block || authority.marker != enrollment.authorized_marker
-            || authority.marker != roster.commitment(enrollment.max_roster)? || authority.policy != proposal.policy || authority.version != proposal.policy_version {
-            return Err(invalid("common proposal outside its assigned authority"));
-        }
+        let authority = kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt {
+            block: enrollment.accepting_block, marker: enrollment.authorized_marker, policy: proposal.policy, version: proposal.policy_version,
+        };
+        if authority.marker != roster.commitment(enrollment.max_roster)? { return Err(invalid("wrong opening roster")); }
+        // The pending marker authenticates this exact receipt at the opening,
+        // even when signing continues after a committee handover.
         let marker = proposal.commitment(authority);
         if native.palw_mad2_pending_marker(tip, roster.network(), anchor)? != Some(marker) {
             return Err(invalid("no matching pending common proposal"));

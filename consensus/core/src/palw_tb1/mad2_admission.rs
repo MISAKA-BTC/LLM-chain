@@ -12,6 +12,35 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use sha3::{Digest, Sha3_512};
 use std::io;
 
+pub const SETTLED_TAG: &[u8; 8] = b"MAD2ES01";
+pub fn member_judgement_id(enrollment: Hash64, slot: u32, anchor: Hash64, evidence: Hash64) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/MAD2/seat-judgement/v1")
+        .chain_update(enrollment.as_byte_slice()).chain_update(slot.to_be_bytes())
+        .chain_update(anchor.as_byte_slice()).chain_update(evidence.as_byte_slice()).finalize().into())
+}
+
+pub fn settlement_payload(anchor: Hash64, slot: u32) -> Vec<u8> {
+    [SETTLED_TAG.as_slice(), anchor.as_byte_slice(), &slot.to_be_bytes()].concat()
+}
+
+pub const MEMBER_TAG: &[u8; 8] = b"MAD2MV01";
+pub const COMMIT_TAG: &[u8; 8] = b"MAD2EC01";
+pub const EVIDENCE_TAG: &[u8; 8] = b"MAD2EV01";
+
+pub fn evidence_digest(anchor: Hash64, proof: &[u8]) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/MAD2/timely-signatures/v1")
+        .chain_update(anchor.as_byte_slice()).chain_update(proof).finalize().into())
+}
+
+pub fn evidence_commitment_payload(anchor: Hash64, witness: &[u8]) -> Vec<u8> {
+    [COMMIT_TAG.as_slice(), anchor.as_byte_slice(), evidence_digest(anchor, witness).as_byte_slice()].concat()
+}
+
+pub fn opposing_evidence_payload(yes: &[u8], no: &[u8]) -> std::io::Result<Vec<u8>> {
+    let size = u32::try_from(yes.len()).map_err(std::io::Error::other)?;
+    Ok([EVIDENCE_TAG.as_slice(), &size.to_be_bytes(), yes, no].concat())
+}
+
 pub const PROPOSAL_TAG: &[u8; 8] = b"MAD2PR02";
 pub const QUORUM_TAG: &[u8; 8] = b"MAD2QC03";
 pub const SIGN_DOMAIN: &[u8] = b"MISAKA/private/MAD2/MODEL_ADMISSION/ballot/v2";
@@ -142,3 +171,18 @@ pub(crate) fn verify_scoped(
 
 #[cfg(test)]
 mod tests;
+
+/// Verify an archived member vote or quorum against an authenticated historical
+/// opening. This result cannot be submitted through the new approval interface.
+pub(crate) fn evidence_signers(bytes: &[u8], network: [u8; 64], authority: AdmissionAuthorityReceipt,
+    proposal: &AdmissionProposal, anchor: Hash64, yes: bool) -> Option<(Vec<u32>, Option<[u8; 64]>)> {
+    let witness = Witness::decode(bytes)?;
+    if witness.quorum.get(..64)? != anchor.as_byte_slice() || *witness.quorum.get(64)? != u8::from(yes)
+        || proposal.policy != authority.policy || proposal.policy_version != authority.version { return None; }
+    let message = ballot(proposal.commitment(authority), anchor, yes);
+    if let Some(slot) = witness.authenticated_member_ballot(network, authority, message, SIGN_DOMAIN) {
+        return Some((vec![slot], None));
+    }
+    let marker = witness.frozen_ballot(network, authority)?.accept_frozen_ballot(message, SIGN_DOMAIN, QUORUM_DOMAIN)?;
+    Some((witness.slots().collect(), Some(marker)))
+}

@@ -15,6 +15,7 @@ pub struct ModelGovernanceProfile {
     pub pause_sompi: u64,
     pub resume_sompi: u64,
     pub service_until_exclusive: u64,
+    pub evidence_window_daa: u64,
     pub service_bond_sompi: u64,
     pub max_retirement_review_daa: u64,
     /// Permit the registered HEX64 disclosure codec for model proposals.
@@ -27,7 +28,7 @@ pub struct ModelGovernanceProfile {
 
 impl ModelGovernanceProfile {
     pub(crate) const TAG: &[u8; 8] = b"MAD2MP01";
-    const SIZE: usize = 7 * 8 + 4 * 64 + 4;
+    const SIZE: usize = 8 * 8 + 4 * 64 + 4;
 
     pub fn from_genesis_payload(payload: &[u8]) -> Option<Self> {
         let bytes = payload.strip_suffix(Self::TAG)?;
@@ -77,6 +78,7 @@ impl Params {
         if p.activation_daa == u64::MAX || p.max_retirement_review_daa == 0
             || self.palw_full_protocol_v1_fence()?.daa_score() != p.full_protocol_daa
             || p.policy_id == Hash64::default() || p.admission_plan == Hash64::default() || p.activation_daa >= p.service_until_exclusive
+            || p.evidence_window_daa == 0 || p.service_until_exclusive.checked_add(p.evidence_window_daa).is_none()
             || p.service_bond_sompi == 0 || p.service_bond_sompi > crate::constants::MAX_SOMPI
             || p.safety_assignment == Hash64::default()
             || p.resume_assignment == Hash64::default() || p.resume_assignment == p.safety_assignment

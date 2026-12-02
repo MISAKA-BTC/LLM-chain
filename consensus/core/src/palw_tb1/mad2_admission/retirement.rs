@@ -137,7 +137,7 @@ pub fn verify_selected_certificate(
     if !params.palw_common_admission_active_at(daa) {
         return None;
     }
-    if params.mainnet_model_profile_at(daa).is_some_and(|p| !p.retirement_grant || daa >= p.service_until_exclusive) {
+    if params.mainnet_model_profile_at(daa).is_some_and(|p| !p.retirement_grant) {
         return None;
     }
     let mut bytes = super::carrier(txs, TAG)?;
@@ -160,10 +160,11 @@ pub fn verify_selected_certificate(
     if !review.funding_debits().all(|debit| debit.funding_covers_balance(unspent_amount(&debit.lot.funding.0))) {
         return None;
     }
-    let authority = state.mad2_admission_authority()?;
-    if authority != review.opening.authority {
-        return None;
-    }
+    let authority = review.opening.authority;
+    if params.mainnet_model_profile_at(daa).is_some() {
+        let (_, _, _, until) = state.mad2_generation(authority.block)?;
+        if daa >= until || candidate.deadline > until { return None; }
+    } else if state.mad2_admission_authority()? != authority { return None; }
     let expected = Ballot::from_review(params.genesis.hash, &review)?;
     let marker = expected.verify(txs, network, authority, daa)?;
     Some(AuthorizedRetirement { ballot: expected, marker, witness: super::carrier(txs, TAG)?.to_vec(), _verified: () })

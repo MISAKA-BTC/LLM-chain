@@ -21815,6 +21815,7 @@ pub struct PalwTransitionExtrasV1 {
     /// before the fence stays on the ordinary exposure ledger.
     pub common_admission_from_daa: Option<u64>,
     pub model_review_limit_daa: Option<u64>,
+    pub model_evidence_window_daa: Option<u64>,
     pub common_admission_kernel: Option<Hash64>,
     /// Isolated RFC-0064 registration cohort. No shipped network selects this
     /// path. Classification uses the active catalog in the native state params.

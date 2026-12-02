@@ -16,6 +16,8 @@ fn retirement_key(prefix: &[u8], id: Hash64) -> Vec<u8> {
 // Selected-chain indices for decisions made under the current cut. The immutable
 // decision row is retained for historical claims and opposing-quorum evidence.
 pub(super) const REGISTERED_HEX64_OPENING: &[u8] = b"MAD2/registered-hex64-opening/";
+pub(super) const EVIDENCE_END: &[u8] = b"MAD2/evidence-end/";
+pub(super) const TIMELY: &[u8] = b"MAD2/timely/";
 pub(super) const FROZEN_AUTHORITY: &[u8] = b"MAD2/frozen-authority/";
 pub(super) const DECISION_WITNESS: &[u8] = b"MAD2/decision-witness/";
 pub(super) const FIRST_DECISION: &[u8] = b"MAD2/first/";
@@ -168,7 +170,7 @@ impl PalwChainStateV2 {
         -> Option<(Hash64, Hash64)> {
         let point = self.last_point()?;
         let authority = self.mad2_admission_authority()?;
-        let profile = params.mainnet_model_profile_at(point.daa_score)?;
+        let profile = self.model_governance_profile_at(params, point.daa_score)?;
         if authority.policy != control.policy || control.version != authority.version || point.block != control.parent
             || point.daa_score >= control.deadline || control.deadline > profile.service_until_exclusive { return None; }
         self.safety_next(control)?;
@@ -317,7 +319,7 @@ impl PalwChainStateV2 {
             self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'j', &anchor.as_bytes()))?
         };
         let mut duty = Mad2BallotDuty {
-            operator, bond, deadline_exclusive: proposal.deadline_exclusive, yes_signature: None, no_signature: None,
+            operator, bond, deadline_exclusive: proposal.deadline_exclusive, yes_signature: self.member_signature(anchor, slot, true), no_signature: self.member_signature(anchor, slot, false),
         };
         let (yes, no) = if let Some((yes, no)) = self.common_admission_conflict(anchor) {
             (Some(yes), Some(no))
@@ -327,7 +329,7 @@ impl PalwChainStateV2 {
         for (block, output) in [(yes, &mut duty.yes_signature), (no, &mut duty.no_signature)] {
             if let Some(block) = block {
                 let witness: Vec<u8> = self.admission_index(DECISION_WITNESS, block)?;
-                *output = crate::palw_tb1::mad2_quorum::Witness::decode(&witness)?.signature_for_slot(slot).map(<[u8]>::to_vec);
+                if let Some(signature) = crate::palw_tb1::mad2_quorum::Witness::decode(&witness)?.signature_for_slot(slot) { *output = Some(signature.to_vec()); }
             }
         }
         Some(duty)
@@ -372,8 +374,13 @@ impl PalwChainStateV2 {
         crate::palw_tb1::candidate_carriage::transition_tag_for_profile(txs, true, true, false, params.mainnet_model_profile_at(daa).is_some()).ok()??;
         let authority = self.mad2_admission_authority()?;
         let route = self.kernel_route.as_ref()?;
-        let profile = params.mainnet_model_profile_at(daa);
-        if profile.is_some_and(|p| daa >= p.service_until_exclusive) { return None; }
+        let profile = if params.mainnet_model_profile_at(daa).is_some() { Some(self.model_governance_profile_at(params, daa)?) } else { None };
+        if profile.is_some() {
+            if let Some(update) = self.model_evidence_update(txs, network, daa) { return Some(update); }
+        }
+        if profile.is_some_and(|p| daa >= p.service_until_exclusive)
+            && mad2_admission::carrier(txs, mad2_admission::QUORUM_TAG).is_none()
+            && !matches!(review::carrier_terms(txs).map(|t| t.action), Some(review::Action::Reject { .. })) { return None; }
         if profile.is_none_or(|p| p.service_grant)
             && let Some((authorization, marker)) = mad2_admission::service::Plan::verify(txs, network, authority, self.last_point()?.block, daa) {
             let plan = &authorization.plan;
@@ -385,10 +392,14 @@ impl PalwChainStateV2 {
             { return None; }
             return Some((marker, Qf1TerminalUpdate::Moe3ServicePlan(authorization)));
         }
+        let review_authority = match review::carrier_terms(txs) {
+            Some(review::Terms { action: review::Action::Reject { .. }, case_id, .. }) => self.bmr1_opening_assets(case_id)?.authority,
+            _ => authority,
+        };
         if profile.is_none_or(|p| p.retirement_review_grant)
-            && let Some(case) = review::verify(txs, network, authority, self.last_point()?.block, daa, |terms| self.review_context(terms, profile.map_or(PRIVATE_REVIEW_LIMIT, |p| p.max_retirement_review_daa)))
+            && let Some(case) = review::verify(txs, network, review_authority, self.last_point()?.block, daa, |terms| self.review_context(terms, profile.map_or(PRIVATE_REVIEW_LIMIT, |p| p.max_retirement_review_daa)))
         {
-            if profile.is_some_and(|p| case.deadline() > p.service_until_exclusive) { return None; }
+            if profile.is_some() && case.deadline() > self.mad2_generation(review_authority.block)?.3 { return None; }
             if let Some(model) = case.opening_model() {
                 self.opening_lot_scope(model, daa)?;
                 if txs.iter().flat_map(|tx| &tx.inputs).any(|input| self.bmr1_review_targets_funding(model, input.previous_outpoint)) {
@@ -598,11 +609,22 @@ pub(super) fn record_conflict(
     builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, opposite: &AdmissionDecision,
 ) -> Result<(), PalwStateV2Error> {
     let invalid = PalwStateV2Error::DeltaMismatch("opposing quorum differs from the retained MAD2 decision");
-    let (first_block, first) = builder.state.first_admission_decision(opposite.anchor).ok_or(invalid)?;
+    let (first_block, first) = builder.state.first_admission_decision(opposite.anchor).ok_or_else(|| invalid.clone())?;
     if first.anchor != opposite.anchor || first.proposal != opposite.proposal || first.yes == opposite.yes
-        || point.daa_score >= first.proposal.deadline_exclusive || builder.state.common_admission_conflict(first.anchor).is_some()
+        || point.daa_score >= builder.state.admission_index::<u64>(EVIDENCE_END, first.anchor).unwrap_or(first.proposal.deadline_exclusive) || builder.state.common_admission_conflict(first.anchor).is_some()
     {
         return Err(PalwStateV2Error::DeltaMismatch("MAD2 conflict no longer open for this proposal"));
+    }
+    if let Some(authority) = builder.state.frozen_admission_authority(first.anchor) {
+        use crate::palw_tb1::mad2_quorum::Witness;
+        let left: Vec<u8> = builder.state.admission_index(DECISION_WITNESS, first_block).ok_or_else(|| invalid.clone())?;
+        let right: Vec<u8> = builder.state.admission_index(DECISION_WITNESS, point.block).ok_or_else(|| invalid.clone())?;
+        let left = Witness::decode(&left).ok_or_else(|| invalid.clone())?;
+        let right = Witness::decode(&right).ok_or_else(|| invalid.clone())?;
+        let slots: std::collections::BTreeSet<_> = left.slots().collect();
+        for slot in right.slots().filter(|slot| slots.contains(slot)) {
+            bmr1::model_service::report(builder, authority.block, slot, first.anchor, point.block)?;
+        }
     }
     let model = first.proposal.model;
     let heads = if first.yes { (first_block, point.block) } else { (point.block, first_block) };
@@ -633,7 +655,10 @@ pub(super) fn apply_review(
     let record = case.record(point.block);
     let terms = record.terms;
     if parent != Some(terms.parent)
-        || builder.state.mad2_admission_authority() != Some(case.authority())
+        || (match terms.action {
+            review::Action::Reject { .. } => builder.state.bmr1_opening_assets(terms.case_id).map(|opening| opening.authority),
+            review::Action::Open => builder.state.mad2_admission_authority(),
+        }) != Some(case.authority())
         || !builder.state.review_context(&terms, builder.extras.model_review_limit_daa.unwrap_or(PRIVATE_REVIEW_LIMIT)).is_some_and(|context| context.admits(terms, point.daa_score))
     {
         return Err(PalwStateV2Error::DeltaMismatch("retirement review predecessor changed"));
@@ -705,4 +730,162 @@ pub(super) fn apply_safety(
         key(b's', &control.model.as_bytes()),
         Some(borsh::to_vec(&(point.block, control.sequence, count)).expect("fixed safety head")),
     )
+}
+
+#[derive(Clone)]
+pub struct ModelEvidence {
+    anchor: Hash64,
+    marker: Hash64,
+    material: EvidenceMaterial,
+}
+
+#[derive(Clone)]
+enum EvidenceMaterial {
+    Settled { slot: u32, evidence: Hash64 },
+    Commitment,
+    Member { slot: u32, yes: bool, signature: Vec<u8> },
+    Opposing { yes: Vec<u8>, no: Vec<u8>, seats: Vec<u32>, pair: Option<([u8; 64], [u8; 64])> },
+}
+
+impl PalwChainStateV2 {
+    pub fn mad2_opposing_evidence(&self, evidence_block: Hash64) -> Option<Vec<u8>> {
+        self.admission_index(EVIDENCE_PAIR, evidence_block)
+    }
+
+    pub fn model_evidence_deadline(&self, anchor: Hash64) -> Option<u64> { self.admission_index(EVIDENCE_END, anchor) }
+
+    fn member_signature(&self, anchor: Hash64, slot: u32, yes: bool) -> Option<Vec<u8>> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &member_key(anchor, slot, yes))
+    }
+
+    fn evidence_proposal(&self, anchor: Hash64) -> Option<AdmissionProposal> {
+        self.first_admission_decision(anchor).map(|(_, first)| first.proposal)
+            .or_else(|| self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'j', &anchor.as_bytes())))
+    }
+
+    fn model_evidence_update(&self, txs: &[crate::tx::Transaction], network: [u8; 64], daa: u64)
+        -> Option<([u8; 64], Qf1TerminalUpdate)> {
+        use crate::palw_tb1::{mad2_quorum::Witness, mad2_admission::{carrier, evidence_digest}};
+        if let Some(bytes) = carrier(txs, mad2_admission::SETTLED_TAG) {
+            let (anchor, slot) = bytes.split_first_chunk()?;
+            let anchor = Hash64::from_bytes(*anchor);
+            let slot = u32::from_be_bytes(slot.try_into().ok()?);
+            let authority = self.frozen_admission_authority(anchor)?;
+            let proof = self.mad2_seat_report(authority.block, slot, anchor)?;
+            let judgement = mad2_admission::member_judgement_id(authority.block, slot, anchor, proof);
+            let lot = self.mad2_court_lot(authority.block, slot, anchor).ok()??;
+            let (owner, _, _, _) = self.mad2_service_seat(authority.block, slot)?;
+            let collection = self.bmr1_court_collection(judgement)?;
+            if collection.claim != authority.block || collection.funding != lot.bond || collection.lot_index != lot.index
+                || collection.offence.purpose != crate::palw_bmr1::Purpose::CommonService
+                || collection.offence.defendant != owner || collection.offence.model != authority.block
+                || collection.offence.collected != collection.offence.ceiling { return None; }
+            let material = EvidenceMaterial::Settled { slot, evidence: proof };
+            return Some((judgement.as_bytes(), Qf1TerminalUpdate::ModelEvidence(ModelEvidence { anchor, marker: judgement, material })));
+        }
+        if let Some(bytes) = carrier(txs, mad2_admission::MEMBER_TAG) {
+            let witness = Witness::decode(bytes)?;
+            let anchor = Hash64::from_bytes(*witness.quorum.first_chunk()?);
+            let yes = *witness.quorum.get(64)? == 1;
+            let proposal = self.evidence_proposal(anchor)?;
+            if daa >= proposal.deadline_exclusive { return None; }
+            let (slots, qc) = mad2_admission::evidence_signers(bytes, network, self.frozen_admission_authority(anchor)?, &proposal, anchor, yes)?;
+            let &[slot] = slots.as_slice() else { return None; };
+            if qc.is_some() || self.member_signature(anchor, slot, yes).is_some() { return None; }
+            let marker = evidence_digest(anchor, bytes);
+            let material = EvidenceMaterial::Member { slot, yes, signature: witness.signature_for_slot(slot)?.to_vec() };
+            return Some((marker.as_bytes(), Qf1TerminalUpdate::ModelEvidence(ModelEvidence { anchor, marker, material })));
+        }
+        if let Some(bytes) = carrier(txs, mad2_admission::COMMIT_TAG) {
+            let (anchor, digest) = bytes.split_first_chunk()?;
+            let anchor = Hash64::from_bytes(*anchor);
+            let digest: &[u8; 64] = digest.try_into().ok()?;
+            let marker = evidence_digest(anchor, digest);
+            if daa >= self.evidence_proposal(anchor)?.deadline_exclusive || self.model_evidence_deadline(anchor).is_none()
+                || self.admission_index::<Hash64>(TIMELY, marker).is_some() { return None; }
+            return Some((marker.as_bytes(), Qf1TerminalUpdate::ModelEvidence(ModelEvidence { anchor, marker, material: EvidenceMaterial::Commitment })));
+        }
+        let bytes = carrier(txs, mad2_admission::EVIDENCE_TAG)?;
+        let (size, proofs) = bytes.split_first_chunk()?;
+        let (yes, no) = proofs.split_at_checked(u32::from_be_bytes(*size) as usize)?;
+        let anchor = Hash64::from_bytes(*Witness::decode(yes)?.quorum.first_chunk()?);
+        let proposal = self.evidence_proposal(anchor)?;
+        let authority = self.frozen_admission_authority(anchor)?;
+        if daa >= self.model_evidence_deadline(anchor)? { return None; }
+        let first = self.first_admission_decision(anchor);
+        for (decision, proof) in [(true, yes), (false, no)] {
+            if daa >= proposal.deadline_exclusive && self.admission_index::<Hash64>(TIMELY, evidence_digest(anchor, evidence_digest(anchor, proof).as_byte_slice())) != Some(anchor) {
+                let witness = Witness::decode(proof)?;
+                if witness.signer_rows().all(|(slot, signature)| self.member_signature(anchor, slot, decision).as_deref() == Some(signature)) { continue; }
+                let (block, previous) = first?;
+                if previous.yes != decision || self.admission_index::<Vec<u8>>(DECISION_WITNESS, block)?.as_slice() != proof { return None; }
+            }
+        }
+        let (positive, y) = mad2_admission::evidence_signers(yes, network, authority, &proposal, anchor, true)?;
+        let (negative, n) = mad2_admission::evidence_signers(no, network, authority, &proposal, anchor, false)?;
+        let intersection: Vec<_> = positive.into_iter().filter(|slot| negative.binary_search(slot).is_ok()).collect();
+        if intersection.is_empty() { return None; }
+        let marker = evidence_digest(anchor, bytes);
+        let new_conflict = y.zip(n).filter(|_| self.common_admission_conflict(anchor).is_none());
+        if new_conflict.is_none() && intersection.iter().all(|slot| self.mad2_seat_reported(authority.block, *slot, anchor)) { return None; }
+        let material = EvidenceMaterial::Opposing { yes: yes.to_vec(), no: no.to_vec(), seats: intersection, pair: new_conflict };
+        Some((marker.as_bytes(), Qf1TerminalUpdate::ModelEvidence(ModelEvidence { anchor, marker, material })))
+    }
+}
+
+pub(super) fn apply_model_evidence(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, evidence: ModelEvidence)
+    -> Result<(), PalwStateV2Error> {
+    let anchor = evidence.anchor;
+    let invalid = || PalwStateV2Error::DeltaMismatch("MAD2 evidence outside frozen duty");
+    let proposal = builder.state.evidence_proposal(anchor).ok_or_else(invalid)?;
+    let authority = builder.state.frozen_admission_authority(anchor).ok_or_else(invalid)?;
+    if !matches!(&evidence.material, EvidenceMaterial::Settled { .. })
+        && point.daa_score >= builder.state.model_evidence_deadline(anchor).ok_or_else(invalid)? { return Err(invalid()); }
+    let (yes, no, seats, pair) = match evidence.material {
+        EvidenceMaterial::Settled { slot, evidence } => {
+            return bmr1::model_service::settle_case(builder, authority.block, slot, anchor, evidence);
+        }
+        EvidenceMaterial::Commitment => {
+            if point.daa_score >= proposal.deadline_exclusive { return Err(invalid()); }
+            return builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(TIMELY, evidence.marker), Some(&anchor));
+        }
+        EvidenceMaterial::Member { slot, yes, signature } => {
+            if point.daa_score >= proposal.deadline_exclusive { return Err(invalid()); }
+            if builder.state.member_signature(anchor, slot, !yes).is_some() {
+                bmr1::model_service::report(builder, authority.block, slot, anchor, point.block)?;
+            }
+            bmr1::model_service::record_response(builder, authority.block, slot, point.daa_score)?;
+            return builder.write_kernel_row_encoded_v1(TABLE, &member_key(anchor, slot, yes), Some(&signature));
+        }
+        EvidenceMaterial::Opposing { yes, no, seats, pair } => (yes, no, seats, pair),
+    };
+    let payload = mad2_admission::opposing_evidence_payload(&yes, &no).map_err(|_| invalid())?;
+    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(EVIDENCE_PAIR, point.block), Some(&payload))?;
+    for slot in seats {
+        bmr1::model_service::report(builder, authority.block, slot, anchor, point.block)?;
+    }
+    if let Some((positive, negative)) = pair {
+        let first = builder.state.first_admission_decision(anchor);
+        let first_yes = first.is_none_or(|(_, record)| record.yes);
+        if first.is_none() {
+            let id = mad2_admission::evidence_digest(anchor, &yes);
+            let decision = AdmissionDecision { anchor, proposal, yes: true, marker: positive };
+            builder.write_kernel_row_encoded_v1(TABLE, &key(b'k', &id.as_bytes()), Some(&decision))?;
+            builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(DECISION_WITNESS, id), Some(&yes))?;
+            builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(FIRST_DECISION, anchor), Some(&id))?;
+            builder.write_kernel_row(TABLE, key(b'j', &anchor.as_bytes()), None)?;
+        }
+        let opposite = AdmissionDecision { anchor, proposal, yes: !first_yes, marker: if first_yes { negative } else { positive } };
+        // Store the native witness at the decision block; the separately indexed
+        // evidence carrier retains both subsets if the first certificate differed.
+        builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(DECISION_WITNESS, point.block), Some(if first_yes { &no } else { &yes }))?;
+        record_conflict(builder, point, &opposite)?;
+    }
+    Ok(())
+}
+pub(super) const EVIDENCE_PAIR: &[u8] = b"MAD2/evidence-pair/";
+
+pub(super) const MEMBER: &[u8] = b"MAD2/member-vote/";
+fn member_key(anchor: Hash64, slot: u32, yes: bool) -> Vec<u8> {
+    [MEMBER, anchor.as_byte_slice(), &slot.to_be_bytes(), &[u8::from(yes)]].concat()
 }

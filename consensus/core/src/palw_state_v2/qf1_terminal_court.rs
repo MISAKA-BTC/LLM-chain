@@ -304,6 +304,10 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         match prefix {
             FIRST_DECISION | PRIOR_YES | NEXT_YES | super::common_admission::REGISTERED_HEX64_OPENING => return Hash64::scan_native_wire_v1(frame),
             super::common_admission::FROZEN_AUTHORITY => return AdmissionAuthorityReceipt::scan_native_wire_v1(frame),
+            super::bmr1::model_service::GENERATION => return <(u64, Hash64, Hash64, u64)>::scan_native_wire_v1(frame),
+            super::common_admission::EVIDENCE_PAIR | super::bmr1::model_service::OPENING => return Vec::<u8>::scan_native_wire_v1(frame),
+            super::common_admission::EVIDENCE_END => return u64::scan_native_wire_v1(frame),
+            super::common_admission::TIMELY => return Hash64::scan_native_wire_v1(frame),
             BURN_RESUME_QUORUM => return <(Hash64, Vec<u8>)>::scan_native_wire_v1(frame),
             super::common_admission::DECISION_WITNESS => return Vec::<u8>::scan_native_wire_v1(frame),
             CONFLICT => return <(Hash64, Hash64)>::scan_native_wire_v1(frame),
@@ -341,6 +345,16 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.len() == 69 && key[0] == b'F' { return crate::palw_bmr1::Source::scan_native_wire_v1(frame); }
     if key.len() == 77 && key[0] == b'L' { return crate::palw_bmr1::Lot::scan_native_wire_v1(frame); }
+    if key.strip_prefix(super::common_admission::MEMBER).is_some_and(|suffix| suffix.len() == 69 && suffix[68] <= 1) {
+        return Vec::<u8>::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(super::bmr1::model_service::ACTIVITY).is_some_and(|suffix| suffix.len() == 68) {
+        return u64::scan_native_wire_v1(frame);
+    }
+    if [super::bmr1::model_service::REPORTED, super::bmr1::model_service::PENDING].iter()
+        .any(|prefix| key.strip_prefix(*prefix).is_some_and(|k| k.len() == 132)) {
+        return Hash64::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(super::bmr1::model_service::SEAT).is_some_and(|k| k.len() == 68) {
         return <(Hash64, PalwBondKeyV2, u64, u64)>::scan_native_wire_v1(frame);
     }
@@ -455,6 +469,8 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
 #[derive(Clone)]
 pub enum Qf1TerminalUpdate {
     Moe3Award(Box<super::moe3_award::Award>),
+    ModelEvidence(super::common_admission::ModelEvidence),
+    ModelRotation(crate::palw_tb1::mad2_rotation::Rotation),
     Moe3ServicePlan(crate::palw_tb1::mad2_admission::service::AuthorizedPlan),
     AdmissionAuthority(AdmissionAuthorityReceipt),
     CommonAuthority { receipt: AdmissionAuthorityReceipt, funded: Option<crate::palw_tb1::mad2_authority::FundedRoster>, genesis_models: Vec<(Hash64, Hash64)> },
@@ -1407,7 +1423,7 @@ pub(super) fn fold_terminal_court(
         && match &update {
             Qf1TerminalUpdate::CommonAuthority { .. } | Qf1TerminalUpdate::CommonOpening(..)
             | Qf1TerminalUpdate::CommonDecision(_) | Qf1TerminalUpdate::CommonConflict(_) => true,
-            Qf1TerminalUpdate::Moe3ServicePlan(_) => builder.extras.model_review_limit_daa.is_some(),
+            Qf1TerminalUpdate::ModelEvidence(_) | Qf1TerminalUpdate::ModelRotation(_) | Qf1TerminalUpdate::Moe3ServicePlan(_) => builder.extras.model_review_limit_daa.is_some(),
             _ => false,
         };
     if !builder.extras.private_moe2_registration && !model_update
@@ -1416,6 +1432,18 @@ pub(super) fn fold_terminal_court(
         return Err(mismatch("QF1 terminal update outside its active profile"));
     }
     let (ruling, resolves, relation, filing) = match update {
+        Qf1TerminalUpdate::ModelEvidence(evidence) if builder.extras.model_review_limit_daa.is_some() => {
+            return super::common_admission::apply_model_evidence(builder, point, evidence);
+        }
+        Qf1TerminalUpdate::ModelRotation(rotation) if builder.extras.model_review_limit_daa.is_some() => {
+            if builder.state.mad2_admission_authority() != Some(rotation.previous) {
+                return Err(mismatch("MAD2 outgoing generation changed"));
+            }
+            super::bmr1::model_service::bind(builder, point, &rotation.roster)?;
+            builder.write_kernel_row_encoded_v1(TABLE, &[super::common_admission::DECISION_WITNESS, point.block.as_byte_slice()].concat(),
+                Some(&rotation.proof))?;
+            return builder.write_kernel_row_encoded_v1(TABLE, MAD2_AUTHORITY_KEY, Some(&rotation.roster.authority));
+        }
         Qf1TerminalUpdate::Moe3ServicePlan(authorization) if builder.extras.private_common_admission => {
             use crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
             let authority = authorization.authority.block;
@@ -1431,13 +1459,23 @@ pub(super) fn fold_terminal_court(
             return builder.write_kernel_row_encoded_v1(TABLE, &super::moe3_award::row(b'f', &plan.period.to_be_bytes()), Some(&(authority, plan)));
         }
         Qf1TerminalUpdate::CommonOpening(p, opening) if builder.extras.private_common_admission => {
+            if let Some(window) = builder.extras.model_evidence_window_daa {
+                let end = p.deadline_exclusive.checked_add(window).ok_or(mismatch("invalid MAD2 evidence deadline"))?;
+                builder.write_kernel_row_encoded_v1(TABLE, &[super::common_admission::EVIDENCE_END, point.block.as_byte_slice()].concat(), Some(&end))?;
+            }
             if opening == crate::palw_tb1::mad2_admission::registration::RegistrationOpening::RegisteredHex64 {
                 builder.write_kernel_row_encoded_v1(TABLE, &[super::common_admission::REGISTERED_HEX64_OPENING, p.model.as_byte_slice()].concat(), Some(&point.block))?;
             }
             return super::common_admission::record_opening(builder, point, &p);
         }
         Qf1TerminalUpdate::CommonConflict(vote) if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) => {
+            if point.daa_score >= vote.proposal.deadline_exclusive { return Err(mismatch("expired ordinary MAD2 ballot")); }
             if builder.extras.model_review_limit_daa.is_some() {
+                let authority = builder.state.frozen_admission_authority(vote.anchor).ok_or(mismatch("missing frozen MAD2 authority"))?;
+                let witness = crate::palw_tb1::mad2_quorum::Witness::decode(vote.witness()).ok_or(mismatch("missing verified MAD2 rows"))?;
+                for slot in witness.slots() {
+                    super::bmr1::model_service::record_response(builder, authority.block, slot, point.daa_score)?;
+                }
                 builder.write_kernel_row(TABLE, [super::common_admission::DECISION_WITNESS, point.block.as_byte_slice()].concat(),
                     Some(borsh::to_vec(vote.witness()).expect("verified admission witness")))?;
             }
@@ -1445,6 +1483,11 @@ pub(super) fn fold_terminal_court(
         }
         Qf1TerminalUpdate::CommonDecision(vote) if builder.extras.private_common_admission => {
             if builder.extras.model_review_limit_daa.is_some() {
+                let authority = builder.state.frozen_admission_authority(vote.anchor).ok_or(mismatch("missing frozen MAD2 authority"))?;
+                let witness = crate::palw_tb1::mad2_quorum::Witness::decode(vote.witness()).ok_or(mismatch("missing verified MAD2 rows"))?;
+                for slot in witness.slots() {
+                    super::bmr1::model_service::record_response(builder, authority.block, slot, point.daa_score)?;
+                }
                 builder.write_kernel_row(TABLE, [super::common_admission::DECISION_WITNESS, point.block.as_byte_slice()].concat(),
                     Some(borsh::to_vec(vote.witness()).expect("verified admission witness")))?;
             }
