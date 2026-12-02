@@ -40,15 +40,16 @@ Bashで実行する。 `ARTIFACT` は登録済み .palwtir、`CONTAINER` は対�
 set -euo pipefail
 umask 077
 check_smol_migration
-# 署名対象の index と、G14 再実行に配布する segment の実体を照合する。
-python3 - "${CONTAINER:?}" <<'PYHASH'
+# 登録済みclassのartifact、署名対象のindex、G14再実行に配布するsegmentを照合する。
+python3 - "${ARTIFACT:?}" "${CONTAINER:?}" <<'PYHASH'
 import hashlib
 import sys
 from pathlib import Path
 
-index = Path(sys.argv[1])
+artifact, index = map(Path, sys.argv[1:])
 segment = index.with_suffix(".00000.palwseg")
 for path, expected in (
+    (artifact, "23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f"),
     (index, "6c312bc26bc3a669071853053a8ef36620845490cf1ae86f65496628ac6dc6f2"),
     (segment, "abc008b8fad3e2cad8f66be89fa81c81257dfa5034faff8f334674abb9211af6"),
 ):
