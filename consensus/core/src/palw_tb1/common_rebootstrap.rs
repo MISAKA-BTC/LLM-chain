@@ -55,10 +55,9 @@ impl CommonRecovery {
         &self,
         params: &Params,
         state: &PalwChainStateV2,
-        witness: &[u8],
         unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
     ) -> Result<(), &'static str> {
-        let candidates = funded_common_candidates(params, state, self.terms.exposure_sompi, self.terms.max_candidates, witness, unspent)?;
+        let candidates = funded_common_candidates(params, state, self.terms.exposure_sompi, self.terms.max_candidates, unspent)?;
         if self
             .seats
             .iter()
@@ -125,6 +124,7 @@ pub fn preview_request(
     }
     let (body, rest) = packet.split_first_chunk::<BODY_LEN>().ok_or("short common recovery request")?;
     let (manifest, witness) = rest.split_first_chunk::<10520>().ok_or("missing original manifest")?;
+    if !witness.is_empty() { return Err("unexpected trailing all-bond recovery bytes"); }
     let terms: CommonRecovery = borsh::from_slice(body).map_err(|_| "invalid common recovery request")?;
     let original: Tb1BootstrapPlan = borsh::from_slice(manifest).map_err(|_| "invalid original plan")?;
     let point = state.last_point().ok_or("missing selected parent")?;
@@ -137,7 +137,7 @@ pub fn preview_request(
         return Err("wrong selection point, predecessor or used generation");
     }
     terms.check_terms(&original, ruleset, daa.max(terms.valid_from_daa), blue)?;
-    terms.check_cohort(params, state, witness, unspent)?;
+    terms.check_cohort(params, state, unspent)?;
     Ok(terms)
 }
 
@@ -153,8 +153,8 @@ pub fn verify_certificate(
     if !params.palw_tb1_common_roles_active_at(daa) || !params.palw_t12_initial_recovery_active_at(daa) {
         return Err("common-duty recovery inactive");
     }
-    let (terms, witness) = read_signed(payload, ruleset, daa, blue)?;
-    terms.check_cohort(params, state, witness, unspent)?;
+    let (terms, _) = read_signed(payload, ruleset, daa, blue)?;
+    terms.check_cohort(params, state, unspent)?;
     Ok(terms)
 }
 
@@ -167,6 +167,7 @@ pub fn read_signed(payload: &[u8], ruleset: Hash, daa: u64, blue: u64) -> Result
         return Err("invalid common recovery quorum");
     }
     let (votes, witness) = rest.split_at_checked(usize::from(count) * 4628).ok_or("short recovery quorum")?;
+    if !witness.is_empty() { return Err("unexpected trailing all-bond recovery bytes"); }
     let original: Tb1BootstrapPlan = borsh::from_slice(manifest).map_err(|_| "invalid original plan")?;
     let terms: CommonRecovery = borsh::from_slice(body).map_err(|_| "invalid common recovery")?;
     terms.check_terms(&original, ruleset, daa, blue)?;
@@ -181,7 +182,7 @@ pub fn signed_preview(payload: &[u8], ruleset: Hash, daa: u64, blue: u64, expect
     if payload.len() > MAX_FUNDING_CARRIER_BYTES {
         return Err("oversize common recovery carrier");
     }
-    let (terms, witness) = read_signed(payload, ruleset, daa, blue)?;
+    let (terms, _) = read_signed(payload, ruleset, daa, blue)?;
     if terms.assignment() != expected {
         return Err("carrier differs from approved common recovery");
     }

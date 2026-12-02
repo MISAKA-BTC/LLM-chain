@@ -480,7 +480,7 @@ pub trait ConsensusApi: Send + Sync {
     }
 
     /// Validate a prospective first common cohort against one selected state, finality point and UTXO view.
-    fn palw_tb1_common_candidates(&self, _tip: BlockHash, _exposure: u64, _limit: u32, _witness: &[u8])
+    fn palw_tb1_common_candidates(&self, _tip: BlockHash, _exposure: u64, _limit: u32)
         -> std::io::Result<(u64, Vec<crate::palw_tb1::common_role::CommonRoleSeat>)>
     {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 common candidate view unavailable"))

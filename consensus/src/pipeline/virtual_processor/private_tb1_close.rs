@@ -490,11 +490,10 @@ impl VirtualStateProcessor {
                 if frozen.is_some() || candidate.header.blue_score != schedule.vss_and_freeze_blue[5]
                     || candidate.header.daa_score >= schedule.release_from_daa
                 { return Ok(None); }
-                let Some((terms, witness)) = data.split_first_chunk::<164>() else { return Ok(None) };
-                let Ok(terms) = borsh::from_slice::<CommonRoleTerms>(terms) else { return Ok(None) };
+                let Ok(terms) = borsh::from_slice::<CommonRoleTerms>(data) else { return Ok(None) };
                 if !self.headers_store.has(cut).map_err(unavailable)? { return Ok(None); }
                 let Some(ready) = private_tb1_evidence_result(recovery.read_ready(&history, parent, cut, span))? else { return Ok(None) };
-                Ok(CommonRoleFreeze::from_parent(params, state, &recovery, &ready, terms, witness, candidate.hash(),
+                Ok(CommonRoleFreeze::from_parent(params, state, &recovery, &ready, terms, candidate.hash(),
                     candidate.header.blue_score, candidate.header.daa_score, unspent).ok()
                     .map(|freeze| Qf1TerminalUpdate::CommonRoleFreeze(Box::new(freeze))))
             }

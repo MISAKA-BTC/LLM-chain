@@ -786,9 +786,23 @@ pub fn palw_status_view_with_cut_v1(
                 let receipt = state.effective_admission_receipt_at_cut(m, now, cut);
                 let decision = receipt.map(|(_, decision)| decision);
                 let latest = state.latest_admission_status(m, now);
+                let allocation = state.bond_budget().and_then(|budget| {
+                    let epoch = budget.header.allocation?;
+                    let row = budget.models.get(&m)?;
+                    if row.epoch != epoch.index
+                        || crate::palw_bond_budget_v1::PalwBondBudgetStateV1::is_allocation_aux_row_v1(row)
+                    { return None; }
+                    let policy = params.bond_budget()?.allocation_at(now)?;
+                    Some(json!({"epoch":row.epoch, "epochStartDaa":epoch.start_daa,
+                        "weight":row.weight.to_string(), "availableBlockUnits":budget.model_block_room_v1(policy, &m, now),
+                        "availableSompi":budget.model_available(&m)}))
+                });
                 json!({
                     "model": m,
                     "authorized": state.model_authorized_at_cut(m, now, cut),
+                    "miningAuthorized": state.model_mining_authorized_at_cut(m, now, cut),
+                    "marketExists": state.moe3_market(m).is_some(),
+                    "selectedEpochAllocation": allocation,
                     "stopped": state.common_model_stopped(m),
                     "effectiveAdmissionYes": decision.map(|d| d.yes),
                     "effectiveAdmissionAnchor": decision.map(|d| d.anchor),
@@ -806,6 +820,8 @@ pub fn palw_status_view_with_cut_v1(
                 "version": PALW_USER_STATUS_VERSION_V1,
                 "kind": "palwMad2Admission",
                 "nowDaa": now,
+                "selectedBlock": state.last_point().map(|point| point.block),
+                "selectedDaa": state.last_point().map(|point| point.daa_score),
                 "authorityEnrolled": authority.is_some(),
                 "authority": authority.map(|a| json!({
                     "block": a.block,

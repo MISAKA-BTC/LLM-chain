@@ -122,7 +122,6 @@ impl CommonRoleFreeze {
         source: &RoleSource,
         ready: &SuccessorReadyCut,
         terms: CommonRoleTerms,
-        validator_witness: &[u8],
         block: Hash64,
         blue: u64,
         daa: u64,
@@ -147,7 +146,7 @@ impl CommonRoleFreeze {
         }
 
         let qual_root = qualification_root(ready)?;
-        let candidates = funded_common_candidates(params, state, terms.exposure_sompi, terms.max_candidates, validator_witness, unspent)?;
+        let candidates = funded_common_candidates(params, state, terms.exposure_sompi, terms.max_candidates, unspent)?;
         if candidates.len() < 4 { return Err("fewer than four distinct eligible common participants"); }
         Ok(Self {
             block,
@@ -191,15 +190,11 @@ pub fn funded_common_candidates(
     state: &PalwChainStateV2,
     exposure_sompi: u64,
     max_candidates: u32,
-    validator_witness: &[u8],
     mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
 ) -> Result<Vec<CommonRoleSeat>, &'static str> {
     let point = state.last_point().ok_or("missing common candidate state")?;
     if exposure_sompi == 0 || max_candidates < 4 {
         return Err("invalid common candidate duty limits");
-    }
-    if !validator_witness.is_empty() {
-        return Err("all-bond candidate snapshot has no roster opening");
     }
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         return Err("missing native common bond policy");

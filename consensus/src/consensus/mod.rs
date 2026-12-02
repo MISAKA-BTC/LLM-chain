@@ -1471,13 +1471,13 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.tb1_recovery_anchor_at_parent(tip, anchor)
     }
 
-    fn palw_tb1_common_candidates(&self, tip: BlockHash, exposure: u64, limit: u32, witness: &[u8])
+    fn palw_tb1_common_candidates(&self, tip: BlockHash, exposure: u64, limit: u32)
         -> std::io::Result<(u64, Vec<kaspa_consensus_core::palw_tb1::common_role::CommonRoleSeat>)>
     {
         self.read_funded_tb1_state(tip, |state, unspent| {
             let daa = state.last_point().ok_or_else(|| std::io::Error::other("missing selected point"))?.daa_score;
             let rows = kaspa_consensus_core::palw_tb1::common_role::funded_common_candidates(
-                &self.config.params, state, exposure, limit, witness, unspent,
+                &self.config.params, state, exposure, limit, unspent,
             ).map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why))?;
             Ok((daa, rows))
         })

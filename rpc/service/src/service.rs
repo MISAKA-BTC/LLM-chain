@@ -4131,7 +4131,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let session = instance.session().await;
             let (daa, seats) = session.spawn_blocking(move |api| {
                 let _permit = permit;
-                api.palw_tb1_common_candidates(tip, exposure, limit, &[])
+                api.palw_tb1_common_candidates(tip, exposure, limit)
             }).await.map_err(|e| RpcError::General(e.to_string()))?;
             let rows: Vec<_> = seats.iter().map(|s| serde_json::json!({"operator":s.operator,
                 "transactionId":s.bond.0.transaction_id,"index":s.bond.0.index})).collect();
