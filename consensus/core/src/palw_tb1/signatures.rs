@@ -5,6 +5,7 @@ use super::{qualification::Tb1Ready, releases::Tb1HolderRelease};
 use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portable};
 
 pub const READY_CONTEXT: &[u8] = b"MISAKA/private/TB1/Ready/v1";
+pub const SUCCESSOR_RELEASE_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/ShareRelease/v1";
 pub const RELEASE_CONTEXT: &[u8] = b"MISAKA/private/TB1/ShareRelease/v1";
 
 // Both signed forms have two 64-byte digests and two u32 fields after RoundRef.

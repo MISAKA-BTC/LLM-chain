@@ -246,6 +246,56 @@ impl<'a, R: Ord + Copy> Tb1ReleaseSet<'a, R> {
     }
 }
 
+/// Reconstruct and directly verify a generation-one certificate from signed
+/// rows whose inclusion positions and freeze context the native reader resolved.
+/// The caller must establish the stable freeze before exposing any local share.
+pub fn verify_successor_release_seed<R: Ord + Copy>(
+    recovery: &super::rebootstrap::RecoveryReceipt,
+    joint: &super::vss_public::successor_ready::JointReadyReceipt,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    cut: &Tb1ReleaseCut<'_>,
+    resolved: &BTreeMap<R, Tb1SignedRelease<'_, '_>>,
+    limits: super::publication::PublicationLimits,
+) -> Result<Tb1BeaconSeed, Tb1PolynomialError> {
+    use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
+    let index = purpose.ordinal() as usize;
+    let ready = joint.rounds.get(index).ok_or(Tb1PolynomialError::ReleaseContext)?;
+    let schedule = &recovery.plan.rounds[index];
+    if !joint.matches_recovery(recovery) || cut.context.round_ref != ready.round.as_byte_slice() {
+        return Err(Tb1PolynomialError::ReleaseContext);
+    }
+    if cut.release_from != schedule.release_from_daa || cut.deadline_exclusive != schedule.deadline_exclusive_daa
+        || cut.closed_at > cut.stable_at || cut.stable_at >= cut.release_from
+        || !(cut.release_from..cut.deadline_exclusive).contains(&cut.certificate_at)
+    {
+        return Err(Tb1PolynomialError::ReleaseTiming);
+    }
+    if resolved.len() > limits.records {
+        return Err(Tb1PolynomialError::ReconstructionBudget);
+    }
+    let qualified: Vec<_> = ready.qualified_ends().map(|(dealer, _)| dealer).collect();
+    let mut releases = BTreeMap::new();
+    for (&id, signed) in resolved {
+        let row = signed.row;
+        if row.context != cut.context || !(cut.release_from..cut.certificate_at).contains(&signed.accepted_position)
+            || !row.shares.iter().map(|(dealer, _)| dealer).eq(qualified.iter())
+        {
+            continue;
+        }
+        let Some(holder) = recovery.holders.get(row.holder_slot) else { continue };
+        let Ok(raw) = signed.signature.try_into() else { continue };
+        let Some(message) = signatures::release_message(&row, limits.message_bytes) else { continue };
+        let key = MLDSA65VerificationKey::new(holder.key);
+        if portable::verify(&key, &message, signatures::SUCCESSOR_RELEASE_CONTEXT, &MLDSA65Signature::new(raw)).is_ok() {
+            releases.insert(id, row);
+        }
+    }
+    let coordinates = super::bootstrap::Tb1BootstrapPlan::coordinates();
+    let set = Tb1ReleaseSet { context: cut.context, roster: &coordinates, f: 1, qualified: &qualified, releases };
+    let certificate = set.assemble(limits.matrix_cells)?;
+    set.verify_seed(&certificate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

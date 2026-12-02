@@ -242,6 +242,8 @@ testnet-12のこの後継計画では、PANELのfreeze policyに現行の一席�
 
 後継leaseの用途別通信鍵commitmentはASCII `MISAKA/TB1/testnet12/holder-channel-key/v1` と当該ML-DSA-65通信公開鍵1952 Bの連結のSHA3-512とする。EXEC・PANEL・ROLEの順に固定する。配布時は送受信双方が認可済みrosterのlease IDと各用途の鍵を照合し、この鍵で一回のML-KEM交換を認証する。初回4席のfield座標はroster順に1〜4、dealerの配布本文は受取席座標で評価したrowの2係数、columnの2係数の順とする（各66 B）。
 
+testnet-12初回後継のEXEC/PANEL ShareReleaseの署名contextは `MISAKA/TB1/testnet12/ShareRelease/v1` とする。本文は既存release本文の正規符号化を用いる。RoundRef長(u32 BE、64)、RoundRef、QualRoot、FreezeId、holder slotと件数(各u32 BE)、各dealer slot(u32 BE)とfield値(66 B)を順に連結する。各行を後継rosterの当該席のML-DSA-65鍵で認証し、dealer列は共同Readyでqualifiedになった全dealerの昇順と照合する。収録位置、QualRoot、FreezeId、安定性、原期限は署名者とは独立にnativeで解決する。
+
 ## 10. control容量と既受理救済
 
 VSS私信・公開資料・cross-check・complaint・訂正・Ready・release・certificate・終端・保持・journalの全工程を事前予約する。全用途を同時に動かす場合は合算し、EXEC/PANEL二用途だけの添付容量例をSCHEDULE/ROLE等を含む総量として流用しない。
