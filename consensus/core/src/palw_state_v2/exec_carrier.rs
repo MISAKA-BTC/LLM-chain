@@ -264,7 +264,7 @@ impl PalwChainStateV2 {
         if self.last_point()?.block != plan.selected_parent || plan.hold.purpose != ExecPurpose::Transactions
             || !timely_publication(plan.publication_slot, &plan.hold.freeze, policy)
             || !matches_policy(&plan.hold.freeze, policy, network) || self.exec_credit_hold(plan.work).as_ref() != Some(&plan.hold)
-            || award.miner != plan.producer || !matches!(bond.status, PalwBondStatusV2::Active)
+            || award.miner != plan.producer
             || !(plan.hold.freeze.first_slot..plan.hold.freeze.end_slot_exclusive).contains(&plan.slot)
             || self.exec_slot_cursor().is_some_and(|closed| plan.slot <= closed) {
             return None;
@@ -293,6 +293,11 @@ impl PalwChainStateV2 {
     fn active_work(&self, work: Hash64, daa: u64, cut: Option<u64>) -> Result<moe3_award::AwardReceipt, PalwStateV2Error> {
         let bad = PalwStateV2Error::DeltaMismatch;
         let (award, claim, expiry) = self.winner_exec_credit(work).ok_or(bad("unissued EXEC credit"))?;
+        // Eligibility is rechecked at reservation and consumption; a producer can
+        // retire after its work matured or after the SCHEDULE publication.
+        if !self.bond(&award.miner).is_some_and(|bond| matches!(bond.status, PalwBondStatusV2::Active)) {
+            return Err(bad("EXEC credit producer bond is not active"));
+        }
         if self.exec_credit_terminal(work) || daa > expiry || self.qf1_terminal_blocks_award(claim)
             || !self.model_mining_authorized_at_cut(award.model, daa, cut)
             || self.qf1_court_outcome_at(claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
