@@ -22,6 +22,9 @@ from smol_fee_budget import LIMITS, TXID, reserve
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'drills'))
 from misaka_wrpc_json import WsRpc
 
+CLASS = 'f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370'
+INVENTORY = 'd1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81'
+CONTAINER = '2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be'
 MANIFEST = 'dc13a3c372ca5553f83ea5f891589bc0fa0b9a34eac0bcc92da92926c6b11405'
 CANDIDATE = '651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a'
 ADDRESS = 'misakatest:qf86yr8pd2tddtmxcgv2ka669jl4892th6eze9nswk734ucdmhm7klmfjr2g2xjccdys40zslud2erdzfmyngfxsw2f2k3upc5f2my0hnll0wcyk'
@@ -127,6 +130,17 @@ def check_migration(review, parent, stage='binding'):
                     for row in rows), 'genesis market cannot start migration')
 
 
+def check_binding(review, stage):
+    row = review['bindingReview']
+    require(row['class'] == CLASS and row['inventory'] == INVENTORY, 'different registered SmolLM2 identity')
+    root = row['container']
+    require(root is None or root == CONTAINER, 'conflicting immutable container binding')
+    if stage == 'binding':
+        require(root is None, 'binding already accepted; skip the binding transaction')
+    else:
+        require(root == CONTAINER, 'approved container binding is not yet accepted')
+
+
 def check_coin_maturity(entry, daa, maturity):
     accepted = entry['blockDaaScore']
     require(type(daa) is int and type(accepted) is int and 0 <= accepted < daa
@@ -171,9 +185,10 @@ def prepare(args, rpc):
             request['candidate'] = str(candidate)
         checked.write_text(json.dumps(request))
         base = [str(args.config), 'testnet-12', str(args.carriage), args.parent, args.state_root, args.header]
-        review = [str(args.builder.resolve()), '--t12-review-mad2-enrollment', *base, str(manifest)]
+        review = [str(args.builder.resolve()), '--t12-review-mad2-enrollment', *base, str(manifest), CLASS]
         reviewed = json.loads(subprocess.run(review, stdout=subprocess.PIPE, check=True).stdout)
         check_migration(reviewed, args.parent, args.stage)
+        check_binding(reviewed, args.stage)
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
         cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *base,

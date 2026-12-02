@@ -97,11 +97,13 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return paid_qf1::hex64::propose(&params, &state, candidate.as_ref(), request.as_ref());
     }
     if command == "--t12-review-mad2-enrollment" {
-        let [header_root, manifest] = rest else {
-            return Err("expected HEADER_COMMITMENT PUBLIC_COMMITTEE_JSON".into());
+        let (header_root, manifest, class) = match rest {
+            [header, manifest] => (header, manifest, None),
+            [header, manifest, class] => (header, manifest, Some(class.parse::<Hash64>()?)),
+            _ => return Err("expected HEADER_COMMITMENT PUBLIC_COMMITTEE_JSON [CLASS_ID]".into()),
         };
         if header_root.parse::<Hash64>()? != committed { return Err("review header commitment differs".into()); }
-        return paid_qf1::enroll_mad2(&params, &state, manifest.as_ref(), None);
+        return paid_qf1::enroll_mad2(&params, &state, manifest.as_ref(), None, class);
     }
     if command == "--t12-enroll-mad2" {
         let [header_root, manifest, funding] = rest else {
@@ -110,7 +112,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         if header_root.parse::<Hash64>()? != committed {
             return Err("MAD2 selected header commitment differs".into());
         }
-        return paid_qf1::enroll_mad2(&params, &state, manifest.as_ref(), Some(funding.as_ref()));
+        return paid_qf1::enroll_mad2(&params, &state, manifest.as_ref(), Some(funding.as_ref()), None);
     }
     if command == "--t12-fund-common-vss" {
         let [header, purpose, cut, packet, fees] = rest else {

@@ -381,6 +381,7 @@ pub(super) fn enroll_mad2(
     state: &PalwChainStateV2,
     manifest: &std::path::Path,
     funding: Option<&std::path::Path>,
+    review_class: Option<Hash64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for, palw_tb1::mad2_authority};
     #[derive(Deserialize)]
@@ -433,10 +434,16 @@ pub(super) fn enroll_mad2(
     let (marker, policy, version) = mad2_authority::assigned_payload(&payload, plan, domain.as_bytes())
         .ok_or("MAD2 assignment differs from the committed plan")?;
     let Some(funding) = funding else {
+        let binding = review_class.map(|id| -> Result<_, &'static str> {
+            let registered = state.class(&id).ok_or("requested binding class is not registered")?;
+            state.tir_class_v1(&id).ok_or("requested binding class has no TIR record")?;
+            let bound = kaspa_consensus_core::palw_tir_container_v1::palw_tir_bound_container_v1(state, id);
+            Ok(serde_json::json!({"class":id,"inventory":registered.artifact_root,"container":bound.map(|row| row.container_root)}))
+        }).transpose()?;
         println!("{}", serde_json::json!({"selectedParent":point.block, "daa":point.daa_score, "plan":plan,
             "policy":policy, "version":version, "rosterMarker":Hash64::from_bytes(marker), "authorityEnrolled":enrolled,
             "enrolledAuthorityMatchesManifest":authority.as_ref().is_some_and(|a| a.marker == marker && a.policy == policy && a.version == version),
-            "marketAndAuthorityPreflightPassed":ready, "migrationActivationDaa":params.palw_current_protocol_cut(),
+            "bindingReview":binding, "marketAndAuthorityPreflightPassed":ready, "migrationActivationDaa":params.palw_current_protocol_cut(),
             "coinbaseSpendMaturityDaa":params.coinbase_spend_maturity(), "genesisMarkets":genesis_rows, "payloadBytes":payload.len()}));
         return Ok(());
     };

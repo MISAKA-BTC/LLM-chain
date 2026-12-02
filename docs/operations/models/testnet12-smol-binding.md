@@ -8,12 +8,15 @@
 check_smol_migration() (
   set -euo pipefail
   "${BUILDER:?}" --t12-review-mad2-enrollment "${CONFIG:?}" testnet-12 "${CARRIAGE:?}" \
-    "${PARENT:?}" "${STATE_ROOT:?}" "${HEADER_ROOT:?}" "${MANIFEST:?}" |
+    "${PARENT:?}" "${STATE_ROOT:?}" "${HEADER_ROOT:?}" "${MANIFEST:?}" \
+    f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 |
     PYTHONPATH=scripts/ops python3 -B -c '
 import json, sys
-from smol_admission_carriers import WsRpc, check_migration, snapshot
+from smol_admission_carriers import WsRpc, check_binding, check_migration, snapshot
 parent, header, port = sys.argv[1:]
-check_migration(json.load(sys.stdin), parent)
+review = json.load(sys.stdin)
+check_migration(review, parent)
+check_binding(review, "binding")
 rpc = WsRpc(port=int(port))
 try:
     snapshot(rpc, parent, header)

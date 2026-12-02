@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from smol_admission_carriers import ROOTS, SCRIPT, check_coin_maturity, check_migration, authorized_value, payment, spendable
+from smol_admission_carriers import CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, check_binding, check_coin_maturity, check_migration, authorized_value, payment, spendable
 from smol_fee_budget import reserve
 
 
@@ -27,6 +27,26 @@ class FundingTests(unittest.TestCase):
             tx['outputs'][0]['scriptPublicKey'] = '0000'
             with self.assertRaisesRegex(ValueError,'approved registrant'):
                 payment(tx)
+
+    def test_binding_acceptance_controls_each_admission_spend(self):
+        row = {'class':CLASS, 'inventory':INVENTORY, 'container':None}
+        review = dict(bindingReview=row)
+        check_binding(review, 'binding')
+        for stage in ('enrollment', 'proposal', 'vote'):
+            with self.assertRaisesRegex(ValueError, 'not yet accepted'):
+                check_binding(review, stage)
+        row['container'] = CONTAINER
+        with self.assertRaisesRegex(ValueError, 'already accepted'):
+            check_binding(review, 'binding')
+        for stage in ('enrollment', 'proposal', 'vote'):
+            check_binding(review, stage)
+        row['container'] = 'ff' * 64
+        for stage in ('binding', 'enrollment', 'proposal', 'vote'):
+            with self.assertRaisesRegex(ValueError, 'conflicting'):
+                check_binding(review, stage)
+        row['inventory'] = '00' * 64
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            check_binding(review, 'binding')
 
     def test_coinbase_maturity_at_selected_parent(self):
         entry = dict(blockDaaScore=100, isCoinbase=True)
