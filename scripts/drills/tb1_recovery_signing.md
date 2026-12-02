@@ -19,6 +19,19 @@ misaka --network testnet-12 mining authorize-tb1-recovery \
 
 CLIはローカルノードのgenesis、合意パラメータ、選択sinkでの復旧previewを照合し、従来と同じ永続journalへ署名対象を固定する。生成物は当該1席のML-DSA-87署名。組立者は異なる旧席の署名を同じassignmentに対して照合し、公開用certificateを作る。署名依頼側に秘密鍵を渡す工程はない。
 
+### 署名済み初回certificateの搬送
+
+組立済みの `TB1RCV03` と、TB1復旧用として支出が認められた手数料入力を使う。FUNDINGは鍵登録と同じJSON形式。ローカルJSON wRPCと通常CLIのwRPCは同じ選択sinkを参照する。最初のコマンドは既存の前任署名を検証して手数料入力を署名し、提出用packetを保存する。
+
+```bash
+misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-recovery \
+  --local-rpc-port "$JSON_RPC_PORT" --pinned-block "$SINK" \
+  --approved-assignment "$APPROVED_ASSIGNMENT" --certificate "$CERTIFICATE" \
+  --funding "$FUNDING" --output-packet "$PACKET"
+```
+
+取引ID・使用入力・実費を確認した送信者は `misaka --network testnet-12 --rpc "$WRPC" mining submit-lifecycle-packet --packet "$PACKET"` で提出する。収録後は同じassignmentが選択台帳に記録されたことを確認して鍵登録へ進む。
+
 ### 現行CLIでの後継公開鍵準備・4席の登録
 
 各後継者が自分の端末で `misaka mining prepare-tb1-keys --custody "$CUSTODY"` を実行し、標準出力の公開鍵JSONを初回計画の対応する席に渡す。鍵とstorage.keyは指定した既存ディレクトリ内に保存される。再実行では同じ公開鍵を返す。

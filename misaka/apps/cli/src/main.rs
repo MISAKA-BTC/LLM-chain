@@ -455,6 +455,23 @@ enum MiningCmd {
         #[arg(long)]
         output_signature: std::path::PathBuf,
     },
+    /// Verify a quorum-authorized TB1 recovery and prepare its funded packet at the selected sink.
+    #[cfg(unix)]
+    FundTb1Recovery {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        /// JSON wRPC port on the operator's local verification node.
+        #[arg(long)]
+        local_rpc_port: u16,
+        #[arg(long)]
+        approved_assignment: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        certificate: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Prepare the local TB1 seat keyset and print only its public commitments and keys.
     #[cfg(unix)]
     PrepareTb1Keys {
@@ -3517,6 +3534,12 @@ async fn run_cli() -> std::process::ExitCode {
             ).await.map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
             println!("{}", serde_json::json!({"assignment":approved_assignment,"seat":seat,"signatureFile":output_signature}));
             Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundTb1Recovery {
+            pinned_block, local_rpc_port, approved_assignment, certificate, funding, output_packet,
+        }) => Box::pin(async move {
+            paid_submission::fund_tb1_recovery(ctx, pinned_block, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareTb1Keys { custody }) => Box::pin(async move {

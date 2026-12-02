@@ -45,6 +45,63 @@ pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_j
     File::open(directory).and_then(|dir| dir.sync_all()).map_err(error)
 }
 
+async fn tb1_fee_input(node: &wallet::NodeView, funding: &Path) -> Result<misaka_cli::paid_hex64::Funding, CliError> {
+    use misaka_cli::paid_hex64;
+    let input: paid_hex64::Funding = serde_json::from_slice(&paid_hex64::read(funding, 64 << 10).map_err(error)?).map_err(error)?;
+    let address = kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)?;
+    let available = wallet::page_all(node, &address).await?;
+    if !available.iter().any(|u| u.selectable() && u.outpoint == input.point && u.amount == input.output.value
+        && u.entry.script_public_key == input.output.script_public_key && u.entry.block_daa_score == input.accepting_daa) {
+        return Err(error("TB1 fee input differs from a spendable wallet output"));
+    }
+    Ok(input)
+}
+
+/// Prepare the fee-paying transaction only after the original quorum and live branch have been verified.
+pub async fn fund_tb1_recovery(
+    ctx: &Ctx, pinned: Hash64, port: u16, approved: Hash64, certificate: &Path, funding: &Path, output: &Path,
+) -> CliResult {
+    use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2, palw_tb1::common_rebootstrap};
+    use misaka_cli::paid_hex64;
+    if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
+        return Err(error("initial TB1 recovery funding requires public testnet-12"));
+    }
+    let node = wallet::connect(ctx).await?;
+    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
+        .await.map_err(error)?;
+    let block = node.client.get_block(pinned, false).await.map_err(error)?;
+    if block.header.hash != pinned || block.header.palw_state_root != view.committed_root
+        || !block.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == pinned && v.selected_parent_hash == view.parent) {
+        return Err(error("recovery funding carriage differs from the pinned selected header"));
+    }
+    let input = tb1_fee_input(&node, funding).await?;
+    if view.state.bond(&PalwBondKeyV2(input.point)).is_some() {
+        return Err(error("use a separate fee UTXO outside registered bonds"));
+    }
+    let payload = paid_hex64::read(certificate, common_rebootstrap::MAX_FUNDING_CARRIER_BYTES).map_err(error)?;
+    if !payload.starts_with(common_rebootstrap::KEY_BOUND_TAG) {
+        return Err(error("initial recovery requires a successor-key-bound certificate"));
+    }
+    misaka_palw_remote::tb1_exposure::recovery_review::review_common_recovery_funding(
+        port, &node.params, pinned, block.header.daa_score, block.header.blue_score, &payload, approved,
+        input.point, &input.output.script_public_key, input.output.value, input.accepting_daa,
+    ).await.map_err(error)?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("selected tip changed before signing the recovery fee"));
+    }
+    let source = input.point;
+    let amount = input.output.value;
+    let transaction = paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
+    let native = Transaction::try_from(transaction.clone()).map_err(error)?;
+    let change = native.outputs.first().ok_or_else(|| error("missing recovery fee change"))?.value;
+    let fee = amount.checked_sub(change).ok_or_else(|| error("invalid recovery fee change"))?;
+    let packet = serde_json::json!({"point":view.parent,"transactions":[transaction]});
+    save(output, pinned, node.params.genesis.hash, &packet)?;
+    println!("{}", serde_json::json!({"assignment":approved,"pinnedBlock":pinned,"sourceParent":view.parent,
+        "transactionId":native.id(),"fundingOutpoint":source,"feeSompi":fee,"packet":output}));
+    Ok(())
+}
+
 pub async fn prepare_tb1_binding(
     ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: &Path, funding: &Path, destination: &Path,
 ) -> CliResult {
@@ -55,13 +112,7 @@ pub async fn prepare_tb1_binding(
     }
     let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
         .await.map_err(error)?;
-    let input: paid_hex64::Funding = serde_json::from_slice(&paid_hex64::read(funding, 64 << 10).map_err(error)?).map_err(error)?;
-    let address = kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)?;
-    let available = wallet::page_all(&node, &address).await?;
-    if !available.iter().any(|u| u.selectable() && u.outpoint == input.point && u.amount == input.output.value
-        && u.entry.script_public_key == input.output.script_public_key && u.entry.block_daa_score == input.accepting_daa) {
-        return Err(error("TB1 fee input differs from a spendable wallet output"));
-    }
+    let input = tb1_fee_input(&node, funding).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during TB1 key registration review"));
     }
