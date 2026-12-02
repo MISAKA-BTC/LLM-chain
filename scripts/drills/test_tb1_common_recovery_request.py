@@ -96,6 +96,25 @@ class CommonRecoveryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'calendar needs 69'):
                 r.review_role_continuation(plan, terms, opening, profile)
 
+    def test_initial_retention_at_second_handover_uses_exclusive_deadline(self):
+        from unittest.mock import patch
+        plan = proposal()
+        terms, opening = continuation(plan, common_expiry=370)
+        phases = {p: [[1]*6 for _ in range(9)] for p in plan['rounds']}
+        profile = dict(publicationPolicy='TB1HCR01', phases=phases, partition=[100]*6, maxOpenAssignments=2)
+        with patch.object(r, 'check_public_carriers'):
+            plan['evidenceUntilExclusive'] = 369   # latest possible certificate DAA
+            review = r.review_role_continuation(plan, terms, opening, profile)['rollingCertificateOverlapLowerBound']
+            self.assertEqual(review['minimumOpenAssignments'], 2)
+            self.assertFalse(review['withInitialAndPredecessorCasesStillOpen']['fits'])
+            plan['evidenceUntilExclusive'] = 370
+            with self.assertRaisesRegex(ValueError, 'needs 3 open assignments'):
+                r.review_role_continuation(plan, terms, opening, profile)
+            profile['maxOpenAssignments'] = 3
+            overlap = r.review_role_continuation(plan, terms, opening, profile)['rollingCertificateOverlapLowerBound']
+            self.assertEqual(overlap['minimumOpenAssignments'], 3)
+            self.assertEqual(overlap['required'][5], review['required'][5] + 3)
+
     def test_handover_certificate_needs_simultaneous_retention(self):
         old = proposal()
         new = proposal()

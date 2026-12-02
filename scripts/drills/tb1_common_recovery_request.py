@@ -127,7 +127,7 @@ def single_assignment_capacity(profile, proposal):
     return calendar_capacity(profile, *assignment_windows(profile, proposal, 0, proposal['validFromDaa']))
 
 
-def certificate_overlap_capacity(profile, predecessor, successor):
+def certificate_overlap_capacity(profile, predecessor, successor, *, initial=None):
     """Necessary capacity at ordinary certification, before the old ROLE window ends."""
     role = predecessor['rounds']['ROLE']
     end = min(role['deadlineExclusiveDaa'], predecessor['serviceUntilExclusive'])
@@ -144,18 +144,34 @@ def certificate_overlap_capacity(profile, predecessor, successor):
     def remaining(windows, now):
         return [(max(lo, now), hi, row) for lo, hi, row in windows if hi > now]
     blue_windows = remaining(old_blue, blue) + new_blue
-    result = calendar_capacity(profile, blue_windows, remaining(old_daa, daa) + new_daa)
-    # Native Calendar::add holds phase 8 for every purpose while this assignment
-    # has an open case. Only the successor horizon matters for this pair.
-    horizon = max(hi for _, hi, _ in old_daa + new_daa)
-    held = old_daa + [(predecessor['evidenceUntilExclusive'], horizon, stages[8])
-                      for stages in profile['phases'].values()]
-    protected = calendar_capacity(profile, blue_windows, remaining(held, daa) + new_daa, require_fit=False)
-    result['withPredecessorCaseStillOpen'] = dict(
-        required=protected['required'],
-        additionalPartitionNeeded=[max(0, -margin) for margin in protected['partitionRemaining']],
-        fits=all(margin >= 0 for margin in protected['partitionRemaining']),
-    )
+    daa_windows = remaining(old_daa, daa) + new_daa
+    assignments = 2
+    if initial is not None:
+        initial_blue, initial_daa = assignment_windows(profile, initial, 0, initial['validFromDaa'])
+        retained_blue = remaining(initial_blue, blue)
+        retained_daa = remaining(initial_daa, daa)
+        if retained_blue or retained_daa:
+            assignments += 1
+            blue_windows += retained_blue
+            daa_windows += retained_daa
+    if assignments > profile['maxOpenAssignments']:
+        raise ValueError(f'handover certification needs {assignments} open assignments including initial recovery')
+    result = calendar_capacity(profile, blue_windows, daa_windows)
+    result['minimumOpenAssignments'] = assignments
+    # An unresolved case extends every phase-8 slice belonging to that assignment.
+    horizon = max(hi for _, hi, _ in daa_windows)
+    def case_extension(plan):
+        return [(max(daa, plan['evidenceUntilExclusive']), horizon, stages[8])
+                for stages in profile['phases'].values() if plan['evidenceUntilExclusive'] < horizon]
+    def protected_report(windows, count):
+        protected = calendar_capacity(profile, blue_windows, windows, require_fit=False)
+        return dict(required=protected['required'], minimumOpenAssignments=count,
+                    additionalPartitionNeeded=[max(0, -margin) for margin in protected['partitionRemaining']],
+                    fits=count <= profile['maxOpenAssignments'] and all(m >= 0 for m in protected['partitionRemaining']))
+    with_case = daa_windows + case_extension(predecessor)
+    result['withPredecessorCaseStillOpen'] = protected_report(with_case, assignments)
+    if initial is not None:
+        result['withInitialAndPredecessorCasesStillOpen'] = protected_report(with_case + case_extension(initial), 3)
     return result
 
 
@@ -766,7 +782,7 @@ def review_role_continuation(proposal, terms, opening, profile=None):
                 for purpose, row in rounds.items()
             }
             rolling = dict(rounds=next_rounds, evidenceUntilExclusive=evidence + daa_stride)
-            review['rollingCertificateOverlapLowerBound'] = certificate_overlap_capacity(profile, successor, rolling)
+            review['rollingCertificateOverlapLowerBound'] = certificate_overlap_capacity(profile, successor, rolling, initial=proposal)
     return review
 
 
