@@ -520,12 +520,14 @@ class CommonRecoveryTest(unittest.TestCase):
         samples = [(str(i), i, i // 2, i * 1000) for i in range(96, 35, -1)]
         depths = dict(finalityDepth=10, pruningDepth=100, observedBlueLag=150)
         plan = proposal()
-        plan['rounds']['ROLE']['deadlineExclusiveDaa'] = 276
+        plan['rounds']['ROLE']['deadlineExclusiveDaa'] = 278
         report = r.review_short_timing(plan, samples, depths)
         cohort = report['cohortPreparation']
-        self.assertEqual(cohort['projectedMaturityDaa'], [275, 275])
+        self.assertEqual(cohort['observedFourBindingDaaRange'], [2, 2])
+        self.assertEqual(cohort['projectedLastKeyDaa'], 202)
+        self.assertEqual(cohort['projectedMaturityDaa'], [277, 277])
         self.assertEqual(cohort['rounds']['EXEC']['windowsWithTimeRemaining'], 0)
-        self.assertEqual(cohort['rounds']['PANEL']['maxRemainingDaa'], 0)
+        self.assertEqual(cohort['rounds']['PANEL']['maxRemainingDaa'], -2)
         self.assertEqual(cohort['rounds']['ROLE']['windowsWithTimeRemaining'], 3)
         self.assertTrue(report['withOneInclusionEdge']['samples'])
 

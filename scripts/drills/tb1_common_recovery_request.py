@@ -524,6 +524,14 @@ def short_freeze_timing(samples, *, authenticated_handover=False):
     return report
 
 
+def registration_daa_range(samples, seats):
+    """Observed DAA increments across one selected child per successor key."""
+    increments = [newer[2] - older[2] for newer, older in zip(samples, samples[seats:])]
+    if not increments:
+        raise ValueError('insufficient selected headers to model successor key registrations')
+    return [min(increments), max(increments)]
+
+
 def initial_recovery_window(proposal, samples):
     """Apply the native inclusive blue lead and exclusive DAA expiry to observed header increments."""
     tip, blue, daa, _ = samples[0]
@@ -579,6 +587,8 @@ def initial_recovery_window(proposal, samples):
                 validFromDaa=start, deadlineExclusiveDaa=end, latestInclusionBlueByPurpose=ceilings,
                 windowClosedAtObservedTip=daa >= end or blue > latest,
                 latestRecoveryBlueForFreshCustody=last_recovery_for_fresh_custody,
+                observedFourBindingDaaRange=(registration_daa_range(samples, len(proposal['seats']))
+                                             if len(samples) > len(proposal['seats']) else None),
                 freshCustodyUnreachableFromTip=daa >= end or blue >= last_recovery_for_fresh_custody,
                 freshVssStart=dict(withAllPurposesOpen=all_exchanges_open, openByPurpose=exchange_open,
                                    evaluatedRegistrationWindows=keys_ready,
@@ -599,11 +609,13 @@ def review_short_timing(proposal, samples, depths):
     review = short_freeze_timing(samples)
     windows = timing_windows(samples)
     lag = max(depths['pruningDepth'], depths['observedBlueLag'])
-    # For a planning estimate assume all four registrations can be included as early
-    # as the recovery itself. Sequential inclusion and delayed key holders cost extra.
-    start_daa = max(samples[0][2], proposal['validFromDaa'])
+    recovery_daa = max(samples[0][2], proposal['validFromDaa'])
+    binding_deltas = registration_daa_range(samples, len(proposal['seats']))
+    # Budget the largest observed four-child DAA increment before projecting
+    # pruning maturity from the last registered key in each rate window.
+    key_daa = recovery_daa + max(binding_deltas)
     rates = [Fraction(w['deltaDaa'], w['deltaBlue']) for w in windows]
-    arrivals = [start_daa + ceil(lag * rate) for rate in rates]
+    arrivals = [key_daa + ceil(lag * rate) for rate in rates]
     report = {}
     for purpose, schedule in proposal['rounds'].items():
         deadline = schedule['deadlineExclusiveDaa']
@@ -611,7 +623,8 @@ def review_short_timing(proposal, samples, depths):
         report[purpose] = dict(deadlineExclusiveDaa=deadline, minRemainingDaa=min(margins),
                                maxRemainingDaa=max(margins), windowsWithTimeRemaining=sum(m > 0 for m in margins))
     review['cohortPreparation'] = dict(
-        observedTip=samples[0][0], assumedEarliestKeyDaa=start_daa, pruningLagBlue=lag,
+        observedTip=samples[0][0], assumedRecoveryDaa=recovery_daa, observedFourBindingDaaRange=binding_deltas,
+        projectedLastKeyDaa=key_daa, pruningLagBlue=lag,
         projectedMaturityDaa=[min(arrivals), max(arrivals)], windows=len(windows), rounds=report,
         scope='One preparation wait shared by this cohort. The next ROLE assignment has its own origins. '
               'Positive margins do not establish inclusion, native ancestry, or custody readiness.')
