@@ -1,0 +1,52 @@
+{
+  "network": "testnet-12",
+  "sink": "03d0cd75ae8e79df75b71eb8d76244793371c31faec2c02cf3a61c3d97fa154466650d432d4077423b11ca778b295830761a250c4e42317d229afac4baf6dd7d",
+  "tipDaa": 23491,
+  "rows": [
+    {
+      "claim": "2703c89d071d46c0bc0683cba11ff1b12cb17dcccbb1196dff73bab8f9fcb6124ea60f9589bfe0664fa1f7fc500c1ae0fe3541e5520d4dd240f592d498c28987",
+      "phase": "panel_bound",
+      "phaseDeadlineDaa": 23521,
+      "reboundDaa": 22481,
+      "openCourts": 0,
+      "accusationPending": false,
+      "receiptPause": {
+        "applies": true,
+        "open": false,
+        "openSinceDaa": null,
+        "pausedTotalDaa": 0,
+        "row": false
+      }
+    },
+    {
+      "claim": "a61f0d2872bc5f5611dbd4df16e2c5b9e34bd58ab1a8d38948203ef9db63740b8072725e5d3d08eea79981cc6490df971226e77c7975aebd88edce7755b8e9cc",
+      "phase": "panel_bound",
+      "phaseDeadlineDaa": 23521,
+      "reboundDaa": 22480,
+      "openCourts": 0,
+      "accusationPending": false,
+      "receiptPause": {
+        "applies": true,
+        "open": false,
+        "openSinceDaa": null,
+        "pausedTotalDaa": 0,
+        "row": false
+      }
+    },
+    {
+      "claim": "bf26fb3f0f8c773bbae67d799ff083259c692e371ff25dc1235970968ad81843605407bcbbbaa75a864610c3ad9b8667ccd81451389f4b210e214460abf6ab34",
+      "phase": "panel_bound",
+      "phaseDeadlineDaa": 23521,
+      "reboundDaa": 22482,
+      "openCourts": 0,
+      "accusationPending": false,
+      "receiptPause": {
+        "applies": true,
+        "open": false,
+        "openSinceDaa": null,
+        "pausedTotalDaa": 0,
+        "row": false
+      }
+    }
+  ]
+}
