@@ -633,7 +633,12 @@ class CommonRecoveryTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'three or four'):
                     r.assemble(bound_body, manifest, partial, b'', approval, openssl)
             bound_carrier = r.assemble(bound_body, manifest, bound_votes, b'', approval, openssl)
-            self.assertTrue(bound_carrier.startswith(b'TB1RCV03' + bound_body))
+            prefix = b'TB1RCV03' + bound_body + manifest
+            self.assertEqual(bound_carrier[:len(prefix)], prefix)
+            expected_votes = b''.join(bytes([seat]) + bound_votes[seat] for seat in (0, 2, 3))
+            self.assertEqual(bound_carrier[len(prefix):], bytes([3]) + expected_votes)
+            with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                r.verified_votes(bound_body, manifest, {0: bound_votes[2]}, b'', approval, openssl)
             changed = bound_body[:-1] + b'X'
             with self.assertRaisesRegex(ValueError, 'signature verification failed'):
                 r.assemble(changed, manifest, bound_votes, b'', r.hash_bytes(r.KEY_BOUND_RECOVERY_CONTEXT, changed).hex(), openssl)
