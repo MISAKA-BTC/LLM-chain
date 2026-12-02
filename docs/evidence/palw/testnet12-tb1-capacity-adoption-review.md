@@ -44,3 +44,20 @@ releaseとcertificateの予約窓は同一であり、1用途につき合計51,7
 - **検証作業の単位**。既存Courtには、最小測定クラスの時間を基準に各クラスを切上げた整数workへ固定する先例がある。TB1の27窓の6成分にはverifier workがあるが、表のMassだけではworkを決められない。残る最小の計測は、4席の1役務で各段階の最大検証操作（署名、VSS検査、復元、certificate再検証）を列挙し、同じ入力で各クラスを区別して時間・I/Oを採取すること。既測15回の値は独立処理とプロセス全体の値であり、署名1回等の単価には直接換算できない。単位と固定重みはノードで共通に採択し、時計を台帳判定に使わない。[既測15回](testnet12-tb1-resource-baseline.json)
 - **境界の条件**。DAA 23,346の観測でpruning点はblue 75,098遅れた。64選択区間ごとの3標本で、同じ距離は69.19、69.78、71.70日相当。EXECが公開可能となってから当選候補集合を閉じ、そのPANELが再度fresh closeのpruningを待つ場合、直近速度への単純外挿は2回で約138〜144日。これは期限の保証でも発効DAAでもない。192区間中1区間でblueが2進み、指定cutの到達も自明ではない。[元の時計測定](testnet12-common-tb1-clock-23346.json)
 - **採択順**。通常処理・既存Courtの保護枠、段階ごとの6成分、保持と同時割当上限、3用途の日程を同じ表で照合する。その後に将来の初回復旧・共通役務の両有効化境界、初回base paramsとpolicy digestを確定する。選択親で元roster・期限・資金を再確認し、両境界以後に有効になる同一後継計画への旧4席中3署名を取得する。現行ソースでは両境界と初回容量profileはすべて未設定。[パラメータ](../../../consensus/core/src/config/params.rs)
+
+## 4席の検証操作数と、既測値を使える範囲
+
+以下は共通役務の4席、f=1、公開前の同一roundを対象とする。私信の役務端末合計と、各検証ノードが選択履歴を読む際の費用は別に集計する。暗号操作数には通常のUTXO入力署名検証を含めていない。
+
+| 対象と範囲 | コードから算定した回数 |
+|---|---|
+| 鍵束縛、4席を1回検証 | ML-DSA-87の所有署名4回、ML-DSA-65の役務鍵4回＋3用途の通信鍵12回。[鍵受付](../../../consensus/core/src/palw_tb1/common_keys.rs) |
+| 私信、1用途・正常送達1回ずつ | 送受信両端合計で60セッション（dealer 12＋cross-check 48）。ML-DSA-65の検証120回、ML-KEM-768の鍵生成・公開鍵確認・encapsulate・decapsulateが各60回、確認MAC検証120回、AEAD開封60回。3用途はそれぞれ3倍。再送分は別計上。[通信処理](../../../misaka/palw/tb1-channel/src/lib.rs) |
+| 公開VSS、1用途・重複しない受理記録 | ML-DSA-65が1記録1回。苦情最大48、訂正最大16、整合最大16、Ready最大16。訂正で公開した席と整合確認席は同一dealerでは重複できず、訂正＋整合は最大16。受理記録に由来する合計は最大80回という上界を得る。成功したdealerではReadyが最低3席、資格dealerは最低3。無苦情の最小成功例は9 Ready検証。[公開記録処理](../../../consensus/core/src/palw_tb1/vss_public.rs) |
+| 共同Ready・ROLE freeze、選択履歴を各1回読む場合 | 共同ReadyはEXECとPANELの2窓を再読する。ROLEのcutは別に1用途。Read時に全該当carrierを走査し、署名確認後にマスクへ反映する。過去の同じ署名を再度検証する箇所を、別途追加する。[cut再構成](../../../consensus/core/src/palw_tb1/vss_public/successor_ready.rs) |
+| release組立、1用途・1回 | 組立者は3〜4件の役務署名を確認し、3〜4 dealerの多項式を各1回復元する。batchの組立・事前確認にかかる。公開certificateを検証するノードの計上と分ける。[batch組立](../../../consensus/core/src/palw_tb1/release_batch_carrier.rs) |
+| certificate、1用途・各検証ノード1回 | 最大4件のML-DSA-65署名を再確認、最大4回のdealer復元、seed用の直接照合を各dealerの最大4支持点で再実行、計最大16支持点を照合。3席なら行列はdealerごとに9セル（3×3）、4席なら20セル（4×5）。全列合計は最大80セル、順次処理する。復元中の支持点抽出・検算はこの追加16点とは別に復元操作へ含める。[復元](../../../consensus/core/src/palw_tb1/reconstruction.rs)・[certificate](../../../consensus/core/src/palw_tb1/releases.rs) |
+
+**履歴を1回再検証する際の安全側の上界**も算出できる。受理済みReadyと同じ席の再提出でも署名検証が起き、他の段階でも署名検証後の拒否があり得る。よって80は全履歴の作業上限には使えない。現行の選択履歴読取では、1取引が1用途・1段階の読取で到達するML-DSA-65検証は最大1回。dealer不一致は署名前に除外する。公開carrierの固定payload長は段階順に3,590／3,722／3,454／3,521 B。取引全体のtransient Massはpayload長の4倍以上なので、500,000のブロック上限から、署名検証の回数は **各選択ブロックで順に34／33／36／35回以下**。各段階の実ブロック数を乗じて足せば1回のcut読取の上界になる。署名前は署名する4区間のblue幅を各ブロック数の上界に使える。固定部や方針上のrelay上限を無視した保守的な算定で、再読・reorgの回数や走査自体のノードI/Oを含まない。[額面](../../../consensus/core/src/mass/mod.rs)・[署名の前置検査](../../../consensus/core/src/palw_tb1/ready_carrier.rs)・[ブロック上限](../../../consensus/src/pipeline/body_processor/body_validation_in_isolation.rs)
+
+既測15回は全て同一macOS環境での各5回。**Releaseテスト**は7席・6 dealer・ML-DSA-87の署名生成・復元・複数の受理／拒否までを含む0.19〜0.21秒。**多項式テスト**は7席・f=2、99通り＋対照1回の復元等を含む各0.04秒。**私信テスト**は別プロセス起動・鍵準備・loopback・ML-DSA-87のdealer通信1回を含む0.06〜0.09秒。この3ケースは既存の回帰・参考所要時間として再利用できる。4席のML-DSA-65検証単価やVPS上の1役務時間へ割戻すための内訳はない。次の較正に必要なのは4席の公開署名1件、3席・4席のrelease/復元/certificateの個別時間と、対象窓の実際の履歴読取量。私信の送達時間は役務端末で別に評価する。これらの単位を採択して初めて、上表の回数を共通の整数workに換算できる。[既測15回](testnet12-tb1-resource-baseline.json)
