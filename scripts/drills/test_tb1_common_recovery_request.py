@@ -343,7 +343,10 @@ class CommonRecoveryTest(unittest.TestCase):
         body = r.body_for(proposal(), 200)
         manifest = bytes(10520)
         witness = b''
-        self.assertEqual(r.review_packet(body, manifest, witness), body + manifest + witness)
+        with self.assertRaisesRegex(ValueError, 'successor key commitments'):
+            r.review_packet(body, manifest, witness)
+        body += bytes(range(256))
+        self.assertEqual(r.review_packet(body, manifest, witness), body + manifest)
         with self.assertRaises(ValueError):
             r.review_packet(body, manifest, witness + b'x')
 
@@ -389,14 +392,10 @@ class CommonRecoveryTest(unittest.TestCase):
                 r.assemble(changed, manifest, bound_votes, b'', r.hash_bytes(r.KEY_BOUND_RECOVERY_CONTEXT, changed).hex(), openssl)
             with self.assertRaisesRegex(ValueError, 'signature verification failed'):
                 r.assemble(bound_body, manifest, votes, b'', approval, openssl)
-            carrier = r.assemble(body, manifest, votes, b'', assignment, openssl)
-            self.assertEqual(carrier, b'TB1RCV02' + body + manifest + b'\3'
-                             + b''.join(bytes([i]) + votes[i] for i in sorted(votes)) + b'')
-            votes[2] = sign('MISAKA/TB1/testnet12/rebootstrap/v1')
-            with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+            with self.assertRaisesRegex(ValueError, 'successor key commitments'):
                 r.assemble(body, manifest, votes, b'', assignment, openssl)
             with self.assertRaisesRegex(ValueError, 'assignment'):
-                r.assemble(body, manifest, votes, b'', '0' * 128, openssl)
+                r.assemble(bound_body, manifest, bound_votes, b'', '0' * 128, openssl)
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-"""Review or assemble a one-time TB1RCV02 or key-bound TB1RCV03 testnet-12 certificate offline.
+"""Inspect testnet-12 recovery proposals or assemble a key-bound TB1RCV03 certificate offline.
 
 The proposal JSON has a ruleset object, stableAnchor, validFromDaa, deadlineExclusiveDaa,
 suite, seats, rounds, serviceFromDaa, serviceUntilExclusive, evidenceUntilExclusive,
@@ -529,19 +529,21 @@ def bound_successor_keys(seats, materials):
 def review_packet(body, manifest, witness):
     if witness:
         raise ValueError("all-bond recovery requires an empty roster witness")
-    if len(body) not in (1452, 1708) or len(manifest) != 10520 or len(body) + len(manifest) + len(witness) > 65536:
+    if len(body) != 1708:
+        raise ValueError('new recovery packets require four successor key commitments')
+    if len(manifest) != 10520:
         raise ValueError('invalid size for local node review')
     return body + manifest + witness
 
 
 def assemble(body, manifest, votes, witness, approved, openssl):
     review_packet(body, manifest, witness)
-    context = KEY_BOUND_RECOVERY_CONTEXT if len(body) == 1708 else COMMON_RECOVERY_CONTEXT
+    context = KEY_BOUND_RECOVERY_CONTEXT
     if hash_bytes(context, body).hex() != approved:
         raise ValueError('assignment differs from independently reviewed digest')
     if not 3 <= len(votes) <= 4:
         raise ValueError('three or four distinct original authority signatures required')
-    certificate = bytearray((b'TB1RCV03' if len(body) == 1708 else b'TB1RCV02') + body + manifest + bytes([len(votes)]))
+    certificate = bytearray(b'TB1RCV03' + body + manifest + bytes([len(votes)]))
     for seat, signature in sorted(votes.items()):
         if seat not in range(4):
             raise ValueError('unknown original authority seat')
