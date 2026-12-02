@@ -230,6 +230,8 @@ d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6
 
 復旧計画v1の公開encodingは512 B固定とする。先頭はsuite commitmentと順序付きroster commitment（各64 B）。続くEXEC、PANEL、ROLEの各128 Bは、exchange・complaint・reveal・consistent・ready・freezeのblue位置、release開始DAA、排他的期限DAA（各u64 LE）、freeze policy commitment（64 B）を格納する。後継plan IDはASCII `MISAKA/TB1/testnet12/successor/v1` と全512 Bの連結のSHA3-512、round一覧はASCII `MISAKA/TB1/testnet12/rounds/v1` と末尾384 Bの連結のSHA3-512とする。署名者はsuite、roster、各freeze policyの元資料と日程を照合する。commitmentの一致のみではrole資格、容量予約、native上の適用条件は成立しない。
 
+testnet-12のこの後継計画では、PANELのfreeze policyに現行の一席完全再実行のpolicy root（ASCII `MISAKA/private/TB1/PANEL/stake-ticket/full-replay/v1` と席数1のu32 big-endianを連結したSHA3-512）を格納する。候補・重み・材料割当はPANEL closeのconsumer commitmentで照合する。EXECとPANELの両Ready期限を観測した親の後に、両用途の準備を記録するブロックが必要となる。そのブロックをEXEC freezeより前に収録できるよう、EXEC freezeのblue scoreは両Ready期限の大きい方より少なくとも2大きく取る。これは包含に必要な最小間隔であり、実運用の日程には別途余裕を見込む。
+
 初回後継計画のVSS用RoundRef v1は、ASCII `MISAKA/TB1/testnet12/successor-round/v1`、genesis (64 B)、consensusParamsId (32 B)、suite (64 B)、role epoch（初回復旧世代1、u64 LE）、purpose名の長さ（u8）とASCII名、logical round（EXEC=0、PANEL=1、ROLE=2、u64 LE）、roster commitment・後継plan ID（各64 B）を順に連結したSHA3-512とする。日程は後継plan IDが固定する。同じ計画の再包含で識別子を変えない。各roundはこの識別子で独立した秘密材料を準備する。
 
 復旧carrier v1のpayloadはASCII `TB1RCV01`、署名本文376 B、後継計画512 B、元計画10520 B、後継roster開示8064 B、後継4席の所有署名13236 B、旧席番号昇順の3または4個の署名行（席u8と署名4627 B）を連結する。署名行数は全長から一意に求め、余剰byteは拒否する。検証時は元計画bytesから固定plan IDを再計算する。包含DAAは受付区間の下限を含み、上限を含まない。

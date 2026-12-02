@@ -181,6 +181,12 @@ fn pinned_panel_close(
     {
         return Err(invalid("QF1 PANEL close outside the prepared round"));
     }
+    if let Some(recovery) = state.tb1_initial_recovery()?
+        && panel.round().schedule_id == recovery.statement.successor.as_bytes()
+        && (policy.seats != 1 || replay_policy_id(policy.seats) != recovery.plan.rounds[1].freeze_policy)
+    {
+        return Err(invalid("PANEL close differs from the signed successor G14 freeze policy"));
+    }
     let provider = MLDSA87VerificationKey::new(policy.material_provider);
     let provider_id = actor_id(&provider);
     let is_candidate = |id| policy.candidates.iter().any(|&(actor, _)| actor == id);

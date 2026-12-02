@@ -142,6 +142,13 @@ def main():
     if (review['EXEC']['vssAndFreezeBlue'][-1] >= review['PANEL']['vssAndFreezeBlue'][-1]
             or review['EXEC']['releaseFromDaa'] >= review['PANEL']['releaseFromDaa']):
         parser.error('PANEL must follow EXEC freeze and release opening')
+    panel_policy = hashlib.sha3_512(b'MISAKA/private/TB1/PANEL/stake-ticket/full-replay/v1'
+                                    + struct.pack('>I', 1)).hexdigest()
+    if review['PANEL']['freezePolicy'] != panel_policy:
+        parser.error(f'PANEL freezePolicy must commit the one-seat G14 replay policy: {panel_policy}')
+    last_ready = max(review[purpose]['vssAndFreezeBlue'][4] for purpose in ('EXEC', 'PANEL'))
+    if review['EXEC']['vssAndFreezeBlue'][5] - last_ready < 2:
+        parser.error('no joint preparation block between both Ready cuts and EXEC freeze')
     successor = hashlib.sha3_512(b'MISAKA/TB1/testnet12/successor/v1' + successor_plan).hexdigest()
     rounds = hashlib.sha3_512(b'MISAKA/TB1/testnet12/rounds/v1' + rows).hexdigest()
     body = statement(GENESIS, args.ruleset, args.anchor, successor, rounds,

@@ -63,7 +63,8 @@ pub struct Tb1PublishedReadyWindow<'a> {
     pub dealer_ends: &'a [Option<Tb1DealerEnd>],
 }
 
-/// Coordinates and registered ML-DSA-65 keys in the frozen native roster's slot order.
+/// Original bootstrap roster in slot order. The successor's ML-DSA-65
+/// holder keys are verified against its own recovered roster and RoundRef.
 #[derive(Clone, Copy)]
 pub struct Tb1Roster<'a> {
     pub coordinates: &'a [Tb1Field],

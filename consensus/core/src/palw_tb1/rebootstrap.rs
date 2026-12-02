@@ -45,8 +45,17 @@ impl RecoveryPlan {
         }
         // The downstream EXEC/PANEL verifier requires these two strict orders.
         let [exec, panel, _] = &self.rounds;
+        if panel.freeze_policy != super::panel_reply_carrier::replay_policy_id(1) {
+            return Err("successor PANEL must commit the G14 one-seat full-replay policy");
+        }
         if exec.vss_and_freeze_blue[5] >= panel.vss_and_freeze_blue[5] || exec.release_from_daa >= panel.release_from_daa {
             return Err("PANEL must follow EXEC freeze and release opening");
+        }
+        // The joint PREPARED block reads both complete Ready cuts from
+        // its selected parent and must precede the EXEC freeze block.
+        let last_ready = exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4]);
+        if exec.vss_and_freeze_blue[5].saturating_sub(last_ready) < 2 {
+            return Err("no joint preparation block between both Ready cuts and EXEC freeze");
         }
         let hash = |domain: &[u8], bytes: Vec<u8>| {
             Hash64::from_bytes(Sha3_512::new().chain_update(domain).chain_update(bytes).finalize().into())
@@ -218,12 +227,18 @@ impl RecoveryReceipt {
     /// The preparation must use both authorized purpose schedules on this branch.
     pub fn matches_paid_rounds(&self, rounds: &super::qualification::QualifiedExecPanel, exec_policy: &[u8; 64]) -> bool {
         use super::freeze::Tb1MiningPurpose;
-        if self.plan.rounds[0].freeze_policy.as_bytes() != *exec_policy { return false; }
+        if self.plan.rounds[0].freeze_policy.as_bytes() != *exec_policy
+            || self.plan.rounds[1].freeze_policy != super::panel_reply_carrier::replay_policy_id(1)
+        {
+            return false;
+        }
         [rounds.exec(), rounds.panel()].into_iter()
             .zip([Tb1MiningPurpose::Exec, Tb1MiningPurpose::Panel])
             .zip(&self.plan.rounds)
-            .all(|((round, purpose), schedule)| {
-                round.purpose == purpose && round.roster_root == self.plan.roster.as_bytes()
+            .enumerate()
+            .all(|(ordinal, ((round, purpose), schedule))| {
+                round.purpose == purpose && round.role_epoch == self.statement.generation
+                    && round.logical_round == ordinal as u64 && round.roster_root == self.plan.roster.as_bytes()
                     && round.schedule_id == self.statement.successor.as_bytes()
                     && round.close_blue_score == schedule.vss_and_freeze_blue[5]
                     && round.release_from_daa == schedule.release_from_daa
