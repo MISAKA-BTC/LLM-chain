@@ -738,7 +738,7 @@ pub(crate) fn propose(
         .ok_or("proposal or disclosure rejected at the selected parent")?;
     if marker != proposal.commitment(authority) { return Err("unexpected proposal commitment".into()); }
     println!("{}", serde_json::json!({"selectedParent":point.block,"proposalId":proposal.proposal_id,"descriptor":proposal.descriptor,
-        "generation":proposal.generation,"deadlineExclusive":proposal.deadline_exclusive,"commitment":Hash64::from_bytes(marker),
+        "transactionIds":[native[0].id(),native[1].id()],"generation":proposal.generation,"deadlineExclusive":proposal.deadline_exclusive,"commitment":Hash64::from_bytes(marker),
         "transactions":transactions}));
     Ok(())
 }

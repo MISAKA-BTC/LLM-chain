@@ -31,6 +31,7 @@ struct Packet {
     generation: u64,
     deadline_exclusive: u64,
     commitment: Hash64,
+    transaction_ids: Option<[Hash64; 2]>,
     transactions: [kaspa_rpc_core::RpcTransaction; 2],
 }
 
@@ -66,7 +67,8 @@ impl LocalMad2 {
         let second = Transaction::try_from(second).map_err(|e| io::Error::other(e.to_string()))?;
         let body = first.payload.strip_prefix(PROPOSAL_TAG).ok_or_else(|| io::Error::other("missing paid MAD2 proposal"))?;
         let proposal = AdmissionProposal::try_from_slice(body)?;
-        if first.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+        if packet.transaction_ids.is_some_and(|ids| ids != [first.id(), second.id()])
+            || first.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
             || second.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
             || !second.payload.starts_with(HEX64_TAG)
             || first.inputs.len() != 1

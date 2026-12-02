@@ -440,7 +440,8 @@ pub(super) fn enroll_mad2(
     if !ready { return Err(format!("MAD2 enrollment unavailable: authorityEnrolled={enrolled}, genesisMarkets={genesis_rows:?}").into()); }
     let fees = recovery_fee_input(state, funding)?;
     let tx = fund(&Config::new(params.clone()), fees, payload)?;
-    println!("{}", serde_json::json!({"selectedParent":point.block, "plan":plan, "policy":policy,
+    let id = kaspa_consensus_core::tx::Transaction::try_from(tx.clone())?.id();
+    println!("{}", serde_json::json!({"transactionId":id,"selectedParent":point.block, "plan":plan, "policy":policy,
         "version":version, "rosterMarker":Hash64::from_bytes(marker), "transaction":tx}));
     Ok(())
 }

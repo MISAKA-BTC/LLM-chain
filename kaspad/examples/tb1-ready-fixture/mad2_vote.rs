@@ -141,6 +141,7 @@ pub(crate) fn execute(
             let payload = ballot.assigned_quorum_payload(vote, &rows)?;
             let tx = fund(&Config::new(params.clone()), funding, payload)?;
             let native = kaspa_consensus_core::tx::Transaction::try_from(tx.clone())?;
+            let id = native.id();
             let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 manifest.network.as_bytes(), Some(params.genesis.hash),
             );
@@ -155,7 +156,7 @@ pub(crate) fn execute(
             }
             println!(
                 "{}",
-                serde_json::json!({"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"decisionMarker":Hash64::from_bytes(marker),"transaction":tx})
+                serde_json::json!({"transactionId":id,"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"decisionMarker":Hash64::from_bytes(marker),"transaction":tx})
             );
         }
     }
