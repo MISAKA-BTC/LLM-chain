@@ -44,6 +44,9 @@ enum Operation {
     Challenge {
         original_block: PathBuf,
         evidence: Challenge,
+        /// If present, fund the selected seat's notice. The Court disclosure
+        /// may then be submitted separately with its own fee inputs.
+        notice_panel_seed: Option<PathBuf>,
         fees: [Funding; 2],
     },
     Original {
@@ -208,9 +211,9 @@ fn write_replay_row(out: &mut dyn Write, row: &serde_json::Value) -> std::io::Re
     out.write_all(b"\n")
 }
 
-fn retain_replay(file: tempfile::NamedTempFile, directory: &Path, duty: &[u8; 64]) -> std::io::Result<PathBuf> {
+fn retain_record(file: tempfile::NamedTempFile, directory: &Path, name: &str) -> std::io::Result<PathBuf> {
     use std::{io::Read, os::unix::fs::OpenOptionsExt};
-    let path = directory.join(format!("g14-{}.jsonl", hex(duty)));
+    let path = directory.join(name);
     file.as_file().sync_all()?;
     match file.persist_noclobber(&path) {
         Ok(_) => (),
@@ -219,7 +222,7 @@ fn retain_replay(file: tempfile::NamedTempFile, directory: &Path, duty: &[u8; 64
             let mut saved = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
             let remaining = pending.metadata()?.len();
             if !saved.metadata()?.is_file() || saved.metadata()?.len() != remaining {
-                return Err(std::io::Error::other("conflicting retained replay"));
+                return Err(std::io::Error::other("conflicting G14 duty record"));
             }
             let mut a = [0; 8192];
             let mut b = [0; 8192];
@@ -227,13 +230,24 @@ fn retain_replay(file: tempfile::NamedTempFile, directory: &Path, duty: &[u8; 64
                 let n = pending.read(&mut a)?;
                 if n == 0 { break; }
                 saved.read_exact(&mut b[..n])?;
-                if a[..n] != b[..n] { return Err(std::io::Error::other("conflicting retained replay")); }
+                if a[..n] != b[..n] { return Err(std::io::Error::other("conflicting G14 duty record")); }
             }
         }
         Err(e) => return Err(e.error),
     }
     File::open(directory)?.sync_all()?;
     Ok(path)
+}
+
+// Keep the signing decision with the seat's key, independently of where an
+// operator puts a large trace or the request JSON.
+fn reserve_panel_result(seed_path: &Path, duty: &[u8; 64], approves: bool) -> std::io::Result<()> {
+    let key = seed_path.canonicalize()?;
+    let directory = key.parent().ok_or_else(|| std::io::Error::other("missing signer directory"))?;
+    let mut record = tempfile::NamedTempFile::new_in(directory)?;
+    record.write_all(if approves { b"approve" } else { b"mismatch" })?;
+    retain_record(record, directory, &format!("g14-decision-{}", hex(duty)))?;
+    Ok(())
 }
 
 pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -262,7 +276,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         quote: registration.quote.ok_or("missing paid quote")?,
     };
     let config = Config::new(params.clone());
-    if let Operation::Challenge { original_block, evidence, fees: [a, b] } = request.operation {
+    if let Operation::Challenge { original_block, evidence, notice_panel_seed, fees: [a, b] } = request.operation {
         use kaspa_consensus_core::{
             palw_qf1::{hex64_terminal, hex64_tiles},
             palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
@@ -314,6 +328,31 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         };
         if !refuted {
             return Err("opening establishes no computational mismatch".into());
+        }
+        if let Some(seed_path) = notice_panel_seed {
+            use kaspa_consensus_core::palw_tb1::panel_mismatch::{PANEL_MISMATCH_DOMAIN, encode_panel_mismatch, panel_mismatch_message};
+            if !relation.allows_mismatch_notice() {
+                return Err("this relation requires direct Court disclosure".into());
+            }
+            let draw = state.qf1_panel_draw(reference.claim).ok_or("missing selected G14 duty")?;
+            let signer = ml_dsa_87::generate_key_pair(seed(&seed_path)?);
+            let actor = actor_id(&signer.verification_key);
+            if draw.original != reference.claim || draw.original_block != block || draw.chain != chain
+                || draw.deadline != deadline || draw.selected.as_slice() != [actor]
+                || state.qf1_panel_approval_block(reference.claim).is_some()
+                || state.qf1_panel_mismatch_pending(reference.claim, relation) {
+                return Err("notice differs from the live G14 duty or is already pending".into());
+            }
+            let observation = Hash64::from_bytes(*blake2b_simd::blake2b(&payload).as_array());
+            let marker = panel_mismatch_message(&draw, actor, relation, observation);
+            reserve_panel_result(&seed_path, &draw.duty, false)?;
+            let sig = ml_dsa_87::sign(&signer.signing_key, &marker, PANEL_MISMATCH_DOMAIN, randomness()?)
+                .map_err(|_| "G14 mismatch notice signature")?;
+            let notice = encode_panel_mismatch(&signer.verification_key, relation, observation, &sig);
+            let txs = [fund(&config, a, notice)?, fund(&config, b, reference.encode().to_vec())?];
+            println!("{}", serde_json::json!({"point":point.block,"claim":reference.claim,"originalBlock":block,
+                "deadline":deadline,"observation":observation,"noticeMarker":hex(&marker),"transactions":txs}));
+            return Ok(());
         }
         let txs = [fund(&config, a, payload)?, fund(&config, b, reference.encode().to_vec())?];
         println!(
@@ -384,11 +423,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         return Err("local decoder differs from the certified EXEC terms".into());
     }
     let input = decoder.input_tokens(&frame, &attempt, &ids)?;
-    let run = |journal: Option<&mut dyn Write>| -> Result<_, Box<dyn std::error::Error>> {
-        let (body, answer) = infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos, journal)?;
-        decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts)?;
-        Ok((body, answer))
-    };
+    let run = |journal: Option<&mut dyn Write>| infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos, journal);
     let packet = match request.operation {
         Operation::Challenge { .. } | Operation::Final { .. } => unreachable!("Final returned before inference"),
         Operation::Original { owner_seed, producer_seed, producer_bond, fees: [a, b, c] } => {
@@ -412,6 +447,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
                 return Err("Original signing authority differs".into());
             }
             let (body, answer) = run(None)?;
+            decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts)?;
             let encoded = borsh::to_vec(&body)?;
             let claim = signing_id(&chain, &registration.key, request.slot, &attempt, encoded.as_slice().try_into()?);
             let sig = ml_dsa_87::sign(&owner.signing_key, claim.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, randomness()?)
@@ -453,6 +489,10 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
                 return Err("G14 assignment, actor or window differs".into());
             }
             let wire = Qf1OriginalCarrier::from_block(&original).map_err(|_| "missing Original body")?;
+            if signing_id(&chain, &registration.key, request.slot, &attempt, wire.body) != reference.claim {
+                return Err("published Original body differs from the selected Claim ID".into());
+            }
+            let submitted: LocalOriginalBody = borsh::from_slice(wire.body)?;
             let directory = replay_directory.as_deref().unwrap_or_else(|| path.parent()
                 .filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")));
             let mut pending = tempfile::NamedTempFile::new_in(directory)?;
@@ -462,15 +502,32 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
                 "actor":actor,"deadline":draw.deadline,"descriptor":descriptor,"attempt":hex(&attempt),
                 "inventory":inventory,"inputTokens":input,"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos}))?;
             let (body, answer) = run(Some(&mut journal))?;
-            if borsh::to_vec(&body)?.as_slice() != wire.body
-                || signing_id(&chain, &registration.key, request.slot, &attempt, wire.body) != reference.claim
-            {
-                return Err("full replay differs from the admitted Original".into());
-            }
-            write_replay_row(&mut journal, &serde_json::json!({"body":body,"answer":answer}))?;
+            let counts = decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts);
+            let outcome = if body != submitted || counts.is_err() {
+                let changed: Vec<_> = ["input", "answer", "readout", "trace"].into_iter().enumerate()
+                    .filter_map(|(i, name)| (body.counts[i] != submitted.counts[i] || body.roots[i] != submitted.roots[i]).then_some(name))
+                    .collect();
+                serde_json::json!({"body":body,"answer":answer,"submittedBody":submitted,"differingTrees":changed,
+                    "ticketDiffers":body.ticket != submitted.ticket,"workCountError":counts.as_ref().err()})
+            } else {
+                serde_json::json!({"body":body,"answer":answer})
+            };
+            write_replay_row(&mut journal, &outcome)?;
             journal.flush()?;
             drop(journal);
-            let retained = retain_replay(pending, directory, &draw.duty)?;
+            let approves = counts.is_ok() && body == submitted;
+            if !approves {
+                let reservation = reserve_panel_result(&panel_seed, &draw.duty, false);
+                let mut digest = blake2b_simd::State::new();
+                digest.update(&draw.duty);
+                digest.update(&borsh::to_vec(&body)?);
+                let name = format!("g14-mismatch-{}.jsonl", hex(digest.finalize().as_bytes()));
+                let retained = retain_record(pending, directory, &name)?;
+                reservation.map_err(|e| format!("G14 signing decision conflict or storage error: {e}; comparison at {}", retained.display()))?;
+                return Err(format!("G14 replay cannot approve this Original; comparison retained at {}", retained.display()).into());
+            }
+            let retained = retain_record(pending, directory, &format!("g14-{}.jsonl", hex(&draw.duty)))?;
+            reserve_panel_result(&panel_seed, &draw.duty, true)?;
             let sig = ml_dsa_87::sign(&panel.signing_key, &replay_message(&draw.duty, actor), REPLAY_SIGNATURE_DOMAIN, randomness()?)
                 .map_err(|_| "G14 signature")?;
             let replies = [(&panel.verification_key, &sig)];

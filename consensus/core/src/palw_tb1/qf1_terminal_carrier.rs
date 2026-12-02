@@ -88,7 +88,7 @@ impl Qf1TerminalRelation {
         }
     }
 
-    pub(crate) fn allows_mismatch_notice(self) -> bool {
+    pub fn allows_mismatch_notice(self) -> bool {
         matches!(self, Self::Stop | Self::End | Self::EarlyEos)
     }
 
