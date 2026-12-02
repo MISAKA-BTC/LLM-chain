@@ -341,6 +341,19 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(bounds(0, 500000 - 165819), dict(threeSignatures=None, fourSignatures=None))
         self.assertEqual(bounds(500000 - 52164, 0), dict(threeSignatures=None, fourSignatures=None))
 
+    def test_short_freeze_mining_publication_fees_count_once_per_control(self):
+        report = r.capacity_review(proposal(), short_freeze=True, authenticated_handover=True)
+        fees = report['miningPublicationFees']['byQualifiedDealerCount']
+        for seats, count, total in [(3, 25, 7_579_650), (4, 39, 11_744_774)]:
+            budget = fees[str(seats)]
+            self.assertEqual((budget['transactions'], budget['totalSompi']), (count, total))
+            self.assertEqual(budget['stages']['jointReady']['transactions'], 1)
+            self.assertNotIn('consistent', budget['stages'])
+            self.assertEqual(budget['stages']['ready']['transactions'], 2 * seats * seats)
+            for stage in ('releaseBatch', 'shortFreezeCertificate', 'certificateReference'):
+                self.assertEqual(budget['stages'][stage]['transactions'], 2)
+        self.assertNotIn('miningPublicationFees', r.capacity_review(proposal()))
+
     def test_stage_mass_and_overlapping_windows(self):
         self.assertEqual(r.carrier_load(1, 19374)['computeMass'], 37575)
         self.assertEqual(r.carrier_load(1, 19374)['transientMass'], 107460)

@@ -34,6 +34,15 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-recovery \
 
 **初回5件の資金見積もり。** testnet-12の現行CLIで1入力・同一鍵への釣銭1出力、rentなし、置換なしの場合。3署名の復旧certificateは554,025 sompi、後継鍵登録は各652,062 sompi、4席分で2,608,248 sompi、合計3,162,273 sompi。4署名を収録する場合の復旧分は611,875 sompi、合計3,220,123 sompi。各入力額はその取引の手数料を超え、釣銭・storage Mass・成熟等の条件を満たす必要がある。これらは予算算出値で、支出承認や実決済額ではない。VSSの後続取引は別途見積もる。[署名前レビュー](tb1_common_recovery_request.py)・[CLIの算定処理](../../misaka/pq/validator-core/src/palw_carrier.rs)。
 
+**鍵登録後のEXEC・PANEL公開費用。** 4席割当の短時間freezeで、苦情・訂正・再送がなく、各取引が1入力・釣銭1出力の場合の試算。各用途で資格dealer数と同数の席が各dealerのReadyを出し、同数のholderがrelease batchを構成すると仮定した。freeze証明は各用途とも3署名。
+
+| 各用途の資格dealer数 | 整合確認 | Ready | 共同Ready | freeze証明・batch・公開参照 | 取引計 | 費用計（sompi） |
+|---|---:|---:|---:|---:|---:|---:|
+| 3 | 0 | 18 | 1 | 各2 | 25 | 7,579,650 |
+| 4 | 0 | 32 | 1 | 各2 | 39 | 11,744,774 |
+
+苦情がない場合、workerは公開の整合確認を生成せず、各席は私信の照合を経てReadyへ進む。この小計は初回復旧・鍵登録の後に必要な公開制御取引を対象とする。ROLE、試行登録・EXEC close・当選Original・PANEL close・Courtなどの費用と、苦情・訂正・置換は別途計上する。署名前レビューの `publicCarrierMassReview.miningPublicationFees` に段階ごとの件数・単価・小計を出力する。取引数から必要ブロック数や実収録時間は決まらない。
+
 ### 現行CLIでの後継公開鍵準備・4席の登録
 
 各後継者が自分の端末で `misaka mining prepare-tb1-keys --custody "$CUSTODY"` を実行し、標準出力の公開鍵JSONを初回計画の対応する席に渡す。鍵とstorage.keyは指定した既存ディレクトリ内に保存される。再実行では同じ公開鍵を返す。

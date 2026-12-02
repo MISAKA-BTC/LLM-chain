@@ -135,26 +135,50 @@ def external_mass_review(profile, protected):
     return report
 
 
+def control_fee(payload_bytes):
+    """One funded control with one input and one change, no rent or replacement."""
+    minimum = 10 * carrier_load(1, payload_bytes)['computeMass']
+    return max(250_000, minimum + minimum // 4)
+
+
+def mining_publication_fees(report):
+    """Two complaint-free rounds through EXEC and PANEL publication under short freeze."""
+    sizes = {row['stage']: row['payloadBytesPerRecord'] for row in report['publicVssStageEnvelopes']}
+    scenarios = {}
+    for seats, batch in [(3, 'threeHoldersThreeDealers'), (4, 'fourHoldersFourDealers')]:
+        stages = {}
+        for name, count, size in [
+            # consistency_allowed emits no public attestation on a complaint-free transcript.
+            ('ready', 2 * seats**2, sizes['ready']),
+            ('jointReady', 1, 8 + 64),
+            ('shortFreezeCertificate', 2, SHORT_FREEZE_BYTES),
+            ('releaseBatch', 2, report['execOrPanelReleaseBatchPayloadBytes'][batch]),
+            ('certificateReference', 2, report['certificateReferencePayloadBytes']),
+        ]:
+            fee = control_fee(size)
+            stages[name] = dict(transactions=count, payloadBytes=size, eachSompi=fee, totalSompi=count * fee)
+        scenarios[str(seats)] = dict(stages=stages, transactions=sum(s['transactions'] for s in stages.values()),
+                                     totalSompi=sum(s['totalSompi'] for s in stages.values()))
+    return dict(byQualifiedDealerCount=scenarios, scope='Four assigned seats; three or four qualifying dealers with '
+                'the same number of Ready signers per dealer and releasing holders. Counts only '
+                'these TB1 controls. Excludes recovery, key bindings, ROLE, paid mining and Court carriers, '
+                'complaints, corrections, retries and replacement premiums. No spending authorization.')
+
+
 def initial_carrier_packing(recovery, bindings, protected):
     """Native recovery and each key registration require a sole lifecycle carrier in their block."""
     fields = ('computeMass', 'transientMass')
     protected_mass = (0, 0) if protected is None else protected
     available = [TESTNET12_BLOCK_MASS - uint(value) for value in protected_mass]
     key = carrier_load(1, bindings['payloadBytesPerRecord'])
-    # fund_holder_carrier: one change output, zero rent and no replacement premium.
-    # Round each transaction before multiplying by the number of distinct seats.
-    def fee(load):
-        minimum = 10 * load['computeMass']
-        return max(250_000, minimum + minimum // 4)
-
-    binding_fee = fee(key)
+    binding_fee = control_fee(key['payloadBytesPerRecord'])
     bounds = {}
     recovery_fees = {}
     totals = {}
     for label, load in [('threeSignatures', recovery['minimum']), ('fourSignatures', recovery['maximum'])]:
         fits = all(max(key[field], load[field]) <= limit for field, limit in zip(fields, available))
         bounds[label] = 1 + bindings['records'] if fits else None
-        recovery_fees[label] = fee(load)
+        recovery_fees[label] = control_fee(load['payloadBytesPerRecord'])
         totals[label] = recovery_fees[label] + bindings['records'] * binding_fee
     return dict(minimumBlocks=bounds, protectedMassApplied=protected is not None,
                 feesSompi=dict(recovery=recovery_fees, perKeyBinding=binding_fee,
@@ -354,6 +378,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
     return dict(signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
                 initialCarrierPacking=initial_carrier_packing(recovery, setup, protected_mass),
+                **(dict(miningPublicationFees=mining_publication_fees(report)) if short_freeze else {}),
                 minimumBlockSliceForStageMaximum=floors,
                 privateExchange=dict(dealerRowsPerRound=12, crossChecksPerRound=48,
                     bytesPerDealerExchange=dealer_exchange, bytesPerCrossCheck=cross_exchange,
