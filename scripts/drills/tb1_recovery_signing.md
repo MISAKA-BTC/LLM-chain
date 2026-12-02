@@ -60,3 +60,12 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-ready \
 ```
 
 出力のround・dealer・holder・取引ID・手数料を照合し、送信時は上記の submit-lifecycle-packet を使用する。次のblue scoreは受付窓の最速候補を表す。実際の収録位置、VSS終端と署名の対応、Readyの集計は選択台帳で確認する。Ready締切到達後の照会は getPalwFenceSchedule の view に `tb1-successor-ready`、key に `EXEC/selected`、`PANEL/selected`、`ROLE/selected` を指定する。各用途の締切blockが存在し、履歴が取得できた場合に、その用途のdealerごとのReady席を返す。
+
+EXECとPANELの両Ready締切後、同一sinkの両roundで各3 dealer以上が資格を得た場合に、共同Ready取引を準備できる。
+
+```bash
+misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-joint-ready \
+  --pinned-block "$SINK" --assignment "$ASSIGNMENT" --funding "$FUNDING" --output-packet "$PACKET"
+```
+
+出力の2つのcutと手数料を照合し、既存の submit-lifecycle-packet で提出する。収録後は新しいsinkをkeyに tb1-successor-joint-ready を照会し、receiptのplanが同じassignmentであることを確認する。共同Readyの受付にはEXEC freezeより前の収録が必要。

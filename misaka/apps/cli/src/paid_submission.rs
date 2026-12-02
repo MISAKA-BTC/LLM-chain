@@ -102,6 +102,74 @@ pub async fn fund_tb1_recovery(
     Ok(())
 }
 
+fn qualified_ready_cut(json: &str, tip: Hash64, purpose: &str, round: Hash64) -> Result<Hash64, CliError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Report {
+        selected_tip: Hash64,
+        purpose: String,
+        round_ref: Hash64,
+        dealer_quorum_met: bool,
+        ready_cut: Hash64,
+    }
+    let report: Report = serde_json::from_str(json).map_err(error)?;
+    if report.selected_tip != tip || report.purpose != purpose || report.round_ref != round || !report.dealer_quorum_met {
+        return Err(error(format!("{purpose} Ready quorum unavailable for the selected assignment")));
+    }
+    Ok(report.ready_cut)
+}
+
+/// Only the joint control is funded here. The accepting node reconstructs both cuts.
+pub async fn fund_tb1_joint_ready(ctx: &Ctx, pinned: Hash64, assignment: Hash64, funding: &Path, output: &Path) -> CliResult {
+    use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2,
+        palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::{CommonVssEpoch, COMMON_JOINT_TAG}}};
+    let node = wallet::connect(ctx).await?;
+    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
+        .await.map_err(error)?;
+    let head = node.client.get_block(pinned, false).await.map_err(error)?.header;
+    let epoch = CommonVssEpoch::from_state(&view.state).map_err(error)?.ok_or_else(|| error("missing selected common keys"))?;
+    let [exec, panel, _] = &epoch.plan.rounds;
+    if head.hash != pinned || head.palw_state_root != view.committed_root || epoch.assignment != assignment
+        || !node.params.palw_tb1_common_roles_active_at(head.daa_score)
+        || head.blue_score < exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4])
+        || exec.vss_and_freeze_blue[5].saturating_sub(head.blue_score) < 2 || head.daa_score >= exec.release_from_daa {
+        return Err(error("joint Ready differs from the selected assignment or its inclusion window"));
+    }
+    let existing = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+        view: "tb1-successor-joint-ready".into(), key: pinned.to_string(),
+    }).await.map_err(error)?;
+    let status: serde_json::Value = serde_json::from_str(&existing.view_json).map_err(error)?;
+    if !existing.available || existing.now_daa != head.daa_score || existing.found
+        || status["point"] != pinned.to_string() || status.get("jointReady") != Some(&serde_json::Value::Null) {
+        return Err(error("joint Ready already recorded or its selected state is unavailable"));
+    }
+    let mut cuts = Vec::new();
+    for purpose in [RecoveryPurpose::Exec, RecoveryPurpose::Panel] {
+        let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+            view: "tb1-successor-ready".into(), key: format!("{}/selected", purpose.name()),
+        }).await.map_err(error)?;
+        if !response.available || !response.found || response.now_daa != head.daa_score {
+            return Err(error(format!("{} Ready unavailable at the pinned DAA", purpose.name())));
+        }
+        cuts.push(qualified_ready_cut(&response.view_json, pinned, purpose.name(), epoch.round_ref(purpose))?);
+    }
+    let input = tb1_fee_input(&node, funding).await?;
+    if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("fee output is a registered bond or the selected tip changed"));
+    }
+    let amount = input.output.value;
+    let payload = [COMMON_JOINT_TAG.as_slice(), assignment.as_byte_slice()].concat();
+    let transaction = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
+    let native = Transaction::try_from(transaction.clone()).map_err(error)?;
+    let change = native.outputs.first().ok_or_else(|| error("missing joint Ready change"))?.value;
+    let fee = amount.checked_sub(change).ok_or_else(|| error("invalid joint Ready change"))?;
+    let packet = serde_json::json!({"point":view.parent,"transactions":[transaction]});
+    save(output, pinned, node.params.genesis.hash, &packet)?;
+    println!("{}", serde_json::json!({"assignment":assignment,"execReadyCut":cuts[0],"panelReadyCut":cuts[1],
+        "pinnedBlock":pinned,"transactionId":native.id(),"feeSompi":fee,"packet":output}));
+    Ok(())
+}
+
 pub async fn fund_tb1_ready(
     ctx: &Ctx, pinned: Hash64, purpose: &str, ready: &Path, funding: &Path, output: &Path,
 ) -> CliResult {
@@ -186,6 +254,19 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn joint_ready_requires_the_requested_round_purpose_and_selected_tip() {
+        let h = Hash64::from_u64_word;
+        let report = json!({"selectedTip":h(1),"roundRef":h(2),"purpose":"EXEC","dealerQuorumMet":true,"readyCut":h(3)});
+        assert_eq!(qualified_ready_cut(&report.to_string(), h(1), "EXEC", h(2)).ok(), Some(h(3)));
+        for (field, wrong) in [("selectedTip",json!(h(4))), ("roundRef",json!(h(4))), ("purpose",json!("PANEL")),
+            ("dealerQuorumMet",json!(false)), ("readyCut",json!(null))] {
+            let mut changed = report.clone();
+            changed[field] = wrong;
+            assert!(qualified_ready_cut(&changed.to_string(), h(1), "EXEC", h(2)).is_err());
+        }
+    }
 
     #[test]
     fn a_losing_attempt_does_not_create_a_submission_packet() {
