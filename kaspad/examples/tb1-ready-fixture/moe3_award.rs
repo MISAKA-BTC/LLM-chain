@@ -413,7 +413,7 @@ pub(super) fn queue(state: &PalwChainStateV2, committed: Hash64, payees: &[Strin
 
 /// Read the native sale-net row and optionally open its scheduled coinbase output.
 pub(super) fn sell_payout(
-    state: &PalwChainStateV2, committed: Hash64, args: &[String],
+    state: &PalwChainStateV2, params: &Params, committed: Hash64, args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, moe3_order::{order_creator_keys, sell_payout_key}};
     let [model, txid, daa, index, body @ ..] = args else {
@@ -457,7 +457,21 @@ pub(super) fn sell_payout(
         let fee = state.pending_payout(&fee_key);
         json!({"key":fee_key,"row":fee.map(|p| json!({"payload":p.payload,"amount":p.amount}))})
     });
-    println!("{}", json!({"committedRoot":committed,"creatorFees":{"owner":creator_rows[0],"contributor":creator_rows[1]},"key":key,"moveIndex":index,"scheduled":scheduled,
+    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+        return Err("missing PALW market parameters".into());
+    };
+    let fee_terms = state.model_line_or_founding(&model).map(|line| {
+        let owner = line.owner.and_then(|bond| state.bond(&bond)).map(|bond| bond.payout_payload);
+        let contributor = state.model_version(&model, line.current).and_then(|v| v.adopted_from)
+            .and_then(|id| state.model_proposals_of(&model).into_iter().find(|(key, _)| **key == id).map(|(_, p)| p.by))
+            .and_then(|key| state.bond(&key)).map(|bond| bond.payout_payload);
+        let phi = if bundle.state.improve_active_at(daa) && state.improvement_governed_at(&model, daa) {
+            state.improvement_policy(&model).map_or(0, |policy| policy.phi_permille)
+        } else { 0 };
+        json!({"owner":owner,"contributor":contributor,"contributorPermille":line.contributor_permille_of_leg,"poolPermille":phi})
+    });
+    let pool_in = state.improvement_pool(&model).map_or(0, |pool| pool.phi_in);
+    println!("{}", json!({"committedRoot":committed,"creatorFees":{"terms":fee_terms,"poolPhiIn":pool_in.to_string(),"owner":creator_rows[0],"contributor":creator_rows[1]},"key":key,"moveIndex":index,"scheduled":scheduled,
         "row":row.map(|p| json!({"payload":p.payload,"amount":p.amount})),"output":output}));
     Ok(())
 }

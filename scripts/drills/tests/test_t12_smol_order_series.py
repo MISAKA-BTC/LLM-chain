@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from t12_smol_order_series import order_cash_flow, order_delta, selected_orders, sale_payment, service_accrual, service_payments
+from t12_smol_order_series import order_cash_flow, order_delta, selected_orders, sale_creator_fees, sale_payment, service_accrual, service_payments
 
 
 class SelectedOrdersTests(unittest.TestCase):
@@ -38,6 +38,19 @@ class SelectedOrdersTests(unittest.TestCase):
             service_accrual(dict(award, bftPaid=False), plan, before, after)
         self.assertEqual(service_accrual(dict(award, bftPaid=False), dict(plan, bftPaid=False, bft=[]),
                          dict(rows=[dict(row, scheduled=True)]), dict(rows=[row])), {'p':5})
+
+    def test_sale_fee_reconciles_registered_recipients_and_pool(self):
+        terms = dict(owner='registrant', contributor='author', contributorPermille=250, poolPermille=100)
+        prior = dict(terms=terms, poolPhiIn='19', owner=dict(key='o', row=None), contributor=dict(key='c', row=None))
+        after = dict(terms=terms, poolPhiIn='26', owner=dict(key='o', row=dict(amount=69, payload='registrant')),
+                     contributor=dict(key='c', row=dict(amount=25, payload='author')))
+        verified = sale_creator_fees(prior, after, 101)
+        self.assertEqual((verified['queuedSompi'], verified['poolSompi'], verified['untracedSompi']), (94, 7, 0))
+        for changed in [dict(poolPhiIn='25'), dict(owner=dict(key='o', row=dict(amount=69, payload='other'))),
+                        dict(contributor=dict(key='c', row=None))]:
+            with self.assertRaises(ValueError):
+                sale_creator_fees(prior, dict(after, **changed), 101)
+        self.assertEqual(sale_creator_fees(prior, prior, 0)['queuedSompi'], 0)
 
     def test_order_cash_flow_includes_both_network_fees_and_requires_funding_evidence(self):
         orders = {side: dict(networkFeeSompi=fee, unresolvedFeeInputs=[]) for side, fee in [('buy','3'), ('sell','0')]}

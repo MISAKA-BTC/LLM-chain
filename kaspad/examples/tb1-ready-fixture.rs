@@ -359,7 +359,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return moe3_award::service(&state, committed, rest);
     }
     if command == "--read-t12-sell-payout" {
-        return moe3_award::sell_payout(&state, committed, rest);
+        return moe3_award::sell_payout(&state, &params, committed, rest);
     }
     if command == "--read-t12-position" {
         return moe3_award::public_position(&state, &params, committed, rest);

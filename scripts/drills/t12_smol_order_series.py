@@ -144,6 +144,14 @@ def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_ac
 
 
 def sale_creator_fees(before, after, quoted):
+    terms = before['terms']
+    require(terms and terms == after['terms'] and terms['owner'], 'sale fee recipients or policy changed across acceptance')
+    share = min(1000, terms['contributorPermille'])
+    contributor = quoted * share // 1000 if terms['contributor'] else 0
+    owner = quoted - contributor
+    pool = owner * terms['poolPermille'] // 1000
+    amounts = dict(owner=owner-pool, contributor=contributor)
+    require(int(after['poolPhiIn']) - int(before['poolPhiIn']) == pool, 'sale fee differs from pool accrual')
     queued = 0
     evidence = {}
     for role in ('owner', 'contributor'):
@@ -151,13 +159,14 @@ def sale_creator_fees(before, after, quoted):
         require(prior['key'] == current['key'] and prior['row'] is None,
                 'creator fee key changed or already existed before sale')
         row = current['row']
+        expected = dict(amount=amounts[role], payload=terms[role]) if amounts[role] else None
+        require(row == expected, f'{role} sale fee differs from registered recipient or expected amount')
         if row is not None:
-            require(row['amount'] > 0 and row['payload'], 'invalid creator fee payout')
             queued += row['amount']
         evidence[role] = current
     require(after['owner']['key'] != after['contributor']['key'] and queued <= quoted,
             'creator payout keys overlap or exceed the quoted fee')
-    return dict(rows=evidence, quotedSompi=quoted, queuedSompi=queued, untracedSompi=quoted - queued)
+    return dict(rows=evidence, quotedSompi=quoted, queuedSompi=queued, poolSompi=pool, untracedSompi=quoted - queued - pool)
 
 
 def service_accrual(award, plan, before, after):
