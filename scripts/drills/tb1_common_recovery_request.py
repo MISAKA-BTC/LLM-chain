@@ -615,6 +615,47 @@ def review_public_timing(proposal, samples, depths):
     return review
 
 
+def review_role_continuation(proposal, terms, opening):
+    """Open CommonRoleTerms and the fixed Borsh ScheduleOpening for the first ordinary handover."""
+    fields(terms, 'next_suite next_schedule service_from_daa service_until_exclusive evidence_until_exclusive exposure_sompi max_candidates')
+    suite = digest(terms['next_suite'], 64)
+    schedule = digest(terms['next_schedule'], 64)
+    start, end, evidence, exposure = (uint(terms[k]) for k in (
+        'service_from_daa', 'service_until_exclusive', 'evidence_until_exclusive', 'exposure_sompi'))
+    maximum = uint(terms['max_candidates'], 32)
+    body = suite + schedule + struct.pack('<QQQQI', start, end, evidence, exposure, maximum)
+    policy = hash_bytes('MISAKA/TB1/common-role/terms/v1', body).hex()
+    old = proposal['rounds']
+    if policy != old['ROLE']['freezePolicy']:
+        raise ValueError('ROLE freeze policy does not commit the supplied successor terms')
+    if not (old['ROLE']['deadlineExclusiveDaa'] <= start < end <= evidence and exposure and maximum >= 4):
+        raise ValueError('invalid successor ROLE service or liability window')
+    if len(opening) != 400 or hash_bytes('MISAKA/TB1/common-role/rolling-schedule/v1', opening) != schedule:
+        raise ValueError('successor terms do not commit the supplied 400-byte rolling schedule')
+    blue_stride, daa_stride = struct.unpack_from('<QQ', opening, 384)
+    cuts, releases = [], []
+    for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
+        *blue, release, expiry = struct.unpack_from('<8Q', opening, 128*i)
+        freeze = opening[128*i+64:128*(i+1)]
+        if (any(a >= b for a,b in zip(blue, blue[1:])) or not start < release < expiry <= end
+                or (purpose == 'ROLE') != (freeze == bytes(64))
+                or (purpose == 'PANEL' and freeze.hex() != old['PANEL']['freezePolicy'])):
+            raise ValueError(f'invalid successor {purpose} schedule opening')
+        cuts.append(blue)
+        releases.append(release)
+    if (not blue_stride or not daa_stride or end > start + daa_stride
+            or max(c[-1] for c in cuts) >= min(c[0] for c in cuts) + blue_stride
+            or max(c[-1] for c in cuts) + blue_stride >= 2**64 or evidence + daa_stride >= 2**64
+            or cuts[0][-1] <= max(cuts[0][4], cuts[1][4]) + 1 or cuts[0][-1] >= cuts[1][-1]
+            or releases[0] >= releases[1]):
+        raise ValueError('successor schedule cannot roll forward with independent EXEC and PANEL cuts')
+    first = max(start, *(r['deadlineExclusiveDaa'] for r in old.values()))
+    if first >= min(releases) or min(c[0] for c in cuts) < 2:
+        raise ValueError('no prospective handover before successor preparation')
+    return dict(rolePolicy=policy, scheduleCommitment=schedule.hex(), earliestHandoverDaa=first,
+                lastHandoverBlue=min(c[0] for c in cuts)-2)
+
+
 def bound_successor_keys(seats, materials):
     """Hash the ordered public key files produced by prepare_common_role_keys."""
     if len(seats) != 4 or len(materials) != 4:
@@ -686,6 +727,8 @@ def main():
     p.add_argument('--protected-block-mass', type=int, nargs=2, metavar=('COMPUTE', 'TRANSIENT'),
                    help='check independently established combined Court and ordinary block Mass against the full TB1 partition')
     p.add_argument('--stage-policy', type=Path, help='compare the reviewed capacity table with the signed stagePolicyId')
+    p.add_argument('--role-continuation', type=Path, nargs=2, metavar=('TERMS_JSON', 'SCHEDULE_BORSH'),
+                   help='open the first ordinary ROLE freeze policy and its successor rolling schedule')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
     if args.protected_block_mass is not None and not args.stage_policy:
@@ -749,6 +792,12 @@ def main():
         if key_bound and timing and timing['recoveryWindow']['freshCustodyUnreachableFromTip'] and (
                 args.body_out or args.review_out or args.carrier_out):
             raise ValueError('insufficient remaining recovery DAA or selected blocks for four key registrations before fresh VSS preparation')
+        continuation = None
+        if args.role_continuation:
+            terms_path, schedule_path = args.role_continuation
+            continuation = review_role_continuation(proposal, json.loads(terms_path.read_bytes()), schedule_path.read_bytes())
+        elif key_bound and (args.body_out or args.review_out):
+            raise ValueError('preparing an unsigned recovery artifact requires --role-continuation terms and rolling schedule')
         if args.carrier_out:
             if not args.approved_assignment:
                 raise ValueError('assembly requires --approved-assignment')
@@ -775,7 +824,7 @@ def main():
         print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
                               context=context if reviewed_policy else None, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(),
                               assignment=assignment if reviewed_policy else None, bodyBytes=len(body) if reviewed_policy else None,
-                              successorKeyBindings=seat_bindings, publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,
+                              roleContinuation=continuation, successorKeyBindings=seat_bindings, publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,
                               roster=body[312:376].hex(), schedule=body[824:888].hex(),
                               chainChecksPending=['activation and predecessor state', 'anchor stability',
                                                  'inclusion DAA and blue', 'funded bond eligibility and duty capacity']),

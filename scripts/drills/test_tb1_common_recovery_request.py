@@ -25,7 +25,42 @@ def proposal():
                 seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
 
 
+def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64)):
+    opening = bytearray()
+    for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
+        freeze = role_placeholder if purpose == 'ROLE' else bytes.fromhex(plan['rounds'][purpose]['freezePolicy'])
+        opening.extend(struct.pack('<8Q', 600, 630, 660, 690, 720, 740 + 10*i, 350 + 5*i, 355 + 5*i) + freeze)
+    opening.extend(struct.pack('<QQ', blue_stride, daa_stride))
+    schedule = r.hash_bytes('MISAKA/TB1/common-role/rolling-schedule/v1', opening)
+    terms = dict(next_suite='dc'*64, next_schedule=schedule.hex(), service_from_daa=300,
+                 service_until_exclusive=400, evidence_until_exclusive=415, exposure_sompi=10, max_candidates=8)
+    raw = bytes.fromhex(terms['next_suite']) + schedule + struct.pack('<4QI', 300, 400, 415, 10, 8)
+    plan['rounds']['ROLE']['freezePolicy'] = r.hash_bytes('MISAKA/TB1/common-role/terms/v1', raw).hex()
+    return terms, bytes(opening)
+
+
 class CommonRecoveryTest(unittest.TestCase):
+    def test_role_continuation_opens_both_signed_commitments(self):
+        plan = proposal()
+        terms, schedule = continuation(plan)
+        reviewed = r.review_role_continuation(plan, terms, schedule)
+        self.assertEqual(reviewed['earliestHandoverDaa'], 300)
+        self.assertEqual(reviewed['lastHandoverBlue'], 598)
+        with self.assertRaisesRegex(ValueError, 'ROLE freeze policy'):
+            r.review_role_continuation(plan, dict(terms, exposure_sompi=12), schedule)
+        with self.assertRaisesRegex(ValueError, 'rolling schedule'):
+            r.review_role_continuation(plan, terms, schedule[:-1] + b'1')
+
+    def test_committed_but_unusable_role_openings_are_refused(self):
+        for options, reason in [({'daa_stride': 99}, 'cannot roll forward'),
+                                ({'blue_stride': 160}, 'cannot roll forward'),
+                                ({'role_placeholder': bytes([1])*64}, 'ROLE schedule opening')]:
+            with self.subTest(options=options):
+                plan = proposal()
+                terms, opening = continuation(plan, **options)
+                with self.assertRaisesRegex(ValueError, reason):
+                    r.review_role_continuation(plan, terms, opening)
+
     def test_signing_artifacts_require_explicit_policy(self):
         script = Path(r.__file__).resolve()
         with tempfile.TemporaryDirectory() as tmp:
@@ -57,6 +92,7 @@ class CommonRecoveryTest(unittest.TestCase):
             schedule = plan['rounds'][purpose]
             schedule.update(vssAndFreezeBlue=[100, 180, 240, 300, 360, 380+i],
                             releaseFromDaa=250+5*i, deadlineExclusiveDaa=255+5*i)
+        terms, opening = continuation(plan)
         profile = dict(partition=rows[0], phases=dict(EXEC=rows[1:10], PANEL=rows[10:19], ROLE=rows[19:]),
                        maxOpenAssignments=2, publicationPolicy='TB1HCR01')
         wire = b''.join(struct.pack('<6Q', *row) for row in rows) + struct.pack('<H', 2)
@@ -92,6 +128,13 @@ class CommonRecoveryTest(unittest.TestCase):
                 r.main()
             self.assertIn('four key registrations before fresh VSS preparation', errors.getvalue())
             self.assertFalse(packet.exists())
+            with patch('sys.argv', args), redirect_stderr(errors), self.assertRaises(SystemExit):
+                r.main()
+            self.assertIn('requires --role-continuation', errors.getvalue())
+            self.assertFalse(packet.exists())
+            opening_path = root / 'opening.borsh'
+            opening_path.write_bytes(opening)
+            args += ['--role-continuation', save('terms.json', terms), str(opening_path)]
             out = StringIO()
             with patch('sys.argv', args), redirect_stdout(out):
                 r.main()
