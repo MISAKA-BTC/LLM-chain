@@ -1,0 +1,52 @@
+import sqlite3
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from smol_fee_budget import LIMITS, TOTAL, reserve
+
+
+class FeeBudgetTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.db = Path(directory.name) / 'fees.db'
+        self.rows = {
+            stage: (stage, f'{i:0128x}', f'{i+100:0128x}:0', fee)
+            for i, (stage, fee) in enumerate(LIMITS.items(), start=1)
+        }
+
+    def test_concurrent_reservations_and_restart(self):
+        binding = self.rows['binding']
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(reserve, self.db, [binding]) for _ in range(2)]
+            for job in jobs:
+                job.result()
+        with self.assertRaises(ValueError):
+            reserve(self.db, [(*binding[:3], binding[3] - 1)])
+        for stages in [('enrollment',), ('proposal', 'disclosure'), ('vote',)]:
+            reserve(self.db, [self.rows[s] for s in stages])
+        with sqlite3.connect(self.db) as connection:
+            self.assertEqual(connection.execute('SELECT COUNT(*), SUM(fee) FROM reservations').fetchone(), (5, TOTAL))
+
+    def test_pair_rolls_back_on_conflict(self):
+        proposal, disclosure = self.rows['proposal'], self.rows['disclosure']
+        with self.assertRaises(ValueError):
+            reserve(self.db, [proposal])
+        reserve(self.db, [self.rows['binding']])
+        with self.assertRaises(sqlite3.IntegrityError):
+            reserve(self.db, [proposal, (*disclosure[:2], self.rows['binding'][2], disclosure[3])])
+        with sqlite3.connect(self.db) as connection:
+            self.assertEqual(connection.execute('SELECT stage FROM reservations').fetchall(), [('binding',)])
+        reserve(self.db, [proposal, disclosure])
+
+    def test_refuses_invalid_fees(self):
+        stage, txid, point, fee = self.rows['binding']
+        for bad in (0, -1, True, fee + 1):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                reserve(self.db, [(stage, txid, point, bad)])
+
+
+if __name__ == '__main__':
+    unittest.main()
