@@ -171,7 +171,9 @@ def body_for(proposal, old_exec_release):
         raise ValueError('invalid recovery, duty, evidence, exposure or candidate bounds')
     config = proposal['ruleset']
     ruleset = recovery_ruleset(config)
-    if start < max(config['initialRecoveryActivationDaa'], config['commonRolesActivationDaa']):
+    if config['commonRolesActivationDaa'] > config['initialRecoveryActivationDaa']:
+        raise ValueError('common roles must be active at initial recovery activation')
+    if start < config['initialRecoveryActivationDaa']:
         raise ValueError('recovery window starts before an activation boundary')
     seats = proposal['seats']
     if not isinstance(seats, list) or len(seats) != 4:

@@ -302,12 +302,12 @@ mod tests {
     fn recovery_schedule_binds_both_cuts_and_policy() {
         let base = Hash::from_bytes([0xcc; 32]);
         let policy = Hash64::from_bytes([0xab; 64]);
-        let digest = recovery_ruleset(base, 123, 150, policy);
-        assert_eq!(digest.to_string(), "bb338707721730c000d32883ba5804d99eb117981da2d3933dd31f52de1ab230");
+        let digest = recovery_ruleset(base, 150, 123, policy);
+        assert_eq!(digest.to_string(), "bec8fb0a4474dac9c9e3fdf707f39c5129fc2ec318e4f74224cf0f75ec72981d");
         assert_ne!(digest, base);
-        assert_ne!(digest, recovery_ruleset(base, 124, 150, policy));
-        assert_ne!(digest, recovery_ruleset(base, 123, 151, policy));
-        assert_ne!(digest, recovery_ruleset(base, 123, 150, Hash64::from_bytes([0xba; 64])));
+        assert_ne!(digest, recovery_ruleset(base, 151, 123, policy));
+        assert_ne!(digest, recovery_ruleset(base, 150, 124, policy));
+        assert_ne!(digest, recovery_ruleset(base, 150, 123, Hash64::from_bytes([0xba; 64])));
     }
 
     #[test]

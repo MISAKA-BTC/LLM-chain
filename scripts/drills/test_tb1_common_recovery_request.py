@@ -18,8 +18,8 @@ def proposal():
         rounds[purpose] = dict(vssAndFreezeBlue=[100, 104, 108, 112, 116, 120 + i],
                                releaseFromDaa=250 + i, deadlineExclusiveDaa=275,
                                freezePolicy=policy if purpose == 'PANEL' else 'fe' * 64)
-    return dict(ruleset=dict(baseConsensusParamsId='cc' * 32, initialRecoveryActivationDaa=123,
-                             commonRolesActivationDaa=150, stagePolicyId='ab' * 64), stableAnchor='aa' * 64, validFromDaa=200, deadlineExclusiveDaa=210,
+    return dict(ruleset=dict(baseConsensusParamsId='cc' * 32, initialRecoveryActivationDaa=150,
+                             commonRolesActivationDaa=123, stagePolicyId='ab' * 64), stableAnchor='aa' * 64, validFromDaa=200, deadlineExclusiveDaa=210,
                 suite='dc' * 64, serviceFromDaa=220, serviceUntilExclusive=300, evidenceUntilExclusive=310,
                 exposureSompi=10, maxCandidates=8, rounds=rounds,
                 seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
@@ -282,9 +282,9 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(body[376:440], struct.pack('<8Q', 100, 104, 108, 112, 116, 120, 250, 275))
 
     def test_signed_ruleset_binds_both_cuts_and_stage_policy(self):
-        expected = 'bb338707721730c000d32883ba5804d99eb117981da2d3933dd31f52de1ab230'
+        expected = 'bec8fb0a4474dac9c9e3fdf707f39c5129fc2ec318e4f74224cf0f75ec72981d'
         self.assertEqual(r.body_for(proposal(), 200)[64:96].hex(), expected)
-        for key, value in (('initialRecoveryActivationDaa', 124), ('commonRolesActivationDaa', 151),
+        for key, value in (('initialRecoveryActivationDaa', 151), ('commonRolesActivationDaa', 124),
                            ('baseConsensusParamsId', 'cd' * 32), ('stagePolicyId', 'ab' * 63 + '01')):
             item = proposal()
             item['ruleset'][key] = value
@@ -292,6 +292,15 @@ class CommonRecoveryTest(unittest.TestCase):
         for config in ('cc' * 32, dict(proposal()['ruleset'], initialRecoveryActivationDaa=201)):
             with self.assertRaises(ValueError):
                 r.body_for(dict(proposal(), ruleset=config), 200)
+
+    def test_common_roles_must_cover_the_first_recovery_boundary(self):
+        plan = proposal()
+        cut = plan['ruleset']['initialRecoveryActivationDaa']
+        plan['ruleset']['commonRolesActivationDaa'] = cut
+        r.body_for(plan, 200)
+        plan['ruleset']['commonRolesActivationDaa'] = cut + 1
+        with self.assertRaisesRegex(ValueError, 'common roles must be active'):
+            r.body_for(plan, 200)
 
     def test_initial_carriers_require_separate_blocks_and_available_mass(self):
         def bounds(compute, transient):
