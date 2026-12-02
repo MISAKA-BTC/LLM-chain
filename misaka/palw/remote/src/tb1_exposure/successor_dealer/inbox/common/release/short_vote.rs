@@ -1,7 +1,7 @@
 //! Append-only short-freeze reservation provisioned with the VSS secret.
 //! Its filename excludes the close, current branch, selected key and vote.
 use super::*;
-use kaspa_consensus_core::palw_tb1::short_freeze::{DOMAIN, ShortFreeze};
+use kaspa_consensus_core::palw_tb1::short_freeze::{DOMAIN, ShortFreeze, VOTE_BYTES};
 use std::io::{Seek, SeekFrom};
 
 const HEADER: &[u8; 8] = b"TB1SVJ01";
@@ -15,6 +15,10 @@ pub(super) fn provision(dir: &Path, round: Hash64) -> io::Result<()> {
 }
 
 pub(super) fn reserve(dir: &Path, round: Hash64, message: &[u8]) -> io::Result<()> {
+    check_reservation(dir, round, message, true)
+}
+
+fn check_reservation(dir: &Path, round: Hash64, message: &[u8], allow_new: bool) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -32,7 +36,7 @@ pub(super) fn reserve(dir: &Path, round: Hash64, message: &[u8]) -> io::Result<(
     }
     let mut saved = Vec::new();
     (&mut file).take(message.len() as u64 + 1).read_to_end(&mut saved)?;
-    if saved.is_empty() {
+    if saved.is_empty() && allow_new {
         file.seek(SeekFrom::End(0))?;
         file.write_all(message)?;
     } else if saved != message {
@@ -51,6 +55,27 @@ pub(super) fn record(
     use libcrux_ml_dsa::ml_dsa_87;
     let message = statement.message();
     check()?;
+    let name = format!("freeze-vote-{}-{seat}", statement.round);
+    match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(dir.join(&name)) {
+        Ok(mut file) => {
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.len() != VOTE_BYTES as u64 {
+                return Err(invalid("incorrect stored freeze ballot length"));
+            }
+            let mut vote = vec![0; VOTE_BYTES];
+            file.read_exact(&mut vote)?;
+            check_reservation(dir, statement.round, &message, false)?;
+            if vote[0] != seat { return Err(invalid("incorrect stored freeze ballot seat")); }
+            let signature = ml_dsa_87::MLDSA87Signature::new(vote[1..].try_into().map_err(|_| invalid("incorrect signature width"))?);
+            ml_dsa_87::verify(&key.verification_key, &message, DOMAIN, &signature)
+                .map_err(|_| invalid("stored freeze ballot differs from original statement"))?;
+            File::open(dir)?.sync_all()?;
+            check()?;
+            return Ok(vote);
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
     reserve(dir, statement.round, &message)?;
     check()?;
     let signature =
@@ -60,13 +85,30 @@ pub(super) fn record(
     vote.push(seat);
     vote.extend_from_slice(signature.as_slice());
     check()?;
-    retain_once(dir, &format!("freeze-vote-{}-{seat}", statement.round), &vote)?;
+    retain_once(dir, &name, &vote)?;
     Ok(vote)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retained_ballot_requires_the_original_durable_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let mut statement = ShortFreeze { network: h(1), ruleset: h(2), assignment: h(3), purpose: RecoveryPurpose::Exec,
+            round: h(4), close: h(5), freeze_id: h(6) };
+        let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([8; 32]);
+        provision(dir.path(), statement.round).unwrap();
+        let first = record(dir.path(), &statement, 1, &key, || Ok(())).unwrap();
+        assert_eq!(record(dir.path(), &statement, 1, &key, || Ok(())).unwrap(), first);
+        let path = dir.path().join(format!("vote-lock-{}", statement.round));
+        File::options().write(true).open(&path).unwrap().set_len(72).unwrap();
+        statement.close = h(7);
+        assert!(record(dir.path(), &statement, 1, &key, || Ok(())).is_err());
+        assert_eq!(std::fs::metadata(path).unwrap().len(), 72);
+    }
 
     #[test]
     fn reservation_is_durable_and_partial_or_missing_records_fail_closed() {
