@@ -546,3 +546,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1通常交代の容量レビューに、前任世代の未解決caseが後継の公開窓まで続く場合の6列の必要量・不足量を追加。合意側Calendarと同じくEXEC・PANEL・ROLEの保持予約を元期限後も数える。採択資料での条件付き試算であり、実際の未決件数や公開値は未確定。対象Python回帰1件成功。ML-DSA-87のnative Ready計測ログは取得できず、容量値の採択・ビルド・公開有効化は未実施。
 - 公開4ノードを各自のローカルwRPCで同時照会。選択ブロックDAA 23,600でhash・親・PALW root・params・scheduleが全件一致、照会中sink不変。判定DAA 23,601でSmolLM2は委員会未登録、有償認可なし、市場なし、モデル別配分行なし。元データは docs/evidence/palw/testnet12-smol-four-node-23600.json。配備前の稼働台帳における観測。
 - moe3-awardのClaim照会に、同じ受賞workから発行されたI17 ExecCreditの状態と判定DAAを追加。予約中と消費後は凍結ブロック、集合、期間、用途を表示し、消費済みなら正規certificate、署名anchor、slot、搬送・受理ブロックを保存行から表示する。発行前の受賞履歴はexecCredit=null。Rust構文・差分を確認。正規SCHEDULE供給元、実receiptでの照会、公開網の消費は未確認。
+- 初回TB1RCV03の署名者が呼ぶnative previewにも、復旧収録後の4席分の鍵登録が最初のVSS交換期限より前に完了できるかの下限検査を追加。任意のPython時刻観測を使わない署名・資金準備・送信でも同じ制限が効く。最も早い用途の期限との等号・加算オーバーフローのRust境界試験を追加し構文確認。OpenSSL ML-DSA-87を使った署名前レビューのPython回帰33件成功、skip 0。公開署名・ビルドは未実施。

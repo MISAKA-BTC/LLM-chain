@@ -180,6 +180,13 @@ fn read_key_bound(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Resul
     Ok((terms, KeyBoundRecovery { certificate: payload.to_vec(), keys, authority: approval_id(domain, body) }))
 }
 
+/// Each of the four owner bindings occupies a separate selected child of the
+/// recovery block. The worker can first provision fresh VSS custody after the
+/// last binding, strictly before every purpose's first exchange cutoff.
+fn fresh_custody_fits(recovery_blue: u64, first_cuts: [u64; 3]) -> bool {
+    recovery_blue.checked_add(4).is_some_and(|bound| first_cuts.into_iter().all(|cut| bound < cut))
+}
+
 /// The local signing node also confirms that the signed anchor is finalized on this branch.
 pub fn preview_request(
     packet: &[u8],
@@ -210,6 +217,9 @@ pub fn preview_request(
     }
     // The reviewed state belongs to the selected tip; only a descendant can carry the certificate.
     let earliest_blue = blue.checked_add(1).ok_or("no possible recovery child blue score")?;
+    if domain == KEY_BOUND_DOMAIN && !fresh_custody_fits(earliest_blue, terms.plan.rounds.each_ref().map(|r| r.vss_and_freeze_blue[0])) {
+        return Err("insufficient selected blocks for four successor bindings before initial VSS exchange");
+    }
     terms.check_terms(&original, params, daa.max(terms.valid_from_daa), earliest_blue)?;
     terms.check_cohort(params, state, unspent)?;
     if super::stage_capacity::Allocation::check(params, state, terms.assignment(), &terms.plan, earliest_blue,
@@ -306,6 +316,13 @@ fn verify_authorizations_in_domain(keys: &[[u8; 2592]; 4], body: &[u8], votes: &
 mod tests {
     use super::*;
     use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
+    #[test]
+    fn initial_review_leaves_four_binding_blocks_before_every_exchange_cut() {
+        assert!(fresh_custody_fits(94, [100, 101, 99]));
+        assert!(!fresh_custody_fits(95, [100, 101, 99]));
+        assert!(!fresh_custody_fits(u64::MAX - 3, [u64::MAX; 3]));
+    }
+
     #[test]
     fn recovery_schedule_binds_both_cuts_and_policy() {
         let base = Hash::from_bytes([0xcc; 32]);
