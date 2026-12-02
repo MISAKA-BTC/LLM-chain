@@ -9,7 +9,7 @@ ARTIFACT=/root/bmr1-rollout-e4da2f2-20261202/models/smollm2-1.7b-instruct.class.
 CONTAINER=/root/bmr1-rollout-e4da2f2-20261202/models/candidate-container-2a8a0644/smollm2-1.7b-instruct.palwart
 ```
 
-署名前と送信直前に、公開ノードから取得した同一親のcarriage・state root・header commitmentと登録委員会manifestを使って市場移行を照合する。以下の関数を同じBashセッションで定義する。JSON RPCは対象ノードのloopbackポートを使用する。
+署名前と送信直前に、公開ノードから取得した同一親のcarriage・state root・header commitmentと登録委員会manifestを使って市場移行を照合する。以下の関数を同じBashセッションで定義する。JSON RPCは対象ノードのloopbackポートを使用する。現在のsinkのヘッダーが選択親の適用後状態をcommitする。PARENTにはsinkのverboseData.selectedParentHash、HEADER_ROOTにはsinkのheader.palwStateRoot、STATE_ROOTにはそのcarriageの内部state rootを渡す。
 
 ```bash
 fee_input=0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2

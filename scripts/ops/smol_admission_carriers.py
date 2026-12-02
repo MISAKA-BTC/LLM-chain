@@ -89,9 +89,15 @@ def authorized_value(outpoint, rpc, history, db, depth=0):
 
 def snapshot(rpc, parent, header):
     info = rpc.call('getBlockDagInfo')
-    require(info['network'] == 'testnet-12' and info['sink'] == parent, 'selected parent or network changed')
-    require(block(rpc, parent)['header']['palwStateRoot'] == header, 'header commitment differs')
-    return info['virtualDaaScore']
+    require(info['network'] == 'testnet-12', 'expected testnet-12')
+    sink = info['sink']
+    child = block(rpc, sink)
+    require(child['header']['hash'] == sink and child['verboseData']['selectedParentHash'] == parent,
+            'sink does not select the reviewed carriage parent')
+    require(child['header']['palwStateRoot'] == header and header != '00' * 64, 'header commitment differs')
+    parent_header = block(rpc, parent)['header']
+    require(parent_header['hash'] == parent, 'fee maturity parent differs')
+    return parent_header['daaScore']
 
 
 def spendable(rpc, fees):

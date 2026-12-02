@@ -6,11 +6,26 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from smol_admission_carriers import ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_coin_maturity, check_migration, authorized_value, payment, spendable
+from smol_admission_carriers import ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot
 from smol_fee_budget import reserve
 
 
 class FundingTests(unittest.TestCase):
+    def test_sink_header_commits_its_selected_parents_post_state(self):
+        sink, parent, root, older = (b * 64 for b in ('11', '22', '33', '44'))
+        rpc = Mock()
+        child = dict(header=dict(hash=sink, palwStateRoot=root), verboseData=dict(selectedParentHash=parent))
+        info = dict(network='testnet-12', sink=sink, virtualDaaScore=102)
+        ancestry = dict(header=dict(hash=parent, palwStateRoot=older, daaScore=100))
+        rpc.call.side_effect = [info, dict(block=child), dict(block=ancestry)]
+        self.assertEqual(snapshot(rpc, parent, root), 100)
+        rpc.call.side_effect = [info, dict(block=child)]
+        with self.assertRaisesRegex(ValueError, 'commitment differs'):
+            snapshot(rpc, parent, older)
+        rpc.call.side_effect = [info, dict(block=child)]
+        with self.assertRaisesRegex(ValueError, 'does not select'):
+            snapshot(rpc, sink, root)
+
     def test_change_requires_confirmed_coin_and_matching_ancestor_fee(self):
         source, amount = next(iter(ROOTS.items()))
         txid, block = 'ab' * 64, 'cd' * 64
