@@ -20,7 +20,21 @@ fn error(reason: impl ToString) -> CliError {
 
 pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_json::Value) -> CliResult {
     let result = packet.get("result").unwrap_or(packet);
-    let transactions = serde_json::from_value(result["transactions"].clone()).map_err(error)?;
+    let transactions: Vec<RpcTransaction> = serde_json::from_value(result["transactions"].clone()).map_err(error)?;
+    if result["outcome"].as_str() == Some("ticket_misses_target") {
+        if !transactions.is_empty() {
+            return Err(error("a losing ticket cannot carry signed transactions"));
+        }
+        // An existing file could be mistaken for the result of this attempt.
+        return match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(error(e)),
+            Ok(_) => Err(error("ticket missed target; output path already belongs to an earlier packet")),
+        };
+    }
+    if transactions.is_empty() {
+        return Err(error("signed stage contains no transactions"));
+    }
     let source_parent = serde_json::from_value(packet["point"].clone()).map_err(error)?;
     let stage = SignedStage { genesis, pinned_block, source_parent, transactions };
     let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -69,4 +83,24 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     }
     println!("{}", serde_json::json!({"transactionIds":native.iter().map(Transaction::id).collect::<Vec<_>>()}));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_losing_attempt_does_not_create_a_submission_packet() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("stage.json");
+        let id = Hash64::default();
+        let miss = json!({"point":id,"result":{"outcome":"ticket_misses_target","transactions":[]}});
+        assert!(save(&path, id, id, &miss).is_ok());
+        assert!(!path.exists());
+        assert!(save(&path, id, id, &json!({"point":id,"transactions":[]})).is_err());
+        std::fs::write(&path, b"previous packet").unwrap();
+        assert!(save(&path, id, id, &miss).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"previous packet");
+    }
 }

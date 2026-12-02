@@ -456,7 +456,7 @@ enum MiningCmd {
         pinned_block: kaspa_consensus_core::Hash64,
         #[arg(long)]
         request: std::path::PathBuf,
-        /// Atomically save the signed stage packet for submission or retry.
+        /// Save the signed stage for submission or retry. A losing ticket creates no packet.
         #[arg(long)]
         output_packet: Option<std::path::PathBuf>,
     },

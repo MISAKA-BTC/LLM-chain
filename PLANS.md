@@ -437,3 +437,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - I16・I17受領側 5139783be を 7583caed7 に統合。通常CLIとfixtureで有償登録のCourt・保存量・target照合を共有し、受賞原資の出力上限とv1/v2境界を維持。I17の将来slot割当は独立SCHEDULEとし、公開presetの難易度・target・ExecCredit policyは未設定。競合解消後の差分・Rust構文・依存宣言を確認。実carrier/RateClock reader、正規publication、コンパイル、復元実走、公開Finalは未確認。
 - I17のcold checkpoint・pruned carriage共通の復元入口で、ExecCredit発行元の受賞、予約・freeze・署名ロック、消費済みslotとcursor、取消との競合を照合。解放済み予約の履歴は保持する。回帰試験のソースを追加し、構文と差分を確認。実際のIBD・reorgは未実施。
 - DAA 23,523、公開4ノードの同一sink・PALW commitmentで旧PanelBound 3件がいずれも23,522にvoidedとなったことを確認。対象executorの非終端は20件（Provisional 2、PanelBound 4、ReceiptLicensed 14）。以前21/21だった4 classの配備版診断はBASEで拒否理由なし、他3 classは当epochのモデル機会枯渇。空き3枠とは推定しない。SmolLM2は引き続きTIR_CLASS_CONTAINER_UNBOUND。証跡 docs/evidence/palw/testnet12-court-after-panel-timeout-23523.json。
+- 通常Minerは落選時に正常な観測結果と空のtransactionsを返す。output-packet指定時に提出不能な空ファイルを書いていたため、落選時は新規ファイルを作らず、同じ出力先に旧packetがあれば取り違えをエラーにする。落選・空の署名段階・既存ファイル保全の回帰を追加。構文と差分のみ確認。
