@@ -204,10 +204,17 @@ pub fn prepare_for_parent(
     let (decoder, frame, ids);
     let (mode, job_tokens, vocab, max_positions, policy, program) = if let Some(opening) = request.hex64 {
         use kaspa_consensus_core::palw_tb1::{mad2_admission::registration::*, moe2_exec_close::BALLOT_PROGRAM_TAG};
-        // This request is for a paid Original. The release batch, certificate
-        // and Original must already be in selected history when PANEL closes.
-        if rounds.panel().close_blue_score.saturating_sub(rounds.exec().close_blue_score) < 4 {
-            return Err("no room for EXEC batch, certificate and Original before PANEL close".into());
+        let prepared_epoch = state.tb1_common_prepared_epoch(preparation)?;
+        let short_freeze = match prepared_epoch.as_ref().and_then(|epoch| epoch.capacity_policy) {
+            Some(id) => params.palw_tb1_stage_capacity_policy().filter(|p| p.id() == id)
+                .ok_or("unrecognized capacity policy at PREPARED")?.short_freeze,
+            None => false,
+        };
+        // A short-freeze vote needs three parent edges, then its certificate
+        // takes one block. Batch, publication, Original and PANEL close follow.
+        let minimum_gap = if short_freeze { 8 } else { 4 };
+        if rounds.panel().close_blue_score.saturating_sub(rounds.exec().close_blue_score) < minimum_gap {
+            return Err(format!("paid registration needs at least {minimum_gap} blue scores between EXEC and PANEL closes").into());
         }
         let (prepared, prep_daa) = preparation_snapshot(params, &opening, preparation)?;
         let prep_parent = prepared.last_point().ok_or("missing preparation parent")?.block;
@@ -235,7 +242,7 @@ pub fn prepare_for_parent(
         if inputs.iter().any(|&point| state.bond(&kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_some()) {
             return Err("paid close fees require UTXOs outside registered bonds".into());
         }
-        let policy = if let Some(epoch) = state.tb1_common_prepared_epoch(preparation)? {
+        let policy = if let Some(epoch) = prepared_epoch {
             let pinned = state.tb1_prepared_mining_pair(preparation, point.block)?.ok_or("missing common PREPARED")?;
             if !params.palw_tb1_common_roles_active_at(prep_daa) || pinned.commitment() != rounds.commitment() {
                 return Err("common PREPARED differs from its authorized epoch".into());

@@ -114,7 +114,7 @@ class CommonRecoveryTest(unittest.TestCase):
                 row[1] = 51000
             stages[8][5] = 40000
             schedule = plan['rounds'][purpose]
-            schedule.update(vssAndFreezeBlue=[100, 180, 240, 300, 360, 380+i],
+            schedule.update(vssAndFreezeBlue=[100, 180, 240, 300, 360, 380+8*i],
                             releaseFromDaa=250+5*i, deadlineExclusiveDaa=255+5*i)
         terms, opening = continuation(plan)
         profile = dict(partition=rows[0], phases=dict(EXEC=rows[1:10], PANEL=rows[10:19], ROLE=rows[19:]),
@@ -305,6 +305,15 @@ class CommonRecoveryTest(unittest.TestCase):
                 self.assertEqual(start['evaluatedRegistrationWindows'], 1)
                 self.assertEqual(start['openByPurpose'], dict(zip(('EXEC', 'PANEL', 'ROLE'), expected)))
                 self.assertEqual(start['withAllPurposesOpen'], int(all(expected)))
+
+    def test_short_freeze_plan_needs_room_for_a_winning_original(self):
+        plan = proposal()
+        start = plan['rounds']['EXEC']['vssAndFreezeBlue'][5]
+        for gap, fits in [(7, False), (8, True)]:
+            plan['rounds']['PANEL']['vssAndFreezeBlue'][5] = start + gap
+            review = r.capacity_review(plan, short_freeze=True)['paidOriginalWindow']
+            self.assertEqual(review, dict(closeBlueGap=gap, minimumBlueGap=8, fitsEarliestOriginal=fits))
+        self.assertEqual(r.capacity_review(plan)['paidOriginalWindow']['minimumBlueGap'], 4)
 
     def test_short_depth_replay_waits_for_daa_and_an_extra_carrier_edge(self):
         samples = [(str(i), 2*i, int(i >= 4), i*1000) for i in reversed(range(6))]

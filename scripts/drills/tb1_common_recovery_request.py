@@ -403,7 +403,11 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
         floors[purpose]['certificateOrAssignment'] = carrier_load(1, report['certificateReferencePayloadBytes'])
     floors['EXEC']['jointReady'] = joint
     floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
-    return dict(signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
+    gap = rounds['PANEL']['vssAndFreezeBlue'][5] - rounds['EXEC']['vssAndFreezeBlue'][5]
+    minimum_gap = 8 if short_freeze else 4
+    return dict(paidOriginalWindow=dict(closeBlueGap=gap, minimumBlueGap=minimum_gap,
+                                        fitsEarliestOriginal=gap >= minimum_gap),
+                signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
                 initialCarrierPacking=initial_carrier_packing(recovery, setup, protected_mass),
                 **(dict(miningPublicationFees=mining_publication_fees(report)) if short_freeze else {}),
@@ -839,6 +843,8 @@ def main():
         assignment = hash_bytes(context, body).hex()
         loads = capacity_review(proposal, short_freeze=short, authenticated_handover=key_bound,
                                 protected_mass=args.protected_block_mass)
+        if short and (args.review_out or args.body_out or args.carrier_out) and not loads['paidOriginalWindow']['fitsEarliestOriginal']:
+            raise ValueError('short-freeze plan cannot include a paid Original before PANEL close (minimum blue gap 8)')
         timing = None
         if args.timing_rpc_port is not None:
             from contextlib import closing
