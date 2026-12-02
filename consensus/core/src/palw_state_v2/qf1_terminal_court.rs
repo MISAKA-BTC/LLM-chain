@@ -1348,10 +1348,21 @@ impl PalwChainStateV2 {
         }
         let actor = material_reply_actor(candidate)?;
         let case = self.kernel_route.as_ref()?.aux_row(TABLE, &material_key(original, actor))?;
-        let route = self.kernel_route.as_ref()?;
-        let descriptor = route.aux.get(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, original)))
-            .map(|bytes| borsh::from_slice::<Hash64>(bytes)).transpose().ok()?;
-        Some((actor, case, descriptor))
+        Some((actor, case, self.material_trace_descriptor(original)?))
+    }
+
+    fn material_trace_descriptor(&self, original: Hash64) -> Option<Option<Hash64>> {
+        self.kernel_route.as_ref()?.aux.get(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, original)))
+            .map(|bytes| borsh::from_slice::<Hash64>(bytes)).transpose().ok()
+    }
+
+    /// Review signed material against the request and Trace rules on this branch.
+    pub fn qf1_check_material_reply_payload(
+        &self, original: Hash64, actor: Hash64, daa: u64, payload: &[u8],
+    ) -> std::io::Result<bool> {
+        let Some(case) = self.qf1_pending_material_case_at(original, actor, daa)? else { return Ok(false) };
+        Ok(self.material_trace_descriptor(original)
+            .and_then(|descriptor| case.check_material_payload(actor, descriptor, payload)).is_some())
     }
 
     pub fn qf1_panel_mismatch_pending(&self, original: Hash64, relation: Qf1TerminalRelation) -> bool {

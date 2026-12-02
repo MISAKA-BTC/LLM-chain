@@ -662,13 +662,13 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
     }
     use kaspa_consensus_core::palw_tb1::panel_material::REPLY_TAG;
-    let mut replies = native.iter().filter_map(|tx| tx.payload.strip_prefix(REPLY_TAG.as_slice()));
+    let mut replies = native.iter().filter(|tx| tx.payload.starts_with(REPLY_TAG));
     if let Some(reply) = replies.next() {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
         if replies.next().is_some() {
             return Err(error("multiple Court material replies in one signed group"));
         }
-        let (actor, _) = reply.split_first_chunk::<64>().ok_or_else(|| error("missing Court material actor"))?;
+        let (actor, _) = reply.payload[REPLY_TAG.len()..].split_first_chunk::<64>().ok_or_else(|| error("missing Court material actor"))?;
         let actor = Hash64::from_bytes(*actor);
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
         let expected = view.state.qf1_pending_material_case_at(reference.claim, actor, head.daa_score).map_err(error)?
@@ -680,6 +680,9 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         if current.request_block() != expected.request_block() || current.attempt() != reference.attempt
             || live.state.qf1_original_receipt(reference.claim) != view.state.qf1_original_receipt(reference.claim) {
             return Err(error("material reply differs from the selected request or Original"));
+        }
+        if !live.state.qf1_check_material_reply_payload(reference.claim, actor, header.daa_score, &reply.payload).map_err(error)? {
+            return Err(error("signed material opening differs from the selected Trace request"));
         }
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
             return Err(error("selected tip changed during material reply review; retry the signed packet"));

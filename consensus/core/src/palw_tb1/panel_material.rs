@@ -234,7 +234,11 @@ impl PanelMaterialCase {
 
     /// Check a prepared winner reply against the pending request before funding publication.
     pub fn check_winner_reply(&self, actor: Hash64, descriptor: Hash64, payload: &[u8]) -> Option<()> {
-        self.check_reply_bytes(actor, Some(descriptor), payload.strip_prefix(REPLY_TAG)?)
+        self.check_material_payload(actor, Some(descriptor), payload)
+    }
+
+    pub(crate) fn check_material_payload(&self, actor: Hash64, descriptor: Option<Hash64>, payload: &[u8]) -> Option<()> {
+        self.check_reply_bytes(actor, descriptor, payload.strip_prefix(REPLY_TAG)?)
     }
 
     fn check_reply_bytes(&self, actor: Hash64, descriptor: Option<Hash64>, bytes: &[u8]) -> Option<()> {

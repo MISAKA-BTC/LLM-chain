@@ -572,3 +572,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - I17のSCHEDULE受領側で、実readerが認証するfreeze署名slot・公開署名slot・公開時RateClockを区別した。producerのpermit作成とvalidatorの消費（TX／SLICE）でfreezeと公開の別block・署名slotの厳密な順序・公開時の先行期間を照合し、TXではplanとreceiptの3座標の一致も要求。等しいslot、未来slot、先行期間不足、加算overflowのRust試験を追加して構文を確認。正規publicationの供給と実readerは未接続。ビルドなし。
 - 有償MinerとG14再実行の共通入口で、任意のローカルbase/frameを認証済みEXEC開示と比較してからartifactを開く。登録済みrootとクラス定義でdecoder・tokenizer・入力条件を検査し、実際の重みのinventory rootとleaf数を照合してから推論に入る。誤った開示や入力で明示的なinventory走査を始める順序を修正。Rust構文と差分を確認、ビルド・推論・速度計測なし。
 - 元Originalの保存journalからCourtへの資料応答を作る際、通常CLIのmaterial_request_status出力を直接指定可能にした。受付済み要求のClaim・actor・Trace位置を使い、descriptor・attempt・Trace root／件数・照会DAAと要求期限を照合する。送信直前の選択枝の再照合は従来どおり。Python対象3件成功、Rust構文確認。実要求・送信なし。
+- 保存済みCourt資料応答の送信時に、選択枝の未決要求と期限に加えて、署名済みpayload内のTrace recordとMerkle pathを再照合する。元Originalのdescriptorと履歴互換の検証分岐は台帳処理と共用。Rust構文・差分確認のみ。実送信・Finalは未確認。
