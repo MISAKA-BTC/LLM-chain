@@ -419,3 +419,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - MOE3市場の署名前照会を実際の約定判定に同期。moe3-market の tradingAuthorized に登録者feeの受取先条件を含め、CLIは未解決の場合に署名・資金入力選択前に理由を返す。genesisと境界前後のRust回帰を追加し、変更4ファイルの構文・差分を確認。Rust実行、公開配備なし。
 - MOE3 の cold 復元・pruned IBD の共通検査で、受賞記録と消費済み attempt の一対一対応を検査する。初期実装 382d08d76 から発行時に両方が保存されることを確認。重複・孤立した attempt を拒否する回帰条件を追加。Rust 構文と差分のみ確認し、ビルド・復元試験は未実施。
 - 通常の TB1 世代交代を保存済み台帳から監査する読み取りコマンドを追加。tb1-ready-fixture --read-t12-handover CONFIG testnet-12 CARRIAGE BLOCK ROOT HEADER_COMMITMENT SUCCESSOR_ROLE_ROUND で ROLE 選出結果・後継4席の鍵 commitment・前任3席の ML-DSA-87 署名を照合する。退任済み世代も round を指定可能。試験条件を追加し Rust 構文と差分を確認。ビルド、実台帳の証明書での実行は未実施。
+- IBM の testnet-12 で同一 sink（DAA 23,502）の照会前後を固定し、SmolLM2 の承認済み手数料原資2件がいずれも未消費、登録者 script・想定額と一致し、当該ノードの mempool・orphan pool に競合入力がないことを確認。署名・送信は未実施。署名時に再照合する。[原資照会](docs/evidence/palw/testnet12-smol-fee-sources-23502.json)
