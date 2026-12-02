@@ -37,7 +37,12 @@ def main():
     parser.add_argument('--plan', type=Path, required=True, help='512-byte canonical successor plan')
     parser.add_argument('--valid-from', type=int, required=True)
     parser.add_argument('--deadline', type=int, required=True)
+    parser.add_argument('--signature', action='append', default=[], metavar='SEAT=FILE',
+                        help='detached ML-DSA-87 signature for this statement, seats 0 through 3')
+    parser.add_argument('--carrier-out', type=Path, help='assemble signed lifecycle payload in a new file')
     args = parser.parse_args()
+    if bool(args.signature) != bool(args.carrier_out):
+        parser.error('--signature and --carrier-out must be supplied together')
     manifest = json.loads(args.manifest.read_bytes())
     plan = bytes.fromhex(manifest['planBorshHex'])
     actual = hashlib.sha3_512(b'MISAKA/private/TB1/isolated-bootstrap/v1' + plan).hexdigest()
@@ -64,6 +69,21 @@ def main():
     rounds = hashlib.sha3_512(b'MISAKA/TB1/testnet12/rounds/v1' + rows).hexdigest()
     body = statement(GENESIS, args.ruleset, args.anchor, successor, rounds,
                      args.valid_from, args.deadline)
+    if args.carrier_out:
+        votes = {}
+        for item in args.signature:
+            seat, separator, path = item.partition('=')
+            if not separator or seat not in ('0', '1', '2', '3') or seat in votes:
+                parser.error('expected distinct seat numbers 0 through 3, as SEAT=FILE')
+            signature = Path(path).read_bytes()
+            if len(signature) != 4627:
+                parser.error(f'invalid signature length for seat {seat}')
+            votes[seat] = bytes([int(seat)]) + signature
+        if len(votes) < 3:
+            parser.error('at least three detached signatures are required')
+        payload = b'TB1RCV01' + body + successor_plan + plan + b''.join(votes[k] for k in sorted(votes))
+        with args.carrier_out.open('xb') as output:
+            output.write(payload)
     print(json.dumps(dict(context=DOMAIN, suite=suite.hex(), roster=roster.hex(),
                           successor=successor, roundsCommitment=rounds, rounds=review, unsignedStatementHex=body.hex(),
                           sha3_512=hashlib.sha3_512(body).hexdigest()), indent=2))

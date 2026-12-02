@@ -10,6 +10,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use sha3::{Digest, Sha3_512};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 
+const CARRIER: &[u8; 8] = b"TB1RCV01";
 pub const DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/rebootstrap/v1";
 
 /// Public schedule in EXEC, PANEL, ROLE order. Each round has independent
@@ -53,7 +54,7 @@ impl RecoveryPlan {
 }
 
 /// Canonical Borsh field order. The ML-DSA context carries the wire version.
-#[derive(Clone, BorshSerialize)]
+#[derive(Clone, BorshDeserialize, BorshSerialize)]
 pub struct RecoveryStatement {
     pub genesis: Hash64,
     pub ruleset: Hash,
@@ -85,6 +86,48 @@ impl RecoveryStatement {
         let message = borsh::to_vec(self).map_err(|_| "invalid recovery statement encoding")?;
         verify_roster(&plan.holder_keys, &message, signatures)
     }
+}
+
+/// Only one certificate can request this generation in a block. The caller
+/// resolves the stable anchor and the consumed generation on its selected DAG.
+pub fn certificate_from_block(
+    block: &crate::block::Block,
+    ruleset: Hash,
+) -> Result<Option<(RecoveryStatement, RecoveryPlan)>, &'static str> {
+    let mut requests = block.transactions.iter().filter(|tx| {
+        tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(CARRIER)
+    });
+    let Some(tx) = requests.next() else { return Ok(None) };
+    if requests.next().is_some() {
+        return Err("multiple recovery certificates in block");
+    }
+    read_recovery_certificate(&tx.payload, ruleset, block.header.daa_score).map(Some)
+}
+
+/// Decode a lifecycle payload only after the caller has selected the recovery
+/// rules for this chain. The returned plan still needs parent-state checks.
+pub fn read_recovery_certificate(
+    payload: &[u8],
+    ruleset: Hash,
+    inclusion_daa: u64,
+) -> Result<(RecoveryStatement, RecoveryPlan), &'static str> {
+    const SEAT_ROW: usize = 1 + 4627;
+    let bytes = payload.strip_prefix(CARRIER.as_slice()).ok_or("invalid recovery carrier tag")?;
+    let (statement, bytes) = bytes.split_first_chunk::<376>().ok_or("missing recovery statement")?;
+    let (successor, bytes) = bytes.split_first_chunk::<512>().ok_or("missing successor plan")?;
+    let (predecessor, votes) = bytes.split_first_chunk::<10520>().ok_or("missing original plan")?;
+    if votes.len() != 3 * SEAT_ROW && votes.len() != 4 * SEAT_ROW {
+        return Err("invalid recovery carrier length");
+    }
+    let statement: RecoveryStatement = borsh::from_slice(statement).map_err(|_| "invalid recovery statement")?;
+    if !(statement.valid_from_daa..statement.deadline_exclusive_daa).contains(&inclusion_daa) {
+        return Err("recovery certificate outside acceptance interval");
+    }
+    let successor = borsh::from_slice(successor).map_err(|_| "invalid successor plan")?;
+    let predecessor = borsh::from_slice(predecessor).map_err(|_| "invalid original plan")?;
+    let votes: Vec<_> = votes.chunks_exact(SEAT_ROW).map(|row| (row[0], &row[1..])).collect();
+    statement.verify_certificate(&predecessor, &successor, ruleset, &votes)?;
+    Ok((statement, successor))
 }
 
 fn verify_roster(keys: &[[u8; 2592]; 4], message: &[u8], votes: &[(u8, &[u8])]) -> Result<(), &'static str> {
