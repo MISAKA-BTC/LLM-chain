@@ -453,17 +453,14 @@ def main():
     parser.add_argument('--deadline', type=int, required=True)
     parser.add_argument('--signature', action='append', default=[], metavar='SEAT=FILE',
                         help='detached ML-DSA-87 signature for this statement, seats 0 through 3')
-    parser.add_argument('--signing-packet-out', type=Path,
-                        help='export packet bound to --lease-rpc-port selected tip; include --holder-proofs for original seat authorization')
     parser.add_argument('--openssl', default='openssl', help='OpenSSL with ML-DSA-65/87 for detached signature verification')
-    parser.add_argument('--carrier-out', type=Path, help='assemble signed lifecycle payload in a new file')
     parser.add_argument('--timing-rpc-port', type=int,
                         help='sample a local testnet-12 wRPC JSON listener (or SSH forward) for the unsigned timing review')
     parser.add_argument('--lease-rpc-port', type=int,
                         help='verify all four registered lease IDs, bond lots and funding UTXOs at the same testnet-12 tip')
     args = parser.parse_args()
-    if bool(args.signature) != bool(args.carrier_out):
-        parser.error('--signature and --carrier-out must be supplied together')
+    if args.signature and not args.holder_proofs:
+        parser.error('original authorization requires the four archived holder proofs')
     manifest = json.loads(args.manifest.read_bytes())
     plan = bytes.fromhex(manifest['planBorshHex'])
     actual = hashlib.sha3_512(b'MISAKA/private/TB1/isolated-bootstrap/v1' + plan).hexdigest()
@@ -550,11 +547,6 @@ def main():
             registered = review_registered_leases(rpc, leases, keys, review, args.valid_from, args.deadline, canonical_terms, args.anchor)
         finally:
             rpc.close()
-    if args.carrier_out and (args.holder_proofs is None or args.signing_packet_out):
-        parser.error('--carrier-out requires --holder-proofs and is separate from packet export')
-    if args.signing_packet_out and registered is None:
-        parser.error('--signing-packet-out requires --lease-rpc-port')
-    proofs = b''
     if args.holder_proofs:
         proofs = args.holder_proofs.read_bytes()
         if len(proofs) != 4 * 3309:
@@ -564,14 +556,11 @@ def main():
                 verify_detached(args.openssl, key, proofs[slot*3309:(slot+1)*3309], body + bytes([slot]), HOLDER_CONTEXT)
             except (ValueError, OSError) as error:
                 parser.error(f'successor holder {slot}: {error}')
-    if args.signing_packet_out:
-        with args.signing_packet_out.open('xb') as output:
-            output.write(bytes.fromhex(registered['point']) + body + successor_plan + plan + opening + proofs)
-    if args.carrier_out:
-        votes = {}
+    seats = set()
+    if args.signature:
         for item in args.signature:
             seat, separator, path = item.partition('=')
-            if not separator or seat not in ('0', '1', '2', '3') or seat in votes:
+            if not separator or seat not in ('0', '1', '2', '3') or seat in seats:
                 parser.error('expected distinct seat numbers 0 through 3, as SEAT=FILE')
             signature = Path(path).read_bytes()
             if len(signature) != 4627:
@@ -581,15 +570,12 @@ def main():
                 verify_detached(args.openssl, plan[offset:offset+2592], signature, body, DOMAIN)
             except (ValueError, OSError) as error:
                 parser.error(f'original seat {seat}: {error}')
-            votes[seat] = bytes([int(seat)]) + signature
-        if len(votes) < 3:
+            seats.add(seat)
+        if len(seats) < 3:
             parser.error('at least three detached signatures are required')
-        payload = b'TB1RCV01' + body + successor_plan + plan + opening + proofs + b''.join(votes[k] for k in sorted(votes))
-        with args.carrier_out.open('xb') as output:
-            output.write(payload)
     print(json.dumps(dict(context=DOMAIN, genesis=GENESIS, ruleset=args.ruleset, stableAnchor=args.anchor,
                           validFromDaa=args.valid_from, deadlineExclusiveDaa=args.deadline,
-                          predecessor=PREDECESSOR, generation=1, requiredRecoverySignatures=3,
+                          predecessor=PREDECESSOR, generation=1, requiredRecoverySignatures=3, verifiedOriginalSeats=sorted(map(int, seats)),
                           recoveryKeySha3_512=[hashlib.sha3_512(plan[64+i*2592:64+(i+1)*2592]).hexdigest() for i in range(4)],
                           suite=suite.hex(), roster=roster.hex(),
                           successor=successor, roundsCommitment=rounds, rounds=review, roundRefs=round_refs,
@@ -598,7 +584,6 @@ def main():
                           holderContext=HOLDER_CONTEXT,
                           holders=[dict(slot=i, lease=lease.hex(), keySha3_512=hashlib.sha3_512(keys[i]).hexdigest(),
                                         messageHex=(body + bytes([i])).hex()) for i, lease in enumerate(leases)],
-                          jointReadyPayloadHex=(b'TB1JRD01' + bytes.fromhex(successor)).hex(),
                           unsignedStatementHex=body.hex(),
                           sha3_512=hashlib.sha3_512(body).hexdigest()), indent=2))
 
