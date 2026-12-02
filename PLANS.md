@@ -449,3 +449,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1の後継鍵準備と席別の鍵束縛取引を通常CLIに接続。各席の既存ML-DSA-87署名処理をfixtureと共有し、通常CLIは現在のsinkと手数料UTXOを照合、署名済みpacketを排他的に保存してから別コマンドで提出する。Rust構文と差分を確認。ビルド・鍵生成・署名・送信・公開有効化は未実施。
 - 初回TB1再始動の旧席による認可を通常のmisaka mining authorize-tb1-recoveryへ接続。既存fixtureと同じ選択台帳preview・鍵読込・一世代一本文の署名journal・排他的な署名出力を使用。Cargo manifestをoffline/no-depsで読み取り、Rust構文と差分を確認。コンパイル、実署名、公開有効化は未実施。
 - 初回3署名certificateの手数料付与を通常CLIへ接続。指定sinkのヘッダー・選択親・carriageのcommitment、ローカルNodeのquorum preview、手数料入力を照合してpacketを保存。既存の通常CLIから別途提出可能。Rust構文・差分のみ確認。署名・費用使用・公開適用なし。
+- TB1署名前レビューに復旧certificate＋4鍵登録の5取引分の費用を追加。通常CLIの1入力1釣銭で3署名なら3,162,273 sompi、4署名なら3,220,123 sompi。Python対象26件成功。Rustの実builder回帰を追加（未実行）。SmolLM2予算に含めず、実支出なし。

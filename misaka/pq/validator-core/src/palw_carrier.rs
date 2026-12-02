@@ -133,6 +133,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn common_tb1_control_fees_match_the_operator_budget() {
+        let config = Config::new(kaspa_consensus_core::config::params::palw_t12_shipped_params());
+        let payer = ml_dsa_87::generate_key_pair([42; 32]);
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+            &blake2b_512_address_payload(payer.verification_key.as_ref()).as_bytes(),
+        );
+        let entry = UtxoEntry::new(10_000_000, script, 1, false);
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(12), 1);
+        use kaspa_consensus_core::palw_tb1::{common_keys, common_rebootstrap};
+        let recovery = common_rebootstrap::KEY_BOUND_TAG.len() + common_rebootstrap::KEY_BOUND_BODY_LEN + 10_520 + 1;
+        let binding = common_keys::TAG.len() + common_keys::BODY_LEN + 2 * 4627 + common_keys::CHANNEL_DOMAINS.len() * common_keys::CHANNEL_ROW;
+        for (payload_bytes, expected_fee) in [(recovery + 3 * 4628, 554_025), (recovery + 4 * 4628, 611_875), (binding, 652_062)] {
+            let tx = fund_holder_carrier(&config, &payer, point, &entry, vec![0; payload_bytes], expected_fee).unwrap();
+            assert_eq!(entry.amount - tx.outputs[0].value, expected_fee);
+        }
+    }
+
+    #[test]
     fn funded_mad2_quorum_commits_mass_of_final_change_within_fee_cap() {
         let config = Config::new(kaspa_consensus_core::config::params::palw_t12_shipped_params());
         let key = ml_dsa_87::generate_key_pair([42; 32]);

@@ -332,6 +332,9 @@ class CommonRecoveryTest(unittest.TestCase):
 
         self.assertEqual(bounds(0, 0), dict(threeSignatures=5, fourSignatures=5))
         baseline = r.capacity_review(proposal(), authenticated_handover=True)['initialCarrierPacking']
+        self.assertEqual(baseline['feesSompi'], dict(
+            recovery=dict(threeSignatures=554025, fourSignatures=611875),
+            perKeyBinding=652062, keyBindings=4, total=dict(threeSignatures=3162273, fourSignatures=3220123)))
         self.assertFalse(baseline['protectedMassApplied'])
         # Even two bindings that fit by Mass cannot share a selected block.
         self.assertEqual(bounds(0, 500000 - 2 * 165820), dict(threeSignatures=5, fourSignatures=5))

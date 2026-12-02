@@ -141,11 +141,24 @@ def initial_carrier_packing(recovery, bindings, protected):
     protected_mass = (0, 0) if protected is None else protected
     available = [TESTNET12_BLOCK_MASS - uint(value) for value in protected_mass]
     key = carrier_load(1, bindings['payloadBytesPerRecord'])
+    # fund_holder_carrier: one change output, zero rent and no replacement premium.
+    # Round each transaction before multiplying by the number of distinct seats.
+    def fee(load):
+        minimum = 10 * load['computeMass']
+        return max(250_000, minimum + minimum // 4)
+
+    binding_fee = fee(key)
     bounds = {}
+    recovery_fees = {}
+    totals = {}
     for label, load in [('threeSignatures', recovery['minimum']), ('fourSignatures', recovery['maximum'])]:
         fits = all(max(key[field], load[field]) <= limit for field, limit in zip(fields, available))
         bounds[label] = 1 + bindings['records'] if fits else None
+        recovery_fees[label] = fee(load)
+        totals[label] = recovery_fees[label] + bindings['records'] * binding_fee
     return dict(minimumBlocks=bounds, protectedMassApplied=protected is not None,
+                feesSompi=dict(recovery=recovery_fees, perKeyBinding=binding_fee,
+                               keyBindings=bindings['records'], total=totals),
                 scope='One recovery block followed by one block per selected seat. Each transaction '
                       'assumes one input and one change output. Excludes inclusion delays and private VSS work.')
 

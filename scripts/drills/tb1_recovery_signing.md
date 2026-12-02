@@ -32,6 +32,8 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-recovery \
 
 取引ID・使用入力・実費を確認した送信者は `misaka --network testnet-12 --rpc "$WRPC" mining submit-lifecycle-packet --packet "$PACKET"` で提出する。収録後は同じassignmentが選択台帳に記録されたことを確認して鍵登録へ進む。
 
+**初回5件の資金見積もり。** testnet-12の現行CLIで1入力・同一鍵への釣銭1出力、rentなし、置換なしの場合。3署名の復旧certificateは554,025 sompi、後継鍵登録は各652,062 sompi、4席分で2,608,248 sompi、合計3,162,273 sompi。4署名を収録する場合の復旧分は611,875 sompi、合計3,220,123 sompi。各入力額はその取引の手数料を超え、釣銭・storage Mass・成熟等の条件を満たす必要がある。これらは予算算出値で、支出承認や実決済額ではない。VSSの後続取引は別途見積もる。[署名前レビュー](tb1_common_recovery_request.py)・[CLIの算定処理](../../misaka/pq/validator-core/src/palw_carrier.rs)。
+
 ### 現行CLIでの後継公開鍵準備・4席の登録
 
 各後継者が自分の端末で `misaka mining prepare-tb1-keys --custody "$CUSTODY"` を実行し、標準出力の公開鍵JSONを初回計画の対応する席に渡す。鍵とstorage.keyは指定した既存ディレクトリ内に保存される。再実行では同じ公開鍵を返す。
