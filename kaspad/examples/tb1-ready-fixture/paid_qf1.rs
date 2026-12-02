@@ -743,37 +743,6 @@ pub(super) fn fund_joint_ready(
     fund(&Config::new(params.clone()), funding, payload)
 }
 
-pub(super) fn fund_complaint(
-    params: &Params, directory: &std::path::Path, receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
-    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dealer: usize, cut: Hash64, index: usize, funding: Funding,
-) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
-    let payload = kaspad_lib::sign_successor_complaint(directory, receipt, purpose, dealer, cut, index)?;
-    fund(&Config::new(params.clone()), funding, payload)
-}
-
-pub(super) fn fund_correction(
-    params: &Params, directory: &std::path::Path, receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
-    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, holder: usize, cut: Hash64, funding: Funding,
-) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
-    let payload = kaspad_lib::sign_successor_correction(directory, receipt, purpose, holder, cut)?;
-    fund(&Config::new(params.clone()), funding, payload)
-}
-
-pub(super) fn fund_consistency(
-    params: &Params, directory: &std::path::Path, receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
-    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dealer: usize, cut: Hash64, funding: Funding,
-) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
-    let payload = kaspad_lib::sign_successor_consistency(directory, receipt, purpose, dealer, cut)?;
-    fund(&Config::new(params.clone()), funding, payload)
-}
-
-pub(super) fn fund_ready(params:&Params,directory:&std::path::Path,receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
-    purpose:kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,dealer:usize,end:kaspa_consensus_core::palw_tb1::qualification::Tb1VssEnd,
-    funding: Funding) -> Result<kaspa_rpc_core::RpcTransaction,Box<dyn std::error::Error>> {
-    let payload=kaspad_lib::sign_successor_ready(directory,receipt,purpose,dealer,end)?;
-    fund(&Config::new(params.clone()),funding,payload)
-}
-
 fn fund(config: &Config, funding: Funding, bytes: Vec<u8>) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
     let payer = ml_dsa_87::generate_key_pair(seed(&funding.payer_seed)?);
     let entry = UtxoEntry::new(funding.output.value, funding.output.script_public_key, funding.accepting_daa, false);

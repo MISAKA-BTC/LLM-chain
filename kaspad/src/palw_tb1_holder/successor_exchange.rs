@@ -8,11 +8,11 @@ use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
     config::{genesis::PALW_T12_GENESIS, params::Params},
-    palw_tb1::rebootstrap::{HolderLease, RecoveryPurpose, RecoveryReceipt},
+    palw_tb1::rebootstrap::RecoveryPurpose,
 };
 use libcrux_ml_dsa::ml_dsa_87;
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65VerificationKey};
-use misaka_palw_remote::tb1_exposure::successor_dealer::{DealerChannel, SuccessorReleaseJournals};
+use libcrux_ml_dsa::ml_dsa_65;
+use misaka_palw_remote::tb1_exposure::successor_dealer::SuccessorReleaseJournals;
 use std::{
     fs::OpenOptions,
     io::{self, Read, Write},
@@ -84,11 +84,7 @@ pub(super) struct Exchange {
     accept_first: bool,
     last_warning: Option<Instant>,
     common_public_cuts: [[[Option<Hash64>; 4]; 3]; 3],
-    correction_cuts: [Option<Hash64>; 3],
-    consistency_cuts: [[Option<Hash64>; 4]; 3],
     ready_cuts: [[Option<Hash64>; 4]; 3],
-    checked_joint: Option<Hash64>,
-    last_joint_attempt: Option<(Hash64, Instant)>,
     release_journals: SuccessorReleaseJournals,
     common_journals: misaka_palw_remote::tb1_exposure::successor_dealer::common::release::CommonRoleJournals,
     released: [Option<Hash64>; 3],
@@ -139,22 +135,11 @@ impl Exchange {
             accept_first: true,
             last_warning: None,
             common_public_cuts: Default::default(),
-            correction_cuts: [None; 3],
-            consistency_cuts: [[None; 4]; 3],
             ready_cuts: [[None; 4]; 3],
-            checked_joint: None,
-            last_joint_attempt: None,
             release_journals: SuccessorReleaseJournals::default(),
             common_journals: Default::default(),
             released: [None; 3],
         }))
-    }
-
-    fn pinned_slot(&self) -> io::Result<usize> {
-        match &self.settings {
-            Settings::Pinned(p) => Ok(p.slot),
-            Settings::Follow(_) => Err(io::Error::other("legacy successor needs a pinned seat")),
-        }
     }
 
     fn begin_assignment(&mut self, assignment: Hash64) {
@@ -166,11 +151,7 @@ impl Exchange {
         self.done.fill(false);
         self.ready_cuts = [[None; 4]; 3];
         self.released = [None; 3];
-        self.checked_joint = None;
-        self.last_joint_attempt = None;
         self.common_public_cuts = Default::default();
-        self.correction_cuts = [None; 3];
-        self.consistency_cuts = [[None; 4]; 3];
     }
 
     pub(super) fn poll(&mut self, native: &dyn ConsensusApi) {
@@ -281,97 +262,75 @@ impl Exchange {
             }
         }
         use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
-        let Some(source) = native.palw_tb1_role_source(tip)? else { return Ok(()) };
+        let Some(RoleSource::Common(ref epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(()) };
         let head = native.get_header(tip).map_err(io::Error::other)?;
-        let (plan, correction_result, slot, peers) = match &source {
-            RoleSource::Common(epoch) => {
-                let ready = if epoch.uses_authenticated_policy(self.authenticated_policy)? {
-                    epoch.authenticated_at(native, tip)?
-                } else {
-                    native.is_chain_ancestor_of(epoch.activated_at, native.finality_point()).map_err(io::Error::other)?
-                };
-                if !ready {
-                    return Ok(());
+        let ready = if epoch.uses_authenticated_policy(self.authenticated_policy)? {
+            epoch.authenticated_at(native, tip)?
+        } else {
+            native.is_chain_ancestor_of(epoch.activated_at, native.finality_point()).map_err(io::Error::other)?
+        };
+        if !ready {
+            return Ok(());
+        }
+        let key = ml_dsa_87::generate_key_pair(read_key(&self.root.join("common-87-keys/common-signing-87.seed"))?);
+        let (slot, peers) = match &self.settings {
+            Settings::Pinned(p) if p.successor == epoch.assignment => (p.slot, p.peers),
+            Settings::Pinned(_) => return Ok(()),
+            Settings::Follow(directory) => match directory.route(&epoch.keys, key.verification_key.as_slice())? {
+                Some(route) => route,
+                None => return Ok(()),
+            },
+        };
+        self.begin_assignment(epoch.assignment);
+        if key.verification_key.as_slice() != epoch.keys[slot].as_slice() {
+            return Err(io::Error::other("operational key differs from selected common duty"));
+        }
+        let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
+        use misaka_palw_remote::tb1_exposure::successor_dealer::common;
+        common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
+        if epoch.uses_authenticated_policy(self.authenticated_policy)? && self.last_ballot_tip != Some((tip, status.epoch)) {
+            self.ballot = None;
+            match self.prepare_handover_vote(native, tip, status.epoch, epoch, slot, &key) {
+                Ok(ballot) => {
+                    self.last_ballot_tip = Some((tip, status.epoch));
+                    self.ballot = ballot;
                 }
-                let key = ml_dsa_87::generate_key_pair(read_key(&self.root.join("common-87-keys/common-signing-87.seed"))?);
-                let (slot, peers) = match &self.settings {
-                    Settings::Pinned(p) if p.successor == epoch.assignment => (p.slot, p.peers),
-                    Settings::Pinned(_) => return Ok(()),
-                    Settings::Follow(directory) => match directory.route(&epoch.keys, key.verification_key.as_slice())? {
-                        Some(route) => route,
-                        None => return Ok(()),
-                    },
-                };
-                self.begin_assignment(epoch.assignment);
-                if key.verification_key.as_slice() != epoch.keys[slot].as_slice() {
-                    return Err(io::Error::other("operational key differs from selected common duty"));
-                }
-                let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
-                use misaka_palw_remote::tb1_exposure::successor_dealer::common;
-                common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
-                if epoch.uses_authenticated_policy(self.authenticated_policy)? && self.last_ballot_tip != Some((tip, status.epoch)) {
-                    self.ballot = None;
-                    match self.prepare_handover_vote(native, tip, status.epoch, epoch, slot, &key) {
-                        Ok(ballot) => {
-                            self.last_ballot_tip = Some((tip, status.epoch));
-                            self.ballot = ballot;
-                        }
-                        Err(e) => {
-                            if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
-                                kaspa_core::warn!("[palw-tb1-holder] successor authorization: {e}");
-                                self.last_warning = Some(Instant::now());
-                            }
-                        }
+                Err(e) => {
+                    if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                        kaspa_core::warn!("[palw-tb1-holder] successor authorization: {e}");
+                        self.last_warning = Some(Instant::now());
                     }
                 }
-                let result = self.prepare_common_public_phases(native, tip, &head, epoch, slot, &key, &storage);
-                let directory = common::directory(&self.root, epoch);
-                let purpose = RecoveryPurpose::Role;
-                let index = purpose.ordinal() as usize;
-                let schedule = &epoch.plan.rounds[index];
-                let round = epoch.round_ref(purpose);
-                if (schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score)
-                    && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
-                    && self.released[index] != Some(freeze.block)
-                    && let Some((round, close, packet)) = self.common_journals.release(
-                        native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.short_freeze_policy, self.authenticated_policy,
-                    |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
-                {
-                    let locator = format!("common-role-release-{round}-{close}-{slot}");
-                    let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());
-                    retain_once(&directory, &name, &packet)?;
-                    self.released[index] = Some(close);
-                }
-                (&epoch.plan, result, slot, peers)
-            }
-            RoleSource::Legacy(receipt) => {
-                let Settings::Pinned(p) = &self.settings else { return Ok(()) };
-                let (slot, peers) = (p.slot, p.peers);
-                if receipt.statement.successor != p.successor
-                    || !native.is_chain_ancestor_of(receipt.block,native.finality_point()).map_err(io::Error::other)? {
-                    return Ok(());
-                }
-                self.begin_assignment(receipt.statement.successor);
-                let result = self.prepare_corrections(native, tip, head.blue_score, receipt)
-                    .and(self.prepare_holder_phase(native, tip, head.blue_score, receipt))
-                    .and(self.restore_joint_if_due(native, tip, &head, receipt));
-                self.release_if_requested(native, receipt, head.daa_score)?;
-                (&receipt.plan,result, slot, peers)
-            }
-        };
-        let eligible = |p: usize| head.blue_score < plan.rounds[p].vss_and_freeze_blue[0]
-            && head.daa_score < plan.rounds[p].release_from_daa;
-        let current = || handover_votes::current(native, tip, status.epoch);
-        let mut result = correction_result;
-        if let RoleSource::Common(epoch) = &source {
-            let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, &current);
-            result = result.and(freeze);
-            if let Some(ballot) = &self.ballot && self.last_ballot_tip == Some((tip,status.epoch)) {
-                result = result.and(self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, &current));
             }
         }
+        let result = self.prepare_common_public_phases(native, tip, &head, epoch, slot, &key, &storage);
+        let directory = common::directory(&self.root, epoch);
+        let purpose = RecoveryPurpose::Role;
+        let index = purpose.ordinal() as usize;
+        let schedule = &epoch.plan.rounds[index];
+        let round = epoch.round_ref(purpose);
+        if (schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score)
+            && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
+            && self.released[index] != Some(freeze.block)
+            && let Some((round, close, packet)) = self.common_journals.release(
+                native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.short_freeze_policy, self.authenticated_policy,
+            |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
+        {
+            let locator = format!("common-role-release-{round}-{close}-{slot}");
+            let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());
+            retain_once(&directory, &name, &packet)?;
+            self.released[index] = Some(close);
+        }
+        let eligible = |p: usize| head.blue_score < epoch.plan.rounds[p].vss_and_freeze_blue[0]
+            && head.daa_score < epoch.plan.rounds[p].release_from_daa;
+        let current = || handover_votes::current(native, tip, status.epoch);
+        let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, &current);
+        let mut result = result.and(freeze);
+        if let Some(ballot) = &self.ballot && self.last_ballot_tip == Some((tip,status.epoch)) {
+            result = result.and(self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, &current));
+        }
         let vss_open = (0..3).any(eligible);
-        if !vss_open && !matches!(&source, RoleSource::Common(epoch) if epoch.capacity_policy.is_some() && epoch.capacity_policy == self.short_freeze_policy) {
+        if !vss_open && !(epoch.capacity_policy.is_some() && epoch.capacity_policy == self.short_freeze_policy) {
             return result;
         }
         // First try all dealer routes, then the same directed pairs for each of four dealers.
@@ -404,7 +363,7 @@ impl Exchange {
         } else {
             return result;
         };
-        if index.is_none() && let RoleSource::Common(epoch) = &source {
+        if index.is_none() {
             if &header == freeze_votes::TAG {
                 return result.and(self.freeze_exchange.receive(&mut stream, &self.root, (tip,status.epoch), epoch.assignment, slot,
                     &epoch.keys, current));
@@ -439,16 +398,11 @@ impl Exchange {
             return Ok(());
         }
         let purpose=RecoveryPurpose::ORDERED[p];
-        match &source {
-            RoleSource::Legacy(receipt) => self.transfer(receipt,purpose,phase.checked_sub(1),sender,r,&mut stream)?,
-            RoleSource::Common(epoch) => {
-                let public = |seat| self.common_channel(native, epoch, purpose, seat);
-                let local = ml_dsa_87::generate_key_pair(read_key(&self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())))?);
-                misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(&self.root,epoch,purpose,
-                    phase.checked_sub(1),sender,r,slot,[public(sender)?,public(r)?],&local,
-                    &read_key(&self.root.join("common-87-keys/storage.key"))?,&mut stream)?;
-            }
-        }
+        let public = |seat| self.common_channel(native, epoch, purpose, seat);
+        let local = ml_dsa_87::generate_key_pair(read_key(&self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())))?);
+        misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(&self.root,epoch,purpose,
+            phase.checked_sub(1),sender,r,slot,[public(sender)?,public(r)?],&local,
+            &read_key(&self.root.join("common-87-keys/storage.key"))?,&mut stream)?;
         if let Some(i) = index {
             self.done[i] = true;
         }
@@ -537,201 +491,6 @@ impl Exchange {
         error.map_or(Ok(()),Err)
     }
 
-    fn release_if_requested(&mut self, native: &dyn ConsensusApi, receipt: &RecoveryReceipt, daa: u64) -> io::Result<()> {
-        use misaka_palw_remote::tb1_exposure::successor_dealer::sign_successor_release;
-        for (i, purpose) in RecoveryPurpose::ORDERED.into_iter().enumerate() {
-            let round = receipt.round_ref(purpose);
-            let schedule = &receipt.plan.rounds[i];
-            if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&daa) { continue; }
-            let directory = self.root.join("testnet12-successor-custody");
-            let request = directory.join(format!("release-request-{round}"));
-            let close: Hash64 = if matches!(purpose, RecoveryPurpose::Role) {
-                let Some((freeze, _)) = native.palw_tb1_open_role_freeze(native.get_sink(), round)? else { continue };
-                freeze.block
-            } else {
-                match read_configuration(&request) {
-                    Ok(close) => close,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(e),
-                }
-            };
-            if self.released[i] == Some(close) { continue; }
-            let (slot, storage) = super::successor_seat(&self.root, receipt)?;
-            if slot != self.pinned_slot()? { return Err(io::Error::other("successor release slot differs")); }
-            let journal = self.release_journals.for_release(receipt, purpose, slot)?;
-            let key = ml_dsa_65::generate_key_pair(read_key(&self.root.join("successor-signing.seed"))?);
-            let packet = sign_successor_release(native, &self.root, receipt, purpose, close, slot, &storage, &key, journal)?;
-            retain_once(&directory, &format!("release-packet-{round}-{close}-{slot}"), &packet)?;
-            self.released[i] = Some(close);
-        }
-        Ok(())
-    }
-
-    fn restore_joint_if_due(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64, head: &kaspa_consensus_core::header::Header, receipt: &RecoveryReceipt,
-    ) -> io::Result<()> {
-        let [exec, panel, _] = &receipt.plan.rounds;
-        if head.blue_score <= exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4])
-            || head.daa_score >= exec.deadline_exclusive_daa.max(panel.deadline_exclusive_daa)
-        {
-            return Ok(());
-        }
-        if let Some(checked) = self.checked_joint {
-            if native.is_chain_ancestor_of(checked, tip).map_err(io::Error::other)? { return Ok(()); }
-            self.checked_joint = None;
-        }
-        let Some(joint) = native.palw_tb1_joint_ready(tip)? else { return Ok(()) };
-        if self.last_joint_attempt.is_some_and(|(block, t)| block == joint.block && t.elapsed() < Duration::from_secs(30)) {
-            return Ok(());
-        }
-        self.last_joint_attempt = Some((joint.block, Instant::now()));
-        let (holder, storage) = super::successor_seat(&self.root, receipt)?;
-        if holder != self.pinned_slot()? {
-            return Err(io::Error::other("successor exchange slot differs from the custody signer"));
-        }
-        misaka_palw_remote::tb1_exposure::successor_dealer::restore_joint_custody(native, &self.root, receipt, &joint, holder, &storage)?;
-        if native.get_sink() == tip {
-            self.checked_joint = Some(joint.block);
-        }
-        Ok(())
-    }
-
-    fn prepare_corrections(&mut self, native: &dyn ConsensusApi, tip: Hash64, blue: u64, receipt: &RecoveryReceipt) -> io::Result<()> {
-        use kaspa_consensus_core::palw_tb1::vss_public::successor_complaint_cut;
-        let dealer = self.pinned_slot()?;
-        for purpose in RecoveryPurpose::ORDERED {
-            let i = purpose.ordinal() as usize;
-            let scores = receipt.plan.rounds[i].vss_and_freeze_blue;
-            if blue < scores[1] || blue >= scores[2] {
-                continue;
-            }
-            if let Some(cut) = self.correction_cuts[i]
-                && native.is_chain_ancestor_of(cut, tip).map_err(io::Error::other)?
-            {
-                continue;
-            }
-            let complaints = successor_complaint_cut(native, tip, purpose, dealer, scores[2] - scores[0])?;
-            let bodies = misaka_palw_remote::tb1_exposure::successor_dealer::correction_messages(
-                &self.root,
-                receipt,
-                purpose,
-                dealer,
-                &read_key(&self.root.join("storage.key"))?,
-                &complaints,
-            )?;
-            if native.get_sink() != tip {
-                return Ok(());
-            }
-            if !bodies.is_empty() {
-                let digests: Vec<_> = bodies.iter().map(|body| blake2b_simd::blake2b(body).as_bytes().to_vec()).collect();
-                self.store_draft(&format!("reveals-{}-{}-{dealer}", complaints.round(), complaints.cut()), &digests)?;
-            }
-            self.correction_cuts[i] = Some(complaints.cut());
-        }
-        Ok(())
-    }
-
-    fn store_draft(&self, name: &str, bodies: &[Vec<u8>]) -> io::Result<()> {
-        retain_once(&self.root.join("testnet12-successor-custody"), &draft_filename(name), &borsh::to_vec(bodies)?)
-    }
-
-    fn prepare_holder_phase(
-        &mut self,
-        native: &dyn ConsensusApi,
-        tip: Hash64,
-        blue: u64,
-        receipt: &RecoveryReceipt,
-    ) -> io::Result<()> {
-        let mut phase_result = Ok(());
-        for purpose in RecoveryPurpose::ORDERED {
-            let i = purpose.ordinal() as usize;
-            let scores = receipt.plan.rounds[i].vss_and_freeze_blue;
-            let ready = blue >= scores[3];
-            let boundary = if ready { 4 } else { 3 };
-            if blue < scores[2] || blue >= scores[boundary] {
-                continue;
-            }
-            use misaka_palw_remote::tb1_exposure::successor_dealer::{consistency_message, retained_ready_message};
-            let prepare = if ready { retained_ready_message } else { consistency_message };
-            let storage = read_key(&self.root.join("storage.key"))?;
-            for dealer in 0..receipt.holders.len() {
-                let prior = if ready { self.ready_cuts[i][dealer] } else { self.consistency_cuts[i][dealer] };
-                if let Some(cut) = prior
-                    && native.is_chain_ancestor_of(cut, tip).map_err(io::Error::other)?
-                {
-                    continue;
-                }
-                let result = prepare(
-                    native,
-                    tip,
-                    &self.root,
-                    receipt,
-                    purpose,
-                    dealer,
-                    self.pinned_slot()?,
-                    &storage,
-                    scores[boundary] - scores[0],
-                );
-                let (cut, body) = match result {
-                    Ok(value) => value,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                    // Each dealer has its own VSS transcript. Keep an invalid
-                    // opening pending while checking the other dealers at this cut.
-                    Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                        if phase_result.is_ok() {
-                            phase_result = Err(io::Error::new(e.kind(), format!("{} dealer {dealer}: {e}", purpose.name())));
-                        }
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                };
-                if native.get_sink() != tip {
-                    return phase_result;
-                }
-                if let Some(body) = body {
-                    let phase = if ready { "ready" } else { "consistent" };
-                    self.store_draft(&format!("{phase}-{}-{cut}-{dealer}", receipt.round_ref(purpose)), &[body])?;
-                }
-                if ready {
-                    self.ready_cuts[i][dealer] = Some(cut);
-                } else {
-                    self.consistency_cuts[i][dealer] = Some(cut);
-                }
-            }
-        }
-        phase_result
-    }
-
-    fn transfer(
-        &self,
-        receipt: &RecoveryReceipt,
-        purpose: RecoveryPurpose,
-        cross_dealer: Option<usize>,
-        sender: usize,
-        r: usize,
-        stream: &mut TimedStream,
-    ) -> io::Result<()> {
-        let lease = |s| read_configuration::<HolderLease>(&self.root.join(format!("lease-{s}.borsh")));
-        let public = |s| -> io::Result<MLDSA65VerificationKey> {
-            let bytes: [u8; 1952] = read_configuration(&self.root.join(format!("channel-{s}-{}.pub", purpose.name())))?;
-            Ok(MLDSA65VerificationKey::new(bytes))
-        };
-        let (dl, rl) = (lease(sender)?, lease(r)?);
-        let link = DealerChannel::open(receipt, purpose, cross_dealer, (sender, &dl, public(sender)?), (r, &rl, public(r)?))?;
-        let key = ml_dsa_65::generate_key_pair(read_key(&self.root.join(format!("channel-{}.seed", purpose.name())))?);
-        let storage = read_key(&self.root.join("storage.key"))?;
-        if self.pinned_slot()? == sender {
-            link.send(stream, &key, &self.root, &storage)
-        } else {
-            link.receive(stream, &key, &self.root, &storage)
-        }
-    }
-}
-
-// A round and cut each occupy 128 hex characters. Keep both in the lookup
-// digest so the stored filename fits a single filesystem component.
-pub(super) fn draft_filename(name: &str) -> String {
-    format!("unsigned-{}.borsh", blake2b_simd::blake2b(name.as_bytes()).to_hex())
 }
 
 pub(super) use misaka_palw_remote::tb1_exposure::successor_dealer::common::retain_once;
