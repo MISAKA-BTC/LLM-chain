@@ -181,13 +181,15 @@ impl super::PalwHeartbeatMinerService {
         let expected: Vec<_> = selected.iter().map(hash).collect();
         let candidate =
             self.mining_manager.clone().build_local_mad2_template(session, miner_data, selected).await.map_err(|e| e.to_string())?;
+        let (candidate, earliest) = session.heartbeat_adapt_block_template(candidate).map_err(|e| e.to_string())?;
+        // Adaptation can restamp the heartbeat, recommit EVM and rewrite coinbase.
+        // Check the exact body and payload on the template that will enter PoW.
         if candidate.block.header.direct_parents() != ordinary.block.header.direct_parents()
             || candidate.block.evm_payload != ordinary.block.evm_payload
             || !candidate.block.transactions.iter().skip(1).map(hash).eq(expected)
         {
             return Ok(None);
         }
-        let (candidate, earliest) = session.heartbeat_adapt_block_template(candidate).map_err(|e| e.to_string())?;
         if !packet.matches(&candidate) {
             return Err("signed pair, parent, deadline or native coinbase admission marker mismatch".into());
         }
