@@ -1,0 +1,81 @@
+"""Verify a winner-only paid Final from four synced testnet-12 nodes. Read-only.
+
+Supply the selected child immediately following the Final block. Use one local
+wRPC tunnel per node and an already built tb1-ready-fixture. The output directory
+must be new. report.json is written only after all selected-chain checks pass.
+"""
+import argparse
+from contextlib import ExitStack, closing
+import json
+from pathlib import Path
+import re
+import subprocess
+
+from misaka_wrpc_json import WsRpc
+from palw_devnet_spent import pinned_carriage
+from palw_fleet_pin import observe
+from protected_claim_observation import block_read, hash64, require
+from protected_registration_workflow import write_new
+from tb1_recovery_request import GENESIS
+
+
+def collect(peers, child, claim, marker, attempt, fixture, directory):
+    for value in (child, claim, marker):
+        hash64(value)
+    require(re.fullmatch("[0-9a-f]{64}", attempt), "invalid EXEC attempt")
+    before = observe(peers, child)
+    checkpoint = before["checkpoint"]
+    require(checkpoint["genesis"] == GENESIS, "wrong genesis")
+    for peer in peers:
+        require(peer.call("getBlockDagInfo")["network"] == "testnet-12", "wrong network")
+
+    directory.mkdir(parents=True, exist_ok=False)
+    carriage_path = directory / "final-state.borsh"
+    with carriage_path.open("xb") as out:
+        carriage = pinned_carriage(peers[0], child, out)
+    require((carriage["parent"], carriage["root"]) == (checkpoint["parent"], checkpoint["parentStateRoot"]),
+            "carriage differs from the agreed checkpoint")
+    for peer in peers[1:]:
+        require(pinned_carriage(peer, child) == carriage, "Final state carriage differs across nodes")
+
+    def save_block(name, block, transactions=True):
+        path = directory / (name + ".json")
+        body = block_read(peers[0], block, transactions)
+        require(body["verboseData"]["isChainBlock"] is True, "evidence block is outside selected chain")
+        write_new(path, body)
+        return path
+
+    final_block = save_block("final", carriage["parent"])
+    committing_child = save_block("committing-child", child, False)
+    command = [str(fixture.resolve(strict=True)), "--read-t12-hex64-final", "-", "testnet-12", str(carriage_path),
+               carriage["parent"], carriage["root"], checkpoint["palwCommitment"], claim, marker, attempt,
+               str(final_block), str(committing_child)]
+    receipt = json.loads(subprocess.check_output(command))
+    require(receipt["claim"] == claim and receipt["finalMarker"] == marker
+            and receipt["finalBlock"] == carriage["parent"], "unexpected public Final")
+    original = save_block("original", hash64(receipt["originalBlock"]))
+    close = save_block("exec-close", hash64(receipt["close"]))
+    verified = json.loads(subprocess.check_output(command + [str(original), str(close)]))
+    require(verified.get("winner") and verified["attempt"] == attempt and verified["court"] == "ReplayVerified",
+            "winner-only Final and G14 evidence missing")
+    save_block("g14-approval", hash64(verified["approvalBlock"]))
+    after = observe(peers, child)
+    require(after["checkpoint"] == checkpoint, "Final checkpoint moved during collection")
+    for prior, current in zip(before["nodes"], after["nodes"]):
+        require(all(prior[key] == current[key] for key in ("peer", "importEpoch")), "peer changed during collection")
+    result = dict(fleet=after, carriage=carriage, final=verified)
+    write_new(directory / "report.json", result)
+    return result
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--ports", type=int, nargs=4, required=True)
+    p.add_argument("--fixture", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
+    for name in ("child", "claim", "marker", "attempt"):
+        p.add_argument("--" + name, required=True)
+    args = p.parse_args()
+    with ExitStack() as stack:
+        peers = [stack.enter_context(closing(WsRpc(port=port, timeout=90))) for port in args.ports]
+        print(json.dumps(collect(peers, args.child, args.claim, args.marker, args.attempt, args.fixture, args.output), indent=2))

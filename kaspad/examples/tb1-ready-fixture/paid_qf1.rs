@@ -998,14 +998,14 @@ pub(super) fn inspect(params: &Params, state: &PalwChainStateV2, args: &[String]
 }
 
 /// Read the receipt at its carrying block for comparison across the public fleet.
-pub(super) fn inspect_public_final(state: &PalwChainStateV2, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
         palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
         palw_state_v2::Qf1CourtOutcome,
         palw_tb1::{candidate_carriage::profile_transition_tag, qf1_work_carrier::FINAL_TAG},
     };
-    let [header_root, claim, subject, attempt, carrying_block, selected_child] = args else {
+    let [header_root, claim, subject, attempt, carrying_block, selected_child, witness @ ..] = args else {
         return Err("expected HEADER_COMMITMENT CLAIM FINAL_MARKER ATTEMPT FINAL_BLOCK_JSON SELECTED_CHILD_RPC_JSON".into());
     };
     if header_root.parse::<Hash64>()? != committed { return Err("Final header commitment differs".into()); }
@@ -1048,10 +1048,34 @@ pub(super) fn inspect_public_final(state: &PalwChainStateV2, committed: Hash64, 
     {
         return Err("public Final differs from the Original, attempt or approved duty".into());
     }
-    println!("{}", serde_json::json!({"point":point.block,"daa":point.daa_score,"committedRoot":committed,
+    let mut report = serde_json::json!({"point":point.block,"daa":point.daa_score,"committedRoot":committed,
         "claim":claim,"originalBlock":original,"attempt":attempt,"deadline":deadline,"actor":receipt.actor,
         "duty":Hash64::from_bytes(receipt.duty),"approvalBlock":receipt.approval,"finalMarker":subject,"finalBlock":block.hash(),"court":"ReplayVerified",
-        "committingChild":view.hash,"finalDaa":receipt.final_daa,"minerBond":receipt.miner.0,"payout":receipt.payout}));
+        "committingChild":view.hash,"finalDaa":receipt.final_daa,"minerBond":receipt.miner.0,"payout":receipt.payout,
+        "close":source.reference.close,"slot":source.reference.slot,"reservation":source.reference.reservation});
+    match witness {
+        [] => (),
+        [original_file, close_file] => {
+            use kaspa_consensus_core::palw_tb1::{exec_registration::ExecRegistrationProfile, qf1_original_carrier::authenticate_certified_original};
+            let orig = accepted_body(original_file.as_ref(), 64 << 20)?;
+            let close = accepted_body(close_file.as_ref(), 64 << 20)?;
+            let original_ref = Moe2AwardSource::from_transactions(orig.transactions.iter()).map_err(|_| "missing paid Original reference")?;
+            if orig.hash() != original || original_ref.reference != source.reference { return Err("Original differs from Final funding reference".into()); }
+            let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(),Some(params.genesis.hash));
+            let (body, reg, _, _) = authenticate_certified_original(&chain.as_bytes(),state,original_ref,&close,&orig)?;
+            let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = reg.profile else {
+                return Err("Original has no registered paid HEX64 descriptor".into());
+            };
+            if !reg.ticket_qualified_panel { return Err("Original predates winner-only Panel admission".into()); }
+            let quote = reg.quote.ok_or("missing Original payment quote")?;
+            let parsed: misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody = borsh::from_slice(body.body)?;
+            report["winner"] = serde_json::json!({"accepted":accepted,"descriptor":descriptor,"model":quote.model,
+                "registration":hex(&reg.key),"target":hex(&reg.target),"ticket":hex(&parsed.ticket),"counts":parsed.counts,
+                "roots":parsed.roots,"originalDaa":orig.header.daa_score});
+        }
+        _ => return Err("expected both ORIGINAL_BLOCK_JSON and EXEC_CLOSE_BLOCK_JSON for winner verification".into()),
+    }
+    println!("{}",report);
     Ok(())
 }
 

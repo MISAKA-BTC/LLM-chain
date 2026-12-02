@@ -308,7 +308,7 @@ pub(super) fn certified_hex64_descriptor(
     Ok(pinned)
 }
 
-pub(super) fn authenticate_certified_original<'a, 'b>(
+pub fn authenticate_certified_original<'a, 'b>(
     chain: &[u8; 64],
     parent: &PalwChainStateV2,
     source: Moe2AwardSource<'_>,

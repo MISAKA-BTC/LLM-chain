@@ -1,0 +1,46 @@
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import t12_paid_final as t12
+
+
+def h(i):
+    return f"{i:0128x}"
+
+
+class FinalCollectionTest(unittest.TestCase):
+    def collect(self, root, *, reorg=False, winner=True):
+        state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
+        checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), palwCommitment=h(4))
+        fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
+        attempt = "34" * 32
+        report = dict(claim=h(6), finalMarker=h(7), finalBlock=h(2), originalBlock=h(8), close=h(9),
+                      approvalBlock=h(10), attempt=attempt, court="ReplayVerified")
+        after = dict(fleet, checkpoint=dict(checkpoint, parent=h(11))) if reorg else fleet
+        node = Mock()
+        node.call.return_value = dict(network="testnet-12")
+        with (patch.object(t12, "observe", side_effect=[fleet, after]),
+              patch.object(t12, "pinned_carriage", return_value=state) as carriage,
+              patch.object(t12, "block_read", return_value=dict(verboseData=dict(isChainBlock=True))),
+              patch.object(t12.subprocess, "check_output",
+                           side_effect=[json.dumps(report), json.dumps(dict(report, winner=dict(ticket=h(12)) if winner else None))])):
+            result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root)
+            self.assertEqual(carriage.call_count, 4)
+            return result
+
+    def test_requires_native_winner_and_stable_four_node_result(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for reason, kwargs in (("checkpoint moved", dict(reorg=True)), ("winner-only", dict(winner=False))):
+                output = root / reason
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.collect(output, **kwargs)
+                self.assertFalse((output / "report.json").exists())
+            report = self.collect(root / "ok")
+            self.assertEqual(len(report["fleet"]["nodes"]), 4)
+            self.assertEqual(json.loads((root / "ok/report.json").read_text()), report)

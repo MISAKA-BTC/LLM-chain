@@ -349,7 +349,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return paid_qf1::inspect(&params, &state, rest);
     }
     if command == "--read-t12-hex64-final" {
-        return paid_qf1::inspect_public_final(&state, committed, rest);
+        return paid_qf1::inspect_public_final(&params, &state, committed, rest);
     }
     if command == "--execute-t12-hex64" {
         let [selected_root, request] = rest else { return Err("expected selected header commitment and execution request".into()) };
