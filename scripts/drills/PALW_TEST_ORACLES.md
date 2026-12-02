@@ -56,3 +56,5 @@ tb1-ready-fixture --read-t12-position - testnet-12 "$carriage" "$selected_parent
 ```
 
 出力の `rewardAtoms` は元の受賞額、`bondAtoms` と `walletAtoms` は照合時点での独立した残高。注文の txid と受理ブロック、同じ市場を動かした他の取引、購入時の資金入力・お釣り、売却時の支払先への実送金を合わせて記録する。これにより予約や注文送信だけのケースを約定と区別できる。数量は atoms、cash は sompi で比較し、売買それぞれで inventory・holders・retired の和と issued の一致を確認する。
+
+公開SmolLM2の同一系列の証跡は `t12_smol_order_series.py --help` の4ノード読取入口で収集する。Finalの直後のchildと、売却受理後の状態をコミットするchildを指定する。買い・売りには受賞したbondを指定した注文のtxidとsource blockを使用する。この検査は各注文のsourceが受理ブロックの選択親であるケースに対応する。受賞時の配分と注文の受理を確認し、約定の資産差分、手数料、売却手取りの実送金は上記の前後照合で別途確認する。

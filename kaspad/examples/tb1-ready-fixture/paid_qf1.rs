@@ -748,7 +748,7 @@ fn check_moe3_funding_source(
     Ok(())
 }
 
-fn accepted_body(file: &std::path::Path, cap: usize) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
+pub(super) fn accepted_body(file: &std::path::Path, cap: usize) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
     let rpc: kaspa_rpc_core::RpcBlock = serde_json::from_slice(&read(file, cap)?)?;
     let block: kaspa_consensus_core::block::Block = rpc.try_into()?;
     kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, block.hash())

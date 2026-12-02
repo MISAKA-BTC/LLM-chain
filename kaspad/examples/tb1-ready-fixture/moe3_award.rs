@@ -67,8 +67,8 @@ pub(super) fn public_position(
     state: &PalwChainStateV2, params: &Params, committed: Hash64, args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::palw_model_market_v1::moe3::trade::Creator;
-    let [header_root, claim, attempt_hex, payer] = args else {
-        return Err("expected HEADER_COMMITMENT CLAIM ATTEMPT PAYER_PAYLOAD".into());
+    let [header_root, claim, attempt_hex, payer, evidence @ ..] = args else {
+        return Err("expected HEADER_COMMITMENT CLAIM ATTEMPT PAYER [ORDER_BLOCK_JSON TXID SIDE]".into());
     };
     if header_root.parse::<Hash64>()? != committed || attempt_hex.len() != 64 {
         return Err("invalid public state commitment or attempt length".into());
@@ -88,7 +88,39 @@ pub(super) fn public_position(
         Some(Creator::Registered) => Some("registered"),
         None => None,
     };
+    let order_evidence = match evidence {
+        [] => None,
+        [file, id, side] => {
+            use kaspa_consensus_core::palw_state_v2::moe3_order::{Order, Side, TAG};
+            let block = super::paid_qf1::accepted_body(file.as_ref(), 64 << 20)?;
+            let id: Hash64 = id.parse()?;
+            let tx = block.transactions.iter().find(|tx| tx.id() == id).ok_or("order txid absent from authenticated block")?;
+            if tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE {
+                return Err("order uses another subnetwork".into());
+            }
+            let order: Order = borsh::from_slice(tx.payload.strip_prefix(TAG).ok_or("missing MOE3 order")?)?;
+            if order.genesis != params.genesis.hash || order.model != award.model || order.bond != Some(award.miner)
+                || state.bond(&award.miner).is_none_or(|bond| bond.payout_payload != payer) {
+                return Err("order differs from the rewarded model, bond or payout".into());
+            }
+            let legs = match (side.as_str(),order.side) {
+                ("buy", Side::Buy { gross, min_atoms, sink_index }) => {
+                    if tx.outputs.get(sink_index as usize).is_none_or(|out| out.value != gross || out.script_public_key != order.sink(payer)) {
+                        return Err("order cash sink mismatch".into());
+                    }
+                    json!({"grossSompi":gross, "minAtoms":min_atoms.to_string()})
+                }
+                ("sell", Side::Sell { atoms, min_net }) => json!({"atoms":atoms.to_string(), "minNetSompi":min_net}),
+                _ => return Err("wrong POSITION order side".into()),
+            };
+            Some(json!({"txid":id,"sourceBlock":block.hash(),"side":side,"terms":legs,"deadline":order.deadline}))
+        }
+        _ => return Err("order evidence requires block, transaction ID and side".into()),
+    };
     println!("{}", json!({
+        "order":order_evidence,"reservation":award.reservation,"awardSource":award.source,"marketTerminal":award.market_terminal,
+        "coinbaseSompi":award.coinbase,"purchaseSompi":award.purchase,"lpCashSompi":award.lp_cash,
+        "panelSompi":award.panel,"bftSompi":award.bft,"lpAtoms":award.lp_atoms.to_string(),
         "committedRoot":committed,"genesis":params.genesis.hash,"block":point.block,"daa":point.daa_score,
         "claim":claim,"attempt":attempt_hex,"awardBlock":award.block,"work":award.work,"model":award.model,
         "rewardAtoms":award.miner_atoms.to_string(),"minerBondTx":award.miner.0.transaction_id,"minerBondIndex":award.miner.0.index,
