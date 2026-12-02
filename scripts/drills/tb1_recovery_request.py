@@ -360,20 +360,24 @@ def nonempty_panel_timing(tip, exec_freeze, panel_freeze, release_daa, lag, slow
     )
 
 
+def timing_windows(rows):
+    stride = (len(rows) - 1) // 3
+    windows = []
+    for i in range(0, 3 * stride, stride):
+        newer, older = rows[i], rows[i + stride]
+        blue, daa = newer[1] - older[1], newer[2] - older[2]
+        windows.append(dict(first=older[0], last=newer[0], deltaBlue=blue, deltaDaa=daa,
+                            headerTimeDeltaMs=newer[3] - older[3]))
+    return windows
+
+
 def timing_review(rows, schedules, depths):
     finality_depth = depths['finalityDepth']
     from fractions import Fraction
     from math import ceil
     tip, oldest = rows[0], rows[-1]
-    stride = (len(rows) - 1) // 3
-    windows = []
-    rates = []
-    for i in range(0, 3 * stride, stride):
-        newer, older = rows[i], rows[i + stride]
-        blue, daa = newer[1] - older[1], newer[2] - older[2]
-        rates.append(Fraction(daa, blue))
-        windows.append(dict(first=older[0], last=newer[0], deltaBlue=blue, deltaDaa=daa,
-                            headerTimeDeltaMs=newer[3] - older[3]))
+    windows = timing_windows(rows)
+    rates = [Fraction(w['deltaDaa'], w['deltaBlue']) for w in windows]
     projections = {}
     for purpose, schedule in schedules.items():
         phases = {}

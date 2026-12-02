@@ -20,7 +20,7 @@ from pathlib import Path
 from tb1_recovery_request import (
     COMMON_RECOVERY_CONTEXT, GENESIS, PREDECESSOR,
     carrier_load, digest, peak_interval_load, public_capacity_review, verify_detached,
-    observe_timing, publication_depths, timing_review,
+    observe_timing, publication_depths, timing_review, timing_windows,
 )
 
 
@@ -296,6 +296,33 @@ def short_freeze_timing(samples):
                       'One extra edge models a carrier slot; quorum, inclusion, share release and deadlines are unverified.')
 
 
+def review_short_timing(proposal, samples, depths):
+    """Unsigned initial recovery: every assignment-specific key opening still lies ahead."""
+    from fractions import Fraction
+    from math import ceil
+
+    review = short_freeze_timing(samples)
+    windows = timing_windows(samples)
+    lag = max(depths['pruningDepth'], depths['observedBlueLag'])
+    # For a planning estimate assume all four registrations can be included as early
+    # as the recovery itself. Sequential inclusion and delayed key holders cost extra.
+    start_daa = max(samples[0][2], proposal['validFromDaa'])
+    rates = [Fraction(w['deltaDaa'], w['deltaBlue']) for w in windows]
+    arrivals = [start_daa + ceil(lag * rate) for rate in rates]
+    report = {}
+    for purpose, schedule in proposal['rounds'].items():
+        deadline = schedule['deadlineExclusiveDaa']
+        margins = [deadline - max(daa, schedule['releaseFromDaa']) for daa in arrivals]
+        report[purpose] = dict(deadlineExclusiveDaa=deadline, minRemainingDaa=min(margins),
+                               maxRemainingDaa=max(margins), windowsWithTimeRemaining=sum(m > 0 for m in margins))
+    review['cohortPreparation'] = dict(
+        observedTip=samples[0][0], assumedEarliestKeyDaa=start_daa, pruningLagBlue=lag,
+        projectedMaturityDaa=[min(arrivals), max(arrivals)], windows=len(windows), rounds=report,
+        scope='One preparation wait shared by this cohort. The next ROLE assignment has its own origins. '
+              'Positive margins do not establish inclusion, native ancestry, or custody readiness.')
+    return review
+
+
 def review_public_timing(proposal, samples, depths):
     from fractions import Fraction
     from math import ceil
@@ -402,13 +429,14 @@ def main():
             from misaka_wrpc_json import WsRpc
             with closing(WsRpc(port=args.timing_rpc_port, timeout=10)) as rpc:
                 samples = observe_timing(rpc)
+                depths = publication_depths(rpc, samples[0])
                 if short:
-                    timing = short_freeze_timing(samples)
+                    timing = review_short_timing(proposal, samples, depths)
                 elif reviewed_policy is not None:
-                    timing = review_public_timing(proposal, samples, publication_depths(rpc, samples[0]))
+                    timing = review_public_timing(proposal, samples, depths)
                 else:
                     timing = dict(publicationPolicy='unverified', legacyProjection=review_public_timing(
-                        proposal, samples, publication_depths(rpc, samples[0])), shortFreezeProjection=short_freeze_timing(samples))
+                        proposal, samples, depths), shortFreezeProjection=review_short_timing(proposal, samples, depths))
         if args.carrier_out:
             if not args.approved_assignment:
                 raise ValueError('assembly requires --approved-assignment')

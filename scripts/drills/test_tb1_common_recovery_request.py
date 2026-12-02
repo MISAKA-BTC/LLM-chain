@@ -146,6 +146,19 @@ class CommonRecoveryTest(unittest.TestCase):
                          3 * (24068 + 412 + 5111) + 64 + 2785 + 128 + 3045)
         self.assertEqual(retained['logicalBytesPerSeatWithColdCache'] - retained['logicalBytesPerSeatExcludingCache'], 12*2592)
 
+    def test_short_freeze_requires_one_prepared_cohort_for_all_three_duties(self):
+        samples = [(str(i), i, i // 2, i * 1000) for i in range(96, 35, -1)]
+        depths = dict(finalityDepth=10, pruningDepth=100, observedBlueLag=150)
+        plan = proposal()
+        plan['rounds']['ROLE']['deadlineExclusiveDaa'] = 276
+        report = r.review_short_timing(plan, samples, depths)
+        cohort = report['cohortPreparation']
+        self.assertEqual(cohort['projectedMaturityDaa'], [275, 275])
+        self.assertEqual(cohort['rounds']['EXEC']['windowsWithTimeRemaining'], 0)
+        self.assertEqual(cohort['rounds']['PANEL']['maxRemainingDaa'], 0)
+        self.assertEqual(cohort['rounds']['ROLE']['windowsWithTimeRemaining'], 3)
+        self.assertTrue(report['withOneInclusionEdge']['samples'])
+
     def test_role_and_mining_release_wait_for_observed_pruning_lag(self):
         samples = [(str(i), i, i // 2, i * 1000) for i in range(96, 35, -1)]
         depths = dict(finalityDepth=10, pruningDepth=200, observedBlueLag=400)
