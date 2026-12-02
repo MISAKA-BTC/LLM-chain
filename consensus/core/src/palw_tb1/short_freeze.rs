@@ -285,10 +285,9 @@ mod tests {
             Ok(ReleaseAuthority::ShortCertificate(b)) if b == block));
     }
 
-    #[test]
-    fn exactly_three_ordered_seats_approve_one_statement() {
+    fn signed_freeze() -> (ShortFreeze, [[u8; 2592]; 4], Vec<u8>) {
         let id = Hash64::from_u64_word;
-        let mut freeze = ShortFreeze {
+        let freeze = ShortFreeze {
             network: id(1),
             ruleset: id(2),
             assignment: id(3),
@@ -307,6 +306,34 @@ mod tests {
             cert.extend_from_slice(ml_dsa_87::sign(&keys[seat as usize].signing_key, &message, DOMAIN, [0; 32]).unwrap().as_slice());
         }
         assert_eq!(cert.len(), CERTIFICATE_BYTES);
+        (freeze, public, cert)
+    }
+
+    #[test]
+    #[ignore = "manual TB1 capacity measurement"]
+    fn measure_short_freeze87_certificate() {
+        use std::{hint::black_box, time::Instant};
+        let (freeze, public, cert) = signed_freeze();
+        freeze.verify_packet(&public, &cert).unwrap();
+        let mut wrong_last_signer = public;
+        wrong_last_signer.swap(1, 3);
+        assert!(freeze.verify_packet(&wrong_last_signer, &cert).is_err());
+        for sample in 0..5 {
+            let start = Instant::now();
+            for _ in 0..32 {
+                freeze.verify_packet(black_box(&public), black_box(&cert)).unwrap();
+            }
+            let elapsed = start.elapsed();
+            println!("short_freeze87 sample={sample} certificates=32 signatures=96 elapsed_ns={} debug_assertions={}",
+                elapsed.as_nanos(), cfg!(debug_assertions));
+        }
+    }
+
+    #[test]
+    fn exactly_three_ordered_seats_approve_one_statement() {
+        let (mut freeze, public, mut cert) = signed_freeze();
+        let id = Hash64::from_u64_word;
+        let message = freeze.message();
         let rows: Vec<_> = cert[TAG.len() + message.len()..].chunks_exact(VOTE_BYTES).collect();
         assert_eq!(freeze.assemble_votes([rows[2], rows[0], rows[1]], &public).unwrap(), cert);
         assert!(freeze.assemble_votes([rows[0], rows[2], rows[0]], &public).is_err());
