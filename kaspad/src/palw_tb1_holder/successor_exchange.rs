@@ -34,6 +34,7 @@ pub(super) struct Exchange {
     done: [bool; 120],
     accept_first: bool,
     last_warning: Option<Instant>,
+    correction_cuts: [Option<Hash64>; 3],
 }
 
 impl Exchange {
@@ -56,7 +57,16 @@ impl Exchange {
         }
         let listener = TcpListener::bind(settings.peers[settings.slot])?;
         listener.set_nonblocking(true)?;
-        Ok(Some(Self { settings, root: root.into(), listener, cursor: 0, done: [false; 120], accept_first: true, last_warning: None }))
+        Ok(Some(Self {
+            settings,
+            root: root.into(),
+            listener,
+            cursor: 0,
+            done: [false; 120],
+            accept_first: true,
+            last_warning: None,
+            correction_cuts: [None; 3],
+        }))
     }
 
     pub(super) fn poll(&mut self, native: &dyn ConsensusApi) {
@@ -81,11 +91,12 @@ impl Exchange {
             return Ok(());
         }
         let head = native.get_header(tip).map_err(io::Error::other)?;
+        let correction_result = self.prepare_corrections(native, tip, head.blue_score, &receipt);
         let eligible = |p: usize| {
             head.blue_score < receipt.plan.rounds[p].vss_and_freeze_blue[0] && head.daa_score < receipt.plan.rounds[p].release_from_daa
         };
         if !(0..3).any(eligible) {
-            return Ok(());
+            return correction_result;
         }
         let slot = self.settings.slot;
         // First try all dealer routes, then the same directed pairs for each of four dealers.
@@ -116,7 +127,7 @@ impl Exchange {
             stream.write_all(&h)?;
             (stream, h, Some(i))
         } else {
-            return Ok(());
+            return correction_result;
         };
         let [p, sender, r, phase] = header.map(usize::from);
 
@@ -144,6 +155,62 @@ impl Exchange {
         self.transfer(&receipt, RecoveryPurpose::ORDERED[p], phase.checked_sub(1), sender, r, &mut stream)?;
         if let Some(i) = index {
             self.done[i] = true;
+        }
+        Ok(())
+    }
+
+    fn prepare_corrections(&mut self, native: &dyn ConsensusApi, tip: Hash64, blue: u64, receipt: &RecoveryReceipt) -> io::Result<()> {
+        use kaspa_consensus_core::palw_tb1::vss_public::successor_complaint_cut;
+        let dealer = self.settings.slot;
+        for purpose in RecoveryPurpose::ORDERED {
+            let i = purpose.ordinal() as usize;
+            let scores = receipt.plan.rounds[i].vss_and_freeze_blue;
+            if blue < scores[1] || blue >= scores[2] {
+                continue;
+            }
+            if let Some(cut) = self.correction_cuts[i]
+                && native.is_chain_ancestor_of(cut, tip).map_err(io::Error::other)?
+            {
+                continue;
+            }
+            let complaints = successor_complaint_cut(native, tip, purpose, dealer, scores[2] - scores[0])?;
+            let bodies = misaka_palw_remote::tb1_exposure::successor_dealer::correction_messages(
+                &self.root,
+                receipt,
+                purpose,
+                dealer,
+                &read_key(&self.root.join("storage.key"))?,
+                &complaints,
+            )?;
+            if native.get_sink() != tip {
+                return Ok(());
+            }
+            if !bodies.is_empty() {
+                let directory = self.root.join("testnet12-successor-custody");
+                let path = directory.join(format!("unsigned-reveals-{}-{}-{dealer}.borsh", complaints.round(), complaints.cut()));
+                let bytes = borsh::to_vec(&bodies)?;
+                let mut pending = tempfile::NamedTempFile::new_in(&directory)?;
+                pending.write_all(&bytes)?;
+                pending.as_file().sync_all()?;
+                match pending.persist_noclobber(&path) {
+                    Ok(_) => (),
+                    Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+                        let mut saved = Vec::new();
+                        OpenOptions::new()
+                            .read(true)
+                            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                            .open(&path)?
+                            .take(bytes.len() as u64 + 1)
+                            .read_to_end(&mut saved)?;
+                        if saved != bytes {
+                            return Err(io::Error::other("conflicting stored successor correction"));
+                        }
+                    }
+                    Err(e) => return Err(e.error),
+                }
+                std::fs::File::open(directory)?.sync_all()?;
+            }
+            self.correction_cuts[i] = Some(complaints.cut());
         }
         Ok(())
     }

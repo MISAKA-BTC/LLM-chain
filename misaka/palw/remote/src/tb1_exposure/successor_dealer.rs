@@ -203,3 +203,38 @@ fn cross_values((row, column): ([Tb1Field; 2], [Tb1Field; 2]), peer: usize) -> [
     let (r, c) = kaspa_consensus_core::palw_tb1::vss_holder::cross_check_values(&row, &column, x);
     [r, c]
 }
+
+/// Protocol 5.6 round 4. Each reveal is derived from the original polynomial
+/// only when a signed complaint misstates the complainant's own evaluations.
+pub fn correction_messages(
+    root: &Path,
+    receipt: &RecoveryReceipt,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    storage: &[u8; 32],
+    complaints: &kaspa_consensus_core::palw_tb1::vss_public::SuccessorComplaints,
+) -> io::Result<Vec<Vec<u8>>> {
+    use kaspa_consensus_core::palw_tb1::vss_public::{VssBroadcast, successor_broadcast_message};
+    if complaints.round() != receipt.round_ref(purpose) || complaints.dealer() != dealer {
+        return Err(invalid("complaints differ from successor dealer round"));
+    }
+    let coeffs = coefficients(&mut open_file(root)?, receipt, dealer, purpose, storage)?;
+    let coords = Tb1BootstrapPlan::coordinates();
+    let mut revealed = [false; 4];
+    let mut messages = Vec::new();
+    for ((holder, peer), (u, v)) in complaints.rows() {
+        let pair = bootstrap_dealer_pair(coeffs, coords[holder]);
+        if !revealed[holder] && cross_values(pair, peer) != [u, v] {
+            messages.push(successor_broadcast_message(
+                receipt,
+                purpose,
+                dealer as u32,
+                dealer as u32,
+                complaints.cut(),
+                VssBroadcast::Reveal { holder: holder as u32, row: &pair.0, column: &pair.1 },
+            ));
+            revealed[holder] = true;
+        }
+    }
+    Ok(messages)
+}

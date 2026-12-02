@@ -300,7 +300,17 @@ pub(super) fn read_vss_public(
     through_consistent: bool,
 ) -> io::Result<(PublicTranscript, [Hash64; 4])> {
     roster.root().map_err(|_| io::Error::other("invalid VSS roster"))?;
-    read_public(native, parent, PublicRoster::Bootstrap(roster), round, dealer, window, max_span, through_consistent)
+    read_public(
+        native,
+        parent,
+        PublicRoster::Bootstrap(roster),
+        round,
+        dealer,
+        window,
+        max_span,
+        if through_consistent { 3 } else { 2 },
+        None,
+    )
 }
 
 /// Resolve the authenticated public termination of one successor dealer. Ready
@@ -321,12 +331,65 @@ pub fn resolve_successor_end(
     let window = VssPublicWindow { exchange_end, complaints_end: schedule[1], reveals_end: schedule[2], consistent_end: schedule[3] };
     let round = receipt.round_ref(purpose).as_bytes();
     let roster = PublicRoster::Successor(&receipt);
-    let (transcript, cuts) = read_public(native, parent, roster, &round, dealer, window, max_span, true)?;
+    let (transcript, cuts) = read_public(native, parent, roster, &round, dealer, window, max_span, 3, None)?;
     let (n, f) = roster.dimensions();
     Ok(transcript.passed(n - f).then(|| Tb1DealerEnd {
         position: schedule[3],
         end: Tb1VssEnd { transcript_root: transcript.root(&round, dealer, &cuts), end_anchor: cuts[3].as_bytes() },
     }))
+}
+
+/// Only the selected-chain scanner can construct this set of signed complaints.
+pub struct SuccessorComplaints {
+    round: Hash64,
+    dealer: usize,
+    cut: Hash64,
+    rows: BTreeMap<(usize, usize), (Tb1Field, Tb1Field)>,
+}
+
+impl SuccessorComplaints {
+    pub fn round(&self) -> Hash64 {
+        self.round
+    }
+    pub fn dealer(&self) -> usize {
+        self.dealer
+    }
+    pub fn cut(&self) -> Hash64 {
+        self.cut
+    }
+    pub fn rows(&self) -> impl Iterator<Item = ((usize, usize), (Tb1Field, Tb1Field))> + '_ {
+        self.rows.iter().map(|(&slots, &fields)| (slots, fields))
+    }
+}
+
+pub fn successor_complaint_cut(
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    dealer: usize,
+    max_span: u64,
+) -> io::Result<SuccessorComplaints> {
+    let receipt = native.palw_tb1_initial_recovery(parent)?.ok_or_else(|| io::Error::other("missing successor receipt"))?;
+    let scores = receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+    let window = VssPublicWindow {
+        exchange_end: Hash64::default(),
+        complaints_end: scores[1],
+        reveals_end: scores[2],
+        consistent_end: scores[3],
+    };
+    let round = receipt.round_ref(purpose);
+    let (transcript, cuts) = read_public(
+        native,
+        parent,
+        PublicRoster::Successor(&receipt),
+        &round.as_bytes(),
+        dealer,
+        window,
+        max_span,
+        1,
+        Some(scores[0]),
+    )?;
+    Ok(SuccessorComplaints { round, dealer, cut: cuts[1], rows: transcript.complaints })
 }
 
 fn read_public(
@@ -337,13 +400,16 @@ fn read_public(
     dealer: usize,
     window: VssPublicWindow,
     max_span: u64,
-    through_consistent: bool,
+    last_cut: usize,
+    scheduled_start: Option<u64>,
 ) -> io::Result<(PublicTranscript, [Hash64; 4])> {
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
-    let start = native.get_header(window.exchange_end).map_err(io::Error::other)?.blue_score;
+    let start = match scheduled_start {
+        Some(score) => score,
+        None => native.get_header(window.exchange_end).map_err(io::Error::other)?.blue_score,
+    };
     let boundaries = [start, window.complaints_end, window.reveals_end, window.consistent_end];
     let mut header = native.get_header(parent).map_err(io::Error::other)?;
-    let last_cut = if through_consistent { 3 } else { 2 };
     let last_score = boundaries[last_cut];
     if dealer >= roster.dimensions().0
         || !boundaries.windows(2).all(|scores| scores[0] < scores[1])
@@ -371,7 +437,7 @@ fn read_public(
         }
         header = prior;
     }
-    if cuts[0] != window.exchange_end || cuts[..=last_cut].contains(&Hash64::default()) {
+    if (scheduled_start.is_none() && cuts[0] != window.exchange_end) || cuts[..=last_cut].contains(&Hash64::default()) {
         return Err(invalid("VSS phase cuts absent from the selected branch"));
     }
     let mut transcript = PublicTranscript::default();

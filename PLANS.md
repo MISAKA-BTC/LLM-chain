@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- 後継dealerの訂正本文生成をholder workerに接続。選択枝のcomplaint終了cutまでの署名済み異議を読み、原多項式と申立席の評価値が食い違う場合だけ当該席の行・列を未署名で保管する（Protocol 5.6 round 4）。実署名・包含・Readyは未実施。
+
 - 後継VSSの公開phaseに専用tag/contextとML-DSA-65署名検証を接続。custody CLIは交換終了ブロックのhash・blueと3相手の相互評価を確認して不一致分の未署名異議を出力する。署名送信、訂正・Readyは未実測。
 
 - 後継workerで各dealerの行・列の相互評価値を用途別認証通信で交換・永続化する処理を追加。custody CLIに各用途で一致した件数、照合不能・不一致の(dealer, peer)を出力する。実通信と公開complaint・訂正・Readyは未確認。
