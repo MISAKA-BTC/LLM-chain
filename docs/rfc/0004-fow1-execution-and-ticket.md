@@ -1,6 +1,6 @@
 # RFC-0004 — FOW1実行・Readout・Ticket・仕事の一回性
 
-- 文書日付：2026-11-26（Asia/Tokyo）
+- 文書日付：2026-11-30（Asia/Tokyo）
 - 文書区分：**DESIGN_SPECIFICATION**。採択済みの規則を統合する。提案に限る部分は該当節で明示する。
 - 判断理由：[ADR-0004](../adr/0004-execution-bound-ticket-and-work-identity.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -22,7 +22,7 @@ artifact/root、program、tokenizer、入力adapter、数値profile、kernel、I
 
 新規採掘登録の受付policyを `TicketQualifiedPanelV1` とする。network別有効化境界以降の登録に適用する。切替の単位はEXEC公開前の署名済み登録である。
 
-1. owner・beneficiary、有限のslot・nonce集合、model・descriptor・入力生成規則、target、期限、資金、受付policy、EXEC/PANEL RoundRefを束縛する。全slotが当選しても元期限を守れる処理量を登録時に確保する。
+1. owner・beneficiary、有限のslot・nonce集合、model・descriptor・入力生成規則、target、期限、資金、受付policy、EXEC/PANEL RoundRefを束縛する。モデル別ルール更新を適用する新profileでは、正規に選択したrule hash/世代と実行descriptorを同じcontext Cへ束縛する。全slotが当選しても元期限を守れる処理量を登録時に確保する。
 2. EXECの登録集合を選択枝で固定し、安定化後にshareを公開する。正規certificateのsigma_Eから32 byteの `s=H_FOW1-attempt(Enc(C,sigma_E))` を導き、実入力frameへ含める。
 3. Minerは規範推論とReadoutから四Rootと§4のTicketを作る。固定targetを満たす結果だけを採掘Originalとして提出する。未提出slotは元契約の期限・精算に従う。落選だけを理由にslashしない。
 4. Nodeは共通の検証器でcanonical形と上限、選択枝の登録・EXEC証明、期限、モデル認可、署名、資金、仕事の一回性を検査する。四Rootと登録から再計算したTicketが提出値に一致し、かつ `T < theta` であることを正式受付前に要求する。同一AttemptKeyの同一Originalは冪等、競合Originalは拒否する。受付と登録予約から個別Claimへの付替えを原子的に行う。
@@ -63,6 +63,8 @@ G-COLLは異なる試行のコアzの衝突特性、G-COSTは正しいTicket入�
 
 正しい高速化は算術詐欺ではない。安価な正しい計算の発見は、BFTの採用見直し・停止理由になり得る。高額な証明生成やslashの存在から通常LLM費用を強制したと結論しない。
 
+計算省略経路へのモデル別対策は[RFC-0007](0007-bft-model-admission.md)の専用更新決議で行う。追加のReadout・traceが計算費用の根拠になると主張する場合は、初回Ticket照会前の正しい入力生成へ結合する。当選後だけの追加計算や署名を、落選試行の仕事を強制する対策として扱わない。
+
 ## 7. 条件付きの確率
 
 決定的実行とcanonical encodingから、一試行の正しいTicket入力は一つになる。古典Ticketランダムオラクル、事前固定target、返値を見る前に正しい入力であることが定まる相異なる初回照会が高々k件という条件なら、当選確率は`1-(1-theta/2^256)^k`で評価できる。
@@ -90,3 +92,11 @@ testnet-12の登録済みHEX64では、owner署名対象のEXEC文脈domainの�
 exportのcommitmentと生成元の正しい実行を別に検査する。生成元不在や資料Unavailableを、独立入力又は正常なprefixへ変換しない。消費側のhardと材料保持は推移的な全sourceの元署名期限・予約内に収め、新たな消費でsourceの責任を延長しない。
 
 生成元が失効・conviction・未検証終了になった場合は、依存scopeに従い消費側の成功効果を扱う。新しい署名exportは旧claimへ後付けせず、新envelopeと元fenceを記録する。正規系統のreorg、pruning、IBDでexport・消費・原責任の対応を復元する。この依存設計は採択済みであり、有効化は別工程である。
+
+## 11. モデル別ルール更新と一回性
+
+新profileの試行contextは、model登録参照、rule hash/世代、実行descriptor、native選択根拠をEXEC公開前に固定する。同じ試行を旧新契約の両方で採掘しない。契約更新、実装更新、別pack、Panel再実行又は四Rootの再包装だけでは追加の有用仕事としない。
+
+新規受付で、仕事キーの既存所有・prefix origin・正規位置と新旧契約間のaliasを照合する。未知の仕事同一性写像を「新しい仕事」と推定せず、その更新を有効化しない。同じ入力→出力関数の追加Readout・traceだけで新しい採掘機会を作らず、更新後の新規試行には新たな正規登録とEXEC challengeを必要とする。実際に必要となる検証処理の費用は有用推論量と別に計上する。
+
+旧freeze集合・旧claimの有限drainと新規cutはRFC-0007に従う。新ruleで署名し直した旧結果を、新しい受付又は停止解除へ使わない。旧codecへ新fieldを暗黙追加せず、元の署名・hash・readerを保持した明示的な新profileで適用する。

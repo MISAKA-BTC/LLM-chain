@@ -5,12 +5,12 @@
 | 番号 | 文書 | 文書上の区分 |
 | --- | --- | --- |
 | RFC-0001 | [RFC-0001 — 設計原則・責務・適用範囲](0001-principles-and-governance.md) | DESIGN_SPECIFICATION |
-| RFC-0002 | [RFC-0002 — PALW-TIR・kernel・推論ランタイム](0002-tensor-ir-kernels-and-runtime.md) | DESIGN_SPECIFICATION |
+| RFC-0002 | [RFC-0002 — 共通PALWランタイム・実行契約・独自実装の責任](0002-tensor-ir-kernels-and-runtime.md) | DESIGN_SPECIFICATION |
 | RFC-0003 | [RFC-0003 — Job・tokenizer・決定論的生成](0003-jobs-tokenizers-and-generation.md) | DESIGN_SPECIFICATION |
 | RFC-0004 | [RFC-0004 — FOW1実行・Readout・Ticket・仕事の一回性](0004-fow1-execution-and-ticket.md) | DESIGN_SPECIFICATION |
 | RFC-0005 | [RFC-0005 — QF1：Qwen3の具体的実行・Readout](0005-qf1-qwen3-execution-profile.md) | ADOPTED_DESIGN_NOT_ACTIVATED |
 | RFC-0006 | [RFC-0006 — TB1：用途別乱数・公開・復元](0006-tb1-randomness-and-release.md) | ADOPTED_DESIGN_NOT_ACTIVATED |
-| RFC-0007 | [RFC-0007 — BFTによるモデル追加・採用](0007-bft-model-admission.md) | ADOPTED_DESIGN_NOT_ACTIVATED |
+| RFC-0007 | [RFC-0007 — BFTによるモデル採用・モデル別実行ルール更新](0007-bft-model-admission.md) | ADOPTED_DESIGN_NOT_ACTIVATED |
 | RFC-0008 | [RFC-0008 — G14 Panel・完全再実行・肯定承認](0008-g14-panel-and-verification.md) | DESIGN_SPECIFICATION |
 | RFC-0009 | [RFC-0009 — Court・単独反証・claim Final](0009-court-and-claim-final.md) | DESIGN_SPECIFICATION |
 | RFC-0010 | [RFC-0010 — モデル資料・共有供給・有限資金契約](0010-materials-and-funded-delivery.md) | DESIGN_SPECIFICATION |

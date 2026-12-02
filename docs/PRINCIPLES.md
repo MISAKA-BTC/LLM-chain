@@ -12,6 +12,8 @@
 
 指定された不変モデル・入力・数値規則で有用推論を実行する。実行同一性、計算正当性、衝突特性、実計算費用、有用性を別の性質として記述する。正しい高速化を算術不正と扱わない。[RFC-0002](rfc/0002-tensor-ir-kernels-and-runtime.md)、[RFC-0004](rfc/0004-fow1-execution-and-ticket.md)、[RFC-0005](rfc/0005-qf1-qwen3-execution-profile.md)。
 
+2026-11-30のユーザー指示により、公式Miner・Panel・計算Validatorは共通PALWランタイムを使用し、その版付き規範実行契約を採掘・検証の基準とする。改造・独自ランタイムの使用は妨げない。その同値性・更新・署名義務は運用者の責任であり、客観的な規範違反に対する個別slashを免れない。使用実装の違いだけで処罰せず、公式実装の使用申告も計算証拠又は免責にしない。
+
 ## 2. 計算の検証
 
 LLM・モデル計算の暗号学的validity proofを採用しない。ZK、SNARK/STARK、zkVM/zkML、PCS系succinct argument、GKRによる計算validity、再帰証明・proof aggregationを用いない。
@@ -26,6 +28,8 @@ Panelによる再実行、必要な範囲の確率的検査、公開資料、局
 
 未知kernel、未定義codec、資料identityの不一致、有界checkerの欠落をYESで免除しない。モデル追加時に市場も原子的に作る。BFTモデル承認は個別claimの検証を代替しない。[RFC-0007](rfc/0007-bft-model-admission.md)。
 
+Miner・Panelの計算省略経路が発見された場合、BFTは専用のモデル別ルール更新決議により、既知の演算・checkerで表せる実行・Readout・trace・検証義務を新しい不変契約として追加できる。新規試行の契約はEXEC乱数公開前に固定し、旧claimは元契約で裁く。新primitiveや未定義の数値意味を追加するには明示的なprotocol upgradeが必要であり、BFT票だけで補わない。
+
 ## 4. 全モデル共通の管理・経済
 
 MOE3では全モデルが係数1.0、一意なPOSITION市場、同じBFT管理を持つ。genesisの差はcreator不在であり、停止免除や市場免除を設けない。稼働後にgenesis originを付ける追加経路、特別なfork経済分類を設けない。
@@ -36,7 +40,7 @@ coinbase CはMiner用POSITION購入50%、LP用POSITION購入20%、MISAKA永久LP
 
 全モデルに可逆burn-pauseを適用する。正規解除には登録者の認証又は専用BFT承認と、所定の解除burnを要する。creator不在のgenesisの解除は専用BFT経路を用いる。
 
-BFTはモデル採用・専用停止・専用解除・規定恒久廃止を扱う。台帳finality・fork choice・reorg vetoの権限を持たない。
+BFTはモデル採用・モデル別ルール更新・専用停止・専用解除・規定恒久廃止を扱う。更新承認は停止解除と別であり、旧規則に適合した正しい計算を遡及的な個人不正にしない。台帳finality・fork choice・reorg vetoの権限を持たない。
 
 恒久廃止は対象のactual reserve、登録責任lot、MINING lot、未確定mining報酬を規定scopeで100%burn/失効する。全Panel検証lotと正当な検証報酬を一括没収しない。個人不正はCourtで別に扱い、実回収MISAKAの49%を有資格の発見・立証者合計へ、残りをburnする。二重配分・自己slash報酬を認めない。[RFC-0012](rfc/0012-bonds-budgets-and-slashing.md)、[RFC-0017](rfc/0017-model-stop-and-retirement.md)。
 

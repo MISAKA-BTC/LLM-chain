@@ -3,6 +3,7 @@
 [PRINCIPLES.md](PRINCIPLES.md)と[現行RFC20本](rfc/README.md)を設計の入口とする。以下は2026-11-26のユーザー決定を反映する。
 
 - モデル追加はBFTのYES/NOのみ。kernel自動lowering・互換検査は実行準備であり、自動採用を復活させない。BFT票へ数学的証明・G-COST測定の提出を再要求しない。
+- 2026-11-30の共通ランタイム方針はRFC-0002・0007を正本とする。公式Miner・Panel・計算Validatorは共通PALWランタイムを使う。独自実装は許すが規範違反の免責にはしない。モデル固有の計算省略経路には、専用BFT決議で将来世代のルールを追加する。使用実装の違い・正しい高速化・後から追加された規則だけで旧claimをslashしない。
 - 技術互換、個別claimのG14 Panel、公開Court、TB1、正規Ticket、一回会計は維持する。BFT YESを計算費用の証明と書かない。
 - genesisを含む全モデルの係数を1.0とし、BFT管理とMOE3を適用する。配分は50：20：20：5：5。全モデルのburn-pauseと正規解除、BMR1の用途別bondと対象資産100%burn、個別Court slashの49%報酬・51%burnを維持する。
 - LLM計算のZK/SNARK/STARK/zkVM/PCS/GKR validity等を提案・実装しない。ハッシュ・署名・commitment/opening・乱数認証は利用できる。

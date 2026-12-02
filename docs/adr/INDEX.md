@@ -5,12 +5,12 @@
 | 番号 | 文書 | 文書上の区分 |
 | --- | --- | --- |
 | ADR-0001 | [ADR-0001 — 設計原則・暗号基盤・権限境界を選ぶ理由](0001-principles-and-authority.md) | DECISION_RATIONALE |
-| ADR-0002 | [ADR-0002 — 決定論的kernel・GPU・低RAMランタイムを選ぶ理由](0002-deterministic-kernels-and-runtime.md) | DECISION_RATIONALE |
+| ADR-0002 | [ADR-0002 — 共通PALWランタイムと独自実装の責任を選ぶ理由](0002-deterministic-kernels-and-runtime.md) | DECISION_RATIONALE |
 | ADR-0003 | [ADR-0003 — Job・tokenizer・生成契約を選ぶ理由](0003-jobs-and-tokenizer-contract.md) | DECISION_RATIONALE |
 | ADR-0004 | [ADR-0004 — 実行依存Ticket・仕事の一回性を選ぶ理由](0004-execution-bound-ticket-and-work-identity.md) | DECISION_RATIONALE |
 | ADR-0005 | [ADR-0005 — Qwen3の整数実行・37-vector Readoutを選ぶ理由](0005-qwen3-execution-and-readout.md) | DECISION_RATIONALE |
 | ADR-0006 | [ADR-0006 — 閾値乱数・公開規則・custodyを選ぶ理由](0006-threshold-randomness-and-custody.md) | DECISION_RATIONALE |
-| ADR-0007 | [ADR-0007 — BFTだけのモデル追加・採用を選ぶ理由](0007-bft-only-model-admission.md) | DECISION_RATIONALE |
+| ADR-0007 | [ADR-0007 — BFTによるモデル採用と後続ルール更新を選ぶ理由](0007-bft-only-model-admission.md) | DECISION_RATIONALE |
 | ADR-0008 | [ADR-0008 — G14の1席Panel・独立完全再実行を選ぶ理由](0008-one-panel-independent-reexecution.md) | DECISION_RATIONALE |
 | ADR-0009 | [ADR-0009 — 有界Court・反証優先・検証先行Finalを選ぶ理由](0009-bounded-court-and-verification-gated-final.md) | DECISION_RATIONALE |
 | ADR-0010 | [ADR-0010 — 公開資料・有限原資・供給者契約を選ぶ理由](0010-public-materials-and-funded-service.md) | DECISION_RATIONALE |

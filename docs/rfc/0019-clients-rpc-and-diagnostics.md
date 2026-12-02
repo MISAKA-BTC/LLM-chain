@@ -1,6 +1,6 @@
 # RFC-0019 — Studio・Miner・RPC・原因診断
 
-- 文書日付：2026-11-26（Asia/Tokyo）
+- 文書日付：2026-11-30（Asia/Tokyo）
 - 文書区分：**DESIGN_SPECIFICATION**。採択済みの規則を統合する。提案に限る部分は該当節で明示する。
 - 判断理由：[ADR-0019](../adr/0019-clients-and-cause-preserving-diagnostics.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -72,3 +72,22 @@ web資産操作は実network、asset、受取人、額、fee、署名対象を�
 監視サービスは選択履歴のclaimと承認を列挙し、model、tokenizer、実行profile、入力とtraceのrootを照合して独立再実行する。保存する位置には選択blockを含め、再起動時に未処理分へ追いつき、reorgでは外れた枝の判断・送信状態を照合して元期限から再開する。署名、notice包含、証拠、個別裁定、回収、支払いまで追跡する。
 
 診断は初回期限超過、元証拠との不一致、資料取得不能、Court容量不足、責任拘束中、既回収、裁定待ち、回収待ち、決済待ちを型付きの原因・対象・選択枝・期限とともに返す。再試行を表示文言の部分一致で決定しない。
+
+## 11. 共通ランタイムとモデル別ルール更新の診断
+
+Studio/Miner/Panelは署名前にnativeの契約選択を照会し、model登録参照、rule hash/世代、実行descriptor、EXEC選択根拠、元期限、資源・予算を照合する。現在の最新ruleと、対象claimに適用されるruleを別欄で返す。モデル更新を検出しても、既freeze試行の契約を自動差替えしない。
+
+公式releaseの対応契約とローカルbackend能力を表示する。独自実装では同値性・更新追従・署名済み義務について運用者が責任を負うことを設定・提出前の説明で示す。この確認はローカル操作上の説明であり、同意フラグやruntime名をTicketの自由field又は合意上の免責・slash条件にしない。無人運転では同じ固定設定を用い、各claimで人の確認待ちを要求しない。
+
+| 理由codeの論理分類 | 意味と次の操作 |
+| --- | --- |
+| ExecutionContractUnsupported | ローカル実装が対象契約を解釈不能。署名・承認をせず対応実装へ更新 |
+| ContractBindingMismatch | 元EXEC又はclaimと契約が異なる。元contextを再取得し、自動置換しない |
+| RuleUpdatePending / RuleNotEffective | 決議待ち又は発効前。正規の状態変化を待つ。旧新ruleを選び直さない |
+| StaleRule / LegacyAdmissionClosed | 旧ruleの新規受付不可。旧seedで再送せず新しい正規試行を計画 |
+| ActivationWindowMissed / RuleUpdateConflict | 更新決議の条件不成立。新提案又は正規解決を要する |
+| ModelStopped / ModelRetired | 正規停止又は廃止。実装更新だけで再開しない |
+| CanonicalRelationMismatch | 対象演算・位置・元commitmentの不一致。局所反証の適格性を確認 |
+| RuntimeConformanceUnknown / LocalRuntimeFailure | ローカルの適合未確認・故障。計算不正の裁定と区別 |
+
+field名とcodeの具体的なwire割当は対象protocolで固定する。診断には選択親・state root、元と現在のrule、proposal/decision参照、対象claim・役割・位置、下位原因、期限、再試行条件を残す。`runtime_build_id`は自己申告の非規範情報と明示する。相違の検出、申立、裁定、実slash回収を別状態とし、速度差や実装名だけで「不正」と表示しない。

@@ -4,17 +4,19 @@
 
 ADRは背景、決定、判断理由、比較した選択肢、帰結を記す。実装上の正本は同じ番号のRFCであり、数式・データ形式・状態遷移・検査条件をADRへ重複記載しない。
 
+共通ランタイムを基準に独自実装の責任を定める理由はADR-0002、BFTで採用後のルールを更新する理由はADR-0007へ集約します。
+
 20本に統合し、旧235本の本文は削除する。旧本文のarchive、履歴コピー、v1/v2別体系は作らない。対応表は過去の参照の読み替えに限る。提案は提案のまま残し、文書整理によって採択・有効化されたものと扱わない。
 
 | 判断理由 | 対応仕様 |
 | --- | --- |
 | [ADR-0001 設計原則・暗号基盤・権限境界](0001-principles-and-authority.md) | [RFC-0001](../rfc/0001-principles-and-governance.md) |
-| [ADR-0002 決定論的kernel・GPU・低RAMランタイム](0002-deterministic-kernels-and-runtime.md) | [RFC-0002](../rfc/0002-tensor-ir-kernels-and-runtime.md) |
+| [ADR-0002 共通PALWランタイムと独自実装の責任](0002-deterministic-kernels-and-runtime.md) | [RFC-0002](../rfc/0002-tensor-ir-kernels-and-runtime.md) |
 | [ADR-0003 Job・tokenizer・生成契約](0003-jobs-and-tokenizer-contract.md) | [RFC-0003](../rfc/0003-jobs-tokenizers-and-generation.md) |
 | [ADR-0004 実行依存Ticket・仕事の一回性](0004-execution-bound-ticket-and-work-identity.md) | [RFC-0004](../rfc/0004-fow1-execution-and-ticket.md) |
 | [ADR-0005 Qwen3の整数実行・37-vector Readout](0005-qwen3-execution-and-readout.md) | [RFC-0005](../rfc/0005-qf1-qwen3-execution-profile.md) |
 | [ADR-0006 閾値乱数・公開規則・custody](0006-threshold-randomness-and-custody.md) | [RFC-0006](../rfc/0006-tb1-randomness-and-release.md) |
-| [ADR-0007 BFTだけのモデル追加・採用](0007-bft-only-model-admission.md) | [RFC-0007](../rfc/0007-bft-model-admission.md) |
+| [ADR-0007 BFTによるモデル採用と後続ルール更新](0007-bft-only-model-admission.md) | [RFC-0007](../rfc/0007-bft-model-admission.md) |
 | [ADR-0008 G14の1席Panel・独立完全再実行](0008-one-panel-independent-reexecution.md) | [RFC-0008](../rfc/0008-g14-panel-and-verification.md) |
 | [ADR-0009 有界Court・反証優先・検証先行Final](0009-bounded-court-and-verification-gated-final.md) | [RFC-0009](../rfc/0009-court-and-claim-final.md) |
 | [ADR-0010 公開資料・有限原資・供給者契約](0010-public-materials-and-funded-service.md) | [RFC-0010](../rfc/0010-materials-and-funded-delivery.md) |

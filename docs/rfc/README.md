@@ -6,15 +6,17 @@
 
 モデル追加は **BFT YES/NOのみ**です。kernel解析・lowering・互換検査は実行準備であり、承認を代替しません。個別claimのG14 Panelと公開Courtは維持します。
 
+共通ランタイム・独自実装の責任はRFC-0002、採用後のモデル別ルール追加はRFC-0007を正本とします。独自実装を禁止せず、客観的な規範違反は元契約で裁きます。計算省略経路に対する追加ルールは、新しい実行契約としてEXEC乱数公開前に固定します。
+
 | 現行番号 | 設計の範囲 |
 | --- | --- |
 | RFC-0001 | [設計原則・責務・適用範囲](0001-principles-and-governance.md) |
-| RFC-0002 | [PALW-TIR・kernel・推論ランタイム](0002-tensor-ir-kernels-and-runtime.md) |
+| RFC-0002 | [共通PALWランタイム・実行契約・独自実装の責任](0002-tensor-ir-kernels-and-runtime.md) |
 | RFC-0003 | [Job・tokenizer・決定論的生成](0003-jobs-tokenizers-and-generation.md) |
 | RFC-0004 | [FOW1実行・Readout・Ticket・仕事の一回性](0004-fow1-execution-and-ticket.md) |
 | RFC-0005 | [QF1：Qwen3の具体的実行・Readout](0005-qf1-qwen3-execution-profile.md) |
 | RFC-0006 | [TB1：用途別乱数・公開・復元](0006-tb1-randomness-and-release.md) |
-| RFC-0007 | [BFTによるモデル追加・採用](0007-bft-model-admission.md) |
+| RFC-0007 | [BFTによるモデル採用・モデル別実行ルール更新](0007-bft-model-admission.md) |
 | RFC-0008 | [G14 Panel・完全再実行・肯定承認](0008-g14-panel-and-verification.md) |
 | RFC-0009 | [Court・単独反証・claim Final](0009-court-and-claim-final.md) |
 | RFC-0010 | [モデル資料・共有供給・有限資金契約](0010-materials-and-funded-delivery.md) |

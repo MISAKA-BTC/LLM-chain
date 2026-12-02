@@ -1,6 +1,6 @@
 # RFC-0018 — 状態保存・pruning・IBD
 
-- 文書日付：2026-11-26（Asia/Tokyo）
+- 文書日付：2026-11-30（Asia/Tokyo）
 - 文書区分：**DESIGN_SPECIFICATION**。root不変のrow streamと保持規則を統合する。新authenticated root形式は提案のまま分離する。
 - 判断理由：[ADR-0018](../adr/0018-bounded-storage-pruning-and-ibd.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -11,6 +11,8 @@
 保存単位は台帳の正規状態、未消費権利、未解決責任、元claim/署名、必要資料、認証・停止・決済根拠、reorg範囲、曝露journalへ分ける。経過時間やdisk不足だけを根拠に検証に必要な状態を削除しない。
 
 node-local cache、再取得可能な派生pack、終端済み資料、古いsnapshotは用途・参照・保持期限がない場合に削除できる。文書整理で旧RFCを削除することと、稼働台帳の履歴・責任・署名を削除することは別である。
+
+モデル別ルール更新後も、旧claimが参照する実行descriptor、rule hash/世代、Panel/Court契約、正規発効record、旧新仕事キーの対応をlive setへ含める。旧契約を解釈するchecker/codecを現行バイナリに保持し、最新版だけを取得して過去の責任を検査不能にしない。全旧バイナリや全旧台帳の複製を無期限保存する要件ではなく、参照・責任・reorg・IBDに必要な意味と認証根拠を保持する。
 
 ## 2. pruning不変条件
 
@@ -55,6 +57,8 @@ pruned Nodeの30GB等の資源目標は、対象状態量・保持期間・負�
 ## 7. 削除してはいけないjournal
 
 TB1の公開済み秘密、署名済みVoteKey/PermitId、二重署名防止、元責任は通常のchain undoと寿命が異なる。rootに戻せたことだけを理由にこれらを未使用へ戻さない。同期資料から過去の秘密漏洩がなかったことを推定しない。
+
+MODEL_RULE_UPDATEの投票journalも対象とする。更新proposalの相反票防止をsnapshot巻き戻しで失わせず、chain上の発効mappingのundoと、既署名・既公開情報の保持を分ける。保存不足で旧ruleを読めない場合は型付きの取得・互換性エラーにし、最新ruleでの代用や無違反扱いをしない。
 
 ## 8. 受入条件
 
