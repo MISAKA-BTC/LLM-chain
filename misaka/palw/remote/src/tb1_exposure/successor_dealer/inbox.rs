@@ -136,3 +136,34 @@ pub fn cross_check_matches(
     let pair = received_pair(root, receipt, purpose, dealer, recipient, storage)?;
     Ok(cross_values(pair, peer) == [remote_column, remote_row])
 }
+
+/// Prepare the unsigned complaints for a single dealer after a complete exchange.
+pub fn complaint_messages(
+    root: &Path,
+    receipt: &RecoveryReceipt,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    recipient: usize,
+    storage: &[u8; 32],
+    exchange_end: kaspa_consensus_core::Hash64,
+) -> io::Result<Vec<Vec<u8>>> {
+    use kaspa_consensus_core::palw_tb1::vss_public::{VssBroadcast, successor_broadcast_message};
+    let pair = received_pair(root, receipt, purpose, dealer, recipient, storage)?;
+    let mut messages = Vec::new();
+    for peer in (0..receipt.holders.len()).filter(|&p| p != recipient) {
+        let delivery = Delivery::new(root, receipt, purpose, dealer, recipient)?.cross(peer, receipt)?;
+        let [remote_row, remote_column] = delivery.read(storage)?;
+        let [row_at_peer, column_at_peer] = cross_values(pair, peer);
+        if [remote_column, remote_row] != [row_at_peer, column_at_peer] {
+            messages.push(successor_broadcast_message(
+                receipt,
+                purpose,
+                dealer as u32,
+                recipient as u32,
+                exchange_end,
+                VssBroadcast::Complaint { peer: peer as u32, row_at_peer, column_at_peer },
+            ));
+        }
+    }
+    Ok(messages)
+}

@@ -66,6 +66,63 @@ pub fn vss_broadcast_message(
     message
 }
 
+const SUCCESSOR_TAG: &[u8; 8] = b"TB1VSP02";
+pub const SUCCESSOR_PUBLIC_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/VSS/public-phase/v1";
+
+/// The generation-one envelope has its own tag, signing context and authorized key suite.
+pub fn successor_broadcast_message(
+    receipt: &super::rebootstrap::RecoveryReceipt,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    dealer: u32,
+    sender: u32,
+    preceding_cut: Hash64,
+    broadcast: VssBroadcast<'_>,
+) -> Vec<u8> {
+    let mut bytes = vss_broadcast_message(&receipt.round_ref(purpose).as_bytes(), dealer, sender, preceding_cut, broadcast);
+    bytes[..8].copy_from_slice(SUCCESSOR_TAG);
+    bytes
+}
+
+#[derive(Clone, Copy)]
+enum PublicRoster<'a> {
+    Bootstrap(Tb1Roster<'a>),
+    Successor(&'a super::rebootstrap::RecoveryReceipt),
+}
+impl PublicRoster<'_> {
+    fn dimensions(self) -> (usize, usize) {
+        match self {
+            Self::Bootstrap(r) => (r.coordinates.len(), r.f),
+            Self::Successor(r) => (r.holders.len(), 1),
+        }
+    }
+    fn wire(self) -> (&'static [u8; 8], usize) {
+        match self {
+            Self::Bootstrap(_) => (TAG, SIGNATURE_BYTES),
+            Self::Successor(_) => (SUCCESSOR_TAG, 3309),
+        }
+    }
+    fn verify(self, frame: &PublicFrame<'_>) -> bool {
+        match self {
+            Self::Bootstrap(r) => r
+                .holder_keys
+                .get(frame.sender)
+                .is_some_and(|key| signatures::verify(key, frame.signature, frame.message, VSS_PUBLIC_CONTEXT)),
+            Self::Successor(r) => {
+                use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
+                let Some(holder) = r.holders.get(frame.sender) else { return false };
+                let Ok(sig) = frame.signature.try_into() else { return false };
+                portable::verify(
+                    &MLDSA65VerificationKey::new(holder.key),
+                    frame.message,
+                    SUCCESSOR_PUBLIC_CONTEXT,
+                    &MLDSA65Signature::new(sig),
+                )
+                .is_ok()
+            }
+        }
+    }
+}
+
 struct PublicFrame<'a> {
     sender: usize,
     body: &'a [u8],
@@ -73,11 +130,19 @@ struct PublicFrame<'a> {
     signature: &'a [u8],
 }
 
-fn decode_frame<'a>(payload: &'a [u8], round: &[u8; 64], dealer: usize, phase: u8, cut: Hash64) -> Option<PublicFrame<'a>> {
-    let message_len = payload.len().checked_sub(SIGNATURE_BYTES)?;
+fn decode_frame<'a>(
+    roster: PublicRoster<'_>,
+    payload: &'a [u8],
+    round: &[u8; 64],
+    dealer: usize,
+    phase: u8,
+    cut: Hash64,
+) -> Option<PublicFrame<'a>> {
+    let (tag, signature_bytes) = roster.wire();
+    let message_len = payload.len().checked_sub(signature_bytes)?;
     let (message, signature) = payload.split_at(message_len);
     if message.len() < FIXED_BYTES
-        || !message.starts_with(TAG)
+        || !message.starts_with(tag)
         || &message[8..72] != round
         || &message[72..136] != cut.as_byte_slice()
         || u32::from_be_bytes(message[136..140].try_into().ok()?) as usize != dealer
@@ -97,13 +162,16 @@ pub(super) struct PublicTranscript {
 }
 
 impl PublicTranscript {
-    fn apply(&mut self, phase: u8, dealer: usize, roster: Tb1Roster<'_>, frame: PublicFrame<'_>) -> Option<()> {
-        let key = roster.holder_keys.get(frame.sender)?;
+    fn apply(&mut self, phase: u8, dealer: usize, roster: PublicRoster<'_>, frame: PublicFrame<'_>) -> Option<()> {
+        let (n, f) = roster.dimensions();
+        if frame.sender >= n {
+            return None;
+        }
         if phase == 2 {
             if frame.body.is_empty()
                 && !self.reveals.contains_key(&frame.sender)
                 && !self.consistent.contains(&frame.sender)
-                && signatures::verify(key, frame.signature, frame.message, VSS_PUBLIC_CONTEXT)
+                && roster.verify(&frame)
             {
                 self.consistent.insert(frame.sender);
             }
@@ -111,7 +179,7 @@ impl PublicTranscript {
         }
         let (slot, fields) = frame.body.split_first_chunk::<4>()?;
         let slot = u32::from_be_bytes(*slot) as usize;
-        if slot >= roster.coordinates.len() {
+        if slot >= n {
             return None;
         }
         match phase {
@@ -119,7 +187,7 @@ impl PublicTranscript {
                 let (row, remainder) = fields.split_first_chunk::<FIELD_BYTES>()?;
                 let row = Tb1Field::from_bytes(row)?;
                 let column = Tb1Field::from_bytes(remainder.try_into().ok()?)?;
-                if signatures::verify(key, frame.signature, frame.message, VSS_PUBLIC_CONTEXT) {
+                if roster.verify(&frame) {
                     self.complaints.insert((frame.sender, slot), (row, column));
                 }
             }
@@ -127,11 +195,11 @@ impl PublicTranscript {
                 && !self.reveals.contains_key(&slot)
                 && self.complaints.range((slot, 0)..=(slot, usize::MAX)).next().is_some() =>
             {
-                let width = 2 * (roster.f + 1);
+                let width = 2 * (f + 1);
                 if fields.len() != width * FIELD_BYTES {
                     return None;
                 }
-                if signatures::verify(key, frame.signature, frame.message, VSS_PUBLIC_CONTEXT) {
+                if roster.verify(&frame) {
                     let fields = fields
                         .chunks_exact(FIELD_BYTES)
                         .map(|bytes| Tb1Field::from_bytes(bytes.try_into().ok()?))
@@ -231,14 +299,53 @@ pub(super) fn read_vss_public(
     max_span: u64,
     through_consistent: bool,
 ) -> io::Result<(PublicTranscript, [Hash64; 4])> {
+    roster.root().map_err(|_| io::Error::other("invalid VSS roster"))?;
+    read_public(native, parent, PublicRoster::Bootstrap(roster), round, dealer, window, max_span, through_consistent)
+}
+
+/// Resolve the authenticated public termination of one successor dealer. Ready
+/// still requires a retained private share and the matching terminal transcript.
+pub fn resolve_successor_end(
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    dealer: usize,
+    exchange_end: Hash64,
+    max_span: u64,
+) -> io::Result<Option<Tb1DealerEnd>> {
+    let receipt = native.palw_tb1_initial_recovery(parent)?.ok_or_else(|| io::Error::other("missing successor receipt"))?;
+    let schedule = &receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+    if native.get_header(exchange_end).map_err(io::Error::other)?.blue_score != schedule[0] {
+        return Err(io::Error::other("exchange cut differs from successor schedule"));
+    }
+    let window = VssPublicWindow { exchange_end, complaints_end: schedule[1], reveals_end: schedule[2], consistent_end: schedule[3] };
+    let round = receipt.round_ref(purpose).as_bytes();
+    let roster = PublicRoster::Successor(&receipt);
+    let (transcript, cuts) = read_public(native, parent, roster, &round, dealer, window, max_span, true)?;
+    let (n, f) = roster.dimensions();
+    Ok(transcript.passed(n - f).then(|| Tb1DealerEnd {
+        position: schedule[3],
+        end: Tb1VssEnd { transcript_root: transcript.root(&round, dealer, &cuts), end_anchor: cuts[3].as_bytes() },
+    }))
+}
+
+fn read_public(
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    roster: PublicRoster<'_>,
+    round: &[u8; 64],
+    dealer: usize,
+    window: VssPublicWindow,
+    max_span: u64,
+    through_consistent: bool,
+) -> io::Result<(PublicTranscript, [Hash64; 4])> {
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
-    roster.root().map_err(|_| invalid("invalid VSS roster"))?;
     let start = native.get_header(window.exchange_end).map_err(io::Error::other)?.blue_score;
     let boundaries = [start, window.complaints_end, window.reveals_end, window.consistent_end];
     let mut header = native.get_header(parent).map_err(io::Error::other)?;
     let last_cut = if through_consistent { 3 } else { 2 };
     let last_score = boundaries[last_cut];
-    if dealer >= roster.coordinates.len()
+    if dealer >= roster.dimensions().0
         || !boundaries.windows(2).all(|scores| scores[0] < scores[1])
         || header.blue_score < last_score
         || header.blue_score - start > max_span
@@ -278,7 +385,7 @@ pub(super) fn read_vss_public(
             return Err(invalid("VSS body differs from the selected header"));
         }
         for tx in block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
-            if let Some(frame) = decode_frame(&tx.payload, round, dealer, phase as u8, cuts[phase]) {
+            if let Some(frame) = decode_frame(roster, &tx.payload, round, dealer, phase as u8, cuts[phase]) {
                 let _ = transcript.apply(phase as u8, dealer, roster, frame);
             }
         }

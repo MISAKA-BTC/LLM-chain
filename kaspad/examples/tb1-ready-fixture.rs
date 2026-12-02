@@ -74,11 +74,28 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         .ok_or("missing state commitment opening")?
         .committed_root();
     if command == "--t12-successor-custody" {
-        let [header_root, action, directory] = rest else { return Err("expected HEADER_COMMITMENT provision|check HOLDER_DIRECTORY".into()) };
+        let [header_root, action, directory, extra @ ..] = rest else { return Err("expected HEADER_COMMITMENT provision|check HOLDER_DIRECTORY".into()) };
         if header_root.parse::<Hash64>()? != committed || !params.palw_t12_initial_recovery_active_at(point.daa_score) {
             return Err("expected an active recovery state at the selected header commitment".into());
         }
         let receipt = state.tb1_initial_recovery()?.ok_or("selected state has no authorized successor")?;
+        if action == "complaints" {
+            use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+            let [purpose, dealer, rpc_block] = extra else { return Err("expected PURPOSE DEALER EXCHANGE_CUT_RPC_BLOCK".into()) };
+            let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name()==purpose.as_str()).ok_or("unknown VSS purpose")?;
+            let rpc: kaspa_rpc_core::RpcBlock = serde_json::from_reader(fs::File::open(rpc_block)?.take(4 << 20))?;
+            let block: kaspa_consensus_core::block::Block = rpc.try_into()?;
+            let h = &block.header;
+            if h.hash != point.block || kaspa_consensus_core::hashing::header::hash(h) != point.block ||
+                h.blue_score != receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[0] {
+                return Err("expected the state and header at the authorized exchange cut".into());
+            }
+            let messages = kaspad_lib::successor_complaints(directory.as_ref(), &receipt, purpose, dealer.parse()?, point.block)?;
+            println!("{}", serde_json::json!({"exchangeEnd":point.block,"purpose":purpose.name(),
+                "unsignedComplaints":messages.iter().map(|m| faster_hex::hex_string(m)).collect::<Vec<_>>()}));
+            return Ok(());
+        }
+        if !extra.is_empty() { return Err("unexpected successor custody arguments".into()); }
         let initialize = match action.as_str() {
             "provision" => true,
             "check" => false,

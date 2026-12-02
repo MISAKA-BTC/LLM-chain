@@ -77,14 +77,7 @@ pub fn successor_dealer_custody(
 ) -> io::Result<(usize, [Vec<usize>; 3], [SuccessorCrossChecks; 3])> {
     use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
     use misaka_palw_remote::tb1_exposure::successor_dealer;
-    let seed = read_key(&root.join("successor-signing.seed"))?;
-    let storage = read_key(&root.join("storage.key"))?;
-    if seed == storage {
-        return Err(io::Error::other("successor signing and storage keys must differ"));
-    }
-    let key = libcrux_ml_dsa::ml_dsa_65::generate_key_pair(seed);
-    let slot = receipt.holders.iter().position(|h| h.key.as_slice() == key.verification_key.as_slice())
-        .ok_or_else(|| io::Error::other("successor signer is outside the authorized roster"))?;
+    let (slot,storage) = successor_seat(root,receipt)?;
     if initialize {
         successor_dealer::provision(root, receipt, slot, &storage)?;
     }
@@ -109,6 +102,25 @@ pub fn successor_dealer_custody(
         }
     }
     Ok((slot, available, checks))
+}
+
+fn successor_seat(root:&Path, receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt) -> io::Result<(usize,[u8;32])> {
+    let seed = read_key(&root.join("successor-signing.seed"))?;
+    let storage = read_key(&root.join("storage.key"))?;
+    if seed == storage {
+        return Err(io::Error::other("successor signing and storage keys must differ"));
+    }
+    let key = libcrux_ml_dsa::ml_dsa_65::generate_key_pair(seed);
+    let slot = receipt.holders.iter().position(|h| h.key.as_slice() == key.verification_key.as_slice())
+        .ok_or_else(|| io::Error::other("successor signer is outside the authorized roster"))?;
+    Ok((slot,storage))
+}
+
+pub fn successor_complaints(root:&Path, receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dealer:usize, cut:kaspa_consensus_core::Hash64)
+    -> io::Result<Vec<Vec<u8>>> {
+    let (slot,storage) = successor_seat(root,receipt)?;
+    misaka_palw_remote::tb1_exposure::successor_dealer::complaint_messages(root,receipt,purpose,dealer,slot,&storage,cut)
 }
 
 pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {

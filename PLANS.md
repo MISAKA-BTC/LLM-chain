@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- 後継VSSの公開phaseに専用tag/contextとML-DSA-65署名検証を接続。custody CLIは交換終了ブロックのhash・blueと3相手の相互評価を確認して不一致分の未署名異議を出力する。署名送信、訂正・Readyは未実測。
+
 - 後継workerで各dealerの行・列の相互評価値を用途別認証通信で交換・永続化する処理を追加。custody CLIに各用途で一致した件数、照合不能・不一致の(dealer, peer)を出力する。実通信と公開complaint・訂正・Readyは未確認。
 
 - 後継dealer通信をholderサービスへ接続。専用holderディレクトリの successor-peers.json は slot（0〜3）、peers（4席順のIP:port）、successor（認可対象ID）を指定する。lease-{slot}.borsh、channel-{slot}-{EXEC|PANEL|ROLE}.pub、ローカルのchannel-{用途}.seed、storage.key、準備済みcustodyを使用。確定済み認可と交換期限を確認して送受信する。稼働ノードでは未設定・未実行。cross-check以降は未接続。
