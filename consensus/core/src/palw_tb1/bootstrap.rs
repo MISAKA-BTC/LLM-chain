@@ -47,6 +47,12 @@ pub fn holder_public_material_at(params: &crate::config::params::Params, daa: u6
     if public_holder_network(params) { params.palw_qf1_public_material_active_at(daa) } else { params.private_qf1_public_material() }
 }
 
+/// A new shared End request must also be admissible to the block validator
+/// at this DAA. Isolated custody keeps its own genesis material settings.
+pub fn holder_public_end_request_at(params: &crate::config::params::Params, daa: u64) -> bool {
+    holder_public_material_at(params, daa) && params.palw_final_material_validation_at(daa)
+}
+
 fn public_holder_network(params: &crate::config::params::Params) -> bool {
     use crate::network::{NetworkId, NetworkType};
     params.net == NetworkId::with_suffix(NetworkType::Testnet, 12) && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash

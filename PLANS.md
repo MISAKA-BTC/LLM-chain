@@ -555,3 +555,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - I17の予約時にSCHEDULE公開用の別global slotと公開先行期間が残るか照合する。これで最速の公開でも使用できない区間にExecCreditを拘束することを防ぐ。RFC-0014 §3とRust境界試験を更新、構文・差分確認のみ。正規SCHEDULE publicationとnative reader、実行試験は未完了。
 - 通常Minerの有償登録準備は、署名quoteの期限が属するCourt bucket番号・DAA幅・上限と、旧Claim数・当選候補用予約数を選択台帳の受付判定から出力する。評価DAAと参照blockを併記。満杯時の拒否と共有session制限は同じ判定を維持。予約追加前の内訳の境界試験を追加しRust構文を確認、ビルド・公開登録は未実施。
 - 当選候補限定の通常MinerはEXEC登録の所有者署名・資金同意署名前に、選択台帳の予算コピーで実際の見積と同じ担保・モデル別報酬予約を試す。成立時は評価DAA、配分epoch、報酬上限、必要責任額とBond額を出力し、実予約はclose収録時に行う。remoteの予算再生もMOE3に旧tierカタログを要求していた前置検査を除去し、個別quoteの正規市場検査を使用。Rust構文確認のみ。公開資金使用なし。
+- 公開CourtのEnd／LastChunk資料要求を作るworkerが、正規profile有効後もprivate設定のみを見てUnsupportedとなる経路を修正。選択tipの台帳DAAと同じ公開検証境界を確認してから、draw・期限・既要求・反証状態を照合する。隔離genesisの既存条件を維持。境界前後と未有効profileのRust試験を追加し構文確認、ビルド・実要求・公開Finalは未実施。

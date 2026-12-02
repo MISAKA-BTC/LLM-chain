@@ -24,6 +24,10 @@ fn current_protocol_cut_preserves_history_and_identifies_the_new_rules() {
     assert!(candidate.palw_qf1_public_material_active_at(cut - 1));
     assert!(!candidate.palw_final_material_validation_at(cut - 1));
     assert!(candidate.palw_final_material_validation_at(cut));
+    use crate::palw_tb1::bootstrap::holder_public_end_request_at;
+    assert!(!holder_public_end_request_at(&candidate, cut - 1));
+    assert!(holder_public_end_request_at(&candidate, cut));
+    assert!(!holder_public_end_request_at(&shipped, cut));
     assert!(!candidate.dns_voting_retired_at(cut - 1));
     assert!(candidate.dns_voting_retired_at(cut));
     assert!(!candidate.palw_dns_retired_at(cut));
