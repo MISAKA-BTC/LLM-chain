@@ -338,7 +338,8 @@ pub fn judge_decision(
     Ok(logits.compare(attempt, ticket, selected, candidate, chosen, other, wire)?.contradicted)
 }
 
-/// Open an absolute tile at the coordinates derived from the registered class.
+/// Mode 0 opens an absolute tile. Mode 1 opens the Trace position record itself,
+/// including when a missing tile makes a numerical opening unavailable.
 pub fn judge_geometry(
     spec: &[u8; 64],
     attempt: &[u8; 32],
@@ -346,16 +347,54 @@ pub fn judge_geometry(
     class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1,
     mut wire: &[u8],
 ) -> Result<bool, String> {
+    if wire.len() > MAX_TICKET_TILE_BYTES + 15 {
+        return Err("oversized geometry opening".into());
+    }
+    let mode = take(&mut wire, 1)?[0];
+    if mode > 1 {
+        return Err("unknown geometry opening mode".into());
+    }
     let position = word(&mut wire)?;
+    class.check_program_v1()?;
+    let program = misaka_palw_tir::TirProgramV1::decode_canonical(&class.program).map_err(|e| e.to_string())?;
+    let info = misaka_palw_tir::validate::validate(&program).map_err(|e| e.to_string())?;
+    if mode == 1 {
+        let (counts, roots) = headers(spec, attempt, ticket, &mut wire)?;
+        let index = u64::from(position);
+        if index >= counts[3] - 1 {
+            return Err("expected a position before the end record".into());
+        }
+        let len = usize::from(u16::from_le_bytes(array(&mut wire)?));
+        let record = take(&mut wire, len)?;
+        super::hex64_terminal::verify_work_leaf(spec, attempt, 4, counts[3], index, record, roots[3], &mut wire)?;
+        if !wire.is_empty() {
+            return Err("trailing position proof bytes".into());
+        }
+        if position >= program.history_bound {
+            return Ok(true);
+        }
+        let block = *program.schedule.layers.last().ok_or("missing final decoder layer")?;
+        let node = *program.blocks[usize::from(block)].carry_out.first().ok_or("missing Readout carry")?;
+        let carry = greedy::DecisionLogits::for_node(spec, position, &program, &info, program.schedule.layers.len(), node)?;
+        let (tiles, first) = carry.position_layout();
+        let decision = index >= counts[0] - 1;
+        // Bytes 13..77 are the numerical tile root. This relation checks its framing.
+        let expected_len = if decision { 86 } else { 78 };
+        if record.len() != expected_len {
+            return Ok(true);
+        }
+        return Ok(record[0] != 1
+            || record[1..5] != position.to_le_bytes()
+            || record[5..13] != tiles.to_le_bytes()
+            || record[77] != u8::from(decision)
+            || (decision && record[78..86] != first.to_le_bytes()));
+    }
     let occurrence = word(&mut wire)? as usize;
     let node = u16::from_le_bytes(array(&mut wire)?);
     let lane = word(&mut wire)?;
     if !lane.is_multiple_of(64) || wire.len() > MAX_TICKET_TILE_BYTES {
         return Err("invalid geometry lane or opening size".into());
     }
-    class.check_program_v1()?;
-    let program = misaka_palw_tir::TirProgramV1::decode_canonical(&class.program).map_err(|e| e.to_string())?;
-    let info = misaka_palw_tir::validate::validate(&program).map_err(|e| e.to_string())?;
     let layout = greedy::DecisionLogits::for_node(spec, position, &program, &info, occurrence, node)?;
     Ok(layout.check_geometry(attempt, ticket, lane, wire)?.is_some())
 }

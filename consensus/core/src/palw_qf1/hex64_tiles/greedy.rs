@@ -105,6 +105,10 @@ impl DecisionLogits {
         })
     }
 
+    pub(super) fn position_layout(&self) -> (u64, u64) {
+        (u64::from(self.tiles), u64::from(self.first_tile))
+    }
+
     pub fn index(&self, token: u32) -> Result<u32, String> {
         if token >= self.width {
             return Err("token outside vocabulary".into());

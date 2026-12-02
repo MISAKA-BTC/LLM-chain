@@ -72,7 +72,7 @@ pub enum TerminalOutcome {
     Mismatch(&'static str),
 }
 
-fn verify_work_leaf(
+pub(super) fn verify_work_leaf(
     spec: &[u8; 64],
     attempt: &[u8; 32],
     kind: u8,

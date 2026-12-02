@@ -66,6 +66,7 @@ enum Operation {
 #[derive(Deserialize)]
 #[serde(tag = "relation", rename_all = "snake_case", deny_unknown_fields)]
 enum Challenge {
+    PositionGeometry { position: u32, headers: PathBuf, record: PathBuf, trace_path: PathBuf },
     Geometry { position: u32, occurrence: u32, node: u16, lane: u32, tile: PathBuf },
     Readout { position: u32, lane: u32, tile: PathBuf, row: PathBuf },
     Decision { position: u32, selected: u32, candidate: u32, chosen_tile: PathBuf, candidate_tile: PathBuf, answer_path: PathBuf },
@@ -87,7 +88,22 @@ impl Challenge {
             Ok(())
         };
         let relation = match self {
+            Self::PositionGeometry { position, headers, record, trace_path } => {
+                wire.push(1);
+                wire.extend(position.to_le_bytes());
+                let headers = read(&headers, 4 * 72)?;
+                if headers.len() != 4 * 72 {
+                    return Err("expected four HEX64 work commitments".into());
+                }
+                wire.extend(headers);
+                let bytes = read(&record, MAX_TICKET_TILE_BYTES)?;
+                wire.extend(u16::try_from(bytes.len())?.to_le_bytes());
+                wire.extend(bytes);
+                wire.extend(read(&trace_path, 64 * 64)?);
+                Qf1TerminalRelation::TraceGeometry
+            }
             Self::Geometry { position, occurrence, node, lane, tile } => {
+                wire.push(0);
                 wire.extend(position.to_le_bytes());
                 wire.extend(occurrence.to_le_bytes());
                 wire.extend(node.to_le_bytes());

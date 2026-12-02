@@ -1,6 +1,6 @@
 # 実装計画と進捗
 
-- 登録済みHEX64の公開Courtと操作CLIにTraceGeometryを接続。指定したタイルの開示をTicketまで認証し、登録プログラムから導出した配置と照合する。ビルド・公開testnetでの実行は未実施。
+- 登録済みHEX64の公開Courtと操作CLIにTraceGeometryを接続。指定したタイルの開示をTicketまで認証し、登録プログラムから導出した配置と照合する。位置レコード単独の開示でも、Trace rootへの所属を確認してからタイル数、decisionの有無、最終層carryのReadout開始位置を照合できる。ビルド・公開testnetでの実行は未実施。
 
 ## 稼働Hotfixでの新規Claimと既存予約（2026-12-02）
 
