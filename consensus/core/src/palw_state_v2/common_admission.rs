@@ -296,6 +296,24 @@ impl PalwChainStateV2 {
     }
 }
 
+impl PalwChainStateV2 {
+    /// Validate genesis rows before funding enrollment, using the same rules as the authority fold.
+    pub fn check_admission_genesis_market(&self, model: Hash64, artifact: Hash64, migrate: bool) -> Result<(), PalwStateV2Error> {
+        if migrate {
+            let row = self.class(&model).ok_or(PalwStateV2Error::TirRegistrationRefused("missing genesis class"))?;
+            if row.artifact_root != artifact || row.registrant_bond.is_some() || self.moe3_market(model).is_some() {
+                return Err(PalwStateV2Error::TirRegistrationRefused("invalid or already initialized genesis market"));
+            }
+        } else {
+            let row = self.class(&model).ok_or(PalwStateV2Error::TirRegistrationRefused("missing genesis registration"))?;
+            if row.artifact_root != artifact || row.registrant_bond.is_some() || self.model_market(&model).is_some() {
+                return Err(PalwStateV2Error::TirRegistrationRefused("genesis model differs from the initial manifest or requires market migration"));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn install_genesis_market(
     builder: &mut TransitionBuilder<'_>,
     model: Hash64,
@@ -304,12 +322,7 @@ pub(super) fn install_genesis_market(
     if builder.state.kernel_route.is_none() {
         return Err(PalwStateV2Error::TirRegistrationRefused("missing genesis market ledger"));
     }
-    let row = builder.state.class(&model).ok_or(PalwStateV2Error::TirRegistrationRefused("missing genesis registration"))?;
-    if row.artifact_root != artifact || row.registrant_bond.is_some() || builder.state.model_market(&model).is_some() {
-        return Err(PalwStateV2Error::TirRegistrationRefused(
-            "genesis model differs from the initial manifest or requires market migration",
-        ));
-    }
+    builder.state.check_admission_genesis_market(model, artifact, false)?;
     builder.write_kernel_row(
         TABLE,
         key(b'n', &model.as_bytes()),

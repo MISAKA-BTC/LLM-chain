@@ -61,10 +61,7 @@ pub(super) fn begin_genesis_market(
     model: Hash64,
     artifact: Hash64,
 ) -> Result<(), PalwStateV2Error> {
-    let class = builder.state.class(&model).ok_or(PalwStateV2Error::TirRegistrationRefused("missing genesis class"))?;
-    if class.artifact_root != artifact || class.registrant_bond.is_some() || builder.state.moe3_market(model).is_some() {
-        return Err(PalwStateV2Error::TirRegistrationRefused("invalid or already initialized genesis market"));
-    }
+    builder.state.check_admission_genesis_market(model, artifact, true)?;
     let progress = Progress { started_block: point.block, artifact, holders_done: false, after: None, holder_units: 0 };
     builder.write_kernel_row_encoded_v1(TABLE, &row(PENDING, model), Some(&progress))
 }

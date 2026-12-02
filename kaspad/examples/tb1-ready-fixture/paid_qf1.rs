@@ -273,6 +273,22 @@ pub(super) fn enroll_mad2(
     if state.mad2_admission_authority().is_some() {
         return Err("selected state already has a MAD2 authority".into());
     }
+    if params.palw_common_admission_active_at(point.daa_score) {
+        use kaspa_consensus_core::{palw_mode_v2::PalwConsensusMode, palw_state_v2::PalwConsensusObjectV2 as Object};
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing genesis manifest".into()); };
+        let migrate = params.palw_current_protocol_active_at(point.daa_score);
+        for object in &bundle.genesis_objects {
+            match object {
+                Object::ClassRegistered { class_id, artifact_root, .. }
+                | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
+                | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => {
+                    state.check_admission_genesis_market(*class_id, *artifact_root, migrate)
+                        .map_err(|e| format!("MAD2 enrollment cannot initialize genesis market {class_id}: {e:?}"))?;
+                }
+                _ => {}
+            }
+        }
+    }
     let manifest: PublicCommittee = serde_json::from_slice(&read(manifest, 256 << 10)?)?;
     if manifest.network != "testnet-12" || manifest.plan_id != plan {
         return Err("public committee manifest differs from selected testnet-12 plan".into());
