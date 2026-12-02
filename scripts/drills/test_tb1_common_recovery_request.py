@@ -63,7 +63,8 @@ class CommonRecoveryTest(unittest.TestCase):
 
     def test_role_freeze_leaves_space_for_authenticated_handover_in_both_generations(self):
         from unittest.mock import patch
-        profile = dict(publicationPolicy='TB1HCR01')
+        profile = dict(publicationPolicy='TB1HCR01', maxOpenAssignments=4, partition=[100]*6,
+                       phases={p: [[1]*6 for _ in range(9)] for p in proposal()['rounds']})
         with patch.object(r, 'check_public_carriers'), patch.object(r, 'single_assignment_capacity'), patch.object(r, 'certificate_overlap_capacity'):
             for initial, rolling in ((13, 14), (14, 13), (14, 14)):
                 plan = proposal()
@@ -114,6 +115,21 @@ class CommonRecoveryTest(unittest.TestCase):
             overlap = r.review_role_continuation(plan, terms, opening, profile)['rollingCertificateOverlapLowerBound']
             self.assertEqual(overlap['minimumOpenAssignments'], 3)
             self.assertEqual(overlap['required'][5], review['required'][5] + 3)
+
+    def test_rolling_retention_across_many_generations(self):
+        rounds = proposal()['rounds']
+        phases = {p: [[1]*6 for _ in range(9)] for p in rounds}
+        profile = dict(phases=phases, partition=[15]*6, maxOpenAssignments=5)
+        # Latest certificate at 274. At exactly 574 the third older
+        # generation has expired; one DAA later it is still mandatory.
+        for expiry, count in [(574, 4), (575, 5)]:
+            result = r.rolling_retention_floor(profile, rounds, expiry, 100, 200)
+            self.assertEqual(result['minimumOpenAssignments'], count)
+            self.assertEqual(result['minimumPhase8Resources'], [3 * count]*6)
+        with self.assertRaisesRegex(ValueError, '5 open assignments'):
+            r.rolling_retention_floor(dict(profile, maxOpenAssignments=4), rounds, 575, 100, 200)
+        with self.assertRaisesRegex(ValueError, '15 in column 5'):
+            r.rolling_retention_floor(dict(profile, partition=[15]*5 + [14]), rounds, 575, 100, 200)
 
     def test_handover_certificate_needs_simultaneous_retention(self):
         old = proposal()

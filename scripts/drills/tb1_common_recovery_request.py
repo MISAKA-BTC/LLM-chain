@@ -175,6 +175,27 @@ def certificate_overlap_capacity(profile, predecessor, successor, *, initial=Non
     return result
 
 
+def rolling_retention_floor(profile, rounds, evidence, daa_stride, blue_stride):
+    """Mandatory phase-8 reservations at a rolling certificate, even without open cases."""
+    latest = rounds['ROLE']['deadlineExclusiveDaa'] - 1
+    # At this generation's latest possible certificate, generation -k still
+    # holds its materials exactly when evidence - k * daa_stride > latest.
+    older = (evidence - latest - 1) // daa_stride
+    last_cut = max(row['vssAndFreezeBlue'][-1] for row in rounds.values())
+    limit = 2**64 - 1
+    # Every certificate must also admit the next representable schedule.
+    shifts = min((limit - evidence) // daa_stride, (limit - last_cut) // blue_stride)
+    older = min(older, shifts - 1)
+    assignments = 2 + older  # certifying predecessor and incoming assignment
+    required = [assignments * sum(stages[8][i] for stages in profile['phases'].values()) for i in range(6)]
+    if assignments > profile['maxOpenAssignments']:
+        raise ValueError(f'rolling evidence retention needs {assignments} open assignments')
+    for i, (need, limit) in enumerate(zip(required, profile['partition'])):
+        if need > limit:
+            raise ValueError(f'rolling evidence retention needs {need} in column {i}, partition allows {limit}')
+    return dict(minimumOpenAssignments=assignments, minimumPhase8Resources=required)
+
+
 def external_mass_review(profile, protected):
     """Compare the whole TB1 partition with independently determined external needs."""
     remaining = [TESTNET12_BLOCK_MASS - n for n in profile['partition'][:2]]
@@ -783,6 +804,7 @@ def review_role_continuation(proposal, terms, opening, profile=None):
             }
             rolling = dict(rounds=next_rounds, evidenceUntilExclusive=evidence + daa_stride)
             review['rollingCertificateOverlapLowerBound'] = certificate_overlap_capacity(profile, successor, rolling, initial=proposal)
+            review['rollingRetentionFloor'] = rolling_retention_floor(profile, rounds, evidence, daa_stride, blue_stride)
     return review
 
 
