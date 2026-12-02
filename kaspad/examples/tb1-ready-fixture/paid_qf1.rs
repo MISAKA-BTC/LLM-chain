@@ -505,6 +505,7 @@ pub(super) fn fund_common_role_control(
         Freeze { ready_cut: Hash64, terms: CommonRoleTerms },
         Assign { batch: Hash64 },
         Handover { schedule_opening_hex: String },
+        AuthorizeHandoverPacket { packet_file: std::path::PathBuf },
         AuthorizeHandover { schedule_opening_hex: String, vote_files: [std::path::PathBuf; 3] },
     }
     let point = state.last_point().ok_or("missing selected ROLE point")?;
@@ -523,6 +524,20 @@ pub(super) fn fund_common_role_control(
             bytes.extend_from_slice(ready_cut.as_byte_slice());
             borsh::to_writer(&mut bytes, &terms)?;
             ("freeze", bytes)
+        }
+        Request::AuthorizeHandoverPacket { packet_file } => {
+            use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::{CERTIFICATE_BYTES, OPENING_BYTES, Statement, TAG};
+            let packet = read(&packet_file, CERTIFICATE_BYTES)?;
+            if packet.len() != CERTIFICATE_BYTES || !packet.starts_with(TAG) {
+                return Err("invalid handover certificate framing".into());
+            }
+            let opening = borsh::from_slice(&packet[TAG.len()..TAG.len() + OPENING_BYTES])?;
+            let (statement, source) = Statement::selected(params, state, &opening)?;
+            statement.verify_packet(&opening, &source.keys, &packet)?;
+            if state.tb1_cohort_successor(statement.parent_authority)?.is_some()
+                || !(source.plan.rounds[2].release_from_daa..statement.deadline_exclusive_daa).contains(&point.daa_score)
+            { return Err("handover already certified or outside original authorization window".into()); }
+            ("authorize_handover", packet)
         }
         Request::AuthorizeHandover { schedule_opening_hex, vote_files } => {
             use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::{Statement, OPENING_BYTES, VOTE_BYTES};

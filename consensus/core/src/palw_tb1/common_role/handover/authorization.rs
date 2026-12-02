@@ -171,6 +171,19 @@ impl Statement {
         Ok(seats)
     }
 
+    pub fn verify_packet(
+        &self, opening: &ScheduleOpening, keys: &[[u8; 2592]; 4], packet: &[u8],
+    ) -> io::Result<[usize; 3]> {
+        if packet.len() != CERTIFICATE_BYTES || !packet.starts_with(TAG) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid successor certificate framing"));
+        }
+        let (encoded, votes) = packet[TAG.len()..].split_at(OPENING_BYTES);
+        if self.schedule != opening.commitment() || encoded != borsh::to_vec(opening)?.as_slice() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "successor certificate schedule mismatch"));
+        }
+        self.check_votes(keys, votes)
+    }
+
     /// Construct the canonical quorum available locally. An absent or invalid
     /// fourth ballot cannot withhold a certificate signed by the other three.
     pub fn packet_from_votes(
@@ -320,6 +333,7 @@ mod tests {
         available[0] = Some(votes[1].as_slice());
         let packet = statement.packet_from_votes(&opening, &public, available).unwrap().unwrap();
         assert_eq!(packet.len(), CERTIFICATE_BYTES);
+        assert_eq!(statement.verify_packet(&opening, &public, &packet).unwrap(), [1, 2, 3]);
         assert_eq!(&packet[TAG.len() + OPENING_BYTES..], selected([1, 2, 3]).as_slice());
         available[1] = None;
         assert!(statement.packet_from_votes(&opening, &public, available).unwrap().is_none());
