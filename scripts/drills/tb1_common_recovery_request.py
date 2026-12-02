@@ -594,6 +594,8 @@ def main():
         policy = reviewed_policy['profile'].get('publicationPolicy') if reviewed_policy else None
         short = policy in ('TB1SFR01', 'TB1HCR01')
         key_bound = policy == 'TB1HCR01'
+        if (args.body_out or args.review_out or args.carrier_out) and not key_bound:
+            raise ValueError('new recovery artifacts require the TB1HCR01 successor key commitments')
         if bool(args.successor_public_keys) != key_bound:
             raise ValueError('the authenticated handover policy requires four public key files')
         context = KEY_BOUND_RECOVERY_CONTEXT if key_bound else COMMON_RECOVERY_CONTEXT

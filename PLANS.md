@@ -375,3 +375,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - DAA 23,469のIBMで既存21件の共通classをPALW-BASE-0/rc（build_ledger、isBaseClass=true）と照合。TIR登録が必要なTirShardCourtAccusedの計測値はこの旧契約の必須量から除外できる。署名済みローカルCourt取引のseal・filingを比較資料に追加。BASEの全搬送上限・公開容量値の採択は未完了。
 
 - TB1 容量レビューに旧 BASE-0 の class 別 close と署名済み申立ての条件付き Mass を記録。13件の保存済み replay は三根一致、実 leaf のサイズは未測定。
+- 初回 TB1 再始動の新規署名入口を鍵固定 v3 のみに限定。専用 lease の旧署名生成を廃止し、元4席の既存世代ロックと履歴デコードを維持。署名資料の生成も TB1HCR01 に統一。Rust はビルド前。

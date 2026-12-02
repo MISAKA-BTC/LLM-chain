@@ -29,7 +29,7 @@ pub use recovery_review::review_common_recovery_funding;
 #[cfg(feature = "private-integration-config")]
 mod recovery_authorization;
 #[cfg(feature = "private-integration-config")]
-pub use recovery_authorization::{sign_common_recovery, sign_testnet_recovery};
+pub use recovery_authorization::sign_common_recovery;
 mod ready_fees;
 mod vss_exchange;
 mod successor_exchange;
