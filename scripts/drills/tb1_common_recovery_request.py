@@ -377,7 +377,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
 
 
 def short_freeze_timing(samples):
-    """Replay the depth predicates and one later inclusion edge on selected headers, oldest first."""
+    """Replay depth and publication dependencies on a newest-first selected header sample."""
     from statistics import median
 
     rows = list(reversed(samples))
@@ -406,12 +406,24 @@ def short_freeze_timing(samples):
     # slot. Actual EXEC publication, computation and candidate intake add work.
     paired = [rows[inclusion[mid]][3] - rows[start][3]
               for start, mid in inclusion.items() if mid in inclusion]
+    # The release batch observes its parent certificate; publication observes a
+    # batch already in selected history. Neither can share its predecessor's block.
+    published = {start: cert + 2 for start, cert in inclusion.items() if cert + 2 < len(rows)}
+    one_publication = [rows[end][3] - rows[start][3] for start, end in published.items()]
+    both_publications = [rows[published[mid]][3] - rows[start][3]
+                         for start, mid in published.items() if mid in published]
     return dict(publicationPolicy='TB1SFR01', selectedEdges=3, deltaBlue=3, deltaDaa=1,
                 confirmationHeaderTime=stats(confirmed), withOneInclusionEdge=stats(elapsed),
                 incompleteAtTip=unavailable,
                 consecutiveExecPanel=dict(headerTime=stats(paired), withinTenMinutes=sum(t <= 600000 for t in paired),
                                           incompleteAtTip=len(rows) - len(paired),
                                           assumption='Immediate second close at the first modeled inclusion edge.'),
+                publicationSlots=dict(closeToPublication=stats(one_publication),
+                                      pairedHeaderTime=stats(both_publications),
+                                      pairedWithinTenMinutes=sum(t <= 600000 for t in both_publications),
+                                      pairedIncompleteAtTip=len(rows) - len(both_publications),
+                                      assumption='Certificate, batch and publication take consecutive selected blocks. '
+                                                 'Model PANEL close at EXEC publication, omitting all intervening work.'),
                 scope='Overlapping historical selected-chain cuts. Header-time differences include clock variation. '
                       'One extra edge models a carrier slot; quorum, inclusion, share release and deadlines are unverified.')
 

@@ -422,3 +422,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - IBM の testnet-12 で同一 sink（DAA 23,502）の照会前後を固定し、SmolLM2 の承認済み手数料原資2件がいずれも未消費、登録者 script・想定額と一致し、当該ノードの mempool・orphan pool に競合入力がないことを確認。署名・送信は未実施。署名時に再照合する。[原資照会](docs/evidence/palw/testnet12-smol-fee-sources-23502.json)
 - SmolLM2 初回 binding の署名済み object を予算 DB の隣に保存し、再開時の送信 ID・費用上限を永続予約から復元する手順に更新。lookup は既存 DB を読み取り専用で開く。SmolLM2 Python 試験11件と Bash 構文を確認。公開署名・送信なし。
 - SmolLM2 の後続4取引で、署名済み取引と費用予約を同じ永続DBトランザクションで保存し、標準出力喪失後に lookup --include-transaction で同じ署名済み本体を取得可能にした。提案・開示の一括保存、再読、異なる本体の拒否を含む対象Python試験12件成功。公開署名・送信は未実施。
+- 短時間TB1の採択資料にfreeze証明・batch・公開参照の3収録を含む観測窓を追加。既存193ヘッダーで1用途中央値480.255秒、EXEC・PANEL通算は181窓中600秒以内0件（最短885.747秒）。実収録・推論前の楽観試算。署名前レビューの対象Python試験23件成功。

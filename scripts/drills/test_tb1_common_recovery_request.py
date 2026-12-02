@@ -222,6 +222,15 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(pair['headerTime'], dict(samples=3, minMs=540000, medianMs=600000, maxMs=660000))
         self.assertEqual((pair['withinTenMinutes'], pair['incompleteAtTip']), (2, 10))
 
+    def test_publication_requires_separate_certificate_batch_and_reference_slots(self):
+        rows = [(str(i), i, i, i * 60000) for i in range(13)]
+        review = r.short_freeze_timing(rows[::-1])['publicationSlots']
+        self.assertEqual(review['closeToPublication']['samples'], 7)
+        self.assertEqual(review['closeToPublication']['minMs'], 360000)
+        self.assertEqual(review['pairedHeaderTime'], dict(samples=1, minMs=720000, medianMs=720000, maxMs=720000))
+        self.assertEqual((review['pairedWithinTenMinutes'], review['pairedIncompleteAtTip']), (0, 12))
+        self.assertIsNone(r.short_freeze_timing(rows[:5][::-1])['publicationSlots']['closeToPublication'])
+
     def test_key_material_binds_seat_and_all_three_channels(self):
         materials = []
         for seat in range(4):
