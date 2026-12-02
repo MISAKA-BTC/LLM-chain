@@ -1849,6 +1849,18 @@ mod gc_duty_tests {
             assert!(subject.certified_payment(&undo, &params, final_daa).is_none());
             let redo = apply_delta_v2(&undo, &delta, &params).unwrap();
             assert_eq!(subject.certified_payment(&redo, &params, final_daa), subject.certified_payment(&public.state, &params, final_daa));
+            // Remove the fixture's fresh-mining authorization after Final. Only a
+            // winner-policy close can still settle under the accepted Original.
+            let genesis = super::super::qf1_terminal_court::key(b'z', &subject.class.as_bytes());
+            public.write_kernel_row(court_table, genesis, None).unwrap();
+            let mut class = public.state.class(&subject.class).unwrap().clone();
+            class.status = PalwClassStatusV2::Dormant { since_daa: final_daa };
+            public.write_class(subject.class, Some(class)).unwrap();
+            assert!(!public.state.common_model_mining_authorized(subject.class, final_daa));
+            assert!(subject.certified_payment(&public.state, &params, final_daa).is_none());
+            let winner_close = [b"TB1WCLS1".as_slice(), subject.source.close.as_byte_slice()].concat();
+            public.write_kernel_row_encoded_v1(court_table, &winner_close, Some(&h(96))).unwrap();
+            assert!(subject.certified_payment(&public.state, &params, final_daa).is_some());
             let stop_key = super::super::qf1_terminal_court::key(b's', &subject.class.as_bytes());
             public.write_kernel_row_encoded_v1(court_table, &stop_key, Some(&(h(98), 1u64, 1u64))).unwrap();
             assert!(subject.certified_payment(&public.state, &params, final_daa).is_none());

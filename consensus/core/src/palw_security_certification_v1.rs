@@ -531,7 +531,7 @@ impl Fow1CertificationSubjectV1 {
             current.final_daa = receipt.final_daa;
             let owner = Some(Hash64::from_bytes(*self.id()));
             if receipt.final_daa > now || receipt.final_daa < self.original_deadline || current != receipt
-                || !state.common_model_mining_authorized(self.class, now) || state.qf1_final_work_owner(self.work) != owner
+                || !state.paid_work_authorized(self, now, None) || state.qf1_final_work_owner(self.work) != owner
                 || state.qf1_final_attempt_owner(&self.source.attempt) != owner
             {
                 return None;

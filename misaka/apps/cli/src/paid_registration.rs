@@ -188,6 +188,15 @@ pub fn prepare_for_parent(
         return Err("paid QF1 request differs from current admission, bounded funding or fee inputs".into());
     }
     let court_room = if ticket_qualified_panel {
+        // The public winner's evidence window starts at its signed Original
+        // deadline. A MOE3 market export cannot settle before that window ends.
+        let evidence_expiry = kaspa_consensus_core::palw_panel_var_v1::palw_panel_liability_expiry_v1(
+            request.deadline_exclusive, bundle.state.window_court(),
+        );
+        if quote.deadline < evidence_expiry {
+            return Err(format!("paid quote expires at DAA {}, before the earliest MOE3 market export at DAA {evidence_expiry}",
+                quote.deadline).into());
+        }
         let room = kaspa_consensus_core::palw_state_v2::winner_court_bucket_room(state, &bundle.state, class, parent_daa, quote.deadline)?;
         Some(serde_json::json!({"block":point.block, "evaluatedAtDaa":parent_daa, "quoteDeadline":quote.deadline, "roomBeforeRegistration":room}))
     } else { None };
