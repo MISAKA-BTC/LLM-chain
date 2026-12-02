@@ -592,7 +592,7 @@ def initial_recovery_window(proposal, samples):
             keys_incomplete += 1
     return dict(observedTip=tip, observedBlue=blue, observedDaa=daa,
                 validFromDaa=start, deadlineExclusiveDaa=end, latestInclusionBlueByPurpose=ceilings,
-                windowClosedAtObservedTip=daa >= end or blue > latest,
+                windowClosedAtObservedTip=daa >= end or blue >= latest,
                 latestRecoveryBlueForFreshCustody=last_recovery_for_fresh_custody,
                 observedFourBindingDaaRange=(registration_daa_range(samples, len(proposal['seats']))
                                              if len(samples) > len(proposal['seats']) else None),

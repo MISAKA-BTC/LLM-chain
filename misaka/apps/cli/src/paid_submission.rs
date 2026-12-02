@@ -536,6 +536,30 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     if native.is_empty() || native.iter().any(|tx| tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
         return Err(error("stage has no funded lifecycle group"));
     }
+    use kaspa_consensus_core::palw_tb1::common_rebootstrap;
+    if let Some(tx) = native.iter().find(|tx| tx.payload.starts_with(common_rebootstrap::KEY_BOUND_TAG)) {
+        if native.len() != 1 {
+            return Err(error("initial recovery submission requires one certificate transaction"));
+        }
+        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let header = node.client.get_block(tip, false).await.map_err(error)?.header;
+        if header.hash != tip { return Err(error("recovery review header differs from the selected tip")); }
+        let earliest_blue = header.blue_score.checked_add(1).ok_or_else(|| error("no possible recovery child blue score"))?;
+        let (assignment, packet) = common_rebootstrap::key_bound_signed_preview(
+            &tx.payload, &node.params, header.daa_score, earliest_blue,
+        ).map_err(error)?;
+        let ruleset = common_rebootstrap::authorized_ruleset(&node.params).ok_or_else(|| error("missing common recovery ruleset"))?;
+        let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+            view: "tb1-common-recovery-preview".into(), key: format!("{tip}/{}", faster_hex::hex_string(packet)),
+        }).await.map_err(error)?;
+        let review: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
+        if !response.available || !response.found || response.now_daa != header.daa_score
+            || review["point"] != tip.to_string() || review["assignment"] != assignment.to_string()
+            || review["commonRecoveryRuleset"] != ruleset.to_string()
+            || node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+            return Err(error("signed recovery is no longer eligible at the selected tip"));
+        }
+    }
     use kaspa_consensus_core::palw_tb1::{exec_close_carrier::{ExecCloseCarrier, EXEC_CLOSE_CARRIER_TAG}, panel_payee};
     let mut closes = native.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
     if let Some(tx) = closes.next() {

@@ -87,7 +87,7 @@ pub async fn review_common_recovery_funding(
         carrier,
         params,
         daa,
-        blue,
+        blue.checked_add(1).ok_or("no possible recovery child blue score")?,
         approved,
     )?;
     let ruleset = kaspa_consensus_core::palw_tb1::common_rebootstrap::authorized_ruleset(params).ok_or("common recovery ruleset unavailable")?;

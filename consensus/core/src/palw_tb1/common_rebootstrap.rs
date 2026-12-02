@@ -208,9 +208,11 @@ pub fn preview_request(
     {
         return Err("wrong selection point, predecessor or used generation");
     }
-    terms.check_terms(&original, params, daa.max(terms.valid_from_daa), blue)?;
+    // The reviewed state belongs to the selected tip; only a descendant can carry the certificate.
+    let earliest_blue = blue.checked_add(1).ok_or("no possible recovery child blue score")?;
+    terms.check_terms(&original, params, daa.max(terms.valid_from_daa), earliest_blue)?;
     terms.check_cohort(params, state, unspent)?;
-    if super::stage_capacity::Allocation::check(params, state, terms.assignment(), &terms.plan, blue,
+    if super::stage_capacity::Allocation::check(params, state, terms.assignment(), &terms.plan, earliest_blue,
         daa.max(terms.valid_from_daa), terms.terms.evidence_until_exclusive).map_err(|_| "invalid TB1 capacity ledger")?.is_none() {
         return Err("common TB1 staged capacity unavailable");
     }
@@ -253,15 +255,21 @@ fn read_signed(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Result<C
 
 pub const MAX_FUNDING_CARRIER_BYTES: usize = MAX_PREVIEW_BYTES + 8 + 1 + 4 * 4628;
 
+/// Verify the original seats' signatures and return exactly the reviewed v3 packet.
+pub fn key_bound_signed_preview<'a>(payload: &'a [u8], params: &Params, daa: u64, blue: u64) -> Result<(Hash64, &'a [u8]), &'static str> {
+    let (_, auth) = read_key_bound(payload, params, daa, blue)?;
+    Ok((auth.authority, &payload[KEY_BOUND_TAG.len()..KEY_BOUND_TAG.len() + KEY_BOUND_BODY_LEN + 10520]))
+}
+
 /// Use the original signed bytes as the local node's preview input, excluding only the vote rows.
 pub fn signed_preview(payload: &[u8], params: &Params, daa: u64, blue: u64, expected: Hash64) -> Result<Vec<u8>, &'static str> {
     if payload.len() > MAX_FUNDING_CARRIER_BYTES {
         return Err("oversize common recovery carrier");
     }
     if payload.starts_with(KEY_BOUND_TAG) {
-        let (_, auth) = read_key_bound(payload, params, daa, blue)?;
-        if auth.authority != expected { return Err("carrier differs from key-bound recovery approval"); }
-        return Ok(payload[KEY_BOUND_TAG.len()..KEY_BOUND_TAG.len() + KEY_BOUND_BODY_LEN + 10520].to_vec());
+        let (authority, packet) = key_bound_signed_preview(payload, params, daa, blue)?;
+        if authority != expected { return Err("carrier differs from key-bound recovery approval"); }
+        return Ok(packet.to_vec());
     }
     let terms = read_signed(payload, params, daa, blue)?;
     if terms.assignment() != expected {

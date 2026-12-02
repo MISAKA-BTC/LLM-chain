@@ -281,7 +281,7 @@ class CommonRecoveryTest(unittest.TestCase):
             view = r.initial_recovery_window(plan, [('tip', tip, 200, 0)])
             self.assertEqual(view['freshCustodyUnreachableFromTip'], impossible)
         self.assertEqual(report['historicalSuffixes'], dict(withPossibleNextInclusion=1, passedWindow=1, incomplete=0))
-        for blue, daa, closed in [(97, 209, False), (98, 209, True), (97, 210, True)]:
+        for blue, daa, closed in [(96, 209, False), (97, 209, True), (98, 209, True), (96, 210, True)]:
             self.assertEqual(r.initial_recovery_window(plan, [('tip', blue, daa, 0)])['windowClosedAtObservedTip'], closed)
         self.assertEqual(r.initial_recovery_window(plan, [('b', 90, 190, 1), ('a', 89, 189, 0)])
                          ['historicalSuffixes']['incomplete'], 1)
