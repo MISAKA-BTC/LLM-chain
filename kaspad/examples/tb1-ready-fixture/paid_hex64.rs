@@ -63,9 +63,10 @@ enum Operation {
         producer_bond: kaspa_consensus_core::tx::TransactionOutpoint,
         fees: [Funding; 3],
     },
-    Award { original_block: PathBuf, source_block: PathBuf, fees: [Funding; 3] },
+    Award { original_block: PathBuf, source_block: PathBuf, job_token_ids: Option<Vec<u32>>, fees: [Funding; 3] },
     Final {
         original_block: PathBuf,
+        job_token_ids: Option<Vec<u32>>,
         fees: [Funding; 3],
     },
     Replay {
@@ -428,19 +429,29 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         );
         return Ok(());
     }
-    let job = read(request.job.as_deref().ok_or("missing signed job source")?, 32 << 10)?;
-    let tokenizer = read(request.tokenizer.as_deref().ok_or("missing registered tokenizer")?, 32 << 20)?;
-    if blake2b_simd::blake2b(&job).as_bytes() != source.as_byte_slice()
-        || palw_tokenizer_raw_commitment_v1(&tokenizer) != registration.tokenizer
-    {
-        return Err("job source or tokenizer differs from the signed slot".into());
-    }
-    let ids =
-        misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer)?.encode_without_specials(std::str::from_utf8(&job)?)?;
+    let disclosed_ids = match &request.operation {
+        Operation::Final { job_token_ids, .. } | Operation::Award { job_token_ids, .. } => job_token_ids.as_deref(),
+        _ => None,
+    };
+    let ids = if let Some(ids) = disclosed_ids {
+        if request.job.is_some() || request.tokenizer.is_some() {
+            return Err("choose the prior job token opening or the original job and tokenizer".into());
+        }
+        ids.to_vec()
+    } else {
+        let job = read(request.job.as_deref().ok_or("missing signed job source")?, 32 << 10)?;
+        let tokenizer = read(request.tokenizer.as_deref().ok_or("missing registered tokenizer")?, 32 << 20)?;
+        if blake2b_simd::blake2b(&job).as_bytes() != source.as_byte_slice()
+            || palw_tokenizer_raw_commitment_v1(&tokenizer) != registration.tokenizer
+        {
+            return Err("job source or tokenizer differs from the signed slot".into());
+        }
+        misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer)?.encode_without_specials(std::str::from_utf8(&job)?)?
+    };
     if ids.len() != registration.job_tokens as usize || prompt_token_ids_root_v1(&ids)? != registration.job {
         return Err("job tokens differ from the signed slot".into());
     }
-    if let Operation::Award { original_block, source_block, fees: [a, b, c] } = request.operation {
+    if let Operation::Award { original_block, source_block, fees: [a, b, c], .. } = request.operation {
         use kaspa_consensus_core::palw_state_v2::moe3_award;
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{TAG, resolve_moe3_award_work};
         let original = accepted_body(&original_block, 64 << 20)?;
@@ -467,7 +478,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             "sourceParent":point.block,"claim":job.reference.claim,"work":work,"transactionIds":txids,"transactions":txs}}));
         return Ok(());
     }
-    if let Operation::Final { original_block, fees: [a, b, c] } = request.operation {
+    if let Operation::Final { original_block, fees: [a, b, c], .. } = request.operation {
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG, final_from_disclosure};
         let original = accepted_body(&original_block, 64 << 20)?;
         let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
@@ -649,7 +660,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             let sig = ml_dsa_87::sign(&panel.signing_key, &replay_message(&draw.duty, actor), REPLAY_SIGNATURE_DOMAIN, randomness()?)
                 .map_err(|_| "G14 signature")?;
             let replies = [(&panel.verification_key, &sig)];
-            serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,"retainedReplay":retained,
+            serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,"retainedReplay":retained,"jobTokenIds":ids,
                 "marker":Hash64::from_bytes(panel_reply_commitment(&draw.duty,&draw.selected,&replies)?),
                 "transactions":[fund(&config,reply_fee,encode_panel_replies(&replies))?,
                     fund(&config,reference_fee,reference.encode().to_vec())?]})

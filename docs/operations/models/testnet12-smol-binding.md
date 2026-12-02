@@ -116,3 +116,5 @@ if digest.hexdigest() != "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b87
 print(digest.hexdigest())
 PY
 ```
+
+G14 の実再実行で承認取引を作成すると、公開用の --execute-t12-hex64 は result.jobTokenIds に元ジョブの token ID 列を返す。Final または Award の作成端末では、この配列を operation.job_token_ids に渡し、トップレベルの job と tokenizer を省略できる。配列は枠に登録された件数と prompt root の両方に一致する必要がある。要求 JSON の既存上限は64 KiBで、長い配列には従来の job・tokenizer ファイル入力を使用する。Panel 承認の台帳受理と Court の終結は Final 作成時に別途検証される。
