@@ -8,6 +8,8 @@
 
 ### 現行CLIでの前任3席の認可
 
+採択済みprofileを持つノードで署名依頼を準備するときは、`tb1_common_recovery_request.py` の `--review-out` と一緒に `--preview-rpc-port PORT` を指定できる。ファイル出力前に同一の公開packetを選択tipで審査し、成功時には `nativePreview` にそのtip・DAA・assignment・rulesetを記録する。各席は署名直前にも現在の選択枝で審査する。
+
 各前任署名者は、後継4席の公開鍵、容量policy、発効境界、期間を独立に照合して確定したassignment digestと、同じ案の `--review-out` ファイルを使用する。各席の鍵がある端末で、対象プロセスの JSON wRPC ポートを指定する。同じ VPS 上に testnet-12 が複数ある場合があるため、ネットワーク名に加えて選択ブロックと合意パラメータを[4ノード照合手順](../../docs/devnet/palw-testnet-fleet.md)で確認する。
 
 ```bash

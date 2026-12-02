@@ -621,3 +621,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 共通TB1のPANEL署名に必要な受付一覧を通常CLIの mining review-tb1-panel-intake から読めるようにした。指定sinkがcommitする親状態、EXEC close、期限と全Originalをslot順に提示。署名側も同じ読取で容量・各期限・行数を事前照合する。初回bootstrapの旧固定窓は運用文書で履歴と明記。Rust構文・差分確認のみ。
 - 通常CLIに mining review-g14-claim を追加。指定sinkがcommitする親状態から、同一ClaimのOriginal・選出席・certificate・承認block・Court判定を照会する。署名や資金を必要としない。Rust構文・差分確認のみ。正規receiptによる実行は未確認。
 - I17のfreeze受付で、署名slotより進んだRateClockからも最早公開時の先行期間を確保し、先行期間0でも公開carrier自身のslotへの割当を拒否する。RFC-0014と境界試験を更新。小範囲9,360組で式と可能な公開slotの全列挙が一致。Rust構文・差分確認のみ。実readerと公開証明は未接続。
+- 初回TB1後継計画の署名依頼作成に任意の --preview-rpc-port を接続。出力前に同じ未署名packetをノードの選択tipで審査し、assignment・ruleset・DAA・tipを照合する。署名前の各席の再照合は維持。対象Python試験39件成功。公開計画の審査・署名・収録は未実施。

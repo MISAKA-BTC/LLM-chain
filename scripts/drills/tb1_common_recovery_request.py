@@ -849,6 +849,30 @@ def review_packet(body, manifest, witness):
     return body + manifest + witness
 
 
+def review_selected_assignment(rpc, body, manifest, witness):
+    packet = review_packet(body, manifest, witness)
+    dag = rpc.call('getBlockDagInfo')
+    if dag['network'] != 'testnet-12':
+        raise ValueError('expected testnet-12 for common recovery preview')
+    tip = dag['sink']
+    head = rpc.call('getBlock', {'hash': tip, 'includeTransactions': False})['block']['header']
+    if head['hash'] != tip:
+        raise ValueError('wrong common recovery preview header')
+    response = rpc.call('getPalwFenceSchedule', {
+        'view': 'tb1-common-recovery-preview', 'key': f'{tip}/{packet.hex()}',
+    })
+    if response.get('available') is not True or response.get('found') is not True:
+        raise ValueError('native common recovery preview unavailable')
+    review = json.loads(response['viewJson'])
+    assignment = hash_bytes(KEY_BOUND_RECOVERY_CONTEXT, body).hex()
+    if (review['point'] != tip or int(response['nowDaa']) != int(head['daaScore'])
+            or review['assignment'] != assignment or review['commonRecoveryRuleset'] != body[64:96].hex()
+            or rpc.call('getBlockDagInfo')['sink'] != tip):
+        raise ValueError('native recovery preview differs from the proposal or selected tip')
+    return dict(point=tip, daa=int(head['daaScore']), assignment=assignment,
+                commonRecoveryRuleset=review['commonRecoveryRuleset'])
+
+
 def verified_votes(body, manifest, votes, witness, approved, openssl):
     review_packet(body, manifest, witness)
     context = KEY_BOUND_RECOVERY_CONTEXT
@@ -887,6 +911,7 @@ def main():
     p.add_argument('--signature', action='append', default=[], metavar='ORIGINAL_SLOT=FILE')
     p.add_argument('--approved-assignment', help='assignment digest from independent review')
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
+    p.add_argument('--preview-rpc-port', type=int, help='ask the testnet-12 node to preview this exact unsigned TB1RCV03 request before exporting it')
     p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with 192 selected testnet-12 intervals')
     p.add_argument('--successor-public-keys', type=Path, nargs=4, help='four public custody JSON files in signed seat order')
     p.add_argument('--protected-block-mass', type=int, nargs=2, metavar=('COMPUTE', 'TRANSIENT'),
@@ -975,6 +1000,14 @@ def main():
                 raise ValueError('successor rolling schedule cannot include a paid Original before PANEL close (minimum blue gap 8)')
         elif key_bound and reviewing:
             raise ValueError('preparing a recovery artifact requires --role-continuation terms and rolling schedule')
+        native_preview = None
+        if args.preview_rpc_port is not None:
+            if not key_bound:
+                raise ValueError('native preview requires a TB1HCR01 stage policy and the four successor public keys')
+            from contextlib import closing
+            from misaka_wrpc_json import WsRpc
+            with closing(WsRpc(port=args.preview_rpc_port, timeout=30)) as rpc:
+                native_preview = review_selected_assignment(rpc, body, manifest, witness)
         vote_review = None
         if args.carrier_out or args.check_signatures:
             if not args.approved_assignment:
@@ -1006,7 +1039,7 @@ def main():
             with args.body_out.open('xb') as dst:
                 dst.write(body)
         print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
-                              signatureReview=vote_review, context=context if reviewed_policy else None, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(),
+                              nativePreview=native_preview, signatureReview=vote_review, context=context if reviewed_policy else None, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(),
                               assignment=assignment if reviewed_policy else None, bodyBytes=len(body) if reviewed_policy else None,
                               roleContinuation=continuation, successorKeyBindings=seat_bindings, publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,
                               roster=body[312:376].hex(), schedule=body[824:888].hex(),

@@ -40,6 +40,27 @@ def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(6
 
 
 class CommonRecoveryTest(unittest.TestCase):
+    def test_native_preview_binds_exact_packet_assignment_ruleset_and_tip(self):
+        from unittest.mock import Mock
+        body, manifest = bytes(range(256)) * 6 + bytes(172), bytes(10520)
+        assignment = r.hash_bytes(r.KEY_BOUND_RECOVERY_CONTEXT, body).hex()
+        expected = dict(point='tip', assignment=assignment, commonRecoveryRuleset=body[64:96].hex())
+        dag = dict(network='testnet-12', sink='tip')
+        for changed, end_tip in (({}, 'tip'), ({'assignment': 'other'}, 'tip'),
+                                 ({'commonRecoveryRuleset': 'other'}, 'tip'), ({}, 'other')):
+            rpc = Mock()
+            rpc.call.side_effect = [dag, {'block': {'header': {'hash': 'tip', 'daaScore': '123'}}},
+                                    dict(available=True, found=True, nowDaa=123, viewJson=json.dumps(expected | changed)),
+                                    dict(dag, sink=end_tip)]
+            if changed or end_tip != 'tip':
+                with self.assertRaisesRegex(ValueError, 'differs'):
+                    r.review_selected_assignment(rpc, body, manifest, b'')
+            else:
+                self.assertEqual(r.review_selected_assignment(rpc, body, manifest, b''), dict(expected, daa=123))
+            self.assertEqual(rpc.call.call_args_list[2].args, ('getPalwFenceSchedule', {
+                'view': 'tb1-common-recovery-preview', 'key': 'tip/' + (body + manifest).hex(),
+            }))
+
     def test_role_continuation_opens_both_signed_commitments(self):
         plan = proposal()
         terms, schedule = continuation(plan)
