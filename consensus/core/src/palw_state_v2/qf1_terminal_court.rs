@@ -523,7 +523,7 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, MAD2_AUTHORITY_KEY)
     }
 
-    pub(crate) fn tb1_hex64_descriptor(&self, close: Hash64, accepted: Hash64) -> Option<Hash64> {
+    pub fn tb1_hex64_descriptor(&self, close: Hash64, accepted: Hash64) -> Option<Hash64> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &hex64_close_key(close, accepted))
     }
 

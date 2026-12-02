@@ -51,7 +51,12 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let [config, profile, path, block, root, rest @ ..] = args else {
         return Err("expected CONFIG PROFILE CARRIAGE BLOCK ROOT".into());
     };
-    let params = fixture_params(&PalwDrillSaltV1::from_bytes([31; 32]).unwrap(), config.as_ref(), profile)?;
+    let params = if command == "--execute-t12-hex64" {
+        if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
+        kaspa_consensus_core::config::params::palw_t12_shipped_params()
+    } else {
+        fixture_params(&PalwDrillSaltV1::from_bytes([31; 32]).unwrap(), config.as_ref(), profile)?
+    };
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing PALW V2 state".into()) };
     let mut bytes = Vec::new();
     fs::File::open(path)?.take((64 << 20) + 1).read_to_end(&mut bytes)?;
@@ -93,6 +98,11 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     }
     if command == "--read-paid-qf1" {
         return paid_qf1::inspect(&params, &state, rest);
+    }
+    if command == "--execute-t12-hex64" {
+        let [selected_root, request] = rest else { return Err("expected selected header commitment and execution request".into()) };
+        if selected_root.parse::<Hash64>()? != committed { return Err("testnet-12 header commitment differs".into()); }
+        return paid_qf1::hex64::execute(&params, &state, request.as_ref());
     }
     if command == "--execute-paid-qf1" {
         return paid_qf1::execute(&params, &state, config.as_ref(), rest);
@@ -463,7 +473,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--execute-t12-hex64" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }

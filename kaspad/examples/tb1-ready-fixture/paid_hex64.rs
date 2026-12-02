@@ -1,0 +1,249 @@
+//! Produce or independently replay a registered HEX64 Original at a pinned public chain point.
+use super::{Funding, accepted_body, fund, hex, randomness, read, seed};
+use kaspa_consensus_core::{
+    Hash64,
+    config::{Config, params::Params},
+    palw_attempt_v2::palw_network_domain_v2_for,
+    palw_model_market_v1::moe2::{
+        award_reference::{Moe2AwardReference, Moe2AwardSource},
+        settlement::Moe2ExecSlot,
+    },
+    palw_prompt_ids_v1::prompt_token_ids_root_v1,
+    palw_qf1::{attempt, decoder_spec::DecoderSpec},
+    palw_state_v2::{PalwBondKeyV2, PalwChainStateV2},
+    palw_tb1::{exec_close_carrier::ExecCloseCarrier, exec_registration::*, panel_reply_carrier::*, qf1_original_carrier::*},
+    palw_tokenizer_rendering_v1::palw_tokenizer_raw_commitment_v1,
+};
+use libcrux_ml_dsa::ml_dsa_87;
+use misaka_palw_remote::tb1_exposure::exec_input::{LOCAL_ORIGINAL_DOMAIN, LocalOriginalBody};
+use misaka_palw_tir_exec::{
+    TirExecutor,
+    node::{TirArtifactV1, decoder_trace::DecoderPositionTrace, decoder_work::DecoderWork},
+    readout::DecoderReadout,
+};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    close_block: PathBuf,
+    slot: u64,
+    artifact: PathBuf,
+    tokenizer: PathBuf,
+    job: PathBuf,
+    /// Canonical base and frame preimages from the adopted descriptor.
+    base: PathBuf,
+    frame: PathBuf,
+    operation: Operation,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
+enum Operation {
+    Original {
+        owner_seed: PathBuf,
+        producer_seed: PathBuf,
+        producer_bond: kaspa_consensus_core::tx::TransactionOutpoint,
+        fees: [Funding; 3],
+    },
+    Replay {
+        original_block: PathBuf,
+        panel_seed: PathBuf,
+        fee: Funding,
+    },
+}
+
+fn infer(
+    artifact: &TirArtifactV1,
+    descriptor: Hash64,
+    attempt: [u8; 32],
+    tokens: &[u32],
+    limit: u32,
+    eos: Option<u32>,
+) -> Result<(LocalOriginalBody, Vec<u32>), Box<dyn std::error::Error>> {
+    let (&first, rest) = tokens.split_first().ok_or("empty HEX64 input")?;
+    let source = DecoderReadout::resolve(artifact.plan())?;
+    let mut work = DecoderWork::new(attempt, descriptor.as_bytes(), tokens, source.width)?;
+    artifact.check_weights_unmodified()?;
+    let mut exec = TirExecutor::new(artifact.plan(), artifact.params())?;
+    let mut remaining = rest.iter().copied();
+    let mut token = first;
+    let mut generated = Vec::new();
+    let mut row = Vec::new();
+    loop {
+        let pos = exec.pos();
+        let next = remaining.next();
+        let mut trace = DecoderPositionTrace::new(pos);
+        if next.is_some() {
+            exec.step(token, &mut trace)?;
+        } else {
+            trace.observe_readout(source.slot);
+            source.step_with_trace(&mut exec, token, &mut row, &mut trace)?;
+        }
+        let (tiles, root) = trace.commitment(&descriptor.as_bytes())?;
+        work.position(pos, tiles, root, trace.readout_first_tile().map(|index| (index, row.as_slice())))?;
+        if let Some(input) = next {
+            token = input;
+            continue;
+        }
+        let (_, logits) = exec.logits();
+        if logits.len() == 0 {
+            return Err("empty HEX64 logits".into());
+        }
+        let mut best = 0;
+        for index in 1..logits.len() {
+            if logits.get(index) > logits.get(best) {
+                best = index;
+            }
+        }
+        token = u32::try_from(best)?;
+        generated.push(token);
+        if Some(token) == eos || generated.len() == limit as usize {
+            break;
+        }
+    }
+    let result = work.finish(&generated, eos, limit)?;
+    artifact.check_weights_unmodified()?;
+    Ok((LocalOriginalBody { counts: result.counts, roots: result.roots, ticket: result.ticket }, generated))
+}
+
+pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let request: Request = serde_json::from_slice(&read(path, 64 << 10)?)?;
+    let point = state.last_point().ok_or("missing selected testnet-12 point")?;
+    if !params.palw_t12_initial_recovery_active_at(point.daa_score) {
+        return Err("testnet-12 recovery is inactive".into());
+    }
+    let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
+    let close = accepted_body(&request.close_block, 64 << 20)?;
+    let (receipt, cert) = state.tb1_certified_exec(point.block, close.hash()).ok_or("missing selected EXEC certificate")?;
+    let (context, registration, _) =
+        ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot).map_err(|_| "invalid certified EXEC slot")?;
+    let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, accepted, source } = registration.profile else {
+        return Err("slot has no registered HEX64 job".into());
+    };
+    if state.tb1_hex64_descriptor(close.hash(), accepted) != Some(descriptor) {
+        return Err("registration differs from the certified descriptor".into());
+    }
+    let attempt = attempt(context, &cert.beacon_seed())?;
+    let slot = Moe2ExecSlot {
+        registration: registration.key,
+        slot: request.slot,
+        close: close.hash(),
+        close_daa: close.header.daa_score,
+        quote: registration.quote.ok_or("missing paid quote")?,
+    };
+    let job = read(&request.job, 32 << 10)?;
+    let tokenizer = read(&request.tokenizer, 32 << 20)?;
+    if blake2b_simd::blake2b(&job).as_bytes() != source.as_byte_slice()
+        || palw_tokenizer_raw_commitment_v1(&tokenizer) != registration.tokenizer
+    {
+        return Err("job source or tokenizer differs from the signed slot".into());
+    }
+    let ids =
+        misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer)?.encode_without_specials(std::str::from_utf8(&job)?)?;
+    if ids.len() != registration.job_tokens as usize || prompt_token_ids_root_v1(&ids)? != registration.job {
+        return Err("job tokens differ from the signed slot".into());
+    }
+    let artifact = TirArtifactV1::open(&request.artifact)?;
+    let (inventory, leaves) = artifact.inventory_root()?;
+    let frame = read(&request.frame, kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES)?;
+    let decoder = DecoderSpec::open_registered(
+        &descriptor.as_bytes(),
+        &read(&request.base, 1 << 16)?,
+        &frame,
+        registration.class_id,
+        inventory,
+        &artifact.class()?,
+    )?;
+    if registration.model_root != inventory
+        || leaves != decoder.spec.inventory_leaves
+        || decoder.spec.tokenizer_id != registration.tokenizer.as_bytes()
+        || !decoder.accepts_exec(registration.vocab, registration.max_positions, registration.job_tokens, registration.decode_tokens)
+    {
+        return Err("local decoder differs from the certified EXEC terms".into());
+    }
+    let input = decoder.input_tokens(&frame, &attempt, &ids)?;
+    let run = || infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos);
+    let config = Config::new(params.clone());
+    let packet = match request.operation {
+        Operation::Original { owner_seed, producer_seed, producer_bond, fees: [a, b, c] } => {
+            Moe2AwardReference::for_slot(Hash64::default(), attempt, &slot).check_parent_reservation(state, point.daa_score)?;
+            if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&point.daa_score)
+                || !state.common_model_mining_authorized(registration.class_id, point.daa_score)
+            {
+                return Err("Original intake closed".into());
+            }
+            if a.point == b.point || a.point == c.point || b.point == c.point {
+                return Err("Original fee inputs must be distinct".into());
+            }
+            let owner = ml_dsa_87::generate_key_pair(seed(&owner_seed)?);
+            let producer = ml_dsa_87::generate_key_pair(seed(&producer_seed)?);
+            let key = PalwBondKeyV2(producer_bond);
+            let bond = state.bond(&key).ok_or("missing producer bond")?;
+            if owner.verification_key.as_slice() != registration.owner
+                || producer.verification_key.as_slice() != bond.pubkey.as_slice()
+                || bonded_beneficiary(&key, bond.payout_payload) != registration.beneficiary
+            {
+                return Err("Original signing authority differs".into());
+            }
+            let (body, answer) = run()?;
+            let encoded = borsh::to_vec(&body)?;
+            let claim = signing_id(&chain, &registration.key, request.slot, &attempt, encoded.as_slice().try_into()?);
+            let sig = ml_dsa_87::sign(&owner.signing_key, claim.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, randomness()?)
+                .map_err(|_| "owner signature")?;
+            let consent = ml_dsa_87::sign(
+                &producer.signing_key,
+                &producer_consent_message(&chain, &registration.key, request.slot),
+                PRODUCER_CONSENT_DOMAIN,
+                randomness()?,
+            )
+            .map_err(|_| "producer signature")?;
+            let reference = Moe2AwardReference::for_slot(claim, attempt, &slot)
+                .encode_with_registration(context)
+                .map_err(|_| "invalid Original reference")?;
+            serde_json::json!({"claim":claim,"marker":claim,"body":body,"answer":answer,"transactions":[fund(&config,a,body.publication_payload(&sig))?,
+                fund(&config,b,reference)?,fund(&config,c,producer_consent_payload(&key,&consent))?]})
+        }
+        Operation::Replay { original_block, panel_seed, fee } => {
+            let original = accepted_body(&original_block, 64 << 20)?;
+            let reference =
+                Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
+            reference.check_execution_slot(reference.claim, attempt, &slot)?;
+            let draw = state.qf1_panel_draw(reference.claim).ok_or("missing G14 duty")?;
+            let panel = ml_dsa_87::generate_key_pair(seed(&panel_seed)?);
+            let actor = actor_id(&panel.verification_key);
+            let producer_key = state.qf1_original_producer(reference.claim, original.hash()).ok_or("missing Original producer")?;
+            let producer = state.bond(&producer_key).ok_or("missing Original producer bond")?;
+            if panel.verification_key.as_slice() == producer.pubkey.as_slice()
+                || state.qf1_original_receipt(reference.claim) != Some((original.hash(), draw.deadline))
+                || draw.chain != chain
+                || draw.original_block != original.hash()
+                || draw.selected.as_slice() != [actor]
+                || panel.verification_key.as_slice() == registration.owner
+                || point.daa_score >= draw.deadline
+            {
+                return Err("G14 assignment, actor or window differs".into());
+            }
+            let wire = Qf1OriginalCarrier::from_block(&original).map_err(|_| "missing Original body")?;
+            let (body, answer) = run()?;
+            if borsh::to_vec(&body)?.as_slice() != wire.body
+                || signing_id(&chain, &registration.key, request.slot, &attempt, wire.body) != reference.claim
+            {
+                return Err("full replay differs from the admitted Original".into());
+            }
+            let sig = ml_dsa_87::sign(&panel.signing_key, &replay_message(&draw.duty, actor), REPLAY_SIGNATURE_DOMAIN, randomness()?)
+                .map_err(|_| "G14 signature")?;
+            let replies = [(&panel.verification_key, &sig)];
+            serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,
+                "marker":Hash64::from_bytes(panel_reply_commitment(&draw.duty,&draw.selected,&replies)?),
+                "transactions":[fund(&config,fee,encode_panel_replies(&replies))?]})
+        }
+    };
+    println!(
+        "{}",
+        serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
+        "attempt":hex(&attempt),"descriptor":descriptor,"result":packet})
+    );
+    Ok(())
+}

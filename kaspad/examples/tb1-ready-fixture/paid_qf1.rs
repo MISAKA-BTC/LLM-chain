@@ -1,4 +1,7 @@
 //! Build a fresh local paid EXEC from real bytes and an accepted common registration.
+#[path = "paid_hex64.rs"]
+pub(super) mod hex64;
+
 use kaspa_consensus_core::{
     Hash64,
     config::{Config, params::Params},
