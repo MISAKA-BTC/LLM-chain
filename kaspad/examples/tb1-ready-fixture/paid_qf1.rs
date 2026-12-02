@@ -242,15 +242,24 @@ pub(super) fn build(
         if inputs.iter().any(|&point| state.bond(&kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_some()) {
             return Err("paid close fees require UTXOs outside registered bonds".into());
         }
-        let recovery = state.tb1_initial_recovery()?.ok_or("missing successor plan")?;
-        let policy = recovery.plan.rounds[0].freeze_policy.as_bytes();
-        if !state.tb1_qualified_at_preparation(&recovery, preparation, &prepared, rounds)? {
-            return Err("joint successor Ready cuts missing at the selected preparation".into());
-        }
-        let prepared_recovery = prepared.tb1_initial_recovery()?.ok_or("missing recovery at preparation")?;
-        if prepared_recovery.block != recovery.block || !prepared_recovery.matches_paid_rounds(rounds, &policy)
-            || !recovery.matches_paid_rounds(rounds, &policy)
-            || state.moe3_market(class).is_none()
+        let policy = if let Some(epoch) = state.tb1_common_prepared_epoch(preparation)? {
+            let pinned = state.tb1_prepared_mining_pair(preparation, point.block)?.ok_or("missing common PREPARED")?;
+            if !params.palw_tb1_common_roles_active_at(prep_daa) || pinned.commitment() != rounds.commitment() {
+                return Err("common PREPARED differs from its authorized epoch".into());
+            }
+            epoch.plan.rounds[0].freeze_policy.as_bytes()
+        } else {
+            let recovery = state.tb1_initial_recovery()?.ok_or("missing successor plan")?;
+            let policy = recovery.plan.rounds[0].freeze_policy.as_bytes();
+            let before = prepared.tb1_initial_recovery()?.ok_or("missing recovery at preparation")?;
+            if !state.tb1_qualified_at_preparation(&recovery, preparation, &prepared, rounds)?
+                || before.block != recovery.block || !before.matches_paid_rounds(rounds, &policy)
+                || !recovery.matches_paid_rounds(rounds, &policy) {
+                return Err("selected preparation differs from its successor schedule or Ready cuts".into());
+            }
+            policy
+        };
+        if state.moe3_market(class).is_none()
             || !(quote.valid_from..=quote.deadline).contains(&point.daa_score)
             || kaspa_consensus_core::palw_tokenizer_rendering_v1::palw_tokenizer_raw_commitment_v1(&tokenizer_bytes) != tokenizer {
             return Err("successor schedule, model market, quote window or tokenizer mismatch".into());

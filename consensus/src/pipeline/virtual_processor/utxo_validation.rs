@@ -2670,6 +2670,13 @@ impl VirtualStateProcessor {
         let missing = |_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
         let txs = self.block_transactions_store.get(header.hash).map_err(missing)?;
         let candidate = Block::from_arcs(header.clone(), txs);
+        // A common joint Ready is also PREPARED. Its coinbase commits to both
+        // authenticated cuts, so dispatch the tagged carrier before marker-only paths.
+        if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(header.daa_score)
+            && candidate.transactions.iter().any(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                && tx.payload.starts_with(kaspa_consensus_core::palw_tb1::vss_public::successor_ready::COMMON_JOINT_TAG)) {
+            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point).map(|entry| entry.amount));
+        }
         if let Some(preparation) = self.resolve_private_tb1_preparation(&candidate, selected_parent)? {
             return Ok(Some(preparation));
         }

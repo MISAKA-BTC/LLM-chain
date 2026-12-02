@@ -272,7 +272,15 @@ pub fn verify_exec_close_with_rules(
     let mut checked_intents = BTreeSet::new();
     let mut hex64_decisions = BTreeMap::new();
     let mut checked_paid_models = BTreeMap::new();
-    let recovered_schedule = if config.palw_t12_initial_recovery_active_at(preparation.daa_score) {
+    let recovered_schedule = if let Some(epoch) = parent.tb1_common_prepared_epoch(carrier.preparation)? {
+        let pinned = parent.tb1_prepared_mining_pair(carrier.preparation, selected_parent)?
+            .ok_or_else(|| invalid("missing common PREPARED roots"))?;
+        if !config.palw_tb1_common_roles_active_at(preparation.daa_score) || pinned.commitment() != rounds.commitment()
+            || epoch.plan.rounds[0].freeze_policy.as_bytes() != closure.policy_root {
+            return Err(invalid("common EXEC close differs from its reserved PREPARED pair or freeze policy"));
+        }
+        true
+    } else if config.palw_t12_initial_recovery_active_at(preparation.daa_score) {
         let before = preparation_state.tb1_initial_recovery()?;
         let after = parent.tb1_initial_recovery()?;
         let names_successor = before.iter().chain(after.iter()).any(|receipt| {

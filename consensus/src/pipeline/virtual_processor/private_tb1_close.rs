@@ -80,6 +80,32 @@ impl VirtualStateProcessor {
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         };
+        use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::{CommonVssEpoch, COMMON_JOINT_TAG, common_joint_ready_for_header};
+        if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa) {
+            let mut controls = template.block.transactions.iter()
+                .filter(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE);
+            if let Some(id) = controls.next().and_then(|tx| tx.payload.strip_prefix(COMMON_JOINT_TAG)) {
+                if controls.next().is_some() { return Ok(()); }
+                let parent = template.selected_parent_hash;
+                let state = self.tb1_template_parent_state(parent)?;
+                let compute = || -> std::io::Result<Option<[u8; 64]>> {
+                    let Some(epoch) = CommonVssEpoch::from_state(&state)? else { return Ok(None) };
+                    if id != epoch.assignment.as_byte_slice() || state.tb1_common_joint_ready(epoch.assignment)?.is_some() {
+                        return Ok(None);
+                    }
+                    let Some(ready) = common_joint_ready_for_header(&CloseHistory(self), &epoch, parent, &template.block.header)?
+                        else { return Ok(None) };
+                    Ok(Some(QualifiedExecPanel::from_common_ready(&state, &epoch, &ready)?.commitment()))
+                };
+                match compute() {
+                    Ok(Some(marker)) => template.miner_data.extra_data.extend_from_slice(&marker),
+                    Ok(None) => (),
+                    Err(error) if matches!(error.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::TimedOut) => (),
+                    Err(_) => return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable)),
+                }
+                return Ok(());
+            }
+        }
         let tag = match profile_transition_tag(
             &template.block.transactions,
             self.palw_mad2_plan_at(daa).is_some(),
@@ -568,7 +594,13 @@ impl VirtualStateProcessor {
                     return Ok(None);
                 }
                 let evidence = private_tb1_evidence_result(common_joint_ready_at_parent(&CloseHistory(self), &epoch, parent, candidate))?;
-                return Ok(evidence.flatten().map(|ready| Qf1TerminalUpdate::CommonJointReady(Box::new(ready))));
+                let Some(ready) = evidence.flatten() else { return Ok(None) };
+                let Some(pair) = private_tb1_evidence_result(QualifiedExecPanel::from_common_ready(state, &epoch, &ready))?
+                    else { return Ok(None) };
+                let marker = candidate.transactions.first().filter(|tx| tx.is_coinbase())
+                    .and_then(|tx| coinbase_payload_extra_data(&tx.payload)).and_then(palw_coinbase_marker);
+                if marker != Some(pair.commitment()) { return Ok(None); }
+                return Ok(Some(Qf1TerminalUpdate::CommonJointReady(Box::new(ready), Hash64::from_bytes(pair.commitment()))));
             }
             let mut packets = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
             if let Some(tx) = packets.find(|tx| tx.payload.starts_with(TAG)) {
@@ -892,10 +924,7 @@ impl VirtualStateProcessor {
         let Ok(preparation) = ExecCloseCarrier::preparation_from_block(candidate, rules.max_block_mass as usize) else {
             return Ok(None);
         };
-        let Some((exec, panel)) = state.tb1_exec_panel_preparation(preparation, selected_parent) else {
-            return Ok(None);
-        };
-        let Ok(rounds) = QualifiedExecPanel::new(exec.round(), &exec.qualification(), panel.round(), &panel.qualification()) else {
+        let Some(rounds) = state.tb1_prepared_mining_pair(preparation, selected_parent).map_err(|_| missing())? else {
             return Ok(None);
         };
         let history = CloseHistory(self);

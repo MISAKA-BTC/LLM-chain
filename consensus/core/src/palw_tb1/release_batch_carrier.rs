@@ -198,7 +198,17 @@ pub fn assemble_successor_batch(
     use std::io;
     let bad = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
     let point = state.last_point().ok_or_else(|| bad("missing selected state"))?;
-    let source = super::common_role::RoleSource::selected(state)?.ok_or_else(|| bad("missing selected successor keys"))?;
+    let source = if matches!(purpose, RecoveryPurpose::Role) {
+        super::common_role::RoleSource::selected(state)?
+    } else {
+        let exec_close = if matches!(purpose, RecoveryPurpose::Exec) { close } else {
+            state.tb1_panel_close(close).ok_or_else(|| bad("missing PANEL close"))?.exec_close()
+        };
+        let prep = state.tb1_exec_close_receipt(exec_close).and_then(|r| r.preparation_for(exec_close))
+            .ok_or_else(|| bad("missing mining PREPARED reference"))?;
+        let rounds = state.tb1_prepared_mining_pair(prep, point.block)?.ok_or_else(|| bad("missing mining PREPARED pair"))?;
+        super::common_role::RoleSource::for_schedule(state, crate::Hash64::from_bytes(rounds.exec().schedule_id))?
+    }.ok_or_else(|| bad("missing original successor keys"))?;
     if !(3..=4).contains(&packets.len()) {
         return Err(bad("expected three or four distinct holder packets"));
     }
@@ -234,22 +244,35 @@ pub fn assemble_successor_batch(
         };
         let receipt = state.tb1_exec_close_receipt(exec_close).ok_or_else(|| bad("missing selected EXEC close"))?;
         let prep = receipt.preparation_for(exec_close).ok_or_else(|| bad("wrong EXEC close"))?;
-        let (exec, panel_round) = state.tb1_exec_panel_preparation(prep, point.block).ok_or_else(|| bad("missing retained preparation"))?;
-        let (prepared, freeze, expected_purpose) = match panel {
-            Some(p) => (panel_round, p.closure().commitment(p.parent), Tb1MiningPurpose::Panel),
-            None => (exec, receipt.freeze_id, Tb1MiningPurpose::Exec),
+        let pair = state.tb1_prepared_mining_pair(prep, point.block)?.ok_or_else(|| bad("missing retained PREPARED pair"))?;
+        let (round, root, freeze, expected_purpose) = match panel {
+            Some(p) => (pair.panel(), pair.panel_qual(), p.closure().commitment(p.parent), Tb1MiningPurpose::Panel),
+            None => (pair.exec(), pair.exec_qual(), receipt.freeze_id, Tb1MiningPurpose::Exec),
         };
-        let round = prepared.round();
         let qualified: Vec<_> = joint.rounds[index].qualified_ends().map(|(dealer, _)| dealer).collect();
+        match &source {
+            super::common_role::RoleSource::Common(epoch) => {
+                if joint.block != prep || state.tb1_common_preparation_assignment(prep) != Some(epoch.assignment) {
+                    return Err(bad("common PREPARED differs from its retained Ready cut"));
+                }
+            }
+            super::common_role::RoleSource::Legacy(_) => {
+                let (exec, panel) = state.tb1_exec_panel_preparation(prep, point.block)
+                    .ok_or_else(|| bad("missing historical prepared roster"))?;
+                let prepared = if matches!(purpose, RecoveryPurpose::Exec) { exec } else { panel };
+                if qualified.as_slice() != prepared.qualification().dealers() {
+                    return Err(bad("historical release differs from the prepared dealer set"));
+                }
+            }
+        }
         if round.purpose != expected_purpose || round.schedule_id != source.plan_id().as_bytes()
             || round.roster_root != source.plan().roster.as_bytes() || round.role_epoch != source.epoch_number()
             || round.logical_round != purpose.ordinal() || round.close_blue_score != schedule.vss_and_freeze_blue[5]
             || round.release_from_daa != schedule.release_from_daa || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
-            || qualified.as_slice() != prepared.qualification().dealers()
         {
             return Err(bad("release differs from the successor schedule, window or qualification"));
         }
-        (prepared.qualification().root(), freeze, qualified)
+        (root, freeze, qualified)
     };
     let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root, freeze_id };
     let mut holders = std::collections::BTreeMap::new();

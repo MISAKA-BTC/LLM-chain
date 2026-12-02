@@ -479,10 +479,14 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         if selected_root.parse::<Hash64>()? != committed { return Err("testnet-12 header commitment differs".into()); }
         (preparation.parse()?, std::slice::from_ref(request))
     } else { (point.block, rest) };
+    if command == "--build-t12-hex64-close" {
+        let rounds = state.tb1_prepared_mining_pair(preparation, point.block)?.ok_or("no selected TB1 PREPARED")?;
+        return paid_qf1::build(&params, &state, preparation, &rounds, build_args);
+    }
     let (exec, panel) = state.tb1_exec_panel_preparation(preparation, point.block).ok_or("no retained TB1 preparation")?;
     let (eq, pq) = (exec.qualification(), panel.qualification());
     let rounds = QualifiedExecPanel::new(exec.round(), &eq, panel.round(), &pq)?;
-    if matches!(command, "--build-paid-qf1-close" | "--build-t12-hex64-close") {
+    if command == "--build-paid-qf1-close" {
         return paid_qf1::build(&params, &state, preparation, &rounds, build_args);
     }
     if command == "--build-close" {

@@ -185,17 +185,17 @@ fn pinned_panel_close(
 ) -> io::Result<Option<(PanelCloseReceipt, RetainedPanelDraw)>> {
     let Some((close, policy, payload)) = pinned_panel_carrier(candidate, policy_id)? else { return Ok(None) };
     let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing QF1 PANEL EXEC close"))?;
-    let (exec, panel) =
-        state.tb1_exec_panel_preparation(receipt.preparation, parent).ok_or_else(|| invalid("missing QF1 PANEL preparation"))?;
-    if panel.round().chain_id != chain
-        || panel.round().close_blue_score != candidate.header.blue_score
-        || candidate.header.daa_score >= panel.round().release_from_daa
+    let pair =
+        state.tb1_prepared_mining_pair(receipt.preparation, parent)?.ok_or_else(|| invalid("missing QF1 PANEL preparation"))?;
+    if pair.panel().chain_id != chain
+        || pair.panel().close_blue_score != candidate.header.blue_score
+        || candidate.header.daa_score >= pair.panel().release_from_daa
         || state.tb1_exec_certificate(close).is_none()
     {
         return Err(invalid("QF1 PANEL close outside the prepared round"));
     }
     if let Some(recovery) = state.tb1_initial_recovery()?
-        && panel.round().schedule_id == recovery.statement.successor.as_bytes()
+        && pair.panel().schedule_id == recovery.statement.successor.as_bytes()
         && (policy.seats != 1 || replay_policy_id(policy.seats) != recovery.plan.rounds[1].freeze_policy)
     {
         return Err(invalid("PANEL close differs from the signed successor G14 freeze policy"));
@@ -203,18 +203,25 @@ fn pinned_panel_close(
     let provider = MLDSA87VerificationKey::new(policy.material_provider);
     let provider_id = actor_id(&provider);
     let is_candidate = |id| policy.candidates.iter().any(|&(actor, _)| actor == id);
-    let exec_q = exec.qualification();
-    let panel_q = panel.qualification();
-    if is_candidate(provider_id)
-        || exec_q
-            .roster()
-            .holder_keys
-            .iter()
-            .chain(panel_q.roster().holder_keys)
-            .map(actor_id)
-            .any(|id| is_candidate(id) || id == provider_id)
-    {
-        return Err(invalid("QF1 PANEL policy reuses a holder or provider identity"));
+    if is_candidate(provider_id) {
+        return Err(invalid("QF1 PANEL provider also appears in candidate set"));
+    }
+    if let Some(epoch) = state.tb1_common_prepared_epoch(receipt.preparation)? {
+        if policy.seats != 1 || replay_policy_id(policy.seats) != epoch.plan.rounds[1].freeze_policy {
+            return Err(invalid("common PANEL policy differs from authorized G14 freeze"));
+        }
+        // The common cohort is drawn from eligible operators across roles.
+        // Its VSS keys do not represent G14 identities. The draw checks the
+        // Original's producer exclusion using the pinned PANEL policy.
+    } else {
+        let (exec, panel) = state.tb1_exec_panel_preparation(receipt.preparation, parent)
+            .ok_or_else(|| invalid("missing historical PANEL roster"))?;
+        let exec_q = exec.qualification();
+        let panel_q = panel.qualification();
+        if exec_q.roster().holder_keys.iter().chain(panel_q.roster().holder_keys).map(actor_id)
+            .any(|id| is_candidate(id) || id == provider_id) {
+            return Err(invalid("QF1 PANEL policy reuses a holder or provider identity"));
+        }
     }
     let mut intake = state.qf1_panel_intake(close, parent).ok_or_else(|| invalid("missing QF1 PANEL intake index"))?;
     let mut materials = Vec::new();
@@ -250,7 +257,7 @@ fn pinned_panel_close(
     } else {
         let roots = state.tb1_pending_exec_roots(close).ok_or_else(|| io::Error::other("missing pending EXEC roots"))?;
         super::freeze::Tb1MiningClosure {
-            round: exec.round(), qual_root: exec.qualification().root(), consumer_set_root: roots.consumer_set, policy_root: roots.policy,
+            round: *pair.exec(), qual_root: pair.exec_qual(), consumer_set_root: roots.consumer_set, policy_root: roots.policy,
         }
     };
     let receipt = indexed_panel_close(

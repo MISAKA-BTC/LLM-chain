@@ -327,24 +327,32 @@ pub fn joint_ready_at_parent(
     parent: Hash64,
     candidate: &crate::block::Block,
 ) -> io::Result<Option<JointReadyReceipt>> {
-    joint_epoch_ready(native, &recovery.plan, recovery.statement.successor, PublicRoster::Successor(recovery), parent, candidate)
+    joint_epoch_ready(native, &recovery.plan, recovery.statement.successor, PublicRoster::Successor(recovery), parent, &candidate.header)
 }
 
 pub fn common_joint_ready_at_parent(
     native: &dyn ConsensusApi, epoch: &CommonVssEpoch, parent: Hash64, candidate: &crate::block::Block,
 ) -> io::Result<Option<JointReadyReceipt>> {
-    joint_epoch_ready(native, &epoch.plan, epoch.assignment, PublicRoster::Common(epoch), parent, candidate)
+    common_joint_ready_for_header(native, epoch, parent, &candidate.header)
+}
+
+/// Template and acceptance reconstruct the same pair of cuts. The prospective
+/// block hash identifies the receipt after inclusion and is outside the marker.
+pub fn common_joint_ready_for_header(
+    native: &dyn ConsensusApi, epoch: &CommonVssEpoch, parent: Hash64, header: &crate::header::Header,
+) -> io::Result<Option<JointReadyReceipt>> {
+    joint_epoch_ready(native, &epoch.plan, epoch.assignment, PublicRoster::Common(epoch), parent, header)
 }
 
 fn joint_epoch_ready(
     native: &dyn ConsensusApi, plan: &RecoveryPlan, plan_id: Hash64, roster: PublicRoster<'_>,
-    parent: Hash64, candidate: &crate::block::Block,
+    parent: Hash64, candidate: &crate::header::Header,
 ) -> io::Result<Option<JointReadyReceipt>> {
     let [exec, panel, _] = &plan.rounds;
     let deadlines = [exec.vss_and_freeze_blue[4], panel.vss_and_freeze_blue[4]];
-    if candidate.header.blue_score <= deadlines[0].max(deadlines[1])
-        || candidate.header.blue_score >= exec.vss_and_freeze_blue[5]
-        || candidate.header.daa_score >= exec.release_from_daa
+    if candidate.blue_score <= deadlines[0].max(deadlines[1])
+        || candidate.blue_score >= exec.vss_and_freeze_blue[5]
+        || candidate.daa_score >= exec.release_from_daa
     {
         return Ok(None);
     }
@@ -385,7 +393,7 @@ fn joint_epoch_ready(
     };
     let Some(exec) = resolve(RecoveryPurpose::Exec, exec_cut)? else { return Ok(None) };
     let Some(panel) = resolve(RecoveryPurpose::Panel, panel_cut)? else { return Ok(None) };
-    Ok(Some(JointReadyReceipt { block: candidate.hash(), parent, plan: plan_id, rounds: [exec, panel] }))
+    Ok(Some(JointReadyReceipt { block: candidate.hash, parent, plan: plan_id, rounds: [exec, panel] }))
 }
 
 #[cfg(test)]

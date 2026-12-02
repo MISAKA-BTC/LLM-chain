@@ -130,15 +130,15 @@ pub(super) fn indexed_panel_close(
 ) -> io::Result<PanelCloseReceipt> {
     let accepted = state.tb1_exec_close_receipt(exec_close).ok_or_else(|| invalid("missing PANEL cut's EXEC close"))?;
     let certificate = state.tb1_exec_certificate(exec_close).ok_or_else(|| invalid("missing PANEL cut's EXEC certificate"))?;
-    let (exec, panel) =
-        state.tb1_exec_panel_preparation(accepted.preparation, parent).ok_or_else(|| invalid("missing PANEL cut's preparation"))?;
+    let pair =
+        state.tb1_prepared_mining_pair(accepted.preparation, parent)?.ok_or_else(|| invalid("missing PANEL cut's preparation"))?;
     if exec_closure.commitment(accepted.selected_parent) != accepted.freeze_id
-        || exec_closure.round.id() != exec.round().id()
-        || exec_closure.qual_root != exec.qualification().root()
+        || exec_closure.round.id() != pair.exec().id()
+        || exec_closure.qual_root != pair.exec_qual()
     {
         return Err(invalid("PANEL cut differs from the accepted EXEC freeze"));
     }
-    let round = panel.round();
+    let round = *pair.panel();
     if !candidate.header.direct_parents().contains(&parent)
         || candidate.header.blue_score != round.close_blue_score
         || candidate.header.daa_score >= round.release_from_daa
@@ -168,7 +168,7 @@ pub(super) fn indexed_panel_close(
     }
     let closure = Tb1MiningClosure {
         round,
-        qual_root: panel.qualification().root(),
+        qual_root: pair.panel_qual(),
         consumer_set_root: commitment.finish(inputs.candidates)?,
         policy_root: inputs.draw_policy.as_bytes(),
     };

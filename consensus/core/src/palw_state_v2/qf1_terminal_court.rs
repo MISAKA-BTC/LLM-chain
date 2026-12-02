@@ -40,6 +40,7 @@ use crate::palw_tb1::common_role::handover;
 use crate::palw_tb1::stage_capacity;
 const COMMON_ROLE_FREEZE: &[u8; 8] = b"TB1CRF01";
 const COMMON_ROLE_ASSIGNMENT: &[u8; 8] = b"TB1CRA01";
+const COMMON_PREPARED: &[u8] = b"TB1/common-prepared/v2/";
 const COMMON_JOINT_READY: &[u8] = b"TB1/common-joint-ready/v2/";
 const TB1_JOINT_READY: &[u8] = b"TB1/testnet12/joint-ready/v1";
 const COMMON_RECOVERY_KEY: &[u8] = b"TB1/testnet12/common-recovery/v2";
@@ -373,6 +374,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(stage_capacity::RECORD).is_some_and(|suffix| suffix.len() == 64) {
         return <[u8; stage_capacity::WIRE_BYTES]>::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(COMMON_PREPARED).is_some_and(|suffix| suffix.len() == 64) {
+        return <[Hash64; 3]>::scan_native_wire_v1(frame);
+    }
     if key == stage_capacity::ACTIVE { return Vec::<Hash64>::scan_native_wire_v1(frame); }
     if key == COMMON_RECOVERY_KEY { return <[u8; 128 + crate::palw_tb1::common_rebootstrap::BODY_LEN]>::scan_native_wire_v1(frame); }
     if key.strip_prefix(COMMON_JOINT_READY).is_some_and(|id| id.len() == 64) { return JointReadyReceipt::scan_native_wire_v1(frame); }
@@ -455,7 +459,7 @@ pub enum Qf1TerminalUpdate {
     HolderLeaseOpen(Box<HolderLease>),
     HolderLeaseExpire(Hash64),
     Recovery(Box<RecoveryReceipt>),
-    CommonJointReady(Box<JointReadyReceipt>),
+    CommonJointReady(Box<JointReadyReceipt>, Hash64),
     JointReady(Box<JointReadyReceipt>),
     CommonRoleFreeze(Box<CommonRoleFreeze>),
     CommonHandover(Box<handover::Handover>, Box<stage_capacity::Allocation>),
@@ -880,6 +884,43 @@ impl PalwChainStateV2 {
         Ok(None)
     }
 
+    fn common_prepared_row(&self, block: Hash64) -> std::io::Result<Option<[Hash64; 3]>> {
+        let key = [COMMON_PREPARED, block.as_byte_slice()].concat();
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key)))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+    }
+
+    pub fn tb1_common_preparation_assignment(&self, block: Hash64) -> Option<Hash64> {
+        self.common_prepared_row(block).ok().flatten().map(|row| row[0])
+    }
+
+    pub fn tb1_common_prepared_epoch(&self, block: Hash64) -> std::io::Result<Option<crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch>> {
+        use crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch;
+        let Some([assignment, role, _]) = self.common_prepared_row(block)? else { return Ok(None) };
+        let epoch = CommonVssEpoch::for_role_round(self, role)?.filter(|e| e.assignment == assignment)
+            .ok_or_else(|| std::io::Error::other("lost common PREPARED assignment"))?;
+        Ok(Some(epoch))
+    }
+
+    /// Common holder keys and Ready cuts keep their native signature suite.
+    /// Historical bootstrap rows are decoded only by their original decoder.
+    pub fn tb1_prepared_mining_pair(&self, block: Hash64, parent: Hash64)
+        -> std::io::Result<Option<crate::palw_tb1::qualification::QualifiedExecPanel>> {
+        use crate::palw_tb1::qualification::QualifiedExecPanel;
+        if self.last_point().is_none_or(|point| point.block != parent) { return Ok(None); }
+        if let Some(epoch) = self.tb1_common_prepared_epoch(block)? {
+            let ready = self.tb1_common_joint_ready(epoch.assignment)?
+                .filter(|ready| ready.block == block).ok_or_else(|| std::io::Error::other("missing common PREPARED cuts"))?;
+            let rounds = QualifiedExecPanel::from_common_ready(self, &epoch, &ready)?;
+            if self.common_prepared_row(block)?.is_none_or(|row| row[2].as_bytes() != rounds.commitment()) {
+                return Err(std::io::Error::other("common PREPARED roots differ from native marker"));
+            }
+            return Ok(Some(rounds));
+        }
+        let Some((exec, panel)) = self.tb1_exec_panel_preparation(block, parent) else { return Ok(None) };
+        QualifiedExecPanel::new(exec.round(), &exec.qualification(), panel.round(), &panel.qualification()).map(Some)
+    }
+
     pub fn tb1_exec_panel_preparation(&self, block: Hash64, selected_parent: Hash64) -> Option<(PreparedTb1Round, PreparedTb1Round)> {
         if self.last_point()?.block != selected_parent {
             return None;
@@ -1263,7 +1304,7 @@ impl Qf1TerminalUpdate {
         match self {
             Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
             | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_)
-            | Self::CommonJointReady(_) | Self::CommonRoleFreeze(_) | Self::CommonHandover(..)
+            | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::CommonHandover(..)
             | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(_) => common,
             Self::ExecClose(receipt, roots, decisions) => winners && roots.is_some() && !decisions.is_empty()
                 && state.tb1_common_preparation_assignment(receipt.preparation).is_some()
@@ -1517,12 +1558,21 @@ pub(super) fn fold_terminal_court(
                 freeze.terms.service_until_exclusive, freeze.terms.evidence_until_exclusive, freeze.terms.exposure_sompi)?;
             return builder.write_kernel_row_encoded_v1(TABLE, &public_key(COMMON_ROLE_ASSIGNMENT, assignment.round), Some(assignment.as_ref()));
         }
-        Qf1TerminalUpdate::CommonJointReady(ready) => {
+        Qf1TerminalUpdate::CommonJointReady(ready, marker) => {
             let epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(&builder.state)
                 .map_err(|_| mismatch("invalid common epoch"))?.ok_or(mismatch("missing common epoch keys"))?;
             if ready.block != point.block || selected_parent != Some(ready.parent) || !ready.matches_common(&epoch)
                 || builder.state.tb1_common_joint_ready(epoch.assignment).map_err(|_| mismatch("invalid common Ready"))?.is_some()
             { return Err(mismatch("invalid or duplicate common joint Ready")); }
+            let pair = crate::palw_tb1::qualification::QualifiedExecPanel::from_common_ready(&builder.state, &epoch, &ready)
+                .map_err(|_| mismatch("invalid common mining qualification"))?;
+            if pair.commitment() != marker.as_bytes()
+                || point.blue_score >= pair.exec().close_blue_score || point.daa_score >= pair.exec().release_from_daa {
+                return Err(mismatch("common PREPARED differs from coinbase commitment or freeze window"));
+            }
+            let k = [COMMON_PREPARED, point.block.as_byte_slice()].concat();
+            let row = [epoch.assignment, epoch.round_ref(crate::palw_tb1::rebootstrap::RecoveryPurpose::Role), marker];
+            builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&row))?;
             let k = [COMMON_JOINT_READY, epoch.assignment.as_byte_slice()].concat();
             return builder.write_kernel_row_encoded_v1(TABLE, &k, Some(ready.as_ref()));
         }
