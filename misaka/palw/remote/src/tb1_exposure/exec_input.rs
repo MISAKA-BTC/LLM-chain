@@ -166,6 +166,7 @@ impl ExecInputTerms<'_> {
         let input_len = if let Some(Qf1Use::RegisteredHex64 { decoder, frame, .. }) = self.qf1 {
             if self.class_id != decoder.class_id || self.model_root.as_bytes() != decoder.spec.inventory_root
                 || self.tokenizer.as_bytes() != decoder.spec.tokenizer_id || self.moe2_quote.is_none()
+                || self.max_leaves < decoder.minimum_trace_leaves(n)
                 || !decoder.matches_frame(frame) || !decoder.accepts_exec(self.vocab, self.max_positions, n, self.decode_tokens)
             {
                 return Err(invalid("paid HEX64 registration differs from the registered decoder or funded terms"));

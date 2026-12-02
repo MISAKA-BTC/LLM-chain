@@ -344,7 +344,11 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         return Err("local decoder differs from the certified EXEC terms".into());
     }
     let input = decoder.input_tokens(&frame, &attempt, &ids)?;
-    let run = || infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos);
+    let run = || -> Result<_, Box<dyn std::error::Error>> {
+        let (body, answer) = infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos)?;
+        decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts)?;
+        Ok((body, answer))
+    };
     let packet = match request.operation {
         Operation::Challenge { .. } | Operation::Final { .. } => unreachable!("Final returned before inference"),
         Operation::Original { owner_seed, producer_seed, producer_bond, fees: [a, b, c] } => {

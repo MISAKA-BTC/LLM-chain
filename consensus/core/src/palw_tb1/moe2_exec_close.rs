@@ -364,7 +364,8 @@ pub fn verify_exec_close_with_rules(
                             if model.tokenizer != state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing HEX64 class"))?.tokenizer_id
                                 || crate::palw_tb1::mad2_admission::registration::open_registered_hex64(
                                     &decision.proposal, state, program, config, daa,
-                                ).is_none_or(|spec| !spec.accepts_exec(row.vocab, row.max_positions, row.job_tokens, row.decode_tokens))
+                                ).is_none_or(|spec| row.max_leaves < spec.minimum_trace_leaves(row.job_tokens)
+                                    || !spec.accepts_exec(row.vocab, row.max_positions, row.job_tokens, row.decode_tokens))
                             { return Err(invalid("paid HEX64 disclosure differs from active registered decision")); }
                             hex64_decisions.insert(accepted, descriptor);
                             continue;

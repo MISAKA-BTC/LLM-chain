@@ -53,6 +53,26 @@ impl RegisteredDecoder {
             && self.frame_tokens.checked_add(job).and_then(|n| n.checked_add(limit.checked_sub(1)?)).is_some_and(|n| n <= positions)
     }
 
+    /// Trace contains one leaf per input and generated token (including its End
+    /// record). With EOS disabled, every valid execution consumes the full limit.
+    pub fn minimum_trace_leaves(&self, job_tokens: u32) -> u64 {
+        let answers = if self.spec.eos.is_some() { 1 } else { self.spec.max_new_tokens };
+        u64::from(self.frame_tokens) + u64::from(job_tokens) + u64::from(answers)
+    }
+
+    pub fn check_work_counts(&self, job_tokens: u32, max_leaves: u64, counts: [u64; 4]) -> Result<(), &'static str> {
+        let [input, answers, readout, trace] = counts;
+        let limit = u64::from(self.spec.max_new_tokens);
+        if input != u64::from(self.frame_tokens) + u64::from(job_tokens)
+            || answers == 0 || answers > limit || (self.spec.eos.is_none() && answers != limit)
+            || answers.checked_mul(u64::from(self.spec.width.div_ceil(64))) != Some(readout)
+            || input.checked_add(answers) != Some(trace) || trace > max_leaves
+        {
+            return Err("HEX64 tree counts differ from the registered frame, decode limit or signed trace bound");
+        }
+        Ok(())
+    }
+
     pub fn matches_frame(&self, frame: &[u8]) -> bool {
         blake2b_simd::Params::new().key(FRAME_DOMAIN).hash(frame).as_bytes() == self.descriptor.as_byte_slice()
     }

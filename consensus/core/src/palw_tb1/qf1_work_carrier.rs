@@ -213,11 +213,10 @@ fn decode_work<'a>(
         let input = crate::palw_qf1::hex64_input::CertifiedInput::open(close, descriptor, &registration, &source.reference.attempt, disclosure)
             .map_err(Decode)?;
         let (counts, roots) = original.counts_and_roots();
-        let spec = &input.decoder.spec;
-        if input.commitment(&source.reference.attempt) != (counts[0], roots[0])
-            || counts[1] > u64::from(spec.max_new_tokens) || counts[3] > registration.max_leaves
-            || counts[1].checked_mul(u64::from(spec.width.div_ceil(64))) != Some(counts[2])
-        { return Err(Decode("HEX64 Final input or execution counts differ from the certified job")); }
+        input.decoder.check_work_counts(registration.job_tokens, registration.max_leaves, counts).map_err(Decode)?;
+        if input.commitment(&source.reference.attempt) != (counts[0], roots[0]) {
+            return Err(Decode("HEX64 Final input differs from the certified job"));
+        }
         let key = input.work_key(record.graph_ir_root).map_err(Decode)?;
         let subject = Fow1CertificationSubjectV1::from_qf1(chain, original_block, accepted_daa, source.reference,
             &registration.key, registration.beneficiary, registration.class_id, key, registration.deadline_exclusive_daa)
