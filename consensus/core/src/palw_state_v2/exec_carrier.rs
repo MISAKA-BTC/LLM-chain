@@ -41,10 +41,23 @@ pub enum ReservationChange {
     CancelIssued { work: Hash64 },
 }
 
+type FreezeLock = (Hash64, u64, u64, ExecPurpose);
+
+fn credit_set_root(members: &std::collections::BTreeMap<Hash64, ExecPurpose>) -> Hash64 {
+    use sha3::{Digest, Sha3_512};
+    let mut digest = Sha3_512::new();
+    digest.update(b"MISAKA/PALW/SCHEDULE/credit-set/v1");
+    digest.update((members.len() as u64).to_le_bytes());
+    for (work, purpose) in members {
+        digest.update(work.as_byte_slice());
+        digest.update([match purpose { ExecPurpose::Transactions => 0, ExecPurpose::Slice => 1 }]);
+    }
+    Hash64::from_bytes(digest.finalize().into())
+}
+
 /// Reconstruct each round's frozen credit set from the actual reservation effects.
 fn verify_freeze_sets(changes: &[ReservationChange]) -> Result<(), PalwStateV2Error> {
     use std::collections::BTreeMap;
-    use sha3::{Digest, Sha3_512};
     let mut rounds = BTreeMap::new();
     for change in changes {
         let ReservationChange::Freeze { work, hold } = change else { continue };
@@ -56,15 +69,7 @@ fn verify_freeze_sets(changes: &[ReservationChange]) -> Result<(), PalwStateV2Er
         }
     }
     for (_, (freeze, members)) in rounds {
-        let mut digest = Sha3_512::new();
-        digest.update(b"MISAKA/PALW/SCHEDULE/credit-set/v1");
-        // The caller bounds the entire carrier by max_reservation_changes (u32).
-        digest.update((members.len() as u64).to_le_bytes());
-        for (work, purpose) in members {
-            digest.update(work.as_byte_slice());
-            digest.update([match purpose { ExecPurpose::Transactions => 0, ExecPurpose::Slice => 1 }]);
-        }
-        if Hash64::from_bytes(digest.finalize().into()) != freeze.credit_set {
+        if credit_set_root(&members) != freeze.credit_set {
             return Err(PalwStateV2Error::DeltaMismatch("SCHEDULE credit set differs from frozen reservations"));
         }
     }
@@ -416,10 +421,10 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
                 parent.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
                 builder.state.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
                 let round_key = [ROUND_FREEZE, &hold.freeze.generation.to_be_bytes(), &hold.freeze.round.to_be_bytes()].concat();
-                let sealed = (ctx.block, hold.freeze.clone());
-                let existing = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row::<(Hash64, ScheduleFreeze)>(TABLE, &round_key));
+                let sealed = (ctx.block, hold.freeze.clone(), 1u8);
+                let existing = builder.state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, round_key.clone())));
                 match existing {
-                    Some(prior) if prior != sealed => return Err(bad("SCHEDULE round already has a different freeze")),
+                    Some(raw) if borsh::from_slice::<(Hash64, ScheduleFreeze, u8)>(raw).ok().as_ref() != Some(&sealed) => return Err(bad("SCHEDULE round already has a different freeze")),
                     Some(_) => (),
                     None => builder.write_kernel_row_encoded_v1(TABLE, &round_key, Some(&sealed))?,
                 }
@@ -429,7 +434,8 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
                     || builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, used.clone()))) {
                     return Err(bad("invalid or repeated EXEC reservation"));
                 }
-                builder.write_kernel_row_encoded_v1(TABLE, &used, Some(&ctx.block))?;
+                let lock: FreezeLock = (ctx.block, hold.freeze.generation, hold.freeze.round, hold.purpose);
+                builder.write_kernel_row_encoded_v1(TABLE, &used, Some(&lock))?;
                 builder.write_kernel_row_encoded_v1(TABLE, &key(HELD, *work), Some(hold))?;
             }
             ReservationChange::CancelIssued { work } => {

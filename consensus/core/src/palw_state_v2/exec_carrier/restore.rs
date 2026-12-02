@@ -8,7 +8,7 @@ use crate::{
     palw_state_v2::moe3_award::{AwardReceipt, row},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Error, ErrorKind},
 };
 
@@ -38,30 +38,35 @@ fn id(raw: &[u8]) -> io::Result<Hash64> {
     Ok(Hash64::from_bytes(raw.try_into().map_err(|_| invalid())?))
 }
 
+fn decode_seal(raw: &[u8]) -> io::Result<(Hash64, ScheduleFreeze, bool)> {
+    let mut bytes = raw;
+    let (block, freeze) = <(Hash64, ScheduleFreeze) as borsh::BorshDeserialize>::deserialize(&mut bytes)?;
+    match bytes {
+        [] => Ok((block, freeze, false)),
+        [1] => Ok((block, freeze, true)),
+        _ => Err(invalid()),
+    }
+}
+
 fn validate_hold(
     route: &PalwKernelRouteStateV1,
     work: Hash64,
     hold: &CreditHold,
 ) -> io::Result<()> {
     let freeze = &hold.freeze;
-    let sealed: (Hash64, ScheduleFreeze) = required(
-        route,
-        [
-            ROUND_FREEZE,
-            &freeze.generation.to_be_bytes(),
-            &freeze.round.to_be_bytes(),
-        ]
-        .concat(),
-    )?;
-    let lock: Hash64 = required(
-        route,
-        [
-            LOCK,
-            work.as_byte_slice(),
-            freeze.reservation.as_byte_slice(),
-        ]
-        .concat(),
-    )?;
+    let seal_key = [ROUND_FREEZE, &freeze.generation.to_be_bytes(), &freeze.round.to_be_bytes()].concat();
+    let sealed = decode_seal(route.aux.get(&(TABLE, seal_key)).ok_or_else(invalid)?)?;
+    let lock_key = [LOCK, work.as_byte_slice(), freeze.reservation.as_byte_slice()].concat();
+    let raw = route.aux.get(&(TABLE, lock_key)).ok_or_else(invalid)?;
+    let lock = if raw.len() == 64 {
+        borsh::from_slice::<Hash64>(raw)?
+    } else {
+        let (block, generation, round, purpose): super::FreezeLock = borsh::from_slice(raw)?;
+        if (generation, round, purpose) != (freeze.generation, freeze.round, hold.purpose) {
+            return Err(invalid());
+        }
+        block
+    };
     if lock != hold.freeze_block || sealed.0 != hold.freeze_block || sealed.1 != *freeze {
         return Err(invalid());
     }
@@ -91,8 +96,9 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     // Released holds leave their lock and round freeze in history.
     let mut locks = BTreeSet::new();
     let mut freezes = BTreeSet::new();
+    let mut rounds = BTreeMap::new();
     for (coords, raw) in rows(route, ROUND_FREEZE) {
-        let (block, freeze): (Hash64, ScheduleFreeze) = borsh::from_slice(raw)?;
+        let (block, freeze, typed) = decode_seal(raw)?;
         if coords
             != [freeze.generation.to_be_bytes(), freeze.round.to_be_bytes()]
                 .concat()
@@ -104,15 +110,41 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
             return Err(invalid());
         }
         freezes.insert((block, freeze.reservation));
+        rounds.insert((freeze.generation, freeze.round), (block, freeze, typed));
     }
+    let mut openings = BTreeMap::new();
+    let mut legacy = BTreeSet::new();
     for (suffix, raw) in rows(route, LOCK) {
         let (work, reservation) = suffix.split_at_checked(64).ok_or_else(invalid)?;
-        let block: Hash64 = borsh::from_slice(raw)?;
-        let _: u64 = required(route, row(b'e', id(work)?.as_byte_slice()))?;
-        locks.insert((block, id(reservation)?));
+        let work = id(work)?;
+        let reservation = id(reservation)?;
+        let _: u64 = required(route, row(b'e', work.as_byte_slice()))?;
+        let block = if raw.len() == 64 {
+            let block: Hash64 = borsh::from_slice(raw)?;
+            legacy.insert((block, reservation));
+            block
+        } else {
+            let (block, generation, round, purpose): super::FreezeLock = borsh::from_slice(raw)?;
+            let (anchor, freeze, typed) = rounds.get(&(generation, round)).ok_or_else(invalid)?;
+            if !*typed || *anchor != block || freeze.reservation != reservation {
+                return Err(invalid());
+            }
+            openings.entry((generation, round)).or_insert_with(BTreeMap::new).insert(work, purpose);
+            block
+        };
+        locks.insert((block, reservation));
     }
     if locks != freezes {
         return Err(invalid());
+    }
+
+    for (coords, (block, freeze, typed)) in rounds {
+        match openings.get(&coords) {
+            Some(members) if !legacy.contains(&(block, freeze.reservation))
+                && super::credit_set_root(members) == freeze.credit_set => (),
+            None if !typed && legacy.contains(&(block, freeze.reservation)) => (),
+            _ => return Err(invalid()),
+        }
     }
 
     let mut stages = BTreeSet::new();
@@ -248,17 +280,27 @@ mod tests {
             .insert(cursor.clone(), borsh::to_vec(&6u64).unwrap());
         route
             .aux
-            .insert(sealed, borsh::to_vec(&(hold.freeze_block, freeze)).unwrap());
+            .insert(sealed.clone(), borsh::to_vec(&(hold.freeze_block, freeze.clone())).unwrap());
         route
             .aux
             .insert(held.clone(), borsh::to_vec(&hold).unwrap());
         assert!(check_snapshot(&route).is_err()); // missing freeze lock
         route
             .aux
-            .insert(lock, borsh::to_vec(&hold.freeze_block).unwrap());
+            .insert(lock.clone(), borsh::to_vec(&hold.freeze_block).unwrap());
         check_snapshot(&route).unwrap();
         route.aux.remove(&held);
         check_snapshot(&route).unwrap(); // released: lock and freeze retained
+        let mut typed_route = route.clone();
+        let mut typed_freeze = freeze;
+        typed_freeze.credit_set = super::super::credit_set_root(&BTreeMap::from([(work, hold.purpose)]));
+        typed_route.aux.insert(sealed, borsh::to_vec(&(hold.freeze_block, typed_freeze.clone(), 1u8)).unwrap());
+        assert!(check_snapshot(&typed_route).is_err()); // legacy lock cannot open the new seal
+        let typed_lock = (hold.freeze_block, typed_freeze.generation, typed_freeze.round, hold.purpose);
+        typed_route.aux.insert(lock.clone(), borsh::to_vec(&typed_lock).unwrap());
+        check_snapshot(&typed_route).unwrap(); // exact set remains available after release
+        typed_route.aux.insert(lock, borsh::to_vec(&(typed_lock.0, typed_lock.1, typed_lock.2, ExecPurpose::Transactions)).unwrap());
+        assert!(check_snapshot(&typed_route).is_err());
         let spent_row = ConsumedCredit {
             accepting: id(18),
             carrier: id(19),
