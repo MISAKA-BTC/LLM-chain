@@ -815,6 +815,7 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
 impl PalwKernelRouteStateV1 {
     /// Applied to serialized checkpoints and to typed pruning carriages before the import batch.
     pub(crate) fn check_moe3_snapshot(&self, payouts: Option<&BTreeMap<Hash64, crate::palw_state_v2::PalwPayoutV2>>) -> std::io::Result<()> {
+        crate::palw_state_v2::exec_carrier::restore::check_snapshot(self)?;
         crate::palw_state_v2::moe3_award::validate_winner_permits(self, None)
             .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why))?;
         crate::palw_state_v2::moe3_order::check_refund_snapshot(self, payouts)?;

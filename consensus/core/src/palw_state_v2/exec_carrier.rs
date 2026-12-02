@@ -1,5 +1,7 @@
 //! Selected-prefix effects for the common carrier profile. Branch-local records
 //! use the kernel row journal, the same delta and restore path as the paid award.
+pub(crate) mod restore;
+
 use super::*;
 use super::qf1_terminal_court::TABLE;
 use crate::palw_unified_carrier_and_eligibility_v1::{
