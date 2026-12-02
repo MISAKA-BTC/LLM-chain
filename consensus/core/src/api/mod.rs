@@ -475,6 +475,11 @@ pub trait ConsensusApi: Send + Sync {
     }
 
     /// Authorized initial recovery and its complete schedule on the branch at this tip.
+    /// Purpose-ordered reservation identifiers on collateral-backed leases at the current tip.
+    fn palw_tb1_funded_reservations(&self, _tip: BlockHash) -> std::io::Result<Option<Vec<[BlockHash;3]>>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"TB1 selected ledger unavailable"))
+    }
+
     fn palw_tb1_initial_recovery(&self, _tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::rebootstrap::RecoveryReceipt>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
     }

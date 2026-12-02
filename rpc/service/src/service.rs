@@ -4130,9 +4130,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             if !self.config.params.palw_t12_initial_recovery_active_at(now_daa) {return Ok(GetPalwFenceScheduleResponse::default());}
             let report=session.spawn_blocking(move |api| -> std::io::Result<_> {
                 let _permit=permit;
-                if !api.is_chain_ancestor_of(cut,tip).map_err(std::io::Error::other)? {return Err(std::io::Error::other("Ready deadline is outside selected history"));}
                 // RPC work limit, independent of schedule validity.
-                let result=resolve_successor_ready_cut(api,cut,purpose,1024)?;
+                let result=resolve_successor_ready_cut(api,tip,cut,purpose,1024)?;
+                let reservations=api.palw_tb1_funded_reservations(tip)?.map(|leases| leases.into_iter()
+                    .map(|ids| ids[purpose.ordinal() as usize]).collect::<Vec<_>>());
                 let qualified:Vec<_>=result.qualified_dealers().collect();
                 let dealers:Vec<_>=result.ends.iter().zip(&result.holders).enumerate().map(|(slot,(end,holders))| {
                     serde_json::json!({"dealer":slot,"readyHolders":holders,"vssEnd":end.map(|v|serde_json::json!({
@@ -4140,7 +4141,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                         "transcriptRoot":kaspa_consensus_core::Hash64::from_bytes(v.transcript_root)}))})
                 }).collect();
                 Ok(serde_json::json!({"selectedTip":tip,"readyCut":result.cut,"purpose":purpose.name(),"roundRef":result.round,
-                    "dealerQuorumMet":qualified.len()>=3,"qualifiedDealers":qualified,"dealers":dealers}))
+                    "collateralBackedReservationIdsAtSelectedTip":reservations,"dealerQuorumMet":qualified.len()>=3,"qualifiedDealers":qualified,"dealers":dealers}))
             }).await.map_err(|e|RpcError::General(e.to_string()))?;
             return Ok(GetPalwFenceScheduleResponse { available:true,found:true,now_daa,view_json:report.to_string() });
         }

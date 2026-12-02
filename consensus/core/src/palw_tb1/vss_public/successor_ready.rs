@@ -18,12 +18,16 @@ impl SuccessorReadyCut {
 
 pub fn resolve_successor_ready_cut(
     native: &dyn ConsensusApi,
+    tip: Hash64,
     cut: Hash64,
     purpose: RecoveryPurpose,
     max_span: u64,
 ) -> io::Result<SuccessorReadyCut> {
     let invalid = |reason| io::Error::new(io::ErrorKind::InvalidData, reason);
-    let receipt = native.palw_tb1_initial_recovery(cut)?.ok_or_else(|| invalid("missing successor receipt"))?;
+    if !native.is_chain_ancestor_of(cut, tip).map_err(io::Error::other)? {
+        return Err(invalid("Ready deadline is outside selected history"));
+    }
+    let receipt = native.palw_tb1_initial_recovery(tip)?.ok_or_else(|| invalid("missing successor receipt"))?;
     let scores = receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
     let mut header = native.get_header(cut).map_err(io::Error::other)?;
     if header.hash != cut || header.blue_score != scores[4] || scores[4].checked_sub(scores[0]).is_none_or(|span| span > max_span) {
@@ -48,6 +52,9 @@ pub fn resolve_successor_ready_cut(
     }
     if cuts.contains(&Hash64::default()) {
         return Err(invalid("missing selected successor VSS phase cut"));
+    }
+    if !native.is_chain_ancestor_of(receipt.block, cuts[0]).map_err(io::Error::other)? {
+        return Err(invalid("successor authorization does not precede the exchange cut"));
     }
     let round = receipt.round_ref(purpose);
     let mut transcripts: [PublicTranscript; 4] = Default::default();

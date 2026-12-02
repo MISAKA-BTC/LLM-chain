@@ -1441,6 +1441,27 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.palw_producer_facts_v2_impl(class_id, bond)
     }
 
+    fn palw_tb1_funded_reservations(&self, tip: BlockHash) -> std::io::Result<Option<Vec<[BlockHash;3]>>> {
+        use crate::model::stores::virtual_state::VirtualStateStoreReader;
+        self.read_holder_state(tip, |state,_| {
+            let Some(receipt)=state.tb1_initial_recovery()? else {return Ok(None)};
+            let daa=self.get_header(tip).map_err(std::io::Error::other)?.daa_score;
+            let Some(leases)=state.tb1_recovery_lease_backing(&receipt.holders,&receipt.plan,daa)? else {return Ok(None)};
+            let stores=self.virtual_stores.read();
+            let current=stores.state.get().map_err(std::io::Error::other)?;
+            if current.ghostdag_data.selected_parent!=tip {
+                return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock,"selected funding view changed"));
+            }
+            let mut reservations=Vec::with_capacity(leases.len());
+            for (lease,collateral) in leases {
+                let entry=UtxoSetStoreReader::get(&stores.utxo_set,&lease.funding.0).optional().map_err(std::io::Error::other)?;
+                if entry.is_none_or(|utxo|utxo.amount<collateral) {return Ok(None);}
+                reservations.push(lease.control_reservations);
+            }
+            Ok(Some(reservations))
+        })
+    }
+
     fn palw_tb1_initial_recovery(&self, tip: BlockHash) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt>> {
         self.read_holder_state(tip, |state, _| state.tb1_initial_recovery())
     }

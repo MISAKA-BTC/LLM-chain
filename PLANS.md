@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- Ready締切照会の履歴読取を修正。現在tipで取得した一回限りの認可が締切と同じ選択枝の交換開始以前にあることを検証する。現在tipの4席のlease・担保lot・未使用UTXOを照合し、該当用途の予約IDを締切時のReady票と分けて返す。実容量の予約・資料可用性は未確認で、PREPARED判定には含めていない。
+
 - custody CLIの fund-ready は指定した終端block・署名席・保管share・worker生成本文を照合し、round/dealer/席ごとの本文を永続予約して署名する。指定したtestnet手数料入力と上限で掲載用取引を作る。実鍵による作成、送信・包含は未実施。
 
 - 締切ブロックまでの選択枝を一度読み、4 dealerのVSS終端と署名済みReadyを照合する参照経路を追加。getPalwFenceScheduleのview=tb1-successor-ready、key=用途/締切blockで各dealerの署名席とQを取得する。RPCの走査上限は1024 blue、合意規則の上限ではない。定足数成立の実測、資源予約を含むPREPAREDは未確認。
