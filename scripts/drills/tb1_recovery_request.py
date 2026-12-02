@@ -253,20 +253,20 @@ def peak_interval_load(windows):
             for bound in ('minimum', 'maximum')}
 
 
-def public_capacity_review(schedules):
+def public_capacity_review(schedules, *, signature_bytes):
     """Count distinct public VSS records for the initial 4-holder, f=1 suite.
 
     Blue windows are (start, end]. Count each stage independently: a revealed
     seat cannot also attest consistency for the same dealer. These are bounds
     on canonical payloads, not transport retries or reserved block capacity.
     """
-    n, signature, field = 4, 3309, 66
-    envelope = 8 + 64 + 64 + 4 + 4 + 1 + signature
+    n, field = 4, 66
+    envelope = 8 + 64 + 64 + 4 + 4 + 1 + signature_bytes
     stages = (
         ('complaint', n * n * (n - 1), envelope + 4 + 2 * field),
         ('correction', n * n, envelope + 4 + 4 * field),
         ('consistent', n * n, envelope),
-        ('ready', n * n, 8 + 4 + 64 + 4 + 4 + 64 + 64 + signature),
+        ('ready', n * n, 8 + 4 + 64 + 4 + 4 + 64 + 64 + signature_bytes),
     )
     windows = []
     for purpose, schedule in schedules.items():
@@ -289,7 +289,7 @@ def public_capacity_review(schedules):
     # TB1REL02: tag/count, then length-prefixed release messages and signatures.
     def batch_bytes(holders, dealers):
         message = 4 + 64 + 64 + 64 + 4 + 4 + dealers * (4 + field)
-        return 8 + 4 + holders * (4 + message + signature)
+        return 8 + 4 + holders * (4 + message + signature_bytes)
     for window in windows:
         window['carrierLoadAtStageMinimum'] = carrier_load(9 if window['stage'] == 'ready' else 0, window['payloadBytesPerRecord'])
         window['carrierLoadAtStageMaximum'] = carrier_load(window['maxDistinctRecords'], window['payloadBytesPerRecord'])
@@ -584,7 +584,7 @@ def main():
                           suite=suite.hex(), roster=roster.hex(),
                           successor=successor, roundsCommitment=rounds, rounds=review, roundRefs=round_refs,
                           selectedChainTimingReview=timing, selectedLeaseReview=registered,
-                          publicCapacityReview=public_capacity_review(review),
+                          publicCapacityReview=public_capacity_review(review, signature_bytes=3309),
                           holderContext=HOLDER_CONTEXT,
                           holders=[dict(slot=i, lease=lease.hex(), keySha3_512=hashlib.sha3_512(keys[i]).hexdigest(),
                                         messageHex=(body + bytes([i])).hex()) for i, lease in enumerate(leases)],

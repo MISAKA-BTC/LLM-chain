@@ -80,35 +80,41 @@ class CommonRecoveryTest(unittest.TestCase):
         freeze, = [w for w in report['blueWindows'] if w['stage'] == 'candidateFreeze']
         self.assertEqual(freeze['minimum'], freeze['maximum'])
         self.assertEqual(freeze['maximum']['payloadBytesPerRecord'], 236)
-        self.assertEqual(report['fourOperationalKeyBindings']['records'], 4)
+        self.assertEqual(report['signatureAlgorithm'], 'ML-DSA-87')
+        exec_vss = {w['stage']: w['maximum']['payloadBytesPerRecord'] for w in report['blueWindows']
+                    if w['purpose'] == 'EXEC'}
+        self.assertEqual(exec_vss, dict(complaint=4908, correction=5040, consistent=4772, ready=4839))
+        self.assertEqual(report['fourOperationalKeyBindings'], r.carrier_load(4, 33964))
+        self.assertEqual(releases[0]['minimum'], r.carrier_load(1, 15147))
+        self.assertEqual(releases[0]['maximum'], r.carrier_load(1, 20472))
         ledger = report['reservationLedger']
         self.assertEqual(ledger['assignmentValueBytes'], 1872)  # Rust stage_capacity::WIRE_BYTES.
         self.assertEqual(ledger['assignmentKeyBytes'] + ledger['assignmentValueBytes'], 1958)
         self.assertEqual(ledger['activeIndexLengthPrefixBytes'] + 2 * ledger['activeIndexBytesPerOpenAssignment'], 132)
         exchange = report['privateExchange']
-        self.assertEqual((exchange['bytesPerDealerExchange'], exchange['bytesPerCrossCheck']), (9238, 9106))
-        self.assertEqual(exchange['logicalBytesThreeRounds'], 3 * (12*9238 + 48*9106))
-        self.assertEqual(report['minimumBlockSliceForStageMaximum']['EXEC']['ready'], r.carrier_load(4, 3521))
+        self.assertEqual((exchange['bytesPerDealerExchange'], exchange['bytesPerCrossCheck']), (11874, 11742))
+        self.assertEqual(exchange['logicalBytesThreeRounds'], 3 * (12*11874 + 48*11742))
+        self.assertEqual(report['minimumBlockSliceForStageMaximum']['EXEC']['ready'], r.carrier_load(4, 4839))
         short = proposal()
         short['rounds']['EXEC']['vssAndFreezeBlue'][4] = 115
         floors = r.capacity_review(short)['minimumBlockSliceForStageMaximum']['EXEC']
-        self.assertEqual(floors['ready'], r.carrier_load(6, 3521))
+        self.assertEqual(floors['ready'], r.carrier_load(6, 4839))
         self.assertEqual(floors['releaseBatch']['records'], 1)
         self.assertEqual(report['minimumBlockSliceForStageMaximum']['EXEC']['jointReady'], r.carrier_load(1, 72))
         self.assertEqual(report['minimumBlockSliceForStageMaximum']['ROLE']['candidateFreeze'], r.carrier_load(1, 236))
         custody = report['privateCustody']
-        self.assertEqual(custody['logicalBytesPerSeatPerRound'], 4*312 + 12*180 + 4*114 + 4*(212+3521))
+        self.assertEqual(custody['logicalBytesPerSeatPerRound'], 4*312 + 12*180 + 4*114 + 4*(212+4839))
         self.assertEqual(custody['logicalBytesFourSeatsThreeRounds'], 12 * custody['logicalBytesPerSeatPerRound'])
 
     def test_retention_after_publication(self):
         retained = r.capacity_review(proposal())['releasedCustody']
         rows = retained['filesPerSeatPerRound']
-        self.assertEqual(rows['signedRelease']['bytesPerFile'], 3793)
+        self.assertEqual(rows['signedRelease']['bytesPerFile'], 5111)
         self.assertEqual(rows['exposureJournal']['bytesPerFile'], 412)
         # Three independent purposes, but only EXEC and PANEL need request files.
         self.assertEqual(retained['logicalBytesPerSeatExcludingCache'],
-                         3 * (18796 + 412 + 3793) + 64 + 2145 + 128 + 2405)
-        self.assertEqual(retained['logicalBytesPerSeatWithColdCache'] - retained['logicalBytesPerSeatExcludingCache'], 12*1952)
+                         3 * (24068 + 412 + 5111) + 64 + 2785 + 128 + 3045)
+        self.assertEqual(retained['logicalBytesPerSeatWithColdCache'] - retained['logicalBytesPerSeatExcludingCache'], 12*2592)
 
     def test_role_and_mining_release_wait_for_observed_pruning_lag(self):
         samples = [(str(i), i, i // 2, i * 1000) for i in range(96, 35, -1)]

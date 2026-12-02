@@ -129,9 +129,13 @@ def body_for(proposal, old_exec_release):
             + plan + suite + schedule + struct.pack('<QQQQI', service, until, evidence, exposure, maximum) + encoded)
 
 
+COMMON_KEY_BYTES = 2592
+COMMON_SIGNATURE_BYTES = 4627
+
+
 def capacity_review(proposal):
     rounds = proposal['rounds']
-    report = public_capacity_review(rounds)
+    report = public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES)
     blue_windows = [dict(stage=w['stage'], purpose=w['purpose'], start=w['afterBlue'] + 1, end=w['throughBlue'] + 1,
                          minimum=w['carrierLoadAtStageMinimum'], maximum=w['carrierLoadAtStageMaximum'])
                     for w in report['publicVssStageEnvelopes']]
@@ -159,8 +163,8 @@ def capacity_review(proposal):
     daa_windows.append(dict(purpose='initialCohort', stage='recovery', start=proposal['validFromDaa'],
                             end=proposal['deadlineExclusiveDaa'], minimum=carrier_load(1, fixed + 3 * 4628),
                             maximum=carrier_load(1, fixed + 4 * 4628)))
-    key_body = 64 * 3 + 68 + 1 + 1952 + 3 * 64
-    setup = carrier_load(4, 8 + key_body + 3309 + 4627 + 3 * (1952 + 3309))
+    key_body = 64 * 3 + 68 + 1 + COMMON_KEY_BYTES + 3 * 64
+    setup = carrier_load(4, 8 + key_body + 2 * COMMON_SIGNATURE_BYTES + 3 * (COMMON_KEY_BYTES + COMMON_SIGNATURE_BYTES))
     # Common custody filenames are keyed by round, dealer and seat. On one
     # selected branch with four Ready dealers, retransmission reuses each file.
     # Delivery::read uses a 32-byte salt and a 16-byte authentication tag.
@@ -169,26 +173,26 @@ def capacity_review(proposal):
     ready_bytes = next(w["payloadBytesPerRecord"] for w in report["publicVssStageEnvelopes"] if w["stage"] == "ready")
     custody = {'ownPolynomial': (1, sealed(4)), 'incomingRows': (3, sealed(4)),
                'crossChecks': (12, sealed(2)), 'qualifiedShares': (4, sealed(1)),
-               'reservedReadyBodies': (4, ready_bytes - 3309), 'signedReadyPackets': (4, ready_bytes)}
+               'reservedReadyBodies': (4, ready_bytes - COMMON_SIGNATURE_BYTES), 'signedReadyPackets': (4, ready_bytes)}
     per_seat_round = sum(n * width for n, width in custody.values())
     # A release file contains the signed message; transaction tags and row
     # lengths are only added later when several files form a public batch.
-    release_packet = 4 + 3 * 64 + 2 * 4 + 4 * (4 + 66) + 3309
+    release_packet = 4 + 3 * 64 + 2 * 4 + 4 * (4 + 66) + COMMON_SIGNATURE_BYTES
     exposed_journal = (8 + 64 + 4) + (4 * 64 + 2 * 8) + 64
     after_release = dict(custody)
     after_release.update(exposureJournal=(1, exposed_journal), signedRelease=(1, release_packet))
-    shared = dict(marker=(1, 64), journalManifest=(1, 3 * 64 + 1 + 1952),
+    shared = dict(marker=(1, 64), journalManifest=(1, 3 * 64 + 1 + COMMON_KEY_BYTES),
                   miningReleaseRequests=(2, 64), ownerBindingBody=(1, key_body))
-    cold_cache = (12, 1952)
+    cold_cache = (12, COMMON_KEY_BYTES)
     def sizes(layout):
         return {kind: dict(count=n, bytesPerFile=width) for kind, (n, width) in layout.items()}
     def logical(layout):
         return sum(n * width for n, width in layout.values())
     retained = 3 * logical(after_release) + logical(shared)
     # successor_exchange writes one four-byte route prefix per TCP stream;
-    # tb1-channel exchanges a KEM offer/ciphertext, two ML-DSA-65 signatures,
+    # tb1-channel exchanges a KEM offer/ciphertext, two ML-DSA-87 signatures,
     # two confirmation MACs and one AEAD tag. Count each exchange once.
-    handshake = 4 + 1184 + 1088 + 2 * 3309 + 2 * 32 + 16
+    handshake = 4 + 1184 + 1088 + 2 * COMMON_SIGNATURE_BYTES + 2 * 32 + 16
     dealer_exchange = handshake + 4 * 66
     cross_exchange = handshake + 2 * 66
     per_round = 12 * dealer_exchange + 48 * cross_exchange
@@ -204,7 +208,7 @@ def capacity_review(proposal):
         floors[purpose]['certificateOrAssignment'] = carrier_load(1, report['certificateReferencePayloadBytes'])
     floors['EXEC']['jointReady'] = joint
     floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
-    return dict(blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
+    return dict(signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
                 minimumBlockSliceForStageMaximum=floors,
                 privateExchange=dict(dealerRowsPerRound=12, crossChecksPerRound=48,
