@@ -668,13 +668,22 @@ pub(super) fn fund_common_vss(
 }
 
 pub(super) fn fund_short_freeze(params: &Params, state: &PalwChainStateV2, purpose: &str, close: Hash64,
-    fees: &std::path::Path, paths: [&String; 3]) -> Result<(), Box<dyn std::error::Error>> {
+    fees: &std::path::Path, paths: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, short_freeze::{ShortFreeze, VOTE_BYTES}};
     let point = state.last_point().ok_or("missing selected point")?;
     let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
-    let [first, second, third] = paths;
-    let votes = [read(first.as_ref(), VOTE_BYTES)?, read(second.as_ref(), VOTE_BYTES)?, read(third.as_ref(), VOTE_BYTES)?];
-    let payload = ShortFreeze::assemble(params, state, purpose, close, votes.each_ref().map(Vec::as_slice))?;
+    let payload = match paths {
+        [path] => {
+            let packet = read(path.as_ref(), kaspa_consensus_core::palw_tb1::short_freeze::CERTIFICATE_BYTES)?;
+            ShortFreeze::verify_for_funding(params, state, purpose, close, &packet)?;
+            packet
+        }
+        [first, second, third] => {
+            let votes = [read(first.as_ref(), VOTE_BYTES)?, read(second.as_ref(), VOTE_BYTES)?, read(third.as_ref(), VOTE_BYTES)?];
+            ShortFreeze::assemble(params, state, purpose, close, votes.each_ref().map(Vec::as_slice))?
+        }
+        _ => return Err("expected one freeze certificate or three individual votes".into()),
+    };
     let tx = fund(&Config::new(params.clone()), recovery_fee_input(state, fees)?, payload)?;
     println!("{}", serde_json::json!({"selectedParent": point.block, "purpose": purpose.name(), "close": close, "transaction": tx,
         "nativeChecksPending": "selected-parent depth and inclusion in the release window"}));

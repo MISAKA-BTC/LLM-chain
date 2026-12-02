@@ -122,13 +122,13 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return paid_qf1::fund_common_vss(&params, &state, purpose, cut.parse()?, packet.as_ref(), fees.as_ref());
     }
     if command == "--t12-fund-short-freeze" {
-        let [header, purpose, close, fees, first, second, third] = rest else {
-            return Err("expected HEADER_COMMITMENT PURPOSE CLOSE FEE_JSON VOTE_1 VOTE_2 VOTE_3".into());
+        let [header, purpose, close, fees, files @ ..] = rest else {
+            return Err("expected HEADER_COMMITMENT PURPOSE CLOSE FEE_JSON CERTIFICATE or VOTE_1 VOTE_2 VOTE_3".into());
         };
         if header.parse::<Hash64>()? != committed || !params.palw_tb1_common_roles_active_at(point.daa_score) {
             return Err("common duties inactive or selected header changed".into());
         }
-        return paid_qf1::fund_short_freeze(&params, &state, purpose, close.parse()?, fees.as_ref(), [first, second, third]);
+        return paid_qf1::fund_short_freeze(&params, &state, purpose, close.parse()?, fees.as_ref(), files);
     }
     if command == "--t12-fund-common-ready" {
         let [header, purpose, packet, fees] = rest else {

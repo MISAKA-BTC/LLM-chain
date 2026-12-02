@@ -58,6 +58,7 @@ pub struct VerifiedFreeze {
 }
 
 /// Supplied by the selected native close and its assignment, never by the certificate.
+#[derive(Clone)]
 pub struct ShortFreeze {
     pub network: Hash64,
     pub ruleset: Hash64,
@@ -89,8 +90,8 @@ impl ShortFreeze {
         close: Hash64,
         votes: [&[u8]; 3],
     ) -> io::Result<Vec<u8>> {
-        let (statement, epoch) = Self::selected(params, state, purpose, close)?;
-        statement.assemble_votes(votes, |seat| Ok(MLDSA87VerificationKey::new(epoch.keys[usize::from(seat)])))
+        let (statement, epoch) = Self::selected_for_funding(params, state, purpose, close)?;
+        statement.assemble_votes(votes, &epoch.keys)
     }
 
     fn selected(
@@ -127,7 +128,7 @@ impl ShortFreeze {
     fn assemble_votes(
         &self,
         mut votes: [&[u8]; 3],
-        selected_key: impl FnMut(u8) -> io::Result<MLDSA87VerificationKey>,
+        keys: &[[u8; 2592]; 4],
     ) -> io::Result<Vec<u8>> {
         if votes.iter().any(|vote| vote.len() != VOTE_BYTES) {
             return Err(io::Error::other("incorrect short freeze vote length"));
@@ -139,7 +140,7 @@ impl ShortFreeze {
         for vote in votes {
             payload.extend_from_slice(vote);
         }
-        self.check_votes(&payload, selected_key)?;
+        self.verify_packet(keys, &payload)?;
         Ok(payload)
     }
 
@@ -212,15 +213,54 @@ impl ShortFreeze {
         if !statement.cohort_is_stable(native, &epoch, pruning, authenticated)? {
             return Err(bad("short freeze roster or keys not fixed before close"));
         }
-        statement.check_votes(payload, |seat| Ok(MLDSA87VerificationKey::new(epoch.keys[usize::from(seat)])))?;
+        statement.verify_packet(&epoch.keys, payload)?;
         Ok(VerifiedFreeze { round: statement.round, block, parent, close, freeze_id: statement.freeze_id })
     }
 
-    fn check_votes(
-        &self,
-        certificate: &[u8],
-        mut selected_key: impl FnMut(u8) -> io::Result<MLDSA87VerificationKey>,
-    ) -> io::Result<()> {
+    pub fn verify_vote(&self, keys: &[[u8; 2592]; 4], seat: usize, vote: &[u8]) -> io::Result<()> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 freeze approval");
+        let key = keys.get(seat).ok_or_else(invalid)?;
+        if vote.len() != VOTE_BYTES || usize::from(vote[0]) != seat
+            || !signatures::verify(&MLDSA87VerificationKey::new(*key), &vote[1..], &self.message(), DOMAIN)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub fn packet_from_votes(&self, keys: &[[u8; 2592]; 4], votes: [Option<&[u8]>; 4]) -> io::Result<Option<Vec<u8>>> {
+        let mut packet = Vec::with_capacity(CERTIFICATE_BYTES);
+        packet.extend_from_slice(TAG);
+        packet.extend_from_slice(&self.message());
+        for (seat, vote) in votes.into_iter().enumerate() {
+            if let Some(vote) = vote {
+                if self.verify_vote(keys, seat, vote).is_ok() {
+                    packet.extend_from_slice(vote);
+                    if packet.len() == CERTIFICATE_BYTES { return Ok(Some(packet)); }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn verify_for_funding(params: &crate::config::params::Params, state: &PalwChainStateV2,
+        purpose: RecoveryPurpose, close: Hash64, certificate: &[u8]) -> io::Result<()> {
+        let (statement, epoch) = Self::selected_for_funding(params, state, purpose, close)?;
+        statement.verify_packet(&epoch.keys, certificate)
+    }
+
+    fn selected_for_funding(params: &crate::config::params::Params, state: &PalwChainStateV2,
+        purpose: RecoveryPurpose, close: Hash64) -> io::Result<(Self, super::vss_public::successor_ready::CommonVssEpoch)> {
+        let (statement, epoch) = Self::selected(params, state, purpose, close)?;
+        let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
+        let daa = state.last_point().ok_or_else(|| io::Error::other("missing selected point"))?.daa_score;
+        if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&daa) {
+            return Err(io::Error::other("short freeze outside selected funding window"));
+        }
+        Ok((statement, epoch))
+    }
+
+    pub fn verify_packet(&self, keys: &[[u8; 2592]; 4], certificate: &[u8]) -> io::Result<()> {
         let message = self.message();
         let votes = certificate
             .strip_prefix(TAG.as_slice())
@@ -233,9 +273,7 @@ impl ShortFreeze {
             if seat >= 4 || last.is_some_and(|previous| seat <= previous) {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 freeze signer order"));
             }
-            if !signatures::verify(&selected_key(seat)?, &vote[1..], &message, DOMAIN) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 freeze approval"));
-            }
+            self.verify_vote(keys, usize::from(seat), vote)?;
             last = Some(seat);
         }
         Ok(())
@@ -274,27 +312,31 @@ mod tests {
         let mut cert = TAG.to_vec();
         let message = freeze.message();
         cert.extend_from_slice(&message);
-        let key = |seat: u8| Ok(MLDSA87VerificationKey::new(keys[seat as usize].verification_key.as_slice().try_into().unwrap()));
+        let public = keys.each_ref().map(|k| k.verification_key.as_slice().try_into().unwrap());
         for seat in [0, 2, 3] {
             cert.push(seat);
             cert.extend_from_slice(ml_dsa_87::sign(&keys[seat as usize].signing_key, &message, DOMAIN, [0; 32]).unwrap().as_slice());
         }
         assert_eq!(cert.len(), CERTIFICATE_BYTES);
         let rows: Vec<_> = cert[TAG.len() + message.len()..].chunks_exact(VOTE_BYTES).collect();
-        assert_eq!(freeze.assemble_votes([rows[2], rows[0], rows[1]], key).unwrap(), cert);
-        assert!(freeze.assemble_votes([rows[0], rows[2], rows[0]], key).is_err());
-        assert!(freeze.assemble_votes([rows[0], rows[1], &rows[2][..3]], key).is_err());
-        assert!(freeze.check_votes(&cert, key).is_ok());
-        assert!(freeze.check_votes(&cert[..cert.len() - VOTE_BYTES], key).is_err());
+        assert_eq!(freeze.assemble_votes([rows[2], rows[0], rows[1]], &public).unwrap(), cert);
+        assert!(freeze.assemble_votes([rows[0], rows[2], rows[0]], &public).is_err());
+        assert!(freeze.assemble_votes([rows[0], rows[1], &rows[2][..3]], &public).is_err());
+        assert!(freeze.verify_packet(&public, &cert).is_ok());
+        assert!(freeze.verify_packet(&public, &cert[..cert.len() - VOTE_BYTES]).is_err());
+        let mut available = [Some(rows[0]), Some(rows[2]), Some(rows[1]), Some(rows[2])];
+        assert_eq!(freeze.packet_from_votes(&public, available).unwrap().unwrap(), cert);
+        available[0] = None;
+        assert!(freeze.packet_from_votes(&public, available).unwrap().is_none());
         let second = TAG.len() + message.len() + VOTE_BYTES;
         cert[second] = 0;
-        assert!(freeze.check_votes(&cert, key).is_err());
+        assert!(freeze.verify_packet(&public, &cert).is_err());
         cert[second] = 2;
         freeze.purpose = RecoveryPurpose::Panel;
-        assert!(freeze.check_votes(&cert, key).is_err());
+        assert!(freeze.verify_packet(&public, &cert).is_err());
         freeze.purpose = RecoveryPurpose::Exec;
         freeze.close = id(7);
         cert[TAG.len()..TAG.len() + message.len()].copy_from_slice(&freeze.message());
-        assert!(freeze.check_votes(&cert, key).is_err());
+        assert!(freeze.verify_packet(&public, &cert).is_err());
     }
 }
