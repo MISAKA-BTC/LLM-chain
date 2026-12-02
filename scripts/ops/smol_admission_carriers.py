@@ -1,0 +1,184 @@
+"""Build and reserve the four public SmolLM2 admission carriers. Never broadcasts.
+
+Run against the operator's loopback JSON RPC and the same persistent --db as
+the container binding. --history maps prior change transaction IDs to their
+source block hashes. A confirmed fee output authenticates its ancestry; each
+parent transaction is read from the node and matched to its fee reservation.
+Use --request for the existing Rust builder's funding, proposal or vote JSON.
+The proposal's two carriers are returned together for the heartbeat miner.
+"""
+import argparse
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from smol_fee_budget import LIMITS, TXID, reserve
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'drills'))
+from misaka_wrpc_json import WsRpc
+
+MANIFEST = 'dc13a3c372ca5553f83ea5f891589bc0fa0b9a34eac0bcc92da92926c6b11405'
+CANDIDATE = '651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a'
+ADDRESS = 'misakatest:qf86yr8pd2tddtmxcgv2ka669jl4892th6eze9nswk734ucdmhm7klmfjr2g2xjccdys40zslud2erdzfmyngfxsw2f2k3upc5f2my0hnll0wcyk'
+SCRIPT = '000076c4404fa20ce16a96d6af66c218ab775a2cbf53954bbeb22c967075bd1af30dddf7eb7f6990d4851a58c3490abc50ff1aac8da24ec93424d07292ab4781c512ad91f788a6'
+ROOTS = {
+    '0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2': 6081608351,
+    '0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1': 243264334061,
+}
+TAGS = {'enrollment': b'MAD2AU01', 'proposal': b'MAD2PR02', 'disclosure': b'MAD2HX01', 'vote': b'MAD2QC03'}
+COMMANDS = {'enrollment': '--t12-enroll-mad2', 'proposal': '--t12-propose-hex64', 'vote': '--t12-vote-hex64'}
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def point(row):
+    txid, index = row['transactionId'], row['index']
+    require(TXID.fullmatch(txid) and type(index) is int and 0 <= index < 2**32, 'invalid fee outpoint')
+    return f'{txid}:{index}'
+
+
+def block(rpc, digest, body=False):
+    require(TXID.fullmatch(digest), 'invalid block hash')
+    return rpc.call('getBlock', {'hash': digest, 'includeTransactions': body})['block']
+
+
+def payment(tx):
+    require(len(tx['inputs']) == len(tx['outputs']) == 1, 'expected one fee input and one change')
+    output = tx['outputs'][0]
+    require(tx['subnetworkId'] == '4b' + '00'*19 and output['scriptPublicKey'] == SCRIPT,
+            'expected lifecycle carrier with change to the approved registrant')
+    require(type(output['value']) is int and output['value'] > 0, 'invalid registrant change')
+    return point(tx['inputs'][0]['previousOutpoint']), output['value']
+
+
+def authorized_value(outpoint, rpc, history, db, depth=0):
+    if outpoint in ROOTS:
+        return ROOTS[outpoint]
+    txid, index = outpoint.split(':')
+    require(index == '0' and depth < len(LIMITS) and txid in history, 'missing approved change ancestry')
+    # A missing journal must never silently create an alternative spending history.
+    with closing(sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True)) as connection:
+        row = connection.execute('SELECT stage, outpoint, fee FROM reservations WHERE txid=?', (txid,)).fetchone()
+    require(row is not None, 'ancestor absent from the authorized fee journal')
+    stage, expected_source, fee = row
+    body = block(rpc, history[txid], True)
+    matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
+    require(len(matches) == 1, 'missing unique change transaction in named source block')
+    source, change = payment(matches[0])
+    require(source == expected_source and 0 < fee <= LIMITS[stage], 'ancestor differs from reserved source or fee')
+    require(authorized_value(source, rpc, history, db, depth+1) == change + fee, 'incorrect change ancestry value')
+    return change
+
+
+def snapshot(rpc, parent, header):
+    info = rpc.call('getBlockDagInfo')
+    require(info['network'] == 'testnet-12' and info['sink'] == parent, 'selected parent or network changed')
+    require(block(rpc, parent)['header']['palwStateRoot'] == header, 'header commitment differs')
+    return info['virtualDaaScore']
+
+
+def spendable(rpc, fees):
+    coins = rpc.call('getUtxosByAddresses', {'addresses':[ADDRESS]})['entries']
+    expected = {point(f['point']) for f in fees}
+    require(len(expected) == len(fees), 'duplicate proposal/disclosure input')
+    pending = rpc.call('getMempoolEntriesByAddresses', {
+        'addresses':[ADDRESS], 'includeOrphanPool':True, 'filterTransactionPool':False})['entries']
+    for group in pending:
+        for entry in group['sending'] + group['receiving']:
+            require(all(point(i['previousOutpoint']) not in expected for i in entry['transaction']['inputs']),
+                    'approved fee input already pending')
+    return {point(r['outpoint']):r['utxoEntry'] for r in coins if point(r['outpoint']) in expected}
+
+
+def freeze_file(path, digest, destination):
+    data = path.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == digest, f'unexpected approved file: {path}')
+    destination.write_bytes(data)
+
+
+def prepare(args, rpc):
+    request = json.loads(args.request.read_text())
+    history = json.loads(args.history.read_text()) if args.history else {}
+    if args.stage == 'enrollment':
+        stages, fees = ['enrollment'], [request]
+    elif args.stage == 'proposal':
+        require(request.get('measurementRef') is None, 'extra measurement outside approved proposal')
+        stages, fees = ['proposal','disclosure'], request['fees']
+    else:
+        op = request['operation']
+        require(request['yes'] is True and op['action'] == 'assemble' and len(op['votes']) == 3,
+                'expected an authorized three-signature YES aggregate')
+        stages, fees = ['vote'], [op['funding']]
+    require(len(stages) == len(fees), 'wrong number of fee sources')
+    daa = snapshot(rpc, args.parent, args.header)
+    coins = spendable(rpc, fees)
+    for stage, fund in zip(stages, fees):
+        key = point(fund['point'])
+        require(key in coins, 'fee input not confirmed in registrant UTXOs')
+        entry = coins[key]
+        require(entry['scriptPublicKey'] == SCRIPT and entry['amount'] == authorized_value(key, rpc, history, args.db)
+                and entry['blockDaaScore'] < daa, 'fee input is not an authorized mature coin or confirmed change')
+        cap = fund.get('fee_cap', LIMITS[stage])
+        require(type(cap) is int and cap > 0, 'invalid requested fee limit')
+        fund.update(output={'value':entry['amount'], 'scriptPublicKey':SCRIPT},
+                    accepting_daa=entry['blockDaaScore'], fee_cap=min(cap, LIMITS[stage]))
+    with TemporaryDirectory() as temp:
+        directory = Path(temp)
+        manifest, candidate, checked = (directory/name for name in ('manifest.json','candidate.json','request.json'))
+        freeze_file(args.manifest, MANIFEST, manifest)
+        freeze_file(args.candidate, CANDIDATE, candidate)
+        if args.stage == 'vote':
+            request['candidate'] = str(candidate)
+        checked.write_text(json.dumps(request))
+        cmd = [str(args.builder.resolve()),COMMANDS[args.stage],str(args.config),'testnet-12',str(args.carriage),
+               args.parent,args.state_root,args.header,str(candidate if args.stage == 'proposal' else manifest),str(checked)]
+        result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
+    require(result['selectedParent'] == args.parent, 'builder used another parent')
+    if args.stage == 'proposal':
+        ids, txs = result['transactionIds'], result['transactions']
+    else:
+        ids, txs = [result['transactionId']], [result['transaction']]
+    require(len(stages) == len(txs) == len(ids), 'builder returned an unexpected transaction count')
+    reservations = []
+    for stage, fund, txid, tx in zip(stages, fees, ids, txs):
+        source, change = payment(tx)
+        require(source == point(fund['point']) and bytes.fromhex(tx['payload']).startswith(TAGS[stage]),
+                'signed carrier differs from reviewed input or stage')
+        actual = coins[source]['amount'] - change
+        require(0 < actual <= fund['fee_cap'], 'signed carrier exceeds approved fee')
+        reservations.append((stage,txid,source,actual))
+    require(spendable(rpc, fees) == coins, 'funding changed during signing')
+    snapshot(rpc, args.parent, args.header)
+    reserve(args.db, reservations)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('stage', choices=COMMANDS)
+    for flag in ('builder','config','carriage','manifest','request','db'):
+        parser.add_argument('--'+flag, required=True, type=Path)
+    parser.add_argument('--candidate', type=Path, default=Path(__file__).resolve().parents[2] /
+                        'docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json')
+    parser.add_argument('--history', type=Path)
+    for flag in ('parent','state-root','header'):
+        parser.add_argument('--'+flag, required=True)
+    parser.add_argument('--rpc-port', type=int, default=26314)
+    args = parser.parse_args()
+    rpc = WsRpc(port=args.rpc_port)
+    try:
+        print(json.dumps(prepare(args, rpc)))
+    finally:
+        rpc.close()
+
+
+if __name__ == '__main__':
+    main()

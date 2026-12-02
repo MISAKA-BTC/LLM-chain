@@ -1,0 +1,42 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+from smol_admission_carriers import ROOTS, SCRIPT, authorized_value, payment, spendable
+from smol_fee_budget import reserve
+
+
+class FundingTests(unittest.TestCase):
+    def test_change_requires_confirmed_coin_and_matching_ancestor_fee(self):
+        source, amount = next(iter(ROOTS.items()))
+        txid, block = 'ab' * 64, 'cd' * 64
+        root, index = source.split(':')
+        parent = {'transactionId': root, 'index': int(index)}
+        tx = {'verboseData': {'transactionId':txid}, 'inputs':[{'previousOutpoint': parent}],
+              'outputs':[{'value':amount - 469687, 'scriptPublicKey':SCRIPT}], 'subnetworkId':'4b' + '00'*19}
+        rpc = Mock()
+        rpc.call.return_value = {'block':{'transactions':[tx]}}
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory)/'admission.sqlite'
+            reserve(db, [('binding',txid,source,469687)])
+            self.assertEqual(authorized_value(txid+':0',rpc,{txid:block},db), amount-469687)
+            tx['outputs'][0]['value'] -= 1
+            with self.assertRaisesRegex(ValueError,'ancestry value'):
+                authorized_value(txid+':0',rpc,{txid:block},db)
+            tx['outputs'][0]['scriptPublicKey'] = '0000'
+            with self.assertRaisesRegex(ValueError,'approved registrant'):
+                payment(tx)
+
+    def test_pending_conflicts_with_authorized_root(self):
+        txid, index = next(iter(ROOTS)).split(':')
+        point = {'transactionId':txid, 'index':int(index)}
+        rpc = Mock()
+        rpc.call.side_effect = [{'entries':[]}, {'entries':[{'sending':[], 'receiving':[
+            {'transaction':{'inputs':[{'previousOutpoint':point}]}}]}]}]
+        with self.assertRaisesRegex(ValueError,'already pending'):
+            spendable(rpc,[{'point':point}])
+
+
+if __name__ == '__main__':
+    unittest.main()
