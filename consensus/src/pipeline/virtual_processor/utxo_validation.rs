@@ -2632,7 +2632,9 @@ impl VirtualStateProcessor {
         let (slot, price) = self.read_private_moe2_reserved_terms(parent_hash, source)?;
         let wire = qf1_work_carrier::work_disclosure(&txs).map_err(PrivateMoe2AwardMalformed)?;
         let (close, original) = self.private_qf1_award_sources(parent, source)?;
-        let mut work = self.decode_private_moe2_award_work(parent, source, wire, &close, &original)?;
+        let mut work = qf1_work_carrier::resolve_moe3_award_work(
+            &self.palw_network_domain_v2().as_bytes(), parent, source, &close, &original, wire,
+        ).map_err(Self::qf1_award_work_error)?;
         if c / 20 > 0 {
             work.bind_panel_payees(parent, &close).map_err(|e| match e {
                 NativeDecodeErrorV1::Resource(e) => LocalNativeCapacityUnavailable(e),
@@ -2983,17 +2985,20 @@ impl VirtualStateProcessor {
         close: &kaspa_consensus_core::block::Block,
         original: &kaspa_consensus_core::block::Block,
     ) -> BlockProcessResult<kaspa_consensus_core::palw_tb1::qf1_work_carrier::CertifiedQf1Work<'a>> {
-        use kaspa_consensus_core::{
-            palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource},
-            palw_tb1::qf1_work_carrier::{WorkError, resolve_certified_work},
-        };
-        resolve_certified_work(&self.palw_network_domain_v2().as_bytes(), parent, source, close, original, wire).map_err(
-            |error| match error {
-                Resource(error) => LocalNativeCapacityUnavailable(error),
-                Decode(WorkError::History) => LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::StoreUnreadable),
-                Decode(WorkError::Carriage(why)) => PrivateMoe2AwardMalformed(why),
-            },
-        )
+        kaspa_consensus_core::palw_tb1::qf1_work_carrier::resolve_certified_work(
+            &self.palw_network_domain_v2().as_bytes(), parent, source, close, original, wire,
+        ).map_err(Self::qf1_award_work_error)
+    }
+
+    fn qf1_award_work_error(
+        error: kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1<kaspa_consensus_core::palw_tb1::qf1_work_carrier::WorkError>,
+    ) -> crate::errors::RuleError {
+        use kaspa_consensus_core::{palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource}, palw_tb1::qf1_work_carrier::WorkError};
+        match error {
+            Resource(error) => LocalNativeCapacityUnavailable(error),
+            Decode(WorkError::History) => LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::StoreUnreadable),
+            Decode(WorkError::Carriage(why)) => PrivateMoe2AwardMalformed(why),
+        }
     }
 
     #[cfg(test)]

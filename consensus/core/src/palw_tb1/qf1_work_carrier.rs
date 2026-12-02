@@ -155,6 +155,17 @@ pub enum WorkError {
     Carriage(&'static str),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkPurpose { LegacyAward, Final, Moe3Award }
+
+/// Verify the disclosure used to consume a public Final and its original winning Ticket.
+pub fn resolve_moe3_award_work<'a>(
+    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block,
+    disclosure: &'a [u8],
+) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<WorkError>> {
+    resolve_work(chain, parent, source, close, original, disclosure, WorkPurpose::Moe3Award)
+}
+
 /// Reconstruct the numerical key from the exact winning Original and public
 /// inputs. This authenticates an identity and leaves Final and Gate C to their owners.
 pub fn resolve_certified_work<'a>(
@@ -165,21 +176,21 @@ pub fn resolve_certified_work<'a>(
     original: &Block,
     disclosure: &'a [u8],
 ) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<WorkError>> {
-    resolve_work(chain, parent, source, close, original, disclosure, false)
+    resolve_work(chain, parent, source, close, original, disclosure, WorkPurpose::LegacyAward)
 }
 
-/// A Final can record a verified HEX64 execution before Ticket selection. Return only a Final transition.
+/// Resolve the Original under its registered admission contract and return a Final transition.
 pub fn final_from_disclosure(
     chain: &[u8; 64], parent: &PalwChainStateV2, selected_parent: Hash64, point: crate::palw_state_v2::PalwBlockContextV2,
     source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &[u8], protocol_cut: Option<u64>,
 ) -> Result<Option<([u8; 64], crate::palw_state_v2::Qf1TerminalUpdate)>, NativeDecodeErrorV1<WorkError>> {
-    let work = resolve_work(chain, parent, source, close, original, disclosure, true)?;
+    let work = resolve_work(chain, parent, source, close, original, disclosure, WorkPurpose::Final)?;
     Ok(crate::palw_state_v2::Qf1TerminalUpdate::successful_fow1_final(parent, selected_parent, point, &work, protocol_cut))
 }
 
 fn resolve_work<'a>(
     chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block,
-    disclosure: &'a [u8], for_final: bool,
+    disclosure: &'a [u8], purpose: WorkPurpose,
 ) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<WorkError>> {
     use NativeDecodeErrorV1::{Decode, Resource};
     if disclosure.is_empty() || disclosure.len() > MAX_DISCLOSURE_BYTES {
@@ -193,14 +204,14 @@ fn resolve_work<'a>(
         .ok_or(Decode(WorkError::Carriage("missing QF1 Original receipt")))?;
     super::verify_accepted_body(original, original_block).map_err(history)?;
     super::verify_accepted_body(close, source.reference.close).map_err(history)?;
-    decode_work(chain, parent, source, close, original, disclosure, for_final).map_err(|error| match error {
+    decode_work(chain, parent, source, close, original, disclosure, purpose).map_err(|error| match error {
         Resource(why) => Resource(why),
         Decode(why) => Decode(WorkError::Carriage(why)),
     })
 }
 
 fn decode_work<'a>(
-    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &'a [u8], for_final: bool,
+    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &'a [u8], purpose: WorkPurpose,
 ) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<&'static str>> {
     use NativeDecodeErrorV1::{Decode, Resource};
     let original_block = original.hash();
@@ -208,7 +219,9 @@ fn decode_work<'a>(
     let original_transactions = &original.transactions;
     let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original).map_err(Decode)?;
     if let super::exec_registration::ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile {
-        if !for_final { return Err(Decode("registered HEX64 award requires a separate winning work disclosure")); }
+        if purpose == WorkPurpose::LegacyAward || (purpose == WorkPurpose::Moe3Award && !registration.ticket_qualified_panel) {
+            return Err(Decode("HEX64 settlement requires a registered winner-only MOE3 contract"));
+        }
         let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
         let input = crate::palw_qf1::hex64_input::CertifiedInput::open(close, descriptor, &registration, &source.reference.attempt, disclosure)
             .map_err(Decode)?;
@@ -228,6 +241,20 @@ fn decode_work<'a>(
         let draw = parent.qf1_panel_draw(source.reference.claim).ok_or(Decode("missing HEX64 replay duty"))?;
         if !matches!(draw.selected.as_slice(), [actor] if *actor != producer_actor && *actor != super::panel_reply_carrier::actor_id(&owner)) {
             return Err(Decode("HEX64 Final requires an independent one-seat replay"));
+        }
+        if purpose == WorkPurpose::Moe3Award {
+            // authenticate_admitted_original has already recomputed the Ticket from the four signed
+            // roots and compared it to this slot's frozen target. Settle only that Final.
+            let expected = Some(Hash64::from_bytes(*subject.id()));
+            if parent.tb1_winner_close_assignment(source.reference.close).is_none()
+                || parent.fow1_public_original(source.reference.claim) != Some(original_block)
+                || parent.qf1_final_attempt_owner(&source.reference.attempt) != expected
+                || parent.qf1_final_work_owner(key) != expected
+                || parent.fow1_public_final_receipt(subject.id()).is_none_or(|finality|
+                    finality.claim != source.reference.claim || finality.duty != draw.duty || draw.selected.as_slice() != [finality.actor])
+            {
+                return Err(Decode("HEX64 award does not match its admitted winner and successful public Final"));
+            }
         }
         return Ok(CertifiedQf1Work { parent: parent.last_point().ok_or(Decode("missing HEX64 Final parent"))?.block,
             source: source.reference, disclosure, key, model, program_disclosure_len: 0, certification_subject: subject,

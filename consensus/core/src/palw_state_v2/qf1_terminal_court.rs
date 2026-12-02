@@ -175,7 +175,7 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(G14_EXCLUDED_ACTORS, claim))
     }
 
-    pub(super) fn tb1_winner_close_assignment(&self, close: Hash64) -> Option<Hash64> {
+    pub(crate) fn tb1_winner_close_assignment(&self, close: Hash64) -> Option<Hash64> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(WINNER_CLOSE_ASSIGNMENT, close))
     }
 

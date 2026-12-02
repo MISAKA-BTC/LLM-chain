@@ -706,6 +706,32 @@ enum Operation {
     Award { original_block: PathBuf, source_block: PathBuf, fees: [Funding; 3] },
 }
 
+fn check_moe3_funding_source(
+    params: &kaspa_consensus_core::config::params::Params, state: &PalwChainStateV2, source: &kaspa_consensus_core::block::Block,
+    reference: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference, accepted: Hash64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus::processes::coinbase::CoinbaseManager;
+    use kaspa_consensus_core::palw_state_v2::moe3_award::funding_script;
+    let point = state.last_point().ok_or("missing selected point for MOE3 source")?;
+    // Rule E's selected source header commits the preceding state. The caller
+    // pins that carriage before staging; the node rechecks at the child DAA.
+    let committed = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(state, params)
+        .ok_or("missing source state opening")?.committed_root();
+    if committed != source.header.palw_state_root || !source.header.direct_parents().contains(&point.block)
+        || state.moe3_template_original(reference, source.header.daa_score, params.palw_current_protocol_cut())? != accepted
+    {
+        return Err("MOE3 source, selected Original, signed plan or fee inputs differ".into());
+    }
+    let coinbase = source.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing source coinbase")?;
+    let data = CoinbaseManager::new(params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len,
+        params.deflationary_phase_daa_score, params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history())
+        .deserialize_coinbase_payload(&coinbase.payload)?;
+    if data.subsidy == 0 || data.miner_data.script_public_key != funding_script(params.genesis.hash, reference) {
+        return Err("source coinbase lacks a subsidy dedicated to this job".into());
+    }
+    Ok(())
+}
+
 fn accepted_body(file: &std::path::Path, cap: usize) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
     let rpc: kaspa_rpc_core::RpcBlock = serde_json::from_slice(&read(file, cap)?)?;
     let block: kaspa_consensus_core::block::Block = rpc.try_into()?;
@@ -913,28 +939,13 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, holder_config: 
             serde_json::json!({"marker":marker,"claim":reference.claim,"z":hex(&answer.z),"answer":answer.tokens,"transactions":[fund(&config,fee,encode_panel_replies(&replies))?]})
         }
         Operation::Award { original_block, source_block, fees: [a, b, c] } => {
-            use kaspa_consensus::processes::coinbase::CoinbaseManager;
-            use kaspa_consensus_core::palw_state_v2::moe3_award::{TAG, funding_script};
+            use kaspa_consensus_core::palw_state_v2::moe3_award::TAG;
             let (reference, _, accepted) = read_original(&original_block)?;
             let source = accepted_body(&source_block, 64 << 20)?;
-            // Rule E's selected source header commits the preceding state. The caller
-            // pins that carriage before staging; the node rechecks at the child DAA.
-            let committed = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(state, params)
-                .ok_or("missing source state opening")?.committed_root();
-            if committed != source.header.palw_state_root || !source.header.direct_parents().contains(&point.block)
-                || state.moe3_template_original(reference, source.header.daa_score, params.palw_current_protocol_cut())? != accepted
-                || quote.plan != Moe2WorkerPlan::Moe3Atoms
-                || a.point == b.point || a.point == c.point || b.point == c.point
-            {
-                return Err("MOE3 source, selected Original, signed plan or fee inputs differ".into());
+            if quote.plan != Moe2WorkerPlan::Moe3Atoms || a.point == b.point || a.point == c.point || b.point == c.point {
+                return Err("invalid MOE3 award plan or duplicate fee input".into());
             }
-            let coinbase = source.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing source coinbase")?;
-            let data = CoinbaseManager::new(params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len,
-                params.deflationary_phase_daa_score, params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history())
-                .deserialize_coinbase_payload(&coinbase.payload)?;
-            if data.subsidy == 0 || data.miner_data.script_public_key != funding_script(params.genesis.hash, reference) {
-                return Err("source coinbase lacks a subsidy dedicated to this job".into());
-            }
+            check_moe3_funding_source(params, state, &source, reference, accepted)?;
             let txs = [fund(&config, a, TAG.to_vec())?,
                 fund(&config, b, reference.encode_with_registration(context).map_err(|_| "award reference")?)?,
                 fund(&config, c, disclosure()?)?];

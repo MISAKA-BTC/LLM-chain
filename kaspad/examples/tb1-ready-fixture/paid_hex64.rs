@@ -63,6 +63,7 @@ enum Operation {
         producer_bond: kaspa_consensus_core::tx::TransactionOutpoint,
         fees: [Funding; 3],
     },
+    Award { original_block: PathBuf, source_block: PathBuf, fees: [Funding; 3] },
     Final {
         original_block: PathBuf,
         fees: [Funding; 3],
@@ -280,7 +281,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     let fees: &[Funding] = match &request.operation {
         Operation::MaterialRequestStatus { .. } => &[],
         Operation::MaterialReply { fees, .. } | Operation::Challenge { fees, .. } | Operation::Replay { fees, .. } => fees,
-        Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. } => fees,
+        Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. } | Operation::Award { fees, .. } => fees,
     };
     check_fee_inputs(state, fees)?;
     let close = accepted_body(&request.close_block, 64 << 20)?;
@@ -439,6 +440,33 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     if ids.len() != registration.job_tokens as usize || prompt_token_ids_root_v1(&ids)? != registration.job {
         return Err("job tokens differ from the signed slot".into());
     }
+    if let Operation::Award { original_block, source_block, fees: [a, b, c] } = request.operation {
+        use kaspa_consensus_core::palw_state_v2::moe3_award;
+        use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{TAG, resolve_moe3_award_work};
+        let original = accepted_body(&original_block, 64 << 20)?;
+        let source = accepted_body(&source_block, 64 << 20)?;
+        let job = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
+        job.reference.check_execution_slot(job.reference.claim, attempt, &slot)?;
+        if slot.quote.plan != kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms {
+            return Err("signed HEX64 slot is not a MOE3 award".into());
+        }
+        super::check_moe3_funding_source(params, state, &source, job.reference, original.hash())?;
+        let mut disclosure = TAG.to_vec();
+        for token in &ids { disclosure.extend_from_slice(&token.to_le_bytes()); }
+        let work = resolve_moe3_award_work(&chain, state, job, &close, &original, &disclosure[TAG.len()..])
+            .map_err(|why| format!("invalid HEX64 award: {why:?}"))?.key();
+        let txs = [
+            fund(&config, a, moe3_award::TAG.to_vec())?,
+            fund(&config, b, job.reference.encode_with_registration(context).map_err(|_| "invalid signed registration")?)?,
+            fund(&config, c, disclosure)?,
+        ];
+        let txids = txs.iter().cloned().map(kaspa_consensus_core::tx::Transaction::try_from)
+            .collect::<Result<Vec<_>, _>>()?.iter().map(|tx| tx.id()).collect::<Vec<_>>();
+        println!("{}", serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),
+            "slot":request.slot,"attempt":hex(&attempt),"descriptor":descriptor,"result":{"source":source.hash(),
+            "sourceParent":point.block,"claim":job.reference.claim,"work":work,"transactionIds":txids,"transactions":txs}}));
+        return Ok(());
+    }
     if let Operation::Final { original_block, fees: [a, b, c] } = request.operation {
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG, final_from_disclosure};
         let original = accepted_body(&original_block, 64 << 20)?;
@@ -491,7 +519,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     };
     let mine = matches!(&request.operation, Operation::Mine { .. });
     let packet = match request.operation {
-        Operation::MaterialRequestStatus { .. } | Operation::MaterialReply { .. } | Operation::Challenge { .. } | Operation::Final { .. } => unreachable!("Final returned before inference"),
+        Operation::MaterialRequestStatus { .. } | Operation::MaterialReply { .. } | Operation::Challenge { .. } | Operation::Final { .. } | Operation::Award { .. } => unreachable!("Final returned before inference"),
         Operation::Mine { owner_seed, producer_seed, producer_bond, fees: [a, b, c] }
         | Operation::Original { owner_seed, producer_seed, producer_bond, fees: [a, b, c] } => 'candidate: {
             let owner = ml_dsa_87::generate_key_pair(seed(&owner_seed)?);
