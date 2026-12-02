@@ -53,7 +53,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let [config, profile, path, block, root, rest @ ..] = args else {
         return Err("expected CONFIG PROFILE CARRIAGE BLOCK ROOT".into());
     };
-    let params = if matches!(command, "--t12-common-role-control" | "--t12-fund-common-ready" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody") {
+    let params = if matches!(command, "--t12-common-role-control" | "--t12-fund-common-ready" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-common-release-request" | "--t12-successor-custody") {
         if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
         kaspa_consensus_core::config::params::palw_t12_shipped_params()
     } else {
@@ -199,6 +199,30 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         let fee = paid_qf1::recovery_fee_input(&state, funding.as_ref())?;
         let tx = paid_qf1::fund_joint_ready(&params, tag, plan, fee)?;
         println!("{}", serde_json::json!({"point":point.block,"plan":plan,"transaction":tx}));
+        return Ok(());
+    }
+    if command == "--t12-common-release-request" {
+        use kaspa_consensus_core::palw_tb1::{common_role::RoleSource, qualification::QualifiedExecPanel, rebootstrap::RecoveryPurpose};
+        let [header, directory, purpose, close] = rest else { return Err("expected HEADER_COMMITMENT CUSTODY EXEC|PANEL CLOSE".into()) };
+        if header.parse::<Hash64>()? != committed || !params.palw_tb1_common_roles_active_at(point.daa_score) {
+            return Err("expected active common duty at the selected header commitment".into());
+        }
+        let close = close.parse::<Hash64>()?;
+        let (purpose, preparation) = match purpose.as_str() {
+            "EXEC" => (RecoveryPurpose::Exec, state.tb1_exec_close_receipt(close).and_then(|r| r.preparation_for(close))),
+            "PANEL" => (RecoveryPurpose::Panel, state.tb1_panel_close(close).and_then(|r| r.exec_close_for(close))
+                .and_then(|exec| state.tb1_exec_close_receipt(exec).and_then(|r| r.preparation_for(exec)))),
+            _ => return Err("expected EXEC or PANEL".into()),
+        };
+        let assignment = state.tb1_common_preparation_assignment(preparation.ok_or("missing selected close")?)
+            .ok_or("close has no common preparation")?;
+        let Some(RoleSource::Common(epoch)) = RoleSource::selected(&state)? else { return Err("missing selected common duty".into()) };
+        if assignment != epoch.assignment { return Err("close belongs to another common duty".into()); }
+        let pair = QualifiedExecPanel::from_common_state(&state, &epoch)?;
+        let round = if matches!(purpose, RecoveryPurpose::Exec) { pair.exec() } else { pair.panel() };
+        if point.daa_score >= round.deadline_exclusive_daa { return Err("common release deadline passed".into()); }
+        kaspad_lib::request_common_release(directory.as_ref(), &epoch, purpose, close)?;
+        println!("{}", serde_json::json!({"selectedParent":point.block,"assignment":assignment,"round":epoch.round_ref(purpose),"requestedClose":close}));
         return Ok(());
     }
     if command == "--t12-successor-custody" {
@@ -733,7 +757,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--t12-common-role-control" | "--t12-fund-common-ready" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--t12-common-role-control" | "--t12-fund-common-ready" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-common-release-request" | "--t12-successor-custody" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }

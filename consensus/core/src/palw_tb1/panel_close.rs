@@ -93,6 +93,10 @@ impl PanelCloseReceipt {
         Ok(self)
     }
 
+    pub fn exec_close_for(&self, block: Hash64) -> Option<Hash64> {
+        (self.block == block).then_some(self.exec_close)
+    }
+
     pub fn exec_close(&self) -> Hash64 {
         self.exec_close
     }
