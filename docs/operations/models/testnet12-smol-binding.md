@@ -105,6 +105,8 @@ python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" lookup enrollment -
 
 有償EXECを実行するMinerと、選出後に完全再実行するPanelは、登録された tokenizer.json の生バイトを使う。初回bindingの署名にはtokenizerファイルを使わない。各実行端末で次の照合ができる。整形して保存したJSONはバイト列が変わる。
 
+管理4台の候補containerと同じディレクトリに `tokenizer.json` を配置済み。各台で配置後にファイルを読み戻し、下記の登録commitmentとSHA256 `9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c` を照合した。上記の `CONTAINER` を使う場合は `TOKENIZER="$(dirname -- "$CONTAINER")/tokenizer.json"` とする。
+
 ```bash
 python3 - "${TOKENIZER:?}" <<'PY'
 import hashlib
