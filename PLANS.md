@@ -401,3 +401,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 有償HEX64当選候補用のEXEC登録ツールで、選択親の外部Court予約、既存session、署名するquoteの期限bucketをモデル読込・署名前に検査する。台帳適用と同じ受付条件を使用し、実予約は収録時に再検査する。満枠・空き・Claimへの付替えの前後に事前照合を加えた。Rust構文・差分のみ確認。ビルド・Rust試験実行・公開登録は未実施。
 
 - MOE3 発行 outpoint が結合された受賞の復元時に、原資 DAA の役務 plan と BFT 支払済みフラグ・認可主体を照合する。旧市場未配分90 sompi、BFT拘束5 sompi、翌期間のplanがあるケースの復元回帰を追加。Rust構文・差分のみ確認。ビルド・復元実走は未実施。
+
+- 4ノードの有償Final証跡の保存前に、Python側でも登録descriptor・同一attempt・四Rootと件数から元Ticketを再計算し、署名済み257-bit targetと厳密比較する。現行登録経路の固定値は2^255。既存HEX64ベクトル2件でtarget一致拒否・1大きいtarget受理・Root順序不一致拒否を照合。対象Python試験2件成功。実Finalの採取は未実施。

@@ -13,15 +13,24 @@ def h(i):
     return f"{i:0128x}"
 
 
+VECTORS = json.loads((Path(__file__).resolve().parents[3] /
+    "docs/evidence/palw/pgm1-common-runtime/hex64-ticket-vectors.json").read_text())["vectors"]
+
+
+def winner_report(v):
+    return dict(descriptor=v["decoder"], counts=v["counts"], roots=v["roots"], ticket=v["ticket"],
+                target="00" + "80" + "00" * 31)
+
+
 class FinalCollectionTest(unittest.TestCase):
     def collect(self, root, *, reorg=False, winner=True, approval=True):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
         checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), palwCommitment=h(4))
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
-        attempt = "34" * 32
+        attempt = VECTORS[1]["attempt"]
         report = dict(claim=h(6), finalMarker=h(7), finalBlock=h(2), originalBlock=h(8), close=h(9),
                       approvalBlock=h(10), attempt=attempt, court="ReplayVerified")
-        verified = dict(report, winner=dict(ticket=h(12)) if winner else None,
+        verified = dict(report, winner=winner_report(VECTORS[1]) if winner else None,
                         g14Approval=dict(block=h(10)) if approval else {})
         after = dict(fleet, checkpoint=dict(checkpoint, parent=h(11))) if reorg else fleet
         node = Mock()
@@ -47,3 +56,13 @@ class FinalCollectionTest(unittest.TestCase):
             report = self.collect(root / "ok")
             self.assertEqual(len(report["fleet"]["nodes"]), 4)
             self.assertEqual(json.loads((root / "ok/report.json").read_text()), report)
+
+    def test_ticket_vectors_and_strict_target(self):
+        for vector in VECTORS:
+            winner = winner_report(vector)
+            value = int(winner["ticket"], 16)
+            t12.verify_winner(dict(winner, target=f"{value+1:066x}"), vector["attempt"])
+            with self.assertRaisesRegex(ValueError, "misses"):
+                t12.verify_winner(dict(winner, target=f"{value:066x}"), vector["attempt"])
+            with self.assertRaisesRegex(ValueError, "four roots"):
+                t12.verify_winner(dict(winner, roots=list(reversed(winner["roots"]))), vector["attempt"])

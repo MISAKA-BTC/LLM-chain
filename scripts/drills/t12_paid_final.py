@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 from misaka_wrpc_json import WsRpc
 from palw_devnet_spent import pinned_carriage
@@ -17,6 +18,27 @@ from palw_fleet_pin import observe
 from protected_claim_observation import block_read, hash64, require
 from protected_registration_workflow import write_new
 from tb1_recovery_request import GENESIS
+
+
+sys.path.append(str(Path(__file__).resolve().parents[2] / "misaka/palw/tir/lower/tools"))
+from check_decoder_work import work_ticket
+
+
+def verify_winner(winner, attempt):
+    counts, roots = winner["counts"], winner["roots"]
+    require(len(counts) == len(roots) == 4 and all(type(n) is int and 0 < n < 2**64 for n in counts)
+            and counts[0] + counts[1] == counts[3], "invalid HEX64 tree counts")
+    def digest(text):
+        require(isinstance(text, str) and re.fullmatch("[0-9a-f]{128}", text), "invalid HEX64 commitment")
+        return bytes.fromhex(text)
+
+    ticket = work_ticket(digest(winner["descriptor"]), bytes.fromhex(attempt),
+                         [(n, digest(root)) for n, root in zip(counts, roots)])
+    require(ticket.hex() == winner["ticket"], "Original Ticket differs from its four roots")
+    target = winner["target"]
+    require(isinstance(target, str) and re.fullmatch("[0-9a-f]{66}", target)
+            and int.from_bytes(ticket, "big") < int(target, 16) <= 2**256,
+            "Original Ticket misses the frozen EXEC target")
 
 
 def collect(peers, child, claim, marker, attempt, fixture, directory):
@@ -61,6 +83,7 @@ def collect(peers, child, claim, marker, attempt, fixture, directory):
             "winner-only Final and G14 evidence missing")
     require(verified.get("g14Approval", {}).get("block") == receipt["approvalBlock"],
             "authenticated G14 approval body missing")
+    verify_winner(verified["winner"], attempt)
     after = observe(peers, child)
     require(after["checkpoint"] == checkpoint, "Final checkpoint moved during collection")
     for prior, current in zip(before["nodes"], after["nodes"]):
