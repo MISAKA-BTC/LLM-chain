@@ -445,20 +445,29 @@ pub fn successor_consistency(
     }
     let (transcript, cut) = successor_phase(native, parent, &receipt, purpose, dealer, max_span, 2)?;
     let cut = cut[2];
-    if !local_complaints_included(&transcript, holder, row, column, incoming)? {
-        return Ok((cut, None));
+    Ok((cut, consistency_allowed(&transcript, holder, row, column, incoming)?.then(||
+        successor_broadcast_message(&receipt, purpose, dealer as u32, holder as u32, cut, VssBroadcast::Consistent))))
+}
+
+fn consistency_allowed(
+    transcript: &PublicTranscript, holder: usize, row: &[Tb1Field; 2], column: &[Tb1Field; 2],
+    incoming: &[Option<[Tb1Field; 2]>; 4],
+) -> io::Result<bool> {
+    let coords = super::bootstrap::Tb1BootstrapPlan::coordinates();
+    if !local_complaints_included(transcript, holder, row, column, incoming)? {
+        return Ok(false);
     }
     let outgoing = |peer: usize| super::vss_holder::cross_check_values(row, column, coords[peer]);
     if !transcript.has_complaints() || !transcript.resolved_joint_complaints() || transcript.reveals.contains_key(&holder) {
-        return Ok((cut, None));
+        return Ok(false);
     }
     for (&other, fields) in &transcript.reveals {
         let (r, c) = fields.split_at(2);
         if outgoing(other) != super::vss_holder::cross_check_values(c, r, coords[holder]) {
-            return Ok((cut, None));
+            return Ok(false);
         }
     }
-    Ok((cut, Some(successor_broadcast_message(&receipt, purpose, dealer as u32, holder as u32, cut, VssBroadcast::Consistent))))
+    Ok(true)
 }
 
 fn local_complaints_included(
@@ -525,17 +534,52 @@ pub fn common_ready_share(
     if holder >= epoch.keys.len() || dealer >= epoch.keys.len() {
         return Err(io::Error::other("unknown common duty VSS seat"));
     }
+    let round = epoch.round_ref(purpose);
+    let (transcript, cuts) = common_phase(native, parent, epoch, purpose, dealer, max_span, 3)?;
+    private_ready_output(transcript, cuts, round, dealer, holder, row, column, incoming)
+}
+
+fn common_phase(
+    native: &dyn ConsensusApi, parent: Hash64, epoch: &successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, max_span: u64, last_cut: usize,
+) -> io::Result<(PublicTranscript, [Hash64; 4])> {
     let scores = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
     let window = VssPublicWindow {
         exchange_end: Hash64::default(), complaints_end: scores[1], reveals_end: scores[2], consistent_end: scores[3],
     };
     let round = epoch.round_ref(purpose);
     let (transcript, cuts) = read_public(native, parent, PublicRoster::Common(epoch), &round.as_bytes(),
-        dealer, window, max_span, 3, Some(scores[0]))?;
+        dealer, window, max_span, last_cut, Some(scores[0]))?;
     if !native.is_chain_ancestor_of(epoch.activated_at, cuts[0]).map_err(io::Error::other)? {
         return Err(io::Error::other("common operational keys did not precede exchange cutoff"));
     }
-    private_ready_output(transcript, cuts, round, dealer, holder, row, column, incoming)
+    Ok((transcript, cuts))
+}
+
+pub fn common_exchange_cut(
+    native: &dyn ConsensusApi, parent: Hash64, epoch: &successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, max_span: u64,
+) -> io::Result<Hash64> {
+    Ok(common_phase(native, parent, epoch, purpose, dealer, max_span, 0)?.1[0])
+}
+
+pub fn common_complaint_cut(
+    native: &dyn ConsensusApi, parent: Hash64, epoch: &successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, max_span: u64,
+) -> io::Result<SuccessorComplaints> {
+    let (transcript, cuts) = common_phase(native, parent, epoch, purpose, dealer, max_span, 1)?;
+    Ok(SuccessorComplaints { round: epoch.round_ref(purpose), dealer, cut: cuts[1], rows: transcript.complaints })
+}
+
+pub fn common_consistency(
+    native: &dyn ConsensusApi, parent: Hash64, epoch: &successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, holder: usize,
+    row: &[Tb1Field; 2], column: &[Tb1Field; 2], incoming: &[Option<[Tb1Field; 2]>; 4], max_span: u64,
+) -> io::Result<Option<Vec<u8>>> {
+    if holder >= epoch.keys.len() { return Err(io::Error::other("unknown common VSS holder")); }
+    let (transcript, cuts) = common_phase(native, parent, epoch, purpose, dealer, max_span, 2)?;
+    Ok(consistency_allowed(&transcript, holder, row, column, incoming)?.then(||
+        common_broadcast_message(&epoch.round_ref(purpose).as_bytes(), dealer as u32, holder as u32, cuts[2], VssBroadcast::Consistent)))
 }
 
 fn private_ready_output(

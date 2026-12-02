@@ -151,6 +151,16 @@ pub fn transfer(
     }
 }
 
+fn inputs(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8; 32]) -> io::Result<HolderInputs> {
+    let local = pair(dir, round, dealer, holder, storage)?;
+    let mut incoming = [None; 4];
+    for (peer, fields) in incoming.iter_mut().enumerate().filter(|(peer, _)| *peer != holder) {
+        *fields = Some(entry(dir, round, b"cross", dealer, holder, peer).read(storage)?);
+    }
+    Ok((local, incoming))
+}
+
+pub mod correction;
 pub fn retained_ready(
     native: &dyn ConsensusApi,
     tip: Hash64,
@@ -171,11 +181,7 @@ pub fn retained_ready(
         return Ok(None);
     }
     let dir = directory(root, epoch);
-    let (row, column) = pair(&dir, round, dealer, holder, storage)?;
-    let mut incoming = [None; 4];
-    for (peer, fields) in incoming.iter_mut().enumerate().filter(|(peer, _)| *peer != holder) {
-        *fields = Some(entry(&dir, round, b"cross", dealer, holder, peer).read(storage)?);
-    }
+    let ((row, column), incoming) = inputs(&dir, round, dealer, holder, storage)?;
     let span = scores[4].checked_sub(scores[0]).ok_or_else(|| invalid("invalid common duty deadline"))?;
     let (_, outcome) = common_ready_share(native, tip, epoch, purpose, dealer, holder, &row, &column, &incoming, span)?;
     let Some((end, value)) = outcome else { return Ok(None) };

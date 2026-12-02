@@ -74,6 +74,7 @@ pub(super) struct Exchange {
     done: [bool; 120],
     accept_first: bool,
     last_warning: Option<Instant>,
+    common_public_cuts: [[[Option<Hash64>; 4]; 3]; 3],
     correction_cuts: [Option<Hash64>; 3],
     consistency_cuts: [[Option<Hash64>; 4]; 3],
     ready_cuts: [[Option<Hash64>; 4]; 3],
@@ -122,6 +123,7 @@ impl Exchange {
             done: [false; 120],
             accept_first: true,
             last_warning: None,
+            common_public_cuts: Default::default(),
             correction_cuts: [None; 3],
             consistency_cuts: [[None; 4]; 3],
             ready_cuts: [[None; 4]; 3],
@@ -149,6 +151,7 @@ impl Exchange {
         self.released = [None; 3];
         self.checked_joint = None;
         self.last_joint_attempt = None;
+        self.common_public_cuts = Default::default();
         self.correction_cuts = [None; 3];
         self.consistency_cuts = [[None; 4]; 3];
     }
@@ -248,7 +251,7 @@ impl Exchange {
                 let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 use misaka_palw_remote::tb1_exposure::successor_dealer::common;
                 common::prepare(&self.root, epoch, slot, &storage, head.blue_score)?;
-                let result = self.prepare_common_ready(native, tip, &head, epoch, slot, &key, &storage);
+                let result = self.prepare_common_public_phases(native, tip, &head, epoch, slot, &key, &storage);
                 let directory = common::directory(&self.root, epoch);
                 let purpose = RecoveryPurpose::Role;
                 let index = purpose.ordinal() as usize;
@@ -392,7 +395,7 @@ impl Exchange {
         Ok(ml_dsa_87::MLDSA87VerificationKey::new(key))
     }
 
-    fn prepare_common_ready(
+    fn prepare_common_public_phases(
         &mut self, native: &dyn ConsensusApi, tip: Hash64, head: &kaspa_consensus_core::header::Header,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, slot: usize,
         key: &ml_dsa_87::MLDSA87KeyPair, storage: &[u8;32],
@@ -403,6 +406,17 @@ impl Exchange {
         let mut error = None;
         for (i,purpose) in RecoveryPurpose::ORDERED.into_iter().enumerate() {
             let scores = epoch.plan.rounds[i].vss_and_freeze_blue;
+            if let Some(phase) = scores[..4].windows(2).position(|w| (w[0]..w[1]).contains(&head.blue_score)) {
+                for dealer in 0..4 {
+                    let prior = &mut self.common_public_cuts[i][phase][dealer];
+                    if prior.is_some_and(|point| native.is_chain_ancestor_of(point, tip).unwrap_or(false)) { continue; }
+                    match common::correction::prepare_packets(native,tip,head.blue_score,&self.root,epoch,purpose,dealer,slot,key,storage) {
+                        Ok(()) => *prior = Some(tip),
+                        Err(e) => { error.get_or_insert(e); }
+                    }
+                }
+                continue;
+            }
             if !(scores[3]..scores[4]).contains(&head.blue_score) { continue; }
             let round = epoch.round_ref(purpose);
             for dealer in 0..4 {
