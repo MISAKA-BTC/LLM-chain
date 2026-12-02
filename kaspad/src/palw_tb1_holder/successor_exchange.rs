@@ -387,22 +387,17 @@ impl Exchange {
         {
             return Err(io::Error::other("invalid or closed successor dealer route"));
         }
-        let (current, stable) = native.pruning_import_status().map_err(io::Error::other)?;
-        if !stable
-            || current.active.is_some()
-            || current.utxos_started
-            || current.utxos_imported
-            || current.epoch != status.epoch
-            || native.get_sink() != tip
-        {
-            return Ok(());
-        }
-        let purpose=RecoveryPurpose::ORDERED[p];
-        let public = |seat| self.common_channel(native, epoch, purpose, seat);
+        let purpose = RecoveryPurpose::ORDERED[p];
+        let keys = [self.common_channel(native, epoch, purpose, sender)?, self.common_channel(native, epoch, purpose, r)?];
         let local = ml_dsa_87::generate_key_pair(read_key(&self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())))?);
-        misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(&self.root,epoch,purpose,
-            phase.checked_sub(1),sender,r,slot,[public(sender)?,public(r)?],&local,
-            &read_key(&self.root.join("common-87-keys/storage.key"))?,&mut stream)?;
+        // Resolving a cold channel key may read its block and fsync its opening.
+        // Recheck the tip that supplied both deadlines immediately before the private exchange.
+        if let Err(e) = current() {
+            return if e.kind() == io::ErrorKind::WouldBlock { result } else { Err(e) };
+        }
+        misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(
+            &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage, &mut stream,
+        )?;
         if let Some(i) = index {
             self.done[i] = true;
         }
