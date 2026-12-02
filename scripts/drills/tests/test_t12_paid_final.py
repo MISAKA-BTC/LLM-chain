@@ -23,15 +23,20 @@ def winner_report(v):
 
 
 class FinalCollectionTest(unittest.TestCase):
-    def collect(self, root, *, reorg=False, winner=True, approval=True):
+    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
-        checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), palwCommitment=h(4))
+        checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
         attempt = VECTORS[1]["attempt"]
         report = dict(claim=h(6), finalMarker=h(7), finalBlock=h(2), originalBlock=h(8), close=h(9),
-                      approvalBlock=h(10), attempt=attempt, court="ReplayVerified")
+                      approvalBlock=h(10), attempt=attempt, court="ReplayVerified", point=h(2), committedRoot=h(4),
+                      committingChild=h(1), genesis=t12.GENESIS, params=checkpoint["params"], schedule=checkpoint["schedule"])
         verified = dict(report, winner=winner_report(VECTORS[1]) if winner else None,
                         g14Approval=dict(block=h(10)) if approval else {})
+        if wrong_profile:
+            verified["schedule"] = "ef"*32
+        if wrong_child:
+            report["committingChild"] = h(12)
         after = dict(fleet, checkpoint=dict(checkpoint, parent=h(11))) if reorg else fleet
         node = Mock()
         node.call.return_value = dict(network="testnet-12")
@@ -48,7 +53,8 @@ class FinalCollectionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             for reason, kwargs in (("checkpoint moved", dict(reorg=True)), ("winner-only", dict(winner=False)),
-                                   ("approval body missing", dict(approval=False))):
+                                   ("approval body missing", dict(approval=False)), ("consensus profile", dict(wrong_profile=True)),
+                                   ("different checkpoint", dict(wrong_child=True))):
                 output = root / reason
                 with self.assertRaisesRegex(ValueError, reason):
                     self.collect(output, **kwargs)

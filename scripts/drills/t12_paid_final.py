@@ -75,10 +75,19 @@ def collect(peers, child, claim, marker, attempt, fixture, directory):
     receipt = json.loads(subprocess.check_output(command))
     require(receipt["claim"] == claim and receipt["finalMarker"] == marker
             and receipt["finalBlock"] == carriage["parent"], "unexpected public Final")
+    def check_checkpoint(report):
+        require(all(report.get(key) == checkpoint[key] for key in ("genesis", "params", "schedule")),
+                "Final reader consensus profile differs from the four nodes")
+        require(report.get("committingChild") == child and report.get("committedRoot") == checkpoint["palwCommitment"]
+                and report.get("point") == checkpoint["parent"], "Final reader opened a different checkpoint")
+
+    check_checkpoint(receipt)
     original = save_block("original", hash64(receipt["originalBlock"]))
     close = save_block("exec-close", hash64(receipt["close"]))
     approval = save_block("g14-approval", hash64(receipt["approvalBlock"]))
     verified = json.loads(subprocess.check_output(command + [str(original), str(close), str(approval)]))
+    check_checkpoint(verified)
+    require(all(verified.get(k) == v for k, v in receipt.items()), "Final receipt changed while opening evidence")
     require(verified.get("winner") and verified["attempt"] == attempt and verified["court"] == "ReplayVerified",
             "winner-only Final and G14 evidence missing")
     require(verified.get("g14Approval", {}).get("block") == receipt["approvalBlock"],

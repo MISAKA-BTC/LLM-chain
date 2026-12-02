@@ -668,6 +668,7 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
         return Err("public Final differs from the Original, attempt or approved duty".into());
     }
     let mut report = serde_json::json!({"point":point.block,"daa":point.daa_score,"committedRoot":committed,
+        "genesis":params.genesis.hash, "params":params.consensus_params_id().to_string(), "schedule":params.consensus_schedule_id().to_string(),
         "claim":claim,"originalBlock":original,"attempt":attempt,"deadline":deadline,"actor":receipt.actor,
         "duty":Hash64::from_bytes(receipt.duty),"approvalBlock":receipt.approval,"finalMarker":subject,"finalBlock":block.hash(),"court":"ReplayVerified",
         "committingChild":view.hash,"finalDaa":receipt.final_daa,"minerBond":receipt.miner.0,"payout":receipt.payout,

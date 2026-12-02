@@ -567,3 +567,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1初回復旧の既存193ブロックで、4鍵登録後からVSS交換締切までの余裕を、既存lifecycle取引と4席3用途のworker最低待機44.5秒を合わせて再評価。認可blue＋8では6窓が不足、＋9では締切まで観測できた161窓が全件条件を満たし最短125.916秒（末尾9窓未観測）。容量採択資料に記録。私信の完了・公開期限は未実証、ビルドなし。
 - TB1共通VSSの送受信は用途別にblue交換締切とreleaseFromDaaの両方を照合する。channel公開鍵の取得時には過去blockの読取とキャッシュの永続化があり得るため、選択tip・IBD世代を再確認する位置を両鍵取得後の私信開始直前に移した。待機中に枝や世代が変われば転送せず次pollで再評価する。Rust構文・差分確認のみ。通信中の枝替えと4席の期限内完了の実動確認は未実施。
 - MAD2の登録済みHEX64提案では、提案と開示の手数料入力に署名する前に、台帳と同じopen_registered_hex64で候補を開く。個別投票・定足数集約にも同じ検査を使用し、候補JSONに記載されたtokenizerIdと、投票資料のinventoryRootを選択登録・提案に照合する。旧投票資料で補助フィールドが省略された場合も元のdescriptor・開示検証を維持。Rust構文確認、周辺のSmol予算・搬送Python回帰23件成功。Rust実行・有償認可・実Claimは未確認。
+- 公開Finalの4ノード照合で、Original・G14署名・Final証跡を開くローカルreader自身のgenesis／params ID／schedule ID、commitした子・親・PALW rootを、各ノードが一致したcheckpointと比較する。証跡追加後も同じreceiptを要求。readerのschedule違い・子違いを含む対象Python試験2件成功、Rust構文確認。実Final・Rustビルドなし。
