@@ -335,7 +335,8 @@ pub(super) fn sell_payout(
     };
     let key = payout_key(index);
     let row = state.pending_payout(&key);
-    let scheduled = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).any(|(k, _)| *k == key);
+    let rank = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).position(|(k, _)| *k == key);
+    let scheduled = rank.is_some();
     let output = match body {
         [] => None,
         [file] if scheduled => {
@@ -343,9 +344,12 @@ pub(super) fn sell_payout(
             let block = super::paid_qf1::accepted_body(file.as_ref(), 64 << 20)?;
             let coinbase = block.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing native coinbase")?;
             let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&row.payload.as_bytes());
-            let mut matches = coinbase.outputs.iter().enumerate().filter(|(_, out)| out.value == row.amount && out.script_public_key == script);
-            let (vout, _) = matches.next().ok_or("scheduled sell payout absent from coinbase")?;
-            if matches.next().is_some() { return Err("ambiguous sell payment outputs".into()); }
+            let batch: Vec<_> = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).map(|(_, payout)| {
+                kaspa_consensus_core::tx::TransactionOutput::new(
+                    payout.amount, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payout.payload.as_bytes()),
+                )
+            }).collect();
+            let vout = scheduled_vout(&coinbase.outputs, &batch, rank.ok_or("sale outside scheduled batch")?)?;
             Some(json!({"block":block.hash(),"txid":coinbase.id(),"index":vout,"script":script,"amount":row.amount}))
         }
         _ => return Err("expected one authenticated body for a scheduled sale payout".into()),
@@ -353,4 +357,36 @@ pub(super) fn sell_payout(
     println!("{}", json!({"committedRoot":committed,"key":key,"moveIndex":index,"scheduled":scheduled,
         "row":row.map(|p| json!({"payload":p.payload,"amount":p.amount})),"output":output}));
     Ok(())
+}
+
+/// Coinbase rendering writes this ordered batch contiguously, ahead of any inclusion bounty.
+fn scheduled_vout<T: PartialEq>(outputs: &[T], batch: &[T], rank: usize) -> Result<usize, &'static str> {
+    if rank >= batch.len() {
+        return Err("sale outside scheduled batch");
+    }
+    // Only the optional inclusion bounty may follow the queue. Other rewards precede it.
+    let mut starts = [0usize, 1].into_iter().filter_map(|trailing| {
+        let end = outputs.len().checked_sub(trailing)?;
+        let start = end.checked_sub(batch.len())?;
+        (&outputs[start..end] == batch).then_some(start)
+    });
+    let start = starts.next().ok_or("scheduled payout batch absent from coinbase")?;
+    if starts.next().is_some() {
+        return Err("ambiguous scheduled payout batch");
+    }
+    Ok(start + rank)
+}
+
+#[cfg(test)]
+mod sell_payout_tests {
+    use super::scheduled_vout;
+
+    #[test]
+    fn ordered_batch_identifies_repeated_payments_and_refuses_ambiguous_offsets() {
+        let batch = [10, 5, 5];
+        assert_eq!(scheduled_vout(&[5, 10, 5, 5], &batch, 1), Ok(2));
+        assert_eq!(scheduled_vout(&[5, 10, 5, 5, 7], &batch, 2), Ok(3));
+        assert!(scheduled_vout(&[5, 5, 5], &[5, 5], 0).is_err());
+        assert!(scheduled_vout(&[10, 5, 5, 7, 8], &batch, 1).is_err());
+    }
 }
