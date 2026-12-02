@@ -69,6 +69,8 @@ pub(super) struct Exchange {
     listener: TcpListener,
     current_assignment: Option<Hash64>,
     mining_cursor: Option<Hash64>,
+    authenticated_handover: bool,
+    last_ballot_tip: Option<Hash64>,
     short_freeze_policy: Option<Hash64>,
     written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
     cursor: usize,
@@ -119,6 +121,8 @@ impl Exchange {
             listener,
             current_assignment: None,
             mining_cursor: None,
+            authenticated_handover: params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.authenticated_handover),
+            last_ballot_tip: None,
             short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
             written_mining: Default::default(),
             cursor: 0,
@@ -203,6 +207,47 @@ impl Exchange {
         result
     }
 
+    fn prepare_handover_vote(
+        &self, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64, assignment: Hash64,
+        seat: usize, key: &ml_dsa_87::MLDSA87KeyPair,
+    ) -> io::Result<()> {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::{DOMAIN, OPENING_BYTES};
+        let mut first = [0; OPENING_BYTES];
+        let opening = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.root.join("initial-successor-schedule.borsh")) {
+            Ok(mut f) => {
+                let metadata = f.metadata()?;
+                if !metadata.is_file() || metadata.len() != OPENING_BYTES as u64 {
+                    return Err(io::Error::other("incorrect initial successor schedule size"));
+                }
+                f.read_exact(&mut first)?;
+                Some(first.as_slice())
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let Some(statement) = native.palw_tb1_handover_ballot(tip, assignment, seat, opening)? else { return Ok(()) };
+        let current = || -> io::Result<()> {
+            let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
+            if native.get_sink() != tip || status.epoch != import_epoch || !stable || status.active.is_some()
+                || status.utxos_started || status.utxos_imported {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "TB1 handover view changed"));
+            }
+            Ok(())
+        };
+        let message = statement.message();
+        let slot = format!("handover-{}-{}", statement.genesis, statement.parent_authority);
+        current()?;
+        retain_once(&self.root, &format!("{slot}.lock"), &message)?;
+        current()?;
+        let sig = ml_dsa_87::sign(&key.signing_key, &message, DOMAIN, [0; 32]).map_err(|_| io::Error::other("TB1 handover signing failed"))?;
+        ml_dsa_87::verify(&key.verification_key, &message, DOMAIN, &sig).map_err(|_| io::Error::other("invalid TB1 handover signature"))?;
+        current()?;
+        let mut vote = vec![seat as u8];
+        vote.extend_from_slice(sig.as_slice());
+        retain_once(&self.root, &format!("{slot}-{seat}.vote"), &vote)
+    }
+
     fn tick(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
         let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
         if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported {
@@ -253,6 +298,17 @@ impl Exchange {
                 let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 use misaka_palw_remote::tb1_exposure::successor_dealer::common;
                 common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
+                if self.authenticated_handover && self.last_ballot_tip != Some(tip) {
+                    match self.prepare_handover_vote(native, tip, status.epoch, epoch.assignment, slot, &key) {
+                        Ok(()) => self.last_ballot_tip = Some(tip),
+                        Err(e) => {
+                            if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                                kaspa_core::warn!("[palw-tb1-holder] successor authorization: {e}");
+                                self.last_warning = Some(Instant::now());
+                            }
+                        }
+                    }
+                }
                 let result = self.prepare_common_public_phases(native, tip, &head, epoch, slot, &key, &storage);
                 let directory = common::directory(&self.root, epoch);
                 let purpose = RecoveryPurpose::Role;

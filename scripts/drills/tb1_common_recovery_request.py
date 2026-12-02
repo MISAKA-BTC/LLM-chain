@@ -73,6 +73,13 @@ def reviewed_stage_policy(profile, expected_id):
             compute, transient, _, _, transport, _ = stages[7]
             if compute < load['computeMass'] or transient < load['transientMass'] or transport < SHORT_FREEZE_BYTES:
                 raise ValueError(f'{purpose} certificate slice cannot carry TB1SFR01')
+    if profile.get('publicationPolicy') == 'TB1HCR01':
+        load = carrier_load(1, HANDOVER_BYTES)
+        compute, transient, _, _, transport, _ = phases['ROLE'][7]
+        if compute < load['computeMass'] or transient < load['transientMass'] or transport < HANDOVER_BYTES:
+            raise ValueError('ROLE certificate slice cannot carry TB1HCR01')
+        if phases['ROLE'][8][5] < INITIAL_PROOF_STOCK:
+            raise ValueError('ROLE retention slice cannot store the initial authority and proof')
     return dict(stagePolicyId=actual.hex(), encodedBytes=len(encoded), profile=profile)
 
 
@@ -145,10 +152,12 @@ COMMON_KEY_BYTES = 2592
 COMMON_SIGNATURE_BYTES = 4627
 
 
+HANDOVER_BYTES = 8 + 400 + 3 * (1 + COMMON_SIGNATURE_BYTES)
+INITIAL_PROOF_STOCK = 8 + 1708 + 10520 + 1 + 4 * 4628 + 4 + 4 * 64 + 64
 SHORT_FREEZE_BYTES = 8 + 6 * 64 + 1 + 3 * (1 + COMMON_SIGNATURE_BYTES)
 
 
-def capacity_review(proposal, *, short_freeze=False):
+def capacity_review(proposal, *, short_freeze=False, authenticated_handover=False):
     rounds = proposal['rounds']
     report = public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES)
     blue_windows = [dict(stage=w['stage'], purpose=w['purpose'], start=w['afterBlue'] + 1, end=w['throughBlue'] + 1,
@@ -163,6 +172,9 @@ def capacity_review(proposal, *, short_freeze=False):
         if short_freeze:
             certificate = carrier_load(1, SHORT_FREEZE_BYTES)
             daa_windows.append(dict(window, stage='shortFreezeCertificate', minimum=certificate, maximum=certificate))
+        if authenticated_handover and purpose == 'ROLE':
+            control = carrier_load(1, HANDOVER_BYTES)
+            daa_windows.append(dict(window, stage='successorAuthorization', minimum=control, maximum=control))
         # TB1CRA01 also carries two hashes, just as TB1CRT01 and TB1PCF01 do.
         ref = carrier_load(1, report['certificateReferencePayloadBytes'])
         daa_windows.append(dict(window, stage='roleAssignment' if purpose == 'ROLE' else 'certificateReference',
@@ -226,6 +238,8 @@ def capacity_review(proposal, *, short_freeze=False):
     for purpose in rounds:
         if short_freeze:
             floors[purpose]['shortFreezeCertificate'] = carrier_load(1, SHORT_FREEZE_BYTES)
+        if authenticated_handover and purpose == 'ROLE':
+            floors[purpose]['successorAuthorization'] = carrier_load(1, HANDOVER_BYTES)
         floors[purpose]['releaseBatch'] = batch['fourHoldersFourDealers']
         floors[purpose]['certificateOrAssignment'] = carrier_load(1, report['certificateReferencePayloadBytes'])
     floors['EXEC']['jointReady'] = joint
@@ -462,7 +476,7 @@ def main():
         if key_bound:
             body += bound_successor_keys(proposal['seats'], [json.loads(path.read_bytes()) for path in args.successor_public_keys])
         assignment = hash_bytes(context, body).hex()
-        loads = capacity_review(proposal, short_freeze=short)
+        loads = capacity_review(proposal, short_freeze=short, authenticated_handover=key_bound)
         timing = None
         if args.timing_rpc_port is not None:
             from contextlib import closing

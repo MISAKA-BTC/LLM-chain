@@ -505,6 +505,7 @@ pub(super) fn fund_common_role_control(
         Freeze { ready_cut: Hash64, terms: CommonRoleTerms },
         Assign { batch: Hash64 },
         Handover { schedule_opening_hex: String },
+        AuthorizeHandover { schedule_opening_hex: String, vote_files: [std::path::PathBuf; 3] },
     }
     let point = state.last_point().ok_or("missing selected ROLE point")?;
     let plan = RoleSource::selected(state)?.ok_or("missing selected TB1 successor")?;
@@ -522,6 +523,20 @@ pub(super) fn fund_common_role_control(
             bytes.extend_from_slice(ready_cut.as_byte_slice());
             borsh::to_writer(&mut bytes, &terms)?;
             ("freeze", bytes)
+        }
+        Request::AuthorizeHandover { schedule_opening_hex, vote_files } => {
+            use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::{Statement, OPENING_BYTES, VOTE_BYTES};
+            if schedule_opening_hex.len() != 2 * OPENING_BYTES { return Err("wrong successor schedule width".into()); }
+            let mut encoded = [0; OPENING_BYTES];
+            faster_hex::hex_decode(schedule_opening_hex.as_bytes(), &mut encoded)?;
+            let opening = borsh::from_slice(&encoded)?;
+            let [a, b, c] = vote_files;
+            let votes = [read(&a, VOTE_BYTES)?, read(&b, VOTE_BYTES)?, read(&c, VOTE_BYTES)?];
+            let (statement, source) = Statement::selected(params, state, &opening)?;
+            if state.tb1_cohort_successor(statement.parent_authority)?.is_some()
+                || !(source.plan.rounds[2].release_from_daa..statement.deadline_exclusive_daa).contains(&point.daa_score)
+            { return Err("handover already certified or outside original authorization window".into()); }
+            ("authorize_handover", Statement::assemble(params, state, &opening, votes.each_ref().map(Vec::as_slice))?)
         }
         Request::Handover { schedule_opening_hex } => {
             use kaspa_consensus_core::palw_tb1::common_role::handover::{Handover, TAG};

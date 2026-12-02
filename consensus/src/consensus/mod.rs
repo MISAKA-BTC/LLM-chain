@@ -1604,6 +1604,38 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_handover_ballot(
+        &self, tip: BlockHash, assignment: BlockHash, seat: usize, initial_opening: Option<&[u8]>,
+    ) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Statement>> {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::{ScheduleOpening, authorization::Statement};
+        use std::io::{Error, ErrorKind};
+        self.read_funded_tb1_state(tip, |state, unspent| {
+            let Some(point) = state.last_point() else { return Ok(None) };
+            let opening = if let Some(round) = state.tb1_current_common_handover()? {
+                let receipt = state.tb1_common_handover(round)?.ok_or_else(|| Error::other("missing selected handover"))?;
+                receipt.opening.next().ok_or_else(|| Error::other("TB1 schedule exhausted"))?
+            } else {
+                let Some(encoded) = initial_opening else { return Ok(None) };
+                borsh::from_slice::<ScheduleOpening>(encoded)?
+            };
+            let (statement, source) = match Statement::selected(&self.config.params, state, &opening) {
+                Ok(selected) => selected,
+                Err(e) if e.kind() == ErrorKind::InvalidData => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            if source.assignment != assignment || state.tb1_cohort_successor(statement.parent_authority)?.is_some()
+                || !(source.plan.rounds[2].release_from_daa..statement.deadline_exclusive_daa).contains(&point.daa_score)
+                || !state.tb1_mining_duty_backed(assignment, seat, point.daa_score, &mut *unspent).map_err(Error::other)?
+            { return Ok(None); }
+            for i in 0..4 {
+                if !state.tb1_mining_duty_backed(statement.freeze, i, point.daa_score, &mut *unspent).map_err(Error::other)? {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(statement))
+        })
+    }
+
     fn palw_tb1_role_source(&self, tip: BlockHash) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::common_role::RoleSource>> {
         self.read_holder_state(tip, |state, _| kaspa_consensus_core::palw_tb1::common_role::RoleSource::selected(state))
     }

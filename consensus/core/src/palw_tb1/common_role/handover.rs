@@ -28,7 +28,7 @@ impl ScheduleOpening {
         digest(b"MISAKA/TB1/common-role/rolling-schedule/v1", &borsh::to_vec(self).expect("fixed-size schedule"))
     }
 
-    fn next(&self) -> Option<Self> {
+    pub fn next(&self) -> Option<Self> {
         let mut next = self.clone();
         for round in &mut next.rounds {
             for cut in &mut round.vss_and_freeze_blue {

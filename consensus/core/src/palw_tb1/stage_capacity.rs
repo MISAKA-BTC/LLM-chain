@@ -151,6 +151,23 @@ impl Reservation {
         })
     }
 
+    fn admits_handover(&self, params: &Params) -> bool {
+        use super::common_role::handover::authorization::CERTIFICATE_BYTES;
+        use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
+        let payload = CERTIFICATE_BYTES as u64;
+        let role = &self.windows[2];
+        let slice = role[7].resources.0;
+        let envelope = NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..super::winner_capacity::funded_control_envelope() };
+        let Ok(mass) = NativeCarriageMassParamsV22::from_consensus_params(params).non_contextual_envelope(&envelope) else {
+            return false;
+        };
+        // A new cohort retains either an initial 4-vote certificate and key roots, or its
+        // handover statement and certificate. The initial record is the larger bound.
+        let initial = 8 + super::common_rebootstrap::KEY_BOUND_BODY_LEN + 10520 + 1 + 4 * 4628;
+        mass.compute_mass <= slice[0] && mass.transient_mass <= slice[1] && payload <= slice[4]
+            && role[8].resources.0[5] >= (initial + 4 + 4 * 64 + 64) as u64
+    }
+
     fn make(policy: &Policy, assignment: Hash64, plan: &RecoveryPlan, blue: u64, daa: u64, evidence_end: u64) -> Option<Self> {
         let blank = Window { start: 0, end: 0, resources: Resources([0; DIMENSIONS]) };
         let mut windows = [[blank; PHASES]; 3];
@@ -266,6 +283,7 @@ impl Allocation {
         }
         let Some(reservation) = Reservation::make(policy, assignment, plan, blue, daa, evidence_end) else { return Ok(None) };
         if !reservation.admits_public_carriers(params, policy.partition) || (policy.short_freeze && !reservation.admits_short_freeze(params)) { return Ok(None); }
+        if policy.authenticated_handover && !reservation.admits_handover(params) { return Ok(None); }
         let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
         let prior = state.tb1_open_stage_assignments()?;
         if prior.windows(2).any(|w| w[0] >= w[1]) || prior.len() > usize::from(u16::MAX) {

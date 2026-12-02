@@ -531,6 +531,12 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
     }
 
+    fn palw_tb1_handover_ballot(
+        &self, _tip: BlockHash, _assignment: BlockHash, _seat: usize, _initial_opening: Option<&[u8]>,
+    ) -> std::io::Result<Option<crate::palw_tb1::common_role::handover::authorization::Statement>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 handover authorization unavailable"))
+    }
+
     fn palw_tb1_role_source(&self, tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::common_role::RoleSource>> {
         self.palw_tb1_initial_recovery(tip).map(|row| row.map(crate::palw_tb1::common_role::RoleSource::Legacy))
     }

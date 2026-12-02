@@ -149,6 +149,7 @@ impl Statement {
 
 #[derive(Clone)]
 pub struct Verified {
+    pub(crate) certificate: Vec<u8>,
     pub(crate) block: Hash64,
     pub(crate) parent: Hash64,
     pub(crate) parent_assignment: Hash64,
@@ -205,6 +206,7 @@ impl Verified {
         Ok(Some(Self {
             block,
             parent,
+            certificate: [statement.message().as_slice(), payload].concat(),
             parent_assignment: source.assignment,
             parent_authority: statement.parent_authority,
             assignment: statement.freeze,

@@ -130,6 +130,7 @@ pub struct CommonRecoveryReceipt {
 /// Returned only after the predecessor quorum has signed the exact plan and seat keys.
 #[derive(Clone)]
 pub struct KeyBoundRecovery {
+    pub(crate) certificate: Vec<u8>,
     pub keys: [Hash64; 4],
     pub authority: Hash64,
 }
@@ -176,7 +177,7 @@ fn read_key_bound(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Resul
     let original: Tb1BootstrapPlan = borsh::from_slice(manifest).map_err(|_| "invalid predecessor manifest")?;
     terms.check_terms(&original, params, daa, blue)?;
     verify_authorizations_in_domain(&original.holder_keys, body, votes, domain)?;
-    Ok((terms, KeyBoundRecovery { keys, authority: approval_id(domain, body) }))
+    Ok((terms, KeyBoundRecovery { certificate: payload.to_vec(), keys, authority: approval_id(domain, body) }))
 }
 
 /// The local signing node also confirms that the signed anchor is finalized on this branch.
