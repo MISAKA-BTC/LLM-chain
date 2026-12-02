@@ -195,3 +195,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 既登録クラス用のHEX64開示をMAD2提案と後継EXECの両側で同一検証関数に接続。提案refがclass・inventory・台帳のcontainer・開示bytesを束縛し、登録済みTIR・layout・tokenizer・inventory枚数と照合。従来の登録候補との混載は拒否。生成CLIの --describe-decoder がlayout付きartifactの開示を出力可能。復旧境界未有効、Court/Final接続・実票は未実施。ビルド・試験なし。
 - HEX64 Ticketの再計算、最終トークン・Trace終端および途中EOSの開示検証をconsensus-coreに移し、実行器も同じ関数を参照する。現行の有償Original受付は従来QF1のTicket式を使用しており、登録済みモデルのcodecを受付・Courtの双方で選択する接続が残る。公開testnetでの検証は未実施。
 - 後継EXECの準備親・close親で検証済みのHEX64 descriptorと生成上限を照合し、close・採択ID別にdescriptorを台帳に保存する実装を追加。認証済みOriginalとCourtは同じ記録を読み、署名済み4根・countsのTicketを再計算し、終端・途中EOSの開示を判定する。公開経路の残りに、モデル別の語彙・contextに対応する有償EXEC登録、公開クライアント、G14再実行、他のCourt関係・開示サイズの照合がある。今回の確認は静的差分のみ。
+- 登録済みHEX64専用の有償EXEC署名domainを導入。復旧後の正規roundについて、登録classから得た語彙・context・frame長・生成上限と各署名行のjob長を準備親とclose親で照合。送信側の登録preimage生成、および公開EXEC seedと署名行から実行入力を復元する処理を接続。公開CLI・実推論・G14照合は未完了。ビルド・試験・有効化なし。

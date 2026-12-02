@@ -11,6 +11,8 @@ pub enum Qf1Use<'a> {
     LocalInference(&'a Qf1Prompt),
     /// A fresh owner-signed trial against the isolated paid genesis and a registered common YES.
     PrivatePaid { prompt: &'a Qf1Prompt, accepted: Hash64 },
+    /// The descriptor is opened against the registered artifact and tokenizer before signing.
+    RegisteredHex64 { decoder: &'a qf1::decoder_spec::RegisteredDecoder, frame: &'a [u8], accepted: Hash64, source_digest: Hash64 },
     NewMining(&'a Qf1Prompt),
     /// Request a private close to record intent against a specific native vote.
     PrivateBallotIntent { prompt: &'a Qf1Prompt, accepted: Hash64 },
@@ -22,6 +24,7 @@ impl<'a> Qf1Use<'a> {
         match self {
             Self::LocalInference(prompt) | Self::PrivatePaid { prompt, .. } => Ok(prompt),
             Self::PrivateBallotIntent { .. } => Err(invalid("QF1 mining intent remains on REVIEW_HOLD")),
+            Self::RegisteredHex64 { .. } => Err(invalid("registered HEX64 requires its model-specific input frame")),
             Self::NewMining(prompt) => {
                 // No adopted activation record, theorem/evaluation results or
                 // canonical positive claim gates exist in this private reader.

@@ -191,6 +191,9 @@ fn decode_work<'a>(
     let accepted_daa = original.header.daa_score;
     let original_transactions = &original.transactions;
     let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original).map_err(Decode)?;
+    if matches!(registration.profile, super::exec_registration::ExecRegistrationProfile::RegisteredPaidHex64 { .. }) {
+        return Err(Decode("registered HEX64 work requires the registered decoder work disclosure"));
+    }
     check_original_target(&original, &registration).map_err(Decode)?;
     let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
     let (space, binding, wire) = model.open_program(record, disclosure).map_err(Decode)?;

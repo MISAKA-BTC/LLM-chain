@@ -157,11 +157,21 @@ impl ExecInputTerms<'_> {
         max_tokens: usize,
     ) -> io::Result<Vec<u8>> {
         let n = u32::try_from(self.job_tokens.len()).map_err(|_| invalid("TB1 job too long"))?;
+        use super::qf1::Qf1Use;
         let frame = match self.qf1 {
+            Some(Qf1Use::RegisteredHex64 { .. }) => None,
             Some(super::qf1::Qf1Use::PrivateBallotIntent { prompt, .. }) => Some(prompt),
             mode => mode.map(|requested| requested.admitted()).transpose()?,
         };
-        let input_len = if let Some(frame) = frame {
+        let input_len = if let Some(Qf1Use::RegisteredHex64 { decoder, frame, .. }) = self.qf1 {
+            if self.class_id != decoder.class_id || self.model_root.as_bytes() != decoder.spec.inventory_root
+                || self.tokenizer.as_bytes() != decoder.spec.tokenizer_id || self.moe2_quote.is_none()
+                || !decoder.matches_frame(frame) || !decoder.accepts_exec(self.vocab, self.max_positions, n, self.decode_tokens)
+            {
+                return Err(invalid("paid HEX64 registration differs from the registered decoder or funded terms"));
+            }
+            decoder.frame_tokens.checked_add(n)
+        } else if let Some(frame) = frame {
             if self.tokenizer != frame.tokenizer
                 || self.job_tokens != frame.job_tokens()
                 || self.vocab != kaspa_consensus_core::palw_qf1::VOCAB
@@ -190,7 +200,12 @@ impl ExecInputTerms<'_> {
         self.threshold()?;
         let job = prompt_token_ids_root_v1(self.job_tokens).map_err(|_| invalid("invalid job token commitment"))?;
         let mut c = Vec::new();
-        if let Some(frame) = frame {
+        if let Some(Qf1Use::RegisteredHex64 { decoder, accepted, source_digest, .. }) = self.qf1 {
+            c.extend_from_slice(kaspa_consensus_core::palw_tb1::exec_registration::HEX64_PAID_CONTEXT_DOMAIN);
+            for root in [accepted, decoder.descriptor, source_digest] {
+                c.extend_from_slice(root.as_byte_slice());
+            }
+        } else if let Some(frame) = frame {
             if let Some(super::qf1::Qf1Use::PrivatePaid { accepted, .. }) = self.qf1 {
                 if self.moe2_quote.is_none() {
                     return Err(invalid("isolated paid QF1 requires signed funding"));
@@ -766,9 +781,14 @@ impl<'a> ExecInputBatch<'a> {
         let entry = self.entries.get(&slot).ok_or_else(|| invalid("unknown closed EXEC slot"))?;
         let (c, terms) = (&entry.context, entry.terms);
         let (attempt, tokens) = if let Some(mode) = terms.qf1 {
-            let frame = mode.admitted()?;
             let attempt = kaspa_consensus_core::palw_qf1::attempt(c, seed).map_err(invalid)?;
-            (attempt, frame.frame(&attempt))
+            let tokens = match mode {
+                super::qf1::Qf1Use::RegisteredHex64 { decoder, frame, .. } => {
+                    decoder.input_tokens(frame, &attempt, terms.job_tokens).map_err(io::Error::other)?
+                }
+                _ => mode.admitted()?.frame(&attempt),
+            };
+            (attempt, tokens)
         } else {
             let attempt: [u8; 32] = Sha3_256::new()
                 .chain_update(b"MISAKA/private/FOW1/attempt/v1")

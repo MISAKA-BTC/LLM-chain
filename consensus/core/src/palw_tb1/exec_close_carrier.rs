@@ -30,8 +30,12 @@ const PAID_CONTEXT_BYTES: usize = super::exec_registration::QF1_PRIVATE_PAID_CON
     + 3 * 64 + 12 * 64 + 2592 + 32 + 33 + 4 * 4 + 3 * 8
     + super::exec_registration::MOE2_QUOTE_DOMAIN.len() + QUOTE_BYTES;
 
+const HEX64_CONTEXT_BYTES: usize = PAID_CONTEXT_BYTES - super::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN.len()
+    + super::exec_registration::HEX64_PAID_CONTEXT_DOMAIN.len();
+
 pub(crate) fn valid_context_size(context: &[u8]) -> bool {
     (1..=LEGACY_CONTEXT_LIMIT).contains(&context.len())
+        || (context.len() == HEX64_CONTEXT_BYTES && context.starts_with(super::exec_registration::HEX64_PAID_CONTEXT_DOMAIN))
         || (context.len() == PAID_CONTEXT_BYTES && context.starts_with(super::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN))
 }
 
@@ -97,7 +101,7 @@ impl<'a> RecordBytes<'a> {
         let slot = u64::from_be_bytes(take(bytes)?);
         let funding_ref = take(bytes)?;
         let len = usize::from(u16::from_be_bytes(take(bytes)?));
-        if len == 0 || len > PAID_CONTEXT_BYTES {
+        if len == 0 || len > PAID_CONTEXT_BYTES.max(HEX64_CONTEXT_BYTES) {
             return Err(Limit);
         }
         let (context, tail) = bytes.split_at_checked(len).ok_or(Encoding)?;
@@ -300,7 +304,7 @@ impl<'a> ExecCloseCarrier<'a> {
         u16::try_from(rows.len()).map_err(|_| Limit)?;
         let header = EXEC_CLOSE_CARRIER_TAG.len() + borsh::object_length(closure).map_err(|_| Encoding)? + 64 + 64 + 2;
         rows.into_iter().try_fold(header, |size, (context, consent)| {
-            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !(context == PAID_CONTEXT_BYTES && consent) {
+            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !(matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES) && consent) {
                 return Err(Limit);
             }
             let bytes = 8 + 64 + 2 + context + OWNER_SIGNATURE_BYTES + 1 + usize::from(consent) * FUNDER_SIGNATURE_BYTES;

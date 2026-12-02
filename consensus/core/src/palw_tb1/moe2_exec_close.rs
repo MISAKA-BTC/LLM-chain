@@ -39,6 +39,7 @@ fn exec_disclosure_count(config: &Params, daa: u64, profiles: impl Iterator<Item
     let mut intent_count = 0;
     for profile in profiles {
         let allowed = match profile {
+            ExecRegistrationProfile::RegisteredPaidHex64 { .. } => config.palw_t12_initial_recovery_active_at(daa),
             ExecRegistrationProfile::Qf1BallotIntent { .. } => config.private_mad2_exec_intent(),
             ExecRegistrationProfile::PrivatePaidQf1 { .. } => config.private_mad2_exec_intent()
                 || (config.palw_current_protocol_active_at(daa) && config.palw_paid_qf1_active_at(daa)),
@@ -322,7 +323,8 @@ pub fn verify_exec_close_with_rules(
         // A close reserves the full authenticated batch. Every quoted slot must
         // independently authorize mining under its signed execution profile.
         let eligibility = match row.profile {
-            ExecRegistrationProfile::PrivatePaidQf1 { accepted, descriptor, .. } => {
+            ExecRegistrationProfile::PrivatePaidQf1 { accepted, descriptor, .. }
+            | ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } => {
                 use crate::palw_qf1::{private_paid, readout_court::ReadoutRegistration};
                 use crate::palw_tb1::mad2_admission::registration::active_kernel;
                 let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else {
@@ -330,6 +332,10 @@ pub fn verify_exec_close_with_rules(
                 };
                 let legacy_instance = row.class_id.to_string() == private_paid::CLASS && row.model_root.to_string() == private_paid::INVENTORY
                     && descriptor.to_string() == private_paid::DESCRIPTOR && row.tokenizer.to_string() == private_paid::TOKENIZER;
+                let hex64 = matches!(row.profile, ExecRegistrationProfile::RegisteredPaidHex64 { .. });
+                if hex64 && !recovered_schedule {
+                    return Err(invalid("registered HEX64 requires the authorized successor schedule"));
+                }
                 if !config.palw_paid_qf1_active_at(point.daa_score) || row.max_leaves > bundle.court.max_step_leaf_count()
                     || !(legacy_instance || recovered_schedule)
                     || row.target != private_paid::TARGET || quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms
@@ -338,7 +344,7 @@ pub fn verify_exec_close_with_rules(
                     return Err(invalid("paid QF1 genesis, fixed instance, target or funding window differs"));
                 }
                 // Share validation only across identical signed model openings.
-                if checked_paid_models.insert((accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves, row.decode_tokens)) {
+                if checked_paid_models.insert((accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves, hex64, row.vocab, row.max_positions, row.job_tokens, row.decode_tokens)) {
                     let program = programs.get(&descriptor).ok_or_else(|| invalid("missing paid QF1 checker disclosure"))?;
                     let model = ReadoutRegistration::from_exec(&row).map_err(invalid)?;
                     for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
@@ -351,11 +357,14 @@ pub fn verify_exec_close_with_rules(
                         {
                             return Err(invalid("paid QF1 requires the active registered common YES and its checker"));
                         }
-                        if recovered_schedule && decision.proposal.readout.final_norm == u16::MAX {
+                        if recovered_schedule && (decision.proposal.readout.final_norm == u16::MAX) != hex64 {
+                            return Err(invalid("paid EXEC context codec differs from the registered checker"));
+                        }
+                        if hex64 {
                             if model.tokenizer != state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing HEX64 class"))?.tokenizer_id
                                 || crate::palw_tb1::mad2_admission::registration::open_registered_hex64(
                                     &decision.proposal, state, program, config, daa,
-                                ).is_none_or(|spec| spec.max_new_tokens != row.decode_tokens)
+                                ).is_none_or(|spec| !spec.accepts_exec(row.vocab, row.max_positions, row.job_tokens, row.decode_tokens))
                             { return Err(invalid("paid HEX64 disclosure differs from active registered decision")); }
                             hex64_decisions.insert(accepted, descriptor);
                             continue;

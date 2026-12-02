@@ -5,6 +5,7 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use misaka_palw_tir::{DType, Dim};
 
+const FRAME_DOMAIN: &[u8] = b"MISAKA/PALW/TIR/hex64-decoder-frame/v1";
 pub const DOMAIN: &[u8] = b"MISAKA/PALW/TIR/local-decoder-final-carry/v1";
 
 #[derive(Debug, BorshSerialize, BorshDeserialize)]
@@ -22,10 +23,61 @@ pub struct DecoderSpec {
     pub width: u32,
 }
 
+pub struct RegisteredDecoder {
+    pub descriptor: Hash64,
+    pub class_id: Hash64,
+    pub spec: DecoderSpec,
+    pub vocab: u32,
+    pub max_positions: u32,
+    /// Prefix, 64 attempt digits, middle and suffix, excluding the job itself.
+    pub frame_tokens: u32,
+}
+
+impl RegisteredDecoder {
+    pub fn accepts_exec(&self, vocab: u32, positions: u32, job: u32, limit: u32) -> bool {
+        self.vocab == vocab && self.max_positions == positions && self.spec.max_new_tokens == limit && job > 0
+            && self.frame_tokens.checked_add(job).and_then(|n| n.checked_add(limit.checked_sub(1)?)).is_some_and(|n| n <= positions)
+    }
+
+    pub fn matches_frame(&self, frame: &[u8]) -> bool {
+        blake2b_simd::Params::new().key(FRAME_DOMAIN).hash(frame).as_bytes() == self.descriptor.as_byte_slice()
+    }
+
+    /// Render the same registered frame used to admit this EXEC registration.
+    pub fn input_tokens(&self, frame: &[u8], attempt: &[u8; 32], job: &[u32]) -> Result<Vec<u32>, String> {
+        let len = u32::try_from(job.len()).map_err(|_| "HEX64 job length overflow")?;
+        if !self.accepts_exec(self.vocab, self.max_positions, len, self.spec.max_new_tokens)
+            || job.iter().any(|id| *id >= self.vocab)
+            || !self.matches_frame(frame)
+        {
+            return Err("job or frame differs from the registered decoder".into());
+        }
+        let mut wire = frame.get(64..).ok_or("short HEX64 frame")?;
+        let prefix = frame_segment(&mut wire)?;
+        let digits = frame_segment(&mut wire)?;
+        let middle = frame_segment(&mut wire)?;
+        let suffix = frame_segment(&mut wire)?;
+        let table: Vec<_> = tokens(digits).collect();
+        if table.len() != 16 || !wire.is_empty() {
+            return Err("invalid HEX64 digit table or trailing frame".into());
+        }
+        let mut input = Vec::new();
+        input.try_reserve_exact((self.frame_tokens + len) as usize).map_err(|_| "HEX64 input allocation")?;
+        input.extend(tokens(prefix));
+        for byte in attempt {
+            input.extend([table[usize::from(*byte >> 4)], table[usize::from(*byte & 15)]]);
+        }
+        input.extend(tokens(middle));
+        input.extend_from_slice(job);
+        input.extend(tokens(suffix));
+        Ok(input)
+    }
+}
+
 impl DecoderSpec {
     /// Recover the source coordinates only after both layers of the independently pinned profile match.
     pub fn from_hex64_preimages(expected: &[u8; 64], base: &[u8], frame: &[u8]) -> Result<Self, String> {
-        if blake2b_simd::Params::new().key(b"MISAKA/PALW/TIR/hex64-decoder-frame/v1").hash(frame).as_bytes() != expected
+        if blake2b_simd::Params::new().key(FRAME_DOMAIN).hash(frame).as_bytes() != expected
             || !frame.starts_with(blake2b_simd::Params::new().key(DOMAIN).hash(base).as_bytes())
         {
             return Err("decoder identity mismatch".into());
@@ -41,7 +93,7 @@ impl DecoderSpec {
         class_id: Hash64,
         inventory: Hash64,
         class: &PalwTirClassV1,
-    ) -> Result<Self, String> {
+    ) -> Result<RegisteredDecoder, String> {
         let spec = Self::from_hex64_preimages(expected, base, frame)?;
         if spec.inventory_root != inventory.as_bytes()
             || spec.tokenizer_id != class.tokenizer_id.as_bytes()
@@ -69,8 +121,10 @@ impl DecoderSpec {
         {
             return Err("HEX64 Readout coordinates or model geometry differ".into());
         }
-        validate_frame(&frame[64..], space.program.token_bound, space.layout.max_context, spec.max_new_tokens)?;
-        Ok(spec)
+        let vocab = space.program.token_bound;
+        let max_positions = space.layout.max_context;
+        let frame_tokens = validate_frame(&frame[64..], vocab, max_positions, spec.max_new_tokens)?;
+        Ok(RegisteredDecoder { descriptor: Hash64::from_bytes(*expected), class_id, spec, vocab, max_positions, frame_tokens })
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -82,15 +136,27 @@ impl DecoderSpec {
     }
 }
 
-fn validate_frame(mut wire: &[u8], vocab: u32, history: u32, limit: u32) -> Result<(), String> {
+fn frame_segment<'a>(wire: &mut &'a [u8]) -> Result<&'a [u8], String> {
+    let (count, rest) = wire.split_first_chunk::<4>().ok_or("short decoder frame")?;
+    let bytes = (u32::from_le_bytes(*count) as usize).checked_mul(4).ok_or("decoder frame length overflow")?;
+    let (data, rest) = rest.split_at_checked(bytes).ok_or("short decoder frame tokens")?;
+    *wire = rest;
+    Ok(data)
+}
+
+fn tokens(data: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    data.chunks_exact(4).map(|id| u32::from_le_bytes(id.try_into().expect("token chunk")))
+}
+
+fn validate_frame(mut wire: &[u8], vocab: u32, history: u32, limit: u32) -> Result<u32, String> {
     // The minimum job contains one token. Each attempt expands to 64 digits.
     let mut required = 64u32.checked_add(limit).ok_or("decoder window overflow")?;
     if limit == 0 {
         return Err("empty decoder generation window".into());
     }
     for segment in 0..4 {
-        let (count, rest) = wire.split_first_chunk::<4>().ok_or("short decoder frame")?;
-        let count = u32::from_le_bytes(*count);
+        let data = frame_segment(&mut wire)?;
+        let count = (data.len() / 4) as u32;
         if segment == 1 {
             if count != 16 {
                 return Err("expected sixteen decoder digit tokens".into());
@@ -101,11 +167,8 @@ fn validate_frame(mut wire: &[u8], vocab: u32, history: u32, limit: u32) -> Resu
         if required > history {
             return Err("decoder frame exceeds registered context".into());
         }
-        let bytes = (count as usize).checked_mul(4).ok_or("decoder frame length overflow")?;
-        let (data, rest) = rest.split_at_checked(bytes).ok_or("short decoder frame tokens")?;
         let mut digits = [0; 16];
-        for (i, id) in data.chunks_exact(4).enumerate() {
-            let id = u32::from_le_bytes(id.try_into().expect("token chunk"));
+        for (i, id) in tokens(data).enumerate() {
             if id >= vocab {
                 return Err("decoder frame token outside vocabulary".into());
             }
@@ -116,10 +179,9 @@ fn validate_frame(mut wire: &[u8], vocab: u32, history: u32, limit: u32) -> Resu
                 digits[i] = id;
             }
         }
-        wire = rest;
     }
     if !wire.is_empty() {
         return Err("trailing decoder frame bytes".into());
     }
-    Ok(())
+    Ok(required - limit)
 }

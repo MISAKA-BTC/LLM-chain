@@ -240,9 +240,9 @@ pub(super) fn check_original_target(
 pub(super) fn certified_hex64_descriptor(
     parent: &PalwChainStateV2, close: Hash64, registration: &ExecRegistration<'_>,
 ) -> Result<Option<Hash64>, &'static str> {
-    let ExecRegistrationProfile::PrivatePaidQf1 { accepted, descriptor, .. } = registration.profile else { return Ok(None) };
+    let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = registration.profile else { return Ok(None) };
     let pinned = parent.tb1_hex64_descriptor(close, accepted);
-    if pinned.is_some_and(|id| id != descriptor) {
+    if pinned != Some(descriptor) {
         return Err("paid Original descriptor differs from the certified EXEC close");
     }
     Ok(pinned)
@@ -298,6 +298,9 @@ pub(crate) fn authenticate_original<'a, 'b>(
         .ok_or("QF1 Original requires the reserved EXEC registration context")?;
     let context = source.registration_context().ok_or("missing QF1 registration")?;
     let registration = ExecRegistration::decode(context, registration_key(context)).map_err(|_| "invalid QF1 registration")?;
+    if matches!(registration.profile, ExecRegistrationProfile::RegisteredPaidHex64 { .. }) {
+        return Err("registered HEX64 Original requires a certified EXEC close");
+    }
     let original = verify_original(chain, reference, close_daa, block, &registration)?;
     Ok((original, registration))
 }
@@ -309,7 +312,7 @@ fn verify_original<'a>(
     block: &'a Block,
     registration: &ExecRegistration<'_>,
 ) -> Result<Qf1OriginalCarrier<'a>, &'static str> {
-    if !matches!(registration.profile, ExecRegistrationProfile::Qf1Local { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. }) {
+    if !matches!(registration.profile, ExecRegistrationProfile::Qf1Local { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. } | ExecRegistrationProfile::RegisteredPaidHex64 { .. }) {
         return Err("Original does not name a QF1 registration");
     }
     let original = Qf1OriginalCarrier::from_block(block).map_err(|_| "invalid native QF1 Original")?;

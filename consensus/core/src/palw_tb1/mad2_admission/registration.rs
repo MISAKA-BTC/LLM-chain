@@ -73,7 +73,7 @@ pub fn hex64_registration_ref(model: Hash64, inventory: Hash64, container: Hash6
 
 pub(crate) fn open_registered_hex64(
     proposal: &AdmissionProposal, state: &crate::palw_state_v2::PalwChainStateV2, wire: &[u8], params: &Params, daa: u64,
-) -> Option<crate::palw_qf1::decoder_spec::DecoderSpec> {
+) -> Option<crate::palw_qf1::decoder_spec::RegisteredDecoder> {
     use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
     use crate::palw_tir_class_v1::{PalwTirClassV1, PalwTirLayoutV1, PALW_TIR_CLASS_VERSION_V1};
     if !params.palw_t12_initial_recovery_active_at(daa)
@@ -105,7 +105,7 @@ pub(crate) fn open_registered_hex64(
     let decoded = crate::palw_qf1::decoder_spec::DecoderSpec::open_registered(
         &proposal.descriptor.as_bytes(), base, frame, proposal.model, proposal.artifact_root, &class,
     ).ok()?;
-    (bound.bound_daa <= daa && bound.inner_leaf_count == u64::from(decoded.inventory_leaves)).then_some(decoded)
+    (bound.bound_daa <= daa && bound.inner_leaf_count == u64::from(decoded.spec.inventory_leaves)).then_some(decoded)
 }
 
 pub(crate) fn compatible(
