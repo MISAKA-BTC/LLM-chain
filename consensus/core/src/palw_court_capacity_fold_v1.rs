@@ -170,7 +170,7 @@ pub(super) fn check_court_claim_admission_v1(
         return Ok(());
     };
     let funded = palw_funded_court_reserve_claims_v1(state);
-    check_court_claim_bucket_v2(state, params, context, &funded, now)
+    check_court_claim_bucket_v2(state, params, context, &funded, now).map(|_| ())
 }
 
 #[derive(Clone, Copy)]
@@ -275,7 +275,7 @@ pub(super) fn check_funded_court_reserve_v1(
 ) -> Result<(), PalwStateV2Error> {
     let Some(context) = funded_court_admission_context_v2(state, params, claim_id, now)? else { return Ok(()) };
     let funded = palw_funded_court_reserve_claims_v1(state);
-    check_court_claim_bucket_v2(state, params, context, &funded, now)
+    check_court_claim_bucket_v2(state, params, context, &funded, now).map(|_| ())
 }
 
 fn funded_court_admission_context_v2(
@@ -379,6 +379,23 @@ fn winner_court_admission_context(
 pub fn check_winner_court_room(
     state: &PalwChainStateV2, params: &PalwStateParamsV2, class: Hash64, now: u64, deadline: u64,
 ) -> Result<(), PalwStateV2Error> {
+    winner_court_bucket_room(state, params, class, now, deadline).map(|_| ())
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WinnerCourtBucketRoom {
+    pub bucket: u64,
+    pub width_daa: u64,
+    pub legacy_claims: u64,
+    pub winner_reservations: u64,
+    pub capacity: u64,
+}
+
+/// Occupancy immediately before one proposed reservation, after checking shared ingress.
+pub fn winner_court_bucket_room(
+    state: &PalwChainStateV2, params: &PalwStateParamsV2, class: Hash64, now: u64, deadline: u64,
+) -> Result<WinnerCourtBucketRoom, PalwStateV2Error> {
     let context = winner_court_admission_context(state, params, class, now, deadline)?;
     let funded = palw_funded_court_reserve_claims_v1(state);
     check_court_claim_bucket_v2(state, params, context, &funded, now)
@@ -537,8 +554,8 @@ fn check_court_claim_bucket_v2(
     context: CourtClaimAdmissionContextV2,
     funded: &std::collections::BTreeSet<Hash64>,
     now: u64,
-) -> Result<(), PalwStateV2Error> {
-    let admitted = state
+) -> Result<WinnerCourtBucketRoom, PalwStateV2Error> {
+    let legacy_claims = state
         .claims
         .iter()
         .filter(|(id, claim)| {
@@ -556,7 +573,8 @@ fn check_court_claim_bucket_v2(
     // owner at Original admission leaves the number of entries unchanged.
     let first = (context.bucket * context.width).max(now);
     let last = (context.bucket * context.width).saturating_add(context.width - 1);
-    let admitted = admitted.saturating_add(winner_slots_with_hard_deadline(state, first, last));
+    let winner_reservations = winner_slots_with_hard_deadline(state, first, last);
+    let admitted = legacy_claims.saturating_add(winner_reservations);
     if admitted >= context.cap {
         return Err(PalwStateV2Error::CourtClaimAdmissionFull {
             class: context.class,
@@ -565,7 +583,7 @@ fn check_court_claim_bucket_v2(
             cap: context.cap,
         });
     }
-    Ok(())
+    Ok(WinnerCourtBucketRoom { bucket: context.bucket, width_daa: context.width, legacy_claims, winner_reservations, capacity: context.cap })
 }
 
 /// **One pool's occupancy** (round 2): its occupants' worst-case releases, its outstanding tickets, its queue — guaranteed entries
@@ -1285,7 +1303,7 @@ impl TransitionBuilder<'_> {
         for claim in funded_court_reserve_claims_borrowed_v2(&self.state) {
             funded.insert(claim);
         }
-        check_court_claim_bucket_v2(&self.state, self.params, context, &funded, now)
+        check_court_claim_bucket_v2(&self.state, self.params, context, &funded, now).map(|_| ())
     }
 
     pub(super) fn check_attempt_court_admission_native_v2(

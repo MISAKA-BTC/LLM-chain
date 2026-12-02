@@ -553,3 +553,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 初回TB1RCV03後の鍵登録4件について、DAA 23,484〜23,579の既存193ブロックで実取引を温存して収録余裕を再算出。全48取引がlifecycleのため23ブロックを除外し、後続4件まで観測できた166窓でblue差4〜7、DAA差2〜4、最大618.123秒。鍵登録だけで全観測窓を覆う最初のVSS交換締切の下限は復旧収録blue＋8。私信時間・混雑余裕を含まない。原票要約と入力digestは docs/evidence/palw/testnet12-tb1-initial-binding-headroom-23579.json。
 - SmolLM2有償認可の5取引を同一選択先端で精算照合する verify-budget を追加。初回binding・委員会・正式YESの既存監査を通し、収録済み取引の入力と釣銭を承認済み2原資からたどり、予約額・各上限・総額上限と照合する。対象Python試験23件成功。実支払・公開認可は未実施。
 - I17の予約時にSCHEDULE公開用の別global slotと公開先行期間が残るか照合する。これで最速の公開でも使用できない区間にExecCreditを拘束することを防ぐ。RFC-0014 §3とRust境界試験を更新、構文・差分確認のみ。正規SCHEDULE publicationとnative reader、実行試験は未完了。
+- 通常Minerの有償登録準備は、署名quoteの期限が属するCourt bucket番号・DAA幅・上限と、旧Claim数・当選候補用予約数を選択台帳の受付判定から出力する。評価DAAと参照blockを併記。満杯時の拒否と共有session制限は同じ判定を維持。予約追加前の内訳の境界試験を追加しRust構文を確認、ビルド・公開登録は未実施。

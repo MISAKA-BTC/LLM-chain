@@ -187,9 +187,10 @@ pub fn prepare_for_parent(
     {
         return Err("paid QF1 request differs from current admission, bounded funding or fee inputs".into());
     }
-    if ticket_qualified_panel {
-        kaspa_consensus_core::palw_state_v2::check_winner_court_room(state, &bundle.state, class, parent_daa, quote.deadline)?;
-    }
+    let court_room = if ticket_qualified_panel {
+        let room = kaspa_consensus_core::palw_state_v2::winner_court_bucket_room(state, &bundle.state, class, parent_daa, quote.deadline)?;
+        Some(serde_json::json!({"block":point.block, "evaluatedAtDaa":parent_daa, "quoteDeadline":quote.deadline, "roomBeforeRegistration":room}))
+    } else { None };
     let funder = ml_dsa_87::generate_key_pair(seed(&request.funder_seed)?);
     let bond = state.bond(&quote.funding_bond).ok_or("missing funding bond")?;
     if bond.pubkey.as_slice() != funder.verification_key.as_slice() {
@@ -371,6 +372,7 @@ pub fn prepare_for_parent(
     let mut result = serde_json::json!({"transactions":transactions,"freezeParent":request.parent,"freeze":Hash64::from_bytes(freeze),
         "panelPayees":payees.iter().map(|(actor, bond, payout)| serde_json::json!({"actor":actor,"bond":bond.0,"payout":payout})).collect::<Vec<_>>(),
         "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,"class":class,"descriptor":descriptor});
+    if let Some(room) = court_room { result["courtBucketAtParent"] = room; }
     if let Some(bytes) = work_material_bytes {
         let (unassigned, assigned) = state.winner_work_material_totals(parent_daa)?;
         result["nonContextualMassByStage"] = serde_json::json!(winner_stage_masses.unwrap().map(|(stage, compute, transient)| {

@@ -271,6 +271,9 @@ fn winning_original_transfers_its_bucket_entry_at_constant_occupancy() {
     let cap = p.court_capacity_at_v1(point.daa_score).unwrap().admission_claims_per_bucket(p.turn_deadline_daa());
     assert!(cap >= 2);
     for i in 1..cap {
+        let room = court::winner_court_bucket_room(&b.state, &p, h64(1), point.daa_score, hard).unwrap();
+        assert_eq!((room.legacy_claims, room.winner_reservations, room.capacity), (1, i - 1, cap));
+        assert_eq!(room.bucket, hard / room.width_daa);
         court::reserve_winner_court_bucket(&mut b, &point, h64(1), hard, h64(4000+i), 1024+i).unwrap();
     }
     let full = |b: &mut TransitionBuilder<'_>| {
