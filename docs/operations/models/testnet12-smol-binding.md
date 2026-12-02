@@ -2,6 +2,13 @@
 
 対象は有償認可5取引のうち最初の1件。旧観測 DAA 23,078 の未bindingと DAA 23,359 のfee入力を、実行時の選択台帳で照合する。既に同じbindingがある場合はその受付を使用する。異なるrootが確定していれば停止する。登録者が下記rootを採択し、選択台帳の登録bondの所有鍵を確認した段階で署名する。支払は照合済みの登録者coinbaseのうち少額の方を使用する。
 
+管理対象4ノードに同じ署名前候補を配置した。以下のパスは各ノードのローカルファイルを指す。index は129,035 bytes、segment は1,869,559,364 bytes。全4台で下記の候補SHA256と一致した。
+
+```bash
+ARTIFACT=/root/bmr1-rollout-e4da2f2-20261202/models/smollm2-1.7b-instruct.class.palwtir
+CONTAINER=/root/bmr1-rollout-e4da2f2-20261202/models/candidate-container-2a8a0644/smollm2-1.7b-instruct.palwart
+```
+
 署名前と送信直前に、公開ノードから取得した同一親のcarriage・state root・header commitmentと登録委員会manifestを使って市場移行を照合する。以下の関数を同じBashセッションで定義する。JSON RPCは対象ノードのloopbackポートを使用する。
 
 ```bash
