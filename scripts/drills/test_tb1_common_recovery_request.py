@@ -25,11 +25,11 @@ def proposal():
                 seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
 
 
-def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64)):
+def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48):
     opening = bytearray()
     for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
         freeze = role_placeholder if purpose == 'ROLE' else bytes.fromhex(plan['rounds'][purpose]['freezePolicy'])
-        opening.extend(struct.pack('<8Q', 600, 630, 660, 690, 720, 740 + 10*i, 350 + 5*i, 355 + 5*i) + freeze)
+        opening.extend(struct.pack('<8Q', 600, 600 + complaint_width, 670, 690, 720, 740 + 10*i, 350 + 5*i, 355 + 5*i) + freeze)
     opening.extend(struct.pack('<QQ', blue_stride, daa_stride))
     schedule = r.hash_bytes('MISAKA/TB1/common-role/rolling-schedule/v1', opening)
     terms = dict(next_suite='dc'*64, next_schedule=schedule.hex(), service_from_daa=300,
@@ -139,6 +139,11 @@ class CommonRecoveryTest(unittest.TestCase):
             with patch('sys.argv', args), redirect_stdout(out):
                 r.main()
             report = json.loads(out.getvalue())
+            self.assertIn('required', report['roleContinuation']['singleAssignmentCapacity'])
+            narrow_plan = json.loads(json.dumps(plan))
+            narrow_terms, narrow_schedule = continuation(narrow_plan, complaint_width=30)
+            with self.assertRaisesRegex(ValueError, 'EXEC complaint must fit 2 complete carrier'):
+                r.review_role_continuation(narrow_plan, narrow_terms, narrow_schedule, profile)
             body = packet.read_bytes()[:-len(manifest)]
             self.assertEqual(len(body), 1708)
             self.assertEqual(report['assignment'], r.hash_bytes(r.KEY_BOUND_RECOVERY_CONTEXT, body).hex())
