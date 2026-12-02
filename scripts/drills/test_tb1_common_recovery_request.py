@@ -45,7 +45,18 @@ class CommonRecoveryTest(unittest.TestCase):
         manifest = bytes(10520)
         predecessor = r.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', manifest).hex()
         plan = proposal()
-        rows = [[100000]*6 for _ in range(28)]
+        rows = [[500000]*6] + [[1]*6 for _ in range(27)]
+        for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
+            stages = rows[1+9*i:10+9*i]
+            for row in stages[1:8]:
+                row[:2] = [50000, 115000]
+                row[4] = 21000
+            for row in stages[1:6]:
+                row[1] = 51000
+            stages[8][5] = 40000
+            schedule = plan['rounds'][purpose]
+            schedule.update(vssAndFreezeBlue=[100, 180, 240, 300, 360, 380+i],
+                            releaseFromDaa=250+5*i, deadlineExclusiveDaa=255+5*i)
         profile = dict(partition=rows[0], phases=dict(EXEC=rows[1:10], PANEL=rows[10:19], ROLE=rows[19:]),
                        maxOpenAssignments=2, publicationPolicy='TB1HCR01')
         wire = b''.join(struct.pack('<6Q', *row) for row in rows) + struct.pack('<H', 2)
@@ -80,6 +91,24 @@ class CommonRecoveryTest(unittest.TestCase):
             for i, seat in enumerate(plan['seats']):
                 self.assertEqual(report['successorKeyBindings'][i],
                                  dict(seat=i, **seat, keyCommitment=body[1452+64*i:1516+64*i].hex()))
+
+    def test_single_assignment_reserves_overlapping_phases_and_retained_storage(self):
+        plan = proposal()
+        phases = {p:[[1]*6 for _ in range(9)] for p in plan['rounds']}
+        profile = dict(partition=[12]*6, phases=phases, maxOpenAssignments=1)
+        exact = r.single_assignment_capacity(profile, plan)
+        self.assertEqual(exact['bluePeak'], [3]*6)
+        self.assertEqual(exact['daaPeak'], [9]*6)
+        self.assertEqual(exact['partitionRemaining'], [0]*6)
+        profile['partition'][5] -= 1
+        with self.assertRaisesRegex(ValueError, 'needs 12'):
+            r.single_assignment_capacity(profile, plan)
+        for i, schedule in enumerate(plan['rounds'].values()):
+            schedule.update(releaseFromDaa=250+5*i, deadlineExclusiveDaa=255+5*i)
+        self.assertEqual(r.single_assignment_capacity(profile, plan)['daaPeak'], [5]*6)
+        phases['EXEC'][8][5] = 0
+        with self.assertRaisesRegex(ValueError, 'retained storage'):
+            r.single_assignment_capacity(profile, plan)
 
     def test_reviewed_stage_policy_binds_every_slice(self):
         from hashlib import sha3_512

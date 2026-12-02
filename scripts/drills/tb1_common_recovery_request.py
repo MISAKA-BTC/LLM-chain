@@ -83,6 +83,40 @@ def reviewed_stage_policy(profile, expected_id):
     return dict(stagePolicyId=actual.hex(), encodedBytes=len(encoded), profile=profile)
 
 
+def single_assignment_capacity(profile, proposal):
+    """Peak for this signed schedule alone, in native reservation column order."""
+    if profile['maxOpenAssignments'] == 0:
+        raise ValueError('no open TB1 assignment fits the profile')
+    blue, daa = [], []
+    for purpose, stages in profile['phases'].items():
+        schedule = proposal['rounds'][purpose]
+        cuts = schedule['vssAndFreezeBlue']
+        if not cuts[0] or cuts[-1] == 2**64 - 1:
+            raise ValueError(f'{purpose} has no representable preparation window')
+        # All acceptance points before the earliest cut give the same first-stage overlap.
+        ends = [n + 1 for n in cuts]
+        for phase, (start, end) in enumerate(zip([0] + ends[:-1], ends)):
+            blue.append((start, end, stages[phase]))
+        for phase in (6, 7):
+            daa.append((schedule['releaseFromDaa'], schedule['deadlineExclusiveDaa'], stages[phase]))
+        daa.append((proposal['validFromDaa'], proposal['evidenceUntilExclusive'], stages[8]))
+        if not stages[8][5] or any(not any(row) for row in stages):
+            raise ValueError(f'{purpose} has an empty stage or no retained storage')
+
+    def peak(windows):
+        starts = {start for start, _, _ in windows}
+        return [max(sum(row[i] for lo, hi, row in windows if lo <= start < hi) for start in starts)
+                for i in range(6)]
+
+    blue_peak, daa_peak = peak(blue), peak(daa)
+    required = [b + d for b, d in zip(blue_peak, daa_peak)]
+    for i, (need, limit) in enumerate(zip(required, profile['partition'])):
+        if need > limit:
+            raise ValueError(f'TB1 column {i}: this assignment needs {need}, partition allows {limit}')
+    return dict(bluePeak=blue_peak, daaPeak=daa_peak, required=required,
+                partitionRemaining=[limit - need for need, limit in zip(required, profile['partition'])])
+
+
 def recovery_ruleset(config):
     fields(config, 'baseConsensusParamsId initialRecoveryActivationDaa commonRolesActivationDaa stagePolicyId')
     return hashlib.sha3_256(
@@ -489,6 +523,7 @@ def main():
         reviewed_policy = None
         if args.stage_policy:
             reviewed_policy = reviewed_stage_policy(json.loads(args.stage_policy.read_bytes()), proposal['ruleset']['stagePolicyId'])
+            reviewed_policy['singleAssignmentCapacity'] = single_assignment_capacity(reviewed_policy['profile'], proposal)
         policy = reviewed_policy['profile'].get('publicationPolicy') if reviewed_policy else None
         short = policy in ('TB1SFR01', 'TB1HCR01')
         key_bound = policy == 'TB1HCR01'
