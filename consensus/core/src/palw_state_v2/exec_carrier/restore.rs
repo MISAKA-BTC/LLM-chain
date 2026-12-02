@@ -134,6 +134,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
                 let claim: Hash64 = required(route, row(b'w', work.as_byte_slice()))?;
                 let award: AwardReceipt = required(route, row(b'r', claim.as_byte_slice()))?;
                 if used.spend.work != work
+                    || used.certificate_block == hold.freeze_block
                     || used.spend.producer != award.miner
                     || used.spend.purpose != hold.purpose
                     || used.spend.slot > last_slot
@@ -275,10 +276,15 @@ mod tests {
             },
             reservation: hold,
         };
-        route.aux.insert(spent, borsh::to_vec(&spent_row).unwrap());
+        route.aux.insert(spent.clone(), borsh::to_vec(&spent_row).unwrap());
         assert!(check_snapshot(&route).is_err()); // consumption is ahead of selected cursor
         route.aux.insert(cursor, borsh::to_vec(&12u64).unwrap());
         check_snapshot(&route).unwrap(); // later heartbeat advanced the cursor
+        let mut premature = spent_row.clone();
+        premature.certificate_block = premature.reservation.freeze_block;
+        route.aux.insert(spent.clone(), borsh::to_vec(&premature).unwrap());
+        assert!(check_snapshot(&route).is_err()); // publication cannot be its own freeze
+        route.aux.insert(spent, borsh::to_vec(&spent_row).unwrap());
         let void = (TABLE, super::super::key(VOID, work));
         route
             .aux
