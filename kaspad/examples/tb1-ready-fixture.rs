@@ -702,6 +702,12 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--t12-prepare-common-keys") {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        let [custody] = args.as_slice() else { return Err("expected CUSTODY_DIRECTORY".into()) };
+        println!("{}", kaspad_lib::prepare_common_role_keys(Path::new(custody))?);
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--t12-sign-recovery") {
         return recovery_signing::run(&std::env::args().skip(2).collect::<Vec<_>>());
     }

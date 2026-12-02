@@ -1,12 +1,13 @@
 //! Common-duty private exchange: immutable encrypted records scoped to the assigned cohort and purpose.
 use super::*;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87KeyPair, MLDSA87VerificationKey};
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
     palw_tb1::{
         common_keys::channel_commitment,
         qualification::{Tb1Ready, Tb1VssEnd},
-        ready_carrier::successor_ready_message,
+        ready_carrier::common_ready_message,
         vss_public::{common_ready_share, successor_ready::CommonVssEpoch},
     },
 };
@@ -94,8 +95,8 @@ pub fn transfer(
     sender: usize,
     recipient: usize,
     local: usize,
-    keys: [MLDSA65VerificationKey; 2],
-    own: &MLDSA65KeyPair,
+    keys: [MLDSA87VerificationKey; 2],
+    own: &MLDSA87KeyPair,
     storage: &[u8; 32],
     stream: &mut (impl Read + Write),
 ) -> io::Result<()> {
@@ -137,10 +138,10 @@ pub fn transfer(
                 body.extend(v.to_bytes());
             }
         }
-        record.send_successor(stream, own, &keys[1], &body)
+        record.send_common(stream, own, &keys[1], &body)
     } else {
         let out = entry(&dir, round, if cross { b"cross" } else { b"row" }, dealer, recipient, sender);
-        record.receive_successor(stream, own, &keys[0], |body| {
+        record.receive_common(stream, own, &keys[0], |body| {
             if cross {
                 save(&out, storage, body, decode_fields::<2>(body)?)
             } else {
@@ -188,7 +189,7 @@ fn retain_ready_output(
     dir: &Path, round: Hash64, dealer: usize, holder: usize, end: Tb1VssEnd, value: Tb1Field, storage: &[u8; 32],
 ) -> io::Result<Vec<u8>> {
     let raw = round.as_bytes();
-    let message = successor_ready_message(&Tb1Ready { round_ref: &raw, dealer_slot: dealer, holder_slot: holder, end, signature: &[], position: 0 })
+    let message = common_ready_message(&Tb1Ready { round_ref: &raw, dealer_slot: dealer, holder_slot: holder, end, signature: &[], position: 0 })
         .ok_or_else(|| invalid("invalid common duty Ready body"))?;
     // The reservation key excludes the fork-specific end. Only its original
     // message may proceed to creation of an end-specific encrypted share.
@@ -242,7 +243,7 @@ mod tests {
         let key = [64; 32];
         let first = Tb1VssEnd { end_anchor: [2; 64], transcript_root: [3; 64] };
         let other = Tb1VssEnd { end_anchor: [5; 64], ..first };
-        let message = successor_ready_message(&Tb1Ready {
+        let message = common_ready_message(&Tb1Ready {
             round_ref: round.as_byte_slice(), dealer_slot: 1, holder_slot: 0, end: first, signature: &[], position: 0,
         }).unwrap();
         retain_once(dir.path(), &format!("reserved-ready-{round}-1-0"), &message).unwrap();

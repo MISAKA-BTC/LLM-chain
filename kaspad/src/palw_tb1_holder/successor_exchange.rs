@@ -7,6 +7,7 @@ use kaspa_consensus_core::{
     config::{genesis::PALW_T12_GENESIS, params::Params},
     palw_tb1::rebootstrap::{HolderLease, RecoveryPurpose, RecoveryReceipt},
 };
+use libcrux_ml_dsa::ml_dsa_87;
 use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65VerificationKey};
 use misaka_palw_remote::tb1_exposure::successor_dealer::{DealerChannel, SuccessorReleaseJournals};
 use std::{
@@ -50,7 +51,7 @@ fn check_peers(peers: &[SocketAddr; 4]) -> io::Result<()> {
 }
 
 impl CommonPeers {
-    fn route(&self, keys: &[[u8; 1952]; 4], local: &[u8]) -> io::Result<Option<(usize, [SocketAddr; 4])>> {
+    fn route(&self, keys: &[[u8; 2592]; 4], local: &[u8]) -> io::Result<Option<(usize, [SocketAddr; 4])>> {
         use kaspa_consensus_core::palw_tb1::common_keys::channel_commitment;
         let Some(slot) = keys.iter().position(|key| key.as_slice() == local) else { return Ok(None) };
         let mut peers = [self.listen; 4];
@@ -231,7 +232,7 @@ impl Exchange {
                 if !native.is_chain_ancestor_of(epoch.activated_at,native.finality_point()).map_err(io::Error::other)? {
                     return Ok(());
                 }
-                let key = ml_dsa_65::generate_key_pair(read_key(&self.root.join("successor-signing.seed"))?);
+                let key = ml_dsa_87::generate_key_pair(read_key(&self.root.join("common-87-keys/common-signing-87.seed"))?);
                 let (slot, peers) = match &self.settings {
                     Settings::Pinned(p) if p.successor == epoch.assignment => (p.slot, p.peers),
                     Settings::Pinned(_) => return Ok(()),
@@ -342,7 +343,7 @@ impl Exchange {
             RoleSource::Legacy(receipt) => self.transfer(receipt,purpose,phase.checked_sub(1),sender,r,&mut stream)?,
             RoleSource::Common(epoch) => {
                 let public = |seat| self.common_channel(native, epoch, purpose, seat);
-                let local = ml_dsa_65::generate_key_pair(read_key(&self.root.join(format!("channel-{}.seed", purpose.name())))?);
+                let local = ml_dsa_87::generate_key_pair(read_key(&self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())))?);
                 misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(&self.root,epoch,purpose,
                     phase.checked_sub(1),sender,r,slot,[public(sender)?,public(r)?],&local,
                     &read_key(&self.root.join("storage.key"))?,&mut stream)?;
@@ -356,12 +357,12 @@ impl Exchange {
 
     fn common_channel(&self, native: &dyn ConsensusApi,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
-        purpose: RecoveryPurpose, seat: usize) -> io::Result<MLDSA65VerificationKey> {
+        purpose: RecoveryPurpose, seat: usize) -> io::Result<ml_dsa_87::MLDSA87VerificationKey> {
         use kaspa_consensus_core::{palw_tb1::common_keys::{CommonDutyKeyBinding, channel_commitment},
             subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
         let commitment = epoch.channels[seat][purpose.ordinal() as usize];
         let cache = format!("channel-{commitment}.pub");
-        let read = |name: &str| -> io::Result<Option<[u8; 1952]>> {
+        let read = |name: &str| -> io::Result<Option<[u8; 2592]>> {
             match read_configuration(&self.root.join(name)) {
                 Ok(bytes) => Ok(Some(bytes)),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -372,13 +373,13 @@ impl Exchange {
             if channel_commitment(&key) != commitment {
                 return Err(io::Error::other("stored TB1 channel opening differs from commitment"));
             }
-            return Ok(MLDSA65VerificationKey::new(key));
+            return Ok(ml_dsa_87::MLDSA87VerificationKey::new(key));
         }
         // Existing pinned directories can supply an opening even after pruning.
         if matches!(&self.settings, Settings::Pinned(_))
-            && let Some(key) = read(&format!("channel-{seat}-{}.pub", purpose.name()))?
+            && let Some(key) = read(&format!("common-channel-{seat}-{}-87.pub", purpose.name()))?
             && channel_commitment(&key) == commitment {
-            return Ok(MLDSA65VerificationKey::new(key));
+            return Ok(ml_dsa_87::MLDSA87VerificationKey::new(key));
         }
         let block = native.get_block(epoch.key_blocks[seat]).map_err(io::Error::other)?;
         if block.hash() != epoch.key_blocks[seat] {
@@ -388,15 +389,15 @@ impl Exchange {
             .find_map(|tx| CommonDutyKeyBinding::open_selected_channel(&tx.payload, epoch.assignment, seat as u8, purpose, commitment))
             .ok_or_else(|| io::Error::other("selected TB1 channel opening unavailable"))?;
         retain_once(&self.root, &cache, &key)?;
-        Ok(MLDSA65VerificationKey::new(key))
+        Ok(ml_dsa_87::MLDSA87VerificationKey::new(key))
     }
 
     fn prepare_common_ready(
         &mut self, native: &dyn ConsensusApi, tip: Hash64, head: &kaspa_consensus_core::header::Header,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, slot: usize,
-        key: &ml_dsa_65::MLDSA65KeyPair, storage: &[u8;32],
+        key: &ml_dsa_87::MLDSA87KeyPair, storage: &[u8;32],
     ) -> io::Result<()> {
-        use kaspa_consensus_core::palw_tb1::ready_carrier::SUCCESSOR_READY_CONTEXT;
+        use kaspa_consensus_core::palw_tb1::ready_carrier::COMMON_READY_CONTEXT;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common;
         let dir = common::directory(&self.root,epoch);
         let mut error = None;
@@ -414,9 +415,9 @@ impl Exchange {
                 };
                 if native.get_sink()!=tip { return Ok(()); }
                 let id = format!("{round}-{dealer}-{slot}");
-                let signature = ml_dsa_65::sign(&key.signing_key,&message,SUCCESSOR_READY_CONTEXT,[0;32])
+                let signature = ml_dsa_87::sign(&key.signing_key,&message,COMMON_READY_CONTEXT,[0;32])
                     .map_err(|_| io::Error::other("common duty Ready signing failed"))?;
-                ml_dsa_65::verify(&key.verification_key,&message,SUCCESSOR_READY_CONTEXT,&signature)
+                ml_dsa_87::verify(&key.verification_key,&message,COMMON_READY_CONTEXT,&signature)
                     .map_err(|_| io::Error::other("common duty Ready signature mismatch"))?;
                 retain_once(&dir,&format!("ready-packet-{id}"),&[message.as_slice(),signature.as_slice()].concat())?;
                 self.ready_cuts[i][dealer]=Some(tip);
@@ -631,7 +632,7 @@ mod common_peer_tests {
 
     #[test]
     fn selected_key_follows_seat_rotation_and_new_peer() {
-        let keys = [[1; 1952], [2; 1952], [3; 1952], [4; 1952], [5; 1952]];
+        let keys = [[1; 2592], [2; 2592], [3; 2592], [4; 2592], [5; 2592]];
         let addresses = [9101, 9102, 9103, 9104, 9105].map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
         let peers = CommonPeers {
             listen: addresses[0],
@@ -640,7 +641,7 @@ mod common_peer_tests {
         };
         let mut epoch = [keys[3], keys[0], keys[4], keys[1]];
         assert_eq!(peers.route(&epoch, &keys[0]).unwrap(), Some((1, [addresses[3], addresses[0], addresses[4], addresses[1]])));
-        epoch[0] = [9; 1952];
+        epoch[0] = [9; 2592];
         assert!(peers.route(&epoch, &keys[0]).is_err());
         assert!(peers.route(&epoch, &keys[2]).unwrap().is_none());
     }

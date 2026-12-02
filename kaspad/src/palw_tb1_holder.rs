@@ -21,7 +21,7 @@ mod holder_key;
 #[cfg(feature = "private-integration-config")]
 mod common_keys;
 #[cfg(feature = "private-integration-config")]
-pub use common_keys::sign_common_role_keys;
+pub use common_keys::{prepare_common_role_keys, sign_common_role_keys};
 #[cfg(feature = "private-integration-config")]
 mod recovery_review;
 #[cfg(feature = "private-integration-config")]
@@ -167,13 +167,13 @@ pub fn request_successor_release(
 
 // Operators rotating the operational key can keep the original seed in the
 // original assignment directory. Signing still verifies the selected public key.
-fn common_mining_signer(root: &Path, directory: &Path) -> io::Result<libcrux_ml_dsa::ml_dsa_65::MLDSA65KeyPair> {
-    let seed = match read_key(&directory.join("operational-signing.seed")) {
+fn common_mining_signer(root: &Path, directory: &Path) -> io::Result<libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair> {
+    let seed = match read_key(&directory.join("operational-signing-87.seed")) {
         Ok(seed) => seed,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => read_key(&root.join("successor-signing.seed"))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => read_key(&root.join("common-87-keys/common-signing-87.seed"))?,
         Err(e) => return Err(e),
     };
-    Ok(libcrux_ml_dsa::ml_dsa_65::generate_key_pair(seed))
+    Ok(libcrux_ml_dsa::ml_dsa_87::generate_key_pair(seed))
 }
 
 /// Queue a selected common-duty close in the assignment's own custody directory.

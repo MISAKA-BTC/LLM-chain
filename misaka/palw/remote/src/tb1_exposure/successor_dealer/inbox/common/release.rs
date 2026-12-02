@@ -1,6 +1,6 @@
 //! Keep exposed common duty journals under observation across selected-plan rollback and restart.
 use super::*;
-use crate::tb1_exposure::{SuccessorExposureJournal, Tb1HolderFreeze, stable_import_epoch};
+use crate::tb1_exposure::{HolderJournal, Tb1HolderFreeze, stable_import_epoch};
 use kaspa_consensus_core::palw_tb1::{
     common_role::{RoleSource, qualification_root},
     releases::{Tb1HolderRelease, Tb1ReleaseContext},
@@ -10,9 +10,12 @@ use kaspa_consensus_core::palw_tb1::{
 use sha3::{Digest, Sha3_512};
 use std::collections::BTreeMap;
 
-fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8; 1952]) -> [u8; 64] {
+type CommonJournal = HolderJournal<Vec<u8>>;
+
+fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8]) -> [u8; 64] {
     Sha3_512::new()
-        .chain_update(b"MISAKA/TB1/common-duty/role-exposure/v2")
+        .chain_update(if key.len() == 1952 { b"MISAKA/TB1/common-duty/role-exposure/v2".as_slice() }
+                      else { b"MISAKA/TB1/common-duty/role-exposure/ML-DSA-87/v3".as_slice() })
         .chain_update(assignment.as_bytes())
         .chain_update(round.as_bytes())
         .chain_update([seat])
@@ -27,7 +30,7 @@ pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize) -> io::
     for purpose in RecoveryPurpose::ORDERED {
         let round = epoch.round_ref(purpose);
         let id = binding(epoch.assignment, round, seat as u8, key);
-        SuccessorExposureJournal::provision_bound(dir, id, seat as u32)?;
+        CommonJournal::provision_bound(dir, id, seat as u32)?;
         manifest.write_all(&round.as_bytes())?;
     }
     manifest.write_all(&[seat as u8])?;
@@ -37,7 +40,7 @@ pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize) -> io::
 }
 
 #[derive(Default)]
-pub struct CommonRoleJournals(BTreeMap<Hash64, Vec<(Hash64, SuccessorExposureJournal)>>);
+pub struct CommonRoleJournals(BTreeMap<Hash64, Vec<(Hash64, CommonJournal)>>);
 
 impl CommonRoleJournals {
     /// Discover durable assignment markers even when the assignment has left native state.
@@ -52,7 +55,7 @@ impl CommonRoleJournals {
             let assignment = name.parse::<Hash64>().map_err(|_| invalid("invalid common custody marker"))?;
             if let std::collections::btree_map::Entry::Vacant(row) = self.0.entry(assignment) {
                 let dir = path.with_extension("");
-                let load = || -> io::Result<Vec<(Hash64, SuccessorExposureJournal)>> {
+                let load = || -> io::Result<Vec<(Hash64, CommonJournal)>> {
                     let mut bytes = Vec::new();
                     let manifest = OpenOptions::new()
                         .read(true)
@@ -61,26 +64,27 @@ impl CommonRoleJournals {
                     if !manifest.metadata()?.is_file() {
                         return Err(invalid("invalid common journal manifest"));
                     }
-                    manifest.take(2146).read_to_end(&mut bytes)?;
+                    manifest.take(2786).read_to_end(&mut bytes)?;
                     // Previous installations provisioned only the ROLE round. No journal is manufactured on resume.
-                    if !matches!(bytes.len(), 2017 | 2145) {
+                    if !matches!(bytes.len(), 2017 | 2145 | 2785) {
                         return Err(invalid("invalid common duty journal dimensions"));
                     }
-                    let (rounds, seat_and_key) = bytes.split_at(bytes.len() - 1953);
+                    let key_len = if bytes.len() == 2785 { 2592 } else { 1952 };
+                    let (rounds, seat_and_key) = bytes.split_at(bytes.len() - 1 - key_len);
                     let seat = seat_and_key[0];
                     if seat >= 4 {
                         return Err(invalid("invalid common duty journal seat"));
                     }
-                    let key: [u8; 1952] = seat_and_key[1..].try_into().map_err(|_| invalid("invalid common duty key"))?;
+                    let key = &seat_and_key[1..];
                     let mut journals = Vec::new();
                     for r in rounds.chunks_exact(64) {
                         let round = Hash64::from_bytes(r.try_into().unwrap());
                         if journals.iter().any(|(v, _)| v == &round) {
                             return Err(invalid("repeated common duty journal"));
                         }
-                        let id = binding(assignment, round, seat, &key);
+                        let id = binding(assignment, round, seat, key);
                         let (journal, _) =
-                            SuccessorExposureJournal::resume_bound(&dir, id, MLDSA65VerificationKey::new(key), seat as u32)?;
+                            CommonJournal::resume_bound(&dir, id, key.to_vec(), seat as u32)?;
                         journals.push((round, journal));
                     }
                     Ok(journals)
@@ -106,7 +110,7 @@ impl CommonRoleJournals {
     pub fn next_mining_cohort(&self, after: Option<Hash64>) -> Option<(Hash64, usize, [Hash64; 2])> {
         use std::ops::Bound::{Excluded, Unbounded};
         let bounds = (after.map_or(Unbounded, Excluded), Unbounded);
-        let (id, journals) = self.0.range(bounds).chain(self.0.iter()).find(|(_, journals)| journals.len() == 3)?;
+        let (id, journals) = self.0.range(bounds).chain(self.0.iter()).find(|(_, journals)| journals.len() == 3 && journals[0].1.key.len() == 2592)?;
         Some((*id, journals[0].1.slot as usize, [journals[0].0, journals[1].0]))
     }
 
@@ -118,7 +122,7 @@ impl CommonRoleJournals {
         purpose: RecoveryPurpose,
         close: Hash64,
         seat: usize,
-        key: &MLDSA65KeyPair,
+        key: &MLDSA87KeyPair,
         storage: &[u8; 32],
     ) -> io::Result<Option<(Hash64, Hash64, Vec<u8>)>> {
         self.observe(native, root)?;
@@ -228,7 +232,17 @@ impl CommonRoleJournals {
         let context = Tb1ReleaseContext { round_ref: round.as_byte_slice(), qual_root: freeze.qual_root, freeze_id: freeze.freeze_id };
         let body = signatures::release_message(&Tb1HolderRelease { context, holder_slot: seat, shares: &shares }, limit)
             .ok_or_else(|| invalid("oversized common ROLE release"))?;
-        let packet = super::super::reserve_and_sign(native, tip, import_epoch, freeze, body, key, journal)?;
+        let packet = super::super::reserve_and_sign_with(native, tip, import_epoch, freeze, body, journal, |message, saved_key| {
+            use libcrux_ml_dsa::ml_dsa_87;
+            if key.verification_key.as_slice() != saved_key.as_slice() {
+                return Err(invalid("common release signer differs from exposure journal"));
+            }
+            let signature = ml_dsa_87::sign(&key.signing_key, message, signatures::COMMON_RELEASE_CONTEXT, [0; 32])
+                .map_err(|_| invalid("common release signing failed"))?;
+            ml_dsa_87::verify(&key.verification_key, message, signatures::COMMON_RELEASE_CONTEXT, &signature)
+                .map_err(|_| invalid("common release signature verification failed"))?;
+            Ok(signature.as_slice().to_vec())
+        })?;
         Ok(Some((round, close, packet)))
     }
 }
@@ -241,11 +255,11 @@ mod tests {
     fn role_journal_is_scoped_to_original_assignment_round_seat_and_operational_key() {
         let a = Hash64::from_bytes([1; 64]);
         let b = Hash64::from_bytes([2; 64]);
-        let k = [3; 1952];
+        let k = [3; 2592];
         let id = binding(a, b, 1, &k);
         assert_ne!(id, binding(b, b, 1, &k));
         assert_ne!(id, binding(a, a, 1, &k));
         assert_ne!(id, binding(a, b, 2, &k));
-        assert_ne!(id, binding(a, b, 1, &[4; 1952]));
+        assert_ne!(id, binding(a, b, 1, &[4; 2592]));
     }
 }

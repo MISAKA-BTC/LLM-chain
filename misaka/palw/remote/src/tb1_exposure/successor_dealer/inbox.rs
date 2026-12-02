@@ -409,19 +409,30 @@ pub fn sign_successor_release(
 
 fn reserve_and_sign(
     native: &dyn kaspa_consensus_core::api::ConsensusApi, tip: kaspa_consensus_core::Hash64, epoch: u64,
-    freeze: crate::tb1_exposure::Tb1HolderFreeze, mut packet: Vec<u8>, key: &MLDSA65KeyPair,
+    freeze: crate::tb1_exposure::Tb1HolderFreeze, packet: Vec<u8>, key: &MLDSA65KeyPair,
     journal: &mut crate::tb1_exposure::SuccessorExposureJournal,
 ) -> io::Result<Vec<u8>> {
-    use crate::tb1_exposure::stable_import_epoch;
-    use kaspa_consensus_core::palw_tb1::signatures;
+    use kaspa_consensus_core::palw_tb1::signatures::SUCCESSOR_RELEASE_CONTEXT;
     use libcrux_ml_dsa::ml_dsa_65;
+    reserve_and_sign_with(native, tip, epoch, freeze, packet, journal, |message, public| {
+        let sig = ml_dsa_65::sign(&key.signing_key, message, SUCCESSOR_RELEASE_CONTEXT, [0; 32])
+            .map_err(|_| invalid("successor release signing failed"))?;
+        ml_dsa_65::verify(public, message, SUCCESSOR_RELEASE_CONTEXT, &sig)
+            .map_err(|_| invalid("successor release signature mismatch"))?;
+        Ok(sig.as_slice().to_vec())
+    })
+}
+
+fn reserve_and_sign_with<K>(
+    native: &dyn kaspa_consensus_core::api::ConsensusApi, tip: kaspa_consensus_core::Hash64, epoch: u64, freeze: crate::tb1_exposure::Tb1HolderFreeze,
+    mut packet: Vec<u8>, journal: &mut crate::tb1_exposure::HolderJournal<K>,
+    sign: impl FnOnce(&[u8], &K) -> io::Result<Vec<u8>>,
+) -> io::Result<Vec<u8>> {
+    use crate::tb1_exposure::stable_import_epoch;
     let previous = journal.read_record()?;
     if let Some(body) = &previous { freeze.check_window(journal.check_exposed(native, body, epoch)?)?; }
     journal.reserve_message(native, freeze, &packet, epoch, previous)?;
-    let sig = ml_dsa_65::sign(&key.signing_key, &packet, signatures::SUCCESSOR_RELEASE_CONTEXT, [0; 32])
-        .map_err(|_| invalid("successor release signing failed"))?;
-    ml_dsa_65::verify(&journal.key, &packet, signatures::SUCCESSOR_RELEASE_CONTEXT, &sig)
-        .map_err(|_| invalid("successor release signature mismatch"))?;
+    let sig = sign(&packet, &journal.key)?;
     let saved = journal.read_record()?.ok_or_else(|| invalid("missing successor exposure reservation"))?;
     freeze.check_window(journal.check_exposed(native, &saved, epoch)?)?;
     if stable_import_epoch(native)? != epoch || native.get_sink() != tip { return Err(invalid("selected successor view changed")); }
