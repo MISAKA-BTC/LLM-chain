@@ -454,3 +454,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常CLIの fund-tb1-joint-ready を実装。同じsinkでEXEC・PANELそれぞれのReady締切、round、dealer定足数、未記録、EXEC freeze前の余裕を照合し、手数料入力を検査して共同Ready取引を保存。用途・round・tip取り違え拒否の回帰を追加。Rust構文と差分のみ確認。実収録は未実施。
 - 共通役務の短時間freeze証明・release batchの資金付与を通常CLIに接続。元のpurpose/closeに固定し、fixtureと組立・署名検証・復元処理を共有。選択台帳に従って各段階を個別に保存・提出する。Rust構文と差分のみ確認。実公開・支出・ビルドなし。
 - 通常CLIでEXEC・PANELの公開参照取引を作成可能にした。元のclose、batch親と現在のcarriage、選択チェーン上の収録body・coinbaseを照合する。構文・差分のみ確認。実certificateの収録、Final、I17のSCHEDULE receipt接続は未確認。
+- 2026-12-03 04:37 JST、公開testnet-12の4台を読み取り照合。DAA 23,547、blue score 107,308、選択block fe8e2f040cc7dad1…156642f75 で親・PALW/UTXO commitment・親state root・合意設定が一致し、4 peer IDは相異なる。169.58.232.113の対象JSON RPCは26354（26314は異なる設定で未同期）。IBMの稼働RPCは tb1-committee を返すが tb1-successor-joint-ready は unknown view。後継共同Ready・新規有償Finalは未確認。実測ファイル fleet-20261202T193723Z.json はローカル claims-evidence に保存。
