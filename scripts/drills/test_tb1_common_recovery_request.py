@@ -221,6 +221,18 @@ class CommonRecoveryTest(unittest.TestCase):
                 report = r.initial_recovery_window(plan, samples[::-1])
                 self.assertEqual(report['freshCustodySuffixes']['withFourRegistrationBlocks'], fits)
 
+    def test_registered_keys_can_arrive_after_a_purpose_stops_private_exchange(self):
+        plan = proposal()
+        for origin, expected in [(151, [1, 1, 1]), (150, [0, 1, 1]), (149, [0, 0, 1]), (148, [0, 0, 0])]:
+            with self.subTest(origin=origin):
+                # The fourth key arrives at DAA 249..252 while the duty is still valid.
+                daas = [origin, origin + 1, origin + 2, origin + 3, origin + 4, 200]
+                samples = [(str(i), i, daa, i) for i, daa in enumerate(daas)]
+                start = r.initial_recovery_window(plan, samples[::-1])['freshVssStart']
+                self.assertEqual(start['evaluatedRegistrationWindows'], 1)
+                self.assertEqual(start['openByPurpose'], dict(zip(('EXEC', 'PANEL', 'ROLE'), expected)))
+                self.assertEqual(start['withAllPurposesOpen'], int(all(expected)))
+
     def test_short_depth_replay_waits_for_daa_and_an_extra_carrier_edge(self):
         samples = [(str(i), 2*i, int(i >= 4), i*1000) for i in reversed(range(6))]
         review = r.short_freeze_timing(samples)

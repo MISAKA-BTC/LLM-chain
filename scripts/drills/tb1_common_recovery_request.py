@@ -450,6 +450,8 @@ def initial_recovery_window(proposal, samples):
     rows = list(reversed(samples))
     hit = missed = incomplete = 0
     keys_ready = keys_late = keys_incomplete = 0
+    exchange_open = {purpose: 0 for purpose in proposal['rounds']}
+    all_exchanges_open = 0
     for i, (_, origin_blue, origin_daa, _) in enumerate(rows[:-1]):
         for j in range(i + 1, len(rows)):
             _, candidate_blue, candidate_daa, _ = rows[j]
@@ -473,6 +475,13 @@ def initial_recovery_window(proposal, samples):
                     keys_late += 1
                 elif final_index < len(rows):
                     keys_ready += 1
+                    # Fresh custody begins only after all four openings are visible.
+                    # The worker stops each private exchange at its releaseFromDaa.
+                    open_purposes = [p for p, row in proposal['rounds'].items() if last_daa < row['releaseFromDaa']]
+                    for purpose in open_purposes:
+                        exchange_open[purpose] += 1
+                    if len(open_purposes) == len(exchange_open):
+                        all_exchanges_open += 1
                 else:
                     keys_incomplete += 1
                 break
@@ -484,6 +493,9 @@ def initial_recovery_window(proposal, samples):
                 windowClosedAtObservedTip=daa >= end or blue > latest,
                 latestRecoveryBlueForFreshCustody=last_recovery_for_fresh_custody,
                 freshCustodyUnreachableFromTip=daa >= end or blue >= last_recovery_for_fresh_custody,
+                freshVssStart=dict(withAllPurposesOpen=all_exchanges_open, openByPurpose=exchange_open,
+                                   evaluatedRegistrationWindows=keys_ready,
+                                   scope='At the fourth binding, before any private exchange. Counts only fully observed registration windows.'),
                 historicalSuffixes=dict(withPossibleNextInclusion=hit, passedWindow=missed, incomplete=incomplete),
                 freshCustodySuffixes=dict(withFourRegistrationBlocks=keys_ready, missedWindow=keys_late,
                                          incomplete=keys_incomplete,
