@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from smol_admission_carriers import ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot
+from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot
 from smol_fee_budget import reserve
 
 
@@ -64,7 +64,7 @@ class FundingTests(unittest.TestCase):
                           genesisMarkets=[dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None)],
                           coinbaseSpendMaturityDaa=10, bindingReview=dict(inventory=INVENTORY,
                           container=None, activeRegistrant=dict(outpoint=REGISTRANT_BOND, address=ADDRESS)))
-            profile = dict(genesisHash='ab'*64, consensusParamsId='bc'*32, consensusScheduleId='cd'*32)
+            profile = dict(genesisHash=TESTNET12_GENESIS, consensusParamsId='bc'*32, consensusScheduleId='cd'*32)
             review.update(profile)
             rpc = Mock()
             rpc.call.return_value = profile
@@ -76,15 +76,19 @@ class FundingTests(unittest.TestCase):
                 return json.dumps(review)
             entry = dict(amount=amount, scriptPublicKey=SCRIPT, blockDaaScore=10, isCoinbase=True)
             with (patch('smol_admission_carriers.MANIFEST', hashlib.sha256(manifest.read_bytes()).hexdigest()),
-                  patch('smol_admission_carriers.snapshot') as snapshot,
+                  patch('smol_admission_carriers.snapshot', return_value=20) as snapshot,
                   patch('smol_admission_carriers.spendable', return_value={source:entry}),
                   patch('smol_admission_carriers.subprocess.check_output', side_effect=native) as builder):
                 self.assertEqual(binding_preflight(args, rpc)['feeOutpoint'], source)
                 self.assertEqual(snapshot.call_count, 2)
+                snapshot.return_value = 19
+                with self.assertRaisesRegex(ValueError, 'reviewed DAA'):
+                    binding_preflight(args, rpc)
+                snapshot.return_value = 20
                 manifest.write_bytes(b'other committee')
                 with self.assertRaisesRegex(ValueError, 'unexpected approved file'):
                     binding_preflight(args, rpc)
-                self.assertEqual(builder.call_count, 1)
+                self.assertEqual(builder.call_count, 2)
 
     def test_binding_acceptance_controls_each_admission_spend(self):
         row = {'class':CLASS, 'inventory':INVENTORY, 'container':None}
@@ -112,8 +116,13 @@ class FundingTests(unittest.TestCase):
             check_binding(review, 'binding')
 
     def test_local_review_requires_deployed_profile(self):
-        profile = dict(genesisHash='ab'*64, consensusParamsId='bc'*32, consensusScheduleId='cd'*32)
+        profile = dict(genesisHash=TESTNET12_GENESIS, consensusParamsId='bc'*32, consensusScheduleId='cd'*32)
         rpc = Mock()
+        rpc.call.return_value = profile
+        alternate = dict(profile, genesisHash='ab'*64)
+        rpc.call.return_value = alternate
+        with self.assertRaisesRegex(ValueError, 'public testnet-12'):
+            check_live_profile(alternate, rpc)
         rpc.call.return_value = profile
         check_live_profile(profile, rpc)
         for key in profile:

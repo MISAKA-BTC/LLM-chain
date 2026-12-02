@@ -21,6 +21,7 @@ from smol_fee_budget import LIMITS, TXID, reserve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'drills'))
 from misaka_wrpc_json import WsRpc
+from tb1_recovery_request import GENESIS as TESTNET12_GENESIS
 
 CLASS = 'f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370'
 INVENTORY = 'd1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81'
@@ -169,6 +170,7 @@ def native_context(args):
 
 
 def check_live_profile(review, rpc):
+    require(review.get('genesisHash') == TESTNET12_GENESIS, 'reviewed genesisHash differs from public testnet-12')
     status = rpc.call('getPalwNodeStatus')
     for field, size in [('genesisHash', 128), ('consensusParamsId', 64), ('consensusScheduleId', 64)]:
         value = review.get(field)
@@ -177,9 +179,10 @@ def check_live_profile(review, rpc):
                 f'reviewed {field} differs from the running node')
 
 
-def review_admission(args, manifest, stage, rpc):
+def review_admission(args, manifest, stage, rpc, parent_daa):
     command = [str(args.builder.resolve()), '--t12-review-mad2-enrollment', *native_context(args), str(manifest), CLASS]
     review = json.loads(subprocess.check_output(command))
+    require(review.get('daa') == parent_daa, 'reviewed DAA differs from selected parent header')
     check_live_profile(review, rpc)
     check_migration(review, args.parent, stage)
     check_binding(review, stage)
@@ -191,11 +194,11 @@ def binding_preflight(args, rpc):
     source = args.fee_outpoint
     require(source in ROOTS, 'binding requires an approved registrant coin')
     txid, index = source.split(':')
-    snapshot(rpc, args.parent, args.header)
+    daa = snapshot(rpc, args.parent, args.header)
     with TemporaryDirectory() as temp:
         manifest = Path(temp) / 'manifest.json'
         freeze_file(args.manifest, MANIFEST, manifest)
-        review = review_admission(args, manifest, 'binding', rpc)
+        review = review_admission(args, manifest, 'binding', rpc, daa)
     fees = [dict(point=dict(transactionId=txid, index=int(index)))]
     entry = spendable(rpc, fees).get(source)
     require(entry is not None and entry['scriptPublicKey'] == SCRIPT and entry['amount'] == ROOTS[source],
@@ -240,7 +243,7 @@ def prepare(args, rpc):
         if args.stage == 'vote':
             request['candidate'] = str(candidate)
         checked.write_text(json.dumps(request))
-        reviewed = review_admission(args, manifest, args.stage, rpc)
+        reviewed = review_admission(args, manifest, args.stage, rpc, daa)
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
         cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *native_context(args),
