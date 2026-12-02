@@ -326,6 +326,15 @@ impl PalwChainStateV2 {
         } else {
             (first.filter(|(_, v)| v.yes).map(|(b, _)| b), first.filter(|(_, v)| !v.yes).map(|(b, _)| b))
         };
+        if let (Some(left), Some(right)) = (yes, no) && left == right {
+            use crate::palw_tb1::mad2_quorum::Witness;
+            let pair = self.mad2_opposing_evidence(left)?;
+            let (size, body) = pair.strip_prefix(mad2_admission::EVIDENCE_TAG)?.split_first_chunk()?;
+            let (positive, negative) = body.split_at_checked(u32::from_be_bytes(*size) as usize)?;
+            if let Some(signature) = Witness::decode(positive)?.signature_for_slot(slot) { duty.yes_signature = Some(signature.to_vec()); }
+            if let Some(signature) = Witness::decode(negative)?.signature_for_slot(slot) { duty.no_signature = Some(signature.to_vec()); }
+            return Some(duty);
+        }
         for (block, output) in [(yes, &mut duty.yes_signature), (no, &mut duty.no_signature)] {
             if let Some(block) = block {
                 let witness: Vec<u8> = self.admission_index(DECISION_WITNESS, block)?;
@@ -344,7 +353,8 @@ impl PalwChainStateV2 {
         let route = self.kernel_route.as_ref()?;
         let p: AdmissionProposal = route.aux_row(TABLE, &key(b'j', &anchor.as_bytes()))?;
         let (head, generation): (Hash64, u64) = route.aux_row(TABLE, &key(b'm', &p.model.as_bytes()))?;
-        (head == anchor && generation == p.generation && daa < p.deadline_exclusive).then_some(p)
+        (head == anchor && generation == p.generation && daa < p.deadline_exclusive
+            && self.common_admission_conflict(anchor).is_none()).then_some(p)
     }
 
     /// Generation permitted by the selected branch when opening a new model proposal.
@@ -868,12 +878,9 @@ pub(super) fn apply_model_evidence(builder: &mut TransitionBuilder<'_>, point: &
         let first = builder.state.first_admission_decision(anchor);
         let first_yes = first.is_none_or(|(_, record)| record.yes);
         if first.is_none() {
-            let id = mad2_admission::evidence_digest(anchor, &yes);
-            let decision = AdmissionDecision { anchor, proposal, yes: true, marker: positive };
-            builder.write_kernel_row_encoded_v1(TABLE, &key(b'k', &id.as_bytes()), Some(&decision))?;
-            builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(DECISION_WITNESS, id), Some(&yes))?;
-            builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(FIRST_DECISION, anchor), Some(&id))?;
-            builder.write_kernel_row(TABLE, key(b'j', &anchor.as_bytes()), None)?;
+            // Both certificates arrived as evidence in the same real block. Retain
+            // the original opening and give neither certificate an approval row.
+            return builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(CONFLICT, anchor), Some(&(point.block, point.block)));
         }
         let opposite = AdmissionDecision { anchor, proposal, yes: !first_yes, marker: if first_yes { negative } else { positive } };
         // Store the native witness at the decision block; the separately indexed
