@@ -16,6 +16,11 @@ fn evaluate(poly: &[Tb1Field], coordinate: Tb1Field) -> Tb1Field {
     poly.iter().rev().fold(Tb1Field::from_bytes(&[0; 66]).unwrap(), |value, &c| value.mul_add(coordinate, c))
 }
 
+/// Evaluate the holder's row and column at the peer's coordinate.
+pub fn cross_check_values(row: &[Tb1Field], column: &[Tb1Field], coordinate: Tb1Field) -> (Tb1Field,Tb1Field) {
+    (evaluate(row, coordinate), evaluate(column, coordinate))
+}
+
 /// Specialize the bootstrap dealer's bilinear polynomial a + bx + cy + dxy
 /// at y=t (row) and x=t (column). Only the recipient sees this pair.
 pub fn bootstrap_dealer_pair([a, b, c, d]: [Tb1Field; 4], t: Tb1Field) -> ([Tb1Field; 2], [Tb1Field; 2]) {
@@ -70,7 +75,7 @@ impl<'a> VssHolder<'a> {
 
     pub fn cross_check_to(&self, peer: u32) -> Option<(Tb1Field, Tb1Field)> {
         let &coordinate = self.roster.coordinates.get(peer as usize)?;
-        Some((evaluate(self.row, coordinate), evaluate(self.column, coordinate)))
+        Some(cross_check_values(self.row, self.column, coordinate))
     }
 
     pub fn receive_cross_check(&mut self, peer: u32, values: (Tb1Field, Tb1Field)) -> io::Result<()> {

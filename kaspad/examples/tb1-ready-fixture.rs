@@ -87,8 +87,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         if initialize && receipt.plan.rounds.iter().any(|r| point.daa_score >= r.release_from_daa) {
             return Err("successor dealer preparation is too late for this state".into());
         }
-        let (slot, [exec, panel, role]) = kaspad_lib::successor_dealer_custody(directory.as_ref(), &receipt, initialize)?;
+        let (slot, [exec, panel, role], [exec_checks, panel_checks, role_checks]) = kaspad_lib::successor_dealer_custody(directory.as_ref(), &receipt, initialize)?;
         println!("{}", serde_json::json!({"successor":receipt.statement.successor, "stateBlock":point.block, "seat":slot, "dealerCustody":"verified",
+            "crossChecks":{"EXEC":exec_checks,"PANEL":panel_checks,"ROLE":role_checks},
             "availableDealerInputs":{"EXEC":exec, "PANEL":panel, "ROLE":role}}));
         return Ok(());
     }

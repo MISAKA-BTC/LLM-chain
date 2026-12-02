@@ -20,7 +20,7 @@ use std::{
 use zeroize::Zeroizing;
 
 mod inbox;
-pub use inbox::received_pair;
+pub use inbox::{cross_check_matches, received_pair};
 
 const PLAIN: usize = 4 * 66;
 const ROW: usize = 32 + PLAIN + 16;
@@ -85,10 +85,12 @@ fn coefficients(
     decode_fields(plain)
 }
 
-fn decode_fields(body: &[u8]) -> io::Result<[Tb1Field; 4]> {
-    let bytes: &[u8; PLAIN] = body.try_into().map_err(|_| invalid("invalid dealer record width"))?;
-    let mut fields = [Tb1Field::from_bytes(&[0; 66]).unwrap(); 4];
-    for (field, raw) in fields.iter_mut().zip(bytes.chunks_exact(66)) {
+fn decode_fields<const N: usize>(body: &[u8]) -> io::Result<[Tb1Field; N]> {
+    if body.len() != N * 66 {
+        return Err(invalid("invalid VSS record width"));
+    }
+    let mut fields = [Tb1Field::from_bytes(&[0; 66]).unwrap(); N];
+    for (field, raw) in fields.iter_mut().zip(body.chunks_exact(66)) {
         *field = Tb1Field::from_bytes(raw.try_into().expect("field width")).ok_or_else(|| invalid("noncanonical dealer field"))?;
     }
     Ok(fields)
@@ -112,6 +114,8 @@ pub struct DealerChannel<'a> {
     purpose: RecoveryPurpose,
     dealer: usize,
     recipient: usize,
+    sender: usize,
+    cross: bool,
     sender_key: MLDSA65VerificationKey,
     recipient_key: MLDSA65VerificationKey,
     record: Record,
@@ -121,6 +125,7 @@ impl<'a> DealerChannel<'a> {
     pub fn open(
         receipt: &'a RecoveryReceipt,
         purpose: RecoveryPurpose,
+        cross_dealer: Option<usize>,
         sender: (usize, &HolderLease, MLDSA65VerificationKey),
         receiver: (usize, &HolderLease, MLDSA65VerificationKey),
     ) -> io::Result<Self> {
@@ -131,24 +136,42 @@ impl<'a> DealerChannel<'a> {
             }
             Ok(())
         };
-        let (dealer, sender_lease, sender_key) = sender;
+        let (sender, sender_lease, sender_key) = sender;
+        let dealer = cross_dealer.unwrap_or(sender);
+        if dealer >= receipt.holders.len() {
+            return Err(invalid("unknown VSS dealer"));
+        }
         let (recipient, recipient_lease, recipient_key) = receiver;
-        check(dealer, sender_lease, &sender_key)?;
+        check(sender, sender_lease, &sender_key)?;
         check(recipient, recipient_lease, &recipient_key)?;
-        let record =
-            Record::new(receipt.round_ref(purpose).as_bytes(), dealer as u32, dealer as u32, recipient as u32, Phase::Dealer, 0, 1)?;
-        Ok(Self { receipt, purpose, dealer, recipient, sender_key, recipient_key, record })
+        let record = Record::new(
+            receipt.round_ref(purpose).as_bytes(),
+            dealer as u32,
+            sender as u32,
+            recipient as u32,
+            if cross_dealer.is_some() { Phase::CrossCheck } else { Phase::Dealer },
+            0,
+            1,
+        )?;
+        Ok(Self { receipt, purpose, dealer, recipient, sender, cross: cross_dealer.is_some(), sender_key, recipient_key, record })
     }
 
     pub fn send(&self, stream: &mut (impl Read + Write), key: &MLDSA65KeyPair, root: &Path, storage: &[u8; 32]) -> io::Result<()> {
         if key.verification_key.as_slice() != self.sender_key.as_slice() {
             return Err(invalid("local dealer channel key differs"));
         }
-        let coeffs = coefficients(&mut open_file(root)?, self.receipt, self.dealer, self.purpose, storage)?;
-        let (row, column) = bootstrap_dealer_pair(coeffs, Tb1BootstrapPlan::coordinates()[self.recipient]);
         let mut body = Zeroizing::new(Vec::with_capacity(PLAIN));
-        for field in row.into_iter().chain(column) {
-            body.extend_from_slice(&field.to_bytes());
+        if self.cross {
+            let pair = received_pair(root, self.receipt, self.purpose, self.dealer, self.sender, storage)?;
+            for field in cross_values(pair, self.recipient) {
+                body.extend_from_slice(&field.to_bytes());
+            }
+        } else {
+            let coeffs = coefficients(&mut open_file(root)?, self.receipt, self.dealer, self.purpose, storage)?;
+            let (row, column) = bootstrap_dealer_pair(coeffs, Tb1BootstrapPlan::coordinates()[self.recipient]);
+            for field in row.into_iter().chain(column) {
+                body.extend_from_slice(&field.to_bytes());
+            }
         }
         self.record.send_successor(stream, key, &self.recipient_key, &body)
     }
@@ -161,7 +184,22 @@ impl<'a> DealerChannel<'a> {
         // A valid enrollment is required even when this is the first peer delivery.
         coefficients(&mut open_file(root)?, self.receipt, self.recipient, self.purpose, storage)?;
         self.record.receive_successor(stream, key, &self.sender_key, |body| {
-            inbox::retain(root, self.receipt, self.purpose, self.dealer, self.recipient, storage, body)
+            inbox::retain(
+                root,
+                self.receipt,
+                self.purpose,
+                self.dealer,
+                self.recipient,
+                self.cross.then_some(self.sender),
+                storage,
+                body,
+            )
         })
     }
+}
+
+fn cross_values((row, column): ([Tb1Field; 2], [Tb1Field; 2]), peer: usize) -> [Tb1Field; 2] {
+    let x = Tb1BootstrapPlan::coordinates()[peer];
+    let (r, c) = kaspa_consensus_core::palw_tb1::vss_holder::cross_check_values(&row, &column, x);
+    [r, c]
 }

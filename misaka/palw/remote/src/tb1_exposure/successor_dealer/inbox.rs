@@ -22,13 +22,23 @@ impl Delivery {
         Ok(Self { aad, path })
     }
 
-    fn read(&self, storage: &[u8; 32]) -> io::Result<[Tb1Field; 4]> {
+    fn cross(mut self, sender: usize, receipt: &RecoveryReceipt) -> io::Result<Self> {
+        let holder = receipt.holders.get(sender).ok_or_else(|| invalid("unknown cross-check sender"))?;
+        self.aad.extend(b"/cross/");
+        self.aad.push(sender as u8);
+        self.aad.extend(holder.lease.as_bytes());
+        self.path.set_extension(format!("cross-{sender}"));
+        Ok(self)
+    }
+
+    fn read<const N: usize>(&self, storage: &[u8; 32]) -> io::Result<[Tb1Field; N]> {
+        let width = 32 + N * 66 + 16;
         let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&self.path)?;
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() != ROW as u64 || meta.mode() & 0o077 != 0 {
+        if !meta.is_file() || meta.len() != width as u64 || meta.mode() & 0o077 != 0 {
             return Err(invalid("invalid retained successor delivery"));
         }
-        let mut row = Zeroizing::new(vec![0; ROW]);
+        let mut row = Zeroizing::new(vec![0; width]);
         file.read_exact(&mut row)?;
         let (salt, sealed) = row.split_at_mut(32);
         let plain = record_key(storage, salt, &self.aad)?
@@ -44,11 +54,19 @@ pub(super) fn retain(
     purpose: RecoveryPurpose,
     dealer: usize,
     recipient: usize,
+    peer: Option<usize>,
     storage: &[u8; 32],
     body: &[u8],
 ) -> io::Result<()> {
-    let expected = decode_fields(body)?;
     let record = Delivery::new(root, receipt, purpose, dealer, recipient)?;
+    if let Some(peer) = peer {
+        save(record.cross(peer, receipt)?, storage, body, decode_fields::<2>(body)?)
+    } else {
+        save(record, storage, body, decode_fields::<4>(body)?)
+    }
+}
+
+fn save<const N: usize>(record: Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N]) -> io::Result<()> {
     let directory = File::open(record.path.parent().expect("custody directory"))?;
     // SAFETY: directory owns the descriptor through the final fsync. A crash releases the lock.
     if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX) } != 0 {
@@ -98,4 +116,23 @@ pub fn received_pair(
     }
     let [a, b, c, d] = delivery.read(storage)?;
     Ok(([a, b], [c, d]))
+}
+
+/// A missing record is an I/O error. A mismatching authenticated record remains available for complaint resolution.
+pub fn cross_check_matches(
+    root: &Path,
+    receipt: &RecoveryReceipt,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    recipient: usize,
+    peer: usize,
+    storage: &[u8; 32],
+) -> io::Result<bool> {
+    if peer == recipient {
+        return Err(invalid("self cross-check"));
+    }
+    let record = Delivery::new(root, receipt, purpose, dealer, recipient)?.cross(peer, receipt)?;
+    let [remote_row, remote_column] = record.read(storage)?;
+    let pair = received_pair(root, receipt, purpose, dealer, recipient, storage)?;
+    Ok(cross_values(pair, peer) == [remote_column, remote_row])
 }

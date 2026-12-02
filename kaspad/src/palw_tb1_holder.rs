@@ -60,13 +60,21 @@ fn read_configuration<T: borsh::BorshDeserialize>(path: &Path) -> io::Result<T> 
     borsh::from_slice(&bytes)
 }
 
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuccessorCrossChecks {
+    matches: usize,
+    missing: Vec<(usize,usize)>,
+    mismatches: Vec<(usize,usize)>,
+}
+
 /// The caller verifies the selected testnet state commitment. Only the local
 /// holder of the authorized ML-DSA-65 identity may provision its dealer rows.
 pub fn successor_dealer_custody(
     root: &Path,
     receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
     initialize: bool,
-) -> io::Result<(usize, [Vec<usize>; 3])> {
+) -> io::Result<(usize, [Vec<usize>; 3], [SuccessorCrossChecks; 3])> {
     use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
     use misaka_palw_remote::tb1_exposure::successor_dealer;
     let seed = read_key(&root.join("successor-signing.seed"))?;
@@ -82,16 +90,25 @@ pub fn successor_dealer_custody(
     }
     successor_dealer::check(root, receipt, slot, &storage)?;
     let mut available: [Vec<usize>; 3] = Default::default();
-    for (purpose, slots) in RecoveryPurpose::ORDERED.into_iter().zip(&mut available) {
+    let mut checks: [SuccessorCrossChecks; 3] = Default::default();
+    for ((purpose, slots), report) in RecoveryPurpose::ORDERED.into_iter().zip(&mut available).zip(&mut checks) {
         for dealer in 0..receipt.holders.len() {
             match successor_dealer::received_pair(root, receipt, purpose, dealer, slot, &storage) {
                 Ok(_) => slots.push(dealer),
                 Err(e) if dealer != slot && e.kind() == io::ErrorKind::NotFound => (),
                 Err(e) => return Err(e),
             }
+            for peer in (0..receipt.holders.len()).filter(|&p| p != slot) {
+                match successor_dealer::cross_check_matches(root,receipt,purpose,dealer,slot,peer,&storage) {
+                    Ok(true) => report.matches += 1,
+                    Ok(false) => report.mismatches.push((dealer,peer)),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => report.missing.push((dealer,peer)),
+                    Err(e) => return Err(e),
+                }
+            }
         }
     }
-    Ok((slot, available))
+    Ok((slot, available, checks))
 }
 
 pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {

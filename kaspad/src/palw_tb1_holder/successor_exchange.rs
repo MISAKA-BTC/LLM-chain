@@ -31,7 +31,7 @@ pub(super) struct Exchange {
     root: PathBuf,
     listener: TcpListener,
     cursor: usize,
-    done: [bool; 24],
+    done: [bool; 120],
     accept_first: bool,
     last_warning: Option<Instant>,
 }
@@ -56,7 +56,7 @@ impl Exchange {
         }
         let listener = TcpListener::bind(settings.peers[settings.slot])?;
         listener.set_nonblocking(true)?;
-        Ok(Some(Self { settings, root: root.into(), listener, cursor: 0, done: [false; 24], accept_first: true, last_warning: None }))
+        Ok(Some(Self { settings, root: root.into(), listener, cursor: 0, done: [false; 120], accept_first: true, last_warning: None }))
     }
 
     pub(super) fn poll(&mut self, native: &dyn ConsensusApi) {
@@ -88,7 +88,9 @@ impl Exchange {
             return Ok(());
         }
         let slot = self.settings.slot;
-        let next = (0..24).map(|n| (self.cursor + n) % 24).find(|&i| i % 4 > slot && !self.done[i] && eligible(i / 8));
+        // First try all dealer routes, then the same directed pairs for each of four dealers.
+        let total = self.done.len();
+        let next = (0..total).map(|n| (self.cursor + n) % total).find(|&i| i % 4 > slot && !self.done[i] && eligible((i % 24) / 8));
         let incoming = if self.accept_first || next.is_none() {
             match self.listener.accept() {
                 Ok((s, _)) => Some(s),
@@ -102,22 +104,31 @@ impl Exchange {
         let timeout = Duration::from_secs(2);
         let (mut stream, header, index) = if let Some(socket) = incoming {
             let mut stream = TimedStream::new(socket, timeout)?;
-            let mut h = [0u8; 3];
+            let mut h = [0u8; 4];
             stream.read_exact(&mut h)?;
             (stream, h, None)
         } else if let Some(i) = next {
-            self.cursor = (i + 1) % 24;
+            self.cursor = (i + 1) % total;
             let peer = i % 4;
-            let (dealer, recipient) = if i % 8 < 4 { (slot, peer) } else { (peer, slot) };
-            let h = [(i / 8) as u8, dealer as u8, recipient as u8];
+            let (sender, recipient) = if i % 8 < 4 { (slot, peer) } else { (peer, slot) };
+            let h = [((i % 24) / 8) as u8, sender as u8, recipient as u8, (i / 24) as u8];
             let mut stream = TimedStream::new(TcpStream::connect_timeout(&self.settings.peers[peer], timeout)?, timeout)?;
             stream.write_all(&h)?;
             (stream, h, Some(i))
         } else {
             return Ok(());
         };
-        let [p, d, r] = header.map(usize::from);
-        if p >= 3 || d >= 4 || r >= 4 || d == r || (d != slot && r != slot) || (index.is_none() && d.min(r) >= slot) || !eligible(p) {
+        let [p, sender, r, phase] = header.map(usize::from);
+
+        if phase > 4
+            || p >= 3
+            || sender >= 4
+            || r >= 4
+            || sender == r
+            || (sender != slot && r != slot)
+            || (index.is_none() && sender.min(r) >= slot)
+            || !eligible(p)
+        {
             return Err(io::Error::other("invalid or closed successor dealer route"));
         }
         let (current, stable) = native.pruning_import_status().map_err(io::Error::other)?;
@@ -130,7 +141,7 @@ impl Exchange {
         {
             return Ok(());
         }
-        self.transfer(&receipt, RecoveryPurpose::ORDERED[p], d, r, &mut stream)?;
+        self.transfer(&receipt, RecoveryPurpose::ORDERED[p], phase.checked_sub(1), sender, r, &mut stream)?;
         if let Some(i) = index {
             self.done[i] = true;
         }
@@ -141,7 +152,8 @@ impl Exchange {
         &self,
         receipt: &RecoveryReceipt,
         purpose: RecoveryPurpose,
-        d: usize,
+        cross_dealer: Option<usize>,
+        sender: usize,
         r: usize,
         stream: &mut TimedStream,
     ) -> io::Result<()> {
@@ -150,11 +162,11 @@ impl Exchange {
             let bytes: [u8; 1952] = read_configuration(&self.root.join(format!("channel-{s}-{}.pub", purpose.name())))?;
             Ok(MLDSA65VerificationKey::new(bytes))
         };
-        let (dl, rl) = (lease(d)?, lease(r)?);
-        let link = DealerChannel::open(receipt, purpose, (d, &dl, public(d)?), (r, &rl, public(r)?))?;
+        let (dl, rl) = (lease(sender)?, lease(r)?);
+        let link = DealerChannel::open(receipt, purpose, cross_dealer, (sender, &dl, public(sender)?), (r, &rl, public(r)?))?;
         let key = ml_dsa_65::generate_key_pair(read_key(&self.root.join(format!("channel-{}.seed", purpose.name())))?);
         let storage = read_key(&self.root.join("storage.key"))?;
-        if self.settings.slot == d {
+        if self.settings.slot == sender {
             link.send(stream, &key, &self.root, &storage)
         } else {
             link.receive(stream, &key, &self.root, &storage)
