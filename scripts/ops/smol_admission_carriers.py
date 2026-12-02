@@ -375,7 +375,15 @@ def verify_inclusion(rpc, digest, packet, ids, transactions):
         matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
         require(len(matches) == 1 and signed_fields(matches[0]) == signed_fields(saved),
                 'mined carrier differs from reserved signed transaction')
-    return body['header']['daaScore']
+    chain = rpc.call('getVirtualChainFromBlock', dict(startHash=digest, includeAcceptedTransactionIds=True,
+                                                      minConfirmationCount=None))
+    children = chain['addedChainBlockHashes']
+    require(not chain['removedChainBlockHashes'] and children, 'admission carrier has no selected acceptance child')
+    child = children[0]
+    rows = [row for row in chain['acceptedTransactionIds'] if row['acceptingBlockHash'] == child]
+    require(len(rows) == 1 and all(rows[0]['acceptedTransactionIds'].count(txid) == 1 for txid in ids),
+            'reserved admission transactions were not accepted exactly once by the selected child')
+    return body['header']['daaScore'], child
 
 
 def selected_admission(rpc):
@@ -399,10 +407,10 @@ def verify_enrollment(args, rpc):
             and authority['version'] == packet['version'],
             'selected admission authority differs from reviewed enrollment')
     digest = authority['block']
-    daa = verify_inclusion(rpc, digest, packet, [packet['transactionId']], [packet['transaction']])
+    daa, accepting = verify_inclusion(rpc, digest, packet, [packet['transactionId']], [packet['transaction']])
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during enrollment audit')
     return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], enrollmentBlock=digest,
-                enrollmentDaa=daa, transactionId=packet['transactionId'], policy=authority['policy'],
+                enrollmentDaa=daa, enrollmentAcceptingBlock=accepting, transactionId=packet['transactionId'], policy=authority['policy'],
                 version=authority['version'], rosterMarker=authority['rosterMarker'])
 
 
@@ -423,14 +431,14 @@ def verify_vote(args, rpc):
             and vote['commitment'] == proposal['commitment'],
             'effective admission differs from reserved proposal or vote')
     anchor, decision = vote['anchor'], model['effectiveAdmissionBlock']
-    opening_daa = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'])
-    decision_daa = verify_inclusion(rpc, decision, vote, [vote['transactionId']], [vote['transaction']])
+    opening_daa, proposal_child = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'])
+    decision_daa, vote_child = verify_inclusion(rpc, decision, vote, [vote['transactionId']], [vote['transaction']])
     require(opening_daa <= decision_daa < proposal['deadlineExclusive'] == vote['deadlineExclusive'],
             'accepted admission differs from the original deadline')
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during admission audit')
     return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], model=CLASS, descriptor=opening['descriptor'],
-                proposalBlock=anchor, proposalDaa=opening_daa, proposalTransactionIds=proposal['transactionIds'],
-                decisionBlock=decision, decisionDaa=decision_daa, voteTransactionId=vote['transactionId'],
+                proposalBlock=anchor, proposalDaa=opening_daa, proposalAcceptingBlock=proposal_child, proposalTransactionIds=proposal['transactionIds'],
+                decisionBlock=decision, decisionDaa=decision_daa, decisionAcceptingBlock=vote_child, voteTransactionId=vote['transactionId'],
                 decisionMarker=vote['decisionMarker'], miningAuthorized=model['miningAuthorized'],
                 allocation=model['selectedEpochAllocation'])
 

@@ -590,3 +590,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - G14 完全再実行で一致した Panel の保存 journal からも、選択中の Court 資料要求への Trace opening を生成可能にした。CLI は対象 Original block を返し、exporter は Claim・block・要求座標・Trace commitment・期限を照合する。不一致 journal は拒否。Python 対象試験4件成功。公開台帳での資料供給・Final は未確認。
 
 - TB1 初回3署名前の通常ROLE継続審査で、同一strideの反復により過去の複数世代が証拠期限内に残る場合の、割当数と6資源列の必須保持量を算出する。最新の認証可能DAAでも不足する案を拒否。37件の対象Python試験成功（ML-DSA-87対応OpenSSL、公開署名は未取得）。
+
+- SmolLM2の委員会登録・有償descriptor提案/開示・YES票の読戻しで、搬送ブロックの署名済み本文とPALWの状態に加え、選択子ブロックのnative受理IDを照合する。部分受理・重複IDは費用精算の成功扱いから除外。関連Python試験23件成功。実取引の提出・支出なし。

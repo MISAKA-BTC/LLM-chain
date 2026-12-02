@@ -96,6 +96,10 @@ class FundingTests(unittest.TestCase):
             if method == 'getBlockDagInfo': return dict(network='testnet-12', sink=tip)
             if method == 'getPalwNodeStatus': return dict(genesisHash=TESTNET12_GENESIS)
             if method == 'getPalwFenceSchedule': return dict(available=True, found=True, viewJson=json.dumps(report))
+            if method == 'getVirtualChainFromBlock':
+                self.assertEqual(params['startHash'], block)
+                return dict(removedChainBlockHashes=[], addedChainBlockHashes=[tip],
+                            acceptedTransactionIds=[dict(acceptingBlockHash=tip, acceptedTransactionIds=[txid])])
             return dict(block=mined)
         with patch('smol_admission_carriers.lookup_packet', return_value=packet):
             def audit():
@@ -131,11 +135,23 @@ class FundingTests(unittest.TestCase):
             if method == 'getBlockDagInfo': return dict(network='testnet-12', sink=tip)
             if method == 'getPalwNodeStatus': return dict(genesisHash=TESTNET12_GENESIS)
             if method == 'getPalwFenceSchedule': return dict(available=True,found=True,viewJson=json.dumps(report))
+            if method == 'getVirtualChainFromBlock':
+                child, ids = (decision, accepted_proposal) if params['startHash'] == anchor else (tip, [c])
+                return dict(removedChainBlockHashes=[], addedChainBlockHashes=[child],
+                            acceptedTransactionIds=[dict(acceptingBlockHash=child, acceptedTransactionIds=ids)])
             return dict(block=blocks[params['hash']])
+        accepted_proposal = [a,b]
         args = SimpleNamespace(db='unused', candidate=candidate)
         with patch('smol_admission_carriers.lookup_packet', side_effect=lambda db, stage: prop if stage == 'proposal' else vote):
             rpc = Mock(call=call)
-            self.assertIs(verify_vote(args, rpc)['miningAuthorized'], False)
+            result = verify_vote(args, rpc)
+            self.assertIs(result['miningAuthorized'], False)
+            self.assertEqual((result['proposalAcceptingBlock'], result['decisionAcceptingBlock']), (decision, tip))
+            for incomplete in ([a], [a, b, b]):
+                accepted_proposal = incomplete
+                with self.assertRaisesRegex(ValueError, 'accepted exactly once'):
+                    verify_vote(args, rpc)
+            accepted_proposal = [a, b]
             blocks[decision]['transactions'][0]['inputs'] = [dict(signatureScript='other')]
             with self.assertRaisesRegex(ValueError, 'signed transaction'):
                 verify_vote(args, rpc)
