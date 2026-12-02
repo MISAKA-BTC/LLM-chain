@@ -356,7 +356,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key == handover::CURRENT { return Hash64::scan_native_wire_v1(frame); }
     if key.strip_prefix(handover::RECORD).is_some_and(|id| id.len() == 64) {
-        return <[u8; 4 * 64 + 512 + 4 * 132 + 400]>::scan_native_wire_v1(frame);
+        return <[u8; 8 + 4 * 64 + 512 + 4 * 132 + 400]>::scan_native_wire_v1(frame);
     }
     if key.strip_prefix(COMMON_ROLE_FREEZE.as_slice()).is_some_and(|id| id.len() == 64) {
         return CommonRoleFreeze::scan_native_wire_v1(frame);
@@ -1371,6 +1371,7 @@ pub(super) fn fold_terminal_court(
                 .map_err(|_| mismatch("invalid current TB1 epoch"))?.ok_or(mismatch("absent TB1 epoch"))?;
             let round = receipt.round();
             if selected_parent != Some(receipt.parent) || receipt.block != point.block || origin.round() != receipt.source_round
+                || origin.epoch_number().checked_add(1) != Some(receipt.epoch_number)
                 || builder.state.tb1_common_handover(round).map_err(|_| mismatch("invalid handover state"))?.is_some()
             { return Err(mismatch("stale or duplicate ROLE handover")); }
             let k = [handover::RECORD, round.as_byte_slice()].concat();

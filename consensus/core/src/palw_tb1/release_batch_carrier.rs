@@ -115,7 +115,7 @@ pub const SUCCESSOR_BATCH_TAG: &[u8; 8] = b"TB1REL02";
 /// positions independently. Each row reference is its ordinal in this batch.
 pub(super) fn successor_certificate_from_batch(
     block: &Block,
-    recovery: &super::rebootstrap::RecoveryReceipt,
+    source: &super::common_role::RoleSource,
     joint: &super::vss_public::successor_ready::JointReadyReceipt,
     purpose: super::rebootstrap::RecoveryPurpose,
     cut: &super::releases::Tb1ReleaseCut<'_>,
@@ -123,8 +123,8 @@ pub(super) fn successor_certificate_from_batch(
 ) -> std::io::Result<([u8; 64], super::releases::Tb1BeaconSeed)> {
     let rows = signed_successor_rows(block, limits)?;
     let signed = release_views(block, &rows)?;
-    super::releases::verify_successor_certificate(block.hash(), recovery, joint, purpose, cut, &signed, limits)
-        .map_err(|_| bad("successor release batch failed certificate verification"))
+    super::releases::verify_successor_certificate(block.hash(), source, joint, purpose, cut, &signed, limits)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "successor release batch failed certificate verification"))
 }
 
 fn signed_successor_rows(
@@ -203,10 +203,9 @@ pub fn assemble_successor_batch(
         return Err(bad("expected three or four distinct holder packets"));
     }
     let index = purpose.ordinal() as usize;
-    let (schedule, round_ref, keys) = match &source {
-        super::common_role::RoleSource::Legacy(r) => (&r.plan.rounds[index], r.round_ref(purpose), std::array::from_fn(|i| r.holders[i].key)),
-        super::common_role::RoleSource::Common(e) => (&e.plan.rounds[index], e.round_ref(purpose), e.keys),
-    };
+    let schedule = &source.plan().rounds[index];
+    let round_ref = source.round_for(purpose);
+    let keys = source.keys();
     if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&point.daa_score) {
         return Err(bad("successor release outside the published interval"));
     }
@@ -219,11 +218,7 @@ pub fn assemble_successor_batch(
         let qualified: Vec<usize> = (0..4).filter(|&dealer| frozen.qualified_dealer_mask & (1u8 << dealer) != 0).collect();
         (frozen.qual_root.as_bytes(), frozen.id().as_bytes(), qualified)
     } else {
-        let super::common_role::RoleSource::Legacy(recovery) = &source else {
-            return Err(bad("common mining batch requires a retained common EXEC/PANEL preparation"));
-        };
-        let joint = state.tb1_successor_joint_ready()?.ok_or_else(|| bad("missing joint Ready"))?;
-        if !joint.matches_recovery(recovery) { return Err(bad("joint Ready differs from successor recovery")); }
+        let joint = source.joint_ready(state)?.ok_or_else(|| bad("missing joint Ready"))?;
         let (exec_close, panel) = match purpose {
             RecoveryPurpose::Exec => {
                 if state.tb1_exec_certificate(close).is_some() { return Err(bad("EXEC already has a certificate")); }
@@ -246,8 +241,8 @@ pub fn assemble_successor_batch(
         };
         let round = prepared.round();
         let qualified: Vec<_> = joint.rounds[index].qualified_ends().map(|(dealer, _)| dealer).collect();
-        if round.purpose != expected_purpose || round.schedule_id != recovery.statement.successor.as_bytes()
-            || round.roster_root != recovery.plan.roster.as_bytes() || round.role_epoch != recovery.statement.generation
+        if round.purpose != expected_purpose || round.schedule_id != source.plan_id().as_bytes()
+            || round.roster_root != source.plan().roster.as_bytes() || round.role_epoch != source.epoch_number()
             || round.logical_round != purpose.ordinal() || round.close_blue_score != schedule.vss_and_freeze_blue[5]
             || round.release_from_daa != schedule.release_from_daa || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
             || qualified.as_slice() != prepared.qualification().dealers()

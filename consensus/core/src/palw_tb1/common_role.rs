@@ -333,18 +333,68 @@ impl RoleSource {
         Ok(legacy.map(Self::Legacy))
     }
 
-    pub fn schedule(&self) -> &super::rebootstrap::RecoveryRound {
+    /// Resolve the plan that originally owned this close, even after a later ROLE handover.
+    pub fn for_schedule(state: &PalwChainStateV2, id: Hash64) -> std::io::Result<Option<Self>> {
+        use super::vss_public::successor_ready::{CommonVssEpoch, common_round_ref};
+        if let Some(receipt) = state.tb1_initial_recovery()?.filter(|r| r.statement.successor == id) {
+            return Ok(Some(Self::Legacy(receipt)));
+        }
+        let role = common_round_ref(id, RecoveryPurpose::Role);
+        Ok(CommonVssEpoch::for_role_round(state, role)?.filter(|e| e.assignment == id).map(Self::Common))
+    }
+
+    pub fn epoch_number(&self) -> u64 {
         match self {
-            Self::Legacy(r) => &r.plan.rounds[2],
-            Self::Common(e) => &e.plan.rounds[2],
+            Self::Legacy(r) => r.statement.generation,
+            Self::Common(e) => e.epoch_number,
         }
     }
 
-    pub fn round(&self) -> Hash64 {
+    pub fn plan_id(&self) -> Hash64 {
         match self {
-            Self::Legacy(r) => r.round_ref(RecoveryPurpose::Role),
-            Self::Common(e) => e.round_ref(RecoveryPurpose::Role),
+            Self::Legacy(r) => r.statement.successor,
+            Self::Common(e) => e.assignment,
         }
+    }
+
+    pub fn plan(&self) -> &super::rebootstrap::RecoveryPlan {
+        match self {
+            Self::Legacy(r) => &r.plan,
+            Self::Common(e) => &e.plan,
+        }
+    }
+
+    pub fn round_for(&self, purpose: RecoveryPurpose) -> Hash64 {
+        match self {
+            Self::Legacy(r) => r.round_ref(purpose),
+            Self::Common(e) => e.round_ref(purpose),
+        }
+    }
+
+    pub fn joint_ready(&self, state: &PalwChainStateV2) -> std::io::Result<Option<super::vss_public::successor_ready::JointReadyReceipt>> {
+        let joint = match self {
+            Self::Legacy(_) => state.tb1_successor_joint_ready()?,
+            Self::Common(e) => state.tb1_common_joint_ready(e.assignment)?,
+        };
+        if joint.as_ref().is_some_and(|r| !self.matches_ready(r)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "joint Ready differs from the selected TB1 cohort"));
+        }
+        Ok(joint)
+    }
+
+    pub fn matches_ready(&self, joint: &super::vss_public::successor_ready::JointReadyReceipt) -> bool {
+        match self {
+            Self::Legacy(r) => joint.matches_recovery(r),
+            Self::Common(e) => joint.matches_common(e),
+        }
+    }
+
+    pub fn schedule(&self) -> &super::rebootstrap::RecoveryRound {
+        &self.plan().rounds[RecoveryPurpose::Role.ordinal() as usize]
+    }
+
+    pub fn round(&self) -> Hash64 {
+        self.round_for(RecoveryPurpose::Role)
     }
 
     pub fn keys(&self) -> [[u8; 1952]; 4] {

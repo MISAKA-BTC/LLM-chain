@@ -78,6 +78,7 @@ impl ScheduleOpening {
 
 #[derive(Clone, BorshSerialize, BorshDeserialize)]
 pub struct Handover {
+    pub epoch_number: u64,
     pub block: Hash64,
     pub parent: Hash64,
     pub source_round: Hash64,
@@ -142,8 +143,9 @@ impl Handover {
                 return Ok(None);
             }
         }
+        let Some(epoch_number) = source.epoch_number().checked_add(1) else { return Ok(None) };
         let receipt =
-            Self { block, parent, source_round, assignment: selected.freeze, plan, seats: selected.seats, opening: schedule };
+            Self { epoch_number, block, parent, source_round, assignment: selected.freeze, plan, seats: selected.seats, opening: schedule };
         Ok(state.tb1_common_handover(receipt.round())?.is_none().then_some(receipt))
     }
 }

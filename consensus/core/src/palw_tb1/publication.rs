@@ -292,7 +292,7 @@ pub(super) fn position(daa: u64, score: u64, phase: u32) -> io::Result<u64> {
 }
 
 struct SuccessorPublication {
-    recovery: super::rebootstrap::RecoveryReceipt,
+    source: super::common_role::RoleSource,
     ready: super::vss_public::successor_ready::JointReadyReceipt,
     purpose: super::rebootstrap::RecoveryPurpose,
 }
@@ -486,18 +486,17 @@ impl BranchPublicationGate {
         let mut gate = Self::observe_freeze(native, close, &selected.prepared.round(), selected.prepared.qualification().root(),
             selected.freeze_id, panel, settlement)?;
         let round = selected.prepared.round();
-        if let Some(recovery) = state.tb1_initial_recovery()?.filter(|r| r.statement.successor.as_bytes() == round.schedule_id) {
+        if let Some(source) = super::common_role::RoleSource::for_schedule(state, Hash64::from_bytes(round.schedule_id))? {
             use super::rebootstrap::RecoveryPurpose;
             let purpose = match purpose {
                 Tb1MiningPurpose::Exec => RecoveryPurpose::Exec,
                 Tb1MiningPurpose::Panel => RecoveryPurpose::Panel,
                 Tb1MiningPurpose::ModelAudit => return Err(invalid("expected a recovered mining round")),
             };
-            let ready = state.tb1_successor_joint_ready()?.ok_or_else(|| invalid("successor freeze lacks joint Ready"))?;
+            let ready = source.joint_ready(state)?.ok_or_else(|| invalid("successor freeze lacks joint Ready"))?;
             let i = purpose.ordinal() as usize;
-            let schedule = &recovery.plan.rounds[i];
-            if !ready.matches_recovery(&recovery)
-                || round.roster_root != recovery.plan.roster.as_bytes() || round.role_epoch != recovery.statement.generation
+            let schedule = &source.plan().rounds[i];
+            if round.roster_root != source.plan().roster.as_bytes() || round.role_epoch != source.epoch_number()
                 || round.logical_round != purpose.ordinal() || round.close_blue_score != schedule.vss_and_freeze_blue[5]
                 || round.release_from_daa != schedule.release_from_daa || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
                 || !ready.rounds[i].qualified_ends().map(|(dealer, _)| dealer).eq(selected.prepared.qualification().dealers().iter().copied())
@@ -505,7 +504,7 @@ impl BranchPublicationGate {
             {
                 return Err(invalid("retained freeze differs from the authorized successor qualification"));
             }
-            gate.successor = Some(Box::new(SuccessorPublication { recovery, ready, purpose }));
+            gate.successor = Some(Box::new(SuccessorPublication { source, ready, purpose }));
         }
         Ok((gate, selected.prepared))
     }
@@ -633,11 +632,11 @@ impl BranchPublicationGate {
         }
         self.check_window(block.header.daa_score)?;
         self.check_window(header.daa_score)?;
-        let round_ref = successor.recovery.round_ref(successor.purpose);
+        let round_ref = successor.source.round_for(successor.purpose);
         let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: self.qual_root, freeze_id: self.freeze_id };
         let cut = self.release_cut(context, header)?;
         super::release_batch_carrier::successor_certificate_from_batch(
-            &block, &successor.recovery, &successor.ready, successor.purpose, &cut, limits,
+            &block, &successor.source, &successor.ready, successor.purpose, &cut, limits,
         )
     }
 

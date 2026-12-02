@@ -125,6 +125,8 @@ testnet-12の共通方式では、`TB1CRF01` は元ROLEのReady cut、次epoch�
 
 `TB1CHO01` は元のROLE roundと、その候補固定時にcommitした400 Bのscheduleを開示する。EXEC・PANEL・ROLE各128 Bにblue scoreとDAAの増分各8 Bを続ける。ROLEのpolicy欄はゼロで固定し、Nodeが次回の役務条件から実際のpolicyを導出する。4席の鍵束縛、旧3用途の公開期間終了、次計画の準備猶予を照合し、選択枝に次epochを記録する。増分・容量・期限の具体値は事前に認可したscheduleに従う。
 
+共通役務の採掘roundでは、EXECとPANELの `schedule_id` が同じ役務assignmentを、`role_epoch` が初回復旧の世代番号または直前の担当世代に1を加えた値を指す。役務交代の際は世代番号をhandoverとともに台帳へ記録する。証明書を履歴から再検証するNodeはそのassignmentの当時の4鍵と両用途のjoint Readyを解決する。生成側は用途別の秘密shareと永続公開journalを使い、対象closeの安定、受付期限、全qualified dealerを確認してから公開する。旧ROLE専用journalに新しい採掘用途の既公開履歴を推定追加しない。
+
 ### testnet-12通常後継のROLE順位案（設計レビュー中・未有効化）
 
 §4の全順位を相互運用できるようにするための提案。初回復旧の3/4署名は通常後継の選出には関与しない。以下の方式を採択するまでは、任意の64 BをROLEの実装済み順位policyとして扱わない。

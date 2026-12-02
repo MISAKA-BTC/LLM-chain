@@ -8,6 +8,7 @@ use crate::palw_tb1::{common_role::CommonRoleSeat, rebootstrap::RecoveryPlan};
 
 /// Public keys from the selected, owner-authorized duties of the first v2 cohort.
 pub struct CommonVssEpoch {
+    pub epoch_number: u64,
     pub assignment: Hash64,
     pub plan: RecoveryPlan,
     pub keys: [[u8; 1952]; 4],
@@ -20,7 +21,7 @@ impl CommonVssEpoch {
         if let Some(round) = state.tb1_current_common_handover()? {
             let receipt = state.tb1_common_handover(round)?.ok_or_else(|| io::Error::other("missing selected TB1 handover"))?;
             if receipt.round() != round { return Err(io::Error::other("selected TB1 handover round mismatch")); }
-            let epoch = Self::load(state, receipt.assignment, receipt.plan, &receipt.seats, Some(receipt.block))?;
+            let epoch = Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan, &receipt.seats, Some(receipt.block))?;
             return epoch.map(Some).ok_or_else(|| io::Error::other("selected TB1 handover lost its bound custody"));
         }
         Self::initial(state)
@@ -29,7 +30,7 @@ impl CommonVssEpoch {
     pub fn for_role_round(state: &PalwChainStateV2, round: Hash64) -> io::Result<Option<Self>> {
         if let Some(receipt) = state.tb1_common_handover(round)? {
             if receipt.round() != round { return Err(io::Error::other("common handover index mismatch")); }
-            return Self::load(state, receipt.assignment, receipt.plan, &receipt.seats, Some(receipt.block));
+            return Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan, &receipt.seats, Some(receipt.block));
         }
         Ok(Self::initial(state)?.filter(|e| e.round_ref(RecoveryPurpose::Role) == round))
     }
@@ -37,10 +38,10 @@ impl CommonVssEpoch {
     fn initial(state: &PalwChainStateV2) -> io::Result<Option<Self>> {
         let Some(receipt) = state.tb1_common_initial_recovery()? else { return Ok(None) };
         let assignment = receipt.terms.assignment();
-        Self::load(state, assignment, receipt.terms.plan, &receipt.terms.seats, None)
+        Self::load(state, receipt.terms.generation, assignment, receipt.terms.plan, &receipt.terms.seats, None)
     }
 
-    fn load(state: &PalwChainStateV2, assignment: Hash64, plan: RecoveryPlan, seats: &[CommonRoleSeat; 4], opening: Option<Hash64>) -> io::Result<Option<Self>> {
+    fn load(state: &PalwChainStateV2, epoch_number: u64, assignment: Hash64, plan: RecoveryPlan, seats: &[CommonRoleSeat; 4], opening: Option<Hash64>) -> io::Result<Option<Self>> {
         let Some(duty) = state.tb1_common_service_duty(assignment).map_err(io::Error::other)? else { return Ok(None) };
         let mut keys = [[0; 1952]; 4];
         let mut latest = None;
@@ -58,7 +59,7 @@ impl CommonVssEpoch {
             channels[index] = binding.channels;
         }
         let (_, activated_at) = latest.ok_or_else(|| io::Error::other("empty common TB1 roster"))?;
-        Ok(Some(Self { assignment, plan, keys, channels, activated_at: opening.unwrap_or(activated_at) }))
+        Ok(Some(Self { epoch_number, assignment, plan, keys, channels, activated_at: opening.unwrap_or(activated_at) }))
     }
 
     pub fn round_ref(&self, purpose: RecoveryPurpose) -> Hash64 {

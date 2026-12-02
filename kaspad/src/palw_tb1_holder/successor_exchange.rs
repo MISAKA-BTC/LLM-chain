@@ -121,19 +121,30 @@ impl Exchange {
                 use misaka_palw_remote::tb1_exposure::successor_dealer::common;
                 common::prepare(&self.root, epoch, slot, &storage, head.blue_score)?;
                 let result = self.prepare_common_ready(native, tip, &head, epoch, &key, &storage);
-                let purpose = RecoveryPurpose::Role;
-                let index = purpose.ordinal() as usize;
-                let schedule = &epoch.plan.rounds[index];
-                if (schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score)
-                    && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, epoch.round_ref(purpose))?
-                    && self.released[index] != Some(freeze.block)
-                    && let Some((round, close, packet)) = self.common_journals.release(native,&self.root,epoch.assignment,slot,&key,&storage)?
-                {
-                    let directory=common::directory(&self.root,epoch);
-                    let locator = format!("common-role-release-{round}-{close}-{slot}");
-                    let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());
-                    retain_once(&directory,&name,&packet)?;
-                    self.released[index]=Some(close);
+                let directory = common::directory(&self.root, epoch);
+                for purpose in RecoveryPurpose::ORDERED {
+                    let index = purpose.ordinal() as usize;
+                    let schedule = &epoch.plan.rounds[index];
+                    if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score) { continue; }
+                    let round = epoch.round_ref(purpose);
+                    let close = if matches!(purpose, RecoveryPurpose::Role) {
+                        let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)? else { continue };
+                        freeze.block
+                    } else {
+                        match read_configuration::<Hash64>(&directory.join(format!("release-request-{round}"))) {
+                            Ok(v) => v,
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                            Err(e) => return Err(e),
+                        }
+                    };
+                    if self.released[index] != Some(close)
+                        && let Some((round, close, packet)) = self.common_journals.release(native,&self.root,epoch.assignment,purpose,close,slot,&key,&storage)?
+                    {
+                        let locator = format!("common-role-release-{round}-{close}-{slot}");
+                        let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());
+                        retain_once(&directory,&name,&packet)?;
+                        self.released[index]=Some(close);
+                    }
                 }
                 (&epoch.plan, result)
             }

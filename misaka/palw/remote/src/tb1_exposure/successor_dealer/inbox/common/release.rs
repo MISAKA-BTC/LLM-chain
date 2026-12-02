@@ -1,4 +1,4 @@
-//! Keep an exposed common ROLE journal under observation across selected-plan rollback and restart.
+//! Keep exposed common duty journals under observation across selected-plan rollback and restart.
 use super::*;
 use crate::tb1_exposure::{SuccessorExposureJournal, Tb1HolderFreeze, stable_import_epoch};
 use kaspa_consensus_core::palw_tb1::{
@@ -22,12 +22,14 @@ fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8; 1952]) -> [u8
 }
 
 pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize) -> io::Result<()> {
-    let round = epoch.round_ref(RecoveryPurpose::Role);
-    let key = epoch.keys.get(seat).ok_or_else(|| invalid("unknown common ROLE custody seat"))?;
-    let id = binding(epoch.assignment, round, seat as u8, key);
-    SuccessorExposureJournal::provision_bound(dir, id, seat as u32)?;
+    let key = epoch.keys.get(seat).ok_or_else(|| invalid("unknown common custody seat"))?;
     let mut manifest = OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join("role-journal"))?;
-    manifest.write_all(&round.as_bytes())?;
+    for purpose in RecoveryPurpose::ORDERED {
+        let round = epoch.round_ref(purpose);
+        let id = binding(epoch.assignment, round, seat as u8, key);
+        SuccessorExposureJournal::provision_bound(dir, id, seat as u32)?;
+        manifest.write_all(&round.as_bytes())?;
+    }
     manifest.write_all(&[seat as u8])?;
     manifest.write_all(key)?;
     manifest.sync_all()?;
@@ -35,7 +37,7 @@ pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize) -> io::
 }
 
 #[derive(Default)]
-pub struct CommonRoleJournals(BTreeMap<Hash64, SuccessorExposureJournal>);
+pub struct CommonRoleJournals(BTreeMap<Hash64, Vec<(Hash64, SuccessorExposureJournal)>>);
 
 impl CommonRoleJournals {
     /// Discover durable assignment markers even when the assignment has left native state.
@@ -50,24 +52,38 @@ impl CommonRoleJournals {
             let assignment = name.parse::<Hash64>().map_err(|_| invalid("invalid common custody marker"))?;
             if let std::collections::btree_map::Entry::Vacant(row) = self.0.entry(assignment) {
                 let dir = path.with_extension("");
-                let load = || -> io::Result<SuccessorExposureJournal> {
+                let load = || -> io::Result<Vec<(Hash64, SuccessorExposureJournal)>> {
                     let mut bytes = Vec::new();
                     let manifest = OpenOptions::new()
                         .read(true)
                         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                         .open(dir.join("role-journal"))?;
                     if !manifest.metadata()?.is_file() {
-                        return Err(invalid("invalid common ROLE journal manifest"));
+                        return Err(invalid("invalid common journal manifest"));
                     }
-                    manifest.take(2018).read_to_end(&mut bytes)?;
-                    if bytes.len() != 2017 || bytes[64] >= 4 {
-                        return Err(invalid("invalid common ROLE journal dimensions"));
+                    manifest.take(2146).read_to_end(&mut bytes)?;
+                    // Previous installations provisioned only the ROLE round. No journal is manufactured on resume.
+                    if !matches!(bytes.len(), 2017 | 2145) {
+                        return Err(invalid("invalid common duty journal dimensions"));
                     }
-                    let round = Hash64::from_bytes(bytes[..64].try_into().unwrap());
-                    let key: [u8; 1952] = bytes[65..].try_into().unwrap();
-                    let id = binding(assignment, round, bytes[64], &key);
-                    SuccessorExposureJournal::resume_bound(&dir, id, MLDSA65VerificationKey::new(key), bytes[64] as u32)
-                        .map(|(j, _)| j)
+                    let (rounds, seat_and_key) = bytes.split_at(bytes.len() - 1953);
+                    let seat = seat_and_key[0];
+                    if seat >= 4 {
+                        return Err(invalid("invalid common duty journal seat"));
+                    }
+                    let key: [u8; 1952] = seat_and_key[1..].try_into().map_err(|_| invalid("invalid common duty key"))?;
+                    let mut journals = Vec::new();
+                    for r in rounds.chunks_exact(64) {
+                        let round = Hash64::from_bytes(r.try_into().unwrap());
+                        if journals.iter().any(|(v, _)| v == &round) {
+                            return Err(invalid("repeated common duty journal"));
+                        }
+                        let id = binding(assignment, round, seat, &key);
+                        let (journal, _) =
+                            SuccessorExposureJournal::resume_bound(&dir, id, MLDSA65VerificationKey::new(key), seat as u32)?;
+                        journals.push((round, journal));
+                    }
+                    Ok(journals)
                 };
                 match load() {
                     Ok(j) => {
@@ -79,7 +95,7 @@ impl CommonRoleJournals {
                 }
             }
         }
-        for journal in self.0.values_mut() {
+        for (_, journal) in self.0.values_mut().flatten() {
             result = result.and(journal.observe_branch(native));
         }
         result
@@ -90,6 +106,8 @@ impl CommonRoleJournals {
         native: &dyn ConsensusApi,
         root: &Path,
         expected: Hash64,
+        purpose: RecoveryPurpose,
+        close: Hash64,
         seat: usize,
         key: &MLDSA65KeyPair,
         storage: &[u8; 32],
@@ -101,51 +119,91 @@ impl CommonRoleJournals {
         if epoch.assignment != expected || epoch.keys.get(seat).map(|k| k.as_slice()) != Some(key.verification_key.as_slice()) {
             return Err(invalid("common ROLE release key or assignment differs"));
         }
-        let journal = self.0.get_mut(&expected).ok_or_else(|| invalid("missing persistent common ROLE journal"))?;
-        let round = epoch.round_ref(RecoveryPurpose::Role);
+        let round = epoch.round_ref(purpose);
+        let journal = self
+            .0
+            .get_mut(&expected)
+            .and_then(|js| js.iter_mut().find(|(r, _)| *r == round))
+            .map(|(_, j)| j)
+            .ok_or_else(|| invalid("missing persistent journal for the selected common duty"))?;
         if journal.id != binding(expected, round, seat as u8, &epoch.keys[seat])
             || journal.slot as usize != seat
             || journal.key.as_slice() != key.verification_key.as_slice()
         {
             return Err(invalid("common ROLE journal binding differs"));
         }
-        let schedule = &epoch.plan.rounds[RecoveryPurpose::Role.ordinal() as usize];
+        let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
         let head = native.get_header(tip).map_err(io::Error::other)?;
         if head.hash != tip || !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score) {
             return Ok(None);
         }
-        let Some((selected, limit)) = native.palw_tb1_open_role_freeze(tip, round)? else { return Ok(None) };
-        let close = selected.block;
-        if selected.round != round
-            || selected.terms.policy_root() != schedule.freeze_policy
-            || !native.is_chain_ancestor_of(epoch.activated_at, selected.ready_cut).map_err(io::Error::other)?
-            || !native.is_chain_ancestor_of(selected.ready_cut, close).map_err(io::Error::other)?
-            || !native.is_chain_ancestor_of(close, head.pruning_point).map_err(io::Error::other)?
+        if !native.is_chain_ancestor_of(close, head.pruning_point).map_err(io::Error::other)?
             || !native.is_chain_ancestor_of(close, native.finality_point()).map_err(io::Error::other)?
         {
             return Ok(None);
         }
-        let scores = schedule.vss_and_freeze_blue;
-        let span = scores[4].checked_sub(scores[0]).ok_or_else(|| invalid("invalid ROLE Ready range"))?;
-        let ready = resolve_common_ready_cut(native, tip, selected.ready_cut, RecoveryPurpose::Role, span, &epoch)?;
-        let mask = ready.qualified_dealers().fold(0u8, |m, d| m | (1 << d));
-        if ready.round != round
-            || mask != selected.qualified_dealer_mask
-            || qualification_root(&ready).map_err(invalid)? != selected.qual_root
-        {
-            return Err(invalid("qualified common dealers differ from ROLE freeze"));
-        }
-        let freeze = Tb1HolderFreeze {
-            accepting_block: close,
-            qual_root: selected.qual_root.as_bytes(),
-            freeze_id: selected.id().as_bytes(),
-            release_from_daa: schedule.release_from_daa,
-            deadline_exclusive_daa: schedule.deadline_exclusive_daa,
+        let (freeze, ends, limit) = if matches!(purpose, RecoveryPurpose::Role) {
+            let Some((selected, limit)) = native.palw_tb1_open_role_freeze(tip, round)? else { return Ok(None) };
+            if selected.block != close {
+                return Err(invalid("different common ROLE close"));
+            }
+            if selected.round != round
+                || selected.terms.policy_root() != schedule.freeze_policy
+                || !native.is_chain_ancestor_of(epoch.activated_at, selected.ready_cut).map_err(io::Error::other)?
+                || !native.is_chain_ancestor_of(selected.ready_cut, close).map_err(io::Error::other)?
+            {
+                return Ok(None);
+            }
+            let scores = schedule.vss_and_freeze_blue;
+            let span = scores[4].checked_sub(scores[0]).ok_or_else(|| invalid("invalid ROLE Ready range"))?;
+            let ready = resolve_common_ready_cut(native, tip, selected.ready_cut, RecoveryPurpose::Role, span, &epoch)?;
+            let mask = ready.qualified_dealers().fold(0u8, |m, d| m | (1 << d));
+            if ready.round != round
+                || mask != selected.qualified_dealer_mask
+                || qualification_root(&ready).map_err(invalid)? != selected.qual_root
+            {
+                return Err(invalid("qualified common dealers differ from ROLE freeze"));
+            }
+            let freeze = Tb1HolderFreeze {
+                accepting_block: close,
+                qual_root: selected.qual_root.as_bytes(),
+                freeze_id: selected.id().as_bytes(),
+                release_from_daa: schedule.release_from_daa,
+                deadline_exclusive_daa: schedule.deadline_exclusive_daa,
+            };
+            let ends = ready
+                .qualified_dealers()
+                .map(|d| ready.ends[d].map(|end| (d, end)).ok_or_else(|| invalid("missing qualified ROLE end")))
+                .collect::<io::Result<Vec<_>>>()?;
+            (freeze, ends, limit)
+        } else {
+            use kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose;
+            let mining = if matches!(purpose, RecoveryPurpose::Exec) { Tb1MiningPurpose::Exec } else { Tb1MiningPurpose::Panel };
+            let selected = native.palw_tb1_holder_freeze(tip, close, mining)?;
+            let joint = native.palw_tb1_joint_ready(tip)?.ok_or_else(|| invalid("missing common joint Ready"))?;
+            let r = selected.prepared.round();
+            let cut = &joint.rounds[purpose.ordinal() as usize];
+            if selected.close != close
+                || !joint.matches_common(&epoch)
+                || r.purpose != mining
+                || r.schedule_id != expected.as_bytes()
+                || r.logical_round != purpose.ordinal()
+                || r.role_epoch != epoch.epoch_number
+                || r.roster_root != epoch.plan.roster.as_bytes()
+                || r.close_blue_score != schedule.vss_and_freeze_blue[5]
+                || r.release_from_daa != schedule.release_from_daa
+                || r.deadline_exclusive_daa != schedule.deadline_exclusive_daa
+                || cut.round != round
+                || !native.is_chain_ancestor_of(joint.block, close).map_err(io::Error::other)?
+                || !cut.qualified_ends().map(|(d, _)| d).eq(selected.prepared.qualification().dealers().iter().copied())
+            {
+                return Err(invalid("common mining freeze differs from selected schedule or qualification"));
+            }
+            (Tb1HolderFreeze::from_selected(native, close, &selected)?, cut.qualified_ends().collect(), selected.message_limit)
         };
         let dir = directory(root, &epoch);
         let mut shares = Vec::new();
-        for dealer in ready.qualified_dealers() {
-            let end = ready.ends[dealer].ok_or_else(|| invalid("missing qualified common dealer transcript"))?;
+        for (dealer, end) in ends {
             let mut label = b"ready".to_vec();
             label.extend(end.end_anchor);
             label.extend(end.transcript_root);

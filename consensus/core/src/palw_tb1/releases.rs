@@ -251,7 +251,7 @@ impl<'a, R: Ord + Copy> Tb1ReleaseSet<'a, R> {
 /// The caller must establish the stable freeze before exposing any local share.
 pub(super) fn verify_successor_certificate(
     batch: crate::Hash64,
-    recovery: &super::rebootstrap::RecoveryReceipt,
+    source: &super::common_role::RoleSource,
     joint: &super::vss_public::successor_ready::JointReadyReceipt,
     purpose: super::rebootstrap::RecoveryPurpose,
     cut: &Tb1ReleaseCut<'_>,
@@ -260,20 +260,11 @@ pub(super) fn verify_successor_certificate(
 ) -> Result<([u8; 64], Tb1BeaconSeed), Tb1PolynomialError> {
     let index = purpose.ordinal() as usize;
     let ready = joint.rounds.get(index).ok_or(Tb1PolynomialError::ReleaseContext)?;
-    if !joint.matches_recovery(recovery) || cut.context.round_ref != ready.round.as_byte_slice() {
+    if !source.matches_ready(joint) || cut.context.round_ref != ready.round.as_byte_slice() {
         return Err(Tb1PolynomialError::ReleaseContext);
     }
     let qualified: Vec<_> = ready.qualified_ends().map(|(dealer, _)| dealer).collect();
-    verify_qualified_releases(batch, recovery, purpose, cut, &qualified, resolved, limits)
-}
-
-pub(super) fn verify_qualified_releases(
-    batch: crate::Hash64, recovery: &super::rebootstrap::RecoveryReceipt, purpose: super::rebootstrap::RecoveryPurpose,
-    cut: &Tb1ReleaseCut<'_>, qualified: &[usize], resolved: &BTreeMap<usize, Tb1SignedRelease<'_, '_>>,
-    limits: super::publication::PublicationLimits,
-) -> Result<([u8; 64], Tb1BeaconSeed), Tb1PolynomialError> {
-    verify_release_roster(batch, recovery.round_ref(purpose), &recovery.plan.rounds[purpose.ordinal() as usize],
-        &std::array::from_fn(|i| recovery.holders[i].key), cut, qualified, resolved, limits)
+    verify_release_roster(batch, source.round_for(purpose), &source.plan().rounds[index], &source.keys(), cut, &qualified, resolved, limits)
 }
 
 pub(super) fn verify_release_roster(
