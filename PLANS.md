@@ -366,3 +366,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - IBMの同一sinkでDAA 23,455に対象executor :5の一覧（truncated=false）と全21詳細を再照合。ReceiptLicensed 13、PanelBound 3、Provisional 5、全件openCourts 0。この21件に現時点で期限切れによる解放対象なし。次のPanel期限は23,521、Provisionalのbind backstopは23,652–23,683。旧役務を進める場合の適格席と専用費用はSmolLM2用5取引の承認とは別。
 - Mac Studio上のSmolLM2-1.7B実資材と既存SDKで未署名bindingを再生成。保存済みBorshと全バイト一致（SHA256 7c340b64da102b5bf72c6068d093049b1aa519fe41bea83a0f8e086e3770961d）。初回binding手順にindex・segmentの実体照合を追加し、1,869,559,364 Bの正規segmentの通過と不一致の拒否を確認。登録者によるroot指定、公開台帳でのbinding・MAD2認可は未成立。
 - SmolLM2認可5取引の運用手順を更新。選択親のTIR登録とinventoryを照合し、同じcontainerの登録済み状態ならbindingへの再支出を停止。後続4取引は指定rootの台帳受付を要求し、異なるrootで全段階を停止。Python対象試験9件成功、Rustの構文を確認。公開台帳での受付、署名・支出、ビルドは未実施。
+- RFC-0004の当選候補限定Panelの有効化境界は関数内定数で、将来値を設定してもfork IDに現れなかった。登録時DAAに適用する専用Paramsを追加し、既存のfingerprint・schedule・fork IDに接続。全presetは未設定。市場移行は別のcurrent protocol境界で、登録済みHEX64にはさらに初回復旧境界が必要。None/never・境界前後・他network拒否のRust回帰を追加し、構文・差分を確認。コンパイルとRust試験、公開有効化は未実施。

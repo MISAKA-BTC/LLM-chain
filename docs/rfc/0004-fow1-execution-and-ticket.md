@@ -75,7 +75,7 @@ G-COLLは異なる試行のコアzの衝突特性、G-COSTは正しいTicket入�
 
 モデル採用、元のTB1文脈、選出Panelの完全再実行、公開異議期間、資料義務とCourtを経た成功Final、唯一Ticketの当選、成熟、停止・依存・予算、権利の一回消費を各効果の入口で確認する。
 
-testnet-12の登録済みHEX64では、owner署名対象のEXEC文脈domainの末尾を `registered-hex64/paid/v2` とし、新policyを束縛する。正式な登録境界は、資金付き登録を受理するEXEC closeブロックのDAAとする。Minerの事前生成と包含が境界をまたぎ、署名済み版が合わなければ受付を拒否する。公開有効化DAAは未設定。
+testnet-12の登録済みHEX64では、owner署名対象のEXEC文脈domainの末尾を `registered-hex64/paid/v2` とし、新policyを束縛する。正式な登録境界は、資金付き登録を受理するEXEC closeブロックのDAAとする。Minerの事前生成と包含が境界をまたぎ、署名済み版が合わなければ受付を拒否する。有効化境界 `palw_ticket_qualified_panel_v1` を network の consensus schedule と fork ID に反映する。公開有効化DAAは未設定。
 
 旧登録は受付時のDAAにかかわらず登録時の署名・target・期限・予約規則で完結する。既受理Claim、未決Court、既存報酬の意味を保存し、restart・reorg・IBDでは登録policy、受付、予約付替え、一回消費を同じ選択枝から復元する。
 

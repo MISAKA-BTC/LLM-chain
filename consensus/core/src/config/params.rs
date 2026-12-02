@@ -2487,6 +2487,8 @@ pub struct Params {
     pub palw_full_protocol_v1: Option<ForkActivation>,
     /// Prospective current-protocol cut. Earlier blocks keep their original acceptance contracts.
     pub palw_current_protocol_v1: Option<ForkActivation>,
+    /// RFC-0004 winner-only intake, fixed at funded registration. Dormant on shipped networks.
+    pub palw_ticket_qualified_panel_v1: Option<ForkActivation>,
     /// **G14 U06/U07 court clock v2 (DORMANT, lane g14p/court-clock; RFC-0026 §2-3, RFC-0014 2026-10-19 §B/§D, ADR-0198 A).** A claim
     /// whose ORIGINAL acceptance is at/after this height has every court clock derived from that acceptance (`a + 3,120` normal,
     /// `a + 10,000` once disputed — one rooted extension); older claims keep the old clock (T15). `None` on every shipped preset;
@@ -5260,6 +5262,13 @@ impl Params {
                 "palw_current_protocol_v1 must follow full protocol activation",
             ));
         }
+        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
+            && !self.supports_t12_ticket_qualified_panel()
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "ticket-qualified Panel registration is supported only on testnet-12",
+            ));
+        }
         Ok(())
     }
 
@@ -5322,12 +5331,15 @@ impl Params {
         self.palw_t12_initial_recovery_cut().is_some_and(|from| daa_score >= from)
     }
 
-    /// Applied at the block that accepts the funded EXEC registration, before seed publication.
-    pub fn palw_ticket_qualified_panel_active_at(&self, registration_daa: u64) -> bool {
-        const ACTIVATION_DAA: Option<u64> = None;
+    fn supports_t12_ticket_qualified_panel(&self) -> bool {
         self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
             && self.net == crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12)
-            && ACTIVATION_DAA.is_some_and(|from| registration_daa >= from)
+    }
+
+    /// Applied at the block that accepts the funded EXEC registration, before seed publication.
+    pub fn palw_ticket_qualified_panel_active_at(&self, registration_daa: u64) -> bool {
+        self.supports_t12_ticket_qualified_panel()
+            && self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && at.is_active(registration_daa))
     }
 
     pub fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
@@ -6540,6 +6552,7 @@ impl Params {
             palw_common_admission_v1: self.palw_common_admission_v1,
             palw_full_protocol_v1: self.palw_full_protocol_v1,
             palw_current_protocol_v1: self.palw_current_protocol_v1,
+            palw_ticket_qualified_panel_v1: self.palw_ticket_qualified_panel_v1,
             palw_court_clock_v2: self.palw_court_clock_v2,
             palw_panel_da_disclosure_v1: self.palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1: self.palw_staged_float_constraint_v1,
@@ -7738,6 +7751,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_ticket_qualified_panel_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -8128,6 +8142,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_ticket_qualified_panel_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -8500,6 +8515,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_ticket_qualified_panel_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -11460,6 +11476,7 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_common_admission_v1 = None;
     params.palw_full_protocol_v1 = None;
     params.palw_current_protocol_v1 = None;
+    params.palw_ticket_qualified_panel_v1 = None;
     params.sync_palw_g14_gates_v1();
     params
 }
@@ -14226,6 +14243,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_ticket_qualified_panel_v1: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
