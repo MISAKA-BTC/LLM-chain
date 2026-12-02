@@ -553,8 +553,12 @@ impl VirtualStateProcessor {
         let (exec_close, exec_receipt) = if projecting {
             (None, None)
         } else {
-            self.resolve_private_exec_close(&point, header, selected_parent, state)?.map_or((None, None), |close| {
-                let receipt = (close.receipt(), self.native_redemption_params_v33.private_retained_exec_roots().then(|| close.roots()));
+            self.resolve_private_exec_close(&point, header, selected_parent, state)?.map_or((None, None), |mut close| {
+                let receipt = (
+                    close.receipt(),
+                    self.native_redemption_params_v33.private_retained_exec_roots().then(|| close.roots()),
+                    close.take_hex64_decisions(),
+                );
                 (close.into_mining_reservation().ok(), Some(receipt))
             })
         };
@@ -887,8 +891,8 @@ impl VirtualStateProcessor {
                 return Ok(PalwCandidateResultV3::Refused { stage: "MOE3", why: "conflicting EXEC close".into() });
             }
             Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Moe3Award(Box::new(award)))
-        } else if let Some((receipt, roots)) = exec_receipt {
-            Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt, roots))
+        } else if let Some((receipt, roots, hex64)) = exec_receipt {
+            Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt, roots, hex64))
         } else {
             self.prepare_private_qf1_court(header, selected_parent, state, &selected_parent_utxo_view.compose(&ctx.mergeset_diff))?
         };

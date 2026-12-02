@@ -110,6 +110,7 @@ pub struct ExecCloseRoots {
 }
 
 pub struct VerifiedMoe2ExecClose {
+    hex64_decisions: BTreeMap<Hash64, Hash64>,
     roots: ExecCloseRoots,
     close: Moe2ExecCloseV1,
     preparation: Hash64,
@@ -125,6 +126,10 @@ impl VerifiedMoe2ExecClose {
             preparation: self.preparation,
             freeze_id: self.freeze_id,
         }
+    }
+
+    pub fn take_hex64_decisions(&mut self) -> BTreeMap<Hash64, Hash64> {
+        std::mem::take(&mut self.hex64_decisions)
     }
 
     pub fn roots(&self) -> ExecCloseRoots {
@@ -256,6 +261,7 @@ pub fn verify_exec_close_with_rules(
         BTreeMap::new()
     };
     let mut checked_intents = BTreeSet::new();
+    let mut hex64_decisions = BTreeMap::new();
     let mut checked_paid_models = BTreeSet::new();
     let recovered_schedule = if config.palw_t12_initial_recovery_active_at(preparation.daa_score) {
         let before = preparation_state.tb1_initial_recovery()?;
@@ -332,7 +338,7 @@ pub fn verify_exec_close_with_rules(
                     return Err(invalid("paid QF1 genesis, fixed instance, target or funding window differs"));
                 }
                 // Share validation only across identical signed model openings.
-                if checked_paid_models.insert((accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves)) {
+                if checked_paid_models.insert((accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves, row.decode_tokens)) {
                     let program = programs.get(&descriptor).ok_or_else(|| invalid("missing paid QF1 checker disclosure"))?;
                     let model = ReadoutRegistration::from_exec(&row).map_err(invalid)?;
                     for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
@@ -349,8 +355,9 @@ pub fn verify_exec_close_with_rules(
                             if model.tokenizer != state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing HEX64 class"))?.tokenizer_id
                                 || crate::palw_tb1::mad2_admission::registration::open_registered_hex64(
                                     &decision.proposal, state, program, config, daa,
-                                ).is_none()
+                                ).is_none_or(|spec| spec.max_new_tokens != row.decode_tokens)
                             { return Err(invalid("paid HEX64 disclosure differs from active registered decision")); }
+                            hex64_decisions.insert(accepted, descriptor);
                             continue;
                         }
                         let record = state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing registered QF1 program"))?;
@@ -367,6 +374,7 @@ pub fn verify_exec_close_with_rules(
         mining_eligibility = mining_eligibility.and(eligibility);
     }
     Ok(VerifiedMoe2ExecClose {
+        hex64_decisions,
         roots: ExecCloseRoots { consumer_set: closure.consumer_set_root, policy: closure.policy_root },
         preparation: carrier.preparation,
         close: Moe2ExecCloseV1 {

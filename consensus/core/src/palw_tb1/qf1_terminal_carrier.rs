@@ -2,7 +2,7 @@
 //! verdict commitments and the Original's openings are checked by the reader.
 use super::{
     exec_registration::ExecRegistration,
-    qf1_original_carrier::{Qf1OriginalCarrier, authenticate_certified_original, authenticate_original, qf1_marker},
+    qf1_original_carrier::{Qf1OriginalCarrier, authenticate_certified_original, authenticate_original, certified_hex64_descriptor, qf1_marker},
 };
 use crate::{
     Hash64,
@@ -306,8 +306,32 @@ impl Qf1TerminalRuling {
                 .chain_update(carrier.original_block.as_bytes())
                 .chain_update(reference.claim.as_bytes())
         };
-        let (outcome, case_marker, verdict_domain): (_, [u8; 64], &[u8]) = match carrier.relation {
-            Qf1TerminalRelation::Stop => {
+        let hex64 = match certified {
+            Some((parent, _)) => certified_hex64_descriptor(parent, reference.close, registration)?,
+            None => None,
+        };
+        let (outcome, case_marker, verdict_domain): (_, [u8; 64], &[u8]) = match (hex64, carrier.relation) {
+            (Some(descriptor), relation) => {
+                use crate::palw_qf1::hex64_terminal;
+                let spec = descriptor.as_bytes();
+                let (refuted, case_domain, verdict_domain): (bool, &[u8], &[u8]) = match relation {
+                    Qf1TerminalRelation::End => {
+                        let end = hex64_terminal::check_ticket_end(&spec, &reference.attempt, original.ticket(), carrier.disclosure)
+                            .map_err(|_| "invalid HEX64 terminal opening")?;
+                        (matches!(end, hex64_terminal::TerminalOutcome::Mismatch(_)),
+                            b"MISAKA/PALW/HEX64/court/end/v1", b"MISAKA/PALW/HEX64/court/end/verdict/v1")
+                    }
+                    Qf1TerminalRelation::EarlyEos => {
+                        let early = hex64_terminal::check_ticket_interior_eos(&spec, &reference.attempt, original.ticket(), carrier.disclosure)
+                            .map_err(|_| "invalid HEX64 interior answer opening")?;
+                        (early, b"MISAKA/PALW/HEX64/court/early-eos/v1", b"MISAKA/PALW/HEX64/court/early-eos/verdict/v1")
+                    }
+                    _ => return Err("unsupported HEX64 Court relation"),
+                };
+                let outcome = if refuted { TerminalOutcome::ComputationRefuted } else { TerminalOutcome::ChallengeNotEstablished };
+                (Ok(outcome), hash(case_domain).chain_update(carrier.disclosure).finalize().into(), verdict_domain)
+            }
+            (None, Qf1TerminalRelation::Stop) => {
                 let (record, paths) = carrier.disclosure.split_first_chunk::<22>().ok_or("short QF1 Stop disclosure")?;
                 let depth = |count: u64| count.checked_sub(1).map(|n| (u64::BITS - n.leading_zeros()) as usize);
                 let answer = depth(counts[1]).ok_or("empty QF1 answer tree")?;
@@ -327,12 +351,12 @@ impl Qf1TerminalRuling {
                 case.update(t);
                 (outcome, case.finalize().into(), b"MISAKA/private/QF1/court/last-answer-stop/verdict/v1")
             }
-            Qf1TerminalRelation::End => (
+            (None, Qf1TerminalRelation::End) => (
                 terminal.judge_end(carrier.disclosure),
                 hash(b"MISAKA/private/QF1/court/readout-end/v1".as_slice()).chain_update(carrier.disclosure).finalize().into(),
                 b"MISAKA/private/QF1/court/readout-end/verdict/v1",
             ),
-            relation => {
+            (None, relation) => {
                 let (parent, context) = certified.ok_or("QF1 case requires a certified EXEC Original")?;
                 let (case_domain, verdict_domain) = relation.certified_case_domains().expect("certified relation domains");
                 let marker = hash(case_domain).chain_update(carrier.disclosure).finalize().into();

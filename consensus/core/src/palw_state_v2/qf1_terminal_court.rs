@@ -278,6 +278,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     {
         return Hash64::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(HEX64_CLOSE).is_some_and(|ids| ids.len() == 128) { return Hash64::scan_native_wire_v1(frame); }
     if key.len() == 129 && key[0] == b'U' { return PalwBondKeyV2::scan_native_wire_v1(frame); }
     if key.len() == 133 && key[0] == b'f' { return super::bmr1::formula::Exposure::scan_native_wire_v1(frame); }
     if key.len() == 77 && key[0] == b'c' { return Hash64::scan_native_wire_v1(frame); }
@@ -372,7 +373,7 @@ pub enum Qf1TerminalUpdate {
     HolderLeaseExpire(Hash64),
     Recovery(Box<RecoveryReceipt>),
     Preparation(PreparedExecPanelCandidate),
-    ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>),
+    ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>, std::collections::BTreeMap<Hash64, Hash64>),
     ExecCertificate(ExecCertificateReceipt),
     Original(Qf1OriginalAdmission),
     SuccessFinal(Fow1SuccessfulFinalV1),
@@ -409,6 +410,11 @@ pub(super) fn key(kind: u8, digest: &[u8; 64]) -> Vec<u8> {
     key.push(kind);
     key.extend_from_slice(digest);
     key
+}
+
+const HEX64_CLOSE: &[u8] = b"TB1/exec-hex64/";
+fn hex64_close_key(close: Hash64, accepted: Hash64) -> Vec<u8> {
+    [HEX64_CLOSE, close.as_byte_slice(), accepted.as_byte_slice()].concat()
 }
 
 fn attempt_key(attempt: &[u8; 32]) -> Vec<u8> {
@@ -515,6 +521,10 @@ impl PalwChainStateV2 {
 
     pub fn mad2_admission_authority(&self) -> Option<AdmissionAuthorityReceipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, MAD2_AUTHORITY_KEY)
+    }
+
+    pub(crate) fn tb1_hex64_descriptor(&self, close: Hash64, accepted: Hash64) -> Option<Hash64> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &hex64_close_key(close, accepted))
     }
 
     pub fn tb1_exec_certificate(&self, close: Hash64) -> Option<ExecCertificateReceipt> {
@@ -1026,13 +1036,16 @@ pub(super) fn fold_terminal_court(
             builder.write_kernel_row(TABLE, key(b'I', &cert.close.as_bytes()), Some(intake))?;
             return builder.write_kernel_row(TABLE, key(b'S', &cert.close.as_bytes()), Some(receipt));
         }
-        Qf1TerminalUpdate::ExecClose(close, roots) if close.block == point.block && selected_parent == Some(close.selected_parent) => {
+        Qf1TerminalUpdate::ExecClose(close, roots, hex64) if close.block == point.block && selected_parent == Some(close.selected_parent) => {
             let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("TB1 EXEC close has no preparation"))?;
             if !route.aux.contains_key(&(TABLE, key(b'P', &close.preparation.as_bytes()))) {
                 return Err(mismatch("TB1 EXEC close has no preparation"));
             }
             if let Some(roots) = roots {
                 builder.write_kernel_row(TABLE, key(b'e', &point.block.as_bytes()), Some(borsh::to_vec(&roots).expect("fixed EXEC roots")))?;
+            }
+            for (accepted, descriptor) in hex64 {
+                builder.write_kernel_row(TABLE, hex64_close_key(point.block, accepted), Some(borsh::to_vec(&descriptor).expect("fixed descriptor")))?;
             }
             let receipt = borsh::to_vec(&close).expect("fixed TB1 EXEC close receipt");
             return builder.write_kernel_row(TABLE, key(b'E', &point.block.as_bytes()), Some(receipt));

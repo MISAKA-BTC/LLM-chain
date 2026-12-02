@@ -69,12 +69,17 @@ impl<'a> Qf1OriginalCarrier<'a> {
         (counts, roots)
     }
 
-    fn ticket(&self) -> &[u8; 32] {
+    pub(super) fn ticket(&self) -> &[u8; 32] {
         self.body.last_chunk().expect("fixed-size Original ticket")
     }
 
-    fn check_ticket(&self, attempt: [u8; 32]) -> Result<(), &'static str> {
+    fn check_ticket(&self, attempt: [u8; 32], hex64: Option<Hash64>) -> Result<(), &'static str> {
         let (counts, roots) = self.counts_and_roots();
+        if let Some(descriptor) = hex64 {
+            let expected = crate::palw_qf1::hex64_terminal::hex64_work_ticket(&descriptor.as_bytes(), &attempt, &counts, &roots)
+                .map_err(|_| "invalid HEX64 Original tree counts")?;
+            return (self.ticket() == &expected).then_some(()).ok_or("HEX64 Original Ticket differs from the certified roots");
+        }
         let root = |i: usize, kind| TreeRoot::from_claimed_digest(attempt, kind, counts[i], roots[i].as_bytes());
         let roots = [root(0, TreeKind::Input)?, root(1, TreeKind::Answer)?, root(2, TreeKind::Readout)?, root(3, TreeKind::Trace)?];
         if &ticket(roots.each_ref())? != self.ticket() {
@@ -231,6 +236,18 @@ pub(super) fn check_original_target(
     Ok(())
 }
 
+/// Resolve the decoder accepted at EXEC close, including when the current model decision has since changed.
+pub(super) fn certified_hex64_descriptor(
+    parent: &PalwChainStateV2, close: Hash64, registration: &ExecRegistration<'_>,
+) -> Result<Option<Hash64>, &'static str> {
+    let ExecRegistrationProfile::PrivatePaidQf1 { accepted, descriptor, .. } = registration.profile else { return Ok(None) };
+    let pinned = parent.tb1_hex64_descriptor(close, accepted);
+    if pinned.is_some_and(|id| id != descriptor) {
+        return Err("paid Original descriptor differs from the certified EXEC close");
+    }
+    Ok(pinned)
+}
+
 pub(super) fn authenticate_certified_original<'a, 'b>(
     chain: &[u8; 64],
     parent: &PalwChainStateV2,
@@ -264,7 +281,7 @@ pub(super) fn authenticate_certified_original<'a, 'b>(
         return Err("QF1 Original reference differs from the certified EXEC registration");
     }
     let original = verify_original(chain, reference, close.header.daa_score, block, &registration)?;
-    original.check_ticket(attempt)?;
+    original.check_ticket(attempt, certified_hex64_descriptor(parent, reference.close, &registration)?)?;
     Ok((original, registration, funding_ref, context))
 }
 
