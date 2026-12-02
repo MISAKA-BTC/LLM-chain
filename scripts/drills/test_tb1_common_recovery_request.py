@@ -260,6 +260,20 @@ class CommonRecoveryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.body_for(dict(proposal(), ruleset=config), 200)
 
+    def test_initial_carriers_share_only_available_mass(self):
+        def bounds(compute, transient):
+            report = r.capacity_review(proposal(), authenticated_handover=True, protected_mass=(compute, transient))
+            return report['initialCarrierPacking']['minimumBlocks']
+
+        self.assertEqual(bounds(0, 0), dict(threeSignatures=2, fourSignatures=2))
+        baseline = r.capacity_review(proposal(), authenticated_handover=True)['initialCarrierPacking']
+        self.assertFalse(baseline['protectedMassApplied'])
+        self.assertEqual(baseline['minimumBlocksWithSeparateRecovery'], dict(threeSignatures=3, fourSignatures=3))
+        # Leave exactly enough transient Mass for two key registrations per block.
+        self.assertEqual(bounds(0, 500000 - 2 * 165820), dict(threeSignatures=3, fourSignatures=3))
+        self.assertEqual(bounds(0, 500000 - 165819), dict(threeSignatures=None, fourSignatures=None))
+        self.assertEqual(bounds(500000 - 52164, 0), dict(threeSignatures=None, fourSignatures=None))
+
     def test_stage_mass_and_overlapping_windows(self):
         self.assertEqual(r.carrier_load(1, 19374)['computeMass'], 37575)
         self.assertEqual(r.carrier_load(1, 19374)['transientMass'], 107460)

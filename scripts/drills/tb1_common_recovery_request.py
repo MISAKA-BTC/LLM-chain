@@ -135,6 +135,30 @@ def external_mass_review(profile, protected):
     return report
 
 
+def initial_carrier_packing(recovery, bindings, protected):
+    """Optimistic block floor for recovery followed by all four indivisible key carriers."""
+    fields = ('computeMass', 'transientMass')
+    protected_mass = (0, 0) if protected is None else protected
+    available = [TESTNET12_BLOCK_MASS - uint(value) for value in protected_mass]
+    key = carrier_load(1, bindings['payloadBytesPerRecord'])
+    seats = bindings['records']
+    per_block = min(limit // key[field] for field, limit in zip(fields, available))
+    bounds = {}
+    separate = {}
+    for label, load in [('threeSignatures', recovery['minimum']), ('fourSignatures', recovery['maximum'])]:
+        remaining = [limit - load[field] for field, limit in zip(fields, available)]
+        if per_block < 1 or min(remaining) < 0:
+            bounds[label] = separate[label] = None
+            continue
+        same_block = min(seats, *(limit // key[field] for field, limit in zip(fields, remaining)))
+        later = seats - same_block
+        bounds[label] = 1 + (later + per_block - 1) // per_block
+        separate[label] = 1 + (seats + per_block - 1) // per_block
+    return dict(minimumBlocks=bounds, minimumBlocksWithSeparateRecovery=separate, protectedMassApplied=protected is not None,
+                scope='Mass-only lower bound for one-input one-change carriers. Assumes recovery can precede '
+                      'key bindings in the same block. Excludes other TB1 traffic and any ordering or inclusion delay.')
+
+
 def recovery_ruleset(config):
     fields(config, 'baseConsensusParamsId initialRecoveryActivationDaa commonRolesActivationDaa stagePolicyId')
     return hashlib.sha3_256(
@@ -209,7 +233,7 @@ INITIAL_PROOF_STOCK = 8 + 1708 + 10520 + 1 + 4 * 4628 + 4 + 4 * 64 + 64
 SHORT_FREEZE_BYTES = 8 + 6 * 64 + 1 + 3 * (1 + COMMON_SIGNATURE_BYTES)
 
 
-def capacity_review(proposal, *, short_freeze=False, authenticated_handover=False):
+def capacity_review(proposal, *, short_freeze=False, authenticated_handover=False, protected_mass=None):
     rounds = proposal['rounds']
     report = public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES)
     blue_windows = [dict(stage=w['stage'], purpose=w['purpose'], start=w['afterBlue'] + 1, end=w['throughBlue'] + 1,
@@ -242,9 +266,10 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
     blue_windows.append(dict(stage='candidateFreeze', purpose='ROLE', start=freeze_blue, end=freeze_blue + 1,
                              minimum=carrier_load(1, freeze_base), maximum=carrier_load(1, freeze_base)))
     fixed = 8 + 1452 + (4 * 64 if authenticated_handover else 0) + 10520 + 1
-    daa_windows.append(dict(purpose='initialCohort', stage='recovery', start=proposal['validFromDaa'],
+    recovery = dict(purpose='initialCohort', stage='recovery', start=proposal['validFromDaa'],
                             end=proposal['deadlineExclusiveDaa'], minimum=carrier_load(1, fixed + 3 * 4628),
-                            maximum=carrier_load(1, fixed + 4 * 4628)))
+                            maximum=carrier_load(1, fixed + 4 * 4628))
+    daa_windows.append(recovery)
     key_body = 64 * 3 + 68 + 1 + COMMON_KEY_BYTES + 3 * 64
     setup = carrier_load(4, 8 + key_body + 2 * COMMON_SIGNATURE_BYTES + 3 * (COMMON_KEY_BYTES + COMMON_SIGNATURE_BYTES))
     # Common custody filenames are keyed by round, dealer and seat. On one
@@ -322,6 +347,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
     floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
     return dict(signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
+                initialCarrierPacking=initial_carrier_packing(recovery, setup, protected_mass),
                 minimumBlockSliceForStageMaximum=floors,
                 privateExchange=dict(dealerRowsPerRound=12, crossChecksPerRound=48,
                     bytesPerDealerExchange=dealer_exchange, bytesPerCrossCheck=cross_exchange,
@@ -608,7 +634,8 @@ def main():
             seat_bindings = [dict(seat=i, **seat, keyCommitment=key_roots[64*i:64*(i+1)].hex())
                              for i, seat in enumerate(proposal['seats'])]
         assignment = hash_bytes(context, body).hex()
-        loads = capacity_review(proposal, short_freeze=short, authenticated_handover=key_bound)
+        loads = capacity_review(proposal, short_freeze=short, authenticated_handover=key_bound,
+                                protected_mass=args.protected_block_mass)
         timing = None
         if args.timing_rpc_port is not None:
             from contextlib import closing
