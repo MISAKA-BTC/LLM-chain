@@ -411,3 +411,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1HCR01の1席・3用途・後継認証完了時の保存レイアウトを4台で実測。稼働DBと同じデバイス上の隔離ファイル131個で各台259,369 B logical、712,704 B allocated、ディレクトリ込み761,856 B。旧87構成の125,899 Bとの適用範囲を採択資料に明記。実鍵・台帳操作なし。複数世代・Court・DBを含む総上限は未確定。
 
 - SmolLM2の初回binding署名前・送信前の選択台帳照合を review-binding に統合。後続4取引と同じ固定SHA256の委員会manifestを一時コピーしてnative照合に渡す。元登録者、root候補、承認UTXO・成熟・mempool・同一親を確認。変更manifestをnative実行前に拒否する回帰を含むPython試験10件成功。実署名・送信・支出なし。
+
+- POSITION売買の4ノード証跡に、元Finalと同じclaim・attempt・close・slot・reservationを持つ受賞ブロックのcoinbase出力を追加。発行outpoint・スクリプト・金額・原資DAA・消費済み予約と照合し、直後の選択ブロックで4台の受理IDを要求する。売却代金が支払待ちでも原資照合は先に保存する。既存Python経路試験8件成功、Rustは構文のみ。実受賞・売買照合は未実施。

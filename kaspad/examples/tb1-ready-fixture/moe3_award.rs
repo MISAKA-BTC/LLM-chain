@@ -68,7 +68,7 @@ pub(super) fn public_position(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::palw_model_market_v1::moe3::trade::Creator;
     let [header_root, claim, attempt_hex, payer, evidence @ ..] = args else {
-        return Err("expected HEADER_COMMITMENT CLAIM ATTEMPT PAYER [ORDER_BLOCK_JSON TXID SIDE]".into());
+        return Err("expected HEADER_COMMITMENT CLAIM ATTEMPT PAYER [AWARD_BLOCK_JSON | ORDER_BLOCK_JSON TXID SIDE]".into());
     };
     if header_root.parse::<Hash64>()? != committed || attempt_hex.len() != 64 {
         return Err("invalid public state commitment or attempt length".into());
@@ -88,6 +88,34 @@ pub(super) fn public_position(
         Some(Creator::Registered) => Some("registered"),
         None => None,
     };
+    if let [award_file] = evidence {
+        use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
+        use kaspa_consensus_core::palw_state_v2::moe3_award::source_script;
+        let block = super::paid_qf1::accepted_body(award_file.as_ref(), 64 << 20)?;
+        if block.hash() != award.block { return Err("funding block differs from terminal award".into()); }
+        let reference = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|error| error.reason())?.reference;
+        let funding = state.moe3_issued_funding(claim).ok_or("missing issued award funding")?;
+        let (consumer, horizon) = state.moe3_consumed_slot(award.reservation)?.ok_or("missing consumed EXEC reservation")?;
+        if consumer != claim || reference.claim != claim || reference.attempt != attempt || funding.attempt != attempt
+            || reference.reservation != award.reservation {
+            return Err("award funding differs from the consumed claim or slot".into());
+        }
+        let v2 = params.moe3_market_burn_active(funding.source_daa);
+        if funding.expiry_close_slot != v2.then_some((reference.close, reference.slot)) {
+            return Err("award funding differs from issuance policy".into());
+        }
+        let script = source_script(params.genesis.hash, reference, v2);
+        let cb = block.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("award lacks coinbase")?;
+        let output = cb.outputs.get(funding.outpoint.index as usize).ok_or("award funding index absent")?;
+        if cb.id() != funding.outpoint.transaction_id || output.script_public_key != script
+            || output.value != funding.output_value || output.value < award.coinbase {
+            return Err("award coinbase output differs from issued funding".into());
+        }
+        println!("{}", json!({"block":block.hash(), "claim":claim,"attempt":attempt_hex,"reservation":award.reservation,
+            "close":reference.close,"slot":reference.slot,"txid":cb.id(),"index":funding.outpoint.index,
+            "sourceDaa":funding.source_daa,"outputSompi":output.value,"subsidySompi":award.coinbase,"liabilityUntilDaa":horizon}));
+        return Ok(());
+    }
     let order_evidence = match evidence {
         [] => None,
         [file, id, side] => {

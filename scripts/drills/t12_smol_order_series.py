@@ -209,6 +209,28 @@ def collect(args, peers):
                                       afterCarriage=after_cut, after=after)
     result['allocation'] = allocation
     result['orderMarketDeltas'] = movements
+    def accepted_coinbase(block, child, txid):
+        for peer in peers:
+            payment_chain, ids = selected_orders(peer, block, child, [txid], 1)
+            require(payment_chain == [block, child] and ids[txid] == child, 'coinbase acceptance differs among nodes')
+
+    award_block = state['awardBlock']
+    award_file = args.output/'award-block.json'
+    write_new(award_file, block_read(peers[0], award_block, True))
+    funding = json.loads(subprocess.check_output([
+        str(args.fixture.resolve(strict=True)), '--read-t12-position', '-', 'testnet-12', str(carriage_path),
+        carriage['parent'], carriage['root'], checkpoint['palwCommitment'], args.claim, args.attempt, claim['payout'],
+        str(award_file)]))
+    require(funding['block'] == award_block and funding['subsidySompi'] == state['coinbaseSompi']
+            and all(funding[key] == claim[key] for key in ('claim', 'attempt', 'close', 'slot', 'reservation')),
+            'award funding output differs from the Final slot or subsidy')
+    source_header = block_read(peers[0], state['awardSource'], False)['header']
+    require(source_header['hash'] == state['awardSource'] and source_header['daaScore'] == funding['sourceDaa'],
+            'issuance DAA differs from the selected funding source header')
+    award_child = chain[chain.index(award_block) + 1]
+    accepted_coinbase(award_block, award_child, funding['txid'])
+    result['awardFunding'] = dict(funding, acceptingBlock=award_child)
+
     # Keep the verified order evidence if the chain ends before the sale pays.
     write_new(args.output/'order-market-evidence.json', result)
     sell = movements['sell']
@@ -229,11 +251,6 @@ def collect(args, peers):
         file = args.output/'sale-payment-block.json'
         write_new(file, block_read(peers[0], block, True))
         return queue_at(block, [str(file)])
-
-    def accepted_coinbase(block, child, txid):
-        for peer in peers:
-            payment_chain, ids = selected_orders(peer, block, child, [txid], 1)
-            require(payment_chain == [block, child] and ids[txid] == child, 'coinbase acceptance differs among nodes')
 
     result['salePayment'] = dict(orderTx=args.sell_tx, acceptingDaa=daa, moveIndex=move_index,
                                  **sale_payment(chain, sell['acceptingBlock'], claim['payout'], sell['quote']['netSompi'],
