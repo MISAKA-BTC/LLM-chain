@@ -123,6 +123,35 @@ impl Statement {
         })
     }
 
+    /// Open a retained normal handover at a pinned state, including retired generations.
+    /// Admission already checks these signatures. Recheck them on demand for audit.
+    pub fn audit_handover(params: &Params, state: &PalwChainStateV2, successor_round: Hash64) -> io::Result<(Self, [usize; 3])> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "inconsistent retained TB1 handover");
+        let handover = state.tb1_common_handover(successor_round)?.ok_or_else(invalid)?;
+        let successor = CommonVssEpoch::for_role_round(state, successor_round)?.ok_or_else(invalid)?;
+        let source = CommonVssEpoch::for_role_round(state, handover.source_round)?.ok_or_else(invalid)?;
+        let policy = params.palw_tb1_stage_capacity_policy()
+            .filter(|p| p.authenticated_handover && p.short_freeze).ok_or_else(invalid)?.id();
+        if source.capacity_policy != Some(policy) || successor.capacity_policy != Some(policy) {
+            return Err(invalid());
+        }
+        let statement = Self::from_predecessor(params.genesis.hash, policy, state, &handover.opening,
+            source.assignment, source.epoch_number, source.plan.rounds[2].deadline_exclusive_daa)?;
+        if successor.authority_id != Some(statement.id()) || source.authority_id != Some(statement.parent_authority)
+            || statement.freeze != successor.assignment || statement.role_round != handover.source_round {
+            return Err(invalid());
+        }
+        let retained = state.tb1_cohort_certificate(successor.assignment)?.ok_or_else(invalid)?;
+        let seats = statement.verify_retained(&handover.opening, &source.keys, &retained)?;
+        Ok((statement, seats))
+    }
+
+    fn verify_retained(&self, opening: &ScheduleOpening, keys: &[[u8; 2592]; 4], retained: &[u8]) -> io::Result<[usize; 3]> {
+        let packet = retained.strip_prefix(self.message().as_slice())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "retained TB1 statement differs from selected state"))?;
+        self.verify_packet(opening, keys, packet)
+    }
+
     pub fn successor_ready(
         &self, params: &Params, state: &PalwChainStateV2, opening: &ScheduleOpening, blue: u64, daa: u64,
         mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
@@ -335,6 +364,13 @@ mod tests {
         assert_eq!(packet.len(), CERTIFICATE_BYTES);
         assert_eq!(statement.verify_packet(&opening, &public, &packet).unwrap(), [1, 2, 3]);
         assert_eq!(&packet[TAG.len() + OPENING_BYTES..], selected([1, 2, 3]).as_slice());
+        let mut retained = [statement.message(), packet.clone()].concat();
+        assert_eq!(statement.verify_retained(&opening, &public, &retained).unwrap(), [1, 2, 3]);
+        retained[0] ^= 1;
+        assert!(statement.verify_retained(&opening, &public, &retained).is_err());
+        retained[0] ^= 1;
+        retained.pop();
+        assert!(statement.verify_retained(&opening, &public, &retained).is_err());
         available[1] = None;
         assert!(statement.packet_from_votes(&opening, &public, available).unwrap().is_none());
         let mut other_schedule = opening.clone();
