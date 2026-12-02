@@ -3836,7 +3836,7 @@ async fn run_cli() -> std::process::ExitCode {
                 || node.client.get_block_dag_info().await.map_err(|e| fail(e.to_string()))?.sink != pinned_block {
                 return Err(fail("EXEC registration requires an open round at the current selected sink".into()));
             }
-            let packet = misaka_cli::paid_registration::prepare(&node.params, &view.state, preparation, &rounds, pinned_block, &request)
+            let packet = misaka_cli::paid_registration::prepare_for_parent(&node.params, &view.state, preparation, &rounds, pinned_block, head.blue_score, head.daa_score, &request)
                 .map_err(|e| fail(e.to_string()))?;
             paid_submission::save(&output_packet, pinned_block, node.params.genesis.hash, &packet)?;
             println!("{packet}");

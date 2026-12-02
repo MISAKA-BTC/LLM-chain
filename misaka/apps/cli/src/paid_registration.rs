@@ -120,31 +120,44 @@ pub fn prepare(
     close_parent: Hash64,
     path: &std::path::Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let point = state.last_point().ok_or("missing selected parent")?;
+    prepare_for_parent(params, state, preparation, rounds, close_parent, point.blue_score, point.daa_score, path)
+}
+
+/// The tip header commits its parent's state. Its scores are the lower bounds
+/// available when signing the policy for a new close on that tip.
+pub fn prepare_for_parent(
+    params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
+    close_parent: Hash64, parent_blue: u64, parent_daa: u64, path: &std::path::Path,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let request: RegistrationRequest = serde_json::from_slice(&read(path, 64 << 10)?)?;
     let decision = state.common_admission_decision(request.accepted).ok_or("missing requested common decision")?;
     let point = state.last_point().ok_or("missing selected parent")?;
-    if !rounds.exec().registration_open_at(point.blue_score, point.daa_score) {
+    if !rounds.exec().registration_open_at(parent_blue, parent_daa) {
         return Err(format!("EXEC registration closed at selected parent (blue {}, close {}; DAA {}, release {})",
-            point.blue_score, rounds.exec().close_blue_score, point.daa_score, rounds.exec().release_from_daa).into());
+            parent_blue, rounds.exec().close_blue_score, parent_daa, rounds.exec().release_from_daa).into());
     }
     let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode
         else { return Err("missing paid EXEC Court parameters".into()) };
+    if parent_daa >= request.deadline_exclusive || rounds.panel().release_from_daa >= request.deadline_exclusive {
+        return Err("paid registration deadline must follow the close parent and PANEL release start".into());
+    }
     let court_limit = bundle.court.max_step_leaf_count();
     if request.max_leaves > court_limit {
         return Err(format!("requested {} trace leaves exceed the Court limit of {}", request.max_leaves, court_limit).into());
     }
-    let ticket_qualified_panel = params.palw_ticket_qualified_panel_active_at(point.daa_score);
+    let ticket_qualified_panel = params.palw_ticket_qualified_panel_active_at(parent_daa);
     if ticket_qualified_panel && request.hex64.is_none() {
         return Err("new paid mining registration requires an authorized HEX64 descriptor".into());
     }
     let (class, inventory, descriptor, tokenizer, current) = if request.hex64.is_some() {
-        if !params.palw_t12_initial_recovery_active_at(point.daa_score) || request.parent != close_parent {
+        if !params.palw_t12_initial_recovery_active_at(parent_daa) || request.parent != close_parent {
             return Err("registered HEX64 requires the active testnet-12 recovery and selected close parent".into());
         }
         let class = decision.proposal.model;
         let registered = state.tir_class_v1(&class).ok_or("missing registered TIR class")?;
         (class, decision.proposal.artifact_root, decision.proposal.descriptor, registered.tokenizer_id,
-            state.effective_admission_receipt_at_cut(class, point.daa_score, params.palw_current_protocol_cut())
+            state.effective_admission_receipt_at_cut(class, parent_daa, params.palw_current_protocol_cut())
                 .filter(|(block, _)| *block == request.accepted).map(|(_, vote)| vote))
     } else {
         if !params.private_paid_qf1() { return Err("public paid close requires the HEX64 opening".into()); }
@@ -166,7 +179,7 @@ pub fn prepare(
         || current.as_ref() != Some(&decision)
         || decision.proposal.descriptor != descriptor
         || decision.proposal.artifact_root != inventory
-        || !state.model_mining_authorized_at_cut(class, point.daa_score, params.palw_current_protocol_cut())
+        || !state.model_mining_authorized_at_cut(class, parent_daa, params.palw_current_protocol_cut())
         || (quote.model, quote.artifact_root, quote.plan) != (class, inventory, Moe2WorkerPlan::Moe3Atoms)
         || quote.limits.max_reward == 0
         || quote.deadline < request.deadline_exclusive
@@ -175,7 +188,7 @@ pub fn prepare(
         return Err("paid QF1 request differs from current admission, bounded funding or fee inputs".into());
     }
     if ticket_qualified_panel {
-        kaspa_consensus_core::palw_state_v2::check_winner_court_room(state, &bundle.state, class, point.daa_score, quote.deadline)?;
+        kaspa_consensus_core::palw_state_v2::check_winner_court_room(state, &bundle.state, class, parent_daa, quote.deadline)?;
     }
     let funder = ml_dsa_87::generate_key_pair(seed(&request.funder_seed)?);
     let bond = state.bond(&quote.funding_bond).ok_or("missing funding bond")?;
@@ -240,7 +253,7 @@ pub fn prepare(
             policy
         };
         if state.moe3_market(class).is_none()
-            || !(quote.valid_from..=quote.deadline).contains(&point.daa_score)
+            || !(quote.valid_from..=quote.deadline).contains(&parent_daa)
             || kaspa_consensus_core::palw_tokenizer_rendering_v1::palw_tokenizer_raw_commitment_v1(&tokenizer_bytes) != tokenizer {
             return Err("successor schedule, model market, quote window or tokenizer mismatch".into());
         }
@@ -249,7 +262,7 @@ pub fn prepare(
         let wire = hex64_program_disclosure(&artifact.header().layout, &base, &frame)?;
         open_registered_hex64(&decision.proposal, &prepared, &wire, params, prep_daa)
             .ok_or("checker disclosure differs from the preparation ledger")?;
-        decoder = open_registered_hex64(&decision.proposal, state, &wire, params, point.daa_score)
+        decoder = open_registered_hex64(&decision.proposal, state, &wire, params, parent_daa)
             .ok_or("checker disclosure differs from the adopted model decision")?;
         artifact.check_weights_unmodified()?;
         if artifact.inventory_root()? != (inventory, decoder.spec.inventory_leaves)
@@ -282,7 +295,7 @@ pub fn prepare(
         _ => None,
     };
     let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
-    let (difficulty, target) = params.palw_paid_registration_target(point.daa_score).ok_or("no adopted paid EXEC target")?;
+    let (difficulty, target) = params.palw_paid_registration_target(parent_daa).ok_or("no adopted paid EXEC target")?;
     let terms = ExecInputTerms {
         qf1: Some(mode),
         registration_anchor: preparation,
@@ -302,14 +315,14 @@ pub fn prepare(
         target,
         accounting: request.accounting.as_bytes(),
         moe2_quote: Some(quote),
-        open_daa: point.daa_score,
+        open_daa: parent_daa,
         deadline_exclusive_daa: request.deadline_exclusive,
     };
     let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, max_positions as usize)?;
     let winner_stage_masses = if let Some(bytes) = work_material_bytes {
         use kaspa_consensus_core::palw_tb1::winner_capacity::winner_stage_masses;
         let stages = winner_stage_masses(params, context.len(), u32::try_from(job_tokens.len())?, request.max_leaves)?;
-        state.check_winner_material_stock(point.daa_score, std::iter::once(bytes), params.palw_winner_material_stock_at(point.daa_score))?;
+        state.check_winner_material_stock(parent_daa, std::iter::once(bytes), params.palw_winner_material_stock_at(parent_daa))?;
         Some(stages)
     } else { None };
     let key = registration_key(&context);
@@ -342,7 +355,7 @@ pub fn prepare(
     // requests retain their explicitly supplied freeze parent.
     let freeze = closure.commitment(request.parent);
     let payees = kaspa_consensus_core::palw_tb1::panel_payee::verify_payloads(
-        state, &rounds.exec().chain_id, &freeze, point.daa_score, panel_directions.iter().map(|(bytes, _)| bytes.as_slice()),
+        state, &rounds.exec().chain_id, &freeze, parent_daa, panel_directions.iter().map(|(bytes, _)| bytes.as_slice()),
     )?;
     let mut transactions = vec![fund(&config, request.close_funding, close)?, fund(&config, request.program_funding, program)?];
     for (payload, funding) in panel_directions {
@@ -352,12 +365,12 @@ pub fn prepare(
         "panelPayees":payees.iter().map(|(actor, bond, payout)| serde_json::json!({"actor":actor,"bond":bond.0,"payout":payout})).collect::<Vec<_>>(),
         "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,"class":class,"descriptor":descriptor});
     if let Some(bytes) = work_material_bytes {
-        let (unassigned, assigned) = state.winner_work_material_totals(point.daa_score)?;
+        let (unassigned, assigned) = state.winner_work_material_totals(parent_daa)?;
         result["nonContextualMassByStage"] = serde_json::json!(winner_stage_masses.unwrap().map(|(stage, compute, transient)| {
             serde_json::json!({"stage":stage,"computeMass":compute,"transientMass":transient})
         }));
         result["maximumWorkMaterialBytes"] = serde_json::json!(bytes);
-        result["workMaterialAtParent"] = serde_json::json!({"block":point.block,"daa":point.daa_score,
+        result["workMaterialAtParent"] = serde_json::json!({"block":point.block,"daa":point.daa_score,"evaluatedAtDaa":parent_daa,
             "unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string()});
     }
     result["point"] = serde_json::json!(point.block);
