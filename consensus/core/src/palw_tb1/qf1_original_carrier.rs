@@ -161,10 +161,9 @@ impl Qf1OriginalAdmission {
     ) -> Result<(), &'static str> {
         let close_receipt = parent.tb1_exec_close_receipt(close).ok_or("missing accepted QF1 EXEC close")?;
         let selected_parent = parent.last_point().ok_or("missing QF1 Original parent state")?.block;
-        let (_, panel) = parent
-            .tb1_exec_panel_preparation(close_receipt.preparation, selected_parent)
-            .ok_or("missing QF1 Original PANEL preparation")?;
-        if candidate_blue >= panel.round().close_blue_score {
+        let pair = parent.tb1_prepared_mining_pair(close_receipt.preparation, selected_parent)
+            .map_err(|_| "invalid QF1 Original preparation")?.ok_or("missing QF1 Original PANEL preparation")?;
+        if candidate_blue >= pair.panel().close_blue_score {
             return Err("QF1 Original arrived at or after PANEL close");
         }
         if parent.qf1_panel_slot_admitted(close, slot) {
