@@ -1,15 +1,36 @@
-use crate::from;
 use crate::protowire;
+use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
 
-// ----------------------------------------------------------------------------
-// rpc_core to protowire
-// ----------------------------------------------------------------------------
+impl From<&RpcError> for protowire::RpcError {
+    fn from(error: &RpcError) -> Self {
+        let detail = error.diagnostic();
+        Self {
+            message: detail.as_ref().map_or_else(|| error.to_string(), |d| d.message.clone()),
+            diagnostic: detail.map(|d| protowire::RpcDiagnostic {
+                code: d.code as i32, retry: d.retry as i32,
+                claim: d.claim.map(|v| v.to_string()), case_id: d.case_id.map(|v| v.to_string()),
+                parent: d.parent.map(|v| v.to_string()), root: d.root.map(|v| v.to_string()), sources: d.sources,
+            }),
+        }
+    }
+}
 
-from!(item: kaspa_rpc_core::RpcError, protowire::RpcError, { Self { message: item.to_string() } });
-from!(item: &kaspa_rpc_core::RpcError, protowire::RpcError, { Self { message: item.to_string() } });
+impl From<RpcError> for protowire::RpcError {
+    fn from(error: RpcError) -> Self { (&error).into() }
+}
 
-// ----------------------------------------------------------------------------
-// protowire to rpc_core
-// ----------------------------------------------------------------------------
-
-from!(item: &protowire::RpcError, kaspa_rpc_core::RpcError, { kaspa_rpc_core::RpcError::from(item.message.to_string()) });
+impl From<&protowire::RpcError> for RpcError {
+    fn from(error: &protowire::RpcError) -> Self {
+        let Some(d) = &error.diagnostic else { return Self::General(error.message.clone()) };
+        let decode = || Some(RpcDiagnostic {
+            code: DiagnosticCode::from_wire(d.code)?, retry: RetryClass::from_wire(d.retry)?,
+            message: error.message.clone(),
+            claim: d.claim.as_deref().map(str::parse).transpose().ok()?,
+            case_id: d.case_id.as_deref().map(str::parse).transpose().ok()?,
+            parent: d.parent.as_deref().map(str::parse).transpose().ok()?,
+            root: d.root.as_deref().map(str::parse).transpose().ok()?,
+            sources: d.sources.clone(),
+        });
+        decode().map_or(Self::PrimitiveToEnumConversionError, |detail| Self::Diagnostic(Box::new(detail)))
+    }
+}

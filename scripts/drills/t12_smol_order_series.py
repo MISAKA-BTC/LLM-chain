@@ -53,6 +53,8 @@ def selected_orders(rpc, final, end, txids, maximum):
 
 def order_delta(before, after, order):
     """Compare the observed market/bond movement with a registered model order quote."""
+    remaining = int(order['deadline']) - int(after['stateDaa'])
+    require(0 <= remaining <= int(order['maxWindowDaa']), 'order outside its signed acceptance window')
     real, virtual, inventory = (int(before[k]) for k in ('realCash', 'virtualCash', 'inventory'))
     reserve = real + virtual
     terms = order['terms']

@@ -382,3 +382,9 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 旧 TB1RCV01 の署名依頼・carrier と専任 lease の新規生成を Python CLI から削除。保存済み元席・後継席署名の検証、旧 lease の原資・予約・期限の照会を維持。復旧関連23試験成功、旧出力オプション4種の拒否と履歴 lease の読み取りを確認。
 - 公開4ノードの異なるpeerでDAA 23,477の選択header・親・PALW/UTXO commitment・carriageの親state rootが一致。各carriageは1,710,071 Bの先頭ページを照合。DAA 23,479の同一先端でtb1-committeeは旧bootstrap plan、ML-DSA-87、commonAdmission/QF1 active。配備版RPCにinitialRecovery/bootstrapPreparation欄がなく、正規3署名や後継計画の成立はこの照会では判定不能。原票 testnet12-four-nodes-23477-tb1.json。
 - DAA 23,477 header が拘束する親のcarriage全1,710,071 Bを公開4ノードから別々に取得。SHA256 b4e5cb2bb315257ab88b428c80f41af35ea88e6e3e9c8928c25018281eb5e1b0。配備版 e4da2f2d6 の mad2_admission_authority は aux 212 の mad2-authority を読む。from_state の省略対象は claim-local であり、当該 Borsh キー列が全体で0件なので親状態に委員会登録行は存在しない。旧・共通TB1復旧行のキー列も0件。復旧 v3 carrier の受付は配備版に未実装。証跡 testnet12-four-nodes-23477-tb1.json。
+
+- MOE3 復元監査：新規発行契約の未決市場原資が旧単発 retry 行へ移された状態を、checkpoint・carriage 共通検査で拒否する。旧原資の期限後拘束を維持。ソース差分のみ。復元・reorg・IBD の実行確認は未実施。
+- MOE3 成立時の POSITION 配分検査を ae5b8dc9e から統合。購入額と LP 配分額から整数丸めで両受取量を再計算し、合計を維持した 1 atom の付け替えを拒否する回帰ケースを収録。Rust 試験の実行はビルド承認後。
+- POSITION 売却代金の照合を df2a23bb5・99dca58c6 から統合。注文由来の payout 行を coinbase の順序付きバッチ・出力 index・消費まで追う。Python の対象7試験成功。Rust ビルド、4ノード実決済は未実施。
+- POSITION 実証で受理直後の選択状態 DAA と署名済み注文期限を照合。期限超過・許容窓超過は残高差が正しくても拒否。最大窓は Rust 正本から取得。Python 対象8試験成功、公開取引は未実施。
+- 公開 pre の 1af96d613 を基点に TB1・有償 FOW1 系列 ce817afe2 と aux212/C03 作業スナップショット 892097de5 を統合。旧 MOE3PAY1 の期限後残額は ADR-0016 の拘束維持を適用。SmolLM2・TB1 の Python 対象試験計40件が通過した。Rust のビルド・実行、履歴復元・公開 Final の確認は未実施。

@@ -656,7 +656,7 @@ pub(crate) async fn submit_move(
     nv.client
         .submit_transaction((&tx).into(), false)
         .await
-        .map_err(|e| CliError::new(exit::GENERIC, format!("submit the carrier {txid}: {e}")))?;
+        .map_err(|e| CliError::rpc(&e, CliError::new(exit::GENERIC, format!("submit the carrier {txid}: {e}"))))?;
     match ctx.output {
         OutputFormat::Json => println!(
             "{}",

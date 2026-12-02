@@ -2096,6 +2096,7 @@ impl ValidatorKey {
             }
             Side::Sell { atoms, .. } if atoms > 0 => 0,
             Side::ClaimLegacy if order.bond.is_none() => 0,
+            Side::Transfer { .. } | Side::Approve { .. } | Side::TransferFrom { .. } => 0,
             _ => return Err("MOE3 order needs a positive amount and buy sink index zero".into()),
         };
         let change = sum_funding(fundings)?.checked_sub(cash).and_then(|n| n.checked_sub(fee)).ok_or("insufficient MOE3 funding")?;
@@ -4685,7 +4686,7 @@ mod rfc9_sighash_audit {
             assert_eq!(entry.amount - tx.outputs.iter().map(|o| o.value).sum::<u64>(), fee);
             match side {
                 Side::Buy { gross, .. } => assert_eq!(tx.outputs[0], TransactionOutput::new(gross, order.sink(payer))),
-                Side::Sell { .. } | Side::ClaimLegacy => assert_eq!(tx.outputs.len(), 1),
+                _ => assert_eq!(tx.outputs.len(), 1),
             }
             if matches!(side, Side::Buy { .. }) {
                 use kaspa_consensus_core::palw_state_v2::moe3_order::{funded_buy, funded_buy_in_view};

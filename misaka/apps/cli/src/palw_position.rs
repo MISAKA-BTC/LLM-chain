@@ -18,12 +18,21 @@ use kaspa_pq_validator_core::{PALW_TX_FEE_FLOOR_SOMPI, ValidatorKey, relay_fee_f
 use kaspa_rpc_core::{GetPalwFenceScheduleRequest, api::rpc::RpcApi};
 use serde_json::Value;
 
+fn rpc_failure(error: kaspa_rpc_core::RpcError) -> CliError {
+    let fallback = if kaspa_wrpc_client::error::rpc_error_is_connection_loss(&error) {
+        CliError::connection(error.to_string())
+    } else {
+        CliError::generic(error.to_string())
+    };
+    CliError::rpc(&error, fallback)
+}
+
 async fn view(node: &NodeView, name: &str, key: String) -> Result<Value, CliError> {
     let response = node
         .client
         .get_palw_fence_schedule(GetPalwFenceScheduleRequest { view: name.into(), key })
         .await
-        .map_err(|e| CliError::connection(format!("{name}: {e}")))?;
+        .map_err(rpc_failure)?;
     if !response.available || !response.found {
         return Err(CliError::generic(format!("{name} is unavailable on this node")));
     }
@@ -31,7 +40,7 @@ async fn view(node: &NodeView, name: &str, key: String) -> Result<Value, CliErro
 }
 
 fn number(row: &Value, field: &str) -> Result<u128, CliError> {
-    row[field].as_str().and_then(|s| s.parse().ok()).ok_or_else(|| CliError::generic(format!("invalid MOE3 {field}")))
+    row[field].as_str().and_then(|s| misaka_palw_sdk::moe3_position::atoms(s).ok()).ok_or_else(|| CliError::generic(format!("invalid MOE3 {field}")))
 }
 
 fn read_market(doc: &Value) -> Result<(MarketAmounts, Creator), CliError> {
@@ -71,7 +80,7 @@ fn fund_order(
     );
     let cash = match order.side {
         Side::Buy { gross, .. } => gross,
-        Side::Sell { .. } | Side::ClaimLegacy => 0,
+        _ => 0,
     };
     candidates.sort_by_key(|(_, e)| std::cmp::Reverse(e.amount));
     let mut total = 0u64;
@@ -127,12 +136,45 @@ pub(crate) async fn trade(
         let order = Order { genesis: node.params.genesis.hash, model, bond: None, deadline, side };
         return submit(ctx, &node, &key, order, what, yes).await;
     }
+    if matches!(side, Side::Transfer { .. } | Side::Approve { .. } | Side::TransferFrom { .. }) {
+        let payer = Hash64::from_bytes(key.reward_spk_payload());
+        let order = Order { genesis: node.params.genesis.hash, model, bond, deadline, side };
+        let (owner, spender, nonce) = match side {
+            Side::Transfer { nonce, .. } => (payer, payer, nonce),
+            Side::Approve { spender, nonce, .. } => (payer, spender, nonce),
+            Side::TransferFrom { owner, nonce, .. } => (owner, payer, nonce),
+            _ => unreachable!(),
+        };
+        let parent = node.client.get_sink().await.map_err(rpc_failure)?.sink;
+        let request = kaspa_rpc_core::GetMoe3PositionRequest {
+            parent: parent.to_string(), model: model.to_string(), owner: owner.to_string(), spender: spender.to_string(),
+            bond_txid: bond.map(|b| b.0.transaction_id.to_string()).unwrap_or_default(),
+            bond_index: bond.map(|b| b.0.index).unwrap_or_default(),
+        };
+        let account = misaka_palw_sdk::moe3_position::read_position(&node.client, request.clone()).await.map_err(rpc_failure)?;
+        let signer_nonce = if owner == payer { account.next_nonce.clone() } else {
+            let signer = misaka_palw_sdk::moe3_position::read_position(&node.client, kaspa_rpc_core::GetMoe3PositionRequest {
+                owner: payer.to_string(), bond_txid: String::new(), bond_index: 0, ..request
+            }).await.map_err(rpc_failure)?;
+            signer.next_nonce
+        };
+        if signer_nonce != nonce.to_string() { return Err(CliError::generic(format!("expected signer nonce {signer_nonce}"))); }
+        let quantity = |s: &str| misaka_palw_sdk::moe3_position::atoms(s).map_err(CliError::generic);
+        if let Side::Transfer { atoms, .. } | Side::TransferFrom { atoms, .. } = side {
+            if atoms > quantity(&account.balance_atoms)? { return Err(CliError::generic("insufficient released POSITION")); }
+            if matches!(side, Side::TransferFrom { .. }) && atoms > quantity(&account.allowance_atoms)? {
+                return Err(CliError::generic("insufficient POSITION allowance"));
+            }
+        }
+        let what = format!("MOE3 {side:?}, signer {payer}, model {model}, bond {bond:?}, deadline {deadline}");
+        return submit(ctx, &node, &key, order, what, yes).await;
+    }
     let market_doc = view(&node, "moe3-market", model.to_string()).await?;
     let (market, creator) = read_market(&market_doc)?;
     let trade = match side {
         Side::Buy { gross, .. } => market.buy_atoms(gross, creator),
         Side::Sell { atoms, .. } => market.sell_atoms(atoms, creator),
-        Side::ClaimLegacy => unreachable!("handled above"),
+        _ => unreachable!("handled above"),
     }
     .map_err(|e| CliError::generic(format!("order refused: {e:?}")))?;
     match side {

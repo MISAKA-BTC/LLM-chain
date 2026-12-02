@@ -34,6 +34,15 @@ pub(crate) fn validate_winner_permits(route: &PalwKernelRouteStateV1, court_wind
         let (claim, horizon): (Hash64, u64) = borsh::from_slice(bytes).map_err(|_| "invalid MOE3 winner permit")?;
         let receipt: AwardReceipt = route.aux_row(TABLE, &row(b'r', claim.as_byte_slice())).ok_or("winner permit missing award")?;
         receipt.check_conservation()?;
+        if key[5..] != receipt.reservation.as_bytes()[..] {
+            return Err("consumed permit differs from award reservation");
+        }
+        if !qualified(route, claim) {
+            if route.aux_row::<IssuedFunding>(TABLE, &row(b'U', claim.as_byte_slice())).is_none() {
+                return Err("consumed slot lacks winner registration or issued funding");
+            }
+            continue;
+        }
         let (_, original_deadline): (Hash64, u64) =
             route.aux_row(TABLE, &super::key(b'R', &claim.as_bytes())).ok_or("winner permit missing Original")?;
         // Public FOW1 keeps the signed Original deadline as its liability start,
@@ -42,9 +51,6 @@ pub(crate) fn validate_winner_permits(route: &PalwKernelRouteStateV1, court_wind
             crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(original_deadline, window).saturating_sub(1) != horizon
         }) {
             return Err("winner permit differs from certified liability horizon");
-        }
-        if !qualified(route, claim) || key[5..] != receipt.reservation.as_bytes()[..] {
-            return Err("winner permit differs from award");
         }
     }
     for ((_, key), _) in route
@@ -98,6 +104,21 @@ mod tests {
         };
         route.aux.insert((table, row(b'r', claim.as_byte_slice())), borsh::to_vec(&receipt).unwrap());
         assert!(validate_winner_permits(&route, Some(10)).is_ok());
+        let permit_key = (table, row(b'G', slot.as_byte_slice()));
+        route.aux.insert(permit_key.clone(), borsh::to_vec(&(claim, 19u64)).unwrap());
+        assert!(validate_winner_permits(&route, Some(10)).is_err());
+        let binding_key = (table, row(b'U', claim.as_byte_slice()));
+        let binding = IssuedFunding {
+            outpoint: crate::tx::TransactionOutpoint::new(id(18), 0),
+            output_value: 100,
+            attempt: [8; 32],
+            source_daa: 5,
+            expiry_close_slot: None,
+        };
+        route.aux.insert(binding_key.clone(), borsh::to_vec(&binding).unwrap());
+        assert!(validate_winner_permits(&route, Some(10)).is_ok());
+        route.aux.remove(&binding_key);
+        route.aux.remove(&permit_key);
         route
             .aux
             .insert((table, [WINNER_TRACE_DESCRIPTOR.as_slice(), claim.as_byte_slice()].concat()), borsh::to_vec(&id(12)).unwrap());

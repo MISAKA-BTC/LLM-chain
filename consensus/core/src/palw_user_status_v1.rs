@@ -766,21 +766,45 @@ pub fn palw_status_view_with_cut_v1(
             "payoutPayload": state.bond(&bond).map(|b| b.payout_payload),
             "marketExists": state.moe3_market(model).is_some(), "atoms": state.moe3_position_atoms(model, bond).to_string(),
         })),
-        PalwStatusViewV1::Moe3Award(claim) => Some(json!({
-            "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Award",
+        PalwStatusViewV1::Moe3Award(claim) => {
+            let burn = state.moe3_market_burn(claim);
+            Some(json!({
+            "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Award", "root": state.state_root(),
+            "fundingOutput": state.moe3_issued_funding(claim).map(|funding| json!({
+                "transactionId": funding.outpoint.transaction_id, "index": funding.outpoint.index,
+                "outputSompi": funding.output_value.to_string(), "sourceDaa": funding.source_daa.to_string(),
+                "sourcePolicy": if funding.expiry_close_slot.is_some() { "market-expiry-burn-v2" } else { "original-v1" },
+                "attempt": faster_hex::hex_string(&funding.attempt),
+            })),
             "selectedBlock": state.last_point().map(|p| p.block), "claim": claim,
+            "cumulativeMarketBurnSompi": state.moe3_total_market_burn().ok().map(|amount| amount.to_string()),
+            "marketBurn": burn.map(|(block, effect)| json!({
+                "block": block, "burnedSompi": effect.burned_sompi.to_string(), "deadlineDaa": effect.deadline.to_string(),
+                "spentTransactionId": effect.outpoint.transaction_id, "spentIndex": effect.outpoint.index,
+                "remainder": effect.remainder_output().map(|(out, amount)| json!({
+                    "transactionId": out.transaction_id, "index": out.index, "sompi": amount.to_string()
+                })),
+            })),
             "receipt": state.moe3_award_receipt(claim).map(|r| json!({
                 "source": r.source, "block": r.block, "model": r.model, "work": r.work,
                 "reservation": r.reservation, "miner": crate::palw_user_views_v1::palw_bond_key_text_v1(&r.miner),
                 "workConsumed": state.moe3_work_consumed(r.work),
+                "consumedExecSlot": state.moe3_consumed_slot(r.reservation).ok().flatten().map(|(owner, until)| json!({
+                    "reservation": r.reservation, "claim": owner, "liabilityUntilDaa": until.to_string()
+                })),
                 "coinbaseSompi": r.coinbase.to_string(), "purchaseSompi": r.purchase.to_string(),
                 "lpSompi": r.lp_cash.to_string(), "panelSompi": r.panel.to_string(),
                 "bftSompi": r.bft.to_string(), "bftAuthority": r.bft_authority,
+                "serviceDisposition": if r.bft == 0 { "noAllocation" } else if r.bft_paid { "paid" }
+                    else if state.last_point().is_some_and(|p| p.daa_score > r.deadline) { "closedHeldAtSource" }
+                    else { "heldAtSource" },
+                "bftHeldSompi": if r.bft_paid { "0".to_owned() } else { r.bft.to_string() },
                 "bftPaid": r.bft_paid, "deadlineDaa": r.deadline, "marketTerminal": r.market_terminal,
-                "unallocatedSompi": r.unallocated_cash.to_string(), "grossAtoms": r.gross_atoms.to_string(),
+                "unallocatedSompi": if burn.is_some() { "0".to_owned() } else { r.unallocated_cash.to_string() }, "grossAtoms": r.gross_atoms.to_string(),
                 "lpAtoms": r.lp_atoms.to_string(), "minerAtoms": r.miner_atoms.to_string(),
             })),
-        })),
+            }))
+        }
         PalwStatusViewV1::Bmr1Retirement(model) => {
             let retirement = state.bmr1_retirement(model);
             Some(json!({

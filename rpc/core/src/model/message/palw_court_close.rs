@@ -458,3 +458,106 @@ impl Deserializer for GetPalwModelPositionsResponse {
         Ok(Self { holder, positions, tip_daa, tip_hash })
     }
 }
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetMoe3PositionRequest {
+    pub parent: String,
+    pub model: String,
+    pub owner: String,
+    pub spender: String,
+    pub bond_txid: String,
+    pub bond_index: u32,
+}
+
+impl Serializer for GetMoe3PositionRequest {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        store!(u16, &1, writer)?;
+        store!(String, &self.parent, writer)?;
+        store!(String, &self.model, writer)?;
+        store!(String, &self.owner, writer)?;
+        store!(String, &self.spender, writer)?;
+        store!(String, &self.bond_txid, writer)?;
+        store!(u32, &self.bond_index, writer)?;
+        Ok(())
+    }
+}
+
+impl Deserializer for GetMoe3PositionRequest {
+    fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        if load!(u16, reader)? != 1 { return Err(std::io::ErrorKind::InvalidData.into()); }
+        Ok(Self {
+            parent: load!(String, reader)?,
+            model: load!(String, reader)?,
+            owner: load!(String, reader)?,
+            spender: load!(String, reader)?,
+            bond_txid: load!(String, reader)?,
+            bond_index: load!(u32, reader)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetMoe3PositionResponse {
+    pub parent: String,
+    pub root: String,
+    pub model: String,
+    pub quantity_profile: String,
+    pub decimals: u32,
+    pub balance_atoms: String,
+    pub allowance_atoms: String,
+    pub next_nonce: String,
+    pub inventory_atoms: String,
+    pub holder_atoms: String,
+    pub retired_atoms: String,
+    pub issued_atoms: String,
+    pub real_sompi: String,
+    pub virtual_sompi: String,
+    pub seed_floor_sompi: String,
+}
+
+impl Serializer for GetMoe3PositionResponse {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        store!(u16, &1, writer)?;
+        store!(String, &self.parent, writer)?;
+        store!(String, &self.root, writer)?;
+        store!(String, &self.model, writer)?;
+        store!(String, &self.quantity_profile, writer)?;
+        store!(u32, &self.decimals, writer)?;
+        store!(String, &self.balance_atoms, writer)?;
+        store!(String, &self.allowance_atoms, writer)?;
+        store!(String, &self.next_nonce, writer)?;
+        store!(String, &self.inventory_atoms, writer)?;
+        store!(String, &self.holder_atoms, writer)?;
+        store!(String, &self.retired_atoms, writer)?;
+        store!(String, &self.issued_atoms, writer)?;
+        store!(String, &self.real_sompi, writer)?;
+        store!(String, &self.virtual_sompi, writer)?;
+        store!(String, &self.seed_floor_sompi, writer)?;
+        Ok(())
+    }
+}
+
+impl Deserializer for GetMoe3PositionResponse {
+    fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        if load!(u16, reader)? != 1 { return Err(std::io::ErrorKind::InvalidData.into()); }
+        Ok(Self {
+            parent: load!(String, reader)?,
+            root: load!(String, reader)?,
+            model: load!(String, reader)?,
+            quantity_profile: load!(String, reader)?,
+            decimals: load!(u32, reader)?,
+            balance_atoms: load!(String, reader)?,
+            allowance_atoms: load!(String, reader)?,
+            next_nonce: load!(String, reader)?,
+            inventory_atoms: load!(String, reader)?,
+            holder_atoms: load!(String, reader)?,
+            retired_atoms: load!(String, reader)?,
+            issued_atoms: load!(String, reader)?,
+            real_sompi: load!(String, reader)?,
+            virtual_sompi: load!(String, reader)?,
+            seed_floor_sompi: load!(String, reader)?,
+        })
+    }
+}

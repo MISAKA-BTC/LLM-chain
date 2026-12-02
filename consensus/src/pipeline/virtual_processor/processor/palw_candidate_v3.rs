@@ -109,6 +109,8 @@ impl VirtualStateProcessor {
             kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("candidate funding locks", why)
         };
         ctx.palw_v2_payout_outputs = state.map(|s| self.palw_v2_payout_outputs(s)).transpose()?.unwrap_or_default();
+        ctx.moe3_market_burn = state.map(|s| s.moe3_due_market_burn(daa)).transpose().map_err(|why|
+            PalwLocalTransitionFaultV1::Resource(fault(why)))?.flatten();
         ctx.palw_v2_locked_bonds = state.map(|s| self.palw_v2_locked_bond_outpoints(s, daa)).transpose()?.unwrap_or_default();
         if state.is_some() {
             ctx.palw_v2_locked_bonds.extend(self.palw_v2_bonds_declared_in_mergeset(ctx));

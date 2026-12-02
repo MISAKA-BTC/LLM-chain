@@ -84,6 +84,7 @@ impl Router {
                 GetPalwFreePromptClaim,
                 GetPalwPendingChunkGroup,
                 GetPalwModelMarket,
+                GetMoe3Position,
                 GetPalwModelPositions,
                 GetPalwModelLine,
                 GetPalwModelVersion,

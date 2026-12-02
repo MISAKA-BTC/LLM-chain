@@ -16,19 +16,30 @@ class SelectedOrdersTests(unittest.TestCase):
         return selected_orders(rpc,'final','end',['buy','sell'],4)
 
     def test_registered_order_deltas_and_refusal(self):
-        before = dict(realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
+        before = dict(stateDaa=100, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
                       holders=20, minerPosition=5, retired=0, issued=1020)
-        buy = dict(side='buy', terms=dict(grossSompi=101, minAtoms='86'))
-        after = dict(before, realCash=1095, inventory=914, holders=106, minerPosition=91)
+        buy = dict(side='buy', deadline=101, maxWindowDaa=4000, terms=dict(grossSompi=101, minAtoms='86'))
+        after = dict(before, stateDaa=101, realCash=1095, inventory=914, holders=106, minerPosition=91)
         self.assertEqual(order_delta(before, after, buy),
                          dict(atoms='86', grossSompi=101, netSompi=95, burnSompi=5, creatorSompi=1))
-        sell = dict(side='sell', terms=dict(atoms='86', minNetSompi=90))
-        sold = dict(before, realCash=1001)
+        sell = dict(side='sell', deadline=101, maxWindowDaa=4000, terms=dict(atoms='86', minNetSompi=90))
+        sold = dict(before, stateDaa=101, realCash=1001)
         self.assertEqual(order_delta(after, sold, sell)['netSompi'], 90)
         for prior, following, order in [(before, before, buy), (after, after, sell),
-                                        (after, sold, dict(side='sell', terms=dict(atoms='86', minNetSompi=91)))]:
+                                        (after, sold, dict(side='sell', deadline=101, maxWindowDaa=4000, terms=dict(atoms='86', minNetSompi=91)))]:
             with self.assertRaises(ValueError):
                 order_delta(prior, following, order)
+
+    def test_signed_window_at_acceptance_including_both_boundaries(self):
+        before = dict(stateDaa=98, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
+                      holders=20, minerPosition=5, retired=0, issued=1020)
+        after = dict(before, stateDaa=100, realCash=1095, inventory=914, holders=106, minerPosition=91)
+        buy = dict(side='buy', maxWindowDaa=4000, terms=dict(grossSompi=101, minAtoms='86'))
+        for deadline in (100, 4100):
+            self.assertEqual(order_delta(before, after, dict(buy, deadline=deadline))['atoms'], '86')
+        for deadline in (99, 4101):
+            with self.assertRaisesRegex(ValueError, 'acceptance window'):
+                order_delta(before, after, dict(buy, deadline=deadline))
 
     def test_orders_are_bound_to_accepting_blocks_before_end(self):
         chain, events = self.check(['a','b','end','new'],[('a',['buy']),('b',['sell']),('new',['buy'])])

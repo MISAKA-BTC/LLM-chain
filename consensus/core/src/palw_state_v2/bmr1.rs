@@ -398,30 +398,30 @@ impl PalwChainStateV2 {
         RecoveryPlan::open(judgement, distribution, claim, model, defendant, purpose, ceiling, liabilities)
     }
 
-    /// Outstanding duty collateral and an active model retirement review keep
-    /// the original winner's material available to settle the obligation.
-    pub(super) fn claim_lot_pins_material(&self, claim: Hash64, now: u64) -> Result<bool, &'static str> {
+    /// A claim's evidence can still be used for recovery while a duty lot is
+    /// held or its inclusive liability horizon has not passed.
+    pub(super) fn claim_lot_pins_material(&self, claim: Hash64, now: u64) -> Result<bool, PalwStateV2Error> {
         let Some(route) = &self.kernel_route else { return Ok(false) };
         let model = self.claim(&claim).map(|record| record.class_id)
-            .or_else(|| self.moe3_award_receipt(claim).map(|receipt| receipt.model));
-        if model.is_some_and(|id| review_hold::scheduled_case(self, id).is_some()) {
-            return Ok(true);
-        }
+            .or_else(|| self.moe3_award_receipt(claim).map(|record| record.model));
+        if model.is_some_and(|id| review_hold::scheduled_case(self, id).is_some()) { return Ok(true); }
         for duty in [Duty::Executor, Duty::PanelSeat, Duty::GateCAttestor, Duty::Producer,
             Duty::ReceiptRights, Duty::Escrow, Duty::CommonService] {
-            let prefix = [b"K".as_slice(), &[duty.tag()], claim.as_byte_slice()].concat();
-            for ((_, key), raw) in route.aux.range((TABLE, prefix.clone())..)
-                .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&prefix)) {
-                if !crate::palw_bmr1::is_duty_pointer(TABLE, key) {
-                    return Err("invalid material retention duty key");
+            let mut prefix = vec![b'K', duty.tag()];
+            prefix.extend_from_slice(claim.as_byte_slice());
+            for ((_, k), bytes) in route.aux.range((TABLE, prefix.clone())..)
+                .take_while(|((table, k), _)| *table == TABLE && k.starts_with(&prefix)) {
+                if !crate::palw_bmr1::is_duty_pointer(TABLE, k) {
+                    return Err(PalwStateV2Error::DeltaMismatch("invalid material retention lot key"));
                 }
-                let ((bond, index), _) = crate::palw_bmr1::duty_pointer(key, raw)
-                    .map_err(|_| "invalid material retention duty pointer")?;
-                let lot = self.bmr1_lot(bond, index).ok_or("missing material retention lot")?;
+                let ((bond, index), _) = crate::palw_bmr1::duty_pointer(k, bytes)
+                    .map_err(|_| PalwStateV2Error::DeltaMismatch("corrupt material retention lot pointer"))?;
+                let lot = self.bmr1_lot(bond, index).ok_or(PalwStateV2Error::DeltaMismatch("missing material retention lot"))?;
                 if lot.funding != bond || lot.index != index || lot.purpose != duty.purpose() {
-                    return Err("material retention lot differs from its duty");
+                    return Err(PalwStateV2Error::DeltaMismatch("material retention lot differs from its duty"));
                 }
-                if lot.held || lot.liability_until.is_some_and(|until| now <= until) {
+                if lot.held || lot.liability_until.is_some_and(|until| now <= until)
+                    || review_hold::scheduled_case(self, lot.model).is_some() {
                     return Ok(true);
                 }
             }

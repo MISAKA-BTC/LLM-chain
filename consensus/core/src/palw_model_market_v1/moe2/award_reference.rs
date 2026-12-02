@@ -15,7 +15,7 @@ const TAG: &[u8; 8] = b"MOE2REF1";
 const CONTEXT_TAG: &[u8; 8] = b"MOE2REF2";
 pub(crate) const LENGTH: usize = 8 + 64 + 32 + 64 + 8 + 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct Moe2AwardReference {
     pub claim: Hash64,
     pub attempt: [u8; 32],
@@ -81,28 +81,34 @@ impl Moe2AwardReference {
         parent: &'s PalwChainStateV2,
         daa: u64,
     ) -> Result<&'s PalwBudgetClaimRowV1, &'static str> {
-        if parent.moe3_consumed_winner_permit(self.reservation)?.is_some() {
-            return Err("signed EXEC slot already consumed by a winner award");
+        self.reservation_status(parent, daa).map_err(|(_, reason)| reason)
+    }
+
+    pub(crate) fn reservation_status<'s>(
+        &self, parent: &'s PalwChainStateV2, daa: u64,
+    ) -> Result<&'s PalwBudgetClaimRowV1, (std::io::ErrorKind, &'static str)> {
+        use std::io::ErrorKind::*;
+        if parent.moe3_consumed_slot(self.reservation)
+            .map_err(|_| (InvalidData, "invalid MOE3 EXEC slot receipt"))?.is_some() {
+            return Err((AlreadyExists, "signed EXEC slot was consumed by a MOE3 award"));
         }
         let row = parent
             .bond_budget()
             .and_then(|budget| budget.claim_row(&self.reservation))
-            .ok_or("private MOE2 reservation is absent from the selected parent")?;
+            .ok_or((NotFound, "private MOE2 reservation is absent from the selected parent"))?;
         let PalwBudgetOriginV1::Moe2ExecBound { expires_at, close, slot } = row.origin else {
-            return Err("private MOE2 reservation has no bound EXEC close and slot");
+            return Err((InvalidInput, "private MOE2 reservation has no bound EXEC close and slot"));
         };
         if (close, slot) != (self.close, self.slot) {
-            return Err("private MOE2 reservation names a different EXEC close or slot");
+            return Err((InvalidInput, "private MOE2 reservation names a different EXEC close or slot"));
         }
-        if !(row.accepted_daa..expires_at).contains(&daa)
-            || !row.open
-            || !row.live
-            || row.reserved.claims != 1
-            || row.consumed != PalwBudgetVectorV1::ZERO
-        {
-            return Err("private MOE2 reservation is no longer available at this DAA");
+        if daa < row.accepted_daa { return Err((WouldBlock, "private MOE2 reservation has not opened")); }
+        if daa >= expires_at { return Err((TimedOut, "private MOE2 reservation expired")); }
+        if row.consumed != PalwBudgetVectorV1::ZERO { return Err((AlreadyExists, "private MOE2 reservation already consumed")); }
+        if !row.open || !row.live || row.reserved.claims != 1 {
+            return Err((InvalidInput, "private MOE2 reservation is no longer available at this DAA"));
         }
-        parent.check_winner_court_owner(expires_at - 1, self.reservation, self.claim)?;
+        parent.check_winner_court_owner(expires_at - 1, self.reservation, self.claim).map_err(|reason| (InvalidInput, reason))?;
         Ok(row)
     }
 

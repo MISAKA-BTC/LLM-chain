@@ -7,6 +7,11 @@ use kaspa_database::{
 
 use crate::model::{CirculatingSupply, CirculatingSupplyDiff};
 
+pub(super) fn apply_delta(current: u64, delta: CirculatingSupplyDiff) -> StoreResult<u64> {
+    i128::from(current).checked_add(delta).and_then(|next| u64::try_from(next).ok())
+        .ok_or_else(|| kaspa_database::prelude::StoreError::DataInconsistency("circulating supply outside u64".into()))
+}
+
 /// Reader API for `UtxoIndexTipsStore`.
 pub trait CirculatingSupplyStoreReader {
     fn get(&self) -> StoreResult<u64>;
@@ -26,6 +31,12 @@ pub struct DbCirculatingSupplyStore {
 }
 
 impl DbCirculatingSupplyStore {
+    pub(super) fn stage(&self, batch: &mut rocksdb::WriteBatch, value: &u64) -> StoreResult<()> {
+        self.access.stage_write(kaspa_database::prelude::BatchDbWriter::new(batch), value)
+    }
+
+    pub(super) fn published(&self) { self.access.invalidate_cache(); }
+
     pub fn new(db: Arc<DB>) -> Self {
         Self { db: Arc::clone(&db), access: CachedDbItem::new(db, DatabaseStorePrefixes::CirculatingSupply.into()) }
     }
@@ -43,8 +54,9 @@ impl CirculatingSupplyStore for DbCirculatingSupplyStore {
             return self.get();
         }
 
-        self.access
-            .update(DirectDbWriter::new(&self.db), move |circulating_supply| circulating_supply.saturating_add_signed(supply_delta))
+        let next = apply_delta(self.get()?, supply_delta)?;
+        self.insert(next)?;
+        Ok(next)
     }
 
     fn insert(&mut self, circulating_supply: CirculatingSupply) -> StoreResult<()> {

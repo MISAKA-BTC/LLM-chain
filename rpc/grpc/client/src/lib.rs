@@ -297,6 +297,7 @@ impl RpcApi for GrpcClient {
     route!(get_palw_free_prompt_claim_call, GetPalwFreePromptClaim);
     route!(get_palw_pending_chunk_group_call, GetPalwPendingChunkGroup);
     route!(get_palw_model_market_call, GetPalwModelMarket);
+    route!(get_moe3_position_call, GetMoe3Position);
     route!(get_palw_model_positions_call, GetPalwModelPositions);
     route!(get_palw_model_line_call, GetPalwModelLine);
     route!(get_palw_model_version_call, GetPalwModelVersion);

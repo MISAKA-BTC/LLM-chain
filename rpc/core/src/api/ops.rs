@@ -195,6 +195,7 @@ pub enum RpcApiOps {
     /// ADR-0087 Decision 8: a class's model market — reserve, units, price, sold, burned, paid,
     /// status — as the tip holds it.
     GetPalwModelMarket = 171,
+    GetMoe3Position = 229,
     /// ADR-0087 Decision 8: every position a holder id has, by line (the id is not a payout
     /// payload — see `GetPalwModelPositionsRequest::holder`).
     GetPalwModelPositions = 172,

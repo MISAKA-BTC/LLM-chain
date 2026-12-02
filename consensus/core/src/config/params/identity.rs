@@ -693,6 +693,9 @@ impl Params {
         if self.palw_ticket_qualified_panel_v1 == Some(ForkActivation::never()) {
             self.palw_ticket_qualified_panel_v1 = None;
         }
+        if self.palw_moe3_market_burn_v2 == Some(ForkActivation::never()) {
+            self.palw_moe3_market_burn_v2 = None;
+        }
         if self.palw_tir_bounded_door_v1 == Some(ForkActivation::never()) {
             self.palw_tir_bounded_door_v1 = None;
         }
@@ -1229,6 +1232,7 @@ impl Params {
             palw_full_protocol_v1,
             palw_current_protocol_v1,
             palw_ticket_qualified_panel_v1,
+            palw_moe3_market_burn_v2,
             palw_court_clock_v2,
             palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1,
@@ -1722,6 +1726,7 @@ impl Params {
             ("palw_full_protocol_v1", palw_full_protocol_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_current_protocol_v1", palw_current_protocol_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_ticket_qualified_panel_v1", palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never())),
+            ("palw_moe3_market_burn_v2", palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())),
             ("palw_court_clock_v2", *palw_court_clock_v2),
             ("palw_panel_da_disclosure_v1", *palw_panel_da_disclosure_v1),
             ("palw_fp_prefix_inherit", *palw_fp_prefix_inherit),
@@ -2230,6 +2235,10 @@ impl Params {
         }
         if let Some(at) = self.palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_ticket_qualified_panel_v1");
+            h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(at) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {
+            h.write(b"palw_moe3_market_burn_v2");
             h.write(at.daa_score().to_le_bytes());
         }
         if let Some(at) = self.palw_court_clock_v2.filter(|f| *f != ForkActivation::never()) {
@@ -3166,6 +3175,7 @@ impl Params {
             palw_full_protocol_v1,
             palw_current_protocol_v1,
             palw_ticket_qualified_panel_v1,
+            palw_moe3_market_burn_v2,
             palw_court_clock_v2,
             palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1,
@@ -4247,6 +4257,11 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(at) = palw_moe3_market_burn_v2.as_mut()
+            && *at != ForkActivation::never()
+        {
+            fork(at, visit);
+        }
         if let Some(at) = palw_tir_bounded_door_v1.as_mut() {
             fork(at, visit);
         }
@@ -4846,6 +4861,7 @@ impl Params {
             palw_full_protocol_v1,
             palw_current_protocol_v1,
             palw_ticket_qualified_panel_v1,
+            palw_moe3_market_burn_v2,
             palw_court_clock_v2,
             palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1,
@@ -5642,6 +5658,10 @@ impl Params {
         }
         if let Some(at) = palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_ticket_qualified_panel_v1");
+            h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(at) = palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {
+            h.write(b"palw_moe3_market_burn_v2");
             h.write(at.daa_score().to_le_bytes());
         }
         if let Some(at) = palw_court_clock_v2.filter(|f| *f != ForkActivation::never()) {

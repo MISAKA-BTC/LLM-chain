@@ -675,6 +675,7 @@ impl RpcApi for KaspaRpcClient {
             GetPalwFreePromptClaim,
             GetPalwPendingChunkGroup,
             GetPalwModelMarket,
+            GetMoe3Position,
             GetPalwModelPositions,
             GetPalwModelLine,
             GetPalwModelVersion,

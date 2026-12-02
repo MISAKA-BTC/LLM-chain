@@ -4,7 +4,7 @@ use kaspa_consensus_core::tx::{
     ScriptPublicKey, ScriptPublicKeyVersion, ScriptPublicKeys, ScriptVec, TransactionIndexType, TransactionOutpoint,
 };
 use kaspa_core::debug;
-use kaspa_database::prelude::{CachePolicy, CachedDbAccess, DB, DirectDbWriter, StoreError, StoreResult};
+use kaspa_database::prelude::{CachePolicy, CachedDbAccess, DB, DbWriter, DirectDbWriter, StoreError, StoreResult};
 use kaspa_database::registry::DatabaseStorePrefixes;
 use kaspa_index_core::indexed_utxos::BalanceByScriptPublicKey;
 use serde::{Deserialize, Serialize};
@@ -337,13 +337,11 @@ impl UtxoSetByScriptPublicKeyStoreReader for DbUtxoSetByScriptPublicKeyStore {
     }
 }
 
-impl UtxoSetByScriptPublicKeyStore for DbUtxoSetByScriptPublicKeyStore {
-    fn remove_utxo_entries(&mut self, utxo_entries: &UtxoSetByScriptPublicKey) -> StoreResult<()> {
+impl DbUtxoSetByScriptPublicKeyStore {
+    pub(super) fn remove_with(&self, writer: impl DbWriter, utxo_entries: &UtxoSetByScriptPublicKey) -> StoreResult<()> {
         if utxo_entries.is_empty() {
             return Ok(());
         }
-
-        let mut writer = DirectDbWriter::new(&self.db);
 
         let mut to_remove = utxo_entries.iter().flat_map(move |(script_public_key, compact_utxo_collection)| {
             compact_utxo_collection.keys().map(move |transaction_outpoint| {
@@ -354,17 +352,15 @@ impl UtxoSetByScriptPublicKeyStore for DbUtxoSetByScriptPublicKeyStore {
             })
         });
 
-        self.access.delete_many(&mut writer, &mut to_remove)?;
+        self.access.delete_many(writer, &mut to_remove)?;
 
         Ok(())
     }
 
-    fn add_utxo_entries(&mut self, utxo_entries: &UtxoSetByScriptPublicKey) -> StoreResult<()> {
+    pub(super) fn add_with(&self, writer: impl DbWriter, utxo_entries: &UtxoSetByScriptPublicKey) -> StoreResult<()> {
         if utxo_entries.is_empty() {
             return Ok(());
         }
-
-        let mut writer = DirectDbWriter::new(&self.db);
 
         let mut to_add = utxo_entries.iter().flat_map(move |(script_public_key, compact_utxo_collection)| {
             compact_utxo_collection.iter().map(move |(transaction_outpoint, compact_utxo)| {
@@ -378,9 +374,20 @@ impl UtxoSetByScriptPublicKeyStore for DbUtxoSetByScriptPublicKeyStore {
             })
         });
 
-        self.access.write_many(&mut writer, &mut to_add)?;
+        self.access.write_many(writer, &mut to_add)?;
 
         Ok(())
+    }
+
+}
+
+impl UtxoSetByScriptPublicKeyStore for DbUtxoSetByScriptPublicKeyStore {
+    fn remove_utxo_entries(&mut self, entries: &UtxoSetByScriptPublicKey) -> StoreResult<()> {
+        self.remove_with(DirectDbWriter::new(&self.db), entries)
+    }
+
+    fn add_utxo_entries(&mut self, entries: &UtxoSetByScriptPublicKey) -> StoreResult<()> {
+        self.add_with(DirectDbWriter::new(&self.db), entries)
     }
 
     /// Removes all entries in the cache and db, besides prefixes themselves.

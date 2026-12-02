@@ -369,14 +369,13 @@ impl PalwChainStateV2 {
     }
 
 
-    fn elapsed_winner_material_retained(&self, reservation: Hash64, owner: Option<Hash64>, now: u64) -> Result<bool, &'static str> {
-        if let Some((claim, until)) = self.moe3_consumed_winner_permit(reservation)? {
-            if owner != Some(claim) { return Err("winner permit and capacity owners differ"); }
+    fn elapsed_winner_material_retained(&self, reservation: Hash64, owner: Option<Hash64>, now: u64) -> Result<bool, PalwStateV2Error> {
+        if let Some((claim, until)) = self.moe3_consumed_slot(reservation)? {
+            if owner != Some(claim) { return Err(PalwStateV2Error::DeltaMismatch("winner permit and capacity owners differ")); }
             if now <= until { return Ok(true); }
         }
         let Some(claim) = owner else { return Ok(false) };
-        if self.qf1_material_obligation_open(claim) { return Ok(true); }
-        self.claim_lot_pins_material(claim, now)
+        self.winner_material_retained(claim, now)
     }
 
     /// Canonical work material on the selected state, split by whether the
@@ -394,7 +393,8 @@ impl PalwChainStateV2 {
             let owner = borsh::from_slice::<Option<Hash64>>(owner_bytes).map_err(|_| "invalid winner slot owner")?;
             let id = key.get(16..).and_then(|bytes| bytes.try_into().ok()).ok_or("invalid winner slot key")?;
             let reservation = Hash64::from_bytes(id);
-            if deadline < now && !self.elapsed_winner_material_retained(reservation, owner, now)? {
+            if deadline < now && !self.elapsed_winner_material_retained(reservation, owner, now)
+                .map_err(|_| "invalid winner material retention state")? {
                 continue;
             }
             let size = self.winner_work_material_bytes(reservation).ok_or("missing winner material quantity")?;
@@ -464,8 +464,11 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
         start = Excluded((table, key.clone()));
         let key: [u8; 80] = key.as_slice().try_into().map_err(|_| refused("invalid winner Court reservation key"))?;
         let reservation = Hash64::from_bytes(key[16..].try_into().expect("fixed winner slot key"));
-        if builder.state.elapsed_winner_material_retained(reservation, owner, now).map_err(refused)? {
+        if builder.state.elapsed_winner_material_retained(reservation, owner, now)? {
             continue;
+        }
+        if let Some(claim) = owner {
+            super::qf1_terminal_court::compact_closed_material(builder, claim, now)?;
         }
         if builder.state.winner_work_material_bytes(reservation).is_some() {
             builder.write_kernel_row_encoded_v1::<u64>(table, &public_material_key(reservation), None)?;

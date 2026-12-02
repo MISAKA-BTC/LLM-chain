@@ -25,6 +25,12 @@ pub struct DbUtxoIndexTipsStore {
 }
 
 impl DbUtxoIndexTipsStore {
+    pub(super) fn stage(&self, batch: &mut rocksdb::WriteBatch, value: &Arc<BlockHashSet>) -> StoreResult<()> {
+        self.access.stage_write(kaspa_database::prelude::BatchDbWriter::new(batch), value)
+    }
+
+    pub(super) fn published(&self) { self.access.invalidate_cache(); }
+
     pub fn new(db: Arc<DB>) -> Self {
         Self { db: Arc::clone(&db), access: CachedDbItem::new(db.clone(), DatabaseStorePrefixes::UtxoIndexTips.into()) }
     }

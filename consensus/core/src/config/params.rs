@@ -2489,6 +2489,8 @@ pub struct Params {
     pub palw_current_protocol_v1: Option<ForkActivation>,
     /// RFC-0004 winner-only intake, fixed at funded registration. Dormant on shipped networks.
     pub palw_ticket_qualified_panel_v1: Option<ForkActivation>,
+    /// Source-block DAA for new expiry-burn market funding contracts.
+    pub palw_moe3_market_burn_v2: Option<ForkActivation>,
     /// **G14 U06/U07 court clock v2 (DORMANT, lane g14p/court-clock; RFC-0026 §2-3, RFC-0014 2026-10-19 §B/§D, ADR-0198 A).** A claim
     /// whose ORIGINAL acceptance is at/after this height has every court clock derived from that acceptance (`a + 3,120` normal,
     /// `a + 10,000` once disputed — one rooted extension); older claims keep the old clock (T15). `None` on every shipped preset;
@@ -5254,7 +5256,15 @@ impl Params {
         self.palw_current_protocol_cut().is_some_and(|cut| daa_score >= cut)
     }
 
+    pub fn moe3_market_burn_active(&self, source_daa: u64) -> bool {
+        self.palw_moe3_market_burn_v2.is_some_and(|f| f != ForkActivation::never() && f.is_active(source_daa))
+    }
+
     fn validate_palw_current_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if let Some(start) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())
+            && self.palw_current_protocol_cut().is_none_or(|cut| start.daa_score() <= cut) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("MOE3 market burn must follow the current protocol cut"));
+        }
         if let Some(cut) = self.palw_current_protocol_v1.filter(|f| *f != ForkActivation::never())
             && self.palw_full_protocol_v1_fence().is_none_or(|full| full.daa_score() >= cut.daa_score())
         {
@@ -6553,6 +6563,7 @@ impl Params {
             palw_full_protocol_v1: self.palw_full_protocol_v1,
             palw_current_protocol_v1: self.palw_current_protocol_v1,
             palw_ticket_qualified_panel_v1: self.palw_ticket_qualified_panel_v1,
+            palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
             palw_court_clock_v2: self.palw_court_clock_v2,
             palw_panel_da_disclosure_v1: self.palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1: self.palw_staged_float_constraint_v1,
@@ -7752,6 +7763,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_moe3_market_burn_v2: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -8143,6 +8155,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_moe3_market_burn_v2: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -8516,6 +8529,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_moe3_market_burn_v2: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -11477,6 +11491,7 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_full_protocol_v1 = None;
     params.palw_current_protocol_v1 = None;
     params.palw_ticket_qualified_panel_v1 = None;
+    params.palw_moe3_market_burn_v2 = None;
     params.sync_palw_g14_gates_v1();
     params
 }
@@ -14244,6 +14259,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_moe3_market_burn_v2: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,

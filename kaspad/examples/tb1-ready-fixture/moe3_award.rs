@@ -113,7 +113,8 @@ pub(super) fn public_position(
                 ("sell", Side::Sell { atoms, min_net }) => json!({"atoms":atoms.to_string(), "minNetSompi":min_net}),
                 _ => return Err("wrong POSITION order side".into()),
             };
-            Some(json!({"txid":id,"sourceBlock":block.hash(),"side":side,"terms":legs,"deadline":order.deadline}))
+            Some(json!({"txid":id,"sourceBlock":block.hash(),"side":side,"terms":legs,"deadline":order.deadline,
+                "maxWindowDaa":kaspa_consensus_core::palw_model_market_v1::PALW_MODEL_SELL_MAX_WINDOW_DAA_V1}))
         }
         _ => return Err("order evidence requires block, transaction ID and side".into()),
     };
@@ -150,15 +151,19 @@ fn network_args(args: &[String]) -> Result<(Params, &[String]), Box<dyn std::err
 pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-        palw_state_v2::moe3_award::{funding_script, source_template_request},
+        palw_state_v2::moe3_award::{source_script, source_template_request_at},
     };
     let (params, fields) = network_args(args)?;
     let (fields, parent) = match fields {
         [args @ .., flag, parent] if flag == "--parent" => (args, Some(parent.parse::<Hash64>()?)),
         _ => (fields, None),
     };
+    let (fields, expiry_burn) = match fields {
+        [rest @ .., flag, source_daa] if flag == "--source-daa" => (rest, params.moe3_market_burn_active(source_daa.parse()?)),
+        _ => (fields, false),
+    };
     let [claim, attempt, close, slot, reservation] = fields else {
-        return Err("expected CONFIG [--profile PROFILE] CLAIM ATTEMPT CLOSE SLOT RESERVATION [--parent HASH]".into());
+        return Err("expected CONFIG [--profile PROFILE] CLAIM ATTEMPT CLOSE SLOT RESERVATION [--source-daa DAA] [--parent HASH]".into());
     };
     let mut attempt_id = [0; 32];
     if attempt.len() != 64 {
@@ -173,12 +178,12 @@ pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::
         reservation: reservation.parse()?,
     };
     let genesis = params.genesis.hash;
-    let extra = String::from_utf8(source_template_request(genesis, reference))?;
+    let extra = String::from_utf8(source_template_request_at(genesis, reference, expiry_burn))?;
     if let Some(parent) = parent {
         println!("{}", json!({"parent":parent,"extraData":extra}));
     } else {
         println!("{}", json!({"genesis":genesis,"extraData":extra,
-            "expectedMinerScript":faster_hex::hex_string(funding_script(genesis, reference).script())}));
+            "expectedMinerScript":faster_hex::hex_string(source_script(genesis, reference, expiry_burn).script())}));
     }
     Ok(())
 }
@@ -191,7 +196,7 @@ pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         header::Header,
         merkle::calc_hash_merkle_root,
         palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-        palw_state_v2::moe3_award::{TAG, funding_script},
+        palw_state_v2::moe3_award::{TAG, source_script},
         subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         tx::Transaction,
     };
@@ -209,6 +214,7 @@ pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         return Err("award body capture exceeds size bound".into());
     }
     let blocks: [(RpcHeader, Vec<RpcTransaction>); 2] = serde_json::from_slice(&bytes)?;
+    let source_daa = blocks[0].0.daa_score;
     let mut bodies = Vec::new();
     for ((header, transactions), expected) in blocks.into_iter().zip([source, award]) {
         let header: Header = header.try_into()?;
@@ -229,7 +235,7 @@ pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
     {
         return Err("candidate funding reference differs from the award".into());
     }
-    let script = funding_script(params.genesis.hash, reference);
+    let script = source_script(params.genesis.hash, reference, params.moe3_market_burn_active(source_daa));
     let worker = CoinbaseManager::new(
         params.coinbase_payload_script_public_key_max_len,
         params.max_coinbase_payload_len,

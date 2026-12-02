@@ -1,0 +1,73 @@
+//! Signed transaction payload preparation for the native eight-decimal POSITION ledger.
+use kaspa_consensus_core::{Hash64, palw_state_v2::{PalwBondKeyV2, moe3_order::{Order, Side}}};
+use serde::Deserialize;
+
+pub fn atoms(value: &str) -> Result<u128, &'static str> {
+    if value.is_empty() || value.len() > 39 || (value.len() > 1 && value.starts_with('0'))
+        || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("expected canonical unsigned decimal atoms");
+    }
+    value.parse().map_err(|_| "POSITION atoms exceed u128")
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
+pub enum PositionAction {
+    Transfer { recipient: Hash64, atoms: String },
+    Approve { spender: Hash64, atoms: String },
+    TransferFrom { owner: Hash64, recipient: Hash64, atoms: String },
+}
+
+pub fn position_order(
+    genesis: Hash64, model: Hash64, bond: Option<PalwBondKeyV2>, deadline: u64, nonce: u64, action: PositionAction,
+) -> Result<Order, &'static str> {
+    let side = match action {
+        PositionAction::Transfer { recipient, atoms: value } => Side::Transfer { recipient, atoms: atoms(&value)?, nonce },
+        PositionAction::Approve { spender, atoms: value } => Side::Approve { spender, atoms: atoms(&value)?, nonce },
+        PositionAction::TransferFrom { owner, recipient, atoms: value } =>
+            Side::TransferFrom { owner, recipient, atoms: atoms(&value)?, nonce },
+    };
+    Ok(Order { genesis, model, bond, deadline, side })
+}
+
+/// Read one selected parent across any RpcApi transport. Keep the node's typed
+/// refusal intact, and reject malformed units before passing a quote to a wallet.
+#[cfg(feature = "native-rpc")]
+pub async fn read_position(
+    client: &impl kaspa_rpc_core::api::rpc::RpcApi,
+    request: kaspa_rpc_core::GetMoe3PositionRequest,
+) -> Result<kaspa_rpc_core::GetMoe3PositionResponse, kaspa_rpc_core::error::RpcError> {
+    use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+    let parent = request.parent.parse::<Hash64>().ok();
+    let model = request.model.parse::<Hash64>().ok();
+    let response = client.get_moe3_position_call(None, request).await?;
+    let root = response.root.parse::<Hash64>().ok();
+    let invalid = |reason: &str| {
+        let mut diagnostic = RpcDiagnostic::new(DiagnosticCode::Corrupt, RetryClass::AfterRecovery, reason.into());
+        diagnostic.parent = parent;
+        diagnostic.root = root;
+        RpcError::Diagnostic(Box::new(diagnostic))
+    };
+    if parent.is_none() || response.parent.parse::<Hash64>().ok() != parent
+        || model.is_none() || response.model.parse::<Hash64>().ok() != model
+        || root.is_none() || response.quantity_profile != "MOE3" || response.decimals != 8 {
+        return Err(invalid("MOE3 response differs from requested parent, model or quantity profile"));
+    }
+    let quantity = |field: &str| atoms(field).map_err(invalid);
+    let balance = quantity(&response.balance_atoms)?;
+    quantity(&response.allowance_atoms)?;
+    let inventory = quantity(&response.inventory_atoms)?;
+    let holders = quantity(&response.holder_atoms)?;
+    let retired = quantity(&response.retired_atoms)?;
+    let issued = quantity(&response.issued_atoms)?;
+    let real = quantity(&response.real_sompi)?;
+    let virtual_cash = quantity(&response.virtual_sompi)?;
+    let seed_floor = quantity(&response.seed_floor_sompi)?;
+    if balance > holders || inventory.checked_add(holders).and_then(|n| n.checked_add(retired)) != Some(issued)
+        || real.checked_add(virtual_cash).is_none() || seed_floor > real {
+        return Err(invalid("inconsistent MOE3 POSITION supply or market reserve"));
+    }
+    u64::try_from(atoms(&response.next_nonce).map_err(invalid)?)
+        .map_err(|_| invalid("MOE3 signer nonce exceeds u64"))?;
+    Ok(response)
+}

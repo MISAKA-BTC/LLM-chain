@@ -182,6 +182,20 @@ C=0は市場・配布・receiptのno-opであり、元の仕事条件は免除�
 
 dust、quote逸脱、slippage又は資源不足は元の有限期限内だけ保留・再評価し、未成功終端で未使用市場原資を元契約どおり精算する。既に成立した検証/BFT役務のMISAKA権利は独立に保持する。無期限pending、期限reset、LP省略、直接MISAKA fallback、追加mint、無断poolingを認めない。dustはMiner不正の証拠ではない。
 
+### 9.1 新規発行原資の期限後消却（2026-12-03 採択）
+
+適用境界はネットワーク定義に固定する `palw_moe3_market_burn_v2` の原資ブロック DAA とする。公開網の開始高は別途決定する。境界より前の原資には発行時の契約を適用し、元 outpoint、発行額、未配分額、未決役務、成立済みの受取権を保持する。処分権限を特定できない旧残額は拘束を維持する。
+
+境界以降の原資は `MOE3SRC2` で要求する。原資ブロックの worker 支払先は v2 の識別子、genesis、claim、attempt、署名済み EXEC close・slot・reservation から導出する。award はこの支払先と当該 job の coinbase 出力を照合する。元 slot が署名した model、quote anchor、価格・数量制限、開始 DAA と終了 DAA、および原資時点で認証済みの役務 plan を維持する。市場へ支出できる上限は同一原資の B+A。成立済みの Miner の POSITION、Panel・Validator 等の役務報酬、未決役務の予約、同じ出力に含まれる取引手数料は消却対象から除外する。
+
+初回の購入・LP が全体成立しなかった原資は claim 単位で保持する。各 selected block で、前回の cursor に続く claim を順に最大一件再評価する。初回を含め一つの原資を同じ DAA で二度価格付けしない。評価回数の上限は署名済み開始 DAA から元期限までの整数 DAA の個数とする。元期限は inclusive とし、期限後の購入を禁止する。期限超過分は期限 DAA、同値なら claim ID の昇順に毎ブロック一件を必ず処理する。同時満期で順番を待つ原資は支出不能のまま保持する。
+
+期限後処理は親状態の未使用市場 leg、発行時の outpoint・出力額、v2 支払スクリプト、一回消費索引を照合し、発行済み出力を UTXO 集合と multiset から除く。残額が正なら同じスクリプト・coinbase 属性・元 DAA で一つの残余出力を置く。残余 outpoint は元 outpoint と claim からドメイン分離して導出する。入力額と残余出力額の差だけを実消却額として、元 claim の終端 receipt と累積消却額へ記帳する。未発行取消の計数は別に保つ。支払済みまたは消却済みの市場 leg は再実行できない。reorg は UTXO 差分と native journal の両方を元に戻す。
+
+役務 plan は当該原資に適用できる期間開始前の認証済み plan に限る。plan が欠けていた既発行原資は元期限経過後も元の受取権・責任とともに拘束額を保持する。市場消却の残余出力がこの額を引き継ぐ場合、受賞 receipt は元 outpoint を、消却 receipt は残余 outpoint を指す。後日の plan で受取先を変更する権限は生じない。
+
+供給索引は選択中の UTXO 差分、供給額、virtual tips を一つの書き込みで更新する。`getCoinSupply` の循環供給量は既存の対象出力規則に従った現在額であり、消却や reorg によって減少する。claim 別の消却額と累積市場消却額を同じ選択状態で照会できる。
+
 ## 10. 会計と移行の検証
 
 同じsourceの一回分割、model按分、dust、価格変化、容量上限、購入とLPの原子性、既成立役務支払い、retirement、undo/redoを検証する。旧claim・旧数量単位・旧署名を新規仕様で再解釈しない。新規のmarket・ledger・移行schemaは明示したactivationを必要とする。

@@ -33,9 +33,7 @@ const RESYNC_CHUNK_SIZE: usize = 2048; // Increased from 1k (used in go-kaspad),
 pub struct UtxoIndex {
     consensus_manager: Arc<ConsensusManager>,
     store: Store,
-    /// A runtime value holding a monotonic supply value. Used to prevent supply fluctuations due
-    /// to the single round gap between fee deduction and its payment to miners
-    monotonic_circulating_supply: CirculatingSupply,
+
 }
 
 impl UtxoIndex {
@@ -62,7 +60,7 @@ impl UtxoIndex {
         bootstrap_session: Option<&dyn ConsensusApi>,
     ) -> UtxoIndexResult<Arc<RwLock<Self>>> {
         let mut utxoindex =
-            Self { consensus_manager: consensus_manager.clone(), store: Store::new(db), monotonic_circulating_supply: 0 };
+            Self { consensus_manager: consensus_manager.clone(), store: Store::new(db) };
         let synced = match bootstrap_session {
             Some(session) => utxoindex.is_synced_with_session(session)?,
             None => utxoindex.is_synced()?,
@@ -73,7 +71,7 @@ impl UtxoIndex {
                 None => utxoindex.resync()?,
             }
         } else {
-            utxoindex.monotonic_circulating_supply = utxoindex.store.get_circulating_supply()?;
+            utxoindex.store.get_circulating_supply()?;
         }
         let utxoindex = Arc::new(RwLock::new(utxoindex));
         consensus_manager.register_consensus_reset_handler(Arc::new(UtxoIndexConsensusResetHandler::new(Arc::downgrade(&utxoindex))));
@@ -122,7 +120,8 @@ impl UtxoIndex {
             let next_outpoint_from = Some(virtual_utxo_batch.last().expect("expected a last outpoint").0);
             utxoindex_changes.add_utxos_from_vector(virtual_utxo_batch);
 
-            circulating_supply += utxoindex_changes.supply_change as CirculatingSupply;
+            circulating_supply = u64::try_from(i128::from(circulating_supply) + utxoindex_changes.supply_change)
+                .map_err(|_| StoreError::DataInconsistency("UTXO resync supply outside u64".into()))?;
 
             self.store.update_utxo_state(&utxoindex_changes.utxo_changes.added, &utxoindex_changes.utxo_changes.removed, true)?;
 
@@ -139,7 +138,6 @@ impl UtxoIndex {
 
         trace!("[{0}] committing circulating supply {1} from consensus db", IDENT, circulating_supply);
         self.store.insert_circulating_supply(circulating_supply, true)?;
-        self.monotonic_circulating_supply = circulating_supply;
 
         trace!("[{0}] committing consensus tips {consensus_tips:?} from consensus db", IDENT);
         self.store.set_tips(consensus_tips, true)?;
@@ -153,7 +151,7 @@ impl UtxoIndexApi for UtxoIndex {
     fn get_circulating_supply(&self) -> StoreResult<u64> {
         trace!("[{0}] retrieving circulating supply", IDENT);
 
-        Ok(self.monotonic_circulating_supply)
+        self.store.get_circulating_supply()
     }
 
     /// Retrieve utxos by script public keys from the utxoindex db.
@@ -217,22 +215,18 @@ impl UtxoIndexApi for UtxoIndex {
 
         // Initiate update container
         let mut utxoindex_changes = UtxoIndexChanges::new();
-        utxoindex_changes.update_utxo_diff(utxo_diff.unwrap_or_clone());
-        utxoindex_changes.set_tips(tips.unwrap_or_clone().to_vec());
-
-        // Commit changed utxo state to db
-        self.store.update_utxo_state(&utxoindex_changes.utxo_changes.added, &utxoindex_changes.utxo_changes.removed, false)?;
-
-        // Update the stored circulating supply with the accumulated delta of the changes
-        let updated_circulating_supply = self.store.update_circulating_supply(utxoindex_changes.supply_change, false)?;
-
-        // Update the monotonic runtime value
-        if updated_circulating_supply > self.monotonic_circulating_supply {
-            self.monotonic_circulating_supply = updated_circulating_supply;
+        utxoindex_changes.set_tips(tips.unwrap_or_clone());
+        if *self.store.get_tips()? == utxoindex_changes.tips {
+            return Ok(utxoindex_changes.utxo_changes);
         }
+        utxoindex_changes.update_utxo_diff(utxo_diff.unwrap_or_clone());
 
-        // Commit new consensus virtual tips.
-        self.store.set_tips(utxoindex_changes.tips, false)?; //we expect new tips with every virtual!
+        self.store.commit_virtual_diff(
+            &utxoindex_changes.utxo_changes.added,
+            &utxoindex_changes.utxo_changes.removed,
+            utxoindex_changes.supply_change,
+            utxoindex_changes.tips,
+        )?;
 
         // Return the resulting changes in utxoindex.
         Ok(utxoindex_changes.utxo_changes)
