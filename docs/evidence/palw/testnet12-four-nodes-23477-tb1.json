@@ -157,5 +157,23 @@
         "version": 1
       }
     }
-  ]
+  ],
+  "fullCarriageReview": {
+    "observedAt": "2026-12-02T16:38:24.024595+00:00",
+    "peers": [
+      "cc05bb38-123b-48fa-aa53-9465deb635f5",
+      "a7b39096-23f5-461b-b808-2499b56ae436",
+      "c7dd6ae8-0971-47f6-985d-98654fb5fbec",
+      "304458af-afa2-4d11-ae7f-6c5525ab3d81"
+    ],
+    "parent": "9c1bccfb54256ffbc4706a1c74d6edd39c052ac709e714b360643d5252970f1ec09997c28bdb15bf99e07320228e8cd0f5d2c47832e267673d6ace279036c0d3",
+    "root": "a21d48830e20aae7be96484d598185f44396d72e542e0248cd3e0dca1156b1c01c5cd2b9f17e458215d6bff3afb80b3a78b9195fd52bf5d912c342c06df9424b",
+    "bytes": 1710071,
+    "sha256": "b4e5cb2bb315257ab88b428c80f41af35ea88e6e3e9c8928c25018281eb5e1b0",
+    "table212BorshKeyOccurrences": {
+      "mad2-authority": 0,
+      "TB1/testnet12/initial-recovery/v1": 0,
+      "TB1/testnet12/common-recovery/v2": 0
+    }
+  }
 }
