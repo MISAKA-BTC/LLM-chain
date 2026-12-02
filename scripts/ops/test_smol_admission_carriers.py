@@ -1,9 +1,12 @@
+import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from smol_admission_carriers import ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, check_binding, check_coin_maturity, check_migration, authorized_value, payment, spendable
+from smol_admission_carriers import ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_coin_maturity, check_migration, authorized_value, payment, spendable
 from smol_fee_budget import reserve
 
 
@@ -34,6 +37,35 @@ class FundingTests(unittest.TestCase):
             tx['outputs'][0]['scriptPublicKey'] = '0000'
             with self.assertRaisesRegex(ValueError,'approved registrant'):
                 payment(tx)
+
+    def test_binding_preflight_pins_manifest_before_native_review(self):
+        source, amount = next(iter(ROOTS.items()))
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / 'original.json'
+            manifest.write_bytes(b'original committee')
+            args = SimpleNamespace(fee_outpoint=source, parent='parent', header='header', state_root='root',
+                                   carriage='carriage', config='config', builder=Path('builder'), manifest=manifest)
+            review = dict(selectedParent='parent', daa=20, migrationActivationDaa=12, authorityEnrolled=False,
+                          genesisMarkets=[dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None)],
+                          coinbaseSpendMaturityDaa=10, bindingReview=dict(inventory=INVENTORY,
+                          container=None, activeRegistrant=dict(outpoint=REGISTRANT_BOND, address=ADDRESS)))
+            review['bindingReview']['class'] = CLASS
+            def native(command):
+                frozen = Path(command[-2])
+                self.assertNotEqual(frozen, manifest)
+                self.assertEqual(frozen.read_bytes(), b'original committee')
+                return json.dumps(review)
+            entry = dict(amount=amount, scriptPublicKey=SCRIPT, blockDaaScore=10, isCoinbase=True)
+            with (patch('smol_admission_carriers.MANIFEST', hashlib.sha256(manifest.read_bytes()).hexdigest()),
+                  patch('smol_admission_carriers.snapshot') as snapshot,
+                  patch('smol_admission_carriers.spendable', return_value={source:entry}),
+                  patch('smol_admission_carriers.subprocess.check_output', side_effect=native) as builder):
+                self.assertEqual(binding_preflight(args, Mock())['feeOutpoint'], source)
+                self.assertEqual(snapshot.call_count, 2)
+                manifest.write_bytes(b'other committee')
+                with self.assertRaisesRegex(ValueError, 'unexpected approved file'):
+                    binding_preflight(args, Mock())
+                self.assertEqual(builder.call_count, 1)
 
     def test_binding_acceptance_controls_each_admission_spend(self):
         row = {'class':CLASS, 'inventory':INVENTORY, 'container':None}

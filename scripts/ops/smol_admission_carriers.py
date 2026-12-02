@@ -158,6 +158,38 @@ def check_coin_maturity(entry, daa, maturity):
         require(daa - accepted >= maturity, 'authorized coinbase is not mature at the selected parent')
 
 
+def native_context(args):
+    return [str(args.config), 'testnet-12', str(args.carriage), args.parent, args.state_root, args.header]
+
+
+def review_admission(args, manifest, stage):
+    command = [str(args.builder.resolve()), '--t12-review-mad2-enrollment', *native_context(args), str(manifest), CLASS]
+    review = json.loads(subprocess.check_output(command))
+    check_migration(review, args.parent, stage)
+    check_binding(review, stage)
+    return review
+
+
+def binding_preflight(args, rpc):
+    """Review the first approved coin and the original committee before signing a binding."""
+    source = args.fee_outpoint
+    require(source in ROOTS, 'binding requires an approved registrant coin')
+    txid, index = source.split(':')
+    snapshot(rpc, args.parent, args.header)
+    with TemporaryDirectory() as temp:
+        manifest = Path(temp) / 'manifest.json'
+        freeze_file(args.manifest, MANIFEST, manifest)
+        review = review_admission(args, manifest, 'binding')
+    fees = [dict(point=dict(transactionId=txid, index=int(index)))]
+    entry = spendable(rpc, fees).get(source)
+    require(entry is not None and entry['scriptPublicKey'] == SCRIPT and entry['amount'] == ROOTS[source],
+            'binding funding differs from approved registrant coin')
+    check_coin_maturity(entry, review['daa'], review['coinbaseSpendMaturityDaa'])
+    snapshot(rpc, args.parent, args.header)
+    return dict(selectedParent=args.parent, registrantBond=REGISTRANT_BOND, feeOutpoint=source,
+                containerCandidate=CONTAINER, feeCapSompi=LIMITS['binding'])
+
+
 def prepare(args, rpc):
     request = json.loads(args.request.read_text())
     history = json.loads(args.history.read_text()) if args.history else {}
@@ -192,14 +224,10 @@ def prepare(args, rpc):
         if args.stage == 'vote':
             request['candidate'] = str(candidate)
         checked.write_text(json.dumps(request))
-        base = [str(args.config), 'testnet-12', str(args.carriage), args.parent, args.state_root, args.header]
-        review = [str(args.builder.resolve()), '--t12-review-mad2-enrollment', *base, str(manifest), CLASS]
-        reviewed = json.loads(subprocess.run(review, stdout=subprocess.PIPE, check=True).stdout)
-        check_migration(reviewed, args.parent, args.stage)
-        check_binding(reviewed, args.stage)
+        reviewed = review_admission(args, manifest, args.stage)
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
-        cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *base,
+        cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *native_context(args),
                str(candidate if args.stage == 'proposal' else manifest), str(checked)]
         result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
     require(result['selectedParent'] == args.parent, 'builder used another parent')
@@ -224,9 +252,12 @@ def prepare(args, rpc):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=COMMANDS)
-    for flag in ('builder','config','carriage','manifest','request','db'):
+    parser.add_argument('stage', choices=['review-binding', *COMMANDS])
+    for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, required=True, type=Path)
+    parser.add_argument('--request', type=Path)
+    parser.add_argument('--db', type=Path)
+    parser.add_argument('--fee-outpoint')
     parser.add_argument('--candidate', type=Path, default=Path(__file__).resolve().parents[2] /
                         'docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json')
     parser.add_argument('--history', type=Path)
@@ -234,9 +265,14 @@ def main():
         parser.add_argument('--'+flag, required=True)
     parser.add_argument('--rpc-port', type=int, default=26314)
     args = parser.parse_args()
+    if args.stage == 'review-binding':
+        if not args.fee_outpoint or args.request or args.db:
+            parser.error('review-binding takes --fee-outpoint and reads no request or fee database')
+    elif not args.request or not args.db or args.fee_outpoint:
+        parser.error('carrier preparation requires --request and --db')
     rpc = WsRpc(port=args.rpc_port)
     try:
-        print(json.dumps(prepare(args, rpc)))
+        print(json.dumps(binding_preflight(args, rpc) if args.stage == 'review-binding' else prepare(args, rpc)))
     finally:
         rpc.close()
 

@@ -8,29 +8,10 @@
 fee_input=0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2
 check_smol_migration() (
   set -euo pipefail
-  "${BUILDER:?}" --t12-review-mad2-enrollment "${CONFIG:?}" testnet-12 "${CARRIAGE:?}" \
-    "${PARENT:?}" "${STATE_ROOT:?}" "${HEADER_ROOT:?}" "${MANIFEST:?}" \
-    f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 |
-    PYTHONPATH=scripts/ops python3 -B -c '
-import json, sys
-from smol_admission_carriers import ROOTS, SCRIPT, WsRpc, check_binding, check_coin_maturity, check_migration, require, snapshot, spendable
-parent, header, port, fee_input = sys.argv[1:]
-review = json.load(sys.stdin)
-check_migration(review, parent)
-check_binding(review, "binding")
-rpc = WsRpc(port=int(port))
-try:
-    snapshot(rpc, parent, header)
-    txid, index = fee_input.split(":")
-    fees = [dict(point=dict(transactionId=txid, index=int(index)))]
-    entry = spendable(rpc, fees).get(fee_input)
-    require(entry is not None and entry["scriptPublicKey"] == SCRIPT
-            and entry["amount"] == ROOTS[fee_input], "binding funding differs from approved registrant coin")
-    check_coin_maturity(entry, review["daa"], review["coinbaseSpendMaturityDaa"])
-    snapshot(rpc, parent, header)
-finally:
-    rpc.close()
-' "$PARENT" "$HEADER_ROOT" "${JSON_RPC_PORT:-26314}" "$fee_input"
+  python3 scripts/ops/smol_admission_carriers.py review-binding \
+    --builder "${BUILDER:?}" --config "${CONFIG:?}" --carriage "${CARRIAGE:?}" \
+    --parent "${PARENT:?}" --state-root "${STATE_ROOT:?}" --header "${HEADER_ROOT:?}" \
+    --manifest "${MANIFEST:?}" --rpc-port "${JSON_RPC_PORT:-26314}" --fee-outpoint "$fee_input"
 )
 ```
 
