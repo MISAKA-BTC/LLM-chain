@@ -783,7 +783,8 @@ pub fn palw_status_view_with_cut_v1(
         PalwStatusViewV1::Mad2Admission(model) => {
             let authority = state.mad2_admission_authority();
             let model_info = model.map(|m| {
-                let decision = state.effective_admission_at_cut(m, now, cut);
+                let receipt = state.effective_admission_receipt_at_cut(m, now, cut);
+                let decision = receipt.map(|(_, decision)| decision);
                 let latest = state.latest_admission_status(m, now);
                 json!({
                     "model": m,
@@ -791,6 +792,12 @@ pub fn palw_status_view_with_cut_v1(
                     "stopped": state.common_model_stopped(m),
                     "effectiveAdmissionYes": decision.map(|d| d.yes),
                     "effectiveAdmissionAnchor": decision.map(|d| d.anchor),
+                    "effectiveAdmissionBlock": receipt.map(|(block, _)| block),
+                    "effectiveAdmissionOpening": decision.map(|d| json!({
+                        "artifactRoot": d.proposal.artifact_root, "registrationRef": d.proposal.registration_ref,
+                        "descriptor": d.proposal.descriptor, "kernelContract": d.proposal.kernel_contract,
+                        "generation": d.proposal.generation,
+                    })),
                     "latestProposal": latest.as_ref(),
                     "latestProposalConflictingQuorums": latest.as_ref().and_then(|p| p.opposing_quorums).map(|(yes, no)| json!({"yesBlock":yes,"noBlock":no})),
                 })

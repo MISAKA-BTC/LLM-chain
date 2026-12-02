@@ -157,8 +157,7 @@ impl PalwChainStateV2 {
     }
 
     pub fn effective_common_admission(&self, model: Hash64) -> Option<AdmissionDecision> {
-        let block = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'v', &model.as_bytes()))?;
-        self.common_admission_decision(block)
+        self.effective_admission_at_cut(model, 0, None)
     }
 
     pub fn common_admission_decision(&self, accepted: Hash64) -> Option<AdmissionDecision> {
@@ -175,11 +174,16 @@ impl PalwChainStateV2 {
     }
 
     pub fn effective_admission_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Option<AdmissionDecision> {
-        if cut.is_some_and(|at| daa >= at) {
-            self.live_admission_block(model).and_then(|block| self.common_admission_decision(block))
+        self.effective_admission_receipt_at_cut(model, daa, cut).map(|(_, decision)| decision)
+    }
+
+    pub(crate) fn effective_admission_receipt_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Option<(Hash64, AdmissionDecision)> {
+        let block = if cut.is_some_and(|at| daa >= at) {
+            self.live_admission_block(model)?
         } else {
-            self.effective_common_admission(model)
-        }
+            self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'v', &model.as_bytes()))?
+        };
+        Some((block, self.common_admission_decision(block)?))
     }
 
     pub(crate) fn latest_admission_status(&self, model: Hash64, daa: u64) -> Option<AdmissionProposalStatus> {
