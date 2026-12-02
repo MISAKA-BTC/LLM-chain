@@ -465,3 +465,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - I17のSCHEDULE受領側で、EXEC_SLICEがslotとcreditを占有する前に、実headerのnetwork、選択親、receiptの署名anchor・producer、slice形状・payload rootを照合する。履歴の読取失敗はローカルエラーとして返す。正常例と6種の不一致の回帰を追加。Rust構文・差分のみ確認。正規publication reader・公開Finalは未確認。
 - 有償EXEC登録の通常CLIで、開いているEXECのblue score・release DAAとCourtのtrace葉数上限を鍵・artifactの読込前に照合する。登録窓はvalidatorのPREPARED照合、remoteの登録・投票と同じ判定に統一。境界回帰を追加。構文・差分確認のみ。選択headerがcommitする親stateと、次のcloseでfreezeを束縛する実際の選択親の対応は引き続き確認が必要。
 - 通常CLIの有償HEX64登録で、台帳照合に使うcarriageの親と、次のEXEC closeがfreezeへ含める選択親を分離。request.parentは現在sinkに固定し、出力にfreezeParentを明示。提出時も最初の送信前にcloseをdecodeし、その親のfreezeでPANEL支払指図の署名と登録窓・sinkを確認する。ノードは引き続き実templateの親で検証する。Rust構文・差分のみ確認、取引送信・公開Finalは未実施。
+- TB1共通Readyのnative検証時間を切り出す任意実行の対象試験を追加。4つの公開テスト鍵で受理・別鍵拒否を確認後、合意側のverify_common_readyを各64回・5組計測する。IBMの既存releaseディレクトリでは当該テスト実行ファイルを確認できず、今回はRust構文・差分のみ確認。実測、容量採択、後継3署名は未実施。

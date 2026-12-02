@@ -515,6 +515,49 @@ mod common_ready_tests {
         assert!(freeze.cohort_is_stable(&branch, &epoch, h(9), None).unwrap());
     }
 
+    fn signed_common_ready(row: &Tb1Ready<'_>, key: &ml_dsa_87::MLDSA87SigningKey) -> Vec<u8> {
+        let mut packet = common_ready_message(row).unwrap();
+        let signature = ml_dsa_87::sign(key, &packet, COMMON_READY_CONTEXT, [0; 32]).unwrap();
+        packet.extend_from_slice(signature.as_slice());
+        packet
+    }
+
+    /// Manual measurement on each target CPU with the same optimized test binary.
+    #[test]
+    #[ignore = "manual TB1 capacity measurement"]
+    fn measure_common_ready87_verification() {
+        use std::{hint::black_box, time::Instant};
+        let round = common_round_ref(Hash64::from_bytes([11; 64]), RecoveryPurpose::Exec);
+        let round_bytes = round.as_bytes();
+        let end = Tb1VssEnd { end_anchor: [4; 64], transcript_root: [7; 64] };
+        let cases: Vec<_> = (0u8..4).map(|slot| {
+            let key = ml_dsa_87::generate_key_pair([22 + slot; 32]);
+            let public: [u8; 2592] = key.verification_key.as_slice().try_into().unwrap();
+            let row = Tb1Ready { round_ref: &round_bytes, dealer_slot: 2, holder_slot: usize::from(slot),
+                end, position: 15, signature: &[] };
+            (public, signed_common_ready(&row, &key.signing_key))
+        }).collect();
+        let verify = |public: &[u8; 2592], packet: &[u8], holder| {
+            verify_common_ready(packet, round, [1, 5, 10, 14, 20, 25], 2, end, 15,
+                |slot| (slot == holder).then_some(public)).is_some()
+        };
+        for (slot, (key, packet)) in cases.iter().enumerate() {
+            assert!(verify(key, packet, slot));
+            assert!(!verify(&cases[(slot + 1) % cases.len()].0, packet, slot));
+        }
+        for sample in 0..5 {
+            let start = Instant::now();
+            for _ in 0..16 {
+                for (slot, (key, packet)) in cases.iter().enumerate() {
+                    assert!(verify(black_box(key), black_box(packet), slot));
+                }
+            }
+            let elapsed = start.elapsed();
+            println!("common_ready87 sample={sample} verifications=64 elapsed_ns={} debug_assertions={}",
+                elapsed.as_nanos(), cfg!(debug_assertions));
+        }
+    }
+
     #[test]
     fn ready_binds_selected_key_round_end_and_original_window() {
         let assignment = Hash64::from_bytes([11; 64]);
@@ -524,9 +567,7 @@ mod common_ready_tests {
         let end = Tb1VssEnd { end_anchor: [4; 64], transcript_root: [7; 64] };
         let round_bytes = round.as_bytes();
         let row = Tb1Ready { round_ref: &round_bytes, dealer_slot: 2, holder_slot: 1, end, position: 15, signature: &[] };
-        let mut message = common_ready_message(&row).unwrap();
-        let signature = ml_dsa_87::sign(&key.signing_key, &message, COMMON_READY_CONTEXT, [0; 32]).unwrap();
-        message.extend_from_slice(signature.as_slice());
+        let message = signed_common_ready(&row, &key.signing_key);
         let check = |selected, packet_round, position, expected_end| {
             verify_common_ready(&message, packet_round, [1, 5, 10, 14, 20, 25], 2, expected_end, position,
                 |slot| (slot == 1).then_some(selected)).is_some()
