@@ -304,6 +304,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         match prefix {
             FIRST_DECISION | PRIOR_YES | NEXT_YES | super::common_admission::REGISTERED_HEX64_OPENING => return Hash64::scan_native_wire_v1(frame),
             super::common_admission::FROZEN_AUTHORITY => return AdmissionAuthorityReceipt::scan_native_wire_v1(frame),
+            BURN_RESUME_QUORUM => return <(Hash64, Vec<u8>)>::scan_native_wire_v1(frame),
             super::common_admission::DECISION_WITNESS => return Vec::<u8>::scan_native_wire_v1(frame),
             CONFLICT => return <(Hash64, Hash64)>::scan_native_wire_v1(frame),
             LIVE_HEAD => return Option::<Hash64>::scan_native_wire_v1(frame),
@@ -546,6 +547,8 @@ pub enum Mad2Undecided {
     Expired(Proposal),
 }
 
+const BURN_RESUME_QUORUM: &[u8] = b"MAD2/burn-resume-quorum/";
+
 impl PalwChainStateV2 {
     pub fn mad2_undecided(&self, anchor: Hash64) -> Option<Mad2Undecided> {
         let proposal: Proposal = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'p', &anchor.as_bytes()))?;
@@ -555,6 +558,12 @@ impl PalwChainStateV2 {
 
     pub fn model_burn_receipt(&self, class: Hash64) -> Option<crate::palw_model_pause_v1::carrier::Receipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'u', &class.as_bytes()))
+    }
+
+    /// Enrollment and full signed carrier of a funded BFT resume, keyed by the
+    /// operation in its receipt. Later pauses leave this evidence addressable.
+    pub fn model_burn_resume_quorum(&self, operation: Hash64) -> Option<(Hash64, Vec<u8>)> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &[BURN_RESUME_QUORUM, operation.as_byte_slice()].concat())
     }
 
     pub fn mad2_open_proposal(&self, anchor: Hash64) -> Option<Proposal> {
@@ -1297,6 +1306,10 @@ pub(super) fn fold_model_burns(
         let class = control.receipt.class();
         if builder.state.model_burn_receipt(class) != control.predecessor {
             return Err(PalwStateV2Error::DeltaMismatch("model burn predecessor changed during fee collection"));
+        }
+        if let Some(evidence) = &control.quorum_evidence {
+            builder.write_kernel_row_encoded_v1(TABLE,
+                &[BURN_RESUME_QUORUM, control.receipt.operation.as_byte_slice()].concat(), Some(evidence))?;
         }
         builder.write_kernel_row(TABLE, key(b'u', &class.as_bytes()), Some(borsh::to_vec(&control.receipt).expect("fixed burn receipt")))?;
     }

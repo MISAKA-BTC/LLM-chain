@@ -4,7 +4,7 @@
 use super::*;
 
 crate::palw_native_resource_v1::native_struct!(Receipt; state, operation);
-crate::palw_native_resource_v1::native_struct!(FundedControl; predecessor, receipt, charge, collectible);
+crate::palw_native_resource_v1::native_struct!(FundedControl; predecessor, receipt, charge, collectible, quorum_evidence);
 use crate::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::ValidatedTransaction,
@@ -97,12 +97,13 @@ pub fn control_class(tx: &crate::tx::Transaction) -> Option<Hash64> {
     Some(<Control as borsh::BorshDeserialize>::deserialize(&mut bytes).ok()?.intent.class)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FundedControl {
     pub(crate) predecessor: Option<Receipt>,
     pub receipt: Receipt,
     pub charge: u64,
     pub collectible: u64,
+    pub(crate) quorum_evidence: Option<(Hash64, Vec<u8>)>,
 }
 
 fn verify(key: &[u8], signature: &[u8], message: &[u8], context: &[u8]) -> Option<()> {
@@ -170,6 +171,7 @@ pub fn preflight(
     if tx.entries.len() != tx.tx.inputs.len() || crate::mldsa87_primitives::authenticated_first_payer(tx).is_none() {
         return Err("missing control payer signature");
     }
+    let mut quorum_evidence = None;
     match plan.authorization {
         ModelPauseAuthorizationV1::AnyPayer if bytes.is_empty() => (),
         ModelPauseAuthorizationV1::Registrant(owner) => {
@@ -188,6 +190,7 @@ pub fn preflight(
                 crate::palw_tb1::mad2_quorum::verify_burn_resume(
                     bytes, network.as_bytes(), authority, assignment, body.predecessor, body.resume_message(),
                 ).ok_or("invalid MODEL_BURN_RESUME quorum")?;
+                quorum_evidence = Some((authority.block, tx.tx.payload.clone()));
             }
         }
         _ => return Err("surplus control signature"),
@@ -202,5 +205,5 @@ pub fn preflight(
             .finalize()
             .into(),
     );
-    Ok(FundedControl { predecessor: previous.copied(), receipt: Receipt { state: plan.next, operation }, charge: body.burn, collectible })
+    Ok(FundedControl { predecessor: previous.copied(), receipt: Receipt { state: plan.next, operation }, charge: body.burn, collectible, quorum_evidence })
 }

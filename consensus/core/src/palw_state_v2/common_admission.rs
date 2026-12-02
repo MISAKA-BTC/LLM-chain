@@ -47,6 +47,36 @@ pub struct Mad2BallotDuty {
     pub no_signature: Option<Vec<u8>>,
 }
 
+/// One member's signature in a decision retained by a verified branch.
+pub struct Mad2SignedVote {
+    decision: AdmissionDecision,
+    authority: crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt,
+    slot: u32,
+    signature: Vec<u8>,
+}
+
+impl Mad2SignedVote {
+    pub fn slot(&self) -> u32 { self.slot }
+
+    pub fn signature(&self) -> &[u8] { &self.signature }
+
+    pub fn decision(&self) -> &AdmissionDecision { &self.decision }
+
+    pub fn authority(&self) -> crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt { self.authority }
+
+    pub fn signed_digest(&self) -> [u8; 64] {
+        mad2_admission::ballot(self.decision.proposal.commitment(self.authority), self.decision.anchor, self.decision.yes)
+    }
+
+    /// Compare records from independently verified branch states, including
+    /// two different case anchors competing for a single model generation.
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        self.slot == other.slot
+            && self.decision.proposal.vote_key(self.authority) == other.decision.proposal.vote_key(other.authority)
+            && self.signed_digest() != other.signed_digest()
+    }
+}
+
 impl PalwChainStateV2 {
     pub fn bmr1_retirement(&self, model: Hash64) -> Option<retirement::Record> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &retirement_key(b"BMR1/retired-model/", model))
@@ -265,13 +295,20 @@ impl PalwChainStateV2 {
         self.admission_index(CONFLICT, anchor)
     }
 
-    /// The accepted roster, bond and signature evidence for one seat at a frozen
-    /// opening. A missing signature means this branch has no published vote by
-    /// that seat. It does not assign a decision or a penalty.
     pub fn frozen_admission_authority(&self, anchor: Hash64) -> Option<crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt> {
         self.admission_index(FROZEN_AUTHORITY, anchor)
     }
 
+    pub fn mad2_signed_admission_vote(&self, block: Hash64, slot: u32) -> Option<Mad2SignedVote> {
+        let decision = self.common_admission_decision(block)?;
+        let authority = self.frozen_admission_authority(decision.anchor)?;
+        let witness: Vec<u8> = self.admission_index(DECISION_WITNESS, block)?;
+        let signature = crate::palw_tb1::mad2_quorum::Witness::decode(&witness)?.signature_for_slot(slot)?.to_vec();
+        Some(Mad2SignedVote { decision, authority, slot, signature })
+    }
+
+    /// A missing signature means the retained quorums contain no vote by that
+    /// seat. Only a published signature establishes a YES or NO.
     pub fn mad2_ballot_duty(&self, anchor: Hash64, slot: u32) -> Option<Mad2BallotDuty> {
         let authority = self.frozen_admission_authority(anchor)?;
         let (operator, bond, _, _) = self.mad2_service_seat(authority.block, slot)?;

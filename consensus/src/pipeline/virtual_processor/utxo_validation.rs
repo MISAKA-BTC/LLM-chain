@@ -1900,13 +1900,15 @@ impl VirtualStateProcessor {
                 } else {
                     0
                 };
-                let model_burn = if let Some((_, control)) = burn_trial.iter().find(|(id, _)| *id == validated_tx.id()) {
+                let model_burn = if let Some(index) = burn_trial.iter().position(|(id, _)| *id == validated_tx.id()) {
+                    let (_, control) = burn_trial.swap_remove(index);
                     if credited_tip.checked_sub(control.charge) != Some(control.collectible) || batch_fee.is_some() {
                         return Err(NativeCoverageV1::unsupported::<Self>("model burn", "fee projection differs from native acceptance"));
                     }
                     credited_tip = control.collectible;
-                    ctx.private_model_burns.push(*control);
-                    control.charge
+                    let charge = control.charge;
+                    ctx.private_model_burns.push(control);
+                    charge
                 } else {
                     0
                 };

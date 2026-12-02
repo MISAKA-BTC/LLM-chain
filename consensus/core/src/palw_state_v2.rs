@@ -12012,7 +12012,7 @@ mod bmr1;
 pub use bmr1::common_tb1::CommonServiceDuty;
 pub use bmr1::{CourtLot as Bmr1CourtLot, Duty as Bmr1Duty};
 mod common_admission;
-pub use common_admission::Mad2BallotDuty;
+pub use common_admission::{Mad2BallotDuty, Mad2SignedVote};
 pub(crate) mod qf1_terminal_court;
 pub use qf1_terminal_court::{Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;

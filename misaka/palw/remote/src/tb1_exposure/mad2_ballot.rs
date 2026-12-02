@@ -103,8 +103,7 @@ impl<'a> OpenProposal<'a> {
         proposal: &AdmissionProposal, anchor: Hash64) -> Self {
         let marker = proposal.commitment(authority);
         // Replacing a proposal or anchor on a fork cannot create another signing slot.
-        let vote_key = Sha3_512::new().chain_update(b"MISAKA/private/MAD2/vote-key/v2").chain_update(authority.marker)
-            .chain_update(proposal.model.as_bytes()).chain_update(proposal.generation.to_be_bytes()).finalize().into();
+        let vote_key = proposal.vote_key(authority);
         Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, ballot_ledger: true, common: true, registered: None }
     }
 
@@ -275,25 +274,15 @@ impl<'a> OpenProposal<'a> {
     }
 
     pub fn quorum_marker(&self, vote: Vote, rows: &[AdmissionSignature<'_>]) -> io::Result<[u8; 64]> {
-        let n = self.roster.keys.len();
-        if rows.len() < n - self.roster.fault_budget as usize || rows.len() > n {
-            return Err(invalid("MAD2 admission quorum"));
-        }
-        let ballot = self.ballot(vote);
-        let domain = if self.common { mad2_admission::QUORUM_DOMAIN } else { kaspa_consensus_core::palw_tb1::mad2_quorum::QUORUM_DOMAIN };
-        let mut h = Sha3_512::new().chain_update(domain).chain_update(ballot);
-        let mut prior = None;
-        for row in rows {
-            let key = self.roster.keys.get(row.slot as usize).ok_or_else(|| invalid("unknown MAD2 admission slot"))?;
-            if prior.is_some_and(|slot| slot >= row.slot) {
-                return Err(invalid("duplicate or unordered MAD2 admission slot"));
-            }
-            ml_dsa_87::verify(key, &ballot, self.sign_domain(), row.signature).map_err(|_| invalid("invalid MAD2 ballot signature"))?;
-            h.update(row.slot.to_be_bytes());
-            h.update(row.signature.as_slice());
-            prior = Some(row.slot);
-        }
-        Ok(h.finalize().into())
+        let quorum_domain = if self.common { mad2_admission::QUORUM_DOMAIN } else {
+            kaspa_consensus_core::palw_tb1::mad2_quorum::QUORUM_DOMAIN
+        };
+        kaspa_consensus_core::palw_tb1::mad2_quorum::verify_ordered_signatures(
+            self.roster.keys.len(),
+            |slot| self.roster.keys.get(slot)?.as_slice().try_into().ok(),
+            rows.iter().map(|row| (row.slot, &row.signature.as_slice()[..])),
+            self.ballot(vote), self.sign_domain(), quorum_domain,
+        ).ok_or_else(|| invalid("invalid MAD2 quorum or signer rows"))
     }
 
     /// Match an included admission vote to the exact registered instance of a

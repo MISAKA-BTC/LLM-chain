@@ -131,24 +131,39 @@ impl FrozenBallot<'_> {
         sign_domain: &[u8],
         quorum_domain: &[u8],
     ) -> Option<[u8; 64]> {
-        let mut hash = Sha3_512::new().chain_update(quorum_domain).chain_update(ballot);
-        let mut prior = None;
-        for row in self.signatures.chunks_exact(ROW) {
-            let (slot, signature) = row.split_first_chunk()?;
-            let slot = u32::from_be_bytes(*slot);
-            if prior.is_some_and(|last| last >= slot) {
-                return None;
-            }
-            let offset = (slot as usize).checked_mul(PANEL_REPLY_KEY_BYTES)?;
-            let key = self.keys.get(offset..)?.first_chunk()?;
-            verify_signature(key, &ballot, sign_domain, signature)?;
-            hash.update(row);
-            prior = Some(slot);
-        }
-        Some(hash.finalize().into())
+        let keys = self.keys;
+        let rows = self.signatures.chunks_exact(ROW).map(|row| {
+            let (slot, signature) = row.split_first_chunk::<4>().expect("fixed quorum row");
+            (u32::from_be_bytes(*slot), signature)
+        });
+        verify_ordered_signatures(keys.len() / PANEL_REPLY_KEY_BYTES, |slot| {
+            keys.get(slot.checked_mul(PANEL_REPLY_KEY_BYTES)?..)?.first_chunk()
+        }, rows, ballot, sign_domain, quorum_domain)
     }
 }
 
+/// Check signatures against slots of an already authenticated, frozen roster.
+/// Both the producer and native receipt verifier hash the same canonical rows.
+pub fn verify_ordered_signatures<'key, 'sig>(
+    seats: usize,
+    key_at: impl Fn(usize) -> Option<&'key [u8; PANEL_REPLY_KEY_BYTES]>,
+    rows: impl ExactSizeIterator<Item = (u32, &'sig [u8])>,
+    ballot: [u8; 64], sign_domain: &[u8], quorum_domain: &[u8],
+) -> Option<[u8; 64]> {
+    if seats < 4 || (seats - 1) % 3 != 0 || rows.len() > seats || !strict_two_thirds(rows.len() as u128, seats as u128) {
+        return None;
+    }
+    let mut hash = Sha3_512::new().chain_update(quorum_domain).chain_update(ballot);
+    let mut prior = None;
+    for (slot, signature) in rows {
+        if slot as usize >= seats || prior.is_some_and(|last| last >= slot) { return None; }
+        verify_signature(key_at(slot as usize)?, &ballot, sign_domain, signature)?;
+        hash.update(slot.to_be_bytes());
+        hash.update(signature);
+        prior = Some(slot);
+    }
+    Some(hash.finalize().into())
+}
 
 // A cache hit skips only the ML-DSA operation. Roster, scope, slot order and
 // quorum are still checked for every candidate. Replacement affects CPU cost only.

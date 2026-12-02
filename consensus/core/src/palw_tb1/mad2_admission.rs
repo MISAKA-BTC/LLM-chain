@@ -50,6 +50,13 @@ impl AdmissionProposal {
             .into()
     }
 
+    /// The on-disk signing reservation and the evidence reader must agree on
+    /// which proposal replacements use the same signing opportunity.
+    pub fn vote_key(&self, authority: AdmissionAuthorityReceipt) -> [u8; 64] {
+        Sha3_512::new().chain_update(b"MISAKA/private/MAD2/vote-key/v2").chain_update(authority.marker)
+            .chain_update(self.model.as_bytes()).chain_update(self.generation.to_be_bytes()).finalize().into()
+    }
+
     fn current(&self, authority: AdmissionAuthorityReceipt, daa: u64) -> bool {
         self.policy == authority.policy && self.policy_version == authority.version && daa < self.deadline_exclusive
     }
