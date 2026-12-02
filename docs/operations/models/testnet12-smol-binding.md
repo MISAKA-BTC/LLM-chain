@@ -101,6 +101,14 @@ python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" lookup enrollment -
 
 段階名は enrollment、proposal、disclosure、vote。提案・開示の2件は一括で保存される。lookup は予約 ID・手数料・入力・transaction を読み出す。実際の再送前には同 ID の収録と mempool、対象段階の台帳状態を照合する。旧 DB の ID のみの予約には取引本体がないため、当時の署名済みファイルを使用する。
 
+新しい予約では、取引をまとめた元の提出用JSONも同じDBに保存する。提案と開示の2件を一緒に復元するには以下を使う。
+
+```bash
+python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" lookup-packet proposal
+```
+
+提案packetの `selectedParent` は照合済みの台帳状態、`templateParent` はその状態をheaderで確約した選択tip。heartbeatはこの親子関係と、提案・開示の両方を含むtemplateの合意markerを確認する。復元時にどちらのhashも書き換えない。初期のDBに提出用JSONがない場合は元のbuilder出力を使う。
+
 ### Miner・G14 Panelのtokenizer照合
 
 有償EXECを実行するMinerと、選出後に完全再実行するPanelは、登録された tokenizer.json の生バイトを使う。初回bindingの署名にはtokenizerファイルを使わない。各実行端末で次の照合ができる。整形して保存したJSONはバイト列が変わる。

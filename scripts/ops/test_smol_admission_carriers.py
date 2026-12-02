@@ -19,6 +19,8 @@ class FundingTests(unittest.TestCase):
         ancestry = dict(header=dict(hash=parent, palwStateRoot=older, daaScore=100))
         rpc.call.side_effect = [info, dict(block=child), dict(block=ancestry)]
         self.assertEqual(snapshot(rpc, parent, root), 100)
+        rpc.call.side_effect = [info, dict(block=child), dict(block=ancestry)]
+        self.assertEqual(snapshot(rpc, parent, root, include_sink=True), (100, sink))
         rpc.call.side_effect = [info, dict(block=child)]
         with self.assertRaisesRegex(ValueError, 'commitment differs'):
             snapshot(rpc, parent, older)

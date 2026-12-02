@@ -4,7 +4,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from smol_fee_budget import LIMITS, TOTAL, lookup, reserve
+from smol_fee_budget import LIMITS, TOTAL, lookup, lookup_packet, reserve
 
 
 class FeeBudgetTests(unittest.TestCase):
@@ -51,6 +51,30 @@ class FeeBudgetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'saved signed transaction'):
             reserve(self.db, pair, signed_transactions={**bodies, pair[1][1]: {'payload': 'changed'}})
         self.assertEqual(lookup(self.db, 'disclosure', include_transaction=True)['transaction'], bodies[pair[1][1]])
+
+    def test_packet_survives_restart_with_original_parent_and_pair_order(self):
+        entries = [self.rows[stage] for stage in ("proposal", "disclosure")]
+        ids = [entry[1] for entry in entries]
+        txs = [{"payload": stage} for stage in ("proposal", "disclosure")]
+        bodies = dict(zip(ids, txs))
+        packet = dict(selectedParent="ab" * 64, commitment="cd" * 64, transactions=txs, transactionIds=ids)
+        with self.assertRaisesRegex(ValueError, "differs from reviewed"):
+            reserve(self.db, entries, signed_transactions=bodies, packet=dict(packet, transactionIds=ids[::-1]))
+        self.assertFalse(self.db.exists())
+        for _ in range(2):
+            reserve(self.db, entries, signed_transactions=bodies, packet=packet)
+        with self.assertRaisesRegex(ValueError, "saved submission"):
+            reserve(self.db, entries, signed_transactions=bodies, packet=dict(packet, selectedParent="ef" * 64))
+        self.assertEqual(lookup_packet(self.db, "proposal"), packet)
+
+    def test_single_packet_and_legacy_journal(self):
+        entry = self.rows["vote"]
+        reserve(self.db, [entry])
+        with self.assertRaisesRegex(ValueError, "no saved submission"):
+            lookup_packet(self.db, "vote")
+        packet = dict(selectedParent="ab" * 64, decisionMarker="cd" * 64, transactionId=entry[1], transaction={"payload":"vote"})
+        reserve(self.db, [entry], signed_transactions={entry[1]:packet["transaction"]}, packet=packet)
+        self.assertEqual(lookup_packet(self.db, "vote"), packet)
 
     def test_pair_rolls_back_on_conflict(self):
         proposal, disclosure = self.rows['proposal'], self.rows['disclosure']

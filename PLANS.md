@@ -484,3 +484,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 2026-12-02 20:29 UTC 公開4ノードのサービス別JSON RPC（IBM 26314、5.104 26344、95.111 35354、169.58.232 26354）で、DAA 23,566 の同一ブロックが各選択枝にあり、header の PALW state root と params ID が一致することを確認。4台とも MAD2 authority 未登録、SmolLM2 authorized=false。IBM の旧Qwen市場は open、準備金161,246,540,513,507 sompi。台帳書込み・署名・資金使用なし。生の照会は claims-evidence/fleet-palw-admission-20261202T202920Z.json と ibm-admission-20261202T202819Z.json。
 
 - 通常CLIの `mining sign-mad2-model-vote` を追加。指定した公開tipのモデル・投票中anchor・期限を確認し、親状態に記録されたdescriptor・committee・commitmentに対する自席のYES／NOだけを既存journal経由で署名する。fixtureの提案照合・票集約処理をCLIライブラリと共通化。実鍵による署名、委員会登録、有償認可、ビルドは未実施。
+
+- MAD2提案・開示のpacketで、RPCが照合した親状態とheartbeatが次に採掘する選択tipが1ブロックずれる問題を修正。両hashを保存し、minerは直接の選択親関係、期限、取引とnative markerを照合する。委員会登録・提案・集約票のbuilder出力を元の手数料予約と同一DB transactionで保持し、中断後も再署名せず復元可能。Pythonの予算・認可試験16件成功、Rust構文確認。公開収録・支出は未実施。

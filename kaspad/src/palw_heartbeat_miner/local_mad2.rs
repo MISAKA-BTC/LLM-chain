@@ -26,6 +26,9 @@ use std::{
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Packet {
     selected_parent: BlockHash,
+    // An RPC carriage proves its parent's state using the selected child's header.
+    // Legacy offline packets already name the intended mining parent.
+    template_parent: Option<BlockHash>,
     proposal_id: Hash64,
     descriptor: Hash64,
     generation: u64,
@@ -37,6 +40,7 @@ struct Packet {
 
 pub(super) struct LocalMad2 {
     pub parent: BlockHash,
+    reviewed_parent: BlockHash,
     pub deadline: u64,
     commitment: Hash64,
     pub transactions: [Transaction; 2],
@@ -82,7 +86,8 @@ impl LocalMad2 {
             return Err(io::Error::other("paid MAD2 packet differs from signed proposal or disclosure"));
         }
         Ok(Some(Self {
-            parent: packet.selected_parent,
+            parent: packet.template_parent.unwrap_or(packet.selected_parent),
+            reviewed_parent: packet.selected_parent,
             deadline: packet.deadline_exclusive,
             commitment: packet.commitment,
             transactions: [first, second],
@@ -210,6 +215,12 @@ impl super::PalwHeartbeatMinerService {
         if packet.parent != ordinary.selected_parent_hash || ordinary.block.header.daa_score >= packet.deadline {
             return Ok(None);
         }
+        if packet.reviewed_parent != packet.parent {
+            let data = session.async_get_ghostdag_data(packet.parent).await.map_err(|e| e.to_string())?;
+            if data.selected_parent != packet.reviewed_parent {
+                return Err("template parent does not select the reviewed carriage parent".into());
+            }
+        }
         if let Some(child) = super::submitted_child::read(path, packet.parent.as_bytes()).map_err(|e| e.to_string())?
             && session
                 .async_get_block_status(BlockHash::from_bytes(child))
@@ -290,6 +301,7 @@ mod tests {
         let proposal = carrier(PROPOSAL_TAG);
         let disclosure = carrier(HEX64_TAG);
         let packet = LocalMad2 {
+            reviewed_parent: Hash64::default(),
             parent: Hash64::default(),
             deadline: 7,
             commitment: Hash64::default(),
@@ -326,6 +338,7 @@ mod tests {
         proposal.finalize();
         let disclosure = carrier(HEX64_TAG);
         let packet = LocalMad2 {
+            reviewed_parent: Hash64::default(),
             parent: Hash64::default(),
             deadline: 7,
             commitment: Hash64::default(),

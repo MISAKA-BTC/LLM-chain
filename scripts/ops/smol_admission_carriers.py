@@ -88,7 +88,7 @@ def authorized_value(outpoint, rpc, history, db, depth=0):
     return change
 
 
-def snapshot(rpc, parent, header):
+def snapshot(rpc, parent, header, *, include_sink=False):
     info = rpc.call('getBlockDagInfo')
     require(info['network'] == 'testnet-12', 'expected testnet-12')
     sink = info['sink']
@@ -98,7 +98,7 @@ def snapshot(rpc, parent, header):
     require(child['header']['palwStateRoot'] == header and header != '00' * 64, 'header commitment differs')
     parent_header = block(rpc, parent)['header']
     require(parent_header['hash'] == parent, 'fee maturity parent differs')
-    return parent_header['daaScore']
+    return (parent_header['daaScore'], sink) if include_sink else parent_header['daaScore']
 
 
 def spendable(rpc, fees):
@@ -226,7 +226,7 @@ def prepare(args, rpc):
                 'expected an authorized three-signature YES aggregate')
         stages, fees = ['vote'], [op['funding']]
     require(len(stages) == len(fees), 'wrong number of fee sources')
-    daa = snapshot(rpc, args.parent, args.header)
+    daa, template_parent = snapshot(rpc, args.parent, args.header, include_sink=True)
     coins = spendable(rpc, fees)
     for stage, fund in zip(stages, fees):
         key = point(fund['point'])
@@ -267,8 +267,11 @@ def prepare(args, rpc):
         require(0 < actual <= fund['fee_cap'], 'signed carrier exceeds approved fee')
         reservations.append((stage,txid,source,actual))
     require(spendable(rpc, fees) == coins, 'funding changed during signing')
-    snapshot(rpc, args.parent, args.header)
-    reserve(args.db, reservations, signed_transactions=dict(zip(ids, txs)))
+    _, latest = snapshot(rpc, args.parent, args.header, include_sink=True)
+    require(latest == template_parent, 'reviewed carriage child changed during signing')
+    if args.stage == 'proposal':
+        result['templateParent'] = template_parent
+    reserve(args.db, reservations, signed_transactions=dict(zip(ids, txs)), packet=result)
     return result
 
 
