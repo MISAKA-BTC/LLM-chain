@@ -66,11 +66,19 @@ impl CommonPeers {
     }
 }
 
+#[derive(Clone, Copy)]
+struct AssignmentStart {
+    assignment: Hash64,
+    tip: Hash64,
+    import_epoch: u64,
+    observed: Instant,
+}
+
 pub(super) struct Exchange {
     settings: Settings,
     root: PathBuf,
     listener: TcpListener,
-    current_assignment: Option<(Hash64, Instant)>,
+    current_assignment: Option<AssignmentStart>,
     mining_cursor: Option<Hash64>,
     last_ballot_tip: Option<(Hash64, u64)>,
     ballot: Option<handover_votes::Ballot>,
@@ -156,9 +164,9 @@ impl Exchange {
         }))
     }
 
-    fn begin_assignment(&mut self, assignment: Hash64) {
-        if self.current_assignment.is_some_and(|(active, _)| active == assignment) { return; }
-        self.current_assignment = Some((assignment, Instant::now()));
+    fn begin_assignment(&mut self, assignment: Hash64, tip: Hash64, import_epoch: u64) {
+        if self.current_assignment.is_some_and(|start| start.assignment == assignment) { return; }
+        self.current_assignment = Some(AssignmentStart { assignment, tip, import_epoch, observed: Instant::now() });
         self.last_ballot_tip = None;
         self.ballot = None;
         self.cursor = 0;
@@ -284,7 +292,7 @@ impl Exchange {
                 None => return Ok(()),
             },
         };
-        self.begin_assignment(epoch.assignment);
+        self.begin_assignment(epoch.assignment, tip, status.epoch);
         if key.verification_key.as_slice() != epoch.keys[slot].as_slice() {
             return Err(io::Error::other("operational key differs from selected common duty"));
         }
@@ -408,10 +416,12 @@ impl Exchange {
         if !std::mem::replace(&mut self.done[route], true) {
             let completed = self.done.iter().enumerate().filter(|(i, done)| **done && (i % 24) / 8 == p).count();
             // Three peers, two directions, one dealer exchange and four cross-checks.
-            if completed == 30 && let Some((assignment, started)) = self.current_assignment {
+            if completed == 30 && let Some(start) = self.current_assignment {
+                let elapsed_ms = start.observed.elapsed().as_millis();
+                let completion_tip = native.get_sink();
                 kaspa_core::info!(
-                    "[palw-tb1-holder] VSS exchange complete assignment={assignment} seat={slot} purpose={} exchange_tip={tip} exchange_blue={} exchange_daa={} elapsed_ms={}",
-                    purpose.name(), head.blue_score, head.daa_score, started.elapsed().as_millis()
+                    "[palw-tb1-holder] VSS exchange complete assignment={} seat={slot} purpose={} exchange_tip={tip} exchange_blue={} exchange_daa={} elapsed_ms={elapsed_ms} start_tip={} start_import_epoch={} exchange_import_epoch={} completion_tip={completion_tip}",
+                    start.assignment, purpose.name(), head.blue_score, head.daa_score, start.tip, start.import_epoch, status.epoch
                 );
             }
         }

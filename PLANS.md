@@ -614,3 +614,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - G14の完全再実行に合格した承認は署名バイトを含めて台帳markerを作るため、再準備時に同じdutyで別markerになる問題を修正。席の鍵と同じディレクトリに最初のML-DSA-87署名を上書きせず永続化し、完全再実行後にduty・席・domainを検証して使用する。再試行、異なるdutyの署名、mismatch判断との競合の回帰を追加。Rust構文・差分のみ確認。公開Claimの受理・Finalは未実証。
 - TB1後継計画の署名前容量審査をnative予約条件に合わせ、受付blueが初回締切以上、受付DAAが公開開始以上、または公開期限が証拠保持期限を超える計画を拒否する。境界を含む対象Python試験38件成功。公開署名・有効化は未実施。
 - TB1の署名済みReady（TB1RDY03）をCLIで送信する直前に、現在の選択tipがコミットする世代鍵・用途別roundと、次のblue scoreにおける受付窓を再照合。審査中のtip変更も送信前に検出する。Rust構文・差分のみ確認。公開Readyの収録、4席のVSS完了、Finalは未確認。
+- testnet-12の4サービスで実行中の /proc/<MainPID>/exe のSHA256を直接照合し、全台 c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87。新workerのVSS完了ログ文字列は4台とも未収録。新workerの席・用途別計測に開始tip、転送成功直後のtip、開始・転送前import epochを追加し、締切との照合手順を更新。構文・差分確認のみ。実VSS完了時間は未測定。
