@@ -453,6 +453,16 @@ impl VirtualStateProcessor {
         private_tb1_evidence_result(result.map(|(marker, _)| marker))
     }
 
+    /// Finality is calculated for the actual selected parent of the prospective
+    /// recovery block, with that parent's own pruning point.
+    pub(crate) fn tb1_recovery_anchor_at_parent(&self, parent: Hash64, anchor: Hash64) -> std::io::Result<(Hash64, bool)> {
+        let header = self.headers_store.get_header(parent).map_err(std::io::Error::other)?;
+        let data = self.ghostdag_store.get_data(parent).map_err(std::io::Error::other)?;
+        let finality = self.depth_manager.calc_finality_point(&data, header.pruning_point);
+        let stable = self.reachability_service.try_is_chain_ancestor_of(anchor, finality).map_err(std::io::Error::other)?;
+        Ok((finality, stable))
+    }
+
     pub(super) fn resolve_initial_tb1_recovery(
         &self,
         candidate: &Block,
@@ -517,12 +527,7 @@ impl VirtualStateProcessor {
         if state.tb1_bootstrap_prepared_block(parent, statement.predecessor).map_err(unavailable)?.is_some() {
             return Ok(None);
         }
-        let header = self.headers_store.get_header(parent).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
-        let data = self.ghostdag_store.get_data(parent).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
-        let finality = self.depth_manager.calc_finality_point(&data, header.pruning_point);
-        if !self.reachability_service.try_is_chain_ancestor_of(statement.stable_anchor, finality)
-            .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?
-        {
+        if !self.tb1_recovery_anchor_at_parent(parent, statement.stable_anchor).map_err(unavailable)?.1 {
             return Ok(None);
         }
         let receipt = RecoveryReceipt { block: candidate.hash(), parent, statement, plan, holders };

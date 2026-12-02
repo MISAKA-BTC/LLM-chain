@@ -72,6 +72,22 @@ impl UtxoDiff {
         ReversedUtxoDiff::new(self)
     }
 
+    /// Amount before applying this diff, using the post-diff store only for
+    /// untouched outpoints. Preserve storage failures from that lookup.
+    pub fn amount_before<E>(
+        &self,
+        outpoint: &TransactionOutpoint,
+        amount_after: impl FnOnce(&TransactionOutpoint) -> Result<Option<u64>, E>,
+    ) -> Result<Option<u64>, E> {
+        if let Some(previous) = self.remove.get(outpoint) {
+            return Ok(Some(previous.amount));
+        }
+        if self.add.contains_key(outpoint) {
+            return Ok(None);
+        }
+        amount_after(outpoint)
+    }
+
     pub fn to_reversed(self) -> Self {
         Self::new(self.remove, self.add)
     }
@@ -287,6 +303,22 @@ mod tests {
     use super::*;
     use crate::tx::{ScriptPublicKey, TransactionId};
     use std::str::FromStr;
+
+    #[test]
+    fn amount_before_uses_the_parent_entry_for_spent_and_replaced_outputs() {
+        let mut diff = UtxoDiff::default();
+        let point = TransactionOutpoint::new(TransactionId::default(), 0);
+        assert_eq!(diff.amount_before(&point, |_| Ok::<_, ()>(Some(7))), Ok(Some(7)));
+        assert_eq!(diff.amount_before(&point, |_| Err("unavailable")), Err("unavailable"));
+
+        let parent_amount = |diff: &UtxoDiff| diff.amount_before::<()>(&point, |_| panic!("unexpected store read")).unwrap();
+        diff.add.insert(point, UtxoEntry::new(3, ScriptPublicKey::default(), 2, false));
+        assert_eq!(parent_amount(&diff), None);
+        diff.remove.insert(point, UtxoEntry::new(7, ScriptPublicKey::default(), 1, false));
+        assert_eq!(parent_amount(&diff), Some(7));
+        diff.add.remove(&point);
+        assert_eq!(parent_amount(&diff), Some(7));
+    }
 
     #[test]
     fn test_utxo_diff_rules() {

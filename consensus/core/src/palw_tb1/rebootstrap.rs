@@ -137,33 +137,39 @@ pub fn registration_from_payload(payload: &[u8], ruleset: Hash, state: &crate::p
     signatures::verify(&key, signature, &message, b"MISAKA/TB1/testnet12/holder-lease-owner/v1").then_some(lease)
 }
 
-const HOLDER_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/successor-holder/v1";
+pub const HOLDER_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/successor-holder/v1";
 const ROSTER_DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/successor-roster/v1";
 
-fn verify_holder_keys(
-    encoded: &[u8; 8064], proofs: &[u8; 13236], expected: Hash64, statement: &[u8; 376],
+pub fn open_holder_roster(
+    encoded: &[u8; 8064], expected: Hash64,
 ) -> Result<[RecoveryHolder; 4], &'static str> {
-    use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
     let root = Hash64::from_bytes(Sha3_512::new().chain_update(ROSTER_DOMAIN).chain_update(encoded).finalize().into());
     if root != expected {
         return Err("successor roster differs from authorized plan");
     }
     let holders: [RecoveryHolder; 4] = borsh::from_slice(encoded).map_err(|_| "invalid successor roster opening")?;
-    let mut message = [0u8; 377];
-    message[..376].copy_from_slice(statement);
     for (slot, holder) in holders.iter().enumerate() {
         if holder.lease == Hash64::default() || holder.key == [0; 1952]
             || holders[..slot].iter().any(|prior| prior.key == holder.key || prior.lease == holder.lease)
         {
             return Err("invalid or duplicate successor seat");
         }
+    }
+    Ok(holders)
+}
+
+pub fn verify_holder_proofs(holders: &[RecoveryHolder; 4], proofs: &[u8; 13236], statement: &[u8; 376]) -> Result<(), &'static str> {
+    use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
+    let mut message = [0u8; 377];
+    message[..376].copy_from_slice(statement);
+    for (slot, holder) in holders.iter().enumerate() {
         message[376] = slot as u8;
         let start = slot * 3309;
         let sig = MLDSA65Signature::new(proofs[start..start + 3309].try_into().map_err(|_| "invalid holder signature length")?);
         portable::verify(&MLDSA65VerificationKey::new(holder.key), &message, HOLDER_CONTEXT, &sig)
             .map_err(|_| "invalid successor holder proof of possession")?;
     }
-    Ok(holders)
+    Ok(())
 }
 
 /// Retain the complete approved schedule so a pruned node can use it after a
@@ -256,7 +262,12 @@ wire_struct!(RecoveryHolder; Hash64, [u8; 1952]);
 wire_struct!(RecoveryReceipt; Hash64, Hash64, RecoveryStatement, RecoveryPlan, [RecoveryHolder; 4]);
 
 impl RecoveryStatement {
-    pub fn verify_certificate(&self, plan: &Tb1BootstrapPlan, successor_plan: &RecoveryPlan, ruleset: Hash, signatures: &[(u8, &[u8])]) -> Result<(), &'static str> {
+    /// Fingerprint displayed in the independent operator review.
+    pub fn review_digest(&self) -> std::io::Result<Hash64> {
+        Ok(Hash64::from_bytes(Sha3_512::digest(borsh::to_vec(self)?).into()))
+    }
+
+    pub fn validate_request(&self, plan: &Tb1BootstrapPlan, successor_plan: &RecoveryPlan, ruleset: Hash) -> Result<(), &'static str> {
         let (successor, rounds) = successor_plan.commitments()?;
         if self.genesis != PALW_T12_GENESIS.hash
             || self.ruleset != ruleset
@@ -271,6 +282,14 @@ impl RecoveryStatement {
         {
             return Err("invalid testnet-12 recovery statement");
         }
+        if self.valid_from_daa < plan.rounds[0][1] {
+            return Err("recovery opens before original preparation expires");
+        }
+        Ok(())
+    }
+
+    pub fn verify_certificate(&self, plan: &Tb1BootstrapPlan, successor_plan: &RecoveryPlan, ruleset: Hash, signatures: &[(u8, &[u8])]) -> Result<(), &'static str> {
+        self.validate_request(plan, successor_plan, ruleset)?;
         let message = borsh::to_vec(self).map_err(|_| "invalid recovery statement encoding")?;
         verify_roster(&plan.holder_keys, &message, signatures)
     }
@@ -292,6 +311,30 @@ pub fn certificate_from_block(
     read_recovery_certificate(&tx.payload, ruleset, block.header.daa_score).map(Some)
 }
 
+/// Shared fixed-width prefix of a detached signing request and a TB1RCV01 carrier.
+pub struct RecoveryRequest<'a> {
+    pub body: &'a [u8; 376],
+    pub statement: RecoveryStatement,
+    pub plan: RecoveryPlan,
+    pub original: Tb1BootstrapPlan,
+    pub roster: [RecoveryHolder; 4],
+}
+
+impl<'a> RecoveryRequest<'a> {
+    pub fn open(bytes: &'a [u8], ruleset: Hash) -> Result<(Self, &'a [u8]), &'static str> {
+        let (body, bytes) = bytes.split_first_chunk::<376>().ok_or("missing recovery statement")?;
+        let (plan, bytes) = bytes.split_first_chunk::<512>().ok_or("missing successor plan")?;
+        let (original, bytes) = bytes.split_first_chunk::<10520>().ok_or("missing original plan")?;
+        let (opening, rest) = bytes.split_first_chunk::<8064>().ok_or("missing successor roster")?;
+        let statement: RecoveryStatement = borsh::from_slice(body).map_err(|_| "invalid recovery statement")?;
+        let plan: RecoveryPlan = borsh::from_slice(plan).map_err(|_| "invalid successor plan")?;
+        let original = borsh::from_slice(original).map_err(|_| "invalid original plan")?;
+        statement.validate_request(&original, &plan, ruleset)?;
+        let roster = open_holder_roster(opening, plan.roster)?;
+        Ok((Self { body, statement, plan, original, roster }, rest))
+    }
+}
+
 /// Decode a lifecycle payload only after the caller has selected the recovery
 /// rules for this chain. The returned plan still needs parent-state checks.
 pub fn read_recovery_certificate(
@@ -301,27 +344,20 @@ pub fn read_recovery_certificate(
 ) -> Result<(RecoveryStatement, RecoveryPlan, [RecoveryHolder; 4]), &'static str> {
     const SEAT_ROW: usize = 1 + 4627;
     let bytes = payload.strip_prefix(CARRIER.as_slice()).ok_or("invalid recovery carrier tag")?;
-    let (statement_bytes, bytes) = bytes.split_first_chunk::<376>().ok_or("missing recovery statement")?;
-    let (successor, bytes) = bytes.split_first_chunk::<512>().ok_or("missing successor plan")?;
-    let (predecessor, bytes) = bytes.split_first_chunk::<10520>().ok_or("missing original plan")?;
-    let (roster, bytes) = bytes.split_first_chunk::<8064>().ok_or("missing successor roster")?;
-    let (proofs, votes) = bytes.split_first_chunk::<13236>().ok_or("missing holder proofs")?;
-    if votes.len() != 3 * SEAT_ROW && votes.len() != 4 * SEAT_ROW {
+    // Reject an improperly sized vote list before hashing plans or checking signatures.
+    const PREFIX_LEN: usize = 376 + 512 + 10520 + 8064 + 13236;
+    if !matches!(bytes.len().checked_sub(PREFIX_LEN), Some(n) if n == 3 * SEAT_ROW || n == 4 * SEAT_ROW) {
         return Err("invalid recovery carrier length");
     }
-    let statement: RecoveryStatement = borsh::from_slice(statement_bytes).map_err(|_| "invalid recovery statement")?;
-    if !(statement.valid_from_daa..statement.deadline_exclusive_daa).contains(&inclusion_daa) {
+    let (request, rest) = RecoveryRequest::open(bytes, ruleset)?;
+    let (proofs, votes) = rest.split_first_chunk::<13236>().ok_or("missing holder proofs")?;
+    if !(request.statement.valid_from_daa..request.statement.deadline_exclusive_daa).contains(&inclusion_daa) {
         return Err("recovery certificate outside acceptance interval");
     }
-    let successor = borsh::from_slice(successor).map_err(|_| "invalid successor plan")?;
-    let predecessor = borsh::from_slice(predecessor).map_err(|_| "invalid original plan")?;
     let votes: Vec<_> = votes.chunks_exact(SEAT_ROW).map(|row| (row[0], &row[1..])).collect();
-    statement.verify_certificate(&predecessor, &successor, ruleset, &votes)?;
-    if statement.valid_from_daa < predecessor.rounds[0][1] {
-        return Err("recovery opens before original preparation expires");
-    }
-    let holders = verify_holder_keys(roster, proofs, successor.roster, statement_bytes)?;
-    Ok((statement, successor, holders))
+    verify_roster(&request.original.holder_keys, request.body, &votes)?;
+    verify_holder_proofs(&request.roster, proofs, request.body)?;
+    Ok((request.statement, request.plan, request.roster))
 }
 
 fn verify_roster(keys: &[[u8; 2592]; 4], message: &[u8], votes: &[(u8, &[u8])]) -> Result<(), &'static str> {

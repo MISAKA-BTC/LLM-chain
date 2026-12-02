@@ -2401,6 +2401,7 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
             .saturating_add(b.liability_releases.iter().take_while(|(at, _)| *at <= now).count())
     });
     builder.bond_budget_op(PalwBudgetGrowthV1::rows(due_rows), |budget, _, j| budget.release_due(now, j))?;
+    super::palw_court_capacity_fold_v1::release_elapsed_winner_buckets(builder, now)?;
     super::palw_native_budget_binding_fold_v1::sweep_native_budget_bindings_v1(builder, now)?;
     // Funded court debt is redeemed only after the real queue drain and its
     // W release. Full R or a full native queue defers cash, never conviction.

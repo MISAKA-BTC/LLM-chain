@@ -8,11 +8,14 @@ import hashlib
 import json
 from fractions import Fraction
 from pathlib import Path
+import subprocess
+import tempfile
 import struct
 
 GENESIS = 'a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23'
 PREDECESSOR = 'd352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f'
 DOMAIN = 'MISAKA/TB1/testnet12/rebootstrap/v1'
+HOLDER_CONTEXT = 'MISAKA/TB1/testnet12/successor-holder/v1'
 
 
 def digest(value, size):
@@ -111,7 +114,40 @@ def observe_timing(rpc, anchor=None):
     return rows
 
 
-def review_registered_leases(rpc, leases, keys, schedules, valid_from, deadline, canonical_terms):
+def review_recovery_generation(rpc, tip, tip_blue, tip_daa):
+    response = rpc.call('getPalwFenceSchedule', {'view': 'tb1-committee', 'key': ''})
+    if not response.get('available') or not response.get('found'):
+        raise ValueError('TB1 committee state unavailable for recovery review')
+    committee = json.loads(response['viewJson'])
+    required = {'network', 'selectedTip', 'selectedTipBlueScore', 'nowDaa', 'initialRecovery', 'bootstrapPreparation'}
+    missing = required.difference(committee)
+    if missing:
+        raise ValueError(f'committee RPC lacks recovery review fields: {", ".join(sorted(missing))}')
+    if (committee['network'] != 'testnet-12' or committee['selectedTip'] != tip
+            or int(committee['selectedTipBlueScore']) != tip_blue
+            or int(committee['nowDaa']) != tip_daa or int(response['nowDaa']) != tip_daa):
+        raise ValueError('committee and lease reviews require the same selected testnet-12 tip')
+    if committee.get('tb1BootstrapPlanId') != PREDECESSOR:
+        raise ValueError('original TB1 plan is not active at the lease review tip')
+    for field in ('bootstrapPreparation', 'initialRecovery'):
+        status = committee.get(field, {}).get('state')
+        if status != 'absent':
+            raise ValueError(f'{field} must be absent before first recovery, observed {status!r}')
+    return dict(predecessor=PREDECESSOR, preparation='absent', initialRecovery='absent')
+
+
+def review_stable_anchor(rpc, tip, tip_daa, anchor):
+    response = rpc.call('getPalwFenceSchedule', {'view': 'tb1-recovery-anchor', 'key': f'{tip}/{anchor}'})
+    if not response.get('available') or not response.get('found') or int(response['nowDaa']) != tip_daa:
+        raise ValueError('no recovery anchor observation at the selected DAA')
+    row = json.loads(response['viewJson'])
+    if row.get('point') != tip or row.get('anchor') != anchor or row.get('stable') is not True:
+        raise ValueError('signed anchor is not confirmed by the selected parent finality point')
+    digest(row['parentFinalityPoint'], 64)
+    return row
+
+
+def review_registered_leases(rpc, leases, keys, schedules, valid_from, deadline, canonical_terms, anchor):
     dag = rpc.call('getBlockDagInfo')
     if dag['network'] != 'testnet-12':
         raise ValueError('expected the public testnet-12 RPC')
@@ -121,6 +157,8 @@ def review_registered_leases(rpc, leases, keys, schedules, valid_from, deadline,
     if header['hash'] != tip or not block['verboseData']['isChainBlock']:
         raise ValueError('lease review tip is no longer selected')
     tip_blue, tip_daa = int(header['blueScore']), int(header['daaScore'])
+    generation = review_recovery_generation(rpc, tip, tip_blue, tip_daa)
+    anchor_review = review_stable_anchor(rpc, tip, tip_daa, anchor)
     # Inclusion must precede every exchange cut, and the candidate's blue
     # score is strictly greater than the selected parent's.
     if any(s['vssAndFreezeBlue'][0] <= tip_blue + 1 for s in schedules.values()):
@@ -129,6 +167,7 @@ def review_registered_leases(rpc, leases, keys, schedules, valid_from, deadline,
     stop = min(deadline, *(s['releaseFromDaa'] for s in schedules.values()))
     begin = valid_from
     reservations = set()
+    lots = set()
     rows = []
     for slot, lease in enumerate(leases):
         lease_id = lease.hex()
@@ -143,13 +182,16 @@ def review_registered_leases(rpc, leases, keys, schedules, valid_from, deadline,
         terms = digest(row['leaseTermsHex'], 2500) if 'leaseTermsHex' in row else canonical_terms.get(lease)
         if terms is None:
             raise ValueError(f'lease terms unavailable at slot {slot}; supply --public-plan with the public lease files')
-        _, holder_key, _, ordered, quantities = read_lease_terms(terms)
+        lot, holder_key, channels, ordered, quantities = read_lease_terms(terms)
+        if lot in lots or len(set(channels)) != 3 or any(not any(channel) for channel in channels):
+            raise ValueError(f'duplicate lot or invalid communication keys at slot {slot}')
+        lots.add(lot)
         reported = [digest(value, 64) for value in row['controlReservationIds']]
         if (lease_digest(terms) != lease or holder_key != keys[slot] or ordered != reported
                 or quantities != tuple(int(row[field]) for field in ('amountSompi', 'fromDaa', 'untilExclusiveDaa'))):
             raise ValueError(f'lease preimage, holder key, ordered reservations or quantities differ at slot {slot}')
         ids = set(ordered)
-        if len(ids) != 3 or ids & reservations:
+        if len(ids) != 3 or any(not any(value) for value in ids) or ids & reservations:
             raise ValueError(f'conflicting control reservation IDs at slot {slot}')
         reservations.update(ids)
         begin = max(begin, int(response['nowDaa']), int(row['fromDaa']))
@@ -158,7 +200,8 @@ def review_registered_leases(rpc, leases, keys, schedules, valid_from, deadline,
         raise ValueError('registered leases have no remaining common recovery interval')
     if rpc.call('getBlockDagInfo')['sink'] != tip:
         raise ValueError('selected tip advanced during lease review; repeat against current funding UTXOs')
-    return dict(point=tip, blueScore=tip_blue, daa=tip_daa, earliestCommonDaa=begin, untilExclusiveDaa=stop, leases=rows)
+    return dict(point=tip, blueScore=tip_blue, daa=tip_daa, recoveryGeneration=generation, stableAnchorReview=anchor_review,
+                earliestCommonDaa=begin, untilExclusiveDaa=stop, leases=rows)
 
 
 def public_capacity_review(schedules):
@@ -198,13 +241,33 @@ def public_capacity_review(schedules):
     def batch_bytes(holders, dealers):
         message = 4 + 64 + 64 + 64 + 4 + 4 + dealers * (4 + field)
         return 8 + 4 + holders * (4 + message + signature)
+    # Price the same one-input, one-change ML-DSA-87 carrier used by
+    # fund_holder_carrier. Subtract the measured payload from its recorded
+    # masses (binding-carrier-mass.log) to isolate the fixed envelope.
+    def carrier_load(count, size):
+        compute = count * (37_575 - 19_374 + size)
+        transient = count * (107_460 + 4 * (size - 19_374))
+        limit = 500_000  # stock testnet-12 max_block_mass
+        per_block = min(limit // (compute // count), limit // (transient // count))
+        return dict(records=count, payloadBytesPerRecord=size, computeMass=compute,
+                    transientMass=transient, minimumOtherwiseEmptyBlocks=(
+                        (count + per_block - 1) // per_block if per_block else None))
+
+    for window in windows:
+        window['carrierLoadAtStageMaximum'] = carrier_load(window['maxDistinctRecords'], window['payloadBytesPerRecord'])
     return dict(publicVssStageEnvelopes=windows,
                 peakCombinedStageEnvelope=dict(afterBlue=start, throughBlue=end, payloadBytes=amount,
                     ceilBytesPerBlue=(amount + span - 1) // span,
                     stages=[(w['purpose'], w['stage']) for w in inside]),
                 execOrPanelReleaseBatchPayloadBytes=dict(threeHoldersThreeDealers=batch_bytes(3, 3),
                                                         fourHoldersFourDealers=batch_bytes(4, 4)),
+                minimumReadyCarrierLoadPerPurpose=carrier_load(3 * 3, stages[-1][2]),
+                releaseBatchCarrierLoad=dict(threeHoldersThreeDealers=carrier_load(1, batch_bytes(3, 3)),
+                                             fourHoldersFourDealers=carrier_load(1, batch_bytes(4, 4))),
                 certificateReferencePayloadBytes=8 + 64 + 64,
+                carrierLoadScope='one lifecycle payload per single-input single-change ML-DSA-87 transaction; '
+                                 'stock testnet-12 compute and transient mass only; block counts are lower bounds, '
+                                 'before other transactions, storage mass and protected Court capacity',
                 scope='independent stage maxima may not be jointly reachable; public canonical payload sizes only; '
                       'excludes transaction overhead, private exchange, '
                       'retries, work, I/O, retained material and journal; blue scores may skip')
@@ -305,6 +368,26 @@ def timing_review(rows, schedules, depths):
                 windows=windows, execToNonemptyPanel=original_window, observedPublicationDepths=depths, holderExchangeFinalityDepth=finality_depth, estimateUsingHighestObservedDaaPerBlue=projections)
 
 
+def verify_detached(openssl, key, signature, message, context):
+    """Check a reviewed seat's pure ML-DSA signature with its protocol context."""
+    # DER SubjectPublicKeyInfo for ML-DSA-65/87, with absent parameters.
+    formats = {HOLDER_CONTEXT: (1952, 3309, '308207b2300b0609608648016503040312038207a100'),
+               DOMAIN: (2592, 4627, '30820a32300b060960864801650304031303820a2100')}
+    key_size, sig_size, prefix = formats[context]
+    if len(key) != key_size or len(signature) != sig_size:
+        raise ValueError('invalid ML-DSA public key or signature length')
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        (tmp / 'key.der').write_bytes(bytes.fromhex(prefix) + key)
+        (tmp / 'signature').write_bytes(signature)
+        (tmp / 'message').write_bytes(message)
+        result = subprocess.run([openssl, 'pkeyutl', '-verify', '-rawin', '-pubin', '-keyform', 'DER',
+                                 '-inkey', 'key.der', '-sigfile', 'signature', '-in', 'message',
+                                 '-pkeyopt', 'context-string:' + context], cwd=tmp, capture_output=True)
+        if result.returncode:
+            raise ValueError('ML-DSA signature verification failed (requires OpenSSL with ML-DSA and context-string)')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path, help='published old committee manifest')
@@ -319,6 +402,9 @@ def main():
     parser.add_argument('--deadline', type=int, required=True)
     parser.add_argument('--signature', action='append', default=[], metavar='SEAT=FILE',
                         help='detached ML-DSA-87 signature for this statement, seats 0 through 3')
+    parser.add_argument('--signing-packet-out', type=Path,
+                        help='export packet bound to --lease-rpc-port selected tip; include --holder-proofs for original seat authorization')
+    parser.add_argument('--openssl', default='openssl', help='OpenSSL with ML-DSA-65/87 for detached signature verification')
     parser.add_argument('--carrier-out', type=Path, help='assemble signed lifecycle payload in a new file')
     parser.add_argument('--timing-rpc-port', type=int,
                         help='sample a local testnet-12 wRPC JSON listener (or SSH forward) for the unsigned timing review')
@@ -379,6 +465,8 @@ def main():
                                     + struct.pack('>I', 1)).hexdigest()
     if review['PANEL']['freezePolicy'] != panel_policy:
         parser.error(f'PANEL freezePolicy must commit the one-seat G14 replay policy: {panel_policy}')
+    if args.valid_from >= min(round_['releaseFromDaa'] for round_ in review.values()):
+        parser.error('no recovery inclusion DAA before all three release openings')
     last_ready = max(review[purpose]['vssAndFreezeBlue'][4] for purpose in ('EXEC', 'PANEL'))
     if review['EXEC']['vssAndFreezeBlue'][5] - last_ready < 2:
         parser.error('no joint preparation block between both Ready cuts and EXEC freeze')
@@ -408,15 +496,27 @@ def main():
         from misaka_wrpc_json import WsRpc
         rpc = WsRpc(port=args.lease_rpc_port, timeout=10)
         try:
-            registered = review_registered_leases(rpc, leases, keys, review, args.valid_from, args.deadline, canonical_terms)
+            registered = review_registered_leases(rpc, leases, keys, review, args.valid_from, args.deadline, canonical_terms, args.anchor)
         finally:
             rpc.close()
-    if args.carrier_out:
-        if args.holder_proofs is None:
-            parser.error('--carrier-out requires --holder-proofs')
+    if args.carrier_out and (args.holder_proofs is None or args.signing_packet_out):
+        parser.error('--carrier-out requires --holder-proofs and is separate from packet export')
+    if args.signing_packet_out and registered is None:
+        parser.error('--signing-packet-out requires --lease-rpc-port')
+    proofs = b''
+    if args.holder_proofs:
         proofs = args.holder_proofs.read_bytes()
         if len(proofs) != 4 * 3309:
             parser.error('expected four detached ML-DSA-65 signatures')
+        for slot, key in enumerate(keys):
+            try:
+                verify_detached(args.openssl, key, proofs[slot*3309:(slot+1)*3309], body + bytes([slot]), HOLDER_CONTEXT)
+            except (ValueError, OSError) as error:
+                parser.error(f'successor holder {slot}: {error}')
+    if args.signing_packet_out:
+        with args.signing_packet_out.open('xb') as output:
+            output.write(bytes.fromhex(registered['point']) + body + successor_plan + plan + opening + proofs)
+    if args.carrier_out:
         votes = {}
         for item in args.signature:
             seat, separator, path = item.partition('=')
@@ -425,6 +525,11 @@ def main():
             signature = Path(path).read_bytes()
             if len(signature) != 4627:
                 parser.error(f'invalid signature length for seat {seat}')
+            offset = 64 + int(seat) * 2592
+            try:
+                verify_detached(args.openssl, plan[offset:offset+2592], signature, body, DOMAIN)
+            except (ValueError, OSError) as error:
+                parser.error(f'original seat {seat}: {error}')
             votes[seat] = bytes([int(seat)]) + signature
         if len(votes) < 3:
             parser.error('at least three detached signatures are required')
@@ -439,7 +544,7 @@ def main():
                           successor=successor, roundsCommitment=rounds, rounds=review, roundRefs=round_refs,
                           selectedChainTimingReview=timing, selectedLeaseReview=registered,
                           publicCapacityReview=public_capacity_review(review),
-                          holderContext='MISAKA/TB1/testnet12/successor-holder/v1',
+                          holderContext=HOLDER_CONTEXT,
                           holders=[dict(slot=i, lease=lease.hex(), keySha3_512=hashlib.sha3_512(keys[i]).hexdigest(),
                                         messageHex=(body + bytes([i])).hex()) for i, lease in enumerate(leases)],
                           jointReadyPayloadHex=(b'TB1JRD01' + bytes.fromhex(successor)).hex(),

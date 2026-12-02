@@ -163,10 +163,10 @@ impl ExecInputTerms<'_> {
             Some(super::qf1::Qf1Use::PrivateBallotIntent { prompt, .. }) => Some(prompt),
             mode => mode.map(|requested| requested.admitted()).transpose()?,
         };
-        let input_len = if let Some(Qf1Use::RegisteredHex64 { decoder, frame, .. }) = self.qf1 {
+        let input_len = if let Some(Qf1Use::RegisteredHex64 { decoder, frame, ticket_qualified_panel, .. }) = self.qf1 {
             if self.class_id != decoder.class_id || self.model_root.as_bytes() != decoder.spec.inventory_root
                 || self.tokenizer.as_bytes() != decoder.spec.tokenizer_id || self.moe2_quote.is_none()
-                || self.max_leaves < decoder.minimum_trace_leaves(n)
+                || self.max_leaves < decoder.required_trace_capacity(n, ticket_qualified_panel)
                 || !decoder.matches_frame(frame) || !decoder.accepts_exec(self.vocab, self.max_positions, n, self.decode_tokens)
             {
                 return Err(invalid("paid HEX64 registration differs from the registered decoder or funded terms"));
@@ -201,8 +201,9 @@ impl ExecInputTerms<'_> {
         self.threshold()?;
         let job = prompt_token_ids_root_v1(self.job_tokens).map_err(|_| invalid("invalid job token commitment"))?;
         let mut c = Vec::new();
-        if let Some(Qf1Use::RegisteredHex64 { decoder, accepted, source_digest, .. }) = self.qf1 {
-            c.extend_from_slice(kaspa_consensus_core::palw_tb1::exec_registration::HEX64_PAID_CONTEXT_DOMAIN);
+        if let Some(Qf1Use::RegisteredHex64 { decoder, accepted, source_digest, ticket_qualified_panel, .. }) = self.qf1 {
+            use kaspa_consensus_core::palw_tb1::exec_registration::{HEX64_PAID_CONTEXT_DOMAIN, HEX64_TICKET_QUALIFIED_DOMAIN};
+            c.extend_from_slice(if ticket_qualified_panel { HEX64_TICKET_QUALIFIED_DOMAIN } else { HEX64_PAID_CONTEXT_DOMAIN });
             for root in [accepted, decoder.descriptor, source_digest] {
                 c.extend_from_slice(root.as_byte_slice());
             }

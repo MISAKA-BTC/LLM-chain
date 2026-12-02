@@ -1441,6 +1441,34 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.palw_producer_facts_v2_impl(class_id, bond)
     }
 
+    fn palw_tb1_recovery_anchor(&self, tip: BlockHash, anchor: BlockHash) -> std::io::Result<(BlockHash, bool)> {
+        let _guard = self.pruning_lock.blocking_read();
+        if self.get_sink() != tip {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "recovery review tip changed"));
+        }
+        self.virtual_processor.tb1_recovery_anchor_at_parent(tip, anchor)
+    }
+
+    fn palw_tb1_role_lease_page(&self, tip: BlockHash, from: u64, until: u64, after: Option<BlockHash>)
+        -> std::io::Result<(Vec<BlockHash>, Option<BlockHash>)>
+    {
+        use crate::model::stores::virtual_state::VirtualStateStoreReader;
+        self.read_holder_state(tip, |state, _| {
+            let stores = self.virtual_stores.read();
+            let current = stores.state.get().map_err(std::io::Error::other)?;
+            if current.ghostdag_data.selected_parent != tip {
+                return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "selected ROLE funding view changed"));
+            }
+            let mut funded = Vec::new();
+            let next = state.visit_tb1_role_lease_page(from, until, after, |id, lease, collateral| {
+                let amount = stores.selected_parent_amount(&current, &lease.funding.0).map_err(std::io::Error::other)?;
+                if amount.is_some_and(|value| value >= collateral) { funded.push(id); }
+                Ok(())
+            })?;
+            Ok((funded, next))
+        })
+    }
+
     fn palw_tb1_holder_lease(&self, tip: BlockHash, id: BlockHash)
         -> std::io::Result<Option<(kaspa_consensus_core::palw_tb1::rebootstrap::HolderLease, bool)>>
     {
@@ -1452,9 +1480,9 @@ impl ConsensusApi for Consensus {
             if current.ghostdag_data.selected_parent != tip {
                 return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "selected funding view changed"));
             }
-            let utxo = UtxoSetStoreReader::get(&stores.utxo_set, &lease.funding.0).optional().map_err(std::io::Error::other)?;
+            let amount = stores.selected_parent_amount(&current, &lease.funding.0).map_err(std::io::Error::other)?;
             let backed = state.tb1_holder_lease_collateral(id, &lease)
-                .is_some_and(|collateral| utxo.is_some_and(|entry| entry.amount >= collateral));
+                .is_some_and(|collateral| amount.is_some_and(|value| value >= collateral));
             Ok(Some((lease, backed)))
         })
     }
@@ -1472,8 +1500,8 @@ impl ConsensusApi for Consensus {
             }
             let mut reservations=Vec::with_capacity(leases.len());
             for (lease,collateral) in leases {
-                let entry=UtxoSetStoreReader::get(&stores.utxo_set,&lease.funding.0).optional().map_err(std::io::Error::other)?;
-                if entry.is_none_or(|utxo|utxo.amount<collateral) {return Ok(None);}
+                let amount = stores.selected_parent_amount(&current, &lease.funding.0).map_err(std::io::Error::other)?;
+                if amount.is_none_or(|value| value < collateral) {return Ok(None);}
                 reservations.push(lease.control_reservations);
             }
             Ok(Some(reservations))
@@ -1668,7 +1696,7 @@ impl ConsensusApi for Consensus {
         use std::io::{Error, ErrorKind};
         if !self.config.params.palw_fow1_public_final_active_at(daa) { return Err(ErrorKind::Unsupported.into()); }
         self.read_holder_state(parent, |state, _| {
-            let original = state.moe3_template_original(job, daa).map_err(Error::other)?;
+            let original = state.moe3_template_original(job, daa, self.config.params.palw_current_protocol_cut()).map_err(Error::other)?;
             let block = self.get_block(original).map_err(Error::other)?;
             let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|e| Error::other(e.reason()))?;
             if source.reference != job { return Err(Error::other("MOE3 funding request differs from the accepted Original")); }

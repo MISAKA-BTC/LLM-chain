@@ -73,7 +73,9 @@ def tree(kind, leaves, spec, attempt):
 
 
 def trace_records(positions, ids, y, limit, width, stopped, roots):
+    position_count = 0
     for i, entry in enumerate(positions):
+        position_count += 1
         first = entry.get("readout_first_tile")
         decision = i >= len(ids) - 1
         fields = {"position", "root", "tiles", "readout_first_tile"} if decision else {"position", "root", "tiles"}
@@ -83,7 +85,7 @@ def trace_records(positions, ids, y, limit, width, stopped, roots):
             require(uint(first, 64) <= entry["tiles"] - (width+63)//64, "Readout tile range")
         root = hash64(entry["root"])
         yield struct.pack("<BIQ",1,i,entry["tiles"]) + root + (b"\0" if first is None else b"\1"+struct.pack("<Q",first))
-    yield struct.pack("<BBIIII",2,stopped,len(positions),len(y),limit,y[-1]) + b"".join(r for _,r in roots)
+    yield struct.pack("<BBIIII",2,stopped,position_count,len(y),limit,y[-1]) + b"".join(r for _,r in roots)
 
 
 def u32s(values):

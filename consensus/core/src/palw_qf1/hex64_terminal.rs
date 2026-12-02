@@ -72,7 +72,7 @@ pub enum TerminalOutcome {
     Mismatch(&'static str),
 }
 
-pub(super) fn verify_work_leaf(
+pub(crate) fn verify_work_leaf(
     spec: &[u8; 64],
     attempt: &[u8; 32],
     kind: u8,
@@ -82,6 +82,7 @@ pub(super) fn verify_work_leaf(
     root: Hash64,
     path: &mut &[u8],
 ) -> Result<(), String> {
+    if index >= count { return Err("work leaf outside committed tree".into()); }
     let leaf = hash(b"MISAKA/PALW/TIR/hex64-work/leaf/v1", &[&[kind], &index.to_le_bytes(), bytes]);
     let top = path_top(index, count, leaf, path)?;
     if hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[spec, attempt, &[kind], &count.to_le_bytes(), &top.as_bytes()]) != root {
@@ -151,4 +152,29 @@ pub fn check_ticket_end(spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32], 
         Some(reason) => TerminalOutcome::Mismatch(reason),
         None => TerminalOutcome::Matches { eos, answer_len, last },
     })
+}
+
+#[cfg(test)]
+mod trace_opening_tests {
+    use super::*;
+
+    #[test]
+    fn odd_terminal_leaf_uses_one_sibling_and_the_registered_descriptor() {
+        use crate::palw_artifact::artifact_node_v1;
+        let spec = [3; 64];
+        let attempt = [5; 32];
+        let record = b"terminal";
+        let count = 3u64;
+        let index = 2u64;
+        let leaf = hash(b"MISAKA/PALW/TIR/hex64-work/leaf/v1", &[&[4], &index.to_le_bytes(), record]);
+        let left = Hash64::from_bytes([7; 64]);
+        let top = artifact_node_v1(&left, &leaf);
+        let root = hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[&spec, &attempt, &[4], &count.to_le_bytes(), &top.as_bytes()]);
+        let proof = left.as_bytes();
+        let mut path = proof.as_slice();
+        verify_work_leaf(&spec, &attempt, 4, count, index, record, root, &mut path).unwrap();
+        assert!(path.is_empty());
+        assert!(verify_work_leaf(&[9; 64], &attempt, 4, count, index, record, root, &mut proof.as_slice()).is_err());
+        assert!(verify_work_leaf(&spec, &attempt, 4, count, count, record, root, &mut proof.as_slice()).is_err());
+    }
 }

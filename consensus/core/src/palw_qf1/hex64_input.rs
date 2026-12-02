@@ -16,6 +16,24 @@ pub(crate) struct CertifiedInput {
     pub tokens: Vec<u32>,
 }
 
+/// Reopen the descriptor pinned by the EXEC close, before any job-token disclosure.
+pub(crate) fn certified_decoder<'a>(
+    close: &'a Block, descriptor: Hash64, registration: &ExecRegistration<'_>,
+) -> Result<(RegisteredDecoder, &'a [u8]), &'static str> {
+    let mut programs = close
+        .transactions
+        .iter()
+        .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+        .filter_map(|tx| tx.payload.strip_prefix(BALLOT_PROGRAM_TAG)?.strip_prefix(descriptor.as_byte_slice()));
+    let program = programs.next().ok_or("missing certified HEX64 program")?;
+    if programs.next().is_some() || program.len() > MAX_PROGRAM_DISCLOSURE_BYTES {
+        return Err("duplicate or oversized certified HEX64 program");
+    }
+    let (_, base, frame) = split_hex64_program(program).ok_or("invalid certified HEX64 program")?;
+    let decoder = RegisteredDecoder::from_certified_exec(descriptor, registration, base, frame)?;
+    Ok((decoder, frame))
+}
+
 impl CertifiedInput {
     /// The caller authenticates the close body, its certificate, the registered descriptor and Original first.
     pub(crate) fn open(
@@ -28,17 +46,7 @@ impl CertifiedInput {
         if u64::from(registration.job_tokens) * 4 != job_bytes.len() as u64 {
             return Err("HEX64 job length differs from signed slot");
         }
-        let mut programs = close
-            .transactions
-            .iter()
-            .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
-            .filter_map(|tx| tx.payload.strip_prefix(BALLOT_PROGRAM_TAG)?.strip_prefix(descriptor.as_byte_slice()));
-        let program = programs.next().ok_or("missing certified HEX64 program")?;
-        if programs.next().is_some() || program.len() > MAX_PROGRAM_DISCLOSURE_BYTES {
-            return Err("duplicate or oversized certified HEX64 program");
-        }
-        let (_, base, frame) = split_hex64_program(program).ok_or("invalid certified HEX64 program")?;
-        let decoder = RegisteredDecoder::from_certified_exec(descriptor, registration, base, frame)?;
+        let (decoder, frame) = certified_decoder(close, descriptor, registration)?;
         let job: Vec<_> = job_bytes.chunks_exact(4).map(|bytes| u32::from_le_bytes(bytes.try_into().expect("fixed token"))).collect();
         if prompt_token_ids_root_v1(&job).map_err(|_| "invalid HEX64 job")? != registration.job {
             return Err("HEX64 job opening differs from signed slot");

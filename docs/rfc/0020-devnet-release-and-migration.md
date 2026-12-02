@@ -74,3 +74,7 @@ RFCの番号を変えてもwire・署名domain・既存enum値・block/claim ID�
 境界試験は承認前後、新規bond参加、最後の適格noticeと直後、期限内notice後の継続、承認・Final・受賞との同時処理、正常claimへの虚偽告発、別claim・model・位置の証拠、資料遮断、担保逃避、大量の偽異議、無当選の提出、コピーと重複、途中crash、reorg、Pruned IBD、監視者の停止・復帰を含む。監視者ゼロの対照では検出の成否と実際の効果を記録し、監視の仮定が欠けた条件を識別する。
 
 接続、短時間の敵対的試験、実モデルの隔離3ピア試験、全consumerの移行監査の順で判定する。初回申立期間・係争中の不可逆利益がゼロであることと、正当な後発者への実回収の両方が公開条件である。
+
+### 当選候補限定Panelとの接続
+
+新policyのcutはEXEC公開前の登録で決まる。境界の前後で旧登録・新登録を並行再生し、当選・落選・境界値、空PANEL集合、全slot当選、予約の付替え・解放、既存Court、元Ticket一回消費をrestart・reorg・pruned/archival IBDで照合する。 受付条件は[RFC-0004 §3](0004-fow1-execution-and-ticket.md)に従う。

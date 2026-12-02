@@ -53,11 +53,34 @@ impl RegisteredDecoder {
             && self.frame_tokens.checked_add(job).and_then(|n| n.checked_add(limit.checked_sub(1)?)).is_some_and(|n| n <= positions)
     }
 
-    /// Trace contains one leaf per input and generated token (including its End
-    /// record). With EOS disabled, every valid execution consumes the full limit.
     pub fn minimum_trace_leaves(&self, job_tokens: u32) -> u64 {
-        let answers = if self.spec.eos.is_some() { 1 } else { self.spec.max_new_tokens };
+        self.required_trace_capacity(job_tokens, false)
+    }
+
+    /// New registrations must cover a full decode even when EOS is enabled.
+    /// Earlier registrations could promise just one answer when EOS was possible.
+    pub fn required_trace_capacity(&self, job_tokens: u32, ticket_qualified_panel: bool) -> u64 {
+        let answers = if ticket_qualified_panel || self.spec.eos.is_none() { self.spec.max_new_tokens } else { 1 };
         u64::from(self.frame_tokens) + u64::from(job_tokens) + u64::from(answers)
+    }
+
+    /// Canonical bytes of one full-length paid Original and its four sets of leaf preimages.
+    /// Excludes model artifacts, Merkle indexes, filesystem encoding and additional custodians.
+    pub fn maximum_work_material_bytes(&self, job_tokens: u32) -> Result<u64, &'static str> {
+        if !self.accepts_exec(self.vocab, self.max_positions, job_tokens, self.spec.max_new_tokens) || self.spec.width == 0 {
+            return Err("invalid HEX64 material geometry");
+        }
+        let input = u128::from(self.frame_tokens) + u128::from(job_tokens);
+        let answers = u128::from(self.spec.max_new_tokens);
+        let width = u128::from(self.spec.width);
+        // One i32 per lane, with a decision and lane offset on each Readout chunk.
+        let readout_bytes = answers * (4 * width + 8 * width.div_ceil(64));
+        // Non-decision position: tag, position, tile count, root and absent marker (78).
+        // A decision also has a u64 first-tile offset. End has two tags, four u32 and three roots.
+        let trace_bytes = (input - 1) * 78 + answers * 86 + 210;
+        let original_body = 4 * (8 + 64) + 32;
+        u64::try_from(original_body + 4 * (input + answers) + readout_bytes + trace_bytes)
+            .map_err(|_| "HEX64 material byte count exceeds u64")
     }
 
     pub fn check_work_counts(&self, job_tokens: u32, max_leaves: u64, counts: [u64; 4]) -> Result<(), &'static str> {
@@ -218,4 +241,34 @@ fn validate_frame(mut wire: &[u8], vocab: u32, history: u32, limit: u32) -> Resu
         return Err("trailing decoder frame bytes".into());
     }
     Ok(required - limit)
+}
+
+#[cfg(test)]
+mod trace_capacity_tests {
+    use super::*;
+
+    #[test]
+    fn winner_registration_covers_late_eos_but_accepts_an_early_end() {
+        let mut decoder = RegisteredDecoder {
+            descriptor: Hash64::default(), class_id: Hash64::default(), vocab: 32, max_positions: 128, frame_tokens: 64,
+            spec: DecoderSpec {
+                program_digest: [0; 64], inventory_root: [0; 64], inventory_leaves: 1, tokenizer_id: [0; 64],
+                max_new_tokens: 8, eos: Some(2), block: 0, layer: 0, node: 0, slot: 0, width: 65,
+            },
+        };
+        assert_eq!(decoder.minimum_trace_leaves(3), 68);
+        assert_eq!(decoder.required_trace_capacity(3, true), 75);
+        assert_eq!(decoder.maximum_work_material_bytes(3), Ok(320 + 4 * 75 + 8 * (260 + 16) + 66 * 78 + 8 * 86 + 210));
+        decoder.check_work_counts(3, 75, [67, 1, 2, 68]).unwrap();
+        decoder.check_work_counts(3, 75, [67, 8, 16, 75]).unwrap();
+        assert!(decoder.check_work_counts(3, 75, [67, 8, 15, 75]).is_err());
+        assert!(decoder.check_work_counts(3, 75, [67, 8, 16, 74]).is_err());
+        decoder.spec.eos = None;
+        assert_eq!(decoder.minimum_trace_leaves(3), 75);
+        assert!(decoder.check_work_counts(3, 75, [67, 1, 2, 68]).is_err());
+        decoder.max_positions = u32::MAX;
+        decoder.spec.max_new_tokens = u32::MAX - 67;
+        decoder.spec.width = u32::MAX;
+        assert_eq!(decoder.maximum_work_material_bytes(3), Err("HEX64 material byte count exceeds u64"));
+    }
 }

@@ -73,3 +73,9 @@ heartbeatは復旧・時計進行用の条件付きcarrierであり、PALW実推
 block massはbyte、script、署名検査、native state read/write、Court資料の上限を対象profileで固定する。decode、巨大allocation、暗号検査の前に長さ・個数・境界を検査する。ML-DSAのsignature幅に対応するscript上限は当該native profileへ束縛し、旧署名方式の上限で新profileを切り捨てない。
 
 明示的なBASE復旧やbootstrap条件は元profileの無活動判定・期間・上限に従う。モデル採用BFTやdevnet時計から、通常仕事なしの恒常的発行経路を作らない。devnet用の短期値はgenesis生成前に固定し、既存履歴の途中で適用しない。
+
+### 当選候補限定Panelとの接続
+
+新policyではEXEC公開前に全登録slotの最大需要を元期限別に予約する。候補受付で該当slotの予約を個別Claimへ原子的に移し、再送時は一度だけ計上する。未提出・終端時も既存Court、資料保持、reorg義務に必要な部分を残す。 受付条件は[RFC-0004 §3](0004-fow1-execution-and-ticket.md)に従う。
+
+搬送する各取引とブロックには対象networkの既存Mass検査を適用する。PALW専用Gas、追加の支払資産、推定当選率に基づく予約割引は導入しない。期限までのサービス量、資料の保持量と既存Court義務はそれぞれ元の単位で予約する。単一取引がMass上限内でも、将来の役務を期限内に収容できるとは限らない。G14の完全再実行を割り当てるのはRFC-0004の当選候補受付に成功した後に限る。

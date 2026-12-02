@@ -2,7 +2,7 @@
 //! the Original against its EXEC input and the source block's commitment.
 use super::{
     exec_close_carrier::ExecCloseCarrier,
-    exec_registration::{ExecRegistration, ExecRegistrationProfile, exec_target_threshold, registration_key},
+    exec_registration::{ExecRegistration, ExecRegistrationProfile, registration_key},
     releases::Tb1BeaconSeed,
 };
 use crate::{
@@ -22,7 +22,7 @@ use sha3::{Digest, Sha3_512};
 
 pub(super) const TAG: &[u8; 8] = b"TB1ORG01";
 pub const QF1_ORIGINAL_BODY_BYTES: usize = 4 * (8 + 64) + 32;
-const SIGNATURE_BYTES: usize = 4627;
+const SIGNATURE_BYTES: usize = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Qf1OriginalCarrierError {
@@ -103,6 +103,8 @@ pub struct Qf1OriginalAdmission {
 
 #[derive(Clone)]
 pub(crate) struct CertifiedQf1Original {
+    /// Recheck the exact signed slot against the live fold before indexing its winner.
+    pub winner_reservation: Option<(Moe2AwardReference, Hash64)>,
     pub executor_actor: Hash64,
     pub close: Hash64,
     pub slot: u64,
@@ -111,16 +113,19 @@ pub(crate) struct CertifiedQf1Original {
 }
 
 impl Qf1OriginalAdmission {
-    /// Bind the selected ruleset at admission. A replay of this receipt uses its original generation.
-    pub fn with_acceptance_rules(mut self, params: &crate::config::params::Params) -> Self {
-        self.public_final = self.panel_intake.is_some() && params.private_fow1_public_final();
-        self
+    /// A local inference slot may be registered for other services, but only a
+    /// funded winner from a post-cut close may enter the public Original index.
+    pub fn with_acceptance_rules_at(self, params: &crate::config::params::Params, close_daa: u64, daa_score: u64) -> Option<Self> {
+        self.bind_original_policy(params.palw_ticket_qualified_panel_active_at(close_daa), params.palw_fow1_public_final_active_at(daa_score))
     }
 
-    /// Bind the selected ruleset at admission for a specific DAA score, honoring prospective public fences.
-    pub fn with_acceptance_rules_at(mut self, params: &crate::config::params::Params, daa_score: u64) -> Self {
-        self.public_final = self.panel_intake.is_some() && params.palw_fow1_public_final_active_at(daa_score);
-        self
+    fn bind_original_policy(mut self, winner_only: bool, public_final: bool) -> Option<Self> {
+        if winner_only && !self.panel_intake.as_ref().is_some_and(|receipt| receipt.winner_reservation.is_some())
+        {
+            return None;
+        }
+        self.public_final = self.panel_intake.is_some() && public_final;
+        Some(self)
     }
 
     pub fn prepare(
@@ -135,6 +140,9 @@ impl Qf1OriginalAdmission {
         }
         source.reference.check_parent_reservation(parent, block.header.daa_score)?;
         let (_, registration) = authenticate_original(chain, source, close_daa, block)?;
+        if registration.ticket_qualified_panel {
+            return Err("winner-only Original requires the certified EXEC registration");
+        }
         Ok(Self {
             public_final: false,
             class: registration.class_id,
@@ -144,6 +152,25 @@ impl Qf1OriginalAdmission {
             panel_intake: None,
             producer: None,
         })
+    }
+
+    /// Check the selected branch's PANEL cutoff and one-Original-per-slot index.
+    /// A miner can use the lowest attainable child score before running inference.
+    pub fn check_certified_slot_open(
+        parent: &PalwChainStateV2, close: Hash64, slot: u64, candidate_blue: u64,
+    ) -> Result<(), &'static str> {
+        let close_receipt = parent.tb1_exec_close_receipt(close).ok_or("missing accepted QF1 EXEC close")?;
+        let selected_parent = parent.last_point().ok_or("missing QF1 Original parent state")?.block;
+        let (_, panel) = parent
+            .tb1_exec_panel_preparation(close_receipt.preparation, selected_parent)
+            .ok_or("missing QF1 Original PANEL preparation")?;
+        if candidate_blue >= panel.round().close_blue_score {
+            return Err("QF1 Original arrived at or after PANEL close");
+        }
+        if parent.qf1_panel_slot_admitted(close, slot) {
+            return Err("QF1 PANEL slot already has an Original");
+        }
+        Ok(())
     }
 
     /// Authenticate a Court subject from the accepted EXEC close and seed.
@@ -157,23 +184,25 @@ impl Qf1OriginalAdmission {
         block: &Block,
     ) -> Result<Self, &'static str> {
         let reference = source.reference;
-        let close_receipt = parent.tb1_exec_close_receipt(reference.close).ok_or("missing accepted QF1 EXEC close")?;
-        let selected_parent = parent.last_point().ok_or("missing QF1 Original parent state")?.block;
-        let (_, panel) = parent
-            .tb1_exec_panel_preparation(close_receipt.preparation, selected_parent)
-            .ok_or("missing QF1 Original PANEL preparation")?;
-        if block.header.blue_score >= panel.round().close_blue_score {
-            return Err("QF1 Original arrived at or after PANEL close");
-        }
-        if parent.qf1_panel_slot_admitted(reference.close, reference.slot) {
-            return Err("QF1 PANEL slot already has an Original");
-        }
-        let (_, registration, funding_ref, _) = authenticate_certified_original(chain, parent, source, close, block)?;
-        // Invalid or missing economic consent cannot erase the Court's
-        // evidence for an otherwise admissible Original.
+        Self::check_certified_slot_open(parent, reference.close, reference.slot, block.header.blue_score)?;
+        let (original, registration, funding_ref, _) = authenticate_certified_original(chain, parent, source, close, block)?;
+        let winner_reservation = if registration.ticket_qualified_panel {
+            let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile else {
+                return Err("winner-only Original requires a registered HEX64 decoder");
+            };
+            let decoder = winner_material_decoder(close, descriptor, &registration, parent, reference)?;
+            decoder.check_work_counts(registration.job_tokens, registration.max_leaves, original.counts_and_roots().0)?;
+            check_winner_funding(reference, parent, block.header.daa_score, &registration, close.header.daa_score)?;
+            Some((reference, descriptor))
+        } else { None };
         let consent = super::exec_registration::producer_consent_message(chain, &registration.key, reference.slot);
-        let producer = super::exec_registration::original_producer(&block.transactions, parent, registration.beneficiary, &consent)
-            .ok().flatten();
+        let producer = super::exec_registration::original_producer(&block.transactions, parent, registration.beneficiary, &consent);
+        let producer = if registration.ticket_qualified_panel {
+            Some(producer?.ok_or("winner-only Original requires registered producer consent")?)
+        } else {
+            // Preserve the historical Court subject even if economic consent was absent.
+            producer.ok().flatten()
+        };
         Ok(Self {
             public_final: false,
             class: registration.class_id,
@@ -182,6 +211,7 @@ impl Qf1OriginalAdmission {
             deadline: registration.deadline_exclusive_daa,
             producer,
             panel_intake: Some(CertifiedQf1Original {
+                winner_reservation,
                 executor_actor: super::panel_reply_carrier::actor_id(&MLDSA87VerificationKey::new(*registration.owner)),
                 close: source.reference.close,
                 slot: source.reference.slot,
@@ -192,9 +222,38 @@ impl Qf1OriginalAdmission {
     }
 }
 
+/// Resolve the signed decoder and verify its full-length work material accounting
+/// before mining or transferring this slot to a winning Claim.
+pub fn winner_material_decoder(
+    close: &Block, descriptor: Hash64, registration: &ExecRegistration<'_>,
+    parent: &PalwChainStateV2, reference: Moe2AwardReference,
+) -> Result<crate::palw_qf1::decoder_spec::RegisteredDecoder, &'static str> {
+    let (decoder, _) = crate::palw_qf1::hex64_input::certified_decoder(close, descriptor, registration)?;
+    let expected = decoder.maximum_work_material_bytes(registration.job_tokens)?;
+    if parent.winner_work_material_bytes(reference.reservation) != Some(expected) {
+        return Err("winner material reservation differs from certified decoder geometry");
+    }
+    Ok(decoder)
+}
+
+/// Match the original funding obligation before mining or admitting a v2 winner.
+pub fn check_winner_funding(
+    reference: Moe2AwardReference, state: &PalwChainStateV2, daa: u64, registration: &ExecRegistration<'_>, close_daa: u64,
+) -> Result<(), &'static str> {
+    let funds = reference.parent_reservation(state, daa)?;
+    let quote = registration.quote.ok_or("winner registration requires a signed funding quote")?;
+    if funds.bond != quote.funding_bond || funds.model.map(|row| row.0) != Some(registration.class_id)
+        || funds.reserved.reward_sompi != quote.limits.max_reward || funds.accepted_daa != close_daa
+        || funds.origin.moe2_exec_expiry() != quote.deadline.checked_add(1)
+    {
+        return Err("winner reservation differs from the signed EXEC quote");
+    }
+    Ok(())
+}
+
 /// Apply the frozen target only to an admitted Original on this branch.
-/// This identifies a winning Ticket. Successful Final and independent Gate C
-/// still govern the issuance of a winning right.
+/// The numeric win is one award condition. G14 approval, Court completion and
+/// the remaining award checks are evaluated separately for current registrations.
 pub fn check_certified_original_target(
     chain: &[u8; 64],
     parent: &PalwChainStateV2,
@@ -231,8 +290,7 @@ pub(super) fn check_original_target(
     original: &Qf1OriginalCarrier<'_>,
     registration: &ExecRegistration<'_>,
 ) -> Result<(), &'static str> {
-    let target = exec_target_threshold(&registration.target).ok_or("invalid private EXEC target")?;
-    if !target.admits_ticket_be(original.ticket()) {
+    if !registration.ticket_qualifies(original.ticket())? {
         return Err("QF1 Original Ticket misses the frozen EXEC target");
     }
     Ok(())
@@ -282,8 +340,12 @@ pub(super) fn authenticate_certified_original<'a, 'b>(
     {
         return Err("QF1 Original reference differs from the certified EXEC registration");
     }
-    let original = verify_original(chain, reference, close.header.daa_score, block, &registration)?;
+    let original = read_committed_original(chain, reference, close.header.daa_score, block, &registration)?;
+    if registration.ticket_qualified_panel {
+        check_original_target(&original, &registration)?;
+    }
     original.check_ticket(attempt, certified_hex64_descriptor(parent, reference.close, &registration)?)?;
+    verify_original_owner(&original, reference, &registration)?;
     Ok((original, registration, funding_ref, context))
 }
 
@@ -303,11 +365,12 @@ pub(crate) fn authenticate_original<'a, 'b>(
     if matches!(registration.profile, ExecRegistrationProfile::RegisteredPaidHex64 { .. }) {
         return Err("registered HEX64 Original requires a certified EXEC close");
     }
-    let original = verify_original(chain, reference, close_daa, block, &registration)?;
+    let original = read_committed_original(chain, reference, close_daa, block, &registration)?;
+    verify_original_owner(&original, reference, &registration)?;
     Ok((original, registration))
 }
 
-fn verify_original<'a>(
+fn read_committed_original<'a>(
     chain: &[u8; 64],
     reference: Moe2AwardReference,
     close_daa: u64,
@@ -325,11 +388,16 @@ fn verify_original<'a>(
     {
         return Err("QF1 Original differs from its commitment or window");
     }
+    Ok(original)
+}
+
+fn verify_original_owner(
+    original: &Qf1OriginalCarrier<'_>, reference: Moe2AwardReference, registration: &ExecRegistration<'_>,
+) -> Result<(), &'static str> {
     let key = MLDSA87VerificationKey::new(*registration.owner);
     let signature = MLDSA87Signature::new(*original.signature);
     ml_dsa_87::verify(&key, reference.claim.as_byte_slice(), b"MISAKA/private/QF1/local-original-signature/v1", &signature)
-        .map_err(|_| "invalid native QF1 Original owner signature")?;
-    Ok(original)
+        .map_err(|_| "invalid native QF1 Original owner signature")
 }
 
 pub(crate) fn qf1_marker(block: &Block) -> Option<[u8; 64]> {
@@ -363,4 +431,54 @@ pub fn signing_id(
     }
     hash.update(&body[288..]);
     Hash64::from_bytes(hash.finalize().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_original_policy_requires_a_checked_winner_reservation_after_the_cut() {
+        let id = Hash64::from_u64_word;
+        let mut admission = Qf1OriginalAdmission {
+            public_final: false, class: id(1), original: id(2), block: id(3),
+            deadline: 50, panel_intake: None, producer: None,
+        };
+        assert!(admission.clone().bind_original_policy(true, true).is_none());
+        assert!(!admission.clone().bind_original_policy(false, true).unwrap().public_final);
+        let mut intake = CertifiedQf1Original {
+            winner_reservation: None, executor_actor: id(4), close: id(5), slot: 0,
+            registration: id(6), funding_ref: id(7),
+        };
+        admission.panel_intake = Some(intake.clone());
+        assert!(admission.clone().bind_original_policy(true, true).is_none());
+        assert!(admission.clone().bind_original_policy(false, true).unwrap().public_final);
+        let reference = Moe2AwardReference { claim: id(2), attempt: [1; 32], close: id(5), slot: 0, reservation: id(8) };
+        intake.winner_reservation = Some((reference, id(9)));
+        admission.panel_intake = Some(intake);
+        assert!(admission.bind_original_policy(true, true).unwrap().public_final);
+    }
+
+    #[test]
+    fn hex64_original_binds_every_root_and_the_registered_execution() {
+        let mut body = [0; QF1_ORIGINAL_BODY_BYTES];
+        for (i, count) in [2u64, 1, 1, 3].into_iter().enumerate() {
+            body[i * 8..(i + 1) * 8].copy_from_slice(&count.to_le_bytes());
+            body[32 + i * 64..32 + (i + 1) * 64].fill(1 + i as u8);
+        }
+        // Independent keyed BLAKE2b vector over the canonical interleaved counts and roots.
+        faster_hex::hex_decode(b"d15ed294d3284ccba2dafe1b1ccc42305ff6b5b195962a209db38d7d2d0947c6", &mut body[288..]).unwrap();
+        let verify = |body: &[u8; QF1_ORIGINAL_BODY_BYTES], attempt: u8, descriptor: u8| {
+            Qf1OriginalCarrier { body, signature: &[0; SIGNATURE_BYTES] }
+                .check_ticket([attempt; 32], Some(Hash64::from_bytes([descriptor; 64])))
+        };
+        assert!(verify(&body, 9, 8).is_ok());
+        assert!(verify(&body, 1, 8).is_err());
+        assert!(verify(&body, 9, 1).is_err());
+        for offset in [0, 32, 96, 160, 224, 288] {
+            let mut altered = body;
+            altered[offset] ^= 1;
+            assert!(verify(&altered, 9, 8).is_err());
+        }
+    }
 }

@@ -315,6 +315,7 @@ pub(super) async fn check_exec_settlement_rewind(
         daa_score: close_delta.point.daa_score,
         private_from: config.private_moe2_registration_from().unwrap(),
         slots: vec![slot, alias_slot],
+        winner_slots: Default::default(),
     };
     let fold_close = |input, enabled| {
         let extras =
@@ -327,6 +328,7 @@ pub(super) async fn check_exec_settlement_rewind(
     let reservation_writes = reserved_delta.entries[blank.entries.len()..].to_vec();
     for (bad_input, enabled) in [
         (input.clone(), false),
+        (Moe2ExecCloseV1 { winner_slots: [(u64::MAX, 1)].into_iter().collect(), ..input.clone() }, true),
         (Moe2ExecCloseV1 { parent_state_root: Hash64::default(), ..input.clone() }, true),
         (Moe2ExecCloseV1 { slots: vec![alias_slot, slot], ..input.clone() }, true),
     ] {

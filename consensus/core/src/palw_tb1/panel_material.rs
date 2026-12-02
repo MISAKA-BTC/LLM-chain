@@ -20,6 +20,13 @@ pub const PUBLIC_END_REQUEST_TAG: &[u8; 8] = b"QF1PREQ1";
 pub const REQUEST_TAG: &[u8; 8] = b"TB1MREQ1";
 pub const REPLY_TAG: &[u8; 8] = b"TB1MREP1";
 const MAX_TRACE_RECORD_BYTES: usize = 4096;
+pub const MAX_TRACE_PATH_DEPTH: usize = 63;
+
+/// Includes the outer tag, actor, record length, record and authentication path.
+pub const fn material_reply_max_bytes(depth: usize) -> usize {
+    assert!(depth <= MAX_TRACE_PATH_DEPTH);
+    REPLY_TAG.len() + 64 + 2 + MAX_TRACE_RECORD_BYTES + depth * 64
+}
 pub const MATERIAL_REQUEST_DOMAIN: &[u8] = b"MISAKA/private/TB1/QF1/material-request/v1";
 
 fn payload<'a>(block: &'a Block, tag: &[u8; 8]) -> Option<&'a [u8]> {
@@ -225,6 +232,33 @@ impl PanelMaterialCase {
         encode_material_reply(actor, record, &siblings).map(Some).ok_or_else(|| invalid("invalid QF1 reply encoding"))
     }
 
+    /// Check a prepared winner reply against the pending request before funding publication.
+    pub fn check_winner_reply(&self, actor: Hash64, descriptor: Hash64, payload: &[u8]) -> Option<()> {
+        self.check_reply_bytes(actor, Some(descriptor), payload.strip_prefix(REPLY_TAG)?)
+    }
+
+    fn check_reply_bytes(&self, actor: Hash64, descriptor: Option<Hash64>, bytes: &[u8]) -> Option<()> {
+        let (who, record, path) = material_opening(bytes)?;
+        if who != actor {
+            return None;
+        }
+        if let Some(spec) = descriptor {
+            let mut remaining = path;
+            crate::palw_qf1::hex64_terminal::verify_work_leaf(
+                &spec.as_bytes(), &self.attempt, 4, self.count, self.index, record, self.root, &mut remaining,
+            ).ok()?;
+            if !remaining.is_empty() { return None; }
+        } else {
+            let root = TreeRoot::from_claimed_digest(self.attempt, TreeKind::Trace, self.count, self.root.as_bytes()).ok()?;
+            let depth = self.count.next_power_of_two().ilog2() as usize;
+            if path.len() != depth * 64 { return None; }
+            let siblings: Vec<[u8; 64]> = path.chunks_exact(64).map(|hash| hash.try_into().unwrap()).collect();
+            if !root.verify_opening(self.index, record, &siblings) { return None; }
+        }
+        Some(())
+    }
+
+    pub fn trace_index(&self) -> u64 { self.index }
     pub fn request_block(&self) -> Hash64 { self.request }
     pub fn attempt(&self) -> [u8; 32] { self.attempt }
 }
@@ -277,34 +311,23 @@ pub(crate) fn verify_material_reply(
     original: Hash64,
     actor: Hash64,
     case: &PanelMaterialCase,
+    descriptor: Option<Hash64>,
     parent: Hash64,
     candidate: &Block,
 ) -> Option<MaterialCaseAnswered> {
-    let (answer, marker) = checked_material_reply(original, actor, case, parent, candidate)?;
+    let (answer, marker) = checked_material_reply(original, actor, case, descriptor, parent, candidate)?;
     (qf1_marker(candidate) == Some(marker)).then_some(answer)
 }
 
 pub(crate) fn checked_material_reply(
-    original: Hash64, actor: Hash64, case: &PanelMaterialCase, parent: Hash64, candidate: &Block,
+    original: Hash64, actor: Hash64, case: &PanelMaterialCase, descriptor: Option<Hash64>, parent: Hash64, candidate: &Block,
 ) -> Option<(MaterialCaseAnswered, [u8; 64])> {
     if !case.pending || candidate.header.daa_score >= case.deadline || !candidate.header.direct_parents().contains(&parent) {
         return None;
     }
     let bytes = payload(candidate, REPLY_TAG)?;
-    let (who, record, path) = material_opening(bytes)?;
-    if who != actor {
-        return None;
-    }
-    let root = TreeRoot::from_claimed_digest(case.attempt, TreeKind::Trace, case.count, case.root.as_bytes()).ok()?;
-    let depth = case.count.next_power_of_two().ilog2() as usize;
-    if path.len() != depth * 64 {
-        return None;
-    }
-    let siblings: Vec<[u8; 64]> = path.chunks_exact(64).map(|hash| hash.try_into().unwrap()).collect();
+    case.check_reply_bytes(actor, descriptor, bytes)?;
     let marker = material_reply_marker(original, case.request, &[REPLY_TAG.as_slice(), bytes].concat());
-    if !root.verify_opening(case.index, record, &siblings) {
-        return None;
-    }
     Some((MaterialCaseAnswered { block: candidate.hash(), parent, original, actor, request: case.request }, marker))
 }
 
@@ -316,7 +339,7 @@ fn material_opening(bytes: &[u8]) -> Option<(Hash64, &[u8], &[u8])> {
         return None;
     }
     let (record, path) = fields.split_at_checked(len)?;
-    if path.len() % 64 != 0 || path.len() > 63 * 64 {
+    if path.len() % 64 != 0 || path.len() > MAX_TRACE_PATH_DEPTH * 64 {
         return None;
     }
     Some((Hash64::from_bytes(*who), record, path))
@@ -340,4 +363,27 @@ pub(crate) fn answered_opening<'a>(
         return None;
     }
     Some((record, path))
+}
+
+#[cfg(test)]
+mod winner_reply_capacity_tests {
+    use super::*;
+    use crate::palw_qf1::hex64_terminal::hash;
+
+    #[test]
+    fn court_accepts_maximum_committed_record_even_before_its_semantics_are_judged() {
+        let actor = Hash64::from_u64_word(1);
+        let spec = Hash64::from_u64_word(2);
+        let attempt = [3; 32];
+        for len in [MAX_TRACE_RECORD_BYTES, MAX_TRACE_RECORD_BYTES + 1] {
+            let record = vec![4; len];
+            let leaf = hash(b"MISAKA/PALW/TIR/hex64-work/leaf/v1", &[&[4], &0u64.to_le_bytes(), &record]);
+            let root = hash(b"MISAKA/PALW/TIR/hex64-work/root/v1",
+                &[spec.as_byte_slice(), &attempt, &[4], &1u64.to_le_bytes(), leaf.as_byte_slice()]);
+            let case = PanelMaterialCase { request: actor, deadline: 10, attempt, root, count: 1, index: 0, pending: true };
+            let payload = [REPLY_TAG.as_slice(), actor.as_byte_slice(), &(len as u16).to_be_bytes(), &record].concat();
+            assert_eq!(case.check_winner_reply(actor, spec, &payload).is_some(), len == MAX_TRACE_RECORD_BYTES);
+            assert_eq!(payload.len() <= material_reply_max_bytes(0), len == MAX_TRACE_RECORD_BYTES);
+        }
+    }
 }

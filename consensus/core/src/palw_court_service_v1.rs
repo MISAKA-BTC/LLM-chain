@@ -115,8 +115,18 @@ impl ServiceReservations {
     /// schedulable set; it must never report an unreserved set as guaranteed.
     /// Runtime is bounded by packet count times the caller-validated interval.
     pub fn reserve(&mut self, packets: &[ServicePacket], hard_deadline: u64) -> Result<(), ServiceRefusal> {
+        self.reserve_by_deadline(packets.iter().map(|packet| (packet, hard_deadline)))
+    }
+
+    /// Reserve the whole registration batch against existing obligations. Each
+    /// packet keeps its source slot's hard deadline even when later slots in
+    /// the same batch have a longer service window.
+    pub fn reserve_by_deadline<'a>(
+        &mut self, packets: impl IntoIterator<Item = (&'a ServicePacket, u64)>,
+    ) -> Result<(), ServiceRefusal> {
         let mut seen = BTreeSet::new();
-        for packet in packets {
+        let mut ordered = Vec::new();
+        for (packet, hard_deadline) in packets {
             if packet.release_daa >= packet.service_before
                 || packet.service_before > hard_deadline
                 || packet.service_before - packet.release_daa > crate::palw_court_policy_v1::DISPUTE_WINDOW_DAA
@@ -135,22 +145,26 @@ impl ServiceReservations {
             if self.budget.subtract(packet.cost).is_none() {
                 return Err(ServiceRefusal::NoCapacity);
             }
+            ordered.push(packet);
         }
-        let mut candidate = self.clone();
-        let mut ordered: Vec<_> = packets.iter().collect();
+        let mut changes = BTreeMap::new();
+        let mut assignments = Vec::with_capacity(ordered.len());
         ordered.sort_by_key(|packet| (packet.service_before, packet.id));
         for packet in ordered {
             let slot = (packet.release_daa..packet.service_before)
                 .find_map(|daa| {
-                    let left = candidate.remaining.get(&daa).copied().unwrap_or(candidate.budget);
+                    let left = changes.get(&daa).or_else(|| self.remaining.get(&daa)).copied().unwrap_or(self.budget);
                     left.subtract(packet.cost).map(|remaining| (daa, remaining))
                 })
                 .ok_or(ServiceRefusal::NoCapacity)?;
-            candidate.remaining.insert(slot.0, slot.1);
-            candidate.assignments.insert(packet.id, slot.0);
-            candidate.packets.insert(packet.id, packet.clone());
+            changes.insert(slot.0, slot.1);
+            assignments.push((packet, slot.0));
         }
-        *self = candidate;
+        self.remaining.extend(changes);
+        for (packet, daa) in assignments {
+            self.assignments.insert(packet.id, daa);
+            self.packets.insert(packet.id, packet.clone());
+        }
         Ok(())
     }
 
@@ -404,5 +418,31 @@ impl ServiceReservations {
         self.last_observed_daa.is_some_and(|now| {
             ids.iter().any(|id| self.assigned_daa(id).is_some_and(|slot| slot < now && !self.supply.contains_key(&slot)))
         })
+    }
+}
+
+#[cfg(test)]
+mod deadline_batch_tests {
+    use super::*;
+
+    #[test]
+    fn slot_deadlines_and_existing_court_assignments_survive_batch_refusal() {
+        let cost = ServiceCost { bytes: 1, work: 1, io: 1, controls: 1 };
+        let packet = |id, from, end| ServicePacket { id: [id; 64], release_daa: from, service_before: end, cost };
+        let mut book = ServiceReservations::new(cost).unwrap();
+        book.reserve(&[packet(9, 1, 2)], 2).unwrap();
+        let before = book.clone();
+        let early = packet(1, 1, 3);
+        let late = packet(2, 1, 4);
+        assert_eq!(book.reserve_by_deadline([(&late, 4), (&early, 2)]), Err(ServiceRefusal::InvalidInterval));
+        assert_eq!(book, before);
+        let conflict = packet(3, 1, 3);
+        assert_eq!(book.reserve_by_deadline([(&early, 3), (&conflict, 3)]), Err(ServiceRefusal::NoCapacity));
+        assert_eq!(book, before);
+        book.reserve_by_deadline([(&late, 4), (&early, 3)]).unwrap();
+        assert_eq!(book.assigned_daa(&[9; 64]), Some(1));
+        assert_eq!(book.assigned_daa(&early.id), Some(2));
+        assert_eq!(book.assigned_daa(&late.id), Some(3));
+        book.check().unwrap();
     }
 }

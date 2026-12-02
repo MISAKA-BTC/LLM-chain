@@ -125,6 +125,7 @@ pub struct Fow1SuccessfulFinalV1 {
 
 // The two fixed-width prefixes distinguish the acceptance contract from its eventual successful Final.
 const G14_EXCLUDED_ACTORS: &[u8; 8] = b"G14EXCL1";
+const WINNER_TRACE_DESCRIPTOR: &[u8; 8] = b"G14WTRC1";
 const PUBLIC_ORIGINAL: &[u8; 8] = b"FOW1G14A";
 const PUBLIC_FINAL: &[u8; 8] = b"FOW1G14F";
 
@@ -246,10 +247,16 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key == super::moe3_migration::CURSOR || key.strip_prefix(super::moe3_migration::ACTIVE).is_some_and(|id| id.len() == 64) {
         return Hash64::scan_native_wire_v1(frame);
     }
+    if key.len() == 8 + 64 && key.starts_with(super::palw_court_capacity_fold_v1::WINNER_MATERIAL_BYTES) {
+        return u64::scan_native_wire_v1(frame);
+    }
+    if key.len() == 8 + 8 + 64 && key.starts_with(super::palw_court_capacity_fold_v1::WINNER_COURT_SLOT) {
+        return Option::<Hash64>::scan_native_wire_v1(frame);
+    }
     if key.len() == G14_EXCLUDED_ACTORS.len() + 64 && key.starts_with(G14_EXCLUDED_ACTORS) {
         return <(Hash64, Option<Hash64>)>::scan_native_wire_v1(frame);
     }
-    if key.len() == PUBLIC_ORIGINAL.len() + 64 && key.starts_with(PUBLIC_ORIGINAL) {
+    if key.len() == PUBLIC_ORIGINAL.len() + 64 && (key.starts_with(PUBLIC_ORIGINAL) || key.starts_with(WINNER_TRACE_DESCRIPTOR)) {
         return Hash64::scan_native_wire_v1(frame);
     }
     if key.len() == PUBLIC_FINAL.len() + 64 && key.starts_with(PUBLIC_FINAL) {
@@ -535,6 +542,55 @@ impl PalwChainStateV2 {
         let lease: HolderLease = borsh::from_slice(bytes)?;
         if lease.id() != id { return Err(std::io::Error::other("invalid TB1 holder lease row")); }
         Ok(Some(lease))
+    }
+
+    /// Visit every active, ledger-backed lease covering the requested duty window
+    /// in canonical lease-ID byte order. A ROLE freeze also needs native UTXO
+    /// backing and its adopted schedule, capacity and ranking policy.
+    pub fn visit_tb1_role_leases(
+        &self,
+        duty_from: u64,
+        duty_until_exclusive: u64,
+        mut visit: impl FnMut(Hash64, &HolderLease, u64) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let mut after = None;
+        loop {
+            after = self.visit_tb1_role_lease_page(duty_from, duty_until_exclusive, after, &mut visit)?;
+            if after.is_none() { return Ok(()); }
+        }
+    }
+
+    /// Bound work by inspected ledger rows, including expired and ineligible leases.
+    pub fn visit_tb1_role_lease_page(
+        &self, duty_from: u64, duty_until_exclusive: u64, after: Option<Hash64>,
+        mut visit: impl FnMut(Hash64, &HolderLease, u64) -> std::io::Result<()>,
+    ) -> std::io::Result<Option<Hash64>> {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        let point = self.last_point().ok_or_else(|| std::io::Error::other("missing ROLE selection point"))?;
+        if duty_from < point.daa_score || duty_from >= duty_until_exclusive {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid ROLE duty window"));
+        }
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
+        let start = after.map_or_else(|| Included((TABLE, HOLDER_LEASE_PREFIX.to_vec())), |id| {
+            Excluded((TABLE, [HOLDER_LEASE_PREFIX, id.as_byte_slice()].concat()))
+        });
+        let mut rows = route.aux.range((start, Unbounded))
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(HOLDER_LEASE_PREFIX)).peekable();
+        let mut last = None;
+        for ((_, key), bytes) in rows.by_ref().take(32) {
+            let lease: HolderLease = borsh::from_slice(bytes)?;
+            let id = lease.id();
+            if &key[HOLDER_LEASE_PREFIX.len()..] != id.as_byte_slice() {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "inconsistent ROLE lease ID"));
+            }
+            last = Some(id);
+            if lease.from_daa <= duty_from && lease.until_exclusive_daa >= duty_until_exclusive
+                && let Some(collateral) = self.tb1_holder_lease_collateral(id, &lease)
+            {
+                visit(id, &lease, collateral)?;
+            }
+        }
+        Ok(if rows.peek().is_some() { last } else { None })
     }
 
     pub fn tb1_expired_unused_lease(&self, id: Hash64, daa: u64) -> std::io::Result<Option<HolderLease>> {
@@ -863,6 +919,14 @@ impl PalwChainStateV2 {
         (indexed == cert.certificate()).then_some(prefix)
     }
 
+    pub fn qf1_panel_intake_slot_matches(&self, close: Hash64, slot: u64, claim: Hash64, block: Hash64) -> bool {
+        let Some(mut key) = self.qf1_panel_intake_prefix(close) else { return false };
+        key.extend_from_slice(&slot.to_be_bytes());
+        key.extend_from_slice(claim.as_byte_slice());
+        self.kernel_route.as_ref().and_then(|route| route.aux_row::<Qf1PanelOriginal>(TABLE, &key))
+            .is_some_and(|row| row.original_block == block)
+    }
+
     pub(crate) fn qf1_panel_slot_admitted(&self, close: Hash64, slot: u64) -> bool {
         let Some(mut key) = self.qf1_panel_intake_prefix(close) else { return false };
         let Some(route) = self.kernel_route.as_ref() else { return false };
@@ -955,8 +1019,8 @@ impl PalwChainStateV2 {
     }
 
     pub fn qf1_material_reply_marker(&self, original: Hash64, parent: Hash64, candidate: &crate::block::Block) -> Option<[u8; 64]> {
-        let (actor, case) = self.material_reply_case(original, parent, candidate)?;
-        crate::palw_tb1::panel_material::checked_material_reply(original, actor, &case, parent, candidate).map(|(_, marker)| marker)
+        let (actor, case, descriptor) = self.material_reply_case(original, parent, candidate)?;
+        crate::palw_tb1::panel_material::checked_material_reply(original, actor, &case, descriptor, parent, candidate).map(|(_, marker)| marker)
     }
 
     pub fn qf1_material_reply_for_candidate(
@@ -965,17 +1029,20 @@ impl PalwChainStateV2 {
         parent: Hash64,
         candidate: &crate::block::Block,
     ) -> Option<MaterialCaseAnswered> {
-        let (actor, case) = self.material_reply_case(original, parent, candidate)?;
-        verify_material_reply(original, actor, &case, parent, candidate)
+        let (actor, case, descriptor) = self.material_reply_case(original, parent, candidate)?;
+        verify_material_reply(original, actor, &case, descriptor, parent, candidate)
     }
 
-    fn material_reply_case(&self, original: Hash64, parent: Hash64, candidate: &crate::block::Block) -> Option<(Hash64, PanelMaterialCase)> {
+    fn material_reply_case(&self, original: Hash64, parent: Hash64, candidate: &crate::block::Block) -> Option<(Hash64, PanelMaterialCase, Option<Hash64>)> {
         if self.last_point()?.block != parent {
             return None;
         }
         let actor = material_reply_actor(candidate)?;
         let case = self.kernel_route.as_ref()?.aux_row(TABLE, &material_key(original, actor))?;
-        Some((actor, case))
+        let route = self.kernel_route.as_ref()?;
+        let descriptor = route.aux.get(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, original)))
+            .map(|bytes| borsh::from_slice::<Hash64>(bytes)).transpose().ok()?;
+        Some((actor, case, descriptor))
     }
 
     pub fn qf1_panel_mismatch_pending(&self, original: Hash64, relation: Qf1TerminalRelation) -> bool {
@@ -1000,7 +1067,8 @@ impl PalwChainStateV2 {
         PublishedPanelMismatch::signed_notice(&draw, parent, candidate).map(|(_, message)| message)
     }
 
-    fn qf1_bound_panel_draw(&self, chain: [u8; 64], original: Hash64, parent: Hash64) -> Option<PanelReplayDuty> {
+    /// Resolve the recorded duty for this Claim, chain and selected parent.
+    pub fn qf1_bound_panel_draw(&self, chain: [u8; 64], original: Hash64, parent: Hash64) -> Option<PanelReplayDuty> {
         if self.last_point()?.block != parent {
             return None;
         }
@@ -1207,6 +1275,19 @@ pub(super) fn fold_terminal_court(
             }
             if crate::palw_model_pause_v1::blocks_new_effect(&builder.state, builder.params, original.class, point.daa_score) {
                 return Err(mismatch("QF1 Original targets a burn-paused additional model"));
+            }
+            if let Some((reference, descriptor)) = original.panel_intake.as_ref().and_then(|input| input.winner_reservation) {
+                let live = reference.parent_reservation(&builder.state, point.daa_score).map_err(mismatch)?;
+                if !super::private_moe2_settlement::exec_reservation_from_parent(&builder.entries, reference.reservation, live) {
+                    return Err(mismatch("winner funding changed since the selected parent"));
+                }
+                if !original.public_final || builder.state.qf1_panel_intake_prefix(reference.close).is_none() {
+                    return Err(mismatch("winner-only Original requires public G14 and the certified intake index"));
+                }
+                let deadline = live.origin.moe2_exec_expiry().and_then(|end| end.checked_sub(1))
+                    .ok_or(mismatch("winner Court reservation has no bound deadline"))?;
+                super::palw_court_capacity_fold_v1::assign_winner_court_bucket(builder, deadline, reference.reservation, original.original)?;
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(WINNER_TRACE_DESCRIPTOR, original.original), Some(&descriptor))?;
             }
             if let Some(input) = original.panel_intake
                 && let Some(mut intake_key) = builder.state.qf1_panel_intake_prefix(input.close)

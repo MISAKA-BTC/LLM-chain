@@ -4116,6 +4116,40 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let (available, found, now_daa, view_json) = palw_user_view_answer(answer);
             return Ok(GetPalwFenceScheduleResponse { available, found, now_daa, view_json });
         }
+        if request.view == "tb1-recovery-anchor" {
+            use kaspa_consensus_core::Hash64;
+            let (tip, anchor) = request.key.split_once('/').ok_or_else(|| RpcError::General("expected TIP/ANCHOR".into()))?;
+            let tip = tip.parse::<Hash64>().map_err(|_| RpcError::General("invalid recovery tip".into()))?;
+            let anchor = anchor.parse::<Hash64>().map_err(|_| RpcError::General("invalid recovery anchor".into()))?;
+            let session = self.consensus_manager.consensus().unguarded_session();
+            let daa = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score;
+            if !self.config.params.palw_t12_initial_recovery_active_at(daa) {
+                return Ok(GetPalwFenceScheduleResponse::default());
+            }
+            let (finality, stable) = session.spawn_blocking(move |api| api.palw_tb1_recovery_anchor(tip, anchor)).await
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
+                view_json: serde_json::json!({"point":tip, "anchor":anchor, "parentFinalityPoint":finality, "stable":stable}).to_string() });
+        }
+        if request.view == "tb1-role-lease-page" {
+            use kaspa_consensus_core::Hash64;
+            let mut fields = request.key.split('/');
+            let bad = || RpcError::General("expected TIP/FROM_DAA/UNTIL_EXCLUSIVE_DAA[/AFTER_LEASE]".into());
+            let tip = fields.next().ok_or_else(bad)?.parse::<Hash64>().map_err(|_| bad())?;
+            let from = fields.next().ok_or_else(bad)?.parse::<u64>().map_err(|_| bad())?;
+            let until = fields.next().ok_or_else(bad)?.parse::<u64>().map_err(|_| bad())?;
+            let after = fields.next().map(str::parse::<Hash64>).transpose().map_err(|_| bad())?;
+            if fields.next().is_some() || from >= until { return Err(bad()); }
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let daa = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score;
+            if !self.config.params.palw_t12_initial_recovery_active_at(daa) { return Ok(GetPalwFenceScheduleResponse::default()); }
+            let (leases, next) = session.spawn_blocking(move |api| api.palw_tb1_role_lease_page(tip, from, until, after)).await
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
+                view_json: serde_json::json!({"point":tip,"dutyFromDaa":from,"dutyUntilExclusiveDaa":until,
+                    "fundedLeaseIds":leases,"nextAfter":next}).to_string() });
+        }
         if request.view == "tb1-holder-lease" {
             use kaspa_consensus_core::Hash64;
             let (point, id) = request.key.split_once('/').ok_or_else(|| RpcError::General("expected TIP/LEASE_ID".into()))?;
@@ -4153,10 +4187,14 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 view_json:serde_json::json!({"point":tip,"jointReady":report}).to_string() });
         }
         if request.view == "tb1-successor-ready" {
-            use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::resolve_successor_ready_cut};
+            use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::{resolve_successor_ready_cut, selected_role_ready_cut}};
             let (name,hash)=request.key.split_once('/').ok_or_else(|| RpcError::General("expected PURPOSE/READY_CUT_BLOCK".into()))?;
             let purpose=RecoveryPurpose::ORDERED.into_iter().find(|p|p.name()==name).ok_or_else(||RpcError::General("unknown successor purpose".into()))?;
-            let cut=hash.parse::<kaspa_consensus_core::Hash64>().map_err(|_|RpcError::General("invalid Ready cut block".into()))?;
+            let cut = if name == "ROLE" && hash == "selected" {
+                None
+            } else {
+                Some(hash.parse::<kaspa_consensus_core::Hash64>().map_err(|_|RpcError::General("invalid Ready cut block".into()))?)
+            };
             static READY_SCAN: tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
             let permit=READY_SCAN.try_acquire().map_err(|_|RpcError::General("successor Ready scan is busy".into()))?;
             let instance=self.consensus_manager.consensus();
@@ -4167,7 +4205,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let report=session.spawn_blocking(move |api| -> std::io::Result<_> {
                 let _permit=permit;
                 // RPC work limit, independent of schedule validity.
-                let result=resolve_successor_ready_cut(api,tip,cut,purpose,1024)?;
+                let result = match cut {
+                    Some(cut) => resolve_successor_ready_cut(api, tip, cut, purpose, 1024)?,
+                    None => match selected_role_ready_cut(api, tip, 1024)? {
+                        Some(result) => result,
+                        None => return Ok(None),
+                    },
+                };
                 let reservations=api.palw_tb1_funded_reservations(tip)?.map(|leases| leases.into_iter()
                     .map(|ids| ids[purpose.ordinal() as usize]).collect::<Vec<_>>());
                 let qualified:Vec<_>=result.qualified_dealers().collect();
@@ -4176,10 +4220,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                         "anchor":kaspa_consensus_core::Hash64::from_bytes(v.end_anchor),
                         "transcriptRoot":kaspa_consensus_core::Hash64::from_bytes(v.transcript_root)}))})
                 }).collect();
-                Ok(serde_json::json!({"selectedTip":tip,"readyCut":result.cut,"purpose":purpose.name(),"roundRef":result.round,
-                    "collateralBackedReservationIdsAtSelectedTip":reservations,"dealerQuorumMet":qualified.len()>=3,"qualifiedDealers":qualified,"dealers":dealers}))
+                Ok(Some(serde_json::json!({"selectedTip":tip,"readyCut":result.cut,"purpose":purpose.name(),"roundRef":result.round,
+                    "collateralBackedReservationIdsAtSelectedTip":reservations,"dealerQuorumMet":qualified.len()>=3,"qualifiedDealers":qualified,"dealers":dealers})))
             }).await.map_err(|e|RpcError::General(e.to_string()))?;
-            return Ok(GetPalwFenceScheduleResponse { available:true,found:true,now_daa,view_json:report.to_string() });
+            return Ok(GetPalwFenceScheduleResponse { available:true,found:report.is_some(),now_daa,view_json:report.unwrap_or_else(|| serde_json::json!({"selectedTip":tip,"readyCut":null})).to_string() });
         }
         if request.view == "tb1-committee" {
             let session = self.consensus_manager.consensus().unguarded_session();

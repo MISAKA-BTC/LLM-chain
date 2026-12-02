@@ -191,6 +191,15 @@ pub struct VirtualStores {
 }
 
 impl VirtualStores {
+    /// Caller holds the virtual read guard and checks the selected parent.
+    pub fn selected_parent_amount(
+        &self, state: &VirtualState, outpoint: &kaspa_consensus_core::tx::TransactionOutpoint,
+    ) -> StoreResult<Option<u64>> {
+        state.utxo_diff.amount_before(outpoint, |point| {
+            super::utxo_set::UtxoSetStoreReader::get(&self.utxo_set, point).optional().map(|entry| entry.map(|utxo| utxo.amount))
+        })
+    }
+
     pub fn new(db: Arc<DB>, lkg_virtual_state: LkgVirtualState, utxoset_cache_policy: CachePolicy) -> Self {
         Self {
             state: DbVirtualStateStore::new(db.clone(), lkg_virtual_state),

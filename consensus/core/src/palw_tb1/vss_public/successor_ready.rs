@@ -29,6 +29,39 @@ pub fn resolve_successor_ready_cut(
     read_ready_cut(native, tip, cut, purpose, max_span, &receipt)
 }
 
+/// Resolve the independent ROLE Ready deadline from the selected tip. A
+/// skipped deadline has no cut. A bounded operator query never substitutes
+/// a later block or an EXEC/PANEL qualification for missing ROLE evidence.
+pub fn selected_role_ready_cut(
+    native: &dyn ConsensusApi, tip: Hash64, max_span: u64,
+) -> io::Result<Option<SuccessorReadyCut>> {
+    let Some(receipt) = native.palw_tb1_initial_recovery(tip)? else { return Ok(None) };
+    let purpose = RecoveryPurpose::Role;
+    let scores = receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+    let mut header = native.get_header(tip).map_err(io::Error::other)?;
+    if header.hash != tip {
+        return Err(io::Error::other("inconsistent selected ROLE tip"));
+    }
+    if header.blue_score < scores[4] {
+        return Ok(None);
+    }
+    if header.blue_score.checked_sub(scores[0]).is_none_or(|span| span > max_span) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ROLE Ready history exceeds query limit"));
+    }
+    while header.blue_score > scores[4] {
+        let selected = native.get_ghostdag_data(header.hash).map_err(io::Error::other)?.selected_parent;
+        let prior = native.get_header(selected).map_err(io::Error::other)?;
+        if prior.hash != selected || prior.blue_score >= header.blue_score {
+            return Err(io::Error::other("inconsistent selected ROLE history"));
+        }
+        header = prior;
+    }
+    if header.blue_score != scores[4] {
+        return Ok(None);
+    }
+    read_ready_cut(native, tip, header.hash, purpose, max_span, &receipt).map(Some)
+}
+
 fn read_ready_cut(
     native: &dyn ConsensusApi,
     tip: Hash64,

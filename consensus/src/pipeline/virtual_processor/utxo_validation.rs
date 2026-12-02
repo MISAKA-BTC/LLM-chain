@@ -2641,7 +2641,7 @@ impl VirtualStateProcessor {
             })?;
         }
         let anchor = self.restore_private_moe2_price_state(parent, price)?;
-        Award::from_work(parent, &anchor, slot, c, &work).map(Some).map_err(PrivateMoe2AwardMalformed)
+        Award::from_work(parent, &anchor, slot, c, &work, self.native_redemption_params_v33.palw_current_protocol_cut()).map(Some).map_err(PrivateMoe2AwardMalformed)
     }
 
     /// The private Court uses the existing case carrier and funded award
@@ -2783,7 +2783,8 @@ impl VirtualStateProcessor {
                 return Ok(None);
             }
             let close = self.headers_store.get_header(source.reference.close).map_err(missing)?;
-            if recorded_close {
+            let close_daa = close.daa_score;
+            let admission = if recorded_close {
                 let Some(certificate) = state.tb1_exec_certificate(source.reference.close) else {
                     return Ok(None);
                 };
@@ -2792,19 +2793,13 @@ impl VirtualStateProcessor {
                 }
                 let body = self.block_transactions_store.get(source.reference.close).map_err(missing)?;
                 let close = Block::from_arcs(close, body);
-                return Ok(Qf1OriginalAdmission::prepare_certified(&chain, state, source, &close, &candidate)
-                    .ok()
-                    .map(|receipt| Qf1TerminalUpdate::Original(receipt.with_acceptance_rules_at(&self.native_redemption_params_v33, header.daa_score))));
-            }
-            return Ok(Qf1OriginalAdmission::prepare(
-                &chain,
-                state,
-                source,
-                close.daa_score,
-                &candidate,
-            )
-            .ok()
-            .map(Qf1TerminalUpdate::Original));
+                Qf1OriginalAdmission::prepare_certified(&chain, state, source, &close, &candidate)
+            } else {
+                Qf1OriginalAdmission::prepare(&chain, state, source, close_daa, &candidate)
+            };
+            return Ok(admission.ok()
+                .and_then(|receipt| receipt.with_acceptance_rules_at(&self.native_redemption_params_v33, close_daa, header.daa_score))
+                .map(Qf1TerminalUpdate::Original));
         }
         let Ok((case, filing_tx)) = case else { return Ok(None) };
         if recorded_close

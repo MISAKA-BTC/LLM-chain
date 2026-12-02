@@ -94,6 +94,19 @@ fn invalid(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
 
+/// Check the published policy preimage before admitting a winner-only EXEC batch.
+pub(super) fn check_testnet12_registration_capacity(policy_id: Option<Hash64>, originals: usize) -> io::Result<()> {
+    let policy = Tb1PanelPolicy::try_from_slice(include_bytes!("testnet12-panel-policy.borsh"))?;
+    let limit = usize::from(policy.max_originals);
+    if Some(policy.id()) != policy_id || policy.seats != 1 || limit == 0 || limit > MAX_ORIGINALS {
+        return Err(invalid("missing matching testnet-12 one-seat PANEL capacity policy"));
+    }
+    if originals > limit {
+        return Err(invalid("all registered Originals must fit the pinned PANEL policy"));
+    }
+    Ok(())
+}
+
 fn pinned_panel_carrier(block: &Block, policy_id: Hash64) -> io::Result<Option<(Hash64, Tb1PanelPolicy, &[u8])>> {
     let mut carriers = block.transactions.iter().filter_map(|tx| {
         (tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).then_some(())?;
@@ -327,4 +340,44 @@ pub fn draw_pinned_panel(
         return Err(invalid("QF1 PANEL draw intake differs from the recorded close"));
     }
     Ok(draws)
+}
+
+#[cfg(test)]
+mod registration_capacity_tests {
+    use super::*;
+
+    #[test]
+    fn empty_panel_carrier_commits_the_close_and_has_no_material_assignments() {
+        use crate::{header::Header, tx::Transaction};
+
+        let policy = Tb1PanelPolicy::try_from_slice(include_bytes!("testnet12-panel-policy.borsh")).unwrap();
+        let pinned = crate::config::params::Params::palw_t12_public_panel_policy_id_v1();
+        let close = Hash64::from_u64_word(17);
+        let block = |payload| {
+            let tx = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+            Block::new(Header::from_precomputed_hash(Hash64::from_u64_word(18), vec![close]), vec![tx])
+        };
+        let payload = policy.carrier(close, &[]);
+        let empty = block(payload.clone());
+        let (actual, decoded, assignments) = pinned_panel_carrier(&empty, pinned).unwrap().unwrap();
+        assert_eq!(actual, close);
+        assert_eq!(decoded.id(), pinned);
+        assert!(assignments.is_empty());
+        assert!(pinned_panel_carrier(&empty, Hash64::default()).is_err());
+
+        let mut truncated_assignment = payload;
+        truncated_assignment.push(0);
+        assert!(pinned_panel_carrier(&block(truncated_assignment), pinned).is_err());
+    }
+
+    #[test]
+    fn all_winners_fit_the_published_testnet12_panel() {
+        let policy_id = crate::config::params::Params::palw_t12_public_panel_policy_id_v1();
+        for slots in [0, 1, 16] {
+            check_testnet12_registration_capacity(Some(policy_id), slots).unwrap();
+        }
+        assert!(check_testnet12_registration_capacity(Some(policy_id), 17).is_err());
+        assert!(check_testnet12_registration_capacity(None, 1).is_err());
+        assert!(check_testnet12_registration_capacity(Some(Hash64::default()), 1).is_err());
+    }
 }

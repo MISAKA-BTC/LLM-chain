@@ -35,7 +35,8 @@ const HEX64_CONTEXT_BYTES: usize = PAID_CONTEXT_BYTES - super::exec_registration
 
 pub(crate) fn valid_context_size(context: &[u8]) -> bool {
     (1..=LEGACY_CONTEXT_LIMIT).contains(&context.len())
-        || (context.len() == HEX64_CONTEXT_BYTES && context.starts_with(super::exec_registration::HEX64_PAID_CONTEXT_DOMAIN))
+        || (context.len() == HEX64_CONTEXT_BYTES && (context.starts_with(super::exec_registration::HEX64_PAID_CONTEXT_DOMAIN)
+                || context.starts_with(super::exec_registration::HEX64_TICKET_QUALIFIED_DOMAIN)))
         || (context.len() == PAID_CONTEXT_BYTES && context.starts_with(super::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN))
 }
 
@@ -398,5 +399,44 @@ impl<'a> ExecCloseCarrier<'a> {
         }
         .verify(&witnesses, self.records.len(), funder_at_preparation)
         .map_err(Registration)
+    }
+}
+
+#[cfg(test)]
+mod registered_hex64_policy_tests {
+    use super::{QUOTE_BYTES, valid_context_size};
+    use crate::palw_tb1::exec_registration::{
+        ExecRegistration, HEX64_PAID_CONTEXT_DOMAIN, HEX64_TICKET_QUALIFIED_DOMAIN, MOE2_QUOTE_DOMAIN, QF1_PRIVATE_PAID_CONTEXT_DOMAIN, registration_key,
+    };
+
+    #[test]
+    fn signed_registration_distinguishes_policy_at_identical_target() {
+        let mut keys = Vec::new();
+        for (domain, early_check) in [(HEX64_PAID_CONTEXT_DOMAIN, false), (HEX64_TICKET_QUALIFIED_DOMAIN, true), (QF1_PRIVATE_PAID_CONTEXT_DOMAIN, false)] {
+            let mut context = domain.to_vec();
+            context.resize(context.len() + 15 * 64 + 2592 + 32, 0);
+            let mut target = [0u8; 33];
+            target[32] = 1;
+            context.extend(target);
+            for n in [1u32, crate::palw_qf1::VOCAB, crate::palw_qf1::CONTEXT, 1] {
+                context.extend(n.to_be_bytes());
+            }
+            for n in [1u64, 1, 2] {
+                context.extend(n.to_be_bytes());
+            }
+            context.extend_from_slice(MOE2_QUOTE_DOMAIN);
+            context.resize(context.len() + QUOTE_BYTES, 0);
+            assert!(valid_context_size(&context));
+            let key = registration_key(&context);
+            let row = ExecRegistration::decode(&context, key).unwrap();
+            assert_eq!(row.ticket_qualified_panel, early_check);
+            assert!(row.accepts_mining_policy(early_check));
+            assert!(!row.accepts_mining_policy(!early_check));
+            assert!(row.ticket_qualifies(&[0; 32]).unwrap());
+            assert!(!row.ticket_qualifies(target[1..].try_into().unwrap()).unwrap());
+            assert!(!row.ticket_qualifies(&[255; 32]).unwrap());
+            keys.push(key);
+        }
+        assert_ne!(keys[0], keys[1]);
     }
 }

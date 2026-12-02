@@ -111,6 +111,17 @@ TB1の64byte context digest、32byte seed、既存64byte native beaconは異な�
 
 辞退・不参加を見て別seedへ再選別しない。予備slotを設ける場合は全順位・義務・選択条件を同じfreezeに含め、別profileとして評価する。準備不成立は対応epochの新規受付停止へ接続する。未公開秘密を新rosterへ再共有して延命する方式は採らず、新roundに新秘密を準備する。
 
+### testnet-12通常後継のROLE順位案（設計レビュー中・未有効化）
+
+§4の全順位を相互運用できるようにするための提案。初回復旧の3/4署名は通常後継の選出には関与しない。以下の方式を採択するまでは、任意の64 BをROLEの実装済み順位policyとして扱わない。
+
+- 初回の通常後継では4席、f=1。対象は元ROLEのfreezeで固定した次epochの役務全期間を覆う、資金付きの適格なlease。拘束済み担保lotごとに1 ticketとし、担保額による追加の重みは設けない。各lease IDはowner・資金・lot・役務鍵・予約ID・期限を束縛する。集合は台帳から導出し、lease IDのunsigned byte辞書順を初期配列とする。送信者が候補や順序を指定する入口は設けない。
+- 元ROLEのFreezeIdはRoundRef・QualRoot・安定anchorに加え、この完全な候補集合、順位規則、席数・f、次suiteと次scheduleを束縛する。次scheduleの事前固定部分に未選出のroster rootを含めない。安定化と用途別予約の検証を済ませた元ROLEの正規公開から32 Bのseedを取得する。
+- SHAKE256への入力を ASCII `MISAKA/TB1/testnet12/ROLE/rank/v1`、元ROLEのRoundRef (64 B)、元ROLEのFreezeId (64 B)、元ROLEのseed (32 B) の連結とする。先頭から8 Bずつunsigned little-endian整数 x として一度だけ消費する。i=0から候補数−2まで、m=候補数−i、L=⌊2^64/m⌋×mを数学的整数で求め、x≥Lなら次の8 Bを読む。x<Lなら位置iとi+(x mod m)を交換する。m=1の段は入力を消費しない。この順序で全順位を保持する。
+- 同一保持者署名鍵は1席まで。順位順に初出の保持者鍵を取り、先頭4席を固定する。同じ鍵の別lotも抽選前には1 lotにつき1 ticketであり、複数lotを持つ保持者の選出確率は上がる。4種類の適格鍵を確保できない、または選出4席の義務を同時に予約できない場合は次epochの新規受付を停止する。辞退・容量不足で5位以下に繰り下げない。
+- 順位計算単独の照合値。RoundRefが0x01の64回、FreezeIdが0x02の64回、seedが0x00から0x1fの昇順で、初期配列を0〜7とすると、stream先頭8 Bは `abbe09515af4133e`、全順位は `[3,2,1,5,7,6,4,0]`。これは正規ROLE公開の実測値とは別のcodec照合用入力である。
+
+
 ## 5. 完全VSSの準備
 
 各dealerは各purpose/roundについて独立した秘密 `z_d` と次数f以下の多項式 `P_d` を用い、`P_d(0)=z_d`として完全BGW VSSを実施する。悪意dealerの乱数まで一様独立とは仮定しない。
@@ -289,3 +300,7 @@ native停止・検閲や閾値以上の共謀まで含め、公開された値�
 全consumerが同じcertificate、Qualification、FreezeRecord、roster、suite、purpose、原期限を確認する。既知seed・別round・旧beaconへfallbackしない。曝露journalを通常のDB undoで消さず、深いreorgや取得不能時は新規成功を保留する。公開済み秘密の未公開化をsnapshotだけで保証しない。
 
 完全VSS、認証私信、悪意dealer、公開拒否、空batch、全用途の容量、native stable条件、再起動、曝露reorg、既受理Courtの継続を同じ構成で検証する。fixtureの補間成功を実ネットワークの全合成保証と扱わない。
+
+### 当選候補限定Panelとの接続
+
+新policyのPANEL freezeは、元EXECの登録に束縛され、Original cutまでに当選候補として正式受理された集合をcommitする。空集合でも既受理義務と独立ROLEの期限を維持する。 受付条件は[RFC-0004 §3](0004-fow1-execution-and-ticket.md)に従う。

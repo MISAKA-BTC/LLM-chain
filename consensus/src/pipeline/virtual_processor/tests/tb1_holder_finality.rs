@@ -2337,6 +2337,12 @@ async fn exercise_prepared_exec_certificate(
 
         let (duplicate, _, template) = original_template(node, correct_attempt, &alternative);
         assert_ne!(duplicate, original);
+        let (_, admitted) = node.chain.tip_state();
+        assert_eq!(
+            Qf1OriginalAdmission::check_certified_slot_open(&admitted, close.hash(), slot.slot, template.header.blue_score),
+            Err("QF1 PANEL slot already has an Original"),
+        );
+        drop(admitted);
         assert!(template.header.blue_score < round.close_blue_score);
         let competing = node.take(template, "second signed Original for the same EXEC slot").await;
         await_certificate_fixture_checkpoint(node, &competing.header).await;

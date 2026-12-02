@@ -18,6 +18,8 @@ use std::{
 
 #[path = "tb1-ready-fixture/legacy_duty.rs"]
 mod legacy_duty;
+#[path = "tb1-ready-fixture/recovery_signing.rs"]
+mod recovery_signing;
 
 #[path = "tb1-ready-fixture/moe2_archive.rs"]
 mod moe2_archive;
@@ -51,7 +53,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let [config, profile, path, block, root, rest @ ..] = args else {
         return Err("expected CONFIG PROFILE CARRIAGE BLOCK ROOT".into());
     };
-    let params = if matches!(command, "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody") {
+    let params = if matches!(command, "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody") {
         if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
         kaspa_consensus_core::config::params::palw_t12_shipped_params()
     } else {
@@ -115,6 +117,25 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             return Err("expected active testnet-12 recovery at the supplied commitment".into());
         }
         return paid_qf1::fund_successor_batch(&params, &state, purpose, close.parse()?, funding.as_ref(), packets);
+    }
+    if command == "--t12-role-lease-inventory" {
+        let [header_root, from, until] = rest else {
+            return Err("expected HEADER_COMMITMENT DUTY_FROM_DAA DUTY_UNTIL_EXCLUSIVE_DAA".into());
+        };
+        if header_root.parse::<Hash64>()? != committed || !params.palw_t12_initial_recovery_active_at(point.daa_score) {
+            return Err("expected active recovery at the supplied header commitment".into());
+        }
+        let (from, until) = (from.parse::<u64>()?, until.parse::<u64>()?);
+        let mut leases = Vec::new();
+        state.visit_tb1_role_leases(from, until, |id, lease, collateral| {
+            leases.push(serde_json::json!({"lease":id, "owner":lease.owner, "funding":lease.funding.0,
+                "lotIndex":lease.lot_index, "amountSompi":lease.amount_sompi, "bondCollateralSompi":collateral,
+                "controlReservationIds":lease.control_reservations}));
+            Ok(())
+        })?;
+        println!("{}", serde_json::json!({"point":point.block, "headerCommitment":committed, "dutyFromDaa":from,
+            "dutyUntilExclusiveDaa":until, "ledgerBackedLeases":leases}));
+        return Ok(());
     }
     if command == "--t12-record-joint-ready" {
         let [header_root, expected_plan, funding] = rest else {
@@ -596,6 +617,9 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--t12-sign-recovery") {
+        return recovery_signing::run(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
     if std::env::args().nth(1).as_deref() == Some("--paid-resume-seats") {
         return paid_bootstrap::resume_seats(&std::env::args().skip(2).collect::<Vec<_>>());
     }
@@ -667,7 +691,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }

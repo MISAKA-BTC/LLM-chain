@@ -20,12 +20,14 @@ artifact/root、program、tokenizer、入力adapter、数値profile、kernel、I
 
 ## 3. 実行からPanelまで
 
-1. owner/beneficiary、全nonce候補、model/job/profile、target、原期限、予算、EXEC/PANEL RoundRefを固定する。必要roundの準備・容量を予約する。
-2. EXECの対象集合をnativeにfreezeし、安定条件を満たしてから最初の正直shareを公開する。
-3. 正規EXEC certificateのsigma_Eから、`s=H_FOW1-attempt(Enc(C,sigma_E))`を導く。sは32byte。実入力frameへ含める。
-4. 規範推論、Readout、四Root、唯一のTicketを生成し、元claimを署名・固定する。
-5. 元claim集合、pool、重み、抽選policy、義務を、独立したPANEL roundの公開前にfreezeする。
-6. Panelは元claimを完全再実行し、一致時は承認、不一致時は直接反証、資料不足時は資料caseへ進む。
+新規採掘登録の受付policyを `TicketQualifiedPanelV1` とする。network別有効化境界以降の登録に適用する。切替の単位はEXEC公開前の署名済み登録である。
+
+1. owner・beneficiary、有限のslot・nonce集合、model・descriptor・入力生成規則、target、期限、資金、受付policy、EXEC/PANEL RoundRefを束縛する。全slotが当選しても元期限を守れる処理量を登録時に確保する。
+2. EXECの登録集合を選択枝で固定し、安定化後にshareを公開する。正規certificateのsigma_Eから32 byteの `s=H_FOW1-attempt(Enc(C,sigma_E))` を導き、実入力frameへ含める。
+3. Minerは規範推論とReadoutから四Rootと§4のTicketを作る。固定targetを満たす結果だけを採掘Originalとして提出する。未提出slotは元契約の期限・精算に従う。落選だけを理由にslashしない。
+4. Nodeは共通の検証器でcanonical形と上限、選択枝の登録・EXEC証明、期限、モデル認可、署名、資金、仕事の一回性を検査する。四Rootと登録から再計算したTicketが提出値に一致し、かつ `T < theta` であることを正式受付前に要求する。同一AttemptKeyの同一Originalは冪等、競合Originalは拒否する。受付と登録予約から個別Claimへの付替えを原子的に行う。
+5. 受理済み候補集合、pool、重み、抽選policy、義務を独立PANELの最初の正直share公開前に固定する。落選試行にはPanel割当・再実行・個別Court予約を作らない。
+6. producerを除く選出1席が完全再実行し、一致時は承認、不一致時は直接反証、資料不足時は資料caseへ進む。候補受付は計算の正当性を認証しない。成功Finalには公開Courtと資料条件を要求する。成熟・予算等の受賞条件を満たした後に、元のTicketを一回だけ消費する。
 
 PANELはEXECの公開値を再hashした未来乱数ではない。未来乱数の境界はcertificate完成ではなく最初の正直share公開である。公開済みseedを別候補へ付け替えない。
 
@@ -70,6 +72,10 @@ G-COLLは異なる試行のコアzの衝突特性、G-COSTは正しいTicket入�
 ## 8. 成功効果と移行
 
 モデル採用、元のTB1文脈、選出Panelの完全再実行、公開異議期間、資料義務とCourtを経た成功Final、唯一Ticketの当選、成熟、停止・依存・予算、権利の一回消費を各効果の入口で確認する。
+
+testnet-12の登録済みHEX64では、owner署名対象のEXEC文脈domainの末尾を `registered-hex64/paid/v2` とし、新policyを束縛する。正式な登録境界は、資金付き登録を受理するEXEC closeブロックのDAAとする。Minerの事前生成と包含が境界をまたぎ、署名済み版が合わなければ受付を拒否する。公開有効化DAAは未設定。
+
+旧登録は受付時のDAAにかかわらず登録時の署名・target・期限・予約規則で完結する。既受理Claim、未決Court、既存報酬の意味を保存し、restart・reorg・IBDでは登録policy、受付、予約付替え、一回消費を同じ選択枝から復元する。
 
 切替後の新規入口はFOW1を使い、旧TFO3/AN1/MOR1/旧quantum抽選へfallbackしない。既受理旧claimは元規則で有限にdrainする。旧reader、wire、enumを保つことと、新規旧方式の採掘を許すことを分ける。
 

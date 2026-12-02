@@ -138,6 +138,15 @@ impl NativeCarriageMassParamsV22 {
     /// Conservative common occupancy bound for all three physical mass axes.
     /// Its use for scheduling does not replace per-axis consensus validation.
     pub fn packet_mass(&self, e: &NativeCarrierEnvelopeV22) -> Result<u64, String> {
+        let masses = self.non_contextual_envelope(e)?;
+        let mass = masses.max().max(e.max_storage_mass);
+        if mass > self.max_block_mass {
+            return Err("native complete carrier cannot fit the actual block mass".into());
+        }
+        Ok(mass)
+    }
+
+    pub(crate) fn non_contextual_envelope(&self, e: &NativeCarrierEnvelopeV22) -> Result<crate::mass::NonContextualMasses, String> {
         self.calculator()?;
         if e.max_inputs == 0 || e.max_outputs == 0 || e.max_storage_mass > self.max_block_mass {
             return Err("native carriage has no bounded original funding envelope".into());
@@ -162,11 +171,7 @@ impl NativeCarriageMassParamsV22 {
             .and_then(|n| e.max_sig_ops.checked_mul(self.mass_per_sig_op).and_then(|m| n.checked_add(m)))
             .ok_or_else(overflow)?;
         let transient = size.checked_mul(self.transient_byte_to_mass_factor).ok_or_else(overflow)?;
-        let mass = compute.max(transient).max(e.max_storage_mass);
-        if mass > self.max_block_mass {
-            return Err("native complete carrier cannot fit the actual block mass".into());
-        }
-        Ok(mass)
+        Ok(crate::mass::NonContextualMasses::new(compute, transient))
     }
     /// A typed paid unit still needs its independent native authenticity check.
     /// This validates only that its complete transaction fulfills the original

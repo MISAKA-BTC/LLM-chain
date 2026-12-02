@@ -115,13 +115,13 @@ impl PalwChainStateV2 {
 
     /// Resolve a template commitment against an unspent slot and its accepted
     /// Final. Candidate acceptance still reprices and checks the complete work.
-    pub fn moe3_template_original(&self, job: Moe2AwardReference, daa: u64) -> Result<Hash64, &'static str> {
+    pub fn moe3_template_original(&self, job: Moe2AwardReference, daa: u64, protocol_cut: Option<u64>) -> Result<Hash64, &'static str> {
         job.check_parent_unspent(self)?;
         let row = job.parent_reservation(self, daa)?;
         let model = row.model.ok_or("missing MOE3 reservation model")?.0;
         let subject = self.qf1_final_attempt_owner(&job.attempt).ok_or("missing MOE3 Final for attempt")?;
         let receipt = self.fow1_public_final_receipt(&subject.as_bytes()).ok_or("missing MOE3 Final receipt")?;
-        if receipt.claim != job.claim || !self.common_model_mining_authorized(model, daa) || self.moe3_market(model).is_none()
+        if receipt.claim != job.claim || !self.model_mining_authorized_at_cut(model, daa, protocol_cut) || self.moe3_market(model).is_none()
             || self.qf1_terminal_blocks_award(job.claim) || self.qf1_court_outcome_at(job.claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
         {
             return Err("MOE3 funding request has no available Final for its reservation");
@@ -197,7 +197,7 @@ pub(super) fn retry_market(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
     let mut receipt = builder.state.moe3_award_receipt(pending.claim).ok_or(bad("MOE3 pending award absent"))?;
     if receipt.market_terminal.is_some() || receipt.model != pending.offer.model { return Err(bad("MOE3 pending award mismatch")); }
     let mut quote = None;
-    if point.daa_score <= receipt.deadline && builder.state.common_model_mining_authorized(receipt.model, point.daa_score)
+    if point.daa_score <= receipt.deadline && builder.state.model_mining_authorized_at_cut(receipt.model, point.daa_score, builder.extras.current_protocol_cut)
         && !builder.state.qf1_terminal_blocks_award(pending.claim)
         && builder.state.qf1_court_outcome_at(pending.claim, point.daa_score) == Some(Qf1CourtOutcome::ReplayVerified)
     {
@@ -235,7 +235,7 @@ impl Award {
     /// ticket, public Readout and authenticated PANEL directions.
     pub fn from_work(
         parent: &PalwChainStateV2, anchor: &PalwChainStateV2, slot: Moe2ExecSlot,
-        source_sompi: u64, work: &CertifiedQf1Work<'_>,
+        source_sompi: u64, work: &CertifiedQf1Work<'_>, protocol_cut: Option<u64>,
     ) -> Result<Self, &'static str> {
         let subject = work.certification_subject();
         let source = parent.last_point().ok_or("MOE3 source absent")?;
@@ -243,8 +243,8 @@ impl Award {
             || subject.class != slot.quote.model || subject.work != work.key()
             || work.registered_readout().0 != source.block
             || anchor.last_point().is_none_or(|p| p.block != slot.quote.quote_anchor
-                || !anchor.common_model_mining_authorized(subject.class, p.daa_score))
-            || !parent.common_model_mining_authorized(subject.class, source.daa_score)
+                || !anchor.model_mining_authorized_at_cut(subject.class, p.daa_score, protocol_cut))
+            || !parent.model_mining_authorized_at_cut(subject.class, source.daa_score, protocol_cut)
             || source_sompi == 0 || source_sompi > source.subsidy || source_sompi > slot.quote.limits.max_reward
         {
             return Err("MOE3 award differs from its signed source or quote");
@@ -275,7 +275,7 @@ pub(super) fn apply(
     let daa = point.daa_score;
     let slot = award.slot;
     if !builder.extras.private_common_admission || parent.last_point().map(|p| p.block) != Some(award.source)
-        || !builder.state.common_model_mining_authorized(model, daa)
+        || !builder.state.model_mining_authorized_at_cut(model, daa, builder.extras.current_protocol_cut)
         || builder.state.qf1_court_outcome_at(reference.claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
         || builder.state.qf1_terminal_blocks_award(reference.claim)
         || builder.state.private_moe2_exec_settlement(&reference.claim).is_some()

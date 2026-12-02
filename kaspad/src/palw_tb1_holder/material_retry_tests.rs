@@ -6,6 +6,7 @@ use kaspa_consensus_core::{
     block::Block,
     errors::{consensus::ConsensusResult, pruning::PruningImportResult},
     header::Header,
+    mldsa87_primitives::MLDSA87_SIGNATURE_LEN,
     network::{NetworkId, NetworkType},
     palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     palw_tb1::{
@@ -159,7 +160,7 @@ fn retry_reopens_on_split_selected_change_and_stops_after_one_spend() {
     let actor = actor_id(&fees.panel_material.as_ref().unwrap().seat.as_ref().unwrap().verification_key);
     let mut body = [0; QF1_ORIGINAL_BODY_BYTES];
     body[24..32].copy_from_slice(&5u64.to_le_bytes());
-    let original = Qf1OriginalCarrier { body: &body, signature: &[0; 3309] }.encode();
+    let original = Qf1OriginalCarrier { body: &body, signature: &[0; MLDSA87_SIGNATURE_LEN] }.encode();
     let carrier = |payload| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
     let origin = block(id(70), vec![carrier(original), carrier(reference.encode().to_vec())]);
     let draw = PanelReplayDuty {

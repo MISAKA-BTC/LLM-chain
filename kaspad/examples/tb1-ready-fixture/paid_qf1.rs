@@ -156,6 +156,10 @@ pub(super) fn build(
     let request: Request = serde_json::from_slice(&read(request.as_ref(), 64 << 10)?)?;
     let decision = state.common_admission_decision(request.accepted).ok_or("missing requested common decision")?;
     let point = state.last_point().ok_or("missing selected parent")?;
+    let ticket_qualified_panel = params.palw_ticket_qualified_panel_active_at(point.daa_score);
+    if ticket_qualified_panel && request.hex64.is_none() {
+        return Err("new paid mining registration requires an authorized HEX64 descriptor".into());
+    }
     let (class, inventory, descriptor, tokenizer, current) = if request.hex64.is_some() {
         if !params.palw_t12_initial_recovery_active_at(point.daa_score) || request.parent != point.block {
             return Err("registered HEX64 requires the active testnet-12 recovery and selected close parent".into());
@@ -262,7 +266,7 @@ pub(super) fn build(
         artifact.check_weights_unmodified()?;
         ids = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer_bytes)?.encode_without_specials(std::str::from_utf8(&input)?)?;
         let source_digest = Hash64::from_bytes(*blake2b_simd::blake2b(&input).as_array());
-        let mode = Qf1Use::RegisteredHex64 { decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
+        let mode = Qf1Use::RegisteredHex64 { ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
         let program = [BALLOT_PROGRAM_TAG.as_slice(), descriptor.as_byte_slice(), wire.as_slice()].concat();
         (mode, ids.as_slice(), decoder.vocab, decoder.max_positions, policy, program)
     } else {
@@ -275,6 +279,11 @@ pub(super) fn build(
         let (layout, metadata): (Vec<u8>, qf1::ReadoutMetadata) = borsh::from_slice(&instance.program_disclosure()?)?;
         let program = kaspa_consensus_core::palw_tb1::moe2_exec_close::ballot_program_payload(descriptor, &borsh::from_slice(&layout)?, &metadata)?;
         (Qf1Use::PrivatePaid { prompt: &prompt, accepted: request.accepted }, prompt.job_tokens(), qf1::VOCAB, qf1::CONTEXT, quote.policy.as_bytes(), program)
+    };
+    let work_material_bytes = match mode {
+        Qf1Use::RegisteredHex64 { ticket_qualified_panel: true, decoder, .. } =>
+            Some(decoder.maximum_work_material_bytes(u32::try_from(job_tokens.len())?)?),
+        _ => None,
     };
     let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
     let terms = ExecInputTerms {
@@ -300,6 +309,12 @@ pub(super) fn build(
         deadline_exclusive_daa: request.deadline_exclusive,
     };
     let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, max_positions as usize)?;
+    let winner_stage_masses = if let Some(bytes) = work_material_bytes {
+        use kaspa_consensus_core::palw_tb1::winner_capacity::{TESTNET12_WINNER_MATERIAL_STOCK_BYTES, winner_stage_masses};
+        let stages = winner_stage_masses(params, context.len(), u32::try_from(job_tokens.len())?, request.max_leaves)?;
+        state.check_winner_material_stock(point.daa_score, std::iter::once(bytes), TESTNET12_WINNER_MATERIAL_STOCK_BYTES)?;
+        Some(stages)
+    } else { None };
     let key = registration_key(&context);
     let signature = ml_dsa_87::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, randomness()?).map_err(|_| "owner signature")?;
     let funding_ref = Moe2ExecSlot::consent_ref(key, request.slot);
@@ -334,11 +349,19 @@ pub(super) fn build(
     for (payload, funding) in panel_directions {
         transactions.push(fund(&config, funding, payload)?);
     }
-    println!(
-        "{}",
-        serde_json::json!({"transactions":transactions,"freeze":Hash64::from_bytes(freeze),"panelPayees":payees.iter().map(|(actor, bond, payout)| serde_json::json!({"actor":actor,"bond":bond.0,"payout":payout})).collect::<Vec<_>>(),
-        "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,"class":class,"descriptor":descriptor})
-    );
+    let mut result = serde_json::json!({"transactions":transactions,"freeze":Hash64::from_bytes(freeze),
+        "panelPayees":payees.iter().map(|(actor, bond, payout)| serde_json::json!({"actor":actor,"bond":bond.0,"payout":payout})).collect::<Vec<_>>(),
+        "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,"class":class,"descriptor":descriptor});
+    if let Some(bytes) = work_material_bytes {
+        let (unassigned, assigned) = state.winner_work_material_totals(point.daa_score)?;
+        result["nonContextualMassByStage"] = serde_json::json!(winner_stage_masses.unwrap().map(|(stage, compute, transient)| {
+            serde_json::json!({"stage":stage,"computeMass":compute,"transientMass":transient})
+        }));
+        result["maximumWorkMaterialBytes"] = serde_json::json!(bytes);
+        result["workMaterialAtParent"] = serde_json::json!({"block":point.block,"daa":point.daa_score,
+            "unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string()});
+    }
+    println!("{}", result);
     Ok(())
 }
 
@@ -389,7 +412,7 @@ pub(super) fn enroll_mad2(
     let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     let (marker, policy, version) = mad2_authority::assigned_payload(&payload, plan, domain.as_bytes())
         .ok_or("MAD2 assignment differs from the committed plan")?;
-    let fees = serde_json::from_slice(&read(funding, 64 << 10)?)?;
+    let fees = recovery_fee_input(state, funding)?;
     let tx = fund(&Config::new(params.clone()), fees, payload)?;
     println!("{}", serde_json::json!({"selectedParent":point.block, "plan":plan, "policy":policy,
         "version":version, "rosterMarker":Hash64::from_bytes(marker), "transaction":tx}));
@@ -725,7 +748,7 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, holder_config: 
                 "execCredited":state.private_moe2_attempt_work(&attempt).is_some(),
                 "workPaid":state.private_moe2_work_claim(&work.key()).is_some(),
                 "execSettled":state.private_moe2_exec_settlement(&reference.claim).is_some(),
-                "fundingTemplate":state.moe3_template_original(reference, point.daa_score).is_ok(),
+                "fundingTemplate":state.moe3_template_original(reference, point.daa_score, params.palw_current_protocol_cut()).is_ok(),
                 "marketAward":state.moe3_terminal_award(reference.claim, &attempt).is_some(),
                 "workOwner":state.qf1_final_work_owner(work.key()), "attemptOwner":state.qf1_final_attempt_owner(&attempt),
                 "replayVerified":state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::ReplayVerified)
@@ -764,7 +787,7 @@ pub(super) fn execute(params: &Params, state: &PalwChainStateV2, holder_config: 
             let committed = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(state, params)
                 .ok_or("missing source state opening")?.committed_root();
             if committed != source.header.palw_state_root || !source.header.direct_parents().contains(&point.block)
-                || state.moe3_template_original(reference, source.header.daa_score)? != accepted
+                || state.moe3_template_original(reference, source.header.daa_score, params.palw_current_protocol_cut())? != accepted
                 || quote.plan != Moe2WorkerPlan::Moe3Atoms
                 || a.point == b.point || a.point == c.point || b.point == c.point
             {

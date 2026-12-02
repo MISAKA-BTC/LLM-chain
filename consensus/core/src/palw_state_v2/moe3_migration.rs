@@ -45,6 +45,23 @@ impl PalwChainStateV2 {
         self.moe3_legacy_market_pending(line) || self.moe3_legacy_market_migrated(line)
     }
 
+    /// A registered HEX64 decision may initialize an empty atom market or reuse its live one.
+    /// The same legacy-state checks protect the published vote and the eventual market write.
+    pub fn check_registered_hex64_market(&self, model: Hash64) -> Result<(), PalwStateV2Error> {
+        if self.moe3_market(model).is_some() {
+            return Ok(());
+        }
+        self.check_unused_whole_market(model)
+    }
+
+    fn check_unused_whole_market(&self, model: Hash64) -> Result<(), PalwStateV2Error> {
+        let has_holder = self.model_positions.range((model, Hash64::default())..).next().is_some_and(|((line, _), _)| *line == model);
+        if has_holder || self.model_market(&model).is_some() || self.moe3_legacy_market_pending(model) {
+            return Err(PalwStateV2Error::TirRegistrationRefused("whole market requires authenticated migration"));
+        }
+        Ok(())
+    }
+
     fn migration_progress(&self, model: Hash64) -> Option<Progress> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &row(PENDING, model))
     }
@@ -72,11 +89,7 @@ pub(super) fn close_unused_whole_market(
     point: &PalwBlockContextV2,
     model: Hash64,
 ) -> Result<(), PalwStateV2Error> {
-    let has_holder =
-        builder.state.model_positions.range((model, Hash64::default())..).next().is_some_and(|((line, _), _)| *line == model);
-    if has_holder || builder.state.model_market(&model).is_some() || builder.state.moe3_legacy_market_pending(model) {
-        return Err(PalwStateV2Error::TirRegistrationRefused("whole market requires authenticated migration"));
-    }
+    builder.state.check_unused_whole_market(model)?;
     builder.write_kernel_row_encoded_v1(TABLE, &row(ACTIVE, model), Some(&point.block))
 }
 
@@ -222,6 +235,21 @@ mod tests {
     use crate::palw_mode_v2::PalwConsensusMode;
 
     #[test]
+    fn registered_hex64_market_checks_its_own_legacy_holdings_before_a_yes() {
+        let mut state = PalwChainStateV2::genesis();
+        let model = Hash64::from_u64_word(2);
+        let other = Hash64::from_u64_word(3);
+        let owner = Hash64::from_u64_word(4);
+        state.model_positions.insert((other, owner), 1);
+        assert!(state.check_registered_hex64_market(model).is_ok());
+        state.model_positions.insert((model, owner), 1);
+        assert!(state.check_registered_hex64_market(model).is_err());
+        state.model_positions.remove(&(model, owner));
+        state.model_markets.insert(model, PalwModelMarketV1::pledge_v1(1, 37, owner));
+        assert!(state.check_registered_hex64_market(model).is_err());
+    }
+
+    #[test]
     fn converted_supply_and_partial_pledge_preserve_each_independent_leg() {
         let mut old = PalwModelMarketV1::seed_v1(1, 100_000, Hash64::from_u64_word(2));
         old.position_units -= 14;
@@ -275,6 +303,8 @@ mod tests {
             point.daa_score += 1;
             advance(&mut b, &point).unwrap();
         }
+        assert!(b.state.check_registered_hex64_market(qwen).is_ok());
+        assert!(b.state.check_registered_hex64_market(base).is_err());
         let m = b.state.moe3_market(qwen).unwrap();
         assert_eq!((m.virtual_cash, m.real_cash, m.seed_floor), (0, 161246540513507, 100000000000000));
         assert_eq!((m.inventory, m.holders, m.retired), (31158700000000, 1000000000000, 17841300000000));

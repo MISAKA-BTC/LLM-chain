@@ -253,7 +253,15 @@ pub fn verify_exec_close_with_rules(
         })
         .map_err(evidence_error)?;
 
+    if rows.values().any(|row| row.ticket_qualified_panel) {
+        // Local QF1 submissions can also enter the same indexed PANEL close.
+        let competing = rows.values().filter(|row| matches!(row.profile,
+            ExecRegistrationProfile::RegisteredPaidHex64 { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. }
+            | ExecRegistrationProfile::Qf1Local { .. })).count();
+        super::panel_policy::check_testnet12_registration_capacity(config.palw_tb1_panel_policy_at(point.daa_score), competing)?;
+    }
     let mut slots = Vec::new();
+    let mut winner_slots = BTreeMap::new();
     let mut mining_eligibility = Ok(());
     let intent_count = exec_disclosure_count(config, point.daa_score, rows.values().map(|row| row.profile))?;
     let programs = if intent_count > 0 {
@@ -263,7 +271,7 @@ pub fn verify_exec_close_with_rules(
     };
     let mut checked_intents = BTreeSet::new();
     let mut hex64_decisions = BTreeMap::new();
-    let mut checked_paid_models = BTreeSet::new();
+    let mut checked_paid_models = BTreeMap::new();
     let recovered_schedule = if config.palw_t12_initial_recovery_active_at(preparation.daa_score) {
         let before = preparation_state.tb1_initial_recovery()?;
         let after = parent.tb1_initial_recovery()?;
@@ -285,7 +293,11 @@ pub fn verify_exec_close_with_rules(
         }
         names_successor
     } else { false };
+    let winner_only = config.palw_ticket_qualified_panel_active_at(point.daa_score);
     for (slot, row) in rows {
+        if !row.accepts_mining_policy(winner_only) {
+            return Err(invalid("signed paid mining policy differs from its registration boundary"));
+        }
         if row.policy.as_bytes() != closure.policy_root
             || !(row.open_daa..row.deadline_exclusive_daa).contains(&point.daa_score)
             || rounds.panel().release_from_daa >= row.deadline_exclusive_daa
@@ -352,7 +364,11 @@ pub fn verify_exec_close_with_rules(
                     return Err(invalid("paid QF1 genesis, fixed instance, target or funding window differs"));
                 }
                 // Share validation only across identical signed model openings.
-                if checked_paid_models.insert((accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves, hex64, row.vocab, row.max_positions, row.job_tokens, row.decode_tokens)) {
+                let terms = (accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves, hex64, row.vocab, row.max_positions, row.job_tokens, row.decode_tokens, row.ticket_qualified_panel);
+                let material_bytes = if let Some(bytes) = checked_paid_models.get(&terms) {
+                    *bytes
+                } else {
+                    let mut material_bytes = None;
                     let program = programs.get(&descriptor).ok_or_else(|| invalid("missing paid QF1 checker disclosure"))?;
                     let model = ReadoutRegistration::from_exec(&row).map_err(invalid)?;
                     for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
@@ -369,12 +385,16 @@ pub fn verify_exec_close_with_rules(
                             return Err(invalid("paid EXEC context codec differs from the registered checker"));
                         }
                         if hex64 {
+                            let decoder = crate::palw_tb1::mad2_admission::registration::open_registered_hex64(
+                                &decision.proposal, state, program, config, daa,
+                            ).ok_or_else(|| invalid("missing paid HEX64 disclosure"))?;
                             if model.tokenizer != state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing HEX64 class"))?.tokenizer_id
-                                || crate::palw_tb1::mad2_admission::registration::open_registered_hex64(
-                                    &decision.proposal, state, program, config, daa,
-                                ).is_none_or(|spec| row.max_leaves < spec.minimum_trace_leaves(row.job_tokens)
-                                    || !spec.accepts_exec(row.vocab, row.max_positions, row.job_tokens, row.decode_tokens))
+                                || row.max_leaves < decoder.required_trace_capacity(row.job_tokens, row.ticket_qualified_panel)
+                                || !decoder.accepts_exec(row.vocab, row.max_positions, row.job_tokens, row.decode_tokens)
                             { return Err(invalid("paid HEX64 disclosure differs from active registered decision")); }
+                            if row.ticket_qualified_panel {
+                                material_bytes = Some(decoder.maximum_work_material_bytes(row.job_tokens).map_err(invalid)?);
+                            }
                             hex64_decisions.insert(accepted, descriptor);
                             continue;
                         }
@@ -382,6 +402,13 @@ pub fn verify_exec_close_with_rules(
                         let (_, _, tail) = model.open_program(record, program).map_err(invalid)?;
                         if !tail.is_empty() { return Err(invalid("trailing paid QF1 checker disclosure")); }
                     }
+                    checked_paid_models.insert(terms, material_bytes);
+                    material_bytes
+                };
+                if let Some(bytes) = material_bytes {
+                    super::winner_capacity::winner_stage_masses(config, row.context_bytes, row.job_tokens, row.max_leaves)
+                        .map_err(invalid)?;
+                    winner_slots.insert(slot, bytes);
                 }
                 Ok(())
             }
@@ -391,6 +418,9 @@ pub fn verify_exec_close_with_rules(
         };
         mining_eligibility = mining_eligibility.and(eligibility);
     }
+    // Older evaluation closes may retain their receipt without funding. A batch
+    // promising winner intake must book all its mining slots before EXEC release.
+    if !winner_slots.is_empty() { mining_eligibility.map_err(invalid)?; }
     Ok(VerifiedMoe2ExecClose {
         hex64_decisions,
         roots: ExecCloseRoots { consumer_set: closure.consumer_set_root, policy: closure.policy_root },
@@ -402,6 +432,7 @@ pub fn verify_exec_close_with_rules(
             blue_score: point.blue_score,
             daa_score: point.daa_score,
             private_from,
+            winner_slots,
             slots,
         },
         mining_eligibility,

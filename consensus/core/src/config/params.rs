@@ -5288,6 +5288,14 @@ impl Params {
             && ACTIVATION_DAA.is_some_and(|from| daa_score >= from)
     }
 
+    /// Applied at the block that accepts the funded EXEC registration, before seed publication.
+    pub fn palw_ticket_qualified_panel_active_at(&self, registration_daa: u64) -> bool {
+        const ACTIVATION_DAA: Option<u64> = None;
+        self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
+            && self.net == crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12)
+            && ACTIVATION_DAA.is_some_and(|from| registration_daa >= from)
+    }
+
     pub fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
         self.initial_tb1_plan_at(daa_score)
     }

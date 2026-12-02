@@ -106,6 +106,10 @@ pub fn finish_signed_carrier_v1(
 
     let unsigned = build(fee, vec![])?;
     let mtx = MutableTransaction::with_entries(unsigned, vec![funding.clone()]);
+    // Storage mass depends on the real change after fees and rent.
+    let storage_mass =
+        mass_calculator.calc_contextual_masses(&mtx.as_verifiable()).ok_or("carrier storage mass cannot be computed")?.storage_mass;
+    mtx.tx.set_mass(storage_mass);
     let reused = Mldsa87SigHashReusedValuesUnsync::new();
     let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), 0, SIG_HASH_ALL, &reused);
     let mut sig_data = libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT, [0u8; 32])
@@ -122,4 +126,37 @@ pub fn finish_signed_carrier_v1(
     tx.inputs[0].signature_script = signature_script;
     tx.finalize();
     Ok(tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn funded_mad2_quorum_commits_mass_of_final_change_within_fee_cap() {
+        let config = Config::new(kaspa_consensus_core::config::params::palw_t12_shipped_params());
+        let key = ml_dsa_87::generate_key_pair([42; 32]);
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+            &blake2b_512_address_payload(key.verification_key.as_ref()).as_bytes(),
+        );
+        let entry = UtxoEntry::new(10_000_000, script, 1, false);
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(12), 1);
+        let cap = 531_837;
+        // The 4-seat roster and 3 ML-DSA-87 ballots occupy 24,346 payload bytes.
+        let tx = fund_holder_carrier(&config, &key, point, &entry, vec![0; 24_346], cap).unwrap();
+        assert_eq!(entry.amount - tx.outputs[0].value, cap);
+        let calculator = MassCalculator::new(
+            config.params.mass_per_tx_byte,
+            config.params.mass_per_script_pub_key_byte,
+            config.params.mass_per_sig_op,
+            config.params.storage_mass_parameter,
+        );
+        let masses = calculator.calc_non_contextual_masses(&tx);
+        assert_eq!(masses.compute_mass, 42_547);
+        assert_eq!(masses.transient_mass, 127_348);
+        let final_mass = calculator.calc_contextual_masses(&PopulatedTransaction::new(&tx, vec![entry.clone()])).unwrap().storage_mass;
+        assert!(final_mass > 0);
+        assert_eq!(tx.mass(), final_mass);
+        assert!(fund_holder_carrier(&config, &key, point, &entry, vec![0; 24_346], cap - 1).is_err());
+    }
 }

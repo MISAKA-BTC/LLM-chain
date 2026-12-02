@@ -3,6 +3,7 @@
 //! timing plan, branch positions and resource limits for the frozen purpose.
 pub mod bootstrap;
 pub mod candidate_carriage;
+pub mod winner_capacity;
 pub mod exec_close_carrier;
 pub mod exec_registration;
 pub mod freeze;

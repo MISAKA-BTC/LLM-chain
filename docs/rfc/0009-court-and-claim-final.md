@@ -99,3 +99,7 @@ caseの終端と金融責任の解消は別である。未解決責任、資料�
 受付時に `D_hard − D_notice ≥ B_data + B_reexec + B_filing + B_court + B_chain` をprofileの同じ時計単位で検査する。最大許可仕事に必要な取得・独立再実行・搬送・裁定・包含の上界と既存profileの境界余裕を確保する。§3のBatch値の適用範囲を保つ。資料要求と既受理応答に予約容量を与え、正当な反証者自身の当選を待たせない。
 
 各実行profileは入力・初期状態、model rootに対するweight位置・型・shape、対象演算（行列積、Attention、正規化、活性化等）、演算間接続、出力列・Stop、Readout・Ticket入力を局所checkerに対応付ける。規範実行と異なる許可traceの最初の相違がどの関係を破るか、元commitmentに対する有界openingと局所再計算で論証する。未対応の関係を持つprofileは公開対象に含めない。
+
+### 当選候補限定Panelとの接続
+
+新policyで個別Court予約を持つのは正式受理された当選候補である。未提出slotの登録義務と資料保持には元の終端規則を適用する。既受理の旧Claimへの申立権を維持する。 受付条件は[RFC-0004 §3](0004-fow1-execution-and-ticket.md)に従う。

@@ -13,7 +13,7 @@ use crate::{
 
 const TAG: &[u8; 8] = b"MOE2REF1";
 const CONTEXT_TAG: &[u8; 8] = b"MOE2REF2";
-const LENGTH: usize = 8 + 64 + 32 + 64 + 8 + 64;
+pub(crate) const LENGTH: usize = 8 + 64 + 32 + 64 + 8 + 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Moe2AwardReference {
@@ -99,6 +99,7 @@ impl Moe2AwardReference {
         {
             return Err("private MOE2 reservation is no longer available at this DAA");
         }
+        parent.check_winner_court_owner(expires_at - 1, self.reservation, self.claim)?;
         Ok(row)
     }
 

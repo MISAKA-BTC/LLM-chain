@@ -83,6 +83,10 @@ pub(crate) fn execute(
     let disclosure = decode(&candidate.program_disclosure_hex)?;
     registration::open_registered_hex64(&proposal, state, &disclosure, params, point.daa_score)
         .ok_or("selected proposal does not bind the supplied HEX64 definition")?;
+    if request.yes {
+        state.check_registered_hex64_market(proposal.model)
+            .map_err(|e| format!("selected market cannot accept this registered HEX64 approval: {e:?}"))?;
+    }
     // Assignment terms begin with policy and version, then the canonical epoch, f and ordered keys.
     let terms = decode(&manifest.mad2_terms_hex)?;
     let witness = Witness::decode(terms.get(72..).ok_or("short MAD2 assignment")?).ok_or("invalid MAD2 roster")?;
@@ -113,6 +117,7 @@ pub(crate) fn execute(
             println!("{}", serde_json::to_string(&SignedVote { slot, signature_hex: faster_hex::hex_string(signature.as_slice()) })?);
         }
         Operation::Assemble { mut votes, funding } => {
+            super::hex64::check_fee_inputs(state, std::slice::from_ref(&funding))?;
             votes.sort_by_key(|row| row.slot);
             let mut signatures = Vec::with_capacity(votes.len());
             for row in &votes {
@@ -126,9 +131,22 @@ pub(crate) fn execute(
                 .collect::<Vec<_>>();
             let payload = ballot.assigned_quorum_payload(vote, &rows)?;
             let tx = fund(&Config::new(params.clone()), funding, payload)?;
+            let native = kaspa_consensus_core::tx::Transaction::try_from(tx.clone())?;
+            let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                manifest.network.as_bytes(), Some(params.genesis.hash),
+            );
+            let (marker, update) = state.common_admission_update(
+                &[native], network.as_bytes(), point.daa_score, params, |_, _| false,
+            ).ok_or("funded MAD2 quorum rejected at the selected parent")?;
+            let kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::CommonDecision(decision) = update else {
+                return Err("funded MAD2 quorum did not produce a pending model decision".into());
+            };
+            if decision.anchor != request.anchor || decision.proposal != proposal || decision.yes != request.yes {
+                return Err("funded MAD2 decision differs from the reviewed ballot".into());
+            }
             println!(
                 "{}",
-                serde_json::json!({"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"transaction":tx})
+                serde_json::json!({"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"decisionMarker":Hash64::from_bytes(marker),"transaction":tx})
             );
         }
     }

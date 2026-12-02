@@ -474,6 +474,18 @@ pub trait ConsensusApi: Send + Sync {
         None
     }
 
+    /// Return the selected parent's finality point and whether it covers the recovery anchor.
+    fn palw_tb1_recovery_anchor(&self, _tip: BlockHash, _anchor: BlockHash) -> std::io::Result<(BlockHash, bool)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 recovery anchor unavailable"))
+    }
+
+    /// Canonical page of leases covering the whole window and funded at the selected parent.
+    fn palw_tb1_role_lease_page(&self, _tip: BlockHash, _from: u64, _until: u64, _after: Option<BlockHash>)
+        -> std::io::Result<(Vec<BlockHash>, Option<BlockHash>)>
+    {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 ROLE inventory unavailable"))
+    }
+
     /// Selected-state lease and whether its registered lot and UTXO still back it.
     fn palw_tb1_holder_lease(&self, _tip: BlockHash, _lease: BlockHash)
         -> std::io::Result<Option<(crate::palw_tb1::rebootstrap::HolderLease, bool)>>

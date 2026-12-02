@@ -13,6 +13,8 @@ pub const REGISTRATION_DOMAIN: &[u8] = b"MISAKA/private/FOW1/input-owner/v2";
 pub const QF1_LOCAL_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/QF1-Q3-8B-A16-8K-v1/local-inference/context/v1";
 pub const QF1_PRIVATE_PAID_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/QF1-Q3-8B-A16-8K-v1/isolated-paid/v1";
 pub const HEX64_PAID_CONTEXT_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v1";
+/// Signed EXEC registration policy for winner-only G14 intake.
+pub const HEX64_TICKET_QUALIFIED_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v2";
 pub const QF1_BALLOT_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/QF1-Q3-8B-A16-8K-v1/mining-intent/mad2/v1";
 pub const TIR_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/TIR-input/012-byte3/v2";
 pub const MOE2_QUOTE_DOMAIN: &[u8] = b"MISAKA/private/FOW1/MOE2/pre-draw-quote/v1";
@@ -30,7 +32,9 @@ pub enum ExecRegistrationProfile {
 /// establishes the provenance of hashes, positions and registered model data.
 pub struct ExecRegistration<'a> {
     pub key: [u8; 64],
+    pub(super) context_bytes: usize,
     pub profile: ExecRegistrationProfile,
+    pub ticket_qualified_panel: bool,
     pub preparation: Hash64,
     pub qualified_rounds: Hash64,
     pub registration_anchor: Hash64,
@@ -87,8 +91,25 @@ pub fn exec_target_threshold(target: &[u8; 33]) -> Option<An1TargetThreshold257V
 }
 
 impl<'a> ExecRegistration<'a> {
+    /// Registration cutoff applies only to paid mining; other profiles have their own admission rules.
+    pub(super) fn accepts_mining_policy(&self, winner_only: bool) -> bool {
+        match self.profile {
+            ExecRegistrationProfile::PrivatePaidQf1 { .. } => !winner_only,
+            ExecRegistrationProfile::RegisteredPaidHex64 { .. } => self.ticket_qualified_panel == winner_only,
+            _ => true,
+        }
+    }
+
+    /// Compare the canonical execution ticket to the threshold signed by the owner.
+    pub fn ticket_qualifies(&self, ticket: &[u8; 32]) -> Result<bool, &'static str> {
+        let target = exec_target_threshold(&self.target).ok_or("invalid private EXEC target")?;
+        Ok(target.admits_ticket_be(ticket))
+    }
+
     pub(super) fn decode(mut bytes: &'a [u8], key: [u8; 64]) -> Result<Self, ExecRegistrationError> {
         use ExecRegistrationError::{Encoding, Terms};
+        let context_bytes = bytes.len();
+        let ticket_qualified_panel = bytes.starts_with(HEX64_TICKET_QUALIFIED_DOMAIN);
         let profile = if let Some(rest) = bytes.strip_prefix(QF1_LOCAL_CONTEXT_DOMAIN) {
             bytes = rest;
             ExecRegistrationProfile::Qf1Local {
@@ -102,7 +123,7 @@ impl<'a> ExecRegistration<'a> {
                 descriptor: Hash64::from_bytes(*take(&mut bytes)?),
                 source: Hash64::from_bytes(*take(&mut bytes)?),
             }
-        } else if let Some(rest) = bytes.strip_prefix(HEX64_PAID_CONTEXT_DOMAIN) {
+        } else if let Some(rest) = bytes.strip_prefix(HEX64_PAID_CONTEXT_DOMAIN).or_else(|| bytes.strip_prefix(HEX64_TICKET_QUALIFIED_DOMAIN)) {
             bytes = rest;
             ExecRegistrationProfile::RegisteredPaidHex64 {
                 accepted: Hash64::from_bytes(*take(&mut bytes)?),
@@ -188,7 +209,9 @@ impl<'a> ExecRegistration<'a> {
         }
         Ok(Self {
             key,
+            context_bytes,
             profile,
+            ticket_qualified_panel,
             preparation,
             qualified_rounds,
             registration_anchor,

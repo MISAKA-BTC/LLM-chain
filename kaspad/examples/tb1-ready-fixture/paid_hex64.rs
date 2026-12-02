@@ -41,6 +41,8 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
+    MaterialRequestStatus { claim: Hash64, actor: Hash64 },
+    MaterialReply { claim: Hash64, actor: Hash64, request_block: Hash64, payload: PathBuf, fees: [Funding; 2] },
     Challenge {
         original_block: PathBuf,
         evidence: Challenge,
@@ -48,6 +50,12 @@ enum Operation {
         /// may then be submitted separately with its own fee inputs.
         notice_panel_seed: Option<PathBuf>,
         fees: [Funding; 2],
+    },
+    Mine {
+        owner_seed: PathBuf,
+        producer_seed: PathBuf,
+        producer_bond: kaspa_consensus_core::tx::TransactionOutpoint,
+        fees: [Funding; 3],
     },
     Original {
         owner_seed: PathBuf,
@@ -67,7 +75,7 @@ enum Operation {
     },
 }
 
-fn check_fee_inputs(state: &PalwChainStateV2, fees: &[Funding]) -> Result<(), &'static str> {
+pub(super) fn check_fee_inputs(state: &PalwChainStateV2, fees: &[Funding]) -> Result<(), &'static str> {
     for (i, fee) in fees.iter().enumerate() {
         if state.bond(&PalwBondKeyV2(fee.point)).is_some() {
             return Err("paid HEX64 fees require UTXOs outside registered bonds");
@@ -270,8 +278,9 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     }
     let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
     let fees: &[Funding] = match &request.operation {
-        Operation::Challenge { fees, .. } | Operation::Replay { fees, .. } => fees,
-        Operation::Original { fees, .. } | Operation::Final { fees, .. } => fees,
+        Operation::MaterialRequestStatus { .. } => &[],
+        Operation::MaterialReply { fees, .. } | Operation::Challenge { fees, .. } | Operation::Replay { fees, .. } => fees,
+        Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. } => fees,
     };
     check_fee_inputs(state, fees)?;
     let close = accepted_body(&request.close_block, 64 << 20)?;
@@ -292,7 +301,50 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         close_daa: close.header.daa_score,
         quote: registration.quote.ok_or("missing paid quote")?,
     };
+    if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }) {
+        let earliest_blue = point.blue_score.checked_add(1).ok_or("no possible child blue score")?;
+        Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
+        let funding = Moe2AwardReference::for_slot(Hash64::default(), attempt, &slot);
+        if registration.ticket_qualified_panel {
+            check_winner_funding(funding, state, point.daa_score, &registration, close.header.daa_score)?;
+            winner_material_decoder(&close, descriptor, &registration, state, funding)?;
+        } else {
+            funding.check_parent_reservation(state, point.daa_score)?;
+        }
+        if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&point.daa_score)
+            || !state.model_mining_authorized_at_cut(registration.class_id, point.daa_score, params.palw_current_protocol_cut())
+        {
+            return Err("Original intake closed".into());
+        }
+    }
     let config = Config::new(params.clone());
+    if let Operation::MaterialRequestStatus { claim, actor } | Operation::MaterialReply { claim, actor, .. } = &request.operation {
+        use kaspa_consensus_core::palw_tb1::panel_material::{MAX_TRACE_PATH_DEPTH, material_reply_marker, material_reply_max_bytes};
+        let (claim, actor) = (*claim, *actor);
+        let case = state.qf1_pending_material_case(claim, actor)?.ok_or("no live material request")?;
+        let (block, deadline) = state.qf1_original_receipt(claim).ok_or("missing selected Original")?;
+        let reference = Moe2AwardReference::for_slot(claim, attempt, &slot);
+        if !registration.ticket_qualified_panel || case.attempt() != attempt
+            || !state.qf1_panel_intake_slot_matches(close.hash(), request.slot, claim, block)
+        {
+            return Err("material request differs from selected winner or EXEC slot".into());
+        }
+        let mut output = serde_json::json!({"point":point.block,"claim":claim,"actor":actor,"request":case.request_block(),
+            "traceIndex":case.trace_index(),"deadline":deadline});
+        let Operation::MaterialReply { request_block, payload, fees: [a, b], .. } = request.operation else {
+            println!("{}", output);
+            return Ok(());
+        };
+        if request_block != case.request_block() { return Err("selected material request changed".into()); }
+        let payload = read(&payload, material_reply_max_bytes(MAX_TRACE_PATH_DEPTH))?;
+        case.check_winner_reply(actor, descriptor, &payload).ok_or("opening differs from requested Trace position")?;
+        let marker = material_reply_marker(claim, request_block, &payload);
+        let transactions = [fund(&config, a, payload)?, fund(&config, b, reference.encode().to_vec())?];
+        output["marker"] = serde_json::json!(hex(&marker));
+        output["transactions"] = serde_json::json!(transactions);
+        println!("{}", output);
+        return Ok(());
+    }
     if let Operation::Challenge { original_block, evidence, notice_panel_seed, fees: [a, b] } = request.operation {
         use kaspa_consensus_core::{
             palw_qf1::{hex64_terminal, hex64_tiles},
@@ -348,10 +400,10 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             if !relation.allows_mismatch_notice() {
                 return Err("this relation requires direct Court disclosure".into());
             }
-            let draw = state.qf1_panel_draw(reference.claim).ok_or("missing selected G14 duty")?;
+            let draw = state.qf1_bound_panel_draw(chain, reference.claim, point.block).ok_or("missing selected G14 duty")?;
             let signer = ml_dsa_87::generate_key_pair(seed(&seed_path)?);
             let actor = actor_id(&signer.verification_key);
-            if draw.original != reference.claim || draw.original_block != block || draw.chain != chain
+            if draw.original_block != block
                 || draw.deadline != deadline || draw.selected.as_slice() != [actor]
                 || state.qf1_panel_approval_block(reference.claim).is_some()
                 || state.qf1_panel_mismatch_pending(reference.claim, relation) {
@@ -412,38 +464,36 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         );
         return Ok(());
     }
-    let artifact = TirArtifactV1::open(request.artifact.as_deref().ok_or("execution requires the registered artifact")?)?;
-    let (inventory, leaves) = artifact.inventory_root()?;
-    let frame = read(
-        request.frame.as_deref().ok_or("missing registered frame")?,
-        kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES,
-    )?;
-    let decoder = DecoderSpec::open_registered(
-        &descriptor.as_bytes(),
-        &read(request.base.as_deref().ok_or("missing registered decoder")?, 1 << 16)?,
-        &frame,
-        registration.class_id,
-        inventory,
-        &artifact.class()?,
-    )?;
-    if registration.model_root != inventory
-        || leaves != decoder.spec.inventory_leaves
-        || decoder.spec.tokenizer_id != registration.tokenizer.as_bytes()
-        || !decoder.accepts_exec(registration.vocab, registration.max_positions, registration.job_tokens, registration.decode_tokens)
-    {
-        return Err("local decoder differs from the certified EXEC terms".into());
-    }
-    let input = decoder.input_tokens(&frame, &attempt, &ids)?;
-    let run = |journal: Option<&mut dyn Write>| infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos, journal);
+    let open_execution = || -> Result<_, Box<dyn std::error::Error>> {
+        let artifact = TirArtifactV1::open(request.artifact.as_deref().ok_or("execution requires the registered artifact")?)?;
+        let (inventory, leaves) = artifact.inventory_root()?;
+        let frame = read(
+            request.frame.as_deref().ok_or("missing registered frame")?,
+            kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES,
+        )?;
+        let decoder = DecoderSpec::open_registered(
+            &descriptor.as_bytes(),
+            &read(request.base.as_deref().ok_or("missing registered decoder")?, 1 << 16)?,
+            &frame,
+            registration.class_id,
+            inventory,
+            &artifact.class()?,
+        )?;
+        if registration.model_root != inventory
+            || leaves != decoder.spec.inventory_leaves
+            || decoder.spec.tokenizer_id != registration.tokenizer.as_bytes()
+            || !decoder.accepts_exec(registration.vocab, registration.max_positions, registration.job_tokens, registration.decode_tokens)
+        {
+            return Err("local decoder differs from the certified EXEC terms".into());
+        }
+        let input = decoder.input_tokens(&frame, &attempt, &ids)?;
+        Ok((artifact, decoder, input))
+    };
+    let mine = matches!(&request.operation, Operation::Mine { .. });
     let packet = match request.operation {
-        Operation::Challenge { .. } | Operation::Final { .. } => unreachable!("Final returned before inference"),
-        Operation::Original { owner_seed, producer_seed, producer_bond, fees: [a, b, c] } => {
-            Moe2AwardReference::for_slot(Hash64::default(), attempt, &slot).check_parent_reservation(state, point.daa_score)?;
-            if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&point.daa_score)
-                || !state.model_mining_authorized_at_cut(registration.class_id, point.daa_score, params.palw_current_protocol_cut())
-            {
-                return Err("Original intake closed".into());
-            }
+        Operation::MaterialRequestStatus { .. } | Operation::MaterialReply { .. } | Operation::Challenge { .. } | Operation::Final { .. } => unreachable!("Final returned before inference"),
+        Operation::Mine { owner_seed, producer_seed, producer_bond, fees: [a, b, c] }
+        | Operation::Original { owner_seed, producer_seed, producer_bond, fees: [a, b, c] } => 'candidate: {
             let owner = ml_dsa_87::generate_key_pair(seed(&owner_seed)?);
             let producer = ml_dsa_87::generate_key_pair(seed(&producer_seed)?);
             let key = PalwBondKeyV2(producer_bond);
@@ -454,10 +504,34 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             {
                 return Err("Original signing authority differs".into());
             }
-            let (body, answer) = run(None)?;
+            let (artifact, decoder, input) = open_execution()?;
+            let directory = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let mut pending = registration.ticket_qualified_panel.then(|| tempfile::NamedTempFile::new_in(directory)).transpose()?;
+            let mut journal = pending.as_mut().map(|file| BufWriter::new(file.as_file_mut()));
+            if let Some(out) = journal.as_mut() {
+                write_replay_row(out, &serde_json::json!({"version":1,"chain":Hash64::from_bytes(chain),
+                    "close":close.hash(),"slot":request.slot,"descriptor":descriptor,"attempt":hex(&attempt),
+                    "inventory":registration.model_root,"inputTokens":input,"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos}))?;
+            }
+            let (body, answer) = infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos,
+                journal.as_mut().map(|out| out as &mut dyn Write))?;
             decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts)?;
+            if (mine || registration.ticket_qualified_panel) && !registration.ticket_qualifies(&body.ticket)? {
+                break 'candidate serde_json::json!({"outcome":"ticket_misses_target","ticket":hex(&body.ticket),
+                    "target":hex(&registration.target),"transactions":[]});
+            }
             let encoded = borsh::to_vec(&body)?;
             let claim = signing_id(&chain, &registration.key, request.slot, &attempt, encoded.as_slice().try_into()?);
+            if let Some(out) = journal.as_mut() {
+                write_replay_row(out, &serde_json::json!({"claim":claim,"body":body,"answer":answer}))?;
+                out.flush()?;
+            }
+            drop(journal);
+            let retained = pending.map(|file| -> std::io::Result<_> {
+                let journal_bytes = file.as_file().metadata()?.len();
+                let path = retain_record(file, directory, &format!("original-{}.jsonl", hex(claim.as_byte_slice())))?;
+                Ok((path, journal_bytes))
+            }).transpose()?;
             let sig = ml_dsa_87::sign(&owner.signing_key, claim.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, randomness()?)
                 .map_err(|_| "owner signature")?;
             let consent = ml_dsa_87::sign(
@@ -470,22 +544,26 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             let reference = Moe2AwardReference::for_slot(claim, attempt, &slot)
                 .encode_with_registration(context)
                 .map_err(|_| "invalid Original reference")?;
-            serde_json::json!({"claim":claim,"marker":claim,"body":body,"answer":answer,"transactions":[fund(&config,a,body.publication_payload(&sig))?,
-                fund(&config,b,reference)?,fund(&config,c,producer_consent_payload(&key,&consent))?]})
+            let mut packet = serde_json::json!({"claim":claim,"marker":claim,"body":body,"answer":answer,"transactions":[fund(&config,a,body.publication_payload(&sig))?,
+                fund(&config,b,reference)?,fund(&config,c,producer_consent_payload(&key,&consent))?]});
+            if let Some((path, bytes)) = retained {
+                packet["retainedOriginal"] = serde_json::json!(path);
+                packet["retainedOriginalJournalBytes"] = serde_json::json!(bytes);
+            }
+            packet
         }
         Operation::Replay { original_block, panel_seed, replay_directory, fees: [reply_fee, reference_fee] } => {
             let original = accepted_body(&original_block, 64 << 20)?;
             let reference =
                 Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
             reference.check_execution_slot(reference.claim, attempt, &slot)?;
-            let draw = state.qf1_panel_draw(reference.claim).ok_or("missing G14 duty")?;
+            let draw = state.qf1_bound_panel_draw(chain, reference.claim, point.block).ok_or("missing G14 duty")?;
             let panel = ml_dsa_87::generate_key_pair(seed(&panel_seed)?);
             let actor = actor_id(&panel.verification_key);
             let producer_key = state.qf1_original_producer(reference.claim, original.hash()).ok_or("missing Original producer")?;
             let producer = state.bond(&producer_key).ok_or("missing Original producer bond")?;
             if panel.verification_key.as_slice() == producer.pubkey.as_slice()
                 || state.qf1_original_receipt(reference.claim) != Some((original.hash(), draw.deadline))
-                || draw.chain != chain
                 || draw.original_block != original.hash()
                 || draw.selected.as_slice() != [actor]
                 || panel.verification_key.as_slice() == registration.owner
@@ -498,6 +576,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
                 return Err("published Original body differs from the selected Claim ID".into());
             }
             let submitted: LocalOriginalBody = borsh::from_slice(wire.body)?;
+            let (artifact, decoder, input) = open_execution()?;
             let directory = replay_directory.as_deref().unwrap_or_else(|| path.parent()
                 .filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")));
             let mut pending = tempfile::NamedTempFile::new_in(directory)?;
@@ -505,8 +584,10 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             write_replay_row(&mut journal, &serde_json::json!({"version":1,"chain":Hash64::from_bytes(chain),
                 "claim":reference.claim,"original":original.hash(),"close":close.hash(),"duty":hex(&draw.duty),
                 "actor":actor,"deadline":draw.deadline,"descriptor":descriptor,"attempt":hex(&attempt),
-                "inventory":inventory,"inputTokens":input,"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos}))?;
-            let (body, answer) = run(Some(&mut journal))?;
+                "inventory":registration.model_root,"inputTokens":input,"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos}))?;
+            let (body, answer) = infer(
+                &artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos, Some(&mut journal),
+            )?;
             let counts = decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts);
             let outcome = if body != submitted || counts.is_err() {
                 let changed: Vec<_> = ["input", "answer", "readout", "trace"].into_iter().enumerate()

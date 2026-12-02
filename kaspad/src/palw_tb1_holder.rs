@@ -18,6 +18,12 @@ use std::{
 };
 
 mod holder_key;
+#[cfg(feature = "private-integration-config")]
+mod recovery_review;
+#[cfg(feature = "private-integration-config")]
+mod recovery_authorization;
+#[cfg(feature = "private-integration-config")]
+pub use recovery_authorization::sign_testnet_recovery;
 mod ready_fees;
 mod vss_exchange;
 mod successor_exchange;

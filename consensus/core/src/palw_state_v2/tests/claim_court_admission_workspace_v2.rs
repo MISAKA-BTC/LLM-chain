@@ -253,3 +253,102 @@ fn claim_court_actual_rider_preserves_typed_local_failure_after_prior_writes() {
     assert!(matches!(rider_attempt_refusal_v2(0, context), PalwStateV2Error::NativeContextUnavailable(_)));
     assert!(matches!(rider_attempt_refusal_v2(2, PalwStateV2Error::MissingClaim(claim)), PalwStateV2Error::CapacityRiders(_)));
 }
+
+#[test]
+fn winning_original_transfers_its_bucket_entry_at_constant_occupancy() {
+    let (s, p, existing) = source();
+    let extras = PalwTransitionExtrasV1 {
+        kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut b = TransitionBuilder::new(&s, &p, false, false, false, false, &extras);
+    let point = ctx(3, 80, 3);
+    let hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
+        &p, &s.claims[&existing], palw_da_disclose_window_daa_v1(&p),
+    );
+    let cap = p.court_capacity_at_v1(point.daa_score).unwrap().admission_claims_per_bucket(p.turn_deadline_daa());
+    assert!(cap >= 2);
+    for i in 1..cap {
+        court::reserve_winner_court_bucket(&mut b, &point, h64(1), hard, h64(4000+i), 1024+i).unwrap();
+    }
+    let full = |b: &mut TransitionBuilder<'_>| {
+        assert!(matches!(court::reserve_winner_court_bucket(b, &point, h64(1), hard, h64(9999), 2048),
+            Err(PalwStateV2Error::CourtClaimAdmissionFull { admitted, .. }) if admitted == cap));
+    };
+    let total: u128 = (1..cap).map(|i| u128::from(1024+i)).sum();
+    assert_eq!(b.state.winner_work_material_totals(hard).unwrap(), (total, 0));
+    court::release_elapsed_winner_buckets(&mut b, hard).unwrap();
+    full(&mut b);
+    court::assign_winner_court_bucket(&mut b, hard, h64(4001), h64(5001)).unwrap();
+    full(&mut b);
+    assert_eq!(b.state.winner_work_material_bytes(h64(4001)), Some(1025));
+    assert_eq!(b.state.winner_work_material_totals(hard).unwrap(), (total-1025, 1025));
+    assert_eq!(b.state.winner_work_material_totals(hard+1).unwrap(), (0, 0));
+    let cap = u64::try_from(total).unwrap() + 9;
+    assert!(b.state.check_winner_material_stock(hard, [4, 5].into_iter(), Some(cap)).is_ok());
+    assert!(b.state.check_winner_material_stock(hard, [4, 6].into_iter(), Some(cap)).is_err());
+    assert!(b.state.check_winner_material_stock(hard, [1].into_iter(), None).is_err());
+    assert!(b.state.check_winner_material_stock(hard + 1, [cap].into_iter(), Some(cap)).is_ok());
+    b.state.check_winner_court_owner(hard, h64(4001), h64(5001)).unwrap();
+    assert!(b.state.check_winner_court_owner(hard, h64(4001), h64(5002)).is_err());
+    assert!(court::assign_winner_court_bucket(&mut b, hard, h64(4001), h64(5002)).is_err());
+    assert!(court::assign_winner_court_bucket(&mut b, hard + 1, h64(4001), h64(5001)).is_err());
+    // The existing escrow claim retains its own place. Rechecking its admission excludes itself.
+    b.check_funded_original_court_admission_native_v2(existing, point.daa_score).unwrap();
+    court::release_elapsed_winner_buckets(&mut b, hard + 1).unwrap();
+    assert_eq!(b.state.winner_work_material_bytes(h64(4001)), None);
+    assert!(!b.state.kernel_route.as_ref().unwrap().aux.keys().any(|(_, key)| key.starts_with(court::WINNER_COURT_SLOT)));
+    assert!(court::assign_winner_court_bucket(&mut b, hard, h64(4001), h64(5001)).is_err());
+    assert!(court::palw_funded_court_reserve_claims_v1(&b.state).contains(&existing));
+}
+
+#[test]
+fn winner_slots_share_active_outside_ingress_across_deadline_buckets() {
+    let (s, p, existing) = source();
+    let p = p.with_court_outsider_lane_from_daa(Some(0));
+    let extras = PalwTransitionExtrasV1 {
+        kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let point = ctx(3, 80, 3);
+    let turn = p.turn_deadline_daa();
+    let width = p.court_capacity_at_v1(point.daa_score).unwrap().admission_bucket_daa(turn, p.window_court());
+    let cap = crate::palw_court_paid_ingress_v1::palw_court_ingress_reserved_claims_cap_v1(palw_max_concurrent_court_sessions_v1(turn));
+    let mut b = TransitionBuilder::new(&s, &p, false, false, false, false, &extras);
+    assert_eq!(court::court_ingress_reserved_claims_v1(&b.state, &p, point.daa_score), vec![existing]);
+    // Fill the non-reserved room with already-open sessions. The legacy claim
+    // still needs its own first outside session even when it has no current one.
+    let max_sessions = palw_max_concurrent_court_sessions_v1(turn);
+    let ladder = crate::palw_bisect::PalwBisectLadderV1::open(
+        &h64(31), &h64(32), &h64(33), &h64(34), crate::palw_bisect::PalwBisectSpaceV1::StepLeaves,
+        8, point.daa_score, point.daa_score + turn,
+    ).unwrap();
+    for n in 1..max_sessions {
+        b.state.court_sessions.insert(h64(8000+n), PalwCourtSessionStateV2 {
+            claim: h64(6000+n), challenger_bond: PalwBondKeyV2(stored_outpoint(n)), opened_daa: point.daa_score,
+            deadline_daa: point.daa_score + turn, ladder: ladder.clone(), dissection: None,
+        });
+    }
+    assert!(matches!(court::reserve_winner_court_bucket(&mut b, &point, h64(1), point.daa_score + width, h64(9999), 2048),
+        Err(PalwStateV2Error::CourtSessionsAtCapacity { .. })));
+    b.state.court_sessions.clear();
+    assert!(cap >= 2);
+    for n in 1..cap {
+        court::reserve_winner_court_bucket(&mut b, &point, h64(1), point.daa_score + width*n, h64(4000+n), 1024+n).unwrap();
+    }
+    court::assign_winner_court_bucket(&mut b, point.daa_score + width, h64(4001), h64(5001)).unwrap();
+    let later = point.daa_score + width*cap;
+    for result in [
+        court::reserve_winner_court_bucket(&mut b, &point, h64(1), later, h64(9999), 2048),
+        court::palw_court_ingress_claim_admits_v1(&b.state, &p, &h64(1), point.daa_score),
+    ] {
+        assert!(matches!(result, Err(PalwStateV2Error::CourtClaimAdmissionFull { bucket: 0, admitted, cap: limit, .. })
+            if admitted == cap && limit == cap));
+    }
+    assert_eq!(court::court_ingress_reserved_claims_v1(&b.state, &p, point.daa_score), vec![existing]);
+    court::palw_court_ingress_claim_admits_v1(&b.state, &p, &h64(1), point.daa_score + width + 1).unwrap();
+}

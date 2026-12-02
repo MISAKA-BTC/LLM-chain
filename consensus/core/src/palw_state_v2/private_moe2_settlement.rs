@@ -30,6 +30,7 @@ pub struct Moe2ExecCloseV1 {
     pub daa_score: u64,
     pub private_from: u64,
     pub slots: Vec<Moe2ExecSlot>,
+    pub winner_slots: std::collections::BTreeMap<u64, u64>,
 }
 
 pub(super) fn fold_exec_close_v1(
@@ -44,13 +45,22 @@ pub(super) fn fold_exec_close_v1(
         || (point.block, point.blue_score, point.daa_score) != (close.block, close.blue_score, close.daa_score)
         || parent.last_point().map(|p| p.block) != Some(close.selected_parent)
         || parent.state_root() != close.parent_state_root
+        || close.winner_slots.keys().any(|slot| close.slots.binary_search_by_key(slot, |s| s.slot).is_err())
         || close.slots.windows(2).any(|pair| pair[0].slot >= pair[1].slot)
         || close.slots.iter().any(|slot| (slot.close, slot.close_daa) != (close.block, close.daa_score))
     {
         return Err(PalwStateV2Error::DeltaMismatch("MOE2 EXEC close differs from candidate context or slot order"));
     }
     let policy = &builder.params.bond_budget().ok_or(PalwStateV2Error::DeltaMismatch("MOE2 EXEC has no budget policy"))?.policy;
+    if !close.winner_slots.is_empty() {
+        builder.state.check_winner_material_stock(point.daa_score, close.winner_slots.values().copied(),
+            crate::palw_tb1::winner_capacity::TESTNET12_WINNER_MATERIAL_STOCK_BYTES)
+            .map_err(PalwStateV2Error::DeltaMismatch)?;
+    }
     for slot in &close.slots {
+        if let Some(&material_bytes) = close.winner_slots.get(&slot.slot) {
+            super::palw_court_capacity_fold_v1::reserve_winner_court_bucket(builder, point, slot.quote.model, slot.quote.deadline, slot.reservation_key(), material_bytes)?;
+        }
         let refuse = |why| PalwStateV2Error::BondBudgetRefused(format!("MOE2 EXEC slot {}: {why:?}", slot.slot));
         let (capital, ask) =
             slot.quote.budget_ask_at_state(builder.params, close.private_from, &builder.state, point.daa_score, builder.extras.current_protocol_cut).map_err(refuse)?;
@@ -445,7 +455,7 @@ pub(super) fn same_exec_reservation(original: &PalwBudgetClaimRowV1, current: &P
     (original.in_window || !current.in_window) && *original == (PalwBudgetClaimRowV1 { in_window: original.in_window, ..*current })
 }
 
-fn exec_reservation_from_parent(prefix: &[PalwDeltaEntryV2], reservation: Hash64, current: &PalwBudgetClaimRowV1) -> bool {
+pub(super) fn exec_reservation_from_parent(prefix: &[PalwDeltaEntryV2], reservation: Hash64, current: &PalwBudgetClaimRowV1) -> bool {
     for entry in prefix {
         let PalwDeltaEntryV2::BondBudgetRow { table: PALW_BUDGET_TABLE_CLAIMS_V1, key, old, .. } = entry else { continue };
         if key.as_slice() == reservation.as_byte_slice() {

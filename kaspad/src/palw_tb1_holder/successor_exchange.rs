@@ -283,6 +283,7 @@ impl Exchange {
         blue: u64,
         receipt: &RecoveryReceipt,
     ) -> io::Result<()> {
+        let mut phase_result = Ok(());
         for purpose in RecoveryPurpose::ORDERED {
             let i = purpose.ordinal() as usize;
             let scores = receipt.plan.rounds[i].vss_and_freeze_blue;
@@ -315,10 +316,18 @@ impl Exchange {
                 let (cut, body) = match result {
                     Ok(value) => value,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    // Each dealer has its own VSS transcript. Keep an invalid
+                    // opening pending while checking the other dealers at this cut.
+                    Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                        if phase_result.is_ok() {
+                            phase_result = Err(io::Error::new(e.kind(), format!("{} dealer {dealer}: {e}", purpose.name())));
+                        }
+                        continue;
+                    }
                     Err(e) => return Err(e),
                 };
                 if native.get_sink() != tip {
-                    return Ok(());
+                    return phase_result;
                 }
                 if let Some(body) = body {
                     let phase = if ready { "ready" } else { "consistent" };
@@ -331,7 +340,7 @@ impl Exchange {
                 }
             }
         }
-        Ok(())
+        phase_result
     }
 
     fn transfer(
