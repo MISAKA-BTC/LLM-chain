@@ -42,6 +42,8 @@
 #[cfg(feature = "private-integration-config")]
 #[path = "palw_producer/private_source.rs"]
 mod private_source;
+#[path = "palw_producer/source_request.rs"]
+mod source_request;
 
 use std::sync::Arc;
 
@@ -2327,13 +2329,22 @@ impl PalwProducerService {
         rider: Option<(Hash64, u32, u64)>,
         mut riders_out: Option<&mut crate::palw_rider_outbox::RiderBatchV2>,
     ) -> Result<Option<(kaspa_consensus_core::BlockHash, Hash64)>, String> {
-        #[cfg(feature = "private-integration-config")]
-        let source = if self.consensus_config.params.private_paid_qf1() && rider.is_none() {
-            private_source::requested(self.config.genesis_hash, facts.chain_point)?
-        } else {
-            None
+        let public_path = (rider.is_none() && self.config.network_id == "testnet-12"
+            && self.config.genesis_hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
+            && self.consensus_config.params.palw_common_admission_active_at(session.get_virtual_daa_score()))
+            .then(|| std::env::var_os("MISAKA_T12_MOE3_SOURCE_REQUEST")).flatten().map(std::path::PathBuf::from);
+        let read_public = || -> Result<_, String> {
+            let Some(path) = &public_path else { return Ok(None) };
+            match source_request::read(path, self.config.genesis_hash, facts.chain_point) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                result => result.map_err(|e| e.to_string()),
+            }
         };
+        let source = read_public()?;
         #[cfg(feature = "private-integration-config")]
+        let source = if public_path.is_none() && self.consensus_config.params.private_paid_qf1() && rider.is_none() {
+            private_source::requested(self.config.genesis_hash, facts.chain_point)?
+        } else { source };
         let miner_data = match source {
             Some((job, expiry_burn)) => MinerData::new(
                 kaspa_consensus_core::palw_state_v2::moe3_award::source_script(self.config.genesis_hash, job, expiry_burn), miner_data.extra_data,
@@ -2346,7 +2357,6 @@ impl PalwProducerService {
             .get_block_template(session, miner_data)
             .await
             .map_err(|e| format!("no block template: {e}"))?;
-        #[cfg(feature = "private-integration-config")]
         if let Some((job, expiry_burn)) = source {
             let parent = template.selected_parent_hash;
             if parent != facts.chain_point {
@@ -2355,6 +2365,16 @@ impl PalwProducerService {
             let daa = template.block.header.daa_score;
             if expiry_burn != self.consensus_config.params.moe3_market_burn_active(daa) {
                 return Err("MOE3 source request differs from activation at source DAA".into());
+            }
+            let params = &self.consensus_config.params;
+            let coinbase = template.block.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing MOE3 source coinbase")?;
+            let data = kaspa_consensus::processes::coinbase::CoinbaseManager::new(
+                params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len, params.deflationary_phase_daa_score,
+                params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history(),
+            ).deserialize_coinbase_payload(&coinbase.payload).map_err(|e| e.to_string())?;
+            let expected = kaspa_consensus_core::palw_state_v2::moe3_award::source_script(self.config.genesis_hash, job, expiry_burn);
+            if data.subsidy == 0 || data.miner_data.script_public_key != expected {
+                return Err("MOE3 template does not fund its requested worker subsidy".into());
             }
             session.clone().spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job))
                 .await.map_err(|e| e.to_string())?;
@@ -2880,6 +2900,9 @@ impl PalwProducerService {
             };
             attempt = won;
             require_fresh_routing_v2()?;
+            if public_path.is_some() && (read_public()? != source || (source.is_some() && session.async_get_sink().await != facts.chain_point)) {
+                return Err("MOE3 source request changed before signing".into());
+            }
             // Both under target. Sign the attempt id ONCE and publish.
             let kp = self.keypair.as_ref().ok_or("no signing key")?;
             let message = attempt_id_v2(&attempt);
@@ -3010,6 +3033,9 @@ impl PalwProducerService {
                     .map_err(|e| format!("cannot retain the local pressure grace for model attempt {message}: {e}"))?;
             }
             self.checked_producer_publish_v1(session, context_epoch).await?;
+            if public_path.is_some() && (read_public()? != source || (source.is_some() && session.async_get_sink().await != facts.chain_point)) {
+                return Err("MOE3 source request changed before publication".into());
+            }
             require_fresh_routing_v2()?;
             #[cfg(feature = "private-integration-config")]
             if self.consensus_config.params.private_paid_qf1()

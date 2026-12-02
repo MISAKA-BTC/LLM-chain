@@ -450,6 +450,7 @@ pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64) -> CliResul
     let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&producer.payout_payload.as_bytes());
     let address = kaspa_txscript::extract_script_pub_key_address(&script, node.params.prefix()).map_err(error)?;
     let extra = moe3_award::source_template_request_at(genesis, job, expiry_burn);
+    let producer_request = serde_json::json!({"parent":info.sink,"extraData":std::str::from_utf8(&extra).map_err(error)?});
     let template = node.client.get_block_template(address, extra).await.map_err(error)?;
     let block = Block::try_from(template.block.clone()).map_err(error)?;
     if !template.is_synced || !block.header.direct_parents().contains(&info.sink)
@@ -457,7 +458,7 @@ pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64) -> CliResul
         return Err(error("MOE3 template requires a synchronized node and a current source parent"));
     }
     misaka_cli::paid_hex64::check_source_subsidy(&node.params, &block, job).map_err(error)?;
-    println!("{}", serde_json::json!({"claim":job.claim,"originalBlock":original_block,"sink":info.sink,"template":template}));
+    println!("{}", serde_json::json!({"claim":job.claim,"originalBlock":original_block,"sink":info.sink,"producerRequest":producer_request,"template":template}));
     Ok(())
 }
 

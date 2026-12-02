@@ -506,3 +506,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - MOE3受賞の通常CLIで、親状態を共有する別ブロックを報酬原資として指定できた。署名前に原資ブロックと指定した選択ブロックの一致を確認し、送信前にもその実body・元ClaimのOriginal・原資script・選択tipを照合する。保存済みpacketも同じ送信検査を通る。Finalのheartbeat markerは既存の共通検証を使用。Rust構文・差分を確認し、ビルド・公開決済は未実施。
 
 - 通常CLIに mining moe3-source-template --original-block を接続。選択枝に収録されたOriginalからjobを読み、登録producerの通常宛先で原資指定RPCを要求し、返された同期済みtemplateの補助金と契約別宛先を照合する。原資要求が無効な場合の旧RPCの通常templateへのフォールバックを修正。隔離producerもSRC1/SRC2を保持し候補DAAで照合する。両版と親不一致のRust回帰を追加。構文・差分のみ確認し、公開採掘・決済は未実施。
+
+- 公開testnet-12の通常PALW producerに、運用者が特定の親とjobへ原資を指定する入口を接続。mining moe3-source-template の producerRequest を MISAKA_T12_MOE3_SOURCE_REQUEST が指す運用者管理ファイルへ原子的に置く形式。候補DAAの契約版、coinbase実体の正額補助金・宛先、台帳上の資金条件を照合する。署名前・公表前に要求と選択tipを再確認する。過去親の要求は通常生成を妨げず、資金指定だけでは受賞やTicket消費は成立しない。構文・差分確認のみ。公開環境の設定・署名・配備なし。
