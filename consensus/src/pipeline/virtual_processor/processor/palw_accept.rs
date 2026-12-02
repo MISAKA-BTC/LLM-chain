@@ -4206,7 +4206,13 @@ impl VirtualStateProcessor {
             _ => None,
         };
         let common_admission = self.palw_common_admission_active_at(daa_score);
+        let testnet_common_tb1 = common_admission
+            && self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(daa_score)
+            && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa_score);
         let mut extras = kaspa_consensus_core::palw_state_v2::PalwTransitionExtrasV1 {
+            testnet_common_tb1,
+            testnet_winner_contracts: testnet_common_tb1
+                && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa_score),
             private_common_admission: common_admission && point.block != self.genesis.hash,
             current_protocol_cut: self.native_redemption_params_v33.palw_current_protocol_cut(),
             common_admission_from_daa: self.common_admission_from_daa_v1(),

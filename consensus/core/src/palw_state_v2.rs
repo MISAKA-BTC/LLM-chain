@@ -21801,6 +21801,10 @@ pub struct PalwTransitionExtrasV1 {
     /// Isolated RFC-0064 registration cohort. No shipped network selects this
     /// path. Classification uses the active catalog in the native state params.
     pub private_moe2_registration: bool,
+    /// Activated common-duty TB1 / MAD2 carriers on testnet-12.
+    pub testnet_common_tb1: bool,
+    /// Winner-qualified funded contracts with the public Court on testnet-12.
+    pub testnet_winner_contracts: bool,
     /// Complete, authenticated EXEC set resolved by the owner for this block.
     pub private_moe2_exec_close: Option<Moe2ExecCloseV1>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,

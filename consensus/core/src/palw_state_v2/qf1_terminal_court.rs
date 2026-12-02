@@ -1249,6 +1249,53 @@ fn commit_stage_allocation(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
     builder.write_kernel_row_encoded_v1(TABLE, stage_capacity::ACTIVE, Some(&allocation.next))
 }
 
+impl Qf1TerminalUpdate {
+    /// Public acceptance is scoped to verified common-duty carriers and to the contract
+    /// selected at Original registration. Legacy variants retain their private profile.
+    fn eligible_on_testnet(&self, state: &PalwChainStateV2, common: bool, winners: bool) -> bool {
+        let winner = |claim| state.kernel_route.as_ref().is_some_and(|route|
+            route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, claim))));
+        match self {
+            Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
+            | Self::CommonConflict(_) | Self::CommonRecovery(_) | Self::CommonDutyKeys(_)
+            | Self::CommonJointReady(_) | Self::CommonRoleFreeze(_) | Self::CommonHandover(_)
+            | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(_) => common,
+            Self::Preparation(_) | Self::ExecClose(..) | Self::ExecCertificate(_)
+            | Self::PanelClose(..) => winners,
+            Self::Original(original) => winners && original.public_final
+                && original.panel_intake.as_ref().is_some_and(|intake| intake.winner_reservation.is_some()),
+            Self::PanelCertificate { draws, .. } => winners && draws.iter().all(|draw|
+                draw.selected.len() == 1 && winner(draw.original)),
+            Self::PanelApproval(approval) => winners && winner(approval.original()),
+            Self::PanelMismatch(notice) => winners && winner(notice.original),
+            Self::MaterialOpened(open) => winners && winner(open.original),
+            Self::MaterialAnswered(answer) => winners && winner(answer.original),
+            Self::OpenCertified { ruling, .. } => winners && winner(ruling.original),
+            Self::Verdict { marker, .. } => winners && state.kernel_route.as_ref()
+                .and_then(|route| route.aux_row::<Qf1TerminalRuling>(TABLE, &key(b'V', marker)))
+                .is_some_and(|ruling| winner(ruling.original)),
+            Self::SuccessFinal(finality) => winners && winner(finality.subject.source.claim),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn public_fold_rejects_legacy_cases_and_unregistered_claims() {
+    let state = PalwChainStateV2::genesis();
+    let claim = Hash64::from_bytes([1; 64]);
+    let case = Hash64::from_bytes([2; 64]);
+    let ruling = Qf1TerminalRuling { original: claim, case, verdict: [3; 64], deadline: 50, refuted: false };
+    let legacy = Qf1TerminalUpdate::Open(ruling);
+    let unknown_case = Qf1TerminalUpdate::Verdict { block: case, marker: [3; 64] };
+    let old_lease = Qf1TerminalUpdate::HolderLeaseExpire(claim);
+    for update in [legacy, unknown_case, old_lease] {
+        assert!(!update.eligible_on_testnet(&state, false, false));
+        assert!(!update.eligible_on_testnet(&state, true, true));
+    }
+}
+
 pub(super) fn fold_terminal_court(
     builder: &mut TransitionBuilder<'_>,
     selected_parent: Option<Hash64>,
@@ -1256,8 +1303,10 @@ pub(super) fn fold_terminal_court(
     update: Qf1TerminalUpdate,
 ) -> Result<(), PalwStateV2Error> {
     let mismatch = PalwStateV2Error::DeltaMismatch;
-    if !builder.extras.private_moe2_registration {
-        return Err(mismatch("QF1 terminal Court outside the private profile"));
+    if !builder.extras.private_moe2_registration
+        && !update.eligible_on_testnet(&builder.state, builder.extras.testnet_common_tb1, builder.extras.testnet_winner_contracts)
+    {
+        return Err(mismatch("QF1 terminal update outside its active profile"));
     }
     let (ruling, resolves, relation, filing) = match update {
         Qf1TerminalUpdate::Moe3ServicePlan { authority, plan } if builder.extras.private_common_admission => {

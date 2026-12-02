@@ -1072,7 +1072,10 @@ impl VirtualStateProcessor {
             info!("PALW pruning held: candidate={candidate_point} reason=MATERIAL_RETENTION_ACTIVE ceiling={bound}");
             return false;
         }
-        if self.private_moe2_registration_from.is_some()
+        // A funded winner keeps its EXEC registration and price anchor available through settlement.
+        let public_winner_history = state.last_point().is_some_and(|tip|
+            self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(tip.daa_score));
+        if (self.private_moe2_registration_from.is_some() || public_winner_history)
             && let Some(budget) = state.bond_budget()
         {
             let ceiling = budget.exec_reservation_pruning_ceiling(|close, slot, reservation| {
