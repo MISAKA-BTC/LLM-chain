@@ -1,0 +1,165 @@
+//! Share the local predecessor ballot over the four existing custody endpoints.
+//! Each fixed-size push is one-way: two seats can send concurrently and drain
+//! their listeners on the next poll without waiting for each other's replies.
+use super::{TimedStream, retain_once};
+use kaspa_consensus_core::{
+    Hash64,
+    api::ConsensusApi,
+    palw_tb1::common_role::handover::authorization::{Statement, VOTE_BYTES},
+};
+use std::{
+    io::{self, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    path::Path,
+    time::{Duration, Instant},
+};
+
+const TAG: &[u8; 4] = b"HCV1";
+const IO_TIMEOUT: Duration = Duration::from_millis(500);
+const SEND_INTERVAL: Duration = Duration::from_secs(1);
+
+pub(super) struct Ballot {
+    pub statement: Statement,
+    pub own_vote: Vec<u8>,
+}
+
+#[derive(Default)]
+pub(super) struct Exchange {
+    next_peer: usize,
+    last_send: Option<Instant>,
+}
+
+pub(super) fn current(native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64) -> io::Result<()> {
+    let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
+    if native.get_sink() != tip
+        || status.epoch != import_epoch
+        || !stable
+        || status.active.is_some()
+        || status.utxos_started
+        || status.utxos_imported
+    {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "TB1 handover view changed"));
+    }
+    Ok(())
+}
+
+pub(super) fn name(statement: &Statement, seat: usize) -> String {
+    format!("handover-{}-{}-{seat}.vote", statement.genesis, statement.parent_authority)
+}
+
+impl Exchange {
+    pub fn poll(
+        &mut self,
+        listener: &TcpListener,
+        root: &Path,
+        ballot: &Ballot,
+        seat: usize,
+        peers: &[SocketAddr; 4],
+        keys: &[[u8; 2592]; 4],
+        check_view: impl Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
+        check_view()?;
+        // Bound each tick to one inbound frame and one outgoing peer. Advance the
+        // rotation before attempting the socket, including on rejection or timeout.
+        let incoming = match listener.accept() {
+            Ok((socket, _)) => TimedStream::new(socket, IO_TIMEOUT).and_then(|mut stream| {
+                let (signer, vote) = receive(&mut stream, &ballot.statement, seat, keys)?;
+                check_view()?;
+                retain_once(root, &name(&ballot.statement, signer), &vote)
+            }),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            Err(e) => Err(e),
+        };
+        if self.last_send.is_some_and(|t| t.elapsed() < SEND_INTERVAL) {
+            return incoming;
+        }
+        check_view()?;
+        let peer = self.next_peer;
+        let peer = if peer == seat { (peer + 1) % 4 } else { peer };
+        self.next_peer = (peer + 1) % 4;
+        self.last_send = Some(Instant::now());
+        let outgoing = TcpStream::connect_timeout(&peers[peer], IO_TIMEOUT)
+            .and_then(|s| TimedStream::new(s, IO_TIMEOUT))
+            .and_then(|mut stream| send(&mut stream, &ballot.statement, seat, peer, &ballot.own_vote));
+        incoming.and(outgoing)
+    }
+}
+
+fn send(w: &mut impl Write, statement: &Statement, from: usize, to: usize, vote: &[u8]) -> io::Result<()> {
+    w.write_all(TAG)?;
+    w.write_all(&[from as u8, to as u8])?;
+    w.write_all(statement.id().as_byte_slice())?;
+    w.write_all(vote)
+}
+
+fn receive(r: &mut impl Read, statement: &Statement, local: usize, keys: &[[u8; 2592]; 4]) -> io::Result<(usize, [u8; VOTE_BYTES])> {
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "incorrect predecessor ballot route or statement");
+    let mut tag = [0; 4];
+    let mut route = [0; 2];
+    let mut id = [0; 64];
+    r.read_exact(&mut tag)?;
+    if &tag != TAG {
+        return Err(bad());
+    }
+    r.read_exact(&mut route)?;
+    let signer = usize::from(route[0]);
+    if signer >= 4 || signer == local || usize::from(route[1]) != local {
+        return Err(bad());
+    }
+    r.read_exact(&mut id)?;
+    if Hash64::from_bytes(id) != statement.id() {
+        return Err(bad());
+    }
+    let mut vote = [0; VOTE_BYTES];
+    r.read_exact(&mut vote)?;
+    statement.verify_vote(keys, signer, &vote)?;
+    Ok((signer, vote))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::DOMAIN;
+    use libcrux_ml_dsa::ml_dsa_87;
+
+    #[test]
+    fn accepts_independent_three_seat_route_and_rejects_mismatched_peer_rows() {
+        let h = Hash64::from_u64_word;
+        let statement = Statement {
+            genesis: h(11),
+            policy: h(12),
+            parent_authority: h(13),
+            parent_assignment: h(14),
+            role_round: h(15),
+            freeze: h(16),
+            role_result: h(17),
+            generation: 8,
+            key_commitments: [h(19); 4],
+            plan: h(20),
+            schedule: h(21),
+            deadline_exclusive_daa: 80,
+        };
+        let keys = [1, 2, 3, 4].map(|i| ml_dsa_87::generate_key_pair([i; 32]));
+        let pubkeys = keys.each_ref().map(|k| k.verification_key.as_slice().try_into().unwrap());
+        let root = tempfile::tempdir().unwrap();
+        for signer in [1, 2, 3] {
+            let mut vote = vec![signer as u8];
+            vote.extend_from_slice(
+                ml_dsa_87::sign(&keys[signer].signing_key, &statement.message(), DOMAIN, [0; 32]).unwrap().as_slice(),
+            );
+            let mut wire = Vec::new();
+            send(&mut wire, &statement, signer, 0, &vote).unwrap();
+            let (from, verified) = receive(&mut wire.as_slice(), &statement, 0, &pubkeys).unwrap();
+            assert_eq!(from, signer);
+            retain_once(root.path(), &name(&statement, from), &verified).unwrap();
+            assert_eq!(std::fs::read(root.path().join(name(&statement, from))).unwrap(), vote);
+            assert!(receive(&mut wire[..wire.len() - 1].as_ref(), &statement, 0, &pubkeys).is_err());
+            assert!(receive(&mut wire.as_slice(), &statement, 2, &pubkeys).is_err());
+            wire[4] = (signer % 3 + 1) as u8;
+            assert!(receive(&mut wire.as_slice(), &statement, 0, &pubkeys).is_err());
+            wire[4] = signer as u8;
+            wire[6] ^= 1;
+            assert!(receive(&mut wire.as_slice(), &statement, 0, &pubkeys).is_err());
+        }
+    }
+}

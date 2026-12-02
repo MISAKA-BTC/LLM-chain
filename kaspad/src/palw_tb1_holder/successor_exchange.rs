@@ -1,5 +1,7 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
+mod handover_votes;
+
 use super::{read_configuration, read_key, vss_exchange::TimedStream};
 use kaspa_consensus_core::{
     Hash64,
@@ -69,7 +71,9 @@ pub(super) struct Exchange {
     listener: TcpListener,
     current_assignment: Option<Hash64>,
     mining_cursor: Option<Hash64>,
-    last_ballot_tip: Option<Hash64>,
+    last_ballot_tip: Option<(Hash64, u64)>,
+    ballot: Option<handover_votes::Ballot>,
+    vote_exchange: handover_votes::Exchange,
     short_freeze_policy: Option<Hash64>,
     authenticated_policy: Option<Hash64>,
     written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
@@ -122,6 +126,8 @@ impl Exchange {
             current_assignment: None,
             mining_cursor: None,
             last_ballot_tip: None,
+            ballot: None,
+            vote_exchange: Default::default(),
             authenticated_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze && p.authenticated_handover).map(|p| p.id()),
             short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
             written_mining: Default::default(),
@@ -151,6 +157,8 @@ impl Exchange {
     fn begin_assignment(&mut self, assignment: Hash64) {
         if self.current_assignment == Some(assignment) { return; }
         self.current_assignment = Some(assignment);
+        self.last_ballot_tip = None;
+        self.ballot = None;
         self.cursor = 0;
         self.done.fill(false);
         self.ready_cuts = [[None; 4]; 3];
@@ -210,7 +218,7 @@ impl Exchange {
     fn prepare_handover_vote(
         &self, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, seat: usize, key: &ml_dsa_87::MLDSA87KeyPair,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<handover_votes::Ballot>> {
         use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::{DOMAIN, OPENING_BYTES};
         let mut first = [0; OPENING_BYTES];
         let opening = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -226,17 +234,9 @@ impl Exchange {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        let Some(statement) = native.palw_tb1_handover_ballot(tip, epoch.assignment, seat, opening)? else { return Ok(()) };
-        let current = || -> io::Result<()> {
-            let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
-            if native.get_sink() != tip || status.epoch != import_epoch || !stable || status.active.is_some()
-                || status.utxos_started || status.utxos_imported {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "TB1 handover view changed"));
-            }
-            Ok(())
-        };
+        let Some(statement) = native.palw_tb1_handover_ballot(tip, epoch.assignment, seat, opening)? else { return Ok(None) };
+        let current = || handover_votes::current(native, tip, import_epoch);
         let message = statement.message();
-        let slot = format!("handover-{}-{}", statement.genesis, statement.parent_authority);
         current()?;
         misaka_palw_remote::tb1_exposure::successor_dealer::common::release::reserve_successor_vote(&self.root, epoch, &statement)?;
         current()?;
@@ -245,7 +245,8 @@ impl Exchange {
         current()?;
         let mut vote = vec![seat as u8];
         vote.extend_from_slice(sig.as_slice());
-        retain_once(&self.root, &format!("{slot}-{seat}.vote"), &vote)
+        retain_once(&self.root, &handover_votes::name(&statement, seat), &vote)?;
+        Ok(Some(handover_votes::Ballot { statement, own_vote: vote }))
     }
 
     fn tick(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
@@ -303,9 +304,13 @@ impl Exchange {
                 let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 use misaka_palw_remote::tb1_exposure::successor_dealer::common;
                 common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
-                if epoch.uses_authenticated_policy(self.authenticated_policy)? && self.last_ballot_tip != Some(tip) {
+                if epoch.uses_authenticated_policy(self.authenticated_policy)? && self.last_ballot_tip != Some((tip, status.epoch)) {
+                    self.ballot = None;
                     match self.prepare_handover_vote(native, tip, status.epoch, epoch, slot, &key) {
-                        Ok(()) => self.last_ballot_tip = Some(tip),
+                        Ok(ballot) => {
+                            self.last_ballot_tip = Some((tip, status.epoch));
+                            self.ballot = ballot;
+                        }
                         Err(e) => {
                             if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
                                 kaspa_core::warn!("[palw-tb1-holder] successor authorization: {e}");
@@ -350,7 +355,16 @@ impl Exchange {
         };
         let eligible = |p: usize| head.blue_score < plan.rounds[p].vss_and_freeze_blue[0]
             && head.daa_score < plan.rounds[p].release_from_daa;
-        if !(0..3).any(eligible) { return correction_result; }
+        if !(0..3).any(eligible) {
+            if let (RoleSource::Common(epoch), Some(ballot)) = (&source, &self.ballot)
+                && self.last_ballot_tip == Some((tip, status.epoch))
+            {
+                let exchange = self.vote_exchange.poll(&self.listener, &self.root, ballot, slot, &peers, &epoch.keys,
+                    || handover_votes::current(native, tip, status.epoch));
+                return correction_result.and(exchange);
+            }
+            return correction_result;
+        }
         // First try all dealer routes, then the same directed pairs for each of four dealers.
         let total = self.done.len();
         let next = (0..total).map(|n| (self.cursor + n) % total).find(|&i| i % 4 > slot && !self.done[i] && eligible((i % 24) / 8));
