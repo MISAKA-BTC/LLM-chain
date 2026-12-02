@@ -823,10 +823,12 @@ impl PalwKernelRouteStateV1 {
         use crate::palw_state_v2::{moe3_award::{AwardReceipt, IssuedFunding, PendingMarket, RETRY, funding_owner_key}, qf1_terminal_court::TABLE};
         use std::io::{Error, ErrorKind};
         let corrupt = || Error::new(ErrorKind::InvalidData, "inconsistent MOE3 funding ownership");
+        let mut service_authorities = BTreeMap::new();
         for ((_, key), raw) in aux.range((TABLE, b"MOE3f".to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3f")) {
             let period = u64::from_be_bytes(key[5..].try_into().map_err(|_| corrupt())?);
-            crate::palw_state_v2::moe3_award::decode_service_plan(period, raw)?;
+            let (authority, _) = crate::palw_state_v2::moe3_award::decode_service_plan(period, raw)?;
+            service_authorities.insert(period, authority);
         }
         let pending_claim = if let Some(raw) = aux.get(&(TABLE, RETRY.to_vec())) {
             let pending: PendingMarket = borsh::from_slice(raw)?;
@@ -866,6 +868,12 @@ impl PalwKernelRouteStateV1 {
             let funding: IssuedFunding = borsh::from_slice(value)?;
             let receipt_key = [b"MOE3r".as_slice(), &claim].concat();
             let receipt: AwardReceipt = borsh::from_slice(aux.get(&(TABLE, receipt_key)).ok_or_else(corrupt)?)?;
+            // Plans are fixed before their period opens and remain in selected state.
+            let period = funding.source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
+            let service = service_authorities.get(&period);
+            if receipt.bft_paid != service.is_some() || service.is_some_and(|owner| *owner != receipt.bft_authority) {
+                return Err(Error::new(ErrorKind::InvalidData, "MOE3 service payment differs from its source-period plan"));
+            }
             let attempt_key = [b"MOE3a".as_slice(), &funding.attempt].concat();
             let use_key = [b"MOE3G".as_slice(), receipt.reservation.as_byte_slice()].concat();
             let (slot_owner, _): (Hash64, u64) = borsh::from_slice(aux.get(&(TABLE, use_key)).ok_or_else(corrupt)?)?;

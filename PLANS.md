@@ -399,3 +399,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 公開IBMの同一sink、DAA 23,490で登録7 classのAttempt診断を照合。BASEを含む4 classは外部Court予約21/21、SmolLM2はTIR_CLASS_CONTAINER_UNBOUND。後者だけからCourt余力は判定できない。前回のPanelBound 3件は引き続き同phase（期限23,521）、Provisional 5件のbind backstopは23,652〜23,683。完了前に空席として扱わない。現行preの当選限定slotはEXEC close時に reserve_winner_court_bucket から既存予約と共通の受付枠を検査するため、同状態が有効化時にも続けば新規slotは満枠で拒否される。[観測原票](docs/evidence/palw/testnet12-attempt-court-23490.json)
 - DAA 23,491 の同一sinkで旧PanelBound 3件を個別確認。全件rebound済み（22,480〜22,482）、openCourts=0、accusationPending=false、receiptPause.open=false。配備版 e4da2f2d6 の sweep_deadlines は deadline < ctx.daa_score で適用する。23,521までは期限内であり、現状が続くと23,522以降の最初の適用で2回目のtimeout終端の対象になる。Voidedは外部予約の対象外。3件の自然終端、同時新規流入と空き枠は適用後の実台帳で再確認する。[Claim別の観測](docs/evidence/palw/testnet12-rebound-court-23491.json)
 - 有償HEX64当選候補用のEXEC登録ツールで、選択親の外部Court予約、既存session、署名するquoteの期限bucketをモデル読込・署名前に検査する。台帳適用と同じ受付条件を使用し、実予約は収録時に再検査する。満枠・空き・Claimへの付替えの前後に事前照合を加えた。Rust構文・差分のみ確認。ビルド・Rust試験実行・公開登録は未実施。
+
+- MOE3 発行 outpoint が結合された受賞の復元時に、原資 DAA の役務 plan と BFT 支払済みフラグ・認可主体を照合する。旧市場未配分90 sompi、BFT拘束5 sompi、翌期間のplanがあるケースの復元回帰を追加。Rust構文・差分のみ確認。ビルド・復元実走は未実施。

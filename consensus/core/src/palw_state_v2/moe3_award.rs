@@ -660,4 +660,44 @@ mod conservation_tests {
         receipt.miner_atoms -= 1;
         assert!(receipt.check_conservation().is_err());
     }
+
+    #[test]
+    fn restored_legacy_cash_and_service_rights_follow_the_source_period() {
+        use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+        use crate::palw_tb1::mad2_admission::service::{PERIOD_DAA, Plan};
+
+        let id = Hash64::from_u64_word;
+        let claim = id(1);
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(2), id(3)), None, Default::default());
+        let funding = IssuedFunding {
+            outpoint: crate::tx::TransactionOutpoint::new(id(4), 1), output_value: 103,
+            attempt: [4; 32], source_daa: 2 * PERIOD_DAA - 1, expiry_close_slot: None,
+        };
+        let mut receipt = AwardReceipt {
+            source: id(5), block: id(6), work: id(7), model: id(8), reservation: id(9),
+            miner: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(10), 0)),
+            coinbase: 100, purchase: 70, lp_cash: 20, panel: 5, bft: 5,
+            bft_authority: id(11), bft_paid: false, deadline: 2 * PERIOD_DAA + 2,
+            market_terminal: Some(id(12)), unallocated_cash: 90, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0,
+        };
+        let receipt_key = (TABLE, row(b'r', claim.as_byte_slice()));
+        route.aux.insert(receipt_key.clone(), borsh::to_vec(&receipt).unwrap());
+        for key in [row(b's', receipt.source.as_byte_slice()), row(b'w', receipt.work.as_byte_slice()),
+                    row(b'a', &funding.attempt), funding_owner_key(funding.outpoint)] {
+            route.aux.insert((TABLE, key), borsh::to_vec(&claim).unwrap());
+        }
+        route.aux.insert((TABLE, row(b'U', claim.as_byte_slice())), borsh::to_vec(&funding).unwrap());
+        route.aux.insert((TABLE, row(b'G', receipt.reservation.as_byte_slice())), borsh::to_vec(&(claim, receipt.deadline)).unwrap());
+        let plan = |period| Plan { parent: id(13), period, payees: vec![id(14)] };
+        let plan_key = |period: u64| (TABLE, row(b'f', &period.to_be_bytes()));
+        route.aux.insert(plan_key(2), borsh::to_vec(&(receipt.bft_authority, plan(2))).unwrap());
+        route.check_moe3_snapshot(None).unwrap();
+        receipt.bft_paid = true;
+        route.aux.insert(receipt_key, borsh::to_vec(&receipt).unwrap());
+        assert!(route.check_moe3_snapshot(None).is_err());
+        route.aux.insert(plan_key(1), borsh::to_vec(&(id(15), plan(1))).unwrap());
+        assert!(route.check_moe3_snapshot(None).is_err());
+        route.aux.insert(plan_key(1), borsh::to_vec(&(receipt.bft_authority, plan(1))).unwrap());
+        route.check_moe3_snapshot(None).unwrap();
+    }
 }
