@@ -32,7 +32,7 @@ struct Request {
     artifact: Option<PathBuf>,
     tokenizer: Option<PathBuf>,
     job: Option<PathBuf>,
-    /// Canonical base and frame preimages from the adopted descriptor.
+    /// Optional local copies to compare with the disclosure in the certified EXEC close.
     base: Option<PathBuf>,
     frame: Option<PathBuf>,
     operation: Operation,
@@ -495,14 +495,18 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     let open_execution = || -> Result<_, Box<dyn std::error::Error>> {
         let artifact = TirArtifactV1::open(request.artifact.as_deref().ok_or("execution requires the registered artifact")?)?;
         let (inventory, leaves) = artifact.inventory_root()?;
-        let frame = read(
-            request.frame.as_deref().ok_or("missing registered frame")?,
-            kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES,
-        )?;
+        let (base, frame) = kaspa_consensus_core::palw_qf1::hex64_program_preimages(&close, descriptor)?;
+        for (path, expected) in [(request.base.as_deref(), base), (request.frame.as_deref(), frame)] {
+            if let Some(path) = path {
+                if read(path, expected.len())?.as_slice() != expected {
+                    return Err("local decoder opening differs from the certified EXEC close".into());
+                }
+            }
+        }
         let decoder = DecoderSpec::open_registered(
             &descriptor.as_bytes(),
-            &read(request.base.as_deref().ok_or("missing registered decoder")?, 1 << 16)?,
-            &frame,
+            base,
+            frame,
             registration.class_id,
             inventory,
             &artifact.class()?,
@@ -514,7 +518,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         {
             return Err("local decoder differs from the certified EXEC terms".into());
         }
-        let input = decoder.input_tokens(&frame, &attempt, &ids)?;
+        let input = decoder.input_tokens(frame, &attempt, &ids)?;
         Ok((artifact, decoder, input))
     };
     let mine = matches!(&request.operation, Operation::Mine { .. });

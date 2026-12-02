@@ -20,6 +20,14 @@ pub(crate) struct CertifiedInput {
 pub(crate) fn certified_decoder<'a>(
     close: &'a Block, descriptor: Hash64, registration: &ExecRegistration<'_>,
 ) -> Result<(RegisteredDecoder, &'a [u8]), &'static str> {
+    let (base, frame) = hex64_program_preimages(close, descriptor)?;
+    let decoder = RegisteredDecoder::from_certified_exec(descriptor, registration, base, frame)?;
+    Ok((decoder, frame))
+}
+
+/// Recover the base decoder and frame bytes from the matching disclosure in a close block.
+/// The caller authenticates the block and descriptor before using the returned openings.
+pub fn hex64_program_preimages(close: &Block, descriptor: Hash64) -> Result<(&[u8], &[u8]), &'static str> {
     let mut programs = close
         .transactions
         .iter()
@@ -30,8 +38,7 @@ pub(crate) fn certified_decoder<'a>(
         return Err("duplicate or oversized certified HEX64 program");
     }
     let (_, base, frame) = split_hex64_program(program).ok_or("invalid certified HEX64 program")?;
-    let decoder = RegisteredDecoder::from_certified_exec(descriptor, registration, base, frame)?;
-    Ok((decoder, frame))
+    Ok((base, frame))
 }
 
 impl CertifiedInput {
