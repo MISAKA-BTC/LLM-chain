@@ -380,7 +380,7 @@ pub(super) fn enroll_mad2(
     params: &Params,
     state: &PalwChainStateV2,
     manifest: &std::path::Path,
-    funding: &std::path::Path,
+    funding: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for, palw_tb1::mad2_authority};
     #[derive(Deserialize)]
@@ -393,9 +393,9 @@ pub(super) fn enroll_mad2(
 
     let point = state.last_point().ok_or("missing selected parent")?;
     let plan = params.palw_mad2_plan_at(point.daa_score).ok_or("MAD2 plan is inactive")?;
-    if state.mad2_admission_authority().is_some() {
-        return Err("selected state already has a MAD2 authority".into());
-    }
+    let enrolled = state.mad2_admission_authority().is_some();
+    let mut genesis_rows = Vec::new();
+    let mut ready = !enrolled;
     if params.palw_common_admission_active_at(point.daa_score) {
         use kaspa_consensus_core::{palw_mode_v2::PalwConsensusMode, palw_state_v2::PalwConsensusObjectV2 as Object};
         let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing genesis manifest".into()); };
@@ -405,8 +405,15 @@ pub(super) fn enroll_mad2(
                 Object::ClassRegistered { class_id, artifact_root, .. }
                 | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
                 | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => {
-                    state.check_admission_genesis_market(*class_id, *artifact_root, migrate)
-                        .map_err(|e| format!("MAD2 enrollment cannot initialize genesis market {class_id}: {e:?}"))?;
+                    let eligibility = state.check_admission_genesis_market(*class_id, *artifact_root, migrate);
+                    ready &= eligibility.is_ok();
+                    genesis_rows.push(serde_json::json!({
+                        "model":class_id, "artifact":artifact_root, "wholeMarket":state.model_market(class_id),
+                        "migrationPending":state.moe3_legacy_market_pending(*class_id),
+                        "moe3Exists":state.moe3_market(*class_id).is_some(),
+                        "marketEligibleUnderMigrationRules":state.check_admission_genesis_market(*class_id, *artifact_root, true).is_ok(),
+                        "enrollmentMarketError":eligibility.err().map(|e| format!("{e:?}")),
+                    }));
                 }
                 _ => {}
             }
@@ -423,6 +430,14 @@ pub(super) fn enroll_mad2(
     let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     let (marker, policy, version) = mad2_authority::assigned_payload(&payload, plan, domain.as_bytes())
         .ok_or("MAD2 assignment differs from the committed plan")?;
+    let Some(funding) = funding else {
+        println!("{}", serde_json::json!({"selectedParent":point.block, "daa":point.daa_score, "plan":plan,
+            "policy":policy, "version":version, "rosterMarker":Hash64::from_bytes(marker), "authorityEnrolled":enrolled,
+            "marketAndAuthorityPreflightPassed":ready, "migrationActivationDaa":params.palw_current_protocol_cut(),
+            "genesisMarkets":genesis_rows, "payloadBytes":payload.len()}));
+        return Ok(());
+    };
+    if !ready { return Err(format!("MAD2 enrollment unavailable: authorityEnrolled={enrolled}, genesisMarkets={genesis_rows:?}").into()); }
     let fees = recovery_fee_input(state, funding)?;
     let tx = fund(&Config::new(params.clone()), fees, payload)?;
     println!("{}", serde_json::json!({"selectedParent":point.block, "plan":plan, "policy":policy,

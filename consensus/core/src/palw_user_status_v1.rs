@@ -47,6 +47,7 @@ pub enum PalwStatusViewV1 {
     KernelResult(Hash64),
     /// RFC-0016 / RFC-0019: view `moe3-market` — MOE3 market reserves and POSITION inventory for a model.
     Moe3Market(Hash64),
+    Moe3MigrationClaimsPage(Hash64, Option<Hash64>),
     Moe3Wallet(Hash64, Hash64),
     Moe3LegacyPosition(Hash64, Hash64),
     Moe3Bond(Hash64, PalwBondKeyV2),
@@ -702,6 +703,23 @@ pub fn palw_status_view_with_cut_v1(
         PalwStatusViewV1::KernelClasses => crate::palw_user_job_views_v1::palw_kernel_classes_json_v1(state, params, clock),
         PalwStatusViewV1::KernelJob(j) => crate::palw_user_job_views_v1::palw_kernel_job_json_v1(state, &j, clock),
         PalwStatusViewV1::KernelResult(j) => crate::palw_user_job_views_v1::palw_kernel_result_json_v1(state, &j, clock),
+        PalwStatusViewV1::Moe3MigrationClaimsPage(model, after) => {
+            let mut claims = state.claims_after(after);
+            let mut rows = Vec::new();
+            let mut last = None;
+            for (id, claim) in claims.by_ref().take(PALW_USER_STATUS_ROWS_V1) {
+                last = Some(id);
+                if claim.can_change_legacy_reserve(model) {
+                    let (phase, phase_daa, _) = palw_claim_phase_text_v1(&claim.phase);
+                    rows.push(json!({"claimId":id,"acceptedBlock":claim.accepted_block,"acceptedDaa":claim.accepted_daa,
+                        "phase":phase,"phaseDaa":phase_daa,"escrowedRewardSompi":claim.escrowed_reward}));
+                }
+            }
+            Some(json!({"version":PALW_USER_STATUS_VERSION_V1,"kind":"palwMoe3MigrationClaimsPage",
+                "selectedBlock":state.last_point().map(|p| p.block),"model":model,"claims":rows,
+                "migrationPending":state.moe3_legacy_market_pending(model),
+                "nextAfter":if claims.next().is_some() { last } else { None }}))
+        }
         PalwStatusViewV1::Moe3Market(model) => {
             let market = state.moe3_market(model);
             Some(json!({

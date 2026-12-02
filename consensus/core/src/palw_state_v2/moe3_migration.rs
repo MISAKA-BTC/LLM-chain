@@ -143,11 +143,13 @@ fn converted(old: Option<PalwModelMarketV1>, held: u64) -> Result<MarketAmounts,
 
 /// A claim can enter Final and debit the old market once. That spend is already in the
 /// old reserve for a Final, and a void cannot re-enter Final on the selected branch.
-fn can_change_legacy_reserve(claim: &PalwClaimStateV2, model: Hash64) -> bool {
-    claim.class_id == model
-        && claim.escrowed_reward > 0
-        && matches!(claim.source, PalwClaimSourceV2::Attempt)
-        && !matches!(claim.phase, PalwClaimPhaseV2::Final { .. } | PalwClaimPhaseV2::Voided { .. })
+impl PalwClaimStateV2 {
+    pub(crate) fn can_change_legacy_reserve(&self, model: Hash64) -> bool {
+        self.class_id == model
+            && self.escrowed_reward > 0
+            && matches!(self.source, PalwClaimSourceV2::Attempt)
+            && !matches!(self.phase, PalwClaimPhaseV2::Final { .. } | PalwClaimPhaseV2::Voided { .. })
+    }
 }
 
 pub(super) fn advance(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
@@ -178,7 +180,7 @@ pub(super) fn advance(builder: &mut TransitionBuilder<'_>, point: &PalwBlockCont
     let start = p.after.map(Excluded).unwrap_or(Unbounded);
     let mut claims = builder.state.claims.range((start, Unbounded));
     for (id, claim) in claims.by_ref().take(PAGE) {
-        if can_change_legacy_reserve(claim, model) {
+        if claim.can_change_legacy_reserve(model) {
             // Resume at the same claim until its original entitlement has reached a terminal state.
             return builder.write_kernel_row_encoded_v1(TABLE, &row(PENDING, model), Some(&p));
         }
@@ -285,8 +287,28 @@ mod tests {
         let base: Hash64 = "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8".parse().unwrap();
         let owner: Hash64 = "6967a71212a1c4e68fde1628b9206a18b2ca7ce88e207b72f37e3ac88b0bb7974b55cf21f34551c386e84c21aa2f53fa3b2893f67612c5449e6933aa74333079".parse().unwrap();
         assert_eq!((state.model_position(&qwen, &owner), state.model_position(&base, &owner)), (10_000, 198));
-        assert_eq!(state.claims.values().filter(|c| can_change_legacy_reserve(c, base)).count(), 21);
-        assert_eq!(state.claims.values().filter(|c| can_change_legacy_reserve(c, qwen)).count(), 0);
+        let clock = crate::palw_user_views_v1::PalwUserViewClockV1 {
+            next_daa: last.daa_score + 1, raw_depth: None, objective_offence: false,
+        };
+        for (model, expected) in [(base, 21), (qwen, 0)] {
+            let mut after = None;
+            let mut ids = std::collections::BTreeSet::new();
+            loop {
+                use crate::palw_user_status_v1::{PalwStatusViewV1, palw_status_view_json_v1};
+                let view = PalwStatusViewV1::Moe3MigrationClaimsPage(model, after);
+                let page = palw_status_view_json_v1(&state, &bundle.state, view, &clock).unwrap();
+                for row in page["claims"].as_array().unwrap() {
+                    let id: Hash64 = serde_json::from_value(row["claimId"].clone()).unwrap();
+                    assert!(ids.insert(id));
+                    assert!(state.claims[&id].can_change_legacy_reserve(model));
+                }
+                let next: Option<Hash64> = serde_json::from_value(page["nextAfter"].clone()).unwrap();
+                if next.is_none() { break; }
+                assert!(next > after);
+                after = next;
+            }
+            assert_eq!(ids.len(), expected);
+        }
         let extras = PalwTransitionExtrasV1::default();
         let mut b = TransitionBuilder::new(&state, &bundle.state, false, false, weightless, false, &extras);
         let mut point = PalwBlockContextV2 {

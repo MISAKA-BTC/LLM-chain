@@ -28,3 +28,9 @@ RFC-0007 §§5–9 は提案前の roster 固定、投票期限による未決�
 RFC-0012 §1 と RFC-0016・0017 は役務bondの区分、正規期間の前に認証した有限planへのBFT 5%の支払い、元の予約と期限を定める。各委員に対する新しい稼働率の数値や自動復帰を定義していない。候補では元期間、凍結 roster の署名、所定の席数、事前選択された支払先を検証する。
 
 mad2-admission の latestProposal は採否、期限未決、矛盾保留を selected branch の原記録から表示する。古い終端決定で逆引き索引がない場合は HISTORICAL_OUTCOME_UNINDEXED と表示する。モデル全体の認可と各提案の結果は別項目。新しい索引5種類には台帳snapshotの型検査を用意した。
+
+## testnet-12 委員会登録前の市場照合
+
+選択済み親ブロックの carriage に対し、tb1-ready-fixture の `--t12-review-mad2-enrollment HEADER_COMMITMENT PUBLIC_COMMITTEE_JSON` を使う。支払鍵は不要。公開委員会と凍結計画を照合し、各 genesis 市場について適用中の規則での受付結果と、移行規則を適用した場合の結果を表示する。`marketAndAuthorityPreflightPassed` はその親での市場・委員会状態の検査結果で、正式な登録には資金付き取引の台帳受理が必要になる。
+
+市場移行を待たせる既存 Claim は RPC ビュー `moe3-migration-claims-page` にモデル ID を渡して確認する。続きは `モデルID/nextAfter` で読み、空のページでも nextAfter がある間は続ける。selectedBlock が途中で変わった場合は同じ親で取り直す。Claim の処理は元の義務・期限に従う。他モデルの未決件数を一律の登録条件に加えない。
