@@ -196,6 +196,8 @@ def capacity_review(proposal, *, short_freeze=False):
     release_packet = 4 + 3 * 64 + 2 * 4 + 4 * (4 + 66) + COMMON_SIGNATURE_BYTES
     exposed_journal = (8 + 64 + 4) + (4 * 64 + 2 * 8) + 64
     after_release = dict(custody)
+    if short_freeze:
+        after_release.update(shortVoteReservation=(1, 8 + 64 + 385), shortVote=(1, 1 + COMMON_SIGNATURE_BYTES))
     after_release.update(exposureJournal=(1, exposed_journal), signedRelease=(1, release_packet))
     shared = dict(marker=(1, 64), journalManifest=(1, 3 * 64 + 1 + COMMON_KEY_BYTES),
                   miningReleaseRequests=(2, 64), ownerBindingBody=(1, key_body))

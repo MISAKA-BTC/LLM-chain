@@ -10,6 +10,8 @@ use kaspa_consensus_core::palw_tb1::{
 use sha3::{Digest, Sha3_512};
 use std::collections::BTreeMap;
 
+mod short_vote;
+
 type CommonJournal = HolderJournal<Vec<u8>>;
 
 fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8]) -> [u8; 64] {
@@ -24,13 +26,15 @@ fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8]) -> [u8; 64] 
         .into()
 }
 
-pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize) -> io::Result<()> {
+pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize, short: bool) -> io::Result<()> {
     let key = epoch.keys.get(seat).ok_or_else(|| invalid("unknown common custody seat"))?;
     let mut manifest = OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join("role-journal"))?;
     for purpose in RecoveryPurpose::ORDERED {
         let round = epoch.round_ref(purpose);
         let id = binding(epoch.assignment, round, seat as u8, key);
         CommonJournal::provision_bound(dir, id, seat as u32)?;
+        // Provision with the secret material; never manufacture a missing vote journal on restart.
+        if short { short_vote::provision(dir, round)?; }
         manifest.write_all(&round.as_bytes())?;
     }
     manifest.write_all(&[seat as u8])?;
@@ -124,6 +128,7 @@ impl CommonRoleJournals {
         seat: usize,
         key: &MLDSA87KeyPair,
         storage: &[u8; 32],
+        short_freeze_policy: Option<Hash64>,
     ) -> io::Result<Option<(Hash64, Hash64, Vec<u8>)>> {
         self.observe(native, root)?;
         let import_epoch = stable_import_epoch(native)?;
@@ -156,8 +161,9 @@ impl CommonRoleJournals {
         if head.hash != tip || !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score) {
             return Ok(None);
         }
-        if !native.is_chain_ancestor_of(close, head.pruning_point).map_err(io::Error::other)?
-            || !native.is_chain_ancestor_of(close, native.finality_point()).map_err(io::Error::other)?
+        let short = short_freeze_policy.filter(|id| epoch.capacity_policy == Some(*id));
+        if short.is_none() && (!native.is_chain_ancestor_of(close, head.pruning_point).map_err(io::Error::other)?
+            || !native.is_chain_ancestor_of(close, native.finality_point()).map_err(io::Error::other)?)
         {
             return Ok(None);
         }
@@ -221,6 +227,32 @@ impl CommonRoleJournals {
             (Tb1HolderFreeze::from_selected(native, close, &selected)?, cut.qualified_ends().collect(), selected.message_limit)
         };
         let dir = directory(root, &epoch);
+        if let Some(policy) = short {
+            use kaspa_consensus_core::{config::genesis::PALW_T12_GENESIS, palw_tb1::short_freeze::ShortFreeze};
+            let statement = ShortFreeze { network: PALW_T12_GENESIS.hash, ruleset: policy, assignment: expected,
+                purpose, round, close, freeze_id: Hash64::from_bytes(freeze.freeze_id) };
+            statement.check_depth(native, tip)?;
+            // Pin the authority once per cohort. The per-purpose close can be much newer.
+            for origin in epoch.key_blocks.iter().chain(std::iter::once(&epoch.activated_at)) {
+                if !native.is_chain_ancestor_of(*origin, head.pruning_point).map_err(io::Error::other)?
+                    || !native.is_chain_ancestor_of(*origin, close).map_err(io::Error::other)? {
+                    return Ok(None);
+                }
+            }
+            if journal.read_record()?.is_some() { return Err(invalid("short freeze vote requested after share exposure")); }
+            let check = || -> io::Result<()> {
+                journal.check_halt()?;
+                journal.check_journal_path()?;
+                if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch {
+                    return Err(invalid("short freeze vote view changed"));
+                }
+                Ok(())
+            };
+            short_vote::record(&dir, &statement, seat as u8, key, check)?;
+            // The freeze approval contains no VSS shares. The release path must first
+            // observe a native acceptance of the quorum certificate for this close.
+            return Ok(None);
+        }
         let mut shares = Vec::new();
         for (dealer, end) in ends {
             let mut label = b"ready".to_vec();

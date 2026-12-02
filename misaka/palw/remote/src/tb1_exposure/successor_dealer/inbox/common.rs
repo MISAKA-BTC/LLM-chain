@@ -27,7 +27,7 @@ fn entry(dir: &Path, round: Hash64, kind: &[u8], dealer: usize, holder: usize, p
 
 /// Provision all three purpose-specific polynomials atomically once at assignment.
 /// An incomplete existing directory or an incorrect storage key is an error.
-pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 32], blue: u64) -> io::Result<()> {
+pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 32], blue: u64, short_policy: Option<Hash64>) -> io::Result<()> {
     if seat >= 4 {
         return Err(invalid("unknown common duty seat"));
     }
@@ -67,7 +67,7 @@ pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 
         save(&record, storage, &bytes, decode_fields::<4>(&bytes)?)?;
     }
     // A missing directory after publication must never silently create a fresh polynomial in an old round.
-    release::provision(tmp.path(), epoch, seat)?;
+    release::provision(tmp.path(), epoch, seat, short_policy.is_some() && short_policy == epoch.capacity_policy)?;
     let mut guard = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&marker)?;
     guard.write_all(&epoch.assignment.as_bytes())?;
     guard.sync_all()?;

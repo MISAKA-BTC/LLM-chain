@@ -10,6 +10,7 @@ use crate::palw_tb1::{common_role::CommonRoleSeat, rebootstrap::RecoveryPlan};
 pub struct CommonVssEpoch {
     pub epoch_number: u64,
     pub assignment: Hash64,
+    pub capacity_policy: Option<Hash64>,
     pub plan: RecoveryPlan,
     pub keys: [[u8; 2592]; 4],
     pub activated_at: Hash64,
@@ -63,7 +64,12 @@ impl CommonVssEpoch {
             channels[index] = binding.channels;
         }
         let (_, activated_at) = latest.ok_or_else(|| io::Error::other("empty common TB1 roster"))?;
-        Ok(Some(Self { epoch_number, assignment, plan, keys, channels, key_blocks, activated_at: opening.unwrap_or(activated_at) }))
+        let capacity_policy = match state.tb1_stage_reservation(assignment)? {
+            Some(row) if row.assignment == assignment => Some(row.policy),
+            Some(_) => return Err(io::Error::other("common duty capacity reservation names another assignment")),
+            None => None,
+        };
+        Ok(Some(Self { epoch_number, assignment, capacity_policy, plan, keys, channels, key_blocks, activated_at: opening.unwrap_or(activated_at) }))
     }
 
     pub fn round_ref(&self, purpose: RecoveryPurpose) -> Hash64 {

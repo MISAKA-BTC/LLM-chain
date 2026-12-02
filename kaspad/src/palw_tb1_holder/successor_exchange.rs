@@ -69,6 +69,7 @@ pub(super) struct Exchange {
     listener: TcpListener,
     current_assignment: Option<Hash64>,
     mining_cursor: Option<Hash64>,
+    short_freeze_policy: Option<Hash64>,
     written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
     cursor: usize,
     done: [bool; 120],
@@ -118,6 +119,7 @@ impl Exchange {
             listener,
             current_assignment: None,
             mining_cursor: None,
+            short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
             written_mining: Default::default(),
             cursor: 0,
             done: [false; 120],
@@ -182,7 +184,7 @@ impl Exchange {
                 let key = super::common_mining_signer(&self.root, &directory)?;
                 let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 let Some((signed_round, signed_close, packet)) = self.common_journals.release(
-                    native, &self.root, assignment, purpose, close, seat, &key, &storage)?
+                    native, &self.root, assignment, purpose, close, seat, &key, &storage, self.short_freeze_policy)?
                     else { return Ok(None) };
                 if (signed_round, signed_close) != (round, close) {
                     return Err(io::Error::other("original TB1 mining request differs from signed journal"));
@@ -250,7 +252,7 @@ impl Exchange {
                 }
                 let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 use misaka_palw_remote::tb1_exposure::successor_dealer::common;
-                common::prepare(&self.root, epoch, slot, &storage, head.blue_score)?;
+                common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
                 let result = self.prepare_common_public_phases(native, tip, &head, epoch, slot, &key, &storage);
                 let directory = common::directory(&self.root, epoch);
                 let purpose = RecoveryPurpose::Role;
@@ -261,7 +263,7 @@ impl Exchange {
                     && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
                     && self.released[index] != Some(freeze.block)
                     && let Some((round, close, packet)) = self.common_journals.release(
-                        native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage)?
+                        native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.short_freeze_policy)?
                 {
                     let locator = format!("common-role-release-{round}-{close}-{slot}");
                     let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());
