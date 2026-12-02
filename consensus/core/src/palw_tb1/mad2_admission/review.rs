@@ -2,7 +2,7 @@
 //! ordered BFT roster. Signatures are specific to case opening or rejection.
 use super::super::{
     mad2_authority::AdmissionAuthorityReceipt,
-    mad2_quorum::{Witness, verify_rows},
+    mad2_quorum::Witness,
 };
 use crate::{Hash64, tx::Transaction};
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -119,6 +119,8 @@ impl AuthorizedReview {
         self.authority
     }
 
+    pub(crate) fn deadline(&self) -> u64 { self.terms.deadline }
+
     pub fn marker(&self) -> [u8; 64] {
         self.marker
     }
@@ -141,14 +143,12 @@ pub fn verify(
         return None;
     }
     let witness = Witness::decode(bytes)?;
-    let (anchor, approve, rows) = witness.ballot_rows(network, authority)?;
+    let frozen = witness.frozen_ballot(network, authority)?;
+    let (anchor, approve) = (frozen.anchor, frozen.decision);
     if anchor != parent || approve != 1 {
         return None;
     }
-    let marker = verify_rows(
-        &witness,
-        rows,
-        terms.message(network, authority),
+    let marker = frozen.accept_frozen_ballot(terms.message(network, authority),
         terms.action.domain(),
         b"MISAKA/private/BMR1/review-quorum/v1",
     )?;

@@ -5680,7 +5680,7 @@ pub fn validate_stake_precommit_payload(payload: &[u8]) -> Result<(), DnsTxError
 /// [`stake_attestation_shard_tx`] is: no inputs or outputs, so `NoTxInputs` rejects it everywhere
 /// a real block is built. Production validators fund and sign the tx through
 /// `kaspa_pq_validator_core`.
-#[doc(hidden)]
+#[cfg(test)]
 pub fn stake_precommit_tx(precommit: &StakePrecommitPayload) -> Transaction {
     let payload = borsh::to_vec(precommit).expect("borsh serialization of a well-formed precommit is infallible");
     Transaction::new(crate::constants::TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_STAKE_PRECOMMIT, 0, payload)

@@ -12012,6 +12012,7 @@ mod bmr1;
 pub use bmr1::common_tb1::CommonServiceDuty;
 pub use bmr1::{CourtLot as Bmr1CourtLot, Duty as Bmr1Duty};
 mod common_admission;
+pub use common_admission::Mad2BallotDuty;
 pub(crate) mod qf1_terminal_court;
 pub use qf1_terminal_court::{Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
@@ -15159,6 +15160,7 @@ pub fn palw_v2_pre_object_base_retained_v1(
         bmr1::review_hold::expire(&mut builder, ctx.daa_score)?;
         bmr1::producer::sweep(&mut builder, ctx.daa_score)?;
         bmr1::common_tb1::sweep(&mut builder, ctx.daa_score)?;
+        if extras.model_review_limit_daa.is_some() { bmr1::model_service::sweep(&mut builder, ctx.daa_score)?; }
     }
 
     block_preparation::prepare_block_objects_v1(
@@ -16173,9 +16175,13 @@ fn apply_palw_transition_v7_inner(
         Some(Qf1TerminalUpdate::Moe3Award(award)) => (Some(award), None),
         other => (None, other),
     };
+    let mut retirement_witness = None;
     let (review, retirement, private_qf1_court) = match private_qf1_court {
         Some(Qf1TerminalUpdate::RetirementReview(case)) if extras.private_common_admission => (Some(*case), None, None),
-        Some(Qf1TerminalUpdate::ModelRetirement(vote)) if extras.private_common_admission => (None, Some(*vote), None),
+        Some(Qf1TerminalUpdate::ModelRetirement(vote)) if extras.private_common_admission => {
+            if extras.model_review_limit_daa.is_some() { retirement_witness = Some(vote.witness); }
+            (None, Some((vote.ballot, vote.marker)), None)
+        }
         other => (None, None, other),
     };
     let ordered_prefix::PalwOrderedPrefixV1 { mut builder, ncp_at_draw, thin_at_draw } = ordered_prefix::prepare_ordered_prefix_v1(
@@ -16194,9 +16200,20 @@ fn apply_palw_transition_v7_inner(
         review,
         retirement,
     )?;
+    if let Some(witness) = retirement_witness {
+        builder.write_kernel_row_encoded_v1(qf1_terminal_court::TABLE,
+            &[common_admission::DECISION_WITNESS, ctx.block.as_byte_slice()].concat(), Some(&witness))?;
+    }
     let private_qf1_court = match private_qf1_court {
         Some(Qf1TerminalUpdate::ModelSafety(control)) if extras.private_common_admission => {
-            common_admission::apply_safety(&mut builder, ctx, &control)?;
+            if parent.last_point().map(|point| point.block) != Some(control.control.parent) || ctx.daa_score >= control.control.deadline {
+                return Err(PalwStateV2Error::DeltaMismatch("model safety outside its signed parent or deadline"));
+            }
+            if extras.model_review_limit_daa.is_some() {
+                builder.write_kernel_row_encoded_v1(qf1_terminal_court::TABLE,
+                    &[common_admission::DECISION_WITNESS, ctx.block.as_byte_slice()].concat(), Some(&control.witness))?;
+            }
+            common_admission::apply_safety(&mut builder, ctx, &control.control)?;
             None
         }
         other => other,
@@ -21797,6 +21814,7 @@ pub struct PalwTransitionExtrasV1 {
     /// taken under it. A public fence uses its own height, so a reservation bound
     /// before the fence stays on the ordinary exposure ledger.
     pub common_admission_from_daa: Option<u64>,
+    pub model_review_limit_daa: Option<u64>,
     pub common_admission_kernel: Option<Hash64>,
     /// Isolated RFC-0064 registration cohort. No shipped network selects this
     /// path. Classification uses the active catalog in the native state params.

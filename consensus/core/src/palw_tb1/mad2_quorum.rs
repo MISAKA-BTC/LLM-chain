@@ -15,6 +15,15 @@ pub const SIGN_DOMAIN: &[u8] = b"MISAKA/private/MAD2/MODEL_ADMISSION/ballot/v1";
 pub const QUORUM_DOMAIN: &[u8] = b"MISAKA/private/MAD2/MODEL_ADMISSION/quorum/v1";
 const ROW: usize = 4 + 4627;
 
+/// Strict two-thirds comparison shared with historical DNS replay. Callers
+/// choose the unit: model ballots count distinct slots in their frozen roster.
+pub(crate) fn strict_two_thirds(signed: u128, total: u128) -> bool {
+    if total == 0 { return false; }
+    let signed = signed.min(total);
+    let unsigned = total - signed;
+    signed > unsigned && signed - unsigned > unsigned
+}
+
 pub fn ballot(proposal: [u8; 64], anchor: Hash64, decision: u8) -> [u8; 64] {
     Sha3_512::new()
         .chain_update(SIGN_DOMAIN)
@@ -67,54 +76,115 @@ pub fn verify(
     if payloads.next().is_some() {
         return None;
     }
-    let (anchor, decision, sigs) = witness.ballot_rows(network, authority)?;
+    let frozen = witness.frozen_ballot(network, authority)?;
+    let (anchor, decision) = (frozen.anchor, frozen.decision);
     let proposal = opening(anchor)?;
     if proposal.policy != authority.policy || proposal.policy_version != authority.version || daa >= proposal.deadline_exclusive {
         return None;
     }
     let ballot = ballot(proposal.commitment(authority.block, authority.marker), anchor, decision);
-    let marker = verify_rows(&witness, sigs, ballot, SIGN_DOMAIN, QUORUM_DOMAIN)?;
+    let marker = frozen.accept_frozen_ballot(ballot, SIGN_DOMAIN, QUORUM_DOMAIN)?;
     Some(VerifiedBallot { anchor, proposal, yes: decision == 1, marker })
 }
 
 impl<'a> Witness<'a> {
-    pub(super) fn ballot_rows(&self, network: [u8; 64], authority: AdmissionAuthorityReceipt) -> Option<(Hash64, u8, &'a [u8])> {
+    pub(super) fn frozen_ballot(&self, network: [u8; 64], authority: AdmissionAuthorityReceipt) -> Option<FrozenBallot<'a>> {
         let keys = self.keys.chunks_exact(PANEL_REPLY_KEY_BYTES);
-        if roster_marker(network, self.epoch, self.f, keys.clone()) != authority.marker {
+        if self.f == 0 || !keys.remainder().is_empty() || (self.f as usize).checked_mul(3)?.checked_add(1)? != keys.len()
+            || roster_marker(network, self.epoch, self.f, keys.clone()) != authority.marker {
             return None;
         }
         let (anchor, body) = self.quorum.split_first_chunk()?;
         let anchor = Hash64::from_bytes(*anchor);
         let (&decision, sigs) = body.split_first()?;
         let rows = sigs.chunks_exact(ROW);
-        if decision > 1 || !rows.remainder().is_empty() || rows.len() < keys.len() - self.f as usize || rows.len() > keys.len() {
+        if decision > 1 || !rows.remainder().is_empty() || rows.len() > keys.len()
+            || !strict_two_thirds(rows.len() as u128, keys.len() as u128) {
             return None;
         }
-        Some((anchor, decision, sigs))
+        Some(FrozenBallot { anchor, decision, keys: self.keys, signatures: sigs })
     }
 }
 
-pub(super) fn verify_rows(
-    witness: &Witness<'_>,
-    sigs: &[u8],
-    ballot: [u8; 64],
-    sign_domain: &[u8],
-    quorum_domain: &[u8],
-) -> Option<[u8; 64]> {
-    let mut hash = Sha3_512::new().chain_update(quorum_domain).chain_update(ballot);
-    let mut prior = None;
-    for row in sigs.chunks_exact(ROW) {
-        let (slot, signature) = row.split_first_chunk()?;
-        let slot = u32::from_be_bytes(*slot);
-        if prior.is_some_and(|last| last >= slot) {
-            return None;
-        }
-        let offset = (slot as usize).checked_mul(PANEL_REPLY_KEY_BYTES)?;
-        let key = MLDSA87VerificationKey::new(*witness.keys.get(offset..)?.first_chunk()?);
-        let sig = MLDSA87Signature::new(signature.try_into().ok()?);
-        ml_dsa_87::verify(&key, &ballot, sign_domain, &sig).ok()?;
-        hash.update(row);
-        prior = Some(slot);
+impl Witness<'_> {
+    /// Signatures in a retained, verified quorum remain ordered by slot.
+    pub(crate) fn signature_for_slot(&self, slot: u32) -> Option<&[u8]> {
+        self.quorum.get(65..)?.chunks_exact(ROW).find_map(|row| {
+            let (index, signature) = row.split_first_chunk()?;
+            (u32::from_be_bytes(*index) == slot).then_some(signature)
+        })
     }
-    Some(hash.finalize().into())
+}
+
+/// Constructed only after authenticating the roster and counting the signature rows.
+pub(super) struct FrozenBallot<'a> {
+    pub(super) anchor: Hash64,
+    pub(super) decision: u8,
+    keys: &'a [u8],
+    signatures: &'a [u8],
+}
+
+impl FrozenBallot<'_> {
+    pub(super) fn accept_frozen_ballot(
+        self,
+        ballot: [u8; 64],
+        sign_domain: &[u8],
+        quorum_domain: &[u8],
+    ) -> Option<[u8; 64]> {
+        let mut hash = Sha3_512::new().chain_update(quorum_domain).chain_update(ballot);
+        let mut prior = None;
+        for row in self.signatures.chunks_exact(ROW) {
+            let (slot, signature) = row.split_first_chunk()?;
+            let slot = u32::from_be_bytes(*slot);
+            if prior.is_some_and(|last| last >= slot) {
+                return None;
+            }
+            let offset = (slot as usize).checked_mul(PANEL_REPLY_KEY_BYTES)?;
+            let key = self.keys.get(offset..)?.first_chunk()?;
+            verify_signature(key, &ballot, sign_domain, signature)?;
+            hash.update(row);
+            prior = Some(slot);
+        }
+        Some(hash.finalize().into())
+    }
+}
+
+
+// A cache hit skips only the ML-DSA operation. Roster, scope, slot order and
+// quorum are still checked for every candidate. Replacement affects CPU cost only.
+fn verify_signature(key: &[u8; PANEL_REPLY_KEY_BYTES], ballot: &[u8; 64], domain: &[u8], signature: &[u8]) -> Option<()> {
+    use std::sync::{LazyLock, Mutex};
+    const SLOTS: usize = 4096;
+    static VERIFIED: LazyLock<Mutex<Vec<Option<[u8; 64]>>>> = LazyLock::new(|| Mutex::new(vec![None; SLOTS]));
+    let digest: [u8; 64] = Sha3_512::new().chain_update(b"MISAKA/MAD2/verified-signature/v1")
+        .chain_update((domain.len() as u64).to_be_bytes()).chain_update(domain)
+        .chain_update(key).chain_update(ballot).chain_update(signature).finalize().into();
+    let slot = usize::from(u16::from_be_bytes([digest[0], digest[1]])) % SLOTS;
+    if VERIFIED.lock().is_ok_and(|entries| entries[slot] == Some(digest)) {
+        return Some(());
+    }
+    let sig = MLDSA87Signature::new(signature.try_into().ok()?);
+    ml_dsa_87::verify(&MLDSA87VerificationKey::new(*key), ballot, domain, &sig).ok()?;
+    if let Ok(mut entries) = VERIFIED.lock() { entries[slot] = Some(digest); }
+    Some(())
+}
+
+pub(crate) fn verify_burn_resume(
+    bytes: &[u8], network: [u8; 64], authority: AdmissionAuthorityReceipt,
+    assignment: Hash64, predecessor: Hash64, message: [u8; 64],
+) -> Option<[u8; 64]> {
+    let witness = Witness::decode(bytes)?;
+    let keys = witness.keys.chunks_exact(PANEL_REPLY_KEY_BYTES);
+    if super::mad2_admission::control::assignment(witness.epoch, witness.f, keys.clone())? != assignment {
+        return None;
+    }
+    let marker = roster_marker(network, witness.epoch, witness.f, keys);
+    let ballot = witness.frozen_ballot(network, AdmissionAuthorityReceipt { marker, ..authority })?;
+    if ballot.anchor != predecessor || ballot.decision != 1 {
+        return None;
+    }
+    const DOMAIN: &[u8] = b"MISAKA/model-burn-resume/ballot/v1";
+    let digest = Sha3_512::new().chain_update(DOMAIN).chain_update(authority.block.as_bytes())
+        .chain_update(assignment.as_bytes()).chain_update(message).finalize().into();
+    ballot.accept_frozen_ballot(digest, DOMAIN, b"MISAKA/model-burn-resume/quorum/v1")
 }

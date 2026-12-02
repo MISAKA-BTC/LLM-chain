@@ -16,6 +16,8 @@ fn retirement_key(prefix: &[u8], id: Hash64) -> Vec<u8> {
 // Selected-chain indices for decisions made under the current cut. The immutable
 // decision row is retained for historical claims and opposing-quorum evidence.
 pub(super) const REGISTERED_HEX64_OPENING: &[u8] = b"MAD2/registered-hex64-opening/";
+pub(super) const FROZEN_AUTHORITY: &[u8] = b"MAD2/frozen-authority/";
+pub(super) const DECISION_WITNESS: &[u8] = b"MAD2/decision-witness/";
 pub(super) const FIRST_DECISION: &[u8] = b"MAD2/first/";
 pub(super) const CONFLICT: &[u8] = b"MAD2/conflict/";
 pub(super) const LIVE_HEAD: &[u8] = b"MAD2/live/";
@@ -34,6 +36,15 @@ pub(crate) struct AdmissionProposalStatus {
     pub decision_block: Option<Hash64>,
     #[serde(skip)]
     pub opposing_quorums: Option<(Hash64, Hash64)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Mad2BallotDuty {
+    pub operator: Hash64,
+    pub bond: PalwBondKeyV2,
+    pub deadline_exclusive: u64,
+    pub yes_signature: Option<Vec<u8>>,
+    pub no_signature: Option<Vec<u8>>,
 }
 
 impl PalwChainStateV2 {
@@ -78,7 +89,7 @@ impl PalwChainStateV2 {
         Ok(Some(crate::palw_bmr1::ReviewCollateral { parent: point.block, parent_daa: point.daa_score, state_root: self.state_root(), opening, pool, current_lots, lot_debits, receipts, receipt_cancellations }))
     }
 
-    fn review_context(&self, terms: &review::Terms) -> Option<review::Context> {
+    fn review_context(&self, terms: &review::Terms, max_review_daa: u64) -> Option<review::Context> {
         let model = terms.model;
         self.moe3_market(model)?;
         Some(review::Context {
@@ -87,7 +98,7 @@ impl PalwChainStateV2 {
             retired: self.model_line(&model).is_some_and(|line| line.retired_daa.is_some()),
             previous: self.retirement_review(model),
             case_opening: self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'y', &terms.case_id.as_bytes())),
-            max_review_daa: PRIVATE_REVIEW_LIMIT,
+            max_review_daa,
         })
     }
 
@@ -97,6 +108,30 @@ impl PalwChainStateV2 {
 
     pub fn model_mining_authorized_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> bool {
         self.model_authorized_at_cut(model, daa, cut) && !self.retirement_review(model).is_some_and(|r| r.active(daa))
+    }
+
+    /// Resolve the immutable registration and active execution contract on this branch.
+    /// The profile binds the full ruleset, including its activation schedule.
+    pub fn model_safety_scope(&self, model: Hash64, params: &crate::config::params::Params, daa: u64) -> Option<(Hash64, Hash64)> {
+        use sha3::{Digest, Sha3_512};
+        let rules = params.consensus_params_id();
+        let profile = Hash64::from_bytes(Sha3_512::digest(rules.as_bytes()).into());
+        let kernel = mad2_admission::registration::active_kernel(params, daa)?;
+        let artifact = self.class(&model)?.artifact_root;
+        let mut rule = Sha3_512::new().chain_update(b"MISAKA/MODEL_SAFETY/execution-scope/v1")
+            .chain_update(model.as_bytes()).chain_update(artifact.as_bytes()).chain_update(kernel.as_bytes());
+        if let Some(vote) = self.effective_admission_at_cut(model, daa, params.palw_current_protocol_cut()) {
+            rule.update([1]);
+            rule.update(vote.proposal.registration_ref.as_bytes());
+            rule.update(vote.proposal.descriptor.as_bytes());
+            rule.update(vote.proposal.generation.to_be_bytes());
+        } else {
+            let genesis: Hash64 = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'z', &model.as_bytes()))?;
+            if genesis != artifact { return None; }
+            rule.update([0]);
+            rule.update(params.genesis.hash.as_bytes());
+        }
+        Some((profile, Hash64::from_bytes(rule.finalize().into())))
     }
 
     fn safety_next(&self, control: &mad2_admission::control::Control) -> Option<u64> {
@@ -146,8 +181,8 @@ impl PalwChainStateV2 {
         if genesis.is_some_and(|root| self.class(&model).is_some_and(|r| r.artifact_root == root)) {
             return true;
         }
-        // Pre-cut work used the legacy Active class until the authority enrolled.
-        cut.is_none_or(|cut| daa < cut)
+        // Replay under an explicitly scheduled historical contract only.
+        cut.is_some_and(|activation| daa < activation)
             && self.mad2_admission_authority().is_none()
             && self.class(&model).is_some_and(|r| matches!(r.status, PalwClassStatusV2::Active))
     }
@@ -183,7 +218,7 @@ impl PalwChainStateV2 {
     }
 
     pub(crate) fn effective_admission_receipt_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Option<(Hash64, AdmissionDecision)> {
-        let block = if cut.is_some_and(|at| daa >= at) {
+        let block = if cut.is_none_or(|at| daa >= at) {
             self.live_admission_block(model)?
         } else {
             self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'v', &model.as_bytes()))?
@@ -215,6 +250,33 @@ impl PalwChainStateV2 {
 
     pub fn common_admission_conflict(&self, anchor: Hash64) -> Option<(Hash64, Hash64)> {
         self.admission_index(CONFLICT, anchor)
+    }
+
+    /// The accepted roster, bond and signature evidence for one seat at a frozen
+    /// opening. A missing signature means this branch has no published vote by
+    /// that seat. It does not assign a decision or a penalty.
+    pub fn mad2_ballot_duty(&self, anchor: Hash64, slot: u32) -> Option<Mad2BallotDuty> {
+        let authority: crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt = self.admission_index(FROZEN_AUTHORITY, anchor)?;
+        let (operator, bond, _, _) = self.mad2_service_seat(authority.block, slot)?;
+        let first = self.first_admission_decision(anchor);
+        let proposal: AdmissionProposal = if let Some((_, decision)) = first { decision.proposal } else {
+            self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'j', &anchor.as_bytes()))?
+        };
+        let mut duty = Mad2BallotDuty {
+            operator, bond, deadline_exclusive: proposal.deadline_exclusive, yes_signature: None, no_signature: None,
+        };
+        let (yes, no) = if let Some((yes, no)) = self.common_admission_conflict(anchor) {
+            (Some(yes), Some(no))
+        } else {
+            (first.filter(|(_, v)| v.yes).map(|(b, _)| b), first.filter(|(_, v)| !v.yes).map(|(b, _)| b))
+        };
+        for (block, output) in [(yes, &mut duty.yes_signature), (no, &mut duty.no_signature)] {
+            if let Some(block) = block {
+                let witness: Vec<u8> = self.admission_index(DECISION_WITNESS, block)?;
+                *output = crate::palw_tb1::mad2_quorum::Witness::decode(&witness)?.signature_for_slot(slot).map(<[u8]>::to_vec);
+            }
+        }
+        Some(duty)
     }
 
     fn first_admission_decision(&self, anchor: Hash64) -> Option<(Hash64, AdmissionDecision)> {
@@ -253,15 +315,25 @@ impl PalwChainStateV2 {
         if !params.palw_common_admission_active_at(daa) {
             return None;
         }
-        crate::palw_tb1::candidate_carriage::admission_transition_tag(txs, true, true).ok()??;
+        crate::palw_tb1::candidate_carriage::transition_tag_for_profile(txs, true, true, false, params.mainnet_model_profile_at(daa).is_some()).ok()??;
         let authority = self.mad2_admission_authority()?;
         let route = self.kernel_route.as_ref()?;
-        if let Some((plan, marker)) = mad2_admission::service::Plan::verify(txs, network, authority, self.last_point()?.block, daa) {
-            if self.moe3_service_plan(plan.period).is_some() { return None; }
+        let profile = params.mainnet_model_profile_at(daa);
+        if profile.is_some_and(|p| daa >= p.service_until_exclusive) { return None; }
+        if profile.is_none_or(|p| p.service_grant)
+            && let Some((plan, marker)) = mad2_admission::service::Plan::verify(txs, network, authority, self.last_point()?.block, daa) {
+            if profile.is_some_and(|p| plan.period.checked_add(1).and_then(|n| n.checked_mul(mad2_admission::service::PERIOD_DAA))
+                .is_none_or(|end| end > p.service_until_exclusive)) || self.moe3_service_plan(plan.period).is_some() { return None; }
+            if profile.is_some() && !plan.payees.iter().enumerate().all(|(slot, payee)|
+                u32::try_from(slot).ok().and_then(|slot| self.mad2_service_seat(authority.block, slot))
+                    .and_then(|(_, bond, _, _)| self.bond(&bond)).is_some_and(|bond| bond.payout_payload == *payee))
+            { return None; }
             return Some((marker, Qf1TerminalUpdate::Moe3ServicePlan { authority: authority.block, plan }));
         }
-        if let Some(case) = review::verify(txs, network, authority, self.last_point()?.block, daa, |terms| self.review_context(terms))
+        if profile.is_none_or(|p| p.retirement_review_grant)
+            && let Some(case) = review::verify(txs, network, authority, self.last_point()?.block, daa, |terms| self.review_context(terms, profile.map_or(PRIVATE_REVIEW_LIMIT, |p| p.max_retirement_review_daa)))
         {
+            if profile.is_some_and(|p| case.deadline() > p.service_until_exclusive) { return None; }
             if let Some(model) = case.opening_model() {
                 self.opening_lot_scope(model, daa)?;
                 if txs.iter().flat_map(|tx| &tx.inputs).any(|input| self.bmr1_review_targets_funding(model, input.previous_outpoint)) {
@@ -270,15 +342,17 @@ impl PalwChainStateV2 {
             }
             return Some((case.marker(), Qf1TerminalUpdate::RetirementReview(Box::new(case))));
         }
-        if let Some((control, marker)) =
-            mad2_admission::control::verify(txs, network, authority, authority.policy, self.last_point()?.block, daa)
+        if let Some(control) =
+            mad2_admission::control::verify_inner(txs, network, authority, profile.map_or(authority.policy, |p| p.safety_assignment),
+                self.last_point()?.block, daa, profile.map(|_| |control: &mad2_admission::control::Control|
+                    self.model_safety_scope(control.model, params, daa)))
         {
-            self.safety_next(&control)?;
-            return Some((marker, Qf1TerminalUpdate::ModelSafety(control)));
+            self.safety_next(&control.control)?;
+            return Some((control.marker, Qf1TerminalUpdate::ModelSafety(control)));
         }
         if let Some(p) = mad2_admission::opening(txs, authority, daa) {
             let seen: Option<Hash64> = route.aux_row(TABLE, &key(b'l', &p.proposal_id.as_bytes()));
-            if seen.is_some() || self.retired_artifact(p.artifact_root) || self.bmr1_retirement(p.model).is_some() {
+            if profile.is_some_and(|profile| p.deadline_exclusive > profile.service_until_exclusive) || seen.is_some() || self.retired_artifact(p.artifact_root) || self.bmr1_retirement(p.model).is_some() {
                 return None;
             }
             if p.generation != self.next_admission_generation(p.model, daa)? {
@@ -288,13 +362,15 @@ impl PalwChainStateV2 {
             return Some((p.commitment(authority), Qf1TerminalUpdate::CommonOpening(Box::new(p), opening)));
         }
         let current = params.palw_current_protocol_active_at(daa);
-        let vote = mad2_admission::verify(
-            |anchor| self.common_admission_pending(anchor, daa).or_else(|| {
-                if !current || self.common_admission_conflict(anchor).is_some() { return None; }
-                Some(self.first_admission_decision(anchor)?.1.proposal)
-            }),
-            network, authority, daa, txs,
-        )?;
+        let vote = mad2_admission::verify_scoped(|anchor| {
+            let frozen = if profile.is_some() { self.admission_index(FROZEN_AUTHORITY, anchor)? } else { authority };
+            if let Some(p) = self.common_admission_pending(anchor, daa) {
+                return Some((p, frozen));
+            }
+            if !current || self.common_admission_conflict(anchor).is_some() { return None; }
+            let p = self.first_admission_decision(anchor)?.1.proposal;
+            Some((p, frozen))
+        }, network, daa, txs)?;
         if current && let Some((_, first)) = self.first_admission_decision(vote.anchor) {
             if first.proposal != vote.proposal || first.yes == vote.yes { return None; }
             return Some((vote.marker, Qf1TerminalUpdate::CommonConflict(Box::new(vote))));
@@ -393,6 +469,10 @@ pub(super) fn record_opening(
     point: &PalwBlockContextV2,
     p: &AdmissionProposal,
 ) -> Result<(), PalwStateV2Error> {
+    if builder.extras.model_review_limit_daa.is_some() {
+        let frozen = builder.state.mad2_admission_authority().ok_or(PalwStateV2Error::DeltaMismatch("missing opening authority"))?;
+        builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(FROZEN_AUTHORITY, point.block), Some(&frozen))?;
+    }
     builder.write_kernel_row(TABLE, key(b'l', &p.proposal_id.as_bytes()), Some(borsh::to_vec(&point.block).expect("fixed block")))?;
     builder.write_kernel_row(
         TABLE,
@@ -498,7 +578,7 @@ pub(super) fn apply_review(
     let terms = record.terms;
     if parent != Some(terms.parent)
         || builder.state.mad2_admission_authority() != Some(case.authority())
-        || !builder.state.review_context(&terms).is_some_and(|context| context.admits(terms, point.daa_score))
+        || !builder.state.review_context(&terms, builder.extras.model_review_limit_daa.unwrap_or(PRIVATE_REVIEW_LIMIT)).is_some_and(|context| context.admits(terms, point.daa_score))
     {
         return Err(PalwStateV2Error::DeltaMismatch("retirement review predecessor changed"));
     }

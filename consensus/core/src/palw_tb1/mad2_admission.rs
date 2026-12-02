@@ -6,7 +6,7 @@ pub mod retirement;
 pub mod service;
 pub mod registration;
 use super::mad2_authority::AdmissionAuthorityReceipt;
-use super::mad2_quorum::{Witness, verify_rows};
+use super::mad2_quorum::Witness;
 use crate::{Hash64, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
 use borsh::{BorshDeserialize, BorshSerialize};
 use sha3::{Digest, Sha3_512};
@@ -55,7 +55,7 @@ impl AdmissionProposal {
     }
 }
 
-fn carrier<'a>(txs: &'a [Transaction], tag: &[u8; 8]) -> Option<&'a [u8]> {
+pub(super) fn carrier<'a>(txs: &'a [Transaction], tag: &[u8; 8]) -> Option<&'a [u8]> {
     let mut rows =
         txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).filter_map(|tx| tx.payload.strip_prefix(tag));
     let row = rows.next()?;
@@ -92,16 +92,45 @@ pub fn verify(
     daa: u64,
     txs: &[Transaction],
 ) -> Option<AdmissionDecision> {
-    let witness = Witness::decode(carrier(txs, QUORUM_TAG)?)?;
-    let (anchor, decision, sigs) = witness.ballot_rows(network, authority)?;
-    let proposal = pending(anchor)?;
+    verify_scoped(|anchor| {
+        let proposal = pending(anchor)?;
+        Some((proposal, authority))
+    }, network, daa, txs).map(|verified| verified.decision)
+}
+
+/// Constructed only after verifying a quorum against its selected-branch opening.
+#[derive(Clone, Debug)]
+pub struct VerifiedAdmission {
+    decision: AdmissionDecision,
+    witness: Vec<u8>,
+}
+
+impl std::ops::Deref for VerifiedAdmission {
+    type Target = AdmissionDecision;
+    fn deref(&self) -> &Self::Target { &self.decision }
+}
+
+impl VerifiedAdmission {
+    pub(crate) fn witness(&self) -> &[u8] { &self.witness }
+}
+
+pub(crate) fn verify_scoped(
+    opening: impl FnOnce(Hash64) -> Option<(AdmissionProposal, AdmissionAuthorityReceipt)>,
+    network: [u8; 64], daa: u64, txs: &[Transaction],
+) -> Option<VerifiedAdmission> {
+    let bytes = carrier(txs, QUORUM_TAG)?;
+    let witness = Witness::decode(bytes)?;
+    let anchor = Hash64::from_bytes(*witness.quorum.first_chunk()?);
+    let (proposal, authority) = opening(anchor)?;
+    let frozen = witness.frozen_ballot(network, authority)?;
+    let (anchor, decision) = (frozen.anchor, frozen.decision);
     if !proposal.current(authority, daa) {
         return None;
     }
     let yes = decision == 1;
     let message = ballot(proposal.commitment(authority), anchor, yes);
-    let marker = verify_rows(&witness, sigs, message, SIGN_DOMAIN, QUORUM_DOMAIN)?;
-    Some(AdmissionDecision { anchor, proposal, yes, marker })
+    let marker = frozen.accept_frozen_ballot(message, SIGN_DOMAIN, QUORUM_DOMAIN)?;
+    Some(VerifiedAdmission { decision: AdmissionDecision { anchor, proposal, yes, marker }, witness: bytes.to_vec() })
 }
 
 #[cfg(test)]

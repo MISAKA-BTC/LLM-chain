@@ -9080,7 +9080,7 @@ impl VirtualStateProcessor {
 
     /// Step 1–3 prospective fence (`palw_common_admission_v1`) or private MAD2 common-admission profile.
     pub(in crate::pipeline::virtual_processor) fn palw_common_admission_active_at(&self, daa_score: u64) -> bool {
-        self.private_common_admission || self.palw_common_admission_v1.is_some_and(|fence| fence.is_active(daa_score))
+        self.native_redemption_params_v33.palw_common_admission_active_at(daa_score)
     }
 
     /// DAA from which a collateral reservation is a BMR1 lot. A private profile uses 0.

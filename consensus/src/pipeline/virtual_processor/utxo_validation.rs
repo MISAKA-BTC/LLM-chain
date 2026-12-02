@@ -1493,7 +1493,9 @@ impl VirtualStateProcessor {
 
             // Project on a body-local prefix. A refused Round discards all of its controls.
             let mut burn_trial: Vec<(TransactionId, FundedControl)> = Vec::new();
-            if let Some(policy) = self.private_model_burn_policy {
+            if let Some(policy) = self.native_redemption_params_v33.mainnet_model_profile_at(pov_daa_score)
+                .and_then(|profile| profile.burn_policy()).or(self.private_model_burn_policy)
+            {
                 for (offset, (tx, index)) in validated_transactions.iter().enumerate() {
                     if ctx.private_model_burns.len() + burn_trial.len() >= model_burn::MAX_FUNDED_CONTROLS {
                         break;
@@ -2349,20 +2351,23 @@ impl VirtualStateProcessor {
 
         if self.private_moe2_registration_from.is_some_and(|from| header.daa_score >= from)
             || self.palw_tb1_bootstrap_plan_at(header.daa_score).is_some()
+            || self.palw_mad2_plan_at(header.daa_score).is_some()
         {
             use kaspa_consensus_core::{
                 coinbase::{MOE2_EXEC_AWARD_MARKER_TAG, palw_coinbase_marker, private_moe2_award_marker},
                 palw_exec_v2_anchor::{PALW_EXEC_V2_ANCHOR_MAGIC, PALW_EXEC_V2_MAX_HEADS},
                 palw_native_resource_v1::reserve_native_requests_v1,
-                palw_tb1::candidate_carriage::profile_transition_tag,
+                palw_tb1::candidate_carriage::transition_tag_for_profile,
             };
             let extra = self.coinbase_manager.coinbase_extra_data(&txs[0].payload).map_err(BadCoinbasePayload)?;
-            let has_tb1_carrier = if self.palw_tb1_panel_policy_at(header.daa_score).is_some() {
-                profile_transition_tag(
+            let governance = self.native_redemption_params_v33.mainnet_model_profile_at(header.daa_score).is_some();
+            let has_tb1_carrier = if governance || self.palw_tb1_panel_policy_at(header.daa_score).is_some() {
+                transition_tag_for_profile(
                     &txs,
                     self.palw_mad2_plan_at(header.daa_score).is_some(),
                     self.palw_common_admission_active_at(header.daa_score),
                     self.palw_qf1_public_material_active_at(header.daa_score),
+                    governance,
                 ).map_err(|_| ConflictingPrivateTb1Transitions)?.is_some()
             } else {
                 false
@@ -2711,16 +2716,23 @@ impl VirtualStateProcessor {
                     | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
                     _ => None,
                 }).collect();
-                return Ok(Some(Qf1TerminalUpdate::CommonAuthority { receipt, genesis_models }));
+                let funded = if let Some(profile) = self.native_redemption_params_v33.mainnet_model_profile_at(header.daa_score) {
+                    let Some(roster) = kaspa_consensus_core::palw_tb1::mad2_authority::funded_roster(
+                        &candidate.transactions, profile, self.palw_network_domain_v2().as_bytes(), receipt, state,
+                        header.daa_score, |outpoint| funding_view.get(outpoint).map(|entry| entry.amount),
+                    ) else { return Ok(None) };
+                    Some(roster)
+                } else { None };
+                return Ok(Some(Qf1TerminalUpdate::CommonAuthority { receipt, funded, genesis_models }));
             }
             return Ok(Some(Qf1TerminalUpdate::AdmissionAuthority(receipt)));
         }
         if self.palw_common_admission_active_at(header.daa_score) {
-            if let Some((ballot, quorum)) = kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
+            if let Some(vote) = kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected_certificate(
                 state, &self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(),
                 header.daa_score, &candidate.transactions, |point| funding_view.get(point).map(|entry| entry.amount),
             ) {
-                return Ok((marker == quorum).then(|| Qf1TerminalUpdate::ModelRetirement(Box::new((ballot, quorum)))));
+                return Ok((marker == vote.marker()).then(|| Qf1TerminalUpdate::ModelRetirement(Box::new(vote))));
             }
             if let Some((expected, update)) = state.common_admission_update(&candidate.transactions, self.palw_network_domain_v2().as_bytes(), header.daa_score, &self.native_redemption_params_v33, |state, object| self.palw_v2_class_registration_is_signed(state, object).is_ok())
                 && marker == expected

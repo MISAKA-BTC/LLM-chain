@@ -46,12 +46,18 @@ pub fn admission_transition_tag(transactions: &[Transaction], mad2_assigned: boo
 }
 
 pub fn profile_transition_tag(transactions: &[Transaction], mad2_assigned: bool, common: bool, public_material: bool) -> Result<Option<&[u8; 8]>, ConflictingTransitionCarriers> {
+    transition_tag_for_profile(transactions, mad2_assigned, common, public_material, false)
+}
+
+pub fn transition_tag_for_profile(transactions: &[Transaction], mad2_assigned: bool, common: bool, public_material: bool,
+    scoped_safety: bool) -> Result<Option<&[u8; 8]>, ConflictingTransitionCarriers> {
     let mut carriers = transactions
         .iter()
         .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
         .filter_map(|tx| tx.payload.first_chunk::<8>())
         .filter(|tag| {
             TRANSITION_TAGS.contains(tag)
+                || (scoped_safety && common && *tag == super::mad2_admission::control::SCOPED_TAG)
                 || (common && public_material && *tag == super::qf1_work_carrier::FINAL_TAG)
                 || (common && *tag == crate::palw_state_v2::moe3_award::TAG)
                 || (public_material && *tag == panel_material::PUBLIC_END_REQUEST_TAG)

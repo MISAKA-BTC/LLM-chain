@@ -102,9 +102,7 @@ pub(in crate::palw_state_v2) fn bind(
         }
     }
     for &(_, bond) in seats {
-        let total = builder.state.tb1_holder_balance(bond)?.checked_add(exposure_sompi).ok_or(INVALID)?;
-        move_hold(builder, id, bond, Purpose::CommonService, Duty::CommonService.key(id, bond), exposure_sompi, true)?;
-        builder.write_kernel_row_encoded_v1(TABLE, &holder_lease_balance_key(bond), Some(&total))?;
+        reserve_service_seat(builder, id, bond, exposure_sompi)?;
     }
     let duty = CommonServiceDuty { seats: *seats, service_until_exclusive, evidence_until_exclusive, exposure_sompi };
     builder.write_kernel_row_encoded_v1(TABLE, &[ASSIGNMENT, id.as_byte_slice()].concat(), Some(&duty))?;
@@ -169,26 +167,40 @@ pub(in crate::palw_state_v2) fn sweep(builder: &mut TransitionBuilder<'_>, daa: 
             return Err(INVALID);
         }
         let &(operator, bond) = duty.seats.get(usize::from(seat)).ok_or(INVALID)?;
-        let pointer = Duty::CommonService.key(id, bond);
-        let (funding, index) = route.aux_row(TABLE, &pointer).ok_or(INVALID)?;
-        let lot = builder.state.bmr1_lot(bond, index).ok_or(INVALID)?;
-        if funding != bond || lot.owner != operator || !lot.held || lot.purpose != Purpose::CommonService || lot.model != id {
-            return Err(INVALID);
-        }
-        let total = builder.state.tb1_holder_balance(bond)?.checked_sub(duty.exposure_sompi).ok_or(INVALID)?;
-        if lot.remaining == 0 {
-            // Collection already debited the source. Clear its obligation and
-            // ownership index without asking the ledger to debit zero again.
-            let mut closed = lot;
-            closed.held = false;
-            closed.sequence = closed.sequence.checked_add(1).ok_or(INVALID)?;
-            builder.write_kernel_row_encoded_v1(TABLE, &lot_key(bond, index), Some(&closed))?;
-            builder.write_kernel_row(TABLE, pointer, None)?;
-        } else {
-            move_hold(builder, id, bond, Purpose::CommonService, pointer, lot.remaining, false)?;
-        }
-        builder.write_kernel_row_encoded_v1(TABLE, &holder_lease_balance_key(bond), (total != 0).then_some(&total))?;
+        release_service_seat(builder, id, operator, bond, duty.exposure_sompi)?;
         builder.write_kernel_row(TABLE, index_key, None)?;
     }
+    Ok(())
+}
+
+pub(super) fn reserve_service_seat(builder: &mut TransitionBuilder<'_>, id: Hash64, bond: PalwBondKeyV2, exposure: u64)
+    -> Result<(), PalwStateV2Error> {
+    let total = builder.state.tb1_holder_balance(bond)?.checked_add(exposure).ok_or(INVALID)?;
+    move_hold(builder, id, bond, Purpose::CommonService, Duty::CommonService.key(id, bond), exposure, true)?;
+    builder.write_kernel_row_encoded_v1(TABLE, &holder_lease_balance_key(bond), Some(&total))
+}
+
+pub(super) fn release_service_seat(builder: &mut TransitionBuilder<'_>, id: Hash64, operator: Hash64, bond: PalwBondKeyV2,
+    exposure: u64) -> Result<(), PalwStateV2Error> {
+    let route = builder.state.kernel_route.as_ref().ok_or(INVALID)?;
+    let pointer = Duty::CommonService.key(id, bond);
+    let (funding, index) = route.aux_row(TABLE, &pointer).ok_or(INVALID)?;
+    let lot = builder.state.bmr1_lot(bond, index).ok_or(INVALID)?;
+    if funding != bond || lot.owner != operator || !lot.held || lot.purpose != Purpose::CommonService || lot.model != id {
+        return Err(INVALID);
+    }
+    let total = builder.state.tb1_holder_balance(bond)?.checked_sub(exposure).ok_or(INVALID)?;
+    if lot.remaining == 0 {
+        // Collection already debited the source. Clear its obligation and
+        // ownership index without asking the ledger to debit zero again.
+        let mut closed = lot;
+        closed.held = false;
+        closed.sequence = closed.sequence.checked_add(1).ok_or(INVALID)?;
+        builder.write_kernel_row_encoded_v1(TABLE, &lot_key(bond, index), Some(&closed))?;
+        builder.write_kernel_row(TABLE, pointer, None)?;
+    } else {
+        move_hold(builder, id, bond, Purpose::CommonService, pointer, lot.remaining, false)?;
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &holder_lease_balance_key(bond), (total != 0).then_some(&total))?;
     Ok(())
 }

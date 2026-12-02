@@ -4,7 +4,7 @@ use crate::{
     Hash64,
     palw_tb1::{
         mad2_authority::{AdmissionAuthorityReceipt, roster_marker},
-        mad2_quorum::{Witness, verify_rows},
+        mad2_quorum::Witness,
         panel_reply_carrier::PANEL_REPLY_KEY_BYTES,
     },
     tx::Transaction,
@@ -14,6 +14,8 @@ use sha3::{Digest, Sha3_512};
 use std::collections::BTreeSet;
 
 pub const TAG: &[u8; 8] = b"MAD2ST01";
+pub const SCOPED_TAG: &[u8; 8] = b"MAD2ST02";
+pub const SCOPED_DOMAIN: &[u8] = b"MISAKA/MODEL_SAFETY/scoped-decision/v2";
 pub const SIGN_DOMAIN: &[u8] = b"MISAKA/private/MODEL_SAFETY/decision/v1";
 
 pub fn assignment<'a>(epoch: u64, faults: u32, keys: impl IntoIterator<Item = &'a [u8]>) -> Option<Hash64> {
@@ -72,7 +74,25 @@ pub fn verify(
     parent: Hash64,
     daa: u64,
 ) -> Option<(Control, [u8; 64])> {
-    let mut bytes = super::carrier(txs, TAG)?;
+    verify_inner(txs, network, authority, assigned, parent, daa, None::<fn(&Control) -> Option<(Hash64, Hash64)>>)
+        .map(|verified| (verified.control, verified.marker))
+}
+
+#[derive(Clone)]
+pub struct AuthorizedControl {
+    pub(crate) control: Control,
+    pub(crate) marker: [u8; 64],
+    pub(crate) witness: Vec<u8>,
+    _verified: (),
+}
+
+pub(crate) fn verify_inner(
+    txs: &[Transaction], network: [u8; 64], authority: AdmissionAuthorityReceipt,
+    assigned: Hash64, parent: Hash64, daa: u64,
+    scope: Option<impl FnOnce(&Control) -> Option<(Hash64, Hash64)>>,
+) -> Option<AuthorizedControl> {
+    let payload = super::carrier(txs, if scope.is_some() { SCOPED_TAG } else { TAG })?;
+    let mut bytes = payload;
     let control = Control::deserialize(&mut bytes).ok()?;
     if control.parent != parent
         || control.policy != authority.policy
@@ -81,17 +101,27 @@ pub fn verify(
     {
         return None;
     }
+    let (message, domain) = if let Some(scope) = scope {
+        let declared = <(Hash64, Hash64)>::deserialize(&mut bytes).ok()?;
+        if declared != scope(&control)? { return None; }
+        let digest = Sha3_512::new().chain_update(SCOPED_DOMAIN).chain_update(control.message(network, assigned))
+            .chain_update(authority.block.as_bytes()).chain_update(declared.0.as_bytes()).chain_update(declared.1.as_bytes())
+            .finalize().into();
+        (digest, SCOPED_DOMAIN)
+    } else {
+        (control.message(network, assigned), SIGN_DOMAIN)
+    };
     let w = Witness::decode(bytes)?;
     let keys = w.keys.chunks_exact(PANEL_REPLY_KEY_BYTES);
     if assignment(w.epoch, w.f, keys.clone())? != assigned {
         return None;
     }
     let role = AdmissionAuthorityReceipt { marker: roster_marker(network, w.epoch, w.f, keys), ..authority };
-    let (anchor, yes, rows) = w.ballot_rows(network, role)?;
+    let frozen = w.frozen_ballot(network, role)?;
+    let (anchor, yes) = (frozen.anchor, frozen.decision);
     if anchor != parent || yes != 1 {
         return None;
     }
-    let message = control.message(network, assigned);
-    let marker = verify_rows(&w, rows, message, SIGN_DOMAIN, b"MISAKA/private/MODEL_SAFETY/quorum/v1")?;
-    Some((control, marker))
+    let marker = frozen.accept_frozen_ballot(message, domain, b"MISAKA/private/MODEL_SAFETY/quorum/v1")?;
+    Some(AuthorizedControl { control, marker, witness: payload.to_vec(), _verified: () })
 }

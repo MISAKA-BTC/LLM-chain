@@ -5235,6 +5235,9 @@ impl Params {
     }
 
     pub fn palw_common_admission_active_at(&self, daa_score: u64) -> bool {
+        if self.net.network_type() == NetworkType::Mainnet {
+            return self.mainnet_model_profile_at(daa_score).is_some();
+        }
         self.private_common_admission()
             || self.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
@@ -5253,8 +5256,17 @@ impl Params {
     }
 
     fn validate_palw_current_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if self.net.network_type() == NetworkType::Mainnet
+            && (self.palw_current_protocol_cut().is_some() || self.palw_common_admission_v1_fence().is_some())
+            && (self.mainnet_model_profile().is_none()
+                || self.genesis.hash_merkle_root != crate::merkle::calc_hash_merkle_root(self.genesis.build_genesis_transactions().iter())
+                || crate::header::Header::from(&self.genesis).hash != self.genesis.hash)
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("missing or inconsistent mainnet governance genesis manifest"));
+        }
         if let Some(cut) = self.palw_current_protocol_v1.filter(|f| *f != ForkActivation::never())
-            && self.palw_full_protocol_v1_fence().is_none_or(|full| full.daa_score() >= cut.daa_score())
+            && self.palw_full_protocol_v1_fence().is_none_or(|full| full.daa_score() > cut.daa_score()
+                || (full.daa_score() == cut.daa_score() && self.mainnet_model_profile().is_none()))
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "palw_current_protocol_v1 must follow full protocol activation",
@@ -5344,7 +5356,14 @@ impl Params {
     }
 
     pub fn palw_mad2_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
-        self.private_mad2_plan().or_else(|| self.initial_tb1_plan_at(daa_score))
+        if self.net.network_type() == NetworkType::Mainnet {
+            return self.mainnet_model_profile_at(daa_score).map(|profile| profile.admission_plan);
+        }
+        self.private_mad2_plan().or_else(|| self.private_tb1_bootstrap_plan()).or_else(|| {
+            (self.net == NetworkId::with_suffix(NetworkType::Testnet, 12)
+                && self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash)
+                .then(|| self.initial_tb1_plan_at(daa_score)).flatten()
+        })
     }
 
     pub fn palw_tb1_panel_policy_at(&self, daa_score: u64) -> Option<crate::Hash64> {
@@ -10536,6 +10555,11 @@ fn mainnet_card_coherence_v1(artifact_root_is_set: bool, bond_count: usize) -> R
 }
 
 pub fn mainnet_shipped_params() -> Params {
+    use crate::palw_tb1::mad2_profile::ModelGovernanceProfile;
+    let governance = if MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::TAG) {
+        Some(ModelGovernanceProfile::from_genesis_payload(MAINNET_PARAMS.genesis.coinbase_payload)
+            .expect("malformed mainnet model governance manifest"))
+    } else { None };
     if PALW_MAINNET_GENESIS_ARTIFACT_ROOT == crate::Hash64::from_bytes([0u8; 64]) {
         // **A card is two constants and they are read by two different gates** (mainnet audit,
         // 2026-09-05). The ruleset keys off the artifact root — this branch — while the PREMINE
@@ -10550,6 +10574,7 @@ pub fn mainnet_shipped_params() -> Params {
         if let Err(e) = mainnet_card_coherence_v1(false, PALW_MAINNET_GENESIS_BONDS.len()) {
             panic!("{e}");
         }
+        assert!(governance.is_none(), "mainnet model governance requires the funded genesis card");
         return MAINNET_PARAMS;
     }
     let bonds: Vec<_> = PALW_MAINNET_GENESIS_BONDS
@@ -10584,14 +10609,21 @@ pub fn mainnet_shipped_params() -> Params {
     // pinning `PALW_MAINNET_QWEN25_A16_ARTIFACT_ROOT`, which is the dense slot the RC fills with
     // ADR-0082's graph-v5@512 row. A card that instead pins a fused row through some other slot
     // still meets the assembly's refusal, by name, which is the fail-closed direction.
-    mainnet_card_params_v1(
+    let mut params = mainnet_card_params_v1(
         PALW_MAINNET_GENESIS_ARTIFACT_ROOT,
         palw_mainnet_qwen36_is_registered().then_some(PALW_MAINNET_QWEN36_ARTIFACT_ROOT),
         palw_mainnet_qwen25_a16_is_registered().then_some(PALW_MAINNET_QWEN25_A16_ARTIFACT_ROOT),
         bonds,
         crate::config::premine::genesis_premine_utxos_for(MAINNET_PARAMS.net),
     )
-    .unwrap_or_else(|e| panic!("the pinned mainnet PALW genesis card does not assemble: {e}"))
+    .unwrap_or_else(|e| panic!("the pinned mainnet PALW genesis card does not assemble: {e}"));
+    if let Some(profile) = governance {
+        let activation = Some(ForkActivation::new(profile.activation_daa));
+        params.palw_common_admission_v1 = activation;
+        params.palw_current_protocol_v1 = activation;
+        params.validate_palw_v2().expect("incomplete mainnet model governance dependencies");
+    }
+    params
 }
 
 /// **The mainnet card assembly, with its constants as ARGUMENTS** (mainnet audit 2026-09-06, M-7).

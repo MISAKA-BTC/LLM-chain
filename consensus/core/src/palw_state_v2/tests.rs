@@ -8567,7 +8567,7 @@ fn a_legacy_active_class_requires_explicit_admission_for_new_work_at_the_cut() {
     let (state, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &register_class_and_bond(), None);
     assert!(state.model_mining_authorized_at_cut(h64(1), 100, Some(101)));
     assert!(!state.model_mining_authorized_at_cut(h64(1), 101, Some(101)));
-    assert!(state.common_model_mining_authorized(h64(1), 100));
+    assert!(!state.common_model_mining_authorized(h64(1), 100));
 }
 
 // ---- P0-11: the lifecycle objects reach a chain through transactions ----
@@ -29298,6 +29298,7 @@ mod evm_market {
             private_common_admission: false,
             current_protocol_cut: None,
             common_admission_from_daa: None,
+            model_review_limit_daa: None,
             common_admission_kernel: None,
             private_moe2_registration: false,
             testnet_common_tb1: false,
@@ -29632,6 +29633,7 @@ mod evm_market {
             private_common_admission: false,
             current_protocol_cut: None,
             common_admission_from_daa: None,
+            model_review_limit_daa: None,
             common_admission_kernel: None,
             private_moe2_registration: false,
             testnet_common_tb1: false,

@@ -158,6 +158,17 @@ pub fn preflight(
             let key = &state.bond(&owner).ok_or("missing registrant bond")?.pubkey;
             verify(key, bytes, &body.resume_message(), RESUME_DOMAIN).ok_or("invalid registrant signature")?;
         }
+        ModelPauseAuthorizationV1::RegistrantOrQuorum(owner, assignment) => {
+            if bytes.len() == 4627 {
+                let key = &state.bond(&owner.ok_or("model has no registrant")?).ok_or("missing registrant bond")?.pubkey;
+                verify(key, bytes, &body.resume_message(), RESUME_DOMAIN).ok_or("invalid registrant signature")?;
+            } else {
+                let authority = state.mad2_admission_authority().ok_or("missing governance enrollment")?;
+                crate::palw_tb1::mad2_quorum::verify_burn_resume(
+                    bytes, network.as_bytes(), authority, assignment, body.predecessor, body.resume_message(),
+                ).ok_or("invalid MODEL_BURN_RESUME quorum")?;
+            }
+        }
         _ => return Err("surplus control signature"),
     }
     let operation = Hash64::from_bytes(

@@ -91,12 +91,7 @@ pub fn configure_private_paid_fast_dns(params: &mut crate::config::params::Param
 /// manufacture one, and the comparison is written as `signed − unsigned > unsigned` so no product
 /// can overflow.
 pub fn dns_bft_quorum_v1(signed: u128, total: u128) -> bool {
-    if total == 0 {
-        return false;
-    }
-    let signed = signed.min(total);
-    let unsigned = total - signed;
-    signed > unsigned && signed - unsigned > unsigned
+    crate::palw_tb1::mad2_quorum::strict_two_thirds(signed, total)
 }
 
 /// The numbers the rules read, gathered once per evaluation from the fence and the overlay params.
