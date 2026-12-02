@@ -100,7 +100,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     }
     if command == "--t12-fund-recovery" {
         let [header_root, signed_carrier, funding] = rest else {
-            return Err("expected HEADER_COMMITMENT SIGNED_LEASE_OR_RECOVERY_PAYLOAD FUNDING_JSON".into());
+            return Err("expected HEADER_COMMITMENT LEASE_REGISTRATION_EXPIRY_OR_RECOVERY_PAYLOAD FUNDING_JSON".into());
         };
         if header_root.parse::<Hash64>()? != committed || !params.palw_t12_initial_recovery_active_at(point.daa_score) {
             return Err("expected active testnet-12 recovery at the supplied commitment".into());
@@ -124,7 +124,8 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         {
             return Err("joint Ready request differs from the plan, ledger or available window".into());
         }
-        let tx = paid_qf1::fund_joint_ready(&params, plan, funding.as_ref())?;
+        let fee = paid_qf1::recovery_fee_input(&state, funding.as_ref())?;
+        let tx = paid_qf1::fund_joint_ready(&params, plan, fee)?;
         println!("{}", serde_json::json!({"point":point.block,"plan":plan,"transaction":tx}));
         return Ok(());
     }
@@ -141,7 +142,8 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             if point.blue_score != receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[0] {
                 return Err("expected state at the successor exchange deadline".into());
             }
-            let tx = paid_qf1::fund_complaint(&params, directory.as_ref(), &receipt, purpose, dealer.parse()?, point.block, index.parse()?, funding.as_ref())?;
+            let fee = paid_qf1::recovery_fee_input(&state, funding.as_ref())?;
+            let tx = paid_qf1::fund_complaint(&params, directory.as_ref(), &receipt, purpose, dealer.parse()?, point.block, index.parse()?, fee)?;
             println!("{}", serde_json::json!({"exchangeEnd": point.block, "round": receipt.round_ref(purpose), "transaction": tx}));
             return Ok(());
         }
@@ -152,7 +154,8 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             if point.blue_score != receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[1] {
                 return Err("expected state at the successor complaint deadline".into());
             }
-            let tx = paid_qf1::fund_correction(&params, directory.as_ref(), &receipt, purpose, holder.parse()?, point.block, funding.as_ref())?;
+            let fee = paid_qf1::recovery_fee_input(&state, funding.as_ref())?;
+            let tx = paid_qf1::fund_correction(&params, directory.as_ref(), &receipt, purpose, holder.parse()?, point.block, fee)?;
             println!("{}", serde_json::json!({"complaintEnd": point.block, "round": receipt.round_ref(purpose), "transaction": tx}));
             return Ok(());
         }
@@ -163,7 +166,8 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             if point.blue_score != receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[2] {
                 return Err("expected the state at the authorized reveal deadline".into());
             }
-            let tx = paid_qf1::fund_consistency(&params, directory.as_ref(), &receipt, purpose, dealer.parse()?, point.block, funding.as_ref())?;
+            let fee = paid_qf1::recovery_fee_input(&state, funding.as_ref())?;
+            let tx = paid_qf1::fund_consistency(&params, directory.as_ref(), &receipt, purpose, dealer.parse()?, point.block, fee)?;
             println!("{}", serde_json::json!({"successor":receipt.statement.successor, "round":receipt.round_ref(purpose), "transaction":tx}));
             return Ok(());
         }
@@ -178,7 +182,8 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
                 return Err("expected selected state at the consistent-phase deadline".into());
             }
             let end=Tb1VssEnd{end_anchor:point.block.as_bytes(),transcript_root:root_hex.parse::<Hash64>()?.as_bytes()};
-            let tx=paid_qf1::fund_ready(&params,directory.as_ref(),&receipt,purpose,dealer.parse()?,end,funding.as_ref())?;
+            let fee = paid_qf1::recovery_fee_input(&state, funding.as_ref())?;
+            let tx=paid_qf1::fund_ready(&params,directory.as_ref(),&receipt,purpose,dealer.parse()?,end,fee)?;
             println!("{}",serde_json::json!({"successor":receipt.statement.successor,"round":receipt.round_ref(purpose),"transaction":tx}));
             return Ok(());
         }

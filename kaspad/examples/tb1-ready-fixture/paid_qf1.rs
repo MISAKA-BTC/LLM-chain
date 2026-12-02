@@ -31,7 +31,7 @@ use std::{fs::File, io::Read, path::PathBuf};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Funding {
+pub(super) struct Funding {
     point: TransactionOutpoint,
     output: kaspa_rpc_core::RpcTransactionOutput,
     accepting_daa: u64,
@@ -335,20 +335,32 @@ pub(super) fn enroll_mad2(
     Ok(())
 }
 
+pub(super) fn recovery_fee_input(state: &PalwChainStateV2, path: &std::path::Path) -> Result<Funding, Box<dyn std::error::Error>> {
+    let funding: Funding = serde_json::from_slice(&read(path, 64 << 10)?)?;
+    if state.bond(&kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(funding.point)).is_some() {
+        return Err("use a separate fee UTXO outside registered bonds".into());
+    }
+    Ok(funding)
+}
+
 /// Attach a separate fee input only after checking the existing detached
 /// authorizations and their referenced bond lots at the supplied state.
 pub(super) fn fund_recovery_control(
     params: &Params, state: &PalwChainStateV2, signed: &std::path::Path, fees: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
-        palw_state_v2::{PalwBondKeyV2, palw_bond_may_take_work_v2},
+        palw_state_v2::palw_bond_may_take_work_v2,
         palw_tb1::rebootstrap::{read_recovery_certificate, registration_from_payload},
     };
     let point = state.last_point().ok_or("missing selected parent")?;
     let payload = read(signed, 64 << 10)?;
-    let funding: Funding = serde_json::from_slice(&read(fees, 64 << 10)?)?;
-    if state.bond(&PalwBondKeyV2(funding.point)).is_some() {
-        return Err("use a separate fee UTXO outside registered bonds".into());
+    let funding = recovery_fee_input(state, fees)?;
+    if let Some(raw) = payload.strip_prefix(b"TB1LEND1") {
+        let id = Hash64::from_bytes(raw.try_into().map_err(|_| "expected one lease ID after TB1LEND1")?);
+        state.tb1_expired_unused_lease(id, point.daa_score)?.ok_or("lease is absent, unexpired or used by the successor")?;
+        let tx = fund(&Config::new(params.clone()), funding, payload)?;
+        println!("{}", serde_json::json!({"selectedParent":point.block,"control":"expireUnusedLease","id":id,"transaction":tx}));
+        return Ok(());
     }
     if state.tb1_initial_recovery()?.is_some() {
         return Err("the initial recovery generation is already consumed".into());
@@ -374,7 +386,7 @@ pub(super) fn fund_recovery_control(
         let (statement, plan, holders) = read_recovery_certificate(&payload, ruleset, point.daa_score)?;
         if params.palw_tb1_bootstrap_plan_at(point.daa_score) != Some(statement.predecessor)
             || state.tb1_bootstrap_prepared_block(point.block, statement.predecessor)?.is_some()
-            || plan.rounds.iter().any(|r| r.vss_and_freeze_blue[0] <= point.blue_score || r.release_from_daa <= point.daa_score)
+            || plan.rounds.iter().any(|r| r.vss_and_freeze_blue[0].saturating_sub(point.blue_score) < 2 || r.release_from_daa <= point.daa_score)
             || state.tb1_recovery_lease_backing(&holders, &plan, point.daa_score)?.is_none()
         {
             return Err("certificate conflicts with selected preparation, lease backing or future schedule".into());
@@ -387,45 +399,40 @@ pub(super) fn fund_recovery_control(
 }
 
 pub(super) fn fund_joint_ready(
-    params: &Params, plan: Hash64, funding: &std::path::Path,
+    params: &Params, plan: Hash64, funding: Funding,
 ) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
     use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::JOINT_READY_TAG;
-    let funding = serde_json::from_slice(&read(funding, 64 << 10)?)?;
     let payload = [JOINT_READY_TAG.as_slice(), plan.as_byte_slice()].concat();
     fund(&Config::new(params.clone()), funding, payload)
 }
 
 pub(super) fn fund_complaint(
     params: &Params, directory: &std::path::Path, receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
-    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dealer: usize, cut: Hash64, index: usize, funding: &std::path::Path,
+    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dealer: usize, cut: Hash64, index: usize, funding: Funding,
 ) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
-    let funding = serde_json::from_slice(&read(funding, 64 << 10)?)?;
     let payload = kaspad_lib::sign_successor_complaint(directory, receipt, purpose, dealer, cut, index)?;
     fund(&Config::new(params.clone()), funding, payload)
 }
 
 pub(super) fn fund_correction(
     params: &Params, directory: &std::path::Path, receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
-    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, holder: usize, cut: Hash64, funding: &std::path::Path,
+    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, holder: usize, cut: Hash64, funding: Funding,
 ) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
-    let funding = serde_json::from_slice(&read(funding, 64 << 10)?)?;
     let payload = kaspad_lib::sign_successor_correction(directory, receipt, purpose, holder, cut)?;
     fund(&Config::new(params.clone()), funding, payload)
 }
 
 pub(super) fn fund_consistency(
     params: &Params, directory: &std::path::Path, receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
-    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dealer: usize, cut: Hash64, funding: &std::path::Path,
+    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dealer: usize, cut: Hash64, funding: Funding,
 ) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
-    let funding = serde_json::from_slice(&read(funding, 64 << 10)?)?;
     let payload = kaspad_lib::sign_successor_consistency(directory, receipt, purpose, dealer, cut)?;
     fund(&Config::new(params.clone()), funding, payload)
 }
 
 pub(super) fn fund_ready(params:&Params,directory:&std::path::Path,receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
     purpose:kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,dealer:usize,end:kaspa_consensus_core::palw_tb1::qualification::Tb1VssEnd,
-    funding:&std::path::Path) -> Result<kaspa_rpc_core::RpcTransaction,Box<dyn std::error::Error>> {
-    let funding:Funding=serde_json::from_slice(&read(funding,64<<10)?)?;
+    funding: Funding) -> Result<kaspa_rpc_core::RpcTransaction,Box<dyn std::error::Error>> {
     let payload=kaspad_lib::sign_successor_ready(directory,receipt,purpose,dealer,end)?;
     fund(&Config::new(params.clone()),funding,payload)
 }

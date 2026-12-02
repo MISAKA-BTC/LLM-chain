@@ -104,6 +104,15 @@ def review_registered_leases(rpc, leases, schedules, valid_from, deadline):
     if dag['network'] != 'testnet-12':
         raise ValueError('expected the public testnet-12 RPC')
     tip = dag['sink']
+    block = rpc.call('getBlock', {'hash': tip, 'includeTransactions': False})['block']
+    header = block['header']
+    if header['hash'] != tip or not block['verboseData']['isChainBlock']:
+        raise ValueError('lease review tip is no longer selected')
+    tip_blue, tip_daa = int(header['blueScore']), int(header['daaScore'])
+    # Inclusion must precede every exchange cut, and the candidate's blue
+    # score is strictly greater than the selected parent's.
+    if any(s['vssAndFreezeBlue'][0] <= tip_blue + 1 for s in schedules.values()):
+        raise ValueError('no remaining inclusion block before all three exchange cuts')
     required_end = max(s['deadlineExclusiveDaa'] for s in schedules.values())
     stop = min(deadline, *(s['releaseFromDaa'] for s in schedules.values()))
     begin = valid_from
@@ -116,7 +125,7 @@ def review_registered_leases(rpc, leases, schedules, valid_from, deadline):
             raise ValueError(f'selected ledger has no available registered lease for slot {slot} at {tip}')
         report = json.loads(response['viewJson'])
         row = report['lease']
-        if (report['point'] != tip or row['id'] != lease_id or row['collateralBacked'] is not True
+        if (report['point'] != tip or int(response['nowDaa']) != tip_daa or row['id'] != lease_id or row['collateralBacked'] is not True
                 or int(row['untilExclusiveDaa']) < required_end):
             raise ValueError(f'lease backing or coverage unavailable for slot {slot} at {tip}')
         ids = {digest(value, 64) for value in row['controlReservationIds']}
@@ -127,7 +136,9 @@ def review_registered_leases(rpc, leases, schedules, valid_from, deadline):
         rows.append(row)
     if begin >= stop:
         raise ValueError('registered leases have no remaining common recovery interval')
-    return dict(point=tip, earliestCommonDaa=begin, untilExclusiveDaa=stop, leases=rows)
+    if rpc.call('getBlockDagInfo')['sink'] != tip:
+        raise ValueError('selected tip advanced during lease review; repeat against current funding UTXOs')
+    return dict(point=tip, blueScore=tip_blue, daa=tip_daa, earliestCommonDaa=begin, untilExclusiveDaa=stop, leases=rows)
 
 
 def exchange_finality_depth(rpc):
