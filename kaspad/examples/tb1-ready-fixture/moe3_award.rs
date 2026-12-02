@@ -62,6 +62,46 @@ pub(super) fn market(state: &PalwChainStateV2, committed: Hash64, args: &[String
     Ok(())
 }
 
+/// Read the post-award market, miner bond and trading wallet from one public commitment.
+pub(super) fn public_position(
+    state: &PalwChainStateV2, params: &Params, committed: Hash64, args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_model_market_v1::moe3::trade::Creator;
+    let [header_root, claim, attempt_hex, payer] = args else {
+        return Err("expected HEADER_COMMITMENT CLAIM ATTEMPT PAYER_PAYLOAD".into());
+    };
+    if header_root.parse::<Hash64>()? != committed || attempt_hex.len() != 64 {
+        return Err("invalid public state commitment or attempt length".into());
+    }
+    let claim: Hash64 = claim.parse()?;
+    let payer: Hash64 = payer.parse()?;
+    let mut attempt = [0; 32];
+    faster_hex::hex_decode(attempt_hex.as_bytes(), &mut attempt)?;
+    let point = state.last_point().ok_or("missing public state point")?;
+    let award = state.moe3_terminal_award(claim, &attempt).ok_or("missing terminal award or its one-use records")?;
+    award.check_conservation()?;
+    if award.miner_atoms == 0 { return Err("award did not distribute miner POSITION".into()); }
+    let market = state.moe3_market(award.model).ok_or("missing rewarded model market")?;
+    market.effective_reserve().map_err(|_| "inconsistent market reserves or supply")?;
+    let creator = match state.moe3_creator(award.model, point.daa_score, params.palw_current_protocol_cut()) {
+        Some(Creator::Genesis) => Some("genesis"),
+        Some(Creator::Registered) => Some("registered"),
+        None => None,
+    };
+    println!("{}", json!({
+        "committedRoot":committed,"genesis":params.genesis.hash,"block":point.block,"daa":point.daa_score,
+        "claim":claim,"attempt":attempt_hex,"awardBlock":award.block,"work":award.work,"model":award.model,
+        "rewardAtoms":award.miner_atoms.to_string(),"minerBondTx":award.miner.0.transaction_id,"minerBondIndex":award.miner.0.index,
+        "bondPayout":state.bond(&award.miner).map(|b| b.payout_payload),
+        "bondAtoms":state.moe3_position_atoms(award.model, award.miner).to_string(),
+        "payer":payer,"walletAtoms":state.moe3_wallet_atoms(award.model,payer).to_string(),"creator":creator,
+        "realCash":market.real_cash.to_string(),"virtualCash":market.virtual_cash.to_string(),"seedFloor":market.seed_floor.to_string(),
+        "inventory":market.inventory.to_string(),"holders":market.holders.to_string(),"retired":market.retired.to_string(),
+        "issued":market.issued.to_string()
+    }));
+    Ok(())
+}
+
 /// Older callers omit the profile and use the original isolated Final network.
 fn network_args(args: &[String]) -> Result<(Params, &[String]), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::config::drill::PalwDrillSaltV1;

@@ -43,3 +43,16 @@ python3 docs/maintenance/index_nonrust_files.py --summary
 基準 `a36c4b13c` に索引スクリプト自身を加えた追跡状態で、5,287ファイルのパス一致と重複のないことをGit一覧で照合した。内訳はテスト・fixture・vector区画1,997、evidence区画1,185、その他追跡1,170、設定・データ候補588、ツール・入力244、同梱依存76、CI 27。探索用の分類にはディレクトリ名を用いるので、区画の件数をテストケース数や採択数として使わない。
 
 `review_scope` の付いた30件は本表の調査で個別に確認したファイル。fast-ciはCIの検査内容、private-paid-profilesは隔離試験の受付とprofile、award-and-retentionは支払と保持、four-peer-pin-and-isolated-recoveryは4者の状態比較と隔離での復旧、historical-fixtureは旧契約や旧判定の適用範囲を示す。いずれもその範囲に限った実査で、各ファイル全体や全featureの監査とは別に扱う。残る5,257件の `index-only` は追跡を確認した項目で、現行仕様への採否や試験の成否は未確認。個別の実行結果は上表および候補の試験ログで確認する。
+
+### testnet-12 での受賞後の POSITION 残高照合
+
+通常注文の入口は `misaka palw position-buy` と `misaka palw position-sell`。受賞した Miner の残高を取引する場合は同じ bond を `--bond` に指定し、その payout の鍵で署名する。bond 指定を省略すると署名者の wallet 残高を取引する。
+
+購入前・購入後・売却後の各 selected 状態をコミットした child について、4 ノードの `palw_fleet_pin.py` と対応する carriage を保存する。各 carriage で次を実行する。
+
+```sh
+tb1-ready-fixture --read-t12-position - testnet-12 "$carriage" "$selected_parent" "$parent_state_root" \
+  "$child_palw_commitment" "$award_claim" "$award_attempt" "$trading_payout_payload"
+```
+
+出力の `rewardAtoms` は元の受賞額、`bondAtoms` と `walletAtoms` は照合時点での独立した残高。注文の txid と受理ブロック、同じ市場を動かした他の取引、購入時の資金入力・お釣り、売却時の支払先への実送金を合わせて記録する。これにより予約や注文送信だけのケースを約定と区別できる。数量は atoms、cash は sompi で比較し、売買それぞれで inventory・holders・retired の和と issued の一致を確認する。
