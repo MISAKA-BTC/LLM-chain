@@ -1,5 +1,6 @@
 //! Produce or independently replay a registered HEX64 Original at a pinned public chain point.
-use super::{Funding, accepted_body, fund, hex, randomness, read, seed};
+use kaspa_consensus_core::tx::{TransactionOutpoint, UtxoEntry};
+use std::io::Read;
 use kaspa_consensus_core::{
     Hash64,
     config::{Config, params::Params},
@@ -15,7 +16,7 @@ use kaspa_consensus_core::{
     palw_tokenizer_rendering_v1::palw_tokenizer_raw_commitment_v1,
 };
 use libcrux_ml_dsa::ml_dsa_87;
-use misaka_palw_remote::tb1_exposure::exec_input::{LOCAL_ORIGINAL_DOMAIN, LocalOriginalBody};
+use misaka_palw_remote::tb1_exposure::exec_input::material_request::{LOCAL_ORIGINAL_DOMAIN, LocalOriginalBody};
 use misaka_palw_tir_exec::{
     TirExecutor,
     node::{TirArtifactV1, decoder_trace::DecoderPositionTrace, decoder_work::DecoderWork},
@@ -77,7 +78,7 @@ enum Operation {
     },
 }
 
-pub(super) fn check_fee_inputs(state: &PalwChainStateV2, fees: &[Funding]) -> Result<(), &'static str> {
+pub fn check_fee_inputs(state: &PalwChainStateV2, fees: &[Funding]) -> Result<(), &'static str> {
     for (i, fee) in fees.iter().enumerate() {
         if state.bond(&PalwBondKeyV2(fee.point)).is_some() {
             return Err("paid HEX64 fees require UTXOs outside registered bonds");
@@ -272,7 +273,7 @@ fn reserve_panel_result(seed_path: &Path, duty: &[u8; 64], approves: bool) -> st
     Ok(())
 }
 
-pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let request: Request = serde_json::from_slice(&read(path, 64 << 10)?)?;
     let point = state.last_point().ok_or("missing selected testnet-12 point")?;
     if !params.palw_t12_initial_recovery_active_at(point.daa_score) {
@@ -315,6 +316,8 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         }
         if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&point.daa_score)
             || !state.model_mining_authorized_at_cut(registration.class_id, point.daa_score, params.palw_current_protocol_cut())
+            || !state.effective_admission_receipt_at_cut(registration.class_id, point.daa_score, params.palw_current_protocol_cut())
+                .is_some_and(|(block, decision)| block == accepted && decision.yes && decision.proposal.descriptor == descriptor)
         {
             return Err("Original intake closed".into());
         }
@@ -334,8 +337,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         let mut output = serde_json::json!({"point":point.block,"claim":claim,"actor":actor,"request":case.request_block(),
             "traceIndex":case.trace_index(),"deadline":deadline});
         let Operation::MaterialReply { request_block, payload, fees: [a, b], .. } = request.operation else {
-            println!("{}", output);
-            return Ok(());
+            return Ok(output);
         };
         if request_block != case.request_block() { return Err("selected material request changed".into()); }
         let payload = read(&payload, material_reply_max_bytes(MAX_TRACE_PATH_DEPTH))?;
@@ -344,8 +346,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         let transactions = [fund(&config, a, payload)?, fund(&config, b, reference.encode().to_vec())?];
         output["marker"] = serde_json::json!(hex(&marker));
         output["transactions"] = serde_json::json!(transactions);
-        println!("{}", output);
-        return Ok(());
+        return Ok(output);
     }
     if let Operation::Challenge { original_block, evidence, notice_panel_seed, fees: [a, b] } = request.operation {
         use kaspa_consensus_core::{
@@ -418,16 +419,11 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
                 .map_err(|_| "G14 mismatch notice signature")?;
             let notice = encode_panel_mismatch(&signer.verification_key, relation, observation, &sig);
             let txs = [fund(&config, a, notice)?, fund(&config, b, reference.encode().to_vec())?];
-            println!("{}", serde_json::json!({"point":point.block,"claim":reference.claim,"originalBlock":block,
+            return Ok(serde_json::json!({"point":point.block,"claim":reference.claim,"originalBlock":block,
                 "deadline":deadline,"observation":observation,"noticeMarker":hex(&marker),"transactions":txs}));
-            return Ok(());
         }
         let txs = [fund(&config, a, payload)?, fund(&config, b, reference.encode().to_vec())?];
-        println!(
-            "{}",
-            serde_json::json!({"point":point.block,"originalBlock":block,"claim":reference.claim,"deadline":deadline,"transactions":txs})
-        );
-        return Ok(());
+        return Ok(serde_json::json!({"point":point.block,"originalBlock":block,"claim":reference.claim,"deadline":deadline,"transactions":txs}));
     }
     let disclosed_ids = match &request.operation {
         Operation::Final { job_token_ids, .. } | Operation::Award { job_token_ids, .. } => job_token_ids.as_deref(),
@@ -461,7 +457,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         if slot.quote.plan != kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms {
             return Err("signed HEX64 slot is not a MOE3 award".into());
         }
-        super::check_moe3_funding_source(params, state, &source, job.reference, original.hash())?;
+        check_moe3_funding_source(params, state, &source, job.reference, original.hash())?;
         let mut disclosure = TAG.to_vec();
         for token in &ids { disclosure.extend_from_slice(&token.to_le_bytes()); }
         let work = resolve_moe3_award_work(&chain, state, job, &close, &original, &disclosure[TAG.len()..])
@@ -473,10 +469,9 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         ];
         let txids = txs.iter().cloned().map(kaspa_consensus_core::tx::Transaction::try_from)
             .collect::<Result<Vec<_>, _>>()?.iter().map(|tx| tx.id()).collect::<Vec<_>>();
-        println!("{}", serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),
+        return Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),
             "slot":request.slot,"attempt":hex(&attempt),"descriptor":descriptor,"result":{"source":source.hash(),
             "sourceParent":point.block,"claim":job.reference.claim,"work":work,"transactionIds":txids,"transactions":txs}}));
-        return Ok(());
     }
     if let Operation::Final { original_block, fees: [a, b, c], .. } = request.operation {
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG, final_from_disclosure};
@@ -496,28 +491,25 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             fund(&config, b, source.reference.encode().to_vec())?,
             fund(&config, c, disclosure)?,
         ];
-        println!(
-            "{}",
-            serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
-            "attempt":hex(&attempt),"descriptor":descriptor,"result":{"claim":source.reference.claim,"marker":hex(&marker),"transactions":txs}})
-        );
-        return Ok(());
+        return Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
+            "attempt":hex(&attempt),"descriptor":descriptor,"result":{"claim":source.reference.claim,"marker":hex(&marker),"transactions":txs}}));
     }
     let open_execution = || -> Result<_, Box<dyn std::error::Error>> {
         let artifact = TirArtifactV1::open(request.artifact.as_deref().ok_or("execution requires the registered artifact")?)?;
         let (inventory, leaves) = artifact.inventory_root()?;
-        let (base, frame) = kaspa_consensus_core::palw_qf1::hex64_program_preimages(&close, descriptor)?;
+        let (layout, base, frame) = kaspa_consensus_core::palw_qf1::certified_hex64_program(&close, descriptor)?;
+        if artifact.header().layout.as_slice() != layout {
+            return Err("local artifact layout differs from the certified EXEC disclosure".into());
+        }
         for (path, expected) in [(request.base.as_deref(), base), (request.frame.as_deref(), frame)] {
             if let Some(path) = path {
                 if read(path, expected.len())?.as_slice() != expected {
-                    return Err("local decoder opening differs from the certified EXEC close".into());
+                    return Err("local HEX64 preimage differs from the certified EXEC disclosure".into());
                 }
             }
         }
         let decoder = DecoderSpec::open_registered(
-            &descriptor.as_bytes(),
-            base,
-            frame,
+            &descriptor.as_bytes(), base, frame,
             registration.class_id,
             inventory,
             &artifact.class()?,
@@ -540,6 +532,13 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             let owner = ml_dsa_87::generate_key_pair(seed(&owner_seed)?);
             let producer = ml_dsa_87::generate_key_pair(seed(&producer_seed)?);
             let key = PalwBondKeyV2(producer_bond);
+            if registration.ticket_qualified_panel {
+                let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+                    return Err("winner mining requires native state rules".into());
+                };
+                check_winner_intake_authority(state, &bundle.state, params.palw_current_protocol_cut(), point.daa_score,
+                    (registration.class_id, accepted, descriptor), key)?;
+            }
             let bond = state.bond(&key).ok_or("missing producer bond")?;
             if owner.verification_key.as_slice() != registration.owner
                 || producer.verification_key.as_slice() != bond.pubkey.as_slice()
@@ -666,16 +665,12 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
                     fund(&config,reference_fee,reference.encode().to_vec())?]})
         }
     };
-    println!(
-        "{}",
-        serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
-        "attempt":hex(&attempt),"descriptor":descriptor,"result":packet})
-    );
-    Ok(())
+    Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
+        "attempt":hex(&attempt),"descriptor":descriptor,"result":packet}))
 }
 
 /// Prepare both carriers for inclusion together under the enrolled public committee.
-pub(crate) fn propose(
+pub fn propose(
     params: &Params,
     state: &PalwChainStateV2,
     candidate_path: &Path,
@@ -756,4 +751,80 @@ pub(crate) fn propose(
         "transactionIds":[native[0].id(),native[1].id()],"generation":proposal.generation,"deadlineExclusive":proposal.deadline_exclusive,"commitment":Hash64::from_bytes(marker),
         "transactions":transactions}));
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Funding {
+    pub point: TransactionOutpoint,
+    pub output: kaspa_rpc_core::RpcTransactionOutput,
+    pub accepting_daa: u64,
+    payer_seed: PathBuf,
+    fee_cap: u64,
+}
+
+pub fn read(path: &std::path::Path, cap: usize) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(cap as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > cap {
+        return Err("paid input exceeds byte limit".into());
+    }
+    Ok(bytes)
+}
+
+pub fn seed(path: &std::path::Path) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+    read(path, 32)?.try_into().map_err(|_| "expected a 32-byte signing seed".into())
+}
+
+pub fn randomness() -> std::io::Result<[u8; 32]> {
+    let mut bytes = [0; 32];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub fn fund(config: &Config, funding: Funding, bytes: Vec<u8>) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
+    let payer = ml_dsa_87::generate_key_pair(seed(&funding.payer_seed)?);
+    let entry = UtxoEntry::new(funding.output.value, funding.output.script_public_key, funding.accepting_daa, false);
+    let mut tx =
+        kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(config, &payer, funding.point, &entry, bytes, funding.fee_cap)?;
+    tx.finalize();
+    Ok(kaspa_rpc_core::RpcTransaction::from(&tx))
+}
+
+pub fn check_moe3_funding_source(
+    params: &kaspa_consensus_core::config::params::Params, state: &PalwChainStateV2, source: &kaspa_consensus_core::block::Block,
+    reference: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference, accepted: Hash64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus::processes::coinbase::CoinbaseManager;
+    use kaspa_consensus_core::palw_state_v2::moe3_award::source_script;
+    let point = state.last_point().ok_or("missing selected point for MOE3 source")?;
+    // Rule E's selected source header commits the preceding state. The caller
+    // pins that carriage before staging; the node rechecks at the child DAA.
+    let committed = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(state, params)
+        .ok_or("missing source state opening")?.committed_root();
+    if committed != source.header.palw_state_root || !source.header.direct_parents().contains(&point.block)
+        || state.moe3_template_original(reference, source.header.daa_score, params.palw_current_protocol_cut())? != accepted
+    {
+        return Err("MOE3 source, selected Original, signed plan or fee inputs differ".into());
+    }
+    let coinbase = source.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing source coinbase")?;
+    let data = CoinbaseManager::new(params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len,
+        params.deflationary_phase_daa_score, params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history())
+        .deserialize_coinbase_payload(&coinbase.payload)?;
+    if data.subsidy == 0 || data.miner_data.script_public_key != source_script(params.genesis.hash, reference, params.moe3_market_burn_active(source.header.daa_score)) {
+        return Err("source coinbase lacks a subsidy dedicated to this job".into());
+    }
+    Ok(())
+}
+
+pub fn accepted_body(file: &std::path::Path, cap: usize) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
+    let rpc: kaspa_rpc_core::RpcBlock = serde_json::from_slice(&read(file, cap)?)?;
+    let block: kaspa_consensus_core::block::Block = rpc.try_into()?;
+    kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, block.hash())
+        .map_err(|error| format!("paid trial cannot authenticate the retained header and body: {error:?}"))?;
+    Ok(block)
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    faster_hex::hex_string(bytes)
 }

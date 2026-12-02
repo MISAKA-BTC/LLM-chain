@@ -2493,6 +2493,10 @@ pub struct Params {
     pub palw_tb1_common_roles_v1: Option<ForkActivation>,
     /// Initial TB1 recovery and registered HEX64 boundary on testnet-12. Dormant unless adopted.
     pub palw_t12_initial_recovery_v1: Option<ForkActivation>,
+    /// Difficulty snapshot and strict threshold authenticated at the funded registration cut.
+    pub palw_winner_difficulty: Option<(crate::Hash64, [u8; 33])>,
+    /// Independently adopted future-slot schedule for ExecCredit.
+    pub palw_exec_schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
     /// Dedicated canonical winner material bytes, after protecting existing storage obligations.
     pub palw_winner_material_stock_bytes: Option<u64>,
     /// RFC-0004 winner-only intake, fixed at funded registration. Dormant on shipped networks.
@@ -5312,6 +5316,12 @@ impl Params {
                 "ticket-qualified Panel registration is supported only on testnet-12",
             ));
         }
+        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never()) && !self.winner_registration_inputs_valid() {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("winner registration requires an adopted difficulty snapshot and target"));
+        }
+        if self.palw_exec_schedule.is_some_and(|policy| policy.activation_daa != u64::MAX) && self.palw_winner_schedule_policy().is_none() {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("EXEC schedule requires active winner registration and finite positive limits"));
+        }
         Ok(())
     }
 
@@ -5373,12 +5383,35 @@ impl Params {
 
     /// Applied at the block that accepts the funded EXEC registration, before seed publication.
     pub fn palw_ticket_qualified_panel_active_at(&self, registration_daa: u64) -> bool {
-        self.is_palw_testnet12_genesis()
+        self.winner_registration_inputs_valid()
             && self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && at.is_active(registration_daa))
     }
 
     pub fn palw_winner_material_stock_at(&self, daa: u64) -> Option<u64> {
         self.palw_winner_material_stock_bytes.filter(|_| self.palw_ticket_qualified_panel_active_at(daa))
+    }
+
+    fn winner_registration_inputs_valid(&self) -> bool {
+        self.is_palw_testnet12_genesis()
+            && self.palw_winner_material_stock_bytes.is_some_and(|bytes| bytes > 0)
+            && self.palw_winner_difficulty.is_some_and(|(snapshot, target)| {
+                snapshot != crate::Hash64::default() && target != [0; 33]
+                    && crate::palw_tb1::exec_registration::exec_target_threshold(&target).is_some()
+            })
+    }
+
+    pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
+        self.palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX && self.palw_ticket_qualified_panel_active_at(p.activation_daa)
+            && p.credit_lifetime_daa != 0 && p.permit_lifetime_slots != 0 && p.publication_lead_slots != 0
+            && p.max_schedule_slots != 0 && p.max_reservation_changes != 0)
+    }
+
+    pub fn palw_paid_registration_target(&self, close_daa: u64) -> Option<(crate::Hash64, [u8; 33])> {
+        if !self.palw_paid_qf1_active_at(close_daa) { return None; }
+        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && at.is_active(close_daa)) {
+            return self.palw_winner_difficulty.filter(|_| self.winner_registration_inputs_valid());
+        }
+        Some((self.genesis.hash, crate::palw_qf1::private_paid::TARGET))
     }
 
     pub fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
@@ -6594,6 +6627,8 @@ impl Params {
             palw_tb1_common_capacity: self.palw_tb1_common_capacity,
             palw_tb1_common_roles_v1: self.palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1: self.palw_t12_initial_recovery_v1,
+            palw_winner_difficulty: self.palw_winner_difficulty,
+            palw_exec_schedule: self.palw_exec_schedule,
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1: self.palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
@@ -7798,6 +7833,8 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
+    palw_winner_difficulty: None,
+    palw_exec_schedule: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -8194,6 +8231,8 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
+    palw_winner_difficulty: None,
+    palw_exec_schedule: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -8572,6 +8611,8 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
+    palw_winner_difficulty: None,
+    palw_exec_schedule: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -11538,6 +11579,8 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_tb1_common_capacity = None;
     params.palw_tb1_common_roles_v1 = None;
     params.palw_t12_initial_recovery_v1 = None;
+    params.palw_winner_difficulty = None;
+    params.palw_exec_schedule = None;
     params.palw_winner_material_stock_bytes = None;
     params.palw_ticket_qualified_panel_v1 = None;
     params.palw_moe3_market_burn_v2 = None;
@@ -14310,6 +14353,8 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
+    palw_winner_difficulty: None,
+    palw_exec_schedule: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,

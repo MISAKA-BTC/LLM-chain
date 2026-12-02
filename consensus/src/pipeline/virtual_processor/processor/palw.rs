@@ -9383,11 +9383,40 @@ impl VirtualStateProcessor {
                 }
             });
         }
+        use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
+        use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose;
+        let schedule_policy = self.exec_schedule_policy_at(daa_score);
+        let mut authenticated = std::collections::BTreeMap::new();
+        let mut scheduled_slots = std::collections::BTreeSet::new();
+        let mut scheduled_work = std::collections::BTreeSet::new();
+        if let Some(policy) = schedule_policy {
+            let source = self.exec_carrier_source.get().ok_or(PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+            for &block in &ordered {
+                let receipt = match source.merged(ghostdag_data.selected_parent, block, &policy) {
+                    Ok(receipt) => receipt,
+                    Err(LookupError::Invalid(_)) => continue,
+                    Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
+                };
+                if let Some(lineage) = receipt.merged_lineage(state, ghostdag_data.selected_parent, block, &policy,
+                    self.palw_network_domain_v2(), daa_score, self.native_redemption_params_v33.palw_current_protocol_cut()) {
+                    authenticated.insert(block, (receipt, lineage));
+                }
+            }
+            // Stable sort retains the covered set's canonical tie order.
+            ordered.sort_by_key(|b| authenticated.get(b).and_then(|(c, _)| c.spend()).map(|s| s.slot));
+        }
         let mut taken: std::collections::BTreeSet<(u64, u64, u16)> = std::collections::BTreeSet::new();
         let mut payees: std::collections::BTreeSet<kaspa_consensus_core::palw_state_v2::PalwBondKeyV2> =
             std::collections::BTreeSet::new();
         for block in ordered {
             use kaspa_consensus_core::palw_exec_view_v1::{PalwRoundLineageV1, PalwRoundRefusalV1 as Refusal};
+            let verified = authenticated.get(&block);
+            if schedule_policy.is_some() && verified.and_then(|(c, _)| c.spend()).is_none_or(|s|
+                scheduled_slots.contains(&s.slot) || scheduled_work.contains(&s.work)) {
+                verdicts.judged.push((block, Err(Refusal::PermitNotGranted)));
+                continue;
+            }
             // **RFC-0008 v2: an `EXEC_SLICE` carrier holds no permit and is judged by no permit verdict** — the fold judges it, by the
             // six admission rules, against its running state. It is a lane member (in `round_blocks`, so its body is inert) and never
             // `permitted`, so it pays and accepts nothing here.
@@ -9398,6 +9427,12 @@ impl VirtualStateProcessor {
                             .is_ok_and(|envelope| envelope.subtype == kaspa_consensus_core::palw_exec_v2::PalwExecSubtypeV2::Slice)
                 })
             {
+                if let Some((receipt, _)) = verified
+                    && let Some(spend) = receipt.spend().filter(|s| s.purpose == ExecPurpose::Slice) {
+                    scheduled_slots.insert(spend.slot);
+                    scheduled_work.insert(spend.work);
+                    verdicts.scheduled.push(receipt.clone());
+                }
                 continue;
             }
             let judged = (|| -> Result<(PalwExecPermitUseV1, PalwRoundLineageV1, kaspa_consensus_core::palw_state_v2::PalwBondKeyV2), Refusal> {
@@ -9425,24 +9460,26 @@ impl VirtualStateProcessor {
                     self.headers_store.get_daa_score(anchor).map_err(|_| Refusal::SpanOutsideWindow)?,
                     span_daa,
                 );
-                if span > span_now || span + 1 < span_now {
+                if verified.is_none() && (span > span_now || span.saturating_add(1) < span_now) {
                     return Err(Refusal::SpanOutsideWindow);
                 }
                 // §7.3: a permit proven signed twice is granted to no block.
-                if state.round_equivocated(span, envelope.round, envelope.permit_index) {
+                if verified.is_none() && state.round_equivocated(span, envelope.round, envelope.permit_index) {
                     return Err(Refusal::PermitEquivocated);
                 }
-                let schedule = state.round_schedule(span).ok_or(Refusal::NoSchedule)?;
-                // §7.2: the width of the anchor's span — the width the schedule was drawn at.
-                let permit = palw_execution_permit_of_v2(
-                    schedule,
-                    envelope.round,
-                    lane.width_of_span_len(span, span_daa),
-                    envelope.permit_index,
-                    &envelope.bond,
-                    tickets_only,
-                )
-                .ok_or(Refusal::PermitNotGranted)?;
+                let lineage = if let Some((receipt, lineage)) = verified {
+                    let spend = receipt.spend().ok_or(Refusal::PermitNotGranted)?;
+                    if spend.purpose != ExecPurpose::Transactions || spend.producer != envelope.bond
+                        || spend.signed_anchor != anchor || spend.signed_round != envelope.round || spend.permit_index != envelope.permit_index {
+                        return Err(Refusal::PermitNotGranted);
+                    }
+                    *lineage
+                } else {
+                    let schedule = state.round_schedule(span).ok_or(Refusal::NoSchedule)?;
+                    let permit = palw_execution_permit_of_v2(schedule, envelope.round, lane.width_of_span_len(span, span_daa),
+                        envelope.permit_index, &envelope.bond, tickets_only).ok_or(Refusal::PermitNotGranted)?;
+                    kaspa_consensus_core::palw_exec_view_v1::palw_round_lineage_v1(state, schedule, permit.quantum_id)
+                };
                 let bond = state.bond(&envelope.bond).ok_or(Refusal::BondNotActiveOrKeyMismatch)?;
                 if !matches!(bond.status, kaspa_consensus_core::palw_state_v2::PalwBondStatusV2::Active)
                     || bond.pubkey != envelope.pubkey
@@ -9459,7 +9496,7 @@ impl VirtualStateProcessor {
                 {
                     return Err(Refusal::PayoutMismatch);
                 }
-                if state.round_permit_used(span, envelope.round, envelope.permit_index)
+                if (verified.is_none() && state.round_permit_used(span, envelope.round, envelope.permit_index))
                     || (exec_v2 && taken.contains(&(span, envelope.round, envelope.permit_index)))
                 {
                     return Err(Refusal::PermitAlreadyUsed);
@@ -9471,11 +9508,15 @@ impl VirtualStateProcessor {
                 {
                     return Err(Refusal::PayeeBound);
                 }
-                let lineage = kaspa_consensus_core::palw_exec_view_v1::palw_round_lineage_v1(state, schedule, permit.quantum_id);
                 Ok((PalwExecPermitUseV1 { span, round: envelope.round, permit_index: envelope.permit_index }, lineage, envelope.bond))
             })();
             match judged {
                 Ok((used, lineage, bond)) => {
+                    if let Some((receipt, _)) = verified && let Some(spend) = receipt.spend() {
+                        scheduled_work.insert(spend.work);
+                        scheduled_slots.insert(spend.slot);
+                        verdicts.scheduled.push(receipt.clone());
+                    }
                     verdicts.fee_recipients.insert(block, bond);
                     taken.insert((used.span, used.round, used.permit_index));
                     if let Some(bond) = self
@@ -12868,6 +12909,14 @@ impl VirtualStateProcessor {
         }
     }
 
+    pub(super) fn exec_schedule_policy_at(&self, daa: u64) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
+        self.native_redemption_params_v33.palw_winner_schedule_policy().filter(|policy|
+            daa >= policy.activation_daa && self.palw_common_admission_active_at(daa)
+            && self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(daa)
+            && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
+            && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa))
+    }
+
     /// **ADR-0125 §7.4: the round's view from the selected-parent PALW snapshot**, never the store tip.
     ///
     /// The schedule reported is the one in force for the view's span — the state's `round_schedule`,
@@ -12896,16 +12945,32 @@ impl VirtualStateProcessor {
         // The verdict's own rule (route-matrix #2), read at virtual's score — the score the next chain
         // block, which merges a round block built now, is judged at.
         let tickets_only = self.palw_round_permits_are_tickets_at(virtual_state.daa_score);
-        let permits = state
+        let policy = self.exec_schedule_policy_at(virtual_state.daa_score);
+        let mut scheduled = None;
+        let permits = if let Some(policy) = policy {
+            let planned = self.exec_carrier_source.get()?.planned(sink, anchor, round, &policy).ok()?;
+            planned.filter(|p| p.selected_parent == sink && p.template_anchor == anchor && p.signed_round == round)
+                .and_then(|p| {
+                    let permit = state.planned_exec_permit(&p, &policy, self.palw_network_domain_v2(), virtual_state.daa_score,
+                        self.native_redemption_params_v33.palw_current_protocol_cut())?;
+                    scheduled = Some(p);
+                    Some(permit)
+                }).into_iter().collect()
+        } else {
+            state
             .round_schedule(span)
             .map(|schedule| {
                 kaspa_consensus_core::palw_execution_lane_v1::palw_execution_permits_v2(schedule, round, width, tickets_only)
             })
-            .unwrap_or_default();
-        let used = (0..width).filter(|index| state.round_permit_used(span, round, *index)).collect();
+            .unwrap_or_default()
+        };
+        let used = if policy.is_some() { Vec::new() } else {
+            (0..width).filter(|index| state.round_permit_used(span, round, *index)).collect()
+        };
         let (finals_span, finals) = state.round_finals();
         Some(kaspa_consensus_core::palw_execution_lane_v1::PalwExecLaneStatusV1 {
             view: kaspa_consensus_core::palw_execution_lane_v1::PalwExecRoundViewV1 {
+                scheduled,
                 round,
                 span,
                 width,
@@ -12913,7 +12978,7 @@ impl VirtualStateProcessor {
                 permits,
                 used,
             },
-            schedule: state.round_schedule(span).cloned(),
+            schedule: policy.is_none().then(|| state.round_schedule(span).cloned()).flatten(),
             accepted_in_span: state.round_permits_accepted(span),
             finals_span,
             finals: finals.len() as u64,
@@ -12970,6 +13035,7 @@ impl VirtualStateProcessor {
         let (finals_span, finals) = state.round_finals();
         Some(kaspa_consensus_core::palw_execution_lane_v1::PalwExecLaneStatusV1 {
             view: kaspa_consensus_core::palw_execution_lane_v1::PalwExecRoundViewV1 {
+                scheduled: None,
                 round,
                 span,
                 width,

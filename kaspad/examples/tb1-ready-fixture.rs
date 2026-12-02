@@ -345,7 +345,8 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     if command == "--execute-t12-hex64" {
         let [selected_root, request] = rest else { return Err("expected selected header commitment and execution request".into()) };
         if selected_root.parse::<Hash64>()? != committed { return Err("testnet-12 header commitment differs".into()); }
-        return paid_qf1::hex64::execute(&params, &state, request.as_ref());
+        println!("{}", paid_qf1::hex64::prepare(&params, &state, request.as_ref())?);
+        return Ok(());
     }
     if command == "--execute-paid-qf1" {
         return paid_qf1::execute(&params, &state, config.as_ref(), rest);

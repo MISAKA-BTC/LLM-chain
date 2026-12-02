@@ -530,6 +530,7 @@ struct PalwUtxoCommitV2 {
 }
 
 pub struct VirtualStateProcessor {
+    exec_carrier_source: std::sync::OnceLock<Arc<dyn kaspa_consensus_core::palw_state_v2::exec_carrier::CarrierSource>>,
     palw_manifest_ingress_v3: Option<kaspa_consensus_core::config::params::ManifestIngressFenceV3>,
     palw_protected_planning_v3: Option<kaspa_consensus_core::config::params::ProtectedPlanningFenceV3>,
     // Shared with Consensus and pruning; checked only outside block commits.
@@ -1474,6 +1475,13 @@ enum VirtualEvmHeads {
 }
 
 impl VirtualStateProcessor {
+    /// Install the process-local common TB1 verifier during consensus construction.
+    /// It resolves branch data on each call and is never replaced on reorg.
+    pub fn install_exec_carrier_source(&self, source: Arc<dyn kaspa_consensus_core::palw_state_v2::exec_carrier::CarrierSource>)
+        -> Result<(), &'static str> {
+        self.exec_carrier_source.set(source).map_err(|_| "common carrier source already installed")
+    }
+
     #[cfg(test)]
     pub(crate) fn set_template_time_for_test(&self, now: u64) {
         self.template_clock.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
@@ -1685,6 +1693,7 @@ impl VirtualStateProcessor {
             private_tb1_panel_policy: params.private_tb1_panel_policy(),
             private_filing_source: params.private_qf1_filing_source(),
             private_public_material: params.private_qf1_public_material(),
+            exec_carrier_source: std::sync::OnceLock::new(),
             private_common_admission: params.private_common_admission(),
             palw_common_admission_v1: params.palw_common_admission_v1_fence(),
             palw_full_protocol_v1: params.palw_full_protocol_v1_fence(),

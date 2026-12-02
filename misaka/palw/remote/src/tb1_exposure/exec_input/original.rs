@@ -7,12 +7,12 @@ use kaspa_consensus_core::{
     palw_model_market_v1::moe2::{award_reference::Moe2AwardReference, settlement::Moe2ExecSlot},
     palw_qf1::{ReadoutMetadata, TreeKind, TreeRoot, WorkInput, readout_chunks::record_count, ticket},
     palw_state_v2::PalwChainStateV2,
-    palw_tb1::qf1_original_carrier::{QF1_ORIGINAL_BODY_BYTES, Qf1OriginalCarrier},
+    palw_tb1::qf1_original_carrier::QF1_ORIGINAL_BODY_BYTES,
     palw_tir_class_v1::PalwTirClassV1,
 };
 use misaka_palw_tir_exec::node::qf1::{LocalTrace, RetainedOriginal, RetainedTrace};
 
-pub const LOCAL_ORIGINAL_DOMAIN: &[u8] = b"MISAKA/private/QF1/local-original-signature/v1";
+pub use super::material_request::LOCAL_ORIGINAL_DOMAIN;
 
 fn invalid_work(why: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
@@ -343,15 +343,6 @@ impl BranchExecInput<'_> {
 }
 
 impl LocalOriginalBody {
-    /// Encode the body and its existing owner signature for a lifecycle
-    /// transaction. The header's Original ID has its existing meaning.
-    pub fn publication_payload(&self, signature: &MLDSA87Signature) -> Vec<u8> {
-        let mut body = [0; QF1_ORIGINAL_BODY_BYTES];
-        borsh::BorshSerialize::serialize(self, &mut body.as_mut_slice()).expect("fixed-size QF1 Original body");
-        Qf1OriginalCarrier { body: &body, signature: signature.as_slice().try_into().expect("fixed-size ML-DSA-65 signature") }
-            .encode()
-    }
-
     pub(crate) fn from_trace(trace: &LocalTrace) -> Self {
         Self { counts: trace.roots.map(|r| r.count()), roots: trace.roots.map(|r| Hash64::from_bytes(r.digest)), ticket: trace.ticket }
     }

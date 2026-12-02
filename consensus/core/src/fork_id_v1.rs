@@ -621,6 +621,14 @@ mod tests {
             "palw_current_protocol_v1" => params.palw_current_protocol_v1 = Some(at),
             "palw_tb1_common_roles_v1" => params.palw_tb1_common_roles_v1 = Some(at),
             "palw_t12_initial_recovery_v1" => params.palw_t12_initial_recovery_v1 = Some(at),
+            "palw_exec_schedule" => {
+                params.palw_exec_schedule = Some(crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy {
+                    activation_daa: at.daa_score(), generation: 1, purpose_domain: crate::Hash64::from_u64_word(1),
+                    allocation_policy: crate::Hash64::from_u64_word(2), credit_lifetime_daa: 1, permit_lifetime_slots: 1,
+                    publication_lead_slots: 1, max_schedule_slots: 1, max_reservation_changes: 1,
+                    carrier_network: [1; 32], flow_cap: Default::default(),
+                });
+            }
             "palw_ticket_qualified_panel_v1" => params.palw_ticket_qualified_panel_v1 = Some(at),
             "palw_moe3_market_burn_v2" => params.palw_moe3_market_burn_v2 = Some(at),
             "palw_bootstrap_activation" => params.palw_bootstrap_activation = Some(at),

@@ -1,7 +1,7 @@
 //! Selected PANEL material requests use the committed Original envelope and seat key.
 use super::{ConsensusApi, Hash64, MLDSA87Signature, invalid, io};
 use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
-use kaspa_consensus_core::palw_tb1::qf1_original_carrier::Qf1OriginalCarrier;
+use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{QF1_ORIGINAL_BODY_BYTES, Qf1OriginalCarrier};
 use kaspa_consensus_core::tx::{TransactionOutpoint, UtxoEntry};
 use serde::{Deserialize, Serialize};
 
@@ -223,6 +223,19 @@ pub struct LocalOriginalBody {
     pub counts: [u64; 4],
     pub roots: [Hash64; 4],
     pub ticket: [u8; 32],
+}
+
+pub const LOCAL_ORIGINAL_DOMAIN: &[u8] = b"MISAKA/private/QF1/local-original-signature/v1";
+
+impl LocalOriginalBody {
+    /// Encode the body and its existing owner signature for a lifecycle
+    /// transaction. The header's Original ID has its existing meaning.
+    pub fn publication_payload(&self, signature: &MLDSA87Signature) -> Vec<u8> {
+        let mut body = [0; QF1_ORIGINAL_BODY_BYTES];
+        borsh::BorshSerialize::serialize(self, &mut body.as_mut_slice()).expect("fixed-size QF1 Original body");
+        Qf1OriginalCarrier { body: &body, signature: signature.as_slice().try_into().expect("fixed-size ML-DSA-87 signature") }
+            .encode()
+    }
 }
 
 pub(super) use crate::tb1_exposure::read_accepted_block;

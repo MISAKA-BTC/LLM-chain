@@ -142,6 +142,7 @@ palw-tir-metal = ["misaka-palw-sdk/metal"]
 workspace = true
 
 [dev-dependencies]
+misaka-cli = { path = "../misaka/apps/cli", features = ["private-paid-fixture"] }
 # Only the test dependency graph includes the explicit process-local wall clock.
 kaspa-core = { workspace = true, features = ["test-clock"] }
 kaspa-grpc-client.workspace = true

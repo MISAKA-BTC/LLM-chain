@@ -69,6 +69,15 @@ pub(super) fn fold_exec_close_v1(
     }
     for slot in &close.slots {
         if let Some(&material_bytes) = close.winner_slots.get(&slot.slot) {
+            // The signed close was checked on its selected parent. Recheck the
+            // decision identity after this block's accepted model operations.
+            let cut = builder.extras.current_protocol_cut;
+            let accepted = parent.effective_admission_receipt_at_cut(slot.quote.model, point.daa_score, cut);
+            if !accepted.is_some_and(|(_, vote)| vote.yes)
+                || builder.state.effective_admission_receipt_at_cut(slot.quote.model, point.daa_score, cut) != accepted
+            {
+                return Err(PalwStateV2Error::DeltaMismatch("winner model decision changed before reserving funds"));
+            }
             super::palw_court_capacity_fold_v1::reserve_winner_court_bucket(builder, point, slot.quote.model, slot.quote.deadline, slot.reservation_key(), material_bytes)?;
         }
         let refuse = |why| PalwStateV2Error::BondBudgetRefused(format!("MOE2 EXEC slot {}: {why:?}", slot.slot));

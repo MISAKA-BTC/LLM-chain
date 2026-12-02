@@ -174,6 +174,20 @@ pub struct PublicFinalReceipt {
 
 wire_struct!(PublicFinalReceipt; Hash64, Hash64, Hash64, [u8; 64], PalwBondKeyV2, Hash64, u64);
 
+use crate::palw_unified_carrier_and_eligibility_v1::schedule::{ExecPurpose, ScheduleFreeze, ScheduledSpend};
+wire_struct!(ScheduleFreeze; Hash64, [u8; 32], u64, u64, u64, Hash64, Hash64, Hash64, Hash64, Hash64, u64, u64);
+wire_struct!(super::exec_carrier::CreditHold; ScheduleFreeze, Hash64, ExecPurpose);
+wire_struct!(ScheduledSpend; Hash64, PalwBondKeyV2, u64, Hash64, Hash64, u64, u16, [u8; 32], ExecPurpose);
+wire_struct!(super::exec_carrier::ConsumedCredit; Hash64, Hash64, Hash64, Hash64, super::exec_carrier::CreditHold, ScheduledSpend);
+impl NativeWireScanV1 for ExecPurpose {
+    fn scan_native_wire_v1<R: std::io::Read>(reader: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+        match reader.byte()? {
+            0..=1 => Ok(NativeWireShapeV1::default()),
+            _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unknown EXEC credit purpose")),
+        }
+    }
+}
+
 impl PalwChainStateV2 {
     /// Replay-key identities fixed by a current paid Original's signed EXEC registration and producer consent.
     pub(crate) fn g14_excluded_actors(&self, claim: Hash64) -> Option<(Hash64, Option<Hash64>)> {
@@ -190,6 +204,18 @@ impl PalwChainStateV2 {
 
     pub fn fow1_public_final_receipt(&self, subject: &[u8; 64]) -> Option<PublicFinalReceipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(PUBLIC_FINAL, Hash64::from_bytes(*subject)))
+    }
+
+    /// A later MAD2 decision cannot replace the contract of an admitted winner.
+    /// Explicit safety holds, BMR1 and the original Court terms still apply.
+    pub(crate) fn paid_work_authorized(&self, subject: &Fow1CertificationSubjectV1, daa: u64, cut: Option<u64>) -> bool {
+        if self.tb1_winner_close_assignment(subject.source.close).is_some() {
+            return self.fow1_public_original(subject.source.claim).is_some()
+                && subject.matches_original_receipt(self)
+                && !self.common_model_stopped(subject.class)
+                && !self.retirement_review(subject.class).is_some_and(|case| case.active(daa));
+        }
+        self.model_mining_authorized_at_cut(subject.class, daa, cut)
     }
 
     pub(crate) fn fow1_public_final_cut(
@@ -242,7 +268,7 @@ impl Qf1TerminalUpdate {
         let subject = work.certification_subject();
         let (work_parent, _, _) = work.registered_readout();
         if work_parent != parent || !state.last_point().is_some_and(|point| point.block == parent && point.daa_score <= daa)
-            || !state.model_mining_authorized_at_cut(subject.class, daa, protocol_cut)
+            || !state.paid_work_authorized(&subject, daa, protocol_cut)
             || state.fow1_public_final_cut(&subject, daa).is_none()
             || state.qf1_final_work_owner(subject.work).is_some()
             || state.qf1_final_attempt_owner(&subject.source.attempt).is_some()
@@ -275,6 +301,22 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.strip_prefix(expiry::BURN).is_some_and(|id| id.len() == 64) {
         return <(Hash64, expiry::MarketBurn)>::scan_native_wire_v1(frame);
+    }
+
+    use super::exec_carrier::{CURSOR, HELD, USED, VOID, LOCK, ROUND_FREEZE};
+    if key.strip_prefix(ROUND_FREEZE).is_some_and(|coords| coords.len() == 16) {
+        return <(Hash64, ScheduleFreeze)>::scan_native_wire_v1(frame);
+    }
+    if key == CURSOR { return u64::scan_native_wire_v1(frame); }
+    if key.strip_prefix(HELD).is_some_and(|id| id.len() == 64) {
+        return super::exec_carrier::CreditHold::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(USED).is_some_and(|id| id.len() == 64) {
+        return super::exec_carrier::ConsumedCredit::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(VOID).is_some_and(|id| id.len() == 64)
+        || key.strip_prefix(LOCK).is_some_and(|id| id.len() == 128) {
+        return Hash64::scan_native_wire_v1(frame);
     }
     if key == super::moe3_order::DEFERRED_COUNT { return u32::scan_native_wire_v1(frame); }
     if key.strip_prefix(super::moe3_order::DEFERRED).is_some_and(|s| s.len() == 72) {
@@ -315,6 +357,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
             (Some(b'N'), 129) => u64::scan_native_wire_v1(frame),
             (Some(b'A'), 262) if rest[1..].starts_with(b"MOE3h") => u128::scan_native_wire_v1(frame),
             (Some(b'A'), 266) if rest[1..].starts_with(b"MOE3p") => u128::scan_native_wire_v1(frame),
+            (Some(b'e'), 65) => u64::scan_native_wire_v1(frame),
             (Some(b'p'), 133) | (Some(b'h'), 129) => u128::scan_native_wire_v1(frame),
             (Some(b'w' | b's'), 65) | (Some(b'a'), 33) => Hash64::scan_native_wire_v1(frame),
             _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid MOE3 award row key")),
@@ -1450,7 +1493,7 @@ impl Qf1TerminalUpdate {
             Self::ExecCertificate(receipt) => winners && state.tb1_winner_close_assignment(receipt.close).is_some(),
             Self::PanelClose(receipt, _) => winners && state.tb1_winner_close_assignment(receipt.exec_close).is_some(),
             Self::Original(original) => winners && original.public_final
-                && original.panel_intake.as_ref().is_some_and(|intake| intake.winner_reservation.is_some_and(|(reference, _)|
+                && original.panel_intake.as_ref().is_some_and(|intake| intake.winner_reservation.is_some_and(|(reference, _, _)|
                     reference.claim == original.original && reference.slot == intake.slot && reference.close == intake.close
                     && state.tb1_winner_close_assignment(intake.close).is_some())),
             Self::PanelCertificate { receipt, draws } => winners
@@ -1785,7 +1828,11 @@ pub(super) fn fold_terminal_court(
             if crate::palw_model_pause_v1::blocks_new_effect(&builder.state, builder.params, original.class, point.daa_score) {
                 return Err(mismatch("QF1 Original targets a burn-paused additional model"));
             }
-            if let Some((reference, descriptor)) = original.panel_intake.as_ref().and_then(|input| input.winner_reservation) {
+            if let Some((reference, descriptor, accepted)) = original.panel_intake.as_ref().and_then(|input| input.winner_reservation) {
+                crate::palw_tb1::qf1_original_carrier::check_winner_intake_authority(
+                    &builder.state, builder.params, builder.extras.current_protocol_cut, point.daa_score,
+                    (original.class, accepted, descriptor), original.producer.ok_or(mismatch("winner has no producer consent"))?,
+                ).map_err(mismatch)?;
                 let live = reference.parent_reservation(&builder.state, point.daa_score).map_err(mismatch)?;
                 if !super::private_moe2_settlement::exec_reservation_from_parent(&builder.entries, reference.reservation, live) {
                     return Err(mismatch("winner funding changed since the selected parent"));
@@ -1858,7 +1905,7 @@ pub(super) fn fold_terminal_court(
                     .ok_or(mismatch("FOW1 Final lacks selected one-seat replay and closed public Court"))?;
                 let row = subject.source.parent_reservation(&builder.state, point.daa_score).map_err(mismatch)?;
                 if !row.model.is_some_and(|(model, _)| model == subject.class) || row.liability_sompi == 0
-                    || !builder.state.model_mining_authorized_at_cut(subject.class, point.daa_score, builder.extras.current_protocol_cut)
+                    || !builder.state.paid_work_authorized(subject, point.daa_score, builder.extras.current_protocol_cut)
                     || !builder.state.bond(&receipt.miner).is_some_and(|bond| matches!(bond.status, PalwBondStatusV2::Active))
                 {
                     return Err(mismatch("FOW1 Final lost its funding, admission or active producer"));

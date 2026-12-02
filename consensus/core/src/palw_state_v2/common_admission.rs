@@ -182,7 +182,7 @@ impl PalwChainStateV2 {
         self.effective_admission_receipt_at_cut(model, daa, cut).map(|(_, decision)| decision)
     }
 
-    pub(crate) fn effective_admission_receipt_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Option<(Hash64, AdmissionDecision)> {
+    pub fn effective_admission_receipt_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Option<(Hash64, AdmissionDecision)> {
         let block = if cut.is_some_and(|at| daa >= at) {
             self.live_admission_block(model)?
         } else {

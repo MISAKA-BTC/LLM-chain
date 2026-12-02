@@ -456,6 +456,7 @@ impl PalwEscrowSpendLocksV1 {
 /// is merged and colored like any other red, and none of its transactions is accepted.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PalwRoundVerdictsV1 {
+    pub scheduled: Vec<kaspa_consensus_core::palw_state_v2::exec_carrier::AcceptedCarrier>,
     /// Every round block in the mergeset.
     pub round_blocks: BlockHashSet,
     /// Those whose permit the parent state grants.

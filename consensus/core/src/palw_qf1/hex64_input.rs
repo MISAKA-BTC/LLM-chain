@@ -20,14 +20,14 @@ pub(crate) struct CertifiedInput {
 pub(crate) fn certified_decoder<'a>(
     close: &'a Block, descriptor: Hash64, registration: &ExecRegistration<'_>,
 ) -> Result<(RegisteredDecoder, &'a [u8]), &'static str> {
-    let (base, frame) = hex64_program_preimages(close, descriptor)?;
+    let (_, base, frame) = certified_hex64_program(close, descriptor)?;
     let decoder = RegisteredDecoder::from_certified_exec(descriptor, registration, base, frame)?;
     Ok((decoder, frame))
 }
 
-/// Recover the base decoder and frame bytes from the matching disclosure in a close block.
-/// The caller authenticates the block and descriptor before using the returned openings.
-pub fn hex64_program_preimages(close: &Block, descriptor: Hash64) -> Result<(&[u8], &[u8]), &'static str> {
+/// Reopen the layout, decoder and input frame disclosed in the accepted EXEC
+/// body. The caller authenticates the body and the slot's signed descriptor.
+pub fn certified_hex64_program(close: &Block, descriptor: Hash64) -> Result<(&[u8], &[u8], &[u8]), &'static str> {
     let mut programs = close
         .transactions
         .iter()
@@ -37,8 +37,7 @@ pub fn hex64_program_preimages(close: &Block, descriptor: Hash64) -> Result<(&[u
     if programs.next().is_some() || program.len() > MAX_PROGRAM_DISCLOSURE_BYTES {
         return Err("duplicate or oversized certified HEX64 program");
     }
-    let (_, base, frame) = split_hex64_program(program).ok_or("invalid certified HEX64 program")?;
-    Ok((base, frame))
+    split_hex64_program(program).ok_or("invalid certified HEX64 program")
 }
 
 impl CertifiedInput {
@@ -84,4 +83,10 @@ impl CertifiedInput {
         );
         (count, root)
     }
+}
+
+/// The base and frame openings used by callers that already hold the layout.
+pub fn hex64_program_preimages(close: &Block, descriptor: Hash64) -> Result<(&[u8], &[u8]), &'static str> {
+    let (_, base, frame) = certified_hex64_program(close, descriptor)?;
+    Ok((base, frame))
 }

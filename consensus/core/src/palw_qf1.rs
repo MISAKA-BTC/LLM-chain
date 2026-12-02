@@ -10,6 +10,7 @@ pub mod hex64_terminal;
 pub mod hex64_tiles;
 pub(crate) mod hex64_input;
 pub use hex64_input::hex64_program_preimages;
+pub use hex64_input::certified_hex64_program;
 pub mod input_court;
 pub mod readout_chunks;
 pub mod readout_court;

@@ -7757,6 +7757,9 @@ impl<'a> TransitionBuilder<'a> {
     /// older than the span before this block's is dropped: a round block anchored two spans back can
     /// no longer be accepted, so nothing it could collide with needs keeping.
     pub(super) fn rotate_round_lane(&mut self, ctx: &PalwBlockContextV2, span_daa: u64) -> Result<(), PalwStateV2Error> {
+        if self.extras.exec_schedule_policy.is_some() {
+            return Ok(());
+        }
         use crate::palw_execution_lane_v1::{
             PalwExecFinalV1, palw_execution_schedule_assign_quanta_bounded_v1, palw_execution_schedule_assign_quanta_windowed_v1,
             palw_execution_schedule_seeded_v1, palw_execution_schedule_snapshot_v1, palw_execution_span_v1,
@@ -7993,7 +7996,7 @@ impl<'a> TransitionBuilder<'a> {
         final_daa: u64,
         span_daa: u64,
     ) -> Result<(), PalwStateV2Error> {
-        if !matches!(claim.source, PalwClaimSourceV2::Attempt) {
+        if self.extras.exec_schedule_policy.is_some() || !matches!(claim.source, PalwClaimSourceV2::Attempt) {
             return Ok(());
         }
         let operator_id = self.state.bonds.get(&claim.bond).ok_or(PalwStateV2Error::MissingBond(claim.bond))?.operator_id;
@@ -8076,6 +8079,9 @@ impl<'a> TransitionBuilder<'a> {
         block: BlockHash,
         execution_key: Hash64,
     ) -> Result<(), PalwStateV2Error> {
+        if self.extras.exec_schedule_policy.is_some() {
+            return Ok(());
+        }
         let span = crate::palw_execution_lane_v1::palw_execution_span_v1(ctx.daa_score, span_daa);
         // **RFC-0018 §4.2 (`palw_dag_sibling_attribution_v1`, at the folding block's DAA): no last-write-wins.** Within a span the
         // anchor is the admitted attempt of least `H(domain ‖ execution key)` — own or merged, blue or red, whichever block folded it

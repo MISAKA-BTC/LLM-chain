@@ -1,0 +1,386 @@
+//! Selected-prefix effects for the common carrier profile. Branch-local records
+//! use the kernel row journal, the same delta and restore path as the paid award.
+use super::*;
+use super::qf1_terminal_court::TABLE;
+use crate::palw_unified_carrier_and_eligibility_v1::{
+    GlobalPermitBookV1, UAI1_CARRIER_SLOT_MS_V1, UnifiedCarrierKindV1, UnifiedCarrierV1,
+    schedule::{ExecPurpose, ScheduleAuthority, ScheduleFreeze, SchedulePolicy, ScheduledSpend},
+};
+
+pub(super) const CURSOR: &[u8] = b"EXEC/common-slot/v1";
+pub(super) const HELD: &[u8] = b"EXEC/held/v1/";
+pub(super) const USED: &[u8] = b"EXEC/spent/v1/";
+pub(super) const VOID: &[u8] = b"EXEC/void/v1/";
+pub(super) const ROUND_FREEZE: &[u8] = b"EXEC/round-freeze/v1/";
+pub(super) const LOCK: &[u8] = b"EXEC/freeze-use/v1/";
+
+#[derive(Clone, Debug, PartialEq, Eq, borsh::BorshDeserialize, borsh::BorshSerialize)]
+pub struct CreditHold {
+    pub freeze: ScheduleFreeze,
+    pub freeze_block: Hash64,
+    pub purpose: ExecPurpose,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, borsh::BorshDeserialize, borsh::BorshSerialize)]
+pub struct ConsumedCredit {
+    pub accepting: Hash64,
+    pub carrier: Hash64,
+    pub certificate_block: Hash64,
+    pub certificate_id: Hash64,
+    pub reservation: CreditHold,
+    pub spend: ScheduledSpend,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReservationChange {
+    Freeze { work: Hash64, hold: CreditHold },
+    Release { work: Hash64, hold: CreditHold },
+    Cancel { work: Hash64, hold: CreditHold },
+    CancelIssued { work: Hash64 },
+}
+
+/// Native header/transaction validator's receipt. Its producer checks the
+/// canonical RateClock, signature, payload binding, Mass and control authority.
+/// Freeze changes are accepted-prefix effects from before SCHEDULE release.
+pub trait NativeCarrierAuthority {
+    type Error;
+    fn verify_carrier(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy)
+        -> Result<(UnifiedCarrierV1, Vec<ReservationChange>), Self::Error>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedCarrier {
+    parent: Hash64,
+    block: Hash64,
+    carrier: UnifiedCarrierV1,
+    changes: Vec<ReservationChange>,
+    spend: Option<CertifiedUse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CertifiedUse {
+    spend: ScheduledSpend,
+    hold: CreditHold,
+    publication: Hash64,
+    certificate: Hash64,
+}
+
+/// Distinguish an invalid carrier from missing local history on IBD or restart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LookupError {
+    Invalid(&'static str),
+    Local(crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1),
+}
+
+/// Authenticated assignment read by a producer before the signed header exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedPermit {
+    pub schedule_id: Hash64,
+    pub publication_slot: u64,
+    pub certificate_id: Hash64,
+    pub certificate_block: Hash64,
+    pub selected_parent: Hash64,
+    pub template_anchor: Hash64,
+    pub signed_round: u64,
+    pub slot: u64,
+    pub index: u16,
+    pub work: Hash64,
+    pub hold: CreditHold,
+    pub producer: PalwBondKeyV2,
+}
+
+/// Common TB1 integration implements this against the node's authenticated
+/// header/body view. Control carriers use native authority without SCHEDULE.
+mod sealed { pub trait Reader {} }
+
+pub trait CarrierSource: sealed::Reader + Send + Sync {
+    /// Verify the branch publication and return only the assignment for this exact anchor and round.
+    fn planned(&self, parent: Hash64, anchor: Hash64, round: u64, policy: &SchedulePolicy)
+        -> Result<Option<PlannedPermit>, LookupError>;
+    /// Verify a physical merged EXEC header (including its own signed anchor and body)
+    /// against the certificate in the accepting selected-parent prefix.
+    fn merged(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy) -> Result<AcceptedCarrier, LookupError>;
+    fn resolve(&self, point: &PalwBlockContextV2, policy: &SchedulePolicy) -> Result<AcceptedCarrier, LookupError>;
+}
+
+/// Read immutable source data using the consensus instance's branch-local stores.
+/// Only the TB1 owner implements the certificate codec and assignment verifier.
+pub trait CarrierHistory: NativeCarrierAuthority<Error = LookupError> + ScheduleAuthority<Error = LookupError> + Send + Sync {
+    fn selected_parent(&self, block: Hash64) -> Result<Hash64, LookupError>;
+    fn published_spend(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy)
+        -> Result<(Self::Publication, Hash64, ScheduledSpend), LookupError>;
+    fn assignment_publication(&self, parent: Hash64, anchor: Hash64, round: u64, policy: &SchedulePolicy)
+        -> Result<Option<(Hash64, Self::Publication)>, LookupError>;
+}
+
+pub struct ChainCarrierReader<H>(pub H);
+
+impl<H: CarrierHistory> sealed::Reader for ChainCarrierReader<H> {}
+
+impl<H: CarrierHistory> CarrierSource for ChainCarrierReader<H> {
+    fn planned(&self, parent: Hash64, anchor: Hash64, round: u64, policy: &SchedulePolicy)
+        -> Result<Option<PlannedPermit>, LookupError> {
+        let Some((block, publication)) = self.0.assignment_publication(parent, anchor, round, policy)? else { return Ok(None) };
+        let plan = self.0.verify_assignment(parent, anchor, round, block, &publication, policy)?;
+        if plan.as_ref().is_some_and(|p| p.selected_parent != parent || p.template_anchor != anchor
+            || p.signed_round != round || p.certificate_block != block) {
+            return Err(LookupError::Invalid("SCHEDULE assignment differs from signed coordinates"));
+        }
+        Ok(plan)
+    }
+
+    fn merged(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy) -> Result<AcceptedCarrier, LookupError> {
+        let carrier = AcceptedCarrier::from_native(&self.0, parent, block, policy)?;
+        if carrier.carrier.carrier_kind != UnifiedCarrierKindV1::ExecCarrier {
+            return Err(LookupError::Invalid("expected scheduled EXEC carrier"));
+        }
+        let (publication, certificate_block, spend) = self.0.published_spend(parent, block, policy)?;
+        carrier.bind_exec(&self.0, &publication, certificate_block, policy, spend).map_err(schedule_error)
+    }
+
+    fn resolve(&self, point: &PalwBlockContextV2, policy: &SchedulePolicy) -> Result<AcceptedCarrier, LookupError> {
+        let parent = self.0.selected_parent(point.block)?;
+        let carrier = AcceptedCarrier::from_native(&self.0, parent, point.block, policy)?;
+        if carrier.carrier.carrier_kind != UnifiedCarrierKindV1::ExecCarrier {
+            return Ok(carrier);
+        }
+        let (publication, certificate_block, spend) = self.0.published_spend(parent, point.block, policy)?;
+        carrier.bind_exec(&self.0, &publication, certificate_block, policy, spend).map_err(schedule_error)
+    }
+}
+
+fn schedule_error(error: crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleSpendError<LookupError>) -> LookupError {
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleSpendError;
+    match error {
+        ScheduleSpendError::Publication(error) => error,
+        ScheduleSpendError::Binding => LookupError::Invalid("SCHEDULE certificate differs from its carrier"),
+    }
+}
+
+impl AcceptedCarrier {
+    pub fn block(&self) -> Hash64 { self.block }
+
+    pub fn spend(&self) -> Option<&ScheduledSpend> {
+        self.spend.as_ref().map(|usage| &usage.spend)
+    }
+
+    pub fn merged_lineage(&self, state: &PalwChainStateV2, parent: Hash64, block: Hash64,
+        policy: &SchedulePolicy, network: Hash64, daa: u64, cut: Option<u64>)
+        -> Option<crate::palw_exec_view_v1::PalwRoundLineageV1> {
+        let CertifiedUse { spend, hold, .. } = self.spend.as_ref()?;
+        let work = spend.work;
+        let award = state.active_work(work, daa, cut).ok()?;
+        if self.parent != parent || self.block != block || !self.changes.is_empty()
+            || state.last_point()?.block != parent || !matches_policy(&hold.freeze, policy, network)
+            || self.carrier.network_id != policy.carrier_network || self.carrier.policy_generation != policy.generation
+            || state.exec_credit_hold(work).as_ref() != Some(hold) || award.miner != spend.producer
+            || state.exec_slot_cursor().is_some_and(|slot| spend.slot <= slot) {
+            return None;
+        }
+        GlobalPermitBookV1::check_carrier_window(&self.carrier, UAI1_CARRIER_SLOT_MS_V1, policy.permit_lifetime_slots, &policy.flow_cap).ok()?;
+        let (_, claim, _) = state.winner_exec_credit(work)?;
+        Some(crate::palw_exec_view_v1::PalwRoundLineageV1 { quantum_id: work, claim_id: Some(claim),
+            quantum_index: None, class_id: Some(award.model) })
+    }
+
+    pub fn from_native<A: NativeCarrierAuthority>(authority: &A, parent: Hash64, block: Hash64, policy: &SchedulePolicy) -> Result<Self, A::Error> {
+        let (carrier, changes) = authority.verify_carrier(parent, block, policy)?;
+        Ok(Self { parent, block, carrier, changes, spend: None })
+    }
+
+    pub fn bind_exec<A: ScheduleAuthority>(
+        mut self, authority: &A, publication: &A::Publication, certificate_block: Hash64,
+        policy: &SchedulePolicy, spend: ScheduledSpend,
+    ) -> Result<Self, crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleSpendError<A::Error>> {
+        use crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleSpendError;
+        let receipt = authority.verify_spend(self.parent, certificate_block, publication, &spend)
+            .map_err(ScheduleSpendError::Publication)?;
+        if self.spend.is_some() || self.carrier.carrier_kind != UnifiedCarrierKindV1::ExecCarrier
+            || receipt.selected_parent != self.parent || receipt.certificate_block != certificate_block
+            || receipt.schedule_id != spend.schedule_id || receipt.spend != spend || spend.header != self.carrier.header_id || spend.slot != self.carrier.global_slot
+            || !timely_publication(receipt.publication_slot, &receipt.freeze, policy)
+            || !(receipt.freeze.first_slot..receipt.freeze.end_slot_exclusive).contains(&spend.slot)
+        {
+            return Err(ScheduleSpendError::Binding);
+        }
+        let hold = CreditHold { freeze: receipt.freeze, freeze_block: receipt.freeze_block, purpose: spend.purpose };
+        self.spend = Some(CertifiedUse { spend, hold, publication: certificate_block, certificate: receipt.certificate_id });
+        Ok(self)
+    }
+}
+
+fn key(prefix: &[u8], id: Hash64) -> Vec<u8> {
+    [prefix, id.as_byte_slice()].concat()
+}
+
+fn timely_publication(slot: u64, freeze: &ScheduleFreeze, policy: &SchedulePolicy) -> bool {
+    slot.checked_add(policy.publication_lead_slots).is_some_and(|earliest| earliest <= freeze.first_slot)
+}
+
+fn matches_policy(freeze: &ScheduleFreeze, policy: &SchedulePolicy, network: Hash64) -> bool {
+    freeze.network == network && freeze.carrier_network == policy.carrier_network
+        && freeze.policy_generation == policy.generation && freeze.allocation_policy == policy.allocation_policy
+        && freeze.purpose_domain == policy.purpose_domain && freeze.end_slot_exclusive.checked_sub(freeze.first_slot)
+            .is_some_and(|width| width > 0 && width <= policy.max_schedule_slots)
+}
+
+impl PalwChainStateV2 {
+    pub fn exec_credit_hold(&self, work: Hash64) -> Option<CreditHold> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(HELD, work))
+    }
+
+    pub fn exec_slot_cursor(&self) -> Option<u64> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, CURSOR)
+    }
+
+    pub fn planned_exec_permit(&self, plan: &PlannedPermit, policy: &SchedulePolicy, network: Hash64,
+        daa: u64, cut: Option<u64>) -> Option<crate::palw_execution_lane_v1::PalwExecPermitV1> {
+        let award = self.active_work(plan.work, daa, cut).ok()?;
+        let bond = self.bond(&plan.producer)?;
+        if self.last_point()?.block != plan.selected_parent || plan.hold.purpose != ExecPurpose::Transactions
+            || !timely_publication(plan.publication_slot, &plan.hold.freeze, policy)
+            || !matches_policy(&plan.hold.freeze, policy, network) || self.exec_credit_hold(plan.work).as_ref() != Some(&plan.hold)
+            || award.miner != plan.producer || !matches!(bond.status, PalwBondStatusV2::Active)
+            || !(plan.hold.freeze.first_slot..plan.hold.freeze.end_slot_exclusive).contains(&plan.slot)
+            || self.exec_slot_cursor().is_some_and(|closed| plan.slot <= closed) {
+            return None;
+        }
+        Some(crate::palw_execution_lane_v1::PalwExecPermitV1 { index: plan.index, domain: plan.hold.freeze.purpose_domain,
+            bond: plan.producer, operator_id: bond.operator_id, quantum_id: plan.work })
+    }
+
+    pub fn exec_credit_state(&self, work: Hash64, daa: u64) -> Option<crate::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1> {
+        use crate::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1 as Stage;
+        let (award, claim, expiry) = self.winner_exec_credit(work)?;
+        let route = self.kernel_route.as_ref()?;
+        Some(if route.aux.contains_key(&(TABLE, key(USED, work))) { Stage::Consumed }
+            else if route.aux.contains_key(&(TABLE, key(VOID, work))) || self.bmr1_retirement(award.model).is_some()
+                || self.qf1_court_outcome_at(claim, daa) == Some(Qf1CourtOutcome::Refuted) { Stage::Invalidated }
+            else if daa > expiry { Stage::Expired }
+            else if self.exec_credit_hold(work).is_some() { Stage::Reserved }
+            else { Stage::Active })
+    }
+
+    fn exec_credit_terminal(&self, work: Hash64) -> bool {
+        self.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, key(USED, work)))
+            || route.aux.contains_key(&(TABLE, key(VOID, work))))
+    }
+
+    fn active_work(&self, work: Hash64, daa: u64, cut: Option<u64>) -> Result<moe3_award::AwardReceipt, PalwStateV2Error> {
+        let bad = PalwStateV2Error::DeltaMismatch;
+        let (award, claim, expiry) = self.winner_exec_credit(work).ok_or(bad("unissued EXEC credit"))?;
+        if self.exec_credit_terminal(work) || daa > expiry || self.qf1_terminal_blocks_award(claim)
+            || !self.model_mining_authorized_at_cut(award.model, daa, cut)
+            || self.qf1_court_outcome_at(claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
+        {
+            return Err(bad("EXEC credit expired, stopped, held or spent"));
+        }
+        Ok(award)
+    }
+}
+
+pub(super) fn apply(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx: &PalwBlockContextV2, accepted_slices: &BTreeSet<Hash64>)
+    -> Result<(), PalwStateV2Error> {
+    let bad = PalwStateV2Error::DeltaMismatch;
+    let Some(policy) = builder.extras.exec_schedule_policy else {
+        return if builder.extras.exec_carrier.is_some() || !builder.extras.merged_exec_carriers.is_empty() { Err(bad("common carrier outside its profile")) } else { Ok(()) };
+    };
+    let extras = builder.extras;
+    let accepted = match extras.exec_carrier.as_ref() {
+        Some(Ok(carrier)) => carrier,
+        Some(Err(LookupError::Invalid(why))) => return Err(bad(why)),
+        Some(Err(LookupError::Local(error))) => return Err(PalwStateV2Error::NativeContextUnavailable(error.clone())),
+        None => return Err(PalwStateV2Error::NativeContextUnavailable(
+            crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable)),
+    };
+    if accepted.block != ctx.block {
+        return Err(bad("common carrier differs from accepting header"));
+    }
+    for merged in &extras.merged_exec_carriers {
+        if merged.block == ctx.block || merged.spend.is_none() || !merged.changes.is_empty() {
+            return Err(bad("unexpected carrier in EXEC prefix"));
+        }
+        if merged.spend().is_some_and(|s| s.purpose == ExecPurpose::Slice) && !accepted_slices.contains(&merged.block) {
+            continue;
+        }
+        apply_one(builder, parent, ctx, policy, merged)?;
+    }
+    apply_one(builder, parent, ctx, policy, accepted)
+}
+
+fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx: &PalwBlockContextV2,
+    policy: SchedulePolicy, accepted: &AcceptedCarrier) -> Result<(), PalwStateV2Error> {
+    let bad = PalwStateV2Error::DeltaMismatch;
+    let extras = builder.extras;
+    let carrier = &accepted.carrier;
+    let network = extras.kernel_route.as_ref().ok_or(bad("missing common carrier network"))?.network_domain;
+    if !extras.testnet_winner_contracts || ctx.daa_score < policy.activation_daa
+        || parent.last_point().map(|p| p.block) != Some(accepted.parent)
+        || accepted.changes.len() > policy.max_reservation_changes as usize
+        || carrier.network_id != policy.carrier_network || carrier.policy_generation != policy.generation
+        || (carrier.carrier_kind == UnifiedCarrierKindV1::ExecCarrier) != accepted.spend.is_some()
+    {
+        return Err(bad("common carrier differs from selected block or policy"));
+    }
+    GlobalPermitBookV1::check_carrier_window(carrier, UAI1_CARRIER_SLOT_MS_V1, policy.permit_lifetime_slots, &policy.flow_cap)
+        .map_err(|_| bad("common carrier exceeds slot window or capacity"))?;
+    if let Some(previous) = builder.state.exec_slot_cursor()
+        && carrier.global_slot <= previous {
+        return Err(bad("common carrier slot already closed"));
+    }
+    super::palw_kernel_route_fold_v1::ensure_route_header(builder, ctx)?;
+    for change in &accepted.changes {
+        match change {
+            ReservationChange::Freeze { work, hold } => {
+                parent.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
+                builder.state.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
+                let round_key = [ROUND_FREEZE, &hold.freeze.generation.to_be_bytes(), &hold.freeze.round.to_be_bytes()].concat();
+                let sealed = (ctx.block, hold.freeze.clone());
+                let existing = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row::<(Hash64, ScheduleFreeze)>(TABLE, &round_key));
+                match existing {
+                    Some(prior) if prior != sealed => return Err(bad("SCHEDULE round already has a different freeze")),
+                    Some(_) => (),
+                    None => builder.write_kernel_row_encoded_v1(TABLE, &round_key, Some(&sealed))?,
+                }
+                let used = [LOCK, work.as_byte_slice(), hold.freeze.reservation.as_byte_slice()].concat();
+                if hold.freeze_block != ctx.block || !matches_policy(&hold.freeze, &policy, network)
+                    || hold.freeze.first_slot <= carrier.global_slot || builder.state.exec_credit_hold(*work).is_some()
+                    || builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, used.clone()))) {
+                    return Err(bad("invalid or repeated EXEC reservation"));
+                }
+                builder.write_kernel_row_encoded_v1(TABLE, &used, Some(&ctx.block))?;
+                builder.write_kernel_row_encoded_v1(TABLE, &key(HELD, *work), Some(hold))?;
+            }
+            ReservationChange::CancelIssued { work } => {
+                if builder.state.winner_exec_credit(*work).is_none() || builder.state.exec_credit_terminal(*work)
+                    || builder.state.exec_credit_hold(*work).is_some() {
+                    return Err(bad("EXEC cancellation requires an outstanding unreserved credit"));
+                }
+                builder.write_kernel_row_encoded_v1(TABLE, &key(VOID, *work), Some(&ctx.block))?;
+            }
+            ReservationChange::Release { work, hold } | ReservationChange::Cancel { work, hold } => {
+                if builder.state.exec_credit_hold(*work).as_ref() != Some(hold) {
+                    return Err(bad("EXEC release differs from outstanding reservation"));
+                }
+                builder.write_kernel_row_encoded_v1::<CreditHold>(TABLE, &key(HELD, *work), None)?;
+                if matches!(change, ReservationChange::Cancel { .. }) {
+                    builder.write_kernel_row_encoded_v1(TABLE, &key(VOID, *work), Some(&ctx.block))?;
+                }
+            }
+        }
+    }
+    if let Some(CertifiedUse { spend, hold, publication, certificate }) = &accepted.spend {
+        let work = &spend.work;
+        let award = builder.state.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
+        if !matches_policy(&hold.freeze, &policy, network) || award.miner != spend.producer
+            || parent.exec_credit_hold(*work).as_ref() != Some(hold)
+            || builder.state.exec_credit_hold(*work).as_ref() != Some(hold) {
+            return Err(bad("EXEC carrier does not own its pre-release reservation"));
+        }
+        builder.write_kernel_row_encoded_v1::<CreditHold>(TABLE, &key(HELD, *work), None)?;
+        let consumed = ConsumedCredit { accepting: ctx.block, carrier: accepted.block, certificate_block: *publication,
+            certificate_id: *certificate, reservation: hold.clone(), spend: spend.clone() };
+        builder.write_kernel_row_encoded_v1(TABLE, &key(USED, *work), Some(&consumed))?;
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&carrier.global_slot))
+}

@@ -696,6 +696,9 @@ impl Params {
         if self.palw_t12_initial_recovery_v1 == Some(ForkActivation::never()) {
             self.palw_t12_initial_recovery_v1 = None;
         }
+        if self.palw_exec_schedule.is_some_and(|policy| policy.activation_daa == u64::MAX) {
+            self.palw_exec_schedule = None;
+        }
         if self.palw_ticket_qualified_panel_v1 == Some(ForkActivation::never()) {
             self.palw_ticket_qualified_panel_v1 = None;
         }
@@ -1240,6 +1243,8 @@ impl Params {
             palw_tb1_common_capacity: _,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
+            palw_winner_difficulty: _,
+            palw_exec_schedule,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
@@ -1737,6 +1742,7 @@ impl Params {
             ("palw_current_protocol_v1", palw_current_protocol_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_tb1_common_roles_v1", palw_tb1_common_roles_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_t12_initial_recovery_v1", palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never())),
+            ("palw_exec_schedule", palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX).map(|p| ForkActivation::new(p.activation_daa))),
             ("palw_ticket_qualified_panel_v1", palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_moe3_market_burn_v2", palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())),
             ("palw_court_clock_v2", *palw_court_clock_v2),
@@ -1784,6 +1790,30 @@ impl Params {
             // P0a: a top-level fence an un-upgraded peer does not implement.
             ("palw_gdn_key_heads", *palw_gdn_key_heads),
         ]
+    }
+
+    fn hash_winner_terms(&self, h: &mut ConsensusParamsId) {
+        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
+            && let Some((snapshot, target)) = self.palw_winner_difficulty
+        {
+            h.write(b"palw_ticket_qualified_winner_difficulty_v1");
+            h.write(snapshot.as_byte_slice());
+            h.write(target);
+        }
+        if let Some(schedule) = self.palw_winner_schedule_policy() {
+            h.write(b"palw_winner_exec_schedule_v1");
+            h.write(schedule.activation_daa.to_le_bytes());
+            h.write(schedule.generation.to_le_bytes());
+            h.write(schedule.purpose_domain.as_byte_slice());
+            h.write(schedule.allocation_policy.as_byte_slice());
+            h.write(schedule.credit_lifetime_daa.to_le_bytes());
+            h.write(schedule.permit_lifetime_slots.to_le_bytes());
+            h.write(schedule.publication_lead_slots.to_le_bytes());
+            h.write(schedule.max_schedule_slots.to_le_bytes());
+            h.write(schedule.max_reservation_changes.to_le_bytes());
+            h.write(schedule.carrier_network);
+            for dimension in schedule.flow_cap.as_array() { h.write(dimension.to_le_bytes()); }
+        }
     }
 
     /// **The activation schedule alone**, so a mismatch can be REPORTED precisely rather than only
@@ -2249,6 +2279,7 @@ impl Params {
             h.write(b"palw_t12_initial_recovery_v1");
             h.write(at.daa_score().to_le_bytes());
         }
+        self.hash_winner_terms(&mut h);
         if let Some(at) = self.palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
             if let Some(bytes) = self.palw_winner_material_stock_bytes {
                 h.write(b"palw_winner_material_stock_bytes");
@@ -3198,6 +3229,8 @@ impl Params {
             palw_tb1_common_capacity: _,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
+            palw_winner_difficulty: _,
+            palw_exec_schedule,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
@@ -4287,6 +4320,11 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(policy) = palw_exec_schedule.as_mut()
+            && policy.activation_daa != u64::MAX
+        {
+            visit(&mut policy.activation_daa);
+        }
         if let Some(at) = palw_ticket_qualified_panel_v1.as_mut()
             && *at != ForkActivation::never()
         {
@@ -4898,6 +4936,8 @@ impl Params {
             palw_tb1_common_capacity,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
+            palw_winner_difficulty: _,
+            palw_exec_schedule: _,
             palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
@@ -5708,6 +5748,7 @@ impl Params {
             h.write(b"palw_t12_initial_recovery_v1");
             h.write(at.daa_score().to_le_bytes());
         }
+        self.hash_winner_terms(&mut h);
         if let Some(at) = palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
             if let Some(bytes) = palw_winner_material_stock_bytes {
                 h.write(b"palw_winner_material_stock_bytes");

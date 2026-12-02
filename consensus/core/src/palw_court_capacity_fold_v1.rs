@@ -327,6 +327,36 @@ fn winner_slots_with_hard_deadline(state: &PalwChainStateV2, first: u64, last: u
     route.aux.range((table, winner_deadline_prefix(first))..=(table, end)).count() as u64
 }
 
+/// An assigned slot can outlive its funding deadline while a timely Court
+/// request or ruling is pending. It still occupies the shared service pool.
+fn occupied_winner_slots(state: &PalwChainStateV2, now: u64) -> Result<u64, PalwStateV2Error> {
+    let Some(route) = &state.kernel_route else { return Ok(0) };
+    let table = super::qf1_terminal_court::TABLE;
+    let mut occupied = winner_slots_with_hard_deadline(state, now, u64::MAX);
+    for (_, bytes) in route.aux.range((table, winner_deadline_prefix(0))..(table, winner_deadline_prefix(now))) {
+        let owner = borsh::from_slice::<Option<Hash64>>(bytes).map_err(|_| refused("invalid winner Court owner"))?;
+        if owner.is_some_and(|claim| state.qf1_material_obligation_open(claim)) {
+            occupied = occupied.checked_add(1).ok_or_else(|| refused("winner Court count overflow"))?;
+        }
+    }
+    Ok(occupied)
+}
+
+/// A winner reserves a Court session even on profiles without an outsider ingress fee.
+fn check_winner_and_open_session_capacity(
+    state: &PalwChainStateV2, params: &PalwStateParamsV2, now: u64,
+) -> Result<(), PalwStateV2Error> {
+    let occupied = (state.court_sessions.len() as u64).saturating_add(occupied_winner_slots(state, now)?);
+    let turn = params.turn_deadline_daa();
+    let max = palw_max_concurrent_court_sessions_v1(turn);
+    if occupied >= max {
+        return Err(PalwStateV2Error::CourtSessionsAtCapacity {
+            open: occupied, max, turn_deadline_daa: turn, per_block: PALW_COURT_CLOSE_MAX_PER_BLOCK as u64,
+        });
+    }
+    Ok(())
+}
+
 fn winner_court_admission_context(
     state: &PalwChainStateV2, params: &PalwStateParamsV2, class: Hash64, now: u64, deadline: u64,
 ) -> Result<CourtClaimAdmissionContextV2, PalwStateV2Error> {
@@ -436,20 +466,28 @@ impl PalwChainStateV2 {
     }
 
     pub(super) fn winner_court_owned_by(&self, deadline: u64, reservation: Hash64, claim: Hash64) -> Result<bool, &'static str> {
-        Ok(self.winner_court_owner(deadline, reservation)? == Some(claim))
+        Ok(self.winner_court_owner(deadline, reservation)? == Some(Some(claim)))
     }
 
-    fn winner_court_owner(&self, deadline: u64, reservation: Hash64) -> Result<Option<Hash64>, &'static str> {
+    /// A missing slot and an unassigned, reserved slot encode different admission rights.
+    fn winner_court_owner(&self, deadline: u64, reservation: Hash64) -> Result<Option<Option<Hash64>>, &'static str> {
         let table = super::qf1_terminal_court::TABLE;
         self.kernel_route.as_ref().and_then(|route| route.aux.get(&(table, winner_court_slot(deadline, reservation))))
             .map(|bytes| borsh::from_slice::<Option<Hash64>>(bytes).map_err(|_| "invalid winner Court reservation"))
-            .transpose().map(Option::flatten)
+            .transpose()
+    }
+
+    pub(crate) fn check_unassigned_winner_slot(&self, deadline: u64, reservation: Hash64) -> Result<(), &'static str> {
+        if self.winner_court_owner(deadline, reservation)? != Some(None) {
+            return Err("winner Court reservation missing or assigned");
+        }
+        Ok(())
     }
 
     /// An EXEC reservation remains the funding key after transfer. A selected
     /// winner's reservation can only be used under its admitted Claim ID.
     pub(crate) fn check_winner_court_owner(&self, deadline: u64, reservation: Hash64, claim: Hash64) -> Result<(), &'static str> {
-        if self.winner_court_owner(deadline, reservation)?.is_some_and(|id| id != claim) {
+        if self.winner_court_owner(deadline, reservation)?.flatten().is_some_and(|id| id != claim) {
             return Err("Court reservation belongs to another winner");
         }
         Ok(())
@@ -461,8 +499,7 @@ pub(super) fn assign_winner_court_bucket(
 ) -> Result<(), PalwStateV2Error> {
     let table = super::qf1_terminal_court::TABLE;
     let key = winner_court_slot(deadline, reservation);
-    let owner = builder.state.kernel_route.as_ref().and_then(|route| route.aux_row::<Option<Hash64>>(table, &key));
-    if owner != Some(None) { return Err(refused("winner Court reservation missing or assigned")); }
+    builder.state.check_unassigned_winner_slot(deadline, reservation).map_err(refused)?;
     builder.write_kernel_row_encoded_v1(table, &key, Some(&Some(claim)))
 }
 
@@ -802,12 +839,12 @@ fn check_shared_court_ingress_room(
     exclude: Option<Hash64>, new_winner_slot: bool,
 ) -> Result<(), PalwStateV2Error> {
     if court_ingress_schedule_at_v1(params, now).is_none() {
-        return Ok(());
+        return if new_winner_slot { check_winner_and_open_session_capacity(state, params, now) } else { Ok(()) };
     }
     let cap = palw_max_concurrent_court_sessions_v1(params.turn_deadline_daa());
     let reserved_cap = crate::palw_court_paid_ingress_v1::palw_court_ingress_reserved_claims_cap_v1(cap);
     let admitted = court_ingress_inflight_borrowed_v2(state, params, now).filter(|(_, id)| Some(*id) != exclude).count() as u64;
-    let winners = winner_slots_with_hard_deadline(state, now, u64::MAX);
+    let winners = occupied_winner_slots(state, now)?;
     let admitted = admitted.saturating_add(winners);
     if admitted >= reserved_cap {
         return Err(PalwStateV2Error::CourtClaimAdmissionFull { class: *class_id, bucket: 0, admitted, cap: reserved_cap });
@@ -865,7 +902,7 @@ pub(super) fn paid_court_cap_admits_v1(
     // Registered winner slots reserve service for their own QF1 Court. They
     // never grant a legacy session to an unsubmitted slot or its beneficiary.
     let occupied = non_reserved_open.saturating_add(reserved.len() as u64)
-        .saturating_add(winner_slots_with_hard_deadline(state, now, u64::MAX));
+        .saturating_add(occupied_winner_slots(state, now)?);
     if occupied >= max_sessions {
         return Err(at_capacity());
     }
@@ -896,6 +933,7 @@ pub(super) fn court_ingress_admission_v1(
             if schedule.is_some() {
                 paid_court_cap_admits_v1(&builder.state, builder.params, claim_id, opener, direct_evidence, now)?;
             } else {
+                check_winner_and_open_session_capacity(&builder.state, builder.params, now)?;
                 legacy_court_cap_admits_v1(&builder.state, builder.params, claim_id, opener, direct_evidence, now)?;
             }
             schedule.is_some()

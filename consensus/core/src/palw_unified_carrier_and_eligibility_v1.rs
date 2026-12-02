@@ -36,6 +36,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Outer carrier slot interval on `RateClock` (`1,000 ms` = 1 BPS across all carrier types, `RFC-0055 §9.1`).
 pub const UAI1_CARRIER_SLOT_MS_V1: u64 = 1_000;
 
+pub mod schedule;
+
 /// Domain tag for `EligibilitySnapshot` commitment (`RFC-0058 §10.3`).
 pub const TAG_SWC1_ELIGIBILITY_SNAPSHOT_V1: &[u8] = b"MISAKA/PALW/SWC1/ELIGIBILITY-SNAPSHOT";
 pub const TAG_SWC1_DEP_CLOSURE_V1: &[u8] = b"MISAKA/PALW/SWC1/DEP-CLOSURE";
@@ -73,6 +75,7 @@ pub enum UnifiedEligibilityErrorV1 {
     OriginalNotFound([u8; 32]),
     OriginalNotMatureEligible { original_id: [u8; 32], stage: Swc1VerificationStageV1 },
     OriginalHeldInQuarantineQ([u8; 32]),
+    MissingMaturityCut([u8; 32]),
     DependencyClosureInvalid { original_id: [u8; 32], invalid_ancestor: [u8; 32] },
     SnapshotStateCutMismatch { expected: [u8; 32], got: [u8; 32] },
     SnapshotDependencyRootMismatch { expected: [u8; 32], got: [u8; 32] },
@@ -80,6 +83,9 @@ pub enum UnifiedEligibilityErrorV1 {
     SnapshotRevocationGenMismatch { expected: u64, got: u64 },
     SnapshotBeforeMaturity { current_daa: u64, maturity_cut_daa: u64 },
     SnapshotPastExpiry { current_daa: u64, expiry_daa: u64 },
+    SnapshotBindingMismatch,
+    ExecCreditAlreadyMinted([u8; 32]),
+    InvalidCarrierSlotWidth(u64),
     ExecCreditNotFound([u8; 32]),
     ExecCreditNotSpendable { credit_id: [u8; 32], state: ExecCreditLifecycleStateV1 },
     CarrierPermitFutureSlot { global_slot: u64, current_slot: u64 },
@@ -141,6 +147,7 @@ pub enum ExecCreditLifecycleStateV1 {
     Reserved,
     Consumed,
     Invalidated,
+    Expired,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,28 +213,9 @@ impl GlobalPermitBookV1 {
         &mut self,
         carrier: &UnifiedCarrierV1,
     ) -> Result<PermitUndoJournalEntryV1, UnifiedEligibilityErrorV1> {
-        if carrier.version != 1 {
-            return Err(UnifiedEligibilityErrorV1::InvalidVersion(carrier.version));
-        }
-        let current_slot = carrier.rate_clock_ms / self.slot_ms;
-        if carrier.global_slot > current_slot {
-            return Err(UnifiedEligibilityErrorV1::CarrierPermitFutureSlot { global_slot: carrier.global_slot, current_slot });
-        }
-        if current_slot.saturating_sub(carrier.global_slot) > self.max_slot_lifetime_l {
-            return Err(UnifiedEligibilityErrorV1::CarrierPermitExpiredSlot {
-                global_slot: carrier.global_slot,
-                current_slot,
-                lifetime_slots: self.max_slot_lifetime_l,
-            });
-        }
-        if !carrier.payload_flow.fits_within(&self.per_carrier_flow_cap) {
-            return Err(UnifiedEligibilityErrorV1::CarrierFlowExceedsCap { header_id: carrier.header_id });
-        }
+        Self::check_carrier_window(carrier, self.slot_ms, self.max_slot_lifetime_l, &self.per_carrier_flow_cap)?;
         let key = (carrier.network_id, carrier.policy_generation, carrier.global_slot);
         if let Some(&existing_hdr) = self.used_permits.get(&key) {
-            if existing_hdr == carrier.header_id {
-                return Ok(PermitUndoJournalEntryV1 { key, header_id: existing_hdr });
-            }
             return Err(UnifiedEligibilityErrorV1::CarrierPermitAlreadyUsed {
                 network_id: carrier.network_id,
                 policy_generation: carrier.policy_generation,
@@ -241,12 +229,37 @@ impl GlobalPermitBookV1 {
         Ok(entry)
     }
 
+    pub fn check_carrier_window(carrier: &UnifiedCarrierV1, slot_ms: u64, lifetime: u64, cap: &Cad1FlowVectorV1)
+        -> Result<(), UnifiedEligibilityErrorV1> {
+        if carrier.version != 1 {
+            return Err(UnifiedEligibilityErrorV1::InvalidVersion(carrier.version));
+        }
+        if slot_ms != UAI1_CARRIER_SLOT_MS_V1 {
+            return Err(UnifiedEligibilityErrorV1::InvalidCarrierSlotWidth(slot_ms));
+        }
+        let current_slot = carrier.rate_clock_ms / UAI1_CARRIER_SLOT_MS_V1;
+        if carrier.global_slot > current_slot {
+            return Err(UnifiedEligibilityErrorV1::CarrierPermitFutureSlot { global_slot: carrier.global_slot, current_slot });
+        }
+        if current_slot.saturating_sub(carrier.global_slot) > lifetime {
+            return Err(UnifiedEligibilityErrorV1::CarrierPermitExpiredSlot {
+                global_slot: carrier.global_slot,
+                current_slot,
+                lifetime_slots: lifetime,
+            });
+        }
+        if carrier.payload_wire_bytes > cap.wire_bytes
+            || !carrier.payload_flow.fits_within(cap)
+        {
+            return Err(UnifiedEligibilityErrorV1::CarrierFlowExceedsCap { header_id: carrier.header_id });
+        }
+        Ok(())
+    }
+
     /// Roll back a carrier permit during a DAG reorg (`RFC-0055 §9.3`).
     pub fn undo_carrier_permit(&mut self, entry: &PermitUndoJournalEntryV1) {
-        if self.used_permits.get(&entry.key) == Some(&entry.header_id) {
+        if self.undo_journal.last() == Some(entry) && self.used_permits.get(&entry.key) == Some(&entry.header_id) {
             self.used_permits.remove(&entry.key);
-        }
-        if self.undo_journal.last() == Some(entry) {
             self.undo_journal.pop();
         }
     }
@@ -355,7 +368,7 @@ impl UnifiedConsensusEligibilityEngineV1 {
                 return Err(UnifiedEligibilityErrorV1::DependencyClosureInvalid { original_id, invalid_ancestor: *anc });
             }
         }
-        let maturity_cut_daa = orig.maturity_cut_daa.unwrap_or(0);
+        let maturity_cut_daa = orig.maturity_cut_daa.ok_or(UnifiedEligibilityErrorV1::MissingMaturityCut(original_id))?;
         if current_daa < maturity_cut_daa {
             return Err(UnifiedEligibilityErrorV1::SnapshotBeforeMaturity { current_daa, maturity_cut_daa });
         }
@@ -408,6 +421,9 @@ impl UnifiedConsensusEligibilityEngineV1 {
                 got: snapshot.revocation_generation,
             });
         }
+        if snapshot != &fresh {
+            return Err(UnifiedEligibilityErrorV1::SnapshotBindingMismatch);
+        }
         let record = self.swc1_ledgers.consume_right_once(
             snapshot.purpose,
             snapshot.source_original,
@@ -421,7 +437,9 @@ impl UnifiedConsensusEligibilityEngineV1 {
     /// Invalidate all `ExecCredit` rows whose `dependency_closure` intersects `invalidated_original` (`RFC-0049 / 0050`).
     fn invalidate_dependent_exec_credits(&mut self, invalidated_original: &[u8; 32]) {
         for credit in self.exec_credits.values_mut() {
-            if credit.source_original == *invalidated_original || credit.dependency_closure.contains(invalidated_original) {
+            if matches!(credit.state, ExecCreditLifecycleStateV1::Active | ExecCreditLifecycleStateV1::Reserved)
+                && (credit.source_original == *invalidated_original || credit.dependency_closure.contains(invalidated_original))
+            {
                 credit.state = ExecCreditLifecycleStateV1::Invalidated;
             }
         }
@@ -452,9 +470,6 @@ impl UnifiedConsensusEligibilityEngineV1 {
         // Phase 2: Apply refutations, Q holds, dependency revocations, and ExecCredit invalidations
         for (idx, act) in actions.iter().enumerate() {
             if let CanonicalBatchActionV1::RefuteOrQuarantineOriginal { original_id, place_in_q_hold, late_evidence_only } = act {
-                if *place_in_q_hold {
-                    self.quarantine_hold_q.insert(*original_id);
-                }
                 let target_stage = if *late_evidence_only {
                     Swc1VerificationStageV1::LateEvidenceStopsNewUses
                 } else {
@@ -464,8 +479,22 @@ impl UnifiedConsensusEligibilityEngineV1 {
                     .swc1_ledgers
                     .transition_original_stage(*original_id, target_stage, current_daa, maturity_window_daa)
                     .map_err(UnifiedEligibilityErrorV1::from);
-                self.invalidate_dependent_exec_credits(original_id);
+                if res.is_ok() {
+                    if *place_in_q_hold {
+                        self.quarantine_hold_q.insert(*original_id);
+                    }
+                    self.invalidate_dependent_exec_credits(original_id);
+                }
                 results[idx] = Some(res);
+            }
+        }
+
+        for credit in self.exec_credits.values_mut() {
+            if current_daa > credit.expiry_daa && matches!(credit.state,
+                ExecCreditLifecycleStateV1::Active | ExecCreditLifecycleStateV1::Reserved
+               )
+            {
+                credit.state = ExecCreditLifecycleStateV1::Expired;
             }
         }
 
@@ -501,7 +530,12 @@ impl UnifiedConsensusEligibilityEngineV1 {
                     let res = self
                         .derive_eligibility_snapshot(*source_original, Swc1RightKindV1::ExecCreditMint, current_daa, *expiry_daa)
                         .and_then(|snap| {
-                            self.verify_and_consume_consensus_eligibility(&snap, *credit_id, current_daa)?;
+                            if self.exec_credits.contains_key(credit_id)
+                                || self.exec_credits.values().any(|credit| credit.source_work_key == snap.source_work_key)
+                            {
+                                return Err(UnifiedEligibilityErrorV1::ExecCreditAlreadyMinted(*credit_id));
+                            }
+                            self.verify_and_consume_consensus_eligibility(&snap, snap.source_work_key, current_daa)?;
                             let closure = self.transitive_dependency_closure(source_original);
                             self.exec_credits.insert(
                                 *credit_id,
@@ -523,7 +557,8 @@ impl UnifiedConsensusEligibilityEngineV1 {
                     let res = (|| {
                         let credit =
                             self.exec_credits.get(credit_id).ok_or(UnifiedEligibilityErrorV1::ExecCreditNotFound(*credit_id))?.clone();
-                        if !matches!(credit.state, ExecCreditLifecycleStateV1::Active | ExecCreditLifecycleStateV1::Reserved) {
+                        let required = if *consume_final { ExecCreditLifecycleStateV1::Reserved } else { ExecCreditLifecycleStateV1::Active };
+                        if credit.state != required {
                             return Err(UnifiedEligibilityErrorV1::ExecCreditNotSpendable {
                                 credit_id: *credit_id,
                                 state: credit.state,

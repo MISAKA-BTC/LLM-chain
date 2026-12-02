@@ -12016,6 +12016,7 @@ pub(crate) mod qf1_terminal_court;
 pub use qf1_terminal_court::{Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
 pub mod moe3_award;
+pub mod exec_carrier;
 pub mod moe3_order;
 mod moe3_migration;
 pub use private_moe2_settlement::{Moe2ExecAwardInputV1, Moe2ExecAwardV1, Moe2ExecCloseV1, Moe2ExecWorkerPayees, Moe2QuoteAnchorV1};
@@ -16692,14 +16693,26 @@ fn apply_palw_transition_v7_inner(
 
     // 7. ADR-0125: the round permits this block accepted. After everything else, because nothing
     //    else in the fold reads them, and at a fixed place because fixed IS the requirement.
-    if extras.round_lane.is_some() {
+    if extras.round_lane.is_some() && extras.exec_schedule_policy.is_none() {
         builder.record_round_permits(&extras.round_permit_uses)?;
     }
     // 7b. **RFC-0008 v2: the work slices this block's covered set carries**, after the objects (a root declared in this very block may
     //     take a slice) and after the permits (the two ledgers never read each other). Each is judged against the running state; a
     //     refused carrier is a lane verdict and writes nothing. A no-op on every chain below the fence.
+    let mut scheduled_slices = BTreeSet::new();
     if !extras.exec_v2_covered.is_empty() {
-        palw_exec_v2_fold::apply_covered_slices_v2(&mut builder, ctx, &extras.exec_v2_covered)?;
+        if extras.exec_schedule_policy.is_some() {
+            let authorised: BTreeSet<_> = extras.merged_exec_carriers.iter()
+                .filter_map(|c| c.spend().filter(|s| s.purpose == crate::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Slice)
+                    .map(|s| (c.block(), s.producer))).collect();
+            if extras.exec_v2_covered.iter().any(|s| !authorised.contains(&(s.carrier, s.slice.executor_bond))) {
+                return Err(PalwStateV2Error::DeltaMismatch("unreserved EXEC slice"));
+            }
+        }
+        let results = palw_exec_v2_fold::apply_covered_slices_v2(&mut builder, ctx, &extras.exec_v2_covered)?;
+        if extras.exec_schedule_policy.is_some() {
+            scheduled_slices.extend(results.into_iter().filter_map(|(block, result)| result.ok().map(|_| block)));
+        }
     }
     // 7c. **RFC-0008 v2: record what the anchor covered** — the carriers' own ledgers have spoken, so the covered set itself is
     //     written last, at a fixed place. Drops the entries the window has passed.
@@ -16855,6 +16868,7 @@ fn apply_palw_transition_v7_inner(
             builder.write_kernel_row_encoded_v1(crate::palw_positive_contract_v2::PUBLIC_REPLAY_APPROVAL_TABLE_V1, &key, Some(row))?;
         }
     }
+    exec_carrier::apply(&mut builder, parent, ctx, &scheduled_slices)?;
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
     }
@@ -21808,6 +21822,9 @@ pub struct PalwTransitionExtrasV1 {
     /// Winner-qualified funded contracts with the public Court on testnet-12.
     pub testnet_winner_contracts: bool,
     pub winner_material_stock_bytes: Option<u64>,
+    pub exec_schedule_policy: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
+    pub exec_carrier: Option<Result<exec_carrier::AcceptedCarrier, exec_carrier::LookupError>>,
+    pub merged_exec_carriers: Vec<exec_carrier::AcceptedCarrier>,
     /// Complete, authenticated EXEC set resolved by the owner for this block.
     pub private_moe2_exec_close: Option<Moe2ExecCloseV1>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,

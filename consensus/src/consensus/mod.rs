@@ -226,6 +226,12 @@ impl Consensus {
         })))
     }
 
+    /// Install the common TB1 chain reader on this consensus instance, including staging IBD instances.
+    pub fn install_exec_carrier_source(&self, source: Arc<dyn kaspa_consensus_core::palw_state_v2::exec_carrier::CarrierSource>)
+        -> Result<(), &'static str> {
+        self.virtual_processor.install_exec_carrier_source(source)
+    }
+
     fn read_holder_state<T>(
         &self, tip: BlockHash, read: impl FnOnce(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2, usize) -> std::io::Result<T>,
     ) -> std::io::Result<T> {

@@ -271,10 +271,10 @@ impl std::fmt::Display for PalwHostRefusalV1 {
 /// **An exclusive `flock(2)` on the lock file**, held until dropped — or until the process dies: the
 /// kernel releases it with the descriptor, so a node killed mid-write leaves no lock behind. `libc`'s
 /// call rather than std's `File::lock`, which is newer than the workspace's `rust-version` (1.88).
-struct PalwHostFlockV1(File);
+pub(crate) struct PalwHostFlockV1(File);
 
 impl PalwHostFlockV1 {
-    fn acquire(file: File) -> std::io::Result<Self> {
+    pub(crate) fn acquire(file: File) -> std::io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
