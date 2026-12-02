@@ -118,7 +118,7 @@ pub(super) fn public_position(
     }
     let order_evidence = match evidence {
         [] => None,
-        [file, id, side] => {
+        [file, id, side, funding_files @ ..] => {
             use kaspa_consensus_core::palw_state_v2::moe3_order::{Order, Side, TAG};
             let block = super::paid_qf1::accepted_body(file.as_ref(), 64 << 20)?;
             let id: Hash64 = id.parse()?;
@@ -141,7 +141,32 @@ pub(super) fn public_position(
                 ("sell", Side::Sell { atoms, min_net }) => json!({"atoms":atoms.to_string(), "minNetSompi":min_net}),
                 _ => return Err("wrong POSITION order side".into()),
             };
+            // Output values are covered by the native previous transaction ID.
+            // Authenticate each supplied block body and resolve the exact output index.
+            let mut inputs = std::collections::BTreeMap::new();
+            for input in &tx.inputs {
+                if inputs.insert((input.previous_outpoint.transaction_id, input.previous_outpoint.index), None::<u64>).is_some() {
+                    return Err("duplicate POSITION funding input".into());
+                }
+            }
+            let mut resolve = |source: &kaspa_consensus_core::block::Block| -> Result<(), Box<dyn std::error::Error>> {
+                for prev in source.transactions.iter() {
+                    let prev_id = prev.id();
+                    for ((_, index), amount) in inputs.range_mut((prev_id, 0)..=(prev_id, u32::MAX)) {
+                        *amount = Some(prev.outputs.get(*index as usize).ok_or("POSITION funding output missing")?.value);
+                    }
+                }
+                Ok(())
+            };
+            resolve(&block)?;
+            for path in funding_files {
+                resolve(&super::paid_qf1::accepted_body(path.as_ref(), 64 << 20)?)?;
+            }
+            let missing: Vec<_> = inputs.iter().filter(|(_, value)| value.is_none()).map(|((id, index), _)| json!({"transactionId":id, "index":index})).collect();
+            let output_total = tx.outputs.iter().try_fold(0u64, |sum, out| sum.checked_add(out.value)).ok_or("order output overflow")?;
+            let fee = order_network_fee(inputs.values().copied(), output_total)?;
             Some(json!({"txid":id,"sourceBlock":block.hash(),"side":side,"terms":legs,"deadline":order.deadline,
+                "networkFeeSompi":fee.map(|v| v.to_string()), "unresolvedFeeInputs":missing,
                 "maxWindowDaa":kaspa_consensus_core::palw_model_market_v1::PALW_MODEL_SELL_MAX_WINDOW_DAA_V1}))
         }
         _ => return Err("order evidence requires block, transaction ID and side".into()),
@@ -161,6 +186,23 @@ pub(super) fn public_position(
         "issued":market.issued.to_string()
     }));
     Ok(())
+}
+
+fn order_network_fee(inputs: impl Iterator<Item = Option<u64>>, outputs: u64) -> Result<Option<u64>, &'static str> {
+    let mut total = 0u64;
+    for amount in inputs {
+        let Some(amount) = amount else { return Ok(None) };
+        total = total.checked_add(amount).ok_or("order input overflow")?;
+    }
+    total.checked_sub(outputs).map(Some).ok_or("order outputs exceed funding")
+}
+
+#[test]
+fn position_network_fee_requires_every_previous_output() {
+    assert_eq!(order_network_fee([Some(100), Some(20)].into_iter(), 117), Ok(Some(3)));
+    assert_eq!(order_network_fee([Some(100), None].into_iter(), 117), Ok(None));
+    assert!(order_network_fee([Some(100)].into_iter(), 117).is_err());
+    assert!(order_network_fee([Some(u64::MAX), Some(1)].into_iter(), 0).is_err());
 }
 
 /// Older callers omit the profile and use the original isolated Final network.

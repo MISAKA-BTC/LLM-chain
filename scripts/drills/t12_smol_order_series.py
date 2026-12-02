@@ -188,16 +188,27 @@ def collect(args, peers):
             'terminal carriage differs from checkpoint')
     for peer in peers[1:]:
         require(pinned_carriage(peer,args.end) == carriage, 'terminal state differs among four nodes')
+    sources = {}
+    for side in ('buy', 'sell'):
+        block = getattr(args, side + '_source')
+        path = args.output / (side + '-source.json')
+        write_new(path, block_read(peers[0], block, True))
+        sources[block] = path
+    for block in args.funding_block:
+        if block not in sources:
+            path = args.output / f'order-funding-{block}.json'
+            write_new(path, block_read(peers[0], block, True))
+            sources[block] = path
     views = {}
-    for side in ('buy','sell'):
-        body_hash = getattr(args,side+'_source')
-        txid = getattr(args,side+'_tx')
-        source = args.output/(side+'-source.json')
-        write_new(source,block_read(peers[0],body_hash,True))
+    for side in ('buy', 'sell'):
+        body_hash = getattr(args, side + '_source')
+        txid = getattr(args, side + '_tx')
+        source = sources[body_hash]
+        funding_files = [str(path) for block, path in sources.items() if block != body_hash]
         result = json.loads(subprocess.check_output([
             str(args.fixture.resolve(strict=True)), '--read-t12-position','-','testnet-12',str(carriage_path),
             carriage['parent'],carriage['root'],checkpoint['palwCommitment'],args.claim,args.attempt,claim['payout'],
-            str(source),txid,side]))
+            str(source),txid,side,*funding_files]))
         require(result['model'] == SMOL and result['claim'] == args.claim and result['attempt'] == args.attempt
                 and result['reservation'] == claim['reservation'] and result['bondPayout'] == claim['payout']
                 and result['minerBondTx'] == claim['minerBond']['transactionId'] and result['minerBondIndex'] == claim['minerBond']['index']
@@ -257,6 +268,7 @@ def collect(args, peers):
     result = dict(final=claim, awardAndPositions={k:v for k,v in state.items() if k != 'order'},
                   acceptedOrders={side:dict(views[side]['order'],acceptingBlock=agreed[1][views[side]['order']['txid']])
                                   for side in ('buy','sell')}, fleet=last)
+    result['orderNetworkFeesVerified'] = all(views[side]['order'].get('networkFeeSompi') is not None for side in ('buy', 'sell'))
     result['marketTransition'] = dict(block=terminal, child=child, beforeCarriage=before_cut, before=before,
                                       afterCarriage=after_cut, after=after)
     result['allocation'] = allocation
@@ -343,6 +355,8 @@ if __name__ == '__main__':
     parser.add_argument('--fixture',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--max-blocks',type=int,default=4096)
+    parser.add_argument('--funding-block', type=hash64, action='append', default=[],
+                        help='block containing an order input transaction; repeat to verify both native network fees')
     parser.add_argument('--sell-move-index', type=int,
                         help='exact native market move index (default: search indices 0 through 1023)')
     parser.add_argument('--attempt',required=True)
