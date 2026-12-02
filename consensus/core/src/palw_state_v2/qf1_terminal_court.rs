@@ -362,6 +362,12 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(b"TB1/common-release-conflict/v1/").is_some_and(|rest| rest.len() == 65 && rest[64] < 4) {
         return Hash64::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(handover::authorization::AUTHORITY.as_slice()).is_some_and(|id| id.len() == 64) {
+        return Hash64::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(handover::authorization::SUCCESSOR.as_slice()).is_some_and(|id| id.len() == 64) {
+        return <[Hash64; 3]>::scan_native_wire_v1(frame);
+    }
     if key == handover::CURRENT { return Hash64::scan_native_wire_v1(frame); }
     if key.strip_prefix(handover::RECORD).is_some_and(|id| id.len() == 64) {
         return <[u8; 8 + 4 * 64 + 512 + 4 * 132 + 400]>::scan_native_wire_v1(frame);
@@ -469,6 +475,7 @@ pub enum Qf1TerminalUpdate {
     JointReady(Box<JointReadyReceipt>),
     CommonRoleFreeze(Box<CommonRoleFreeze>),
     CommonHandover(Box<handover::Handover>, Box<stage_capacity::Allocation>),
+    CohortAuthorization(Box<handover::authorization::Verified>),
     CommonReleaseConflict(crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict),
     CommonRoleAssignment(Box<CommonRoleAssignment>),
     Preparation(PreparedExecPanelCandidate),
@@ -727,6 +734,18 @@ impl PalwChainStateV2 {
     pub fn tb1_current_common_handover(&self) -> std::io::Result<Option<Hash64>> {
         self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, handover::CURRENT.to_vec())))
             .map(|v| borsh::from_slice(v)).transpose()
+    }
+
+    /// The signature-independent identity of the key material authorized for this assignment.
+    pub fn tb1_cohort_authority(&self, assignment: Hash64) -> std::io::Result<Option<Hash64>> {
+        let key = public_key(handover::authorization::AUTHORITY, assignment);
+        self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key))).map(|v| borsh::from_slice(v)).transpose()
+    }
+
+    /// Each certified predecessor has one successor slot. Retain the new assignment, cohort and inclusion point.
+    pub fn tb1_cohort_successor(&self, parent_authority: Hash64) -> std::io::Result<Option<[Hash64; 3]>> {
+        let key = public_key(handover::authorization::SUCCESSOR, parent_authority);
+        self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key))).map(|v| borsh::from_slice(v)).transpose()
     }
 
     pub fn tb1_common_handover(&self, round: Hash64) -> std::io::Result<Option<handover::Handover>> {
@@ -1326,7 +1345,7 @@ impl Qf1TerminalUpdate {
             Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
             | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
             | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::CommonHandover(..)
-            | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(_) => common,
+            | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(_) | Self::CohortAuthorization(_) => common,
             Self::ExecClose(receipt, roots, decisions) => winners && roots.is_some() && !decisions.is_empty()
                 && state.tb1_common_preparation_assignment(receipt.preparation).is_some()
                 && funding.is_some_and(|batch| batch.block == receipt.block
@@ -1553,6 +1572,18 @@ pub(super) fn fold_terminal_court(
                 || builder.state.tb1_common_role_freeze(freeze.round).map_err(|_| mismatch("invalid ROLE freeze"))?.is_some()
             { return Err(mismatch("invalid or duplicate common ROLE freeze")); }
             return builder.write_kernel_row_encoded_v1(TABLE, &public_key(COMMON_ROLE_FREEZE, freeze.round), Some(freeze.as_ref()));
+        }
+        Qf1TerminalUpdate::CohortAuthorization(verified) => {
+            if verified.block != point.block || selected_parent != Some(verified.parent)
+                || builder.state.tb1_cohort_authority(verified.parent_assignment).map_err(|_| mismatch("invalid predecessor"))?
+                    != Some(verified.parent_authority)
+                || builder.state.tb1_cohort_successor(verified.parent_authority).map_err(|_| mismatch("invalid successor slot"))?.is_some()
+                || builder.state.tb1_cohort_authority(verified.assignment).map_err(|_| mismatch("invalid TB1 cohort"))?.is_some() {
+                return Err(mismatch("stale or duplicate TB1 cohort authorization"));
+            }
+            builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::authorization::AUTHORITY, verified.assignment), Some(&verified.id))?;
+            return builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::authorization::SUCCESSOR, verified.parent_authority),
+                Some(&[verified.assignment, verified.id, point.block]));
         }
         Qf1TerminalUpdate::CommonHandover(receipt, allocation) => {
             let origin = crate::palw_tb1::common_role::RoleSource::selected(&builder.state)

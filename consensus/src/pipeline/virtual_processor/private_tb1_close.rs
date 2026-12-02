@@ -621,6 +621,13 @@ impl VirtualStateProcessor {
                 return Ok(private_tb1_evidence_result(verified)?.map(|v| Qf1TerminalUpdate::ShortFreeze(Box::new(v))));
             }
             if let Some(tx) = first
+                && tx.payload.starts_with(handover::authorization::TAG) && carriers.clone().next().is_none()
+            {
+                let verified = handover::authorization::Verified::at_parent(&self.native_redemption_params_v33, state, candidate.hash(),
+                    parent, candidate.header.blue_score, candidate.header.daa_score, &tx.payload, &mut unspent);
+                return Ok(private_tb1_evidence_result(verified)?.flatten().map(|v| Qf1TerminalUpdate::CohortAuthorization(Box::new(v))));
+            }
+            if let Some(tx) = first
                 && tx.payload.starts_with(handover::TAG) && carriers.clone().next().is_none()
             {
                 let checked = handover::Handover::open(state, candidate.hash(), parent, candidate.header.blue_score,
@@ -631,6 +638,22 @@ impl VirtualStateProcessor {
                 let Some(allocation) = Allocation::check(&self.native_redemption_params_v33, state, receipt.assignment, &receipt.plan,
                     candidate.header.blue_score, candidate.header.daa_score, duty.evidence_until_exclusive)
                     .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))? else { return Ok(None) };
+                let Some(policy) = self.native_redemption_params_v33.palw_tb1_stage_capacity_policy() else { return Ok(None) };
+                let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+                let current = kaspa_consensus_core::palw_tb1::common_role::RoleSource::selected(state).map_err(unavailable)?;
+                let Some(current) = current else { return Ok(None) };
+                let authenticated = state.tb1_cohort_authority(current.plan_id()).map_err(unavailable)?.is_some();
+                if authenticated != policy.authenticated_handover { return Ok(None); }
+                if authenticated {
+                    let statement = handover::authorization::Statement::selected(&self.native_redemption_params_v33, state, &receipt.opening);
+                    let Some((statement, _)) = private_tb1_evidence_result(statement)? else { return Ok(None) };
+                    let id = statement.id();
+                    if statement.freeze != receipt.assignment || statement.generation != receipt.epoch_number
+                        || state.tb1_cohort_authority(receipt.assignment).map_err(unavailable)? != Some(id)
+                        || !state.tb1_cohort_successor(statement.parent_authority).map_err(unavailable)?
+                            .is_some_and(|[assignment, cohort, _]| assignment == receipt.assignment && cohort == id)
+                    { return Ok(None); }
+                }
                 return Ok(Some(Qf1TerminalUpdate::CommonHandover(Box::new(receipt), Box::new(allocation))));
             }
             if let Some(tx) = first

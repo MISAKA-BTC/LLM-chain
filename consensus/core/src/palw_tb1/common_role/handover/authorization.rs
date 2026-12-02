@@ -1,0 +1,263 @@
+//! Authenticate the unique next roster after ROLE has selected it and its owners have bound their duty keys.
+use super::{ScheduleOpening, digest};
+use crate::{
+    Hash64,
+    config::params::Params,
+    palw_state_v2::PalwChainStateV2,
+    palw_tb1::{rebootstrap::RecoveryPurpose, signatures, stage_capacity::Allocation, vss_public::successor_ready::CommonVssEpoch},
+    tx::TransactionOutpoint,
+};
+use borsh::BorshSerialize;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+use std::io;
+
+pub const TAG: &[u8; 8] = b"TB1HCR01";
+pub const DOMAIN: &[u8] = b"MISAKA/TB1/common-duty/successor-authorization/v1";
+pub(crate) const AUTHORITY: &[u8; 8] = b"TB1COA01";
+pub(crate) const SUCCESSOR: &[u8; 8] = b"TB1CES01";
+pub const OPENING_BYTES: usize = 400;
+pub const VOTE_BYTES: usize = 1 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
+pub const CERTIFICATE_BYTES: usize = TAG.len() + OPENING_BYTES + 3 * VOTE_BYTES;
+
+#[derive(BorshSerialize)]
+pub struct Statement {
+    pub genesis: Hash64,
+    pub policy: Hash64,
+    pub parent_authority: Hash64,
+    pub parent_assignment: Hash64,
+    pub role_round: Hash64,
+    pub freeze: Hash64,
+    pub role_result: Hash64,
+    pub generation: u64,
+    pub key_commitments: [Hash64; 4],
+    pub plan: Hash64,
+    pub schedule: Hash64,
+    pub deadline_exclusive_daa: u64,
+}
+
+impl Statement {
+    pub fn message(&self) -> Vec<u8> {
+        borsh::to_vec(self).expect("fixed TB1 handover statement")
+    }
+
+    pub fn id(&self) -> Hash64 {
+        digest(b"MISAKA/TB1/common-duty/cohort-identity/v1", &self.message())
+    }
+
+    /// For signers at a selected point and for admission. Reconstruct all statement fields
+    /// from the same state; the packet transports the already committed public schedule opening.
+    pub fn selected(params: &Params, state: &PalwChainStateV2, opening: &ScheduleOpening) -> io::Result<(Self, CommonVssEpoch)> {
+        let fail = |s| io::Error::new(io::ErrorKind::InvalidData, s);
+        let policy = params
+            .palw_tb1_stage_capacity_policy()
+            .filter(|p| p.authenticated_handover && p.short_freeze)
+            .ok_or_else(|| fail("inactive authenticated handover profile"))?
+            .id();
+        let source = CommonVssEpoch::from_state(state)?.ok_or_else(|| fail("missing predecessor roster"))?;
+        let parent_authority = state.tb1_cohort_authority(source.assignment)?.ok_or_else(|| fail("unauthenticated predecessor"))?;
+        if source.capacity_policy != Some(policy) {
+            return Err(fail("predecessor capacity policy differs"));
+        }
+        let round = source.round_ref(RecoveryPurpose::Role);
+        let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| fail("missing selected ROLE freeze"))?;
+        let selected = state.tb1_common_role_assignment(round)?.ok_or_else(|| fail("missing selected ROLE result"))?;
+        if freeze.round != round || selected.round != round || selected.freeze != freeze.id() {
+            return Err(fail("ROLE result and freeze differ"));
+        }
+        let plan = opening.plan(&freeze.terms, &selected.seats).ok_or_else(|| fail("invalid precommitted schedule opening"))?;
+        let duty =
+            state.tb1_common_service_duty(selected.freeze).map_err(io::Error::other)?.ok_or_else(|| fail("missing successor duty"))?;
+        let predecessor_duty = state
+            .tb1_common_service_duty(source.assignment)
+            .map_err(io::Error::other)?
+            .ok_or_else(|| fail("missing predecessor duty"))?;
+        let mut key_commitments = [Hash64::default(); 4];
+        for (i, seat) in selected.seats.iter().enumerate() {
+            let key = state.tb1_common_duty_keys(selected.freeze, i as u8)?.ok_or_else(|| fail("missing successor key"))?;
+            if key.assignment != selected.freeze
+                || usize::from(key.seat) != i
+                || key.bond != seat.bond
+                || key.operator != seat.operator
+                || duty.seats[i] != (seat.operator, seat.bond)
+            {
+                return Err(fail("successor keys differ from ROLE and locked duty"));
+            }
+            key_commitments[i] = key.successor_key_commitment();
+        }
+        let generation = source.epoch_number.checked_add(1).ok_or_else(|| fail("TB1 generation exhausted"))?;
+        let deadline_exclusive_daa = source.plan.rounds[2].deadline_exclusive_daa.min(predecessor_duty.service_until_exclusive);
+        Ok((
+            Self {
+                genesis: params.genesis.hash,
+                policy,
+                parent_authority,
+                parent_assignment: source.assignment,
+                role_round: round,
+                freeze: selected.freeze,
+                role_result: selected.marker(),
+                generation,
+                key_commitments,
+                plan: plan.commitments().map_err(fail)?.0,
+                schedule: opening.commitment(),
+                deadline_exclusive_daa,
+            },
+            source,
+        ))
+    }
+
+    fn check_votes(&self, keys: &[[u8; 2592]; 4], votes: &[u8]) -> io::Result<[usize; 3]> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid predecessor quorum");
+        if votes.len() != 3 * VOTE_BYTES {
+            return Err(invalid());
+        }
+        let message = self.message();
+        let mut seats = [0; 3];
+        for (i, vote) in votes.chunks_exact(VOTE_BYTES).enumerate() {
+            let seat = usize::from(vote[0]);
+            if seat >= 4
+                || (i > 0 && seat <= seats[i - 1])
+                || !signatures::verify(&MLDSA87VerificationKey::new(keys[seat]), &vote[1..], &message, DOMAIN)
+            {
+                return Err(invalid());
+            }
+            seats[i] = seat;
+        }
+        Ok(seats)
+    }
+
+    pub fn assemble(
+        params: &Params,
+        state: &PalwChainStateV2,
+        opening: &ScheduleOpening,
+        mut votes: [&[u8]; 3],
+    ) -> io::Result<Vec<u8>> {
+        let (statement, source) = Self::selected(params, state, opening)?;
+        if votes.iter().any(|v| v.len() != VOTE_BYTES) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "incorrect predecessor vote length"));
+        }
+        votes.sort_unstable_by_key(|v| v[0]);
+        let mut packet = Vec::with_capacity(CERTIFICATE_BYTES);
+        packet.extend_from_slice(TAG);
+        borsh::to_writer(&mut packet, opening)?;
+        for vote in votes {
+            packet.extend_from_slice(vote);
+        }
+        statement.check_votes(&source.keys, &packet[TAG.len() + OPENING_BYTES..])?;
+        Ok(packet)
+    }
+}
+
+#[derive(Clone)]
+pub struct Verified {
+    pub(crate) block: Hash64,
+    pub(crate) parent: Hash64,
+    pub(crate) parent_assignment: Hash64,
+    pub(crate) parent_authority: Hash64,
+    pub(crate) assignment: Hash64,
+    pub(crate) id: Hash64,
+}
+
+impl Verified {
+    pub fn at_parent(
+        params: &Params,
+        state: &PalwChainStateV2,
+        block: Hash64,
+        parent: Hash64,
+        blue: u64,
+        daa: u64,
+        payload: &[u8],
+        mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+    ) -> io::Result<Option<Self>> {
+        if state.last_point().is_none_or(|p| p.block != parent)
+            || !params.palw_tb1_common_roles_active_at(daa)
+            || payload.len() != CERTIFICATE_BYTES
+            || !payload.starts_with(TAG)
+        {
+            return Ok(None);
+        }
+        let (opening, votes) = payload[TAG.len()..].split_at(OPENING_BYTES);
+        let Ok(opening) = borsh::from_slice::<ScheduleOpening>(opening) else { return Ok(None) };
+        let (statement, source) = Statement::selected(params, state, &opening)?;
+        if !(source.plan.rounds[2].release_from_daa..statement.deadline_exclusive_daa).contains(&daa)
+            || state.tb1_cohort_successor(statement.parent_authority)?.is_some()
+            || state.tb1_cohort_authority(statement.freeze)?.is_some()
+        {
+            return Ok(None);
+        }
+        let signers = statement.check_votes(&source.keys, votes)?;
+        for seat in signers {
+            if !state.tb1_mining_duty_backed(source.assignment, seat, daa, &mut unspent).map_err(io::Error::other)? {
+                return Ok(None);
+            }
+        }
+        for seat in 0..4 {
+            if !state.tb1_mining_duty_backed(statement.freeze, seat, daa, &mut unspent).map_err(io::Error::other)? {
+                return Ok(None);
+            }
+        }
+        let freeze = state.tb1_common_role_freeze(statement.role_round)?.ok_or_else(|| io::Error::other("missing ROLE freeze"))?;
+        let selected =
+            state.tb1_common_role_assignment(statement.role_round)?.ok_or_else(|| io::Error::other("missing ROLE result"))?;
+        let Some(plan) = opening.plan(&freeze.terms, &selected.seats) else { return Ok(None) };
+        if Allocation::check(params, state, statement.freeze, &plan, blue, daa, freeze.terms.evidence_until_exclusive)?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            block,
+            parent,
+            parent_assignment: source.assignment,
+            parent_authority: statement.parent_authority,
+            assignment: statement.freeze,
+            id: statement.id(),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libcrux_ml_dsa::ml_dsa_87;
+
+    #[test]
+    fn selected_keys_and_role_result_bind_one_successor_independently_of_quorum() {
+        let h = Hash64::from_u64_word;
+        let mut statement = Statement {
+            genesis: h(1),
+            policy: h(2),
+            parent_authority: h(3),
+            parent_assignment: h(4),
+            role_round: h(5),
+            freeze: h(6),
+            role_result: h(7),
+            generation: 2,
+            key_commitments: [h(8), h(9), h(10), h(11)],
+            plan: h(12),
+            schedule: h(13),
+            deadline_exclusive_daa: 17,
+        };
+        let id = statement.id();
+        let keys = [4, 5, 6, 7].map(|s| ml_dsa_87::generate_key_pair([s; 32]));
+        let public = keys.each_ref().map(|k| k.verification_key.as_slice().try_into().unwrap());
+        let votes: [Vec<u8>; 4] = std::array::from_fn(|i| {
+            let mut vote = vec![i as u8];
+            vote.extend_from_slice(ml_dsa_87::sign(&keys[i].signing_key, &statement.message(), DOMAIN, [0; 32]).unwrap().as_slice());
+            vote
+        });
+        let selected = |seats: [usize; 3]| seats.map(|i| votes[i].as_slice()).concat();
+        assert_eq!(CERTIFICATE_BYTES, 14_292);
+        for seats in [[0, 1, 2], [0, 2, 3]] {
+            assert_eq!(statement.check_votes(&public, &selected(seats)).unwrap(), seats);
+            assert_eq!(statement.id(), id);
+        }
+        assert!(statement.check_votes(&public, &selected([0, 0, 1])).is_err());
+        assert!(statement.check_votes(&public, &selected([3, 2, 1])).is_err());
+        let first = selected([0, 1, 2]);
+        assert!(statement.check_votes(&public, &first[..first.len() - 1]).is_err());
+        statement.key_commitments.swap(1, 2);
+        assert_ne!(statement.id(), id);
+        assert!(statement.check_votes(&public, &first).is_err());
+        statement.key_commitments.swap(1, 2);
+        statement.role_result = h(14);
+        assert!(statement.check_votes(&public, &first).is_err());
+    }
+}
