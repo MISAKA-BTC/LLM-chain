@@ -4,16 +4,16 @@ use crate::{
     palw_state_v2::{PalwBondKeyV2, PalwChainStateV2},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::{ml_dsa_65, ml_dsa_87};
+use libcrux_ml_dsa::ml_dsa_87;
 use sha3::{Digest, Sha3_512};
 
-pub const TAG: &[u8; 8] = b"TB1KEY01";
-pub const OWNER_DOMAIN: &[u8] = b"MISAKA/TB1/common-role/owner-binding/v1";
-pub const POSSESSION_DOMAIN: &[u8] = b"MISAKA/TB1/common-role/operational-key-possession/v1";
+pub const TAG: &[u8; 8] = b"TB1KEY02";
+pub const OWNER_DOMAIN: &[u8] = b"MISAKA/TB1/common-role/owner-binding/v2";
+pub const POSSESSION_DOMAIN: &[u8] = b"MISAKA/TB1/common-role/operational-key-possession/v2";
 pub const CHANNEL_DOMAINS: [&[u8]; 3] =
-    [b"MISAKA/TB1/common-role/exec-channel/v1", b"MISAKA/TB1/common-role/panel-channel/v1", b"MISAKA/TB1/common-role/role-channel/v1"];
-pub const CHANNEL_ROW: usize = 1952 + 3309;
-pub const BODY_LEN: usize = 64 * 3 + 68 + 1 + 1952 + 3 * 64;
+    [b"MISAKA/TB1/common-role/exec-channel/v2", b"MISAKA/TB1/common-role/panel-channel/v2", b"MISAKA/TB1/common-role/role-channel/v2"];
+pub const CHANNEL_ROW: usize = 2592 + 4627;
+pub const BODY_LEN: usize = 64 * 3 + 68 + 1 + 2592 + 3 * 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct CommonDutyKeyBinding {
@@ -22,7 +22,7 @@ pub struct CommonDutyKeyBinding {
     pub operator: Hash64,
     pub bond: PalwBondKeyV2,
     pub seat: u8,
-    pub signing_key: [u8; 1952],
+    pub signing_key: [u8; 2592],
     /// Commitments to the EXEC, PANEL and ROLE communication keys, in that order.
     pub channels: [Hash64; 3],
 }
@@ -36,8 +36,8 @@ impl VerifiedCommonDutyKeys {
     }
 }
 
-pub fn channel_commitment(key: &[u8; 1952]) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/holder-channel-key/v1").chain_update(key).finalize().into())
+pub fn channel_commitment(key: &[u8; 2592]) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/common-role/channel-key/v2").chain_update(key).finalize().into())
 }
 
 impl CommonDutyKeyBinding {
@@ -48,7 +48,7 @@ impl CommonDutyKeyBinding {
         if network != self.network
             || daa >= duty.service_until_exclusive
             || duty.seats.get(usize::from(self.seat)) != Some(&(self.operator, self.bond))
-            || self.signing_key == [0; 1952]
+            || self.signing_key == [0; 2592]
             || self.channels.contains(&Hash64::default())
             || self.channels[0] == self.channels[1]
             || self.channels[0] == self.channels[2]
@@ -77,17 +77,17 @@ impl CommonDutyKeyBinding {
         body: &[u8; BODY_LEN],
         owner_key: &[u8],
         owner_sig: &[u8],
-        possession: &[u8; 3309],
+        possession: &[u8; 4627],
     ) -> Result<(), &'static str> {
         let owner = ml_dsa_87::MLDSA87VerificationKey::new(owner_key.try_into().map_err(|_| "invalid owner key")?);
         if !super::signatures::verify(&owner, owner_sig, body, OWNER_DOMAIN) {
             return Err("invalid TB1 operator authorization");
         }
-        ml_dsa_65::portable::verify(
-            &ml_dsa_65::MLDSA65VerificationKey::new(self.signing_key),
+        ml_dsa_87::portable::verify(
+            &ml_dsa_87::MLDSA87VerificationKey::new(self.signing_key),
             body,
             POSSESSION_DOMAIN,
-            &ml_dsa_65::MLDSA65Signature::new(*possession),
+            &ml_dsa_87::MLDSA87Signature::new(*possession),
         )
         .map_err(|_| "invalid TB1 operational key possession")
     }
@@ -97,12 +97,12 @@ impl CommonDutyKeyBinding {
             return Err("invalid TB1 channel proof length");
         }
         for (purpose, row) in rows.chunks_exact(CHANNEL_ROW).enumerate() {
-            let (key, proof) = row.split_first_chunk::<1952>().ok_or("invalid TB1 channel key length")?;
+            let (key, proof) = row.split_first_chunk::<2592>().ok_or("invalid TB1 channel key length")?;
             if channel_commitment(key) != self.channels[purpose] {
                 return Err("TB1 channel differs from owner binding");
             }
-            let signature = ml_dsa_65::MLDSA65Signature::new(proof.try_into().map_err(|_| "invalid TB1 channel proof length")?);
-            ml_dsa_65::portable::verify(&ml_dsa_65::MLDSA65VerificationKey::new(*key), body, CHANNEL_DOMAINS[purpose], &signature)
+            let signature = ml_dsa_87::MLDSA87Signature::new(proof.try_into().map_err(|_| "invalid TB1 channel proof length")?);
+            ml_dsa_87::portable::verify(&ml_dsa_87::MLDSA87VerificationKey::new(*key), body, CHANNEL_DOMAINS[purpose], &signature)
                 .map_err(|_| "invalid TB1 channel possession")?;
         }
         Ok(())
@@ -111,16 +111,16 @@ impl CommonDutyKeyBinding {
     /// Open a public channel from a previously accepted binding. The holder
     /// checks it against the selected epoch, including the channel commitment.
     pub fn open_selected_channel(payload: &[u8], assignment: Hash64, seat: u8, purpose: super::rebootstrap::RecoveryPurpose,
-        expected: Hash64) -> Option<[u8; 1952]> {
+        expected: Hash64) -> Option<[u8; 2592]> {
         let (body, rest) = payload.strip_prefix(TAG)?.split_first_chunk::<BODY_LEN>()?;
         let binding: Self = borsh::from_slice(body).ok()?;
         let index = purpose.ordinal() as usize;
         if binding.assignment != assignment || binding.seat != seat || binding.channels[index] != expected
-            || rest.len() != 3309 + 4627 + 3 * CHANNEL_ROW {
+            || rest.len() != 4627 + 4627 + 3 * CHANNEL_ROW {
             return None;
         }
-        let start = 3309 + 4627 + index * CHANNEL_ROW;
-        let key: [u8; 1952] = rest.get(start..start + 1952)?.try_into().ok()?;
+        let start = 4627 + 4627 + index * CHANNEL_ROW;
+        let key: [u8; 2592] = rest.get(start..start + 2592)?.try_into().ok()?;
         (channel_commitment(&key) == expected).then_some(key)
     }
 
@@ -131,7 +131,7 @@ impl CommonDutyKeyBinding {
         daa: u64,
     ) -> Result<VerifiedCommonDutyKeys, &'static str> {
         let (body, rest) = payload.strip_prefix(TAG).and_then(|p| p.split_first_chunk::<BODY_LEN>()).ok_or("short TB1 key binding")?;
-        let (possession, rest) = rest.split_first_chunk::<3309>().ok_or("short TB1 key possession")?;
+        let (possession, rest) = rest.split_first_chunk::<4627>().ok_or("short TB1 key possession")?;
         let (owner_sig, channels) = rest.split_first_chunk::<4627>().ok_or("invalid TB1 owner signature length")?;
         if channels.len() != 3 * CHANNEL_ROW {
             return Err("invalid TB1 channel proofs length");
@@ -156,7 +156,7 @@ mod tests {
     fn owner_and_operational_signatures_cover_assignment_and_all_purposes() {
         let id = Hash64::from_u64_word;
         let owner = ml_dsa_87::generate_key_pair([1; 32]);
-        let operational = ml_dsa_65::generate_key_pair([2; 32]);
+        let operational = ml_dsa_87::generate_key_pair([2; 32]);
         let binding = CommonDutyKeyBinding {
             network: id(1),
             assignment: id(2),
@@ -168,7 +168,7 @@ mod tests {
         };
         let body: [u8; BODY_LEN] = borsh::to_vec(&binding).unwrap().try_into().unwrap();
         let authorization = ml_dsa_87::sign(&owner.signing_key, &body, OWNER_DOMAIN, [0; 32]).unwrap();
-        let possession = ml_dsa_65::sign(&operational.signing_key, &body, POSSESSION_DOMAIN, [0; 32]).unwrap();
+        let possession = ml_dsa_87::sign(&operational.signing_key, &body, POSSESSION_DOMAIN, [0; 32]).unwrap();
         let validate = |body: &[u8; BODY_LEN], sig: &[u8]| {
             binding.verify_key_signatures(body, owner.verification_key.as_slice(), sig, possession.as_slice().try_into().unwrap())
         };
@@ -180,7 +180,7 @@ mod tests {
             assert!(validate(&changed, authorization.as_slice()).is_err());
             assert!(validate(&changed, owner_only.as_slice()).is_err());
         }
-        let keys = [11, 12, 13].map(|s| ml_dsa_65::generate_key_pair([s; 32]));
+        let keys = [11, 12, 13].map(|s| ml_dsa_87::generate_key_pair([s; 32]));
         let binding = CommonDutyKeyBinding {
             channels: keys.each_ref().map(|kp| channel_commitment(kp.verification_key.as_slice().try_into().unwrap())),
             ..binding
@@ -189,10 +189,10 @@ mod tests {
         let mut rows = Vec::new();
         for (key, context) in keys.iter().zip(CHANNEL_DOMAINS) {
             rows.extend(key.verification_key.as_slice());
-            rows.extend(ml_dsa_65::sign(&key.signing_key, &body, context, [0; 32]).unwrap().as_slice());
+            rows.extend(ml_dsa_87::sign(&key.signing_key, &body, context, [0; 32]).unwrap().as_slice());
         }
         assert!(binding.verify_channels(&body, &rows).is_ok());
-        let mut payload = [TAG.as_slice(), body.as_slice(), &[0; 3309 + 4627], rows.as_slice()].concat();
+        let mut payload = [TAG.as_slice(), body.as_slice(), &[0; 4627 + 4627], rows.as_slice()].concat();
         for purpose in super::super::rebootstrap::RecoveryPurpose::ORDERED {
             let index = purpose.ordinal() as usize;
             let open = |payload: &[u8], assignment, seat, digest| CommonDutyKeyBinding::open_selected_channel(
@@ -204,7 +204,7 @@ mod tests {
             assert!(open(&payload, binding.assignment, 2, digest).is_none());
             assert!(open(&payload, binding.assignment, binding.seat, binding.channels[(index + 1) % 3]).is_none());
             assert!(open(&payload[..payload.len() - 1], binding.assignment, binding.seat, digest).is_none());
-            let start = TAG.len() + BODY_LEN + 3309 + 4627 + index * CHANNEL_ROW;
+            let start = TAG.len() + BODY_LEN + 4627 + 4627 + index * CHANNEL_ROW;
             payload[start] ^= 1;
             assert!(open(&payload, binding.assignment, binding.seat, digest).is_none());
             payload[start] ^= 1;
@@ -212,7 +212,7 @@ mod tests {
         rows.rotate_left(CHANNEL_ROW);
         assert!(binding.verify_channels(&body, &rows).is_err());
         rows.rotate_right(CHANNEL_ROW);
-        rows[1952] ^= 1;
+        rows[2592] ^= 1;
         assert!(binding.verify_channels(&body, &rows).is_err());
     }
 }

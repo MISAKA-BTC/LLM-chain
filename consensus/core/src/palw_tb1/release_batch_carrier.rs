@@ -108,6 +108,11 @@ pub fn decode_release_batch(
     Ok(rows)
 }
 
+pub const COMMON_BATCH_TAG: &[u8; 8] = b"TB1REL03";
+fn batch_format(common: bool) -> (&'static [u8; 8], usize) {
+    if common { (COMMON_BATCH_TAG, SIGNATURE_BYTES) } else { (SUCCESSOR_BATCH_TAG, 3309) }
+}
+
 pub const SUCCESSOR_BATCH_TAG: &[u8; 8] = b"TB1REL02";
 
 /// Verify the complete, bounded batch from the selected publication block.
@@ -121,19 +126,19 @@ pub(super) fn successor_certificate_from_batch(
     cut: &super::releases::Tb1ReleaseCut<'_>,
     limits: super::publication::PublicationLimits,
 ) -> std::io::Result<([u8; 64], super::releases::Tb1BeaconSeed)> {
-    let rows = signed_successor_rows(block, limits)?;
+    let rows = signed_successor_rows(block, limits, source.common_suite())?;
     let signed = release_views(block, &rows)?;
     super::releases::verify_successor_certificate(block.hash(), source, joint, purpose, cut, &signed, limits)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "successor release batch failed certificate verification"))
 }
 
 fn signed_successor_rows(
-    block: &Block, limits: super::publication::PublicationLimits,
+    block: &Block, limits: super::publication::PublicationLimits, common: bool,
 ) -> std::io::Result<Vec<RetainedRelease<'_, &'_ [u8]>>> {
     use std::io;
     let bad = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
-    let payload = successor_payload(&block.transactions).ok_or_else(|| bad("expected exactly one successor batch"))?;
-    let rows = decode_successor_rows(payload, limits.records, limits.message_bytes)?;
+    let payload = successor_payload(&block.transactions, common).ok_or_else(|| bad("expected exactly one successor batch"))?;
+    let rows = decode_successor_rows(payload, limits.records, limits.message_bytes, common)?;
     let marker = block.transactions.first().filter(|tx| tx.is_coinbase())
         .and_then(|tx| crate::coinbase::coinbase_payload_extra_data(&tx.payload))
         .and_then(crate::coinbase::palw_coinbase_marker);
@@ -182,9 +187,9 @@ pub fn verified_role_seed(
     let qualified: Vec<_> = ready.qualified_dealers().collect();
     let cells = super::reconstruction::matrix_cells(1, 1, 4).map_err(|_| invalid("invalid ROLE matrix"))?;
     let limits = PublicationLimits { records: 4, message_bytes: max_mass, matrix_cells: cells * 4 };
-    let rows = signed_successor_rows(batch, limits)?;
+    let rows = signed_successor_rows(batch, limits, source.common_suite())?;
     let signed = release_views(batch, &rows)?;
-    let (_, seed) = super::releases::verify_release_roster(batch.hash(), source.round(), schedule, &source.keys(), &cut, &qualified, &signed, limits)
+    let (_, seed) = super::releases::verify_release_roster(batch.hash(), source.round(), schedule, source, &cut, &qualified, &signed, limits)
         .map_err(|_| invalid("invalid independent ROLE release certificate"))?;
     Ok(seed)
 }
@@ -215,7 +220,8 @@ pub fn assemble_successor_batch(
     let index = purpose.ordinal() as usize;
     let schedule = &source.plan().rounds[index];
     let round_ref = source.round_for(purpose);
-    let keys = source.keys();
+    let common = source.common_suite();
+    let (tag, signature_bytes) = batch_format(common);
     if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&point.daa_score) {
         return Err(bad("successor release outside the published interval"));
     }
@@ -277,12 +283,12 @@ pub fn assemble_successor_batch(
     let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root, freeze_id };
     let mut holders = std::collections::BTreeMap::new();
     for packet in packets {
-        let msg_len = packet.len().checked_sub(3309).ok_or_else(|| bad("short successor signature"))?;
+        let msg_len = packet.len().checked_sub(signature_bytes).ok_or_else(|| bad("short successor signature"))?;
         if msg_len > 4 + 64 + FIXED_RELEASE_FIELDS + 4 * SHARE_BYTES { return Err(bad("oversized holder packet")); }
         let (message, signature) = packet.split_at(msg_len);
         let decoded = decode_release(message, signature).map_err(|_| bad("invalid release message"))?;
         let row = Tb1HolderRelease { context: decoded.context, holder_slot: decoded.holder_slot, shares: &decoded.shares };
-        if !roster_signature_matches(keys.get(row.holder_slot), context, &qualified, row, signature, msg_len)
+        if !roster_signature_matches(source.release_key(row.holder_slot), common, context, &qualified, row, signature, msg_len)
             || holders.insert(decoded.holder_slot, (msg_len, packet, decoded.shares)).is_some()
         {
             return Err(bad("incorrect or duplicate successor holder release"));
@@ -298,7 +304,7 @@ pub fn assemble_successor_batch(
         super::reconstruction::reconstruct_dealer(&coordinates, 1, &points, cells)
             .map_err(|_| bad("holder releases do not reconstruct a qualified dealer"))?;
     }
-    let mut payload = SUCCESSOR_BATCH_TAG.to_vec();
+    let mut payload = tag.to_vec();
     payload.extend_from_slice(&(holders.len() as u32).to_be_bytes());
     for (length, packet, _) in holders.into_values() {
         payload.extend_from_slice(&(length as u32).to_be_bytes());
@@ -307,12 +313,13 @@ pub fn assemble_successor_batch(
     Ok(payload)
 }
 
-fn successor_payload(transactions: &[crate::tx::Transaction]) -> Option<&[u8]> {
+fn successor_payload(transactions: &[crate::tx::Transaction], common: bool) -> Option<&[u8]> {
     let mut carriers = transactions.iter()
         .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
-        .filter(|tx| tx.payload.starts_with(SUCCESSOR_BATCH_TAG) || tx.payload.starts_with(TAG));
+        .filter(|tx| tx.payload.starts_with(SUCCESSOR_BATCH_TAG) || tx.payload.starts_with(TAG)
+            || (common && tx.payload.starts_with(COMMON_BATCH_TAG)));
     let payload = &carriers.next()?.payload;
-    (payload.starts_with(SUCCESSOR_BATCH_TAG) && carriers.next().is_none()).then_some(payload.as_slice())
+    (payload.starts_with(batch_format(common).0) && carriers.next().is_none()).then_some(payload.as_slice())
 }
 
 fn successor_marker(payload: &[u8]) -> [u8; 64] {
@@ -320,20 +327,22 @@ fn successor_marker(payload: &[u8]) -> [u8; 64] {
     Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/release-batch/v1").chain_update(payload).finalize().into()
 }
 
-pub fn successor_batch_template_marker(transactions: &[crate::tx::Transaction], max_bytes: usize) -> Option<[u8; 64]> {
-    let payload = successor_payload(transactions)?;
-    decode_successor_rows(payload, max_bytes / 3309, max_bytes).ok()?;
+pub fn successor_batch_template_marker(transactions: &[crate::tx::Transaction], max_bytes: usize, common_active: bool) -> Option<[u8; 64]> {
+    let common = common_active && transactions.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(COMMON_BATCH_TAG));
+    let payload = successor_payload(transactions, common)?;
+    decode_successor_rows(payload, max_bytes / batch_format(common).1, max_bytes, common).ok()?;
     Some(successor_marker(payload))
 }
 
-fn decode_successor_rows(payload: &[u8], max_records: usize, max_bytes: usize)
+fn decode_successor_rows(payload: &[u8], max_records: usize, max_bytes: usize, common: bool)
     -> std::io::Result<Vec<RetainedRelease<'_, &[u8]>>> {
     let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
-    let mut bytes = payload.strip_prefix(SUCCESSOR_BATCH_TAG).ok_or_else(|| bad("wrong release suite"))?;
+    let (tag, signature_bytes) = batch_format(common);
+    let mut bytes = payload.strip_prefix(tag).ok_or_else(|| bad("wrong release suite"))?;
     let encoding = |_| bad("invalid successor release encoding");
     let count = take_count(&mut bytes).map_err(encoding)?;
-    const MIN_ROW: usize = 4 + 4 + 64 + FIXED_RELEASE_FIELDS + 3 * SHARE_BYTES + 3309;
-    if count == 0 || count > max_records || count > bytes.len() / MIN_ROW || payload.len() > max_bytes {
+    let min_row = 4 + 4 + 64 + FIXED_RELEASE_FIELDS + 3 * SHARE_BYTES + signature_bytes;
+    if count == 0 || count > max_records || count > bytes.len() / min_row || payload.len() > max_bytes {
         return Err(bad("successor release batch exceeds its bound"));
     }
     let mut rows = Vec::with_capacity(count);
@@ -344,7 +353,7 @@ fn decode_successor_rows(payload: &[u8], max_records: usize, max_bytes: usize)
             return Err(bad("invalid successor release width"));
         }
         let message = take_bytes(&mut bytes, len).map_err(encoding)?;
-        let signature = take_bytes(&mut bytes, 3309).map_err(encoding)?;
+        let signature = take_bytes(&mut bytes, signature_bytes).map_err(encoding)?;
         let row = decode_release(message, signature).map_err(encoding)?;
         if row.context.round_ref.len() != 64 || row.holder_slot >= 4 || !(3..=4).contains(&row.shares.len())
             || row.shares.iter().any(|(dealer, _)| *dealer >= 4)

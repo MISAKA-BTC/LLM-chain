@@ -11,7 +11,7 @@ pub struct CommonVssEpoch {
     pub epoch_number: u64,
     pub assignment: Hash64,
     pub plan: RecoveryPlan,
-    pub keys: [[u8; 1952]; 4],
+    pub keys: [[u8; 2592]; 4],
     pub activated_at: Hash64,
     pub channels: [[Hash64; 3]; 4],
     /// Selected inclusion of each owner-authorized channel key opening.
@@ -45,7 +45,7 @@ impl CommonVssEpoch {
 
     fn load(state: &PalwChainStateV2, epoch_number: u64, assignment: Hash64, plan: RecoveryPlan, seats: &[CommonRoleSeat; 4], opening: Option<Hash64>) -> io::Result<Option<Self>> {
         let Some(duty) = state.tb1_common_service_duty(assignment).map_err(io::Error::other)? else { return Ok(None) };
-        let mut keys = [[0; 1952]; 4];
+        let mut keys = [[0; 2592]; 4];
         let mut latest = None;
         let mut channels = [[Hash64::default(); 3]; 4];
         let mut key_blocks = [Hash64::default(); 4];
@@ -210,12 +210,12 @@ fn read_epoch_cut(
             if phase == 3 {
                 for (dealer, end) in result.ends.iter().enumerate() {
                     if let Some(end) = end
-                        && let Some(row) = crate::palw_tb1::ready_carrier::verify_operational_ready(
-                            &tx.payload, round, scores, dealer, *end, blue, |slot| match roster {
-                                PublicRoster::Successor(receipt) => receipt.holders.get(slot).map(|holder| &holder.key),
-                                PublicRoster::Common(epoch) => epoch.keys.get(slot),
-                                PublicRoster::Bootstrap(_) => None,
-                            })
+                        && let Some(row) = (match roster {
+                            PublicRoster::Successor(receipt) => super::super::ready_carrier::verify_successor_ready(&tx.payload, receipt, purpose, dealer, *end, blue),
+                            PublicRoster::Common(epoch) => super::super::ready_carrier::verify_common_ready(
+                                &tx.payload, round, scores, dealer, *end, blue, |slot| epoch.keys.get(slot)),
+                            PublicRoster::Bootstrap(_) => None,
+                        })
                     {
                         result.holders[dealer].insert(row.holder_slot);
                         break;
@@ -405,27 +405,39 @@ mod common_ready_tests {
     use super::*;
     use crate::palw_tb1::{
         qualification::Tb1Ready,
-        ready_carrier::{SUCCESSOR_READY_CONTEXT, successor_ready_message, verify_operational_ready},
+        ready_carrier::{COMMON_READY_CONTEXT, common_ready_message, verify_common_ready},
     };
-    use libcrux_ml_dsa::ml_dsa_65;
+    use libcrux_ml_dsa::ml_dsa_87;
 
     #[test]
     fn ready_binds_selected_key_round_end_and_original_window() {
         let assignment = Hash64::from_bytes([11; 64]);
         let round = common_round_ref(assignment, RecoveryPurpose::Role);
-        let key = ml_dsa_65::generate_key_pair([22; 32]);
-        let wrong = ml_dsa_65::generate_key_pair([23; 32]);
+        let key = ml_dsa_87::generate_key_pair([22; 32]);
+        let wrong = ml_dsa_87::generate_key_pair([23; 32]);
         let end = Tb1VssEnd { end_anchor: [4; 64], transcript_root: [7; 64] };
         let round_bytes = round.as_bytes();
         let row = Tb1Ready { round_ref: &round_bytes, dealer_slot: 2, holder_slot: 1, end, position: 15, signature: &[] };
-        let mut message = successor_ready_message(&row).unwrap();
-        let signature = ml_dsa_65::sign(&key.signing_key, &message, SUCCESSOR_READY_CONTEXT, [0; 32]).unwrap();
+        let mut message = common_ready_message(&row).unwrap();
+        let signature = ml_dsa_87::sign(&key.signing_key, &message, COMMON_READY_CONTEXT, [0; 32]).unwrap();
         message.extend_from_slice(signature.as_slice());
         let check = |selected, packet_round, position, expected_end| {
-            verify_operational_ready(&message, packet_round, [1, 5, 10, 14, 20, 25], 2, expected_end, position,
+            verify_common_ready(&message, packet_round, [1, 5, 10, 14, 20, 25], 2, expected_end, position,
                 |slot| (slot == 1).then_some(selected)).is_some()
         };
         let selected = key.verification_key.as_slice().try_into().unwrap();
+        let legacy = libcrux_ml_dsa::ml_dsa_65::generate_key_pair([22; 32]);
+        let mut old = crate::palw_tb1::ready_carrier::successor_ready_message(&row).unwrap();
+        let signature = libcrux_ml_dsa::ml_dsa_65::sign(&legacy.signing_key, &old,
+            crate::palw_tb1::ready_carrier::SUCCESSOR_READY_CONTEXT, [0; 32]).unwrap();
+        old.extend_from_slice(signature.as_slice());
+        let scores = [1, 5, 10, 14, 20, 25];
+        assert!(verify_common_ready(&old, round, scores, 2, end, 15, |_| Some(selected)).is_none());
+        let legacy_key = legacy.verification_key.as_slice().try_into().unwrap();
+        let verify_old = |payload: &[u8]| crate::palw_tb1::ready_carrier::verify_operational_ready(payload,
+            round, scores, 2, end, 15, |_| Some(legacy_key)).is_some();
+        assert!(verify_old(&old));
+        assert!(!verify_old(&message));
         assert!(check(selected, round, 15, end));
         assert!(check(selected, round, 20, end));
         assert!(!check(selected, round, 14, end));

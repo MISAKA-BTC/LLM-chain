@@ -392,12 +392,14 @@ impl RoleSource {
         self.round_for(RecoveryPurpose::Role)
     }
 
-    pub fn keys(&self) -> [[u8; 1952]; 4] {
+    pub(super) fn release_key(&self, slot: usize) -> Option<&[u8]> {
         match self {
-            Self::Legacy(r) => std::array::from_fn(|i| r.holders[i].key),
-            Self::Common(e) => e.keys,
+            Self::Legacy(r) => r.holders.get(slot).map(|h| h.key.as_slice()),
+            Self::Common(e) => e.keys.get(slot).map(|key| key.as_slice()),
         }
     }
+
+    pub(super) fn common_suite(&self) -> bool { matches!(self, Self::Common(_)) }
 
     pub fn read_ready(&self, native: &dyn crate::api::ConsensusApi, tip: Hash64, cut: Hash64, span: u64) -> std::io::Result<SuccessorReadyCut> {
         use super::vss_public::successor_ready::{read_ready_cut, resolve_common_ready_cut};

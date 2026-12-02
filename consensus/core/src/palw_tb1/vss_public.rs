@@ -69,6 +69,16 @@ pub fn vss_broadcast_message(
 }
 
 const SUCCESSOR_TAG: &[u8; 8] = b"TB1VSP02";
+pub const COMMON_TAG: &[u8; 8] = b"TB1VSP03";
+pub const COMMON_PUBLIC_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/common/VSS/public-phase/v2";
+
+pub fn common_broadcast_message(
+    round: &[u8; 64], dealer: u32, sender: u32, preceding_cut: Hash64, broadcast: VssBroadcast<'_>,
+) -> Vec<u8> {
+    let mut bytes = vss_broadcast_message(round, dealer, sender, preceding_cut, broadcast);
+    bytes[..8].copy_from_slice(COMMON_TAG);
+    bytes
+}
 pub const SUCCESSOR_PUBLIC_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/VSS/public-phase/v1";
 
 /// The generation-one envelope has its own tag, signing context and authorized key suite.
@@ -102,7 +112,8 @@ impl PublicRoster<'_> {
     fn wire(self) -> (&'static [u8; 8], usize) {
         match self {
             Self::Bootstrap(_) => (TAG, SIGNATURE_BYTES),
-            Self::Successor(_) | Self::Common(_) => (SUCCESSOR_TAG, 3309),
+            Self::Successor(_) => (SUCCESSOR_TAG, 3309),
+            Self::Common(_) => (COMMON_TAG, SIGNATURE_BYTES),
         }
     }
     fn verify(self, frame: &PublicFrame<'_>) -> bool {
@@ -111,13 +122,11 @@ impl PublicRoster<'_> {
                 .holder_keys
                 .get(frame.sender)
                 .is_some_and(|key| signatures::verify(key, frame.signature, frame.message, VSS_PUBLIC_CONTEXT)),
-            Self::Successor(_) | Self::Common(_) => {
+            Self::Common(epoch) => epoch.keys.get(frame.sender).is_some_and(|key|
+                signatures::verify(&libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*key), frame.signature, frame.message, COMMON_PUBLIC_CONTEXT)),
+            Self::Successor(r) => {
                 use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
-                let key = match self {
-                    Self::Successor(r) => r.holders.get(frame.sender).map(|h| &h.key),
-                    Self::Common(epoch) => epoch.keys.get(frame.sender),
-                    Self::Bootstrap(_) => unreachable!(),
-                };
+                let key = r.holders.get(frame.sender).map(|h| &h.key);
                 let Some(key) = key else { return false };
                 let Ok(sig) = frame.signature.try_into() else { return false };
                 portable::verify(

@@ -1,20 +1,20 @@
 //! Evidence for contradictory common-duty ROLE ShareRelease messages.
-//! The body after TAG is a two-row TB1REL02 batch. Publication replay, an
+//! The body after TAG is a two-row TB1REL03 batch. Publication replay, an
 //! omitted response, and a different freeze are not contradictions.
 use super::{decode_successor_rows, release_message};
 use crate::{
     Hash64,
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{
-        rebootstrap::RecoveryPurpose, releases::Tb1HolderRelease, signatures::SUCCESSOR_RELEASE_CONTEXT,
+        rebootstrap::RecoveryPurpose, releases::Tb1HolderRelease, signatures::COMMON_RELEASE_CONTEXT,
         vss_public::successor_ready::CommonVssEpoch,
     },
 };
-use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portable};
 use std::io;
 
-pub const TAG: &[u8; 8] = b"TB1CEV01";
-const MAX_BATCH: usize = 12 + 2 * (4 + 204 + 4 * 70 + 3309);
+pub const TAG: &[u8; 8] = b"TB1CEV02";
+const MAX_BATCH: usize = 12 + 2 * (4 + 204 + 4 * 70 + 4627);
 
 /// The constructor is local to signature and selected-state verification.
 #[derive(Clone)]
@@ -38,7 +38,7 @@ pub fn verify(
     if state.last_point().is_none_or(|point| point.block != parent || daa < point.daa_score) {
         return Ok(None);
     }
-    let Ok(rows) = decode_successor_rows(packet, 2, MAX_BATCH) else { return Ok(None) };
+    let Ok(rows) = decode_successor_rows(packet, 2, MAX_BATCH, true) else { return Ok(None) };
     let [left, right] = rows.as_slice() else { return Ok(None) };
     if left.holder_slot != right.holder_slot
         || left.context != right.context
@@ -76,9 +76,9 @@ pub fn verify(
     Ok(Some(VerifiedConflict { block, parent, assignment, seat }))
 }
 
-fn signed_rows_match(rows: &[super::RetainedRelease<'_, &[u8]>], mask: u8, public: &[u8; 1952]) -> bool {
+fn signed_rows_match(rows: &[super::RetainedRelease<'_, &[u8]>], mask: u8, public: &[u8; 2592]) -> bool {
     let dealers = || (0usize..4).filter(|&i| mask & (1u8 << i) != 0);
-    let key = MLDSA65VerificationKey::new(*public);
+    let key = MLDSA87VerificationKey::new(*public);
     let mut previous = None;
     for record in rows.iter() {
         if !record.shares.iter().map(|(dealer, _)| *dealer).eq(dealers()) {
@@ -89,7 +89,7 @@ fn signed_rows_match(rows: &[super::RetainedRelease<'_, &[u8]>], mask: u8, publi
         let Ok(sig) = record.signature.try_into() else { return false };
         // Canonical order uses signed messages and is independent of signature randomness.
         if previous.as_ref().is_some_and(|first| first >= &message)
-            || portable::verify(&key, &message, SUCCESSOR_RELEASE_CONTEXT, &MLDSA65Signature::new(sig)).is_err()
+            || portable::verify(&key, &message, COMMON_RELEASE_CONTEXT, &MLDSA87Signature::new(sig)).is_err()
         {
             return false;
         }
@@ -103,7 +103,7 @@ mod tests {
     use super::*;
     use crate::palw_tb1::{Tb1Field, releases::Tb1ReleaseContext};
     use kaspa_math::Uint576;
-    use libcrux_ml_dsa::ml_dsa_65::{generate_key_pair, sign};
+    use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
     #[test]
     fn identical_messages_alternate_domains_and_different_dealer_sets_are_rejected() {
         let keys = generate_key_pair([13; 32]);
@@ -117,12 +117,12 @@ mod tests {
             let signature = sign(&keys.signing_key, &message, domain, [0; 32]).unwrap();
             [&(message.len() as u32).to_be_bytes()[..], &message, signature.as_slice()].concat()
         };
-        let a = packet(3, SUCCESSOR_RELEASE_CONTEXT);
-        let b = packet(4, SUCCESSOR_RELEASE_CONTEXT);
+        let a = packet(3, COMMON_RELEASE_CONTEXT);
+        let b = packet(4, COMMON_RELEASE_CONTEXT);
         let wrong = packet(4, b"other");
         let check = |first: &[u8], second: &[u8], mask| {
-            let payload = [b"TB1REL02".as_slice(), &2u32.to_be_bytes(), first, second].concat();
-            let rows = decode_successor_rows(&payload, 2, MAX_BATCH).unwrap();
+            let payload = [b"TB1REL03".as_slice(), &2u32.to_be_bytes(), first, second].concat();
+            let rows = decode_successor_rows(&payload, 2, MAX_BATCH, true).unwrap();
             signed_rows_match(&rows, mask, key)
         };
         assert!(check(&a, &b, 7));

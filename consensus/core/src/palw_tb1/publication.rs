@@ -32,7 +32,7 @@ pub struct SelectedHolderRound {
     pub message_limit: usize,
 }
 
-/// Bootstrap and common-duty rounds authenticate different key types.
+/// Bootstrap and common-duty rounds authenticate separate key authorities.
 pub enum PreparedMiningRound {
     Bootstrap(PreparedTb1Round),
     Common { round: super::freeze::Tb1MiningRound, root: [u8; 64], dealers: Vec<usize> },
@@ -54,7 +54,7 @@ impl PreparedMiningRound {
     pub fn bootstrap(&self) -> io::Result<Tb1Qualification<'_>> {
         match self {
             Self::Bootstrap(r) => Ok(r.qualification()),
-            Self::Common { .. } => Err(invalid("common duties require the selected ML-DSA-65 release keys")),
+            Self::Common { .. } => Err(invalid("common duties require the selected common-duty ML-DSA-87 release keys")),
         }
     }
 
@@ -62,7 +62,7 @@ impl PreparedMiningRound {
         match self {
             Self::Bootstrap(r) => PublicationLimits::for_native_batch(max_mass, &r.qualification()),
             Self::Common { dealers, .. } => {
-                let records = (max_mass / 3309).min(4);
+                let records = (max_mass / super::release_batch_carrier::SIGNATURE_BYTES).min(4);
                 let errors = records.checked_sub(3).ok_or_else(|| invalid("common quorum exceeds block capacity"))?;
                 let matrix_cells = super::reconstruction::matrix_cells(1, errors, records).ok()
                     .and_then(|n| n.checked_mul(dealers.len())).ok_or_else(|| invalid("common release matrix exceeds capacity"))?;

@@ -118,7 +118,7 @@ impl VirtualStateProcessor {
                 if self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(daa)
                     && let Some(rules) = self.private_moe2_exec_rules
                     && let Some(marker) = kaspa_consensus_core::palw_tb1::release_batch_carrier::successor_batch_template_marker(
-                        &template.block.transactions, rules.max_block_mass as usize,
+                        &template.block.transactions, rules.max_block_mass as usize, self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa),
                     )
                 {
                     template.miner_data.extra_data.extend_from_slice(&marker);

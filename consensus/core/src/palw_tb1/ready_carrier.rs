@@ -65,13 +65,21 @@ pub fn verify_ready_packet<'a>(
 }
 
 pub const SUCCESSOR_READY_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/Ready/v1";
+pub const COMMON_READY_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/common/Ready/v2";
+const COMMON_TAG: &[u8; 8] = b"TB1RDY03";
 const SUCCESSOR_TAG: &[u8; 8] = b"TB1RDY02";
 
 pub fn successor_ready_message(row: &Tb1Ready<'_>) -> Option<Vec<u8>> {
+    ready_for_suite(row, SUCCESSOR_TAG)
+}
+
+pub fn common_ready_message(row: &Tb1Ready<'_>) -> Option<Vec<u8>> { ready_for_suite(row, COMMON_TAG) }
+
+fn ready_for_suite(row: &Tb1Ready<'_>, tag: &[u8; 8]) -> Option<Vec<u8>> {
     if row.round_ref.len() != 64 || row.dealer_slot >= 4 || row.holder_slot >= 4 {
         return None;
     }
-    Some([SUCCESSOR_TAG.as_slice(), &ready_message(row, READY_MESSAGE_BYTES)?].concat())
+    Some([tag.as_slice(), &ready_message(row, READY_MESSAGE_BYTES)?].concat())
 }
 
 /// Verify the message with the key from the authorized roster and the end
@@ -96,9 +104,9 @@ pub fn check_common_ready_packet(
     purpose: super::rebootstrap::RecoveryPurpose, parent_blue: u64,
 ) -> Option<(usize, usize)> {
     let next_blue = parent_blue.checked_add(1)?;
-    let row = decode(payload, next_blue, SUCCESSOR_TAG, 3309)?;
+    let row = decode(payload, next_blue, COMMON_TAG, SIGNATURE_BYTES)?;
     let scores = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
-    verify_operational_ready(payload, epoch.round_ref(purpose), scores, row.dealer_slot, row.end, next_blue,
+    verify_common_ready(payload, epoch.round_ref(purpose), scores, row.dealer_slot, row.end, next_blue,
         |slot| epoch.keys.get(slot)).map(|r| (r.dealer_slot, r.holder_slot))
 }
 
@@ -107,7 +115,28 @@ pub(crate) fn verify_operational_ready<'a, 'key>(
     position: u64, key_for: impl FnOnce(usize) -> Option<&'key [u8; 1952]>,
 ) -> Option<Tb1Ready<'a>> {
     use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
-    let row = decode(payload, position, SUCCESSOR_TAG, 3309)?;
+    let row = checked_ready(payload, round, scores, dealer, end, position, SUCCESSOR_TAG, 3309)?;
+    let key = MLDSA65VerificationKey::new(*key_for(row.holder_slot)?);
+    let message = payload.get(..8 + READY_MESSAGE_BYTES)?;
+    portable::verify(&key, message, SUCCESSOR_READY_CONTEXT, &MLDSA65Signature::new(row.signature.try_into().ok()?)).ok()?;
+    Some(row)
+}
+
+pub(crate) fn verify_common_ready<'a, 'key>(
+    payload: &'a [u8], round: crate::Hash64, scores: [u64; 6], dealer: usize, end: Tb1VssEnd,
+    position: u64, key_for: impl FnOnce(usize) -> Option<&'key [u8; 2592]>,
+) -> Option<Tb1Ready<'a>> {
+    let row = checked_ready(payload, round, scores, dealer, end, position, COMMON_TAG, SIGNATURE_BYTES)?;
+    let key = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*key_for(row.holder_slot)?);
+    let message = payload.get(..8 + READY_MESSAGE_BYTES)?;
+    super::signatures::verify(&key, row.signature, message, COMMON_READY_CONTEXT).then_some(row)
+}
+
+fn checked_ready<'a>(
+    payload: &'a [u8], round: crate::Hash64, scores: [u64; 6], dealer: usize, end: Tb1VssEnd,
+    position: u64, tag: &[u8; 8], signature_bytes: usize,
+) -> Option<Tb1Ready<'a>> {
+    let row = decode(payload, position, tag, signature_bytes)?;
     if row.round_ref != round.as_byte_slice()
         || dealer >= 4
         || row.dealer_slot != dealer
@@ -117,8 +146,5 @@ pub(crate) fn verify_operational_ready<'a, 'key>(
     {
         return None;
     }
-    let key = MLDSA65VerificationKey::new(*key_for(row.holder_slot)?);
-    let message = payload.get(..8 + READY_MESSAGE_BYTES)?;
-    portable::verify(&key, message, SUCCESSOR_READY_CONTEXT, &MLDSA65Signature::new(row.signature.try_into().ok()?)).ok()?;
     Some(row)
 }

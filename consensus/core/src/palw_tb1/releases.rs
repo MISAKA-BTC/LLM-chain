@@ -264,11 +264,11 @@ pub(super) fn verify_successor_certificate(
         return Err(Tb1PolynomialError::ReleaseContext);
     }
     let qualified: Vec<_> = ready.qualified_ends().map(|(dealer, _)| dealer).collect();
-    verify_release_roster(batch, source.round_for(purpose), &source.plan().rounds[index], &source.keys(), cut, &qualified, resolved, limits)
+    verify_release_roster(batch, source.round_for(purpose), &source.plan().rounds[index], source, cut, &qualified, resolved, limits)
 }
 
 pub(super) fn verify_release_roster(
-    batch: crate::Hash64, round: crate::Hash64, schedule: &super::rebootstrap::RecoveryRound, keys: &[[u8;1952];4],
+    batch: crate::Hash64, round: crate::Hash64, schedule: &super::rebootstrap::RecoveryRound, source: &super::common_role::RoleSource,
     cut: &Tb1ReleaseCut<'_>, qualified: &[usize], resolved: &BTreeMap<usize, Tb1SignedRelease<'_, '_>>,
     limits: super::publication::PublicationLimits,
 ) -> Result<([u8;64], Tb1BeaconSeed), Tb1PolynomialError> {
@@ -293,7 +293,7 @@ pub(super) fn verify_release_roster(
     for (&id, signed) in resolved {
         let row = signed.row;
         if (cut.release_from..cut.certificate_at).contains(&signed.accepted_position)
-            && roster_signature_matches(keys.get(row.holder_slot), cut.context, qualified, row, signed.signature, limits.message_bytes)
+            && roster_signature_matches(source.release_key(row.holder_slot), source.common_suite(), cut.context, qualified, row, signed.signature, limits.message_bytes)
         {
             releases.insert(id, row);
         }
@@ -310,11 +310,11 @@ pub(super) fn successor_signature_matches(
     recovery: &super::rebootstrap::RecoveryReceipt, expected: Tb1ReleaseContext<'_>, qualified: &[usize],
     row: Tb1HolderRelease<'_>, signature: &[u8], max_bytes: usize,
 ) -> bool {
-    roster_signature_matches(recovery.holders.get(row.holder_slot).map(|h| &h.key), expected, qualified, row, signature, max_bytes)
+    roster_signature_matches(recovery.holders.get(row.holder_slot).map(|h| h.key.as_slice()), false, expected, qualified, row, signature, max_bytes)
 }
 
 pub(super) fn roster_signature_matches(
-    key: Option<&[u8;1952]>, expected: Tb1ReleaseContext<'_>, qualified: &[usize],
+    key: Option<&[u8]>, common: bool, expected: Tb1ReleaseContext<'_>, qualified: &[usize],
     row: Tb1HolderRelease<'_>, signature: &[u8], max_bytes: usize,
 ) -> bool {
     use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
@@ -322,9 +322,15 @@ pub(super) fn roster_signature_matches(
         return false;
     }
     let Some(key) = key else { return false };
-    let Ok(raw) = signature.try_into() else { return false };
     let Some(message) = signatures::release_message(&row, max_bytes) else { return false };
-    let key = MLDSA65VerificationKey::new(*key);
+    if common {
+        let Ok(key) = key.try_into() else { return false };
+        return signatures::verify(&libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(key),
+            signature, &message, signatures::COMMON_RELEASE_CONTEXT);
+    }
+    let Ok(raw) = signature.try_into() else { return false };
+    let Ok(key) = key.try_into() else { return false };
+    let key = MLDSA65VerificationKey::new(key);
     portable::verify(&key, &message, signatures::SUCCESSOR_RELEASE_CONTEXT, &MLDSA65Signature::new(raw)).is_ok()
 }
 
