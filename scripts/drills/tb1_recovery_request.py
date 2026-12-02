@@ -6,6 +6,7 @@ the canonical public successor plan. No keys are needed.
 import argparse
 import hashlib
 import json
+from fractions import Fraction
 from pathlib import Path
 import struct
 
@@ -158,6 +159,55 @@ def review_registered_leases(rpc, leases, keys, schedules, valid_from, deadline,
     if rpc.call('getBlockDagInfo')['sink'] != tip:
         raise ValueError('selected tip advanced during lease review; repeat against current funding UTXOs')
     return dict(point=tip, blueScore=tip_blue, daa=tip_daa, earliestCommonDaa=begin, untilExclusiveDaa=stop, leases=rows)
+
+
+def public_capacity_review(schedules):
+    """Count distinct public VSS records for the initial 4-holder, f=1 suite.
+
+    Blue windows are (start, end]. Count each stage independently: a revealed
+    seat cannot also attest consistency for the same dealer. These are bounds
+    on canonical payloads, not transport retries or reserved block capacity.
+    """
+    n, signature, field = 4, 3309, 66
+    envelope = 8 + 64 + 64 + 4 + 4 + 1 + signature
+    stages = (
+        ('complaint', n * n * (n - 1), envelope + 4 + 2 * field),
+        ('correction', n * n, envelope + 4 + 4 * field),
+        ('consistent', n * n, envelope),
+        ('ready', n * n, 8 + 4 + 64 + 4 + 4 + 64 + 64 + signature),
+    )
+    windows = []
+    for purpose, schedule in schedules.items():
+        cuts = schedule['vssAndFreezeBlue']
+        for i, (stage, count, size) in enumerate(stages):
+            windows.append(dict(purpose=purpose, stage=stage, afterBlue=cuts[i], throughBlue=cuts[i + 1],
+                                maxDistinctRecords=count, payloadBytesPerRecord=size))
+    # For every pair of signed boundaries, add all stage envelopes whose
+    # entire inclusion window lies inside it. This accounts for competing
+    # EXEC/PANEL/ROLE windows without spreading each load uniformly.
+    peaks = []
+    for start in sorted({w['afterBlue'] for w in windows}):
+        for end in sorted({w['throughBlue'] for w in windows if w['throughBlue'] > start}):
+            inside = [w for w in windows if start <= w['afterBlue'] and w['throughBlue'] <= end]
+            if not inside:
+                continue
+            amount = sum(w['maxDistinctRecords'] * w['payloadBytesPerRecord'] for w in inside)
+            peaks.append((amount, end - start, start, end, inside))
+    amount, span, start, end, inside = max(peaks, key=lambda item: Fraction(item[0], item[1]))
+    # TB1REL02: tag/count, then length-prefixed release messages and signatures.
+    def batch_bytes(holders, dealers):
+        message = 4 + 64 + 64 + 64 + 4 + 4 + dealers * (4 + field)
+        return 8 + 4 + holders * (4 + message + signature)
+    return dict(publicVssStageEnvelopes=windows,
+                peakCombinedStageEnvelope=dict(afterBlue=start, throughBlue=end, payloadBytes=amount,
+                    ceilBytesPerBlue=(amount + span - 1) // span,
+                    stages=[(w['purpose'], w['stage']) for w in inside]),
+                execOrPanelReleaseBatchPayloadBytes=dict(threeHoldersThreeDealers=batch_bytes(3, 3),
+                                                        fourHoldersFourDealers=batch_bytes(4, 4)),
+                certificateReferencePayloadBytes=8 + 64 + 64,
+                scope='independent stage maxima may not be jointly reachable; public canonical payload sizes only; '
+                      'excludes transaction overhead, private exchange, '
+                      'retries, work, I/O, retained material and journal; blue scores may skip')
 
 
 def publication_depths(rpc, tip):
@@ -388,6 +438,7 @@ def main():
                           suite=suite.hex(), roster=roster.hex(),
                           successor=successor, roundsCommitment=rounds, rounds=review, roundRefs=round_refs,
                           selectedChainTimingReview=timing, selectedLeaseReview=registered,
+                          publicCapacityReview=public_capacity_review(review),
                           holderContext='MISAKA/TB1/testnet12/successor-holder/v1',
                           holders=[dict(slot=i, lease=lease.hex(), keySha3_512=hashlib.sha3_512(keys[i]).hexdigest(),
                                         messageHex=(body + bytes([i])).hex()) for i, lease in enumerate(leases)],
