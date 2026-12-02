@@ -66,6 +66,8 @@ enum Operation {
 #[derive(Deserialize)]
 #[serde(tag = "relation", rename_all = "snake_case", deny_unknown_fields)]
 enum Challenge {
+    End { opening: PathBuf },
+    EarlyEos { opening: PathBuf },
     PositionGeometry { position: u32, headers: PathBuf, record: PathBuf, trace_path: PathBuf },
     Geometry { position: u32, occurrence: u32, node: u16, lane: u32, tile: PathBuf },
     Readout { position: u32, lane: u32, tile: PathBuf, row: PathBuf },
@@ -88,6 +90,14 @@ impl Challenge {
             Ok(())
         };
         let relation = match self {
+            Self::End { opening } => {
+                wire = read(&opening, Qf1TerminalRelation::End.max_disclosure_bytes())?;
+                Qf1TerminalRelation::End
+            }
+            Self::EarlyEos { opening } => {
+                wire = read(&opening, Qf1TerminalRelation::EarlyEos.max_disclosure_bytes())?;
+                Qf1TerminalRelation::EarlyEos
+            }
             Self::PositionGeometry { position, headers, record, trace_path } => {
                 wire.push(1);
                 wire.extend(position.to_le_bytes());
@@ -214,7 +224,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     let config = Config::new(params.clone());
     if let Operation::Challenge { original_block, evidence, fees: [a, b] } = request.operation {
         use kaspa_consensus_core::{
-            palw_qf1::hex64_tiles,
+            palw_qf1::{hex64_terminal, hex64_tiles},
             palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
         };
         if a.point == b.point {
@@ -238,6 +248,13 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             .encode()
             .map_err(|_| "challenge exceeds Court disclosure bound")?;
         let refuted = match relation {
+            Qf1TerminalRelation::End => matches!(
+                hex64_terminal::check_ticket_end(&descriptor.as_bytes(), &attempt, ticket, &disclosure)?,
+                hex64_terminal::TerminalOutcome::Mismatch(_)
+            ),
+            Qf1TerminalRelation::EarlyEos => {
+                hex64_terminal::check_ticket_interior_eos(&descriptor.as_bytes(), &attempt, ticket, &disclosure)?
+            }
             Qf1TerminalRelation::ReadoutChunk => hex64_tiles::judge_readout(&descriptor.as_bytes(), &attempt, ticket, &disclosure)?,
             Qf1TerminalRelation::TraceGeometry => hex64_tiles::judge_geometry(
                 &descriptor.as_bytes(),

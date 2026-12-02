@@ -104,7 +104,8 @@ impl Qf1TerminalRelation {
         }
     }
 
-    fn max_disclosure_bytes(self) -> usize {
+    /// Maximum disclosure accepted by the on-chain carrier for this relation.
+    pub fn max_disclosure_bytes(self) -> usize {
         match self {
             Self::ReadoutChunk => crate::palw_qf1::readout_court::MAX_DISCLOSURE_BYTES,
             Self::TirLane => crate::palw_qf1::tir_court::MAX_DISCLOSURE_BYTES,
