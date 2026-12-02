@@ -273,6 +273,48 @@ fn reserve_panel_result(seed_path: &Path, duty: &[u8; 64], approves: bool) -> st
     Ok(())
 }
 
+// The native reply marker includes the signature bytes. Keep the first
+// successfully persisted randomized signature so retries reproduce that marker.
+fn retained_panel_approval(
+    seed_path: &Path, duty: &[u8; 64], panel: &ml_dsa_87::MLDSA87KeyPair,
+) -> std::io::Result<ml_dsa_87::MLDSA87Signature> {
+    use std::{io::{Error, ErrorKind}, os::unix::fs::OpenOptionsExt};
+    reserve_panel_result(seed_path, duty, true)?;
+    let seed = seed_path.canonicalize()?;
+    let directory = seed.parent().ok_or_else(|| Error::other("missing signer directory"))?;
+    let path = directory.join(format!("g14-approval-{}", hex(duty)));
+    let message = replay_message(duty, actor_id(&panel.verification_key));
+    let open = || File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path);
+    let mut saved = match open() {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let sig = ml_dsa_87::sign(&panel.signing_key, &message, REPLAY_SIGNATURE_DOMAIN, randomness()?)
+                .map_err(|_| Error::other("G14 signature"))?;
+            let mut pending = tempfile::NamedTempFile::new_in(directory)?;
+            pending.write_all(sig.as_slice())?;
+            pending.as_file().sync_all()?;
+            match pending.persist_noclobber(&path) {
+                Ok(_) => (),
+                Err(e) if e.error.kind() == ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e.error),
+            }
+            open()?
+        }
+        Err(e) => return Err(e),
+    };
+    let mut bytes = [0; 4627];
+    let metadata = saved.metadata()?;
+    if !metadata.is_file() || metadata.len() != bytes.len() as u64 {
+        return Err(Error::other("invalid retained G14 approval size"));
+    }
+    saved.read_exact(&mut bytes)?;
+    let signature = ml_dsa_87::MLDSA87Signature::new(bytes);
+    ml_dsa_87::verify(&panel.verification_key, &message, REPLAY_SIGNATURE_DOMAIN, &signature)
+        .map_err(|_| Error::other("retained G14 approval differs from the duty or seat"))?;
+    File::open(directory)?.sync_all()?;
+    Ok(signature)
+}
+
 /// Reopen the G14 work and Court state at the DAA used for this Final review.
 pub fn review_final(
     params: &Params, state: &PalwChainStateV2, parent: Hash64, daa: u64, source: Moe2AwardSource<'_>,
@@ -701,9 +743,7 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
                 return Err(format!("G14 replay cannot approve this Original; comparison retained at {}", retained.display()).into());
             }
             let retained = retain_record(pending, directory, &format!("g14-{}.jsonl", hex(&draw.duty)))?;
-            reserve_panel_result(&panel_seed, &draw.duty, true)?;
-            let sig = ml_dsa_87::sign(&panel.signing_key, &replay_message(&draw.duty, actor), REPLAY_SIGNATURE_DOMAIN, randomness()?)
-                .map_err(|_| "G14 signature")?;
+            let sig = retained_panel_approval(&panel_seed, &draw.duty, &panel)?;
             let replies = [(&panel.verification_key, &sig)];
             serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,"retainedReplay":retained,"jobTokenIds":ids,
                 "marker":Hash64::from_bytes(panel_reply_commitment(&draw.duty,&draw.selected,&replies)?),
@@ -955,4 +995,26 @@ pub fn accepted_body(file: &std::path::Path, cap: usize) -> Result<kaspa_consens
 
 pub fn hex(bytes: &[u8]) -> String {
     faster_hex::hex_string(bytes)
+}
+
+#[cfg(test)]
+mod approval_retry_tests {
+    use super::*;
+
+    #[test]
+    fn retry_returns_the_same_signed_reply_and_rejects_another_duty() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed_path = directory.path().join("panel.seed");
+        std::fs::write(&seed_path, [7; 32]).unwrap();
+        let panel = ml_dsa_87::generate_key_pair([7; 32]);
+        let duty = [9; 64];
+        let first = retained_panel_approval(&seed_path, &duty, &panel).unwrap();
+        let retry = retained_panel_approval(&seed_path, &duty, &panel).unwrap();
+        assert_eq!(first.as_slice(), retry.as_slice());
+        let other = [10; 64];
+        let wrong_path = directory.path().join(format!("g14-approval-{}", hex(&other)));
+        std::fs::write(wrong_path, first.as_slice()).unwrap();
+        assert!(retained_panel_approval(&seed_path, &other, &panel).is_err());
+        assert!(reserve_panel_result(&seed_path, &duty, false).is_err());
+    }
 }
