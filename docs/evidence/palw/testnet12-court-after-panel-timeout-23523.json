@@ -1,0 +1,63 @@
+{
+  "network": "testnet-12",
+  "sink": "dc0f66608b6cc3d1dd315f83ffc8a7ddb913adbcb5583c5d29f656eedb630365c4389f15c9c0d4120293ba9bc860e52efd2921868f18ce9a34e981a8ec75e26e",
+  "headerDaa": 23523,
+  "headerPalwCommitment": [],
+  "executor": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+  "claims": [
+    {
+      "claimId": "2703c89d071d46c0bc0683cba11ff1b12cb17dcccbb1196dff73bab8f9fcb6124ea60f9589bfe0664fa1f7fc500c1ae0fe3541e5520d4dd240f592d498c28987",
+      "phase": "voided",
+      "phaseDaa": 23522,
+      "phaseDeadlineDaa": 26522,
+      "openCourts": 0
+    },
+    {
+      "claimId": "a61f0d2872bc5f5611dbd4df16e2c5b9e34bd58ab1a8d38948203ef9db63740b8072725e5d3d08eea79981cc6490df971226e77c7975aebd88edce7755b8e9cc",
+      "phase": "voided",
+      "phaseDaa": 23522,
+      "phaseDeadlineDaa": 26522,
+      "openCourts": 0
+    },
+    {
+      "claimId": "bf26fb3f0f8c773bbae67d799ff083259c692e371ff25dc1235970968ad81843605407bcbbbaa75a864610c3ad9b8667ccd81451389f4b210e214460abf6ab34",
+      "phase": "voided",
+      "phaseDaa": 23522,
+      "phaseDeadlineDaa": 26522,
+      "openCourts": 0
+    }
+  ],
+  "producerFacts": [
+    {
+      "classId": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "notReadyReason": "the model registry admits no new claim of this class now [the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 \u00a78.5.5)]",
+      "daaScore": 23523
+    },
+    {
+      "classId": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+      "notReadyReason": "the model registry admits no new claim of this class now [the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 \u00a78.5.5)]",
+      "daaScore": 23523
+    },
+    {
+      "classId": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+      "notReadyReason": "the model registry admits no new claim of this class now [the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 \u00a78.5.5)]",
+      "daaScore": 23523
+    },
+    {
+      "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+      "notReadyReason": "",
+      "daaScore": 23523
+    },
+    {
+      "classId": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "notReadyReason": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]",
+      "daaScore": 23523
+    }
+  ],
+  "nonterminalByPhase": {
+    "provisional": 2,
+    "panel_bound": 4,
+    "receipt_licensed": 14
+  },
+  "agreeingNodes": 4
+}
