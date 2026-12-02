@@ -1,0 +1,24 @@
+{
+  "network": "testnet-12",
+  "source": "misaka-ibm",
+  "selectedParent": "f4bdab873125454a425926c0d09b180372277f62b1a164e8768be34f608b7d5f7770f52fb3254d0eda96ce60ec05ac7c5819f58535041441b42a1d3a55123197",
+  "virtualDaaScore": 23373,
+  "funding": [
+    {
+      "outpoint": "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1",
+      "amountSompi": 243264334061,
+      "blockDaaScore": 7742,
+      "coinbase": true,
+      "registrantScriptMatches": true,
+      "pendingSpend": false
+    },
+    {
+      "outpoint": "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2",
+      "amountSompi": 6081608351,
+      "blockDaaScore": 14267,
+      "coinbase": true,
+      "registrantScriptMatches": true,
+      "pendingSpend": false
+    }
+  ]
+}

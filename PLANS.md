@@ -334,3 +334,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 有償SmolLM2の提案と開示について、選択親・完全な署名済み取引2本・正規coinbase受付commitmentを固定し、通常の未競合取引と同じheartbeatテンプレートでPoWへ渡すローカル入口を統合（52f04e149）。元のCourt等の取引・3軸Mass・EVM内容を保全し、束を共有mempoolに個別送信しない。対象Rustの構文とdiffを確認。実行による包含と台帳受付は未検証、支出0。
 - SmolLM2の5取引について、各段階に署名済み取引ID・入力・実費を一度だけ予約するSQLite台帳を追加（87dcd8009）。提案と開示の予約は一体で、再送は同一内容のみ許容する。一時DBの回帰3件成功。heartbeatの通常取引・EVM内容と3軸Massは最終coinbaseへの変換後にも照合し、公開用packetの読取はtestnet-12の正規genesisに限定した。送信・ビルドは未実施。
 - TB1の4席・1用途の正常な私信交換は60セッション・署名検証120回。段階別の公開検証回数と既存測定の適用範囲を採択資料へ追記（c99802f76）。検証workの固定値と発効境界は未採択。
+- bindingはdry-runで予約した取引IDを再構成時の送信直前に照合する。残る4取引は専用CLIで許可UTXO・確定釣銭の由来・未決支出・実費を確認し、共通予算へ予約してから署名済み取引を出力する。Python対象試験5件成功。IBMのtestnet-12でDAA 23,373の同一選択親を挟んで登録者UTXO 2本の額・script一致とmempool/orphanの未使用を照合（docs/evidence/palw/testnet12-smol-funding-23373.json）。実署名・送信・ビルドなし、支出0。
