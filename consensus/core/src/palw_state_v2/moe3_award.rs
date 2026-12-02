@@ -4,7 +4,7 @@ use super::*;
 use super::qf1_terminal_court::{TABLE, key};
 use crate::palw_model_market_v1::{
     moe2::{award_reference::Moe2AwardReference, settlement::{Moe2ExecSlot, Moe2WorkerRelease}},
-    moe3::{MarketAmounts, reservation::ReservationBook},
+    moe3::{MarketAmounts, purchased_position_split, reservation::ReservationBook},
 };
 use crate::palw_security_certification_v1::Fow1CertificationSubjectV1;
 use crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work;
@@ -83,7 +83,14 @@ impl AwardReceipt {
         match (self.market_terminal, self.gross_atoms) {
             (None, 0) if self.unallocated_cash == 0 => Ok(()),
             (Some(_), 0) if self.unallocated_cash == market => Ok(()),
-            (Some(_), n) if n > 0 && self.unallocated_cash == 0 => Ok(()),
+            (Some(_), n) if n > 0 && self.unallocated_cash == 0 => {
+                let split = purchased_position_split(n, self.lp_cash.into(), self.purchase.into())
+                    .map_err(|_| "MOE3 invalid filled POSITION purchase")?;
+                if split != (self.lp_atoms, self.miner_atoms) {
+                    return Err("MOE3 receipt differs from the LP and miner purchase split");
+                }
+                Ok(())
+            }
             _ => Err("MOE3 terminal market does not account for its source cash"),
         }
     }
@@ -380,5 +387,26 @@ mod funding_tests {
         let mut corrupt = request;
         *corrupt.last_mut().unwrap() = b'!';
         assert!(source_template_reference(genesis, &corrupt).is_err());
+    }
+}
+
+#[cfg(test)]
+mod conservation_tests {
+    use super::*;
+
+    #[test]
+    fn filled_receipt_rejects_shifted_atoms_with_the_same_total() {
+        let id = Hash64::from_u64_word(1);
+        let mut receipt = AwardReceipt {
+            source: id, block: id, work: id, model: id, reservation: id,
+            miner: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id, 0)),
+            coinbase: 101, purchase: 71, lp_cash: 20, panel: 5, bft: 5,
+            bft_authority: id, bft_paid: true, deadline: 100, market_terminal: Some(id),
+            unallocated_cash: 0, gross_atoms: 702, lp_atoms: 197, miner_atoms: 505,
+        };
+        receipt.check_conservation().unwrap();
+        receipt.lp_atoms += 1;
+        receipt.miner_atoms -= 1;
+        assert!(receipt.check_conservation().is_err());
     }
 }

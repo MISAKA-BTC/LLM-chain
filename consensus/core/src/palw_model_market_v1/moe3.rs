@@ -52,6 +52,19 @@ fn share(amount: u128, weight: u128, total: u128) -> (u128, u128) {
     (q.as_u128(), r.as_u128())
 }
 
+/// Split a filled purchase using the cash contribution of the LP purchase leg.
+pub(crate) fn purchased_position_split(gross: u128, lp_cash: u128, purchase: u128) -> Result<(u128, u128), Refusal> {
+    if purchase == 0 || lp_cash > purchase {
+        return Err(Refusal::InvalidMarket);
+    }
+    let lp = share(gross, lp_cash, purchase).0;
+    let miner = gross - lp;
+    if lp == 0 || miner == 0 {
+        return Err(Refusal::LiquidityDust);
+    }
+    Ok((lp, miner))
+}
+
 fn apportion(amount: u128, weights: &BTreeMap<Hash64, u128>, total: u128) -> BTreeMap<Hash64, u128> {
     let mut ranking = Vec::with_capacity(weights.len());
     let mut result = BTreeMap::new();
@@ -167,11 +180,7 @@ impl MarketAmounts {
         let buy_x = x.checked_add(purchase).ok_or(Refusal::Overflow)?;
         // U - ceil(X*U/(X+B)) = floor(U*B/(X+B)).
         let gross = share(self.inventory, purchase, buy_x).0;
-        let lp_atoms = share(gross, budget.lp, purchase).0;
-        let miner_atoms = gross - lp_atoms;
-        if lp_atoms == 0 || miner_atoms == 0 {
-            return Err(Refusal::LiquidityDust);
-        }
+        let (lp_atoms, miner_atoms) = purchased_position_split(gross, budget.lp, purchase)?;
         if gross > limits.max_gross_atoms
             || miner_atoms < limits.min_miner_atoms
             || lp_atoms > limits.max_lp_atoms
