@@ -254,6 +254,13 @@ pub const PRIVATE_PAID_QF1_COURT_WINDOWS: PalwLatticeWindowsV1 = PalwLatticeWind
     ..PRIVATE_PAID_FAST_WINDOWS
 };
 
+/// The registered QF1 class needs 524 DAA including the assembly reserve.
+/// The replacement private genesis leaves one additional four-DAA response turn.
+pub const PRIVATE_PAID_QF1_FULL_ROW_WINDOWS: PalwLatticeWindowsV1 = PalwLatticeWindowsV1 {
+    window_court: 528,
+    ..PRIVATE_PAID_QF1_COURT_WINDOWS
+};
+
 /// **The devnet court's close ceiling: one carrier** (ADR-0080).
 ///
 /// 81,920 — 80 KiB, the value every network carried before ADR-0080 widened the RC's, and the

@@ -5281,6 +5281,11 @@ impl Params {
     }
 
     pub fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        self.initial_tb1_plan_at(daa_score)
+    }
+
+    // MAD2 enrollment stays bound to the original roster across TB1 recovery.
+    fn initial_tb1_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
         self.private_tb1_bootstrap_plan().or_else(|| {
             self.palw_full_protocol_v1_fence()
                 .filter(|f| f.is_active(daa_score))
@@ -5289,7 +5294,7 @@ impl Params {
     }
 
     pub fn palw_mad2_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
-        self.private_mad2_plan().or_else(|| self.palw_tb1_bootstrap_plan_at(daa_score))
+        self.private_mad2_plan().or_else(|| self.initial_tb1_plan_at(daa_score))
     }
 
     pub fn palw_tb1_panel_policy_at(&self, daa_score: u64) -> Option<crate::Hash64> {
@@ -13641,7 +13646,9 @@ pub fn palw_v2_params_on_base(
     // runs testnet-11's windows. A preset property, not a flag: a node's windows are inside its
     // ruleset id, and a drill that has to reach `Final` and spend a quantum in one session needs
     // windows a multi-node chain can cross in a session.
-    let windows = if base.has_private_paid_qf1_fast_court_genesis() {
+    let windows = if base.has_private_paid_qf1_full_row_genesis() {
+        &crate::palw_fp_devnet_v3::PRIVATE_PAID_QF1_FULL_ROW_WINDOWS
+    } else if base.has_private_paid_qf1_fast_court_genesis() {
         &crate::palw_fp_devnet_v3::PRIVATE_PAID_QF1_COURT_WINDOWS
     } else if base.has_private_paid_qf1_fast_genesis() {
         &crate::palw_fp_devnet_v3::PRIVATE_PAID_FAST_WINDOWS

@@ -212,6 +212,22 @@ batch共有は固定consumer/slot単位で使用を記録する。最初のclaim
 
 不正shareの処分は同一context/indexへの二重署名、又は成立したq点certificateの多項式と署名付きshareの不一致等の公開証拠に限定する。最初のt点や未成立候補多項式との不一致だけでslashしない。私的早期漏洩を常に検知できるとはせず、金銭罰を秘匿性の代替にしない。
 
+### 9.1 testnet-12初回ROLE失敗からの回復（3/4の認可方針採択済み、未有効化）
+
+対象はtestnet-12の次の旧計画に限る。
+
+```text
+d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f
+```
+
+1. nativeが安定した親状態から、旧計画のEXEC/PANEL準備期限満了、初回ROLEによる後継の未成立、有効な通常後継の不在、当該復旧世代の未使用を確認する。旧計画は未成功終端として残す。既受理Claimの期限、反証、bond、精算を旧計画の文脈で継続する。
+2. testnet-12では旧計画のcanonical rosterに固定された4席のML-DSA-87公開鍵へ、この一件の後継認可権だけを付与する。検証者は上記IDから計画bytesと順序付き鍵を再検証する。相異なる3席による同一本文への署名を要求する。これはshareの公開証明・モデル採用票とは別の権限である。MAD2 enrollmentのplan ID、roster、署名domainを保持する。
+3. 署名する本文は版付きで、署名domain `MISAKA/TB1/testnet12/rebootstrap/v1`、genesis hash、ruleset、旧plan ID、復旧世代1、安定anchor、後継plan ID、後継round一覧のcommitment、有効化下限DAA、受付期限（exclusive）を束縛する。後継planはsuite、roster、purpose別round、VSS段階、freeze条件、blue位置、DAA両端とROLE計画を一意に束縛する。署名集合を計画IDに含めない。v1の署名本文は列挙順に genesis hash (64 B)、consensusParamsId (32 B)、旧plan ID (64 B)、世代 (u64 LE)、anchor・後継plan ID・round一覧commitment (各64 B)、下限DAA・期限DAA (各u64 LE) とし、全376 B。domainはML-DSAのcontext引数に渡す。席番号は旧plan内の0始まりで昇順。署名は席ごと4,627 B。後継plan・round一覧自体のcodec、署名vectorと有効化境界は実署名前に固定する。
+4. 認可を台帳に一度だけ適用する。同じ世代で複数候補を署名しないよう各署名者は送信前に本文digestを永続化し、異なる本文を拒否する。認可後はその後継だけを準備できる。各purposeの秘密・多項式・VSS sessionを新規に生成し、旧seed・既存consumerを移さない。失敗は未成功終端とし、同じ認可で別候補やseedを選び直さない。
+5. 次epochは§4の独立ROLEで選ぶ。通常運用では現epochのうちに次ROLEの候補・担保・suite・scheduleをfreezeし、control容量、実際のVSS各段の所要時間、stable inclusionの余裕を予約する。計画署名前に同一selected chainのblueとDAAを別々に測り、準備・EXEC・PANEL・ROLEが順に収まるかを見積もる。見積もりは包含保証ではない。通常後継を用意できなければ対応する新規受付を停止する。この復旧権を別世代に継承しない。それ以後の全停止からの回復には別の明示採択を要する。
+6. restartでは台帳の世代・後継・消費状態とローカルの署名・曝露journalを照合する。reorgでは台帳の効果だけをundoし、曝露したroundを別freezeに再利用しない。IBDは認可本文、署名、安定anchor、旧状態、後継commitment、使用世代を再検証する。署名・曝露履歴を復元できないholderは役務を再開しない。
+7. 有効化前に、認可の正常系、2署名、重複席、異なる本文・網・世代、期限両端、通常後継との競合、再利用、曝露後reorg、cold restart、IBDを照合する。合意状態に基づく拒否とholderローカルの停止を区別する。
+
 ## 10. control容量と既受理救済
 
 VSS私信・公開資料・cross-check・complaint・訂正・Ready・release・certificate・終端・保持・journalの全工程を事前予約する。全用途を同時に動かす場合は合算し、EXEC/PANEL二用途だけの添付容量例をSCHEDULE/ROLE等を含む総量として流用しない。

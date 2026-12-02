@@ -1,0 +1,104 @@
+//! Offline certificate verification for the one testnet-12 recovery generation.
+//! Applying a certificate additionally requires native anchor, expiry, ordinary
+//! successor and consumption checks on the selected branch.
+use super::{bootstrap::Tb1BootstrapPlan, signatures};
+use crate::{
+    Hash, Hash64,
+    config::{genesis::PALW_T12_GENESIS, params::Params},
+};
+use borsh::BorshSerialize;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+
+pub const DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/rebootstrap/v1";
+
+/// Canonical Borsh field order. The ML-DSA context carries the wire version.
+#[derive(Clone, BorshSerialize)]
+pub struct RecoveryStatement {
+    pub genesis: Hash64,
+    pub ruleset: Hash,
+    pub predecessor: Hash64,
+    pub generation: u64,
+    pub stable_anchor: Hash64,
+    pub successor: Hash64,
+    pub rounds_commitment: Hash64,
+    pub valid_from_daa: u64,
+    pub deadline_exclusive_daa: u64,
+}
+
+impl RecoveryStatement {
+    pub fn verify_certificate(&self, plan: &Tb1BootstrapPlan, ruleset: Hash, signatures: &[(u8, &[u8])]) -> Result<(), &'static str> {
+        if self.genesis != PALW_T12_GENESIS.hash
+            || self.ruleset != ruleset
+            || self.generation != 1
+            || self.predecessor != Params::palw_t12_public_tb1_plan_id_v1()
+            || plan.id() != self.predecessor
+            || self.stable_anchor == Hash64::default()
+            || self.successor == Hash64::default()
+            || self.successor == self.predecessor
+            || self.rounds_commitment == Hash64::default()
+            || self.valid_from_daa >= self.deadline_exclusive_daa
+        {
+            return Err("invalid testnet-12 recovery statement");
+        }
+        let message = borsh::to_vec(self).map_err(|_| "invalid recovery statement encoding")?;
+        verify_roster(&plan.holder_keys, &message, signatures)
+    }
+}
+
+fn verify_roster(keys: &[[u8; 2592]; 4], message: &[u8], votes: &[(u8, &[u8])]) -> Result<(), &'static str> {
+    if !(3..=4).contains(&votes.len()) || votes.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+        return Err("expected three or four distinct ordered recovery seats");
+    }
+    for &(seat, signature) in votes {
+        let key = keys.get(usize::from(seat)).ok_or("invalid recovery seat")?;
+        if !signatures::verify(&MLDSA87VerificationKey::new(*key), signature, message, DOMAIN) {
+            return Err("invalid recovery signature");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
+
+    #[test]
+    fn review_tool_and_native_sign_the_same_bytes() {
+        use sha3::{Digest, Sha3_512};
+        let request = RecoveryStatement {
+            genesis: PALW_T12_GENESIS.hash,
+            ruleset: Hash::from_bytes([0x11; 32]),
+            predecessor: Params::palw_t12_public_tb1_plan_id_v1(),
+            generation: 1,
+            stable_anchor: Hash64::from_bytes([0x22; 64]),
+            successor: Hash64::from_bytes([0x33; 64]),
+            rounds_commitment: Hash64::from_bytes([0x44; 64]),
+            valid_from_daa: 10,
+            deadline_exclusive_daa: 20,
+        };
+        let bytes = borsh::to_vec(&request).unwrap();
+        assert_eq!(bytes.len(), 376);
+        let digest = Hash64::from_bytes(Sha3_512::digest(bytes).into());
+        assert_eq!(
+            digest.to_string(),
+            "9a1e7b6b6ada76710ef031cfd909c34ba3622a58aec1b38cda06170170fb14f9423986aabd2fdccd590f74cda3b47b67a663cc29442733623e80e7b45e069f2d"
+        );
+    }
+
+    #[test]
+    fn quorum_binds_distinct_seats_statement_and_recovery_domain() {
+        let keys = [1, 2, 3, 4].map(|i| generate_key_pair([i; 32]));
+        let public = std::array::from_fn(|i| *keys[i].verification_key.as_ref());
+        let message = b"test successor";
+        let sigs = keys.each_ref().map(|k| sign(&k.signing_key, message, DOMAIN, [1; 32]).unwrap());
+        let votes: [(u8, &[u8]); 4] = std::array::from_fn(|i| (i as u8, sigs[i].as_ref().as_slice()));
+        assert!(verify_roster(&public, message, &votes[..3]).is_ok());
+        assert!(verify_roster(&public, message, &votes).is_ok());
+        assert!(verify_roster(&public, message, &votes[..2]).is_err());
+        assert!(verify_roster(&public, message, &[votes[0], votes[0], votes[2]]).is_err());
+        assert!(verify_roster(&public, b"other", &votes[..3]).is_err());
+        let other = sign(&keys[2].signing_key, message, signatures::READY_CONTEXT, [2; 32]).unwrap();
+        assert!(verify_roster(&public, message, &[votes[0], votes[1], (2, other.as_ref())]).is_err());
+    }
+}

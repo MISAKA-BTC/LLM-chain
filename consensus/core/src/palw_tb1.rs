@@ -23,6 +23,7 @@ pub mod qf1_terminal_carrier;
 pub mod qf1_work_carrier;
 pub mod qualification;
 pub mod ready_carrier;
+pub mod rebootstrap;
 pub mod reconstruction;
 pub mod release_batch_carrier;
 pub mod releases;

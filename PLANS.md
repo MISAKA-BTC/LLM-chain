@@ -164,3 +164,11 @@ holderの登録・再開は既存の32-byte seedに加え、同ホストの委�
 IBM隔離reorg試験は観測窓3,600秒で旧tip除去通知がなく終了1（systemd failed / MainPID 0）。受信ログにはUTXO検証198件、最終照合ファイルなし。枝切替後のroot一致は未検証。公開ノードには変更なし。証跡 isolated-reorg-1h-result.json。
 
 DAA 23,104、IBMの同じsinkに挟んだtb1-committee RPCで scheduledTb1PlanId / tb1BootstrapPlanId / mad2PlanId がすべて期限切れd352aa5b…のまま。公開設定の palw_mad2_plan_at は palw_tb1_bootstrap_plan_at の値を使用し、MAD2 enrollment のtemplate生成・候補検証双方がこれを参照する。従ってTB1 pinの単純な置換は未登録MAD2の認可payloadまで変える。復旧方針にはTB1後継の認可主体、過去の有効期間、新旧planの境界、MAD2の既存roster・署名domainの扱いを明示する。現行4席の鍵の所在やq=3だけではこの変更を認可できない。
+
+RFC-0006 §9.1・ADR-0006にtestnet-12初回ROLE成立前の復旧規則を追加。最後の受付可能点のblue不足は920。開発HEAD 5a048ec9fとorigin/main f010b24a0の旧規則を基準とする。旧4席への専用3署名権限はユーザー採択済み。配備版の元planに符号化されているのはEXEC/PANELのみで、実際に失敗したのはこの2用途の準備。ROLEの公開失敗という実測はない。署名対象の後継planと境界、実測による容量確保は未確定。世代は1。有償FOW1では旧登録・コンテナbindingだけで不変descriptorのYESを代替できない。新規Claim・Final未成立。
+
+旧準備窓の直近計測を補足。IBMのselected parentを128区間読み、DAA 23,047→23,110、blue 106,293→106,422、時刻差9,762,678 ms。VSSの各段とROLEの包含余裕は別途計測する。復旧署名本文を376 Bに固定し公開manifest照合付きの未署名生成器を追加。合成vectorのSHA3-512は 9a1e7b6b…、実署名0件。
+
+隔離3ピアを既存バイナリと実Qwen3-8Bで起動。genesis c6cc755d…のDAA 2におけるpaid-proposeで、最も広い行のCourtが524 DAA必要、窓520で拒否。モデル登録・Claim前の停止。新しい隔離genesisだけに528 DAAを指定した候補を検証中。実行記録は bmr1-rollout.J2Tg2n6p/evidence/tb1-final-fast.WxU9TR/retry.log。
+
+合成鍵による復旧3署名・4署名の検証、2席・重複・別本文・Ready署名の拒否に成功。Rust本文とPython独立vectorの長さ・digestが一致（軽量試験2件）。後継計画の実署名と合意適用は未実施。

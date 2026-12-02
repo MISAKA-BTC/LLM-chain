@@ -20,14 +20,17 @@ pub(super) enum Tb1Profile {
     PaidQf1,
     PaidQf1Fast,
     PaidQf1FastLegacy,
+    PaidQf1FastCourt520,
 }
 
 impl Tb1Profile {
-    fn fast(self) -> bool { matches!(self, Self::PaidQf1Fast | Self::PaidQf1FastLegacy) }
+    fn fast(self) -> bool { matches!(self, Self::PaidQf1Fast | Self::PaidQf1FastLegacy | Self::PaidQf1FastCourt520) }
 
     pub(super) fn of_params(params: &Params) -> Self {
-        if params.has_private_paid_qf1_fast_court_genesis() {
+        if params.has_private_paid_qf1_full_row_genesis() {
             Self::PaidQf1Fast
+        } else if params.has_private_paid_qf1_fast_court_genesis() {
+            Self::PaidQf1FastCourt520
         } else if params.private_paid_qf1_fast() {
             Self::PaidQf1FastLegacy
         } else if params.private_paid_qf1() {
@@ -61,7 +64,12 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
     if profile != Tb1Profile::Legacy {
         // Commit the choice of native-settlement rules into the genesis as well
         // as the consensus fingerprint. The original enrollment cannot reopen here.
-        let marker = if profile == Tb1Profile::PaidQf1Fast { b"TB1SHT2" } else if short_schedule { b"TB1SHT1" } else { b"TB1NAT1" };
+        let marker = match profile {
+            Tb1Profile::PaidQf1Fast => b"TB1SHT3",
+            Tb1Profile::PaidQf1FastCourt520 => b"TB1SHT2",
+            _ if short_schedule => b"TB1SHT1",
+            _ => b"TB1NAT1",
+        };
         params.genesis.coinbase_payload = Box::leak(
             [params.genesis.coinbase_payload, marker]
                 .concat()
@@ -160,19 +168,25 @@ pub fn private_paid_qf1_params(salt: &PalwDrillSaltV1, directory: &Path) -> Resu
 
 // Leave time for original preparation and signing after EXEC release. PANEL's release
 // follows its close by more than one pruning depth plus a finality sample interval.
-pub const PRIVATE_PAID_FAST_ROUNDS: [[u64; 3]; 2] = [[65, 1850, 2560], [2000, 3800, 4801]];
+pub const PRIVATE_PAID_FAST_ROUNDS: [[u64; 3]; 2] = [[65, 1850, 2560], [2000, 3800, 4802]];
+const PRIVATE_PAID_FAST_COURT520_ROUNDS: [[u64; 3]; 2] = [[65, 1850, 2560], [2000, 3800, 4801]];
 const PRIVATE_PAID_FAST_LEGACY_ROUNDS: [[u64; 3]; 2] = [[65, 1850, 2560], [2000, 3800, 4800]];
 
 fn paid_profile(plan: &Tb1BootstrapPlan) -> Tb1Profile {
     match plan.rounds {
         PRIVATE_PAID_FAST_ROUNDS => Tb1Profile::PaidQf1Fast,
+        PRIVATE_PAID_FAST_COURT520_ROUNDS => Tb1Profile::PaidQf1FastCourt520,
         PRIVATE_PAID_FAST_LEGACY_ROUNDS => Tb1Profile::PaidQf1FastLegacy,
         _ => Tb1Profile::PaidQf1,
     }
 }
 
 pub fn private_paid_qf1_fast_params(salt: &PalwDrillSaltV1, directory: &Path) -> Result<Params, String> {
-    bootstrap_params(salt, directory, Tb1Profile::PaidQf1Fast)
+    let plan: Tb1BootstrapPlan = read(&directory.join("plan.borsh"))?;
+    let policy: Tb1PanelPolicy = read(&directory.join("panel.borsh"))?;
+    let profile = paid_profile(&plan);
+    if !profile.fast() { return Err("fast paid node requires a short paid schedule".into()); }
+    validate_bootstrap(salt, &plan, &policy, profile)
 }
 
 /// Stopped readers receive the persisted plan, not a live node's CLI. Both generated
@@ -293,7 +307,7 @@ mod tests {
         assert!(fast.private_paid_qf1() && fast.private_paid_qf1_fast());
         assert_ne!(paid.genesis.hash, fast.genesis.hash);
         assert_eq!(paid.genesis.utxo_commitment, fast.genesis.utxo_commitment);
-        assert_eq!((fast.pruning_depth(), fast.finality_depth(), fast.heartbeat_work_log2_for_genesis()), (1680, 50, 12));
+        assert_eq!((fast.finality_depth(), fast.heartbeat_work_log2_for_genesis()), (50, 12));
         assert_eq!(fast.private_tb1_bootstrap_plan(), Some(fast_plan.id()));
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &fast.palw_consensus_mode else {
             panic!("short paid genesis requires a V2 bundle");
@@ -302,6 +316,15 @@ mod tests {
         assert_eq!(bundle.court.max_close_chunks(), 52);
         assert!(bundle.court.max_terminal_macs() >= 4_194_304 && bundle.court.max_operand_count() >= 5);
         assert!(kaspa_consensus_core::palw_tir_admission_v1::palw_tir_carriable_close_bytes_v1(&bundle.court) >= 1_422_367);
+        let prior = Tb1BootstrapPlan { rounds: PRIVATE_PAID_FAST_COURT520_ROUNDS, ..fast_plan.clone() };
+        let prior_params = validate_bootstrap(&salt, &prior, &one_seat, paid_profile(&prior)).unwrap();
+        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(prior_bundle) = &prior_params.palw_consensus_mode else {
+            panic!("previous short paid genesis requires a V2 bundle");
+        };
+        assert_eq!((prior_params.pruning_depth(), prior_bundle.state.window_court()), (1680, 520));
+        assert!(fast.pruning_depth() > prior_params.pruning_depth());
+        assert_eq!(bundle.state.window_court(), 528);
+        assert_ne!(prior_params.genesis.hash, fast.genesis.hash);
         let old = Tb1BootstrapPlan { rounds: PRIVATE_PAID_FAST_LEGACY_ROUNDS, ..fast_plan.clone() };
         let old_params = validate_bootstrap(&salt, &old, &one_seat, paid_profile(&old)).unwrap();
         assert!(old_params.private_paid_qf1_fast() && !old_params.has_private_paid_qf1_fast_court_genesis());
