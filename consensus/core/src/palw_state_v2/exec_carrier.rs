@@ -258,6 +258,10 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(HELD, work))
     }
 
+    pub fn exec_credit_consumption(&self, work: Hash64) -> Option<ConsumedCredit> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &key(USED, work))
+    }
+
     pub fn exec_slot_cursor(&self) -> Option<u64> {
         self.kernel_route.as_ref()?.aux_row(TABLE, CURSOR)
     }

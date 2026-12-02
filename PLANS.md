@@ -545,3 +545,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 初回TB1の3署名を依頼するpreviewと手数料準備で、現在のtipの次に取り込み可能な最小blue scoreからVSS準備猶予を照合する。運用側もtipが最終包含可能scoreに到達した時点で閉じる。TB1RCV03の送信前に現在の署名・期限・後継鍵を照合し、同じtipの台帳で未使用世代・anchor・担保・段階別容量を再確認する。境界試験を更新し、Rust・Python構文と差分を確認。実署名・送信・ビルドは未実施。
 - TB1通常交代の容量レビューに、前任世代の未解決caseが後継の公開窓まで続く場合の6列の必要量・不足量を追加。合意側Calendarと同じくEXEC・PANEL・ROLEの保持予約を元期限後も数える。採択資料での条件付き試算であり、実際の未決件数や公開値は未確定。対象Python回帰1件成功。ML-DSA-87のnative Ready計測ログは取得できず、容量値の採択・ビルド・公開有効化は未実施。
 - 公開4ノードを各自のローカルwRPCで同時照会。選択ブロックDAA 23,600でhash・親・PALW root・params・scheduleが全件一致、照会中sink不変。判定DAA 23,601でSmolLM2は委員会未登録、有償認可なし、市場なし、モデル別配分行なし。元データは docs/evidence/palw/testnet12-smol-four-node-23600.json。配備前の稼働台帳における観測。
+- moe3-awardのClaim照会に、同じ受賞workから発行されたI17 ExecCreditの状態と判定DAAを追加。予約中と消費後は凍結ブロック、集合、期間、用途を表示し、消費済みなら正規certificate、署名anchor、slot、搬送・受理ブロックを保存行から表示する。発行前の受賞履歴はexecCredit=null。Rust構文・差分を確認。正規SCHEDULE供給元、実receiptでの照会、公開網の消費は未確認。

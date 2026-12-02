@@ -792,6 +792,27 @@ pub fn palw_status_view_with_cut_v1(
                 "source": r.source, "block": r.block, "model": r.model, "work": r.work,
                 "reservation": r.reservation, "miner": crate::palw_user_views_v1::palw_bond_key_text_v1(&r.miner),
                 "workConsumed": state.moe3_work_consumed(r.work),
+                "execCredit": state.exec_credit_state(r.work, now).map(|stage| {
+                    let consumption = state.exec_credit_consumption(r.work);
+                    let hold = consumption.as_ref().map(|used| used.reservation.clone())
+                        .or_else(|| state.exec_credit_hold(r.work));
+                    json!({
+                        "state": stage, "evaluatedAtDaa": now.to_string(),
+                        "scheduleReservation": hold.map(|h| json!({
+                            "id": h.freeze.reservation, "freezeBlock": h.freeze_block, "purpose": h.purpose,
+                            "creditSet": h.freeze.credit_set, "round": h.freeze.round.to_string(),
+                            "generation": h.freeze.generation.to_string(), "firstSlot": h.freeze.first_slot.to_string(),
+                            "endSlotExclusive": h.freeze.end_slot_exclusive.to_string(),
+                        })),
+                        "consumption": consumption.map(|used| json!({
+                            "scheduleId": used.spend.schedule_id, "slot": used.spend.slot.to_string(),
+                            "signedAnchor": used.spend.signed_anchor, "signedRound": used.spend.signed_round.to_string(),
+                            "permitIndex": used.spend.permit_index, "certificateId": used.certificate_id,
+                            "certificateBlock": used.certificate_block, "carrierBlock": used.carrier,
+                            "acceptingBlock": used.accepting,
+                        })),
+                    })
+                }),
                 "consumedExecSlot": state.moe3_consumed_slot(r.reservation).ok().flatten().map(|(owner, until)| json!({
                     "reservation": r.reservation, "claim": owner, "liabilityUntilDaa": until.to_string()
                 })),
