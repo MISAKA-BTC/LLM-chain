@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from t12_smol_order_series import order_delta, selected_orders, sale_payment
+from t12_smol_order_series import order_delta, selected_orders, sale_payment, service_accrual, service_payments
 
 
 class SelectedOrdersTests(unittest.TestCase):
@@ -14,6 +14,30 @@ class SelectedOrdersTests(unittest.TestCase):
                                  'acceptedTransactionIds':[
                                      {'acceptingBlockHash':block,'acceptedTransactionIds':ids} for block,ids in rows]}
         return selected_orders(rpc,'final','end',['buy','sell'],4)
+
+    def test_service_leg_uses_source_plan_and_accepted_aggregate_coinbase(self):
+        row = dict(payload='p', amount=5)
+        award = dict(bftPaid=True, panelSompi=5, bftSompi=5)
+        plan = dict(bftPaid=True, panel=[row], bft=[row])
+        before = dict(rows=[dict(row, amount=7, scheduled=False)])
+        after = dict(rows=[dict(row, amount=17, scheduled=True)])
+        credits = service_accrual(award, plan, before, after)
+        self.assertEqual(credits, {'p':10})
+        cut = dict(parent='award')
+        opened = dict(rows=[dict(after['rows'][0], output=dict(block='pay', txid='cb', index=2))])
+        accepted = Mock()
+        args = (['award','pay','child'], 'award', credits, after, Mock(return_value=(cut, after)))
+        result = service_payments(*args, Mock(return_value=(cut, opened)), accepted)
+        self.assertEqual((result['p']['outputSompi'], result['p']['awardSompi']), (17, 10))
+        accepted.assert_called_once_with('pay', 'child', 'cb')
+        with self.assertRaisesRegex(ValueError, 'ends before'):
+            service_payments(['award','pay'], *args[1:], Mock(), Mock())
+        with self.assertRaisesRegex(ValueError, 'queue delta'):
+            service_accrual(award, plan, before, dict(rows=[dict(row, amount=10)]))
+        with self.assertRaisesRegex(ValueError, 'BFT service'):
+            service_accrual(dict(award, bftPaid=False), plan, before, after)
+        self.assertEqual(service_accrual(dict(award, bftPaid=False), dict(plan, bftPaid=False, bft=[]),
+                         dict(rows=[dict(row, scheduled=True)]), dict(rows=[row])), {'p':5})
 
     def test_registered_order_deltas_and_refusal(self):
         before = dict(stateDaa=100, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,

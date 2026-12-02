@@ -149,7 +149,7 @@ pub(super) fn public_position(
     println!("{}", json!({
         "order":order_evidence,"reservation":award.reservation,"awardSource":award.source,"marketTerminal":award.market_terminal,
         "coinbaseSompi":award.coinbase,"purchaseSompi":award.purchase,"lpCashSompi":award.lp_cash,
-        "panelSompi":award.panel,"bftSompi":award.bft,"lpAtoms":award.lp_atoms.to_string(),
+        "panelSompi":award.panel,"bftSompi":award.bft,"bftPaid":award.bft_paid,"bftAuthority":award.bft_authority,"lpAtoms":award.lp_atoms.to_string(),
         "committedRoot":committed,"genesis":params.genesis.hash,"block":point.block,"daa":point.daa_score,
         "claim":claim,"attempt":attempt_hex,"awardBlock":award.block,"work":award.work,"model":award.model,
         "grossAtoms":award.gross_atoms.to_string(),"rewardAtoms":award.miner_atoms.to_string(),"minerBondTx":award.miner.0.transaction_id,"minerBondIndex":award.miner.0.index,
@@ -311,10 +311,18 @@ pub(super) fn service(state: &PalwChainStateV2, committed: Hash64, args: &[Strin
         panel_payee::moe3_service_outputs(state, claim.parse()?, miner, close.parse()?, &close_body.try_into()?, panel.parse()?)
             .map_err(|why| format!("cannot open signed Panel payment directions: {why:?}"))?;
     let period = state.last_point().ok_or("missing source point")?.daa_score / PERIOD_DAA;
-    let (owner, plan) = state.moe3_service_plan(period).ok_or("missing source BFT service plan")?;
-    if owner != authority.parse::<Hash64>()? || plan.period != period || plan.payees.is_empty() {
-        return Err("source BFT plan differs from award".into());
-    }
+    let authority = authority.parse::<Hash64>()?;
+    let bft = bft.parse::<u64>()?;
+    let plan = state.read_service_plan(period).map_err(|e| format!("invalid BFT service ledger: {e:?}"))?;
+    let bft_paid = plan.is_some();
+    let bft_rows = match plan {
+        Some((owner, plan)) if owner == authority && plan.period == period && !plan.payees.is_empty() => {
+            plan.payments(bft).collect()
+        }
+        Some(_) => return Err("source BFT plan differs from award".into()),
+        None if state.mad2_admission_authority().is_some_and(|a| a.block == authority) => Vec::new(),
+        None => return Err("source BFT authority differs from award".into()),
+    };
     let entries = |rows: Vec<(Hash64, u64)>| {
         rows.into_iter()
             .map(|(payload, amount)| {
@@ -325,21 +333,36 @@ pub(super) fn service(state: &PalwChainStateV2, committed: Hash64, args: &[Strin
     };
     println!(
         "{}",
-        json!({"committedRoot":committed,"panel":entries(panel),"bft":entries(plan.payments(bft.parse()?).collect()),"period":period})
+        json!({"committedRoot":committed,"panel":entries(panel),"bft":entries(bft_rows),"bftPaid":bft_paid,"period":period})
     );
     Ok(())
 }
 
 pub(super) fn queue(state: &PalwChainStateV2, committed: Hash64, payees: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, palw_panel_payout_key_v1};
-    let scheduled: std::collections::BTreeSet<_> = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).map(|(k,_)| *k).collect();
+    let (body, payees) = match payees {
+        [flag, file, rest @ ..] if flag == "--body" => (Some(super::paid_qf1::accepted_body(file.as_ref(), 64 << 20)?), rest),
+        rest => (None, rest),
+    };
+    let scheduled: Vec<_> = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).collect();
+    let batch: Vec<_> = scheduled.iter().map(|(_, payout)| {
+        kaspa_consensus_core::tx::TransactionOutput::new(payout.amount,
+            kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payout.payload.as_bytes()))
+    }).collect();
     let mut rows = Vec::new();
     for payee in payees {
         let payload = payee.parse::<Hash64>()?;
         let key = palw_panel_payout_key_v1(&payload);
         if let Some(row) = state.pending_payout(&key) {
             if row.payload != payload { return Err("payout queue key does not match recipient".into()); }
-            rows.push(json!({"payload":payload,"amount":row.amount,"scheduled":scheduled.contains(&key)}));
+            let rank = scheduled.iter().position(|(k, _)| **k == key);
+            let mut entry = json!({"payload":payload,"amount":row.amount,"scheduled":rank.is_some()});
+            if let (Some(block), Some(rank)) = (&body, rank) {
+                let cb = block.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing service coinbase")?;
+                let index = scheduled_vout(&cb.outputs, &batch, rank)?;
+                entry["output"] = json!({"block":block.hash(),"txid":cb.id(),"index":index});
+            }
+            rows.push(entry);
         }
     }
     println!("{}", json!({"committedRoot":committed,"rows":rows}));

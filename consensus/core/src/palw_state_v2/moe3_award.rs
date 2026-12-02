@@ -245,7 +245,7 @@ impl PalwChainStateV2 {
         self.read_service_plan(period).ok().flatten()
     }
 
-    pub(super) fn read_service_plan(&self, period: u64)
+    pub fn read_service_plan(&self, period: u64)
         -> Result<Option<(Hash64, crate::palw_tb1::mad2_admission::service::Plan)>, PalwStateV2Error>
     {
         let route = self.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing MOE3 service ledger"))?;

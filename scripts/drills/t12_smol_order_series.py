@@ -120,6 +120,58 @@ def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_ac
     raise ValueError('sale-net payment has not been scheduled within the selected interval')
 
 
+def service_accrual(award, plan, before, after):
+    require(plan['bftPaid'] is award['bftPaid'], 'source plan and award disagree on BFT service')
+    require(len(plan['panel']) == 1 and bool(plan['bft']) == award['bftPaid'], 'unexpected service roster')
+    credits = {}
+    for role, total in [('panel', award['panelSompi']), ('bft', award['bftSompi'] if award['bftPaid'] else 0)]:
+        rows = plan[role]
+        require(sum(r['amount'] for r in rows) == total, 'service allocation differs from award')
+        for row in rows:
+            if row['amount']:
+                key = row['payload']
+                credits[key] = credits.get(key, 0) + row['amount']
+    def balances(view, drain):
+        return {r['payload']: (0 if drain and r['scheduled'] else r['amount']) for r in view['rows']}
+    prior, following = balances(before, True), balances(after, False)
+    for key, amount in credits.items():
+        require(following.get(key, 0) == prior.get(key, 0) + amount, 'award service queue delta differs')
+    return credits
+
+
+def service_payments(chain, award, credits, after, queue_at, open_body, accepted):
+    remaining = {r['payload']: r['amount'] for r in after['rows'] if r['payload'] in credits}
+    require(set(remaining) == set(credits), 'missing credited service row')
+    payments = {}
+    for i in range(chain.index(award) + 1, len(chain) - 1):
+        if not remaining:
+            break
+        block, child = chain[i:i+2]
+        cut, view = queue_at(block, list(remaining))
+        require(cut['parent'] == chain[i-1], 'service payment cut has another parent')
+        rows = {r['payload']: r for r in view['rows']}
+        require(set(rows) == set(remaining), 'service liability disappeared before payment')
+        for payee, amount in remaining.items():
+            require(rows[payee]['amount'] >= amount, 'service liability decreased before payment')
+        due = [k for k, row in rows.items() if row['scheduled']]
+        if due:
+            proof_cut, proof = open_body(block, due)
+            require(proof_cut == cut, 'payment body and queue name different states')
+            outputs = {r['payload']:r for r in proof['rows']}
+            require(set(outputs) == set(due), 'scheduled service output absent')
+            for payee in due:
+                row = outputs[payee]
+                out = row['output']
+                require(row['scheduled'] and row['amount'] == rows[payee]['amount'] and out['block'] == block,
+                        'service output differs from scheduled liability')
+                accepted(block, child, out['txid'])
+                payments[payee] = dict(out, acceptingBlock=child, awardSompi=credits[payee], outputSompi=row['amount'])
+        remaining = {k:r['amount'] for k,r in rows.items() if k not in payments}
+    require(not remaining, 'selected interval ends before service payment acceptance')
+    require(len({(p['txid'], p['index']) for p in payments.values()}) == len(payments), 'duplicate service outpoint')
+    return payments
+
+
 def collect(args, peers):
     require(args.buy_tx != args.sell_tx, 'buy and sell require distinct transaction IDs')
     args.output.mkdir(parents=True, exist_ok=False)
@@ -231,6 +283,26 @@ def collect(args, peers):
     accepted_coinbase(award_block, award_child, funding['txid'])
     result['awardFunding'] = dict(funding, acceptingBlock=award_child)
 
+    plan_cut, plan = read_committed_state(args.fixture, '-', 'testnet-12', peers, award_block, '--read-t12-service',
+        [args.claim, state['minerBondTx'], str(state['minerBondIndex']), claim['close'], str(args.output/'final'/'exec-close.json'),
+         str(state['panelSompi']), str(state['bftSompi']), state['bftAuthority']])
+    payees = sorted({row['payload'] for role in ('panel', 'bft') for row in plan[role] if row['amount']})
+    prior_cut, prior = read_committed_state(args.fixture, '-', 'testnet-12', peers, award_block, '--read-t12-queue', payees)
+    next_cut, following = read_committed_state(args.fixture, '-', 'testnet-12', peers, award_child, '--read-t12-queue', payees)
+    require(prior_cut == plan_cut and prior_cut['parent'] == state['awardSource'] and next_cut['parent'] == award_block,
+            'service queue snapshots do not bracket the award')
+    result['serviceAccrual'] = dict(plan=plan, beforeCarriage=prior_cut, afterCarriage=next_cut,
+        before=prior, after=following, bftUnpaidSompi=0 if state['bftPaid'] else state['bftSompi'],
+        credits=service_accrual(state, plan, prior, following))
+
+    def service_queue(block, keys):
+        return read_committed_state(args.fixture, '-', 'testnet-12', peers, block, '--read-t12-queue', keys)
+
+    def service_body(block, keys):
+        file = args.output/('service-' + block + '.json')
+        write_new(file, block_read(peers[0], block, True))
+        return service_queue(block, ['--body', str(file), *keys])
+
     # Keep the verified order evidence if the chain ends before the sale pays.
     write_new(args.output/'order-market-evidence.json', result)
     sell = movements['sell']
@@ -255,6 +327,8 @@ def collect(args, peers):
     result['salePayment'] = dict(orderTx=args.sell_tx, acceptingDaa=daa, moveIndex=move_index,
                                  **sale_payment(chain, sell['acceptingBlock'], claim['payout'], sell['quote']['netSompi'],
                                                 queue_at, open_output, accepted_coinbase))
+    result['servicePayments'] = service_payments(chain, award_block, result['serviceAccrual']['credits'],
+                                                following, service_queue, service_body, accepted_coinbase)
     closing_view = observe(peers, args.end)
     require(closing_view['checkpoint'] == last['checkpoint'] and
             [(n['peer'], n['importEpoch']) for n in closing_view['nodes']] ==
