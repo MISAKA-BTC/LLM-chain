@@ -40,6 +40,18 @@ class FeeBudgetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lookup(self.db, 'vote')
 
+    def test_recover_signed_pair_after_lost_builder_output(self):
+        pair = [self.rows[s] for s in ('proposal', 'disclosure')]
+        bodies = {row[1]: {'payload': row[0], 'inputs': []} for row in pair}
+        with self.assertRaisesRegex(ValueError, 'transaction set'):
+            reserve(self.db, pair, signed_transactions={})
+        reserve(self.db, pair, signed_transactions=bodies)
+        for stage, txid, _, _ in pair:
+            self.assertEqual(lookup(self.db, stage, include_transaction=True)['transaction'], bodies[txid])
+        with self.assertRaisesRegex(ValueError, 'saved signed transaction'):
+            reserve(self.db, pair, signed_transactions={**bodies, pair[1][1]: {'payload': 'changed'}})
+        self.assertEqual(lookup(self.db, 'disclosure', include_transaction=True)['transaction'], bodies[pair[1][1]])
+
     def test_pair_rolls_back_on_conflict(self):
         proposal, disclosure = self.rows['proposal'], self.rows['disclosure']
         with self.assertRaises(ValueError):

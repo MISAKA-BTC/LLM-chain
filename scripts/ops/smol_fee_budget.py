@@ -18,7 +18,7 @@ TXID = re.compile(r"[0-9a-f]{128}")
 OUTPOINT = re.compile(r"([0-9a-f]{128}):(0|[1-9][0-9]{0,9})")
 
 
-def reserve(db, entries):
+def reserve(db, entries, *, signed_transactions=None):
     """Atomically bind each stage to one native txid, input and actual fee."""
     entries = list(entries)
     stages = {row[0] for row in entries}
@@ -37,24 +37,42 @@ def reserve(db, entries):
         connection.execute("""CREATE TABLE IF NOT EXISTS reservations (
             stage TEXT PRIMARY KEY, txid TEXT UNIQUE NOT NULL,
             outpoint TEXT UNIQUE NOT NULL, fee INTEGER NOT NULL)""")
+        if signed_transactions is not None:
+            if set(signed_transactions) != {entry[1] for entry in entries}:
+                raise ValueError("signed transaction set differs from fee reservations")
+            connection.execute("""CREATE TABLE IF NOT EXISTS signed_carriers (
+                txid TEXT PRIMARY KEY, transaction_json TEXT NOT NULL)""")
         for stage, txid, point, fee in entries:
             row = connection.execute("SELECT txid, outpoint, fee FROM reservations WHERE stage=?", (stage,)).fetchone()
             if row is None:
                 connection.execute("INSERT INTO reservations VALUES (?,?,?,?)", (stage, txid, point, fee))
             elif row != (txid, point, fee):
                 raise ValueError(f"{stage} already reserved for a different transaction")
+            if signed_transactions is not None:
+                encoded = json.dumps(signed_transactions[txid], sort_keys=True, separators=(',', ':'), allow_nan=False)
+                connection.execute("INSERT OR IGNORE INTO signed_carriers VALUES (?,?)", (txid, encoded))
+                stored, = connection.execute("SELECT transaction_json FROM signed_carriers WHERE txid=?", (txid,)).fetchone()
+                if stored != encoded:
+                    raise ValueError(f"{stage} differs from its saved signed transaction")
         if connection.execute("SELECT SUM(fee) FROM reservations").fetchone()[0] > TOTAL:
             raise ValueError("approved combined fee exceeded")
 
 
-def lookup(db, stage):
+def lookup(db, stage, *, include_transaction=False):
     """Recover a reserved transaction after restart without creating a budget."""
     uri = Path(db).resolve().as_uri() + '?mode=ro'
     with closing(sqlite3.connect(uri, uri=True)) as connection:
         row = connection.execute("SELECT txid, outpoint, fee FROM reservations WHERE stage=?", (stage,)).fetchone()
-    if row is None:
-        raise ValueError(f"{stage} has no reserved transaction")
-    return dict(txid=row[0], outpoint=row[1], fee=row[2])
+        if row is None:
+            raise ValueError(f"{stage} has no reserved transaction")
+        result = dict(txid=row[0], outpoint=row[1], fee=row[2])
+        if include_transaction:
+            exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='signed_carriers'").fetchone()
+            saved = exists and connection.execute("SELECT transaction_json FROM signed_carriers WHERE txid=?", (row[0],)).fetchone()
+            if not saved:
+                raise ValueError(f"{stage} has no saved signed transaction")
+            result['transaction'] = json.loads(saved[0])
+        return result
 
 
 if __name__ == "__main__":
@@ -68,8 +86,9 @@ if __name__ == "__main__":
     write.add_argument("fee", type=int)
     read = commands.add_parser("lookup")
     read.add_argument("stage", choices=LIMITS)
+    read.add_argument("--include-transaction", action="store_true")
     args = parser.parse_args()
     if args.command == "lookup":
-        print(json.dumps(lookup(args.db, args.stage)))
+        print(json.dumps(lookup(args.db, args.stage, include_transaction=args.include_transaction)))
     else:
         reserve(args.db, [(args.stage, args.txid, args.outpoint, args.fee)])

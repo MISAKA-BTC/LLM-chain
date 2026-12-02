@@ -421,3 +421,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常の TB1 世代交代を保存済み台帳から監査する読み取りコマンドを追加。tb1-ready-fixture --read-t12-handover CONFIG testnet-12 CARRIAGE BLOCK ROOT HEADER_COMMITMENT SUCCESSOR_ROLE_ROUND で ROLE 選出結果・後継4席の鍵 commitment・前任3席の ML-DSA-87 署名を照合する。退任済み世代も round を指定可能。試験条件を追加し Rust 構文と差分を確認。ビルド、実台帳の証明書での実行は未実施。
 - IBM の testnet-12 で同一 sink（DAA 23,502）の照会前後を固定し、SmolLM2 の承認済み手数料原資2件がいずれも未消費、登録者 script・想定額と一致し、当該ノードの mempool・orphan pool に競合入力がないことを確認。署名・送信は未実施。署名時に再照合する。[原資照会](docs/evidence/palw/testnet12-smol-fee-sources-23502.json)
 - SmolLM2 初回 binding の署名済み object を予算 DB の隣に保存し、再開時の送信 ID・費用上限を永続予約から復元する手順に更新。lookup は既存 DB を読み取り専用で開く。SmolLM2 Python 試験11件と Bash 構文を確認。公開署名・送信なし。
+- SmolLM2 の後続4取引で、署名済み取引と費用予約を同じ永続DBトランザクションで保存し、標準出力喪失後に lookup --include-transaction で同じ署名済み本体を取得可能にした。提案・開示の一括保存、再読、異なる本体の拒否を含む対象Python試験12件成功。公開署名・送信は未実施。

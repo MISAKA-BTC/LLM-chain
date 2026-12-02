@@ -85,3 +85,11 @@ misaka --network testnet-12 --rpc "${WRPC:?}" --output json palw submit-object \
 ```
 
 CLIは送信直前に、指定UTXOが使用可能であること、手数料上限、再構成したIDが予約と一致することを検査する。応答が失われた場合は予約を維持し、同じIDをmempoolと選択枝で追跡する。次の支払前に同IDの収録と対象classに対するcontainer rootの台帳受付を確認し、実費・確定釣銭outpointを共通予算に反映する。
+
+後続の委員会登録・提案・開示・投票では、smol_admission_carriers.py が署名済み取引と手数料予約を同じ SQLite トランザクションで保存する。出力を受け取る前に中断した場合は、同じ DB から各段階の送信用取引を復元できる。
+
+```bash
+python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" lookup enrollment --include-transaction
+```
+
+段階名は enrollment、proposal、disclosure、vote。提案・開示の2件は一括で保存される。lookup は予約 ID・手数料・入力・transaction を読み出す。実際の再送前には同 ID の収録と mempool、対象段階の台帳状態を照合する。旧 DB の ID のみの予約には取引本体がないため、当時の署名済みファイルを使用する。

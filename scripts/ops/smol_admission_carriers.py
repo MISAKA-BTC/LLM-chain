@@ -246,7 +246,7 @@ def prepare(args, rpc):
         reservations.append((stage,txid,source,actual))
     require(spendable(rpc, fees) == coins, 'funding changed during signing')
     snapshot(rpc, args.parent, args.header)
-    reserve(args.db, reservations)
+    reserve(args.db, reservations, signed_transactions=dict(zip(ids, txs)))
     return result
 
 
