@@ -93,6 +93,18 @@ misaka --network testnet-12 --rpc "${WRPC:?}" --output json palw submit-object \
 
 CLIは送信直前に、指定UTXOが使用可能であること、手数料上限、再構成したIDが予約と一致することを検査する。応答が失われた場合は予約を維持し、同じIDをmempoolと選択枝で追跡する。次の支払前に同IDの収録と対象classに対するcontainer rootの台帳受付を確認し、実費・確定釣銭outpointを共通予算に反映する。
 
+bindingの受理後は、次の読み取り照合で初回支払の証跡を保存する。CARRIER_BLOCKは予約取引を載せたブロック、ACCEPTING_BLOCKはその取引IDを受理した選択枝のブロック。後者の適用後状態を含むcarriageを用いる。
+
+```bash
+python3 scripts/ops/smol_admission_carriers.py verify-binding \
+  --builder "$BUILDER" --config "$CONFIG" --carriage "$CARRIAGE" \
+  --parent "$PARENT" --state-root "$STATE_ROOT" --header "$HEADER_ROOT" \
+  --manifest "$MANIFEST" --db "$BUDGET_DB" --rpc-port "${JSON_RPC_PORT:-26314}" \
+  --carrier-block "$CARRIER_BLOCK" --accepting-block "$ACCEPTING_BLOCK"
+```
+
+出力は当該取引の受理、台帳でのclass・inventory・containerの一致、元UTXO・実費・釣銭を記録する。釣銭の現在の未使用状態は、次回支払時の照合対象である。
+
 後続の委員会登録・提案・開示・投票では、smol_admission_carriers.py が署名済み取引と手数料予約を同じ SQLite トランザクションで保存する。出力を受け取る前に中断した場合は、同じ DB から各段階の送信用取引を復元できる。
 
 ```bash

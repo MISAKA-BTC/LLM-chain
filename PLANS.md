@@ -537,3 +537,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常委員会登録CLIも、指定したモデルに期待するcontainer rootが台帳で受理済みであることを支払署名前に照合する。SmolLM2用5取引の既存運用と同じ順序。運用Python試験12件成功、Rustは構文のみ確認。候補rootの採択を依頼、署名・支払なし。
 - I17のSCHEDULE予約をRFC-0014 §3の未来slot条件に合わせた。包含猶予内の古い署名slotを持つcarrierでも、凍結時のRateClockが既に到達したslotには新規予約できない。slot 10のcarrierが現在slot 12で到着する境界試験を追加。Rust構文・差分を確認、試験実行はビルド許可後。独立SCHEDULE publicationと具体的CarrierHistoryの接続は未完了。
 - IBMの公開testnet、DAA 23,593の同一sinkで既存Courtを再照合。23,490で追跡した8件のうち3件は23,522でPanelUnavailableによりvoided。同じexecutorの非終端一覧21件（打切りなし）には23,522〜23,523の新規3件が入り、内訳はreceipt_licensed 15、panel_bound 3、provisional 3。旧BASEのhard-deadline bucket 0は21/21、SmolLM2はTIR_CLASS_CONTAINER_UNBOUND。期限到来による個別終端を新規有償Claimの空枠として計上しない。原票の要約は docs/evidence/palw/testnet12-attempt-court-23593.json。
+- SmolLM2の初回binding用にverify-bindingを追加。認証済みcarriageのclass・inventory・containerと、選択枝の受理ID、mergeset内の搬送ブロック、予算予約の入力・実費・釣銭を同一tipで照合する。対象Python試験13件成功。公開binding未成立のため本番の受理証跡は未取得。

@@ -17,7 +17,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from smol_fee_budget import LIMITS, TXID, lookup_packet, reserve
+from smol_fee_budget import LIMITS, TXID, lookup, lookup_packet, reserve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'drills'))
 from misaka_wrpc_json import WsRpc
@@ -189,14 +189,58 @@ def check_live_profile(review, rpc):
                 f'reviewed {field} differs from the running node')
 
 
-def review_admission(args, manifest, stage, rpc, parent_daa):
+def read_admission(args, manifest, rpc, parent_daa):
     command = [str(args.builder.resolve()), '--t12-review-mad2-enrollment', *native_context(args), str(manifest), CLASS]
     review = json.loads(subprocess.check_output(command))
     require(review.get('daa') == parent_daa, 'reviewed DAA differs from selected parent header')
     check_live_profile(review, rpc)
+    require(review['selectedParent'] == args.parent, 'reviewed parent differs')
+    return review
+
+
+def review_admission(args, manifest, stage, rpc, parent_daa):
+    review = read_admission(args, manifest, rpc, parent_daa)
     check_migration(review, args.parent, stage)
     check_binding(review, stage)
     return review
+
+
+def verify_binding(args, rpc):
+    reservation = lookup(args.db, 'binding')
+    parent_daa, tip = snapshot(rpc, args.parent, args.header, include_sink=True)
+    with TemporaryDirectory() as temp:
+        manifest = Path(temp) / 'manifest.json'
+        freeze_file(args.manifest, MANIFEST, manifest)
+        review = read_admission(args, manifest, rpc, parent_daa)
+    check_binding(review, 'verify-binding')
+    accepted = block(rpc, args.accepting_block)
+    verbose = accepted['verboseData']
+    require(accepted['header']['hash'] == args.accepting_block and verbose['isChainBlock'] is True
+            and args.accepting_block != tip, 'binding acceptance must be in the reviewed parent history')
+    parent = verbose['selectedParentHash']
+    require(args.carrier_block in [parent, *verbose['mergeSetBluesHashes'], *verbose['mergeSetRedsHashes']],
+            'binding carrier is outside the accepting mergeset')
+    chain = rpc.call('getVirtualChainFromBlock', dict(startHash=parent, includeAcceptedTransactionIds=True,
+                                                      minConfirmationCount=None))
+    require(not chain['removedChainBlockHashes'] and chain['addedChainBlockHashes'][:1] == [args.accepting_block],
+            'binding acceptance left the selected chain')
+    ids = [txid for row in chain['acceptedTransactionIds'] if row['acceptingBlockHash'] == args.accepting_block
+           for txid in row['acceptedTransactionIds']]
+    txid = reservation['txid']
+    require(ids.count(txid) == 1, 'reserved binding transaction was not accepted exactly once')
+    body = block(rpc, args.carrier_block, True)
+    matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
+    require(body['header']['hash'] == args.carrier_block and len(matches) == 1
+            and bytes.fromhex(matches[0]['payload']).startswith(BINDING_PREFIX), 'reserved binding carrier differs')
+    source, change = payment(matches[0])
+    require(source == reservation['outpoint'] and source in ROOTS and
+            0 < ROOTS[source] - change == reservation['fee'] <= LIMITS['binding'], 'binding source or actual fee differs')
+    require(snapshot(rpc, args.parent, args.header, include_sink=True) == (parent_daa, tip),
+            'selected tip changed during binding audit')
+    return dict(selectedTip=tip, selectedParent=args.parent, stateCommitment=args.header, model=CLASS,
+                container=CONTAINER, transactionId=txid, carrierBlock=args.carrier_block, acceptingBlock=args.accepting_block,
+                acceptingDaa=accepted['header']['daaScore'], feeInput=source, feeSompi=reservation['fee'],
+                changeOutpoint=txid + ':0', changeSompi=change)
 
 
 def binding_preflight(args, rpc):
@@ -362,12 +406,14 @@ def verify_vote(args, rpc):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['verify-enrollment', 'verify-vote', 'review-binding', *COMMANDS])
+    parser.add_argument('stage', choices=['verify-binding', 'verify-enrollment', 'verify-vote', 'review-binding', *COMMANDS])
     for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
     parser.add_argument('--db', type=Path)
     parser.add_argument('--fee-outpoint')
+    parser.add_argument('--accepting-block')
+    parser.add_argument('--carrier-block')
     parser.add_argument('--candidate', type=Path, default=Path(__file__).resolve().parents[2] /
                         'docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json')
     parser.add_argument('--history', type=Path)
@@ -390,11 +436,15 @@ def main():
     if args.stage == 'review-binding':
         if not args.fee_outpoint or args.request or args.db:
             parser.error('review-binding takes --fee-outpoint and reads no request or fee database')
+    elif args.stage == 'verify-binding':
+        if not all((args.db, args.accepting_block, args.carrier_block)):
+            parser.error('verify-binding requires --db, --accepting-block and --carrier-block')
     elif not args.request or not args.db or args.fee_outpoint:
         parser.error('carrier preparation requires --request and --db')
     rpc = WsRpc(port=args.rpc_port)
     try:
-        print(json.dumps(binding_preflight(args, rpc) if args.stage == 'review-binding' else prepare(args, rpc)))
+        action = {'review-binding': binding_preflight, 'verify-binding': verify_binding}.get(args.stage, prepare)
+        print(json.dumps(action(args, rpc)))
     finally:
         rpc.close()
 

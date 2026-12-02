@@ -6,11 +6,43 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_enrollment, verify_vote
+from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_binding, verify_enrollment, verify_vote
 from smol_fee_budget import reserve
 
 
 class FundingTests(unittest.TestCase):
+    def test_binding_audit_requires_native_acceptance_and_reserved_fee(self):
+        tip, parent, carrier, accepting, txid = [f'{i:0128x}' for i in range(1, 6)]
+        source, value = next(iter(ROOTS.items()))
+        prev, index = source.split(':')
+        tx = dict(verboseData=dict(transactionId=txid), payload='0100af0100'+CLASS+CONTAINER,
+                  inputs=[dict(previousOutpoint=dict(transactionId=prev, index=int(index)))],
+                  outputs=[dict(value=value-10, scriptPublicKey=SCRIPT)], subnetworkId='4b'+'00'*19)
+        accepted = dict(header=dict(hash=accepting, daaScore=15), verboseData=dict(isChainBlock=True,
+                        selectedParentHash=parent, mergeSetBluesHashes=[carrier], mergeSetRedsHashes=[]))
+        ids = [txid]
+        chain = dict(removedChainBlockHashes=[], addedChainBlockHashes=[accepting],
+                     acceptedTransactionIds=[dict(acceptingBlockHash=accepting, acceptedTransactionIds=ids)])
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp)/'budget'
+            reserve(db, [('binding', txid, source, 10)])
+            args = SimpleNamespace(db=db, parent=accepting, header='root', accepting_block=accepting,
+                                   carrier_block=carrier, manifest=None)
+            rows = dict(bindingReview=dict(container=CONTAINER, inventory=INVENTORY, **{'class': CLASS}))
+            def body(rpc, h, full=False):
+                return dict(header=dict(hash=carrier), transactions=[tx]) if full and h == carrier else accepted
+            with patch('smol_admission_carriers.snapshot', return_value=(15, tip)), patch('smol_admission_carriers.freeze_file'), \
+                    patch('smol_admission_carriers.read_admission', return_value=rows), patch('smol_admission_carriers.block', side_effect=body):
+                rpc = Mock()
+                rpc.call.return_value = chain
+                self.assertEqual(verify_binding(args, rpc)['changeSompi'], value-10)
+                tx['outputs'][0]['value'] -= 1
+                with self.assertRaisesRegex(ValueError, 'actual fee'):
+                    verify_binding(args, rpc)
+                ids.clear()
+                with self.assertRaisesRegex(ValueError, 'accepted exactly once'):
+                    verify_binding(args, rpc)
+
     def test_selected_enrollment_is_the_reserved_transaction(self):
         tip, block, parent, txid, policy, marker = [f'{i:0128x}' for i in range(1, 7)]
         tx = dict(payload='abcd', inputs=[dict(signatureScript='1234')])
