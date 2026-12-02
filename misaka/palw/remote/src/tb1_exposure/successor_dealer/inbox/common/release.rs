@@ -138,6 +138,7 @@ impl CommonRoleJournals {
         key: &MLDSA87KeyPair,
         storage: &[u8; 32],
         short_freeze_policy: Option<Hash64>,
+        authenticated_policy: Option<Hash64>,
     ) -> io::Result<Option<(Hash64, Hash64, Vec<u8>)>> {
         self.observe(native, root)?;
         let import_epoch = stable_import_epoch(native)?;
@@ -159,6 +160,7 @@ impl CommonRoleJournals {
             .and_then(|js| js.iter_mut().find(|(r, _)| *r == round))
             .map(|(_, j)| j)
             .ok_or_else(|| invalid("missing persistent journal for the selected common duty"))?;
+        epoch.uses_authenticated_policy(authenticated_policy)?;
         let short = short_freeze_policy.filter(|id| epoch.capacity_policy == Some(*id));
         if journal.short_round != short.map(|_| round)
             || journal.id != binding(expected, round, seat as u8, &epoch.keys[seat], short.is_some())
@@ -243,7 +245,7 @@ impl CommonRoleJournals {
             let statement = ShortFreeze { network: PALW_T12_GENESIS.hash, ruleset: policy, assignment: expected,
                 purpose, round, close, freeze_id: Hash64::from_bytes(freeze.freeze_id) };
             statement.check_depth(native, tip)?;
-            if !statement.cohort_is_stable(native, &epoch, head.pruning_point)? {
+            if !statement.cohort_is_stable(native, &epoch, head.pruning_point, authenticated_policy)? {
                 return Ok(None);
             }
             match native.palw_tb1_short_freeze(tip, round)? {

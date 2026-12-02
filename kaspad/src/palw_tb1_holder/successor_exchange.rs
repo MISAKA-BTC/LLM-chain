@@ -69,9 +69,9 @@ pub(super) struct Exchange {
     listener: TcpListener,
     current_assignment: Option<Hash64>,
     mining_cursor: Option<Hash64>,
-    authenticated_handover: bool,
     last_ballot_tip: Option<Hash64>,
     short_freeze_policy: Option<Hash64>,
+    authenticated_policy: Option<Hash64>,
     written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
     cursor: usize,
     done: [bool; 120],
@@ -121,8 +121,8 @@ impl Exchange {
             listener,
             current_assignment: None,
             mining_cursor: None,
-            authenticated_handover: params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.authenticated_handover),
             last_ballot_tip: None,
+            authenticated_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze && p.authenticated_handover).map(|p| p.id()),
             short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
             written_mining: Default::default(),
             cursor: 0,
@@ -188,7 +188,7 @@ impl Exchange {
                 let key = super::common_mining_signer(&self.root, &directory)?;
                 let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 let Some((signed_round, signed_close, packet)) = self.common_journals.release(
-                    native, &self.root, assignment, purpose, close, seat, &key, &storage, self.short_freeze_policy)?
+                    native, &self.root, assignment, purpose, close, seat, &key, &storage, self.short_freeze_policy, self.authenticated_policy)?
                     else { return Ok(None) };
                 if (signed_round, signed_close) != (round, close) {
                     return Err(io::Error::other("original TB1 mining request differs from signed journal"));
@@ -279,7 +279,12 @@ impl Exchange {
         let head = native.get_header(tip).map_err(io::Error::other)?;
         let (plan, correction_result, slot, peers) = match &source {
             RoleSource::Common(epoch) => {
-                if !native.is_chain_ancestor_of(epoch.activated_at,native.finality_point()).map_err(io::Error::other)? {
+                let ready = if epoch.uses_authenticated_policy(self.authenticated_policy)? {
+                    epoch.authenticated_at(native, tip)?
+                } else {
+                    native.is_chain_ancestor_of(epoch.activated_at, native.finality_point()).map_err(io::Error::other)?
+                };
+                if !ready {
                     return Ok(());
                 }
                 let key = ml_dsa_87::generate_key_pair(read_key(&self.root.join("common-87-keys/common-signing-87.seed"))?);
@@ -298,7 +303,7 @@ impl Exchange {
                 let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 use misaka_palw_remote::tb1_exposure::successor_dealer::common;
                 common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
-                if self.authenticated_handover && self.last_ballot_tip != Some(tip) {
+                if epoch.uses_authenticated_policy(self.authenticated_policy)? && self.last_ballot_tip != Some(tip) {
                     match self.prepare_handover_vote(native, tip, status.epoch, epoch.assignment, slot, &key) {
                         Ok(()) => self.last_ballot_tip = Some(tip),
                         Err(e) => {
@@ -319,7 +324,7 @@ impl Exchange {
                     && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
                     && self.released[index] != Some(freeze.block)
                     && let Some((round, close, packet)) = self.common_journals.release(
-                        native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.short_freeze_policy)?
+                        native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.short_freeze_policy, self.authenticated_policy)?
                 {
                     let locator = format!("common-role-release-{round}-{close}-{slot}");
                     let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());

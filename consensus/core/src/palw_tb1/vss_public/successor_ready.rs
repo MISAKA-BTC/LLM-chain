@@ -17,6 +17,8 @@ pub struct CommonVssEpoch {
     pub channels: [[Hash64; 3]; 4],
     /// Selected inclusion of each owner-authorized channel key opening.
     pub key_blocks: [Hash64; 4],
+    /// Accepted key-bound initial authorization or authenticated predecessor edge, checked on load.
+    authority_block: Option<Hash64>,
 }
 
 impl CommonVssEpoch {
@@ -24,7 +26,7 @@ impl CommonVssEpoch {
         if let Some(round) = state.tb1_current_common_handover()? {
             let receipt = state.tb1_common_handover(round)?.ok_or_else(|| io::Error::other("missing selected TB1 handover"))?;
             if receipt.round() != round { return Err(io::Error::other("selected TB1 handover round mismatch")); }
-            let epoch = Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan, &receipt.seats, Some(receipt.block))?;
+            let epoch = Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt))?;
             return epoch.map(Some).ok_or_else(|| io::Error::other("selected TB1 handover lost its bound custody"));
         }
         Self::initial(state)
@@ -33,7 +35,7 @@ impl CommonVssEpoch {
     pub fn for_role_round(state: &PalwChainStateV2, round: Hash64) -> io::Result<Option<Self>> {
         if let Some(receipt) = state.tb1_common_handover(round)? {
             if receipt.round() != round { return Err(io::Error::other("common handover index mismatch")); }
-            return Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan, &receipt.seats, Some(receipt.block));
+            return Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt));
         }
         Ok(Self::initial(state)?.filter(|e| e.round_ref(RecoveryPurpose::Role) == round))
     }
@@ -44,15 +46,16 @@ impl CommonVssEpoch {
         Self::load(state, receipt.terms.generation, assignment, receipt.terms.plan, &receipt.terms.seats, None)
     }
 
-    fn load(state: &PalwChainStateV2, epoch_number: u64, assignment: Hash64, plan: RecoveryPlan, seats: &[CommonRoleSeat; 4], opening: Option<Hash64>) -> io::Result<Option<Self>> {
+    fn load(state: &PalwChainStateV2, epoch_number: u64, assignment: Hash64, plan: RecoveryPlan, seats: &[CommonRoleSeat; 4], opening: Option<&crate::palw_tb1::common_role::handover::Handover>) -> io::Result<Option<Self>> {
         let Some(duty) = state.tb1_common_service_duty(assignment).map_err(io::Error::other)? else { return Ok(None) };
         let mut keys = [[0; 2592]; 4];
         let mut latest = None;
         let mut channels = [[Hash64::default(); 3]; 4];
         let mut key_blocks = [Hash64::default(); 4];
+        let mut commitments = [Hash64::default(); 4];
         for (index, seat) in seats.iter().enumerate() {
             let Some(binding) = state.tb1_common_duty_keys(assignment, index as u8)? else { return Ok(None) };
-            if binding.operator != seat.operator || binding.bond != seat.bond
+            if binding.assignment != assignment || usize::from(binding.seat) != index || binding.operator != seat.operator || binding.bond != seat.bond
                 || duty.seats[index] != (seat.operator, seat.bond) {
                 return Err(io::Error::other("common TB1 operational key differs from selected duty"));
             }
@@ -60,6 +63,7 @@ impl CommonVssEpoch {
                 .ok_or_else(|| io::Error::other("missing common TB1 key acceptance point"))?;
             if latest.is_none_or(|(previous, _)| blue > previous) { latest = Some((blue, block)); }
             key_blocks[index] = block;
+            commitments[index] = binding.successor_key_commitment();
             keys[index] = binding.signing_key;
             channels[index] = binding.channels;
         }
@@ -69,7 +73,62 @@ impl CommonVssEpoch {
             Some(_) => return Err(io::Error::other("common duty capacity reservation names another assignment")),
             None => None,
         };
-        Ok(Some(Self { epoch_number, assignment, capacity_policy, plan, keys, channels, key_blocks, activated_at: opening.unwrap_or(activated_at) }))
+        let authority_block = match state.tb1_cohort_authority(assignment)? {
+            None => None,
+            Some(id) => Some(Self::verify_authority(state, opening, assignment, capacity_policy, &commitments, id)?),
+        };
+        Ok(Some(Self { epoch_number, assignment, capacity_policy, plan, keys, channels, key_blocks, authority_block,
+            activated_at: opening.map_or(activated_at, |h| h.block) }))
+    }
+
+    fn verify_authority(
+        state: &PalwChainStateV2, opening: Option<&crate::palw_tb1::common_role::handover::Handover>,
+        assignment: Hash64, capacity_policy: Option<Hash64>, keys: &[Hash64; 4], id: Hash64,
+    ) -> io::Result<Hash64> {
+        use crate::palw_tb1::{common_rebootstrap::{KEY_BOUND_DOMAIN, approval_id}, common_role::handover::authorization::Statement};
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "TB1 cohort authorization differs from the selected role or keys");
+        let initial = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
+        let Some(handover) = opening else {
+            if initial.terms.assignment() != assignment || state.tb1_initial_successor_keys(assignment)?.as_ref() != Some(keys)
+                || approval_id(KEY_BOUND_DOMAIN, &borsh::to_vec(&(&initial.terms, keys))?) != id { return Err(invalid()); }
+            return Ok(initial.block);
+        };
+        // The native predecessor edge already authenticates the prefix of the lineage.
+        // Rebuild just this edge; replay cost must not grow linearly with the chain of generations.
+        let (previous, generation, deadline) = if let Some(p) = state.tb1_common_handover(handover.source_round)? {
+            (p.assignment, p.epoch_number, p.plan.rounds[2].deadline_exclusive_daa)
+        } else {
+            (initial.terms.assignment(), initial.terms.generation, initial.terms.plan.rounds[2].deadline_exclusive_daa)
+        };
+        let statement = Statement::from_predecessor(initial.terms.genesis, capacity_policy.ok_or_else(invalid)?,
+            state, &handover.opening, previous, generation, deadline)?;
+        if statement.role_round != handover.source_round || statement.generation != handover.epoch_number
+            || statement.freeze != assignment || statement.key_commitments != *keys || statement.id() != id
+            || statement.plan != handover.plan.commitments().map_err(|_| invalid())?.0 { return Err(invalid()); }
+        match state.tb1_cohort_successor(statement.parent_authority)? {
+            Some([selected, cohort, block]) if selected == assignment && cohort == id => Ok(block),
+            _ => Err(invalid()),
+        }
+    }
+
+    /// Publication mode is fixed by the signed capacity policy of the original assignment.
+    pub fn uses_authenticated_policy(&self, policy: Option<Hash64>) -> io::Result<bool> {
+        let required = policy.is_some() && self.capacity_policy == policy;
+        if required != self.authority_block.is_some() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "TB1 capacity profile and cohort authorization disagree"));
+        }
+        Ok(required)
+    }
+
+    /// Check the native point containing the quorum authorization and every opening before consuming the cohort.
+    pub fn authenticated_at(&self, native: &dyn ConsensusApi, point: Hash64) -> io::Result<bool> {
+        let Some(block) = self.authority_block else { return Ok(false) };
+        for origin in self.key_blocks.iter().copied().chain([block, self.activated_at]) {
+            if origin != point && !native.is_chain_ancestor_of(origin, point).map_err(io::Error::other)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub fn round_ref(&self, purpose: RecoveryPurpose) -> Hash64 {
@@ -414,6 +473,42 @@ mod common_ready_tests {
         ready_carrier::{COMMON_READY_CONTEXT, common_ready_message, verify_common_ready},
     };
     use libcrux_ml_dsa::ml_dsa_87;
+
+    #[test]
+    fn fast_release_depends_on_profile_and_selected_key_origins() {
+        use crate::{errors::consensus::ConsensusResult, palw_tb1::{rebootstrap::RecoveryRound, short_freeze::ShortFreeze}};
+        let h = Hash64::from_u64_word;
+        struct History { selected: Vec<Hash64> }
+        impl ConsensusApi for History {
+            fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> ConsensusResult<bool> {
+                let pos = |id| self.selected.iter().position(|&x| x == id);
+                Ok(pos(low).zip(pos(high)).is_some_and(|(a,b)| a <= b))
+            }
+        }
+        let branch = History { selected: (1..=10).map(h).collect() };
+        let policy = h(80);
+        let mut epoch = CommonVssEpoch {
+            epoch_number: 2, assignment: h(90), capacity_policy: Some(policy), plan: RecoveryPlan {
+                roster: h(32), suite: h(33), rounds: std::array::from_fn(|_| RecoveryRound {
+                    vss_and_freeze_blue: [1,2,3,4,5,6], release_from_daa: 7, deadline_exclusive_daa: 12, freeze_policy: h(35),
+                }),
+            }, keys: [[0;2592];4], channels: [[h(41);3];4], key_blocks: [h(3),h(4),h(5),h(6)],
+            activated_at: h(8), authority_block: Some(h(7)),
+        };
+        let freeze = ShortFreeze { network: h(12), ruleset: policy, assignment: epoch.assignment, purpose: RecoveryPurpose::Exec,
+            round: epoch.round_ref(RecoveryPurpose::Exec), close: h(9), freeze_id: h(56) };
+        assert!(freeze.cohort_is_stable(&branch, &epoch, h(2), Some(policy)).unwrap());
+        assert!(freeze.cohort_is_stable(&branch, &epoch, h(9), None).is_err());
+        epoch.key_blocks[0] = h(20);
+        assert!(!freeze.cohort_is_stable(&branch, &epoch, h(2), Some(policy)).unwrap());
+        epoch.key_blocks[0] = h(3);
+        epoch.authority_block = Some(h(10));
+        assert!(!freeze.cohort_is_stable(&branch, &epoch, h(2), Some(policy)).unwrap());
+        epoch.authority_block = None;
+        assert!(freeze.cohort_is_stable(&branch, &epoch, h(9), Some(policy)).is_err());
+        assert!(!freeze.cohort_is_stable(&branch, &epoch, h(2), None).unwrap());
+        assert!(freeze.cohort_is_stable(&branch, &epoch, h(9), None).unwrap());
+    }
 
     #[test]
     fn ready_binds_selected_key_round_end_and_original_window() {

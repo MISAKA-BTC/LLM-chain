@@ -166,7 +166,14 @@ impl ShortFreeze {
     /// same stable history. Voters and the accepting node use the same cut.
     pub fn cohort_is_stable(
         &self, native: &dyn ConsensusApi, epoch: &super::vss_public::successor_ready::CommonVssEpoch, pruning: Hash64,
+        authenticated_policy: Option<Hash64>,
     ) -> io::Result<bool> {
+        if self.assignment != epoch.assignment || epoch.capacity_policy != Some(self.ruleset) || self.round != epoch.round_ref(self.purpose) {
+            return Ok(false);
+        }
+        if epoch.uses_authenticated_policy(authenticated_policy)? {
+            return epoch.authenticated_at(native, self.close);
+        }
         for origin in epoch.key_blocks.iter().chain(std::iter::once(&epoch.activated_at)) {
             if !native.is_chain_ancestor_of(*origin, pruning).map_err(io::Error::other)?
                 || !native.is_chain_ancestor_of(*origin, self.close).map_err(io::Error::other)?
@@ -201,7 +208,8 @@ impl ShortFreeze {
         }
         statement.check_depth(native, parent)?;
         let pruning = native.get_header(parent).map_err(io::Error::other)?.pruning_point;
-        if !statement.cohort_is_stable(native, &epoch, pruning)? {
+        let authenticated = params.palw_tb1_stage_capacity_policy().filter(|p| p.authenticated_handover).map(|p| p.id());
+        if !statement.cohort_is_stable(native, &epoch, pruning, authenticated)? {
             return Err(bad("short freeze roster or keys not fixed before close"));
         }
         statement.check_votes(payload, |seat| Ok(MLDSA87VerificationKey::new(epoch.keys[usize::from(seat)])))?;

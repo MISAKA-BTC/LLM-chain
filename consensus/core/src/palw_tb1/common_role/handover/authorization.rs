@@ -54,11 +54,34 @@ impl Statement {
             .ok_or_else(|| fail("inactive authenticated handover profile"))?
             .id();
         let source = CommonVssEpoch::from_state(state)?.ok_or_else(|| fail("missing predecessor roster"))?;
-        let parent_authority = state.tb1_cohort_authority(source.assignment)?.ok_or_else(|| fail("unauthenticated predecessor"))?;
         if source.capacity_policy != Some(policy) {
             return Err(fail("predecessor capacity policy differs"));
         }
-        let round = source.round_ref(RecoveryPurpose::Role);
+        let statement = Self::from_predecessor(
+            params.genesis.hash,
+            policy,
+            state,
+            opening,
+            source.assignment,
+            source.epoch_number,
+            source.plan.rounds[2].deadline_exclusive_daa,
+        )?;
+        Ok((statement, source))
+    }
+
+    /// Bounded reconstruction also used when reopening an already selected generation.
+    pub(crate) fn from_predecessor(
+        genesis: Hash64,
+        policy: Hash64,
+        state: &PalwChainStateV2,
+        opening: &ScheduleOpening,
+        assignment: Hash64,
+        generation: u64,
+        role_deadline: u64,
+    ) -> io::Result<Self> {
+        let fail = |s| io::Error::new(io::ErrorKind::InvalidData, s);
+        let parent_authority = state.tb1_cohort_authority(assignment)?.ok_or_else(|| fail("unauthenticated predecessor"))?;
+        let round = super::super::super::vss_public::successor_ready::common_round_ref(assignment, RecoveryPurpose::Role);
         let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| fail("missing selected ROLE freeze"))?;
         let selected = state.tb1_common_role_assignment(round)?.ok_or_else(|| fail("missing selected ROLE result"))?;
         if freeze.round != round || selected.round != round || selected.freeze != freeze.id() {
@@ -67,10 +90,8 @@ impl Statement {
         let plan = opening.plan(&freeze.terms, &selected.seats).ok_or_else(|| fail("invalid precommitted schedule opening"))?;
         let duty =
             state.tb1_common_service_duty(selected.freeze).map_err(io::Error::other)?.ok_or_else(|| fail("missing successor duty"))?;
-        let predecessor_duty = state
-            .tb1_common_service_duty(source.assignment)
-            .map_err(io::Error::other)?
-            .ok_or_else(|| fail("missing predecessor duty"))?;
+        let predecessor_duty =
+            state.tb1_common_service_duty(assignment).map_err(io::Error::other)?.ok_or_else(|| fail("missing predecessor duty"))?;
         let mut key_commitments = [Hash64::default(); 4];
         for (i, seat) in selected.seats.iter().enumerate() {
             let key = state.tb1_common_duty_keys(selected.freeze, i as u8)?.ok_or_else(|| fail("missing successor key"))?;
@@ -84,25 +105,22 @@ impl Statement {
             }
             key_commitments[i] = key.successor_key_commitment();
         }
-        let generation = source.epoch_number.checked_add(1).ok_or_else(|| fail("TB1 generation exhausted"))?;
-        let deadline_exclusive_daa = source.plan.rounds[2].deadline_exclusive_daa.min(predecessor_duty.service_until_exclusive);
-        Ok((
-            Self {
-                genesis: params.genesis.hash,
-                policy,
-                parent_authority,
-                parent_assignment: source.assignment,
-                role_round: round,
-                freeze: selected.freeze,
-                role_result: selected.marker(),
-                generation,
-                key_commitments,
-                plan: plan.commitments().map_err(fail)?.0,
-                schedule: opening.commitment(),
-                deadline_exclusive_daa,
-            },
-            source,
-        ))
+        let generation = generation.checked_add(1).ok_or_else(|| fail("TB1 generation exhausted"))?;
+        let deadline_exclusive_daa = role_deadline.min(predecessor_duty.service_until_exclusive);
+        Ok(Self {
+            genesis,
+            policy,
+            parent_authority,
+            parent_assignment: assignment,
+            role_round: round,
+            freeze: selected.freeze,
+            role_result: selected.marker(),
+            generation,
+            key_commitments,
+            plan: plan.commitments().map_err(fail)?.0,
+            schedule: opening.commitment(),
+            deadline_exclusive_daa,
+        })
     }
 
     fn check_votes(&self, keys: &[[u8; 2592]; 4], votes: &[u8]) -> io::Result<[usize; 3]> {
