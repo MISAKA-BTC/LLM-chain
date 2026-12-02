@@ -173,6 +173,20 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertNotIn('shortFreezeVoteExchange', legacy)
         self.assertEqual([w['minimum'] for w in review['daaWindows'] if w['stage'] == 'shortFreezeCertificate'], [load]*3)
 
+    def test_handover_window_uses_all_blue_cuts_and_exclusive_daa(self):
+        plan = proposal()
+        plan['rounds']['ROLE']['vssAndFreezeBlue'][0] = 99
+        # From the tip (96, 199), one observed next edge fits (97, 200);
+        # the other jumps straight past the ROLE ceiling.
+        samples = [('tip', 96, 199, 2), ('b', 95, 198, 1), ('a', 92, 197, 0)]
+        report = r.initial_recovery_window(plan, samples)
+        self.assertEqual(report['latestInclusionBlueByPurpose']['ROLE'], 97)
+        self.assertEqual(report['historicalSuffixes'], dict(withPossibleNextInclusion=1, passedWindow=1, incomplete=0))
+        for blue, daa, closed in [(97, 209, False), (98, 209, True), (97, 210, True)]:
+            self.assertEqual(r.initial_recovery_window(plan, [('tip', blue, daa, 0)])['windowClosedAtObservedTip'], closed)
+        self.assertEqual(r.initial_recovery_window(plan, [('b', 90, 190, 1), ('a', 89, 189, 0)])
+                         ['historicalSuffixes']['incomplete'], 1)
+
     def test_short_depth_replay_waits_for_daa_and_an_extra_carrier_edge(self):
         samples = [(str(i), 2*i, int(i >= 4), i*1000) for i in reversed(range(6))]
         review = r.short_freeze_timing(samples)

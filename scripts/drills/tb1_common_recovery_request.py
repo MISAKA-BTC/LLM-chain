@@ -399,6 +399,34 @@ def short_freeze_timing(samples):
                       'One extra edge models a carrier slot; quorum, inclusion, share release and deadlines are unverified.')
 
 
+def initial_recovery_window(proposal, samples):
+    """Apply the native inclusive blue lead and exclusive DAA expiry to observed header increments."""
+    tip, blue, daa, _ = samples[0]
+    start, end = proposal['validFromDaa'], proposal['deadlineExclusiveDaa']
+    ceilings = {purpose: row['vssAndFreezeBlue'][0] - 2 for purpose, row in proposal['rounds'].items()}
+    latest = min(ceilings.values())
+    rows = list(reversed(samples))
+    hit = missed = incomplete = 0
+    for i, (_, origin_blue, origin_daa, _) in enumerate(rows[:-1]):
+        for _, candidate_blue, candidate_daa, _ in rows[i + 1:]:
+            at_blue = blue + candidate_blue - origin_blue
+            at_daa = daa + candidate_daa - origin_daa
+            if at_blue > latest or at_daa >= end:
+                missed += 1
+                break
+            if at_daa >= start:
+                hit += 1
+                break
+        else:
+            incomplete += 1
+    return dict(observedTip=tip, observedBlue=blue, observedDaa=daa,
+                validFromDaa=start, deadlineExclusiveDaa=end, latestInclusionBlueByPurpose=ceilings,
+                windowClosedAtObservedTip=daa >= end or blue > latest,
+                historicalSuffixes=dict(withPossibleNextInclusion=hit, passedWindow=missed, incomplete=incomplete),
+                scope='Selected header increments relative to this tip. Inclusion also requires the authorized '
+                      'cohort, stable anchor, capacity, custody and actual signatures.')
+
+
 def review_short_timing(proposal, samples, depths):
     """Unsigned initial recovery: every assignment-specific key opening still lies ahead."""
     from fractions import Fraction
@@ -587,6 +615,7 @@ def main():
                     depths = publication_depths(rpc, samples[0])
                 if key_bound:
                     timing = dict(publicationPolicy=policy, closeDepth=short_freeze_timing(samples),
+                                  recoveryWindow=initial_recovery_window(proposal, samples),
                                   cohortPreparation='owner key registration, handover inclusion and lead time must be verified')
                 elif short:
                     timing = review_short_timing(proposal, samples, depths)
@@ -595,6 +624,9 @@ def main():
                 else:
                     timing = dict(publicationPolicy='unverified', legacyProjection=review_public_timing(
                         proposal, samples, depths), shortFreezeProjection=review_short_timing(proposal, samples, depths))
+        if key_bound and timing and timing['recoveryWindow']['windowClosedAtObservedTip'] and (
+                args.body_out or args.review_out or args.carrier_out):
+            raise ValueError('the observed selected tip has passed the signed recovery DAA or preparation blue window')
         if args.carrier_out:
             if not args.approved_assignment:
                 raise ValueError('assembly requires --approved-assignment')
