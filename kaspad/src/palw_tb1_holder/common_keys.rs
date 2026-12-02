@@ -78,7 +78,7 @@ pub fn prepare_common_role_keys(custody: &Path) -> Result<serde_json::Value, Box
             let staging = tempfile::Builder::new().prefix(".tb1-common-87-").tempdir_in(custody)?;
             fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o700))?;
             let mut source = fs::File::open("/dev/urandom")?;
-            for name in FILES {
+            for name in FILES.into_iter().chain(["storage.key"]) {
                 let mut seed = [0; 32];
                 source.read_exact(&mut seed)?;
                 let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(staging.path().join(name))?;
@@ -99,10 +99,15 @@ pub fn prepare_common_role_keys(custody: &Path) -> Result<serde_json::Value, Box
     if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
         return Err("expected private common key directory".into());
     }
+    let storage = read_key(&directory.join("storage.key"))?;
     let mut public = Vec::new();
     let mut commitments = Vec::new();
     for name in FILES {
-        let key = ml_dsa_87::generate_key_pair(read_key(&directory.join(name))?);
+        let seed = read_key(&directory.join(name))?;
+        if seed == storage {
+            return Err("storage and signing keys must differ".into());
+        }
+        let key = ml_dsa_87::generate_key_pair(seed);
         let bytes = key.verification_key.as_slice();
         let commitment = channel_commitment(bytes.try_into()?);
         if commitments.contains(&commitment) {

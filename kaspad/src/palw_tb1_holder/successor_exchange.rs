@@ -177,7 +177,7 @@ impl Exchange {
                 };
                 if self.written_mining.contains(&(round, close)) { return Ok(None); }
                 let key = super::common_mining_signer(&self.root, &directory)?;
-                let storage = read_key(&self.root.join("storage.key"))?;
+                let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 let Some((signed_round, signed_close, packet)) = self.common_journals.release(
                     native, &self.root, assignment, purpose, close, seat, &key, &storage)?
                     else { return Ok(None) };
@@ -245,7 +245,7 @@ impl Exchange {
                 if key.verification_key.as_slice() != epoch.keys[slot].as_slice() {
                     return Err(io::Error::other("operational key differs from selected common duty"));
                 }
-                let storage = read_key(&self.root.join("storage.key"))?;
+                let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 use misaka_palw_remote::tb1_exposure::successor_dealer::common;
                 common::prepare(&self.root, epoch, slot, &storage, head.blue_score)?;
                 let result = self.prepare_common_ready(native, tip, &head, epoch, slot, &key, &storage);
@@ -346,7 +346,7 @@ impl Exchange {
                 let local = ml_dsa_87::generate_key_pair(read_key(&self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())))?);
                 misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(&self.root,epoch,purpose,
                     phase.checked_sub(1),sender,r,slot,[public(sender)?,public(r)?],&local,
-                    &read_key(&self.root.join("storage.key"))?,&mut stream)?;
+                    &read_key(&self.root.join("common-87-keys/storage.key"))?,&mut stream)?;
             }
         }
         if let Some(i) = index {
