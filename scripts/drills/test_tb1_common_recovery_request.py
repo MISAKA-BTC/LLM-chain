@@ -38,14 +38,14 @@ class CommonRecoveryTest(unittest.TestCase):
                 self.assertFalse(target.exists())
 
     def test_key_bound_review_matches_signed_seat_order(self):
-        from contextlib import redirect_stdout
+        from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
         from unittest.mock import patch
 
         manifest = bytes(10520)
         predecessor = r.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', manifest).hex()
         plan = proposal()
-        rows = [[500000]*6] + [[1]*6 for _ in range(27)]
+        rows = [[499999]*6] + [[1]*6 for _ in range(27)]
         for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
             stages = rows[1+9*i:10+9*i]
             for row in stages[1:8]:
@@ -81,6 +81,11 @@ class CommonRecoveryTest(unittest.TestCase):
                               for p,k,h in zip(('EXEC','PANEL','ROLE'),keys[1:],hashes[1:])])))
             packet = root / 'packet'
             args += ['--stage-policy', save('policy', profile), '--review-out', str(packet), '--successor-public-keys', *keyfiles]
+            errors = StringIO()
+            with patch('sys.argv', args + ['--protected-block-mass', '2', '2']), redirect_stderr(errors), self.assertRaises(SystemExit):
+                r.main()
+            self.assertIn('only 1 remain outside TB1', errors.getvalue())
+            self.assertFalse(packet.exists())
             out = StringIO()
             with patch('sys.argv', args), redirect_stdout(out):
                 r.main()
@@ -91,6 +96,22 @@ class CommonRecoveryTest(unittest.TestCase):
             for i, seat in enumerate(plan['seats']):
                 self.assertEqual(report['successorKeyBindings'][i],
                                  dict(seat=i, **seat, keyCommitment=body[1452+64*i:1516+64*i].hex()))
+
+    def test_external_mass_is_outside_the_whole_partition(self):
+        profile = dict(partition=[80000, 198984, 1, 1, 1, 1])
+        review = r.external_mass_review(profile, None)
+        self.assertIsNone(review['protectedRequirements'])
+        self.assertEqual(review['outsideTb1Partition'], dict(computeMass=420000, transientMass=301016))
+        self.assertEqual(r.external_mass_review(profile, [420000, 301016])['margin'], dict(computeMass=0, transientMass=0))
+        for needs in ([420001, 301016], [420000, 301017], [0, -1]):
+            with self.assertRaises(ValueError):
+                r.external_mass_review(profile, needs)
+
+        for column in (0, 1):
+            partition = list(profile['partition'])
+            partition[column] = 500000
+            with self.assertRaisesRegex(ValueError, 'leaves no block Mass'):
+                r.external_mass_review(dict(partition=partition, publicationPolicy='TB1HCR01'), None)
 
     def test_single_assignment_reserves_overlapping_phases_and_retained_storage(self):
         plan = proposal()

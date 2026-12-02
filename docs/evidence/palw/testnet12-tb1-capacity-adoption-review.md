@@ -25,6 +25,10 @@
 
 **短時間方式の日程制約。** 4席release batch用の第6段階と証明用の第7段階は、同じ用途の同じDAA窓を予約する。transient Massの下限はEXEC・PANELがそれぞれ111,852＋87,072＝198,924、ROLEが111,852＋87,132＝198,984。3用途の公開窓が同時に開く計画は合計596,832となり、TB1だけでtestnet-12のブロック上限500,000を超える。2用途でも397,848〜397,908を使い、さらにblue段階と既存の義務の余地を要する。公開窓を順に置く案ならこの3重予約を避けられる。VSSの事前準備まで順番にする必要はない。実際の期限・余裕は対象計画で照合する。
 
+**既存Court・通常処理との照合。** V11の34,000 BはCourt objectの符号化量に基づき、完了chunkでは過去chunkの再構成量も課金する。通常取引の入力、署名、釣銭のMassは別に発生する。34,000 BからCourtが実際に占めるブロックMassを一意には決められない。仮にCourtの2件が各1入力・1釣銭で、他の通常処理とTB1 blue段階がゼロの場合でも、ROLE公開の198,984 transient Massを確保すると、Courtの2件に使えるpayload合計は最大60,272 B（500,000 − 198,984 − 2 × 29,964 を4で割る）。これは同時収容の条件で、Court契約に適用する制限値ではない。
+
+署名前レビューの `externalBlockMass.outsideTb1Partition` は、ブロック上限から**TB1全体に設定したpartition**を引いたcompute・transient Massを示す。他のTB1世代が使いうる空きを外部資源に二重計上しない。既存Courtと通常処理の必要量をそれぞれの実取引形状から独立に確定できた場合は、`--protected-block-mass COMPUTE TRANSIENT` で合計を照合する。未指定時の `protectedRequirements: null` は未計測を示す。[Courtの課金処理](../../../consensus/core/src/palw_court_capacity_v1.rs)・[ブロック全体のMass検査](../../../consensus/src/pipeline/body_processor/body_validation_in_isolation.rs)
+
 **署名形式の独立照合（OpenSSL 3.6.3、ローカル一時鍵）**。共通Readyの `TB1RDY03`、212 Bの署名本文、署名context `MISAKA/TB1/testnet12/common/Ready/v2` で純粋ML-DSA-87の署名を生成した。公開鍵2,592 B、署名4,627 B、wire 4,839 Bを確認。正規contextでの検証は終了0、旧context `MISAKA/TB1/testnet12/Ready/v1` と、本文のtagだけを旧 `TB1RDY02` にしたケースは各終了1。対象1試験成功。使用した入口はOpenSSLの `pkeyutl`。既存ノードバイナリに新型Readyを測る正規の単体入口を確認できていないため、native検証時間の単価は未測定。[再現する試験](../../../scripts/drills/tests/test_tb1_common_ready87.py)
 
 公開VSSの最大件数は1用途48／16／16／16件。無苦情で資格dealerが3ならReady最低9件を検証する。1回の選択履歴読取で、payload長×4だけでもブロック上限から署名検証数は段階順に25／24／26／25回以下。公開履歴の再読を数えるときは該当段階の選択ブロック数を掛ける。鍵束縛4席の合計は208,660／663,280 Massで、他の取引がなくても最低2ブロックが必要。

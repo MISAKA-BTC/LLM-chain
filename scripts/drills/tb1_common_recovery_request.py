@@ -20,7 +20,7 @@ from pathlib import Path
 from tb1_public_carrier_capacity import check_public_carriers
 from tb1_recovery_request import (
     COMMON_RECOVERY_CONTEXT, KEY_BOUND_RECOVERY_CONTEXT, GENESIS, PREDECESSOR,
-    carrier_load, digest, peak_interval_load, public_capacity_review, verify_detached,
+    TESTNET12_BLOCK_MASS, carrier_load, digest, peak_interval_load, public_capacity_review, verify_detached,
     observe_timing, publication_depths, timing_review, timing_windows,
 )
 
@@ -116,6 +116,23 @@ def single_assignment_capacity(profile, proposal):
             raise ValueError(f'TB1 column {i}: this assignment needs {need}, partition allows {limit}')
     return dict(bluePeak=blue_peak, daaPeak=daa_peak, required=required,
                 partitionRemaining=[limit - need for need, limit in zip(required, profile['partition'])])
+
+
+def external_mass_review(profile, protected):
+    """Compare the whole TB1 partition with independently determined external needs."""
+    remaining = [TESTNET12_BLOCK_MASS - n for n in profile['partition'][:2]]
+    if profile.get('publicationPolicy') == 'TB1HCR01' and min(remaining) <= 0:
+        raise ValueError('authenticated TB1 partition leaves no block Mass for Court and ordinary processing')
+    fields = ('computeMass', 'transientMass')
+    report = dict(outsideTb1Partition=dict(zip(fields, remaining)), protectedRequirements=None)
+    if protected is not None:
+        needs = [uint(n) for n in protected]
+        for field, need, limit in zip(fields, needs, remaining):
+            if need > limit:
+                raise ValueError(f'{field}: existing Court and ledger need {need}, only {limit} remain outside TB1')
+        report.update(protectedRequirements=dict(zip(fields, needs)),
+                      margin=dict(zip(fields, [limit - need for limit, need in zip(remaining, needs)])))
+    return report
 
 
 def recovery_ruleset(config):
@@ -519,9 +536,13 @@ def main():
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
     p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with 192 selected testnet-12 intervals')
     p.add_argument('--successor-public-keys', type=Path, nargs=4, help='four public custody JSON files in signed seat order')
+    p.add_argument('--protected-block-mass', type=int, nargs=2, metavar=('COMPUTE', 'TRANSIENT'),
+                   help='check independently established combined Court and ordinary block Mass against the full TB1 partition')
     p.add_argument('--stage-policy', type=Path, help='compare the reviewed capacity table with the signed stagePolicyId')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
+    if args.protected_block_mass is not None and not args.stage_policy:
+        p.error('--protected-block-mass requires --stage-policy')
     if (args.body_out or args.review_out or args.carrier_out) and not args.stage_policy:
         p.error('--stage-policy is required to select the signed recovery format before writing an artifact')
     try:
@@ -540,6 +561,7 @@ def main():
         if args.stage_policy:
             reviewed_policy = reviewed_stage_policy(json.loads(args.stage_policy.read_bytes()), proposal['ruleset']['stagePolicyId'])
             check_public_carriers(reviewed_policy['profile'], proposal)
+            reviewed_policy['externalBlockMass'] = external_mass_review(reviewed_policy['profile'], args.protected_block_mass)
             reviewed_policy['singleAssignmentCapacity'] = single_assignment_capacity(reviewed_policy['profile'], proposal)
         policy = reviewed_policy['profile'].get('publicationPolicy') if reviewed_policy else None
         short = policy in ('TB1SFR01', 'TB1HCR01')
