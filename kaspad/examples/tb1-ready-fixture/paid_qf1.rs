@@ -41,7 +41,16 @@ struct Funding {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SignedPanelDirection {
+    payload: PathBuf,
+    funding: Funding,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Hex64Opening {
+    #[serde(default)]
+    panel_directions: Vec<SignedPanelDirection>,
     base: PathBuf,
     frame: PathBuf,
 }
@@ -158,9 +167,21 @@ pub(super) fn build(
     let artifact = misaka_palw_tir_exec::node::TirArtifactV1::open(&request.artifact)?;
     let input = read(&request.job, 32 << 10)?;
     let tokenizer_bytes = read(&request.tokenizer, 32 << 20)?;
+    let mut panel_directions = Vec::new();
     let (prompt, decoder, frame, ids);
     let (mode, job_tokens, vocab, max_positions, policy, program) = if let Some(opening) = request.hex64 {
         use kaspa_consensus_core::palw_tb1::{mad2_admission::registration::*, moe2_exec_close::BALLOT_PROGRAM_TAG};
+        if opening.panel_directions.len() > 3 {
+            return Err("too many signed directions for the pinned PANEL policy".into());
+        }
+        let mut inputs = vec![request.close_funding.point, request.program_funding.point];
+        for direction in opening.panel_directions {
+            if inputs.contains(&direction.funding.point) {
+                return Err("PANEL directions require distinct fee inputs".into());
+            }
+            inputs.push(direction.funding.point);
+            panel_directions.push((read(&direction.payload, 16 << 10)?, direction.funding));
+        }
         let recovery = state.tb1_initial_recovery()?.ok_or("missing successor plan")?;
         let policy = recovery.plan.rounds[0].freeze_policy.as_bytes();
         if !recovery.matches_paid_rounds(rounds, &policy)
@@ -244,10 +265,17 @@ pub(super) fn build(
     )
     .map_err(|e| format!("invalid signed paid close: {e:?}, context bytes {}, block mass limit {}", context.len(), params.max_block_mass))?;
     let config = Config::new(params.clone());
-    let transactions = [fund(&config, request.close_funding, close)?, fund(&config, request.program_funding, program)?];
+    let freeze = closure.commitment(request.parent);
+    let payees = kaspa_consensus_core::palw_tb1::panel_payee::verify_payloads(
+        state, &rounds.exec().chain_id, &freeze, point.daa_score, panel_directions.iter().map(|(bytes, _)| bytes.as_slice()),
+    )?;
+    let mut transactions = vec![fund(&config, request.close_funding, close)?, fund(&config, request.program_funding, program)?];
+    for (payload, funding) in panel_directions {
+        transactions.push(fund(&config, funding, payload)?);
+    }
     println!(
         "{}",
-        serde_json::json!({"transactions":transactions,"freeze":Hash64::from_bytes(closure.commitment(request.parent)),
+        serde_json::json!({"transactions":transactions,"freeze":Hash64::from_bytes(freeze),"panelPayees":payees.iter().map(|(actor, bond, payout)| serde_json::json!({"actor":actor,"bond":bond.0,"payout":payout})).collect::<Vec<_>>(),
         "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,"class":class,"descriptor":descriptor})
     );
     Ok(())
@@ -644,6 +672,64 @@ pub(super) fn inspect(params: &Params, state: &PalwChainStateV2, args: &[String]
         }
     }
     println!("{}", status);
+    Ok(())
+}
+
+/// Read the receipt at its carrying block for comparison across the public fleet.
+pub(super) fn inspect_public_final(state: &PalwChainStateV2, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::{
+        coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
+        palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+        palw_state_v2::Qf1CourtOutcome,
+        palw_tb1::{candidate_carriage::profile_transition_tag, qf1_work_carrier::FINAL_TAG},
+    };
+    let [header_root, claim, subject, attempt, carrying_block, selected_child] = args else {
+        return Err("expected HEADER_COMMITMENT CLAIM FINAL_MARKER ATTEMPT FINAL_BLOCK_JSON SELECTED_CHILD_RPC_JSON".into());
+    };
+    if header_root.parse::<Hash64>()? != committed { return Err("Final header commitment differs".into()); }
+    let claim = claim.parse::<Hash64>()?;
+    let subject = subject.parse::<Hash64>()?;
+    let mut attempt_id = [0; 32];
+    if attempt.len() != 64 { return Err("expected 32-byte EXEC attempt".into()); }
+    faster_hex::hex_decode(attempt.as_bytes(), &mut attempt_id)?;
+    let point = state.last_point().ok_or("missing Final state point")?;
+    let block = accepted_body(carrying_block.as_ref(), 64 << 20)?;
+    // A header commits its selected parent's post-state. Authenticate the child
+    // header separately from the Final block's transaction commitment.
+    let child: kaspa_rpc_core::RpcBlock = serde_json::from_slice(&read(selected_child.as_ref(), 64 << 20)?)?;
+    let view = child.verbose_data.ok_or("missing selected child RPC data")?;
+    let header: kaspa_consensus_core::header::Header = child.header.try_into()?;
+    if !view.is_chain_block || view.selected_parent_hash != point.block || !header.direct_parents().contains(&point.block)
+        || kaspa_consensus_core::hashing::header::hash(&header) != view.hash || header.palw_state_root != committed
+    {
+        return Err("selected child does not commit the supplied Final state".into());
+    }
+    let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|_| "missing Final Original reference")?;
+    let marker = block.transactions.first().filter(|tx| tx.is_coinbase())
+        .and_then(|tx| coinbase_payload_extra_data(&tx.payload)).and_then(palw_coinbase_marker);
+    if block.hash() != point.block || block.header.daa_score != point.daa_score
+        || marker != Some(subject.as_bytes()) || source.reference.claim != claim || source.reference.attempt != attempt_id
+        || profile_transition_tag(&block.transactions, true, true, true).ok() != Some(Some(FINAL_TAG))
+    {
+        return Err("block body does not carry this Final at the selected point".into());
+    }
+    let receipt = state.fow1_public_final_receipt(&subject.as_bytes()).ok_or("no public Final receipt at this point")?;
+    let (original, deadline) = state.qf1_original_receipt(claim).ok_or("missing Original")?;
+    let draw = state.qf1_panel_draw(claim).ok_or("missing G14 duty")?;
+    if receipt.claim != claim || state.qf1_final_attempt_owner(&attempt_id) != Some(subject)
+        || draw.selected.as_slice() != [receipt.actor] || draw.duty != receipt.duty
+        || (draw.original, draw.original_block, draw.deadline) != (claim, original, deadline)
+        || state.qf1_panel_approval_block(claim) != Some(receipt.approval)
+        || state.qf1_original_producer(claim, original) != Some(receipt.miner)
+        || receipt.final_daa < deadline || receipt.final_daa != point.daa_score
+        || state.qf1_court_outcome(claim) != Some(Qf1CourtOutcome::ReplayVerified)
+    {
+        return Err("public Final differs from the Original, attempt or approved duty".into());
+    }
+    println!("{}", serde_json::json!({"point":point.block,"daa":point.daa_score,"committedRoot":committed,
+        "claim":claim,"originalBlock":original,"attempt":attempt,"deadline":deadline,"actor":receipt.actor,
+        "duty":Hash64::from_bytes(receipt.duty),"approvalBlock":receipt.approval,"finalMarker":subject,"finalBlock":block.hash(),"court":"ReplayVerified",
+        "committingChild":view.hash,"finalDaa":receipt.final_daa,"minerBond":receipt.miner.0,"payout":receipt.payout}));
     Ok(())
 }
 

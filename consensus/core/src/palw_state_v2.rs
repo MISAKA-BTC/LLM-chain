@@ -12012,7 +12012,7 @@ mod bmr1;
 pub use bmr1::{CourtLot as Bmr1CourtLot, Duty as Bmr1Duty};
 mod common_admission;
 pub(crate) mod qf1_terminal_court;
-pub use qf1_terminal_court::{Mad2Undecided, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
+pub use qf1_terminal_court::{Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
 pub mod moe3_award;
 pub mod moe3_order;

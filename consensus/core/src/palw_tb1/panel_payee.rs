@@ -40,7 +40,7 @@ pub fn payload(
     [TAG.as_slice(), actor.as_slice(), &outpoint, payout.as_byte_slice(), replay_consent.as_slice(), bond_consent.as_slice()].concat()
 }
 
-pub(crate) type Payee = (Hash64, PalwBondKeyV2, Hash64);
+pub type Payee = (Hash64, PalwBondKeyV2, Hash64);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PayeeError {
@@ -72,10 +72,22 @@ pub(crate) fn read_close(
     close_daa: u64,
     transactions: &[Transaction],
 ) -> Result<Vec<Payee>, &'static str> {
+    let payloads = transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG))
+        .map(|tx| tx.payload.as_slice());
+    verify_payloads(state, chain, freeze, close_daa, payloads)
+}
+
+/// Check signed actor/bond directions before assigning fee inputs to their carriers.
+pub fn verify_payloads<'a>(
+    state: &PalwChainStateV2,
+    chain: &[u8; 64],
+    freeze: &[u8; 64],
+    close_daa: u64,
+    payloads: impl IntoIterator<Item = &'a [u8]>,
+) -> Result<Vec<Payee>, &'static str> {
     let mut rows = Vec::new();
-    for mut bytes in
-        transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).filter_map(|tx| tx.payload.strip_prefix(TAG))
-    {
+    for payload in payloads {
+        let mut bytes = payload.strip_prefix(TAG).ok_or("expected signed PANEL payee payload")?;
         if rows.len() == 3 {
             return Err("too many private PANEL payees");
         }

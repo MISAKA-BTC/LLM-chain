@@ -131,14 +131,14 @@ fn public_key(prefix: &[u8; 8], id: Hash64) -> Vec<u8> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub(crate) struct PublicFinalReceipt {
-    pub(crate) claim: Hash64,
-    pub(crate) approval: Hash64,
-    pub(crate) actor: Hash64,
-    pub(crate) duty: [u8; 64],
-    pub(crate) miner: PalwBondKeyV2,
-    pub(crate) payout: Hash64,
-    pub(crate) final_daa: u64,
+pub struct PublicFinalReceipt {
+    pub claim: Hash64,
+    pub approval: Hash64,
+    pub actor: Hash64,
+    pub duty: [u8; 64],
+    pub miner: PalwBondKeyV2,
+    pub payout: Hash64,
+    pub final_daa: u64,
 }
 
 wire_struct!(PublicFinalReceipt; Hash64, Hash64, Hash64, [u8; 64], PalwBondKeyV2, Hash64, u64);
@@ -153,7 +153,7 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(PUBLIC_ORIGINAL, claim))
     }
 
-    pub(crate) fn fow1_public_final_receipt(&self, subject: &[u8; 64]) -> Option<PublicFinalReceipt> {
+    pub fn fow1_public_final_receipt(&self, subject: &[u8; 64]) -> Option<PublicFinalReceipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(PUBLIC_FINAL, Hash64::from_bytes(*subject)))
     }
 
