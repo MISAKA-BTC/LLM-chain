@@ -1,6 +1,7 @@
 //! RFC-0061 private profile for signed qualification, release and seed reconstruction.
 //! The native owner supplies the authenticated roster, VSS outcomes, original
 //! timing plan, branch positions and resource limits for the frozen purpose.
+pub mod stage_capacity;
 pub mod bootstrap;
 pub mod common_role;
 pub mod candidate_carriage;

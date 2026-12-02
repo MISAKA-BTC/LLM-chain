@@ -2982,6 +2982,10 @@ impl Params {
             h.write(activation.daa_score().to_le_bytes());
         }
         if let Some(cut) = self.palw_tb1_common_roles_cut() {
+            if let Some(policy) = self.palw_tb1_stage_capacity_policy() {
+                h.write(b"palw_tb1_stage_capacity_v1");
+                h.write(policy.id().as_byte_slice());
+            }
             h.write(b"palw_tb1_all_eligible_bonds_role_duties_v2");
             h.write(cut.to_le_bytes());
         }

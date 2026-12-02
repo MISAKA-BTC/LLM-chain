@@ -138,6 +138,10 @@ pub fn preview_request(
     }
     terms.check_terms(&original, ruleset, daa.max(terms.valid_from_daa), blue)?;
     terms.check_cohort(params, state, unspent)?;
+    if super::stage_capacity::Allocation::check(params, state, terms.assignment(), &terms.plan, blue,
+        daa.max(terms.valid_from_daa), terms.terms.evidence_until_exclusive).map_err(|_| "invalid TB1 capacity ledger")?.is_none() {
+        return Err("common TB1 staged capacity unavailable");
+    }
     Ok(terms)
 }
 

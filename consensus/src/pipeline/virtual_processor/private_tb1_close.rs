@@ -538,7 +538,7 @@ impl VirtualStateProcessor {
         };
         if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(candidate.header.daa_score) {
             use kaspa_consensus_core::{palw_tb1::common_keys::{CommonDutyKeyBinding, TAG}, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
-            use kaspa_consensus_core::palw_tb1::common_rebootstrap;
+            use kaspa_consensus_core::palw_tb1::{common_rebootstrap, stage_capacity::Allocation};
             use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::{COMMON_JOINT_TAG, CommonVssEpoch, common_joint_ready_at_parent};
             if let Some(tx) = candidate.transactions.iter().find(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(common_rebootstrap::TAG)) {
                 let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
@@ -551,9 +551,12 @@ impl VirtualStateProcessor {
                     || state.tb1_bootstrap_prepared_block(parent, terms.predecessor).map_err(unavailable)?.is_some()
                     || !self.tb1_recovery_anchor_at_parent(parent, terms.stable_anchor).map_err(unavailable)?.1
                 { return Ok(None); }
+                let Some(allocation) = Allocation::check(&self.native_redemption_params_v33, state, terms.assignment(), &terms.plan,
+                    candidate.header.blue_score, candidate.header.daa_score, terms.terms.evidence_until_exclusive).map_err(unavailable)?
+                else { return Ok(None) };
                 return Ok(Some(Qf1TerminalUpdate::CommonRecovery(Box::new(common_rebootstrap::CommonRecoveryReceipt {
                     block: candidate.hash(), parent, terms,
-                }))));
+                }), Box::new(allocation))));
             }
             let mut lifecycle = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
             if let Some(assignment) = lifecycle.next().and_then(|tx| tx.payload.strip_prefix(COMMON_JOINT_TAG))
@@ -582,7 +585,13 @@ impl VirtualStateProcessor {
             {
                 let checked = handover::Handover::open(state, candidate.hash(), parent, candidate.header.blue_score,
                     candidate.header.daa_score, &tx.payload).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
-                return Ok(checked.map(|r| Qf1TerminalUpdate::CommonHandover(Box::new(r))));
+                let Some(receipt) = checked else { return Ok(None) };
+                let Some(duty) = state.tb1_common_service_duty(receipt.assignment)
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))? else { return Ok(None) };
+                let Some(allocation) = Allocation::check(&self.native_redemption_params_v33, state, receipt.assignment, &receipt.plan,
+                    candidate.header.blue_score, candidate.header.daa_score, duty.evidence_until_exclusive)
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))? else { return Ok(None) };
+                return Ok(Some(Qf1TerminalUpdate::CommonHandover(Box::new(receipt), Box::new(allocation))));
             }
             if let Some(tx) = first
                 && tx.payload.starts_with(common_conflict::TAG)

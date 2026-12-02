@@ -1,0 +1,272 @@
+//! Common TB1 service reservations. Policy slices are per-purpose, per-phase
+//! simultaneous resource ceilings within a TB1-only partition. The owner of
+//! the partition must separately preserve the existing Court and ledger lanes.
+use super::rebootstrap::RecoveryPlan;
+use crate::{Hash64, config::params::Params, palw_state_v2::PalwChainStateV2};
+use borsh::{BorshDeserialize, BorshSerialize};
+use std::{collections::BTreeMap, io};
+
+// EXEC, PANEL, ROLE; within each: exchange, complaint, reveal, consistency,
+// Ready, freeze, release, certificate/terminal, retained material and journal.
+const PHASES: usize = 9;
+const DIMENSIONS: usize = 6;
+pub const RECORD: &[u8] = b"TB1/stage-capacity/v1/";
+pub const ACTIVE: &[u8] = b"TB1/stage-capacity-active/v1";
+pub const WIRE_BYTES: usize = 64 * 2 + 8 * 2 + 3 * PHASES * (16 + DIMENSIONS * 8);
+
+/// Compute Mass, transient Mass, verifier work, I/O bytes, transport bytes, retained bytes.
+/// First five columns are per-block service slices; the last is simultaneous stock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Resources(pub [u64; DIMENSIONS]);
+
+#[derive(Clone, BorshSerialize)]
+pub struct Policy {
+    pub partition: Resources,
+    pub phases: [[Resources; PHASES]; 3],
+    pub max_open_assignments: u16,
+}
+
+impl Policy {
+    pub fn id(&self) -> Hash64 {
+        use sha3::{Digest, Sha3_512};
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/TB1/stage-capacity-policy/v1")
+                .chain_update(borsh::to_vec(self).expect("fixed TB1 capacity profile"))
+                .finalize()
+                .into(),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+struct Window {
+    start: u64,
+    end: u64,
+    resources: Resources,
+}
+
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
+pub struct Reservation {
+    pub assignment: Hash64,
+    pub policy: Hash64,
+    pub accepted_blue: u64,
+    pub accepted_daa: u64,
+    windows: [[Window; PHASES]; 3],
+}
+
+impl Reservation {
+    pub fn id(&self) -> Hash64 {
+        use sha3::{Digest, Sha3_512};
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/TB1/stage-reservation/v1")
+                .chain_update(borsh::to_vec(self).expect("fixed TB1 reservation"))
+                .finalize()
+                .into(),
+        )
+    }
+
+    pub fn purpose_commitment(&self, purpose: super::rebootstrap::RecoveryPurpose) -> Hash64 {
+        use sha3::{Digest, Sha3_512};
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/TB1/stage-reservation-purpose/v1")
+                .chain_update(self.id().as_byte_slice())
+                .chain_update(purpose.ordinal().to_le_bytes())
+                .finalize()
+                .into(),
+        )
+    }
+
+    fn make(policy: &Policy, assignment: Hash64, plan: &RecoveryPlan, blue: u64, daa: u64, evidence_end: u64) -> Option<Self> {
+        let blank = Window { start: 0, end: 0, resources: Resources([0; DIMENSIONS]) };
+        let mut windows = [[blank; PHASES]; 3];
+        for (p, round) in plan.rounds.iter().enumerate() {
+            let cuts = round.vss_and_freeze_blue;
+            if blue >= cuts[0]
+                || cuts.windows(2).any(|w| w[0] >= w[1])
+                || daa >= round.release_from_daa
+                || round.release_from_daa >= round.deadline_exclusive_daa
+                || round.deadline_exclusive_daa > evidence_end
+            {
+                return None;
+            }
+            for (phase, row) in windows[p].iter_mut().enumerate() {
+                let (start, end) = match phase {
+                    0 => (blue, cuts[0].checked_add(1)?),
+                    1..=4 => (cuts[phase - 1].checked_add(1)?, cuts[phase].checked_add(1)?),
+                    // The interval between Ready and freeze also carries the joint preparation control.
+                    5 => (cuts[4].checked_add(1)?, cuts[5].checked_add(1)?),
+                    6 | 7 => (round.release_from_daa, round.deadline_exclusive_daa),
+                    8 => (daa, evidence_end),
+                    _ => unreachable!(),
+                };
+                let resources = policy.phases[p][phase];
+                if resources.0.iter().all(|&n| n == 0) || (phase == 8 && resources.0[5] == 0) {
+                    return None;
+                }
+                *row = Window { start, end, resources };
+            }
+        }
+        Some(Self { policy: policy.id(), assignment, accepted_blue: blue, accepted_daa: daa, windows })
+    }
+}
+
+type Delta = [i128; DIMENSIONS];
+
+fn add_window(events: &mut BTreeMap<u64, Delta>, row: &Window, now: u64, hold: bool) {
+    let start = row.start.max(now);
+    if !hold && start >= row.end {
+        return;
+    }
+    for (i, &value) in row.resources.0.iter().enumerate() {
+        events.entry(start).or_default()[i] += i128::from(value);
+        if !hold {
+            events.entry(row.end).or_default()[i] -= i128::from(value);
+        }
+    }
+}
+
+fn peak(events: BTreeMap<u64, Delta>) -> Delta {
+    let mut running = [0; DIMENSIONS];
+    let mut peaks = running;
+    for event in events.values() {
+        for i in 0..DIMENSIONS {
+            running[i] += event[i];
+            peaks[i] = peaks[i].max(running[i]);
+        }
+    }
+    peaks
+}
+
+struct Calendar {
+    blue: BTreeMap<u64, Delta>,
+    daa: BTreeMap<u64, Delta>,
+}
+
+impl Calendar {
+    fn add(&mut self, reservation: &Reservation, blue: u64, daa: u64, pending_case: bool) -> bool {
+        let mut live = false;
+        for stages in &reservation.windows {
+            for (phase, row) in stages.iter().enumerate() {
+                let (axis, now) = if phase < 6 { (&mut self.blue, blue) } else { (&mut self.daa, daa) };
+                let hold = phase == 8 && pending_case;
+                if row.end > now || hold {
+                    add_window(axis, row, now, hold);
+                    live = true;
+                }
+            }
+        }
+        live
+    }
+
+    fn fits(self, partition: Resources) -> bool {
+        let blue = peak(self.blue);
+        let daa = peak(self.daa);
+        (0..DIMENSIONS).all(|i| blue[i] + daa[i] <= i128::from(partition.0[i]))
+    }
+}
+
+/// Only the native policy and the already checked public plan are inputs.
+/// A duplicate assignment is never a new reservation. History I/O errors
+/// are returned to the node separately from an ordinary capacity refusal.
+#[derive(Clone)]
+pub struct Allocation {
+    pub(crate) reservation: Reservation,
+    pub(crate) prior: Vec<Hash64>,
+    pub(crate) next: Vec<Hash64>,
+}
+
+impl Allocation {
+    pub fn check(
+        params: &Params,
+        state: &PalwChainStateV2,
+        assignment: Hash64,
+        plan: &RecoveryPlan,
+        blue: u64,
+        daa: u64,
+        evidence_end: u64,
+    ) -> io::Result<Option<Self>> {
+        let Some(policy) = params.palw_tb1_stage_capacity_policy() else { return Ok(None) };
+        if state.tb1_stage_reservation(assignment)?.is_some() {
+            return Ok(None);
+        }
+        let Some(reservation) = Reservation::make(policy, assignment, plan, blue, daa, evidence_end) else { return Ok(None) };
+        let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+        let prior = state.tb1_open_stage_assignments()?;
+        if prior.windows(2).any(|w| w[0] >= w[1]) || prior.len() > usize::from(u16::MAX) {
+            return Err(io::Error::other("invalid TB1 reservation index"));
+        }
+        let mut next = Vec::new();
+        for &id in &prior {
+            let old = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing indexed TB1 reservation"))?;
+            if old.assignment != id {
+                return Err(io::Error::other("TB1 reservation identity differs"));
+            }
+            if calendar.add(&old, blue, daa, state.tb1_stage_has_open_case(id)) {
+                next.push(id);
+            }
+        }
+        let Err(insert) = next.binary_search(&assignment) else { return Ok(None) };
+        next.insert(insert, assignment);
+        calendar.add(&reservation, blue, daa, false);
+        Ok((next.len() <= usize::from(policy.max_open_assignments) && calendar.fits(policy.partition)).then_some(Self {
+            reservation,
+            prior,
+            next,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::rebootstrap::{RecoveryPurpose, RecoveryRound};
+    use super::*;
+
+    fn example() -> Reservation {
+        let round = RecoveryRound {
+            vss_and_freeze_blue: [10, 11, 12, 13, 14, 17],
+            release_from_daa: 20,
+            deadline_exclusive_daa: 26,
+            freeze_policy: Hash64::default(),
+        };
+        let plan =
+            RecoveryPlan { suite: Hash64::default(), roster: Hash64::default(), rounds: std::array::from_fn(|_| round.clone()) };
+        let policy = Policy {
+            partition: Resources([100; DIMENSIONS]),
+            phases: [[Resources([1; DIMENSIONS]); PHASES]; 3],
+            max_open_assignments: 2,
+        };
+        Reservation::make(&policy, Hash64::default(), &plan, 9, 10, 30).unwrap()
+    }
+
+    #[test]
+    fn half_open_boundaries_and_independent_clocks() {
+        let row = |start, end| Window { start, end, resources: Resources([5; DIMENSIONS]) };
+        let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+        add_window(&mut calendar.blue, &row(10, 13), 0, false);
+        add_window(&mut calendar.blue, &row(13, 16), 0, false);
+        add_window(&mut calendar.daa, &row(200, 220), 0, false);
+        assert!(!calendar.fits(Resources([9; DIMENSIONS])));
+        let mut events = BTreeMap::new();
+        add_window(&mut events, &row(10, 13), 0, false);
+        add_window(&mut events, &row(13, 16), 0, false);
+        assert_eq!(peak(events), [5; DIMENSIONS]);
+        let mut events = BTreeMap::new();
+        add_window(&mut events, &row(10, 14), 0, false);
+        add_window(&mut events, &row(13, 16), 0, false);
+        assert_eq!(peak(events), [10; DIMENSIONS]);
+    }
+
+    #[test]
+    fn unresolved_duty_retains_stock_and_wire_is_fixed_width() {
+        let reservation = example();
+        assert_eq!(borsh::to_vec(&reservation).unwrap().len(), WIRE_BYTES);
+        assert_ne!(reservation.purpose_commitment(RecoveryPurpose::Exec), reservation.purpose_commitment(RecoveryPurpose::Panel));
+        let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+        assert!(!calendar.add(&reservation, 40, 40, false));
+        assert!(calendar.add(&reservation, 40, 40, true));
+        assert_eq!(peak(calendar.daa), [3; DIMENSIONS]);
+    }
+}

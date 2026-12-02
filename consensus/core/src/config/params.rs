@@ -5293,6 +5293,14 @@ impl Params {
         }
     }
 
+    /// Unset until testnet-12 adopts the protected partition and the full set of stage slices.
+    pub fn palw_tb1_stage_capacity_policy(&self) -> Option<&'static crate::palw_tb1::stage_capacity::Policy> {
+        const TESTNET12_PROFILE: Option<&crate::palw_tb1::stage_capacity::Policy> = None;
+        if self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash && self.palw_tb1_common_roles_cut().is_some() {
+            TESTNET12_PROFILE
+        } else { None }
+    }
+
     pub fn palw_tb1_common_roles_active_at(&self, daa: u64) -> bool {
         self.palw_tb1_common_roles_cut().is_some_and(|cut| daa >= cut)
     }

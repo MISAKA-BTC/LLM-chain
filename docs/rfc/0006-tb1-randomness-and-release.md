@@ -330,3 +330,11 @@ native停止・検閲や閾値以上の共謀まで含め、公開された値�
 ### 当選候補限定Panelとの接続
 
 新policyのPANEL freezeは、元EXECの登録に束縛され、Original cutまでに当選候補として正式受理された集合をcommitする。空集合でも既受理義務と独立ROLEの期限を維持する。 受付条件は[RFC-0004 §3](0004-fow1-execution-and-ticket.md)に従う。
+
+### 共通役務の段階別予約台帳（実装候補・数値未採択）
+
+共通役務の初回後継計画と通常 ROLE handover の受理時に、各 assignment の EXEC・PANEL・ROLE の交換、苦情、公開、整合確認、Ready、準備・凍結、release、certificate・終端、資料保持の各窓を予約する。合意 profile は各窓の compute Mass、transient Mass、検証作業、I/O、通信、保存量と同時 assignment 上限を固定し、ruleset はその digest を含む。全体枠は通常の台帳処理と既存 Court 義務を保護した後に TB1 が使用できる分に限る。
+
+同じ時計上では半開区間の重なりを合算する。blue score と DAA の将来の進み方は独立に扱い、それぞれのピークを資源次元ごとに加算する。保持期限後も当該 assignment の未決事件がある間は資料保持枠を残す。予約行と有効索引は選択枝上の計画受理と同じ差分に書き、同一 assignment の二重予約を拒否する。各用途の予約 commitment はその行と用途を識別する。
+
+公開用の配分値と有効化境界は未採択。採択には各窓で処理する実際の有界な搬送・検証量、通常処理・Court 分を控除した枠、保存上限の根拠が必要である。台帳内の予約照合だけでは、搬送、資料配布、期限内の完了は実証されない。

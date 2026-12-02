@@ -37,6 +37,7 @@ const HOLDER_LEASE_PREFIX: &[u8] = b"TB1/holder-lease/v1/";
 use crate::palw_tb1::vss_public::successor_ready::JointReadyReceipt;
 use crate::palw_tb1::common_role::{CommonRoleAssignment, CommonRoleFreeze, CommonRoleSeat, CommonRoleTerms};
 use crate::palw_tb1::common_role::handover;
+use crate::palw_tb1::stage_capacity;
 const COMMON_ROLE_FREEZE: &[u8; 8] = b"TB1CRF01";
 const COMMON_ROLE_ASSIGNMENT: &[u8; 8] = b"TB1CRA01";
 const COMMON_JOINT_READY: &[u8] = b"TB1/common-joint-ready/v2/";
@@ -364,6 +365,10 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(COMMON_ROLE_ASSIGNMENT.as_slice()).is_some_and(|id| id.len() == 64) {
         return CommonRoleAssignment::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(stage_capacity::RECORD).is_some_and(|suffix| suffix.len() == 64) {
+        return <[u8; stage_capacity::WIRE_BYTES]>::scan_native_wire_v1(frame);
+    }
+    if key == stage_capacity::ACTIVE { return Vec::<Hash64>::scan_native_wire_v1(frame); }
     if key == COMMON_RECOVERY_KEY { return <[u8; 128 + crate::palw_tb1::common_rebootstrap::BODY_LEN]>::scan_native_wire_v1(frame); }
     if key.strip_prefix(COMMON_JOINT_READY).is_some_and(|id| id.len() == 64) { return JointReadyReceipt::scan_native_wire_v1(frame); }
     if key == TB1_JOINT_READY { return JointReadyReceipt::scan_native_wire_v1(frame); }
@@ -440,7 +445,7 @@ pub enum Qf1TerminalUpdate {
     CommonDecision(Box<AdmissionDecision>),
     CommonConflict(Box<AdmissionDecision>),
     AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
-    CommonRecovery(Box<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>),
+    CommonRecovery(Box<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>, Box<stage_capacity::Allocation>),
     CommonDutyKeys(Box<crate::palw_tb1::common_keys::VerifiedCommonDutyKeys>),
     HolderLeaseOpen(Box<HolderLease>),
     HolderLeaseExpire(Hash64),
@@ -448,7 +453,7 @@ pub enum Qf1TerminalUpdate {
     CommonJointReady(Box<JointReadyReceipt>),
     JointReady(Box<JointReadyReceipt>),
     CommonRoleFreeze(Box<CommonRoleFreeze>),
-    CommonHandover(Box<handover::Handover>),
+    CommonHandover(Box<handover::Handover>, Box<stage_capacity::Allocation>),
     CommonReleaseConflict(crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict),
     CommonRoleAssignment(Box<CommonRoleAssignment>),
     Preparation(PreparedExecPanelCandidate),
@@ -591,6 +596,23 @@ impl PalwChainStateV2 {
             || source.reserved > bond.collateral
         { return None; }
         Some(bond.collateral)
+    }
+
+    pub fn tb1_stage_reservation(&self, assignment: Hash64) -> std::io::Result<Option<stage_capacity::Reservation>> {
+        let key = [stage_capacity::RECORD, assignment.as_byte_slice()].concat();
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key)))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+    }
+
+    pub(crate) fn tb1_open_stage_assignments(&self) -> std::io::Result<Vec<Hash64>> {
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, stage_capacity::ACTIVE.to_vec())))
+            .map(|bytes| borsh::from_slice(bytes)).transpose().map(Option::unwrap_or_default)
+    }
+
+    pub(crate) fn tb1_stage_has_open_case(&self, assignment: Hash64) -> bool {
+        let prefix = [super::bmr1::common_tb1::OPEN_CASE, assignment.as_byte_slice()].concat();
+        self.kernel_route.as_ref().and_then(|route| route.aux.range((TABLE, prefix.clone())..).next())
+            .is_some_and(|((table, key), _)| *table == TABLE && key.starts_with(&prefix))
     }
 
     pub fn tb1_common_initial_recovery(&self) -> std::io::Result<Option<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>> {
@@ -1213,6 +1235,20 @@ pub(super) fn fold_model_burns(
     Ok(())
 }
 
+fn commit_stage_allocation(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, assignment: Hash64,
+    allocation: &stage_capacity::Allocation) -> Result<(), PalwStateV2Error> {
+    let mismatch = PalwStateV2Error::DeltaMismatch("stale TB1 stage reservation");
+    let reservation = &allocation.reservation;
+    if reservation.assignment != assignment || (reservation.accepted_blue, reservation.accepted_daa) != (point.blue_score, point.daa_score)
+        || builder.state.tb1_stage_reservation(assignment).map_err(|_| mismatch.clone())?.is_some()
+        || builder.state.tb1_open_stage_assignments().map_err(|_| mismatch.clone())? != allocation.prior {
+        return Err(mismatch);
+    }
+    let key = [stage_capacity::RECORD, assignment.as_byte_slice()].concat();
+    builder.write_kernel_row_encoded_v1(TABLE, &key, Some(reservation))?;
+    builder.write_kernel_row_encoded_v1(TABLE, stage_capacity::ACTIVE, Some(&allocation.next))
+}
+
 pub(super) fn fold_terminal_court(
     builder: &mut TransitionBuilder<'_>,
     selected_parent: Option<Hash64>,
@@ -1315,12 +1351,13 @@ pub(super) fn fold_terminal_court(
             let receipt = borsh::to_vec(&close).expect("fixed TB1 EXEC close receipt");
             return builder.write_kernel_row(TABLE, key(b'E', &point.block.as_bytes()), Some(receipt));
         }
-        Qf1TerminalUpdate::CommonRecovery(receipt) => {
+        Qf1TerminalUpdate::CommonRecovery(receipt, allocation) => {
             if receipt.block != point.block || selected_parent != Some(receipt.parent)
                 || builder.state.tb1_initial_recovery().map_err(|_| mismatch("invalid TB1 recovery state"))?.is_some()
                 || builder.state.tb1_common_initial_recovery().map_err(|_| mismatch("invalid common TB1 recovery state"))?.is_some()
             { return Err(mismatch("common TB1 recovery generation already used or point changed")); }
             let proposal = &receipt.terms;
+            commit_stage_allocation(builder, point, proposal.assignment(), &allocation)?;
             let seats = proposal.seats.map(|seat| (seat.operator, seat.bond));
             super::bmr1::common_tb1::bind(builder, point, proposal.assignment(), &seats,
                 proposal.terms.service_until_exclusive, proposal.terms.evidence_until_exclusive, proposal.terms.exposure_sompi)?;
@@ -1366,7 +1403,7 @@ pub(super) fn fold_terminal_court(
             { return Err(mismatch("invalid or duplicate common ROLE freeze")); }
             return builder.write_kernel_row_encoded_v1(TABLE, &public_key(COMMON_ROLE_FREEZE, freeze.round), Some(freeze.as_ref()));
         }
-        Qf1TerminalUpdate::CommonHandover(receipt) => {
+        Qf1TerminalUpdate::CommonHandover(receipt, allocation) => {
             let origin = crate::palw_tb1::common_role::RoleSource::selected(&builder.state)
                 .map_err(|_| mismatch("invalid current TB1 epoch"))?.ok_or(mismatch("absent TB1 epoch"))?;
             let round = receipt.round();
@@ -1374,6 +1411,7 @@ pub(super) fn fold_terminal_court(
                 || origin.epoch_number().checked_add(1) != Some(receipt.epoch_number)
                 || builder.state.tb1_common_handover(round).map_err(|_| mismatch("invalid handover state"))?.is_some()
             { return Err(mismatch("stale or duplicate ROLE handover")); }
+            commit_stage_allocation(builder, point, receipt.assignment, &allocation)?;
             let k = [handover::RECORD, round.as_byte_slice()].concat();
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(receipt.as_ref()))?;
             return builder.write_kernel_row_encoded_v1(TABLE, handover::CURRENT, Some(&round));
