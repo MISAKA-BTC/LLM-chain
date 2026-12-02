@@ -144,7 +144,8 @@ mod tests {
         use kaspa_consensus_core::palw_tb1::{common_keys, common_rebootstrap};
         let recovery = common_rebootstrap::KEY_BOUND_TAG.len() + common_rebootstrap::KEY_BOUND_BODY_LEN + 10_520 + 1;
         let binding = common_keys::TAG.len() + common_keys::BODY_LEN + 2 * 4627 + common_keys::CHANNEL_DOMAINS.len() * common_keys::CHANNEL_ROW;
-        for (payload_bytes, expected_fee) in [(recovery + 3 * 4628, 554_025), (recovery + 4 * 4628, 611_875), (binding, 652_062)] {
+        for (payload_bytes, expected_fee) in [(recovery + 3 * 4628, 554_025), (recovery + 4 * 4628, 611_875), (binding, 652_062),
+            (4_908, 288_862), (5_040, 290_512), (4_772, 287_162)] {
             let tx = fund_holder_carrier(&config, &payer, point, &entry, vec![0; payload_bytes], expected_fee).unwrap();
             assert_eq!(entry.amount - tx.outputs[0].value, expected_fee);
         }

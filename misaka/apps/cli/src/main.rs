@@ -520,6 +520,22 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Fund a signed common VSS complaint, correction or consistency packet.
+    #[cfg(unix)]
+    FundTb1Vss {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long, value_parser = ["EXEC", "PANEL", "ROLE"])]
+        purpose: String,
+        #[arg(long)]
+        preceding_cut: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        signed_vss: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Prepare the local TB1 seat keyset and print only its public commitments and keys.
     #[cfg(unix)]
     PrepareTb1Keys {
@@ -3600,6 +3616,10 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1Ready { pinned_block, purpose, signed_ready, funding, output_packet }) => Box::pin(async move {
             paid_submission::fund_tb1_ready(ctx, pinned_block, &purpose, &signed_ready, &funding, &output_packet).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundTb1Vss { pinned_block, purpose, preceding_cut, signed_vss, funding, output_packet }) => Box::pin(async move {
+            paid_submission::fund_tb1_vss(ctx, pinned_block, &purpose, preceding_cut, &signed_vss, &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareTb1Keys { custody }) => Box::pin(async move {

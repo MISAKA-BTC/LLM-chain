@@ -49,6 +49,18 @@ misaka --network testnet-12 --rpc "$WRPC" mining submit-lifecycle-packet --packe
 
 最初のコマンドで取引ID・手数料と保存結果を確認し、送信権限のある担当者が2番目を実行する。4席について、各登録の選択枝での受理を確認してからVSSの準備状況を判定する。
 
+### 後継役務の公開VSS記録の搬送
+
+該当する用途・段階の署名済み公開packetを指定する。preceding cutは計画がその段階の開始に定めたblue scoreの選択block。役務端末間で交換する私信や秘密鍵をこの入力に使わない。
+
+```bash
+misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-vss \
+  --pinned-block "$SINK" --purpose "$PURPOSE" --preceding-cut "$CUT_BLOCK" \
+  --signed-vss "$SIGNED_VSS" --funding "$FUNDING" --output-packet "$PACKET"
+```
+
+公開packetの種別は complaint（phase 0）、correction（1）、consistent（2）。現行の1入力・釣銭1出力の形状で、各1件の手数料試算は順に288,862、290,512、287,162 sompi。funding に許可済みの費用上限を指定し、出力の round・dealer・sender・phase・feeSompi を照合する。準備したpacketの提出には submit-lifecycle-packet を使う。履歴上の苦情・訂正の対応、重複、実際の収録窓はノードが選択履歴から検証する。
+
 ### 後継役務のReady搬送
 
 選択席のworkerが保存した `ready-packet-{round}-{dealer}-{slot}` と、その役務用に支出権限のある手数料入力を指定する。

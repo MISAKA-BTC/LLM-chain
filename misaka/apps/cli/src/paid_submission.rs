@@ -245,6 +245,43 @@ pub async fn fund_tb1_joint_ready(ctx: &Ctx, pinned: Hash64, assignment: Hash64,
     Ok(())
 }
 
+pub async fn fund_tb1_vss(
+    ctx: &Ctx, pinned: Hash64, purpose: &str, preceding_cut: Hash64, signed_vss: &Path, funding: &Path, output: &Path,
+) -> CliResult {
+    use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2, palw_tb1::{
+        rebootstrap::RecoveryPurpose, vss_public::{funding::{check_packet, MAX_PACKET_BYTES}, successor_ready::CommonVssEpoch},
+    }};
+    let node = wallet::connect(ctx).await?;
+    let (view, head) = selected_carriage(&node, pinned).await?;
+    if !node.params.palw_tb1_common_roles_active_at(view.parent_daa) {
+        return Err(error("common TB1 duties are inactive"));
+    }
+    let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or_else(|| error("unknown TB1 purpose"))?;
+    let epoch = CommonVssEpoch::from_state(&view.state).map_err(error)?.ok_or_else(|| error("missing common operational keys"))?;
+    let payload = misaka_cli::paid_hex64::read(signed_vss, MAX_PACKET_BYTES).map_err(error)?;
+    let (dealer, sender, phase) = check_packet(&payload, &epoch, purpose, head.blue_score, pinned, preceding_cut)
+        .ok_or_else(|| error("invalid common VSS packet, phase window, signer or preceding cut"))?;
+    let cut = node.client.get_block(preceding_cut, false).await.map_err(error)?;
+    let expected_blue = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[usize::from(phase)];
+    if cut.header.hash != preceding_cut || cut.header.blue_score != expected_blue
+        || !cut.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == preceding_cut) {
+        return Err(error("VSS packet names a different selected phase boundary"));
+    }
+    let input = tb1_fee_input(&node, funding).await?;
+    if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("fee output is a registered bond or the selected tip changed"));
+    }
+    let amount = input.output.value;
+    let tx = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
+    let native = Transaction::try_from(tx.clone()).map_err(error)?;
+    let change = native.outputs.first().ok_or_else(|| error("missing VSS change"))?.value;
+    let fee = amount.checked_sub(change).ok_or_else(|| error("invalid VSS change"))?;
+    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
+    println!("{}", serde_json::json!({"round":epoch.round_ref(purpose),"purpose":purpose.name(),"precedingCut":preceding_cut,
+        "phase":phase,"dealer":dealer,"sender":sender,"transactionId":native.id(),"feeSompi":fee,"packet":output}));
+    Ok(())
+}
+
 pub async fn fund_tb1_ready(
     ctx: &Ctx, pinned: Hash64, purpose: &str, ready: &Path, funding: &Path, output: &Path,
 ) -> CliResult {
