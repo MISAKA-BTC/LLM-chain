@@ -75,3 +75,15 @@ Mac（Apple M1 Max）の保存済みdebugテスト `kaspad_lib-275d295895bc5950`
 測定単位は4席、f=1、EXEC・PANELの2用途をまとめた私信交換・保存・復読1回。4 workerが並行してdealer rowとcross-checkを交換する。各用途×4受取席×4 dealerの計32組のrow・columnを復読し、それぞれ他の3席からのcross-check（計96件）を再適用して苦情がないことを確認する。時間にはbootstrap ML-DSA-87、初期化、署名生成、ローカルI/O、10 ms間隔のworker進行と必要時の再送が含まれる。ROLE、公私の混在する公開cut再走査、releaseの多項式復元、certificate検証は測定対象外。2用途を並列に進めるため8.28秒を2で割って1用途の期限には使えない。[実行した試験の処理](../../../kaspad/src/palw_tb1_holder/vss_exchange.rs)
 
 既存のMacテスト実行ファイル群の `--list`、保存済みreleaseツールと動的ライブラリを確認した。共通役務が使う `libcrux_ml_dsa::ml_dsa_65::portable::verify` を既知の1署名に対して反復できる既存の測定入口は確認できなかった。既存の7席多項式試験、4席bootstrapの上記所要時間はどちらも署名単価の算定から除く。次の許可済みビルドでは、現行の4席fixtureでReady署名検証、3席・4席のdealer復元、certificate直接照合をプロセス内で分けて計時すれば、未測の単価を取得できる。
+
+### 現行 ML-DSA-65 Ready の1署名検証
+
+静的アーカイブと既存Mach-Oのシンボルを追加調査し、Macの既存debugテスト実行ファイルから `libcrux-ml-dsa 0.0.10` の `ml_dsa_65::portable::verify` を直接呼び出した。Apple M1 Maxで**1回の署名検証の中央値は5.464 ms**。通常のRust呼出しとは異なり、Pythonから既存シンボルへ渡すFFIの時間も含む。前節で未測だった単価のうち、Macのdebug実装のReady署名に対応する。
+
+| 項目 | 対象・実測 |
+|---|---|
+| 実行したコード | `/private/tmp/palw-market-typecheck.jEDGgu/debug/deps/kaspa_consensus_core-9a1fb3207421572e`、SHA256 `14e4e473763f7dd63a453ddc4c498e884210529ab28ee0470bbf30a36fdc6440`、arm64。静的アーカイブ `liblibcrux_ml_dsa-53f25238b05daf67.rlib`（SHA256 `3e7aa19ab1c9ea57748b36dc2472ce884d5cbbd6eb02d990602195c1c42e7471`）の同名シンボルとも一致。 |
+| 入力 | 一時生成したML-DSA-65テスト鍵。検証鍵1,952 B、署名3,309 B、Ready本文212 B、context `MISAKA/TB1/testnet12/Ready/v1`。OpenSSL 3.6.3でローカル署名・独立検証。これらと鍵生成は計時外。 |
+| 呼出し確認 | Mach-Oを `ctypes.CDLL` で開き、`_ZN14libcrux_ml_dsa9ml_dsa_658portable6verify17hb6faf74edb73058dE` を解決。このバイナリのABIで鍵・本文・長さ・context・長さ・署名を渡した。正しい入力で成功、本文の1バイト変更とcontextの変更はいずれも拒否。戻り値は順に4、2、2。これは特定バイナリのRust ABIの観測であり、他のビルドに転用しない。 |
+| 測定 | ウォームアップ5回、同一鍵・本文・署名で32回×7群。各群の `perf_counter_ns` の差を32で割った1回平均（ms）は順に5.837、5.498、5.464、5.452、5.557、5.452、5.457。全224回成功。 |
+| 適用範囲 | 同じ入力を繰り返した場合の検証関数のみ。4ノードでのrelease性能、公開carrierのデコードや履歴I/O、VSS復元・他の本文長には外挿しない。合意パラメータとして採択する場合には、対象ノード・最終profileで対応するクラスを較正する。[Ready受付](../../../consensus/core/src/palw_tb1/ready_carrier.rs) |
