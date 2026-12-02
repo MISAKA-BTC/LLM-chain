@@ -71,6 +71,39 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(review['withOneInclusionEdge'], dict(samples=2, minMs=4000, medianMs=4500, maxMs=5000))
         self.assertEqual(review['incompleteAtTip'], 4)
 
+    def test_key_material_binds_seat_and_all_three_channels(self):
+        materials = []
+        for seat in range(4):
+            keys = [bytes([1 + 4*seat + n]) * 2592 for n in range(4)]
+            ids = [r.hash_bytes('MISAKA/TB1/common-role/channel-key/v2', key).hex() for key in keys]
+            materials.append(dict(algorithm='ML-DSA-87', signingKeyHex=keys[0].hex(), endpointKey=ids[0],
+                channels=[dict(purpose=p, publicKeyHex=k.hex(), commitment=h)
+                          for p, k, h in zip(('EXEC', 'PANEL', 'ROLE'), keys[1:], ids[1:])]))
+        seats = proposal()['seats']
+        expected = r.bound_successor_keys(seats, materials)
+        self.assertEqual(len(expected), 256)
+        self.assertNotEqual(expected, r.bound_successor_keys(seats[::-1], materials))
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            r.bound_successor_keys(seats, [materials[0]]*4)
+        materials[1]['channels'][2]['commitment'] = materials[1]['endpointKey']
+        with self.assertRaisesRegex(ValueError, 'mismatched'):
+            r.bound_successor_keys(seats, materials)
+
+    def test_handover_has_a_separate_carrier_and_retained_proof_budget(self):
+        profile = dict(publicationPolicy='TB1HCR01', partition=[100000]*6,
+                       phases={p:[[100000]*6 for _ in range(9)] for p in ('EXEC','PANEL','ROLE')},
+                       maxOpenAssignments=2)
+        def expected():
+            rows = [profile['partition']] + sum(profile['phases'].values(), [])
+            wire = b''.join(struct.pack('<6Q', *row) for row in rows) + struct.pack('<H', 2)
+            return r.hash_bytes('MISAKA/TB1/stage-capacity-policy/authenticated-handover/v1', wire).hex()
+        r.reviewed_stage_policy(profile, expected())
+        report = r.capacity_review(proposal(), short_freeze=True, authenticated_handover=True)
+        self.assertEqual([w['purpose'] for w in report['daaWindows'] if w['stage']=='successorAuthorization'], ['ROLE'])
+        profile['phases']['ROLE'][8][5] = r.INITIAL_PROOF_STOCK - 1
+        with self.assertRaisesRegex(ValueError, 'retention'):
+            r.reviewed_stage_policy(profile, expected())
+
     def test_wire(self):
         body = r.body_for(proposal(), 200)
         self.assertEqual(len(body), 1452)

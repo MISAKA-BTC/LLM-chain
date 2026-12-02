@@ -18,6 +18,7 @@ pub struct CommonVssEpoch {
     /// Selected inclusion of each owner-authorized channel key opening.
     pub key_blocks: [Hash64; 4],
     /// Accepted key-bound initial authorization or authenticated predecessor edge, checked on load.
+    pub authority_id: Option<Hash64>,
     authority_block: Option<Hash64>,
 }
 
@@ -73,11 +74,12 @@ impl CommonVssEpoch {
             Some(_) => return Err(io::Error::other("common duty capacity reservation names another assignment")),
             None => None,
         };
-        let authority_block = match state.tb1_cohort_authority(assignment)? {
+        let authority_id = state.tb1_cohort_authority(assignment)?;
+        let authority_block = match authority_id {
             None => None,
             Some(id) => Some(Self::verify_authority(state, opening, assignment, capacity_policy, &commitments, id)?),
         };
-        Ok(Some(Self { epoch_number, assignment, capacity_policy, plan, keys, channels, key_blocks, authority_block,
+        Ok(Some(Self { epoch_number, assignment, capacity_policy, plan, keys, channels, key_blocks, authority_id, authority_block,
             activated_at: opening.map_or(activated_at, |h| h.block) }))
     }
 
@@ -493,7 +495,7 @@ mod common_ready_tests {
                     vss_and_freeze_blue: [1,2,3,4,5,6], release_from_daa: 7, deadline_exclusive_daa: 12, freeze_policy: h(35),
                 }),
             }, keys: [[0;2592];4], channels: [[h(41);3];4], key_blocks: [h(3),h(4),h(5),h(6)],
-            activated_at: h(8), authority_block: Some(h(7)),
+            activated_at: h(8), authority_id: Some(h(11)), authority_block: Some(h(7)),
         };
         let freeze = ShortFreeze { network: h(12), ruleset: policy, assignment: epoch.assignment, purpose: RecoveryPurpose::Exec,
             round: epoch.round_ref(RecoveryPurpose::Exec), close: h(9), freeze_id: h(56) };

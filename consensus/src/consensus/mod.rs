@@ -1627,11 +1627,9 @@ impl ConsensusApi for Consensus {
                 || !(source.plan.rounds[2].release_from_daa..statement.deadline_exclusive_daa).contains(&point.daa_score)
                 || !state.tb1_mining_duty_backed(assignment, seat, point.daa_score, &mut *unspent).map_err(Error::other)?
             { return Ok(None); }
-            for i in 0..4 {
-                if !state.tb1_mining_duty_backed(statement.freeze, i, point.daa_score, &mut *unspent).map_err(Error::other)? {
-                    return Ok(None);
-                }
-            }
+            if state.tb1_cohort_authority(statement.freeze)?.is_some()
+                || !statement.successor_ready(&self.config.params, state, &opening, point.blue_score, point.daa_score, unspent)?
+            { return Ok(None); }
             Ok(Some(statement))
         })
     }

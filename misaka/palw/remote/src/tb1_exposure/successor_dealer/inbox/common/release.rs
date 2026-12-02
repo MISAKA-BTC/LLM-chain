@@ -27,6 +27,19 @@ fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8], short: bool)
         .into()
 }
 
+fn handover_lock(authority: Hash64) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/successor-vote-lock/v1")
+        .chain_update(authority.as_byte_slice()).finalize().into())
+}
+
+pub fn reserve_successor_vote(root: &Path, epoch: &CommonVssEpoch,
+    statement: &kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Statement) -> io::Result<()> {
+    if epoch.authority_id != Some(statement.parent_authority) || epoch.assignment != statement.parent_assignment {
+        return Err(invalid("successor authorization differs from original custody"));
+    }
+    short_vote::reserve(&directory(root, epoch), handover_lock(statement.parent_authority), &statement.message())
+}
+
 pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize, short: bool) -> io::Result<()> {
     let key = epoch.keys.get(seat).ok_or_else(|| invalid("unknown common custody seat"))?;
     let mut manifest = OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join("role-journal"))?;
@@ -37,6 +50,9 @@ pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize, short: 
         // Provision with the secret material; never manufacture a missing vote journal on restart.
         if short { short_vote::provision(dir, round)?; }
         manifest.write_all(&round.as_bytes())?;
+    }
+    if let Some(authority) = epoch.authority_id {
+        short_vote::provision(dir, handover_lock(authority))?;
     }
     manifest.write_all(&[seat as u8])?;
     manifest.write_all(key)?;

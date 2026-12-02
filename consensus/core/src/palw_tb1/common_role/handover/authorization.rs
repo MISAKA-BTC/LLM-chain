@@ -123,6 +123,25 @@ impl Statement {
         })
     }
 
+    pub fn successor_ready(
+        &self, params: &Params, state: &PalwChainStateV2, opening: &ScheduleOpening, blue: u64, daa: u64,
+        mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+    ) -> io::Result<bool> {
+        for seat in 0..4 {
+            if !state.tb1_mining_duty_backed(self.freeze, seat, daa, &mut unspent).map_err(io::Error::other)? {
+                return Ok(false);
+            }
+        }
+        let freeze = state.tb1_common_role_freeze(self.role_round)?.ok_or_else(|| io::Error::other("missing ROLE freeze"))?;
+        let selected =
+            state.tb1_common_role_assignment(self.role_round)?.ok_or_else(|| io::Error::other("missing ROLE result"))?;
+        let Some(plan) = opening.plan(&freeze.terms, &selected.seats) else { return Ok(false) };
+        if Allocation::check(params, state, self.freeze, &plan, blue, daa, freeze.terms.evidence_until_exclusive)?.is_none() {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     fn check_votes(&self, keys: &[[u8; 2592]; 4], votes: &[u8]) -> io::Result<[usize; 3]> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid predecessor quorum");
         if votes.len() != 3 * VOTE_BYTES {
@@ -209,18 +228,7 @@ impl Verified {
                 return Ok(None);
             }
         }
-        for seat in 0..4 {
-            if !state.tb1_mining_duty_backed(statement.freeze, seat, daa, &mut unspent).map_err(io::Error::other)? {
-                return Ok(None);
-            }
-        }
-        let freeze = state.tb1_common_role_freeze(statement.role_round)?.ok_or_else(|| io::Error::other("missing ROLE freeze"))?;
-        let selected =
-            state.tb1_common_role_assignment(statement.role_round)?.ok_or_else(|| io::Error::other("missing ROLE result"))?;
-        let Some(plan) = opening.plan(&freeze.terms, &selected.seats) else { return Ok(None) };
-        if Allocation::check(params, state, statement.freeze, &plan, blue, daa, freeze.terms.evidence_until_exclusive)?.is_none() {
-            return Ok(None);
-        }
+        if !statement.successor_ready(params, state, &opening, blue, daa, unspent)? { return Ok(None); }
         Ok(Some(Self {
             block,
             parent,

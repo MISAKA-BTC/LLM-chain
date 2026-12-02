@@ -208,8 +208,8 @@ impl Exchange {
     }
 
     fn prepare_handover_vote(
-        &self, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64, assignment: Hash64,
-        seat: usize, key: &ml_dsa_87::MLDSA87KeyPair,
+        &self, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
+        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, seat: usize, key: &ml_dsa_87::MLDSA87KeyPair,
     ) -> io::Result<()> {
         use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::{DOMAIN, OPENING_BYTES};
         let mut first = [0; OPENING_BYTES];
@@ -226,7 +226,7 @@ impl Exchange {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        let Some(statement) = native.palw_tb1_handover_ballot(tip, assignment, seat, opening)? else { return Ok(()) };
+        let Some(statement) = native.palw_tb1_handover_ballot(tip, epoch.assignment, seat, opening)? else { return Ok(()) };
         let current = || -> io::Result<()> {
             let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
             if native.get_sink() != tip || status.epoch != import_epoch || !stable || status.active.is_some()
@@ -238,7 +238,7 @@ impl Exchange {
         let message = statement.message();
         let slot = format!("handover-{}-{}", statement.genesis, statement.parent_authority);
         current()?;
-        retain_once(&self.root, &format!("{slot}.lock"), &message)?;
+        misaka_palw_remote::tb1_exposure::successor_dealer::common::release::reserve_successor_vote(&self.root, epoch, &statement)?;
         current()?;
         let sig = ml_dsa_87::sign(&key.signing_key, &message, DOMAIN, [0; 32]).map_err(|_| io::Error::other("TB1 handover signing failed"))?;
         ml_dsa_87::verify(&key.verification_key, &message, DOMAIN, &sig).map_err(|_| io::Error::other("invalid TB1 handover signature"))?;
@@ -304,7 +304,7 @@ impl Exchange {
                 use misaka_palw_remote::tb1_exposure::successor_dealer::common;
                 common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
                 if epoch.uses_authenticated_policy(self.authenticated_policy)? && self.last_ballot_tip != Some(tip) {
-                    match self.prepare_handover_vote(native, tip, status.epoch, epoch.assignment, slot, &key) {
+                    match self.prepare_handover_vote(native, tip, status.epoch, epoch, slot, &key) {
                         Ok(()) => self.last_ballot_tip = Some(tip),
                         Err(e) => {
                             if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
