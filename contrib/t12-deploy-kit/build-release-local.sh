@@ -224,7 +224,7 @@ say "  source $SRC, target $CARGO_TARGET_DIR, log $STAGE/build.log"
 t0=$(date +%s)
 set +e
 ( cd "$SRC_P" && "${CLEAN_ENV[@]}" CARGO_ENCODED_RUSTFLAGS="$ENC_RUSTFLAGS" CARGO_TARGET_DIR="$TGT_P" \
-      CARGO_INCREMENTAL=0 nice -n 10 cargo zigbuild "${cargo_flags[@]}" ) > "$STAGE/build.log" 2>&1
+      RUSTY_KASPA_EXPECTED_COMMIT="$COMMIT" CARGO_INCREMENTAL=0 nice -n 10 cargo zigbuild "${cargo_flags[@]}" ) > "$STAGE/build.log" 2>&1
 rc=$?
 set -e
 BUILD_S=$(( $(date +%s) - t0 ))
@@ -273,7 +273,7 @@ echo "$COMMIT" > "$STAGE/REV"
     echo "zig=$(zig version)"
     echo "cargo_zigbuild=$(sed -n 's/.*"cargo-zigbuild \([^ ]*\) .*/\1/p' "$CH_P/.crates2.json" 2>/dev/null | head -1)"
     echo "command=cargo zigbuild ${cargo_flags[*]}"
-    echo "env=env -i PATH HOME$(for v in CARGO_HOME RUSTUP_HOME TMPDIR; do [ -z "${!v:-}" ] || printf ' %s' "$v"; done) CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_DIR CARGO_INCREMENTAL=0"
+    echo "env=env -i PATH HOME$(for v in CARGO_HOME RUSTUP_HOME TMPDIR; do [ -z "${!v:-}" ] || printf ' %s' "$v"; done) RUSTY_KASPA_EXPECTED_COMMIT=$COMMIT CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_DIR CARGO_INCREMENTAL=0"
     echo "cargo_config_outside_commit=${CFG_OUT:-none}"
     echo "rustflags=$(tr $'\x1f' ' ' <<<"$ENC_RUSTFLAGS")"
     echo "cargo_target_dir=$CARGO_TARGET_DIR"
@@ -319,7 +319,7 @@ if [ "${NATIVE_PROBE:-0}" = 1 ]; then
     say "native probe: building $REV12's kaspad for this machine (dev profile) — a second build"
     native_flags=(--locked -j "$JOBS" -p kaspad --bin kaspad)
     [ "${OFFLINE:-0}" = 1 ] && native_flags+=(--offline)
-    ( cd "$SRC_P" && "${CLEAN_ENV[@]}" CARGO_TARGET_DIR="$TGT_P" CARGO_INCREMENTAL=0 \
+    ( cd "$SRC_P" && "${CLEAN_ENV[@]}" CARGO_TARGET_DIR="$TGT_P" RUSTY_KASPA_EXPECTED_COMMIT="$COMMIT" CARGO_INCREMENTAL=0 \
           nice -n 10 cargo build "${native_flags[@]}" ) > "$STAGE/build-native.log" 2>&1 \
         || die "the native build failed — see $STAGE/build-native.log"
     PROBE_OUT="$STAGE/probe" "$PKIT/probe-identity-local.sh" --kaspad "$TGT_P/debug/kaspad" > "$STAGE/probe-native.txt" \

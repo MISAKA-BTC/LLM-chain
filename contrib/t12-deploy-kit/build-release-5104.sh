@@ -33,6 +33,7 @@ if [ ! -d "$SRC/.git" ]; then
     git clone --filter=blob:none --no-checkout "$REPO" "$SRC"
 fi
 git -C "$SRC" fetch --filter=blob:none origin "$COMMIT"
+COMMIT=$(git -C "$SRC" rev-parse --verify 'FETCH_HEAD^{commit}')
 git -C "$SRC" checkout --detach --force "$COMMIT"
 [ -z "$(git -C "$SRC" status --porcelain)" ] || die "$SRC is dirty"
 REV12=$(git -C "$SRC" rev-parse --short=12 HEAD)
@@ -40,7 +41,7 @@ OUT="$INCOMING/$REV12"
 mkdir -p "$OUT"
 say "building $REV12 ($(git -C "$SRC" log -1 --format=%s | cut -c1-90)) with -j$JOBS → $OUT"
 set +e
-( cd "$SRC" && CARGO_TARGET_DIR="$TARGET" nice -n 10 cargo build --release --locked -j "$JOBS" \
+( cd "$SRC" && RUSTY_KASPA_EXPECTED_COMMIT="$COMMIT" CARGO_TARGET_DIR="$TARGET" nice -n 10 cargo build --release --locked -j "$JOBS" \
       --bin kaspad --bin misaka --bin palw-class --bin misaka-dnsseeder --bin palw-evidence ) > "$OUT/build.log" 2>&1
 rc=$?
 set -e

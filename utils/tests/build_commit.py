@@ -1,6 +1,7 @@
 """Exercise build metadata via a tiny Cargo probe or an existing build script."""
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -40,7 +41,25 @@ def verify(label, repo, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-script", type=Path, help="run an existing utils build script directly, without Cargo")
-    build_script = parser.parse_args().build_script
+    parser.add_argument("--source", type=Path, help="preflight an actual release checkout using --build-script, without Cargo")
+    parser.add_argument("--expected-commit", help="independently fixed full release commit for --source")
+    args = parser.parse_args()
+    build_script = args.build_script
+    if args.source is not None or args.expected_commit is not None:
+        if not (args.source and build_script and re.fullmatch(r"[0-9a-f]{40}", args.expected_commit or "")):
+            parser.error("checkout preflight requires --source, --build-script and a full --expected-commit")
+        repo = args.source.resolve(strict=True)
+        head = git(repo, "rev-parse", "--verify", "HEAD^{commit}")
+        if head != args.expected_commit or Path(git(repo, "rev-parse", "--show-toplevel")).resolve() != repo:
+            parser.error("source root or HEAD differs from the fixed release checkout")
+        if git(repo, "status", "--porcelain", "--untracked-files=normal"):
+            parser.error("release checkout contains changes")
+        env = dict(os.environ, COMMIT_PROBE_BUILD_SCRIPT=str(build_script.resolve(strict=True)), **{EXPECTED: head})
+        expected = [head, git(repo, "rev-parse", "--short", head)]
+        if probe(repo, env) != expected:
+            parser.error("build script emitted different release metadata")
+        print(f"Release checkout metadata: {head} ({expected[1]})")
+        return
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         repo = root / "primary"

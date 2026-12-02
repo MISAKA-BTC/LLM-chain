@@ -59,6 +59,7 @@
 
 - 担当者は個別worktreeで実装、不要経路の削除、対象crateの `cargo check`・テスト、必要な隔離実行を進める。主担当は差分を統合し、現行ADR・RFCの正常経路との接続、未採択の仕様、参加者・資源の不足を区別して記録する。統合・対象試験後にソースを固定し、配布用releaseは原則1回作る。最終試験で修正が必要なら、影響範囲を再検証して作り直す。
 - 本体をコンパイルする前に、実際のビルド環境で `utils/build.rs` が生成する40桁のcommitを期待値と照合し、空欄・不一致で停止する。取得処理はGitが解決したHEADを使用し、通常ブランチ、detached HEAD、linked worktree、packed refsを小さなGit fixtureで試験する。HEAD・ref・packed refs・関連環境変数の変更で再取得されることも確認する。
+- 実checkoutの事前照合には `python3 utils/tests/build_commit.py --source CHECKOUT --expected-commit FULL_SHA --build-script EXISTING_UTILS_BUILD_SCRIPT` を使用できる。期待値は固定した配布対象から渡す。確認後のCargoにも同じ `RUSTY_KASPA_EXPECTED_COMMIT` を渡し、実際に使用するbuild.rsで再照合する。
 - ソースcommit、作業ツリーの差分、Cargo.lock、toolchain、target、features、profile、flagsを確定し、ビルド中のcheckoutを固定する。ログ・監視出力はcheckout外に保存する。完成した実行ファイルの埋め込みfull commitとSHA256を照合し、package version・短縮hash・文書や検査スクリプトのcommitと区別して記録する。
 - 主担当が重いLinuxビルド・テストを一元管理する。同じtarget-dirへの重いCargo処理は直列化し、同じ環境・キャッシュ・テスト実行ファイルを再利用する。文書やPythonドリルのみの変更には既存バイナリを使う。テストfilterで短くなるのは対象テストの実行であり、テストバイナリ自体のコンパイルとは区別する。
 - package、binary、必要なtarget・featuresを明示する。ノード用の基本形は `cargo build --locked --release -p kaspad --bin kaspad --timings` とし、対象環境で必要なEVM等の指定を維持する。CLIは更新が必要な成果物だけを追加する。予定したビルドでtimings・CPU・メモリ・I/O・ロック待ち・再コンパイル対象を記録し、実測から改善を選ぶ。
