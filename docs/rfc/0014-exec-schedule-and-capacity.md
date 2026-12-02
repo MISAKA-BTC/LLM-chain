@@ -28,6 +28,8 @@ ScheduleIdは対象集合、authority、seed、割当、未来slotを束縛す�
 
 未発効の共通carrier v1では、同じ世代・roundの予約を一つのfreeze blockで固定する。`credit_set` は ASCII domain `MISAKA/PALW/SCHEDULE/credit-set/v1`、予約件数（u64 little-endian）、次にwork ID（64 B）のバイト辞書順で各work IDと用途1 B（EXEC_TX=0、EXEC_SLICE=1）を連結したSHA3-512とする。Nodeは実際の予約行から再計算し、同じworkの重複、同じround内のfreeze内容の不一致、集合commitmentの不一致を拒否する。集合を固定する時点ではslotを割り当てない。
 
+未発効の新形式では、同じroundで最初のpermitを消費したブロックが、認証済みseed（32 B）と割当commitment（64 B）をそのroundのfreeze行に保存する。同じroundの後続消費はこの組と一致することを要する。cold復元・pruned IBDでは、この組とfreezeから各消費行のScheduleIdを再計算し、消費記録と対応しない組も拒否する。旧形式の行は従来の符号化で読み取る。
+
 予定表の公開先行期間、生成期間、包含猶予、closeを別に定める。 共通carrierではfreezeとその後の公開が別々のglobal slotを使う。予約する最初のslotは、freeze時のRateClockより未来で、かつfreezeの署名slot＋1＋公開先行期間以上を必要とする。公開時は実際の公開slotから先行期間を再確認する。validatorは到着した壁時計秒だけで有効性を決めず、署名slot・canonical authority・包含境界を検査する。
 
 ## 4. 共通carrierと1 BPS

@@ -1,6 +1,6 @@
 //! Cross-index checks for cold checkpoints and typed pruning carriages.
 use super::{
-    CURSOR, ConsumedCredit, CreditHold, HELD, LOCK, ROUND_FREEZE, ScheduleFreeze, TABLE, USED, VOID,
+    CURSOR, ConsumedCredit, CreditHold, HELD, LOCK, ROUND_FREEZE, RoundPublication, ScheduleFreeze, TABLE, USED, VOID,
 };
 use crate::{
     Hash64,
@@ -38,12 +38,17 @@ fn id(raw: &[u8]) -> io::Result<Hash64> {
     Ok(Hash64::from_bytes(raw.try_into().map_err(|_| invalid())?))
 }
 
-fn decode_seal(raw: &[u8]) -> io::Result<(Hash64, ScheduleFreeze, bool)> {
+pub(super) fn decode_seal(raw: &[u8]) -> io::Result<(Hash64, ScheduleFreeze, RoundPublication)> {
     let mut bytes = raw;
     let (block, freeze) = <(Hash64, ScheduleFreeze) as borsh::BorshDeserialize>::deserialize(&mut bytes)?;
     match bytes {
-        [] => Ok((block, freeze, false)),
-        [1] => Ok((block, freeze, true)),
+        [] => Ok((block, freeze, RoundPublication::Legacy)),
+        [1] => Ok((block, freeze, RoundPublication::CreditSetOnly)),
+        [2] => Ok((block, freeze, RoundPublication::Pending)),
+        [3, opening @ ..] => {
+            let (seed, root) = borsh::from_slice(opening)?;
+            Ok((block, freeze, RoundPublication::Published(seed, root)))
+        }
         _ => Err(invalid()),
     }
 }
@@ -126,7 +131,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
         } else {
             let (block, generation, round, purpose): super::FreezeLock = borsh::from_slice(raw)?;
             let (anchor, freeze, typed) = rounds.get(&(generation, round)).ok_or_else(invalid)?;
-            if !*typed || *anchor != block || freeze.reservation != reservation {
+            if matches!(typed, RoundPublication::Legacy) || *anchor != block || freeze.reservation != reservation {
                 return Err(invalid());
             }
             openings.entry((generation, round)).or_insert_with(BTreeMap::new).insert(work, purpose);
@@ -138,11 +143,13 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
         return Err(invalid());
     }
 
-    for (coords, (block, freeze, typed)) in rounds {
+    let mut published = BTreeSet::new();
+    for (&coords, (block, freeze, typed)) in &rounds {
+        if matches!(typed, RoundPublication::Published(..)) { published.insert(coords); }
         match openings.get(&coords) {
-            Some(members) if !legacy.contains(&(block, freeze.reservation))
+            Some(members) if !legacy.contains(&(*block, freeze.reservation))
                 && super::credit_set_root(members) == freeze.credit_set => (),
-            None if !typed && legacy.contains(&(block, freeze.reservation)) => (),
+            None if matches!(typed, RoundPublication::Legacy) && legacy.contains(&(*block, freeze.reservation)) => (),
             _ => return Err(invalid()),
         }
     }
@@ -163,6 +170,18 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
                 let used: ConsumedCredit = borsh::from_slice(raw)?;
                 let hold = &used.reservation;
                 validate_hold(route, work, hold)?;
+                let coords = (hold.freeze.generation, hold.freeze.round);
+                let (_, _, seal) = rounds.get(&coords).ok_or_else(invalid)?;
+                match seal {
+                    RoundPublication::Pending => return Err(invalid()),
+                    RoundPublication::Published(seed, root) => {
+                        if hold.freeze.schedule_id(hold.freeze_block, seed, *root) != used.spend.schedule_id {
+                            return Err(invalid());
+                        }
+                        published.remove(&coords);
+                    }
+                    _ => (),
+                }
                 let claim: Hash64 = required(route, row(b'w', work.as_byte_slice()))?;
                 let award: AwardReceipt = required(route, row(b'r', claim.as_byte_slice()))?;
                 if used.spend.work != work
@@ -182,6 +201,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
             }
         }
     }
+    if !published.is_empty() { return Err(invalid()); }
     Ok(())
 }
 
@@ -294,12 +314,12 @@ mod tests {
         let mut typed_route = route.clone();
         let mut typed_freeze = freeze;
         typed_freeze.credit_set = super::super::credit_set_root(&BTreeMap::from([(work, hold.purpose)]));
-        typed_route.aux.insert(sealed, borsh::to_vec(&(hold.freeze_block, typed_freeze.clone(), 1u8)).unwrap());
+        typed_route.aux.insert(sealed.clone(), borsh::to_vec(&(hold.freeze_block, typed_freeze.clone(), 1u8)).unwrap());
         assert!(check_snapshot(&typed_route).is_err()); // legacy lock cannot open the new seal
         let typed_lock = (hold.freeze_block, typed_freeze.generation, typed_freeze.round, hold.purpose);
         typed_route.aux.insert(lock.clone(), borsh::to_vec(&typed_lock).unwrap());
         check_snapshot(&typed_route).unwrap(); // exact set remains available after release
-        typed_route.aux.insert(lock, borsh::to_vec(&(typed_lock.0, typed_lock.1, typed_lock.2, ExecPurpose::Transactions)).unwrap());
+        typed_route.aux.insert(lock.clone(), borsh::to_vec(&(typed_lock.0, typed_lock.1, typed_lock.2, ExecPurpose::Transactions)).unwrap());
         assert!(check_snapshot(&typed_route).is_err());
         let spent_row = ConsumedCredit {
             accepting: id(18),
@@ -323,6 +343,23 @@ mod tests {
         assert!(check_snapshot(&route).is_err()); // consumption is ahead of selected cursor
         route.aux.insert(cursor, borsh::to_vec(&12u64).unwrap());
         check_snapshot(&route).unwrap(); // later heartbeat advanced the cursor
+        let seed = [31u8; 32];
+        let allocation = id(32);
+        let mut published = route.clone();
+        let mut opened_use = spent_row.clone();
+        opened_use.reservation.freeze = typed_freeze.clone();
+        opened_use.spend.schedule_id = typed_freeze.schedule_id(opened_use.reservation.freeze_block, &seed, allocation);
+        published.aux.insert(lock, borsh::to_vec(&typed_lock).unwrap());
+        published.aux.insert(spent.clone(), borsh::to_vec(&opened_use).unwrap());
+        let freeze_block = opened_use.reservation.freeze_block;
+        published.aux.insert(sealed.clone(), borsh::to_vec(&(freeze_block, &typed_freeze, 2u8)).unwrap());
+        assert!(check_snapshot(&published).is_err()); // consumed before publication
+        published.aux.insert(sealed.clone(), borsh::to_vec(&(freeze_block, &typed_freeze, 3u8, seed, allocation)).unwrap());
+        check_snapshot(&published).unwrap();
+        published.aux.insert(sealed, borsh::to_vec(&(freeze_block, &typed_freeze, 3u8, seed, id(33))).unwrap());
+        assert!(check_snapshot(&published).is_err()); // another allocation for the recorded spend
+        published.aux.remove(&spent);
+        assert!(check_snapshot(&published).is_err()); // opening recorded without a first use
         let mut self_settled = spent_row.clone();
         self_settled.accepting = self_settled.carrier;
         route.aux.insert(spent.clone(), borsh::to_vec(&self_settled).unwrap());

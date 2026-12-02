@@ -41,6 +41,14 @@ pub enum ReservationChange {
     CancelIssued { work: Hash64 },
 }
 
+#[derive(Clone, Copy)]
+enum RoundPublication {
+    Legacy,
+    CreditSetOnly,
+    Pending,
+    Published([u8; 32], Hash64),
+}
+
 type FreezeLock = (Hash64, u64, u64, ExecPurpose);
 
 fn credit_set_root(members: &std::collections::BTreeMap<Hash64, ExecPurpose>) -> Hash64 {
@@ -96,6 +104,8 @@ pub struct AcceptedCarrier {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CertifiedUse {
+    seed: [u8; 32],
+    allocation_root: Hash64,
     spend: ScheduledSpend,
     hold: CreditHold,
     publication: Hash64,
@@ -219,12 +229,13 @@ impl AcceptedCarrier {
     pub fn merged_lineage(&self, state: &PalwChainStateV2, parent: Hash64, block: Hash64,
         policy: &SchedulePolicy, network: Hash64, daa: u64, cut: Option<u64>)
         -> Option<crate::palw_exec_view_v1::PalwRoundLineageV1> {
-        let CertifiedUse { spend, hold, .. } = self.spend.as_ref()?;
+        let CertifiedUse { spend, hold, seed, allocation_root, .. } = self.spend.as_ref()?;
         let work = spend.work;
         let award = state.active_work(work, daa, cut).ok()?;
         if self.parent != parent || self.block != block || !self.changes.is_empty()
             || state.last_point()?.block != parent || !matches_policy(&hold.freeze, policy, network)
             || self.carrier.network_id != policy.carrier_network || self.carrier.policy_generation != policy.generation
+            || !hold.admits_opening(state, seed, *allocation_root)
             || state.exec_credit_hold(work).as_ref() != Some(hold) || award.miner != spend.producer
             || state.exec_slot_cursor().is_some_and(|slot| spend.slot <= slot) {
             return None;
@@ -268,7 +279,7 @@ impl AcceptedCarrier {
             }
         }
         let hold = CreditHold { freeze: receipt.freeze, freeze_block: receipt.freeze_block, purpose: spend.purpose };
-        self.spend = Some(CertifiedUse { spend, hold, publication: certificate_block, certificate: receipt.certificate_id });
+        self.spend = Some(CertifiedUse { seed: receipt.seed, allocation_root: receipt.allocation_root, spend, hold, publication: certificate_block, certificate: receipt.certificate_id });
         Ok(self)
     }
 }
@@ -293,6 +304,26 @@ fn matches_policy(freeze: &ScheduleFreeze, policy: &SchedulePolicy, network: Has
             .is_some_and(|width| width > 0 && width <= policy.max_schedule_slots)
 }
 
+impl CreditHold {
+    fn round_key(&self) -> Vec<u8> {
+        [ROUND_FREEZE, &self.freeze.generation.to_be_bytes(), &self.freeze.round.to_be_bytes()].concat()
+    }
+
+    fn admits_opening(&self, state: &PalwChainStateV2, seed: &[u8; 32], root: Hash64) -> bool {
+        match self.publication_in(state) {
+            None => false,
+            Some(RoundPublication::Published(saved, allocation)) => &saved == seed && allocation == root,
+            Some(_) => true,
+        }
+    }
+
+    fn publication_in(&self, state: &PalwChainStateV2) -> Option<RoundPublication> {
+        let raw = state.kernel_route.as_ref()?.aux.get(&(TABLE, self.round_key()))?;
+        let (block, freeze, publication) = restore::decode_seal(raw).ok()?;
+        (block == self.freeze_block && freeze == self.freeze).then_some(publication)
+    }
+}
+
 impl PalwChainStateV2 {
     pub fn exec_credit_hold(&self, work: Hash64) -> Option<CreditHold> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(HELD, work))
@@ -310,6 +341,7 @@ impl PalwChainStateV2 {
         daa: u64, cut: Option<u64>) -> Option<crate::palw_execution_lane_v1::PalwExecPermitV1> {
         let award = self.active_work(plan.work, daa, cut).ok()?;
         let bond = self.bond(&plan.producer)?;
+        if !plan.hold.admits_opening(self, &plan.seed, plan.allocation_root) { return None; }
         if self.last_point()?.block != plan.selected_parent || plan.hold.purpose != ExecPurpose::Transactions
             || plan.schedule_id != plan.hold.freeze.schedule_id(plan.hold.freeze_block, &plan.seed, plan.allocation_root)
             || plan.hold.freeze_block == plan.certificate_block
@@ -420,8 +452,8 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
             ReservationChange::Freeze { work, hold } => {
                 parent.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
                 builder.state.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
-                let round_key = [ROUND_FREEZE, &hold.freeze.generation.to_be_bytes(), &hold.freeze.round.to_be_bytes()].concat();
-                let sealed = (ctx.block, hold.freeze.clone(), 1u8);
+                let round_key = hold.round_key();
+                let sealed = (ctx.block, hold.freeze.clone(), 2u8);
                 let existing = builder.state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, round_key.clone())));
                 match existing {
                     Some(raw) if borsh::from_slice::<(Hash64, ScheduleFreeze, u8)>(raw).ok().as_ref() != Some(&sealed) => return Err(bad("SCHEDULE round already has a different freeze")),
@@ -456,13 +488,23 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
             }
         }
     }
-    if let Some(CertifiedUse { spend, hold, publication, certificate }) = &accepted.spend {
+    if let Some(CertifiedUse { spend, hold, publication, certificate, seed, allocation_root }) = &accepted.spend {
         let work = &spend.work;
         let award = builder.state.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
         if !matches_policy(&hold.freeze, &policy, network) || award.miner != spend.producer
             || parent.exec_credit_hold(*work).as_ref() != Some(hold)
             || builder.state.exec_credit_hold(*work).as_ref() != Some(hold) {
             return Err(bad("EXEC carrier does not own its pre-release reservation"));
+        }
+        match hold.publication_in(&builder.state).ok_or(bad("missing or inconsistent consumed SCHEDULE freeze"))? {
+            RoundPublication::Pending => {
+                let opened = (hold.freeze_block, hold.freeze.clone(), 3u8, *seed, *allocation_root);
+                builder.write_kernel_row_encoded_v1(TABLE, &hold.round_key(), Some(&opened))?;
+            }
+            RoundPublication::Published(saved_seed, root) if saved_seed != *seed || root != *allocation_root => {
+                return Err(bad("SCHEDULE allocation changed after first consumption"));
+            }
+            _ => (),
         }
         builder.write_kernel_row_encoded_v1::<CreditHold>(TABLE, &key(HELD, *work), None)?;
         let consumed = ConsumedCredit { accepting: ctx.block, carrier: accepted.block, certificate_block: *publication,

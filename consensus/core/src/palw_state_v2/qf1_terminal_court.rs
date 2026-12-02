@@ -306,7 +306,12 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     use super::exec_carrier::{CURSOR, HELD, USED, VOID, LOCK, ROUND_FREEZE};
     if key.strip_prefix(ROUND_FREEZE).is_some_and(|coords| coords.len() == 16) {
         let shape = <(Hash64, ScheduleFreeze)>::scan_native_wire_v1(frame)?;
-        return if frame.remaining() == 0 { Ok(shape) } else { shape.merge(u8::scan_native_wire_v1(frame)?) };
+        return match frame.remaining() {
+            0 => Ok(shape),
+            1 => shape.merge(u8::scan_native_wire_v1(frame)?),
+            97 => shape.merge(<(u8, [u8; 32], Hash64)>::scan_native_wire_v1(frame)?),
+            _ => Err(std::io::ErrorKind::InvalidData.into()),
+        };
     }
     if key == CURSOR { return u64::scan_native_wire_v1(frame); }
     if key.strip_prefix(HELD).is_some_and(|id| id.len() == 64) {
