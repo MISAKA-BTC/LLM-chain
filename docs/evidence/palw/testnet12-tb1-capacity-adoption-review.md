@@ -27,6 +27,8 @@
 
 **既存Court・通常処理との照合。** V11の34,000 BはCourt objectの符号化量に基づき、完了chunkでは過去chunkの再構成量も課金する。通常取引の入力、署名、釣銭のMassは別に発生する。34,000 BからCourtが実際に占めるブロックMassを一意には決められない。仮にCourtの2件が各1入力・1釣銭で、他の通常処理とTB1 blue段階がゼロの場合でも、ROLE公開の198,984 transient Massを確保すると、Courtの2件に使えるpayload合計は最大60,272 B（500,000 − 198,984 − 2 × 29,964 を4で割る）。これは同時収容の条件で、Court契約に適用する制限値ではない。
 
+過去のTIR Court計測の原票は `8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35:docs/evidence/palw/studio-values-2026-10-22/raw/mac13-1-m1max-2026-10-22/court_verify.json` にある。`position_close_forged` のtile 8・16はそれぞれ1,000試行、最大close 33,821 B（fixture）。これを3 Bの外枠と上記の1入力1釣銭で運ぶ場合の試算はcompute 52,025、transient 165,260。仮に同形2本とROLE公開枠198,984を重ねるとtransient合計529,504で、通常処理を加える前に29,504超過する。対象21件の旧BASE契約がこの形状を必要とするかは未確認であり、この値を既存Courtの保護量として採択する根拠はない。
+
 署名前レビューの `externalBlockMass.outsideTb1Partition` は、ブロック上限から**TB1全体に設定したpartition**を引いたcompute・transient Massを示す。他のTB1世代が使いうる空きを外部資源に二重計上しない。既存Courtと通常処理の必要量をそれぞれの実取引形状から独立に確定できた場合は、`--protected-block-mass COMPUTE TRANSIENT` で合計を照合する。未指定時の `protectedRequirements: null` は未計測を示す。[Courtの課金処理](../../../consensus/core/src/palw_court_capacity_v1.rs)・[ブロック全体のMass検査](../../../consensus/src/pipeline/body_processor/body_validation_in_isolation.rs)
 
 **署名形式の独立照合（OpenSSL 3.6.3、ローカル一時鍵）**。共通Readyの `TB1RDY03`、212 Bの署名本文、署名context `MISAKA/TB1/testnet12/common/Ready/v2` で純粋ML-DSA-87の署名を生成した。公開鍵2,592 B、署名4,627 B、wire 4,839 Bを確認。正規contextでの検証は終了0、旧context `MISAKA/TB1/testnet12/Ready/v1` と、本文のtagだけを旧 `TB1RDY02` にしたケースは各終了1。対象1試験成功。使用した入口はOpenSSLの `pkeyutl`。既存ノードバイナリに新型Readyを測る正規の単体入口を確認できていないため、native検証時間の単価は未測定。[再現する試験](../../../scripts/drills/tests/test_tb1_common_ready87.py)
