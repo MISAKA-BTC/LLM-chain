@@ -270,6 +270,20 @@ def review_public_timing(proposal, samples, depths):
         projection['estimatedRemainingDaaAfterStability'] = schedule['deadlineExclusiveDaa'] - open_daa
         projection['releaseReview'] = ('no projected publication window' if open_daa >= schedule['deadlineExclusiveDaa']
                                        else 'positive projected window; verify native ancestry and actual inclusion')
+    # A feasible PANEL release window is useful only if a winning Original
+    # could enter that PANEL close after EXEC publication.
+    estimates = review['estimateUsingHighestObservedDaaPerBlue']
+    panel_margin = review['execToNonemptyPanel']['estimatedExtraBlueForDeliveryInferenceAndInclusion']
+    margins = {purpose: estimates[purpose].get('estimatedRemainingDaaAfterStability')
+               for purpose in ('EXEC', 'PANEL')}
+    conflicts = [purpose + ' release deadline' for purpose, margin in margins.items()
+                 if margin is not None and margin <= 0]
+    if panel_margin is not None and panel_margin < 0:
+        conflicts.append('PANEL closes before the projected first Original')
+    unknown = panel_margin is None or any(margin is None for margin in margins.values())
+    review['paidClaimSchedule'] = dict(
+        projection='conflict' if conflicts else 'unknown' if unknown else 'within observed timing bounds',
+        conflicts=conflicts, blueMarginBeforePanelClose=panel_margin, daaMarginsAfterStability=margins)
     review['remainingDaaBeforeRecoveryExpiry'] = proposal['deadlineExclusiveDaa'] - samples[0][2]
     review['scope'] = 'Selected-header observations; no guarantee of future inclusion, exact blue cuts or finality.'
     return review

@@ -126,6 +126,8 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(review['onePruningCatchupEstimate']['minimumHeaderMs'], 400000)
         self.assertEqual(estimates['ROLE']['releaseReview'], 'no projected publication window')
         self.assertGreater(estimates['EXEC']['estimatedRemainingDaaAfterStability'], 0)
+        self.assertEqual(review['paidClaimSchedule']['projection'], 'conflict')
+        self.assertIn('PANEL closes before the projected first Original', review['paidClaimSchedule']['conflicts'])
 
     def test_public_packet_for_node_review(self):
         body = r.body_for(proposal(), 200)
