@@ -17,7 +17,8 @@ def proposal():
         rounds[purpose] = dict(vssAndFreezeBlue=[100, 104, 108, 112, 116, 120 + i],
                                releaseFromDaa=250 + i, deadlineExclusiveDaa=275,
                                freezePolicy=policy if purpose == 'PANEL' else 'fe' * 64)
-    return dict(ruleset='cc' * 32, stableAnchor='aa' * 64, validFromDaa=200, deadlineExclusiveDaa=210,
+    return dict(ruleset=dict(baseConsensusParamsId='cc' * 32, initialRecoveryActivationDaa=123,
+                             commonRolesActivationDaa=150, stagePolicyId='ab' * 64), stableAnchor='aa' * 64, validFromDaa=200, deadlineExclusiveDaa=210,
                 suite='dc' * 64, serviceFromDaa=220, serviceUntilExclusive=300, evidenceUntilExclusive=310,
                 exposureSompi=10, maxCandidates=8, rounds=rounds,
                 seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
@@ -33,6 +34,18 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(body[312:376], hashlib.sha3_512(b'MISAKA/TB1/common-duty/first-cohort/v2' + seats).digest())
         self.assertEqual(body[824:888], hashlib.sha3_512(b'MISAKA/TB1/common-duty/first-schedule/v2' + body[248:760]).digest())
         self.assertEqual(body[376:440], struct.pack('<8Q', 100, 104, 108, 112, 116, 120, 250, 275))
+
+    def test_signed_ruleset_binds_both_cuts_and_stage_policy(self):
+        expected = 'bb338707721730c000d32883ba5804d99eb117981da2d3933dd31f52de1ab230'
+        self.assertEqual(r.body_for(proposal(), 200)[64:96].hex(), expected)
+        for key, value in (('initialRecoveryActivationDaa', 124), ('commonRolesActivationDaa', 151),
+                           ('baseConsensusParamsId', 'cd' * 32), ('stagePolicyId', 'ab' * 63 + '01')):
+            item = proposal()
+            item['ruleset'][key] = value
+            self.assertNotEqual(r.body_for(item, 200)[64:96].hex(), expected)
+        for config in ('cc' * 32, dict(proposal()['ruleset'], initialRecoveryActivationDaa=201)):
+            with self.assertRaises(ValueError):
+                r.body_for(dict(proposal(), ruleset=config), 200)
 
     def test_stage_mass_and_overlapping_windows(self):
         self.assertEqual(r.carrier_load(1, 19374)['computeMass'], 37575)

@@ -2982,6 +2982,10 @@ impl Params {
             h.write(activation.daa_score().to_le_bytes());
         }
         if let Some(cut) = self.palw_tb1_common_roles_cut() {
+            if let Some(ruleset) = crate::palw_tb1::common_rebootstrap::authorized_ruleset(self) {
+                h.write(b"palw_tb1_common_recovery_ruleset_v2");
+                h.write(ruleset.as_bytes());
+            }
             if let Some(policy) = self.palw_tb1_stage_capacity_policy() {
                 h.write(b"palw_tb1_stage_capacity_v1");
                 h.write(policy.id().as_byte_slice());

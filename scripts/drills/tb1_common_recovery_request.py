@@ -1,10 +1,12 @@
 """Review or assemble the one-time TB1RCV02 testnet-12 certificate offline.
 
-The proposal JSON has ruleset, stableAnchor, validFromDaa, deadlineExclusiveDaa,
+The proposal JSON has a ruleset object, stableAnchor, validFromDaa, deadlineExclusiveDaa,
 suite, seats, rounds, serviceFromDaa, serviceUntilExclusive, evidenceUntilExclusive,
 exposureSompi and maxCandidates. Supply four operator-sorted seats, each with an
 operator, transactionId and index. Each EXEC/PANEL/ROLE round specifies six
 vssAndFreezeBlue cuts, releaseFromDaa, deadlineExclusiveDaa and freezePolicy.
+The ruleset contains baseConsensusParamsId, initialRecoveryActivationDaa,
+commonRolesActivationDaa and stagePolicyId from the adopted configuration.
 Hashes use canonical lowercase hex. Sign the raw --body-out bytes with pure
 ML-DSA-87 and the exact printed context. The published predecessor manifest
 supplies verification keys. The program uses public data only.
@@ -37,6 +39,16 @@ def fields(obj, names):
         raise ValueError(f'expected exactly these fields: {names}')
 
 
+def recovery_ruleset(config):
+    fields(config, 'baseConsensusParamsId initialRecoveryActivationDaa commonRolesActivationDaa stagePolicyId')
+    return hashlib.sha3_256(
+        b'MISAKA/TB1/testnet12/common-recovery-ruleset/v2'
+        + digest(config['baseConsensusParamsId'], 32)
+        + struct.pack('<QQ', uint(config['initialRecoveryActivationDaa']), uint(config['commonRolesActivationDaa']))
+        + digest(config['stagePolicyId'], 64)
+    ).digest()
+
+
 def body_for(proposal, old_exec_release):
     fields(proposal, 'ruleset stableAnchor validFromDaa deadlineExclusiveDaa suite seats rounds serviceFromDaa '
            'serviceUntilExclusive evidenceUntilExclusive exposureSompi maxCandidates')
@@ -46,6 +58,10 @@ def body_for(proposal, old_exec_release):
     maximum = uint(proposal['maxCandidates'], 32)
     if not old_exec_release <= start < end <= service < until <= evidence or not exposure or maximum < 4:
         raise ValueError('invalid recovery, duty, evidence, exposure or candidate bounds')
+    config = proposal['ruleset']
+    ruleset = recovery_ruleset(config)
+    if start < max(config['initialRecoveryActivationDaa'], config['commonRolesActivationDaa']):
+        raise ValueError('recovery window starts before an activation boundary')
     seats = proposal['seats']
     if not isinstance(seats, list) or len(seats) != 4:
         raise ValueError('expected four ordered common seats')
@@ -83,7 +99,7 @@ def body_for(proposal, old_exec_release):
     if a[5] >= b[5] or ex['releaseFromDaa'] >= pa['releaseFromDaa'] or a[5] - max(a[4], b[4]) < 2:
         raise ValueError('EXEC/PANEL schedule lacks the required joint preparation interval')
     schedule = hash_bytes('MISAKA/TB1/common-duty/first-schedule/v2', plan)
-    return (bytes.fromhex(GENESIS) + digest(proposal['ruleset'], 32) + bytes.fromhex(PREDECESSOR)
+    return (bytes.fromhex(GENESIS) + ruleset + bytes.fromhex(PREDECESSOR)
             + struct.pack('<Q', 1) + digest(proposal['stableAnchor'], 64) + struct.pack('<QQ', start, end)
             + plan + suite + schedule + struct.pack('<QQQQI', service, until, evidence, exposure, maximum) + encoded)
 
@@ -302,7 +318,7 @@ def main():
             with args.body_out.open('xb') as dst:
                 dst.write(body)
         print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
-                              context=COMMON_RECOVERY_CONTEXT, assignment=assignment, bodyBytes=len(body), publicCarrierMassReview=loads, observedTiming=timing,
+                              context=COMMON_RECOVERY_CONTEXT, signedRuleset=body[64:96].hex(), assignment=assignment, bodyBytes=len(body), publicCarrierMassReview=loads, observedTiming=timing,
                               roster=body[312:376].hex(), schedule=body[824:888].hex(),
                               chainChecksPending=['activation and predecessor state', 'anchor stability',
                                                  'inclusion DAA and blue', 'funded bond eligibility and duty capacity']),

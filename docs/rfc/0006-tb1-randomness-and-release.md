@@ -257,9 +257,11 @@ d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6
 
 共通役務方式への初回復旧では `TB1RCV02` を使用する。独立ROLEがまだ存在しない初回に限り、旧4席中3席以上が、共通候補集合から選んだ4組のoperator・既存Bondと計画を同じ本文で認可する。Nodeは元計画、初回世代の未使用、安定anchorと受付期限、4席の適格性・担保を選択枝で検査する。専用署名domainは `MISAKA/TB1/testnet12/common-duty-rebootstrap/v2` とし、次epoch以降は§4の独立ROLEへ移る。
 
+`TB1RCV02` の署名本文のruleset（32 B）は、ASCII `MISAKA/TB1/testnet12/common-recovery-ruleset/v2`、基準consensusParamsId（32 B）、初回復旧の有効化DAA（u64 LE）、共通役務の有効化DAA（u64 LE）、§10の段階別容量policy ID（64 B）を順に連結したSHA3-256とする。基準consensusParamsIdは初回世代の容量profileとともに採択時に固定し、後の版が旧計画を再生する際も同じ値を使用する。署名者と台帳は採択済み構成から独立に再計算する。認可窓の開始は両方の有効化DAA以降とする。未設定の値に既定値を代入しない。
+
 初回案の候補は読み取り専用の `tb1-common-candidates` で確認できる。指定した選択親、拘束額、候補上限で全候補を導出し、上限超過の場合は一覧を切り詰めずエラーを返す。未有効化時の試算にはその状態を表示する。
 
-運用上、初回案は `scripts/drills/tb1_common_recovery_request.py --review-out` で公開manifestと候補資格witnessを含む確認資料にする。各保有者は `--t12-sign-recovery ... common-authorize` で自ノードの選択枝と確認済み計画digestを照合する。集約者は元席の署名を検査して `--carrier-out` でcertificateを生成する。`--t12-fund-common-recovery` はcertificate・digest・手数料UTXOを再確認して取引JSONを出力する。実際の送信と有効化には各々の承認が必要である。
+運用上、初回案は `scripts/drills/tb1_common_recovery_request.py --review-out` で署名本文と公開manifestを含む確認資料にする。候補資格は選択枝の台帳と未使用Bondから再構成し、追加witnessの長さは0とする。各保有者は `--t12-sign-recovery ... common-authorize` で自ノードの選択枝と確認済み計画digestを照合する。集約者は元席の署名を検査して `--carrier-out` でcertificateを生成する。`--t12-fund-common-recovery` はcertificate・digest・手数料UTXOを再確認して取引JSONを出力する。実際の送信と有効化には各々の承認が必要である。
 
 選出後の `TB1KEY01` は役務IDと席に、共通Bond所有者が認可した役務署名鍵とEXEC・PANEL・ROLE別の通信認証鍵を束縛する。Nodeは所有者署名、各鍵の用途別所持署名、鍵の一意性と期限を確認する。鍵の束縛は参加希望の登録手続きではなく、既に義務を負う担当者による履行の一部である。私信の機密性には別途、suite所定の秘匿channelを使う。
 
