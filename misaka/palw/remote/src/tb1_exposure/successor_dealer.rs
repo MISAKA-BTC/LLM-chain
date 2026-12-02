@@ -43,15 +43,72 @@ fn journal_binding(receipt: &RecoveryReceipt, purpose: RecoveryPurpose, seat: us
         .chain_update(receipt.round_ref(purpose).as_bytes()).chain_update(holder.key).finalize().into())
 }
 
-pub fn resume_release_journal(
-    root: &Path, receipt: &RecoveryReceipt, purpose: RecoveryPurpose, seat: usize,
-) -> io::Result<super::SuccessorExposureJournal> {
-    let id = journal_binding(receipt, purpose, seat)?;
-    let key = MLDSA65VerificationKey::new(receipt.holders[seat].key);
-    let (journal, _) = super::SuccessorExposureJournal::resume_bound(
-        &root.join("testnet12-successor-custody"), id, key, seat as u32,
-    )?;
-    Ok(journal)
+/// Keep both generation-one exposure records live across changes of selected
+/// plan, clock window or operator request. The signed receipt is consulted
+/// again before a particular journal may authorize a release.
+#[derive(Default)]
+pub struct SuccessorReleaseJournals {
+    open: std::collections::BTreeMap<[u8; 64], super::SuccessorExposureJournal>,
+    discovered: bool,
+}
+
+impl SuccessorReleaseJournals {
+    pub fn observe(
+        &mut self, native: &dyn kaspa_consensus_core::api::ConsensusApi, root: &Path, seat: usize,
+        local_key: impl FnOnce() -> io::Result<MLDSA65VerificationKey>,
+    ) -> io::Result<()> {
+        let discovery = if self.discovered { Ok(()) } else { self.resume_existing(root, seat, local_key) };
+        // A halted or damaged EXEC journal must not suppress observation of
+        // a withdrawal affecting the previously exposed PANEL (or vice versa).
+        let mut result = discovery;
+        for journal in self.open.values_mut() {
+            result = result.and(journal.observe_branch(native));
+        }
+        result
+    }
+
+    fn resume_existing(
+        &mut self, root: &Path, seat: usize, local_key: impl FnOnce() -> io::Result<MLDSA65VerificationKey>,
+    ) -> io::Result<()> {
+        let dir = root.join("testnet12-successor-custody");
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && self.open.is_empty() => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let key = local_key()?;
+        let mut count = 0;
+        let mut result = Ok(());
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension() != Some(std::ffi::OsStr::new("tb1-exposure")) { continue; }
+            count += 1;
+            result = result.and(self.open_record(&dir, &path, &key, seat));
+        }
+        if count != 2 { return result.and(Err(invalid("expected both provisioned successor exposure journals"))); }
+        self.discovered = result.is_ok() && self.open.len() == 2;
+        result
+    }
+
+    fn open_record(&mut self, dir: &Path, path: &Path, key: &MLDSA65VerificationKey, seat: usize) -> io::Result<()> {
+        let mut id = [0; 64];
+        let name = path.file_stem().and_then(|n| n.to_str()).ok_or_else(|| invalid("invalid exposure journal name"))?;
+        if name.len() != id.len() * 2 { return Err(invalid("invalid exposure journal name")); }
+        faster_hex::hex_decode(name.as_bytes(), &mut id).map_err(|_| invalid("invalid exposure journal name"))?;
+        if super::location(dir, &id) != path { return Err(invalid("noncanonical exposure journal name")); }
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.open.entry(id) {
+            let (journal, _) = super::SuccessorExposureJournal::resume_bound(dir, id, key.clone(), seat as u32)?;
+            entry.insert(journal);
+        }
+        Ok(())
+    }
+
+    pub fn for_release(
+        &mut self, receipt: &RecoveryReceipt, purpose: RecoveryPurpose, seat: usize,
+    ) -> io::Result<&mut super::SuccessorExposureJournal> {
+        self.open.get_mut(&journal_binding(receipt, purpose, seat)?)
+            .ok_or_else(|| invalid("missing journal for authorized successor release"))
+    }
 }
 
 pub fn provision(root: &Path, receipt: &RecoveryReceipt, seat: usize, storage: &[u8; 32]) -> io::Result<()> {

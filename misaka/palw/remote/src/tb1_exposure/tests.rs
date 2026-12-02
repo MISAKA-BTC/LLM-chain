@@ -77,6 +77,28 @@ impl ConsensusApi for Branch {
     }
 }
 
+#[test]
+fn successor_restart_observes_both_withdrawn_exposures_without_a_selected_receipt() {
+    use libcrux_ml_dsa::ml_dsa_65;
+    let root = tempdir().unwrap();
+    let dir = root.path().join("testnet12-successor-custody");
+    fs::create_dir(&dir).unwrap();
+    let key = ml_dsa_65::generate_key_pair([17; 32]).verification_key;
+    let ids = [[1; 64], [2; 64]];
+    for id in ids {
+        SuccessorExposureJournal::provision_bound(&dir, id, 0).unwrap();
+        let (mut journal, _) = SuccessorExposureJournal::resume_bound(&dir, id, key.clone(), 0).unwrap();
+        journal.reserve_message(&A, freeze(original()), b"release", stable_import_epoch(&A).unwrap(), None).unwrap();
+    }
+    let mut restarted = successor_dealer::SuccessorReleaseJournals::default();
+    assert!(restarted.observe(&B, root.path(), 0, || Ok(key.clone())).is_err());
+    drop(restarted);
+    for id in ids {
+        let error = SuccessorExposureJournal::resume_bound(&dir, id, key.clone(), 0).err().unwrap();
+        assert!(matches!(custody_cause(&error), Tb1CustodyError::Halted));
+    }
+}
+
 fn field(value: u8) -> Tb1Field {
     let mut bytes = [0; 66];
     bytes[65] = value;

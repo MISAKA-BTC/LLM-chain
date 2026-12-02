@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
     palw_tb1::rebootstrap::{HolderLease, RecoveryPurpose, RecoveryReceipt},
 };
 use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65VerificationKey};
-use misaka_palw_remote::tb1_exposure::successor_dealer::DealerChannel;
+use misaka_palw_remote::tb1_exposure::successor_dealer::{DealerChannel, SuccessorReleaseJournals};
 use std::{
     fs::OpenOptions,
     io::{self, Read, Write},
@@ -39,7 +39,7 @@ pub(super) struct Exchange {
     ready_cuts: [[Option<Hash64>; 4]; 3],
     checked_joint: Option<Hash64>,
     last_joint_attempt: Option<(Hash64, Instant)>,
-    release_journals: [Option<misaka_palw_remote::tb1_exposure::SuccessorExposureJournal>; 2],
+    release_journals: SuccessorReleaseJournals,
     released: [Option<Hash64>; 2],
 }
 
@@ -76,7 +76,7 @@ impl Exchange {
             ready_cuts: [[None; 4]; 3],
             checked_joint: None,
             last_joint_attempt: None,
-            release_journals: [None, None],
+            release_journals: SuccessorReleaseJournals::default(),
             released: [None, None],
         }))
     }
@@ -96,9 +96,10 @@ impl Exchange {
             return Ok(());
         }
         let tip = native.get_sink();
-        for journal in self.release_journals.iter_mut().flatten() {
-            journal.observe_branch(native)?;
-        }
+        self.release_journals.observe(native, &self.root, self.settings.slot, || {
+            let seed = read_key(&self.root.join("successor-signing.seed"))?;
+            Ok(ml_dsa_65::generate_key_pair(seed).verification_key)
+        })?;
         let Some(receipt) = native.palw_tb1_initial_recovery(tip)? else { return Ok(()) };
         if receipt.statement.successor != self.settings.successor
             || !native.is_chain_ancestor_of(receipt.block, native.finality_point()).map_err(io::Error::other)?
@@ -183,7 +184,7 @@ impl Exchange {
     }
 
     fn release_if_requested(&mut self, native: &dyn ConsensusApi, receipt: &RecoveryReceipt, daa: u64) -> io::Result<()> {
-        use misaka_palw_remote::tb1_exposure::successor_dealer::{resume_release_journal, sign_successor_release};
+        use misaka_palw_remote::tb1_exposure::successor_dealer::sign_successor_release;
         for (i, purpose) in [RecoveryPurpose::Exec, RecoveryPurpose::Panel].into_iter().enumerate() {
             let round = receipt.round_ref(purpose);
             let schedule = &receipt.plan.rounds[i];
@@ -198,10 +199,7 @@ impl Exchange {
             if self.released[i] == Some(close) { continue; }
             let (slot, storage) = super::successor_seat(&self.root, receipt)?;
             if slot != self.settings.slot { return Err(io::Error::other("successor release slot differs")); }
-            if self.release_journals[i].is_none() {
-                self.release_journals[i] = Some(resume_release_journal(&self.root, receipt, purpose, slot)?);
-            }
-            let journal = self.release_journals[i].as_mut().expect("opened release journal");
+            let journal = self.release_journals.for_release(receipt, purpose, slot)?;
             let key = ml_dsa_65::generate_key_pair(read_key(&self.root.join("successor-signing.seed"))?);
             let packet = sign_successor_release(native, &self.root, receipt, purpose, close, slot, &storage, &key, journal)?;
             retain_once(&directory, &format!("release-packet-{round}-{close}-{slot}"), &packet)?;
