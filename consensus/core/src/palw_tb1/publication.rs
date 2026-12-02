@@ -256,7 +256,7 @@ pub fn with_published_batch<T>(
     read(&rows)
 }
 
-fn certificate_commitment(batch: Hash64, cert: &Tb1BeaconCertificate<'_, usize>) -> io::Result<[u8; 64]> {
+pub(super) fn certificate_commitment(batch: Hash64, cert: &Tb1BeaconCertificate<'_, usize>) -> io::Result<[u8; 64]> {
     let mut h = Sha3_512::new()
         .chain_update(b"MISAKA/private/TB1/batch-certificate/v1")
         .chain_update(batch.as_bytes())
@@ -291,7 +291,14 @@ pub(super) fn position(daa: u64, score: u64, phase: u32) -> io::Result<u64> {
     Ok(daa_start(daa)? | u64::from(low + phase))
 }
 
+struct SuccessorPublication {
+    recovery: super::rebootstrap::RecoveryReceipt,
+    ready: super::vss_public::successor_ready::JointReadyReceipt,
+    purpose: super::rebootstrap::RecoveryPurpose,
+}
+
 pub struct BranchPublicationGate {
+    successor: Option<Box<SuccessorPublication>>,
     close: Hash64,
     chain: [u8; 64],
     round: [u8; 64],
@@ -476,8 +483,30 @@ impl BranchPublicationGate {
             }
             Some(closure)
         } else { None };
-        let gate = Self::observe_freeze(native, close, &selected.prepared.round(), selected.prepared.qualification().root(),
+        let mut gate = Self::observe_freeze(native, close, &selected.prepared.round(), selected.prepared.qualification().root(),
             selected.freeze_id, panel, settlement)?;
+        let round = selected.prepared.round();
+        if let Some(recovery) = state.tb1_initial_recovery()?.filter(|r| r.statement.successor.as_bytes() == round.schedule_id) {
+            use super::rebootstrap::RecoveryPurpose;
+            let purpose = match purpose {
+                Tb1MiningPurpose::Exec => RecoveryPurpose::Exec,
+                Tb1MiningPurpose::Panel => RecoveryPurpose::Panel,
+                Tb1MiningPurpose::ModelAudit => return Err(invalid("expected a recovered mining round")),
+            };
+            let ready = state.tb1_successor_joint_ready()?.ok_or_else(|| invalid("successor freeze lacks joint Ready"))?;
+            let i = purpose.ordinal() as usize;
+            let schedule = &recovery.plan.rounds[i];
+            if !ready.matches_recovery(&recovery)
+                || round.roster_root != recovery.plan.roster.as_bytes() || round.role_epoch != recovery.statement.generation
+                || round.logical_round != purpose.ordinal() || round.close_blue_score != schedule.vss_and_freeze_blue[5]
+                || round.release_from_daa != schedule.release_from_daa || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
+                || !ready.rounds[i].qualified_ends().map(|(dealer, _)| dealer).eq(selected.prepared.qualification().dealers().iter().copied())
+                || !native.is_chain_ancestor_of(ready.block, close).map_err(Error::other)?
+            {
+                return Err(invalid("retained freeze differs from the authorized successor qualification"));
+            }
+            gate.successor = Some(Box::new(SuccessorPublication { recovery, ready, purpose }));
+        }
         Ok((gate, selected.prepared))
     }
 
@@ -493,6 +522,7 @@ impl BranchPublicationGate {
             return Err(Error::new(ErrorKind::TimedOut, "TB1 original release deadline elapsed"));
         }
         Ok(Self {
+            successor: None,
             close,
             chain: round.chain_id,
             round: round.id(),
@@ -550,6 +580,9 @@ impl BranchPublicationGate {
             return Err(invalid("TB1 publication outside stabilized selected history"));
         }
         let header = native.get_header(at).map_err(Error::other)?;
+        if let Some(successor) = &self.successor {
+            return self.successor_for_header(native, batch, &header, successor, limits);
+        }
         self.assemble_for_header(native, batch, &header, rows, q, limits)
     }
 
@@ -579,7 +612,37 @@ impl BranchPublicationGate {
             .map(|(i, r)| (i, Tb1SignedRelease { row: r.row, accepted_position, signature: r.signature.as_slice() }))
             .collect();
         self.check_window(header.daa_score)?;
-        let cut = Tb1ReleaseCut {
+        let cut = self.release_cut(context, header)?;
+        let set = Tb1ReleaseSet::new(&cut, q, &signed, limits.records, limits.message_bytes)
+            .map_err(|_| invalid("invalid TB1 release cut"))?;
+        let cert = set.assemble(limits.matrix_cells).map_err(|_| invalid("TB1 batch lacks reconstructible quorum"))?;
+        let seed = set.verify_seed(&cert).map_err(|_| invalid("TB1 certificate verification failed"))?;
+        let marker = certificate_commitment(batch, &cert)?;
+        Ok((marker, seed))
+    }
+
+    fn successor_for_header(
+        &self, native: &dyn ConsensusApi, batch: Hash64, header: &Header, successor: &SuccessorPublication, limits: PublicationLimits,
+    ) -> io::Result<([u8; 64], Tb1BeaconSeed)> {
+        if batch == self.stable_block || !native.is_chain_ancestor_of(self.stable_block, batch).map_err(Error::other)? {
+            return Err(invalid("successor batch precedes stable freeze"));
+        }
+        let block = native.get_block(batch).map_err(Error::other)?;
+        if block.hash() != batch {
+            return Err(invalid("successor release batch block hash differs"));
+        }
+        self.check_window(block.header.daa_score)?;
+        self.check_window(header.daa_score)?;
+        let round_ref = successor.recovery.round_ref(successor.purpose);
+        let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: self.qual_root, freeze_id: self.freeze_id };
+        let cut = self.release_cut(context, header)?;
+        super::release_batch_carrier::successor_certificate_from_batch(
+            &block, &successor.recovery, &successor.ready, successor.purpose, &cut, limits,
+        )
+    }
+
+    fn release_cut<'a>(&self, context: Tb1ReleaseContext<'a>, header: &Header) -> io::Result<Tb1ReleaseCut<'a>> {
+        Ok(Tb1ReleaseCut {
             context,
             closed_at: self.closed_at,
             stable_at: self.stable_at,
@@ -587,13 +650,7 @@ impl BranchPublicationGate {
                 .max(self.stable_at.checked_add(1).ok_or_else(|| invalid("TB1 gate overflow"))?),
             deadline_exclusive: daa_start(self.deadline_exclusive_daa)?,
             certificate_at: position(header.daa_score, header.blue_score, 3)?,
-        };
-        let set = Tb1ReleaseSet::new(&cut, q, &signed, limits.records, limits.message_bytes)
-            .map_err(|_| invalid("invalid TB1 release cut"))?;
-        let cert = set.assemble(limits.matrix_cells).map_err(|_| invalid("TB1 batch lacks reconstructible quorum"))?;
-        let seed = set.verify_seed(&cert).map_err(|_| invalid("TB1 certificate verification failed"))?;
-        let marker = certificate_commitment(batch, &cert)?;
-        Ok((marker, seed))
+        })
     }
 
     /// Compute the commitment a miner can insert before sealing the candidate.
@@ -610,6 +667,9 @@ impl BranchPublicationGate {
         Self::check_finalized_branch(native, self.close, parent, settlement)?;
         if batch == candidate.hash() || !native.is_chain_ancestor_of(batch, parent).map_err(Error::other)? {
             return Err(invalid("TB1 release batch does not precede the candidate"));
+        }
+        if let Some(successor) = &self.successor {
+            return self.successor_for_header(native, batch, &candidate.header, successor, limits);
         }
         with_published_batch(native, batch, limits, |rows| {
             self.assemble_for_header(native, batch, &candidate.header, rows, q, limits)
@@ -680,6 +740,10 @@ impl BranchPublicationGate {
         q: &Tb1Qualification<'_>,
         limits: PublicationLimits,
     ) -> io::Result<Tb1BeaconSeed> {
+        if self.successor.is_some() {
+            // Successor rows must be read from the committed batch body.
+            return self.read_seed_at_parent(native, parent, settlement, batch, certificate, &[], q, limits);
+        }
         with_published_batch(native, batch, limits, |rows| {
             self.read_seed_at_parent(native, parent, settlement, batch, certificate, rows, q, limits)
         })

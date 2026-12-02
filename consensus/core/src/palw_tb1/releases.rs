@@ -249,14 +249,15 @@ impl<'a, R: Ord + Copy> Tb1ReleaseSet<'a, R> {
 /// Reconstruct and directly verify a generation-one certificate from signed
 /// rows whose inclusion positions and freeze context the native reader resolved.
 /// The caller must establish the stable freeze before exposing any local share.
-pub fn verify_successor_release_seed<R: Ord + Copy>(
+pub(super) fn verify_successor_certificate(
+    batch: crate::Hash64,
     recovery: &super::rebootstrap::RecoveryReceipt,
     joint: &super::vss_public::successor_ready::JointReadyReceipt,
     purpose: super::rebootstrap::RecoveryPurpose,
     cut: &Tb1ReleaseCut<'_>,
-    resolved: &BTreeMap<R, Tb1SignedRelease<'_, '_>>,
+    resolved: &BTreeMap<usize, Tb1SignedRelease<'_, '_>>,
     limits: super::publication::PublicationLimits,
-) -> Result<Tb1BeaconSeed, Tb1PolynomialError> {
+) -> Result<([u8; 64], Tb1BeaconSeed), Tb1PolynomialError> {
     use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
     let index = purpose.ordinal() as usize;
     let ready = joint.rounds.get(index).ok_or(Tb1PolynomialError::ReleaseContext)?;
@@ -297,7 +298,9 @@ pub fn verify_successor_release_seed<R: Ord + Copy>(
     let coordinates = super::bootstrap::Tb1BootstrapPlan::coordinates();
     let set = Tb1ReleaseSet { context: cut.context, roster: &coordinates, f: 1, qualified: &qualified, releases };
     let certificate = set.assemble(limits.matrix_cells)?;
-    set.verify_seed(&certificate)
+    let seed = set.verify_seed(&certificate)?;
+    let marker = super::publication::certificate_commitment(batch, &certificate).map_err(|_| Tb1PolynomialError::ReleaseContext)?;
+    Ok((marker, seed))
 }
 
 #[cfg(test)]

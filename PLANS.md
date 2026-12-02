@@ -267,3 +267,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 復旧世代のEXEC closeと署名前のHEX64作成処理で、共同Readyが準備ブロック自身かその選択親までに記録されたことを照合する。準備より後のReadyでは受付不可。容量予約・資料可用性・releaseは別の未完条件。構文・差分のみ確認。ビルド・配備なし。
 - 後継EXEC/PANELの公開share検証を追加。共同Readyの全qualified dealerと原期限、後継4席のML-DSA-65署名を照合し、3席以上で既存の多項式再構成・seed検証を使用する。署名contextと本文をRFC-0006に記録。nativeのPREPARED・安定freezeからの入力解決、公開batchとcertificateへの接続は未完。静的確認のみ。
 - 後継公開batch TB1REL02の読取と有効化境界内のブロックtemplate用marker生成を追加。署名長、席番号、field、dealer列、サイズを照合し、読取時にcoinbase commitmentと収録ヘッダー位置を検証。公開窓をnativeのDAA・blue・段階の順序位置に統一。PREPARED・安定freezeからcertificate受付への接続、実公開とFinalは未完。構文・差分のみ確認。
+- 後継EXEC/PANELのcertificate検証とminerのtemplateが、同じ選択枝のfreeze・共同Ready・公開batchからcertificate markerとseedを再構成する経路を接続。履歴読出しも後継時は収録batchを再読。選択状態に容量を含む後継PREPAREDを生成・復元する入口とholderの実公開は残る。構文・差分確認のみ。ビルド・公開試験なし。

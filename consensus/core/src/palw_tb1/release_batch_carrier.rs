@@ -111,14 +111,14 @@ pub const SUCCESSOR_BATCH_TAG: &[u8; 8] = b"TB1REL02";
 /// Verify the complete, bounded batch from the selected publication block.
 /// The native caller resolves the freeze, qualification, stability and acceptance
 /// positions independently. Each row reference is its ordinal in this batch.
-pub fn successor_seed_from_batch(
+pub(super) fn successor_certificate_from_batch(
     block: &Block,
     recovery: &super::rebootstrap::RecoveryReceipt,
     joint: &super::vss_public::successor_ready::JointReadyReceipt,
     purpose: super::rebootstrap::RecoveryPurpose,
     cut: &super::releases::Tb1ReleaseCut<'_>,
     limits: super::publication::PublicationLimits,
-) -> std::io::Result<super::releases::Tb1BeaconSeed> {
+) -> std::io::Result<([u8; 64], super::releases::Tb1BeaconSeed)> {
     use std::{collections::BTreeMap, io};
     let bad = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
     let payload = successor_payload(&block.transactions).ok_or_else(|| bad("expected exactly one successor batch"))?;
@@ -134,7 +134,7 @@ pub fn successor_seed_from_batch(
         let row = Tb1HolderRelease { context: r.context, holder_slot: r.holder_slot, shares: &r.shares };
         (index, super::releases::Tb1SignedRelease { row, accepted_position, signature: r.signature })
     }).collect();
-    super::releases::verify_successor_release_seed(recovery, joint, purpose, cut, &signed, limits)
+    super::releases::verify_successor_certificate(block.hash(), recovery, joint, purpose, cut, &signed, limits)
         .map_err(|_| bad("successor release batch failed certificate verification"))
 }
 
