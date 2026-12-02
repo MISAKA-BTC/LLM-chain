@@ -59,7 +59,7 @@ enum Operation {
     Replay {
         original_block: PathBuf,
         panel_seed: PathBuf,
-        fee: Funding,
+        fees: [Funding; 2],
     },
 }
 
@@ -385,7 +385,10 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             serde_json::json!({"claim":claim,"marker":claim,"body":body,"answer":answer,"transactions":[fund(&config,a,body.publication_payload(&sig))?,
                 fund(&config,b,reference)?,fund(&config,c,producer_consent_payload(&key,&consent))?]})
         }
-        Operation::Replay { original_block, panel_seed, fee } => {
+        Operation::Replay { original_block, panel_seed, fees: [reply_fee, reference_fee] } => {
+            if reply_fee.point == reference_fee.point {
+                return Err("replay and Original reference fee inputs must be distinct".into());
+            }
             let original = accepted_body(&original_block, 64 << 20)?;
             let reference =
                 Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
@@ -417,7 +420,8 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             let replies = [(&panel.verification_key, &sig)];
             serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,
                 "marker":Hash64::from_bytes(panel_reply_commitment(&draw.duty,&draw.selected,&replies)?),
-                "transactions":[fund(&config,fee,encode_panel_replies(&replies))?]})
+                "transactions":[fund(&config,reply_fee,encode_panel_replies(&replies))?,
+                    fund(&config,reference_fee,reference.encode().to_vec())?]})
         }
     };
     println!(

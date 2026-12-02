@@ -103,6 +103,7 @@ pub struct Qf1OriginalAdmission {
 
 #[derive(Clone)]
 pub(crate) struct CertifiedQf1Original {
+    pub executor_actor: Hash64,
     pub close: Hash64,
     pub slot: u64,
     pub registration: Hash64,
@@ -181,6 +182,7 @@ impl Qf1OriginalAdmission {
             deadline: registration.deadline_exclusive_daa,
             producer,
             panel_intake: Some(CertifiedQf1Original {
+                executor_actor: super::panel_reply_carrier::actor_id(&MLDSA87VerificationKey::new(*registration.owner)),
                 close: source.reference.close,
                 slot: source.reference.slot,
                 registration: Hash64::from_bytes(registration.key),

@@ -122,6 +122,7 @@ pub struct Fow1SuccessfulFinalV1 {
 }
 
 // The two fixed-width prefixes distinguish the acceptance contract from its eventual successful Final.
+const G14_EXCLUDED_ACTORS: &[u8; 8] = b"G14EXCL1";
 const PUBLIC_ORIGINAL: &[u8; 8] = b"FOW1G14A";
 const PUBLIC_FINAL: &[u8; 8] = b"FOW1G14F";
 
@@ -143,6 +144,11 @@ pub(crate) struct PublicFinalReceipt {
 wire_struct!(PublicFinalReceipt; Hash64, Hash64, Hash64, [u8; 64], PalwBondKeyV2, Hash64, u64);
 
 impl PalwChainStateV2 {
+    /// Replay-key identities fixed by a current paid Original's signed EXEC registration and producer consent.
+    pub(crate) fn g14_excluded_actors(&self, claim: Hash64) -> Option<(Hash64, Option<Hash64>)> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(G14_EXCLUDED_ACTORS, claim))
+    }
+
     pub(crate) fn fow1_public_original(&self, claim: Hash64) -> Option<Hash64> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(PUBLIC_ORIGINAL, claim))
     }
@@ -237,6 +243,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key == super::moe3_migration::CURSOR || key.strip_prefix(super::moe3_migration::ACTIVE).is_some_and(|id| id.len() == 64) {
         return Hash64::scan_native_wire_v1(frame);
+    }
+    if key.len() == G14_EXCLUDED_ACTORS.len() + 64 && key.starts_with(G14_EXCLUDED_ACTORS) {
+        return <(Hash64, Option<Hash64>)>::scan_native_wire_v1(frame);
     }
     if key.len() == PUBLIC_ORIGINAL.len() + 64 && key.starts_with(PUBLIC_ORIGINAL) {
         return Hash64::scan_native_wire_v1(frame);
@@ -1125,6 +1134,17 @@ pub(super) fn fold_terminal_court(
             {
                 if builder.state.qf1_panel_slot_admitted(input.close, input.slot) {
                     return Err(mismatch("QF1 PANEL slot already has an Original"));
+                }
+                if original.public_final && builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
+                    use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+                    use crate::palw_tb1::panel_reply_carrier::actor_id;
+                    let producer_actor = original.producer.map(|bond| {
+                        let bytes = &builder.state.bond(&bond).ok_or_else(|| mismatch("missing Original producer bond"))?.pubkey;
+                        let key = bytes.as_slice().try_into().map_err(|_| mismatch("invalid Original producer key"))?;
+                        Ok::<_, PalwStateV2Error>(actor_id(&MLDSA87VerificationKey::new(key)))
+                    }).transpose()?;
+                    builder.write_kernel_row_encoded_v1(TABLE, &public_key(G14_EXCLUDED_ACTORS, original.original),
+                        Some(&(input.executor_actor, producer_actor)))?;
                 }
                 intake_key.extend_from_slice(&input.slot.to_be_bytes());
                 intake_key.extend_from_slice(original.original.as_byte_slice());

@@ -289,6 +289,20 @@ pub fn draw_pinned_panel(
         if candidate_daa >= row.deadline {
             continue;
         }
+        // These exclusions belong to the Original's admission generation, even if
+        // its certificate arrives after a protocol change.
+        let eligible;
+        let candidates: &[(Hash64, u64)] = if let Some((executor, producer)) = state.g14_excluded_actors(original) {
+            if draw.seats != 1 {
+                return Err(invalid("current G14 Original requires one full replay seat"));
+            }
+            eligible = draw.candidates.iter().copied()
+                .filter(|(actor, _)| *actor != executor && Some(*actor) != producer)
+                .collect::<Vec<_>>();
+            &eligible
+        } else {
+            &draw.candidates
+        };
         draws.push(
             PanelReplayCut {
                 closure: &close.closure,
@@ -297,7 +311,7 @@ pub fn draw_pinned_panel(
                 original,
                 original_block: row.original_block,
                 deadline: row.deadline,
-                candidates: &draw.candidates,
+                candidates,
                 seats: draw.seats,
             }
             .draw(cert.certificate, seed)?,
