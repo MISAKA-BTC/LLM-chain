@@ -498,3 +498,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - I17のEXEC_TX受理で、同じpublication・署名anchor・roundからproducer用のpermitを再導出し、receiptのcredit・予約・slot・証明書・選択親と照合する。選択チェーンとmerged carrierに共通適用。座標やcredit集合の不一致を扱うRust回帰を追加し、構文確認済み。実行・実receiptでの確認は未実施。共通ROLEのScheduleOpeningは3用途の世代交代用で、独立SCHEDULEの供給実装は調査した作業ツリーから見つからなかった。
 
 - 通常ROLEの後継認証に必要な時間を既存の193ヘッダーで再生。ROLE割当後の4鍵登録と前任認証には最低5選択ブロックを要する。両端のある182窓でfreeze→認証の中央値886.658秒、全観測窓を含む排他的期限はfreeze DAA＋7。実署名の収集・実収録は未計測。署名前レビューに集計を追加し対象Python試験35件成功。
+
+- 公開4台でDAA 23,574の選択block・PALW rootが一致。SmolLM2のMAD2委員会未登録・YESなし・市場なし、配分行は取得されず。証跡はローカル claims-evidence/smol-readiness-20261202T204949Z.json。登録後の照合用に verify-enrollment を追加し、選択台帳の委員会marker・policy・versionと予約済み署名取引の本文・親・収録blockを確認する。対象Python試験20件成功、Rust構文確認のみ。資金未使用。

@@ -871,6 +871,7 @@ pub fn palw_status_view_with_cut_v1(
                 "authorityEnrolled": authority.is_some(),
                 "authority": authority.map(|a| json!({
                     "block": a.block,
+                    "rosterMarker": Hash64::from_bytes(a.marker),
                     "policy": a.policy,
                     "version": a.version,
                 })),

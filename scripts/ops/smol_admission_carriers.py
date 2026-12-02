@@ -296,11 +296,7 @@ def verify_inclusion(rpc, digest, packet, ids, transactions):
     return body['header']['daaScore']
 
 
-def verify_vote(args, rpc):
-    proposal, vote = (lookup_packet(args.db, stage) for stage in ('proposal', 'vote'))
-    candidate_bytes = args.candidate.read_bytes()
-    require(hashlib.sha256(candidate_bytes).hexdigest() == CANDIDATE, 'different approved SmolLM2 candidate')
-    candidate = json.loads(candidate_bytes)
+def selected_admission(rpc):
     info = rpc.call('getBlockDagInfo')
     tip = info['sink']
     require(info['network'] == 'testnet-12' and rpc.call('getPalwNodeStatus')['genesisHash'] == TESTNET12_GENESIS,
@@ -308,9 +304,34 @@ def verify_vote(args, rpc):
     response = rpc.call('getPalwFenceSchedule', {'view':'mad2-admission', 'key':CLASS})
     require(response['available'] and response['found'], 'model admission view unavailable')
     report = json.loads(response['viewJson'])
+    require(report.get('selectedBlock') == tip and report['authorityEnrolled'] is True,
+            'committee not enrolled at the selected tip')
+    return tip, report
+
+
+def verify_enrollment(args, rpc):
+    packet = lookup_packet(args.db, 'enrollment')
+    tip, report = selected_admission(rpc)
+    authority = report['authority']
+    require(authority.get('rosterMarker') == packet['rosterMarker'] and authority['policy'] == packet['policy']
+            and authority['version'] == packet['version'],
+            'selected admission authority differs from reviewed enrollment')
+    digest = authority['block']
+    daa = verify_inclusion(rpc, digest, packet, [packet['transactionId']], [packet['transaction']])
+    require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during enrollment audit')
+    return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], enrollmentBlock=digest,
+                enrollmentDaa=daa, transactionId=packet['transactionId'], policy=authority['policy'],
+                version=authority['version'], rosterMarker=authority['rosterMarker'])
+
+
+def verify_vote(args, rpc):
+    proposal, vote = (lookup_packet(args.db, stage) for stage in ('proposal', 'vote'))
+    candidate_bytes = args.candidate.read_bytes()
+    require(hashlib.sha256(candidate_bytes).hexdigest() == CANDIDATE, 'different approved SmolLM2 candidate')
+    candidate = json.loads(candidate_bytes)
+    tip, report = selected_admission(rpc)
     model = report['model']
-    require(report.get('selectedBlock') == tip and report['authorityEnrolled'] is True
-            and model['model'] == CLASS and model.get('effectiveAdmissionYes') is True,
+    require(model['model'] == CLASS and model.get('effectiveAdmissionYes') is True,
             'no effective SmolLM2 YES at the selected tip')
     opening = model['effectiveAdmissionOpening']
     require(candidate['descriptor'] == opening['descriptor'] == proposal['descriptor']
@@ -334,7 +355,7 @@ def verify_vote(args, rpc):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['verify-vote', 'review-binding', *COMMANDS])
+    parser.add_argument('stage', choices=['verify-enrollment', 'verify-vote', 'review-binding', *COMMANDS])
     for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
@@ -347,12 +368,13 @@ def main():
         parser.add_argument('--'+flag)
     parser.add_argument('--rpc-port', type=int, default=26314)
     args = parser.parse_args()
-    if args.stage == 'verify-vote':
+    if args.stage in ('verify-vote', 'verify-enrollment'):
         if not args.db:
-            parser.error('verify-vote requires the fee reservation database')
+            parser.error(f'{args.stage} requires the fee reservation database')
         rpc = WsRpc(port=args.rpc_port)
         try:
-            print(json.dumps(verify_vote(args, rpc)))
+            audit = verify_enrollment if args.stage == 'verify-enrollment' else verify_vote
+            print(json.dumps(audit(args, rpc)))
         finally:
             rpc.close()
         return

@@ -6,11 +6,38 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_vote
+from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_enrollment, verify_vote
 from smol_fee_budget import reserve
 
 
 class FundingTests(unittest.TestCase):
+    def test_selected_enrollment_is_the_reserved_transaction(self):
+        tip, block, parent, txid, policy, marker = [f'{i:0128x}' for i in range(1, 7)]
+        tx = dict(payload='abcd', inputs=[dict(signatureScript='1234')])
+        packet = dict(templateParent=parent, transactionId=txid, transaction=tx,
+                      policy=policy, version=1, rosterMarker=marker)
+        report = dict(selectedBlock=tip, selectedDaa=31, authorityEnrolled=True,
+                      authority=dict(policy=policy, version=1, block=block, rosterMarker=marker))
+        mined = dict(header=dict(hash=block, daaScore=30),
+                     verboseData=dict(isChainBlock=True, selectedParentHash=parent),
+                     transactions=[dict(tx, verboseData=dict(transactionId=txid))])
+        def call(method, params=None):
+            if method == 'getBlockDagInfo': return dict(network='testnet-12', sink=tip)
+            if method == 'getPalwNodeStatus': return dict(genesisHash=TESTNET12_GENESIS)
+            if method == 'getPalwFenceSchedule': return dict(available=True, found=True, viewJson=json.dumps(report))
+            return dict(block=mined)
+        with patch('smol_admission_carriers.lookup_packet', return_value=packet):
+            def audit():
+                return verify_enrollment(SimpleNamespace(db='unused'), Mock(call=call))
+            self.assertEqual(audit()['enrollmentDaa'], 30)
+            report['authority']['version'] = 2
+            with self.assertRaisesRegex(ValueError, 'authority differs'):
+                audit()
+            report['authority']['version'] = 1
+            mined['verboseData']['isChainBlock'] = False
+            with self.assertRaisesRegex(ValueError, 'selected branch'):
+                audit()
+
     def test_effective_vote_requires_its_original_signed_carriers(self):
         candidate = Path(__file__).resolve().parents[2] / 'docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json'
         descriptor = json.loads(candidate.read_bytes())['descriptor']
