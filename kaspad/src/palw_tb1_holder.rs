@@ -17,17 +17,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod holder_key;
+use misaka_palw_remote::tb1_exposure::holder_key;
 #[cfg(feature = "private-integration-config")]
 pub use misaka_palw_remote::tb1_exposure::common_keys::{prepare_common_role_keys, sign_common_role_keys};
 #[cfg(feature = "private-integration-config")]
-mod recovery_review;
+pub use misaka_palw_remote::tb1_exposure::recovery_review::review_common_recovery_funding;
 #[cfg(feature = "private-integration-config")]
-pub use recovery_review::review_common_recovery_funding;
-#[cfg(feature = "private-integration-config")]
-mod recovery_authorization;
-#[cfg(feature = "private-integration-config")]
-pub use recovery_authorization::sign_common_recovery;
+pub use misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery;
 mod ready_fees;
 mod vss_exchange;
 mod successor_exchange;

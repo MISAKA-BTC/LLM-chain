@@ -1,5 +1,5 @@
 //! Local signing after an independent review and current selected-ledger confirmation.
-use super::{holder_key, successor_exchange::retain_once};
+use super::{holder_key, successor_dealer::common::retain_once};
 use kaspa_consensus_core::{
     Hash64,
     config::params::palw_t12_shipped_params,
@@ -51,6 +51,32 @@ pub async fn sign_common_recovery(
     let sig = ml_dsa_87::sign(&key.signing_key, body, domain, [0; 32]).map_err(|_| "common recovery signing failed")?;
     ml_dsa_87::verify(&key.verification_key, body, domain, &sig).map_err(|_| "common recovery verification failed")?;
     Ok(sig.as_slice().to_vec())
+}
+
+/// Write only a verified detached vote, keeping any previously published file intact.
+pub async fn sign_common_recovery_file(
+    port: u16, custody: &Path, packet: &Path, approved_assignment: Hash64, seat: usize, output: &Path,
+) -> Result<(), Box<dyn Error>> {
+    use std::{fs::File, io::{Read, Write}};
+    let limit = kaspa_consensus_core::palw_tb1::common_rebootstrap::MAX_PREVIEW_BYTES;
+    let mut request = Vec::new();
+    File::open(packet)?.take(limit as u64 + 1).read_to_end(&mut request)?;
+    if request.len() > limit {
+        return Err("oversize recovery signing packet".into());
+    }
+    let directory = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    match output.symlink_metadata() {
+        Ok(_) => return Err("detached signature output already exists".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    let mut pending = tempfile::NamedTempFile::new_in(directory)?;
+    let signature = sign_common_recovery(port, custody, &request, approved_assignment, seat).await?;
+    pending.write_all(&signature)?;
+    pending.as_file().sync_all()?;
+    pending.persist_noclobber(output)?;
+    File::open(directory)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]

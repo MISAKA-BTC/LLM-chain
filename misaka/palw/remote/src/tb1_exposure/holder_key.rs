@@ -1,6 +1,6 @@
 //! Load the holder identity from signing.seed or the operator's expanded
 //! ML-DSA-87 committee key file installed locally as committee-seat.json.
-use super::read_key;
+use super::common_keys::read_key;
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87SigningKey, MLDSA87VerificationKey};
 use serde::Deserialize;
 use std::{
@@ -19,7 +19,7 @@ struct CommitteeSeat<'a> {
     verification_key_hex: &'a str,
 }
 
-pub(super) fn load(root: &Path, roster: &[[u8; 2592]; 4]) -> io::Result<MLDSA87KeyPair> {
+pub fn load(root: &Path, roster: &[[u8; 2592]; 4]) -> io::Result<MLDSA87KeyPair> {
     match read_key(&root.join("signing.seed")) {
         Ok(seed) => return Ok(ml_dsa_87::generate_key_pair(seed)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}

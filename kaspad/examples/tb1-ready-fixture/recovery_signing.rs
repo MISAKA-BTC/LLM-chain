@@ -1,9 +1,4 @@
-use std::{
-    error::Error,
-    fs::File,
-    io::{Read, Write},
-    path::Path,
-};
+use std::error::Error;
 
 pub(super) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let [port, role, slot, directory, packet, approved_digest, output] = args else {
@@ -13,22 +8,8 @@ pub(super) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     if role != "common-authorize" {
         return Err("new recovery signatures require common-authorize".into());
     }
-    let mut request = Vec::new();
-    let max = kaspa_consensus_core::palw_tb1::common_rebootstrap::MAX_PREVIEW_BYTES as u64;
-    File::open(packet)?.take(max + 1).read_to_end(&mut request)?;
-    if request.len() as u64 > max {
-        return Err("oversize recovery signing packet".into());
-    }
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let signature = runtime.block_on(kaspad_lib::sign_common_recovery(
-        port, directory.as_ref(), &request, approved_digest.parse()?, slot.parse()?,
-    ))?;
-    let path = Path::new(output);
-    let directory = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut pending = tempfile::NamedTempFile::new_in(directory)?;
-    pending.write_all(&signature)?;
-    pending.as_file().sync_all()?;
-    pending.persist_noclobber(path)?;
-    File::open(directory)?.sync_all()?;
-    Ok(())
+    runtime.block_on(misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery_file(
+        port, directory.as_ref(), packet.as_ref(), approved_digest.parse()?, slot.parse()?, output.as_ref(),
+    ))
 }

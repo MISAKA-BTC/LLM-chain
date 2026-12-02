@@ -437,6 +437,24 @@ impl SetupCliArgs {
 
 #[derive(Subcommand, Debug)]
 enum MiningCmd {
+    /// Authorize the reviewed testnet-12 generation-one recovery with one predecessor seat.
+    #[cfg(unix)]
+    AuthorizeTb1Recovery {
+        /// JSON wRPC port on this signer's own loopback node.
+        #[arg(long)]
+        local_rpc_port: u16,
+        #[arg(long)]
+        custody: std::path::PathBuf,
+        #[arg(long)]
+        review_packet: std::path::PathBuf,
+        /// Assignment digest established by independent review.
+        #[arg(long)]
+        approved_assignment: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        seat: usize,
+        #[arg(long)]
+        output_signature: std::path::PathBuf,
+    },
     /// Prepare the local TB1 seat keyset and print only its public commitments and keys.
     #[cfg(unix)]
     PrepareTb1Keys {
@@ -3486,6 +3504,19 @@ async fn run_cli() -> std::process::ExitCode {
                 Ok(a) => operator::wizard::init(ctx, a).await,
                 Err(e) => Err(e),
             }
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::AuthorizeTb1Recovery {
+            local_rpc_port, custody, review_packet, approved_assignment, seat, output_signature,
+        }) => Box::pin(async move {
+            if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
+                return Err(CliError::new(exit::CONFIG, "TB1 recovery authorization requires public testnet-12"));
+            }
+            misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery_file(
+                local_rpc_port, &custody, &review_packet, approved_assignment, seat, &output_signature,
+            ).await.map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
+            println!("{}", serde_json::json!({"assignment":approved_assignment,"seat":seat,"signatureFile":output_signature}));
+            Ok(())
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareTb1Keys { custody }) => Box::pin(async move {

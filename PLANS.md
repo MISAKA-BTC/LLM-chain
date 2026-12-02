@@ -447,3 +447,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 初回TB1で4鍵が揃った時点のVSS開始可否を、各用途の実workerのreleaseFromDaa条件で署名前に集計。既測189窓の4選択区間はDAA＋2。登録と私信開始の境界を含むPython対象26試験成功。
 - 共通TB1の実worker間隔と既測193ヘッダーを使い、4席・3用途の全VSS私信に必要な待機時間を評価。共通blue締切が認可＋6では観測完了187窓中9窓が44.5秒未満、＋7では186窓中0窓。通信時間とDAA制限を含む公開値は未採択。
 - TB1の後継鍵準備と席別の鍵束縛取引を通常CLIに接続。各席の既存ML-DSA-87署名処理をfixtureと共有し、通常CLIは現在のsinkと手数料UTXOを照合、署名済みpacketを排他的に保存してから別コマンドで提出する。Rust構文と差分を確認。ビルド・鍵生成・署名・送信・公開有効化は未実施。
+- 初回TB1再始動の旧席による認可を通常のmisaka mining authorize-tb1-recoveryへ接続。既存fixtureと同じ選択台帳preview・鍵読込・一世代一本文の署名journal・排他的な署名出力を使用。Cargo manifestをoffline/no-depsで読み取り、Rust構文と差分を確認。コンパイル、実署名、公開有効化は未実施。
