@@ -624,24 +624,9 @@ impl PalwHeartbeatMinerService {
                 }
             }
         }
-        let adapted = self.local_mad2_candidate(session, &template, miner_data).await;
-        let (mut template, earliest, local_packet) = match adapted {
-            Ok(Some((template, earliest))) => (template, earliest, true),
-            result => {
-                if let Err(reason) = result {
-                    warn!("[{PALW_HEARTBEAT}] local MAD2 packet deferred: {reason}");
-                }
-                // An independently relayed copy in the normal pool must not turn an
-                // operator's all-or-nothing request into a fee-only inclusion here.
-                if let Some(path) = &self.local_mad2_path
-                    && template.block.transactions.len() > 1
-                    && let Ok(Some(packet)) = local_mad2::LocalMad2::read(path)
-                    && packet.overlaps(&template.block.transactions[1..])
-                {
-                    self.say_hold(Some("ordinary template contains a locally reserved MAD2 transaction".into()));
-                    self.wait_for_slot(MIN_WAIT_MS).await;
-                    return Ok(PassOutcomeV1::Waited);
-                }
+        let (mut template, earliest, local_packet) = match self.local_mad2_heartbeat(session, &template, miner_data).await? {
+            Some(adapted) => adapted,
+            None => {
                 let (template, earliest) = session.heartbeat_adapt_block_template(template)
                     .map_err(|e| format!("the lane refused the template: {e}"))?;
                 (template, earliest, false)

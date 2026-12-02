@@ -89,8 +89,32 @@ impl LocalMad2 {
         }))
     }
 
-    pub(super) fn overlaps(&self, body: &[Transaction]) -> bool {
-        self.transactions.iter().any(|expected| body.iter().any(|tx| tx.id() == expected.id()))
+    fn ordinary_without_reserved(&self, body: &[Transaction]) -> Option<Vec<Transaction>> {
+        use std::collections::{HashMap, HashSet};
+        let reserved = self.transactions.each_ref().map(Transaction::id);
+        // Once a carrier is already confirmed, its change is ordinary funding.
+        // Remove descendants only of a carrier actually removed from this body.
+        let mut pending: Vec<_> = body.iter().map(Transaction::id).filter(|id| reserved.contains(id)).collect();
+        if pending.is_empty() {
+            return None;
+        }
+        // The selected body need not be topologically ordered. Traverse the
+        // actual input graph, then emit survivors in their original order.
+        let mut children = HashMap::<_, Vec<_>>::new();
+        for tx in body {
+            for input in &tx.inputs {
+                children.entry(input.previous_outpoint.transaction_id).or_default().push(tx.id());
+            }
+        }
+        let mut removed = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if removed.insert(id)
+                && let Some(descendants) = children.remove(&id)
+            {
+                pending.extend(descendants);
+            }
+        }
+        Some(body.iter().filter(|tx| !removed.contains(&tx.id())).cloned().collect())
     }
 
     fn exact_pair(&self, body: &[Transaction]) -> bool {
@@ -144,19 +168,45 @@ impl LocalMad2 {
 }
 
 impl super::PalwHeartbeatMinerService {
-    pub(super) async fn local_mad2_candidate(
+    pub(super) async fn local_mad2_heartbeat(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,
         ordinary: &BlockTemplate,
         miner_data: kaspa_consensus_core::coinbase::MinerData,
-    ) -> Result<Option<(BlockTemplate, u64)>, String> {
+    ) -> Result<Option<(BlockTemplate, u64, bool)>, String> {
         let Some(path) = self.local_mad2_path.as_deref() else { return Ok(None) };
         #[cfg(feature = "private-integration-clock")]
         if self.historical_permit_path.is_some() {
             return Ok(None);
         }
-        // Leave already selected traffic (including time-sensitive Court duties) in place.
-        let Some(packet) = LocalMad2::read(path).map_err(|e| e.to_string())? else { return Ok(None) };
+        let packet = match LocalMad2::read(path) {
+            Ok(Some(packet)) => packet,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                kaspa_core::warn!("[{}] invalid local MAD2 packet: {error}", super::PALW_HEARTBEAT);
+                return Ok(None);
+            }
+        };
+        match self.local_mad2_candidate(session, ordinary, miner_data.clone(), path, &packet).await {
+            Ok(Some((candidate, earliest))) => return Ok(Some((candidate, earliest, true))),
+            Ok(None) => {}
+            Err(reason) => kaspa_core::warn!("[{}] local MAD2 packet deferred: {reason}", super::PALW_HEARTBEAT),
+        }
+        let Some(selected) = packet.ordinary_without_reserved(&ordinary.block.transactions[1..]) else { return Ok(None) };
+        let Some((template, earliest)) = self.checked_local_template(session, ordinary, miner_data, selected).await? else {
+            return Err("ordinary heartbeat selection changed during reserved carrier filtering".into());
+        };
+        Ok(Some((template, earliest, false)))
+    }
+
+    async fn local_mad2_candidate(
+        &self,
+        session: &kaspa_consensusmanager::ConsensusProxy,
+        ordinary: &BlockTemplate,
+        miner_data: kaspa_consensus_core::coinbase::MinerData,
+        path: &Path,
+        packet: &LocalMad2,
+    ) -> Result<Option<(BlockTemplate, u64)>, String> {
         if packet.parent != ordinary.selected_parent_hash || ordinary.block.header.daa_score >= packet.deadline {
             return Ok(None);
         }
@@ -169,6 +219,22 @@ impl super::PalwHeartbeatMinerService {
             return Ok(None);
         }
         let Some(selected) = packet.combined_selection(&ordinary.block.transactions[1..]) else { return Ok(None) };
+        let Some((candidate, earliest)) = self.checked_local_template(session, ordinary, miner_data, selected).await? else {
+            return Ok(None);
+        };
+        if !packet.matches(&candidate) {
+            return Err("signed pair, parent, deadline or native coinbase admission marker mismatch".into());
+        }
+        Ok(Some((candidate, earliest)))
+    }
+
+    async fn checked_local_template(
+        &self,
+        session: &kaspa_consensusmanager::ConsensusProxy,
+        ordinary: &BlockTemplate,
+        miner_data: kaspa_consensus_core::coinbase::MinerData,
+        selected: Vec<Transaction>,
+    ) -> Result<Option<(BlockTemplate, u64)>, String> {
         let limit = self.flow_context.config.params.max_block_mass;
         let resource_mass = |tx: &Transaction| {
             let mass = session.calculate_transaction_non_contextual_masses(tx);
@@ -183,15 +249,13 @@ impl super::PalwHeartbeatMinerService {
         let (candidate, earliest) = session.heartbeat_adapt_block_template(candidate).map_err(|e| e.to_string())?;
         // Adaptation can restamp the heartbeat, recommit EVM and rewrite coinbase.
         // Check the exact body and payload on the template that will enter PoW.
-        if candidate.block.header.direct_parents() != ordinary.block.header.direct_parents()
+        if candidate.selected_parent_hash != ordinary.selected_parent_hash
+            || candidate.block.header.direct_parents() != ordinary.block.header.direct_parents()
             || candidate.block.evm_payload != ordinary.block.evm_payload
             || !fits_mass(candidate.block.transactions.iter().map(resource_mass), limit)
             || !candidate.block.transactions.iter().skip(1).map(hash).eq(expected)
         {
             return Ok(None);
-        }
-        if !packet.matches(&candidate) {
-            return Err("signed pair, parent, deadline or native coinbase admission marker mismatch".into());
         }
         Ok(Some((candidate, earliest)))
     }
@@ -218,6 +282,41 @@ mod tests {
 
     fn carrier(tag: &[u8]) -> Transaction {
         Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, tag.to_vec())
+    }
+
+    #[test]
+    fn fallback_excludes_both_reserved_lineages_and_preserves_unrelated_court_in_order() {
+        use kaspa_consensus_core::tx::TransactionOutpoint;
+        let proposal = carrier(PROPOSAL_TAG);
+        let disclosure = carrier(HEX64_TAG);
+        let packet = LocalMad2 {
+            parent: Hash64::default(),
+            deadline: 7,
+            commitment: Hash64::default(),
+            transactions: [proposal.clone(), disclosure.clone()],
+        };
+        let spend = |parent: &Transaction, tag: u8| {
+            Transaction::new(
+                TX_VERSION,
+                vec![TransactionInput::new(TransactionOutpoint::new(parent.id(), 0), vec![], 0, 0)],
+                vec![],
+                0,
+                SUBNETWORK_ID_NATIVE,
+                0,
+                vec![tag],
+            )
+        };
+        let court = carrier(b"COURT");
+        let independent = spend(&court, 1);
+        let child = spend(&proposal, 2);
+        let grandchild = spend(&child, 3);
+        let disclosure_child = spend(&disclosure, 4);
+        let originals = [grandchild, court.clone(), child, independent.clone(), proposal, disclosure_child.clone()];
+        assert!(packet.combined_selection(&originals).is_none());
+        let filtered = packet.ordinary_without_reserved(&originals).unwrap();
+        assert_eq!(filtered.iter().map(hash).collect::<Vec<_>>(), [hash(&court), hash(&independent), hash(&disclosure_child)]);
+        assert!(packet.ordinary_without_reserved(&filtered).is_none());
+        assert!(packet.ordinary_without_reserved(&[disclosure_child, disclosure]).unwrap().is_empty());
     }
 
     #[test]
@@ -252,7 +351,7 @@ mod tests {
         assert!(!packet.matches_admission(packet.parent, 7, marker, &ordered));
         assert!(!packet.matches_admission(packet.parent, 6, None, &ordered));
         assert!(!packet.matches_admission(packet.parent, 6, Some([1; 64]), &ordered));
-        assert!(packet.overlaps(std::slice::from_ref(&proposal)));
+        assert!(packet.ordinary_without_reserved(std::slice::from_ref(&proposal)).unwrap().is_empty());
         assert!(!packet.exact_pair(std::slice::from_ref(&proposal)));
         assert!(!packet.exact_pair(&[proposal.clone(), proposal.clone()]));
         proposal.inputs[0].signature_script[0] = 2;
