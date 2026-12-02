@@ -480,6 +480,10 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"TB1 selected ledger unavailable"))
     }
 
+    fn palw_tb1_joint_ready(&self, _tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::vss_public::successor_ready::JointReadyReceipt>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
+    }
+
     fn palw_tb1_initial_recovery(&self, _tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::rebootstrap::RecoveryReceipt>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
     }

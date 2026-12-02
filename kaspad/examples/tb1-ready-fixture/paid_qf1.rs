@@ -335,6 +335,15 @@ pub(super) fn enroll_mad2(
     Ok(())
 }
 
+pub(super) fn fund_joint_ready(
+    params: &Params, plan: Hash64, funding: &std::path::Path,
+) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::JOINT_READY_TAG;
+    let funding = serde_json::from_slice(&read(funding, 64 << 10)?)?;
+    let payload = [JOINT_READY_TAG.as_slice(), plan.as_byte_slice()].concat();
+    fund(&Config::new(params.clone()), funding, payload)
+}
+
 pub(super) fn fund_ready(params:&Params,directory:&std::path::Path,receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
     purpose:kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,dealer:usize,end:kaspa_consensus_core::palw_tb1::qualification::Tb1VssEnd,
     funding:&std::path::Path) -> Result<kaspa_rpc_core::RpcTransaction,Box<dyn std::error::Error>> {

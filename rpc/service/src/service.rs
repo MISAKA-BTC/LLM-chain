@@ -4116,6 +4116,21 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let (available, found, now_daa, view_json) = palw_user_view_answer(answer);
             return Ok(GetPalwFenceScheduleResponse { available, found, now_daa, view_json });
         }
+        if request.view == "tb1-successor-joint-ready" {
+            let tip = request.key.parse::<kaspa_consensus_core::Hash64>()
+                .map_err(|_| RpcError::General("expected selected block hash".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let daa = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score;
+            if !self.config.params.palw_t12_initial_recovery_active_at(daa) { return Ok(GetPalwFenceScheduleResponse::default()); }
+            let receipt = session.spawn_blocking(move |api| api.palw_tb1_joint_ready(tip)).await
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            let found = receipt.is_some();
+            let report = receipt.map(|r| serde_json::json!({"plan":r.plan,"block":r.block,"parent":r.parent,
+                "exec":r.rounds[0],"panel":r.rounds[1]}));
+            return Ok(GetPalwFenceScheduleResponse { available:true, found, now_daa:daa,
+                view_json:serde_json::json!({"point":tip,"jointReady":report}).to_string() });
+        }
         if request.view == "tb1-successor-ready" {
             use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::resolve_successor_ready_cut};
             let (name,hash)=request.key.split_once('/').ok_or_else(|| RpcError::General("expected PURPOSE/READY_CUT_BLOCK".into()))?;

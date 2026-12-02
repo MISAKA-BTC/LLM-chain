@@ -451,15 +451,29 @@ impl VirtualStateProcessor {
         state: &PalwChainStateV2,
         mut unspent: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<u64>,
     ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
-        use kaspa_consensus_core::palw_tb1::rebootstrap::{RecoveryReceipt, certificate_from_block};
+        use kaspa_consensus_core::palw_tb1::{
+            rebootstrap::{RecoveryReceipt, certificate_from_block},
+            vss_public::successor_ready::{JOINT_READY_TAG, joint_ready_at_parent},
+        };
         if !self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(candidate.header.daa_score) {
             return Ok(None);
         }
         use kaspa_consensus_core::{palw_tb1::rebootstrap::registration_from_payload, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
         let mut controls = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-            && [b"TB1LSE01", b"TB1LEND1", b"TB1RCV01"].iter().any(|tag| tx.payload.starts_with(tag.as_slice())));
+            && [b"TB1LSE01", b"TB1LEND1", b"TB1RCV01", JOINT_READY_TAG].iter().any(|tag| tx.payload.starts_with(tag.as_slice())));
         let Some(control) = controls.next() else { return Ok(None) };
         if controls.next().is_some() { return Ok(None); }
+        if let Some(plan) = control.payload.strip_prefix(JOINT_READY_TAG) {
+            let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+            let Some(recovery) = state.tb1_initial_recovery().map_err(unavailable)? else { return Ok(None) };
+            if plan != recovery.statement.successor.as_byte_slice() || state.tb1_successor_joint_ready().map_err(unavailable)?.is_some()
+                || !state.tb1_recovery_holders_funded(&recovery.holders, &recovery.plan, candidate.header.daa_score, unspent).map_err(unavailable)?
+            {
+                return Ok(None);
+            }
+            let evidence = private_tb1_evidence_result(joint_ready_at_parent(&CloseHistory(self), &recovery, parent, candidate))?;
+            return Ok(evidence.flatten().map(|ready| Qf1TerminalUpdate::JointReady(Box::new(ready))));
+        }
         if control.payload.starts_with(b"TB1LSE01") {
             let Some(lease) = registration_from_payload(&control.payload, self.palw_native_ruleset_id, state, candidate.header.daa_score) else {
                 return Ok(None);

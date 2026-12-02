@@ -190,6 +190,7 @@ def main():
                           holderContext='MISAKA/TB1/testnet12/successor-holder/v1',
                           holders=[dict(slot=i, lease=lease.hex(), keySha3_512=hashlib.sha3_512(keys[i]).hexdigest(),
                                         messageHex=(body + bytes([i])).hex()) for i, lease in enumerate(leases)],
+                          jointReadyPayloadHex=(b'TB1JRD01' + bytes.fromhex(successor)).hex(),
                           unsignedStatementHex=body.hex(),
                           sha3_512=hashlib.sha3_512(body).hexdigest()), indent=2))
 

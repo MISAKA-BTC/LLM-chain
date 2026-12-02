@@ -25,6 +25,8 @@ use crate::palw_tb1::{mad2_proposal::{ModelClass, Proposal}, mad2_quorum::Verifi
 
 use crate::palw_tb1::rebootstrap::{HolderLease, RecoveryHolder, RecoveryPlan, RecoveryReceipt};
 const HOLDER_LEASE_PREFIX: &[u8] = b"TB1/holder-lease/v1/";
+use crate::palw_tb1::vss_public::successor_ready::JointReadyReceipt;
+const TB1_JOINT_READY: &[u8] = b"TB1/testnet12/joint-ready/v1";
 const TB1_RECOVERY_KEY: &[u8] = b"TB1/testnet12/initial-recovery/v1";
 const MAD2_AUTHORITY_KEY: &[u8] = b"mad2-authority";
 
@@ -307,6 +309,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(HOLDER_LEASE_PREFIX).is_some_and(|id| id.len() == 64) {
         return HolderLease::scan_native_wire_v1(frame);
     }
+    if key == TB1_JOINT_READY { return JointReadyReceipt::scan_native_wire_v1(frame); }
     if key == TB1_RECOVERY_KEY { return RecoveryReceipt::scan_native_wire_v1(frame); }
     if key == MAD2_AUTHORITY_KEY {
         return AdmissionAuthorityReceipt::scan_native_wire_v1(frame);
@@ -383,6 +386,7 @@ pub enum Qf1TerminalUpdate {
     HolderLeaseOpen(Box<HolderLease>),
     HolderLeaseExpire(Hash64),
     Recovery(Box<RecoveryReceipt>),
+    JointReady(Box<JointReadyReceipt>),
     Preparation(PreparedExecPanelCandidate),
     ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>, std::collections::BTreeMap<Hash64, Hash64>),
     ExecCertificate(ExecCertificateReceipt),
@@ -529,6 +533,11 @@ impl PalwChainStateV2 {
             return Ok(None);
         }
         Ok(Some(lease))
+    }
+
+    pub fn tb1_successor_joint_ready(&self) -> std::io::Result<Option<JointReadyReceipt>> {
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, TB1_JOINT_READY.to_vec())))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
     }
 
     pub fn tb1_initial_recovery(&self) -> std::io::Result<Option<RecoveryReceipt>> {
@@ -1092,6 +1101,16 @@ pub(super) fn fold_terminal_court(
                 .map_err(|_| mismatch("invalid TB1 holder lease state"))?.ok_or(mismatch("TB1 holder lease unavailable or outstanding"))?;
             super::bmr1::move_holder_lease(builder, &lease, false)?;
             return builder.write_kernel_row(TABLE, row, None);
+        }
+        Qf1TerminalUpdate::JointReady(ready) => {
+            let recovery = builder.state.tb1_initial_recovery().map_err(|_| mismatch("invalid TB1 recovery record"))?
+                .ok_or(mismatch("joint Ready without TB1 recovery"))?;
+            if point.block != ready.block || selected_parent != Some(ready.parent) || !ready.matches_recovery(&recovery)
+                || builder.state.tb1_successor_joint_ready().map_err(|_| mismatch("invalid joint Ready record"))?.is_some()
+            {
+                return Err(mismatch("joint Ready receipt belongs to another point or was already recorded"));
+            }
+            return builder.write_kernel_row_encoded_v1(TABLE, TB1_JOINT_READY, Some(ready.as_ref()));
         }
         Qf1TerminalUpdate::Recovery(receipt) => {
             let statement = &receipt.statement;

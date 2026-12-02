@@ -23,11 +23,24 @@ pub fn resolve_successor_ready_cut(
     purpose: RecoveryPurpose,
     max_span: u64,
 ) -> io::Result<SuccessorReadyCut> {
+    let receipt = native
+        .palw_tb1_initial_recovery(tip)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing successor receipt"))?;
+    read_ready_cut(native, tip, cut, purpose, max_span, &receipt)
+}
+
+fn read_ready_cut(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    cut: Hash64,
+    purpose: RecoveryPurpose,
+    max_span: u64,
+    receipt: &crate::palw_tb1::rebootstrap::RecoveryReceipt,
+) -> io::Result<SuccessorReadyCut> {
     let invalid = |reason| io::Error::new(io::ErrorKind::InvalidData, reason);
     if !native.is_chain_ancestor_of(cut, tip).map_err(io::Error::other)? {
         return Err(invalid("Ready deadline is outside selected history"));
     }
-    let receipt = native.palw_tb1_initial_recovery(tip)?.ok_or_else(|| invalid("missing successor receipt"))?;
     let scores = receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
     let mut header = native.get_header(cut).map_err(io::Error::other)?;
     if header.hash != cut || header.blue_score != scores[4] || scores[4].checked_sub(scores[0]).is_none_or(|span| span > max_span) {
@@ -42,6 +55,7 @@ pub fn resolve_successor_ready_cut(
         if header.blue_score == scores[0] {
             break;
         }
+        blocks.try_reserve(1).map_err(io::Error::other)?;
         blocks.push((header.hash, header.blue_score));
         let selected = native.get_ghostdag_data(header.hash).map_err(io::Error::other)?.selected_parent;
         let prior = native.get_header(selected).map_err(io::Error::other)?;
@@ -59,7 +73,7 @@ pub fn resolve_successor_ready_cut(
     let round = receipt.round_ref(purpose);
     let mut transcripts: [PublicTranscript; 4] = Default::default();
     let mut result = SuccessorReadyCut { round, cut, ends: [None; 4], holders: Default::default() };
-    let roster = PublicRoster::Successor(&receipt);
+    let roster = PublicRoster::Successor(receipt);
     for (hash, blue) in blocks.into_iter().rev() {
         let block = native.get_block(hash).map_err(io::Error::other)?;
         if block.hash() != hash || block.header.blue_score != blue {
@@ -70,7 +84,7 @@ pub fn resolve_successor_ready_cut(
             if phase == 3 {
                 for (dealer, end) in result.ends.iter().enumerate() {
                     if let Some(end) = end
-                        && let Some(row) = verify_successor_ready(&tx.payload, &receipt, purpose, dealer, *end, blue)
+                        && let Some(row) = verify_successor_ready(&tx.payload, receipt, purpose, dealer, *end, blue)
                     {
                         result.holders[dealer].insert(row.holder_slot);
                         break;
@@ -98,4 +112,98 @@ pub fn resolve_successor_ready_cut(
         }
     }
     Ok(result)
+}
+
+/// One-time recording of the public qualification evidence, before EXEC freeze.
+/// Funding and resource availability are separate checks at the point of use.
+pub const JOINT_READY_TAG: &[u8; 8] = b"TB1JRD01";
+
+#[derive(Clone, serde::Serialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedReadyCut {
+    pub round: Hash64,
+    pub cut: Hash64,
+    // Each present row is (transcript root, end anchor) in dealer order.
+    pub ends: [Option<(Hash64, Hash64)>; 4],
+    pub holder_masks: [u8; 4],
+}
+
+#[derive(Clone, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct JointReadyReceipt {
+    pub block: Hash64,
+    pub parent: Hash64,
+    pub plan: Hash64,
+    pub rounds: [RetainedReadyCut; 2],
+}
+
+impl JointReadyReceipt {
+    pub(crate) fn matches_recovery(&self, recovery: &crate::palw_tb1::rebootstrap::RecoveryReceipt) -> bool {
+        self.plan == recovery.statement.successor
+            && self.rounds.iter().zip([RecoveryPurpose::Exec, RecoveryPurpose::Panel]).all(|(cut, purpose)| {
+                cut.round == recovery.round_ref(purpose)
+                    && cut.cut != Hash64::default()
+                    && cut.ends.iter().zip(cut.holder_masks).all(|(end, mask)| mask < 16 && (mask == 0 || end.is_some()))
+                    && cut.holder_masks.iter().filter(|mask| mask.count_ones() >= 3).count() >= 3
+            })
+    }
+}
+
+use crate::palw_native_resource_v1::wire::wire_struct;
+wire_struct!(RetainedReadyCut; Hash64, Hash64, [Option<(Hash64, Hash64)>; 4], [u8; 4]);
+wire_struct!(JointReadyReceipt; Hash64, Hash64, Hash64, [RetainedReadyCut; 2]);
+
+/// Locate both signed deadlines from the known selected parent. The carrier
+/// cannot supply a competing branch, a subset of dealers, or a Ready cutoff.
+pub fn joint_ready_at_parent(
+    native: &dyn ConsensusApi,
+    recovery: &crate::palw_tb1::rebootstrap::RecoveryReceipt,
+    parent: Hash64,
+    candidate: &crate::block::Block,
+) -> io::Result<Option<JointReadyReceipt>> {
+    let [exec, panel, _] = &recovery.plan.rounds;
+    let deadlines = [exec.vss_and_freeze_blue[4], panel.vss_and_freeze_blue[4]];
+    if candidate.header.blue_score <= deadlines[0].max(deadlines[1])
+        || candidate.header.blue_score >= exec.vss_and_freeze_blue[5]
+        || candidate.header.daa_score >= exec.release_from_daa
+    {
+        return Ok(None);
+    }
+    let mut header = native.get_header(parent).map_err(io::Error::other)?;
+    if header.hash != parent {
+        return Err(io::Error::other("inconsistent selected Ready parent"));
+    }
+    let mut cuts = [None; 2];
+    loop {
+        for (index, deadline) in deadlines.iter().enumerate() {
+            if header.blue_score == *deadline {
+                cuts[index] = Some(header.hash);
+            }
+        }
+        if header.blue_score <= deadlines[0].min(deadlines[1]) {
+            break;
+        }
+        let selected = native.get_ghostdag_data(header.hash).map_err(io::Error::other)?.selected_parent;
+        let prior = native.get_header(selected).map_err(io::Error::other)?;
+        if prior.hash != selected || prior.blue_score >= header.blue_score {
+            return Err(io::Error::other("inconsistent selected Ready history"));
+        }
+        header = prior;
+    }
+    let [Some(exec_cut), Some(panel_cut)] = cuts else { return Ok(None) };
+    let resolve = |purpose: RecoveryPurpose, cut| -> io::Result<Option<RetainedReadyCut>> {
+        let scores = recovery.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+        let evidence = read_ready_cut(native, parent, cut, purpose, scores[4] - scores[0], recovery)?;
+        if evidence.qualified_dealers().count() < 3 {
+            return Ok(None);
+        }
+        Ok(Some(RetainedReadyCut {
+            round: evidence.round,
+            cut,
+            ends: evidence.ends.map(|end| end.map(|e| (Hash64::from_bytes(e.transcript_root), Hash64::from_bytes(e.end_anchor)))),
+            holder_masks: evidence.holders.map(|holders| holders.iter().fold(0u8, |mask, slot| mask | (1u8 << *slot))),
+        }))
+    };
+    let Some(exec) = resolve(RecoveryPurpose::Exec, exec_cut)? else { return Ok(None) };
+    let Some(panel) = resolve(RecoveryPurpose::Panel, panel_cut)? else { return Ok(None) };
+    Ok(Some(JointReadyReceipt { block: candidate.hash(), parent, plan: recovery.statement.successor, rounds: [exec, panel] }))
 }
