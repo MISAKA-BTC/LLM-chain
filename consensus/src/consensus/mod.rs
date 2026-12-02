@@ -1656,6 +1656,17 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_handover_preview(&self, tip: BlockHash, certificate: &[u8]) -> std::io::Result<Option<BlockHash>> {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Verified;
+        self.read_funded_tb1_state(tip, |state, unspent| {
+            let Some(point) = state.last_point() else { return Ok(None) };
+            // The carriage block is unknown until inclusion. Only the authorized successor ID leaves this preview.
+            let verified = Verified::at_parent(&self.config.params, state, BlockHash::default(), tip,
+                point.blue_score, point.daa_score, certificate, unspent)?;
+            Ok(verified.map(|receipt| receipt.successor_authority()))
+        })
+    }
+
     fn palw_tb1_handover_ballot(
         &self, tip: BlockHash, assignment: BlockHash, seat: usize, initial_opening: Option<&[u8]>,
     ) -> std::io::Result<Option<(kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Statement, kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening)>> {

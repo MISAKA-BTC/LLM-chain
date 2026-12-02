@@ -274,6 +274,10 @@ pub struct Verified {
 }
 
 impl Verified {
+    pub fn successor_authority(&self) -> Hash64 {
+        self.id
+    }
+
     pub fn at_parent(
         params: &Params,
         state: &PalwChainStateV2,

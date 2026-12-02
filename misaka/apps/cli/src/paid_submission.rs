@@ -173,6 +173,27 @@ pub async fn fund_tb1_release(
     save_tb1_control(&node, &view, pinned, serde_json::json!({"close":close,"purpose":purpose.name()}), payload, funding, output).await
 }
 
+pub async fn fund_tb1_handover(
+    ctx: &Ctx, pinned: Hash64, successor: Hash64, certificate: &Path, funding: &Path, output: &Path,
+) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::{CERTIFICATE_BYTES, TAG};
+    let packet = misaka_cli::paid_hex64::read(certificate, CERTIFICATE_BYTES).map_err(error)?;
+    if packet.len() != CERTIFICATE_BYTES || !packet.starts_with(TAG) {
+        return Err(error("expected a complete signed common ROLE handover certificate"));
+    }
+    let node = wallet::connect(ctx).await?;
+    let (view, head) = selected_carriage(&node, pinned).await?;
+    let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+        view: "tb1-handover-preview".into(), key: format!("{pinned}/{}", faster_hex::hex_string(&packet)),
+    }).await.map_err(error)?;
+    let review: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
+    if !response.available || !response.found || response.now_daa != head.daa_score
+        || review["point"] != pinned.to_string() || review["successorAuthority"] != successor.to_string() {
+        return Err(error("handover is ineligible or differs from the requested tip or successor"));
+    }
+    save_tb1_control(&node, &view, pinned, review, packet, funding, output).await
+}
+
 pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: &Path, funding: &Path, output: &Path) -> CliResult {
     use kaspa_consensus_core::palw_tb1::common_role::{CommonRoleTerms, RoleSource};
     let node = wallet::connect(ctx).await?;

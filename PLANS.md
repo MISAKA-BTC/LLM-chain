@@ -472,3 +472,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 初回TB1HCR01の署名前レビューで、ROLE freezePolicyを通常交代用CommonRoleTermsから、そのnext_scheduleを400 BのScheduleOpeningから再計算する。署名対象を出力する前に役務期限・後継EXEC/PANEL順・strideと次世代への加算上限を確認。両commitmentの不一致、正しくcommitされた進行不能なstride、ROLE placeholder違反を含むPython対象29件成功。後継者は実ROLEで選出する。運用計画の値・署名・公開有効化は未確定。
 
 - 通常CLIに ROLE 候補集合の freeze と後継席割当用の参照取引の作成を追加。freeze は選択 tip の ROLE Ready quorum と既定 policy を照合し、割当は元 freeze と選択枝の公開 batch・署名済み share を照合する。Rust 構文確認のみ。実署名・包含・世代交代・公開 Final は未確認。
+
+- 通常世代交代の `mining fund-tb1-handover` を追加。holder が保存した TB1HCR01 を、選択 tip の実 UTXO を読む RPC から validator と共通の受付関数へ渡し、要求した後継 authority ID と一致する場合だけ手数料付き取引を作成する。実署名の取得、送信、台帳受理、後継世代の開始は未確認。変更した Rust 6 ファイルの構文と差分の空白を確認した。

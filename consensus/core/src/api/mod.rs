@@ -531,6 +531,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
     }
 
+    /// Review a complete predecessor certificate against selected-chain duties and spendable collateral.
+    fn palw_tb1_handover_preview(&self, _tip: BlockHash, _certificate: &[u8]) -> std::io::Result<Option<BlockHash>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 handover preview unavailable"))
+    }
+
     fn palw_tb1_handover_ballot(
         &self, _tip: BlockHash, _assignment: BlockHash, _seat: usize, _initial_opening: Option<&[u8]>,
     ) -> std::io::Result<Option<(crate::palw_tb1::common_role::handover::authorization::Statement, crate::palw_tb1::common_role::handover::ScheduleOpening)>> {

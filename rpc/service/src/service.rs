@@ -4206,6 +4206,26 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 view_json:serde_json::json!({"point":tip,"commonRolesActive":self.config.params.palw_tb1_common_roles_active_at(daa),
                     "exposureSompi":exposure,"maxCandidates":limit,"seats":rows}).to_string() });
         }
+        if request.view == "tb1-handover-preview" {
+            use kaspa_consensus_core::{Hash64, palw_tb1::common_role::handover::authorization::CERTIFICATE_BYTES};
+            let bad = || RpcError::General("expected TIP and a fixed-width handover certificate separated by /".into());
+            let (point, encoded) = request.key.split_once('/').ok_or_else(bad)?;
+            let tip = point.parse::<Hash64>().map_err(|_| bad())?;
+            if encoded.len() != 2 * CERTIFICATE_BYTES { return Err(bad()); }
+            let mut certificate = vec![0; CERTIFICATE_BYTES];
+            faster_hex::hex_decode(encoded.as_bytes(), &mut certificate).map_err(|_| bad())?;
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("handover review busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let now_daa = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score;
+            let authority = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_tb1_handover_preview(tip, &certificate)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: authority.is_some(), now_daa,
+                view_json: serde_json::json!({"point":tip, "successorAuthority":authority}).to_string() });
+        }
         if request.view == "tb1-common-recovery-preview" {
             use kaspa_consensus_core::Hash64;
             let invalid = || RpcError::General("expected TIP/even-length hex recovery request (maximum 65536 bytes)".into());

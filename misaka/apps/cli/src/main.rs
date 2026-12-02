@@ -472,6 +472,20 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Fund a quorum-signed normal handover certificate after reviewing its successor at the selected sink.
+    #[cfg(unix)]
+    FundTb1Handover {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        successor_authority: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        certificate: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Prepare the common ROLE candidate freeze from its qualified Ready cut and committed terms.
     #[cfg(unix)]
     FundTb1RoleFreeze {
@@ -3618,6 +3632,10 @@ async fn run_cli() -> std::process::ExitCode {
             pinned_block, local_rpc_port, approved_assignment, certificate, funding, output_packet,
         }) => Box::pin(async move {
             paid_submission::fund_tb1_recovery(ctx, pinned_block, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundTb1Handover { pinned_block, successor_authority, certificate, funding, output_packet }) => Box::pin(async move {
+            paid_submission::fund_tb1_handover(ctx, pinned_block, successor_authority, &certificate, &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1RoleFreeze { pinned_block, terms, funding, output_packet }) => Box::pin(async move {
