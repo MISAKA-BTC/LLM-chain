@@ -536,3 +536,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常CLIにMAD2委員会登録の取引準備を接続。市場移行・共通認可の有効化、genesis市場、委員会manifest、登録者の成熟した手数料UTXOを選択先端で照合し、資金ファイルの上限内で作った取引を保存する。提出時に先端の変更を拒否。Rust構文・差分のみ確認。実署名・送信・ビルドなし。
 - 通常委員会登録CLIも、指定したモデルに期待するcontainer rootが台帳で受理済みであることを支払署名前に照合する。SmolLM2用5取引の既存運用と同じ順序。運用Python試験12件成功、Rustは構文のみ確認。候補rootの採択を依頼、署名・支払なし。
 - I17のSCHEDULE予約をRFC-0014 §3の未来slot条件に合わせた。包含猶予内の古い署名slotを持つcarrierでも、凍結時のRateClockが既に到達したslotには新規予約できない。slot 10のcarrierが現在slot 12で到着する境界試験を追加。Rust構文・差分を確認、試験実行はビルド許可後。独立SCHEDULE publicationと具体的CarrierHistoryの接続は未完了。
+- IBMの公開testnet、DAA 23,593の同一sinkで既存Courtを再照合。23,490で追跡した8件のうち3件は23,522でPanelUnavailableによりvoided。同じexecutorの非終端一覧21件（打切りなし）には23,522〜23,523の新規3件が入り、内訳はreceipt_licensed 15、panel_bound 3、provisional 3。旧BASEのhard-deadline bucket 0は21/21、SmolLM2はTIR_CLASS_CONTAINER_UNBOUND。期限到来による個別終端を新規有償Claimの空枠として計上しない。原票の要約は docs/evidence/palw/testnet12-attempt-court-23593.json。
