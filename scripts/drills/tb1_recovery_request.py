@@ -141,7 +141,7 @@ def review_registered_leases(rpc, leases, schedules, valid_from, deadline):
     return dict(point=tip, blueScore=tip_blue, daa=tip_daa, earliestCommonDaa=begin, untilExclusiveDaa=stop, leases=rows)
 
 
-def exchange_finality_depth(rpc):
+def publication_depths(rpc, tip):
     reply = rpc.call('getPalwFenceSchedule', {'view': 'pruned-storage', 'key': ''})
     if not reply.get('available') or not reply.get('found'):
         raise ValueError('selected node did not report its finality depth')
@@ -149,10 +149,25 @@ def exchange_finality_depth(rpc):
     depth = view.get('finalityDepth')
     if view.get('kind') != 'palwPrunedStorage' or type(depth) is not int or depth <= 0:
         raise ValueError('invalid finality depth in pruned-storage view')
-    return depth
+    pruning_depth = view.get('pruningDepth')
+    if type(pruning_depth) is not int or pruning_depth <= 0:
+        raise ValueError('invalid pruning depth in pruned-storage view')
+    def header(block):
+        result = rpc.call('getBlock', {'hash': block, 'includeTransactions': False})['block']['header']
+        if result['hash'] != block:
+            raise ValueError('wrong header in pruning point observation')
+        return result
+    head = header(tip[0])
+    pruning = header(head['pruningPoint'])
+    blue, daa = int(pruning['blueScore']), int(pruning['daaScore'])
+    if not 0 <= blue <= tip[1] or not 0 <= daa <= tip[2]:
+        raise ValueError('pruning point exceeds its referencing header')
+    return dict(finalityDepth=depth, pruningDepth=pruning_depth, tip=tip[0], pruningPoint=pruning['hash'],
+                pruningBlue=blue, pruningDaa=daa, observedBlueLag=tip[1] - blue, observedDaaLag=tip[2] - daa)
 
 
-def timing_review(rows, schedules, finality_depth):
+def timing_review(rows, schedules, depths):
+    finality_depth = depths['finalityDepth']
     from fractions import Fraction
     from math import ceil
     tip, oldest = rows[0], rows[-1]
@@ -182,9 +197,18 @@ def timing_review(rows, schedules, finality_depth):
         projections[purpose] = dict(phases=phases, exchangeBlueMarginAfterOneFinalityDepthFromTip=margin,
                                     releaseFromDaa=schedule['releaseFromDaa'],
                                     daaBeforeRelease=schedule['releaseFromDaa'] - estimate if estimate is not None else None)
+        # The existing EXEC/PANEL verifier checks the close against the batch
+        # parent's pruning point and then checks its settlement snapshot.
+        if purpose in ('EXEC', 'PANEL') and estimate is not None:
+            lag = max(depths['pruningDepth'], depths['observedBlueLag'])
+            elapsed_blue = phases['freeze']['blue'] - tip[1] + lag
+            pruning_daa = tip[2] + ceil(elapsed_blue * max(rates))
+            publication_daa = max(pruning_daa, schedule['releaseFromDaa'])
+            projections[purpose]['pruningCatchupEstimateDaa'] = pruning_daa
+            projections[purpose]['estimatedRemainingDaaForBatchAndCertificate'] = schedule['deadlineExclusiveDaa'] - publication_daa
     return dict(tip=tip[0], blue=tip[1], daa=tip[2], intervals=len(rows) - 1,
                 skippedBlueScores=tip[1] - oldest[1] - len(rows) + 1,
-                windows=windows, holderExchangeFinalityDepth=finality_depth, estimateUsingHighestObservedDaaPerBlue=projections)
+                windows=windows, observedPublicationDepths=depths, holderExchangeFinalityDepth=finality_depth, estimateUsingHighestObservedDaaPerBlue=projections)
 
 
 def main():
@@ -280,7 +304,8 @@ def main():
         from misaka_wrpc_json import WsRpc
         rpc = WsRpc(port=args.timing_rpc_port, timeout=10)
         try:
-            timing = timing_review(observe_timing(rpc), review, exchange_finality_depth(rpc))
+            samples = observe_timing(rpc)
+            timing = timing_review(samples, review, publication_depths(rpc, samples[0]))
         finally:
             rpc.close()
     registered = None
