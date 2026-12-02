@@ -18,10 +18,10 @@ class FundingTests(unittest.TestCase):
         tx = dict(verboseData=dict(transactionId=txid), payload='0100af0100'+CLASS+CONTAINER,
                   inputs=[dict(previousOutpoint=dict(transactionId=prev, index=int(index)))],
                   outputs=[dict(value=value-10, scriptPublicKey=SCRIPT)], subnetworkId='4b'+'00'*19)
-        accepted = dict(header=dict(hash=accepting, daaScore=15), verboseData=dict(isChainBlock=True,
+        accepted = dict(header=dict(hash=accepting, daaScore=15, palwStateRoot="before"), verboseData=dict(isChainBlock=True,
                         selectedParentHash=parent, mergeSetBluesHashes=[carrier], mergeSetRedsHashes=[]))
         ids = [txid]
-        chain = dict(removedChainBlockHashes=[], addedChainBlockHashes=[accepting],
+        chain = dict(removedChainBlockHashes=[], addedChainBlockHashes=[accepting, tip],
                      acceptedTransactionIds=[dict(acceptingBlockHash=accepting, acceptedTransactionIds=ids)])
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp)/'budget'
@@ -29,13 +29,21 @@ class FundingTests(unittest.TestCase):
             args = SimpleNamespace(db=db, parent=accepting, header='root', accepting_block=accepting,
                                    carrier_block=carrier, manifest=None)
             rows = dict(bindingReview=dict(container=CONTAINER, inventory=INVENTORY, **{'class': CLASS}))
+            before = dict(rows["bindingReview"], container=None)
             def body(rpc, h, full=False):
+                if h == tip:
+                    return dict(header=dict(hash=tip, palwStateRoot="root"), verboseData=dict(selectedParentHash=accepting))
                 return dict(header=dict(hash=carrier), transactions=[tx]) if full and h == carrier else accepted
             with patch('smol_admission_carriers.snapshot', return_value=(15, tip)), patch('smol_admission_carriers.freeze_file'), \
-                    patch('smol_admission_carriers.read_admission', return_value=rows), patch('smol_admission_carriers.block', side_effect=body):
+                    patch('smol_admission_carriers.read_admission', return_value=rows), patch('smol_admission_carriers.block', side_effect=body), \
+                    patch('smol_admission_carriers.binding_at_header', return_value=before):
                 rpc = Mock()
                 rpc.call.return_value = chain
                 self.assertEqual(verify_binding(args, rpc)['changeSompi'], value-10)
+                before['container'] = CONTAINER
+                with self.assertRaisesRegex(ValueError, 'already bound'):
+                    verify_binding(args, rpc)
+                before['container'] = None
                 tx['outputs'][0]['value'] -= 1
                 with self.assertRaisesRegex(ValueError, 'actual fee'):
                     verify_binding(args, rpc)

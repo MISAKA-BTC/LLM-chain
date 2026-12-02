@@ -205,6 +205,20 @@ def review_admission(args, manifest, stage, rpc, parent_daa):
     return review
 
 
+def binding_at_header(args, rpc, header, expected_parent, manifest, directory):
+    from copy import copy
+    from palw_devnet_spent import pinned_carriage
+    context = copy(args)
+    context.carriage = directory / header['hash']
+    with context.carriage.open('xb') as stream:
+        page = pinned_carriage(rpc, header['hash'], stream)
+    require(page['parent'] == expected_parent, 'binding carriage differs from selected parent')
+    context.parent, context.state_root, context.header = page['parent'], page['root'], header['palwStateRoot']
+    parent_header = block(rpc, context.parent)['header']
+    require(parent_header['hash'] == context.parent, 'historical binding parent differs')
+    return read_admission(context, manifest, rpc, parent_header['daaScore'])['bindingReview']
+
+
 def verify_binding(args, rpc):
     reservation = lookup(args.db, 'binding')
     parent_daa, tip = snapshot(rpc, args.parent, args.header, include_sink=True)
@@ -235,11 +249,28 @@ def verify_binding(args, rpc):
     source, change = payment(matches[0])
     require(source == reservation['outpoint'] and source in ROOTS and
             0 < ROOTS[source] - change == reservation['fee'] <= LIMITS['binding'], 'binding source or actual fee differs')
+    added = chain['addedChainBlockHashes']
+    require(len(added) >= 2, 'missing child commitment for the binding post-state')
+    child = block(rpc, added[1])
+    require(child['header']['hash'] == added[1] and child['verboseData']['selectedParentHash'] == args.accepting_block,
+            'wrong child for binding post-state')
+    with TemporaryDirectory() as temp:
+        directory = Path(temp)
+        manifest = directory / 'manifest.json'
+        freeze_file(args.manifest, MANIFEST, manifest)
+        before = binding_at_header(args, rpc, accepted['header'], parent, manifest, directory)
+        after = (review['bindingReview'] if args.parent == args.accepting_block and tip == added[1]
+                 else binding_at_header(args, rpc, child['header'], args.accepting_block, manifest, directory))
+    require(before['class'] == CLASS and before['inventory'] == INVENTORY and before['container'] is None,
+            'class already bound or differs before the reserved transaction')
+    require(after['class'] == CLASS and after['inventory'] == INVENTORY and after['container'] == CONTAINER,
+            'binding did not take effect at the accepting block')
     require(snapshot(rpc, args.parent, args.header, include_sink=True) == (parent_daa, tip),
             'selected tip changed during binding audit')
     return dict(selectedTip=tip, selectedParent=args.parent, stateCommitment=args.header, model=CLASS,
                 container=CONTAINER, transactionId=txid, carrierBlock=args.carrier_block, acceptingBlock=args.accepting_block,
-                acceptingDaa=accepted['header']['daaScore'], feeInput=source, feeSompi=reservation['fee'],
+                beforeCommitment=accepted['header']['palwStateRoot'], afterCommitment=child['header']['palwStateRoot'],
+                postStateHeader=added[1], acceptingDaa=accepted['header']['daaScore'], feeInput=source, feeSompi=reservation['fee'],
                 changeOutpoint=txid + ':0', changeSompi=change)
 
 

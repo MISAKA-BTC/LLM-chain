@@ -103,7 +103,7 @@ python3 scripts/ops/smol_admission_carriers.py verify-binding \
   --carrier-block "$CARRIER_BLOCK" --accepting-block "$ACCEPTING_BLOCK"
 ```
 
-出力は当該取引の受理、台帳でのclass・inventory・containerの一致、元UTXO・実費・釣銭を記録する。釣銭の現在の未使用状態は、次回支払時の照合対象である。
+受理ブロックの直前・直後の状態を、各ヘッダーのcommitmentに照合する。同じclassとinventoryが直前は未binding、直後は指定rootであることを要求する。同じrootを再提出しても初回bindingの成功には数えない。出力には両commitment、取引ID、元UTXO・実費・釣銭が残る。この照合はブロック単位の状態変化を確認する。釣銭の現在の未使用状態は、次回支払時の照合対象である。
 
 後続の委員会登録・提案・開示・投票では、smol_admission_carriers.py が署名済み取引と手数料予約を同じ SQLite トランザクションで保存する。出力を受け取る前に中断した場合は、同じ DB から各段階の送信用取引を復元できる。
 
