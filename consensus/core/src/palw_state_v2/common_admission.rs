@@ -168,6 +168,11 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &retirement_key(prefix, id))
     }
 
+    /// The native opening was accepted as a disclosure for this already registered class.
+    pub fn registered_hex64_opening_matches(&self, model: Hash64, anchor: Hash64) -> bool {
+        self.admission_index::<Hash64>(REGISTERED_HEX64_OPENING, model) == Some(anchor)
+    }
+
     fn live_admission_block(&self, model: Hash64) -> Option<Hash64> {
         self.admission_index::<Option<Hash64>>(LIVE_HEAD, model)
             .unwrap_or_else(|| self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'v', &model.as_bytes())))
@@ -411,7 +416,7 @@ pub(super) fn record_decision(
     }
     builder.write_kernel_row(TABLE, key(b'j', &vote.anchor.as_bytes()), None)?;
     let model = vote.proposal.model;
-    let hex64_opening = builder.state.admission_index::<Hash64>(REGISTERED_HEX64_OPENING, model) == Some(vote.anchor);
+    let hex64_opening = builder.state.registered_hex64_opening_matches(model, vote.anchor);
     if hex64_opening {
         builder.write_kernel_row(TABLE, retirement_key(REGISTERED_HEX64_OPENING, model), None)?;
     }

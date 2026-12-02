@@ -80,10 +80,19 @@ pub(crate) fn execute(
     {
         return Err("pending vote differs from the chosen network, candidate or proposal commitment".into());
     }
+    if !params.palw_current_protocol_active_at(point.daa_score)
+        || !state.registered_hex64_opening_matches(proposal.model, request.anchor)
+    {
+        return Err("selected anchor has no active registered HEX64 opening".into());
+    }
     let disclosure = decode(&candidate.program_disclosure_hex)?;
     registration::open_registered_hex64(&proposal, state, &disclosure, params, point.daa_score)
         .ok_or("selected proposal does not bind the supplied HEX64 definition")?;
     if request.yes {
+        // A vote can close a proposal while a stop prevents the native fold from installing the approval.
+        if state.common_model_stopped(proposal.model) {
+            return Err("selected model is stopped; this YES cannot install the paid HEX64 approval".into());
+        }
         state.check_registered_hex64_market(proposal.model)
             .map_err(|e| format!("selected market cannot accept this registered HEX64 approval: {e:?}"))?;
     }
