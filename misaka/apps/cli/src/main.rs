@@ -437,6 +437,30 @@ impl SetupCliArgs {
 
 #[derive(Subcommand, Debug)]
 enum MiningCmd {
+    /// Prepare the local TB1 seat keyset and print only its public commitments and keys.
+    #[cfg(unix)]
+    PrepareTb1Keys {
+        #[arg(long)]
+        custody: std::path::PathBuf,
+    },
+    /// Sign one assigned TB1 seat's key registration and save its funded lifecycle packet.
+    #[cfg(unix)]
+    BindTb1Keys {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        assignment: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        seat: u8,
+        #[arg(long)]
+        owner_seed: std::path::PathBuf,
+        #[arg(long)]
+        custody: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Register a funded HEX64 slot against the selected PREPARED EXEC/PANEL pair.
     #[cfg(unix)]
     RegisterPaidHex64 {
@@ -460,8 +484,9 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: Option<std::path::PathBuf>,
     },
-    /// Send an already signed HEX64 stage packet to the node's transaction pool.
+    /// Send an already signed mining or TB1 lifecycle packet to the node's transaction pool.
     #[cfg(unix)]
+    #[command(visible_alias = "submit-lifecycle-packet")]
     SubmitPaidHex64 {
         #[arg(long)]
         packet: std::path::PathBuf,
@@ -3461,6 +3486,17 @@ async fn run_cli() -> std::process::ExitCode {
                 Ok(a) => operator::wizard::init(ctx, a).await,
                 Err(e) => Err(e),
             }
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::PrepareTb1Keys { custody }) => Box::pin(async move {
+            let keys = misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_keys(&custody)
+                .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
+            println!("{keys}");
+            Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::BindTb1Keys { pinned_block, assignment, seat, owner_seed, custody, funding, output_packet }) => Box::pin(async move {
+            paid_submission::prepare_tb1_binding(ctx, pinned_block, assignment, seat, &owner_seed, &custody, &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::RegisterPaidHex64 { pinned_block, preparation, request, output_packet }) => Box::pin(async move {

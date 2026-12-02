@@ -19,9 +19,7 @@ use std::{
 
 mod holder_key;
 #[cfg(feature = "private-integration-config")]
-mod common_keys;
-#[cfg(feature = "private-integration-config")]
-pub use common_keys::{prepare_common_role_keys, sign_common_role_keys};
+pub use misaka_palw_remote::tb1_exposure::common_keys::{prepare_common_role_keys, sign_common_role_keys};
 #[cfg(feature = "private-integration-config")]
 mod recovery_review;
 #[cfg(feature = "private-integration-config")]
@@ -50,16 +48,7 @@ pub(super) struct Holder {
     errors: [Option<String>; 2],
 }
 
-fn read_key(path: &Path) -> io::Result<[u8; 32]> {
-    let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() != 32 || meta.mode() & 0o077 != 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "TB1 key must be a private 32-byte regular file"));
-    }
-    let mut bytes = [0; 32];
-    file.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
+use misaka_palw_remote::tb1_exposure::common_keys::read_key;
 
 /// Sign one explicitly chosen model ballot and keep its reservation in the seat's own directory.
 pub fn sign_testnet_model_vote(

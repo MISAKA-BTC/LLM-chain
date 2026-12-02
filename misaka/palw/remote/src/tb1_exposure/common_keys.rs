@@ -1,5 +1,6 @@
 //! Bind custody keys to one already-assigned duty using its existing bond owner.
-use super::{read_key, successor_exchange::retain_once};
+use super::successor_dealer::common::retain_once;
+use std::{fs::OpenOptions, io::{self, Read}, os::unix::fs::{MetadataExt, OpenOptionsExt}};
 use kaspa_consensus_core::{
     Hash64,
     config::params::Params,
@@ -9,6 +10,17 @@ use kaspa_consensus_core::{
 };
 use libcrux_ml_dsa::ml_dsa_87;
 use std::{error::Error, path::Path};
+
+pub fn read_key(path: &Path) -> io::Result<[u8; 32]> {
+    let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != 32 || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "TB1 key must be a private 32-byte regular file"));
+    }
+    let mut bytes = [0; 32];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
 
 pub fn sign_common_role_keys(
     params: &Params,

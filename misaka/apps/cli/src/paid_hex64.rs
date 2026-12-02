@@ -791,6 +791,26 @@ pub fn fund(config: &Config, funding: Funding, bytes: Vec<u8>) -> Result<kaspa_r
     Ok(kaspa_rpc_core::RpcTransaction::from(&tx))
 }
 
+/// Sign the selected TB1 seat's key binding and fund it with a separate fee output.
+pub fn prepare_tb1_key_binding(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    owner: &std::path::Path, custody: &std::path::Path, funding: Funding,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let point = state.last_point().ok_or("missing selected TB1 state")?;
+    if state.bond(&kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(funding.point)).is_some() {
+        return Err("use a separate fee UTXO outside registered bonds".into());
+    }
+    let input = funding.point;
+    let amount = funding.output.value;
+    let wire = misaka_palw_remote::tb1_exposure::common_keys::sign_common_role_keys(params, state, assignment, seat, owner, custody)?;
+    let transaction = fund(&Config::new(params.clone()), funding, wire)?;
+    let tx = kaspa_consensus_core::tx::Transaction::try_from(transaction.clone())?;
+    let change = tx.outputs.first().ok_or("missing TB1 binding change")?.value;
+    let fee = amount.checked_sub(change).ok_or("invalid TB1 binding change")?;
+    Ok(serde_json::json!({"point":point.block, "assignment":assignment, "seat":seat, "fundingOutpoint":input,
+                          "feeSompi":fee, "transactionId":tx.id(), "transactions":[transaction]}))
+}
+
 pub fn check_moe3_funding_source(
     params: &kaspa_consensus_core::config::params::Params, state: &PalwChainStateV2, source: &kaspa_consensus_core::block::Block,
     reference: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference, accepted: Hash64,

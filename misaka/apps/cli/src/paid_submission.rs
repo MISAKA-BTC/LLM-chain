@@ -45,6 +45,32 @@ pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_j
     File::open(directory).and_then(|dir| dir.sync_all()).map_err(error)
 }
 
+pub async fn prepare_tb1_binding(
+    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: &Path, funding: &Path, destination: &Path,
+) -> CliResult {
+    use misaka_cli::paid_hex64;
+    let node = wallet::connect(ctx).await?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("TB1 key registration requires the current sink"));
+    }
+    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
+        .await.map_err(error)?;
+    let input: paid_hex64::Funding = serde_json::from_slice(&paid_hex64::read(funding, 64 << 10).map_err(error)?).map_err(error)?;
+    let address = kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)?;
+    let available = wallet::page_all(&node, &address).await?;
+    if !available.iter().any(|u| u.selectable() && u.outpoint == input.point && u.amount == input.output.value
+        && u.entry.script_public_key == input.output.script_public_key && u.entry.block_daa_score == input.accepting_daa) {
+        return Err(error("TB1 fee input differs from a spendable wallet output"));
+    }
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("selected tip changed during TB1 key registration review"));
+    }
+    let packet = paid_hex64::prepare_tb1_key_binding(&node.params, &view.state, assignment, seat, owner, custody, input).map_err(error)?;
+    save(destination, pinned, node.params.genesis.hash, &packet)?;
+    println!("{packet}");
+    Ok(())
+}
+
 pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     let stage: SignedStage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
     let node = wallet::connect(ctx).await?;

@@ -135,10 +135,9 @@ pub(super) fn common_role_keys(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, slot: u8, owner: &std::path::Path,
     custody: &std::path::Path, fee: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let funding = recovery_fee_input(state, fee)?;
-    let wire = kaspad_lib::sign_common_role_keys(params, state, assignment, slot, owner, custody)?;
-    let transaction = fund(&Config::new(params.clone()), funding, wire)?;
-    println!("{}", serde_json::json!({"assignment":assignment,"seat":slot,"transaction":transaction}));
+    let funding: Funding = serde_json::from_slice(&read(fee, 64 << 10)?)?;
+    let packet = hex64::prepare_tb1_key_binding(params, state, assignment, slot, owner, custody, funding)?;
+    println!("{}", serde_json::json!({"assignment":assignment,"seat":slot,"transaction":packet["transactions"][0]}));
     Ok(())
 }
 
