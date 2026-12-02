@@ -66,15 +66,15 @@ pub fn verify_ready_packet<'a>(
 
 pub const SUCCESSOR_READY_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/Ready/v1";
 pub const COMMON_READY_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/common/Ready/v2";
-const COMMON_TAG: &[u8; 8] = b"TB1RDY03";
-pub const COMMON_READY_PACKET_BYTES: usize = COMMON_TAG.len() + READY_MESSAGE_BYTES + SIGNATURE_BYTES;
+pub const COMMON_READY_TAG: &[u8; 8] = b"TB1RDY03";
+pub const COMMON_READY_PACKET_BYTES: usize = COMMON_READY_TAG.len() + READY_MESSAGE_BYTES + SIGNATURE_BYTES;
 const SUCCESSOR_TAG: &[u8; 8] = b"TB1RDY02";
 
 pub fn successor_ready_message(row: &Tb1Ready<'_>) -> Option<Vec<u8>> {
     ready_for_suite(row, SUCCESSOR_TAG)
 }
 
-pub fn common_ready_message(row: &Tb1Ready<'_>) -> Option<Vec<u8>> { ready_for_suite(row, COMMON_TAG) }
+pub fn common_ready_message(row: &Tb1Ready<'_>) -> Option<Vec<u8>> { ready_for_suite(row, COMMON_READY_TAG) }
 
 fn ready_for_suite(row: &Tb1Ready<'_>, tag: &[u8; 8]) -> Option<Vec<u8>> {
     if row.round_ref.len() != 64 || row.dealer_slot >= 4 || row.holder_slot >= 4 {
@@ -105,7 +105,7 @@ pub fn check_common_ready_packet(
     purpose: super::rebootstrap::RecoveryPurpose, parent_blue: u64,
 ) -> Option<(usize, usize)> {
     let next_blue = parent_blue.checked_add(1)?;
-    let row = decode(payload, next_blue, COMMON_TAG, SIGNATURE_BYTES)?;
+    let row = decode(payload, next_blue, COMMON_READY_TAG, SIGNATURE_BYTES)?;
     let scores = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
     verify_common_ready(payload, epoch.round_ref(purpose), scores, row.dealer_slot, row.end, next_blue,
         |slot| epoch.keys.get(slot)).map(|r| (r.dealer_slot, r.holder_slot))
@@ -127,7 +127,7 @@ pub(crate) fn verify_common_ready<'a, 'key>(
     payload: &'a [u8], round: crate::Hash64, scores: [u64; 6], dealer: usize, end: Tb1VssEnd,
     position: u64, key_for: impl FnOnce(usize) -> Option<&'key [u8; 2592]>,
 ) -> Option<Tb1Ready<'a>> {
-    let row = checked_ready(payload, round, scores, dealer, end, position, COMMON_TAG, SIGNATURE_BYTES)?;
+    let row = checked_ready(payload, round, scores, dealer, end, position, COMMON_READY_TAG, SIGNATURE_BYTES)?;
     let key = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*key_for(row.holder_slot)?);
     let message = payload.get(..8 + READY_MESSAGE_BYTES)?;
     super::signatures::verify(&key, row.signature, message, COMMON_READY_CONTEXT).then_some(row)

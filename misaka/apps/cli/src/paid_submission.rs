@@ -541,6 +541,31 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     if native.is_empty() || native.iter().any(|tx| tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
         return Err(error("stage has no funded lifecycle group"));
     }
+    use kaspa_consensus_core::palw_tb1::{
+        ready_carrier::{COMMON_READY_TAG, check_common_ready_packet},
+        rebootstrap::RecoveryPurpose,
+        vss_public::successor_ready::CommonVssEpoch,
+    };
+    let mut ready = native.iter().filter(|tx| tx.payload.starts_with(COMMON_READY_TAG)).peekable();
+    if ready.peek().is_some() {
+        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let (live, header) = selected_carriage(&node, tip).await?;
+        if !node.params.palw_tb1_common_roles_active_at(header.daa_score) {
+            return Err(error("common TB1 duties are inactive at Ready submission"));
+        }
+        let epoch = CommonVssEpoch::from_state(&live.state).map_err(error)?
+            .ok_or_else(|| error("missing selected common TB1 keys for Ready submission"))?;
+        for tx in ready {
+            if !RecoveryPurpose::ORDERED.into_iter().any(|purpose| {
+                check_common_ready_packet(&tx.payload, &epoch, purpose, header.blue_score).is_some()
+            }) {
+                return Err(error("signed Ready differs from the selected round, signer or next inclusion window"));
+            }
+        }
+        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+            return Err(error("selected tip changed during Ready review; retry the signed packet"));
+        }
+    }
     use kaspa_consensus_core::palw_tb1::common_rebootstrap;
     if let Some(tx) = native.iter().find(|tx| tx.payload.starts_with(common_rebootstrap::KEY_BOUND_TAG)) {
         if native.len() != 1 {
