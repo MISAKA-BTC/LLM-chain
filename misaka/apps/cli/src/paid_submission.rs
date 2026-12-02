@@ -495,6 +495,18 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("EXEC close parent changed; review the new freeze before submitting"));
         }
     }
+    if native.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_admission::PROPOSAL_TAG)) {
+        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let (live, header) = selected_carriage(&node, tip).await?;
+        let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+            node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
+        );
+        live.state.common_admission_update(&native, network.as_bytes(), header.daa_score, &node.params, |_, _| false)
+            .ok_or_else(|| error("MAD2 proposal and disclosure no longer admissible"))?;
+        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+            return Err(error("selected tip changed during MAD2 proposal review; retry the signed packet"));
+        }
+    }
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
     if native.iter().any(|tx| tx.payload.starts_with(qf1_original_carrier::TAG)) {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;

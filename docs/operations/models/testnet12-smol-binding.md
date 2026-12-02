@@ -163,6 +163,18 @@ misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining review-mad2-e
 
 `selectedParent` と `daa` は指定ブロックが確約した親状態を示す。`authorityEnrolled` は既登録の有無、`enrolledAuthorityMatchesManifest` は既登録委員会との一致を示す。`genesisMarkets` で各市場の移行状態を、`bindingReview` で対象classの登録者とcontainerを確認する。照会には手数料入力や鍵は不要。
 
+### 登録済みSmolLM2の提案と開示
+
+委員会の登録を確認後、提案ID、排他的期限、承認された2個の手数料入力を指定した要求JSONを使う。各入力の費用上限と5取引全体の承認枠を事前に照合する。次のコマンドは提案と開示の署名済み取引を新規ファイルに保存する。
+
+```bash
+misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining prepare-mad2-model-proposal \
+  --pinned-block "${PINNED_BLOCK:?}" --candidate "${CANDIDATE:?}" --request "${PROPOSAL_REQUEST:?}" \
+  --output-packet "${PROPOSAL_PACKET:?}"
+```
+
+提出には同じファイルを `mining submit-paid-hex64 --packet` に渡す。提出時には最新の選択枝で受付条件を再照合する。委員は両取引が揃って収録された提案のanchorを確認してから投票する。
+
 ### 委員による有償モデル提案への投票
 
 委員会登録と提案・開示の収録後、各委員は対象モデル、提案anchor、提案commitment、自分の席、YES／NOを指定する。自席の鍵と既存の署名journalがあるディレクトリを使用する。

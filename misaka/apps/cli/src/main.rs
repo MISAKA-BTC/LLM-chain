@@ -472,6 +472,18 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Prepare the funded HEX64 descriptor proposal and disclosure for an enrolled MAD2 committee.
+    #[cfg(unix)]
+    PrepareMad2ModelProposal {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        candidate: std::path::PathBuf,
+        #[arg(long)]
+        request: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Sign one explicitly chosen YES or NO using this committee member's persistent ballot journal.
     #[cfg(unix)]
     SignMad2ModelVote {
@@ -3682,6 +3694,16 @@ async fn run_cli() -> std::process::ExitCode {
             pinned_block, local_rpc_port, approved_assignment, certificate, funding, output_packet,
         }) => Box::pin(async move {
             paid_submission::fund_tb1_recovery(ctx, pinned_block, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::PrepareMad2ModelProposal { pinned_block, candidate, request, output_packet }) => Box::pin(async move {
+            let node = wallet::connect(ctx).await?;
+            let (view, _) = paid_submission::selected_carriage(&node, pinned_block).await?;
+            let packet = misaka_cli::paid_hex64::prepare_proposal(&node.params, &view.state, &candidate, &request)
+                .map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
+            paid_submission::save(&output_packet, pinned_block, node.params.genesis.hash, &packet)?;
+            println!("{packet}");
+            Ok(())
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::SignMad2ModelVote {

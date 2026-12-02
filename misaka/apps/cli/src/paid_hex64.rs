@@ -703,6 +703,13 @@ pub fn propose(
     candidate_path: &Path,
     request_path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    println!("{}", prepare_proposal(params, state, candidate_path, request_path)?);
+    Ok(())
+}
+
+pub fn prepare_proposal(
+    params: &Params, state: &PalwChainStateV2, candidate_path: &Path, request_path: &Path,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         palw_qf1::ReadoutMetadata,
         palw_tb1::mad2_admission::{AdmissionProposal, registration},
@@ -774,10 +781,9 @@ pub fn propose(
     let (marker, _) = state.common_admission_update(&native, network.as_bytes(), point.daa_score, params, |_, _| false)
         .ok_or("proposal or disclosure rejected at the selected parent")?;
     if marker != proposal.commitment(authority) { return Err("unexpected proposal commitment".into()); }
-    println!("{}", serde_json::json!({"selectedParent":point.block,"proposalId":proposal.proposal_id,"descriptor":proposal.descriptor,
+    Ok(serde_json::json!({"point":point.block,"selectedParent":point.block,"proposalId":proposal.proposal_id,"descriptor":proposal.descriptor,
         "transactionIds":[native[0].id(),native[1].id()],"generation":proposal.generation,"deadlineExclusive":proposal.deadline_exclusive,"commitment":Hash64::from_bytes(marker),
-        "transactions":transactions}));
-    Ok(())
+        "transactions":transactions}))
 }
 
 #[derive(Deserialize)]
