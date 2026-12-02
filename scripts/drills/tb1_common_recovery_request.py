@@ -468,7 +468,8 @@ def short_freeze_timing(samples, *, authenticated_handover=False):
             unavailable += 1
 
     def stats(values):
-        return dict(samples=len(values), minMs=min(values), medianMs=median(values), maxMs=max(values)) if values else None
+        usable = [value for value in values if value >= 0]
+        return dict(samples=len(usable), minMs=min(usable), medianMs=median(usable), maxMs=max(usable)) if usable else None
 
     # Optimistic timing model: start the second close at the first certificate
     # slot. Actual EXEC publication, computation and candidate intake add work.
@@ -487,7 +488,8 @@ def short_freeze_timing(samples, *, authenticated_handover=False):
     report = dict(publicationPolicy='TB1SFR01', selectedEdges=3, deltaBlue=3, deltaDaa=1,
                 confirmationHeaderTime=stats(confirmed), withOneInclusionEdge=stats(elapsed),
                 incompleteAtTip=unavailable,
-                consecutiveExecPanel=dict(headerTime=stats(paired), withinTenMinutes=sum(t <= 600000 for t in paired),
+                consecutiveExecPanel=dict(headerTime=stats(paired), withinTenMinutes=sum(0 <= t <= 600000 for t in paired),
+                                          reversedHeaderTimes=sum(t < 0 for t in paired),
                                           incompleteAtTip=len(rows) - len(paired),
                                           assumption='Immediate second close at the first modeled inclusion edge.'),
                 publicationSlots=dict(closeToPublication=stats(one_publication),
@@ -495,7 +497,8 @@ def short_freeze_timing(samples, *, authenticated_handover=False):
                                       observedBlueDeltaRange=[min(blue_steps), max(blue_steps)] if blue_steps else None,
                                       exclusiveDaaOffsetCoveringSample=max(daa_steps) + 1 if daa_steps else None,
                                       pairedHeaderTime=stats(both_publications),
-                                      pairedWithinTenMinutes=sum(t <= 600000 for t in both_publications),
+                                      pairedWithinTenMinutes=sum(0 <= t <= 600000 for t in both_publications),
+                                      pairedReversedHeaderTimes=sum(t < 0 for t in both_publications),
                                       pairedIncompleteAtTip=len(rows) - len(both_publications),
                                       assumption='Certificate, batch and publication take consecutive selected blocks. '
                                                  'Model PANEL close at EXEC publication, omitting all intervening work.'),

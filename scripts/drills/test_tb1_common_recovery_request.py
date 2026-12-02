@@ -318,6 +318,16 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(pair['headerTime'], dict(samples=3, minMs=540000, medianMs=600000, maxMs=660000))
         self.assertEqual((pair['withinTenMinutes'], pair['incompleteAtTip']), (2, 10))
 
+    def test_reversed_header_times_do_not_count_as_fast_publications(self):
+        rows = [(str(i), i, i, (12 - i) * 1000) for i in range(13)]
+        timing = r.short_freeze_timing(rows[::-1])
+        pair = timing['consecutiveExecPanel']
+        self.assertEqual((pair['withinTenMinutes'], pair['reversedHeaderTimes'], pair['incompleteAtTip']), (0, 5, 8))
+        report = timing['publicationSlots']
+        self.assertEqual((report['pairedWithinTenMinutes'], report['pairedReversedHeaderTimes'], report['pairedIncompleteAtTip']), (0, 1, 12))
+        self.assertIsNone(report['pairedHeaderTime'])
+        self.assertEqual(report['exclusiveDaaOffsetCoveringSample'], 7)
+
     def test_publication_requires_separate_certificate_batch_and_reference_slots(self):
         rows = [(str(i), i, i, i * 60000) for i in range(13)]
         review = r.short_freeze_timing(rows[::-1])['publicationSlots']
