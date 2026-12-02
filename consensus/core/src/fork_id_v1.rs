@@ -619,6 +619,7 @@ mod tests {
             "palw_common_admission_v1" => params.palw_common_admission_v1 = Some(at),
             "palw_full_protocol_v1" => params.palw_full_protocol_v1 = Some(at),
             "palw_current_protocol_v1" => params.palw_current_protocol_v1 = Some(at),
+            "palw_t12_initial_recovery_v1" => params.palw_t12_initial_recovery_v1 = Some(at),
             "palw_ticket_qualified_panel_v1" => params.palw_ticket_qualified_panel_v1 = Some(at),
             "palw_moe3_market_burn_v2" => params.palw_moe3_market_burn_v2 = Some(at),
             "palw_bootstrap_activation" => params.palw_bootstrap_activation = Some(at),
