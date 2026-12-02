@@ -694,9 +694,19 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
                 if approval.hash() != receipt.approval || funding.reference != source.reference || draw.chain != chain.as_bytes() {
                     return Err("G14 approval differs from the selected Final or its funded claim".into());
                 }
+                use kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id;
+                use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+                let producer = state.bond(&receipt.miner).ok_or("missing Final producer bond")?;
+                let producer_key = producer.pubkey.as_slice().try_into().map_err(|_| "invalid producer replay key")?;
+                let producer_actor = actor_id(&MLDSA87VerificationKey::new(producer_key));
+                let executor_actor = actor_id(&MLDSA87VerificationKey::new(*reg.owner));
+                if receipt.actor == executor_actor || receipt.actor == producer_actor {
+                    return Err("G14 approval belongs to the executor or producer of this Original".into());
+                }
                 let marker = draw.verify_signed_replies(&approval)?;
                 report["g14Approval"] = serde_json::json!({"block":approval.hash(),"daa":approval.header.daa_score,
-                    "actor":receipt.actor,"duty":Hash64::from_bytes(draw.duty),"marker":Hash64::from_bytes(marker)});
+                    "actor":receipt.actor,"executorActor":executor_actor,"producerActor":producer_actor,
+                    "duty":Hash64::from_bytes(draw.duty),"marker":Hash64::from_bytes(marker)});
             }
             let quote = reg.quote.ok_or("missing Original payment quote")?;
             let parsed: misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody = borsh::from_slice(body.body)?;

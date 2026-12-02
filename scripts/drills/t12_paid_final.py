@@ -92,6 +92,10 @@ def collect(peers, child, claim, marker, attempt, fixture, directory):
             "winner-only Final and G14 evidence missing")
     require(verified.get("g14Approval", {}).get("block") == receipt["approvalBlock"],
             "authenticated G14 approval body missing")
+    g14 = verified["g14Approval"]
+    actor = hash64(g14["actor"])
+    require(actor == verified["actor"] and actor not in (hash64(g14["producerActor"]), hash64(g14["executorActor"])),
+            "G14 signer is not an independent selected seat")
     verify_winner(verified["winner"], attempt)
     after = observe(peers, child)
     require(after["checkpoint"] == checkpoint, "Final checkpoint moved during collection")

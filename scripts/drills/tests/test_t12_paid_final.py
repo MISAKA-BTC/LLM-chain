@@ -23,16 +23,18 @@ def winner_report(v):
 
 
 class FinalCollectionTest(unittest.TestCase):
-    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False):
+    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False, excluded=None):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
         checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
         attempt = VECTORS[1]["attempt"]
         report = dict(claim=h(6), finalMarker=h(7), finalBlock=h(2), originalBlock=h(8), close=h(9),
-                      approvalBlock=h(10), attempt=attempt, court="ReplayVerified", point=h(2), committedRoot=h(4),
+                      approvalBlock=h(10), attempt=attempt, court="ReplayVerified", point=h(2), actor=h(13), committedRoot=h(4),
                       committingChild=h(1), genesis=t12.GENESIS, params=checkpoint["params"], schedule=checkpoint["schedule"])
         verified = dict(report, winner=winner_report(VECTORS[1]) if winner else None,
-                        g14Approval=dict(block=h(10)) if approval else {})
+                        g14Approval=dict(block=h(10), actor=h(13), producerActor=h(14), executorActor=h(15)) if approval else {})
+        if excluded:
+            verified["g14Approval"][excluded] = report["actor"]
         if wrong_profile:
             verified["schedule"] = "ef"*32
         if wrong_child:
@@ -54,8 +56,10 @@ class FinalCollectionTest(unittest.TestCase):
             root = Path(d)
             for reason, kwargs in (("checkpoint moved", dict(reorg=True)), ("winner-only", dict(winner=False)),
                                    ("approval body missing", dict(approval=False)), ("consensus profile", dict(wrong_profile=True)),
-                                   ("different checkpoint", dict(wrong_child=True))):
-                output = root / reason
+                                   ("different checkpoint", dict(wrong_child=True)),
+                                   ("independent selected seat", dict(excluded="producerActor")),
+                                   ("independent selected seat", dict(excluded="executorActor"))):
+                output = root / (reason + str(kwargs.get("excluded", "")))
                 with self.assertRaisesRegex(ValueError, reason):
                     self.collect(output, **kwargs)
                 self.assertFalse((output / "report.json").exists())
