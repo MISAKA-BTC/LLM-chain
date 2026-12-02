@@ -383,6 +383,36 @@ mod tests {
     }
 
     #[test]
+    fn common_channel_authenticates_only_the_common_duty_domain() {
+        let record = || Record::new([53; 64], 0, 0, 1, Phase::Dealer, 0, 1).unwrap();
+        let fields = [17; 4 * 66];
+        for (common_sender, common_receiver) in [(true, true), (true, false), (false, true)] {
+            let (mut a, mut b) = UnixStream::pair().unwrap();
+            let sender = ml_dsa_87::generate_key_pair([1; 32]);
+            let receiver = ml_dsa_87::generate_key_pair([2; 32]);
+            let sender_pub = sender.verification_key.clone();
+            let receiver_pub = receiver.verification_key.clone();
+            let peer = thread::spawn(move || {
+                let check = |body: &[u8]| if body == fields { Ok(()) } else { Err(invalid("unexpected fields")) };
+                if common_receiver {
+                    record().receive_common(&mut b, &receiver, &sender_pub, check)
+                } else {
+                    record().receive(&mut b, &receiver, &sender_pub, check)
+                }
+            });
+            let sent = if common_sender {
+                record().send_common(&mut a, &sender, &receiver_pub, &fields)
+            } else {
+                record().send(&mut a, &sender, &receiver_pub, &fields)
+            };
+            drop(a);
+            let expected = common_sender && common_receiver;
+            assert_eq!(sent.is_ok(), expected);
+            assert_eq!(peer.join().unwrap().is_ok(), expected);
+        }
+    }
+
+    #[test]
     fn context_encoding_binds_direction_phase_and_field_count() {
         let s = MLDSA87VerificationKey::new([17; 2592]);
         let r = MLDSA87VerificationKey::new([34; 2592]);
