@@ -41,7 +41,10 @@ def fields(obj, names):
 
 def reviewed_stage_policy(profile, expected_id):
     """Encode the exact Rust stage_capacity::Policy fields in Borsh order."""
-    fields(profile, 'partition phases maxOpenAssignments')
+    short = isinstance(profile, dict) and 'publicationPolicy' in profile
+    fields(profile, 'partition phases maxOpenAssignments' + (' publicationPolicy' if short else ''))
+    if short and profile['publicationPolicy'] != 'TB1SFR01':
+        raise ValueError('unknown TB1 publication policy')
     phases = profile['phases']
     fields(phases, 'EXEC PANEL ROLE')
     encoded = bytearray()
@@ -58,9 +61,16 @@ def reviewed_stage_policy(profile, expected_id):
         for row in phases[purpose]:
             append_resources(row)
     encoded.extend(struct.pack('<H', uint(profile['maxOpenAssignments'], 16)))
-    actual = hash_bytes('MISAKA/TB1/stage-capacity-policy/v1', encoded)
+    domain = 'MISAKA/TB1/stage-capacity-policy/short-freeze/v1' if short else 'MISAKA/TB1/stage-capacity-policy/v1'
+    actual = hash_bytes(domain, encoded)
     if actual != digest(expected_id, 64):
         raise ValueError('stage resource table differs from the proposed signed policy')
+    if short:
+        load = carrier_load(1, SHORT_FREEZE_BYTES)
+        for purpose, stages in phases.items():
+            compute, transient, _, _, transport, _ = stages[7]
+            if compute < load['computeMass'] or transient < load['transientMass'] or transport < SHORT_FREEZE_BYTES:
+                raise ValueError(f'{purpose} certificate slice cannot carry TB1SFR01')
     return dict(stagePolicyId=actual.hex(), encodedBytes=len(encoded), profile=profile)
 
 
@@ -133,7 +143,10 @@ COMMON_KEY_BYTES = 2592
 COMMON_SIGNATURE_BYTES = 4627
 
 
-def capacity_review(proposal):
+SHORT_FREEZE_BYTES = 8 + 6 * 64 + 1 + 3 * (1 + COMMON_SIGNATURE_BYTES)
+
+
+def capacity_review(proposal, *, short_freeze=False):
     rounds = proposal['rounds']
     report = public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES)
     blue_windows = [dict(stage=w['stage'], purpose=w['purpose'], start=w['afterBlue'] + 1, end=w['throughBlue'] + 1,
@@ -145,6 +158,9 @@ def capacity_review(proposal):
         window = dict(purpose=purpose, start=schedule['releaseFromDaa'], end=schedule['deadlineExclusiveDaa'])
         daa_windows.append(dict(window, stage='releaseBatch', minimum=batch['threeHoldersThreeDealers'],
                                 maximum=batch['fourHoldersFourDealers']))
+        if short_freeze:
+            certificate = carrier_load(1, SHORT_FREEZE_BYTES)
+            daa_windows.append(dict(window, stage='shortFreezeCertificate', minimum=certificate, maximum=certificate))
         # TB1CRA01 also carries two hashes, just as TB1CRT01 and TB1PCF01 do.
         ref = carrier_load(1, report['certificateReferencePayloadBytes'])
         daa_windows.append(dict(window, stage='roleAssignment' if purpose == 'ROLE' else 'certificateReference',
@@ -204,6 +220,8 @@ def capacity_review(proposal):
         count = -(-stage['maxDistinctRecords'] // width)
         floors.setdefault(stage['purpose'], {})[stage['stage']] = carrier_load(count, stage['payloadBytesPerRecord'])
     for purpose in rounds:
+        if short_freeze:
+            floors[purpose]['shortFreezeCertificate'] = carrier_load(1, SHORT_FREEZE_BYTES)
         floors[purpose]['releaseBatch'] = batch['fourHoldersFourDealers']
         floors[purpose]['certificateOrAssignment'] = carrier_load(1, report['certificateReferencePayloadBytes'])
     floors['EXEC']['jointReady'] = joint
@@ -243,6 +261,37 @@ def capacity_review(proposal):
                       'stages fully contained in each interval. Key bindings precede exchange and are priced separately. '
                       'Excludes private exchange, workload-specific EXEC/PANEL closes/registration, UTXO storage mass, '
                       'retained bytes, service work and pre-existing obligations. Blue scores can skip. No capacity is reserved.')
+
+
+def short_freeze_timing(samples):
+    """Replay the depth predicates and one later inclusion edge on selected headers, oldest first."""
+    from statistics import median
+
+    rows = list(reversed(samples))
+    elapsed = []
+    confirmed = []
+    unavailable = 0
+    for start, close in enumerate(rows):
+        for i in range(start + 3, len(rows)):
+            at = rows[i]
+            if at[1] - close[1] >= 3 and at[2] - close[2] >= 1:
+                confirmed.append(at[3] - close[3])
+                if i + 1 < len(rows):
+                    elapsed.append(rows[i + 1][3] - close[3])
+                else:
+                    unavailable += 1
+                break
+        else:
+            unavailable += 1
+
+    def stats(values):
+        return dict(samples=len(values), minMs=min(values), medianMs=median(values), maxMs=max(values)) if values else None
+
+    return dict(publicationPolicy='TB1SFR01', selectedEdges=3, deltaBlue=3, deltaDaa=1,
+                confirmationHeaderTime=stats(confirmed), withOneInclusionEdge=stats(elapsed),
+                incompleteAtTip=unavailable,
+                scope='Overlapping historical selected-chain cuts. Header-time differences include clock variation. '
+                      'One extra edge models a carrier slot; quorum, inclusion, share release and deadlines are unverified.')
 
 
 def review_public_timing(proposal, samples, depths):
@@ -343,15 +392,21 @@ def main():
         reviewed_policy = None
         if args.stage_policy:
             reviewed_policy = reviewed_stage_policy(json.loads(args.stage_policy.read_bytes()), proposal['ruleset']['stagePolicyId'])
-        loads = capacity_review(proposal)
+        short = reviewed_policy is not None and reviewed_policy['profile'].get('publicationPolicy') == 'TB1SFR01'
+        loads = capacity_review(proposal, short_freeze=short)
         timing = None
         if args.timing_rpc_port is not None:
             from contextlib import closing
             from misaka_wrpc_json import WsRpc
             with closing(WsRpc(port=args.timing_rpc_port, timeout=10)) as rpc:
                 samples = observe_timing(rpc)
-                depths = publication_depths(rpc, samples[0])
-                timing = review_public_timing(proposal, samples, depths)
+                if short:
+                    timing = short_freeze_timing(samples)
+                elif reviewed_policy is not None:
+                    timing = review_public_timing(proposal, samples, publication_depths(rpc, samples[0]))
+                else:
+                    timing = dict(publicationPolicy='unverified', legacyProjection=review_public_timing(
+                        proposal, samples, publication_depths(rpc, samples[0])), shortFreezeProjection=short_freeze_timing(samples))
         if args.carrier_out:
             if not args.approved_assignment:
                 raise ValueError('assembly requires --approved-assignment')

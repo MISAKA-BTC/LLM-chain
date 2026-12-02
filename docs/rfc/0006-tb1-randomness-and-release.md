@@ -181,6 +181,8 @@ VSS終了時、正直holderはRoundRef、dealer、VSS終了までの公開transc
 
 DAA 23,346時点の3区間（各64 selected-parent辺）では平均79.61〜82.49秒/辺。3辺×2用途の確認だけで7.96〜8.25分、証明包含に各1辺を加えると10.61〜11.00分。署名収集、別のshare・certificate搬送、LLM、Court、ROLEの所要時間は別途計上する。10分での公開完了は未実証。深度は運用候補であり、短距離reorg確率の上限を示すものではない。[観測窓](../evidence/palw/testnet12-common-tb1-clock-23346.json)
 
+短時間公開の容量表は既存の6次元・9段階の符号化を使用し、表の識別domainを `MISAKA/TB1/stage-capacity-policy/short-freeze/v1` とする。これにより復旧認可の署名本文が短時間公開用の表を識別できる。各用途のclose後、元のDAA公開窓内のcertificate段階（index 7）に3署名証明1件を同一ブロックに収録できる枠を予約する。標準の1入力・釣銭1出力では32,478 compute Mass・87,072 transient Mass、payloadは14,277 B。署名検証work、保存・再送、他役務との競合および実取引の総Massは別途照合する。
+
 ### 6.2 SCHEDULE、ROLE、ADMISSION
 
 - **SCHEDULE:** 未失効・未消費・未予約の適格credit集合、予約ID、割当policy、未来slot範囲を閉じ、安定化後にsigma_Sを公開する。割当を見て集合・区間を選び直さない。現在生成中のscheduleのpermitを、そのseedを運ぶcarrierの前提にしない。

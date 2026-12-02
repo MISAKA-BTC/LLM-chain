@@ -24,6 +24,9 @@ pub struct Policy {
     pub partition: Resources,
     pub phases: [[Resources; PHASES]; 3],
     pub max_open_assignments: u16,
+    /// Selected by the profile hash domain; the historic resource table encoding is unchanged.
+    #[borsh(skip)]
+    pub short_freeze: bool,
 }
 
 impl Policy {
@@ -31,7 +34,8 @@ impl Policy {
         use sha3::{Digest, Sha3_512};
         Hash64::from_bytes(
             Sha3_512::new()
-                .chain_update(b"MISAKA/TB1/stage-capacity-policy/v1")
+                .chain_update(if self.short_freeze { b"MISAKA/TB1/stage-capacity-policy/short-freeze/v1".as_slice() }
+                              else { b"MISAKA/TB1/stage-capacity-policy/v1".as_slice() })
                 .chain_update(borsh::to_vec(self).expect("fixed TB1 capacity profile"))
                 .finalize()
                 .into(),
@@ -127,6 +131,21 @@ impl Reservation {
             }
         }
         true
+    }
+
+    /// The vote carrier is accepted after close and before release shares.
+    /// Phase 5 ends at close. Phase 7 covers certificates in the signed DAA window.
+    fn admits_short_freeze(&self, params: &Params) -> bool {
+        use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
+        let payload = super::short_freeze::CERTIFICATE_BYTES as u64;
+        let envelope = NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..super::winner_capacity::funded_control_envelope() };
+        let Ok(mass) = NativeCarriageMassParamsV22::from_consensus_params(params).non_contextual_envelope(&envelope) else {
+            return false;
+        };
+        self.windows.iter().all(|purpose| {
+            let slice = purpose[7].resources.0;
+            mass.compute_mass <= slice[0] && mass.transient_mass <= slice[1] && payload <= slice[4]
+        })
     }
 
     fn make(policy: &Policy, assignment: Hash64, plan: &RecoveryPlan, blue: u64, daa: u64, evidence_end: u64) -> Option<Self> {
@@ -243,7 +262,7 @@ impl Allocation {
             return Ok(None);
         }
         let Some(reservation) = Reservation::make(policy, assignment, plan, blue, daa, evidence_end) else { return Ok(None) };
-        if !reservation.admits_public_carriers(params, policy.partition) { return Ok(None); }
+        if !reservation.admits_public_carriers(params, policy.partition) || (policy.short_freeze && !reservation.admits_short_freeze(params)) { return Ok(None); }
         let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
         let prior = state.tb1_open_stage_assignments()?;
         if prior.windows(2).any(|w| w[0] >= w[1]) || prior.len() > usize::from(u16::MAX) {
@@ -288,6 +307,7 @@ mod tests {
             partition: Resources([100; DIMENSIONS]),
             phases: [[Resources([1; DIMENSIONS]); PHASES]; 3],
             max_open_assignments: 2,
+            short_freeze: false,
         };
         Reservation::make(&policy, Hash64::default(), &plan, 9, 10, 30).unwrap()
     }
@@ -330,6 +350,24 @@ mod tests {
             assert!(!reservation.admits_public_carriers(params, cap));
             reservation.windows[index][5].resources.0[1] = required;
             assert!(reservation.admits_public_carriers(params, cap));
+        }
+    }
+
+    #[test]
+    fn short_freeze_needs_a_whole_post_close_certificate_in_each_purpose() {
+        let params = &crate::config::params::TESTNET_PARAMS;
+        let mut reservation = example();
+        let required = [32_478, 87_072, 0, 0, 14_277, 0];
+        for stages in &mut reservation.windows {
+            stages[7].resources = Resources(required);
+        }
+        assert!(reservation.admits_short_freeze(params));
+        for purpose in 0..3 {
+            for dimension in [0, 1, 4] {
+                reservation.windows[purpose][7].resources.0[dimension] -= 1;
+                assert!(!reservation.admits_short_freeze(params));
+                reservation.windows[purpose][7].resources.0[dimension] += 1;
+            }
         }
     }
 

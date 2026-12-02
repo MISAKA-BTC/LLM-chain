@@ -1,0 +1,29 @@
+{
+  "network": "testnet-12",
+  "node": "misaka-ibm",
+  "observedAt": "2026-12-02T13:31:18.018362+00:00",
+  "tip": "5e48f54f17b956959f3debf67187b3fad1efdaaeba64c188defe8d91d4131d22527554534f167518d1209ba9880e6bbf989ff7fe7cf3fae8fb4619c5464ece3a",
+  "daa": 23409,
+  "oldest": "67fa9fecc0e383274a512268a3dbbbfaabd326fd4004c3db57b2bce7b108785798bc0148b374d520a2d9542212e836b4878a3ed66316ae1c6ae9ccffb149fc29",
+  "selectedIntervals": 192,
+  "review": {
+    "publicationPolicy": "TB1SFR01",
+    "selectedEdges": 3,
+    "deltaBlue": 3,
+    "deltaDaa": 1,
+    "confirmationHeaderTime": {
+      "samples": 190,
+      "minMs": 143042,
+      "medianMs": 272551.0,
+      "maxMs": 375324
+    },
+    "withOneInclusionEdge": {
+      "samples": 189,
+      "minMs": 283058,
+      "medianMs": 320375,
+      "maxMs": 404304
+    },
+    "incompleteAtTip": 4,
+    "scope": "Overlapping historical selected-chain cuts. Header-time differences include clock variation. One extra edge models a carrier slot; quorum, inclusion, share release and deadlines are unverified."
+  }
+}

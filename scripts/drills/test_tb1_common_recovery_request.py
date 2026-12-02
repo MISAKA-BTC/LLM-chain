@@ -41,6 +41,33 @@ class CommonRecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'nine'):
             r.reviewed_stage_policy(profile, wanted)
 
+    def test_short_certificate_slices_and_policy_binding(self):
+        load = r.carrier_load(1, 14277)
+        self.assertEqual((load['computeMass'], load['transientMass']), (32478, 87072))
+        rows = [[32478, 87072, 0, 0, 14277, 0] for _ in range(28)]
+        profile = dict(partition=rows[0], phases=dict(EXEC=rows[1:10], PANEL=rows[10:19], ROLE=rows[19:]),
+                       maxOpenAssignments=1, publicationPolicy='TB1SFR01')
+        def expected():
+            wire = b''.join(struct.pack('<6Q', *row) for row in rows) + struct.pack('<H', 1)
+            return r.hash_bytes('MISAKA/TB1/stage-capacity-policy/short-freeze/v1', wire).hex()
+        r.reviewed_stage_policy(profile, expected())
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            r.reviewed_stage_policy({k:v for k,v in profile.items() if k != 'publicationPolicy'}, expected())
+        for stages in profile['phases'].values():
+            for column in (0, 1, 4):
+                stages[7][column] -= 1
+                with self.assertRaisesRegex(ValueError, 'cannot carry'):
+                    r.reviewed_stage_policy(profile, expected())
+                stages[7][column] += 1
+        review = r.capacity_review(proposal(), short_freeze=True)
+        self.assertEqual([w['minimum'] for w in review['daaWindows'] if w['stage'] == 'shortFreezeCertificate'], [load]*3)
+
+    def test_short_depth_replay_waits_for_daa_and_an_extra_carrier_edge(self):
+        samples = [(str(i), 2*i, int(i >= 4), i*1000) for i in reversed(range(6))]
+        review = r.short_freeze_timing(samples)
+        self.assertEqual(review['withOneInclusionEdge'], dict(samples=2, minMs=4000, medianMs=4500, maxMs=5000))
+        self.assertEqual(review['incompleteAtTip'], 4)
+
     def test_wire(self):
         body = r.body_for(proposal(), 200)
         self.assertEqual(len(body), 1452)

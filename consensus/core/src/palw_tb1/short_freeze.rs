@@ -7,6 +7,8 @@ use std::io;
 pub const DOMAIN: &[u8] = b"MISAKA/TB1/common-duty/short-freeze/v1";
 pub const TAG: &[u8; 8] = b"TB1SFR01";
 const VOTE_BYTES: usize = 1 + 4627;
+const MESSAGE_BYTES: usize = 6 * 64 + 1;
+pub const CERTIFICATE_BYTES: usize = TAG.len() + MESSAGE_BYTES + 3 * VOTE_BYTES;
 
 /// Supplied by the selected native close and its assignment, never by the certificate.
 pub struct ShortFreeze {
@@ -21,7 +23,7 @@ pub struct ShortFreeze {
 
 impl ShortFreeze {
     pub fn message(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(6 * 64 + 1);
+        let mut bytes = Vec::with_capacity(MESSAGE_BYTES);
         for value in [self.network, self.ruleset, self.assignment] {
             bytes.extend_from_slice(value.as_byte_slice());
         }
@@ -126,7 +128,7 @@ mod tests {
             cert.push(seat);
             cert.extend_from_slice(ml_dsa_87::sign(&keys[seat as usize].signing_key, &message, DOMAIN, [0; 32]).unwrap().as_slice());
         }
-        assert_eq!(cert.len(), 14277);
+        assert_eq!(cert.len(), CERTIFICATE_BYTES);
         assert!(freeze.check_votes(&cert, key).is_ok());
         assert!(freeze.check_votes(&cert[..cert.len() - VOTE_BYTES], key).is_err());
         let second = TAG.len() + message.len() + VOTE_BYTES;
