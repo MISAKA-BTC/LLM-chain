@@ -351,6 +351,44 @@ struct SuccessorPublication {
     purpose: super::rebootstrap::RecoveryPurpose,
 }
 
+/// Evidence at a selected-chain cut. The native owner resolves the mode from
+/// the original assignment and its signed capacity policy.
+pub enum PublicationView {
+    Finalized(NativeSettlementSnapshotV1),
+    Short { point: Hash64, certificate: Hash64 },
+}
+
+impl PublicationView {
+    fn point(&self) -> Hash64 {
+        match self {
+            Self::Finalized(snapshot) => snapshot.generation,
+            Self::Short { point, .. } => *point,
+        }
+    }
+
+    fn certificate(&self) -> Option<Hash64> {
+        match self {
+            Self::Finalized(_) => None,
+            Self::Short { certificate, .. } => Some(*certificate),
+        }
+    }
+
+    fn check(&self, native: &dyn ConsensusApi, close: Hash64, parent: Hash64) -> io::Result<()> {
+        match self {
+            Self::Finalized(snapshot) => BranchPublicationGate::check_finalized_branch(native, close, parent, snapshot),
+            Self::Short { point, certificate } => {
+                if *point != parent || *certificate == close
+                    || !native.is_chain_ancestor_of(close, *certificate).map_err(Error::other)?
+                    || (*certificate != parent && !native.is_chain_ancestor_of(*certificate, parent).map_err(Error::other)?)
+                {
+                    return Err(invalid("TB1 short freeze certificate is outside the selected publication history"));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 pub struct BranchPublicationGate {
     successor: Option<Box<SuccessorPublication>>,
     close: Hash64,
@@ -361,6 +399,7 @@ pub struct BranchPublicationGate {
     freeze_id: [u8; 64],
     release_from_daa: u64,
     deadline_exclusive_daa: u64,
+    short_certificate: Option<Hash64>,
     stable_block: Hash64,
     closed_at: u64,
     stable_at: u64,
@@ -405,8 +444,8 @@ pub fn verify_prepared_exec_certificate(
     parent_state: &PalwChainStateV2,
     close: Hash64,
     close_limit: usize,
-    observation: &NativeSettlementSnapshotV1,
-    settlement: &NativeSettlementSnapshotV1,
+    observation: &PublicationView,
+    settlement: &PublicationView,
     batch: Hash64,
     candidate: &Block,
     limits: PublicationLimits,
@@ -475,7 +514,7 @@ pub fn verify_prepared_panel_certificate(
 #[allow(clippy::too_many_arguments)]
 pub fn verify_retained_panel_certificate(
     native: &dyn ConsensusApi, parent: Hash64, state: &PalwChainStateV2, close: Hash64, close_limit: usize,
-    observation: &NativeSettlementSnapshotV1, settlement: &NativeSettlementSnapshotV1, batch: Hash64, candidate: &Block,
+    observation: &PublicationView, settlement: &PublicationView, batch: Hash64, candidate: &Block,
     limits: PublicationLimits,
 ) -> io::Result<PanelCertificateReceipt> {
     let (gate, prepared) = BranchPublicationGate::observe_retained(native, state, parent, close, Tb1MiningPurpose::Panel, close_limit, observation)?;
@@ -524,13 +563,13 @@ impl BranchPublicationGate {
     ) -> io::Result<Self> {
         let freeze_id = resolve_published_freeze(native, close, closure, qualified)?;
         Self::observe_freeze(native, close, &closure.round, qualified.root(), freeze_id,
-            (closure.round.purpose == Tb1MiningPurpose::Panel).then_some(*closure), settlement)
+            (closure.round.purpose == Tb1MiningPurpose::Panel).then_some(*closure), &PublicationView::Finalized(settlement.clone()))
     }
 
     /// Resolve the freeze from the accepted branch state before applying the original finality and timing checks.
     pub fn observe_retained(
         native: &dyn ConsensusApi, state: &PalwChainStateV2, parent: Hash64, close: Hash64, purpose: Tb1MiningPurpose,
-        close_limit: usize, settlement: &NativeSettlementSnapshotV1,
+        close_limit: usize, settlement: &PublicationView,
     ) -> io::Result<(Self, PreparedMiningRound)> {
         let selected = SelectedHolderFreeze::from_state(native, state, parent, close, purpose, close_limit)?;
         let panel = if purpose == Tb1MiningPurpose::Panel {
@@ -575,15 +614,24 @@ impl BranchPublicationGate {
             }
             gate.successor = Some(Box::new(SuccessorPublication { source, ready, purpose }));
         }
+        if let Some(certificate) = gate.short_certificate {
+            let successor = gate.successor.as_ref().ok_or_else(|| invalid("short freeze lacks a successor assignment"))?;
+            if !matches!(&successor.source, super::common_role::RoleSource::Common(_))
+                || state.tb1_short_freeze(successor.source.round_for(successor.purpose))?
+                    != Some([certificate, close, Hash64::from_bytes(selected.freeze_id)])
+            {
+                return Err(invalid("short freeze differs from the selected assignment receipt"));
+            }
+        }
         Ok((gate, selected.prepared))
     }
 
     fn observe_freeze(
         native: &dyn ConsensusApi, close: Hash64, round: &super::freeze::Tb1MiningRound, qual_root: [u8; 64], freeze_id: [u8; 64],
-        panel_closure: Option<Tb1MiningClosure>, settlement: &NativeSettlementSnapshotV1,
+        panel_closure: Option<Tb1MiningClosure>, settlement: &PublicationView,
     ) -> io::Result<Self> {
-        let stable_block = settlement.generation;
-        Self::check_finalized_branch(native, close, stable_block, settlement)?;
+        let stable_block = settlement.point();
+        settlement.check(native, close, stable_block)?;
         let header = native.get_header(close).map_err(Error::other)?;
         let stable = native.get_header(stable_block).map_err(Error::other)?;
         if stable.daa_score >= round.deadline_exclusive_daa {
@@ -599,6 +647,7 @@ impl BranchPublicationGate {
             freeze_id,
             release_from_daa: round.release_from_daa,
             deadline_exclusive_daa: round.deadline_exclusive_daa,
+            short_certificate: settlement.certificate(),
             stable_block,
             closed_at: position(header.daa_score, header.blue_score, 3)?,
             stable_at: position(stable.daa_score, stable.blue_score, 3)?,
@@ -732,11 +781,11 @@ impl BranchPublicationGate {
         q: &Tb1Qualification<'_>,
         limits: PublicationLimits,
     ) -> io::Result<([u8; 64], Tb1BeaconSeed)> {
-        self.candidate_with_keys(native, parent, settlement, batch, candidate, Some(q), limits)
+        self.candidate_with_keys(native, parent, &PublicationView::Finalized(settlement.clone()), batch, candidate, Some(q), limits)
     }
 
     pub fn candidate_for_prepared(
-        &self, native: &dyn ConsensusApi, parent: Hash64, settlement: &NativeSettlementSnapshotV1,
+        &self, native: &dyn ConsensusApi, parent: Hash64, settlement: &PublicationView,
         batch: Hash64, candidate: &Block, prepared: &PreparedMiningRound, limits: PublicationLimits,
     ) -> io::Result<([u8; 64], Tb1BeaconSeed)> {
         let bootstrap = match prepared {
@@ -752,10 +801,13 @@ impl BranchPublicationGate {
     }
 
     fn candidate_with_keys(
-        &self, native: &dyn ConsensusApi, parent: Hash64, settlement: &NativeSettlementSnapshotV1,
+        &self, native: &dyn ConsensusApi, parent: Hash64, settlement: &PublicationView,
         batch: Hash64, candidate: &Block, q: Option<&Tb1Qualification<'_>>, limits: PublicationLimits,
     ) -> io::Result<([u8; 64], Tb1BeaconSeed)> {
-        Self::check_finalized_branch(native, self.close, parent, settlement)?;
+        if settlement.certificate() != self.short_certificate {
+            return Err(invalid("TB1 publication views disagree on the freeze authority"));
+        }
+        settlement.check(native, self.close, parent)?;
         if batch == candidate.hash() || !native.is_chain_ancestor_of(batch, parent).map_err(Error::other)? {
             return Err(invalid("TB1 release batch does not precede the candidate"));
         }
