@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from smol_admission_carriers import ROOTS, SCRIPT, authorized_value, payment, spendable
+from smol_admission_carriers import ROOTS, SCRIPT, check_migration, authorized_value, payment, spendable
 from smol_fee_budget import reserve
 
 
@@ -27,6 +27,16 @@ class FundingTests(unittest.TestCase):
             tx['outputs'][0]['scriptPublicKey'] = '0000'
             with self.assertRaisesRegex(ValueError,'approved registrant'):
                 payment(tx)
+
+    def test_requires_active_migration_before_funding(self):
+        market = dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None)
+        review = dict(selectedParent='p', daa=12, migrationActivationDaa=12, genesisMarkets=[market])
+        check_migration(review, 'p')
+        for change in (dict(migrationActivationDaa=None), dict(migrationActivationDaa=13),
+                       dict(selectedParent='other'), dict(genesisMarkets=[]),
+                       dict(genesisMarkets=[dict(market, enrollmentMarketError='pending')])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_migration(dict(review, **change), 'p')
 
     def test_pending_conflicts_with_authorized_root(self):
         txid, index = next(iter(ROOTS)).split(':')

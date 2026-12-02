@@ -104,6 +104,15 @@ def freeze_file(path, digest, destination):
     destination.write_bytes(data)
 
 
+def check_migration(review, parent):
+    cut = review['migrationActivationDaa']
+    rows = review['genesisMarkets']
+    require(review['selectedParent'] == parent and type(cut) is int and cut <= review['daa']
+            and bool(rows) and all(row['marketEligibleUnderMigrationRules'] is True
+                                   and row['enrollmentMarketError'] is None for row in rows),
+            'approved market migration conditions are not active at this selected parent')
+
+
 def prepare(args, rpc):
     request = json.loads(args.request.read_text())
     history = json.loads(args.history.read_text()) if args.history else {}
@@ -138,8 +147,11 @@ def prepare(args, rpc):
         if args.stage == 'vote':
             request['candidate'] = str(candidate)
         checked.write_text(json.dumps(request))
-        cmd = [str(args.builder.resolve()),COMMANDS[args.stage],str(args.config),'testnet-12',str(args.carriage),
-               args.parent,args.state_root,args.header,str(candidate if args.stage == 'proposal' else manifest),str(checked)]
+        base = [str(args.config), 'testnet-12', str(args.carriage), args.parent, args.state_root, args.header]
+        review = [str(args.builder.resolve()), '--t12-review-mad2-enrollment', *base, str(manifest)]
+        check_migration(json.loads(subprocess.run(review, stdout=subprocess.PIPE, check=True).stdout), args.parent)
+        cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *base,
+               str(candidate if args.stage == 'proposal' else manifest), str(checked)]
         result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
     require(result['selectedParent'] == args.parent, 'builder used another parent')
     if args.stage == 'proposal':
