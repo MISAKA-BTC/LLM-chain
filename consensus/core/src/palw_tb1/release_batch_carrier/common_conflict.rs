@@ -33,6 +33,11 @@ pub fn verify(
     payload: &[u8],
 ) -> io::Result<Option<VerifiedConflict>> {
     let Some(packet) = payload.strip_prefix(TAG) else { return Ok(None) };
+    // Both a native block and the offline fee preview must use the selected
+    // parent carrying the duty. A stale DAA must not reopen its evidence window.
+    if state.last_point().is_none_or(|point| point.block != parent || daa < point.daa_score) {
+        return Ok(None);
+    }
     let Ok(rows) = decode_successor_rows(packet, 2, MAX_BATCH) else { return Ok(None) };
     let [left, right] = rows.as_slice() else { return Ok(None) };
     if left.holder_slot != right.holder_slot
@@ -49,6 +54,7 @@ pub fn verify(
     }
     let Some(freeze) = state.tb1_common_role_freeze(round)? else { return Ok(None) };
     if freeze.round != round
+        || freeze.terms.policy_root() != epoch.plan.rounds[RecoveryPurpose::Role.ordinal() as usize].freeze_policy
         || left.context.freeze_id != freeze.id().as_bytes()
         || left.context.qual_root != freeze.qual_root.as_bytes()
         || freeze.qualified_dealer_mask > 15
