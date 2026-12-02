@@ -29,12 +29,12 @@ use std::path::{Path, PathBuf};
 struct Request {
     close_block: PathBuf,
     slot: u64,
-    artifact: PathBuf,
+    artifact: Option<PathBuf>,
     tokenizer: PathBuf,
     job: PathBuf,
     /// Canonical base and frame preimages from the adopted descriptor.
-    base: PathBuf,
-    frame: PathBuf,
+    base: Option<PathBuf>,
+    frame: Option<PathBuf>,
     operation: Operation,
 }
 
@@ -45,6 +45,10 @@ enum Operation {
         owner_seed: PathBuf,
         producer_seed: PathBuf,
         producer_bond: kaspa_consensus_core::tx::TransactionOutpoint,
+        fees: [Funding; 3],
+    },
+    Final {
+        original_block: PathBuf,
         fees: [Funding; 3],
     },
     Replay {
@@ -145,12 +149,44 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     if ids.len() != registration.job_tokens as usize || prompt_token_ids_root_v1(&ids)? != registration.job {
         return Err("job tokens differ from the signed slot".into());
     }
-    let artifact = TirArtifactV1::open(&request.artifact)?;
+    let config = Config::new(params.clone());
+    if let Operation::Final { original_block, fees: [a, b, c] } = request.operation {
+        use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG, final_from_disclosure};
+        if a.point == b.point || a.point == c.point || b.point == c.point {
+            return Err("Final fee inputs must be distinct".into());
+        }
+        let original = accepted_body(&original_block, 64 << 20)?;
+        let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
+        source.reference.check_execution_slot(source.reference.claim, attempt, &slot)?;
+        let mut disclosure = TAG.to_vec();
+        for token in ids {
+            disclosure.extend_from_slice(&token.to_le_bytes());
+        }
+        let (marker, _) =
+            final_from_disclosure(&chain, state, point.block, *point, source, &close, &original, &disclosure[TAG.len()..])
+                .map_err(|why| format!("invalid HEX64 Final disclosure: {why:?}"))?
+                .ok_or("Final requires a completed replay, closed Court window and eligible funded work")?;
+        let txs = [
+            fund(&config, a, FINAL_TAG.to_vec())?,
+            fund(&config, b, source.reference.encode().to_vec())?,
+            fund(&config, c, disclosure)?,
+        ];
+        println!(
+            "{}",
+            serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
+            "attempt":hex(&attempt),"descriptor":descriptor,"result":{"claim":source.reference.claim,"marker":hex(&marker),"transactions":txs}})
+        );
+        return Ok(());
+    }
+    let artifact = TirArtifactV1::open(request.artifact.as_deref().ok_or("execution requires the registered artifact")?)?;
     let (inventory, leaves) = artifact.inventory_root()?;
-    let frame = read(&request.frame, kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES)?;
+    let frame = read(
+        request.frame.as_deref().ok_or("missing registered frame")?,
+        kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES,
+    )?;
     let decoder = DecoderSpec::open_registered(
         &descriptor.as_bytes(),
-        &read(&request.base, 1 << 16)?,
+        &read(request.base.as_deref().ok_or("missing registered decoder")?, 1 << 16)?,
         &frame,
         registration.class_id,
         inventory,
@@ -165,8 +201,8 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     }
     let input = decoder.input_tokens(&frame, &attempt, &ids)?;
     let run = || infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos);
-    let config = Config::new(params.clone());
     let packet = match request.operation {
+        Operation::Final { .. } => unreachable!("Final returned before inference"),
         Operation::Original { owner_seed, producer_seed, producer_bond, fees: [a, b, c] } => {
             Moe2AwardReference::for_slot(Hash64::default(), attempt, &slot).check_parent_reservation(state, point.daa_score)?;
             if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&point.daa_score)

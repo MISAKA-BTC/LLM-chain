@@ -165,6 +165,22 @@ pub fn resolve_certified_work<'a>(
     original: &Block,
     disclosure: &'a [u8],
 ) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<WorkError>> {
+    resolve_work(chain, parent, source, close, original, disclosure, false)
+}
+
+/// A Final can record a verified HEX64 execution before Ticket selection. Return only a Final transition.
+pub fn final_from_disclosure(
+    chain: &[u8; 64], parent: &PalwChainStateV2, selected_parent: Hash64, point: crate::palw_state_v2::PalwBlockContextV2,
+    source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &[u8],
+) -> Result<Option<([u8; 64], crate::palw_state_v2::Qf1TerminalUpdate)>, NativeDecodeErrorV1<WorkError>> {
+    let work = resolve_work(chain, parent, source, close, original, disclosure, true)?;
+    Ok(crate::palw_state_v2::Qf1TerminalUpdate::successful_fow1_final(parent, selected_parent, point, &work))
+}
+
+fn resolve_work<'a>(
+    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block,
+    disclosure: &'a [u8], for_final: bool,
+) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<WorkError>> {
     use NativeDecodeErrorV1::{Decode, Resource};
     if disclosure.is_empty() || disclosure.len() > MAX_DISCLOSURE_BYTES {
         return Err(Decode(WorkError::Carriage("invalid QF1 work disclosure carriage")));
@@ -177,22 +193,46 @@ pub fn resolve_certified_work<'a>(
         .ok_or(Decode(WorkError::Carriage("missing QF1 Original receipt")))?;
     super::verify_accepted_body(original, original_block).map_err(history)?;
     super::verify_accepted_body(close, source.reference.close).map_err(history)?;
-    decode_work(chain, parent, source, close, original, disclosure).map_err(|error| match error {
+    decode_work(chain, parent, source, close, original, disclosure, for_final).map_err(|error| match error {
         Resource(why) => Resource(why),
         Decode(why) => Decode(WorkError::Carriage(why)),
     })
 }
 
 fn decode_work<'a>(
-    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &'a [u8],
+    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &'a [u8], for_final: bool,
 ) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<&'static str>> {
     use NativeDecodeErrorV1::{Decode, Resource};
     let original_block = original.hash();
     let accepted_daa = original.header.daa_score;
     let original_transactions = &original.transactions;
     let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original).map_err(Decode)?;
-    if matches!(registration.profile, super::exec_registration::ExecRegistrationProfile::RegisteredPaidHex64 { .. }) {
-        return Err(Decode("registered HEX64 work requires the registered decoder work disclosure"));
+    if let super::exec_registration::ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile {
+        if !for_final { return Err(Decode("registered HEX64 award requires a separate winning work disclosure")); }
+        let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
+        let input = crate::palw_qf1::hex64_input::CertifiedInput::open(close, descriptor, &registration, &source.reference.attempt, disclosure)
+            .map_err(Decode)?;
+        let (counts, roots) = original.counts_and_roots();
+        let spec = &input.decoder.spec;
+        if input.commitment(&source.reference.attempt) != (counts[0], roots[0])
+            || counts[1] > u64::from(spec.max_new_tokens) || counts[3] > registration.max_leaves
+            || counts[1].checked_mul(u64::from(spec.width.div_ceil(64))) != Some(counts[2])
+        { return Err(Decode("HEX64 Final input or execution counts differ from the certified job")); }
+        let key = input.work_key(record.graph_ir_root).map_err(Decode)?;
+        let subject = Fow1CertificationSubjectV1::from_qf1(chain, original_block, accepted_daa, source.reference,
+            &registration.key, registration.beneficiary, registration.class_id, key, registration.deadline_exclusive_daa)
+            .with_original_producer(parent, original_transactions).map_err(Decode)?;
+        let owner = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*registration.owner);
+        let producer = subject.producer().and_then(|bond| parent.bond(&bond)).ok_or(Decode("missing HEX64 producer"))?;
+        let producer_key: [u8; 2592] = producer.pubkey.as_slice().try_into().map_err(|_| Decode("invalid HEX64 producer key"))?;
+        let producer_actor = super::panel_reply_carrier::actor_id(&libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(producer_key));
+        let draw = parent.qf1_panel_draw(source.reference.claim).ok_or(Decode("missing HEX64 replay duty"))?;
+        if !matches!(draw.selected.as_slice(), [actor] if *actor != producer_actor && *actor != super::panel_reply_carrier::actor_id(&owner)) {
+            return Err(Decode("HEX64 Final requires an independent one-seat replay"));
+        }
+        return Ok(CertifiedQf1Work { parent: parent.last_point().ok_or(Decode("missing HEX64 Final parent"))?.block,
+            source: source.reference, disclosure, key, model, program_disclosure_len: 0, certification_subject: subject,
+            chain: *chain, panel_payees: Vec::new() });
     }
     check_original_target(&original, &registration).map_err(Decode)?;
     let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;

@@ -2847,7 +2847,7 @@ impl VirtualStateProcessor {
         candidate: &kaspa_consensus_core::block::Block,
     ) -> Result<Option<([u8; 64], kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate)>, PalwLocalTransitionFaultV1> {
         use kaspa_consensus_core::{
-            palw_state_v2::{PalwBlockContextV2, Qf1TerminalUpdate},
+            palw_state_v2::PalwBlockContextV2,
             palw_tb1::{candidate_carriage::profile_transition_tag, qf1_work_carrier::{FINAL_TAG, work_disclosure}},
             subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         };
@@ -2868,17 +2868,17 @@ impl VirtualStateProcessor {
         let Ok(wire) = work_disclosure(&candidate.transactions) else { return Ok(None) };
         let (close, original) = self.private_qf1_award_sources(state, source)
             .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
-        let work = match self.decode_private_moe2_award_work(state, source, wire, &close, &original) {
-            Ok(work) => work,
-            Err(LocalNativeCapacityUnavailable(why)) => return Err(PalwLocalTransitionFaultV1::Resource(why)),
-            Err(LocalNativeStateContextUnavailable(why)) => return Err(PalwLocalTransitionFaultV1::Context(why)),
-            Err(_) => return Ok(None),
-        };
         let point = PalwBlockContextV2 {
             block: candidate.hash(), daa_score: daa, blue_score: candidate.header.blue_score,
             subsidy: self.coinbase_manager.calc_block_subsidy(daa),
         };
-        Ok(Qf1TerminalUpdate::successful_fow1_final(state, parent, point, &work))
+        use kaspa_consensus_core::{palw_native_resource_v1::NativeDecodeErrorV1, palw_tb1::qf1_work_carrier::{final_from_disclosure, WorkError}};
+        match final_from_disclosure(&self.palw_network_domain_v2().as_bytes(), state, parent, point, source, &close, &original, wire) {
+            Ok(update) => Ok(update),
+            Err(NativeDecodeErrorV1::Resource(why)) => Err(PalwLocalTransitionFaultV1::Resource(why)),
+            Err(NativeDecodeErrorV1::Decode(WorkError::History)) => Err(PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable)),
+            Err(NativeDecodeErrorV1::Decode(WorkError::Carriage(_))) => Ok(None),
+        }
     }
 
     pub(super) fn prepare_qf1_material_request(

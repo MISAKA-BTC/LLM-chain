@@ -7,6 +7,7 @@ use misaka_palw_tir::{Block, DType, Dim, Prim, Ref, TensorType};
 pub(crate) mod decision_court;
 pub mod decoder_spec;
 pub mod hex64_terminal;
+pub(crate) mod hex64_input;
 pub mod input_court;
 pub mod readout_chunks;
 pub mod readout_court;
@@ -96,12 +97,7 @@ impl ReadoutBinding {
     /// immutable registration and program. For a split artifact, supply the
     /// authenticated ordinary inventory of the same weights.
     pub fn work_model(&self, graph: Hash64, ordinary_inventory: Hash64) -> WorkModel {
-        let mut h = hash(64, b"MISAKA/private/QF1/work-model/v1\0");
-        h.update(graph.as_byte_slice()).update(ordinary_inventory.as_byte_slice());
-        for &(block, node) in &self.producers {
-            h.update(&[block]).update(&node.to_le_bytes());
-        }
-        WorkModel(Hash64::from_bytes(*h.finalize().as_array()))
+        WorkModel::from_producers(graph, ordinary_inventory, &self.producers)
     }
 }
 
@@ -156,6 +152,15 @@ fn depends(block: &Block, output: u16, source: Ref, cut: Option<u16>) -> bool {
 pub struct WorkModel(Hash64);
 
 impl WorkModel {
+    fn from_producers(graph: Hash64, ordinary_inventory: Hash64, producers: &[(u8, u16)]) -> Self {
+        let mut h = hash(64, b"MISAKA/private/QF1/work-model/v1\0");
+        h.update(graph.as_byte_slice()).update(ordinary_inventory.as_byte_slice());
+        for &(block, node) in producers {
+            h.update(&[block]).update(&node.to_le_bytes());
+        }
+        Self(Hash64::from_bytes(*h.finalize().as_array()))
+    }
+
     pub fn work_key(&self, input: WorkInput) -> Hash64 {
         let mut h = hash(64, b"MISAKA/private/QF1/computational-work/v1\0");
         h.update(self.0.as_byte_slice()).update(input.token_root.as_byte_slice()).update(&input.limit.to_le_bytes());

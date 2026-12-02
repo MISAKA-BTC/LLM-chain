@@ -277,7 +277,7 @@ impl Qf1TerminalRuling {
         if deadline != registration.deadline_exclusive_daa {
             return Err("QF1 Court case differs from the admitted deadline");
         }
-        Self::judge::<REQUIRE_COMMITMENT>(chain, reference, admitted_block, original, &registration, candidate, Some((parent, context)))
+        Self::judge::<REQUIRE_COMMITMENT>(chain, reference, admitted_block, original, &registration, candidate, Some((parent, context, close)))
     }
 
     fn judge<const REQUIRE_COMMITMENT: bool>(
@@ -287,7 +287,7 @@ impl Qf1TerminalRuling {
         original: Qf1OriginalCarrier<'_>,
         registration: &ExecRegistration<'_>,
         candidate: &Block,
-        certified: Option<(&PalwChainStateV2, &[u8])>,
+        certified: Option<(&PalwChainStateV2, &[u8], &Block)>,
     ) -> Result<(Self, [u8; 64]), &'static str> {
         use crate::palw_qf1::terminal::{Qf1TerminalContext, TerminalOutcome};
         use sha3::{Digest, Sha3_512};
@@ -307,7 +307,7 @@ impl Qf1TerminalRuling {
                 .chain_update(reference.claim.as_bytes())
         };
         let hex64 = match certified {
-            Some((parent, _)) => certified_hex64_descriptor(parent, reference.close, registration)?,
+            Some((parent, _, _)) => certified_hex64_descriptor(parent, reference.close, registration)?,
             None => None,
         };
         let (outcome, case_marker, verdict_domain): (_, [u8; 64], &[u8]) = match (hex64, carrier.relation) {
@@ -325,6 +325,14 @@ impl Qf1TerminalRuling {
                         let early = hex64_terminal::check_ticket_interior_eos(&spec, &reference.attempt, original.ticket(), carrier.disclosure)
                             .map_err(|_| "invalid HEX64 interior answer opening")?;
                         (early, b"MISAKA/PALW/HEX64/court/early-eos/v1", b"MISAKA/PALW/HEX64/court/early-eos/verdict/v1")
+                    }
+                    Qf1TerminalRelation::ExecInput => {
+                        let (_, _, close) = certified.ok_or("HEX64 input requires a certified close")?;
+                        let input = crate::palw_qf1::hex64_input::CertifiedInput::open(
+                            close, descriptor, registration, &reference.attempt, carrier.disclosure,
+                        )?;
+                        let refuted = input.commitment(&reference.attempt) != (counts[0], roots[0]);
+                        (refuted, b"MISAKA/PALW/HEX64/court/exec-input/v1", b"MISAKA/PALW/HEX64/court/exec-input/verdict/v1")
                     }
                     _ => return Err("unsupported HEX64 Court relation"),
                 };
@@ -357,7 +365,7 @@ impl Qf1TerminalRuling {
                 b"MISAKA/private/QF1/court/readout-end/verdict/v1",
             ),
             (None, relation) => {
-                let (parent, context) = certified.ok_or("QF1 case requires a certified EXEC Original")?;
+                let (parent, context, _) = certified.ok_or("QF1 case requires a certified EXEC Original")?;
                 let (case_domain, verdict_domain) = relation.certified_case_domains().expect("certified relation domains");
                 let marker = hash(case_domain).chain_update(carrier.disclosure).finalize().into();
                 // A template computes its marker here. Imported blocks must already commit it.

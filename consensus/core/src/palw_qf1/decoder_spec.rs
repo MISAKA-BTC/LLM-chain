@@ -34,6 +34,20 @@ pub struct RegisteredDecoder {
 }
 
 impl RegisteredDecoder {
+    /// Reopen the immutable decoder after the caller authenticates the historical EXEC close and its signed slot.
+    pub(crate) fn from_certified_exec(
+        descriptor: Hash64, registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>, base: &[u8], frame: &[u8],
+    ) -> Result<Self, &'static str> {
+        let spec = DecoderSpec::from_hex64_preimages(&descriptor.as_bytes(), base, frame).map_err(|_| "incorrect HEX64 preimages")?;
+        if spec.inventory_root != registration.model_root.as_bytes() || spec.tokenizer_id != registration.tokenizer.as_bytes()
+            || spec.max_new_tokens != registration.decode_tokens {
+            return Err("HEX64 decoder differs from certified registration");
+        }
+        let frame_tokens = validate_frame(&frame[64..], registration.vocab, registration.max_positions, registration.decode_tokens)
+            .map_err(|_| "invalid certified HEX64 frame")?;
+        Ok(Self { descriptor, class_id: registration.class_id, spec, vocab: registration.vocab, max_positions: registration.max_positions, frame_tokens })
+    }
+
     pub fn accepts_exec(&self, vocab: u32, positions: u32, job: u32, limit: u32) -> bool {
         self.vocab == vocab && self.max_positions == positions && self.spec.max_new_tokens == limit && job > 0
             && self.frame_tokens.checked_add(job).and_then(|n| n.checked_add(limit.checked_sub(1)?)).is_some_and(|n| n <= positions)

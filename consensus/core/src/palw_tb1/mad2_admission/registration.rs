@@ -85,6 +85,14 @@ pub fn hex64_program_disclosure(layout: &[u8], base: &[u8], frame: &[u8]) -> Res
     Ok(wire)
 }
 
+pub(crate) fn split_hex64_program(wire: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    let (layout_len, body) = wire.split_first_chunk::<4>()?;
+    let (base_len, body) = body.split_first_chunk::<4>()?;
+    let (layout, body) = body.split_at_checked(u32::from_le_bytes(*layout_len) as usize)?;
+    let (base, frame) = body.split_at_checked(u32::from_le_bytes(*base_len) as usize)?;
+    Some((layout, base, frame))
+}
+
 pub fn open_registered_hex64(
     proposal: &AdmissionProposal, state: &crate::palw_state_v2::PalwChainStateV2, wire: &[u8], params: &Params, daa: u64,
 ) -> Option<crate::palw_qf1::decoder_spec::RegisteredDecoder> {
@@ -101,10 +109,7 @@ pub fn open_registered_hex64(
         || proposal.readout.manifest != container || proposal.readout.final_norm != u16::MAX
         || proposal.readout.scales.iter().any(|scale| *scale != Hash64::default())
     { return None; }
-    let (layout_len, body) = wire.split_first_chunk::<4>()?;
-    let (base_len, body) = body.split_first_chunk::<4>()?;
-    let (layout, body) = body.split_at_checked(u32::from_le_bytes(*layout_len) as usize)?;
-    let (base, frame) = body.split_at_checked(u32::from_le_bytes(*base_len) as usize)?;
+    let (layout, base, frame) = split_hex64_program(wire)?;
     let mut reader = NativeWireReaderV1::new(layout, layout.len() as u64);
     let shape = PalwTirLayoutV1::scan_native_wire_v1(&mut reader).ok()?;
     if reader.remaining() != 0 || shape.heap > params.max_block_mass { return None; }
