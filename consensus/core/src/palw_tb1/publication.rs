@@ -282,11 +282,11 @@ fn certificate_commitment(batch: Hash64, cert: &Tb1BeaconCertificate<'_, usize>)
 // Private order key: DAA first, selected-chain blue score second, intra-block
 // phase last. This preserves ordering when many accepted blocks share one DAA.
 // Limit checks prevent truncating a schedule or mapping distinct positions together.
-fn daa_start(daa: u64) -> io::Result<u64> {
+pub(super) fn daa_start(daa: u64) -> io::Result<u64> {
     Ok(u64::from(u32::try_from(daa).map_err(|_| invalid("TB1 private DAA position overflow"))?) << 32)
 }
 
-fn position(daa: u64, score: u64, phase: u32) -> io::Result<u64> {
+pub(super) fn position(daa: u64, score: u64, phase: u32) -> io::Result<u64> {
     let low = u32::try_from(score).ok().and_then(|v| v.checked_mul(4)).ok_or_else(|| invalid("TB1 private blue position overflow"))?;
     Ok(daa_start(daa)? | u64::from(low + phase))
 }

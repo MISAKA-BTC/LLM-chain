@@ -264,7 +264,11 @@ pub fn verify_successor_release_seed<R: Ord + Copy>(
     if !joint.matches_recovery(recovery) || cut.context.round_ref != ready.round.as_byte_slice() {
         return Err(Tb1PolynomialError::ReleaseContext);
     }
-    if cut.release_from != schedule.release_from_daa || cut.deadline_exclusive != schedule.deadline_exclusive_daa
+    let timing = |_| Tb1PolynomialError::ReleaseTiming;
+    let start = super::publication::daa_start(schedule.release_from_daa).map_err(timing)?;
+    let after_stability = cut.stable_at.checked_add(1).ok_or(Tb1PolynomialError::ReleaseTiming)?;
+    let deadline = super::publication::daa_start(schedule.deadline_exclusive_daa).map_err(timing)?;
+    if cut.release_from != start.max(after_stability) || cut.deadline_exclusive != deadline
         || cut.closed_at > cut.stable_at || cut.stable_at >= cut.release_from
         || !(cut.release_from..cut.deadline_exclusive).contains(&cut.certificate_at)
     {
