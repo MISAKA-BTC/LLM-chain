@@ -98,11 +98,13 @@ class FundingTests(unittest.TestCase):
               'payload':'0100af0100' + CLASS + CONTAINER + '0300',
               'outputs':[{'value':amount - 469687, 'scriptPublicKey':SCRIPT}], 'subnetworkId':'4b' + '00'*19}
         rpc = Mock()
-        rpc.call.return_value = {'block':{'transactions':[tx]}}
+        rpc.call.return_value = {'block':{'header':{'hash':block}, 'transactions':[tx]}}
         with tempfile.TemporaryDirectory() as directory:
             db = Path(directory)/'admission.sqlite'
             reserve(db, [('binding',txid,source,469687)])
             self.assertEqual(authorized_value(txid+':0',rpc,{txid:block},db), amount-469687)
+            with self.assertRaisesRegex(ValueError, 'source block'):
+                authorized_value(txid+':0',rpc,{txid:'ef'*64},db)
             binding = tx['payload']
             for wrong in ['4d41443241553031', '0100af0100' + CLASS + '00' * 64]:
                 tx['payload'] = wrong
@@ -115,6 +117,25 @@ class FundingTests(unittest.TestCase):
             tx['outputs'][0]['scriptPublicKey'] = '0000'
             with self.assertRaisesRegex(ValueError,'approved registrant'):
                 payment(tx)
+
+    def test_change_checks_durable_signed_carrier_before_using_its_output(self):
+        source, amount = next(iter(ROOTS.items()))
+        root, index = source.split(':')
+        txid, block = 'ab'*64, 'cd'*64
+        fee = 489762
+        tx = dict(inputs=[dict(previousOutpoint=dict(transactionId=root, index=int(index)), signatureScript='01')],
+                  outputs=[dict(value=amount-fee, scriptPublicKey=SCRIPT)], subnetworkId='4b'+'00'*19,
+                  payload=b'MAD2AU01'.hex())
+        mined = dict(tx, verboseData=dict(transactionId=txid))
+        rpc = Mock()
+        rpc.call.return_value = dict(block=dict(header=dict(hash=block), transactions=[mined]))
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory)/'fees.sqlite'
+            reserve(db, [('enrollment', txid, source, fee)], signed_transactions={txid:tx})
+            self.assertEqual(authorized_value(txid+':0',rpc,{txid:block},db), amount-fee)
+            mined['inputs'] = [dict(tx['inputs'][0], signatureScript='02')]
+            with self.assertRaisesRegex(ValueError, 'reserved signed transaction'):
+                authorized_value(txid+':0',rpc,{txid:block},db)
 
     def test_binding_preflight_pins_manifest_before_native_review(self):
         source, amount = next(iter(ROOTS.items()))

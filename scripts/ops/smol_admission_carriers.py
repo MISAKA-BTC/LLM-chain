@@ -74,12 +74,19 @@ def authorized_value(outpoint, rpc, history, db, depth=0):
     # A missing journal must never silently create an alternative spending history.
     with closing(sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True)) as connection:
         row = connection.execute('SELECT stage, outpoint, fee FROM reservations WHERE txid=?', (txid,)).fetchone()
+        # Early reservations (and object binding) may only have the native ID.
+        has_carriers = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='signed_carriers'").fetchone()
+        saved = has_carriers and connection.execute('SELECT transaction_json FROM signed_carriers WHERE txid=?', (txid,)).fetchone()
     require(row is not None, 'ancestor absent from the authorized fee journal')
     stage, expected_source, fee = row
     body = block(rpc, history[txid], True)
+    require(body['header']['hash'] == history[txid], 'change source block differs from requested history')
     matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
     require(len(matches) == 1, 'missing unique change transaction in named source block')
     tx = matches[0]
+    if saved:
+        require(signed_fields(tx) == signed_fields(json.loads(saved[0])),
+                'change ancestor differs from its reserved signed transaction')
     require(stage in TAGS and bytes.fromhex(tx['payload']).startswith(TAGS[stage]),
             'change ancestor payload differs from its authorized stage')
     source, change = payment(tx)
