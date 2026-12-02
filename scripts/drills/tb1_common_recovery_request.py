@@ -15,7 +15,10 @@ import json
 import struct
 from pathlib import Path
 
-from tb1_recovery_request import COMMON_RECOVERY_CONTEXT, GENESIS, PREDECESSOR, digest, verify_detached
+from tb1_recovery_request import (
+    COMMON_RECOVERY_CONTEXT, GENESIS, PREDECESSOR, 
+    carrier_load, digest, peak_interval_load, public_capacity_review, verify_detached,
+)
 
 
 def hash_bytes(domain, data):
@@ -84,6 +87,48 @@ def body_for(proposal, old_exec_release):
             + plan + suite + schedule + struct.pack('<QQQQI', service, until, evidence, exposure, maximum) + encoded)
 
 
+def capacity_review(proposal):
+    rounds = proposal['rounds']
+    report = public_capacity_review(rounds)
+    blue_windows = [dict(stage=w['stage'], purpose=w['purpose'], start=w['afterBlue'] + 1, end=w['throughBlue'] + 1,
+                         minimum=w['carrierLoadAtStageMinimum'], maximum=w['carrierLoadAtStageMaximum'])
+                    for w in report['publicVssStageEnvelopes']]
+    daa_windows = []
+    batch = report['releaseBatchCarrierLoad']
+    for purpose, schedule in rounds.items():
+        window = dict(purpose=purpose, start=schedule['releaseFromDaa'], end=schedule['deadlineExclusiveDaa'])
+        daa_windows.append(dict(window, stage='releaseBatch', minimum=batch['threeHoldersThreeDealers'],
+                                maximum=batch['fourHoldersFourDealers']))
+        # TB1CRA01 also carries two hashes, just as TB1CRT01 and TB1PCF01 do.
+        ref = carrier_load(1, report['certificateReferencePayloadBytes'])
+        daa_windows.append(dict(window, stage='roleAssignment' if purpose == 'ROLE' else 'certificateReference',
+                                minimum=ref, maximum=ref))
+    # TB1JRD02 is a separate funded transaction, after both Ready cuts and before the EXEC freeze.
+    joint_start = max(rounds[p]['vssAndFreezeBlue'][4] for p in ('EXEC', 'PANEL')) + 1
+    joint_end = rounds['EXEC']['vssAndFreezeBlue'][5]
+    joint = carrier_load(1, 8 + 64)
+    blue_windows.append(dict(stage='jointReady', purpose='EXEC+PANEL', start=joint_start, end=joint_end,
+                             minimum=joint, maximum=joint))
+    freeze_base = 8 + 64 + 164
+    freeze_blue = rounds['ROLE']['vssAndFreezeBlue'][5]
+    blue_windows.append(dict(stage='candidateFreeze', purpose='ROLE', start=freeze_blue, end=freeze_blue + 1,
+                             minimum=carrier_load(1, freeze_base), maximum=carrier_load(1, freeze_base)))
+    fixed = 8 + 1452 + 10520 + 1
+    daa_windows.append(dict(purpose='initialCohort', stage='recovery', start=proposal['validFromDaa'],
+                            end=proposal['deadlineExclusiveDaa'], minimum=carrier_load(1, fixed + 3 * 4628),
+                            maximum=carrier_load(1, fixed + 4 * 4628)))
+    key_body = 64 * 3 + 68 + 1 + 1952 + 3 * 64
+    setup = carrier_load(4, 8 + key_body + 3309 + 4627 + 3 * (1952 + 3309))
+    return dict(blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
+                peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
+                scope='Non-contextual Mass for distinct public control transactions under the one-input/one-change shape. '
+                      'Minimum assumes a successful four-seat cohort with three qualified dealers and no complaints. '
+                      'Maximum sums independent stage maxima; these need not all occur together. Window peaks count only '
+                      'stages fully contained in each interval. Key bindings precede exchange and are priced separately. '
+                      'Excludes private exchange, workload-specific EXEC/PANEL closes/registration, UTXO storage mass, '
+                      'retained bytes, service work and pre-existing obligations. Blue scores can skip. No capacity is reserved.')
+
+
 def review_packet(body, manifest, witness):
     if witness:
         raise ValueError("all-bond recovery requires an empty roster witness")
@@ -130,6 +175,10 @@ def main():
         proposal = json.loads(args.proposal.read_bytes())
         body = body_for(proposal, struct.unpack_from('<Q', manifest, 64 + 4 * 2592 + 6 * 8)[0])
         assignment = hash_bytes(COMMON_RECOVERY_CONTEXT, body).hex()
+        witness = args.validator_witness.read_bytes() if args.validator_witness else b''
+        if witness:
+            raise ValueError("all-bond recovery requires an empty roster witness")
+        loads = capacity_review(proposal)
         if args.carrier_out:
             if not args.approved_assignment:
                 raise ValueError('assembly requires --approved-assignment')
@@ -139,13 +188,13 @@ def main():
                 if not sep or slot not in ('0', '1', '2', '3') or int(slot) in votes:
                     raise ValueError('expected distinct original seats 0..3 as SLOT=FILE')
                 votes[int(slot)] = Path(filename).read_bytes()
-            carrier = assemble(body, manifest, votes, (args.validator_witness.read_bytes() if args.validator_witness else b''), args.approved_assignment, args.openssl)
+            carrier = assemble(body, manifest, votes, witness, args.approved_assignment, args.openssl)
             with args.carrier_out.open('xb') as dst:
                 dst.write(carrier)
         elif args.review_out:
             if args.signature or args.approved_assignment:
                 raise ValueError('review requires an unsigned proposal')
-            packet = review_packet(body, manifest, (args.validator_witness.read_bytes() if args.validator_witness else b''))
+            packet = review_packet(body, manifest, witness)
             with args.review_out.open('xb') as dst:
                 dst.write(packet)
         elif args.signature or args.approved_assignment or args.validator_witness:
@@ -154,7 +203,7 @@ def main():
             with args.body_out.open('xb') as dst:
                 dst.write(body)
         print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
-                              context=COMMON_RECOVERY_CONTEXT, assignment=assignment, bodyBytes=len(body),
+                              context=COMMON_RECOVERY_CONTEXT, assignment=assignment, bodyBytes=len(body), publicCarrierMassReview=loads,
                               roster=body[312:376].hex(), schedule=body[824:888].hex(),
                               chainChecksPending=['activation and predecessor state', 'anchor stability',
                                                  'inclusion DAA and blue', 'funded bond eligibility and duty capacity']),

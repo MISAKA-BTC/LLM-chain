@@ -212,6 +212,47 @@ def review_registered_leases(rpc, leases, keys, schedules, valid_from, deadline,
                 earliestCommonDaa=begin, untilExclusiveDaa=stop, leases=rows)
 
 
+TESTNET12_BLOCK_MASS = 500_000
+TRANSIENT_MASS_PER_BYTE = 4
+
+
+# Stock testnet-12, one ML-DSA-87 input and one change output. The recorded
+# 19,374-byte binding carrier had compute 37,575 and transient 107,460.
+# MassCalculator charges 1 compute and 4 transient per added payload byte.
+def carrier_load(count, size):
+    compute_each = 18_201 + size
+    transient_each = 29_964 + TRANSIENT_MASS_PER_BYTE * size
+    per_block = min(TESTNET12_BLOCK_MASS // compute_each, TESTNET12_BLOCK_MASS // transient_each)
+    return dict(records=count, payloadBytesPerRecord=size, computeMass=count * compute_each,
+                transientMass=count * transient_each, minimumOtherwiseEmptyBlocks=(
+                    (count + per_block - 1) // per_block if per_block else (0 if count == 0 else None)))
+
+
+def peak_interval_load(windows):
+    """Peak mandatory-window density for each resource separately.
+
+    All intervals are [start, end); a stage contributes only when its entire
+    signed inclusion window is contained. No guessed DAA/blue conversion.
+    """
+    peaks = {}
+    for start in sorted({w['start'] for w in windows}):
+        for end in sorted({w['end'] for w in windows if w['end'] > start}):
+            inside = [w for w in windows if start <= w['start'] and w['end'] <= end]
+            if not inside:
+                continue
+            for bound in ('minimum', 'maximum'):
+                for dimension in ('computeMass', 'transientMass'):
+                    mass = sum(w[bound][dimension] for w in inside)
+                    density = Fraction(mass, end - start)
+                    key = (bound, dimension)
+                    if key not in peaks or density > peaks[key][0]:
+                        peaks[key] = (density, dict(startInclusive=start, endExclusive=end,
+                            totalMass=mass, ceilMassPerScore=-(-mass // (end - start)),
+                            stages=[(w['purpose'], w['stage']) for w in inside]))
+    return {bound: {dim: peaks[bound, dim][1] for dim in ('computeMass', 'transientMass')}
+            for bound in ('minimum', 'maximum')}
+
+
 def public_capacity_review(schedules):
     """Count distinct public VSS records for the initial 4-holder, f=1 suite.
 
@@ -249,19 +290,8 @@ def public_capacity_review(schedules):
     def batch_bytes(holders, dealers):
         message = 4 + 64 + 64 + 64 + 4 + 4 + dealers * (4 + field)
         return 8 + 4 + holders * (4 + message + signature)
-    # Price the same one-input, one-change ML-DSA-87 carrier used by
-    # fund_holder_carrier. Subtract the measured payload from its recorded
-    # masses (binding-carrier-mass.log) to isolate the fixed envelope.
-    def carrier_load(count, size):
-        compute = count * (37_575 - 19_374 + size)
-        transient = count * (107_460 + 4 * (size - 19_374))
-        limit = 500_000  # stock testnet-12 max_block_mass
-        per_block = min(limit // (compute // count), limit // (transient // count))
-        return dict(records=count, payloadBytesPerRecord=size, computeMass=compute,
-                    transientMass=transient, minimumOtherwiseEmptyBlocks=(
-                        (count + per_block - 1) // per_block if per_block else None))
-
     for window in windows:
+        window['carrierLoadAtStageMinimum'] = carrier_load(9 if window['stage'] == 'ready' else 0, window['payloadBytesPerRecord'])
         window['carrierLoadAtStageMaximum'] = carrier_load(window['maxDistinctRecords'], window['payloadBytesPerRecord'])
     return dict(publicVssStageEnvelopes=windows,
                 peakCombinedStageEnvelope=dict(afterBlue=start, throughBlue=end, payloadBytes=amount,

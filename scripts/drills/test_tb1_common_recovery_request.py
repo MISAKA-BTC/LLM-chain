@@ -34,6 +34,25 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(body[824:888], hashlib.sha3_512(b'MISAKA/TB1/common-duty/first-schedule/v2' + body[248:760]).digest())
         self.assertEqual(body[376:440], struct.pack('<8Q', 100, 104, 108, 112, 116, 120, 250, 275))
 
+    def test_stage_mass_and_overlapping_windows(self):
+        self.assertEqual(r.carrier_load(1, 19374)['computeMass'], 37575)
+        self.assertEqual(r.carrier_load(1, 19374)['transientMass'], 107460)
+        report = r.capacity_review(proposal())
+        ready = [w for w in report['blueWindows'] if w['stage'] == 'ready']
+        self.assertEqual(len(ready), 3)
+        self.assertTrue(all(w['minimum']['records'] == 9 and w['maximum']['records'] == 16 for w in ready))
+        peak = r.peak_interval_load(ready)['minimum']['transientMass']
+        self.assertEqual((peak['startInclusive'], peak['endExclusive']), (113, 117))
+        self.assertEqual(peak['totalMass'], sum(w['minimum']['transientMass'] for w in ready))
+        # Separate release deadlines are not rescaled into blue-score windows.
+        releases = [w for w in report['daaWindows'] if w['stage'] == 'releaseBatch']
+        self.assertEqual(len(releases), 3)
+        self.assertTrue(all(w['minimum']['computeMass'] < w['maximum']['computeMass'] for w in releases))
+        freeze, = [w for w in report['blueWindows'] if w['stage'] == 'candidateFreeze']
+        self.assertEqual(freeze['minimum'], freeze['maximum'])
+        self.assertEqual(freeze['maximum']['payloadBytesPerRecord'], 236)
+        self.assertEqual(report['fourOperationalKeyBindings']['records'], 4)
+
     def test_public_packet_for_node_review(self):
         body = r.body_for(proposal(), 200)
         manifest = bytes(10520)
