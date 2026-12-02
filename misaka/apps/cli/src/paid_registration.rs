@@ -122,6 +122,16 @@ pub fn prepare(
     let request: RegistrationRequest = serde_json::from_slice(&read(path, 64 << 10)?)?;
     let decision = state.common_admission_decision(request.accepted).ok_or("missing requested common decision")?;
     let point = state.last_point().ok_or("missing selected parent")?;
+    if !rounds.exec().registration_open_at(point.blue_score, point.daa_score) {
+        return Err(format!("EXEC registration closed at selected parent (blue {}, close {}; DAA {}, release {})",
+            point.blue_score, rounds.exec().close_blue_score, point.daa_score, rounds.exec().release_from_daa).into());
+    }
+    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode
+        else { return Err("missing paid EXEC Court parameters".into()) };
+    let court_limit = bundle.court.max_step_leaf_count();
+    if request.max_leaves > court_limit {
+        return Err(format!("requested {} trace leaves exceed the Court limit of {}", request.max_leaves, court_limit).into());
+    }
     let ticket_qualified_panel = params.palw_ticket_qualified_panel_active_at(point.daa_score);
     if ticket_qualified_panel && request.hex64.is_none() {
         return Err("new paid mining registration requires an authorized HEX64 descriptor".into());
@@ -164,8 +174,6 @@ pub fn prepare(
         return Err("paid QF1 request differs from current admission, bounded funding or fee inputs".into());
     }
     if ticket_qualified_panel {
-        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode
-            else { return Err("missing winner Court parameters".into()) };
         kaspa_consensus_core::palw_state_v2::check_winner_court_room(state, &bundle.state, class, point.daa_score, quote.deadline)?;
     }
     let funder = ml_dsa_87::generate_key_pair(seed(&request.funder_seed)?);

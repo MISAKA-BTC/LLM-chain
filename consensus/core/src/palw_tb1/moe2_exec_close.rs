@@ -231,8 +231,7 @@ pub fn verify_exec_close_with_rules(
         return Err(invalid("TB1 close block does not commit to the supplied closure"));
     }
     let preparation = native.get_header(carrier.preparation).map_err(io::Error::other)?;
-    if preparation.blue_score >= closure.round.close_blue_score
-        || preparation.daa_score >= closure.round.release_from_daa
+    if !closure.round.registration_open_at(preparation.blue_score, preparation.daa_score)
         || !native.is_chain_ancestor_of(carrier.preparation, selected_parent).map_err(io::Error::other)?
         || !native
             .palw_coinbase_commits_to(closure.round.chain_id, carrier.preparation, &rounds.commitment())

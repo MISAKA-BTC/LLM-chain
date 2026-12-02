@@ -366,8 +366,7 @@ impl<'a> ExecInputBatch<'a> {
         }
         let exec = rounds.exec();
         let header = native.get_header(preparation).map_err(io::Error::other)?;
-        if header.blue_score >= exec.close_blue_score
-            || header.daa_score >= exec.release_from_daa
+        if !exec.registration_open_at(header.blue_score, header.daa_score)
             || !native.is_chain_ancestor_of(preparation, parent).map_err(io::Error::other)?
             || !native.palw_coinbase_commits_to(exec.chain_id, preparation, &rounds.commitment()).map_err(io::Error::other)?
         {
@@ -440,7 +439,7 @@ impl<'a> ExecInputBatch<'a> {
         let vote = (|| {
             let header = native.get_header(parent).map_err(io::Error::other)?;
             let exec = self.rounds.exec();
-            if header.blue_score >= exec.close_blue_score || header.daa_score >= exec.release_from_daa {
+            if !exec.registration_open_at(header.blue_score, header.daa_score) {
                 return Err(invalid("EXEC registration window closed"));
             }
             if !native.is_chain_ancestor_of(anchor, parent).map_err(io::Error::other)? {
