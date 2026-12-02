@@ -113,6 +113,15 @@ def check_migration(review, parent):
             'approved market migration conditions are not active at this selected parent')
 
 
+def check_coin_maturity(entry, daa, maturity):
+    accepted = entry['blockDaaScore']
+    require(type(daa) is int and type(accepted) is int and 0 <= accepted < daa
+            and type(maturity) is int and maturity >= 0 and type(entry['isCoinbase']) is bool,
+            'invalid fee input confirmation or maturity parameters')
+    if entry['isCoinbase']:
+        require(daa - accepted >= maturity, 'authorized coinbase is not mature at the selected parent')
+
+
 def prepare(args, rpc):
     request = json.loads(args.request.read_text())
     history = json.loads(args.history.read_text()) if args.history else {}
@@ -134,7 +143,7 @@ def prepare(args, rpc):
         require(key in coins, 'fee input not confirmed in registrant UTXOs')
         entry = coins[key]
         require(entry['scriptPublicKey'] == SCRIPT and entry['amount'] == authorized_value(key, rpc, history, args.db)
-                and entry['blockDaaScore'] < daa, 'fee input is not an authorized mature coin or confirmed change')
+                and entry['blockDaaScore'] < daa, 'fee input is not an authorized confirmed coin or change')
         cap = fund.get('fee_cap', LIMITS[stage])
         require(type(cap) is int and cap > 0, 'invalid requested fee limit')
         fund.update(output={'value':entry['amount'], 'scriptPublicKey':SCRIPT},
@@ -149,7 +158,10 @@ def prepare(args, rpc):
         checked.write_text(json.dumps(request))
         base = [str(args.config), 'testnet-12', str(args.carriage), args.parent, args.state_root, args.header]
         review = [str(args.builder.resolve()), '--t12-review-mad2-enrollment', *base, str(manifest)]
-        check_migration(json.loads(subprocess.run(review, stdout=subprocess.PIPE, check=True).stdout), args.parent)
+        reviewed = json.loads(subprocess.run(review, stdout=subprocess.PIPE, check=True).stdout)
+        check_migration(reviewed, args.parent)
+        for entry in coins.values():
+            check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
         cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *base,
                str(candidate if args.stage == 'proposal' else manifest), str(checked)]
         result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)

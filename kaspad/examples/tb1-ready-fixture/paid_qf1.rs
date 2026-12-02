@@ -434,7 +434,7 @@ pub(super) fn enroll_mad2(
         println!("{}", serde_json::json!({"selectedParent":point.block, "daa":point.daa_score, "plan":plan,
             "policy":policy, "version":version, "rosterMarker":Hash64::from_bytes(marker), "authorityEnrolled":enrolled,
             "marketAndAuthorityPreflightPassed":ready, "migrationActivationDaa":params.palw_current_protocol_cut(),
-            "genesisMarkets":genesis_rows, "payloadBytes":payload.len()}));
+            "coinbaseSpendMaturityDaa":params.coinbase_spend_maturity(), "genesisMarkets":genesis_rows, "payloadBytes":payload.len()}));
         return Ok(());
     };
     if !ready { return Err(format!("MAD2 enrollment unavailable: authorityEnrolled={enrolled}, genesisMarkets={genesis_rows:?}").into()); }

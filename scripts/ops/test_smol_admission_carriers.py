@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from smol_admission_carriers import ROOTS, SCRIPT, check_migration, authorized_value, payment, spendable
+from smol_admission_carriers import ROOTS, SCRIPT, check_coin_maturity, check_migration, authorized_value, payment, spendable
 from smol_fee_budget import reserve
 
 
@@ -27,6 +27,13 @@ class FundingTests(unittest.TestCase):
             tx['outputs'][0]['scriptPublicKey'] = '0000'
             with self.assertRaisesRegex(ValueError,'approved registrant'):
                 payment(tx)
+
+    def test_coinbase_maturity_at_selected_parent(self):
+        entry = dict(blockDaaScore=100, isCoinbase=True)
+        with self.assertRaisesRegex(ValueError, 'not mature'):
+            check_coin_maturity(entry, 109, 10)
+        check_coin_maturity(entry, 110, 10)
+        check_coin_maturity(dict(entry, isCoinbase=False), 101, 10)
 
     def test_requires_active_migration_before_funding(self):
         market = dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None)
