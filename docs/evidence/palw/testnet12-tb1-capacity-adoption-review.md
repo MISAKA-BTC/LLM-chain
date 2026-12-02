@@ -198,3 +198,9 @@ b41615d69で公開経路を照合した。共通holderのreleaseは、closeが�
 署名する計画はEXECと、実行・Original集合閉鎖後のPANELについて、この安定化に届く期限を持つ必要がある。既測約69〜72日/回はその時点の進行速度による外挿であり、期限保証ではない。短期公開Finalのために別のnative安定条件を採用する場合、対象profile・新規登録への有効化境界・reorg時の秘密曝露保護・Nodeとholderの同じ検証条件を設計判断として確定する必要がある。ローカル時計や署名多数決で代替する変更は行っていない。
 
 照合元は common/release.rs の公開ゲート、publication.rs の check_finalized_branch、virtual_processor/native_settlement.rs の native_evaluate_at_boundary と native_finalized_readiness。
+
+### 通常ROLE交代の期限と既存取引の競合（TB1HCR01）
+
+DAA 23,484〜23,579の193選択ブロックを使用。各ROLE closeから短時間freeze、batch、割当の順で収録できた位置を取り、続く4席の鍵登録（各52,165 compute／165,820 transient Mass）と前任3席の認証（32,493／87,132）を順に別ブロックへ置いた。両Massに空きがあれば既存取引と同居する場合、coinbaseだけのブロックを待つ場合の双方で182窓が完走し、末尾11窓は観測不足。closeから認証までの最大選択ブロック数は順に14、16。最大DAA差は双方ともcloseから7、割当から4だった。
+
+この標本を覆う排他的期限の下限候補はROLE close DAA＋8、割当時点からは＋5。前任のROLE期限・役務期限の早い方で成立する必要がある。鍵準備・署名収集・再送の遅延は含まない。初回再始動の期限は別に評価する。同期間のblock-massとpublication-headroomから得た各窓のclose、割当、5件の包含先は claims-evidence/tb1-role-handover-headroom-23484-23579.json に保存した（SHA256 11b5fe7419e79b65ecb887d0a9e99c84e01b7daf7463593a440129988f6ddac1）。
