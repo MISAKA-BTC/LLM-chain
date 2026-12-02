@@ -8,7 +8,7 @@
 
 ### 現行CLIでの前任3席の認可
 
-各前任署名者は、後継4席の公開鍵、容量policy、発効境界、期間を独立に照合して確定したassignment digestと、同じ案の `--review-out` ファイルを使用する。各席の鍵がある端末で、ローカルのtestnet-12ノードのJSON wRPCポートを指定する。
+各前任署名者は、後継4席の公開鍵、容量policy、発効境界、期間を独立に照合して確定したassignment digestと、同じ案の `--review-out` ファイルを使用する。各席の鍵がある端末で、対象プロセスの JSON wRPC ポートを指定する。同じ VPS 上に testnet-12 が複数ある場合があるため、ネットワーク名に加えて選択ブロックと合意パラメータを[4ノード照合手順](../../docs/devnet/palw-testnet-fleet.md)で確認する。
 
 ```bash
 misaka --network testnet-12 mining authorize-tb1-recovery \
