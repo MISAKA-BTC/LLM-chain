@@ -1,5 +1,5 @@
 //! Individual journaled votes and funded publication of an independently collected model quorum.
-use super::{Funding, fund, randomness, read};
+use crate::paid_hex64::{Funding, check_fee_inputs, fund, randomness, read};
 use kaspa_consensus_core::{
     Hash64,
     config::{Config, params::Params},
@@ -60,14 +60,29 @@ fn decode(encoded: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     Ok(bytes)
 }
 
-pub(crate) fn execute(
+pub fn prepare(
     params: &Params,
     state: &PalwChainStateV2,
     manifest: &Path,
     request: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let manifest: Manifest = serde_json::from_slice(&read(manifest, 256 << 10)?)?;
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let request: Request = serde_json::from_slice(&read(request, 128 << 10)?)?;
+    prepare_request(params, state, manifest, request)
+}
+
+pub fn sign(
+    params: &Params, state: &PalwChainStateV2, manifest: &Path, candidate: PathBuf,
+    anchor: Hash64, expected_commitment: Hash64, yes: bool, slot: u32, directory: PathBuf,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    prepare_request(params, state, manifest, Request {
+        anchor, expected_commitment, candidate, yes, operation: Operation::Sign { slot, directory },
+    })
+}
+
+fn prepare_request(
+    params: &Params, state: &PalwChainStateV2, manifest: &Path, request: Request,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let manifest: Manifest = serde_json::from_slice(&read(manifest, 256 << 10)?)?;
     let candidate: Candidate = serde_json::from_slice(&read(&request.candidate, 1 << 20)?)?;
     let point = state.last_point().ok_or("missing selected parent")?;
     let authority = state.mad2_admission_authority().ok_or("no enrolled model authority")?;
@@ -122,11 +137,12 @@ pub(crate) fn execute(
     let vote = if request.yes { Vote::Yes } else { Vote::No };
     match request.operation {
         Operation::Sign { slot, directory } => {
-            let signature = kaspad_lib::sign_testnet_model_vote(&directory, &keys, &ballot, state, slot, vote, randomness()?)?;
-            println!("{}", serde_json::to_string(&SignedVote { slot, signature_hex: faster_hex::hex_string(signature.as_slice()) })?);
+            let key = misaka_palw_remote::tb1_exposure::holder_key::load(&directory, &keys)?;
+            let signature = ballot.sign_common_carriage(state, &directory, slot, &key, vote, randomness()?)?;
+            Ok(serde_json::to_value(SignedVote { slot, signature_hex: faster_hex::hex_string(signature.as_slice()) })?)
         }
         Operation::Assemble { mut votes, funding } => {
-            super::hex64::check_fee_inputs(state, std::slice::from_ref(&funding))?;
+            check_fee_inputs(state, std::slice::from_ref(&funding))?;
             votes.sort_by_key(|row| row.slot);
             let mut signatures = Vec::with_capacity(votes.len());
             for row in &votes {
@@ -154,11 +170,7 @@ pub(crate) fn execute(
             if decision.anchor != request.anchor || decision.proposal != proposal || decision.yes != request.yes {
                 return Err("funded MAD2 decision differs from the reviewed ballot".into());
             }
-            println!(
-                "{}",
-                serde_json::json!({"transactionId":id,"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"decisionMarker":Hash64::from_bytes(marker),"transaction":tx})
-            );
+            Ok(serde_json::json!({"transactionId":id,"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"decisionMarker":Hash64::from_bytes(marker),"transaction":tx}))
         }
     }
-    Ok(())
 }

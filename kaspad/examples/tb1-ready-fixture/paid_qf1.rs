@@ -4,8 +4,6 @@ pub(super) use hex64::{Funding, accepted_body, randomness};
 use hex64::{check_moe3_funding_source, fund, hex, read, seed};
 #[path = "model_capital.rs"]
 pub(super) mod model_capital;
-#[path = "mad2_vote.rs"]
-pub(super) mod mad2_vote;
 
 use kaspa_consensus_core::{
     Hash64,

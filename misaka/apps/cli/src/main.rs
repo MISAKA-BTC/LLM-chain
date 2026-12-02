@@ -472,6 +472,28 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Sign one explicitly chosen YES or NO using this committee member's persistent ballot journal.
+    #[cfg(unix)]
+    SignMad2ModelVote {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        model: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        anchor: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        commitment: kaspa_consensus_core::Hash64,
+        #[arg(long, value_parser = ["yes", "no"])]
+        decision: String,
+        #[arg(long)]
+        manifest: std::path::PathBuf,
+        #[arg(long)]
+        candidate: std::path::PathBuf,
+        #[arg(long)]
+        slot: u32,
+        #[arg(long)]
+        directory: std::path::PathBuf,
+    },
     /// Inspect the testnet-12 committee, genesis markets and optional model binding at the selected tip.
     #[cfg(unix)]
     ReviewMad2Enrollment {
@@ -3654,6 +3676,41 @@ async fn run_cli() -> std::process::ExitCode {
             pinned_block, local_rpc_port, approved_assignment, certificate, funding, output_packet,
         }) => Box::pin(async move {
             paid_submission::fund_tb1_recovery(ctx, pinned_block, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::SignMad2ModelVote {
+            pinned_block, model, anchor, commitment, decision, manifest, candidate, slot, directory,
+        }) => Box::pin(async move {
+            use kaspa_rpc_core::api::rpc::RpcApi;
+            let fail = |why: String| CliError::new(exit::GENERIC, why);
+            if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
+                return Err(fail("model vote requires public testnet-12".into()));
+            }
+            let node = wallet::connect(ctx).await?;
+            let status = node.client.get_palw_node_status().await.map_err(|e| fail(e.to_string()))?;
+            if status.genesis_hash != node.params.genesis.hash.to_string()
+                || status.consensus_params_id != node.params.consensus_params_id().to_string()
+                || status.consensus_schedule_id != node.params.consensus_schedule_id().to_string() {
+                return Err(fail("running node and ballot use different consensus profiles".into()));
+            }
+            let (view, head) = paid_submission::selected_carriage(&node, pinned_block).await?;
+            let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+                view: "mad2-admission".into(), key: model.to_string(),
+            }).await.map_err(|e| fail(e.to_string()))?;
+            let report: serde_json::Value = serde_json::from_str(&response.view_json).map_err(|e| fail(e.to_string()))?;
+            let latest = &report["model"]["latestProposal"];
+            if !response.available || !response.found || report["selectedBlock"] != pinned_block.to_string()
+                || report["selectedDaa"] != head.daa_score || report["model"]["model"] != model.to_string()
+                || latest["anchor"] != anchor.to_string() || latest["state"] != "VOTING"
+                || (decision == "yes" && report["model"]["stopped"].as_bool() != Some(false))
+                || latest["deadlineExclusive"].as_u64().is_none_or(|end| response.now_daa >= end)
+                || node.client.get_block_dag_info().await.map_err(|e| fail(e.to_string()))?.sink != pinned_block {
+                return Err(fail("model proposal is no longer open at the pinned sink".into()));
+            }
+            let signature = misaka_cli::mad2_vote::sign(&node.params, &view.state, &manifest, candidate,
+                anchor, commitment, decision == "yes", slot, directory).map_err(|e| fail(e.to_string()))?;
+            println!("{signature}");
+            Ok(())
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ReviewMad2Enrollment { pinned_block, manifest, class }) => Box::pin(async move {

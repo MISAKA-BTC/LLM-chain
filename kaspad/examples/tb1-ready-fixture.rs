@@ -85,7 +85,8 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             return Err("expected HEADER_COMMITMENT PUBLIC_COMMITTEE_JSON VOTE_REQUEST_JSON".into());
         };
         if header_root.parse::<Hash64>()? != committed { return Err("vote header commitment differs".into()); }
-        return paid_qf1::mad2_vote::execute(&params, &state, manifest.as_ref(), request.as_ref());
+        println!("{}", misaka_cli::mad2_vote::prepare(&params, &state, manifest.as_ref(), request.as_ref())?);
+        return Ok(());
     }
     if command == "--t12-propose-hex64" {
         let [header_root, candidate, request] = rest else {

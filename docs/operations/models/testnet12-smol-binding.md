@@ -138,3 +138,16 @@ misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining review-mad2-e
 ```
 
 `selectedParent` と `daa` は指定ブロックが確約した親状態を示す。`authorityEnrolled` は既登録の有無、`enrolledAuthorityMatchesManifest` は既登録委員会との一致を示す。`genesisMarkets` で各市場の移行状態を、`bindingReview` で対象classの登録者とcontainerを確認する。照会には手数料入力や鍵は不要。
+
+### 委員による有償モデル提案への投票
+
+委員会登録と提案・開示の収録後、各委員は対象モデル、提案anchor、提案commitment、自分の席、YES／NOを指定する。自席の鍵と既存の署名journalがあるディレクトリを使用する。
+
+```bash
+misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining sign-mad2-model-vote \
+  --pinned-block "${PINNED_BLOCK:?}" --model "${CLASS:?}" --anchor "${PROPOSAL_ANCHOR:?}" \
+  --commitment "${PROPOSAL_COMMITMENT:?}" --manifest "${MANIFEST:?}" --candidate "${CANDIDATE:?}" \
+  --slot "${SEAT:?}" --directory "${SEAT_DIRECTORY:?}" --decision "${DECISION:?}"
+```
+
+出力の `slot` と `signatureHex` は集約用の1票。YES集約には異なる3席が同じ提案に対して署名した票を使用する。委員の署名に手数料入力は不要。提案の期限は送信・収録時にも適用される。
