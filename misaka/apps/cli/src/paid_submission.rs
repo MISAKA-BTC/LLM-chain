@@ -45,14 +45,14 @@ pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_j
     File::open(directory).and_then(|dir| dir.sync_all()).map_err(error)
 }
 
-async fn tb1_fee_input(node: &wallet::NodeView, funding: &Path) -> Result<misaka_cli::paid_hex64::Funding, CliError> {
+async fn spendable_fee_input(node: &wallet::NodeView, funding: &Path) -> Result<misaka_cli::paid_hex64::Funding, CliError> {
     use misaka_cli::paid_hex64;
     let input: paid_hex64::Funding = serde_json::from_slice(&paid_hex64::read(funding, 64 << 10).map_err(error)?).map_err(error)?;
     let address = kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)?;
     let available = wallet::page_all(node, &address).await?;
     if !available.iter().any(|u| u.selectable() && u.outpoint == input.point && u.amount == input.output.value
         && u.entry.script_public_key == input.output.script_public_key && u.entry.block_daa_score == input.accepting_daa) {
-        return Err(error("TB1 fee input differs from a spendable wallet output"));
+        return Err(error("fee input differs from a spendable wallet output"));
     }
     Ok(input)
 }
@@ -82,6 +82,49 @@ pub(crate) async fn mad2_intake_carriage(
     Ok(carriage)
 }
 
+pub async fn fund_mad2_enrollment(
+    ctx: &Ctx, pinned: Hash64, manifest: &Path, class: Hash64, funding: &Path, output: &Path,
+) -> CliResult {
+    use kaspa_consensus_core::{config::Config, palw_tir_container_v1::palw_tir_container_registrant_v1};
+    use misaka_cli::{mad2_enrollment, paid_hex64};
+    if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
+        return Err(error("MAD2 enrollment funding requires public testnet-12"));
+    }
+    let node = wallet::connect(ctx).await?;
+    let status = node.client.get_palw_node_status().await.map_err(error)?;
+    if status.genesis_hash != node.params.genesis.hash.to_string()
+        || status.consensus_params_id != node.params.consensus_params_id().to_string()
+        || status.consensus_schedule_id != node.params.consensus_schedule_id().to_string() {
+        return Err(error("running node and enrollment use different consensus profiles"));
+    }
+    let (view, head) = mad2_intake_carriage(&node, pinned).await?;
+    if !node.params.palw_current_protocol_active_at(head.daa_score) || !node.params.palw_common_admission_active_at(head.daa_score) {
+        return Err(error("market migration and common admission must be active before funding"));
+    }
+    let review = mad2_enrollment::review_at(&node.params, &view.state, head.daa_score, manifest, Some(class)).map_err(error)?;
+    if !review.enrollment_ready {
+        return Err(error(format!("MAD2 enrollment unavailable: {}", review.report)));
+    }
+    let input = spendable_fee_input(&node, funding).await?;
+    paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
+    let (_, bond) = palw_tir_container_registrant_v1(&view.state, &class).map_err(error)?
+        .ok_or_else(|| error("missing active model registrant"))?;
+    let address = kaspa_addresses::Address::new(node.params.prefix(), kaspa_addresses::Version::PubKeyHashMlDsa87,
+        &kaspa_hashes::blake2b_512_address_payload(&bond.pubkey).as_bytes());
+    if kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)? != address
+        || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("registrant fee address or selected tip differs"));
+    }
+    let amount = input.output.value;
+    let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, review.payload).map_err(error)?;
+    let change = tx.outputs.first().ok_or_else(|| error("missing enrollment change"))?.value;
+    let fee = amount.checked_sub(change).ok_or_else(|| error("invalid enrollment change"))?;
+    let id = Transaction::try_from(tx.clone()).map_err(error)?.id();
+    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
+    println!("{}", serde_json::json!({"transactionId":id,"feeSompi":fee,"payer":address.to_string(),"pinnedBlock":pinned,"packet":output}));
+    Ok(())
+}
+
 pub async fn fund_tb1_recovery(
     ctx: &Ctx, pinned: Hash64, port: u16, approved: Hash64, certificate: &Path, funding: &Path, output: &Path,
 ) -> CliResult {
@@ -92,7 +135,7 @@ pub async fn fund_tb1_recovery(
     }
     let node = wallet::connect(ctx).await?;
     let (view, header) = selected_carriage(&node, pinned).await?;
-    let input = tb1_fee_input(&node, funding).await?;
+    let input = spendable_fee_input(&node, funding).await?;
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() {
         return Err(error("use a separate fee UTXO outside registered bonds"));
     }
@@ -273,7 +316,7 @@ async fn save_tb1_control(
     pinned: Hash64, mut report: serde_json::Value, payload: Vec<u8>, funding: &Path, output: &Path,
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2};
-    let input = tb1_fee_input(node, funding).await?;
+    let input = spendable_fee_input(node, funding).await?;
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("fee output is a registered bond or the selected tip changed"));
     }
@@ -342,7 +385,7 @@ pub async fn fund_tb1_joint_ready(ctx: &Ctx, pinned: Hash64, assignment: Hash64,
         }
         cuts.push(qualified_ready_cut(&response.view_json, pinned, purpose.name(), epoch.round_ref(purpose))?);
     }
-    let input = tb1_fee_input(&node, funding).await?;
+    let input = spendable_fee_input(&node, funding).await?;
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("fee output is a registered bond or the selected tip changed"));
     }
@@ -381,7 +424,7 @@ pub async fn fund_tb1_vss(
         || !cut.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == preceding_cut) {
         return Err(error("VSS packet names a different selected phase boundary"));
     }
-    let input = tb1_fee_input(&node, funding).await?;
+    let input = spendable_fee_input(&node, funding).await?;
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("fee output is a registered bond or the selected tip changed"));
     }
@@ -403,7 +446,7 @@ pub async fn fund_tb1_ready(
     let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
         .await.map_err(error)?;
     let block = node.client.get_block(pinned, false).await.map_err(error)?;
-    let input = tb1_fee_input(&node, funding).await?;
+    let input = spendable_fee_input(&node, funding).await?;
     if block.header.hash != pinned || block.header.palw_state_root != view.committed_root
         || !block.verbose_data.is_some_and(|v| v.hash == pinned && v.is_chain_block && v.selected_parent_hash == view.parent)
         || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
@@ -426,7 +469,7 @@ pub async fn prepare_tb1_binding(
     }
     let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
         .await.map_err(error)?;
-    let input = tb1_fee_input(&node, funding).await?;
+    let input = spendable_fee_input(&node, funding).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during TB1 key registration review"));
     }
@@ -507,6 +550,11 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
     }
     use kaspa_consensus_core::{palw_state_v2::Qf1TerminalUpdate, palw_tb1::mad2_admission};
+    if native.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG)) {
+        if native.len() != 1 || node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
+            return Err(error("committee enrollment requires a single transaction at its reviewed sink"));
+        }
+    }
     let quorum = native.iter().any(|tx| tx.payload.starts_with(mad2_admission::QUORUM_TAG));
     if quorum || native.iter().any(|tx| tx.payload.starts_with(mad2_admission::PROPOSAL_TAG)) {
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;

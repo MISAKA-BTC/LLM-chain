@@ -528,6 +528,20 @@ enum MiningCmd {
         #[arg(long)]
         class: Option<kaspa_consensus_core::Hash64>,
     },
+    /// Prepare a committee enrollment using a spendable output owned by the designated model registrant.
+    #[cfg(unix)]
+    FundMad2Enrollment {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        manifest: std::path::PathBuf,
+        #[arg(long)]
+        class: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Open the next ROLE epoch from its certificate already recorded on the selected chain.
     #[cfg(unix)]
     FundTb1EpochStart {
@@ -3776,14 +3790,18 @@ async fn run_cli() -> std::process::ExitCode {
                 || status.consensus_schedule_id != node.params.consensus_schedule_id().to_string() {
                 return Err(fail("running node and committee review use different consensus profiles".into()));
             }
-            let (view, _) = paid_submission::selected_carriage(&node, pinned_block).await?;
-            let review = misaka_cli::mad2_enrollment::review(&node.params, &view.state, &manifest, class)
+            let (view, head) = paid_submission::selected_carriage(&node, pinned_block).await?;
+            let review = misaka_cli::mad2_enrollment::review_at(&node.params, &view.state, head.daa_score, &manifest, class)
                 .map_err(|e| fail(e.to_string()))?;
             if node.client.get_block_dag_info().await.map_err(|e| fail(e.to_string()))?.sink != pinned_block {
                 return Err(fail("selected tip changed during committee review".into()));
             }
             println!("{}", review.report);
             Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundMad2Enrollment { pinned_block, manifest, class, funding, output_packet }) => Box::pin(async move {
+            paid_submission::fund_mad2_enrollment(ctx, pinned_block, &manifest, class, &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1EpochStart { pinned_block, successor_authority, funding, output_packet }) => Box::pin(async move {

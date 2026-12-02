@@ -13,6 +13,13 @@ pub struct EnrollmentReview {
 pub fn review(
     params: &Params, state: &PalwChainStateV2, manifest: &Path, review_class: Option<Hash64>,
 ) -> Result<EnrollmentReview, Box<dyn Error>> {
+    let daa = state.last_point().ok_or("missing selected parent")?.daa_score;
+    review_at(params, state, daa, manifest, review_class)
+}
+
+pub fn review_at(
+    params: &Params, state: &PalwChainStateV2, intake_daa: u64, manifest: &Path, review_class: Option<Hash64>,
+) -> Result<EnrollmentReview, Box<dyn Error>> {
     use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for, palw_tb1::mad2_authority};
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -23,15 +30,15 @@ pub fn review(
     }
 
     let point = state.last_point().ok_or("missing selected parent")?;
-    let plan = params.palw_mad2_plan_at(point.daa_score).ok_or("MAD2 plan is inactive")?;
+    let plan = params.palw_mad2_plan_at(intake_daa).ok_or("MAD2 plan is inactive")?;
     let authority = state.mad2_admission_authority();
     let enrolled = authority.is_some();
     let mut genesis_rows = Vec::new();
     let mut ready = !enrolled;
-    if params.palw_common_admission_active_at(point.daa_score) {
+    if params.palw_common_admission_active_at(intake_daa) {
         use kaspa_consensus_core::{palw_mode_v2::PalwConsensusMode, palw_state_v2::PalwConsensusObjectV2 as Object};
         let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing genesis manifest".into()); };
-        let migrate = params.palw_current_protocol_active_at(point.daa_score);
+        let migrate = params.palw_current_protocol_active_at(intake_daa);
         for object in &bundle.genesis_objects {
             match object {
                 Object::ClassRegistered { class_id, artifact_root, .. }
@@ -76,7 +83,7 @@ pub fn review(
         Ok(serde_json::json!({"class":id,"inventory":registered.artifact_root,"container":bound.map(|row| row.container_root),
             "activeRegistrant":signer}))
     }).transpose()?;
-    let report = serde_json::json!({"selectedParent":point.block, "daa":point.daa_score, "plan":plan,
+    let report = serde_json::json!({"selectedParent":point.block, "daa":point.daa_score, "reviewDaa":intake_daa, "plan":plan,
         "policy":policy, "version":version, "rosterMarker":Hash64::from_bytes(marker), "authorityEnrolled":enrolled,
         "enrolledAuthorityMatchesManifest":authority.as_ref().is_some_and(|a| a.marker == marker && a.policy == policy && a.version == version),
         "consensusParamsId":params.consensus_params_id().to_string(), "consensusScheduleId":params.consensus_schedule_id().to_string(),
