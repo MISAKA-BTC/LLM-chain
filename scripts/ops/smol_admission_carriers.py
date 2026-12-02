@@ -17,7 +17,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from smol_fee_budget import LIMITS, TXID, lookup, lookup_packet, reserve
+from smol_fee_budget import LIMITS, TOTAL, TXID, lookup, lookup_packet, reserve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'drills'))
 from misaka_wrpc_json import WsRpc
@@ -435,9 +435,52 @@ def verify_vote(args, rpc):
                 allocation=model['selectedEpochAllocation'])
 
 
+def verify_budget(args, rpc):
+    """Reconcile all five accepted fees and the permitted change ancestry at one selected tip."""
+    binding = verify_binding(args, rpc)
+    enrollment = verify_enrollment(args, rpc)
+    vote = verify_vote(args, rpc)
+    tip = binding['selectedTip']
+    require(tip == enrollment['selectedTip'] == vote['selectedTip'], 'different selected tips in fee audit')
+    ids = [binding['transactionId'], enrollment['transactionId'], *vote['proposalTransactionIds'], vote['voteTransactionId']]
+    stages = ('binding', 'enrollment', 'proposal', 'disclosure', 'vote')
+    require(len(ids) == len(stages) == len(set(ids)), 'expected five distinct accepted transactions')
+    # The component audits matched these transactions against their mined bodies.
+    # Reconstruct change from the two approved root coins in execution order.
+    mined = {}
+    for digest in dict.fromkeys((enrollment['enrollmentBlock'], vote['proposalBlock'], vote['decisionBlock'])):
+        body = block(rpc, digest, True)
+        require(body['header']['hash'] == digest, 'different block returned during fee audit')
+        for tx in body['transactions']:
+            txid = tx['verboseData']['transactionId']
+            if txid in ids[1:]:
+                require(txid not in mined, 'duplicate admission carrier in fee audit')
+                mined[txid] = tx
+    available = dict(ROOTS)
+    rows = []
+    for stage, txid in zip(stages, ids):
+        saved = lookup(args.db, stage)
+        if stage == 'binding':
+            source, change = binding['feeInput'], binding['changeSompi']
+        else:
+            require(txid in mined, 'accepted admission carrier missing from fee audit')
+            source, change = payment(mined[txid])
+        require(saved['txid'] == txid and saved['outpoint'] == source and source in available,
+                'accepted fee input differs from authorized unspent ancestry')
+        fee = available.pop(source) - change
+        require(0 < fee == saved['fee'] <= LIMITS[stage], 'accepted fee differs from its reservation or exceeds cap')
+        available[txid + ':0'] = change
+        rows.append(dict(stage=stage, transactionId=txid, feeInput=source, changeSompi=change, feeSompi=fee))
+    total = sum(row['feeSompi'] for row in rows)
+    require(total == sum(ROOTS.values()) - sum(available.values()) and total <= TOTAL, 'combined admission fee mismatch')
+    require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during combined fee audit')
+    return dict(selectedTip=tip, transactions=rows, totalFeeSompi=total, authorizedCapSompi=TOTAL,
+                remainingBudgetSompi=TOTAL-total)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['verify-binding', 'verify-enrollment', 'verify-vote', 'review-binding', *COMMANDS])
+    parser.add_argument('stage', choices=['verify-budget', 'verify-binding', 'verify-enrollment', 'verify-vote', 'review-binding', *COMMANDS])
     for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
@@ -467,14 +510,14 @@ def main():
     if args.stage == 'review-binding':
         if not args.fee_outpoint or args.request or args.db:
             parser.error('review-binding takes --fee-outpoint and reads no request or fee database')
-    elif args.stage == 'verify-binding':
+    elif args.stage in ('verify-binding', 'verify-budget'):
         if not all((args.db, args.accepting_block, args.carrier_block)):
-            parser.error('verify-binding requires --db, --accepting-block and --carrier-block')
+            parser.error(f'{args.stage} requires --db, --accepting-block and --carrier-block')
     elif not args.request or not args.db or args.fee_outpoint:
         parser.error('carrier preparation requires --request and --db')
     rpc = WsRpc(port=args.rpc_port)
     try:
-        action = {'review-binding': binding_preflight, 'verify-binding': verify_binding}.get(args.stage, prepare)
+        action = {'review-binding': binding_preflight, 'verify-binding': verify_binding, 'verify-budget': verify_budget}.get(args.stage, prepare)
         print(json.dumps(action(args, rpc)))
     finally:
         rpc.close()

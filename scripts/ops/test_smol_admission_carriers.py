@@ -6,11 +6,42 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_binding, verify_enrollment, verify_vote
+from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_budget, verify_binding, verify_enrollment, verify_vote
 from smol_fee_budget import reserve
 
 
 class FundingTests(unittest.TestCase):
+    def test_combined_fees_follow_both_roots_and_mined_change(self):
+        ids = [f'{i:0128x}' for i in range(5)]
+        tip = 'f'*128
+        roots = list(ROOTS)
+        sources = [roots[0], ids[0]+':0', ids[1]+':0', roots[1], ids[3]+':0']
+        amounts = [ROOTS[roots[0]]-i for i in (1,2,3)] + [ROOTS[roots[1]]-i for i in (1,2)]
+        stages = ('binding','enrollment','proposal','disclosure','vote')
+        transactions = []
+        for txid, source, change in zip(ids, sources, amounts):
+            parent, index = source.split(':')
+            transactions.append(dict(verboseData={'transactionId':txid}, subnetworkId='4b'+'00'*19,
+                                     inputs=[dict(previousOutpoint=dict(transactionId=parent,index=int(index)))],
+                                     outputs=[dict(value=change,scriptPublicKey=SCRIPT)]))
+        blocks = dict(e=[transactions[1]], p=transactions[2:4], v=[transactions[4]])
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory)/'fees.sqlite'
+            entries = list(zip(stages, ids, sources, [1]*5))
+            for group in (entries[:1], entries[1:2], entries[2:4], entries[4:]):
+                reserve(db,group)
+            with patch.multiple('smol_admission_carriers',
+                    verify_binding=Mock(return_value=dict(selectedTip=tip,transactionId=ids[0],feeInput=sources[0],changeSompi=amounts[0])),
+                    verify_enrollment=Mock(return_value=dict(selectedTip=tip,transactionId=ids[1],enrollmentBlock='e')),
+                    verify_vote=Mock(return_value=dict(selectedTip=tip,proposalTransactionIds=ids[2:4],voteTransactionId=ids[4],
+                                                       proposalBlock='p',decisionBlock='v')),
+                    block=Mock(side_effect=lambda rpc,digest,body:dict(header={'hash':digest},transactions=blocks[digest]))):
+                args, rpc = SimpleNamespace(db=db), Mock(call=Mock(return_value={'sink':tip}))
+                self.assertEqual(verify_budget(args,rpc)['totalFeeSompi'],5)
+                transactions[4]['outputs'][0]['value'] -= 1
+                with self.assertRaisesRegex(ValueError,'accepted fee differs'):
+                    verify_budget(args,rpc)
+
     def test_binding_audit_requires_native_acceptance_and_reserved_fee(self):
         tip, parent, carrier, accepting, txid = [f'{i:0128x}' for i in range(1, 6)]
         source, value = next(iter(ROOTS.items()))

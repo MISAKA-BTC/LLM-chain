@@ -209,3 +209,5 @@ misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining prepare-mad2-
 ```
 
 集約取引のIDと決定markerを記録する。提出時は `mining submit-paid-hex64 --packet "${QUORUM_PACKET:?}"` を使用する。収録後は同じ提案anchor、descriptor、決定markerが選択台帳にあることを確認する。
+
+5取引の収録後、上記の `verify-binding` と同じ引数で `verify-budget` を実行する。現在の選択先端に対応するcarriageと、初回bindingの搬送・受理ブロックを指定する。委員会登録・提案・開示・YES集約までの受理を同じ先端で確認し、各取引の入力、釣銭、手数料、5件合計を表示する。入力には承認済みの2原資とそこから生じた釣銭を使用する。
