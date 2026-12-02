@@ -403,3 +403,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - MOE3 発行 outpoint が結合された受賞の復元時に、原資 DAA の役務 plan と BFT 支払済みフラグ・認可主体を照合する。旧市場未配分90 sompi、BFT拘束5 sompi、翌期間のplanがあるケースの復元回帰を追加。Rust構文・差分のみ確認。ビルド・復元実走は未実施。
 
 - 4ノードの有償Final証跡の保存前に、Python側でも登録descriptor・同一attempt・四Rootと件数から元Ticketを再計算し、署名済み257-bit targetと厳密比較する。現行登録経路の固定値は2^255。既存HEX64ベクトル2件でtarget一致拒否・1大きいtarget受理・Root順序不一致拒否を照合。対象Python試験2件成功。実Finalの採取は未実施。
+
+- 公開4ノードの同一sink（DAA 23,496）でヘッダーPALW commitmentと追跡中の旧PanelBound 3件・4クラスの受付診断が一致。3件は期限23,521のまま、配備版の受付診断は21/21。期限超過による空きは未観測。[4ノードの実測](docs/evidence/palw/testnet12-four-node-court-23496.json)

@@ -1,0 +1,51 @@
+{
+  "agreeingNodes": 4,
+  "executor": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+  "network": "testnet-12",
+  "sink": "db7c9170d6c50f660519edf9c95a7f24f7c8dc088b9fc5ab353bc690befe535daa7006e7de78d9464c241be9a2544f8991428fa79e3dee8c42bbf6e4fa95d858",
+  "headerDaa": 23496,
+  "commitment": "f4a8e6e196f6e6da36434788fbc8db7ad8a15a34a08ecdcc68ac2c9ecfcd2f869ff4ad2a83363128acd78a69938356530a97a4ee91358c9b226b9b983db0a3f3",
+  "claims": [
+    {
+      "claim": "2703c89d071d46c0bc0683cba11ff1b12cb17dcccbb1196dff73bab8f9fcb6124ea60f9589bfe0664fa1f7fc500c1ae0fe3541e5520d4dd240f592d498c28987",
+      "phase": "panel_bound",
+      "deadline": 23521
+    },
+    {
+      "claim": "a61f0d2872bc5f5611dbd4df16e2c5b9e34bd58ab1a8d38948203ef9db63740b8072725e5d3d08eea79981cc6490df971226e77c7975aebd88edce7755b8e9cc",
+      "phase": "panel_bound",
+      "deadline": 23521
+    },
+    {
+      "claim": "bf26fb3f0f8c773bbae67d799ff083259c692e371ff25dc1235970968ad81843605407bcbbbaa75a864610c3ad9b8667ccd81451389f4b210e214460abf6ab34",
+      "phase": "panel_bound",
+      "deadline": 23521
+    }
+  ],
+  "facts": [
+    {
+      "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "point": "db7c9170d6c50f660519edf9c95a7f24f7c8dc088b9fc5ab353bc690befe535daa7006e7de78d9464c241be9a2544f8991428fa79e3dee8c42bbf6e4fa95d858",
+      "daa": 23496,
+      "reason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class 7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625)]"
+    },
+    {
+      "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+      "point": "db7c9170d6c50f660519edf9c95a7f24f7c8dc088b9fc5ab353bc690befe535daa7006e7de78d9464c241be9a2544f8991428fa79e3dee8c42bbf6e4fa95d858",
+      "daa": 23496,
+      "reason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class 7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc)]"
+    },
+    {
+      "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+      "point": "db7c9170d6c50f660519edf9c95a7f24f7c8dc088b9fc5ab353bc690befe535daa7006e7de78d9464c241be9a2544f8991428fa79e3dee8c42bbf6e4fa95d858",
+      "daa": 23496,
+      "reason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01)]"
+    },
+    {
+      "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+      "point": "db7c9170d6c50f660519edf9c95a7f24f7c8dc088b9fc5ab353bc690befe535daa7006e7de78d9464c241be9a2544f8991428fa79e3dee8c42bbf6e4fa95d858",
+      "daa": 23496,
+      "reason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8)]"
+    }
+  ]
+}
