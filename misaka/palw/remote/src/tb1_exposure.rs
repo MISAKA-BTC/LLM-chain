@@ -378,27 +378,25 @@ fn custody_anchor_state(native: &dyn ConsensusApi, anchor: Hash64, epoch: u64) -
 /// original branch from uninterrupted finality. Keep this holder/round
 /// quarantined across close, restart and restore using independent durable
 /// state in that case. A partial marker makes the journal unreadable.
-pub struct Tb1ExposureJournal {
+pub struct HolderJournal<K> {
     halt: Option<Result<(), Arc<io::Error>>>,
     file: File,
     path: PathBuf,
     directory: File,
     id: [u8; 64],
-    key: MLDSA87VerificationKey,
+    key: K,
     slot: u32,
 }
+
+pub type Tb1ExposureJournal = HolderJournal<MLDSA87VerificationKey>;
+pub type SuccessorExposureJournal = HolderJournal<libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey>;
 
 impl Tb1ExposureJournal {
     /// Called at fresh enrollment, never as recovery from a missing journal.
     /// The custody directory must already exist and survive chain restoration.
     pub fn provision(dir: &Path, round: &[u8], key: &MLDSA87VerificationKey, slot: u32) -> io::Result<()> {
         let id = binding(round, key)?;
-        let directory = File::open(dir)?;
-        let mut file = options().create_new(true).open(location(dir, &id))?;
-        file.write_all(&header(&id, slot))?;
-        file.sync_all()?;
-        directory.sync_all()?;
-        Ok(())
+        Self::provision_bound(dir, id, slot)
     }
 
     pub fn resume(dir: &Path, round: &[u8], key: &MLDSA87VerificationKey, slot: u32) -> io::Result<Self> {
@@ -407,6 +405,21 @@ impl Tb1ExposureJournal {
 
     fn resume_with_anchor(dir: &Path, round: &[u8], key: &MLDSA87VerificationKey, slot: u32) -> io::Result<(Self, Option<Hash64>)> {
         let id = binding(round, key)?;
+        Self::resume_bound(dir, id, key.clone(), slot)
+    }
+}
+
+impl<K> HolderJournal<K> {
+    fn provision_bound(dir: &Path, id: [u8; 64], slot: u32) -> io::Result<()> {
+        let directory = File::open(dir)?;
+        let mut file = options().create_new(true).open(location(dir, &id))?;
+        file.write_all(&header(&id, slot))?;
+        file.sync_all()?;
+        directory.sync_all()?;
+        Ok(())
+    }
+
+    fn resume_bound(dir: &Path, id: [u8; 64], key: K, slot: u32) -> io::Result<(Self, Option<Hash64>)> {
         let path = std::path::absolute(location(dir, &id))?;
         let file = options().open(&path)?;
         if !file.metadata()?.is_file() {
@@ -414,7 +427,7 @@ impl Tb1ExposureJournal {
         }
         try_exclusive_lease(&file)
             .map_err(|error| if error.kind() == ErrorKind::WouldBlock { Tb1CustodyError::JournalInUse } else { error.into() })?;
-        let mut journal = Self { halt: None, file, path, directory: File::open(dir)?, id, key: key.clone(), slot };
+        let mut journal = Self { halt: None, file, path, directory: File::open(dir)?, id, key, slot };
         let anchor = journal.read_record()?.as_ref().map(Self::record_anchor);
         Ok((journal, anchor))
     }
@@ -537,6 +550,9 @@ impl Tb1ExposureJournal {
         }
     }
 
+}
+
+impl Tb1ExposureJournal {
     /// Sign a holder release under its enrollment and check the selected branch again
     /// after signing, before the signature leaves custody.
     pub fn sign_release(
@@ -603,11 +619,20 @@ impl Tb1ExposureJournal {
         {
             return Err(Tb1CustodyError::ReleaseEnrollmentMismatch);
         }
+        self.reserve_message(native, freeze, &message, epoch, previous)?;
+        Ok(message)
+    }
+}
+
+impl<K> HolderJournal<K> {
+    fn reserve_message(
+        &mut self, native: &dyn ConsensusApi, freeze: Tb1HolderFreeze, message: &[u8], epoch: u64, previous: Option<[u8; BODY]>,
+    ) -> Result<(), Tb1CustodyError> {
         let mut body = [0; BODY];
         body[..64].copy_from_slice(freeze.accepting_block.as_byte_slice());
-        body[64..128].copy_from_slice(&row.context.qual_root);
-        body[128..192].copy_from_slice(&row.context.freeze_id);
-        body[192..256].copy_from_slice(&Sha3_512::digest(&message));
+        body[64..128].copy_from_slice(&freeze.qual_root);
+        body[128..192].copy_from_slice(&freeze.freeze_id);
+        body[192..256].copy_from_slice(&Sha3_512::digest(message));
         body[256..264].copy_from_slice(&freeze.release_from_daa.to_be_bytes());
         body[264..].copy_from_slice(&freeze.deadline_exclusive_daa.to_be_bytes());
         match previous {
@@ -630,7 +655,7 @@ impl Tb1ExposureJournal {
         self.directory.sync_all()?;
         freeze.check_window(self.check_exposed(native, &body, epoch)?)?;
         self.check_journal_path()?;
-        Ok(message)
+        Ok(())
     }
 }
 

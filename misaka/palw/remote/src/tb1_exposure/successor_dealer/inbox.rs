@@ -308,3 +308,76 @@ pub fn restore_joint_custody(
     }
     Ok(())
 }
+
+/// Only the node owning the selected freeze, holder key and original custody
+/// directory can release this share. The worker holds the enrollment journal lease.
+pub fn sign_successor_release(
+    native: &dyn kaspa_consensus_core::api::ConsensusApi, root: &Path, receipt: &RecoveryReceipt,
+    purpose: RecoveryPurpose, close: kaspa_consensus_core::Hash64, holder: usize, storage: &[u8; 32],
+    key: &MLDSA65KeyPair, journal: &mut crate::tb1_exposure::SuccessorExposureJournal,
+) -> io::Result<Vec<u8>> {
+    use crate::tb1_exposure::{stable_import_epoch, Tb1HolderFreeze};
+    use kaspa_consensus_core::palw_tb1::{freeze::Tb1MiningPurpose, releases::{Tb1HolderRelease, Tb1ReleaseContext}, signatures};
+    use libcrux_ml_dsa::ml_dsa_65;
+    let mining = match purpose {
+        RecoveryPurpose::Exec => Tb1MiningPurpose::Exec,
+        RecoveryPurpose::Panel => Tb1MiningPurpose::Panel,
+        RecoveryPurpose::Role => return Err(invalid("expected an EXEC or PANEL freeze")),
+    };
+    let id = journal_binding(receipt, purpose, holder)?;
+    if receipt.holders[holder].key.as_slice() != key.verification_key.as_slice() {
+        return Err(invalid("wrong successor release key"));
+    }
+    if journal.id != id || journal.slot as usize != holder || journal.key.as_slice() != key.verification_key.as_slice() {
+        return Err(invalid("release journal belongs to another successor duty"));
+    }
+    journal.observe_branch(native)?;
+    let epoch = stable_import_epoch(native)?;
+    let tip = native.get_sink();
+    let selected_receipt = native.palw_tb1_initial_recovery(tip)?.ok_or_else(|| invalid("missing selected recovery"))?;
+    if selected_receipt.block != receipt.block || selected_receipt.statement.successor != receipt.statement.successor {
+        return Err(invalid("recovery differs from selected receipt"));
+    }
+    let joint = native.palw_tb1_joint_ready(tip)?.ok_or_else(|| invalid("missing joint Ready"))?;
+    let selected = native.palw_tb1_holder_freeze(tip, close, mining)?;
+    let index = purpose.ordinal() as usize;
+    let schedule = &receipt.plan.rounds[index];
+    let round = selected.prepared.round();
+    let qualification = selected.prepared.qualification();
+    let head = native.get_header(tip).map_err(io::Error::other)?;
+    if !joint.matches_recovery(receipt) || selected.close != close || round.purpose != mining
+        || round.logical_round != purpose.ordinal() || round.role_epoch != receipt.statement.generation
+        || round.schedule_id != receipt.statement.successor.as_bytes() || round.roster_root != receipt.plan.roster.as_bytes()
+        || round.close_blue_score != schedule.vss_and_freeze_blue[5] || round.release_from_daa != schedule.release_from_daa
+        || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
+        || !joint.rounds[index].qualified_ends().map(|(slot, _)| slot).eq(qualification.dealers().iter().copied())
+        || !native.is_chain_ancestor_of(joint.block, close).map_err(io::Error::other)?
+        || !native.is_chain_ancestor_of(close, head.pruning_point).map_err(io::Error::other)?
+    {
+        return Err(invalid("successor release lacks the selected stable and qualified freeze"));
+    }
+    let freeze = Tb1HolderFreeze::from_selected(native, close, &selected)?;
+    freeze.check_window(head.daa_score)?;
+    let mut shares = Vec::new();
+    for (dealer, end) in joint.rounds[index].qualified_ends() {
+        let [value] = ready_record(root, receipt, purpose, dealer, holder, end)?.read(storage)?;
+        shares.push((dealer, value));
+    }
+    let round_ref = receipt.round_ref(purpose);
+    let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: qualification.root(), freeze_id: selected.freeze_id };
+    let row = Tb1HolderRelease { context, holder_slot: holder, shares: &shares };
+    let mut packet = signatures::release_message(&row, selected.message_limit).ok_or_else(|| invalid("oversized successor release"))?;
+    let previous = journal.read_record()?;
+    if let Some(body) = &previous { freeze.check_window(journal.check_exposed(native, body, epoch)?)?; }
+    journal.reserve_message(native, freeze, &packet, epoch, previous)?;
+    let sig = ml_dsa_65::sign(&key.signing_key, &packet, signatures::SUCCESSOR_RELEASE_CONTEXT, [0; 32])
+        .map_err(|_| invalid("successor release signing failed"))?;
+    ml_dsa_65::verify(&journal.key, &packet, signatures::SUCCESSOR_RELEASE_CONTEXT, &sig)
+        .map_err(|_| invalid("successor release signature mismatch"))?;
+    let saved = journal.read_record()?.ok_or_else(|| invalid("missing successor exposure reservation"))?;
+    freeze.check_window(journal.check_exposed(native, &saved, epoch)?)?;
+    if stable_import_epoch(native)? != epoch || native.get_sink() != tip { return Err(invalid("selected successor view changed")); }
+    journal.check_journal_path()?;
+    packet.extend(sig.as_slice());
+    Ok(packet)
+}

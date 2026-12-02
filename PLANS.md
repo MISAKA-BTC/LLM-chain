@@ -269,3 +269,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 後継公開batch TB1REL02の読取と有効化境界内のブロックtemplate用marker生成を追加。署名長、席番号、field、dealer列、サイズを照合し、読取時にcoinbase commitmentと収録ヘッダー位置を検証。公開窓をnativeのDAA・blue・段階の順序位置に統一。PREPARED・安定freezeからcertificate受付への接続、実公開とFinalは未完。構文・差分のみ確認。
 - 後継EXEC/PANELのcertificate検証とminerのtemplateが、同じ選択枝のfreeze・共同Ready・公開batchからcertificate markerとseedを再構成する経路を接続。履歴読出しも後継時は収録batchを再読。選択状態に容量を含む後継PREPAREDを生成・復元する入口とholderの実公開は残る。構文・差分確認のみ。ビルド・公開試験なし。
 - --t12-fund-release-batchを追加。指定closeの選択状態・後継予定・共同Ready・公開窓を読み、3〜4席分の既署名packetを照合して全qualified dealerの再構成が成立する場合だけTB1REL02の手数料付きtransactionを出力する。holderが秘密を最初に公開する際の安定freeze確認・曝露journalは別工程。構文・差分のみ確認。実署名・送信なし。
+- 後継EXEC/PANEL holderの初回公開を実装。request-releaseで選択closeを指定し、オンラインholderが共同Ready全列・秘密share・pruning point・native finality・原期限を照合する。新規provision時の用途別journalを排他再開して公開本文digestとfreezeを永続化し、署名後にも選択状態を再確認。出力packetはfund-release-batchの入力。構文・差分確認のみ。容量予約を含むPREPARED、実際のholder署名・公開・Finalは未確認。

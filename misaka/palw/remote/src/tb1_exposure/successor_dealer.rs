@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 mod inbox;
 pub use inbox::{
-    check_ready_custody, complaint_messages, consistency_message, cross_check_matches, received_pair, restore_joint_custody, retained_ready_message,
+    sign_successor_release, check_ready_custody, complaint_messages, consistency_message, cross_check_matches, received_pair, restore_joint_custody, retained_ready_message,
 };
 
 const PLAIN: usize = 4 * 66;
@@ -34,6 +34,24 @@ fn context(receipt: &RecoveryReceipt, purpose: RecoveryPurpose, seat: usize) -> 
     aad.extend(holder.lease.as_bytes());
     aad.push(seat as u8);
     Ok(aad)
+}
+
+fn journal_binding(receipt: &RecoveryReceipt, purpose: RecoveryPurpose, seat: usize) -> io::Result<[u8; 64]> {
+    use sha3::{Digest, Sha3_512};
+    let holder = receipt.holders.get(seat).ok_or_else(|| invalid("unknown successor seat"))?;
+    Ok(Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/holder-journal/v1")
+        .chain_update(receipt.round_ref(purpose).as_bytes()).chain_update(holder.key).finalize().into())
+}
+
+pub fn resume_release_journal(
+    root: &Path, receipt: &RecoveryReceipt, purpose: RecoveryPurpose, seat: usize,
+) -> io::Result<super::SuccessorExposureJournal> {
+    let id = journal_binding(receipt, purpose, seat)?;
+    let key = MLDSA65VerificationKey::new(receipt.holders[seat].key);
+    let (journal, _) = super::SuccessorExposureJournal::resume_bound(
+        &root.join("testnet12-successor-custody"), id, key, seat as u32,
+    )?;
+    Ok(journal)
 }
 
 pub fn provision(root: &Path, receipt: &RecoveryReceipt, seat: usize, storage: &[u8; 32]) -> io::Result<()> {
@@ -56,6 +74,9 @@ pub fn provision(root: &Path, receipt: &RecoveryReceipt, seat: usize, storage: &
     let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join("dealer"))?;
     file.write_all(&sealed)?;
     file.sync_all()?;
+    for purpose in [RecoveryPurpose::Exec, RecoveryPurpose::Panel] {
+        super::SuccessorExposureJournal::provision_bound(&dir, journal_binding(receipt, purpose, seat)?, seat as u32)?;
+    }
     File::open(dir)?.sync_all()
 }
 

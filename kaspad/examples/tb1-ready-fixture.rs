@@ -144,6 +144,26 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             return Err("expected an active recovery state at the selected header commitment".into());
         }
         let receipt = state.tb1_initial_recovery()?.ok_or("selected state has no authorized successor")?;
+        if action == "request-release" {
+            use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+            let [purpose, close] = extra else { return Err("expected EXEC|PANEL CLOSE".into()); };
+            let close = close.parse::<Hash64>()?;
+            let (purpose, preparation) = match purpose.as_str() {
+                "EXEC" => (RecoveryPurpose::Exec, state.tb1_exec_close_receipt(close).and_then(|r| r.preparation_for(close))),
+                "PANEL" => (RecoveryPurpose::Panel, state.tb1_panel_close(close).and_then(|p| state.tb1_exec_close_receipt(p.exec_close()))
+                    .map(|exec| exec.preparation)),
+                _ => return Err("expected EXEC or PANEL".into()),
+            };
+            let (exec, panel) = state.tb1_exec_panel_preparation(preparation.ok_or("missing close")?, point.block)
+                .ok_or("missing selected preparation")?;
+            let round = if matches!(purpose, RecoveryPurpose::Exec) { exec.round() } else { panel.round() };
+            if round.schedule_id != receipt.statement.successor.as_bytes() || point.daa_score >= round.deadline_exclusive_daa {
+                return Err("close differs from the live successor duty".into());
+            }
+            kaspad_lib::request_successor_release(directory.as_ref(), &receipt, purpose, close)?;
+            println!("{}", serde_json::json!({"selectedParent":point.block,"round":receipt.round_ref(purpose),"requestedClose":close}));
+            return Ok(());
+        }
         if action == "fund-complaint" {
             use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
             let [purpose, dealer, index, funding] = extra else { return Err("expected PURPOSE DEALER COMPLAINT_INDEX FUNDING_JSON".into()) };

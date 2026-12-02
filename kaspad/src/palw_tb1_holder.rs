@@ -140,6 +140,19 @@ pub fn check_successor_joint_custody(
     Ok((holder, columns))
 }
 
+/// Queue an explicit close for the node owning this seat. The online worker
+/// resolves its own freeze and stability view before making any share available.
+pub fn request_successor_release(
+    root: &Path, recovery: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, close: kaspa_consensus_core::Hash64,
+) -> io::Result<()> {
+    use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+    if matches!(purpose, RecoveryPurpose::Role) { return Err(io::Error::other("expected EXEC or PANEL")); }
+    successor_seat(root, recovery)?;
+    let round = recovery.round_ref(purpose);
+    successor_exchange::retain_once(&root.join("testnet12-successor-custody"), &format!("release-request-{round}"), &borsh::to_vec(&close)?)
+}
+
 fn successor_seat(root:&Path, receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt) -> io::Result<(usize,[u8;32])> {
     let seed = read_key(&root.join("successor-signing.seed"))?;
     let storage = read_key(&root.join("storage.key"))?;

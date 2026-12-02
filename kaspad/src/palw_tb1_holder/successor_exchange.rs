@@ -39,6 +39,8 @@ pub(super) struct Exchange {
     ready_cuts: [[Option<Hash64>; 4]; 3],
     checked_joint: Option<Hash64>,
     last_joint_attempt: Option<(Hash64, Instant)>,
+    release_journals: [Option<misaka_palw_remote::tb1_exposure::SuccessorExposureJournal>; 2],
+    released: [Option<Hash64>; 2],
 }
 
 impl Exchange {
@@ -74,6 +76,8 @@ impl Exchange {
             ready_cuts: [[None; 4]; 3],
             checked_joint: None,
             last_joint_attempt: None,
+            release_journals: [None, None],
+            released: [None, None],
         }))
     }
 
@@ -92,6 +96,9 @@ impl Exchange {
             return Ok(());
         }
         let tip = native.get_sink();
+        for journal in self.release_journals.iter_mut().flatten() {
+            journal.observe_branch(native)?;
+        }
         let Some(receipt) = native.palw_tb1_initial_recovery(tip)? else { return Ok(()) };
         if receipt.statement.successor != self.settings.successor
             || !native.is_chain_ancestor_of(receipt.block, native.finality_point()).map_err(io::Error::other)?
@@ -110,8 +117,10 @@ impl Exchange {
             head.blue_score < receipt.plan.rounds[p].vss_and_freeze_blue[0] && head.daa_score < receipt.plan.rounds[p].release_from_daa
         };
         if !(0..3).any(eligible) {
-            return correction_result;
+            correction_result?;
+            return self.release_if_requested(native, &receipt, head.daa_score);
         }
+        self.release_if_requested(native, &receipt, head.daa_score)?;
         let slot = self.settings.slot;
         // First try all dealer routes, then the same directed pairs for each of four dealers.
         let total = self.done.len();
@@ -171,6 +180,34 @@ impl Exchange {
             self.done[i] = true;
         }
         correction_result
+    }
+
+    fn release_if_requested(&mut self, native: &dyn ConsensusApi, receipt: &RecoveryReceipt, daa: u64) -> io::Result<()> {
+        use misaka_palw_remote::tb1_exposure::successor_dealer::{resume_release_journal, sign_successor_release};
+        for (i, purpose) in [RecoveryPurpose::Exec, RecoveryPurpose::Panel].into_iter().enumerate() {
+            let round = receipt.round_ref(purpose);
+            let schedule = &receipt.plan.rounds[i];
+            if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&daa) { continue; }
+            let directory = self.root.join("testnet12-successor-custody");
+            let request = directory.join(format!("release-request-{round}"));
+            let close: Hash64 = match read_configuration(&request) {
+                Ok(close) => close,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            if self.released[i] == Some(close) { continue; }
+            let (slot, storage) = super::successor_seat(&self.root, receipt)?;
+            if slot != self.settings.slot { return Err(io::Error::other("successor release slot differs")); }
+            if self.release_journals[i].is_none() {
+                self.release_journals[i] = Some(resume_release_journal(&self.root, receipt, purpose, slot)?);
+            }
+            let journal = self.release_journals[i].as_mut().expect("opened release journal");
+            let key = ml_dsa_65::generate_key_pair(read_key(&self.root.join("successor-signing.seed"))?);
+            let packet = sign_successor_release(native, &self.root, receipt, purpose, close, slot, &storage, &key, journal)?;
+            retain_once(&directory, &format!("release-packet-{round}-{close}-{slot}"), &packet)?;
+            self.released[i] = Some(close);
+        }
+        Ok(())
     }
 
     fn restore_joint_if_due(
