@@ -94,19 +94,14 @@ pub struct SuccessorCrossChecks {
     mismatches: Vec<(usize,usize)>,
 }
 
-/// The caller verifies the selected testnet state commitment. Only the local
-/// holder of the authorized ML-DSA-65 identity may provision its dealer rows.
+/// Inspect the retained rows of the original dedicated lease at a verified state commitment.
 pub fn successor_dealer_custody(
     root: &Path,
     receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
-    initialize: bool,
 ) -> io::Result<(usize, [Vec<usize>; 3], [SuccessorCrossChecks; 3])> {
     use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
     use misaka_palw_remote::tb1_exposure::successor_dealer;
     let (slot,storage) = successor_seat(root,receipt)?;
-    if initialize {
-        successor_dealer::provision(root, receipt, slot, &storage)?;
-    }
     successor_dealer::check(root, receipt, slot, &storage)?;
     let mut available: [Vec<usize>; 3] = Default::default();
     let mut checks: [SuccessorCrossChecks; 3] = Default::default();

@@ -1,10 +1,9 @@
-//! Local dealer custody for the first authorized successor. The three purposes
-//! are provisioned together. Reopening only authenticates existing material.
+//! Retained dedicated-lease custody and the current common-duty exchange.
 use super::{invalid, vss_link::fresh_dealer_coefficients, vss_shares::record_key};
 use kaspa_consensus_core::palw_tb1::{
     Tb1Field,
     bootstrap::Tb1BootstrapPlan,
-    rebootstrap::{HolderLease, RecoveryPurpose, RecoveryReceipt},
+    rebootstrap::{RecoveryPurpose, RecoveryReceipt},
     vss_holder::bootstrap_dealer_pair,
 };
 use ring::{
@@ -12,9 +11,9 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 use std::{
-    fs::{DirBuilder, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 use zeroize::Zeroizing;
@@ -22,7 +21,7 @@ use zeroize::Zeroizing;
 mod inbox;
 pub use inbox::common;
 pub use inbox::{
-    sign_successor_release, check_ready_custody, complaint_messages, consistency_message, cross_check_matches, received_pair, restore_joint_custody, retained_ready_message,
+    check_ready_custody, complaint_messages, consistency_message, cross_check_matches, received_pair, restore_joint_custody, retained_ready_message,
 };
 
 const PLAIN: usize = 4 * 66;
@@ -37,16 +36,8 @@ fn context(receipt: &RecoveryReceipt, purpose: RecoveryPurpose, seat: usize) -> 
     Ok(aad)
 }
 
-fn journal_binding(receipt: &RecoveryReceipt, purpose: RecoveryPurpose, seat: usize) -> io::Result<[u8; 64]> {
-    use sha3::{Digest, Sha3_512};
-    let holder = receipt.holders.get(seat).ok_or_else(|| invalid("unknown successor seat"))?;
-    Ok(Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/holder-journal/v1")
-        .chain_update(receipt.round_ref(purpose).as_bytes()).chain_update(holder.key).finalize().into())
-}
-
 /// Keep all generation-one exposure records live across changes of selected
-/// plan, clock window or operator request. The signed receipt is consulted
-/// again before a particular journal may authorize a release.
+/// plan or clock window so previously exposed secrets survive branch changes.
 #[derive(Default)]
 pub struct SuccessorReleaseJournals {
     open: std::collections::BTreeMap<[u8; 64], super::SuccessorExposureJournal>,
@@ -108,39 +99,7 @@ impl SuccessorReleaseJournals {
         Ok(())
     }
 
-    pub fn for_release(
-        &mut self, receipt: &RecoveryReceipt, purpose: RecoveryPurpose, seat: usize,
-    ) -> io::Result<&mut super::SuccessorExposureJournal> {
-        self.open.get_mut(&journal_binding(receipt, purpose, seat)?)
-            .ok_or_else(|| invalid("missing journal for authorized successor release"))
-    }
-}
 
-pub fn provision(root: &Path, receipt: &RecoveryReceipt, seat: usize, storage: &[u8; 32]) -> io::Result<()> {
-    let mut sealed = Vec::with_capacity(3 * ROW);
-    for purpose in RecoveryPurpose::ORDERED {
-        let aad = context(receipt, purpose, seat)?;
-        let mut salt = [0; 32];
-        SystemRandom::new().fill(&mut salt).map_err(|_| invalid("dealer storage salt unavailable"))?;
-        let mut plain = fresh_dealer_coefficients()?;
-        let tag = record_key(storage, &salt, &aad)?
-            .seal_in_place_separate_tag(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(&aad), &mut plain[..])
-            .map_err(|_| invalid("cannot seal successor dealer"))?;
-        sealed.extend(salt);
-        sealed.extend_from_slice(&plain);
-        sealed.extend_from_slice(tag.as_ref());
-    }
-    let dir = root.join("testnet12-successor-custody");
-    DirBuilder::new().mode(0o700).create(&dir)?;
-    File::open(root)?.sync_all()?;
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join("dealer"))?;
-    file.write_all(CUSTODY_V2)?;
-    file.write_all(&sealed)?;
-    file.sync_all()?;
-    for purpose in RecoveryPurpose::ORDERED {
-        super::SuccessorExposureJournal::provision_bound(&dir, journal_binding(receipt, purpose, seat)?, seat as u32)?;
-    }
-    File::open(dir)?.sync_all()
 }
 
 const CUSTODY_V2: &[u8; 8] = b"TB1CUST2";
@@ -205,99 +164,8 @@ pub fn check(root: &Path, receipt: &RecoveryReceipt, seat: usize, storage: &[u8;
     Ok(())
 }
 
-use libcrux_ml_dsa::ml_dsa_65::{MLDSA65KeyPair, MLDSA65VerificationKey};
+use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey;
 use misaka_palw_tb1_channel::{Phase, Record};
-
-/// Both peers open the communication key against the purpose-specific commitment
-/// in each lease selected by the authorized receipt, before exchanging any row.
-pub struct DealerChannel<'a> {
-    receipt: &'a RecoveryReceipt,
-    purpose: RecoveryPurpose,
-    dealer: usize,
-    recipient: usize,
-    sender: usize,
-    cross: bool,
-    sender_key: MLDSA65VerificationKey,
-    recipient_key: MLDSA65VerificationKey,
-    record: Record,
-}
-
-impl<'a> DealerChannel<'a> {
-    pub fn open(
-        receipt: &'a RecoveryReceipt,
-        purpose: RecoveryPurpose,
-        cross_dealer: Option<usize>,
-        sender: (usize, &HolderLease, MLDSA65VerificationKey),
-        receiver: (usize, &HolderLease, MLDSA65VerificationKey),
-    ) -> io::Result<Self> {
-        let check = |slot: usize, lease: &HolderLease, key: &MLDSA65VerificationKey| -> io::Result<()> {
-            let holder = receipt.holders.get(slot).ok_or_else(|| invalid("invalid successor channel seat"))?;
-            if holder.lease != lease.id() || holder.key != lease.holder_key || !lease.matches_channel_key(purpose, key) {
-                return Err(invalid("communication key or lease differs from authorized roster"));
-            }
-            Ok(())
-        };
-        let (sender, sender_lease, sender_key) = sender;
-        let dealer = cross_dealer.unwrap_or(sender);
-        if dealer >= receipt.holders.len() {
-            return Err(invalid("unknown VSS dealer"));
-        }
-        let (recipient, recipient_lease, recipient_key) = receiver;
-        check(sender, sender_lease, &sender_key)?;
-        check(recipient, recipient_lease, &recipient_key)?;
-        let record = Record::new(
-            receipt.round_ref(purpose).as_bytes(),
-            dealer as u32,
-            sender as u32,
-            recipient as u32,
-            if cross_dealer.is_some() { Phase::CrossCheck } else { Phase::Dealer },
-            0,
-            1,
-        )?;
-        Ok(Self { receipt, purpose, dealer, recipient, sender, cross: cross_dealer.is_some(), sender_key, recipient_key, record })
-    }
-
-    pub fn send(&self, stream: &mut (impl Read + Write), key: &MLDSA65KeyPair, root: &Path, storage: &[u8; 32]) -> io::Result<()> {
-        if key.verification_key.as_slice() != self.sender_key.as_slice() {
-            return Err(invalid("local dealer channel key differs"));
-        }
-        let mut body = Zeroizing::new(Vec::with_capacity(PLAIN));
-        if self.cross {
-            let pair = received_pair(root, self.receipt, self.purpose, self.dealer, self.sender, storage)?;
-            for field in cross_values(pair, self.recipient) {
-                body.extend_from_slice(&field.to_bytes());
-            }
-        } else {
-            let coeffs = coefficients(&mut open_file(root)?, self.receipt, self.dealer, self.purpose, storage)?;
-            let (row, column) = bootstrap_dealer_pair(coeffs, Tb1BootstrapPlan::coordinates()[self.recipient]);
-            for field in row.into_iter().chain(column) {
-                body.extend_from_slice(&field.to_bytes());
-            }
-        }
-        self.record.send_successor(stream, key, &self.recipient_key, &body)
-    }
-
-    /// Commit the authenticated private record before sending the channel acknowledgment.
-    pub fn receive(&self, stream: &mut (impl Read + Write), key: &MLDSA65KeyPair, root: &Path, storage: &[u8; 32]) -> io::Result<()> {
-        if key.verification_key.as_slice() != self.recipient_key.as_slice() {
-            return Err(invalid("local receiver channel key differs"));
-        }
-        // A valid enrollment is required even when this is the first peer delivery.
-        coefficients(&mut open_file(root)?, self.receipt, self.recipient, self.purpose, storage)?;
-        self.record.receive_successor(stream, key, &self.sender_key, |body| {
-            inbox::retain(
-                root,
-                self.receipt,
-                self.purpose,
-                self.dealer,
-                self.recipient,
-                self.cross.then_some(self.sender),
-                storage,
-                body,
-            )
-        })
-    }
-}
 
 fn cross_values((row, column): ([Tb1Field; 2], [Tb1Field; 2]), peer: usize) -> [Tb1Field; 2] {
     let x = Tb1BootstrapPlan::coordinates()[peer];

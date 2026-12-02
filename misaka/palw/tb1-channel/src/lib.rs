@@ -1,6 +1,5 @@
 //! One private VSS record per authenticated exchange. No session keys,
 //! counters or resumption tickets survive a transport close or restart.
-use libcrux_ml_dsa::ml_dsa_65::{self, MLDSA65KeyPair, MLDSA65Signature, MLDSA65VerificationKey};
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87Signature, MLDSA87VerificationKey};
 use libcrux_ml_kem::mlkem768::{self, MlKem768Ciphertext, MlKem768PublicKey};
 use ring::{
@@ -14,7 +13,6 @@ use zeroize::Zeroizing;
 const DOMAIN: &[u8] = b"MISAKA/private/TB1/VSS/channel/v1";
 const COMMON_SIGN_CONTEXT: &[u8] = b"MISAKA/TB1/common/channel/ML-DSA-87/v1";
 const SIGN_CONTEXT: &[u8] = b"MISAKA/TB1/VSS/channel/v1";
-const SUCCESSOR_SIGN_CONTEXT: &[u8] = b"MISAKA/TB1/VSS/channel/ML-DSA-65/v1";
 const PK: usize = 1184;
 const CT: usize = 1088;
 #[cfg(all(test, unix))]
@@ -89,25 +87,6 @@ impl ChannelSigner for MLDSA87KeyPair {
     }
 }
 
-impl ChannelSigner for MLDSA65KeyPair {
-    type Public = MLDSA65VerificationKey;
-    fn public_bytes(public: &Self::Public) -> &[u8] {
-        public.as_slice()
-    }
-    fn local_public(&self) -> &Self::Public {
-        &self.verification_key
-    }
-    fn write_signature(&self, stream: &mut impl Write, msg: &[u8; 64], context: &[u8]) -> io::Result<()> {
-        let sig = ml_dsa_65::sign(&self.signing_key, msg, context, random()?)
-            .map_err(|_| invalid("TB1 handshake signing failed"))?;
-        stream.write_all(sig.as_slice())
-    }
-    fn verify(stream: &mut impl Read, public: &Self::Public, msg: &[u8; 64], context: &[u8]) -> io::Result<()> {
-        let sig = MLDSA65Signature::new(read(stream)?);
-        ml_dsa_65::verify(public, msg, context, &sig).map_err(|_| invalid("TB1 handshake signature differs"))
-    }
-}
-
 struct Keys {
     traffic: aead::LessSafeKey,
     confirm: hmac::Key,
@@ -161,16 +140,6 @@ impl Record {
         body: &[u8],
     ) -> io::Result<()> {
         self.send_record(stream, sender, recipient, body, SIGN_CONTEXT)
-    }
-
-    pub fn send_successor(
-        &self,
-        stream: &mut (impl Read + Write),
-        sender: &MLDSA65KeyPair,
-        recipient: &MLDSA65VerificationKey,
-        body: &[u8],
-    ) -> io::Result<()> {
-        self.send_record(stream, sender, recipient, body, SUCCESSOR_SIGN_CONTEXT)
     }
 
     pub fn send_common(
@@ -229,16 +198,6 @@ impl Record {
         accept: impl FnOnce(&[u8]) -> io::Result<T>,
     ) -> io::Result<T> {
         self.receive_record(stream, recipient, sender, accept, SIGN_CONTEXT)
-    }
-
-    pub fn receive_successor<T>(
-        &self,
-        stream: &mut (impl Read + Write),
-        recipient: &MLDSA65KeyPair,
-        sender: &MLDSA65VerificationKey,
-        accept: impl FnOnce(&[u8]) -> io::Result<T>,
-    ) -> io::Result<T> {
-        self.receive_record(stream, recipient, sender, accept, SUCCESSOR_SIGN_CONTEXT)
     }
 
     pub fn receive_common<T>(

@@ -258,7 +258,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return Ok(());
     }
     if command == "--t12-successor-custody" {
-        let [header_root, action, directory, extra @ ..] = rest else { return Err("expected HEADER_COMMITMENT provision|check HOLDER_DIRECTORY".into()) };
+        let [header_root, action, directory, extra @ ..] = rest else { return Err("expected HEADER_COMMITMENT check|check-joint|complaints HOLDER_DIRECTORY".into()) };
         if header_root.parse::<Hash64>()? != committed || !params.palw_t12_initial_recovery_active_at(point.daa_score) {
             return Err("expected an active recovery state at the selected header commitment".into());
         }
@@ -292,15 +292,8 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
                 "holder":holder, "verifiedExecDealers":exec, "verifiedPanelDealers":panel}));
             return Ok(());
         }
-        let initialize = match action.as_str() {
-            "provision" => true,
-            "check" => false,
-            _ => return Err("unknown successor custody action".into()),
-        };
-        if initialize && receipt.plan.rounds.iter().any(|r| point.daa_score >= r.release_from_daa) {
-            return Err("successor dealer preparation is too late for this state".into());
-        }
-        let (slot, [exec, panel, role], [exec_checks, panel_checks, role_checks]) = kaspad_lib::successor_dealer_custody(directory.as_ref(), &receipt, initialize)?;
+        if action != "check" { return Err("unknown successor custody action".into()); }
+        let (slot, [exec, panel, role], [exec_checks, panel_checks, role_checks]) = kaspad_lib::successor_dealer_custody(directory.as_ref(), &receipt)?;
         println!("{}", serde_json::json!({"successor":receipt.statement.successor, "stateBlock":point.block, "seat":slot, "dealerCustody":"verified",
             "crossChecks":{"EXEC":exec_checks,"PANEL":panel_checks,"ROLE":role_checks},
             "availableDealerInputs":{"EXEC":exec, "PANEL":panel, "ROLE":role}}));
