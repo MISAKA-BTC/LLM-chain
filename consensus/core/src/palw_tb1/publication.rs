@@ -930,3 +930,42 @@ pub fn resolve_published_freeze(
     }
     Ok(freeze_id)
 }
+
+#[cfg(test)]
+mod short_publication_tests {
+    use super::*;
+    use crate::errors::consensus::{ConsensusError, ConsensusResult};
+
+    struct SelectedParents(Vec<(Hash64, Hash64)>);
+
+    impl ConsensusApi for SelectedParents {
+        fn is_chain_ancestor_of(&self, ancestor: Hash64, mut block: Hash64) -> ConsensusResult<bool> {
+            let genesis = Hash64::from_bytes([0; 64]);
+            while block != ancestor && block != genesis {
+                block = self.0.iter().find(|(child, _)| *child == block)
+                    .ok_or(ConsensusError::MissingData(block))?.1;
+            }
+            Ok(block == ancestor)
+        }
+    }
+
+    #[test]
+    fn certificate_must_precede_share_batch_on_its_selected_branch() {
+        let [genesis, close, certificate, pre_batch, batch, late, fork, unknown] =
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|id| Hash64::from_bytes([id; 64]));
+        let history = SelectedParents(vec![
+            (close, genesis), (certificate, close), (pre_batch, certificate),
+            (batch, pre_batch), (late, batch), (fork, close),
+        ]);
+        let check = |point, receipt, parent| {
+            PublicationView::Short { point, certificate: receipt }.check(&history, close, parent)
+        };
+        check(pre_batch, certificate, pre_batch).unwrap();
+        check(pre_batch, pre_batch, pre_batch).unwrap();
+        for receipt in [genesis, close, batch, late, fork] {
+            assert_eq!(check(pre_batch, receipt, pre_batch).unwrap_err().kind(), ErrorKind::InvalidData);
+        }
+        assert_eq!(check(late, late, pre_batch).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(check(pre_batch, unknown, pre_batch).unwrap_err().kind(), ErrorKind::Other);
+    }
+}
