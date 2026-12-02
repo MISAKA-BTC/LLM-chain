@@ -93,8 +93,11 @@ def assignment_windows(profile, proposal, accepted_blue, accepted_daa):
     for purpose, stages in profile['phases'].items():
         schedule = proposal['rounds'][purpose]
         cuts = schedule['vssAndFreezeBlue']
-        if not cuts[0] or cuts[-1] == 2**64 - 1:
+        if (len(cuts) != 6 or accepted_blue >= cuts[0] or cuts[-1] >= 2**64 - 1
+                or any(left >= right for left, right in zip(cuts, cuts[1:]))):
             raise ValueError(f'{purpose} has no representable preparation window')
+        if not accepted_daa < schedule['releaseFromDaa'] < schedule['deadlineExclusiveDaa'] <= proposal['evidenceUntilExclusive']:
+            raise ValueError(f'{purpose} release window must follow acceptance and fit within evidence retention')
         ends = [n + 1 for n in cuts]
         for phase, (start, end) in enumerate(zip([accepted_blue] + ends[:-1], ends)):
             blue.append((start, end, stages[phase]))

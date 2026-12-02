@@ -612,3 +612,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 未発効I17で、同一世代・roundの実予約からworkとTX／SLICE用途を正規順でハッシュし、凍結宣言のcredit_setと台帳適用前に照合。RFC-0014に符号化を明記。独立計算した固定ベクトル、順序逆転、欠落・重複・用途変更のRust回帰を追加。構文・差分確認のみ。独立SCHEDULE publication・割当再計算・実readerは未完。
 - 未発効I17の新規予約で元freeze block・世代・round・用途を履歴lockに残す。cold checkpoint／pruned carriageの共通復元時に、解放済み予約も含む全workと用途から同じcredit_setを再計算し、現存hold・消費行も用途まで照合。旧形式のfreeze・lockは旧読取を保全。解放後の用途変更と旧lockによる新freeze復元の拒否を回帰試験に追加。Rust構文・差分のみ確認。実restart／IBDは未実施。
 - G14の完全再実行に合格した承認は署名バイトを含めて台帳markerを作るため、再準備時に同じdutyで別markerになる問題を修正。席の鍵と同じディレクトリに最初のML-DSA-87署名を上書きせず永続化し、完全再実行後にduty・席・domainを検証して使用する。再試行、異なるdutyの署名、mismatch判断との競合の回帰を追加。Rust構文・差分のみ確認。公開Claimの受理・Finalは未実証。
+- TB1後継計画の署名前容量審査をnative予約条件に合わせ、受付blueが初回締切以上、受付DAAが公開開始以上、または公開期限が証拠保持期限を超える計画を拒否する。境界を含む対象Python試験38件成功。公開署名・有効化は未実施。

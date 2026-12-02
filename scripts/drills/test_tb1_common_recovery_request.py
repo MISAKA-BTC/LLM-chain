@@ -307,6 +307,18 @@ class CommonRecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'retained storage'):
             r.single_assignment_capacity(profile, plan)
 
+    def test_assignment_matches_native_window_boundaries(self):
+        plan = proposal()
+        profile = dict(maxOpenAssignments=1, phases={p: [[1]*6 for _ in range(9)] for p in plan['rounds']})
+        plan['evidenceUntilExclusive'] = 275
+        r.assignment_windows(profile, plan, 99, 249)
+        for blue, daa, reason in ((100, 249, 'preparation'), (99, 250, 'release window')):
+            with self.subTest(blue=blue, daa=daa), self.assertRaisesRegex(ValueError, reason):
+                r.assignment_windows(profile, plan, blue, daa)
+        plan['rounds']['ROLE']['deadlineExclusiveDaa'] = 276
+        with self.assertRaisesRegex(ValueError, 'ROLE release window'):
+            r.assignment_windows(profile, plan, 99, 249)
+
     def test_reviewed_stage_policy_binds_every_slice(self):
         from hashlib import sha3_512
         from struct import pack
