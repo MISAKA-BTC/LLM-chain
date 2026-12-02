@@ -556,7 +556,8 @@ impl VirtualStateProcessor {
             self.resolve_private_exec_close(&point, header, selected_parent, state)?.map_or((None, None), |mut close| {
                 let receipt = (
                     close.receipt(),
-                    self.native_redemption_params_v33.private_retained_exec_roots().then(|| close.roots()),
+                    (self.native_redemption_params_v33.private_retained_exec_roots()
+                        || self.palw_current_protocol_active_at(header.daa_score)).then(|| close.roots()),
                     close.take_hex64_decisions(),
                 );
                 (close.into_mining_reservation().ok(), Some(receipt))

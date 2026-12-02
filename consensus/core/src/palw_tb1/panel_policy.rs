@@ -125,8 +125,17 @@ fn pinned_panel_carrier(block: &Block, policy_id: Hash64) -> io::Result<Option<(
     Ok(Some((close, policy, payload)))
 }
 
+/// Public closes can straddle activation. Their EXEC roots are retained only
+/// when the EXEC close itself was processed under the new rules.
+#[derive(Clone, Copy)]
+pub enum PanelExecSource<'a> {
+    History(&'a dyn ConsensusApi),
+    Retained,
+    RetainedOrHistorical(&'a dyn ConsensusApi),
+}
+
 pub fn verify_pinned_panel_close(
-    legacy_history: Option<&dyn ConsensusApi>,
+    exec_source: PanelExecSource<'_>,
     policy_id: Hash64,
     chain: [u8; 64],
     parent: Hash64,
@@ -134,13 +143,13 @@ pub fn verify_pinned_panel_close(
     candidate: &Block,
     max_bytes: usize,
 ) -> io::Result<Option<(PanelCloseReceipt, RetainedPanelDraw)>> {
-    pinned_panel_close(legacy_history, policy_id, chain, parent, state, candidate, max_bytes)?
+    pinned_panel_close(exec_source, policy_id, chain, parent, state, candidate, max_bytes)?
         .map(|(close, draw)| Ok((close.verify_marker(candidate)?, draw)))
         .transpose()
 }
 
 pub fn pinned_panel_template_marker(
-    legacy_history: Option<&dyn ConsensusApi>,
+    exec_source: PanelExecSource<'_>,
     policy_id: Hash64,
     chain: [u8; 64],
     parent: Hash64,
@@ -148,12 +157,12 @@ pub fn pinned_panel_template_marker(
     candidate: &Block,
     max_bytes: usize,
 ) -> io::Result<Option<[u8; 64]>> {
-    Ok(pinned_panel_close(legacy_history, policy_id, chain, parent, state, candidate, max_bytes)?
+    Ok(pinned_panel_close(exec_source, policy_id, chain, parent, state, candidate, max_bytes)?
         .map(|(close, _)| close.closure().commitment(parent)))
 }
 
 fn pinned_panel_close(
-    legacy_history: Option<&dyn ConsensusApi>,
+    exec_source: PanelExecSource<'_>,
     policy_id: Hash64,
     chain: [u8; 64],
     parent: Hash64,
@@ -208,6 +217,11 @@ fn pinned_panel_close(
         return Err(invalid("missing QF1 PANEL material assignment"));
     }
 
+    let legacy_history = match exec_source {
+        PanelExecSource::History(native) => Some(native),
+        PanelExecSource::Retained => None,
+        PanelExecSource::RetainedOrHistorical(native) => state.tb1_pending_exec_roots(close).is_none().then_some(native),
+    };
     let closure = if let Some(native) = legacy_history {
         let origin = native.get_block(close).map_err(io::Error::other)?;
         if origin.hash() != close {

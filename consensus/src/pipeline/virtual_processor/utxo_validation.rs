@@ -2747,7 +2747,11 @@ impl VirtualStateProcessor {
             return Ok((marker == expected).then_some(update));
         }
         let chain = self.palw_network_domain_v2().as_bytes();
-        if self.private_tb1_panel_policy.is_some() {
+        let public_draw = self.palw_current_protocol_active_at(header.daa_score)
+            && self.palw_tb1_panel_policy_at(header.daa_score).is_some()
+            && state.qf1_panel_draw(source.reference.claim).is_some();
+        let panel_enabled = self.private_tb1_panel_policy.is_some() || public_draw;
+        if panel_enabled {
             let original = source.reference.claim;
             if let Some(answer) = state.qf1_material_reply_for_candidate(original, selected_parent, &candidate) {
                 return Ok(Some(Qf1TerminalUpdate::MaterialAnswered(answer)));
@@ -2756,7 +2760,7 @@ impl VirtualStateProcessor {
                 return Ok(Some(Qf1TerminalUpdate::MaterialOpened(request)));
             }
         }
-        if self.private_tb1_panel_policy.is_some()
+        if panel_enabled
             && let Some(notice) = state.qf1_panel_mismatch_for_candidate(chain, source.reference.claim, selected_parent, &candidate)
         {
             return Ok(Some(Qf1TerminalUpdate::PanelMismatch(notice)));
@@ -2823,6 +2827,8 @@ impl VirtualStateProcessor {
         let origin = self.headers_store.get_header(case.original_block).map_err(missing)?;
         let body = self.block_transactions_store.get(case.original_block).map_err(missing)?;
         let original = Block::from_arcs(origin, body);
+        let public_filing = self.palw_current_protocol_active_at(original.header.daa_score)
+            && self.palw_tb1_panel_policy_at(original.header.daa_score).is_some();
         let ruling = if recorded_close {
             let body = self.block_transactions_store.get(source.reference.close).map_err(missing)?;
             let close = Block::from_arcs(close, body);
@@ -2831,9 +2837,16 @@ impl VirtualStateProcessor {
             Qf1TerminalRuling::prepare(chain, state, source, close.daa_score, &original, &candidate)
         };
         Ok(ruling.ok().map(|ruling| {
-            if recorded_close && self.private_tb1_panel_policy.is_some() {
-                Qf1TerminalUpdate::OpenCertified { ruling, relation: case.relation, filing: self.private_filing_source.then(||
-                    kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1FilingSource::from_transaction(filing_tx, |point| funding_view.get(point))) }
+            if recorded_close && (self.private_tb1_panel_policy.is_some() || public_filing) {
+                let retain_filing = self.private_filing_source
+                    || (public_filing && self.palw_qf1_filing_source_active_at(original.header.daa_score));
+                Qf1TerminalUpdate::OpenCertified {
+                    ruling,
+                    relation: case.relation,
+                    filing: retain_filing.then(|| kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1FilingSource::from_transaction(
+                        filing_tx, |point| funding_view.get(point),
+                    )),
+                }
             } else {
                 Qf1TerminalUpdate::Open(ruling)
             }

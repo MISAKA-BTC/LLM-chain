@@ -366,7 +366,7 @@ impl VirtualStateProcessor {
             let Some(policy) = self.palw_tb1_panel_policy_at(candidate.header.daa_score) else { return Ok(()) };
             let history = CloseHistory(self);
             match kaspa_consensus_core::palw_tb1::panel_policy::pinned_panel_template_marker(
-                if self.palw_retained_exec_roots_active_at(candidate.header.daa_score) { None } else { Some(&history) },
+                self.panel_exec_source(candidate.header.daa_score, &history, self.palw_retained_exec_roots_active_at(candidate.header.daa_score)),
                 policy,
                 rules.chain,
                 parent,
@@ -524,6 +524,19 @@ impl VirtualStateProcessor {
         }
     }
 
+    fn panel_exec_source<'a>(
+        &self, daa: u64, history: &'a CloseHistory<'_>, previously_retained: bool,
+    ) -> kaspa_consensus_core::palw_tb1::panel_policy::PanelExecSource<'a> {
+        use kaspa_consensus_core::palw_tb1::panel_policy::PanelExecSource;
+        if self.palw_current_protocol_active_at(daa) {
+            PanelExecSource::RetainedOrHistorical(history)
+        } else if previously_retained {
+            PanelExecSource::Retained
+        } else {
+            PanelExecSource::History(history)
+        }
+    }
+
     pub(super) fn resolve_private_tb1_panel_close(
         &self,
         candidate: &Block,
@@ -534,7 +547,7 @@ impl VirtualStateProcessor {
         let Some(rules) = self.private_moe2_exec_rules else { return Ok(None) };
         let history = CloseHistory(self);
         match kaspa_consensus_core::palw_tb1::panel_policy::verify_pinned_panel_close(
-            if self.native_redemption_params_v33.private_retained_exec_roots() { None } else { Some(&history) },
+            self.panel_exec_source(candidate.header.daa_score, &history, self.native_redemption_params_v33.private_retained_exec_roots()),
             policy,
             rules.chain,
             parent,
@@ -543,7 +556,9 @@ impl VirtualStateProcessor {
             rules.max_block_mass as usize,
         ) {
             Ok(receipt) => Ok(receipt.map(|(close, draw)| {
-                Qf1TerminalUpdate::PanelClose(close, self.native_redemption_params_v33.private_retained_panel_draw().then_some(draw))
+                let retain_draw = self.native_redemption_params_v33.private_retained_panel_draw()
+                    || self.palw_current_protocol_active_at(candidate.header.daa_score);
+                Qf1TerminalUpdate::PanelClose(close, retain_draw.then_some(draw))
             })),
             Err(error) => private_tb1_evidence_result(Err(error)),
         }
@@ -624,9 +639,14 @@ impl VirtualStateProcessor {
             )
             .and_then(|receipt| {
                 let history = CloseHistory(self);
-                let draws = match self.private_tb1_panel_policy {
+                // A public close accepted before the switch has no retained draw.
+                // Preserve its original certificate semantics across the boundary.
+                let public_draw = self.palw_current_protocol_active_at(candidate.header.daa_score)
+                    && state.tb1_panel_draw_inputs(reference.close).is_some();
+                let policy = if public_draw { self.palw_tb1_panel_policy_at(candidate.header.daa_score) } else { self.private_tb1_panel_policy };
+                let draws = match policy {
                     Some(policy) => kaspa_consensus_core::palw_tb1::panel_policy::draw_pinned_panel(
-                        if self.native_redemption_params_v33.private_retained_panel_draw() { None } else { Some(&history) },
+                        if public_draw || self.native_redemption_params_v33.private_retained_panel_draw() { None } else { Some(&history) },
                         policy,
                         state,
                         &receipt,
