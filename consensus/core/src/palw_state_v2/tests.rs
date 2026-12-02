@@ -29097,6 +29097,10 @@ mod rfc12_market_income {
         assert!(state.moe3_registered_payees_known(model));
         let removed = state.bonds.remove(&bond_key(2)).unwrap();
         assert!(!state.moe3_registered_payees_known(model));
+        use crate::palw_model_market_v1::moe3::trade::Creator;
+        assert!(state.moe3_trade_payees_admitted(model, Creator::Registered, 249, Some(250)));
+        assert!(!state.moe3_trade_payees_admitted(model, Creator::Registered, 250, Some(250)));
+        assert!(state.moe3_trade_payees_admitted(model, Creator::Genesis, 250, Some(250)));
         state.model_lines.get_mut(&model).unwrap().contributor_permille_of_leg = 0;
         assert!(state.moe3_registered_payees_known(model));
         state.bonds.insert(bond_key(2), removed);

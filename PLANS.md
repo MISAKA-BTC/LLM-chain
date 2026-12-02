@@ -415,3 +415,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - POSITION売買の4ノード証跡に、元Finalと同じclaim・attempt・close・slot・reservationを持つ受賞ブロックのcoinbase出力を追加。発行outpoint・スクリプト・金額・原資DAA・消費済み予約と照合し、直後の選択ブロックで4台の受理IDを要求する。売却代金が支払待ちでも原資照合は先に保存する。既存Python経路試験8件成功、Rustは構文のみ。実受賞・売買照合は未実施。
 
 - RFC-0016 §2.3の登録者あり市場で、現行境界以降の売買はowner、および採用版で受取権を持つcontributorのbondを選択台帳から解決できる場合に約定する。宛先不明時の旧fee burn・ownerへの振替を防ぎ、購入は既存の返金経路を使う。端数でfeeが0になる注文も同じ受付条件。受取bond欠落・配分0のRust回帰を追加。構文・差分確認のみ、ビルド・公開有効化なし。
+
+- MOE3市場の署名前照会を実際の約定判定に同期。moe3-market の tradingAuthorized に登録者feeの受取先条件を含め、CLIは未解決の場合に署名・資金入力選択前に理由を返す。genesisと境界前後のRust回帰を追加し、変更4ファイルの構文・差分を確認。Rust実行、公開配備なし。

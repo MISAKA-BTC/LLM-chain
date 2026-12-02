@@ -722,6 +722,8 @@ pub fn palw_status_view_with_cut_v1(
         }
         PalwStatusViewV1::Moe3Market(model) => {
             let market = state.moe3_market(model);
+            let creator = state.moe3_creator(model, now, cut);
+            let payees_admitted = creator.map(|kind| state.moe3_trade_payees_admitted(model, kind, now, cut));
             Some(json!({
                 "version": PALW_USER_STATUS_VERSION_V1,
                 "kind": "palwMoe3Market",
@@ -729,8 +731,9 @@ pub fn palw_status_view_with_cut_v1(
                 "selectedBlock": state.last_point().map(|p| p.block),
                 "model": model,
                 "authorized": state.model_authorized_at_cut(model, now, cut),
-                "tradingAuthorized": market.is_some() && state.model_mining_authorized_at_cut(model, now, cut),
-                "creator": state.moe3_creator(model, now, cut).map(|creator| match creator {
+                "tradingAuthorized": market.is_some() && payees_admitted == Some(true) && state.model_mining_authorized_at_cut(model, now, cut),
+                "tradeFeePayeesAdmitted": payees_admitted,
+                "creator": creator.map(|creator| match creator {
                     crate::palw_model_market_v1::moe3::trade::Creator::Genesis => "genesis",
                     crate::palw_model_market_v1::moe3::trade::Creator::Registered => "registered",
                 }),

@@ -310,6 +310,10 @@ impl PalwChainStateV2 {
         }
     }
 
+    pub(crate) fn moe3_trade_payees_admitted(&self, model: Hash64, creator: Creator, daa: u64, cut: Option<u64>) -> bool {
+        creator == Creator::Genesis || !cut.is_some_and(|activation| daa >= activation) || self.moe3_registered_payees_known(model)
+    }
+
     fn order_quote(&self, order: Order, payer: Hash64, daa: u64, cut: Option<u64>)
         -> Result<Option<(Trade, u128, Vec<u8>)>, PalwStateV2Error>
     {
@@ -318,10 +322,7 @@ impl PalwChainStateV2 {
             || !self.model_mining_authorized_at_cut(order.model, daa, cut) { return Ok(None); }
         let Some(market) = self.read_moe3_market(order.model)? else { return Ok(None) };
         let Some(creator) = self.moe3_creator(order.model, daa, cut) else { return Ok(None) };
-        if creator == Creator::Registered && cut.is_some_and(|activation| daa >= activation)
-            && !self.moe3_registered_payees_known(order.model) {
-            return Ok(None);
-        }
+        if !self.moe3_trade_payees_admitted(order.model, creator, daa, cut) { return Ok(None); }
         let Some(account) = self.position_source(order.model, payer, order.bond) else { return Ok(None) };
         let held: u128 = self.position_value(&account)?;
         let priced = match order.side {
