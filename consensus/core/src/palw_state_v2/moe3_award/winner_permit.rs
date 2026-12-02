@@ -8,7 +8,7 @@ pub(super) fn qualified(route: &PalwKernelRouteStateV1, claim: Hash64) -> bool {
     route.aux.contains_key(&(TABLE, [WINNER_TRACE_DESCRIPTOR.as_slice(), claim.as_byte_slice()].concat()))
 }
 
-fn permit(route: &PalwKernelRouteStateV1, reservation: Hash64) -> Result<Option<(Hash64, u64)>, &'static str> {
+pub(super) fn permit(route: &PalwKernelRouteStateV1, reservation: Hash64) -> Result<Option<(Hash64, u64)>, &'static str> {
     route
         .aux
         .get(&(TABLE, row(b'G', reservation.as_byte_slice())))
@@ -16,12 +16,14 @@ fn permit(route: &PalwKernelRouteStateV1, reservation: Hash64) -> Result<Option<
         .transpose()
 }
 
-impl PalwChainStateV2 {
-    pub(crate) fn moe3_consumed_winner_permit(&self, reservation: Hash64) -> Result<Option<(Hash64, u64)>, &'static str> {
-        match &self.kernel_route {
-            Some(route) => permit(route, reservation),
-            None => Ok(None),
-        }
+/// Historical receipts may predate both the winner marker and source binding.
+pub(crate) fn award_permit_horizon(route: &PalwKernelRouteStateV1, claim: Hash64, reservation: Hash64) -> Result<Option<u64>, &'static str> {
+    match permit(route, reservation)? {
+        Some((owner, horizon)) if owner == claim => Ok(Some(horizon)),
+        Some(_) => Err("MOE3 signed slot belongs to another award"),
+        None if qualified(route, claim) || route.aux.contains_key(&(TABLE, row(b'U', claim.as_byte_slice()))) =>
+            Err("MOE3 award missing its signed permit"),
+        None => Ok(None),
     }
 }
 
@@ -62,9 +64,7 @@ pub(crate) fn validate_winner_permits(route: &PalwKernelRouteStateV1, court_wind
         let Some(bytes) = route.aux.get(&(TABLE, row(b'r', &id))) else { continue };
         let receipt: AwardReceipt = borsh::from_slice(bytes).map_err(|_| "invalid winner award")?;
         receipt.check_conservation()?;
-        if permit(route, receipt.reservation)?.map(|(claim, _)| claim) != Some(Hash64::from_bytes(id)) {
-            return Err("winner award missing its signed permit");
-        }
+        award_permit_horizon(route, Hash64::from_bytes(id), receipt.reservation)?;
     }
     Ok(())
 }
@@ -117,8 +117,10 @@ mod tests {
         };
         route.aux.insert(binding_key.clone(), borsh::to_vec(&binding).unwrap());
         assert!(validate_winner_permits(&route, Some(10)).is_ok());
-        route.aux.remove(&binding_key);
         route.aux.remove(&permit_key);
+        assert!(award_permit_horizon(&route, claim, slot).is_err());
+        route.aux.remove(&binding_key);
+        assert_eq!(award_permit_horizon(&route, claim, slot), Ok(None));
         route
             .aux
             .insert((table, [WINNER_TRACE_DESCRIPTOR.as_slice(), claim.as_byte_slice()].concat()), borsh::to_vec(&id(12)).unwrap());

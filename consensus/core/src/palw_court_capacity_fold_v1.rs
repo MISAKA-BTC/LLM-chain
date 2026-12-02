@@ -1336,7 +1336,7 @@ mod winner_permit_tests {
         state.kernel_route = Some(route);
         assert_eq!(state.winner_work_material_totals(20),Ok((0,12)));
         assert_eq!(state.winner_work_material_totals(21),Ok((0,0)));
-        assert_eq!(state.moe3_consumed_winner_permit(slot),Ok(Some((claim,20))));
+        assert_eq!(state.moe3_consumed_slot(slot),Ok(Some((claim,20))));
         state.kernel_route.as_mut().unwrap().aux.insert(permit,borsh::to_vec(&(id(5),20u64)).unwrap());
         assert!(state.winner_work_material_totals(21).is_err());
     }

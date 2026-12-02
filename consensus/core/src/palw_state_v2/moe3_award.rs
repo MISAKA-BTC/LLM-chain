@@ -11,7 +11,7 @@ use crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work;
 use crate::tx::ScriptPublicKey;
 
 mod winner_permit;
-pub(crate) use winner_permit::validate_winner_permits;
+pub(crate) use winner_permit::{award_permit_horizon, validate_winner_permits};
 /// A selected-state failure carries its authenticated root through the node's I/O boundary.
 #[derive(Debug, thiserror::Error)]
 #[error("{source}")]
@@ -299,9 +299,7 @@ impl PalwChainStateV2 {
     /// Compact consumption record for the signed EXEC reservation after its budget row retires.
     pub fn moe3_consumed_slot(&self, reservation: Hash64) -> Result<Option<(Hash64, u64)>, PalwStateV2Error> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
-        route.aux.get(&(TABLE, row(b'G', reservation.as_byte_slice())))
-            .map(|bytes| borsh::from_slice(bytes)).transpose()
-            .map_err(|_| PalwStateV2Error::DeltaMismatch("corrupt MOE3 consumed EXEC slot"))
+        winner_permit::permit(route, reservation).map_err(PalwStateV2Error::DeltaMismatch)
     }
 
     pub fn moe3_issued_funding(&self, claim: Hash64) -> Option<IssuedFunding> {

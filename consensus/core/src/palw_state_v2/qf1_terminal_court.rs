@@ -1368,8 +1368,8 @@ impl PalwChainStateV2 {
         let receipt: super::moe3_award::AwardReceipt = borsh::from_slice(raw)
             .map_err(|_| PalwStateV2Error::DeltaMismatch("corrupt winner award receipt"))?;
         receipt.check_conservation().map_err(PalwStateV2Error::DeltaMismatch)?;
-        if let Some((owner, liability_until)) = self.moe3_consumed_slot(receipt.reservation)? {
-            if owner != claim { return Err(PalwStateV2Error::DeltaMismatch("MOE3 signed slot belongs to another award")); }
+        if let Some(liability_until) = super::moe3_award::award_permit_horizon(route, claim, receipt.reservation)
+            .map_err(PalwStateV2Error::DeltaMismatch)? {
             if now <= liability_until { return Ok(true); }
         }
         // Once the award and evidence windows close, immutable source, service and
