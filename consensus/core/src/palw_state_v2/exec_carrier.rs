@@ -6,7 +6,7 @@ use super::*;
 use super::qf1_terminal_court::TABLE;
 use crate::palw_unified_carrier_and_eligibility_v1::{
     GlobalPermitBookV1, UAI1_CARRIER_SLOT_MS_V1, UnifiedCarrierKindV1, UnifiedCarrierV1,
-    schedule::{ExecPurpose, ScheduleAuthority, ScheduleFreeze, SchedulePolicy, ScheduledSpend},
+    schedule::{ExecPurpose, PublicationTiming, ScheduleAuthority, ScheduleFreeze, SchedulePolicy, ScheduledSpend},
 };
 
 pub(super) const CURSOR: &[u8] = b"EXEC/common-slot/v1";
@@ -78,7 +78,7 @@ pub enum LookupError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlannedPermit {
     pub schedule_id: Hash64,
-    pub publication_slot: u64,
+    pub timing: PublicationTiming,
     pub certificate_id: Hash64,
     pub certificate_block: Hash64,
     pub selected_parent: Hash64,
@@ -97,7 +97,7 @@ impl PlannedPermit {
         self.selected_parent == receipt.selected_parent && self.template_anchor == spend.signed_anchor
             && self.signed_round == spend.signed_round && self.slot == spend.slot && self.index == spend.permit_index
             && self.schedule_id == receipt.schedule_id && self.certificate_id == receipt.certificate_id
-            && self.certificate_block == receipt.certificate_block && self.publication_slot == receipt.publication_slot
+            && self.certificate_block == receipt.certificate_block && self.timing == receipt.timing
             && self.work == spend.work && self.producer == spend.producer && self.hold.purpose == spend.purpose
             && self.hold.freeze == receipt.freeze && self.hold.freeze_block == receipt.freeze_block
     }
@@ -212,7 +212,8 @@ impl AcceptedCarrier {
         if self.spend.is_some() || self.carrier.carrier_kind != UnifiedCarrierKindV1::ExecCarrier
             || receipt.selected_parent != self.parent || receipt.certificate_block != certificate_block
             || receipt.schedule_id != spend.schedule_id || receipt.spend != spend || spend.header != self.carrier.header_id || spend.slot != self.carrier.global_slot
-            || !timely_publication(receipt.publication_slot, &receipt.freeze, policy)
+            || receipt.freeze_block == certificate_block
+            || !receipt.timing.admits(receipt.freeze.first_slot, policy.publication_lead_slots)
             || !(receipt.freeze.first_slot..receipt.freeze.end_slot_exclusive).contains(&spend.slot)
         {
             return Err(ScheduleSpendError::Binding);
@@ -246,10 +247,6 @@ fn future_schedule(first_slot: u64, carrier: &UnifiedCarrierV1, publication_lead
             .is_some_and(|earliest| earliest <= first_slot)
 }
 
-fn timely_publication(slot: u64, freeze: &ScheduleFreeze, policy: &SchedulePolicy) -> bool {
-    slot.checked_add(policy.publication_lead_slots).is_some_and(|earliest| earliest <= freeze.first_slot)
-}
-
 fn matches_policy(freeze: &ScheduleFreeze, policy: &SchedulePolicy, network: Hash64) -> bool {
     freeze.network == network && freeze.carrier_network == policy.carrier_network
         && freeze.policy_generation == policy.generation && freeze.allocation_policy == policy.allocation_policy
@@ -275,7 +272,8 @@ impl PalwChainStateV2 {
         let award = self.active_work(plan.work, daa, cut).ok()?;
         let bond = self.bond(&plan.producer)?;
         if self.last_point()?.block != plan.selected_parent || plan.hold.purpose != ExecPurpose::Transactions
-            || !timely_publication(plan.publication_slot, &plan.hold.freeze, policy)
+            || plan.hold.freeze_block == plan.certificate_block
+            || !plan.timing.admits(plan.hold.freeze.first_slot, policy.publication_lead_slots)
             || !matches_policy(&plan.hold.freeze, policy, network) || self.exec_credit_hold(plan.work).as_ref() != Some(&plan.hold)
             || award.miner != plan.producer
             || !(plan.hold.freeze.first_slot..plan.hold.freeze.end_slot_exclusive).contains(&plan.slot)
@@ -450,6 +448,16 @@ mod schedule_binding_tests {
     }
 
     #[test]
+    fn publication_follows_freeze_and_preserves_lead_at_inclusion() {
+        let timing = PublicationTiming { freeze_signed_slot: 12, publication_signed_slot: 13, publication_clock_slot: 15 };
+        assert!(timing.admits(20, 5));
+        assert!(!timing.admits(19, 5));
+        assert!(!(PublicationTiming { freeze_signed_slot: 13, ..timing }).admits(20, 5));
+        assert!(!(PublicationTiming { publication_signed_slot: 16, ..timing }).admits(20, 5));
+        assert!(!(PublicationTiming { publication_clock_slot: u64::MAX, ..timing }).admits(u64::MAX, 1));
+    }
+
+    #[test]
     fn transaction_spend_matches_the_planned_permit_at_its_anchor() {
         let id = Hash64::from_u64_word;
         let producer = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(1), 0));
@@ -463,11 +471,11 @@ mod schedule_binding_tests {
             signed_round: 18, permit_index: 2, header: [14; 32], purpose: ExecPurpose::Transactions,
         };
         let receipt = VerifiedScheduleSpend {
-            publication_slot: 15, schedule_id: spend.schedule_id, freeze: freeze.clone(), selected_parent: id(16),
+            timing: PublicationTiming { freeze_signed_slot: 12, publication_signed_slot: 14, publication_clock_slot: 15 }, schedule_id: spend.schedule_id, freeze: freeze.clone(), selected_parent: id(16),
             certificate_block: id(17), freeze_block: id(18), certificate_id: id(19), seed: [20; 32], spend: spend.clone(),
         };
         let plan = PlannedPermit {
-            schedule_id: spend.schedule_id, publication_slot: receipt.publication_slot, certificate_id: receipt.certificate_id,
+            schedule_id: spend.schedule_id, timing: receipt.timing, certificate_id: receipt.certificate_id,
             certificate_block: receipt.certificate_block, selected_parent: receipt.selected_parent,
             template_anchor: spend.signed_anchor, signed_round: spend.signed_round, slot: spend.slot, index: spend.permit_index,
             work: spend.work, hold: CreditHold { freeze, freeze_block: receipt.freeze_block, purpose: spend.purpose }, producer,

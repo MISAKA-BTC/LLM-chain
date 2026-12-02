@@ -55,6 +55,22 @@ pub struct ScheduledSpend {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub enum ExecPurpose { Transactions, Slice }
 
+/// Slots read from the authenticated freeze and publication carriers on the selected branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublicationTiming {
+    pub freeze_signed_slot: u64,
+    pub publication_signed_slot: u64,
+    pub publication_clock_slot: u64,
+}
+
+impl PublicationTiming {
+    pub fn admits(self, first_slot: u64, lead: u64) -> bool {
+        self.freeze_signed_slot < self.publication_signed_slot
+            && self.publication_signed_slot <= self.publication_clock_slot
+            && self.publication_clock_slot.checked_add(lead).is_some_and(|earliest| earliest <= first_slot)
+    }
+}
+
 /// Implemented by the common TB1 provider using its own certificate type.
 /// The implementation must authenticate purpose and roster at the freeze,
 /// verify publication in both the signed anchor and accepting selected-parent history,
@@ -78,8 +94,7 @@ pub trait ScheduleAuthority {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedScheduleSpend {
-    /// Consensus clock at the authenticated publication block.
-    pub publication_slot: u64,
+    pub timing: PublicationTiming,
     pub schedule_id: Hash64,
     pub freeze: ScheduleFreeze,
     pub selected_parent: Hash64,
