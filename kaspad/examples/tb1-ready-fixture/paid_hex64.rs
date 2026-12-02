@@ -67,6 +67,18 @@ enum Operation {
     },
 }
 
+fn check_fee_inputs(state: &PalwChainStateV2, fees: &[Funding]) -> Result<(), &'static str> {
+    for (i, fee) in fees.iter().enumerate() {
+        if state.bond(&PalwBondKeyV2(fee.point)).is_some() {
+            return Err("paid HEX64 fees require UTXOs outside registered bonds");
+        }
+        if fees[..i].iter().any(|previous| previous.point == fee.point) {
+            return Err("paid HEX64 fee inputs must be distinct");
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "relation", rename_all = "snake_case", deny_unknown_fields)]
 enum Challenge {
@@ -257,6 +269,11 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         return Err("testnet-12 recovery is inactive".into());
     }
     let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
+    let fees: &[Funding] = match &request.operation {
+        Operation::Challenge { fees, .. } | Operation::Replay { fees, .. } => fees,
+        Operation::Original { fees, .. } | Operation::Final { fees, .. } => fees,
+    };
+    check_fee_inputs(state, fees)?;
     let close = accepted_body(&request.close_block, 64 << 20)?;
     let (receipt, cert) = state.tb1_certified_exec(point.block, close.hash()).ok_or("missing selected EXEC certificate")?;
     let (context, registration, _) =
@@ -281,9 +298,6 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             palw_qf1::{hex64_terminal, hex64_tiles},
             palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
         };
-        if a.point == b.point {
-            return Err("challenge fee inputs must be distinct".into());
-        }
         let original = accepted_body(&original_block, 64 << 20)?;
         let reference =
             Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
@@ -375,9 +389,6 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     }
     if let Operation::Final { original_block, fees: [a, b, c] } = request.operation {
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG, final_from_disclosure};
-        if a.point == b.point || a.point == c.point || b.point == c.point {
-            return Err("Final fee inputs must be distinct".into());
-        }
         let original = accepted_body(&original_block, 64 << 20)?;
         let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
         source.reference.check_execution_slot(source.reference.claim, attempt, &slot)?;
@@ -433,9 +444,6 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             {
                 return Err("Original intake closed".into());
             }
-            if a.point == b.point || a.point == c.point || b.point == c.point {
-                return Err("Original fee inputs must be distinct".into());
-            }
             let owner = ml_dsa_87::generate_key_pair(seed(&owner_seed)?);
             let producer = ml_dsa_87::generate_key_pair(seed(&producer_seed)?);
             let key = PalwBondKeyV2(producer_bond);
@@ -466,9 +474,6 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
                 fund(&config,b,reference)?,fund(&config,c,producer_consent_payload(&key,&consent))?]})
         }
         Operation::Replay { original_block, panel_seed, replay_directory, fees: [reply_fee, reference_fee] } => {
-            if reply_fee.point == reference_fee.point {
-                return Err("replay and Original reference fee inputs must be distinct".into());
-            }
             let original = accepted_body(&original_block, 64 << 20)?;
             let reference =
                 Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
@@ -580,9 +585,10 @@ pub(crate) fn propose(
     let point = state.last_point().ok_or("missing selected parent")?;
     let candidate: Candidate = serde_json::from_slice(&read(candidate_path, 1 << 20)?)?;
     let request: ProposalRequest = serde_json::from_slice(&read(request_path, 64 << 10)?)?;
+    check_fee_inputs(state, &request.fees)?;
     let [opening_fee, disclosure_fee] = request.fees;
-    if candidate.network != "testnet-12" || opening_fee.point == disclosure_fee.point || request.deadline_exclusive <= point.daa_score {
-        return Err("expected testnet-12 candidate, distinct fee inputs and a future deadline".into());
+    if candidate.network != "testnet-12" || request.deadline_exclusive <= point.daa_score {
+        return Err("expected testnet-12 candidate and a future deadline".into());
     }
     let authority = state.mad2_admission_authority().ok_or("MAD2 authority is not enrolled")?;
     let bound = palw_tir_bound_container_v1(state, candidate.class_id).ok_or("class has no bound container")?;
