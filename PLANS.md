@@ -442,3 +442,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - SmolLM2署名前照合がcarriageの対象親をsink自身と比較していたため、sinkが選択した親と対象親を照合し、親の適用後状態をcommitするsinkヘッダーのpalwStateRootを使用するよう修正。4台ともsink DAA 23,527、親23,526、両ヘッダーのrootは異なる。旧23,523証跡のheaderPalwCommitment欄はRPCのpalwCommitmentであり、同ブロックのpalwStateRootを今回別途4台で照合した。IBMの同一sink前後でMAD2委員会未登録、SmolLM2、モデル未認可、市場nullを確認。署名前Python対象試験8件成功。支出・署名なし。
 - 初回TB1復旧より後に共通役務を有効化する設定はNodeが拒否するが、署名前の計画生成は両境界より後の開始日なら通していた。署名本文の生成前に同じ順序を要求し、同時境界・逆順の回帰とRust/Python共通digest例を更新。OpenSSL 3を使ったPython対象24件成功。実鍵の署名・公開値設定・ビルドなし。
 - SmolLM2のMiner・G14用tokenizerを4台の候補containerに併置。各台で2,104,556 bytesの登録commitmentとSHA256を読み戻して照合した。モデル実行・署名・台帳変更は未実施。
+- TB1初回復旧の署名前評価で、4席の運用鍵登録を選択履歴上に投影する際、最後に観測できた登録blockのDAAも元の役務期限と照合する。blueに余裕があっても期限ちょうどの登録を成立可能件数に含めない。Python対象試験3件成功。公開パラメータ、署名、配備に変更なし。

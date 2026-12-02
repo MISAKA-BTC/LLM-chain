@@ -466,7 +466,10 @@ def initial_recovery_window(proposal, samples):
                 final_index = j + len(proposal['seats'])
                 observed_end = min(final_index, len(rows) - 1)
                 last_blue = blue + rows[observed_end][1] - origin_blue
-                if last_blue + final_index - observed_end >= first_cut:
+                last_daa = daa + rows[observed_end][2] - origin_daa
+                # Each owner binding checks the selected duty's exclusive DAA at inclusion.
+                # Even an incomplete suffix is too late once that boundary has been reached.
+                if last_daa >= proposal['serviceUntilExclusive'] or last_blue + final_index - observed_end >= first_cut:
                     keys_late += 1
                 elif final_index < len(rows):
                     keys_ready += 1
@@ -484,7 +487,7 @@ def initial_recovery_window(proposal, samples):
                 historicalSuffixes=dict(withPossibleNextInclusion=hit, passedWindow=missed, incomplete=incomplete),
                 freshCustodySuffixes=dict(withFourRegistrationBlocks=keys_ready, missedWindow=keys_late,
                                          incomplete=keys_incomplete,
-                                         assumption='Earliest recovery inclusion and one owner registration per subsequent selected block.'),
+                                         assumption='Earliest recovery inclusion and one owner registration per subsequent selected block, before duty expiry and the first blue cut.'),
                 scope='Selected header increments relative to this tip. Inclusion also requires the authorized '
                       'cohort, stable anchor, capacity, custody and actual signatures.')
 

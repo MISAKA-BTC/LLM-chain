@@ -210,6 +210,17 @@ class CommonRecoveryTest(unittest.TestCase):
         jumps = review([88, 89, 91, 92, 93, 94])
         self.assertEqual((jumps['withFourRegistrationBlocks'], jumps['missedWindow']), (0, 2))
 
+    def test_fourth_binding_requires_unexpired_duty_on_its_selected_block(self):
+        plan = proposal()
+        for origin, fits in [(101, 1), (100, 0)]:
+            with self.subTest(origin=origin):
+                # Replay the suffix from the tip at DAA 200. Recovery fits at 201
+                # in both cases. The fourth binding lands at DAA 299 or 300.
+                daas = [origin, origin + 1, origin + 2, origin + 3, origin + 4, 200]
+                samples = [(str(i), i, daa, i) for i, daa in enumerate(daas)]
+                report = r.initial_recovery_window(plan, samples[::-1])
+                self.assertEqual(report['freshCustodySuffixes']['withFourRegistrationBlocks'], fits)
+
     def test_short_depth_replay_waits_for_daa_and_an_extra_carrier_edge(self):
         samples = [(str(i), 2*i, int(i >= 4), i*1000) for i in reversed(range(6))]
         review = r.short_freeze_timing(samples)
