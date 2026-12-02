@@ -1441,6 +1441,10 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.palw_producer_facts_v2_impl(class_id, bond)
     }
 
+    fn palw_tb1_initial_recovery(&self, tip: BlockHash) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt>> {
+        self.read_holder_state(tip, |state, _| state.tb1_initial_recovery())
+    }
+
     fn palw_tb1_bootstrap_prepared_block(&self, tip: BlockHash, plan: BlockHash) -> std::io::Result<Option<BlockHash>> {
         self.read_holder_state(tip, |state, _| state.tb1_bootstrap_prepared_block(tip, plan))
     }

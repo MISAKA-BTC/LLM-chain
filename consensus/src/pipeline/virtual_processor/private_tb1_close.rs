@@ -457,7 +457,7 @@ impl VirtualStateProcessor {
         let Ok(Some((statement, plan))) = certificate_from_block(candidate, self.palw_native_ruleset_id) else {
             return Ok(None);
         };
-        if state.tb1_initial_recovery().is_some()
+        if state.tb1_initial_recovery().map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?.is_some()
             || self.palw_tb1_bootstrap_plan_at(candidate.header.daa_score) != Some(statement.predecessor)
             || plan.rounds.iter().any(|r| r.vss_and_freeze_blue[0] <= candidate.header.blue_score)
         {

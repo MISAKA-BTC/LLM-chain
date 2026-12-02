@@ -455,8 +455,11 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'q', &accepted.as_bytes()))
     }
 
-    pub fn tb1_initial_recovery(&self) -> Option<RecoveryReceipt> {
-        self.kernel_route.as_ref()?.aux_row(TABLE, TB1_RECOVERY_KEY)
+    pub fn tb1_initial_recovery(&self) -> std::io::Result<Option<RecoveryReceipt>> {
+        self.kernel_route.as_ref()
+            .and_then(|route| route.aux.get(&(TABLE, TB1_RECOVERY_KEY.to_vec())))
+            .map(|bytes| borsh::from_slice(bytes))
+            .transpose()
     }
 
     pub fn mad2_admission_authority(&self) -> Option<AdmissionAuthorityReceipt> {

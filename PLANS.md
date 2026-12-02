@@ -184,3 +184,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1復旧計画の公開encodingとEXEC/PANEL/ROLEの順序を固定。署名依頼作成と証明書検証で同じ後継計画から両commitmentを導出するよう変更。静的差分確認のみ。台帳への一回適用・通常ROLE遷移・有償FOW1接続・testnet Finalは未完了。
 - TB1復旧carrierの組立・読取を追加。旧計画と後継計画を添付し、包含DAA、block内の重複、3/4署名を検査するための入口を実装。native状態への接続と世代消費は未完了。ビルド・署名・送信・試験の実施なし。
 - 復旧carrierを既存のTB1/Court処理と競合しないmarkerなし経路へ接続。親状態の準備記録・安定anchor・後継VSS開始位置を検査し、認可本文と全日程を世代1の単一行へ記録する実装を追加。有効化DAAは未設定。再起動・reorg・IBDと新計画を使うholderは未検証。ビルド・testnet操作なし。
+- holder用ConsensusApiと既存tb1-committee RPCに指定tipの復旧認可・後継3日程の読取を接続。台帳読取不能・未認可・未有効化を区別。後段で拒否されるEXEC/PANEL順序は署名依頼とnative検証の両方で拒否。holderの新規VSS custody、ROLE公開、有償FOW1は引き続き実装対象。ビルド・試験・配備なし。

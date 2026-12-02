@@ -43,6 +43,11 @@ impl RecoveryPlan {
                 return Err("invalid recovery round schedule");
             }
         }
+        // The downstream EXEC/PANEL verifier requires these two strict orders.
+        let [exec, panel, _] = &self.rounds;
+        if exec.vss_and_freeze_blue[5] >= panel.vss_and_freeze_blue[5] || exec.release_from_daa >= panel.release_from_daa {
+            return Err("PANEL must follow EXEC freeze and release opening");
+        }
         let hash = |domain: &[u8], bytes: Vec<u8>| {
             Hash64::from_bytes(Sha3_512::new().chain_update(domain).chain_update(bytes).finalize().into())
         };

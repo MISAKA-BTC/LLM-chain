@@ -474,6 +474,11 @@ pub trait ConsensusApi: Send + Sync {
         None
     }
 
+    /// Authorized initial recovery and its complete schedule on the branch at this tip.
+    fn palw_tb1_initial_recovery(&self, _tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::rebootstrap::RecoveryReceipt>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
+    }
+
     /// Authenticated bootstrap preparation on the selected ledger at exactly this tip.
     fn palw_tb1_bootstrap_prepared_block(&self, _tip: BlockHash, _plan: BlockHash) -> std::io::Result<Option<BlockHash>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))

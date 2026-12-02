@@ -4137,6 +4137,29 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 Some(Err(_)) => (None, "unavailable"),
                 None => (None, "inactive"),
             };
+            let recovery = if params.palw_t12_initial_recovery_active_at(now_daa) {
+                match session.spawn_blocking(move |c| c.palw_tb1_initial_recovery(tip)).await {
+                    Ok(Some(receipt)) => {
+                        let rounds: Vec<_> = ["EXEC", "PANEL", "ROLE"].iter().zip(&receipt.plan.rounds).map(|(purpose, row)| {
+                            serde_json::json!({
+                                "purpose": purpose, "vssAndFreezeBlue": row.vss_and_freeze_blue,
+                                "releaseFromDaa": row.release_from_daa, "deadlineExclusiveDaa": row.deadline_exclusive_daa,
+                                "freezePolicy": row.freeze_policy.to_string(),
+                            })
+                        }).collect();
+                        serde_json::json!({
+                            "state": "authorized", "authorizationBlock": receipt.block.to_string(),
+                            "successorPlanId": receipt.statement.successor.to_string(), "stableAnchor": receipt.statement.stable_anchor.to_string(),
+                            "roundsCommitment": receipt.statement.rounds_commitment.to_string(), "suite": receipt.plan.suite.to_string(),
+                            "roster": receipt.plan.roster.to_string(), "rounds": rounds,
+                        })
+                    }
+                    Ok(None) => serde_json::json!({"state": "absent"}),
+                    Err(_) => serde_json::json!({"state": "unavailable"}),
+                }
+            } else {
+                serde_json::json!({"state": "inactive"})
+            };
             let doc = serde_json::json!({
                 "version": 1,
                 "kind": "palwTb1Committee",
@@ -4144,6 +4167,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 "nowDaa": now_daa,
                 "selectedTip": tip.to_string(),
                 "selectedTipBlueScore": header.blue_score,
+                "initialRecovery": recovery,
                 "bootstrapPreparation": { "state": prepared_status, "block": prepared_block.map(|b| b.to_string()) },
                 "timingInput": if timing.is_some() { "verified_plan" } else { "supply_public_plan_borsh_hex_as_key" },
                 "timing": timing,

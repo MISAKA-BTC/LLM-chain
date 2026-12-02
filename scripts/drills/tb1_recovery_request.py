@@ -65,6 +65,9 @@ def main():
             parser.error(f'invalid {purpose} schedule')
         review[purpose] = dict(vssAndFreezeBlue=blue, releaseFromDaa=start,
                                deadlineExclusiveDaa=end, freezePolicy=policy.hex())
+    if (review['EXEC']['vssAndFreezeBlue'][-1] >= review['PANEL']['vssAndFreezeBlue'][-1]
+            or review['EXEC']['releaseFromDaa'] >= review['PANEL']['releaseFromDaa']):
+        parser.error('PANEL must follow EXEC freeze and release opening')
     successor = hashlib.sha3_512(b'MISAKA/TB1/testnet12/successor/v1' + successor_plan).hexdigest()
     rounds = hashlib.sha3_512(b'MISAKA/TB1/testnet12/rounds/v1' + rows).hexdigest()
     body = statement(GENESIS, args.ruleset, args.anchor, successor, rounds,
