@@ -302,14 +302,7 @@ impl Exchange {
         match &source {
             RoleSource::Legacy(receipt) => self.transfer(receipt,purpose,phase.checked_sub(1),sender,r,&mut stream)?,
             RoleSource::Common(epoch) => {
-                let public = |slot: usize| -> io::Result<MLDSA65VerificationKey> {
-                    let name = match &self.settings {
-                        Settings::Pinned(_) => format!("channel-{slot}-{}.pub", purpose.name()),
-                        Settings::Follow(_) => format!("channel-{}.pub", epoch.channels[slot][purpose.ordinal() as usize]),
-                    };
-                    let bytes = read_configuration(&self.root.join(name))?;
-                    Ok(MLDSA65VerificationKey::new(bytes))
-                };
+                let public = |seat| self.common_channel(native, epoch, purpose, seat);
                 let local = ml_dsa_65::generate_key_pair(read_key(&self.root.join(format!("channel-{}.seed", purpose.name())))?);
                 misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(&self.root,epoch,purpose,
                     phase.checked_sub(1),sender,r,slot,[public(sender)?,public(r)?],&local,
@@ -320,6 +313,43 @@ impl Exchange {
             self.done[i] = true;
         }
         correction_result
+    }
+
+    fn common_channel(&self, native: &dyn ConsensusApi,
+        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+        purpose: RecoveryPurpose, seat: usize) -> io::Result<MLDSA65VerificationKey> {
+        use kaspa_consensus_core::{palw_tb1::common_keys::{CommonDutyKeyBinding, channel_commitment},
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+        let commitment = epoch.channels[seat][purpose.ordinal() as usize];
+        let cache = format!("channel-{commitment}.pub");
+        let read = |name: &str| -> io::Result<Option<[u8; 1952]>> {
+            match read_configuration(&self.root.join(name)) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        if let Some(key) = read(&cache)? {
+            if channel_commitment(&key) != commitment {
+                return Err(io::Error::other("stored TB1 channel opening differs from commitment"));
+            }
+            return Ok(MLDSA65VerificationKey::new(key));
+        }
+        // Existing pinned directories can supply an opening even after pruning.
+        if matches!(&self.settings, Settings::Pinned(_))
+            && let Some(key) = read(&format!("channel-{seat}-{}.pub", purpose.name()))?
+            && channel_commitment(&key) == commitment {
+            return Ok(MLDSA65VerificationKey::new(key));
+        }
+        let block = native.get_block(epoch.key_blocks[seat]).map_err(io::Error::other)?;
+        if block.hash() != epoch.key_blocks[seat] {
+            return Err(io::Error::other("missing selected TB1 key block"));
+        }
+        let key = block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+            .find_map(|tx| CommonDutyKeyBinding::open_selected_channel(&tx.payload, epoch.assignment, seat as u8, purpose, commitment))
+            .ok_or_else(|| io::Error::other("selected TB1 channel opening unavailable"))?;
+        retain_once(&self.root, &cache, &key)?;
+        Ok(MLDSA65VerificationKey::new(key))
     }
 
     fn prepare_common_ready(

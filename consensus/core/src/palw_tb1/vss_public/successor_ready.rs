@@ -14,6 +14,8 @@ pub struct CommonVssEpoch {
     pub keys: [[u8; 1952]; 4],
     pub activated_at: Hash64,
     pub channels: [[Hash64; 3]; 4],
+    /// Selected inclusion of each owner-authorized channel key opening.
+    pub key_blocks: [Hash64; 4],
 }
 
 impl CommonVssEpoch {
@@ -46,6 +48,7 @@ impl CommonVssEpoch {
         let mut keys = [[0; 1952]; 4];
         let mut latest = None;
         let mut channels = [[Hash64::default(); 3]; 4];
+        let mut key_blocks = [Hash64::default(); 4];
         for (index, seat) in seats.iter().enumerate() {
             let Some(binding) = state.tb1_common_duty_keys(assignment, index as u8)? else { return Ok(None) };
             if binding.operator != seat.operator || binding.bond != seat.bond
@@ -55,11 +58,12 @@ impl CommonVssEpoch {
             let (block, blue) = state.tb1_common_key_point(assignment, index as u8)?
                 .ok_or_else(|| io::Error::other("missing common TB1 key acceptance point"))?;
             if latest.is_none_or(|(previous, _)| blue > previous) { latest = Some((blue, block)); }
+            key_blocks[index] = block;
             keys[index] = binding.signing_key;
             channels[index] = binding.channels;
         }
         let (_, activated_at) = latest.ok_or_else(|| io::Error::other("empty common TB1 roster"))?;
-        Ok(Some(Self { epoch_number, assignment, plan, keys, channels, activated_at: opening.unwrap_or(activated_at) }))
+        Ok(Some(Self { epoch_number, assignment, plan, keys, channels, key_blocks, activated_at: opening.unwrap_or(activated_at) }))
     }
 
     pub fn round_ref(&self, purpose: RecoveryPurpose) -> Hash64 {

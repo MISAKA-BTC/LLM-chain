@@ -108,6 +108,22 @@ impl CommonDutyKeyBinding {
         Ok(())
     }
 
+    /// Open a public channel from a previously accepted binding. The holder
+    /// checks it against the selected epoch, including the channel commitment.
+    pub fn open_selected_channel(payload: &[u8], assignment: Hash64, seat: u8, purpose: super::rebootstrap::RecoveryPurpose,
+        expected: Hash64) -> Option<[u8; 1952]> {
+        let (body, rest) = payload.strip_prefix(TAG)?.split_first_chunk::<BODY_LEN>()?;
+        let binding: Self = borsh::from_slice(body).ok()?;
+        let index = purpose.ordinal() as usize;
+        if binding.assignment != assignment || binding.seat != seat || binding.channels[index] != expected
+            || rest.len() != 3309 + 4627 + 3 * CHANNEL_ROW {
+            return None;
+        }
+        let start = 3309 + 4627 + index * CHANNEL_ROW;
+        let key: [u8; 1952] = rest.get(start..start + 1952)?.try_into().ok()?;
+        (channel_commitment(&key) == expected).then_some(key)
+    }
+
     pub fn verify_payload(
         payload: &[u8],
         state: &PalwChainStateV2,
@@ -176,6 +192,23 @@ mod tests {
             rows.extend(ml_dsa_65::sign(&key.signing_key, &body, context, [0; 32]).unwrap().as_slice());
         }
         assert!(binding.verify_channels(&body, &rows).is_ok());
+        let mut payload = [TAG.as_slice(), body.as_slice(), &[0; 3309 + 4627], rows.as_slice()].concat();
+        for purpose in super::super::rebootstrap::RecoveryPurpose::ORDERED {
+            let index = purpose.ordinal() as usize;
+            let open = |payload: &[u8], assignment, seat, digest| CommonDutyKeyBinding::open_selected_channel(
+                payload, assignment, seat, purpose, digest);
+            let digest = binding.channels[index];
+            assert_eq!(open(&payload, binding.assignment, binding.seat, digest).unwrap().as_slice(),
+                keys[index].verification_key.as_slice());
+            assert!(open(&payload, id(100), binding.seat, digest).is_none());
+            assert!(open(&payload, binding.assignment, 2, digest).is_none());
+            assert!(open(&payload, binding.assignment, binding.seat, binding.channels[(index + 1) % 3]).is_none());
+            assert!(open(&payload[..payload.len() - 1], binding.assignment, binding.seat, digest).is_none());
+            let start = TAG.len() + BODY_LEN + 3309 + 4627 + index * CHANNEL_ROW;
+            payload[start] ^= 1;
+            assert!(open(&payload, binding.assignment, binding.seat, digest).is_none());
+            payload[start] ^= 1;
+        }
         rows.rotate_left(CHANNEL_ROW);
         assert!(binding.verify_channels(&body, &rows).is_err());
         rows.rotate_right(CHANNEL_ROW);
