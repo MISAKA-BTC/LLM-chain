@@ -474,6 +474,13 @@ pub trait ConsensusApi: Send + Sync {
         None
     }
 
+    /// Selected-state lease and whether its registered lot and UTXO still back it.
+    fn palw_tb1_holder_lease(&self, _tip: BlockHash, _lease: BlockHash)
+        -> std::io::Result<Option<(crate::palw_tb1::rebootstrap::HolderLease, bool)>>
+    {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
+    }
+
     /// Authorized initial recovery and its complete schedule on the branch at this tip.
     /// Purpose-ordered reservation identifiers on collateral-backed leases at the current tip.
     fn palw_tb1_funded_reservations(&self, _tip: BlockHash) -> std::io::Result<Option<Vec<[BlockHash;3]>>> {

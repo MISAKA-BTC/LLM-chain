@@ -1441,6 +1441,24 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.palw_producer_facts_v2_impl(class_id, bond)
     }
 
+    fn palw_tb1_holder_lease(&self, tip: BlockHash, id: BlockHash)
+        -> std::io::Result<Option<(kaspa_consensus_core::palw_tb1::rebootstrap::HolderLease, bool)>>
+    {
+        use crate::model::stores::virtual_state::VirtualStateStoreReader;
+        self.read_holder_state(tip, |state, _| {
+            let Some(lease) = state.tb1_holder_lease(id)? else { return Ok(None) };
+            let stores = self.virtual_stores.read();
+            let current = stores.state.get().map_err(std::io::Error::other)?;
+            if current.ghostdag_data.selected_parent != tip {
+                return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "selected funding view changed"));
+            }
+            let utxo = UtxoSetStoreReader::get(&stores.utxo_set, &lease.funding.0).optional().map_err(std::io::Error::other)?;
+            let backed = state.tb1_holder_lease_collateral(id, &lease)
+                .is_some_and(|collateral| utxo.is_some_and(|entry| entry.amount >= collateral));
+            Ok(Some((lease, backed)))
+        })
+    }
+
     fn palw_tb1_funded_reservations(&self, tip: BlockHash) -> std::io::Result<Option<Vec<[BlockHash;3]>>> {
         use crate::model::stores::virtual_state::VirtualStateStoreReader;
         self.read_holder_state(tip, |state,_| {

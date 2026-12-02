@@ -99,6 +99,37 @@ def observe_timing(rpc, anchor=None):
     return rows
 
 
+def review_registered_leases(rpc, leases, schedules, valid_from, deadline):
+    dag = rpc.call('getBlockDagInfo')
+    if dag['network'] != 'testnet-12':
+        raise ValueError('expected the public testnet-12 RPC')
+    tip = dag['sink']
+    required_end = max(s['deadlineExclusiveDaa'] for s in schedules.values())
+    stop = min(deadline, *(s['releaseFromDaa'] for s in schedules.values()))
+    begin = valid_from
+    reservations = set()
+    rows = []
+    for slot, lease in enumerate(leases):
+        lease_id = lease.hex()
+        response = rpc.call('getPalwFenceSchedule', {'view': 'tb1-holder-lease', 'key': f'{tip}/{lease_id}'})
+        if not response.get('available') or not response.get('found'):
+            raise ValueError(f'selected ledger has no available registered lease for slot {slot} at {tip}')
+        report = json.loads(response['viewJson'])
+        row = report['lease']
+        if (report['point'] != tip or row['id'] != lease_id or row['collateralBacked'] is not True
+                or int(row['untilExclusiveDaa']) < required_end):
+            raise ValueError(f'lease backing or coverage unavailable for slot {slot} at {tip}')
+        ids = {digest(value, 64) for value in row['controlReservationIds']}
+        if len(ids) != 3 or ids & reservations:
+            raise ValueError(f'conflicting control reservation IDs at slot {slot}')
+        reservations.update(ids)
+        begin = max(begin, int(response['nowDaa']), int(row['fromDaa']))
+        rows.append(row)
+    if begin >= stop:
+        raise ValueError('registered leases have no remaining common recovery interval')
+    return dict(point=tip, earliestCommonDaa=begin, untilExclusiveDaa=stop, leases=rows)
+
+
 def timing_review(rows, schedules):
     from fractions import Fraction
     from math import ceil
@@ -145,6 +176,8 @@ def main():
     parser.add_argument('--carrier-out', type=Path, help='assemble signed lifecycle payload in a new file')
     parser.add_argument('--timing-rpc-port', type=int,
                         help='sample a local testnet-12 wRPC JSON listener (or SSH forward) for the unsigned timing review')
+    parser.add_argument('--lease-rpc-port', type=int,
+                        help='verify all four registered lease IDs, bond lots and funding UTXOs at the same testnet-12 tip')
     args = parser.parse_args()
     if bool(args.signature) != bool(args.carrier_out):
         parser.error('--signature and --carrier-out must be supplied together')
@@ -222,6 +255,14 @@ def main():
             timing = timing_review(observe_timing(rpc), review)
         finally:
             rpc.close()
+    registered = None
+    if args.lease_rpc_port is not None:
+        from misaka_wrpc_json import WsRpc
+        rpc = WsRpc(port=args.lease_rpc_port, timeout=10)
+        try:
+            registered = review_registered_leases(rpc, leases, review, args.valid_from, args.deadline)
+        finally:
+            rpc.close()
     if args.carrier_out:
         if args.holder_proofs is None:
             parser.error('--carrier-out requires --holder-proofs')
@@ -248,7 +289,7 @@ def main():
                           recoveryKeySha3_512=[hashlib.sha3_512(plan[64+i*2592:64+(i+1)*2592]).hexdigest() for i in range(4)],
                           suite=suite.hex(), roster=roster.hex(),
                           successor=successor, roundsCommitment=rounds, rounds=review, roundRefs=round_refs,
-                          selectedChainTimingReview=timing,
+                          selectedChainTimingReview=timing, selectedLeaseReview=registered,
                           holderContext='MISAKA/TB1/testnet12/successor-holder/v1',
                           holders=[dict(slot=i, lease=lease.hex(), keySha3_512=hashlib.sha3_512(keys[i]).hexdigest(),
                                         messageHex=(body + bytes([i])).hex()) for i, lease in enumerate(leases)],

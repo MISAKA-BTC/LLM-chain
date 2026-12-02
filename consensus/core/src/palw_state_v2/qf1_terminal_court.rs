@@ -509,26 +509,36 @@ impl PalwChainStateV2 {
                 || lease.communication_keys.iter().collect::<std::collections::BTreeSet<_>>().len() != 3
                 || lease.control_reservations.iter().any(|id| *id == Hash64::default() || !reservations.insert(*id))
             { return Ok(None); }
-            let Some(bond) = self.bond(&lease.funding) else { return Ok(None) };
-            let Some(lot) = self.bmr1_lot(lease.funding, lease.lot_index) else { return Ok(None) };
-            let Some(source) = self.bmr1_source(lease.funding) else { return Ok(None) };
-            if !matches!(bond.status, PalwBondStatusV2::Active) || bond.operator_id != lease.owner
-                || source.owner != lease.owner || source.funding != lease.funding || source.sequence < lease.lot_index
-                || lot.purpose != crate::palw_bmr1::Purpose::Tb1Holder || lot.model != holder.lease
-                || lot.funding != lease.funding || lot.index != lease.lot_index || lot.owner != lease.owner
-                || !lot.held || lot.remaining != lease.amount_sompi || source.reserved < lot.remaining
-                || source.reserved > bond.collateral
-            { return Ok(None); }
-            leases.push((lease,bond.collateral));
+            let Some(collateral) = self.tb1_holder_lease_collateral(holder.lease, &lease) else { return Ok(None) };
+            leases.push((lease, collateral));
         }
         Ok(Some(leases))
     }
 
-    pub fn tb1_expired_unused_lease(&self, id: Hash64, daa: u64) -> std::io::Result<Option<HolderLease>> {
+    pub fn tb1_holder_lease_collateral(&self, id: Hash64, lease: &HolderLease) -> Option<u64> {
+        let bond = self.bond(&lease.funding)?;
+        let lot = self.bmr1_lot(lease.funding, lease.lot_index)?;
+        let source = self.bmr1_source(lease.funding)?;
+        if !matches!(bond.status, PalwBondStatusV2::Active) || bond.operator_id != lease.owner
+            || source.owner != lease.owner || source.funding != lease.funding || source.sequence < lease.lot_index
+            || lot.purpose != crate::palw_bmr1::Purpose::Tb1Holder || lot.model != id
+            || lot.funding != lease.funding || lot.index != lease.lot_index || lot.owner != lease.owner
+            || !lot.held || lot.remaining != lease.amount_sompi || source.reserved < lot.remaining
+            || source.reserved > bond.collateral
+        { return None; }
+        Some(bond.collateral)
+    }
+
+    pub fn tb1_holder_lease(&self, id: Hash64) -> std::io::Result<Option<HolderLease>> {
         let row = [HOLDER_LEASE_PREFIX, id.as_byte_slice()].concat();
         let Some(bytes) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, row))) else { return Ok(None) };
         let lease: HolderLease = borsh::from_slice(bytes)?;
         if lease.id() != id { return Err(std::io::Error::other("invalid TB1 holder lease row")); }
+        Ok(Some(lease))
+    }
+
+    pub fn tb1_expired_unused_lease(&self, id: Hash64, daa: u64) -> std::io::Result<Option<HolderLease>> {
+        let Some(lease) = self.tb1_holder_lease(id)? else { return Ok(None) };
         if daa < lease.until_exclusive_daa || self.tb1_initial_recovery()?.is_some_and(|r| r.holders.iter().any(|h| h.lease == id)) {
             return Ok(None);
         }

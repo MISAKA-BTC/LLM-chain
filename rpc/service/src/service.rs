@@ -4116,6 +4116,26 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let (available, found, now_daa, view_json) = palw_user_view_answer(answer);
             return Ok(GetPalwFenceScheduleResponse { available, found, now_daa, view_json });
         }
+        if request.view == "tb1-holder-lease" {
+            use kaspa_consensus_core::Hash64;
+            let (point, id) = request.key.split_once('/').ok_or_else(|| RpcError::General("expected TIP/LEASE_ID".into()))?;
+            let tip = point.parse::<Hash64>().map_err(|_| RpcError::General("invalid tip hash".into()))?;
+            let id = id.parse::<Hash64>().map_err(|_| RpcError::General("invalid TB1 lease ID".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let daa = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score;
+            if !self.config.params.palw_t12_initial_recovery_active_at(daa) { return Ok(GetPalwFenceScheduleResponse::default()); }
+            let lease = session.spawn_blocking(move |api| api.palw_tb1_holder_lease(tip, id)).await
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            let found = lease.is_some();
+            let row = lease.map(|(lease, backed)| serde_json::json!({
+                "id": id, "owner": lease.owner, "collateralBacked": backed, "lotIndex": lease.lot_index,
+                "amountSompi": lease.amount_sompi, "fromDaa": lease.from_daa, "untilExclusiveDaa": lease.until_exclusive_daa,
+                "controlReservationIds": lease.control_reservations
+            }));
+            return Ok(GetPalwFenceScheduleResponse { available: true, found, now_daa: daa,
+                view_json: serde_json::json!({"point":tip, "lease":row}).to_string() });
+        }
         if request.view == "tb1-successor-joint-ready" {
             let tip = request.key.parse::<kaspa_consensus_core::Hash64>()
                 .map_err(|_| RpcError::General("expected selected block hash".into()))?;
