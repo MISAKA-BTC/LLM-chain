@@ -204,6 +204,11 @@ pub(super) fn build(
     let (prompt, decoder, frame, ids);
     let (mode, job_tokens, vocab, max_positions, policy, program) = if let Some(opening) = request.hex64 {
         use kaspa_consensus_core::palw_tb1::{mad2_admission::registration::*, moe2_exec_close::BALLOT_PROGRAM_TAG};
+        // This request is for a paid Original. The release batch, certificate
+        // and Original must already be in selected history when PANEL closes.
+        if rounds.panel().close_blue_score.saturating_sub(rounds.exec().close_blue_score) < 4 {
+            return Err("no room for EXEC batch, certificate and Original before PANEL close".into());
+        }
         let (prepared, prep_daa) = preparation_snapshot(params, &opening, preparation)?;
         let prep_parent = prepared.last_point().ok_or("missing preparation parent")?.block;
         let prepared_class = prepared.class(&class).ok_or("model was not registered at preparation")?;

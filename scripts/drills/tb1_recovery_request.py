@@ -166,6 +166,28 @@ def publication_depths(rpc, tip):
                 pruningBlue=blue, pruningDaa=daa, observedBlueLag=tip[1] - blue, observedDaaLag=tip[2] - daa)
 
 
+def nonempty_panel_timing(tip, exec_freeze, panel_freeze, release_daa, lag, slow_rate):
+    from fractions import Fraction
+    from math import ceil
+    # The selected observation parent precedes the release batch, its
+    # certificate, the admitted Original and finally the PANEL close.
+    # Scores can skip, so four blue steps bound only these inclusion events.
+    observation_blue = exec_freeze + lag
+    release_distance = max(0, release_daa - tip[2])
+    # At a zero observed DAA rate there is no finite extrapolation for a
+    # future DAA boundary. Keep the pruning-only margin visible in that case.
+    release_blue = tip[1] if release_distance == 0 else (
+        tip[1] + ceil(Fraction(release_distance, 1) / slow_rate) if slow_rate > 0 else None)
+    panel_estimate = None if release_blue is None else max(observation_blue + 1, release_blue) + 3
+    return dict(
+        execFreezeBlue=exec_freeze, panelFreezeBlue=panel_freeze,
+        blueStepsAfterPruningCatchupBeforePanel=panel_freeze - observation_blue,
+        minimumSubsequentInclusions=4, estimatedExecReleaseOpeningBlue=release_blue,
+        estimatedEarliestNonemptyPanelBlue=panel_estimate,
+        estimatedExtraBlueForDeliveryInferenceAndInclusion=None if panel_estimate is None else panel_freeze - panel_estimate,
+    )
+
+
 def timing_review(rows, schedules, depths):
     finality_depth = depths['finalityDepth']
     from fractions import Fraction
@@ -206,9 +228,12 @@ def timing_review(rows, schedules, depths):
             publication_daa = max(pruning_daa, schedule['releaseFromDaa'])
             projections[purpose]['pruningCatchupEstimateDaa'] = pruning_daa
             projections[purpose]['estimatedRemainingDaaForBatchAndCertificate'] = schedule['deadlineExclusiveDaa'] - publication_daa
+    original_window = nonempty_panel_timing(tip, schedules['EXEC']['vssAndFreezeBlue'][5],
+        schedules['PANEL']['vssAndFreezeBlue'][5], schedules['EXEC']['releaseFromDaa'],
+        max(depths['pruningDepth'], depths['observedBlueLag']), min(rates))
     return dict(tip=tip[0], blue=tip[1], daa=tip[2], intervals=len(rows) - 1,
                 skippedBlueScores=tip[1] - oldest[1] - len(rows) + 1,
-                windows=windows, observedPublicationDepths=depths, holderExchangeFinalityDepth=finality_depth, estimateUsingHighestObservedDaaPerBlue=projections)
+                windows=windows, execToNonemptyPanel=original_window, observedPublicationDepths=depths, holderExchangeFinalityDepth=finality_depth, estimateUsingHighestObservedDaaPerBlue=projections)
 
 
 def main():
