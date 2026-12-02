@@ -59,6 +59,29 @@ fn read_configuration<T: borsh::BorshDeserialize>(path: &Path) -> io::Result<T> 
     borsh::from_slice(&bytes)
 }
 
+/// The caller verifies the selected testnet state commitment. Only the local
+/// holder of the authorized ML-DSA-65 identity may provision its dealer rows.
+pub fn successor_dealer_custody(
+    root: &Path,
+    receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    initialize: bool,
+) -> io::Result<usize> {
+    use misaka_palw_remote::tb1_exposure::successor_dealer;
+    let seed = read_key(&root.join("successor-signing.seed"))?;
+    let storage = read_key(&root.join("storage.key"))?;
+    if seed == storage {
+        return Err(io::Error::other("successor signing and storage keys must differ"));
+    }
+    let key = libcrux_ml_dsa::ml_dsa_65::generate_key_pair(seed);
+    let slot = receipt.holders.iter().position(|h| h.key.as_slice() == key.verification_key.as_slice())
+        .ok_or_else(|| io::Error::other("successor signer is outside the authorized roster"))?;
+    if initialize {
+        successor_dealer::provision(root, receipt, slot, &storage)?;
+    }
+    successor_dealer::check(root, receipt, slot, &storage)?;
+    Ok(slot)
+}
+
 pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
     use kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for;
     use misaka_palw_remote::tb1_exposure::{

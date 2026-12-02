@@ -25,6 +25,21 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+pub(super) fn fresh_dealer_coefficients() -> io::Result<Zeroizing<Vec<u8>>> {
+    let entropy = SystemRandom::new();
+    let mut plain = Zeroizing::new(vec![0; 4 * 66]);
+    for chunk in plain.chunks_exact_mut(66) {
+        loop {
+            entropy.fill(chunk).map_err(|_| io::Error::other("TB1 dealer entropy unavailable"))?;
+            chunk[0] &= 1;
+            if Tb1Field::from_bytes((&*chunk).try_into().unwrap()).is_some() {
+                break;
+            }
+        }
+    }
+    Ok(plain)
+}
+
 pub struct BootstrapVssLink {
     round: Tb1MiningRound,
     dealer: u32,
@@ -307,17 +322,7 @@ impl BootstrapVssLink {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }
-        let entropy = SystemRandom::new();
-        let mut plain = Zeroizing::new(vec![0; 4 * 66]);
-        for chunk in plain.chunks_exact_mut(66) {
-            loop {
-                entropy.fill(chunk).map_err(|_| io::Error::other("TB1 dealer entropy unavailable"))?;
-                chunk[0] &= 1;
-                if Tb1Field::from_bytes((&*chunk).try_into().unwrap()).is_some() {
-                    break;
-                }
-            }
-        }
+        let plain = fresh_dealer_coefficients()?;
         Self::reserve_record(journal, storage_key, &path, &aad, &plain)
     }
 

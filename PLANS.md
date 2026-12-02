@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- 後継dealer用の provision/check を追加。指定ヘッダーのcommitmentと台帳receipt、後継席ML-DSA-65鍵を照合し、3用途の多項式を独立生成・暗号化保存する。再開確認は既存材料を読む。実鍵操作、ビルド、席間交換・VSS成立の実測は未実施。
+
 - 初回後継のEXEC/PANEL/ROLE別RoundRefのencodingをRFC-0006 §9.1に記録。署名依頼CLIと認可済みreceiptのcommittee RPCに接続。独立したVSS秘密材料の準備・交換と公開testnetでの照合は未実施。
 
 - TB1復旧署名依頼CLIは公開lease条件4件と用途別日程から後継計画・rosterを組み立て、重複担保・予約と期限の不整合を事前検出する。現行holder workerの起動は旧bootstrap用ML-DSA-87・2用途に固定されており、後継ML-DSA-65・独立ROLEのVSS経路への接続が残る。実署名・公開なし。

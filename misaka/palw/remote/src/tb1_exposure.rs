@@ -27,6 +27,7 @@ pub mod mas1_control;
 pub mod model_audit;
 pub mod publication;
 pub mod qf1;
+pub mod successor_dealer;
 pub mod vss_link;
 pub mod vss_shares;
 pub mod worker;
