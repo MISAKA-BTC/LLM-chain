@@ -21,6 +21,10 @@ CLIはローカルノードのgenesis、合意パラメータ、選択sinkでの
 
 組立者は署名が届くたび、同じmanifest・proposal・stage policy・後継公開鍵4組・ROLE継続資料を指定した `tb1_common_recovery_request.py` に、`--check-signatures --approved-assignment "$APPROVED_ASSIGNMENT"` と、受領済みの各席の `--signature SEAT=FILE` を渡す。`signatureReview` は同じ本文・専用domainで検証できた旧席番号と、不足する席数を返す。3席以上揃ったら同じ入力で `--check-signatures` を `--carrier-out "$CERTIFICATE"` に替えて組み立てる。
 
+### 初回から通常ROLE交代へ引き継ぐ資料
+
+初回復旧のレビューで `--role-continuation` に渡した400バイトの `SCHEDULE_BORSH` を、第1世代の後継認証を担当する各workerのcustodyディレクトリに `initial-successor-schedule.borsh` として用意する。これは公開日程の原本で、選択枝のROLE結果・commitmentとの一致をノードが認証時に検査する。初回の復旧署名が3席分揃っても、このファイルは各workerへ自動配布されない。第2世代以降は選択枝の前任handover receiptから次の日程を導出する。
+
 ### 署名済み初回certificateの搬送
 
 組立済みの `TB1RCV03` と、TB1復旧用として支出が認められた手数料入力を使う。FUNDINGは鍵登録と同じJSON形式。ローカルJSON wRPCと通常CLIのwRPCは同じ選択sinkを参照する。最初のコマンドは既存の前任署名を検証して手数料入力を署名し、提出用packetを保存する。

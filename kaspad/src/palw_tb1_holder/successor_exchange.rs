@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
     config::{genesis::PALW_T12_GENESIS, params::Params},
-    palw_tb1::rebootstrap::RecoveryPurpose,
+    palw_tb1::{common_role::handover::authorization::OPENING_BYTES, rebootstrap::RecoveryPurpose},
 };
 use libcrux_ml_dsa::ml_dsa_87;
 use libcrux_ml_dsa::ml_dsa_65;
@@ -93,6 +93,15 @@ pub(super) struct Exchange {
 fn local_route_index(seat: usize, purpose: usize, sender: usize, recipient: usize, phase: usize) -> usize {
     let peer = if sender == seat { recipient } else { sender };
     phase * 24 + purpose * 8 + usize::from(sender > recipient) * 4 + peer
+}
+
+/// Only the first common generation needs the preimage committed at recovery.
+/// Later schedules are derived from the selected predecessor handover receipt.
+fn initial_handover_opening(root: &Path, generation: u64) -> io::Result<Option<[u8; OPENING_BYTES]>> {
+    if generation != 1 {
+        return Ok(None);
+    }
+    handover_votes::read_record(&root.join("initial-successor-schedule.borsh"))
 }
 
 impl Exchange {
@@ -209,22 +218,11 @@ impl Exchange {
         &self, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, seat: usize, key: &ml_dsa_87::MLDSA87KeyPair,
     ) -> io::Result<Option<handover_votes::Ballot>> {
-        use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::{DOMAIN, OPENING_BYTES};
-        let mut first = [0; OPENING_BYTES];
-        let opening = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(self.root.join("initial-successor-schedule.borsh")) {
-            Ok(mut f) => {
-                let metadata = f.metadata()?;
-                if !metadata.is_file() || metadata.len() != OPENING_BYTES as u64 {
-                    return Err(io::Error::other("incorrect initial successor schedule size"));
-                }
-                f.read_exact(&mut first)?;
-                Some(first.as_slice())
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        let Some((statement, opening)) = native.palw_tb1_handover_ballot(tip, epoch.assignment, seat, opening)? else { return Ok(None) };
+        use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::DOMAIN;
+        let first = initial_handover_opening(&self.root, epoch.epoch_number)?;
+        let Some((statement, opening)) = native.palw_tb1_handover_ballot(
+            tip, epoch.assignment, seat, first.as_ref().map(|bytes| bytes.as_slice()),
+        )? else { return Ok(None) };
         let current = || handover_votes::current(native, tip, import_epoch);
         let message = statement.message();
         current()?;
@@ -532,6 +530,19 @@ mod common_peer_tests {
 mod route_tests {
     use super::local_route_index;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn only_first_generation_reads_local_schedule() {
+        let custody = tempfile::tempdir().unwrap();
+        let file = custody.path().join("initial-successor-schedule.borsh");
+        assert!(super::initial_handover_opening(custody.path(), 1).unwrap().is_none());
+        let opening = [7; super::OPENING_BYTES];
+        std::fs::write(&file, opening).unwrap();
+        assert_eq!(super::initial_handover_opening(custody.path(), 1).unwrap(), Some(opening));
+        std::fs::write(&file, [7]).unwrap();
+        assert!(super::initial_handover_opening(custody.path(), 1).is_err());
+        assert!(super::initial_handover_opening(custody.path(), 2).unwrap().is_none());
+    }
 
     #[test]
     fn each_seat_observes_thirty_distinct_transfers_per_purpose() {
