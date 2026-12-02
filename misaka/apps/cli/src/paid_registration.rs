@@ -117,6 +117,7 @@ pub fn prepare(
     state: &PalwChainStateV2,
     preparation: Hash64,
     rounds: &QualifiedExecPanel,
+    close_parent: Hash64,
     path: &std::path::Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let request: RegistrationRequest = serde_json::from_slice(&read(path, 64 << 10)?)?;
@@ -137,7 +138,7 @@ pub fn prepare(
         return Err("new paid mining registration requires an authorized HEX64 descriptor".into());
     }
     let (class, inventory, descriptor, tokenizer, current) = if request.hex64.is_some() {
-        if !params.palw_t12_initial_recovery_active_at(point.daa_score) || request.parent != point.block {
+        if !params.palw_t12_initial_recovery_active_at(point.daa_score) || request.parent != close_parent {
             return Err("registered HEX64 requires the active testnet-12 recovery and selected close parent".into());
         }
         let class = decision.proposal.model;
@@ -337,6 +338,8 @@ pub fn prepare(
     )
     .map_err(|e| format!("invalid signed paid close: {e:?}, context bytes {}, block mass limit {}", context.len(), params.max_block_mass))?;
     let config = Config::new(params.clone());
+    // HEX64 binds request.parent to the reviewed close parent above. Older offline
+    // requests retain their explicitly supplied freeze parent.
     let freeze = closure.commitment(request.parent);
     let payees = kaspa_consensus_core::palw_tb1::panel_payee::verify_payloads(
         state, &rounds.exec().chain_id, &freeze, point.daa_score, panel_directions.iter().map(|(bytes, _)| bytes.as_slice()),
@@ -345,7 +348,7 @@ pub fn prepare(
     for (payload, funding) in panel_directions {
         transactions.push(fund(&config, funding, payload)?);
     }
-    let mut result = serde_json::json!({"transactions":transactions,"freeze":Hash64::from_bytes(freeze),
+    let mut result = serde_json::json!({"transactions":transactions,"freezeParent":request.parent,"freeze":Hash64::from_bytes(freeze),
         "panelPayees":payees.iter().map(|(actor, bond, payout)| serde_json::json!({"actor":actor,"bond":bond.0,"payout":payout})).collect::<Vec<_>>(),
         "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,"class":class,"descriptor":descriptor});
     if let Some(bytes) = work_material_bytes {

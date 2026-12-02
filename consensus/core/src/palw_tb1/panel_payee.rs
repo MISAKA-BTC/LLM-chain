@@ -65,7 +65,7 @@ pub(crate) fn read_committed_close(
 
 /// The isolated PANEL policy admits at most three actors. The ledger provides the
 /// bond key and payout. Neither key can unilaterally redirect the other's payment.
-pub(crate) fn read_close(
+pub fn read_close(
     state: &PalwChainStateV2,
     chain: &[u8; 64],
     freeze: &[u8; 64],

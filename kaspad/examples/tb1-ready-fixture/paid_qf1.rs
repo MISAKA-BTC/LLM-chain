@@ -32,7 +32,8 @@ use misaka_cli::paid_registration::RegistrationRequest as Request;
 pub(super) fn build(params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
     args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let [request] = args else { return Err("expected paid registration request".into()) };
-    println!("{}", misaka_cli::paid_registration::prepare(params, state, preparation, rounds, request.as_ref())?);
+    let parent = state.last_point().ok_or("missing close parent state")?.block;
+    println!("{}", misaka_cli::paid_registration::prepare(params, state, preparation, rounds, parent, request.as_ref())?);
     Ok(())
 }
 

@@ -464,3 +464,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1HCR01容量表を照合し、3用途の私信交換・苦情・訂正・整合確認・Ready・release・certificateで検証作業予約が0でも、他列が正なら通ることを確認。新profileの設定検査、初回・通常交代の割当受付、署名前レビューで拒否するよう修正。21箇所とpartitionのゼロ値を含むPython対象27件成功。実測単位・十分な予約量・有効化境界は未採択。Rustは構文確認のみ。
 - I17のSCHEDULE受領側で、EXEC_SLICEがslotとcreditを占有する前に、実headerのnetwork、選択親、receiptの署名anchor・producer、slice形状・payload rootを照合する。履歴の読取失敗はローカルエラーとして返す。正常例と6種の不一致の回帰を追加。Rust構文・差分のみ確認。正規publication reader・公開Finalは未確認。
 - 有償EXEC登録の通常CLIで、開いているEXECのblue score・release DAAとCourtのtrace葉数上限を鍵・artifactの読込前に照合する。登録窓はvalidatorのPREPARED照合、remoteの登録・投票と同じ判定に統一。境界回帰を追加。構文・差分確認のみ。選択headerがcommitする親stateと、次のcloseでfreezeを束縛する実際の選択親の対応は引き続き確認が必要。
+- 通常CLIの有償HEX64登録で、台帳照合に使うcarriageの親と、次のEXEC closeがfreezeへ含める選択親を分離。request.parentは現在sinkに固定し、出力にfreezeParentを明示。提出時も最初の送信前にcloseをdecodeし、その親のfreezeでPANEL支払指図の署名と登録窓・sinkを確認する。ノードは引き続き実templateの親で検証する。Rust構文・差分のみ確認、取引送信・公開Finalは未実施。

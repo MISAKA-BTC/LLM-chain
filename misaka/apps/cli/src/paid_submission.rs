@@ -328,7 +328,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     if stage.genesis != node.params.genesis.hash {
         return Err(error("signed stage belongs to another genesis"));
     }
-    let (view, _) = selected_carriage(&node, stage.pinned_block).await?;
+    let (view, head) = selected_carriage(&node, stage.pinned_block).await?;
     if view.parent != stage.source_parent {
         return Err(error("signed stage differs from its pinned parent"));
     }
@@ -336,6 +336,24 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     let native = stage.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
     if native.is_empty() || native.iter().any(|tx| tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
         return Err(error("stage has no funded lifecycle group"));
+    }
+    use kaspa_consensus_core::palw_tb1::{exec_close_carrier::{ExecCloseCarrier, EXEC_CLOSE_CARRIER_TAG}, panel_payee};
+    let mut closes = native.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
+    if let Some(tx) = closes.next() {
+        if closes.next().is_some() {
+            return Err(error("signed stage contains multiple EXEC closes"));
+        }
+        let close = ExecCloseCarrier::decode(&tx.payload, usize::from(u16::MAX), node.params.max_block_mass as usize)
+            .map_err(|e| error(format!("invalid EXEC close: {e:?}")))?;
+        let round = &close.closure.round;
+        if !round.registration_open_at(head.blue_score, head.daa_score) {
+            return Err(error("EXEC registration window closed at the intended parent"));
+        }
+        let freeze = close.closure.commitment(stage.pinned_block);
+        panel_payee::read_close(&view.state, &round.chain_id, &freeze, head.daa_score, &native).map_err(error)?;
+        if node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
+            return Err(error("EXEC close parent changed; review the new freeze before submitting"));
+        }
     }
     for (wire, expected) in stage.transactions.into_iter().zip(&native) {
         let id = expected.id();

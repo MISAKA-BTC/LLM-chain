@@ -563,6 +563,7 @@ enum MiningCmd {
     /// Register a funded HEX64 slot against the selected PREPARED EXEC/PANEL pair.
     #[cfg(unix)]
     RegisterPaidHex64 {
+        /// Current sink to use as the EXEC close parent. Set request.parent to this hash.
         #[arg(long)]
         pinned_block: kaspa_consensus_core::Hash64,
         #[arg(long)]
@@ -3634,12 +3635,17 @@ async fn run_cli() -> std::process::ExitCode {
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::RegisterPaidHex64 { pinned_block, preparation, request, output_packet }) => Box::pin(async move {
+            use kaspa_rpc_core::api::rpc::RpcApi;
             let node = wallet::connect(ctx).await?;
             let fail = |why: String| CliError::new(exit::GENERIC, why);
-            let (view, _) = paid_submission::selected_carriage(&node, pinned_block).await?;
+            let (view, head) = paid_submission::selected_carriage(&node, pinned_block).await?;
             let rounds = view.state.tb1_prepared_mining_pair(preparation, view.parent).map_err(|e| fail(e.to_string()))?
                 .ok_or_else(|| fail("no qualified EXEC/PANEL preparation at the selected parent".into()))?;
-            let packet = misaka_cli::paid_registration::prepare(&node.params, &view.state, preparation, &rounds, &request)
+            if !rounds.exec().registration_open_at(head.blue_score, head.daa_score)
+                || node.client.get_block_dag_info().await.map_err(|e| fail(e.to_string()))?.sink != pinned_block {
+                return Err(fail("EXEC registration requires an open round at the current selected sink".into()));
+            }
+            let packet = misaka_cli::paid_registration::prepare(&node.params, &view.state, preparation, &rounds, pinned_block, &request)
                 .map_err(|e| fail(e.to_string()))?;
             paid_submission::save(&output_packet, pinned_block, node.params.genesis.hash, &packet)?;
             println!("{packet}");
