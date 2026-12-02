@@ -6,6 +6,7 @@ use misaka_palw_tir::{Block, DType, Dim, Prim, Ref, TensorType};
 
 pub(crate) mod decision_court;
 pub mod decoder_spec;
+pub mod hex64_terminal;
 pub mod input_court;
 pub mod readout_chunks;
 pub mod readout_court;
