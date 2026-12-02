@@ -852,6 +852,7 @@ pub fn palw_status_view_with_cut_v1(
                     "effectiveAdmissionYes": decision.map(|d| d.yes),
                     "effectiveAdmissionAnchor": decision.map(|d| d.anchor),
                     "effectiveAdmissionBlock": receipt.map(|(block, _)| block),
+                    "effectiveAdmissionMarker": decision.map(|d| Hash64::from_bytes(d.marker)),
                     "effectiveAdmissionOpening": decision.map(|d| json!({
                         "artifactRoot": d.proposal.artifact_root, "registrationRef": d.proposal.registration_ref,
                         "descriptor": d.proposal.descriptor, "kernelContract": d.proposal.kernel_contract,

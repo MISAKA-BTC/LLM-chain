@@ -117,6 +117,14 @@ python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" heartbeat-packet vo
 
 委員会登録には roster marker、集約票には decision marker と提案の元期限を使用する。運用担当が掲載を指示する際は、復元したJSON全体を設定済みの `MISAKA_T12_HEARTBEAT_MAD2_PACKET` のパスへ原子的に配置する。収録後は取引IDと選択枝の `mad2-admission` を照合する。
 
+集約票の収録後は、同じ予約DBと対象ノードのJSON RPCを使って有効なYESを照合する。
+
+```bash
+python3 scripts/ops/smol_admission_carriers.py verify-vote --db "${BUDGET_DB:?}" --rpc-port "${RPC_PORT:?}"
+```
+
+照合結果には提案・開示・集約票の取引ID、収録block、DAA、descriptor、決定markerを含む。採掘許可とモデル別配分も個別に表示する。各ノードの結果を比較する際は選択tipを揃える。
+
 ### Miner・G14 Panelのtokenizer照合
 
 有償EXECを実行するMinerと、選出後に完全再実行するPanelは、登録された tokenizer.json の生バイトを使う。初回bindingの署名にはtokenizerファイルを使わない。各実行端末で次の照合ができる。整形して保存したJSONはバイト列が変わる。

@@ -17,7 +17,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from smol_fee_budget import LIMITS, TXID, reserve
+from smol_fee_budget import LIMITS, TXID, lookup_packet, reserve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'drills'))
 from misaka_wrpc_json import WsRpc
@@ -274,11 +274,69 @@ def prepare(args, rpc):
     return result
 
 
+def signed_fields(value):
+    """Ignore only RPC annotations when comparing the mined and reserved transactions."""
+    if isinstance(value, dict):
+        return {k: signed_fields(v) for k, v in value.items() if k != 'verboseData'}
+    if isinstance(value, list):
+        return [signed_fields(v) for v in value]
+    return value
+
+
+def verify_inclusion(rpc, digest, packet, ids, transactions):
+    body = block(rpc, digest, True)
+    require(body['header']['hash'] == digest and body['verboseData']['isChainBlock'] is True
+            and body['verboseData']['selectedParentHash'] == packet['templateParent'],
+            'admission block differs from the reviewed selected branch')
+    require(len(ids) == len(transactions) and len(set(ids)) == len(ids), 'invalid reserved carrier group')
+    for txid, saved in zip(ids, transactions):
+        matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
+        require(len(matches) == 1 and signed_fields(matches[0]) == signed_fields(saved),
+                'mined carrier differs from reserved signed transaction')
+    return body['header']['daaScore']
+
+
+def verify_vote(args, rpc):
+    proposal, vote = (lookup_packet(args.db, stage) for stage in ('proposal', 'vote'))
+    candidate_bytes = args.candidate.read_bytes()
+    require(hashlib.sha256(candidate_bytes).hexdigest() == CANDIDATE, 'different approved SmolLM2 candidate')
+    candidate = json.loads(candidate_bytes)
+    info = rpc.call('getBlockDagInfo')
+    tip = info['sink']
+    require(info['network'] == 'testnet-12' and rpc.call('getPalwNodeStatus')['genesisHash'] == TESTNET12_GENESIS,
+            'expected public testnet-12')
+    response = rpc.call('getPalwFenceSchedule', {'view':'mad2-admission', 'key':CLASS})
+    require(response['available'] and response['found'], 'model admission view unavailable')
+    report = json.loads(response['viewJson'])
+    model = report['model']
+    require(report.get('selectedBlock') == tip and report['authorityEnrolled'] is True
+            and model['model'] == CLASS and model.get('effectiveAdmissionYes') is True,
+            'no effective SmolLM2 YES at the selected tip')
+    opening = model['effectiveAdmissionOpening']
+    require(candidate['descriptor'] == opening['descriptor'] == proposal['descriptor']
+            and opening['artifactRoot'] == INVENTORY and opening['generation'] == proposal['generation']
+            and vote['yes'] is True and vote['anchor'] == model['effectiveAdmissionAnchor']
+            and vote['decisionMarker'] == model.get('effectiveAdmissionMarker')
+            and vote['commitment'] == proposal['commitment'],
+            'effective admission differs from reserved proposal or vote')
+    anchor, decision = vote['anchor'], model['effectiveAdmissionBlock']
+    opening_daa = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'])
+    decision_daa = verify_inclusion(rpc, decision, vote, [vote['transactionId']], [vote['transaction']])
+    require(opening_daa <= decision_daa < proposal['deadlineExclusive'] == vote['deadlineExclusive'],
+            'accepted admission differs from the original deadline')
+    require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during admission audit')
+    return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], model=CLASS, descriptor=opening['descriptor'],
+                proposalBlock=anchor, proposalDaa=opening_daa, proposalTransactionIds=proposal['transactionIds'],
+                decisionBlock=decision, decisionDaa=decision_daa, voteTransactionId=vote['transactionId'],
+                decisionMarker=vote['decisionMarker'], miningAuthorized=model['miningAuthorized'],
+                allocation=model['selectedEpochAllocation'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['review-binding', *COMMANDS])
+    parser.add_argument('stage', choices=['verify-vote', 'review-binding', *COMMANDS])
     for flag in ('builder','config','carriage','manifest'):
-        parser.add_argument('--'+flag, required=True, type=Path)
+        parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
     parser.add_argument('--db', type=Path)
     parser.add_argument('--fee-outpoint')
@@ -286,9 +344,20 @@ def main():
                         'docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json')
     parser.add_argument('--history', type=Path)
     for flag in ('parent','state-root','header'):
-        parser.add_argument('--'+flag, required=True)
+        parser.add_argument('--'+flag)
     parser.add_argument('--rpc-port', type=int, default=26314)
     args = parser.parse_args()
+    if args.stage == 'verify-vote':
+        if not args.db:
+            parser.error('verify-vote requires the fee reservation database')
+        rpc = WsRpc(port=args.rpc_port)
+        try:
+            print(json.dumps(verify_vote(args, rpc)))
+        finally:
+            rpc.close()
+        return
+    if not all((args.builder, args.config, args.carriage, args.manifest, args.parent, args.state_root, args.header)):
+        parser.error('preparation requires builder, config, carriage, manifest, parent, state-root and header')
     if args.stage == 'review-binding':
         if not args.fee_outpoint or args.request or args.db:
             parser.error('review-binding takes --fee-outpoint and reads no request or fee database')

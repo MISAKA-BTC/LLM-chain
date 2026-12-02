@@ -6,11 +6,45 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot
+from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_vote
 from smol_fee_budget import reserve
 
 
 class FundingTests(unittest.TestCase):
+    def test_effective_vote_requires_its_original_signed_carriers(self):
+        candidate = Path(__file__).resolve().parents[2] / 'docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json'
+        descriptor = json.loads(candidate.read_bytes())['descriptor']
+        tip, parent, anchor, decision, marker, commitment, a, b, c = [f'{i:0128x}' for i in range(1, 10)]
+        txs = [dict(payload=str(i), inputs=[dict(signatureScript=str(i))]) for i in range(3)]
+        prop = dict(templateParent=parent, descriptor=descriptor, generation=1, deadlineExclusive=32,
+                    transactionIds=[a, b], transactions=txs[:2], commitment=commitment)
+        vote = dict(templateParent=anchor, yes=True, anchor=anchor, deadlineExclusive=32,
+                    decisionMarker=marker, commitment=commitment, transactionId=c, transaction=txs[2])
+        model = dict(model=CLASS, effectiveAdmissionYes=True, effectiveAdmissionAnchor=anchor,
+                     effectiveAdmissionBlock=decision, effectiveAdmissionMarker=marker,
+                     effectiveAdmissionOpening=dict(descriptor=descriptor, artifactRoot=INVENTORY, generation=1),
+                     miningAuthorized=False, selectedEpochAllocation=None)
+        report = dict(selectedBlock=tip, selectedDaa=31, authorityEnrolled=True, model=model)
+        def body(h, prev, daa, ids, group):
+            return dict(header=dict(hash=h, daaScore=daa), verboseData=dict(isChainBlock=True, selectedParentHash=prev),
+                        transactions=[dict(tx, verboseData=dict(transactionId=i)) for i,tx in zip(ids,group)])
+        blocks = {anchor:body(anchor,parent,28,[a,b],txs[:2]), decision:body(decision,anchor,30,[c],txs[2:])}
+        def call(method, params=None):
+            if method == 'getBlockDagInfo': return dict(network='testnet-12', sink=tip)
+            if method == 'getPalwNodeStatus': return dict(genesisHash=TESTNET12_GENESIS)
+            if method == 'getPalwFenceSchedule': return dict(available=True,found=True,viewJson=json.dumps(report))
+            return dict(block=blocks[params['hash']])
+        args = SimpleNamespace(db='unused', candidate=candidate)
+        with patch('smol_admission_carriers.lookup_packet', side_effect=lambda db, stage: prop if stage == 'proposal' else vote):
+            rpc = Mock(call=call)
+            self.assertIs(verify_vote(args, rpc)['miningAuthorized'], False)
+            blocks[decision]['transactions'][0]['inputs'] = [dict(signatureScript='other')]
+            with self.assertRaisesRegex(ValueError, 'signed transaction'):
+                verify_vote(args, rpc)
+            model['effectiveAdmissionMarker'] = commitment
+            with self.assertRaisesRegex(ValueError, 'effective admission differs'):
+                verify_vote(args, rpc)
+
     def test_sink_header_commits_its_selected_parents_post_state(self):
         sink, parent, root, older = (b * 64 for b in ('11', '22', '33', '44'))
         rpc = Mock()

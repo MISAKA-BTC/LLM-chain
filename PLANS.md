@@ -488,3 +488,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - MAD2提案・開示のpacketで、RPCが照合した親状態とheartbeatが次に採掘する選択tipが1ブロックずれる問題を修正。両hashを保存し、minerは直接の選択親関係、期限、取引とnative markerを照合する。委員会登録・提案・集約票のbuilder出力を元の手数料予約と同一DB transactionで保持し、中断後も再署名せず復元可能。Pythonの予算・認可試験16件成功、Rust構文確認。公開収録・支出は未実施。
 
 - MAD2の委員会登録・集約票もheartbeatのローカル入力に接続した。手数料予約DBから署名済み取引・元の親・markerを復元し、voteは元の提案期限も照合する。Pythonの予算・認可試験18件成功。Rustの単一票回帰を追加し、構文のみ確認。公開収録、台帳上のモデル認可は未確認。
+
+- SmolLM2の `verify-vote` を追加。有効なYESのmarkerをRPCに出し、同一tipで承認済み候補のdescriptor・inventoryと世代、元の提案と集約票のcommitment、3件の予約済み署名取引と実ブロックの本文・親・期限を読み取り照合する。採掘許可・配分は別に記録。Python回帰19件成功。公開網の票・認可は未実測。
