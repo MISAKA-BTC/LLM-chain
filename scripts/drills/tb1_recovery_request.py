@@ -29,13 +29,63 @@ def statement(genesis, ruleset, anchor, successor, rounds, valid_from, deadline)
                      digest(rounds, 64), struct.pack('<QQ', valid_from, deadline)))
 
 
+def public_plan(path, valid_from, deadline):
+    """Encode public terms in native Borsh order; never read holder signing keys."""
+    config = json.loads(path.read_bytes())
+    if set(config) != {'suite', 'leaseTerms', 'rounds'} or not isinstance(config['leaseTerms'], list) or len(config['leaseTerms']) != 4:
+        raise ValueError('expected suite, four ordered leaseTerms paths, and rounds')
+    if set(config['rounds']) != {'EXEC', 'PANEL', 'ROLE'}:
+        raise ValueError('expected EXEC, PANEL and ROLE schedules')
+    rows = bytearray()
+    earliest_release = 2**64
+    last_deadline = 0
+    for purpose in ('EXEC', 'PANEL', 'ROLE'):
+        row = config['rounds'][purpose]
+        if set(row) != {'vssAndFreezeBlue', 'releaseFromDaa', 'deadlineExclusiveDaa', 'freezePolicy'}:
+            raise ValueError(f'incomplete or unknown {purpose} schedule fields')
+        blue = row['vssAndFreezeBlue']
+        start, end = row['releaseFromDaa'], row['deadlineExclusiveDaa']
+        if len(blue) != 6 or any(type(n) is not int or not 0 <= n < 2**64 for n in [*blue, start, end]):
+            raise ValueError(f'invalid {purpose} schedule coordinates')
+        rows.extend(struct.pack('<8Q', *blue, start, end))
+        rows.extend(digest(row['freezePolicy'], 64))
+        earliest_release = min(earliest_release, start)
+        last_deadline = max(last_deadline, end)
+    opening = bytearray()
+    lots, reservations = set(), set()
+    begin, stop = valid_from, min(deadline, earliest_release)
+    for name in config['leaseTerms']:
+        terms = (path.parent / name).read_bytes()
+        if len(terms) != 2500:
+            raise ValueError('expected canonical 2500-byte public lease terms')
+        amount, start, end = struct.unpack_from('<3Q', terms, 2476)
+        lot = terms[:76]
+        channels = [terms[i:i + 64] for i in range(2092, 2284, 64)]
+        seats = [terms[i:i + 64] for i in range(2284, 2476, 64)]
+        if (lot in lots or not any(lot[68:]) or not amount or start >= end or end < last_deadline
+                or not all(map(any, channels + seats)) or len(set(channels)) != 3
+                or len(set(seats)) != 3 or reservations.intersection(seats)):
+            raise ValueError('lease collateral, period, communication keys or capacity reservations are incompatible')
+        lots.add(lot)
+        reservations.update(seats)
+        begin, stop = max(begin, start), min(stop, end)
+        opening.extend(hashlib.sha3_512(b'MISAKA/TB1/testnet12/holder-lease/v1' + terms).digest())
+        opening.extend(terms[140:2092])
+    if begin >= stop:
+        raise ValueError('no common inclusion DAA for certificate, leases and future releases')
+    roster = hashlib.sha3_512(b'MISAKA/TB1/testnet12/successor-roster/v1' + opening).digest()
+    return digest(config['suite'], 64) + roster + rows, bytes(opening)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path, help='published old committee manifest')
     for name in ('ruleset', 'anchor'):
         parser.add_argument('--' + name, required=True)
-    parser.add_argument('--plan', type=Path, required=True, help='512-byte canonical successor plan')
-    parser.add_argument('--roster', type=Path, required=True, help='four ordered lease digest and ML-DSA-65 key pairs')
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--public-plan', type=Path, help='JSON with suite, four ordered leaseTerms paths relative to the JSON, and rounds keyed by EXEC/PANEL/ROLE using the review output field names')
+    source.add_argument('--plan', type=Path, help='512-byte canonical successor plan')
+    parser.add_argument('--roster', type=Path, help='four ordered lease digest and ML-DSA-65 key pairs')
     parser.add_argument('--holder-proofs', type=Path, help='four detached ML-DSA-65 signatures in seat order')
     parser.add_argument('--valid-from', type=int, required=True)
     parser.add_argument('--deadline', type=int, required=True)
@@ -50,14 +100,21 @@ def main():
     actual = hashlib.sha3_512(b'MISAKA/private/TB1/isolated-bootstrap/v1' + plan).hexdigest()
     if len(plan) != 10520 or actual != PREDECESSOR or manifest['planId'] != actual:
         parser.error('manifest differs from the testnet-12 recovery predecessor')
-    successor_plan = args.plan.read_bytes()
+    if bool(args.plan) != bool(args.roster):
+        parser.error('--plan requires --roster; --public-plan derives its own roster')
+    if args.public_plan:
+        try:
+            successor_plan, opening = public_plan(args.public_plan, args.valid_from, args.deadline)
+        except (ValueError, TypeError, OSError) as error:
+            parser.error(str(error))
+    else:
+        successor_plan, opening = args.plan.read_bytes(), args.roster.read_bytes()
     if len(successor_plan) != 512:
         parser.error('expected suite and roster roots, followed by EXEC, PANEL and ROLE rows')
     suite, roster = successor_plan[:64], successor_plan[64:128]
     rows = successor_plan[128:]
     if not any(suite) or not any(roster):
         parser.error('missing suite or roster')
-    opening = args.roster.read_bytes()
     if len(opening) != 8064 or hashlib.sha3_512(b'MISAKA/TB1/testnet12/successor-roster/v1' + opening).digest() != roster:
         parser.error('successor roster opening differs from plan')
     leases, keys = [], []
@@ -104,7 +161,11 @@ def main():
         payload = b'TB1RCV01' + body + successor_plan + plan + opening + proofs + b''.join(votes[k] for k in sorted(votes))
         with args.carrier_out.open('xb') as output:
             output.write(payload)
-    print(json.dumps(dict(context=DOMAIN, suite=suite.hex(), roster=roster.hex(),
+    print(json.dumps(dict(context=DOMAIN, genesis=GENESIS, ruleset=args.ruleset, stableAnchor=args.anchor,
+                          validFromDaa=args.valid_from, deadlineExclusiveDaa=args.deadline,
+                          predecessor=PREDECESSOR, generation=1, requiredRecoverySignatures=3,
+                          recoveryKeySha3_512=[hashlib.sha3_512(plan[64+i*2592:64+(i+1)*2592]).hexdigest() for i in range(4)],
+                          suite=suite.hex(), roster=roster.hex(),
                           successor=successor, roundsCommitment=rounds, rounds=review,
                           holderContext='MISAKA/TB1/testnet12/successor-holder/v1',
                           holders=[dict(slot=i, lease=lease.hex(), keySha3_512=hashlib.sha3_512(keys[i]).hexdigest(),
