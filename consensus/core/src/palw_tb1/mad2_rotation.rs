@@ -12,6 +12,7 @@ pub const DOMAIN: &[u8] = b"MISAKA/MAD2/roster-transition/v1";
 #[derive(Clone, Copy, BorshDeserialize, BorshSerialize)]
 pub struct Terms {
     pub previous: AdmissionAuthorityReceipt,
+    pub successor: [u8; 64],
     pub generation: u64,
     pub boundary_daa: u64,
     pub service_until_exclusive: u64,
@@ -21,6 +22,13 @@ pub struct Terms {
 }
 
 impl Terms {
+    pub fn valid_successor(&self, network: [u8; 64], keys: &[u8]) -> bool {
+        self.reason != Hash64::default() && self.safety != Hash64::default() && self.resume != Hash64::default()
+            && self.safety != self.resume && self.boundary_daa != 0 && self.service_until_exclusive > self.boundary_daa
+            && keys.get(72..80) == Some(self.generation.to_be_bytes().as_slice())
+            && mad2_authority::decode_terms(keys, network) == Some((self.successor, self.previous.policy, self.previous.version))
+    }
+
     pub fn message(&self, network: [u8; 64], successor_keys: &[u8]) -> [u8; 64] {
         Sha3_512::new().chain_update(DOMAIN).chain_update(network)
             .chain_update(borsh::to_vec(self).expect("fixed rotation terms"))
@@ -60,19 +68,15 @@ pub fn verify(
     let (keys, witness) = bytes.split_at_checked(size)?;
     let current = state.mad2_admission_authority()?;
     let (epoch, _, _, until) = state.mad2_generation(current.block)?;
-    if terms.previous != current || epoch.checked_add(1)? != terms.generation || terms.reason == Hash64::default()
-        || terms.boundary_daa == 0 || terms.boundary_daa > daa || daa >= until
-        || daa >= terms.service_until_exclusive || terms.safety == terms.resume { return None; }
-    let (successor, policy, version) = mad2_authority::decode_terms(keys, network)?;
-    if u64::from_be_bytes(keys.get(72..80)?.try_into().ok()?) != terms.generation || policy != current.policy
-        || version != current.version { return None; }
+    if terms.previous != current || epoch.checked_add(1)? != terms.generation || !terms.valid_successor(network, keys)
+        || terms.boundary_daa > daa || daa >= until || daa >= terms.service_until_exclusive { return None; }
     let vote = Witness::decode(witness)?.frozen_ballot(network, current)?;
     if vote.anchor != current.block || vote.decision != 1 { return None; }
     let marker = vote.accept_frozen_ballot(terms.message(network, keys), DOMAIN, QUORUM_DOMAIN)?;
     profile.safety_assignment = terms.safety;
     profile.resume_assignment = terms.resume;
     profile.service_until_exclusive = terms.service_until_exclusive;
-    let authority = AdmissionAuthorityReceipt { block, marker: successor, policy, version };
+    let authority = AdmissionAuthorityReceipt { block, marker: terms.successor, ..current };
     let roster = mad2_authority::fund_terms(keys, txs, profile, network, authority, state, unspent)?;
     Some(Rotation { previous: current, roster, proof: proof.to_vec(), marker })
 }

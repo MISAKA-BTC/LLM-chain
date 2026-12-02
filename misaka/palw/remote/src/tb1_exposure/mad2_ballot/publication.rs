@@ -30,9 +30,9 @@ impl AdmissionRoster<'_> {
         let (epoch, _, _, until) = state.mad2_generation(terms.previous.block).ok_or_else(|| invalid("missing outgoing generation"))?;
         if state.mad2_admission_authority() != Some(terms.previous) || self.commitment(self.keys.len())? != terms.previous.marker
             || self.epoch != epoch || epoch.checked_add(1) != Some(terms.generation)
-            || terms.boundary_daa >= until || terms.service_until_exclusive <= terms.boundary_daa
+            || terms.boundary_daa >= until || !terms.valid_successor(self.network(), successor_keys)
             || state.last_point().is_none_or(|point| point.daa_score >= until)
-            || terms.reason == Hash64::default() || self.keys.get(slot as usize).map(|k| k.as_slice()) != Some(key.verification_key.as_slice()) {
+            || self.keys.get(slot as usize).map(|k| k.as_slice()) != Some(key.verification_key.as_slice()) {
             return Err(invalid("rotation is outside the outgoing committee mandate"));
         }
         let lock = Sha3_512::new().chain_update(mad2_rotation::DOMAIN).chain_update(self.network())
@@ -43,7 +43,9 @@ impl AdmissionRoster<'_> {
     pub fn roster_transition_payload(&self, terms: &kaspa_consensus_core::palw_tb1::mad2_rotation::Terms,
         successor_keys: &[u8], rows: &[AdmissionSignature<'_>]) -> io::Result<Vec<u8>> {
         use kaspa_consensus_core::palw_tb1::mad2_rotation;
-        if self.commitment(self.keys.len())? != terms.previous.marker { return Err(invalid("wrong outgoing committee")); }
+        if self.commitment(self.keys.len())? != terms.previous.marker || !terms.valid_successor(self.network(), successor_keys) {
+            return Err(invalid("wrong outgoing committee or successor roster"));
+        }
         mad2_quorum::verify_ordered_signatures(self.keys.len(), |slot| self.keys.get(slot)?.as_slice().try_into().ok(),
             rows.iter().map(|row| (row.slot, &row.signature.as_slice()[..])), terms.message(self.network(), successor_keys),
             mad2_rotation::DOMAIN, mad2_rotation::QUORUM_DOMAIN).ok_or_else(|| invalid("invalid transition signatures"))?;
