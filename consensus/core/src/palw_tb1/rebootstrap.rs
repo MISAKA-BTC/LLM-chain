@@ -72,6 +72,43 @@ pub struct RecoveryStatement {
     pub deadline_exclusive_daa: u64,
 }
 
+/// Ordered initial VSS seats. The lease identifies the separate native duty
+/// record for the owner, collateral, capacity and communication keys.
+#[derive(Clone, BorshDeserialize, BorshSerialize)]
+pub struct RecoveryHolder {
+    pub lease: Hash64,
+    pub key: [u8; 1952],
+}
+
+const HOLDER_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/successor-holder/v1";
+const ROSTER_DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/successor-roster/v1";
+
+fn verify_holder_keys(
+    encoded: &[u8; 8064], proofs: &[u8; 13236], expected: Hash64, statement: &[u8; 376],
+) -> Result<[RecoveryHolder; 4], &'static str> {
+    use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
+    let root = Hash64::from_bytes(Sha3_512::new().chain_update(ROSTER_DOMAIN).chain_update(encoded).finalize().into());
+    if root != expected {
+        return Err("successor roster differs from authorized plan");
+    }
+    let holders: [RecoveryHolder; 4] = borsh::from_slice(encoded).map_err(|_| "invalid successor roster opening")?;
+    let mut message = [0u8; 377];
+    message[..376].copy_from_slice(statement);
+    for (slot, holder) in holders.iter().enumerate() {
+        if holder.lease == Hash64::default() || holder.key == [0; 1952]
+            || holders[..slot].iter().any(|prior| prior.key == holder.key || prior.lease == holder.lease)
+        {
+            return Err("invalid or duplicate successor seat");
+        }
+        message[376] = slot as u8;
+        let start = slot * 3309;
+        let sig = MLDSA65Signature::new(proofs[start..start + 3309].try_into().map_err(|_| "invalid holder signature length")?);
+        portable::verify(&MLDSA65VerificationKey::new(holder.key), &message, HOLDER_CONTEXT, &sig)
+            .map_err(|_| "invalid successor holder proof of possession")?;
+    }
+    Ok(holders)
+}
+
 /// Retain the complete approved schedule so a pruned node can use it after a
 /// restart. The singleton row represents generation one of the pinned original plan.
 #[derive(Clone, BorshDeserialize, BorshSerialize)]
@@ -80,13 +117,15 @@ pub struct RecoveryReceipt {
     pub parent: Hash64,
     pub statement: RecoveryStatement,
     pub plan: RecoveryPlan,
+    pub holders: [RecoveryHolder; 4],
 }
 
 use crate::palw_native_resource_v1::wire::wire_struct;
 wire_struct!(RecoveryRound; [u64; 6], u64, u64, Hash64);
 wire_struct!(RecoveryPlan; Hash64, Hash64, [RecoveryRound; 3]);
 wire_struct!(RecoveryStatement; Hash64, Hash, Hash64, u64, Hash64, Hash64, Hash64, u64, u64);
-wire_struct!(RecoveryReceipt; Hash64, Hash64, RecoveryStatement, RecoveryPlan);
+wire_struct!(RecoveryHolder; Hash64, [u8; 1952]);
+wire_struct!(RecoveryReceipt; Hash64, Hash64, RecoveryStatement, RecoveryPlan, [RecoveryHolder; 4]);
 
 impl RecoveryStatement {
     pub fn verify_certificate(&self, plan: &Tb1BootstrapPlan, successor_plan: &RecoveryPlan, ruleset: Hash, signatures: &[(u8, &[u8])]) -> Result<(), &'static str> {
@@ -114,7 +153,7 @@ impl RecoveryStatement {
 pub fn certificate_from_block(
     block: &crate::block::Block,
     ruleset: Hash,
-) -> Result<Option<(RecoveryStatement, RecoveryPlan)>, &'static str> {
+) -> Result<Option<(RecoveryStatement, RecoveryPlan, [RecoveryHolder; 4])>, &'static str> {
     let mut requests = block.transactions.iter().filter(|tx| {
         tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(CARRIER)
     });
@@ -131,16 +170,18 @@ pub fn read_recovery_certificate(
     payload: &[u8],
     ruleset: Hash,
     inclusion_daa: u64,
-) -> Result<(RecoveryStatement, RecoveryPlan), &'static str> {
+) -> Result<(RecoveryStatement, RecoveryPlan, [RecoveryHolder; 4]), &'static str> {
     const SEAT_ROW: usize = 1 + 4627;
     let bytes = payload.strip_prefix(CARRIER.as_slice()).ok_or("invalid recovery carrier tag")?;
-    let (statement, bytes) = bytes.split_first_chunk::<376>().ok_or("missing recovery statement")?;
+    let (statement_bytes, bytes) = bytes.split_first_chunk::<376>().ok_or("missing recovery statement")?;
     let (successor, bytes) = bytes.split_first_chunk::<512>().ok_or("missing successor plan")?;
-    let (predecessor, votes) = bytes.split_first_chunk::<10520>().ok_or("missing original plan")?;
+    let (predecessor, bytes) = bytes.split_first_chunk::<10520>().ok_or("missing original plan")?;
+    let (roster, bytes) = bytes.split_first_chunk::<8064>().ok_or("missing successor roster")?;
+    let (proofs, votes) = bytes.split_first_chunk::<13236>().ok_or("missing holder proofs")?;
     if votes.len() != 3 * SEAT_ROW && votes.len() != 4 * SEAT_ROW {
         return Err("invalid recovery carrier length");
     }
-    let statement: RecoveryStatement = borsh::from_slice(statement).map_err(|_| "invalid recovery statement")?;
+    let statement: RecoveryStatement = borsh::from_slice(statement_bytes).map_err(|_| "invalid recovery statement")?;
     if !(statement.valid_from_daa..statement.deadline_exclusive_daa).contains(&inclusion_daa) {
         return Err("recovery certificate outside acceptance interval");
     }
@@ -151,7 +192,8 @@ pub fn read_recovery_certificate(
     if statement.valid_from_daa < predecessor.rounds[0][1] {
         return Err("recovery opens before original preparation expires");
     }
-    Ok((statement, successor))
+    let holders = verify_holder_keys(roster, proofs, successor.roster, statement_bytes)?;
+    Ok((statement, successor, holders))
 }
 
 fn verify_roster(keys: &[[u8; 2592]; 4], message: &[u8], votes: &[(u8, &[u8])]) -> Result<(), &'static str> {

@@ -186,3 +186,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 復旧carrierを既存のTB1/Court処理と競合しないmarkerなし経路へ接続。親状態の準備記録・安定anchor・後継VSS開始位置を検査し、認可本文と全日程を世代1の単一行へ記録する実装を追加。有効化DAAは未設定。再起動・reorg・IBDと新計画を使うholderは未検証。ビルド・testnet操作なし。
 - holder用ConsensusApiと既存tb1-committee RPCに指定tipの復旧認可・後継3日程の読取を接続。台帳読取不能・未認可・未有効化を区別。後段で拒否されるEXEC/PANEL順序は署名依頼とnative検証の両方で拒否。holderの新規VSS custody、ROLE公開、有償FOW1は引き続き実装対象。ビルド・試験・配備なし。
 - RFC-0006 §3/§9.1照合で、復旧認可の旧4鍵はML-DSA-87、後継VSS認証はML-DSA-65であることを確認。TB1私信channelにML-DSA-65専用の送受信と署名contextを追加。鍵登録・所有証明、holderとの接続、3用途の秘密生成・送信は未完了。実鍵操作・ビルド・試験なし。
+- TB1復旧carrierに後継4席のlease ID・ML-DSA-65公開鍵・所有署名を追加。台帳はroster開示を保持し、署名依頼ツールは席ごとの署名本文を出力。所有証明と旧rosterの3/4認可を独立検証する実装。親状態のlease適格性確認、実holderの指定・鍵準備・署名・VSSは未完了。静的差分のみ、ビルド・試験なし。

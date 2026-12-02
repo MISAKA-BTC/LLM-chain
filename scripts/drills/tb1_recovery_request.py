@@ -35,6 +35,8 @@ def main():
     for name in ('ruleset', 'anchor'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--plan', type=Path, required=True, help='512-byte canonical successor plan')
+    parser.add_argument('--roster', type=Path, required=True, help='four ordered lease digest and ML-DSA-65 key pairs')
+    parser.add_argument('--holder-proofs', type=Path, help='four detached ML-DSA-65 signatures in seat order')
     parser.add_argument('--valid-from', type=int, required=True)
     parser.add_argument('--deadline', type=int, required=True)
     parser.add_argument('--signature', action='append', default=[], metavar='SEAT=FILE',
@@ -55,6 +57,16 @@ def main():
     rows = successor_plan[128:]
     if not any(suite) or not any(roster):
         parser.error('missing suite or roster')
+    opening = args.roster.read_bytes()
+    if len(opening) != 8064 or hashlib.sha3_512(b'MISAKA/TB1/testnet12/successor-roster/v1' + opening).digest() != roster:
+        parser.error('successor roster opening differs from plan')
+    leases, keys = [], []
+    for offset in range(0, len(opening), 2016):
+        lease, key = opening[offset:offset + 64], opening[offset + 64:offset + 2016]
+        if not any(lease) or not any(key) or lease in leases or key in keys:
+            parser.error('invalid or duplicate successor seat')
+        leases.append(lease)
+        keys.append(key)
     review = {}
     for index, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
         blue_and_daa = struct.unpack_from('<8Q', rows, index * 128)
@@ -73,6 +85,11 @@ def main():
     body = statement(GENESIS, args.ruleset, args.anchor, successor, rounds,
                      args.valid_from, args.deadline)
     if args.carrier_out:
+        if args.holder_proofs is None:
+            parser.error('--carrier-out requires --holder-proofs')
+        proofs = args.holder_proofs.read_bytes()
+        if len(proofs) != 4 * 3309:
+            parser.error('expected four detached ML-DSA-65 signatures')
         votes = {}
         for item in args.signature:
             seat, separator, path = item.partition('=')
@@ -84,11 +101,15 @@ def main():
             votes[seat] = bytes([int(seat)]) + signature
         if len(votes) < 3:
             parser.error('at least three detached signatures are required')
-        payload = b'TB1RCV01' + body + successor_plan + plan + b''.join(votes[k] for k in sorted(votes))
+        payload = b'TB1RCV01' + body + successor_plan + plan + opening + proofs + b''.join(votes[k] for k in sorted(votes))
         with args.carrier_out.open('xb') as output:
             output.write(payload)
     print(json.dumps(dict(context=DOMAIN, suite=suite.hex(), roster=roster.hex(),
-                          successor=successor, roundsCommitment=rounds, rounds=review, unsignedStatementHex=body.hex(),
+                          successor=successor, roundsCommitment=rounds, rounds=review,
+                          holderContext='MISAKA/TB1/testnet12/successor-holder/v1',
+                          holders=[dict(slot=i, lease=lease.hex(), keySha3_512=hashlib.sha3_512(keys[i]).hexdigest(),
+                                        messageHex=(body + bytes([i])).hex()) for i, lease in enumerate(leases)],
+                          unsignedStatementHex=body.hex(),
                           sha3_512=hashlib.sha3_512(body).hexdigest()), indent=2))
 
 

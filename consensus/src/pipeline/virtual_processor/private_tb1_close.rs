@@ -454,7 +454,7 @@ impl VirtualStateProcessor {
         if !self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(candidate.header.daa_score) {
             return Ok(None);
         }
-        let Ok(Some((statement, plan))) = certificate_from_block(candidate, self.palw_native_ruleset_id) else {
+        let Ok(Some((statement, plan, holders))) = certificate_from_block(candidate, self.palw_native_ruleset_id) else {
             return Ok(None);
         };
         if state.tb1_initial_recovery().map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?.is_some()
@@ -475,7 +475,7 @@ impl VirtualStateProcessor {
         {
             return Ok(None);
         }
-        let receipt = RecoveryReceipt { block: candidate.hash(), parent, statement, plan };
+        let receipt = RecoveryReceipt { block: candidate.hash(), parent, statement, plan, holders };
         Ok(Some(Qf1TerminalUpdate::Recovery(Box::new(receipt))))
     }
 
