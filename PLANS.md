@@ -378,3 +378,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 初回 TB1 再始動の新規署名入口を鍵固定 v3 のみに限定。専用 lease の旧署名生成を廃止し、元4席の既存世代ロックと履歴デコードを維持。署名資料の生成も TB1HCR01 に統一。Rust はビルド前。
 - 旧専任 lease の VSS 署名4入口・release 要求・稼働 worker の旧チャネル搬送／秘密公開を削除。共通 ML-DSA-87、旧公開済み秘密の journal 監視、履歴検証を維持。Rust 5ファイルの構文を確認、ビルドと実行は未実施。
 - 旧専任Holderのrelease署名・ML-DSA-65チャネルの送受信・新規custody作成をライブラリから削除。旧custodyの検査、曝露journal再開、共通役務のML-DSA-87送受信と予約済み署名処理を保全。変更5ファイルの構文確認のみ、ビルド未実施。
+- IBM の testnet-12 DAA 23,477（sink f818c6d1313a400a076a8d5a756d900b1666f0a6e53275582622da73d5cd520fe5a93d8fe05aa2227e3389b23d2cce0030da08cbd2af0345dc12b470356c6c0a）で、承認済み原資2件の額・script・未使用・mempool競合なしを照合。小額原資6,081,608,351 sompiは DAA 14,267 の coinbase。binding手順で署名前と送信前に同一親・成熟・原資を再確認する。未署名・未送信。

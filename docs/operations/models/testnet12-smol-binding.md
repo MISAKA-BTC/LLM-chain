@@ -5,6 +5,7 @@
 署名前と送信直前に、公開ノードから取得した同一親のcarriage・state root・header commitmentと登録委員会manifestを使って市場移行を照合する。以下の関数を同じBashセッションで定義する。JSON RPCは対象ノードのloopbackポートを使用する。
 
 ```bash
+fee_input=0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2
 check_smol_migration() (
   set -euo pipefail
   "${BUILDER:?}" --t12-review-mad2-enrollment "${CONFIG:?}" testnet-12 "${CARRIAGE:?}" \
@@ -12,17 +13,24 @@ check_smol_migration() (
     f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 |
     PYTHONPATH=scripts/ops python3 -B -c '
 import json, sys
-from smol_admission_carriers import WsRpc, check_binding, check_migration, snapshot
-parent, header, port = sys.argv[1:]
+from smol_admission_carriers import ROOTS, SCRIPT, WsRpc, check_binding, check_coin_maturity, check_migration, require, snapshot, spendable
+parent, header, port, fee_input = sys.argv[1:]
 review = json.load(sys.stdin)
 check_migration(review, parent)
 check_binding(review, "binding")
 rpc = WsRpc(port=int(port))
 try:
     snapshot(rpc, parent, header)
+    txid, index = fee_input.split(":")
+    fees = [dict(point=dict(transactionId=txid, index=int(index)))]
+    entry = spendable(rpc, fees).get(fee_input)
+    require(entry is not None and entry["scriptPublicKey"] == SCRIPT
+            and entry["amount"] == ROOTS[fee_input], "binding funding differs from approved registrant coin")
+    check_coin_maturity(entry, review["daa"], review["coinbaseSpendMaturityDaa"])
+    snapshot(rpc, parent, header)
 finally:
     rpc.close()
-' "$PARENT" "$HEADER_ROOT" "${JSON_RPC_PORT:-26314}"
+' "$PARENT" "$HEADER_ROOT" "${JSON_RPC_PORT:-26314}" "$fee_input"
 )
 ```
 
@@ -52,7 +60,6 @@ for path, expected in (
         raise SystemExit(f"SHA256 mismatch: {path}")
 PYHASH
 work=$(mktemp -d)
-fee_input=0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2
 cap=469687
 binding=(tir-container-binding --network testnet-12 --artifact "${ARTIFACT:?}" --container "${CONTAINER:?}"
   --expect-class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 --expect-root d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81 --expect-container-root 2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be)
