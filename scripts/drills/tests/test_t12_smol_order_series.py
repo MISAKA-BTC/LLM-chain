@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from t12_smol_order_series import order_delta, selected_orders, sale_payment, service_accrual, service_payments
+from t12_smol_order_series import order_cash_flow, order_delta, selected_orders, sale_payment, service_accrual, service_payments
 
 
 class SelectedOrdersTests(unittest.TestCase):
@@ -38,6 +38,15 @@ class SelectedOrdersTests(unittest.TestCase):
             service_accrual(dict(award, bftPaid=False), plan, before, after)
         self.assertEqual(service_accrual(dict(award, bftPaid=False), dict(plan, bftPaid=False, bft=[]),
                          dict(rows=[dict(row, scheduled=True)]), dict(rows=[row])), {'p':5})
+
+    def test_order_cash_flow_includes_both_network_fees_and_requires_funding_evidence(self):
+        orders = {side: dict(networkFeeSompi=fee, unresolvedFeeInputs=[]) for side, fee in [('buy','3'), ('sell','0')]}
+        moves = dict(buy=dict(quote=dict(grossSompi=101, atoms='86')), sell=dict(quote=dict(netSompi=46, atoms='42')))
+        result = order_cash_flow(orders, moves)
+        self.assertEqual((result['netCashChangeSompi'], result['netPositionChangeAtoms']), (-58, '44'))
+        for change in [dict(networkFeeSompi=None), dict(unresolvedFeeInputs=[dict(transactionId='tx', index=1)])]:
+            with self.assertRaisesRegex(ValueError, 'sell network fee unresolved'):
+                order_cash_flow(dict(orders, sell=dict(orders['sell'], **change)), moves)
 
     def test_registered_order_deltas_and_refusal(self):
         before = dict(stateDaa=100, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,

@@ -4,6 +4,8 @@ The buy and sell must name the awarded miner bond. --end is a selected child
 committing a state at or after both acceptances. This verifies accepted order
 IDs, terms and the aggregate market and miner-bond movement at each acceptance.
 The sale also requires its order-keyed net payout row and accepted native coinbase output.
+The final order-series report requires the previous outputs for both transaction fees.
+Order cash flow aggregates the two orders and their fee inputs across payers.
 """
 import argparse
 from contextlib import closing, ExitStack
@@ -84,6 +86,24 @@ def order_delta(before, after, order):
     for key, delta in changes.items():
         require(int(after[key]) - int(before[key]) == delta, f'order interval differs from quote in {key}')
     return dict(atoms=str(atoms), grossSompi=gross, burnSompi=burn, creatorSompi=creator, netSompi=net)
+
+
+def order_cash_flow(orders, movements):
+    """Cash spent on the buy and received from the settled sale, including both transaction fees."""
+    fees = {}
+    for side in ('buy', 'sell'):
+        order = orders[side]
+        fee = order.get('networkFeeSompi')
+        require(order.get('unresolvedFeeInputs') == [] and fee is not None,
+                f'{side} network fee unresolved; supply --funding-block for {order.get("unresolvedFeeInputs")}')
+        require(isinstance(fee, str) and fee.isascii() and fee.isdecimal()
+                and fee == str(int(fee)) and int(fee) < 2**64, f'invalid {side} network fee')
+        fees[side] = int(fee)
+    buy = movements['buy']['quote']
+    sell = movements['sell']['quote']
+    return dict(buyCashSpentSompi=buy['grossSompi'], saleCashReceivedSompi=sell['netSompi'],
+                networkFeesSompi=fees, netCashChangeSompi=sell['netSompi'] - buy['grossSompi'] - sum(fees.values()),
+                netPositionChangeAtoms=str(int(buy['atoms']) - int(sell['atoms'])))
 
 
 def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_acceptance, creator_quote=None):
@@ -365,6 +385,9 @@ def collect(args, peers):
     require(closing_view['checkpoint'] == last['checkpoint'] and
             [(n['peer'], n['importEpoch']) for n in closing_view['nodes']] ==
             [(n['peer'], n['importEpoch']) for n in last['nodes']], 'terminal state changed during payout proof')
+    if not result['orderNetworkFeesVerified']:
+        write_new(args.output/'order-payout-evidence.json', result)
+    result['orderCashFlow'] = order_cash_flow(result['acceptedOrders'], movements)
     write_new(args.output/'order-series.json',result)
     return result
 
