@@ -743,6 +743,18 @@ def review_role_continuation(proposal, terms, opening, profile=None):
         check_public_carriers(profile, successor)
         review['singleAssignmentCapacity'] = single_assignment_capacity(profile, successor)
         if profile.get('publicationPolicy') == 'TB1HCR01':
+            # Three confirmation edges, certificate, batch and ROLE publication,
+            # four successor key bindings, predecessor certificate, activation,
+            # then two blue positions before the first successor exchange cut.
+            minimum_gap = 3 + 3 + 4 + 1 + 1 + 2
+            first_cut = min(c[0] for c in cuts)
+            gaps = dict(initial=first_cut - old['ROLE']['vssAndFreezeBlue'][5],
+                        rolling=first_cut + blue_stride - rounds['ROLE']['vssAndFreezeBlue'][5])
+            for transition, gap in gaps.items():
+                if gap < minimum_gap:
+                    raise ValueError(f'{transition} ROLE handover needs at least {minimum_gap} blue positions '
+                                     f'from ROLE freeze to successor preparation; got {gap}')
+            review['roleHandoverBlueGaps'] = dict(**gaps, minimum=minimum_gap)
             review['certificateOverlapLowerBound'] = certificate_overlap_capacity(profile, proposal, successor)
     return review
 

@@ -61,6 +61,22 @@ class CommonRecoveryTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     r.review_role_continuation(plan, terms, opening)
 
+    def test_role_freeze_leaves_space_for_authenticated_handover_in_both_generations(self):
+        from unittest.mock import patch
+        profile = dict(publicationPolicy='TB1HCR01')
+        with patch.object(r, 'check_public_carriers'), patch.object(r, 'single_assignment_capacity'), patch.object(r, 'certificate_overlap_capacity'):
+            for initial, rolling in ((13, 14), (14, 13), (14, 14)):
+                plan = proposal()
+                plan['rounds']['ROLE']['vssAndFreezeBlue'][5] = 600 - initial
+                terms, opening = continuation(plan, blue_stride=160 + rolling)
+                if min(initial, rolling) == 13:
+                    transition = 'initial' if initial == 13 else 'rolling'
+                    with self.assertRaisesRegex(ValueError, f'{transition} ROLE handover'):
+                        r.review_role_continuation(plan, terms, opening, profile)
+                else:
+                    result = r.review_role_continuation(plan, terms, opening, profile)
+                    self.assertEqual(result['roleHandoverBlueGaps'], dict(initial=14, rolling=14, minimum=14))
+
     def test_handover_certificate_needs_simultaneous_retention(self):
         old = proposal()
         new = proposal()
