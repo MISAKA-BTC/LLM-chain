@@ -34,6 +34,24 @@ impl Control {
         payload
     }
 
+    /// Resolve a prospective quorum resume against the same rooted control and
+    /// funded fee policy used by the acceptance path.
+    pub fn bft_resume_terms(&self, state: &PalwChainStateV2, params: &crate::config::params::Params)
+        -> Option<(crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt, Hash64)> {
+        let point = state.last_point()?;
+        let profile = params.mainnet_model_profile_at(point.daa_score)?;
+        let authority = state.mad2_admission_authority()?;
+        let expected_network = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        let previous = state.model_burn_receipt(self.intent.class)?;
+        if self.intent.action != ModelPauseActionV1::Resume || !previous.paused()
+            || self.network != expected_network || self.policy != authority.policy
+            || self.predecessor != previous.operation || self.intent.expected_generation != previous.generation()
+            || self.intent.artifact_root != state.class(&self.intent.class)?.artifact_root
+            || point.daa_score >= self.deadline_exclusive || self.deadline_exclusive > profile.service_until_exclusive
+            || self.burn != profile.resume_sompi || self.maximum_burn < self.burn { return None; }
+        Some((authority, profile.resume_assignment))
+    }
+
     pub fn resume_message(&self) -> [u8; 64] {
         Sha3_512::digest(self.payload(&[])).into()
     }
@@ -163,6 +181,9 @@ pub fn preflight(
                 let key = &state.bond(&owner.ok_or("model has no registrant")?).ok_or("missing registrant bond")?.pubkey;
                 verify(key, bytes, &body.resume_message(), RESUME_DOMAIN).ok_or("invalid registrant signature")?;
             } else {
+                if policy.resume_assignment.is_none_or(|(_, until)| body.deadline_exclusive > until) {
+                    return Err("quorum resume exceeds funded service term");
+                }
                 let authority = state.mad2_admission_authority().ok_or("missing governance enrollment")?;
                 crate::palw_tb1::mad2_quorum::verify_burn_resume(
                     bytes, network.as_bytes(), authority, assignment, body.predecessor, body.resume_message(),

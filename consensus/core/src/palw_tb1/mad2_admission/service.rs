@@ -17,6 +17,13 @@ pub struct Plan {
     pub payees: Vec<Hash64>,
 }
 
+#[derive(Clone)]
+pub struct AuthorizedPlan {
+    pub(crate) plan: Plan,
+    pub(crate) authority: AdmissionAuthorityReceipt,
+    pub(crate) witness: Vec<u8>,
+}
+
 impl Plan {
     pub fn message(&self, network: [u8; 64], authority: AdmissionAuthorityReceipt) -> [u8; 64] {
         Sha3_512::new().chain_update(DOMAIN).chain_update(network)
@@ -25,7 +32,7 @@ impl Plan {
 
     pub fn verify(txs: &[Transaction], network: [u8; 64], authority: AdmissionAuthorityReceipt,
         parent: Hash64, daa: u64,
-    ) -> Option<(Self, [u8; 64])> {
+    ) -> Option<(AuthorizedPlan, [u8; 64])> {
         let mut bytes = super::carrier(txs, TAG)?;
         let p = Hash64::deserialize(&mut bytes).ok()?;
         let period = u64::deserialize(&mut bytes).ok()?;
@@ -46,7 +53,7 @@ impl Plan {
         if anchor != parent || yes != 1 { return None; }
         let plan = Self { parent, period, payees };
         let marker = frozen.accept_frozen_ballot(plan.message(network, authority), DOMAIN, b"MISAKA/private/MOE3/BFT-service-quorum/v1")?;
-        Some((plan, marker))
+        Some((AuthorizedPlan { plan, authority, witness: bytes.to_vec() }, marker))
     }
 
     pub fn payments(&self, total: u64) -> impl Iterator<Item = (Hash64, u64)> + '_ {

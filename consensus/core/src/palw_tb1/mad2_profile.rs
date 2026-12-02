@@ -7,6 +7,7 @@ use std::num::NonZeroU64;
 #[derive(Clone, Copy, Debug, BorshSerialize, BorshDeserialize)]
 pub struct ModelGovernanceProfile {
     pub activation_daa: u64,
+    pub full_protocol_daa: u64,
     pub admission_plan: Hash64,
     pub safety_assignment: Hash64,
     pub resume_assignment: Hash64,
@@ -23,7 +24,7 @@ pub struct ModelGovernanceProfile {
 
 impl ModelGovernanceProfile {
     pub(crate) const TAG: &[u8; 8] = b"MAD2MP01";
-    const SIZE: usize = 6 * 8 + 3 * 64 + 3;
+    const SIZE: usize = 7 * 8 + 3 * 64 + 3;
 
     pub fn from_genesis_payload(payload: &[u8]) -> Option<Self> {
         let bytes = payload.strip_suffix(Self::TAG)?;
@@ -44,10 +45,34 @@ impl ModelGovernanceProfile {
 }
 
 impl Params {
+    /// Assemble only against the public chain card. Other subsystem owners
+    /// supply their prerequisite activations on the base before this step.
+    pub fn with_mainnet_model_manifest(mut self) -> Result<Self, crate::palw_mode_v2::PalwModeV2Error> {
+        use crate::config::params::ForkActivation;
+        use crate::palw_mode_v2::PalwModeV2Error;
+        if self.net.network_type() != NetworkType::Mainnet {
+            return Err(PalwModeV2Error::Invalid("model governance manifest requires mainnet"));
+        }
+        let profile = ModelGovernanceProfile::from_genesis_payload(self.genesis.coinbase_payload)
+            .ok_or(PalwModeV2Error::Invalid("missing mainnet governance manifest"))?;
+        let full = ForkActivation::new(profile.full_protocol_daa);
+        if self.palw_full_protocol_v1_fence().is_some_and(|existing| existing != full) {
+            return Err(PalwModeV2Error::Invalid("full protocol activation differs from governance manifest"));
+        }
+        self.palw_full_protocol_v1 = Some(full);
+        let at = Some(ForkActivation::new(profile.activation_daa));
+        self.palw_current_protocol_v1 = at;
+        self.palw_common_admission_v1 = at;
+        self.mainnet_model_profile().ok_or(PalwModeV2Error::Invalid("invalid mainnet governance terms"))?;
+        self.validate_palw_v2()?;
+        Ok(self)
+    }
+
     pub fn mainnet_model_profile(&self) -> Option<ModelGovernanceProfile> {
         if self.net.network_type() != NetworkType::Mainnet { return None; }
         let p = ModelGovernanceProfile::from_genesis_payload(self.genesis.coinbase_payload)?;
         if p.activation_daa == u64::MAX || p.max_retirement_review_daa == 0
+            || self.palw_full_protocol_v1_fence()?.daa_score() != p.full_protocol_daa
             || p.admission_plan == Hash64::default() || p.activation_daa >= p.service_until_exclusive
             || p.service_bond_sompi == 0 || p.service_bond_sompi > crate::constants::MAX_SOMPI
             || p.safety_assignment == Hash64::default()

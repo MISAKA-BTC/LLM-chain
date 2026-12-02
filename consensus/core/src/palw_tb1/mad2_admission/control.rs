@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 pub const TAG: &[u8; 8] = b"MAD2ST01";
 pub const SCOPED_TAG: &[u8; 8] = b"MAD2ST02";
-pub const SCOPED_DOMAIN: &[u8] = b"MISAKA/MODEL_SAFETY/scoped-decision/v2";
+pub const SCOPED_VOTE_KEY: &[u8] = b"MISAKA/MODEL_SAFETY/sequence/v2";
 pub const SIGN_DOMAIN: &[u8] = b"MISAKA/private/MODEL_SAFETY/decision/v1";
 
 pub fn assignment<'a>(epoch: u64, faults: u32, keys: impl IntoIterator<Item = &'a [u8]>) -> Option<Hash64> {
@@ -53,6 +53,19 @@ pub struct Control {
 }
 
 impl Control {
+    pub fn scoped_domain(&self) -> &'static [u8] {
+        match self.action {
+            Action::Stop { .. } => b"MISAKA/MODEL_STOP/decision/v2",
+            Action::Release { .. } => b"MISAKA/SAFETY_RESOLVE/decision/v2",
+        }
+    }
+
+    pub fn scoped_message(&self, network: [u8; 64], authority: AdmissionAuthorityReceipt,
+        assignment: Hash64, scope: (Hash64, Hash64)) -> [u8; 64] {
+        Sha3_512::new().chain_update(self.scoped_domain()).chain_update(self.message(network, assignment))
+            .chain_update(authority.block.as_bytes()).chain_update(scope.0.as_bytes()).chain_update(scope.1.as_bytes()).finalize().into()
+    }
+
     pub fn message(&self, network: [u8; 64], assignment: Hash64) -> [u8; 64] {
         Sha3_512::new()
             .chain_update(SIGN_DOMAIN)
@@ -104,10 +117,7 @@ pub(crate) fn verify_inner(
     let (message, domain) = if let Some(scope) = scope {
         let declared = <(Hash64, Hash64)>::deserialize(&mut bytes).ok()?;
         if declared != scope(&control)? { return None; }
-        let digest = Sha3_512::new().chain_update(SCOPED_DOMAIN).chain_update(control.message(network, assigned))
-            .chain_update(authority.block.as_bytes()).chain_update(declared.0.as_bytes()).chain_update(declared.1.as_bytes())
-            .finalize().into();
-        (digest, SCOPED_DOMAIN)
+        (control.scoped_message(network, authority, assigned, declared), control.scoped_domain())
     } else {
         (control.message(network, assigned), SIGN_DOMAIN)
     };

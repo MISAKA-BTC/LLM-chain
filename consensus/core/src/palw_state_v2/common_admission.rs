@@ -134,6 +134,17 @@ impl PalwChainStateV2 {
         Some((profile, Hash64::from_bytes(rule.finalize().into())))
     }
 
+    pub fn model_safety_signing_scope(&self, control: &mad2_admission::control::Control, params: &crate::config::params::Params)
+        -> Option<(Hash64, Hash64)> {
+        let point = self.last_point()?;
+        let authority = self.mad2_admission_authority()?;
+        let profile = params.mainnet_model_profile_at(point.daa_score)?;
+        if authority.policy != control.policy || control.version != authority.version || point.block != control.parent
+            || point.daa_score >= control.deadline || control.deadline > profile.service_until_exclusive { return None; }
+        self.safety_next(control)?;
+        self.model_safety_scope(control.model, params, point.daa_score)
+    }
+
     fn safety_next(&self, control: &mad2_admission::control::Control) -> Option<u64> {
         let model = control.model;
         if self.class(&model)?.artifact_root != control.artifact {
@@ -174,7 +185,9 @@ impl PalwChainStateV2 {
         if self.common_model_stopped(model) {
             return false;
         }
-        if self.effective_admission_at_cut(model, daa, cut).is_some() {
+        if self.effective_admission_at_cut(model, daa, cut).is_some_and(|vote| vote.yes && vote.proposal.model == model
+            && self.class(&model).is_some_and(|row| row.artifact_root == vote.proposal.artifact_root)
+            && (cut.is_some_and(|activation| daa < activation) || self.common_admission_conflict(vote.anchor).is_none())) {
             return true;
         }
         let genesis: Option<Hash64> = self.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &key(b'z', &model.as_bytes())));
@@ -255,8 +268,12 @@ impl PalwChainStateV2 {
     /// The accepted roster, bond and signature evidence for one seat at a frozen
     /// opening. A missing signature means this branch has no published vote by
     /// that seat. It does not assign a decision or a penalty.
+    pub fn frozen_admission_authority(&self, anchor: Hash64) -> Option<crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt> {
+        self.admission_index(FROZEN_AUTHORITY, anchor)
+    }
+
     pub fn mad2_ballot_duty(&self, anchor: Hash64, slot: u32) -> Option<Mad2BallotDuty> {
-        let authority: crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt = self.admission_index(FROZEN_AUTHORITY, anchor)?;
+        let authority = self.frozen_admission_authority(anchor)?;
         let (operator, bond, _, _) = self.mad2_service_seat(authority.block, slot)?;
         let first = self.first_admission_decision(anchor);
         let proposal: AdmissionProposal = if let Some((_, decision)) = first { decision.proposal } else {
@@ -321,14 +338,15 @@ impl PalwChainStateV2 {
         let profile = params.mainnet_model_profile_at(daa);
         if profile.is_some_and(|p| daa >= p.service_until_exclusive) { return None; }
         if profile.is_none_or(|p| p.service_grant)
-            && let Some((plan, marker)) = mad2_admission::service::Plan::verify(txs, network, authority, self.last_point()?.block, daa) {
+            && let Some((authorization, marker)) = mad2_admission::service::Plan::verify(txs, network, authority, self.last_point()?.block, daa) {
+            let plan = &authorization.plan;
             if profile.is_some_and(|p| plan.period.checked_add(1).and_then(|n| n.checked_mul(mad2_admission::service::PERIOD_DAA))
                 .is_none_or(|end| end > p.service_until_exclusive)) || self.moe3_service_plan(plan.period).is_some() { return None; }
             if profile.is_some() && !plan.payees.iter().enumerate().all(|(slot, payee)|
                 u32::try_from(slot).ok().and_then(|slot| self.mad2_service_seat(authority.block, slot))
                     .and_then(|(_, bond, _, _)| self.bond(&bond)).is_some_and(|bond| bond.payout_payload == *payee))
             { return None; }
-            return Some((marker, Qf1TerminalUpdate::Moe3ServicePlan { authority: authority.block, plan }));
+            return Some((marker, Qf1TerminalUpdate::Moe3ServicePlan(authorization)));
         }
         if profile.is_none_or(|p| p.retirement_review_grant)
             && let Some(case) = review::verify(txs, network, authority, self.last_point()?.block, daa, |terms| self.review_context(terms, profile.map_or(PRIVATE_REVIEW_LIMIT, |p| p.max_retirement_review_daa)))
@@ -347,6 +365,7 @@ impl PalwChainStateV2 {
                 self.last_point()?.block, daa, profile.map(|_| |control: &mad2_admission::control::Control|
                     self.model_safety_scope(control.model, params, daa)))
         {
+            if profile.is_some_and(|p| control.control.deadline > p.service_until_exclusive) { return None; }
             self.safety_next(&control.control)?;
             return Some((control.marker, Qf1TerminalUpdate::ModelSafety(control)));
         }
@@ -363,7 +382,7 @@ impl PalwChainStateV2 {
         }
         let current = params.palw_current_protocol_active_at(daa);
         let vote = mad2_admission::verify_scoped(|anchor| {
-            let frozen = if profile.is_some() { self.admission_index(FROZEN_AUTHORITY, anchor)? } else { authority };
+            let frozen = if profile.is_some() { self.frozen_admission_authority(anchor)? } else { authority };
             if let Some(p) = self.common_admission_pending(anchor, daa) {
                 return Some((p, frozen));
             }
@@ -581,6 +600,9 @@ pub(super) fn apply_review(
         || !builder.state.review_context(&terms, builder.extras.model_review_limit_daa.unwrap_or(PRIVATE_REVIEW_LIMIT)).is_some_and(|context| context.admits(terms, point.daa_score))
     {
         return Err(PalwStateV2Error::DeltaMismatch("retirement review predecessor changed"));
+    }
+    if builder.extras.model_review_limit_daa.is_some() {
+        builder.write_kernel_row_encoded_v1(TABLE, &[DECISION_WITNESS, point.block.as_byte_slice()].concat(), Some(&case.witness))?;
     }
     if matches!(terms.action, review::Action::Reject { .. }) {
         let opening = builder.state.retirement_review(terms.model).ok_or(PalwStateV2Error::DeltaMismatch("missing review"))?;

@@ -169,7 +169,14 @@ fn verify_signature(key: &[u8; PANEL_REPLY_KEY_BYTES], ballot: &[u8; 64], domain
     Some(())
 }
 
-pub(crate) fn verify_burn_resume(
+pub const BURN_RESUME_DOMAIN: &[u8] = b"MISAKA/model-burn-resume/ballot/v1";
+
+pub fn burn_resume_message(authority: AdmissionAuthorityReceipt, assignment: Hash64, control_digest: [u8; 64]) -> [u8; 64] {
+    Sha3_512::new().chain_update(BURN_RESUME_DOMAIN).chain_update(authority.block.as_bytes())
+        .chain_update(assignment.as_bytes()).chain_update(control_digest).finalize().into()
+}
+
+pub fn verify_burn_resume(
     bytes: &[u8], network: [u8; 64], authority: AdmissionAuthorityReceipt,
     assignment: Hash64, predecessor: Hash64, message: [u8; 64],
 ) -> Option<[u8; 64]> {
@@ -183,8 +190,5 @@ pub(crate) fn verify_burn_resume(
     if ballot.anchor != predecessor || ballot.decision != 1 {
         return None;
     }
-    const DOMAIN: &[u8] = b"MISAKA/model-burn-resume/ballot/v1";
-    let digest = Sha3_512::new().chain_update(DOMAIN).chain_update(authority.block.as_bytes())
-        .chain_update(assignment.as_bytes()).chain_update(message).finalize().into();
-    ballot.accept_frozen_ballot(digest, DOMAIN, b"MISAKA/model-burn-resume/quorum/v1")
+    ballot.accept_frozen_ballot(burn_resume_message(authority, assignment, message), BURN_RESUME_DOMAIN, b"MISAKA/model-burn-resume/quorum/v1")
 }

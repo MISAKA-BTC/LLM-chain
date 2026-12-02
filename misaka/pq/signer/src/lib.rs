@@ -11,8 +11,7 @@
 //! * the protocol types + [`compute_signer_audit_chain_entry`] + [`signature_fingerprint`] from
 //!   `kaspa_consensus_core::dns_finality`;
 //! * [`ValidatorKey`] (signing) + [`PalwAttemptJournalStore`] (crash-consistent, fsync'd equivocation log)
-//!   from `kaspa_pq_validator_core`;
-//! * the pure equivocation decision [`check_signed_epoch_record`].
+//!   from `kaspa_pq_validator_core`.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -23,14 +22,13 @@ use std::{
 
 use kaspa_consensus_core::{
     dns_finality::{
-        ATTESTATION_MLDSA87_CONTEXT, AUDIT_CHECKPOINT_MLDSA87_CONTEXT, HostId, PalwAttemptSignRecordV1, SignedEpochCheckOutcome,
+        AUDIT_CHECKPOINT_MLDSA87_CONTEXT, HostId, PalwAttemptSignRecordV1, SignedEpochCheckOutcome,
         SignerAuditCheckpoint, SignerAuditRecord, SignerError, SignerMessageDigest, SignerMetadata, SignerOutcome,
         SignerPolicy, SignerRequest, SignerResponse, SigningPurpose, UNBOND_REQUEST_CONTEXT, compute_signer_audit_chain_entry,
         signature_fingerprint,
     },
     palw_attempt_v2::PALW_ATTEMPT_V2_MLDSA87_CONTEXT,
     palw_freeprompt_v3::{PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT, PALW_FP_V3_MLDSA87_SPEND_CONTEXT},
-    tx::TransactionOutpoint,
 };
 use kaspa_hashes::Hash64;
 use kaspa_pq_validator_core::{PalwAttemptJournalStore, ValidatorKey};
@@ -899,6 +897,7 @@ pub mod sidecar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kaspa_consensus_core::tx::TransactionOutpoint;
     use kaspa_consensus_core::dns_finality::{ATTESTATION_MLDSA87_CONTEXT, stake_attestation_message};
     use kaspa_hashes::Hash;
     use kaspa_pq_validator_core::VALIDATOR_SEED_LEN;

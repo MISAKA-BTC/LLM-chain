@@ -131,6 +131,21 @@ pub struct FundedRoster {
 pub const BOND_CONSENT_TAG: &[u8; 8] = b"MAD2BD01";
 pub const BOND_CONSENT_DOMAIN: &[u8] = b"MISAKA/model-service-bond/consent/v1";
 
+/// Digest signed by the native bond owner before submitting MAD2BD01.
+pub fn bond_consent_message(
+    profile: super::mad2_profile::ModelGovernanceProfile, network: [u8; 64], marker: [u8; 64],
+    slot: u64, bond: &crate::palw_state_v2::PalwBondKeyV2,
+    ballot_key: &[u8], stop_key: &[u8], resume_key: &[u8],
+) -> Option<[u8; 64]> {
+    if [ballot_key, stop_key, resume_key].iter().any(|key| key.len() != KEY_BYTES) { return None; }
+    Some(Sha3_512::new().chain_update(BOND_CONSENT_DOMAIN).chain_update(network)
+            .chain_update(profile.admission_plan.as_bytes()).chain_update(marker)
+            .chain_update(slot.to_be_bytes()).chain_update(ballot_key).chain_update(stop_key).chain_update(resume_key)
+            .chain_update(borsh::to_vec(bond).ok()?).chain_update(profile.service_bond_sompi.to_be_bytes())
+            .chain_update(profile.service_until_exclusive.to_be_bytes())
+            .finalize().into())
+}
+
 pub fn funded_roster(
     txs: &[Transaction], profile: super::mad2_profile::ModelGovernanceProfile, network: [u8; 64],
     authority: AdmissionAuthorityReceipt, state: &crate::palw_state_v2::PalwChainStateV2, daa: u64,
@@ -165,12 +180,8 @@ pub fn funded_roster(
         if backing.pubkey.as_slice() == ballot_key || !owners.insert(backing.operator_id)
             || state.bond_freeze_of_v1(&bond).is_some()
             || unspent(&bond.0).is_none_or(|value| value < backing.collateral) { return None; }
-        let message: [u8; 64] = Sha3_512::new().chain_update(BOND_CONSENT_DOMAIN).chain_update(network)
-            .chain_update(profile.admission_plan.as_bytes()).chain_update(authority.marker)
-            .chain_update((slot as u64).to_be_bytes()).chain_update(ballot_key).chain_update(stop_key).chain_update(resume_key)
-            .chain_update(borsh::to_vec(&bond).ok()?).chain_update(profile.service_bond_sompi.to_be_bytes())
-            .chain_update(profile.service_until_exclusive.to_be_bytes())
-            .finalize().into();
+        let message = bond_consent_message(profile, network, authority.marker, slot as u64,
+            &bond, ballot_key, stop_key, resume_key)?;
         let (signature, tail) = consent.split_first_chunk()?;
         let key = MLDSA87VerificationKey::new(backing.pubkey.as_slice().try_into().ok()?);
         ml_dsa_87::verify(&key, &message, BOND_CONSENT_DOMAIN, &MLDSA87Signature::new(*signature)).ok()?;

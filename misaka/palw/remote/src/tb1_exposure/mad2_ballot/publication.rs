@@ -5,7 +5,7 @@ use kaspa_consensus_core::{block::Block, palw_tb1::qf1_work_carrier::CertifiedQf
 
 use kaspa_consensus_core::palw_tb1::mad2_proposal::TAG as PROPOSAL;
 use kaspa_consensus_core::palw_tb1::mad2_quorum::{self, LEGACY_TAG as QUORUM};
-const SIGNATURE_BYTES: usize = 4627; // ML-DSA-65
+const SIGNATURE_BYTES: usize = 4627; // ML-DSA-87
 const ROW_BYTES: usize = 4 + SIGNATURE_BYTES;
 
 fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
@@ -98,6 +98,69 @@ impl AdmissionRoster<'_> {
             payload.extend_from_slice(&row.slot.to_be_bytes());
             payload.extend_from_slice(row.signature.as_slice());
         }
+    }
+
+    /// Sign a scoped stop or release on an authenticated native state carriage.
+    pub fn sign_model_safety_at_cut(&self, params: &kaspa_consensus_core::config::params::Params,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, control: &mad2_admission::control::Control,
+        directory: &std::path::Path, slot: u32, key: &MLDSA87KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA87Signature> {
+        let scope = state.model_safety_signing_scope(control, params).ok_or_else(|| invalid("stale model safety scope"))?;
+        let authority = state.mad2_admission_authority().ok_or_else(|| invalid("missing model governance enrollment"))?;
+        let profile = params.mainnet_model_profile().ok_or_else(|| invalid("missing model governance profile"))?;
+        self.check_governance_slot(params, profile.safety_assignment, slot, key)?;
+        let vote_key = Sha3_512::new().chain_update(mad2_admission::control::SCOPED_VOTE_KEY).chain_update(self.network())
+            .chain_update(control.model.as_bytes()).chain_update(control.sequence.to_be_bytes()).finalize().into();
+        sign_reserved(directory, vote_key, slot, key, control.scoped_message(self.network(), authority, profile.safety_assignment, scope),
+            control.scoped_domain(), randomness)
+    }
+
+    fn check_governance_slot(&self, params: &kaspa_consensus_core::config::params::Params, assignment: Hash64,
+        slot: u32, key: &MLDSA87KeyPair) -> io::Result<()> {
+        if params.genesis.hash != self.genesis || params.net.to_string() != self.chain_id
+            || self.keys.get(slot as usize).map(|key| key.as_slice()) != Some(key.verification_key.as_slice())
+            || mad2_admission::control::assignment(self.epoch, self.fault_budget, self.keys.iter().map(|key| key.as_slice())) != Some(assignment)
+        { return Err(invalid("signer outside model governance role or network")); }
+        Ok(())
+    }
+
+    pub fn model_safety_payload(&self, params: &kaspa_consensus_core::config::params::Params,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, control: &mad2_admission::control::Control,
+        rows: &[AdmissionSignature<'_>],
+    ) -> io::Result<Vec<u8>> {
+        let scope = state.model_safety_signing_scope(control, params).ok_or_else(|| invalid("stale model safety scope"))?;
+        let mut bytes = mad2_admission::control::SCOPED_TAG.to_vec();
+        borsh::to_writer(&mut bytes, control)?;
+        borsh::to_writer(&mut bytes, &scope)?;
+        self.append_yes_witness(&mut bytes, control.parent, rows);
+        let tx = kaspa_consensus_core::tx::Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, bytes);
+        state.common_admission_update(std::slice::from_ref(&tx), self.network(), state.last_point().unwrap().daa_score,
+            params, |_, _| false).ok_or_else(|| invalid("invalid scoped model safety certificate"))?;
+        Ok(tx.payload)
+    }
+
+    pub fn sign_burn_resume_at_cut(&self, params: &kaspa_consensus_core::config::params::Params,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, control: &kaspa_consensus_core::palw_model_pause_v1::carrier::Control,
+        directory: &std::path::Path, slot: u32, key: &MLDSA87KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA87Signature> {
+        let (authority, assignment) = control.bft_resume_terms(state, params).ok_or_else(|| invalid("stale BurnResume terms"))?;
+        self.check_governance_slot(params, assignment, slot, key)?;
+        let vote_key = Sha3_512::new().chain_update(mad2_quorum::BURN_RESUME_DOMAIN).chain_update(self.network())
+            .chain_update(control.intent.class.as_bytes()).chain_update(control.intent.expected_generation.to_be_bytes()).finalize().into();
+        sign_reserved(directory, vote_key, slot, key, mad2_quorum::burn_resume_message(authority, assignment, control.resume_message()),
+            mad2_quorum::BURN_RESUME_DOMAIN, randomness)
+    }
+
+    pub fn burn_resume_payload(&self, params: &kaspa_consensus_core::config::params::Params,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, control: &kaspa_consensus_core::palw_model_pause_v1::carrier::Control,
+        rows: &[AdmissionSignature<'_>],
+    ) -> io::Result<Vec<u8>> {
+        let (authority, assignment) = control.bft_resume_terms(state, params).ok_or_else(|| invalid("invalid BurnResume terms"))?;
+        let mut witness = Vec::new();
+        self.append_yes_witness(&mut witness, control.predecessor, rows);
+        mad2_quorum::verify_burn_resume(&witness, self.network(), authority, assignment, control.predecessor, control.resume_message())
+            .ok_or_else(|| invalid("invalid BurnResume certificate"))?;
+        Ok(control.payload(&witness))
     }
 
     /// Persist the period vote before exposing a BFT service signature. The

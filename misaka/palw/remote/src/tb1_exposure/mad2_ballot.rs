@@ -112,7 +112,8 @@ impl<'a> OpenProposal<'a> {
     pub fn read_common_carriage(roster: &'a AdmissionRoster<'a>, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         anchor: Hash64) -> io::Result<Self> {
         let point = state.last_point().ok_or_else(|| invalid("empty common admission carriage"))?;
-        let authority = state.mad2_admission_authority().ok_or_else(|| invalid("missing admission authority"))?;
+        let authority = state.frozen_admission_authority(anchor).or_else(|| state.mad2_admission_authority())
+            .ok_or_else(|| invalid("missing admission authority"))?;
         let proposal = state.common_admission_pending(anchor, point.daa_score).ok_or_else(|| invalid("missing active common proposal"))?;
         if authority.marker != roster.commitment(roster.keys.len())? || authority.policy != proposal.policy || authority.version != proposal.policy_version {
             return Err(invalid("common carriage differs from assigned authority"));
@@ -391,8 +392,33 @@ fn sign_reserved(
     }
     record.sync_all()?;
     dir.sync_all()?;
-    let sig =
-        ml_dsa_87::sign(&key.signing_key, &ballot, domain, randomness).map_err(|_| invalid("MAD2 ballot signing failed"))?;
+    // Older journals contain only the immutable digest reservation. Materialize
+    // the signed vote before returning it, including for a pre-upgrade reservation.
+    let signature_path = path.with_extension("sig");
+    let sig = match super::options().open(&signature_path) {
+        Ok(mut file) => {
+            let mut bytes = [0; kaspa_consensus_core::palw_tb1::panel_reply_carrier::PANEL_REPLY_SIGNATURE_BYTES];
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.len() != bytes.len() as u64 {
+                return Err(invalid("invalid saved MAD2 signature file"));
+            }
+            file.read_exact(&mut bytes)?;
+            MLDSA87Signature::new(bytes)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let sig = ml_dsa_87::sign(&key.signing_key, &ballot, domain, randomness)
+                .map_err(|_| invalid("MAD2 ballot signing failed"))?;
+            ml_dsa_87::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+            let staging = path.with_extension("sig.pending");
+            let mut output = super::options().create(true).truncate(true).open(&staging)?;
+            output.write_all(sig.as_slice())?;
+            output.sync_all()?;
+            std::fs::rename(staging, &signature_path)?;
+            sig
+        }
+        Err(error) => return Err(error),
+    };
+    dir.sync_all()?;
     ml_dsa_87::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
     let saved = record.metadata()?;
     let named = std::fs::symlink_metadata(path)?;

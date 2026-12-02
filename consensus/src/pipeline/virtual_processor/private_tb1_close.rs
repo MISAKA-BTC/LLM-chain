@@ -145,12 +145,30 @@ impl VirtualStateProcessor {
         let tag = *tag;
         if &tag == mad2_authority::TAG {
             if let Some(plan_id) = self.palw_mad2_plan_at(daa)
-                && let Some((marker, _, _)) = mad2_authority::assigned_enrollment(
+                && let Some((marker, policy, version)) = mad2_authority::assigned_enrollment(
                     &template.block.transactions,
                     plan_id,
                     self.palw_network_domain_v2().as_bytes(),
                 )
             {
+                if let Some(profile) = self.native_redemption_params_v33.mainnet_model_profile_at(daa) {
+                    use crate::model::stores::virtual_state::VirtualStateStoreReader;
+                    use kaspa_consensus_core::utxo::utxo_view::UtxoView;
+                    let parent = template.selected_parent_hash;
+                    let state = self.tb1_template_parent_state(parent)?;
+                    let stores = self.virtual_stores.read();
+                    let view = stores.state.get().map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
+                    let parents = template.block.header.direct_parents();
+                    if view.ghostdag_data.selected_parent != parent || view.parents.len() != parents.len()
+                        || !parents.iter().all(|hash| view.parents.contains(hash)) {
+                        return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
+                    }
+                    let receipt = mad2_authority::AdmissionAuthorityReceipt { block: template.block.header.hash, marker, policy, version };
+                    if state.mad2_admission_authority().is_some() || mad2_authority::funded_roster(
+                        &template.block.transactions, profile, self.palw_network_domain_v2().as_bytes(), receipt,
+                        &state, daa, |outpoint| stores.utxo_set.get(outpoint).map(|entry| entry.amount),
+                    ).is_none() { return Ok(()); }
+                }
                 template.miner_data.extra_data.extend_from_slice(&marker);
             }
             return Ok(());

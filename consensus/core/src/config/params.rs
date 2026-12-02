@@ -10609,7 +10609,7 @@ pub fn mainnet_shipped_params() -> Params {
     // pinning `PALW_MAINNET_QWEN25_A16_ARTIFACT_ROOT`, which is the dense slot the RC fills with
     // ADR-0082's graph-v5@512 row. A card that instead pins a fused row through some other slot
     // still meets the assembly's refusal, by name, which is the fail-closed direction.
-    let mut params = mainnet_card_params_v1(
+    let params = mainnet_card_params_v1(
         PALW_MAINNET_GENESIS_ARTIFACT_ROOT,
         palw_mainnet_qwen36_is_registered().then_some(PALW_MAINNET_QWEN36_ARTIFACT_ROOT),
         palw_mainnet_qwen25_a16_is_registered().then_some(PALW_MAINNET_QWEN25_A16_ARTIFACT_ROOT),
@@ -10617,11 +10617,8 @@ pub fn mainnet_shipped_params() -> Params {
         crate::config::premine::genesis_premine_utxos_for(MAINNET_PARAMS.net),
     )
     .unwrap_or_else(|e| panic!("the pinned mainnet PALW genesis card does not assemble: {e}"));
-    if let Some(profile) = governance {
-        let activation = Some(ForkActivation::new(profile.activation_daa));
-        params.palw_common_admission_v1 = activation;
-        params.palw_current_protocol_v1 = activation;
-        params.validate_palw_v2().expect("incomplete mainnet model governance dependencies");
+    if governance.is_some() {
+        return params.with_mainnet_model_manifest().expect("incomplete mainnet model governance dependencies");
     }
     params
 }

@@ -454,7 +454,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
 #[derive(Clone)]
 pub enum Qf1TerminalUpdate {
     Moe3Award(Box<super::moe3_award::Award>),
-    Moe3ServicePlan { authority: Hash64, plan: crate::palw_tb1::mad2_admission::service::Plan },
+    Moe3ServicePlan(crate::palw_tb1::mad2_admission::service::AuthorizedPlan),
     AdmissionAuthority(AdmissionAuthorityReceipt),
     CommonAuthority { receipt: AdmissionAuthorityReceipt, funded: Option<crate::palw_tb1::mad2_authority::FundedRoster>, genesis_models: Vec<(Hash64, Hash64)> },
     AdmissionOpening(Proposal),
@@ -1391,20 +1391,30 @@ pub(super) fn fold_terminal_court(
     let mismatch = PalwStateV2Error::DeltaMismatch;
     let model_update = builder.extras.private_common_admission
         && builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut)
-        && matches!(&update, Qf1TerminalUpdate::CommonAuthority { .. } | Qf1TerminalUpdate::CommonOpening(..)
-            | Qf1TerminalUpdate::CommonDecision(_) | Qf1TerminalUpdate::CommonConflict(_) | Qf1TerminalUpdate::Moe3ServicePlan { .. });
+        && match &update {
+            Qf1TerminalUpdate::CommonAuthority { .. } | Qf1TerminalUpdate::CommonOpening(..)
+            | Qf1TerminalUpdate::CommonDecision(_) | Qf1TerminalUpdate::CommonConflict(_) => true,
+            Qf1TerminalUpdate::Moe3ServicePlan(_) => builder.extras.model_review_limit_daa.is_some(),
+            _ => false,
+        };
     if !builder.extras.private_moe2_registration && !model_update
         && !update.eligible_on_testnet(&builder.state, builder.extras.testnet_common_tb1, builder.extras.testnet_winner_contracts, builder.extras.private_moe2_exec_close.as_ref())
     {
         return Err(mismatch("QF1 terminal update outside its active profile"));
     }
     let (ruling, resolves, relation, filing) = match update {
-        Qf1TerminalUpdate::Moe3ServicePlan { authority, plan } if builder.extras.private_common_admission => {
+        Qf1TerminalUpdate::Moe3ServicePlan(authorization) if builder.extras.private_common_admission => {
             use crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
+            let authority = authorization.authority.block;
+            let plan = authorization.plan;
             if selected_parent != Some(plan.parent) || point.daa_score / PERIOD_DAA + 1 != plan.period
                 || builder.state.mad2_admission_authority().map(|a| a.block) != Some(authority)
                 || builder.state.moe3_service_plan(plan.period).is_some()
             { return Err(mismatch("MOE3 service plan changed")); }
+            if builder.extras.model_review_limit_daa.is_some() {
+                builder.write_kernel_row_encoded_v1(TABLE,
+                    &[super::common_admission::DECISION_WITNESS, point.block.as_byte_slice()].concat(), Some(&authorization.witness))?;
+            }
             return builder.write_kernel_row_encoded_v1(TABLE, &super::moe3_award::row(b'f', &plan.period.to_be_bytes()), Some(&(authority, plan)));
         }
         Qf1TerminalUpdate::CommonOpening(p, opening) if builder.extras.private_common_admission => {

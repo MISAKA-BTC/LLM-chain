@@ -2243,48 +2243,6 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         Ok(response)
     }
 
-    async fn get_precommit_duty_call(
-        &self,
-        _connection: Option<&DynRpcConnection>,
-        request: GetPrecommitDutyRequest,
-    ) -> RpcResult<GetPrecommitDutyResponse> {
-        // MISAKA §5 round 2: the duty view, read from the chain rather than remembered by the
-        // signer. A malformed id or outpoint is a request error; `available: false` when the node
-        // has no view for this validator.
-        let validator_id = request
-            .validator_id
-            .parse::<kaspa_hashes::Hash64>()
-            .map_err(|_| RpcError::General(format!("validator_id '{}' is not a valid 64-byte Hash64", request.validator_id)))?;
-        let bond_outpoint = parse_bond_outpoint(&request.bond_outpoint)?;
-        let session = self.consensus_manager.consensus().unguarded_session();
-        Ok(match session.async_get_precommit_duty(validator_id, bond_outpoint).await {
-            Some(duty) => GetPrecommitDutyResponse {
-                retired_at: self
-                    .config
-                    .params
-                    .palw_dns_retirement
-                    .filter(|r| r.activation.is_active(duty.sink_daa_score))
-                    .map(|r| r.activation.daa_score()),
-                available: true,
-                round_active: duty.round_active,
-                sink_daa_score: duty.sink_daa_score,
-                held_epoch: duty.held.epoch,
-                held_anchor: duty.held.anchor.to_string(),
-                due: duty
-                    .due
-                    .into_iter()
-                    .map(|(epoch, anchor, anchor_daa_score, snapshot_commitment)| RpcPrecommitDue {
-                        epoch,
-                        anchor_hash: anchor.to_string(),
-                        anchor_daa_score,
-                        snapshot_commitment: snapshot_commitment.to_string(),
-                    })
-                    .collect(),
-            },
-            None => GetPrecommitDutyResponse::default(),
-        })
-    }
-
     async fn get_palw_class_contexts_call(
         &self,
         _connection: Option<&DynRpcConnection>,
@@ -5381,58 +5339,6 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             });
         }
         Ok(GetValidatorStatusResponse::default())
-    }
-
-    async fn get_validator_attestation_target_call(
-        &self,
-        _connection: Option<&DynRpcConnection>,
-        request: GetValidatorAttestationTargetRequest,
-    ) -> RpcResult<GetValidatorAttestationTargetResponse> {
-        // kaspa-pq Phase 12 (ADR-0011): assemble the ready-to-sign attestation target for
-        // `request.bond_outpoint` so the `kaspa-pq-validator` sidecar can fetch the signing
-        // message over local wRPC. A malformed outpoint is a request error; `available: false`
-        // when the overlay is not configured or no target could be assembled.
-        let bond_outpoint = parse_bond_outpoint(&request.bond_outpoint)?;
-        let session = self.consensus_manager.consensus().unguarded_session();
-        Ok(match session.async_get_validator_attestation_target(bond_outpoint).await {
-            Some(t) => GetValidatorAttestationTargetResponse {
-                available: true,
-                epoch: t.epoch,
-                target_hash: t.target_hash.to_string(),
-                target_daa_score: t.target_daa_score,
-                validator_set_commitment: t.validator_set_commitment.to_string(),
-                message: t.message.to_string(),
-            },
-            None => GetValidatorAttestationTargetResponse::default(),
-        })
-    }
-
-    async fn get_validator_attestation_targets_call(
-        &self,
-        _connection: Option<&DynRpcConnection>,
-        request: GetValidatorAttestationTargetsRequest,
-    ) -> RpcResult<GetValidatorAttestationTargetsResponse> {
-        // kaspa-pq DNS v3 (batch): every ready attestation target for `request.bond_outpoint`
-        // from `from_epoch` (ascending, capped) so an external validator that fell behind can sign
-        // every missed epoch in one poll. A malformed outpoint is a request error; empty when the
-        // overlay is off or none are ready.
-        const MAX_TARGETS: u32 = 64;
-        let bond_outpoint = parse_bond_outpoint(&request.bond_outpoint)?;
-        let limit = request.limit.min(MAX_TARGETS) as usize;
-        let session = self.consensus_manager.consensus().unguarded_session();
-        let targets = session
-            .async_get_validator_attestation_targets(bond_outpoint, request.from_epoch, limit)
-            .await
-            .into_iter()
-            .map(|t| RpcValidatorAttestationTarget {
-                epoch: t.epoch,
-                target_hash: t.target_hash.to_string(),
-                target_daa_score: t.target_daa_score,
-                validator_set_commitment: t.validator_set_commitment.to_string(),
-                message: t.message.to_string(),
-            })
-            .collect();
-        Ok(GetValidatorAttestationTargetsResponse { targets })
     }
 
     async fn get_stake_bond_call(

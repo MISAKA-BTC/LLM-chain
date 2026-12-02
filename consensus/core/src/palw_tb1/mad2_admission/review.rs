@@ -103,11 +103,12 @@ impl Context {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthorizedReview {
     authority: AdmissionAuthorityReceipt,
     terms: Terms,
     marker: [u8; 64],
+    pub(crate) witness: Vec<u8>,
 }
 
 impl AuthorizedReview {
@@ -124,7 +125,7 @@ impl AuthorizedReview {
     pub fn marker(&self) -> [u8; 64] {
         self.marker
     }
-    pub fn record(self, block: Hash64) -> Record {
+    pub fn record(&self, block: Hash64) -> Record {
         Record { terms: self.terms, block }
     }
 }
@@ -152,7 +153,7 @@ pub fn verify(
         terms.action.domain(),
         b"MISAKA/private/BMR1/review-quorum/v1",
     )?;
-    Some(AuthorizedReview { authority, terms, marker })
+    Some(AuthorizedReview { authority, terms, marker, witness: bytes.to_vec() })
 }
 
 #[cfg(test)]
