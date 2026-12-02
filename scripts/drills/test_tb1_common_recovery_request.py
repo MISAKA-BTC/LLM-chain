@@ -65,6 +65,10 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(freeze['minimum'], freeze['maximum'])
         self.assertEqual(freeze['maximum']['payloadBytesPerRecord'], 236)
         self.assertEqual(report['fourOperationalKeyBindings']['records'], 4)
+        ledger = report['reservationLedger']
+        self.assertEqual(ledger['assignmentValueBytes'], 1872)  # Rust stage_capacity::WIRE_BYTES.
+        self.assertEqual(ledger['assignmentKeyBytes'] + ledger['assignmentValueBytes'], 1958)
+        self.assertEqual(ledger['activeIndexLengthPrefixBytes'] + 2 * ledger['activeIndexBytesPerOpenAssignment'], 132)
         exchange = report['privateExchange']
         self.assertEqual((exchange['bytesPerDealerExchange'], exchange['bytesPerCrossCheck']), (9238, 9106))
         self.assertEqual(exchange['logicalBytesThreeRounds'], 3 * (12*9238 + 48*9106))

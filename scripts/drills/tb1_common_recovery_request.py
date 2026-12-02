@@ -187,6 +187,15 @@ def capacity_review(proposal):
                     logicalBytesPerRound=per_round, logicalBytesThreeRounds=3 * per_round,
                     scope='Four participating seats, both stream directions, one successful transfer per directed route. '
                           'Excludes retries and network headers; these bytes consume no public carrier Mass.'),
+                reservationLedger=dict(
+                    assignmentKeyBytes=len(b'TB1/stage-capacity/v1/') + 64,
+                    assignmentValueBytes=2 * 64 + 2 * 8 + 3 * 9 * (2 * 8 + 6 * 8),
+                    activeIndexKeyBytes=len(b'TB1/stage-capacity-active/v1'),
+                    activeIndexLengthPrefixBytes=4, activeIndexBytesPerOpenAssignment=64,
+                    scope='Encoded stage reservation rows only. One immutable row per accepted assignment and one '
+                          'shared replaceable active index. Closing a duty removes its index entry at the next allocation; '
+                          'the assignment row remains for historical qualification. Excludes table, database, snapshot '
+                          'and undo overhead as well as holder custody.'),
                 privateCustody=dict(filesPerSeatPerRound=sizes(custody),
                     logicalBytesPerSeatPerRound=per_seat_round, logicalBytesFourSeatsThreeRounds=12 * per_seat_round,
                     scope='One completed exchange per purpose, four Ready dealers, one branch. Excludes exposure journals, '
