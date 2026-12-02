@@ -154,7 +154,7 @@ pub fn funded_roster(
     use borsh::BorshDeserialize;
     use crate::palw_state_v2::PalwBondKeyV2;
     use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature};
-    if daa >= profile.service_until_exclusive { return None; }
+    if authority.policy != profile.policy_id || daa >= profile.service_until_exclusive { return None; }
     let terms = super::mad2_admission::carrier(txs, TAG)?;
     let mut input = terms;
     let plan = Tb1BootstrapPlan::deserialize(&mut input).ok()?;
