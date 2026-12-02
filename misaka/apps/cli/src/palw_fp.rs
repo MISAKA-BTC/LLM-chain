@@ -415,7 +415,7 @@ pub async fn submit_objects_v2_capped(
     allow_duplicate: bool,
     maximum_total_fee_sompi: Option<u64>,
 ) -> Result<Vec<String>, CliError> {
-    submit_objects_with_funding(ctx, ks, paths, yes, allow_duplicate, maximum_total_fee_sompi, None).await
+    submit_objects_with_funding(ctx, ks, paths, yes, allow_duplicate, maximum_total_fee_sompi, None, None).await
 }
 
 pub async fn submit_objects_with_funding(
@@ -426,6 +426,7 @@ pub async fn submit_objects_with_funding(
     allow_duplicate: bool,
     maximum_total_fee_sompi: Option<u64>,
     fee_outpoint: Option<kaspa_consensus_core::tx::TransactionOutpoint>,
+    expected_carrier_txid: Option<kaspa_consensus_core::TransactionId>,
 ) -> Result<Vec<String>, CliError> {
     use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
     use kaspa_consensus_core::tx::UtxoEntry;
@@ -555,6 +556,12 @@ pub async fn submit_objects_with_funding(
     }
 
     let total_fee_sompi = check_carrier_batch_fees_v1(carriers.iter().map(|(_, _, _, _, fee)| *fee), maximum_total_fee_sompi)?;
+
+    if let Some(expected) = expected_carrier_txid {
+        if carriers.len() != 1 || carriers[0].2.id() != expected {
+            return Err(CliError::generic(format!("rebuilt carrier does not match the single reserved transaction {expected}")));
+        }
+    }
 
     if !yes {
         match ctx.output {
