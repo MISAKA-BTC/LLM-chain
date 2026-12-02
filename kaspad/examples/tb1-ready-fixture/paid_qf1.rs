@@ -49,6 +49,8 @@ struct SignedPanelDirection {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hex64Opening {
+    preparation_rpc_block: PathBuf,
+    preparation_parent_carriage: PathBuf,
     #[serde(default)]
     panel_directions: Vec<SignedPanelDirection>,
     base: PathBuf,
@@ -112,6 +114,37 @@ pub(super) fn randomness() -> std::io::Result<[u8; 32]> {
     Ok(bytes)
 }
 
+/// The preparation header commits to its selected parent's ledger. A vote or
+/// market that appeared only later cannot authorize a slot in this preparation.
+fn preparation_snapshot(
+    params: &Params, opening: &Hex64Opening, preparation: Hash64,
+) -> Result<(PalwChainStateV2, u64), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::{
+        header::Header, palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2, palw_mode_v2::PalwConsensusMode,
+        palw_state_proof_v1::state_root_of_pinned_header_v1, palw_state_v2::PalwStateCarriageV2,
+    };
+    let rpc: kaspa_rpc_core::RpcBlock = serde_json::from_slice(&read(&opening.preparation_rpc_block, 64 << 20)?)?;
+    let info = rpc.verbose_data.ok_or("missing preparation selected parent")?;
+    let header: Header = rpc.header.try_into()?;
+    let commitment = state_root_of_pinned_header_v1(&header, preparation)?;
+    if header.hash != preparation || info.hash != preparation || !info.is_chain_block
+        || !header.direct_parents().contains(&info.selected_parent_hash) {
+        return Err("preparation RPC header or parent differs from selected block".into());
+    }
+    let carriage: PalwStateCarriageV2 = borsh::from_slice(&read(&opening.preparation_parent_carriage, 64 << 20)?)?;
+    let point = carriage.last_point.ok_or("missing preparation parent state point")?;
+    if point.block != info.selected_parent_hash {
+        return Err("preparation carriage differs from selected parent".into());
+    }
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing PALW state parameters".into()) };
+    let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
+    let state = carriage.into_state_v3(&bundle.state, None, weightless, params.palw_canonical_work_daa())?;
+    if PalwCommittedOpeningV2::of(&state, params).is_none_or(|opening| opening.committed_root() != commitment) {
+        return Err("preparation parent ledger does not open the preparation header commitment".into());
+    }
+    Ok((state, header.daa_score))
+}
+
 pub(super) fn build(
     params: &Params,
     state: &PalwChainStateV2,
@@ -171,6 +204,19 @@ pub(super) fn build(
     let (prompt, decoder, frame, ids);
     let (mode, job_tokens, vocab, max_positions, policy, program) = if let Some(opening) = request.hex64 {
         use kaspa_consensus_core::palw_tb1::{mad2_admission::registration::*, moe2_exec_close::BALLOT_PROGRAM_TAG};
+        let (prepared, prep_daa) = preparation_snapshot(params, &opening, preparation)?;
+        let prep_parent = prepared.last_point().ok_or("missing preparation parent")?.block;
+        let prepared_class = prepared.class(&class).ok_or("model was not registered at preparation")?;
+        kaspa_consensus_core::palw_tb1::moe2_exec_close::check_quote_window(&quote, prep_parent, prep_daa)?;
+        kaspa_consensus_core::palw_tb1::moe2_exec_close::check_registered_quote(&quote, prepared_class.artifact_root, prepared_class.registered_daa)?;
+        let cut = params.palw_current_protocol_cut();
+        if prepared.common_admission_decision(request.accepted) != Some(decision)
+            || prepared.effective_admission_at_cut(class, prep_daa, cut) != Some(decision)
+            || !prepared.model_mining_authorized_at_cut(class, prep_daa, cut) || prepared.moe3_market(class).is_none()
+            || prepared.bond(&quote.funding_bond).is_none_or(|b| b.pubkey.as_slice() != funder.verification_key.as_slice())
+        {
+            return Err("decision, mining authorization, MOE3 market or funding key differs at preparation".into());
+        }
         if opening.panel_directions.len() > 3 {
             return Err("too many signed directions for the pinned PANEL policy".into());
         }
@@ -182,9 +228,14 @@ pub(super) fn build(
             inputs.push(direction.funding.point);
             panel_directions.push((read(&direction.payload, 16 << 10)?, direction.funding));
         }
+        if inputs.iter().any(|&point| state.bond(&kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_some()) {
+            return Err("paid close fees require UTXOs outside registered bonds".into());
+        }
         let recovery = state.tb1_initial_recovery()?.ok_or("missing successor plan")?;
         let policy = recovery.plan.rounds[0].freeze_policy.as_bytes();
-        if !recovery.matches_paid_rounds(rounds, &policy)
+        let prepared_recovery = prepared.tb1_initial_recovery()?.ok_or("missing recovery at preparation")?;
+        if prepared_recovery.block != recovery.block || !prepared_recovery.matches_paid_rounds(rounds, &policy)
+            || !recovery.matches_paid_rounds(rounds, &policy)
             || state.moe3_market(class).is_none()
             || !(quote.valid_from..=quote.deadline).contains(&point.daa_score)
             || kaspa_consensus_core::palw_tokenizer_rendering_v1::palw_tokenizer_raw_commitment_v1(&tokenizer_bytes) != tokenizer {
@@ -193,6 +244,8 @@ pub(super) fn build(
         let base = read(&opening.base, 1 << 16)?;
         frame = read(&opening.frame, qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES)?;
         let wire = hex64_program_disclosure(&artifact.header().layout, &base, &frame)?;
+        open_registered_hex64(&decision.proposal, &prepared, &wire, params, prep_daa)
+            .ok_or("checker disclosure differs from the preparation ledger")?;
         decoder = open_registered_hex64(&decision.proposal, state, &wire, params, point.daa_score)
             .ok_or("checker disclosure differs from the adopted model decision")?;
         artifact.check_weights_unmodified()?;
