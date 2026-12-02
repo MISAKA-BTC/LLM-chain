@@ -332,7 +332,7 @@ mod tests {
             }
             assert_eq!(ids.len(), expected);
         }
-        let extras = PalwTransitionExtrasV1::default();
+        let extras = PalwTransitionExtrasV1 { model_benefits_active: true, ..Default::default() };
         let mut b = TransitionBuilder::new(&state, &bundle.state, false, false, weightless, false, &extras);
         let mut point = PalwBlockContextV2 {
             block: Hash64::from_u64_word(1),
@@ -364,16 +364,39 @@ mod tests {
         assert_eq!(b.state.pending_payouts, state.pending_payouts);
         let migrated = b.state.state_root();
         assert_ne!(migrated, root);
-        for entry in b.entries.iter().rev() {
+        // Redeem an actual pre-migration holding once, then replay its own delta separately.
+        let recipient = Hash64::from_u64_word(71);
+        let wallet = super::super::moe3_order::wallet_position(qwen, recipient);
+        let before: u128 = b.state.position_value(&wallet).unwrap();
+        let migration_entries = b.entries.len();
+        assert_eq!(claim_legacy_position(&mut b, base, owner, recipient).unwrap(), 0);
+        assert_eq!(b.entries.len(), migration_entries);
+        assert_eq!(claim_legacy_position(&mut b, qwen, owner, recipient).unwrap(), 10_000);
+        assert_eq!(b.state.position_value::<u128>(&wallet).unwrap(), before + 1_000_000_000_000);
+        assert_eq!(b.state.model_position(&qwen, &owner), 0);
+        assert!(!b.state.model_position_since.contains_key(&(qwen, owner)));
+        assert_eq!(b.state.model_position(&base, &owner), 198);
+        assert_eq!(b.state.moe3_market(qwen), Some(m));
+        let redeemed = b.state.state_root();
+        let redeemed_entries = b.entries.len();
+        assert_eq!(claim_legacy_position(&mut b, qwen, owner, recipient).unwrap(), 0);
+        assert_eq!(b.entries.len(), redeemed_entries);
+        for entry in b.entries[migration_entries..].iter().rev() {
+            apply_delta_entry(&mut b.state, entry, true).unwrap();
+        }
+        assert_eq!(b.state.state_root(), migrated);
+        assert_eq!(b.state.model_position(&qwen, &owner), 10_000);
+        assert_eq!(b.state.position_value::<u128>(&wallet).unwrap(), before);
+        for entry in b.entries[..migration_entries].iter().rev() {
             apply_delta_entry(&mut b.state, entry, true).unwrap();
         }
         assert_eq!(b.state.state_root(), root);
         for entry in &b.entries {
             apply_delta_entry(&mut b.state, entry, false).unwrap();
         }
-        assert_eq!(b.state.state_root(), migrated);
+        assert_eq!(b.state.state_root(), redeemed);
         eprintln!(
-            "selected={root} simulated={migrated} qwen_units=10000 base_units=198 base_pending_claims=21 journal_entries={}",
+            "selected={root} migrated={migrated} redeemed={redeemed} qwen_units=10000 base_units=198 base_pending_claims=21 journal_entries={}",
             b.entries.len()
         );
     }
