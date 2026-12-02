@@ -1,0 +1,116 @@
+{
+  "network": "testnet-12",
+  "sink": "fecbc1cc884915735949b22c26b942bc3af97b9929313d9788cb859fe567c5a80889a34f6210d3cad3227d1d5129bf1d4ba77f433de85b4ec375d09278997ffe",
+  "headerDaa": 23490,
+  "headerPalwCommitment": "1698a4734dc842fdb88e25d4b27e11dda916a499bc5e6f8d55241bd06e0a952fb6432ba53b3ff1fdafb98233eba17b93c911aed0556ff705d3c874456c207ee4",
+  "executor": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+  "attemptFacts": [
+    {
+      "classId": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+      "artifactRoot": "f63af2c46b3816f6a16c168a130d28ec95b0ca5107da76d4abe24e4d9396e65c80d6d83014c47855e2394af20ce3333a59359fd3eb06090fdc7bfd502f75c7c2",
+      "isBaseClass": false,
+      "daaScore": 23490,
+      "notReadyReason": "the model registry admits no new claim of this class now [class 74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a needs a measured verification row before it takes a claim: its derived deadline is 13995 DAA, the chain states at most 600 without a measurement (ADR-0152 \u00a74-quater V2)]"
+    },
+    {
+      "classId": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "artifactRoot": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+      "isBaseClass": false,
+      "daaScore": 23490,
+      "notReadyReason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class 7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625)]"
+    },
+    {
+      "classId": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+      "artifactRoot": "cf4afc6944d782f3c54ed041d9a575febfb8f7fa148460066b39f4bb3dd0fd8183fc84e3b9d9ef1f43a39784f28576bbfde995f8a6e9ef949ca0c1e4fa2db24f",
+      "isBaseClass": false,
+      "daaScore": 23490,
+      "notReadyReason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class 7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc)]"
+    },
+    {
+      "classId": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+      "artifactRoot": "d5a4ef2d6c0ed8a97055b89e178ac38df81771d2e643d95fd5210f497be67be8f857b4c50555196cb8aac52163e51ab2162da495b163d089078c52672e52e2a5",
+      "isBaseClass": false,
+      "daaScore": 23490,
+      "notReadyReason": "the model registry admits no new claim of this class now [class b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]"
+    },
+    {
+      "classId": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+      "artifactRoot": "88096dc177826d880c1c5fca4ec93cffe5ab51af108ed169a8e03cd4726308f91263f79f81904b043327bfa277e3558b1656f14259f6dd33603a9f91871aae20",
+      "isBaseClass": false,
+      "daaScore": 23490,
+      "notReadyReason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01)]"
+    },
+    {
+      "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+      "artifactRoot": "bcf2d9eb7357bd6c267df2df6588393ca71c67d7c802903ca7031948303c793dcb78bfe26488f52d0393be08e0cc0777b080e2dce9355d3576036b734545b8df",
+      "isBaseClass": true,
+      "daaScore": 23490,
+      "notReadyReason": "the model registry admits no new claim of this class now [court capacity admits no further court-demanding claim in hard-deadline bucket 0: 21 of 21 (class f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8)]"
+    },
+    {
+      "classId": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "artifactRoot": "d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81",
+      "isBaseClass": false,
+      "daaScore": 23490,
+      "notReadyReason": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]"
+    }
+  ],
+  "previousPanelBoundAndProvisional": [
+    {
+      "claim": "2703c89d071d46c0bc0683cba11ff1b12cb17dcccbb1196dff73bab8f9fcb6124ea60f9589bfe0664fa1f7fc500c1ae0fe3541e5520d4dd240f592d498c28987",
+      "phase": "panel_bound",
+      "phaseDeadline": 23521,
+      "terminalDeadline": null,
+      "bindBackstop": null
+    },
+    {
+      "claim": "36dba1c0f39e5ed8a8e988d799f9888ff4f1fdb991621d7af02c978b943bdfbb544f5b1bf60a91900a8623bf1bee4d0330dd2a1473fe9d1be8f2695d5622b45e",
+      "phase": "provisional",
+      "phaseDeadline": 23103,
+      "terminalDeadline": null,
+      "bindBackstop": 23683
+    },
+    {
+      "claim": "8566074c357b9c205e34cb614bcf3b20de45046aef1e773b524588d1fbedf70877ae761da804b6623445eb2a952f845f944232ca6ac635bd8e9d14c91b5e9e28",
+      "phase": "provisional",
+      "phaseDeadline": 23103,
+      "terminalDeadline": null,
+      "bindBackstop": 23683
+    },
+    {
+      "claim": "9ead6c563a2e4823d9030683c4c1dca213a997cc1f77b2f973b17617ed293612328ce7e057560fb0b7cb0e91f96cff6099a60cbc55cbc78de1e907d65ea3f752",
+      "phase": "provisional",
+      "phaseDeadline": 23102,
+      "terminalDeadline": null,
+      "bindBackstop": 23682
+    },
+    {
+      "claim": "a61f0d2872bc5f5611dbd4df16e2c5b9e34bd58ab1a8d38948203ef9db63740b8072725e5d3d08eea79981cc6490df971226e77c7975aebd88edce7755b8e9cc",
+      "phase": "panel_bound",
+      "phaseDeadline": 23521,
+      "terminalDeadline": null,
+      "bindBackstop": null
+    },
+    {
+      "claim": "b33207ce4316893d673dcf159daef97c0aeb22e5b7ab9baadb99f3ca77839a77a5d93e532544161c5249e629a8ed5dfca67a1d746ab103ca553e2b0d780f67ac",
+      "phase": "provisional",
+      "phaseDeadline": 23072,
+      "terminalDeadline": null,
+      "bindBackstop": 23652
+    },
+    {
+      "claim": "bf26fb3f0f8c773bbae67d799ff083259c692e371ff25dc1235970968ad81843605407bcbbbaa75a864610c3ad9b8667ccd81451389f4b210e214460abf6ab34",
+      "phase": "panel_bound",
+      "phaseDeadline": 23521,
+      "terminalDeadline": null,
+      "bindBackstop": null
+    },
+    {
+      "claim": "d6d08df852326693205913f31f38b4a169479aaadaa41f3ab62520f49c9676df5e25f9804bb084eff18d0aad632a8824aac00824d9d0f09dc5d0c6088e70649c",
+      "phase": "provisional",
+      "phaseDeadline": 23101,
+      "terminalDeadline": null,
+      "bindBackstop": 23681
+    }
+  ]
+}
