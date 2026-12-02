@@ -25,6 +25,20 @@ pub fn verify_tile<'a>(
     expected_root: Hash64,
     opening: &'a PalwArtifactMultiproofV1,
 ) -> TirResult<&'a [u8]> {
+    let bytes = authenticate_tile(key, pos, index, expected_root, opening)?;
+    if bytes.get(..4) != Some(pos.to_le_bytes().as_slice()) {
+        return Err(invalid("incorrect decoder trace tile position"));
+    }
+    Ok(bytes)
+}
+
+fn authenticate_tile<'a>(
+    key: &[u8; 64],
+    pos: u32,
+    index: u32,
+    expected_root: Hash64,
+    opening: &'a PalwArtifactMultiproofV1,
+) -> TirResult<&'a [u8]> {
     let [(at, operand)] = opening.opened.as_slice() else {
         return Err(invalid("expected one decoder trace tile"));
     };
@@ -32,7 +46,6 @@ pub fn verify_tile<'a>(
         || operand.tensor_name != TILE_DOMAIN
         || operand.layer.is_some()
         || operand.row_start != 0
-        || operand.bytes.get(..4) != Some(pos.to_le_bytes().as_slice())
         || operand.bytes.len() > 2048
         || opening.siblings.len() > 32
     {
@@ -139,6 +152,7 @@ pub fn open_ticket_tile<'a>(
 
 enum TileIndex {
     Absolute(u32),
+    Geometry(u32),
     Readout { chunk: u32, chunks: u32 },
 }
 struct OpenTile<'a> {
@@ -174,7 +188,7 @@ fn open_position_tile<'a>(
     }
     let first = if decision { take(&mut witness, 8)? } else { &[] };
     let index = match selection {
-        TileIndex::Absolute(i) => i,
+        TileIndex::Absolute(i) | TileIndex::Geometry(i) => i,
         TileIndex::Readout { chunk, chunks } => {
             let first = u64::from_le_bytes(first.try_into().map_err(|_| "position has no Readout")?);
             if chunk >= chunks || first.checked_add(u64::from(chunks)).is_none_or(|end| end > u64::from(tiles)) {
@@ -212,7 +226,12 @@ fn open_position_tile<'a>(
     let siblings = witness.chunks_exact(64).map(|s| Hash64::from_bytes(s.try_into().expect("64-byte sibling"))).collect();
     let operand = PalwArtifactOperandV1 { tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: bytes.to_vec() };
     let proof = PalwArtifactMultiproofV1 { leaf_count: tiles, opened: vec![(index, operand)], siblings };
-    verify_tile(spec, pos, index, position_root, &proof).map_err(|e| e.to_string())?;
+    if matches!(selection, TileIndex::Geometry(_)) {
+        authenticate_tile(spec, pos, index, position_root, &proof)
+    } else {
+        verify_tile(spec, pos, index, position_root, &proof)
+    }
+    .map_err(|e| e.to_string())?;
     Ok(OpenTile { bytes, counts, roots, tiles })
 }
 
@@ -317,4 +336,26 @@ pub fn judge_decision(
     let info = misaka_palw_tir::validate::validate(&program).map_err(|e| e.to_string())?;
     let logits = greedy::DecisionLogits::for_node(spec, position, &program, &info, program.schedule.layers.len() + 1, program.logits)?;
     Ok(logits.compare(attempt, ticket, selected, candidate, chosen, other, wire)?.contradicted)
+}
+
+/// Open an absolute tile at the coordinates derived from the registered class.
+pub fn judge_geometry(
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
+    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1,
+    mut wire: &[u8],
+) -> Result<bool, String> {
+    let position = word(&mut wire)?;
+    let occurrence = word(&mut wire)? as usize;
+    let node = u16::from_le_bytes(array(&mut wire)?);
+    let lane = word(&mut wire)?;
+    if !lane.is_multiple_of(64) || wire.len() > MAX_TICKET_TILE_BYTES {
+        return Err("invalid geometry lane or opening size".into());
+    }
+    class.check_program_v1()?;
+    let program = misaka_palw_tir::TirProgramV1::decode_canonical(&class.program).map_err(|e| e.to_string())?;
+    let info = misaka_palw_tir::validate::validate(&program).map_err(|e| e.to_string())?;
+    let layout = greedy::DecisionLogits::for_node(spec, position, &program, &info, occurrence, node)?;
+    Ok(layout.check_geometry(attempt, ticket, lane, wire)?.is_some())
 }

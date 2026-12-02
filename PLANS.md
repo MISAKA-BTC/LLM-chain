@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- 登録済みHEX64の公開Courtと操作CLIにTraceGeometryを接続。指定したタイルの開示をTicketまで認証し、登録プログラムから導出した配置と照合する。ビルド・公開testnetでの実行は未実施。
+
 ## 稼働Hotfixでの新規Claimと既存予約（2026-12-02）
 
 - SmolLM2の未署名bindingをDAA 23,078の4台照合済みstateに対してnative関数で検査。既存bindingなし。登録済みprogram・tokenizer・inventoryと候補rootが一致、1,330,311 leaves。署名対象digestはSDK出力と一致。Active登録者bond :1の公開鍵とIBMローカル鍵から導出したtestnetアドレスも一致した。初回bindingのroot選択を照会中。証跡 smol-container/chain-binding-preflight.json。

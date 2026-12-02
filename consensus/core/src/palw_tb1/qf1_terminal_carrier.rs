@@ -332,6 +332,13 @@ impl Qf1TerminalRuling {
                             .map_err(|_| "invalid registered HEX64 Readout disclosure")?;
                         (mismatch, b"MISAKA/PALW/HEX64/court/readout/v1", b"MISAKA/PALW/HEX64/court/readout/verdict/v1")
                     }
+                    Qf1TerminalRelation::TraceGeometry => {
+                        let (parent, _, _) = certified.ok_or("HEX64 geometry requires a certified close")?;
+                        let class = parent.tir_class_v1(&registration.class_id).ok_or("missing certified HEX64 class")?;
+                        let mismatch = hex64_tiles::judge_geometry(&spec, &reference.attempt, original.ticket(), class, carrier.disclosure)
+                            .map_err(|_| "invalid registered HEX64 geometry disclosure")?;
+                        (mismatch, b"MISAKA/PALW/HEX64/court/geometry/v1", b"MISAKA/PALW/HEX64/court/geometry/verdict/v1")
+                    }
                     Qf1TerminalRelation::DecodeDecision => {
                         let (parent, _, _) = certified.ok_or("HEX64 decision requires a certified close")?;
                         let class = parent.tir_class_v1(&registration.class_id).ok_or("missing certified HEX64 class")?;

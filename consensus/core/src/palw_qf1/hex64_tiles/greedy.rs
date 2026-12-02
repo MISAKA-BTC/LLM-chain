@@ -139,7 +139,8 @@ impl DecisionLogits {
     /// The verifier authenticates the absolute tile before interpreting any bytes as a tensor.
     /// Only a contradiction inside that authenticated payload is returned as a finding.
     pub fn check_geometry(&self, attempt: &[u8; 32], ticket: &[u8; 32], lane: u32, evidence: &[u8]) -> Result<Option<String>, String> {
-        let opened = open_position_tile(&self.spec, attempt, ticket, self.position, TileIndex::Absolute(self.index(lane)?), evidence)?;
+        let index = if self.width == 0 && lane == 0 { self.first_tile } else { self.index(lane)? };
+        let opened = open_position_tile(&self.spec, attempt, ticket, self.position, TileIndex::Geometry(index), evidence)?;
         Ok(self.payload(lane, opened.tiles, opened.bytes).err())
     }
 

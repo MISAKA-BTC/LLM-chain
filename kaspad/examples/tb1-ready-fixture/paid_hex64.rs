@@ -66,6 +66,7 @@ enum Operation {
 #[derive(Deserialize)]
 #[serde(tag = "relation", rename_all = "snake_case", deny_unknown_fields)]
 enum Challenge {
+    Geometry { position: u32, occurrence: u32, node: u16, lane: u32, tile: PathBuf },
     Readout { position: u32, lane: u32, tile: PathBuf, row: PathBuf },
     Decision { position: u32, selected: u32, candidate: u32, chosen_tile: PathBuf, candidate_tile: PathBuf, answer_path: PathBuf },
 }
@@ -86,6 +87,14 @@ impl Challenge {
             Ok(())
         };
         let relation = match self {
+            Self::Geometry { position, occurrence, node, lane, tile } => {
+                wire.extend(position.to_le_bytes());
+                wire.extend(occurrence.to_le_bytes());
+                wire.extend(node.to_le_bytes());
+                wire.extend(lane.to_le_bytes());
+                wire.extend(read(&tile, MAX_TICKET_TILE_BYTES)?);
+                Qf1TerminalRelation::TraceGeometry
+            }
             Self::Readout { position, lane, tile: numerical, row } => {
                 wire.extend(position.to_le_bytes());
                 wire.extend(lane.to_le_bytes());
@@ -214,6 +223,13 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
             .map_err(|_| "challenge exceeds Court disclosure bound")?;
         let refuted = match relation {
             Qf1TerminalRelation::ReadoutChunk => hex64_tiles::judge_readout(&descriptor.as_bytes(), &attempt, ticket, &disclosure)?,
+            Qf1TerminalRelation::TraceGeometry => hex64_tiles::judge_geometry(
+                &descriptor.as_bytes(),
+                &attempt,
+                ticket,
+                state.tir_class_v1(&registration.class_id).ok_or("missing registered class")?,
+                &disclosure,
+            )?,
             Qf1TerminalRelation::DecodeDecision => hex64_tiles::judge_decision(
                 &descriptor.as_bytes(),
                 &attempt,
