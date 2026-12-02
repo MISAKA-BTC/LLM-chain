@@ -102,6 +102,44 @@ pub async fn fund_tb1_recovery(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum Tb1ReleaseStage { Freeze, Batch }
+
+pub async fn fund_tb1_release(
+    ctx: &Ctx, stage: Tb1ReleaseStage, pinned: Hash64, purpose: &str, close: Hash64,
+    files: &[std::path::PathBuf], funding: &Path, output: &Path,
+) -> CliResult {
+    use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2,
+        palw_tb1::{rebootstrap::RecoveryPurpose, release_batch_carrier::COMMON_BATCH_TAG}};
+    let node = wallet::connect(ctx).await?;
+    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned).await.map_err(error)?;
+    if !node.params.palw_tb1_common_roles_active_at(view.parent_daa) {
+        return Err(error("common TB1 duties are inactive"));
+    }
+    let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or_else(|| error("unknown TB1 purpose"))?;
+    let payload = match stage {
+        Tb1ReleaseStage::Freeze => misaka_cli::tb1_release::freeze_payload(&node.params, &view.state, purpose, close, files).map_err(error)?,
+        Tb1ReleaseStage::Batch => {
+            let batch = misaka_cli::tb1_release::batch_payload(&node.params, &view.state, purpose, close, files).map_err(error)?;
+            if !batch.starts_with(COMMON_BATCH_TAG) { return Err(error("expected a common-duty release batch")); }
+            batch
+        }
+    };
+    let input = tb1_fee_input(&node, funding).await?;
+    if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("fee output is a registered bond or the selected tip changed"));
+    }
+    let amount = input.output.value;
+    let transaction = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
+    let native = Transaction::try_from(transaction.clone()).map_err(error)?;
+    let change = native.outputs.first().ok_or_else(|| error("missing TB1 control change"))?.value;
+    let fee = amount.checked_sub(change).ok_or_else(|| error("invalid TB1 control change"))?;
+    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":[transaction]}))?;
+    println!("{}", serde_json::json!({"close":close,"purpose":purpose.name(),"pinnedBlock":pinned,
+        "transactionId":native.id(),"feeSompi":fee,"packet":output}));
+    Ok(())
+}
+
 fn qualified_ready_cut(json: &str, tip: Hash64, purpose: &str, round: Hash64) -> Result<Hash64, CliError> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]

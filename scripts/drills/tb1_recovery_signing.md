@@ -69,3 +69,23 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-joint-ready \
 ```
 
 出力の2つのcutと手数料を照合し、既存の submit-lifecycle-packet で提出する。収録後は新しいsinkをkeyに tb1-successor-joint-ready を照会し、receiptのplanが同じassignmentであることを確認する。共同Readyの受付にはEXEC freezeより前の収録が必要。
+
+### 当初のcloseに対する短時間freezeとrelease
+
+`mining fund-tb1-release` は対象のpurposeとcloseを指定して各段階の取引を作成する。freezeには前任の復旧署名とは別の当該roundの署名票を使う。完結したfreeze証明書1ファイル、または異なる3席のfreeze票を渡す。
+
+```bash
+misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
+  --stage freeze --purpose "$PURPOSE" --close "$CLOSE" --pinned-block "$SINK" \
+  --files "$FREEZE_CERT" --funding "$FREEZE_FUNDING" --output-packet "$FREEZE_PACKET"
+```
+
+提出・収録後、同じclose・roundのfreezeが選択台帳のcarriageに反映されたことを確認する。次のコマンドはその時点の新しいsinkと3〜4席の署名済みreleaseを使用する。
+
+```bash
+misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
+  --stage batch --purpose "$PURPOSE" --close "$CLOSE" --pinned-block "$NEW_SINK" \
+  --files "$RELEASE_A" "$RELEASE_B" "$RELEASE_C" --funding "$BATCH_FUNDING" --output-packet "$BATCH_PACKET"
+```
+
+各段階の署名済み取引は submit-lifecycle-packet で個別に送信する。batchの作成時に各holderの署名とqualified dealerの復元を照合する。freezeのnative深度と実際の収録期限はNodeが受理時に検証する。batch収録後は当該purposeの公開参照が別途必要。

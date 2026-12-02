@@ -342,21 +342,10 @@ pub(super) fn fund_common_vss(
 
 pub(super) fn fund_short_freeze(params: &Params, state: &PalwChainStateV2, purpose: &str, close: Hash64,
     fees: &std::path::Path, paths: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, short_freeze::{ShortFreeze, VOTE_BYTES}};
+    use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
     let point = state.last_point().ok_or("missing selected point")?;
     let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
-    let payload = match paths {
-        [path] => {
-            let packet = read(path.as_ref(), kaspa_consensus_core::palw_tb1::short_freeze::CERTIFICATE_BYTES)?;
-            ShortFreeze::verify_for_funding(params, state, purpose, close, &packet)?;
-            packet
-        }
-        [first, second, third] => {
-            let votes = [read(first.as_ref(), VOTE_BYTES)?, read(second.as_ref(), VOTE_BYTES)?, read(third.as_ref(), VOTE_BYTES)?];
-            ShortFreeze::assemble(params, state, purpose, close, votes.each_ref().map(Vec::as_slice))?
-        }
-        _ => return Err("expected one freeze certificate or three individual votes".into()),
-    };
+    let payload = misaka_cli::tb1_release::freeze_payload(params, state, purpose, close, paths)?;
     let tx = fund(&Config::new(params.clone()), recovery_fee_input(state, fees)?, payload)?;
     println!("{}", serde_json::json!({"selectedParent": point.block, "purpose": purpose.name(), "close": close, "transaction": tx,
         "nativeChecksPending": "selected-parent depth and inclusion in the release window"}));
@@ -378,20 +367,13 @@ pub(super) fn fund_successor_batch(
     params: &Params, state: &PalwChainStateV2, purpose: &str, close: Hash64,
     funding: &std::path::Path, paths: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, release_batch_carrier::{MAX_SUCCESSOR_PACKET_BYTES, assemble_successor_batch}};
-    if !(3..=4).contains(&paths.len()) { return Err("expected three or four signed holder packets".into()); }
-    let direction = match purpose {
-        "EXEC" => RecoveryPurpose::Exec,
-        "PANEL" => RecoveryPurpose::Panel,
-        "ROLE" => RecoveryPurpose::Role,
-        _ => return Err("expected EXEC, PANEL or ROLE".into()),
-    };
-    let packets = paths.iter().map(|path| read(path.as_ref(), MAX_SUCCESSOR_PACKET_BYTES)).collect::<Result<Vec<_>, _>>()?;
-    let payload = assemble_successor_batch(params, state, direction, close, &packets)?;
+    use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+    let direction = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
+    let payload = misaka_cli::tb1_release::batch_payload(params, state, direction, close, paths)?;
     let fee = recovery_fee_input(state, funding)?;
     let tx = fund(&Config::new(params.clone()), fee, payload)?;
     let parent = state.last_point().ok_or("missing selected parent")?.block;
-    println!("{}", serde_json::json!({"selectedParent":parent,"close":close,"purpose":purpose,"holders":packets.len(),"transaction":tx}));
+    println!("{}", serde_json::json!({"selectedParent":parent,"close":close,"purpose":purpose,"holders":paths.len(),"transaction":tx}));
     Ok(())
 }
 
