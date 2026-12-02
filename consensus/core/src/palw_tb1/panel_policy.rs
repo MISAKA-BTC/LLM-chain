@@ -94,9 +94,13 @@ fn invalid(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
 
+pub fn testnet12_panel_policy() -> io::Result<Tb1PanelPolicy> {
+    Tb1PanelPolicy::try_from_slice(include_bytes!("testnet12-panel-policy.borsh"))
+}
+
 /// Check the published policy preimage before admitting a winner-only EXEC batch.
 pub(super) fn check_testnet12_registration_capacity(policy_id: Option<Hash64>, originals: usize) -> io::Result<()> {
-    let policy = Tb1PanelPolicy::try_from_slice(include_bytes!("testnet12-panel-policy.borsh"))?;
+    let policy = testnet12_panel_policy()?;
     let limit = usize::from(policy.max_originals);
     if Some(policy.id()) != policy_id || policy.seats != 1 || limit == 0 || limit > MAX_ORIGINALS {
         return Err(invalid("missing matching testnet-12 one-seat PANEL capacity policy"));
@@ -116,6 +120,10 @@ fn pinned_panel_carrier(block: &Block, policy_id: Hash64) -> io::Result<Option<(
     if carriers.next().is_some() {
         return Err(invalid("multiple QF1 PANEL close carriers"));
     }
+    decode_panel_payload(payload, policy_id).map(Some)
+}
+
+fn decode_panel_payload(payload: &[u8], policy_id: Hash64) -> io::Result<(Hash64, Tb1PanelPolicy, &[u8])> {
     let (close, mut payload) = payload.split_first_chunk::<64>().ok_or_else(|| invalid("short QF1 PANEL close carrier"))?;
     let close = Hash64::from_bytes(*close);
     let policy = Tb1PanelPolicy::deserialize(&mut payload).map_err(|_| invalid("invalid QF1 PANEL policy encoding"))?;
@@ -135,7 +143,58 @@ fn pinned_panel_carrier(block: &Block, policy_id: Hash64) -> io::Result<Option<(
     {
         return Err(invalid("QF1 PANEL policy differs from its pinned capacity or population"));
     }
-    Ok(Some((close, policy, payload)))
+    Ok((close, policy, payload))
+}
+
+fn checked_material_assignments(
+    state: &PalwChainStateV2, parent: Hash64, chain: [u8; 64], close: Hash64,
+    policy: &Tb1PanelPolicy, payload: &[u8], daa: u64,
+) -> io::Result<Vec<(Hash64, Hash64)>> {
+    let provider = MLDSA87VerificationKey::new(policy.material_provider);
+    let mut intake = state.qf1_panel_intake(close, parent).ok_or_else(|| invalid("missing QF1 PANEL intake index"))?;
+    let mut materials = Vec::new();
+    for bytes in payload.chunks_exact(ASSIGNMENT_BYTES) {
+        let (_, original, row) =
+            intake.next().ok_or_else(|| invalid("extra QF1 PANEL material assignment"))?.map_err(io::Error::other)?;
+        let (material, signature) = bytes.split_first_chunk::<64>().unwrap();
+        let material = Hash64::from_bytes(*material);
+        let message = policy.material_message(chain, close, original, &row, material);
+        if material == Hash64::default()
+            || row.deadline <= daa
+            || !signatures::verify(&provider, signature, &message, MATERIAL_DOMAIN)
+        {
+            return Err(invalid("invalid QF1 PANEL material assignment"));
+        }
+        materials.push((original, material));
+    }
+    if intake.next().is_some() {
+        return Err(invalid("missing QF1 PANEL material assignment"));
+    }
+
+    Ok(materials)
+}
+
+/// Check a provider's entire signed packet against the selected common G14 intake
+/// before funding or relay. The actual block must still land on the exact close score.
+pub fn review_common_panel_close(
+    state: &PalwChainStateV2, parent: Hash64, chain: [u8; 64], policy_id: Hash64,
+    packet: &[u8], tip_blue: u64, daa: u64,
+) -> io::Result<(Hash64, u64, Vec<(Hash64, Hash64)>)> {
+    let payload = packet.strip_prefix(PANEL_CLOSE_TAG).ok_or_else(|| invalid("missing PANEL close tag"))?;
+    let (close, policy, assignments) = decode_panel_payload(payload, policy_id)?;
+    let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing accepted EXEC close"))?;
+    let epoch = state.tb1_common_prepared_epoch(receipt.preparation)?.ok_or_else(|| invalid("missing common preparation"))?;
+    let pair = state.tb1_prepared_mining_pair(receipt.preparation, parent)?.ok_or_else(|| invalid("missing prepared PANEL round"))?;
+    let panel = pair.panel();
+    if panel.chain_id != chain || policy.seats != 1 || replay_policy_id(1) != epoch.plan.rounds[1].freeze_policy
+        || state.tb1_exec_certificate(close).is_none() || state.tb1_pending_exec_roots(close).is_none()
+        || tip_blue >= panel.close_blue_score || daa >= panel.release_from_daa
+        || policy.candidates.iter().any(|(id, _)| *id == actor_id(&MLDSA87VerificationKey::new(policy.material_provider)))
+    {
+        return Err(invalid("common G14 policy, selected EXEC or remaining close window differs"));
+    }
+    let materials = checked_material_assignments(state, parent, chain, close, &policy, assignments, daa)?;
+    Ok((close, panel.close_blue_score, materials))
 }
 
 /// Public closes can straddle activation. Their EXEC roots are retained only
@@ -223,25 +282,7 @@ fn pinned_panel_close(
             return Err(invalid("QF1 PANEL policy reuses a holder or provider identity"));
         }
     }
-    let mut intake = state.qf1_panel_intake(close, parent).ok_or_else(|| invalid("missing QF1 PANEL intake index"))?;
-    let mut materials = Vec::new();
-    for bytes in payload.chunks_exact(ASSIGNMENT_BYTES) {
-        let (_, original, row) =
-            intake.next().ok_or_else(|| invalid("extra QF1 PANEL material assignment"))?.map_err(io::Error::other)?;
-        let (material, signature) = bytes.split_first_chunk::<64>().unwrap();
-        let material = Hash64::from_bytes(*material);
-        let message = policy.material_message(chain, close, original, &row, material);
-        if material == Hash64::default()
-            || row.deadline <= candidate.header.daa_score
-            || !signatures::verify(&provider, signature, &message, MATERIAL_DOMAIN)
-        {
-            return Err(invalid("invalid QF1 PANEL material assignment"));
-        }
-        materials.push((original, material));
-    }
-    if intake.next().is_some() {
-        return Err(invalid("missing QF1 PANEL material assignment"));
-    }
+    let materials = checked_material_assignments(state, parent, chain, close, &policy, payload, candidate.header.daa_score)?;
 
     let legacy_history = match exec_source {
         PanelExecSource::History(native) => Some(native),

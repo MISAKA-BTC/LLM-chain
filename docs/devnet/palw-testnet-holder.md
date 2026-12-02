@@ -17,3 +17,9 @@ VSS の `vss-peers.json` は roster 順の異なる4個のloopback SocketAddr（
 - RFC-0004 と RFC-0005 の EXEC registration は palw_tb1/exec_registration.rs で識別する。moe2_exec_close.rs の verify_exec_close_with_rules は支払可能な予約を PrivatePaidQf1 の固定 descriptor、inventory、tokenizer、target と、受付・close 両方の common YES、MOE3 市場、checker program に限定する。Qf1BallotIntent、TirByte3、Qf1Local の各分岐は受賞予約を拒否する。
 - palw_tb1/qf1_original_carrier.rs は Qf1Local と PrivatePaidQf1 の Original を処理する。登録済み Qwen2.5 A16 8K と SmolLM2 は、この固定の Qwen3 8B identity とは異なる。登録資料を別モデルに読み替えることも、旧 FreePrompt receipt の成功を FOW1 Ticket の実測とすることもできない。
 - 登録済み2モデルについて、各 native execution と同じ tokenizer・入力規約・Readout・四 root・局所 checker を結合した有償 profile、同じモデルの G14 完全再実行、公開 Court/Final、正規 Ticket を消費する受賞経路の実証が残る。generic TIR の model_root チェックだけを緩めて有償化してはならない。
+
+### 共通TB1のG14候補集合を閉じる
+
+資料提供者は受理済みOriginalごとの資料を確保し、台帳のslot順に `claim`、`originalBlock`、`material`（当該資料のcommitment）を持つJSON配列を用意する。`mining prepare-tb1-panel-assignments --pinned-block <sink> --exec-close <block> --materials <json> --provider-seed <path> --output <carrier>` は、選択枝の受付集合と照合して各行にML-DSA-87で署名する。資料提供者の鍵はその端末に保持する。受付済みの全件が必要で、空配列は受付が空の場合にだけ使用できる。
+
+手数料の支払者は公開carrierを受け取り、`mining fund-tb1-panel-close --pinned-block <sink> --signed-close <carrier> --funding <json> --output-packet <packet>` で元のEXEC close、受付集合、署名、期限と費用入力を再確認する。通常の署名済みpacket送信時にも台帳を読み直す。現在のテンプレートが計画のclose blue scoreに達する前は送信を待ち、通過した場合はその計画を使用できない。収録後に実際のPANEL close receiptと独立PANEL公開を確認する。

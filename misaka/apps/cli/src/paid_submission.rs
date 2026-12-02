@@ -11,6 +11,8 @@ struct SignedStage {
     genesis: Hash64,
     pinned_block: Hash64,
     source_parent: Hash64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    common_panel_close: Option<Hash64>,
     transactions: Vec<RpcTransaction>,
 }
 
@@ -36,7 +38,8 @@ pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_j
         return Err(error("signed stage contains no transactions"));
     }
     let source_parent = serde_json::from_value(packet["point"].clone()).map_err(error)?;
-    let stage = SignedStage { genesis, pinned_block, source_parent, transactions };
+    let common_panel_close = packet.get("commonPanelExecClose").cloned().map(serde_json::from_value).transpose().map_err(error)?;
+    let stage = SignedStage { genesis, pinned_block, source_parent, common_panel_close, transactions };
     let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut pending = tempfile::NamedTempFile::new_in(directory).map_err(error)?;
     serde_json::to_writer(&mut pending, &stage).map_err(error)?;
@@ -449,6 +452,90 @@ pub async fn fund_tb1_vss(
     Ok(())
 }
 
+fn panel_policy_context(params: &kaspa_consensus_core::config::params::Params, daa: u64)
+    -> Result<(Hash64, [u8; 64]), CliError> {
+    let policy = params.palw_tb1_panel_policy_at(daa).ok_or_else(|| error("inactive PANEL policy"))?;
+    let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+        params.net.to_string().as_bytes(), Some(params.genesis.hash),
+    );
+    Ok((policy, chain.as_bytes()))
+}
+
+pub async fn prepare_panel_assignments(
+    ctx: &Ctx, pinned: Hash64, close: Hash64, materials: &Path, provider_seed: &Path, output: &Path,
+) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, review_common_panel_close, testnet12_panel_policy};
+    use libcrux_ml_dsa::ml_dsa_87;
+    use misaka_cli::paid_hex64::{randomness, read, seed};
+    use std::io::Write;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Material { claim: Hash64, original_block: Hash64, material: Hash64 }
+
+    let node = wallet::connect(ctx).await?;
+    let (view, head) = selected_carriage(&node, pinned).await?;
+    let (policy_id, chain) = panel_policy_context(&node.params, head.daa_score)?;
+    let policy = testnet12_panel_policy().map_err(error)?;
+    let supplied: Vec<Material> = serde_json::from_slice(&read(materials, 64 << 10).map_err(error)?).map_err(error)?;
+    if policy.id() != policy_id || supplied.len() > usize::from(policy.max_originals)
+        || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("PANEL policy, assignment count or selected tip differs"));
+    }
+    let signer = ml_dsa_87::generate_key_pair(seed(provider_seed).map_err(error)?);
+    if signer.verification_key.as_slice() != policy.material_provider.as_slice() {
+        return Err(error("PANEL provider key differs from the selected policy"));
+    }
+    let mut intake = view.state.qf1_panel_intake(close, view.parent).ok_or_else(|| error("missing selected PANEL intake"))?;
+    let mut signatures = Vec::new();
+    for item in supplied {
+        let (_, claim, row) = intake.next().ok_or_else(|| error("extra provider assignment"))?.map_err(error)?;
+        if claim != item.claim || row.original_block != item.original_block || item.material == Hash64::default()
+            || head.daa_score >= row.deadline {
+            return Err(error("material differs from the ordered live Original"));
+        }
+        let msg = policy.material_message(chain, close, claim, &row, item.material);
+        let sig = ml_dsa_87::sign(&signer.signing_key, &msg, MATERIAL_DOMAIN, randomness().map_err(error)?)
+            .map_err(|_| error("PANEL material signature failed"))?;
+        signatures.push((item.material, sig));
+    }
+    if intake.next().is_some() { return Err(error("missing provider assignment")); }
+    let rows: Vec<_> = signatures.iter().map(|(material, sig)| (*material, sig)).collect();
+    let packet = policy.carrier(close, &rows);
+    let (_, target, _) = review_common_panel_close(&view.state, view.parent, chain, policy_id, &packet, head.blue_score, head.daa_score)
+        .map_err(error)?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("PANEL intake changed")); }
+    let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
+    staged.write_all(&packet).map_err(error)?;
+    staged.as_file().sync_all().map_err(error)?;
+    staged.persist_noclobber(output).map_err(error)?;
+    File::open(dir).and_then(|dir| dir.sync_all()).map_err(error)?;
+    println!("{}", serde_json::json!({"execClose":close,"originals":rows.len(),"closeBlueScore":target,"output":output}));
+    Ok(())
+}
+
+pub async fn fund_panel_close(ctx: &Ctx, pinned: Hash64, signed: &Path, funding: &Path, output: &Path) -> CliResult {
+    use kaspa_consensus_core::{config::Config, palw_tb1::panel_policy::review_common_panel_close};
+    use misaka_cli::paid_hex64;
+    let node = wallet::connect(ctx).await?;
+    let (view, head) = selected_carriage(&node, pinned).await?;
+    let (policy, chain) = panel_policy_context(&node.params, head.daa_score)?;
+    let payload = paid_hex64::read(signed, 128 << 10).map_err(error)?;
+    let (close, target, assignments) = review_common_panel_close(
+        &view.state, view.parent, chain, policy, &payload, head.blue_score, head.daa_score,
+    ).map_err(error)?;
+    let input = spendable_fee_input(&node, funding).await?;
+    paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("PANEL intake changed")); }
+    let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
+    let packet = serde_json::json!({"point":view.parent,"commonPanelExecClose":close,"assignments":assignments,
+        "closeBlueScore":target,"transactions":[tx]});
+    save(output, pinned, node.params.genesis.hash, &packet)?;
+    println!("{packet}");
+    Ok(())
+}
+
 pub async fn fund_tb1_ready(
     ctx: &Ctx, pinned: Hash64, purpose: &str, ready: &Path, funding: &Path, output: &Path,
 ) -> CliResult {
@@ -564,6 +651,30 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
             return Err(error("selected tip changed during Ready review; retry the signed packet"));
+        }
+    }
+    use kaspa_consensus_core::palw_tb1::panel_policy::{PANEL_CLOSE_TAG, review_common_panel_close};
+    if let Some(expected_close) = stage.common_panel_close {
+        let [tx] = native.as_slice() else { return Err(error("common PANEL close requires one funded carrier")); };
+        if !tx.payload.starts_with(PANEL_CLOSE_TAG) { return Err(error("missing signed PANEL close")); }
+        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let (live, header) = selected_carriage(&node, tip).await?;
+        let change = tx.outputs.first().ok_or_else(|| error("missing PANEL carrier change output"))?;
+        let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
+        let template = node.client.get_block_template(address, Vec::new()).await.map_err(error)?;
+        let candidate = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
+        if !template.is_synced || !candidate.header.direct_parents().contains(&tip) {
+            return Err(error("PANEL close requires a synchronized template on the selected tip"));
+        }
+        let (policy, chain) = panel_policy_context(&node.params, candidate.header.daa_score)?;
+        let (close, target, _) = review_common_panel_close(&live.state, live.parent, chain, policy, &tx.payload,
+            header.blue_score, candidate.header.daa_score).map_err(error)?;
+        if close != expected_close { return Err(error("PANEL packet names a different EXEC close")); }
+        if candidate.header.blue_score != target {
+            return Err(error(format!("PANEL close requires template blue score {target}; current template has {}", candidate.header.blue_score)));
+        }
+        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+            return Err(error("selected tip changed during PANEL close review"));
         }
     }
     use kaspa_consensus_core::palw_tb1::common_rebootstrap;
@@ -785,6 +896,18 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn panel_close_submission_retains_its_exec_close_without_changing_old_packets() {
+        let hash = Hash64::from_u64_word;
+        let legacy = json!({"genesis":hash(1),"pinned_block":hash(2),"source_parent":hash(3),"transactions":[]});
+        let mut stage: SignedStage = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(stage.common_panel_close, None);
+        assert_eq!(serde_json::to_value(&stage).unwrap(), legacy);
+        stage.common_panel_close = Some(hash(4));
+        let restored: SignedStage = serde_json::from_value(serde_json::to_value(stage).unwrap()).unwrap();
+        assert_eq!(restored.common_panel_close, Some(hash(4)));
+    }
 
     #[test]
     fn joint_ready_requires_the_requested_round_purpose_and_selected_tip() {

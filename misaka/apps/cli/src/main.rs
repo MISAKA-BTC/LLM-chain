@@ -617,6 +617,33 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Sign the complete selected G14 intake with the policy's material-provider key.
+    #[cfg(unix)]
+    PrepareTb1PanelAssignments {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        exec_close: kaspa_consensus_core::Hash64,
+        /// Ordered JSON rows with claim, originalBlock and material commitment.
+        #[arg(long)]
+        materials: std::path::PathBuf,
+        #[arg(long)]
+        provider_seed: std::path::PathBuf,
+        #[arg(long)]
+        output: std::path::PathBuf,
+    },
+    /// Review and fund a provider-signed PANEL close for the common TB1 generation.
+    #[cfg(unix)]
+    FundTb1PanelClose {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        signed_close: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Fund one signed TB1 Ready from the selected cohort and save the submission packet.
     #[cfg(unix)]
     FundTb1Ready {
@@ -3814,6 +3841,14 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1JointReady { pinned_block, assignment, funding, output_packet }) => Box::pin(async move {
             paid_submission::fund_tb1_joint_ready(ctx, pinned_block, assignment, &funding, &output_packet).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::PrepareTb1PanelAssignments { pinned_block, exec_close, materials, provider_seed, output }) => Box::pin(async move {
+            paid_submission::prepare_panel_assignments(ctx, pinned_block, exec_close, &materials, &provider_seed, &output).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundTb1PanelClose { pinned_block, signed_close, funding, output_packet }) => Box::pin(async move {
+            paid_submission::fund_panel_close(ctx, pinned_block, &signed_close, &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1Ready { pinned_block, purpose, signed_ready, funding, output_packet }) => Box::pin(async move {
