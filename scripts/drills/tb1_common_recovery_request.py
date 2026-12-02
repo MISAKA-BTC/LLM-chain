@@ -16,7 +16,7 @@ import struct
 from pathlib import Path
 
 from tb1_recovery_request import (
-    COMMON_RECOVERY_CONTEXT, GENESIS, PREDECESSOR, 
+    COMMON_RECOVERY_CONTEXT, GENESIS, PREDECESSOR,
     carrier_load, digest, peak_interval_load, public_capacity_review, verify_detached,
 )
 
@@ -119,8 +119,22 @@ def capacity_review(proposal):
                             maximum=carrier_load(1, fixed + 4 * 4628)))
     key_body = 64 * 3 + 68 + 1 + 1952 + 3 * 64
     setup = carrier_load(4, 8 + key_body + 3309 + 4627 + 3 * (1952 + 3309))
+    # Common custody filenames are keyed by round, dealer and seat. On one
+    # selected branch with four Ready dealers, retransmission reuses each file.
+    # Delivery::read uses a 32-byte salt and a 16-byte authentication tag.
+    def sealed(fields):
+        return 32 + 66 * fields + 16
+    ready_bytes = next(w["payloadBytesPerRecord"] for w in report["publicVssStageEnvelopes"] if w["stage"] == "ready")
+    custody = {'ownPolynomial': (1, sealed(4)), 'incomingRows': (3, sealed(4)),
+               'crossChecks': (12, sealed(2)), 'qualifiedShares': (4, sealed(1)),
+               'reservedReadyBodies': (4, ready_bytes - 3309), 'signedReadyPackets': (4, ready_bytes)}
+    per_seat_round = sum(n * width for n, width in custody.values())
     return dict(blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
+                privateCustody=dict(filesPerSeatPerRound={kind: dict(count=n, bytesPerFile=width) for kind, (n, width) in custody.items()},
+                    logicalBytesPerSeatPerRound=per_seat_round, logicalBytesFourSeatsThreeRounds=12 * per_seat_round,
+                    scope='One completed exchange per purpose, four Ready dealers, one branch. Excludes exposure journals, '
+                          'release packets, filesystem allocation, indexes, snapshots, reorg and previous duties.'),
                 scope='Non-contextual Mass for distinct public control transactions under the one-input/one-change shape. '
                       'Minimum assumes a successful four-seat cohort with three qualified dealers and no complaints. '
                       'Maximum sums independent stage maxima; these need not all occur together. Window peaks count only '

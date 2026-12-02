@@ -1,0 +1,112 @@
+{
+  "observedAt": "2026-12-02T10:10:06.237974+00:00",
+  "checkpoint": {
+    "block": "49bce078f51b3f44ba454d53b4284a55abf4ccc4c97c4c76923b53098d5c287c09db5a9a7d9198e675a945d09e68996e19d8eb0cc3db0445f973700ed1de9a62",
+    "parent": "08cd2ed7dce7ada248cbe92d1fe5d3637e3898d15541ed4bac8ad4700b7919b2ec845f825f1f7a02a3858f30e218dcb653a3e5c5aaf57f7cfdc1b01a8c6616c8",
+    "daa": 23333,
+    "blue": 106870,
+    "palwCommitment": "a566abfce03667837d5f6ed4bd4f60f0602658356f91d0aa66aa72333fa812ab63894f9dd812be6969e3084652d5c8cd65516f0000f9be7e8a8d8dd7a5aa7d41",
+    "utxoCommitment": "2e5ae3bb5efcf35d34f94515a1c1a88bf31a453b06683693ec7e05f566fe742c86f2af28c42cfb9d19ad6912517de59ccb8e0b7704b43640b8ad4bc3debaf701",
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+    "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+    "parentStateRoot": "a566abfce03667837d5f6ed4bd4f60f0602658356f91d0aa66aa72333fa812ab63894f9dd812be6969e3084652d5c8cd65516f0000f9be7e8a8d8dd7a5aa7d41"
+  },
+  "nodes": [
+    {
+      "peer": "cc05bb38-123b-48fa-aa53-9465deb635f5",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+      "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+      "importEpoch": 0,
+      "sink": "97d2a0d2458c88ef111bad8fcaa064aff32463f9308e50fceeccb97f1ddb1c9d1d38ff5f9fefad51f331b912dc255d6cb357553a1ae7e0accb7b08cbb34da7ab",
+      "virtualDaa": 23335
+    },
+    {
+      "peer": "a7b39096-23f5-461b-b808-2499b56ae436",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+      "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+      "importEpoch": 0,
+      "sink": "1b848cf3f4b8321ce441448df7534090d5e2055dc4b1a5c0cfd3f135a800eb32cfe9537738ac89bffcf89240e64f78a9d37ad94db189d34faf366461fbce81b0",
+      "virtualDaa": 23335
+    },
+    {
+      "peer": "c7dd6ae8-0971-47f6-985d-98654fb5fbec",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+      "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+      "importEpoch": 0,
+      "sink": "1b848cf3f4b8321ce441448df7534090d5e2055dc4b1a5c0cfd3f135a800eb32cfe9537738ac89bffcf89240e64f78a9d37ad94db189d34faf366461fbce81b0",
+      "virtualDaa": 23335
+    },
+    {
+      "peer": "304458af-afa2-4d11-ae7f-6c5525ab3d81",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+      "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+      "importEpoch": 0,
+      "sink": "1b848cf3f4b8321ce441448df7534090d5e2055dc4b1a5c0cfd3f135a800eb32cfe9537738ac89bffcf89240e64f78a9d37ad94db189d34faf366461fbce81b0",
+      "virtualDaa": 23335
+    }
+  ],
+  "modelObservations": [
+    {
+      "view": "mad2-admission",
+      "query": "",
+      "daa": 23335,
+      "found": true,
+      "result": {
+        "authority": null,
+        "authorityEnrolled": false,
+        "kind": "palwMad2Admission",
+        "model": null,
+        "nowDaa": 23335,
+        "version": 1
+      }
+    },
+    {
+      "view": "mad2-admission",
+      "query": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "daa": 23335,
+      "found": true,
+      "result": {
+        "authority": null,
+        "authorityEnrolled": false,
+        "kind": "palwMad2Admission",
+        "model": {
+          "authorized": false,
+          "effectiveAdmissionAnchor": null,
+          "effectiveAdmissionYes": null,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "stopped": false
+        },
+        "nowDaa": 23335,
+        "version": 1
+      }
+    },
+    {
+      "view": "model-allocation",
+      "query": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "daa": 23335,
+      "found": false,
+      "result": null
+    },
+    {
+      "view": "moe3-market",
+      "query": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "daa": 23335,
+      "found": true,
+      "result": {
+        "authorized": false,
+        "kind": "palwMoe3Market",
+        "market": null,
+        "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+        "nowDaa": 23335,
+        "stopped": false,
+        "version": 1
+      }
+    }
+  ],
+  "modelObservationNode": "misaka-ibm"
+}

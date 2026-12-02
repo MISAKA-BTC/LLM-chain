@@ -1580,6 +1580,11 @@ impl ConsensusApi for Consensus {
         self.read_holder_state(tip, |state, _| kaspa_consensus_core::palw_tb1::common_role::RoleSource::selected(state))
     }
 
+    fn palw_tb1_common_initial_recovery(&self, tip: BlockHash)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>> {
+        self.read_holder_state(tip, |state, _| state.tb1_common_initial_recovery())
+    }
+
     fn palw_tb1_initial_recovery(&self, tip: BlockHash) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt>> {
         self.read_holder_state(tip, |state, _| state.tb1_initial_recovery())
     }

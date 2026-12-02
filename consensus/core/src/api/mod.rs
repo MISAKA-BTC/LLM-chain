@@ -522,6 +522,11 @@ pub trait ConsensusApi: Send + Sync {
         self.palw_tb1_initial_recovery(tip).map(|row| row.map(crate::palw_tb1::common_role::RoleSource::Legacy))
     }
 
+    fn palw_tb1_common_initial_recovery(&self, _tip: BlockHash)
+        -> std::io::Result<Option<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "common TB1 recovery state unavailable"))
+    }
+
     fn palw_tb1_initial_recovery(&self, _tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::rebootstrap::RecoveryReceipt>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
     }

@@ -4306,6 +4306,17 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                             "roster": receipt.plan.roster.to_string(), "rounds": rounds,
                         })
                     }
+                    Ok(None) if params.palw_tb1_common_roles_active_at(now_daa) => {
+                        match session.spawn_blocking(move |api| api.palw_tb1_common_initial_recovery(tip)).await {
+                            Ok(Some(row)) => serde_json::json!({
+                                "state":"authorized", "profile":"commonBondDuties", "authorizationBlock":row.block,
+                                "assignment":row.terms.assignment(), "generation":row.terms.generation,
+                                "stableAnchor":row.terms.stable_anchor, "suite":row.terms.plan.suite, "roster":row.terms.plan.roster,
+                            }),
+                            Ok(None) => serde_json::json!({"state":"absent"}),
+                            Err(_) => serde_json::json!({"state":"unavailable"}),
+                        }
+                    }
                     Ok(None) => serde_json::json!({"state": "absent"}),
                     Err(_) => serde_json::json!({"state": "unavailable"}),
                 }
@@ -4317,7 +4328,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 "kind": "palwTb1Committee",
                 "commonRolesActivationDaa": params.palw_tb1_common_roles_cut(),
                 "holderSelectionPolicy": if params.palw_tb1_common_roles_active_at(now_daa) {
-                    "commonEligibleRoles"
+                    "allEligibleBondOwners"
                 } else {
                     "preCommonRoles"
                 },

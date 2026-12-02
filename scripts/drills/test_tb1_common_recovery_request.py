@@ -52,6 +52,9 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(freeze['minimum'], freeze['maximum'])
         self.assertEqual(freeze['maximum']['payloadBytesPerRecord'], 236)
         self.assertEqual(report['fourOperationalKeyBindings']['records'], 4)
+        custody = report['privateCustody']
+        self.assertEqual(custody['logicalBytesPerSeatPerRound'], 4*312 + 12*180 + 4*114 + 4*(212+3521))
+        self.assertEqual(custody['logicalBytesFourSeatsThreeRounds'], 12 * custody['logicalBytesPerSeatPerRound'])
 
     def test_public_packet_for_node_review(self):
         body = r.body_for(proposal(), 200)
