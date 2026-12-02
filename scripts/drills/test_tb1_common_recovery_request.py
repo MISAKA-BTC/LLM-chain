@@ -626,6 +626,12 @@ class CommonRecoveryTest(unittest.TestCase):
                 bound_votes[seat] = sign(r.KEY_BOUND_RECOVERY_CONTEXT)
                 (directory / 'body').write_bytes(body)
                 votes[seat] = sign(r.COMMON_RECOVERY_CONTEXT)
+            for count in (1, 2):
+                partial = dict(list(bound_votes.items())[:count])
+                checked = r.verified_votes(bound_body, manifest, partial, b'', approval, openssl)
+                self.assertEqual(checked, sorted(partial.items()))
+                with self.assertRaisesRegex(ValueError, 'three or four'):
+                    r.assemble(bound_body, manifest, partial, b'', approval, openssl)
             bound_carrier = r.assemble(bound_body, manifest, bound_votes, b'', approval, openssl)
             self.assertTrue(bound_carrier.startswith(b'TB1RCV03' + bound_body))
             changed = bound_body[:-1] + b'X'

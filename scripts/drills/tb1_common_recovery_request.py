@@ -784,21 +784,29 @@ def review_packet(body, manifest, witness):
     return body + manifest + witness
 
 
-def assemble(body, manifest, votes, witness, approved, openssl):
+def verified_votes(body, manifest, votes, witness, approved, openssl):
     review_packet(body, manifest, witness)
     context = KEY_BOUND_RECOVERY_CONTEXT
     if hash_bytes(context, body).hex() != approved:
         raise ValueError('assignment differs from independently reviewed digest')
-    if not 3 <= len(votes) <= 4:
-        raise ValueError('three or four distinct original authority signatures required')
-    certificate = bytearray(b'TB1RCV03' + body + manifest + bytes([len(votes)]))
+    if not 1 <= len(votes) <= 4:
+        raise ValueError('one to four distinct original authority signatures required')
+    verified = []
     for seat, signature in sorted(votes.items()):
         if seat not in range(4):
             raise ValueError('unknown original authority seat')
         offset = 64 + seat * 2592
         verify_detached(openssl, manifest[offset:offset + 2592], signature, body, context)
-        certificate.extend(bytes([seat]) + signature)
-    return bytes(certificate) + witness
+        verified.append((seat, signature))
+    return verified
+
+
+def assemble(body, manifest, votes, witness, approved, openssl):
+    if not 3 <= len(votes) <= 4:
+        raise ValueError('three or four distinct original authority signatures required')
+    ordered = verified_votes(body, manifest, votes, witness, approved, openssl)
+    return (b'TB1RCV03' + body + manifest + bytes([len(ordered)])
+            + b''.join(bytes([seat]) + signature for seat, signature in ordered) + witness)
 
 
 def main():
@@ -809,6 +817,8 @@ def main():
     output.add_argument('--body-out', type=Path, help='write the exact bytes to sign')
     output.add_argument('--review-out', type=Path, help='write the complete public packet for each local common-authorize signer')
     output.add_argument('--carrier-out', type=Path, help='write the verified signature bundle with its supplied witness')
+    output.add_argument('--check-signatures', action='store_true',
+                        help='verify collected predecessor votes without producing a certificate')
     p.add_argument('--signature', action='append', default=[], metavar='ORIGINAL_SLOT=FILE')
     p.add_argument('--approved-assignment', help='assignment digest from independent review')
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
@@ -821,10 +831,11 @@ def main():
                    help='open the first ordinary ROLE freeze policy and its successor rolling schedule')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
+    reviewing = args.body_out or args.review_out or args.carrier_out or args.check_signatures
     if args.protected_block_mass is not None and not args.stage_policy:
         p.error('--protected-block-mass requires --stage-policy')
-    if (args.body_out or args.review_out or args.carrier_out) and not args.stage_policy:
-        p.error('--stage-policy is required to select the signed recovery format before writing an artifact')
+    if reviewing and not args.stage_policy:
+        p.error('--stage-policy is required to select the signed recovery format')
     try:
         public = json.loads(args.manifest.read_bytes())
         manifest = bytes.fromhex(public['planBorshHex'])
@@ -846,7 +857,7 @@ def main():
         policy = reviewed_policy['profile'].get('publicationPolicy') if reviewed_policy else None
         short = policy in ('TB1SFR01', 'TB1HCR01')
         key_bound = policy == 'TB1HCR01'
-        if (args.body_out or args.review_out or args.carrier_out) and not key_bound:
+        if reviewing and not key_bound:
             raise ValueError('new recovery artifacts require the TB1HCR01 successor key commitments')
         if bool(args.successor_public_keys) != key_bound:
             raise ValueError('the authenticated handover policy requires four public key files')
@@ -860,7 +871,7 @@ def main():
         assignment = hash_bytes(context, body).hex()
         loads = capacity_review(proposal, short_freeze=short, authenticated_handover=key_bound,
                                 protected_mass=args.protected_block_mass)
-        if short and (args.review_out or args.body_out or args.carrier_out) and not loads['paidOriginalWindow']['fitsEarliestOriginal']:
+        if short and reviewing and not loads['paidOriginalWindow']['fitsEarliestOriginal']:
             raise ValueError('short-freeze plan cannot include a paid Original before PANEL close (minimum blue gap 8)')
         timing = None
         if args.timing_rpc_port is not None:
@@ -881,8 +892,7 @@ def main():
                 else:
                     timing = dict(publicationPolicy='unverified', legacyProjection=review_public_timing(
                         proposal, samples, depths), shortFreezeProjection=review_short_timing(proposal, samples, depths))
-        if key_bound and timing and timing['recoveryWindow']['freshCustodyUnreachableFromTip'] and (
-                args.body_out or args.review_out or args.carrier_out):
+        if key_bound and timing and timing['recoveryWindow']['freshCustodyUnreachableFromTip'] and reviewing:
             raise ValueError('insufficient remaining recovery DAA or selected blocks for four key registrations before fresh VSS preparation')
         continuation = None
         if args.role_continuation:
@@ -890,22 +900,29 @@ def main():
             continuation = review_role_continuation(
                 proposal, json.loads(terms_path.read_bytes()), schedule_path.read_bytes(),
                 reviewed_policy['profile'] if reviewed_policy else None)
-            if key_bound and (args.body_out or args.review_out or args.carrier_out) and not continuation['paidOriginalWindow']['fitsEarliestOriginal']:
+            if key_bound and reviewing and not continuation['paidOriginalWindow']['fitsEarliestOriginal']:
                 raise ValueError('successor rolling schedule cannot include a paid Original before PANEL close (minimum blue gap 8)')
-        elif key_bound and (args.body_out or args.review_out or args.carrier_out):
+        elif key_bound and reviewing:
             raise ValueError('preparing a recovery artifact requires --role-continuation terms and rolling schedule')
-        if args.carrier_out:
+        vote_review = None
+        if args.carrier_out or args.check_signatures:
             if not args.approved_assignment:
-                raise ValueError('assembly requires --approved-assignment')
+                raise ValueError('checking predecessor signatures requires --approved-assignment')
             votes = {}
             for item in args.signature:
                 slot, sep, filename = item.partition('=')
                 if not sep or slot not in ('0', '1', '2', '3') or int(slot) in votes:
                     raise ValueError('expected distinct original seats 0..3 as SLOT=FILE')
                 votes[int(slot)] = Path(filename).read_bytes()
-            carrier = assemble(body, manifest, votes, witness, args.approved_assignment, args.openssl)
-            with args.carrier_out.open('xb') as dst:
-                dst.write(carrier)
+            if args.check_signatures:
+                ordered = verified_votes(body, manifest, votes, witness, args.approved_assignment, args.openssl)
+                seats = [seat for seat, _ in ordered]
+                vote_review = dict(assignment=assignment, verifiedOriginalSeats=seats,
+                                   additionalSeatsRequired=max(0, 3 - len(seats)))
+            else:
+                carrier = assemble(body, manifest, votes, witness, args.approved_assignment, args.openssl)
+                with args.carrier_out.open('xb') as dst:
+                    dst.write(carrier)
         elif args.review_out:
             if args.signature or args.approved_assignment:
                 raise ValueError('review requires an unsigned proposal')
@@ -913,12 +930,12 @@ def main():
             with args.review_out.open('xb') as dst:
                 dst.write(packet)
         elif args.signature or args.approved_assignment or args.validator_witness:
-            raise ValueError('signature assembly options require --carrier-out')
+            raise ValueError('signature options require --carrier-out or --check-signatures')
         elif args.body_out:
             with args.body_out.open('xb') as dst:
                 dst.write(body)
         print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
-                              context=context if reviewed_policy else None, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(),
+                              signatureReview=vote_review, context=context if reviewed_policy else None, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(),
                               assignment=assignment if reviewed_policy else None, bodyBytes=len(body) if reviewed_policy else None,
                               roleContinuation=continuation, successorKeyBindings=seat_bindings, publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,
                               roster=body[312:376].hex(), schedule=body[824:888].hex(),

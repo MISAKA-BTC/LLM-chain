@@ -558,3 +558,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 公開CourtのEnd／LastChunk資料要求を作るworkerが、正規profile有効後もprivate設定のみを見てUnsupportedとなる経路を修正。選択tipの台帳DAAと同じ公開検証境界を確認してから、draw・期限・既要求・反証状態を照合する。隔離genesisの既存条件を維持。境界前後と未有効profileのRust試験を追加し構文確認、ビルド・実要求・公開Finalは未実施。
 - G14の不一致通知も通常CLIの送信直前に選択枝の担当・元Original・Court状態・期限・ML-DSA-87署名・同じ関係の既通知を照合する。ブロック検証と同じ署名検査を使用し、署名前には既反証のOriginalを除外する。選出席と対象外席、締切前と締切当日の試験を既存fixtureに追加。構文確認のみ、公開通知・ビルドは未実施。
 - POSITION売却の受理前後で、同じ注文・DAA・move indexに属するowner／contributor手数料の受取先・額を既存の選択枝snapshotで照合する。見積のうちqueueで追跡できない差額は明示する。Rust・Python構文と差分のみ確認。実売買、受取人の着金、pool・burnへの差額の帰属は未実証。
+- TB1初回復旧の組立者が、承認済みassignmentに対して先着1〜2席のML-DSA-87署名もオフライン照合できるようにした。検証済み旧席番号と残席数を返す。certificate生成には従来どおり異なる3席以上を要求。既存の署名試験に部分受領のケースを追加。構文と差分のみ確認、実署名未取得。
