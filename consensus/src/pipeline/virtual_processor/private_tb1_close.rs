@@ -20,9 +20,10 @@ use kaspa_consensus_core::{
     palw_state_v2::{PalwBlockContextV2, PalwChainStateV2, Qf1TerminalUpdate},
     palw_tb1::{
         exec_close_carrier::ExecCloseCarrier,
+        freeze::Tb1MiningPurpose,
         moe2_exec_close::{VerifiedMoe2ExecClose, verify_exec_close_with_rules},
         publication::{
-            ExecCertificateReference, PanelCertificateReference, PublicationLimits, verify_prepared_exec_certificate,
+            BranchPublicationGate, ExecCertificateReference, PanelCertificateReference, PublicationLimits, SelectedHolderFreeze, verify_prepared_exec_certificate,
             verify_retained_panel_certificate,
         },
         qualification::QualifiedExecPanel,
@@ -440,10 +441,6 @@ impl VirtualStateProcessor {
         state: &PalwChainStateV2,
         limit: usize,
     ) -> Result<Option<[u8; 64]>, PalwLocalTransitionFaultV1> {
-        use kaspa_consensus_core::palw_tb1::{
-            freeze::Tb1MiningPurpose,
-            publication::{BranchPublicationGate, SelectedHolderFreeze},
-        };
         let (close, batch, purpose) = if let Ok(Some(r)) = ExecCertificateReference::from_block(candidate) {
             if state.tb1_exec_certificate(r.close).is_some() {
                 return Ok(None);
@@ -458,25 +455,33 @@ impl VirtualStateProcessor {
             return Ok(None);
         };
         let history = CloseHistory(self);
-        let selected = match SelectedHolderFreeze::from_state(&history, state, parent, close, purpose, limit) {
+        let Some((release_from, limits)) = self.tb1_certificate_window(state, parent, close, purpose, limit, candidate.header.daa_score)?
+        else { return Ok(None) };
+        let Some((observation, settlement)) =
+            self.private_tb1_certificate_settlement(state, parent, close, batch, release_from)?
+        else {
+            return Ok(None);
+        };
+        let result = BranchPublicationGate::observe_retained(&history, state, parent, close, purpose, limit, &observation)
+            .and_then(|(gate, prepared)| gate.candidate_for_prepared(&history, parent, &settlement, batch, candidate, &prepared, limits));
+        private_tb1_evidence_result(result.map(|(marker, _)| marker))
+    }
+
+    /// Resolve both the window and carrier limits from this close's own selected preparation.
+    fn tb1_certificate_window(
+        &self, state: &PalwChainStateV2, parent: Hash64, close: Hash64, purpose: Tb1MiningPurpose,
+        limit: usize, daa: u64,
+    ) -> Result<Option<(u64, PublicationLimits)>, PalwLocalTransitionFaultV1> {
+        let selected = match SelectedHolderFreeze::from_state(&CloseHistory(self), state, parent, close, purpose, limit) {
             Ok(selected) => selected,
             Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::InvalidData) => return Ok(None),
             Err(_) => return Err(PalwLocalTransitionFaultV1::Context(HistoryUnavailable)),
         };
         let round = selected.prepared.round();
-        if !(round.release_from_daa..round.deadline_exclusive_daa).contains(&candidate.header.daa_score) {
+        if !(round.release_from_daa..round.deadline_exclusive_daa).contains(&daa) {
             return Ok(None);
         }
-        let q = selected.prepared.qualification();
-        let Ok(limits) = PublicationLimits::for_native_batch(limit, &q) else { return Ok(None) };
-        let Some((observation, settlement)) =
-            self.private_tb1_certificate_settlement(state, parent, close, batch, round.release_from_daa)?
-        else {
-            return Ok(None);
-        };
-        let result = BranchPublicationGate::observe_retained(&history, state, parent, close, purpose, limit, &observation)
-            .and_then(|(gate, _)| gate.candidate_commitment(&history, parent, &settlement, batch, candidate, &q, limits));
-        private_tb1_evidence_result(result.map(|(marker, _)| marker))
+        Ok(selected.prepared.limits(limit).ok().map(|limits| (round.release_from_daa, limits)))
     }
 
     /// Finality is calculated for the actual selected parent of the prospective
@@ -769,18 +774,14 @@ impl VirtualStateProcessor {
         };
         let close_limit = rules.max_block_mass as usize;
         if let Ok(Some(reference)) = ExecCertificateReference::from_block(candidate) {
-            let Some(close) = state.tb1_exec_close_receipt(reference.close) else { return Ok(None) };
             if state.tb1_exec_certificate(reference.close).is_some() {
                 return Ok(None);
             }
-            let Some((exec, _)) = state.tb1_exec_panel_preparation(close.preparation, parent) else { return Ok(None) };
-            let round = exec.round();
-            if !(round.release_from_daa..round.deadline_exclusive_daa).contains(&candidate.header.daa_score) {
-                return Ok(None);
-            }
-            let Ok(limits) = PublicationLimits::for_native_batch(close_limit, &exec.qualification()) else { return Ok(None) };
+            let Some((release_from, limits)) = self.tb1_certificate_window(
+                state, parent, reference.close, Tb1MiningPurpose::Exec, close_limit, candidate.header.daa_score,
+            )? else { return Ok(None) };
             let Some((observation, settlement)) =
-                self.private_tb1_certificate_settlement(state, parent, reference.close, reference.batch, round.release_from_daa)?
+                self.private_tb1_certificate_settlement(state, parent, reference.close, reference.batch, release_from)?
             else {
                 return Ok(None);
             };
@@ -801,20 +802,14 @@ impl VirtualStateProcessor {
             );
         }
         let Ok(Some(reference)) = PanelCertificateReference::from_block(candidate) else { return Ok(None) };
-        let Some(close) = state.tb1_panel_close(reference.close) else { return Ok(None) };
         if state.tb1_panel_certificate(reference.close).is_some() {
             return Ok(None);
         }
-        let Some(exec) = state.tb1_exec_close_receipt(close.exec_close()) else { return Ok(None) };
-        let Some((_, panel)) = state.tb1_exec_panel_preparation(exec.preparation, parent) else { return Ok(None) };
-        let round = panel.round();
-        if !(round.release_from_daa..round.deadline_exclusive_daa).contains(&candidate.header.daa_score) {
-            return Ok(None);
-        }
-        let q = panel.qualification();
-        let Ok(limits) = PublicationLimits::for_native_batch(close_limit, &q) else { return Ok(None) };
+        let Some((release_from, limits)) = self.tb1_certificate_window(
+            state, parent, reference.close, Tb1MiningPurpose::Panel, close_limit, candidate.header.daa_score,
+        )? else { return Ok(None) };
         let Some((observation, settlement)) =
-            self.private_tb1_certificate_settlement(state, parent, reference.close, reference.batch, round.release_from_daa)?
+            self.private_tb1_certificate_settlement(state, parent, reference.close, reference.batch, release_from)?
         else {
             return Ok(None);
         };

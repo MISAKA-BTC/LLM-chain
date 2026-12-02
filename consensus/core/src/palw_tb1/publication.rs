@@ -412,7 +412,9 @@ pub fn verify_prepared_exec_certificate(
     limits: PublicationLimits,
 ) -> io::Result<ExecCertificateReceipt> {
     let (gate, prepared) = BranchPublicationGate::observe_retained(native, parent_state, parent, close, Tb1MiningPurpose::Exec, close_limit, observation)?;
-    let publication = gate.verify_prepared_candidate(native, parent, settlement, batch, candidate, &prepared, limits)?;
+    let marker = BranchPublicationGate::certificate_marker(candidate)?;
+    let derived = gate.candidate_for_prepared(native, parent, settlement, batch, candidate, &prepared, limits)?;
+    let publication = gate.publication_from_marker(candidate, marker, derived)?;
     Ok(ExecCertificateReceipt {
         certificate: publication.certificate,
         parent,
@@ -477,7 +479,9 @@ pub fn verify_retained_panel_certificate(
     limits: PublicationLimits,
 ) -> io::Result<PanelCertificateReceipt> {
     let (gate, prepared) = BranchPublicationGate::observe_retained(native, state, parent, close, Tb1MiningPurpose::Panel, close_limit, observation)?;
-    let publication = gate.verify_prepared_candidate(native, parent, settlement, batch, candidate, &prepared, limits)?;
+    let marker = BranchPublicationGate::certificate_marker(candidate)?;
+    let derived = gate.candidate_for_prepared(native, parent, settlement, batch, candidate, &prepared, limits)?;
+    let publication = gate.publication_from_marker(candidate, marker, derived)?;
     Ok(PanelCertificateReceipt {
         certificate: publication.certificate, parent, close, freeze_id: publication.freeze_id, seed: *publication.seed.as_bytes(),
     })
@@ -777,26 +781,18 @@ impl BranchPublicationGate {
         q: &Tb1Qualification<'_>,
         limits: PublicationLimits,
     ) -> io::Result<VerifiedTb1Publication> {
-        let result = self.candidate_commitment(native, parent, settlement, batch, candidate, q, limits)?;
-        self.verify_candidate_marker(candidate, result)
+        let marker = Self::certificate_marker(candidate)?;
+        let derived = self.candidate_commitment(native, parent, settlement, batch, candidate, q, limits)?;
+        self.publication_from_marker(candidate, marker, derived)
     }
 
-    fn verify_prepared_candidate(
-        &self, native: &dyn ConsensusApi, parent: Hash64, settlement: &NativeSettlementSnapshotV1,
-        batch: Hash64, candidate: &Block, prepared: &PreparedMiningRound, limits: PublicationLimits,
+    fn certificate_marker(candidate: &Block) -> io::Result<[u8; 64]> {
+        super::qf1_original_carrier::qf1_marker(candidate).ok_or_else(|| invalid("TB1 certificate candidate has no commitment"))
+    }
+
+    fn publication_from_marker(
+        &self, candidate: &Block, marker: [u8; 64], (expected, seed): ([u8; 64], Tb1BeaconSeed),
     ) -> io::Result<VerifiedTb1Publication> {
-        let result = self.candidate_for_prepared(native, parent, settlement, batch, candidate, prepared, limits)?;
-        self.verify_candidate_marker(candidate, result)
-    }
-
-    fn verify_candidate_marker(&self, candidate: &Block, (expected, seed): ([u8; 64], Tb1BeaconSeed)) -> io::Result<VerifiedTb1Publication> {
-        let marker = candidate
-            .transactions
-            .first()
-            .filter(|tx| tx.is_coinbase())
-            .and_then(|tx| coinbase_payload_extra_data(&tx.payload))
-            .and_then(palw_coinbase_marker)
-            .ok_or_else(|| invalid("TB1 certificate candidate has no commitment"))?;
         if marker != expected {
             return Err(invalid("TB1 certificate differs from candidate block"));
         }
