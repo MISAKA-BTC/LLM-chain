@@ -39,7 +39,15 @@ struct Funding {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Hex64Opening {
+    base: PathBuf,
+    frame: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Request {
+    hex64: Option<Hex64Opening>,
     artifact: PathBuf,
     tokenizer: PathBuf,
     job: PathBuf,
@@ -101,16 +109,23 @@ pub(super) fn build(
     args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let [request] = args else { return Err("expected paid QF1 request JSON path".into()) };
-    if !params.private_paid_qf1() {
-        return Err("paid QF1 requires fow1-paid-qf1-v1".into());
-    }
     let request: Request = serde_json::from_slice(&read(request.as_ref(), 64 << 10)?)?;
-    let class = private_paid::CLASS.parse()?;
-    let inventory = private_paid::INVENTORY.parse()?;
-    let descriptor = private_paid::DESCRIPTOR.parse()?;
-    let tokenizer = private_paid::TOKENIZER.parse()?;
     let decision = state.common_admission_decision(request.accepted).ok_or("missing requested common decision")?;
-    let point = state.last_point().ok_or("missing preparation point")?;
+    let point = state.last_point().ok_or("missing selected parent")?;
+    let (class, inventory, descriptor, tokenizer, current) = if request.hex64.is_some() {
+        if !params.palw_t12_initial_recovery_active_at(point.daa_score) || request.parent != point.block {
+            return Err("registered HEX64 requires the active testnet-12 recovery and selected close parent".into());
+        }
+        let class = decision.proposal.model;
+        let registered = state.tir_class_v1(&class).ok_or("missing registered TIR class")?;
+        (class, decision.proposal.artifact_root, decision.proposal.descriptor, registered.tokenizer_id,
+            state.effective_admission_at_cut(class, point.daa_score, params.palw_current_protocol_cut()))
+    } else {
+        if !params.private_paid_qf1() { return Err("public paid close requires the HEX64 opening".into()); }
+        let class = private_paid::CLASS.parse()?;
+        (class, private_paid::INVENTORY.parse()?, private_paid::DESCRIPTOR.parse()?, private_paid::TOKENIZER.parse()?,
+            state.effective_common_admission(class))
+    };
     let quote = match request.quote {
         Quote::Encoded(path) => borsh::from_slice(&read(&path, 4096)?)?,
         Quote::Limits { funding_bond, quote_anchor, valid_from, deadline, limits, price_limits } => Moe2PreDrawQuote {
@@ -122,7 +137,7 @@ pub(super) fn build(
         },
     };
     if !decision.yes
-        || state.effective_common_admission(class) != Some(decision)
+        || current.as_ref() != Some(&decision)
         || decision.proposal.descriptor != descriptor
         || decision.proposal.artifact_root != inventory
         || !state.common_model_mining_authorized(class, point.daa_score)
@@ -139,37 +154,60 @@ pub(super) fn build(
         return Err("funding bond key differs".into());
     }
     let artifact = misaka_palw_tir_exec::node::TirArtifactV1::open(&request.artifact)?;
-    let instance = misaka_palw_sdk::qf1_local::bind(&artifact)?;
-    let id = instance.identity();
-    if (id.class, id.inventory, id.descriptor, id.tokenizer) != (class, inventory, descriptor, tokenizer) {
-        return Err("held real model differs from the isolated paid profile".into());
-    }
     let input = read(&request.job, 32 << 10)?;
     let tokenizer_bytes = read(&request.tokenizer, 32 << 20)?;
-    let prompt = Qf1Prompt::from_registered_tokenizer(
-        &tokenizer_bytes,
-        tokenizer,
-        descriptor,
-        std::str::from_utf8(&input)?,
-        32 << 20,
-        32 << 10,
-    )?;
+    let (prompt, decoder, frame, ids);
+    let (mode, job_tokens, vocab, max_positions, policy, program) = if let Some(opening) = request.hex64 {
+        use kaspa_consensus_core::palw_tb1::{mad2_admission::registration::*, moe2_exec_close::BALLOT_PROGRAM_TAG};
+        let recovery = state.tb1_initial_recovery()?.ok_or("missing successor plan")?;
+        let policy = recovery.plan.rounds[0].freeze_policy.as_bytes();
+        if !recovery.matches_paid_rounds(rounds, &policy)
+            || state.moe3_market(class).is_none()
+            || !(quote.valid_from..=quote.deadline).contains(&point.daa_score)
+            || kaspa_consensus_core::palw_tokenizer_rendering_v1::palw_tokenizer_raw_commitment_v1(&tokenizer_bytes) != tokenizer {
+            return Err("successor schedule, model market, quote window or tokenizer mismatch".into());
+        }
+        let base = read(&opening.base, 1 << 16)?;
+        frame = read(&opening.frame, qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES)?;
+        let wire = hex64_program_disclosure(&artifact.header().layout, &base, &frame)?;
+        decoder = open_registered_hex64(&decision.proposal, state, &wire, params, point.daa_score)
+            .ok_or("checker disclosure differs from the adopted model decision")?;
+        artifact.check_weights_unmodified()?;
+        if artifact.inventory_root()? != (inventory, decoder.spec.inventory_leaves)
+            || artifact.class()?.class_id(&inventory) != class { return Err("artifact differs from the registered model".into()); }
+        artifact.check_weights_unmodified()?;
+        ids = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer_bytes)?.encode_without_specials(std::str::from_utf8(&input)?)?;
+        let source_digest = Hash64::from_bytes(*blake2b_simd::blake2b(&input).as_array());
+        let mode = Qf1Use::RegisteredHex64 { decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
+        let program = [BALLOT_PROGRAM_TAG.as_slice(), descriptor.as_byte_slice(), wire.as_slice()].concat();
+        (mode, ids.as_slice(), decoder.vocab, decoder.max_positions, policy, program)
+    } else {
+        let instance = misaka_palw_sdk::qf1_local::bind(&artifact)?;
+        let id = instance.identity();
+        if (id.class, id.inventory, id.descriptor, id.tokenizer) != (class, inventory, descriptor, tokenizer) {
+            return Err("held real model differs from the isolated paid profile".into());
+        }
+        prompt = Qf1Prompt::from_registered_tokenizer(&tokenizer_bytes, tokenizer, descriptor, std::str::from_utf8(&input)?, 32 << 20, 32 << 10)?;
+        let (layout, metadata): (Vec<u8>, qf1::ReadoutMetadata) = borsh::from_slice(&instance.program_disclosure()?)?;
+        let program = kaspa_consensus_core::palw_tb1::moe2_exec_close::ballot_program_payload(descriptor, &borsh::from_slice(&layout)?, &metadata)?;
+        (Qf1Use::PrivatePaid { prompt: &prompt, accepted: request.accepted }, prompt.job_tokens(), qf1::VOCAB, qf1::CONTEXT, quote.policy.as_bytes(), program)
+    };
     let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
     let terms = ExecInputTerms {
-        qf1: Some(Qf1Use::PrivatePaid { prompt: &prompt, accepted: request.accepted }),
+        qf1: Some(mode),
         registration_anchor: preparation,
         candidate_set: rounds.panel().roster_root,
         beneficiary: request.beneficiary.as_bytes(),
         model_root: inventory,
         class_id: class,
         tokenizer,
-        job_tokens: prompt.job_tokens(),
-        vocab: qf1::VOCAB,
-        max_positions: qf1::CONTEXT,
+        job_tokens,
+        vocab,
+        max_positions,
         decode_tokens: request.decode_limit,
         max_leaves: request.max_leaves,
         nonce: request.nonce,
-        policy: quote.policy.as_bytes(),
+        policy,
         difficulty: params.genesis.hash.as_bytes(),
         target: private_paid::TARGET,
         accounting: request.accounting.as_bytes(),
@@ -177,7 +215,7 @@ pub(super) fn build(
         open_daa: point.daa_score,
         deadline_exclusive_daa: request.deadline_exclusive,
     };
-    let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, qf1::CONTEXT as usize)?;
+    let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, max_positions as usize)?;
     let key = registration_key(&context);
     let signature = ml_dsa_87::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, randomness()?).map_err(|_| "owner signature")?;
     let funding_ref = Moe2ExecSlot::consent_ref(key, request.slot);
@@ -203,9 +241,6 @@ pub(super) fn build(
         params.max_block_mass as usize,
     )
     .map_err(|e| format!("invalid signed paid close: {e:?}, context bytes {}, block mass limit {}", context.len(), params.max_block_mass))?;
-    let (layout, metadata): (Vec<u8>, qf1::ReadoutMetadata) = borsh::from_slice(&instance.program_disclosure()?)?;
-    let program =
-        kaspa_consensus_core::palw_tb1::moe2_exec_close::ballot_program_payload(descriptor, &borsh::from_slice(&layout)?, &metadata)?;
     let config = Config::new(params.clone());
     let transactions = [fund(&config, request.close_funding, close)?, fund(&config, request.program_funding, program)?];
     println!(

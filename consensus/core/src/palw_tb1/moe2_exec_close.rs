@@ -21,7 +21,7 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-const BALLOT_PROGRAM_TAG: &[u8; 8] = b"FOW1MP01";
+pub const BALLOT_PROGRAM_TAG: &[u8; 8] = b"FOW1MP01";
 
 /// One public program per signed descriptor in this close, shared across slots.
 pub fn ballot_program_payload(

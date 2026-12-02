@@ -51,7 +51,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let [config, profile, path, block, root, rest @ ..] = args else {
         return Err("expected CONFIG PROFILE CARRIAGE BLOCK ROOT".into());
     };
-    let params = if command == "--execute-t12-hex64" {
+    let params = if matches!(command, "--execute-t12-hex64" | "--build-t12-hex64-close") {
         if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
         kaspa_consensus_core::config::params::palw_t12_shipped_params()
     } else {
@@ -193,11 +193,16 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         );
         return Ok(());
     }
-    let (exec, panel) = state.tb1_exec_panel_preparation(point.block, point.block).ok_or("no retained TB1 preparation")?;
+    let (preparation, build_args) = if command == "--build-t12-hex64-close" {
+        let [selected_root, preparation, request] = rest else { return Err("expected header commitment, preparation and request".into()) };
+        if selected_root.parse::<Hash64>()? != committed { return Err("testnet-12 header commitment differs".into()); }
+        (preparation.parse()?, std::slice::from_ref(request))
+    } else { (point.block, rest) };
+    let (exec, panel) = state.tb1_exec_panel_preparation(preparation, point.block).ok_or("no retained TB1 preparation")?;
     let (eq, pq) = (exec.qualification(), panel.qualification());
     let rounds = QualifiedExecPanel::new(exec.round(), &eq, panel.round(), &pq)?;
-    if command == "--build-paid-qf1-close" {
-        return paid_qf1::build(&params, &state, point.block, &rounds, rest);
+    if matches!(command, "--build-paid-qf1-close" | "--build-t12-hex64-close") {
+        return paid_qf1::build(&params, &state, preparation, &rounds, build_args);
     }
     if command == "--build-close" {
         let [parent, funding_tx, output, accepting_daa] = rest else {
@@ -473,7 +478,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--execute-t12-hex64" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }

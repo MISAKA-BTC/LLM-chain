@@ -18,7 +18,7 @@ const TILE_BYTES: usize = TILE_LANES * 2;
 const TILE_RECORD_BYTES: usize = 23 + TILE_BYTES;
 const MAX_SOURCE_TILES: usize = 34;
 
-pub(crate) const MAX_PROGRAM_DISCLOSURE_BYTES: usize = 4 + u16::MAX as usize + 66 + 64 * ROLES;
+pub const MAX_PROGRAM_DISCLOSURE_BYTES: usize = 4 + u16::MAX as usize + 66 + 64 * ROLES;
 pub(crate) const MAX_DISCLOSURE_BYTES: usize =
     MAX_PROGRAM_DISCLOSURE_BYTES + 4 + 2 * (LAST_CHUNK_BYTES + 63 * 64) + MAX_SOURCE_TILES * (TILE_RECORD_BYTES + 63 * 64);
 

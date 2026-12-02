@@ -71,7 +71,21 @@ pub fn hex64_registration_ref(model: Hash64, inventory: Hash64, container: Hash6
         .chain_update(wire).finalize().into())
 }
 
-pub(crate) fn open_registered_hex64(
+/// Encode the opening shared by the registered model decision and the EXEC close.
+pub fn hex64_program_disclosure(layout: &[u8], base: &[u8], frame: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let size = [layout.len(), base.len(), frame.len()].into_iter().try_fold(8usize, usize::checked_add)
+        .filter(|size| *size <= crate::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES)
+        .ok_or("oversize HEX64 program disclosure")?;
+    let mut wire = Vec::with_capacity(size);
+    wire.extend_from_slice(&u32::try_from(layout.len()).map_err(|_| "layout length")?.to_le_bytes());
+    wire.extend_from_slice(&u32::try_from(base.len()).map_err(|_| "decoder length")?.to_le_bytes());
+    wire.extend_from_slice(layout);
+    wire.extend_from_slice(base);
+    wire.extend_from_slice(frame);
+    Ok(wire)
+}
+
+pub fn open_registered_hex64(
     proposal: &AdmissionProposal, state: &crate::palw_state_v2::PalwChainStateV2, wire: &[u8], params: &Params, daa: u64,
 ) -> Option<crate::palw_qf1::decoder_spec::RegisteredDecoder> {
     use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
