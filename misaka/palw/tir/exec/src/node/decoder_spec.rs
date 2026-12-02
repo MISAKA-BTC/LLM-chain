@@ -5,32 +5,36 @@ use super::TirArtifactV1;
 use crate::readout::DecoderReadout;
 use borsh::{BorshDeserialize, BorshSerialize};
 
-pub const DOMAIN: &[u8] = b"MISAKA/PALW/TIR/local-decoder-final-carry/v1";
+pub use kaspa_consensus_core::palw_qf1::decoder_spec::DOMAIN;
+use kaspa_consensus_core::palw_qf1::decoder_spec::DecoderSpec as RegisteredDecoderSpec;
 
 #[derive(Debug, BorshSerialize, BorshDeserialize)]
-pub struct DecoderSpec {
-    pub program_digest: [u8; 64],
-    pub inventory_root: [u8; 64],
-    pub inventory_leaves: u32,
-    pub tokenizer_id: [u8; 64],
-    pub max_new_tokens: u32,
-    pub eos: Option<u32>,
-    pub block: u8,
-    pub layer: u16,
-    pub node: u16,
-    pub slot: u32,
-    pub width: u32,
+pub struct DecoderSpec(RegisteredDecoderSpec);
+
+impl std::ops::Deref for DecoderSpec {
+    type Target = RegisteredDecoderSpec;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl DecoderSpec {
-    /// Recover the source coordinates only after both layers of the independently pinned profile match.
     pub fn from_hex64_preimages(expected: &[u8; 64], base: &[u8], frame: &[u8]) -> Result<Self, String> {
-        if blake2b_simd::Params::new().key(b"MISAKA/PALW/TIR/hex64-decoder-frame/v1").hash(frame).as_bytes() != expected
-            || !frame.starts_with(blake2b_simd::Params::new().key(DOMAIN).hash(base).as_bytes())
-        {
-            return Err("decoder identity mismatch".into());
-        }
-        borsh::from_slice(base).map_err(|e| e.to_string())
+        RegisteredDecoderSpec::from_hex64_preimages(expected, base, frame).map(Self)
+    }
+
+    /// Match a class id and decoder id supplied by the caller to the open artifact.
+    pub fn verify_registered_frame(
+        &self,
+        model: &TirArtifactV1,
+        class_id: &str,
+        expected: &[u8; 64],
+        frame: &[u8],
+    ) -> Result<(), String> {
+        let class_id = class_id.parse().map_err(|_| "invalid registered class id")?;
+        let (inventory, _) = model.inventory_root()?;
+        RegisteredDecoderSpec::open_registered(expected, &self.encode(), frame, class_id, inventory, &model.class()?)?;
+        Ok(())
     }
 
     pub fn from_artifact(model: &TirArtifactV1, max_new_tokens: u32, eos: Option<u32>) -> Result<Self, String> {
@@ -57,7 +61,7 @@ impl DecoderSpec {
         }
         let source = DecoderReadout::resolve(plan).map_err(|e| e.to_string())?;
         let (inventory_root, inventory_leaves) = identity()?;
-        Ok(Self {
+        Ok(Self(RegisteredDecoderSpec {
             program_digest: *blake2b_simd::blake2b(&header.program).as_array(),
             inventory_root: inventory_root.as_bytes(),
             inventory_leaves,
@@ -69,14 +73,6 @@ impl DecoderSpec {
             node: source.node,
             slot: source.slot,
             width: source.width,
-        })
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        borsh::to_vec(self).expect("writing a fixed-size decoder specification to memory")
-    }
-
-    pub fn digest(&self) -> blake2b_simd::Hash {
-        blake2b_simd::Params::new().key(DOMAIN).hash_length(64).hash(&self.encode())
+        }))
     }
 }

@@ -107,6 +107,9 @@ struct Args {
     /// Require this independently pinned local decoder digest before processing any prompts.
     #[arg(long, requires = "prompts", conflicts_with = "sequences", value_parser = decoder_digest)]
     expect_decoder: Option<String>,
+    /// Check the artifact and HEX64 final-carry Readout against this registered TIR class id.
+    #[arg(long, requires_all = ["expect_decoder", "attempt_frame"])]
+    expect_registered_class: Option<String>,
     /// Bind a tokenizer-specific HEX64 frame and execute the attempt in each fixed job record.
     #[arg(long, conflicts_with = "sequences")]
     attempt_frame: Option<PathBuf>,
@@ -409,11 +412,15 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
                 } else {
                     (DOMAIN, spec.encode())
                 };
-                let digest = blake2b_simd::Params::new().key(domain).hash(&encoded).to_hex().to_string();
+                let frame_hash = blake2b_simd::Params::new().key(domain).hash(&encoded);
+                let digest = frame_hash.to_hex().to_string();
                 if let Some(expected) = &a.expect_decoder
                     && expected != &digest
                 {
                     return Err(format!("decoder specification mismatch: expected {expected}, loaded {digest}"));
+                }
+                if let Some(id) = &a.expect_registered_class {
+                    spec.verify_registered_frame(&model, id, frame_hash.as_array(), &encoded)?;
                 }
                 let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
                 let mut description = serde_json::json!({
