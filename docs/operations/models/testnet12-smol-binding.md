@@ -29,6 +29,25 @@ Bashで実行する。 `ARTIFACT` は登録済み .palwtir、`CONTAINER` は対�
 set -euo pipefail
 umask 077
 check_smol_migration
+# 署名対象の index と、G14 再実行に配布する segment の実体を照合する。
+python3 - "${CONTAINER:?}" <<'PYHASH'
+import hashlib
+import sys
+from pathlib import Path
+
+index = Path(sys.argv[1])
+segment = index.with_suffix(".00000.palwseg")
+for path, expected in (
+    (index, "6c312bc26bc3a669071853053a8ef36620845490cf1ae86f65496628ac6dc6f2"),
+    (segment, "abc008b8fad3e2cad8f66be89fa81c81257dfa5034faff8f334674abb9211af6"),
+):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != expected:
+        raise SystemExit(f"SHA256 mismatch: {path}")
+PYHASH
 work=$(mktemp -d)
 fee_input=0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2
 cap=469687
