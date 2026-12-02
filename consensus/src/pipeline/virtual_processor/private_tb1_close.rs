@@ -15,7 +15,6 @@ use kaspa_consensus_core::{
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
     errors::consensus::{ConsensusError, ConsensusResult},
     header::Header,
-    palw_native_settlement_v1::NativeSettlementSnapshotV1,
     palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
     palw_state_v2::{PalwBlockContextV2, PalwChainStateV2, Qf1TerminalUpdate},
     palw_tb1::{
@@ -23,8 +22,8 @@ use kaspa_consensus_core::{
         freeze::Tb1MiningPurpose,
         moe2_exec_close::{VerifiedMoe2ExecClose, verify_exec_close_with_rules},
         publication::{
-            BranchPublicationGate, ExecCertificateReference, PanelCertificateReference, PublicationLimits, SelectedHolderFreeze, verify_prepared_exec_certificate,
-            verify_retained_panel_certificate,
+            BranchPublicationGate, ExecCertificateReference, PanelCertificateReference, PreparedMiningRound, PublicationLimits,
+            PublicationView, SelectedHolderFreeze, verify_prepared_exec_certificate, verify_retained_panel_certificate,
         },
         qualification::QualifiedExecPanel,
     },
@@ -455,33 +454,12 @@ impl VirtualStateProcessor {
             return Ok(None);
         };
         let history = CloseHistory(self);
-        let Some((release_from, limits)) = self.tb1_certificate_window(state, parent, close, purpose, limit, candidate.header.daa_score)?
-        else { return Ok(None) };
-        let Some((observation, settlement)) =
-            self.private_tb1_certificate_settlement(state, parent, close, batch, release_from)?
-        else {
-            return Ok(None);
-        };
+        let Some((observation, settlement, limits)) = self.tb1_certificate_views(
+            state, parent, close, batch, purpose, limit, candidate.header.daa_score,
+        )? else { return Ok(None) };
         let result = BranchPublicationGate::observe_retained(&history, state, parent, close, purpose, limit, &observation)
             .and_then(|(gate, prepared)| gate.candidate_for_prepared(&history, parent, &settlement, batch, candidate, &prepared, limits));
         private_tb1_evidence_result(result.map(|(marker, _)| marker))
-    }
-
-    /// Resolve both the window and carrier limits from this close's own selected preparation.
-    fn tb1_certificate_window(
-        &self, state: &PalwChainStateV2, parent: Hash64, close: Hash64, purpose: Tb1MiningPurpose,
-        limit: usize, daa: u64,
-    ) -> Result<Option<(u64, PublicationLimits)>, PalwLocalTransitionFaultV1> {
-        let selected = match SelectedHolderFreeze::from_state(&CloseHistory(self), state, parent, close, purpose, limit) {
-            Ok(selected) => selected,
-            Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::InvalidData) => return Ok(None),
-            Err(_) => return Err(PalwLocalTransitionFaultV1::Context(HistoryUnavailable)),
-        };
-        let round = selected.prepared.round();
-        if !(round.release_from_daa..round.deadline_exclusive_daa).contains(&daa) {
-            return Ok(None);
-        }
-        Ok(selected.prepared.limits(limit).ok().map(|limits| (round.release_from_daa, limits)))
     }
 
     /// Finality is calculated for the actual selected parent of the prospective
@@ -795,14 +773,9 @@ impl VirtualStateProcessor {
             if state.tb1_exec_certificate(reference.close).is_some() {
                 return Ok(None);
             }
-            let Some((release_from, limits)) = self.tb1_certificate_window(
-                state, parent, reference.close, Tb1MiningPurpose::Exec, close_limit, candidate.header.daa_score,
+            let Some((observation, settlement, limits)) = self.tb1_certificate_views(
+                state, parent, reference.close, reference.batch, Tb1MiningPurpose::Exec, close_limit, candidate.header.daa_score,
             )? else { return Ok(None) };
-            let Some((observation, settlement)) =
-                self.private_tb1_certificate_settlement(state, parent, reference.close, reference.batch, release_from)?
-            else {
-                return Ok(None);
-            };
             return private_tb1_evidence_result(
                 verify_prepared_exec_certificate(
                     &CloseHistory(self),
@@ -823,14 +796,9 @@ impl VirtualStateProcessor {
         if state.tb1_panel_certificate(reference.close).is_some() {
             return Ok(None);
         }
-        let Some((release_from, limits)) = self.tb1_certificate_window(
-            state, parent, reference.close, Tb1MiningPurpose::Panel, close_limit, candidate.header.daa_score,
+        let Some((observation, settlement, limits)) = self.tb1_certificate_views(
+            state, parent, reference.close, reference.batch, Tb1MiningPurpose::Panel, close_limit, candidate.header.daa_score,
         )? else { return Ok(None) };
-        let Some((observation, settlement)) =
-            self.private_tb1_certificate_settlement(state, parent, reference.close, reference.batch, release_from)?
-        else {
-            return Ok(None);
-        };
         private_tb1_evidence_result(
             verify_retained_panel_certificate(
                 &CloseHistory(self),
@@ -866,14 +834,21 @@ impl VirtualStateProcessor {
         )
     }
 
-    fn private_tb1_certificate_settlement(
-        &self,
-        state: &PalwChainStateV2,
-        parent: Hash64,
-        close: Hash64,
-        release_batch: Hash64,
-        release_from_daa: u64,
-    ) -> Result<Option<(NativeSettlementSnapshotV1, NativeSettlementSnapshotV1)>, PalwLocalTransitionFaultV1> {
+    /// Pin both publication cuts to the authority selected by this round's own preparation.
+    fn tb1_certificate_views(
+        &self, state: &PalwChainStateV2, parent: Hash64, close: Hash64, release_batch: Hash64,
+        purpose: Tb1MiningPurpose, limit: usize, daa: u64,
+    ) -> Result<Option<(PublicationView, PublicationView, PublicationLimits)>, PalwLocalTransitionFaultV1> {
+        let selected = match SelectedHolderFreeze::from_state(&CloseHistory(self), state, parent, close, purpose, limit) {
+            Ok(selected) => selected,
+            Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::InvalidData) => return Ok(None),
+            Err(_) => return Err(PalwLocalTransitionFaultV1::Context(HistoryUnavailable)),
+        };
+        let round = selected.prepared.round();
+        if !(round.release_from_daa..round.deadline_exclusive_daa).contains(&daa) {
+            return Ok(None);
+        }
+        let Ok(limits) = selected.prepared.limits(limit) else { return Ok(None) };
         let missing = || PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
         // Resolve the batch from the selected history. An arbitrary lookup
         // hash supplied by a candidate cannot make that history unavailable.
@@ -881,7 +856,7 @@ impl VirtualStateProcessor {
         let observation_point = loop {
             self.check_shutdown_boundary()?;
             let header = self.headers_store.get_header(batch).map_err(|_| missing())?;
-            if header.daa_score < release_from_daa || batch == close {
+            if header.daa_score < round.release_from_daa || batch == close {
                 return Ok(None);
             }
             let predecessor = self.ghostdag_store.get_selected_parent(batch).map_err(|_| missing())?;
@@ -890,6 +865,35 @@ impl VirtualStateProcessor {
             }
             batch = predecessor;
         };
+        if let PreparedMiningRound::Common { .. } = &selected.prepared {
+            use kaspa_consensus_core::palw_tb1::{
+                common_role::RoleSource, rebootstrap::RecoveryPurpose, short_freeze::ReleaseAuthority,
+            };
+            let assignment = Hash64::from_bytes(round.schedule_id);
+            let source = RoleSource::for_schedule(state, assignment).map_err(|_| missing())?;
+            let Some(source @ RoleSource::Common(_)) = source else { return Ok(None) };
+            let duty = match purpose {
+                Tb1MiningPurpose::Exec => RecoveryPurpose::Exec,
+                Tb1MiningPurpose::Panel => RecoveryPurpose::Panel,
+                Tb1MiningPurpose::ModelAudit => return Ok(None),
+            };
+            let Some(authority) = private_tb1_evidence_result(ReleaseAuthority::at_close(
+                &self.native_redemption_params_v33, state, &source, duty, close, Hash64::from_bytes(selected.freeze_id),
+            ))? else { return Ok(None) };
+            if let ReleaseAuthority::ShortCertificate(certificate) = authority {
+                // The receipt is read at parent. It must already have existed before the batch exposed its shares.
+                if certificate != observation_point
+                    && !self.reachability_service.try_is_chain_ancestor_of(certificate, observation_point).map_err(|_| missing())?
+                {
+                    return Ok(None);
+                }
+                return Ok(Some((
+                    PublicationView::Short { point: observation_point, certificate },
+                    PublicationView::Short { point: parent, certificate },
+                    limits,
+                )));
+            }
+        }
         for point in [observation_point, parent] {
             let pruning = self.headers_store.get_header(point).map_err(|_| missing())?.pruning_point;
             if !self.reachability_service.try_is_chain_ancestor_of(close, pruning).map_err(|_| missing())? {
@@ -903,7 +907,7 @@ impl VirtualStateProcessor {
         let Some(settlement) = self.native_selected_branch_settlement(branch_state(parent)?)? else {
             return Ok(None);
         };
-        Ok(Some((observation, settlement)))
+        Ok(Some((PublicationView::Finalized(observation), PublicationView::Finalized(settlement), limits)))
     }
 
     pub(super) fn resolve_private_exec_close(
