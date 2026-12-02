@@ -834,6 +834,16 @@ impl PalwBondBudgetMirrorV1 {
         let (from, policy) = self.allocation.as_ref()?;
         (daa >= *from).then(|| (daa - from) / policy.epoch_daa.max(1))
     }
+
+    /// First DAA after the observation at which a different allocation epoch can apply.
+    pub fn next_allocation_boundary(&self, daa: u64) -> Option<u64> {
+        let (from, policy) = self.allocation.as_ref()?;
+        if daa < *from {
+            return Some(*from);
+        }
+        let span = policy.epoch_daa.max(1);
+        daa.checked_add(span - (daa - from) % span)
+    }
 }
 
 impl Params {
@@ -5811,6 +5821,12 @@ mod tests {
         assert_eq!(mirror.allocation_epoch_at(149), None);
         assert_eq!(mirror.allocation_epoch_at(150), Some(0));
         assert_eq!(mirror.allocation_epoch_at(169), Some(1));
+        assert_eq!(mirror.next_allocation_boundary(149), Some(150));
+        let first_boundary = 150 + mirror.allocation_at(150).unwrap().epoch_daa;
+        assert_eq!(mirror.next_allocation_boundary(150), Some(first_boundary));
+        assert_eq!(mirror.next_allocation_boundary(first_boundary - 1), Some(first_boundary));
+        assert_eq!(mirror.next_allocation_boundary(first_boundary), Some(2 * first_boundary - 150));
+        assert_eq!(mirror.next_allocation_boundary(u64::MAX), None);
     }
 
     // ---- readiness §3e: Round rights capped before the draw ----

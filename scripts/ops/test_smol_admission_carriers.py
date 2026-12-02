@@ -146,6 +146,11 @@ class FundingTests(unittest.TestCase):
             rpc = Mock(call=call)
             result = verify_vote(args, rpc)
             self.assertIs(result['miningAuthorized'], False)
+            self.assertIsNone(result['nextAllocationBoundaryDaa'])  # older nodes
+            model.update(selectedAllocationEpoch=2, nextAllocationBoundaryDaa=40)
+            boundary = verify_vote(args, rpc)
+            self.assertEqual((boundary['allocation'], boundary['selectedAllocationEpoch'], boundary['nextAllocationBoundaryDaa']),
+                             (None, 2, 40))
             self.assertEqual((result['proposalAcceptingBlock'], result['decisionAcceptingBlock']), (decision, tip))
             for incomplete in ([a], [a, b, b]):
                 accepted_proposal = incomplete

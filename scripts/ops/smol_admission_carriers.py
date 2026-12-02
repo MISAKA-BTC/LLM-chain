@@ -440,7 +440,8 @@ def verify_vote(args, rpc):
                 proposalBlock=anchor, proposalDaa=opening_daa, proposalAcceptingBlock=proposal_child, proposalTransactionIds=proposal['transactionIds'],
                 decisionBlock=decision, decisionDaa=decision_daa, decisionAcceptingBlock=vote_child, voteTransactionId=vote['transactionId'],
                 decisionMarker=vote['decisionMarker'], miningAuthorized=model['miningAuthorized'],
-                allocation=model['selectedEpochAllocation'])
+                allocation=model['selectedEpochAllocation'], selectedAllocationEpoch=model.get('selectedAllocationEpoch'),
+                nextAllocationBoundaryDaa=model.get('nextAllocationBoundaryDaa'))
 
 
 def verify_budget(args, rpc):

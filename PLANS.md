@@ -596,3 +596,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - I17のEXEC_SLICEは後続anchorのcovered-slice裁定でconsumptionを記録する。通常foldが搬送ヘッダ自身を受理anchorとして消費する経路を拒否し、cold/pruned snapshotも同じ組合せを拒否する。復元fixtureに自己消費の拒否を追加。Rust構文確認のみ、実行試験・profile有効化は未実施。
 
 - TB1容量採択で未測のrelease多項式復元・証明照合について、4席のうち3/4公開席×3/4資格dealerの4組を同じ最適化バイナリで個別計時する入口を追加。Rust構文確認のみ。時間・容量の採択値は未確定。
+
+- MAD2のモデル別配分照会を選択ブロック自身のDAAに固定し、同一epochの実在する行のみ表示する。行が欠けている場合にも選択epochと次の配分境界DAAを返し、SmolLM2の票受理監査で記録する。境界への到達は配分発生を保証しない。Python 14件成功、Rust構文確認、ビルドなし。

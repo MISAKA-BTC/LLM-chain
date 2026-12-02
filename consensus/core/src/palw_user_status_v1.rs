@@ -852,15 +852,20 @@ pub fn palw_status_view_with_cut_v1(
                 let receipt = state.effective_admission_receipt_at_cut(m, now, cut);
                 let decision = receipt.map(|(_, decision)| decision);
                 let latest = state.latest_admission_status(m, now);
+                let selected_daa = state.last_point().map(|point| point.daa_score);
+                let allocation_policy = params.bond_budget();
+                let selected_epoch = selected_daa.and_then(|daa| allocation_policy?.allocation_epoch_at(daa));
+                let next_boundary = selected_daa.and_then(|daa| allocation_policy?.next_allocation_boundary(daa));
                 let allocation = state.bond_budget().and_then(|budget| {
                     let epoch = budget.header.allocation?;
                     let row = budget.models.get(&m)?;
-                    if row.epoch != epoch.index
+                    if Some(epoch.index) != selected_epoch || row.epoch != epoch.index
                         || crate::palw_bond_budget_v1::PalwBondBudgetStateV1::is_allocation_aux_row_v1(row)
                     { return None; }
-                    let policy = params.bond_budget()?.allocation_at(now)?;
+                    let daa = selected_daa?;
+                    let policy = allocation_policy?.allocation_at(daa)?;
                     Some(json!({"epoch":row.epoch, "epochStartDaa":epoch.start_daa,
-                        "weight":row.weight.to_string(), "availableBlockUnits":budget.model_block_room_v1(policy, &m, now),
+                        "weight":row.weight.to_string(), "availableBlockUnits":budget.model_block_room_v1(policy, &m, daa),
                         "availableSompi":budget.model_available(&m)}))
                 });
                 json!({
@@ -869,6 +874,8 @@ pub fn palw_status_view_with_cut_v1(
                     "miningAuthorized": state.model_mining_authorized_at_cut(m, now, cut),
                     "marketExists": state.moe3_market(m).is_some(),
                     "selectedEpochAllocation": allocation,
+                    "selectedAllocationEpoch": selected_epoch,
+                    "nextAllocationBoundaryDaa": next_boundary,
                     "stopped": state.common_model_stopped(m),
                     "effectiveAdmissionYes": decision.map(|d| d.yes),
                     "effectiveAdmissionAnchor": decision.map(|d| d.anchor),
