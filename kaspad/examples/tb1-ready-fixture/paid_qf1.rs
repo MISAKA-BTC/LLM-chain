@@ -459,6 +459,26 @@ pub(super) fn fund_recovery_control(
     Ok(())
 }
 
+pub(super) fn fund_successor_batch(
+    params: &Params, state: &PalwChainStateV2, purpose: &str, close: Hash64,
+    funding: &std::path::Path, paths: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, release_batch_carrier::assemble_successor_batch};
+    if !(3..=4).contains(&paths.len()) { return Err("expected three or four signed holder packets".into()); }
+    let direction = match purpose {
+        "EXEC" => RecoveryPurpose::Exec,
+        "PANEL" => RecoveryPurpose::Panel,
+        _ => return Err("expected EXEC or PANEL".into()),
+    };
+    let packets = paths.iter().map(|path| read(path.as_ref(), 4 << 10)).collect::<Result<Vec<_>, _>>()?;
+    let payload = assemble_successor_batch(state, direction, close, &packets)?;
+    let fee = recovery_fee_input(state, funding)?;
+    let tx = fund(&Config::new(params.clone()), fee, payload)?;
+    let parent = state.last_point().ok_or("missing selected parent")?.block;
+    println!("{}", serde_json::json!({"selectedParent":parent,"close":close,"purpose":purpose,"holders":packets.len(),"transaction":tx}));
+    Ok(())
+}
+
 pub(super) fn fund_joint_ready(
     params: &Params, plan: Hash64, funding: Funding,
 ) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {

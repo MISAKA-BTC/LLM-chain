@@ -258,7 +258,6 @@ pub(super) fn verify_successor_certificate(
     resolved: &BTreeMap<usize, Tb1SignedRelease<'_, '_>>,
     limits: super::publication::PublicationLimits,
 ) -> Result<([u8; 64], Tb1BeaconSeed), Tb1PolynomialError> {
-    use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
     let index = purpose.ordinal() as usize;
     let ready = joint.rounds.get(index).ok_or(Tb1PolynomialError::ReleaseContext)?;
     let schedule = &recovery.plan.rounds[index];
@@ -282,16 +281,9 @@ pub(super) fn verify_successor_certificate(
     let mut releases = BTreeMap::new();
     for (&id, signed) in resolved {
         let row = signed.row;
-        if row.context != cut.context || !(cut.release_from..cut.certificate_at).contains(&signed.accepted_position)
-            || !row.shares.iter().map(|(dealer, _)| dealer).eq(qualified.iter())
+        if (cut.release_from..cut.certificate_at).contains(&signed.accepted_position)
+            && successor_signature_matches(recovery, cut.context, &qualified, row, signed.signature, limits.message_bytes)
         {
-            continue;
-        }
-        let Some(holder) = recovery.holders.get(row.holder_slot) else { continue };
-        let Ok(raw) = signed.signature.try_into() else { continue };
-        let Some(message) = signatures::release_message(&row, limits.message_bytes) else { continue };
-        let key = MLDSA65VerificationKey::new(holder.key);
-        if portable::verify(&key, &message, signatures::SUCCESSOR_RELEASE_CONTEXT, &MLDSA65Signature::new(raw)).is_ok() {
             releases.insert(id, row);
         }
     }
@@ -301,6 +293,21 @@ pub(super) fn verify_successor_certificate(
     let seed = set.verify_seed(&certificate)?;
     let marker = super::publication::certificate_commitment(batch, &certificate).map_err(|_| Tb1PolynomialError::ReleaseContext)?;
     Ok((marker, seed))
+}
+
+pub(super) fn successor_signature_matches(
+    recovery: &super::rebootstrap::RecoveryReceipt, expected: Tb1ReleaseContext<'_>, qualified: &[usize],
+    row: Tb1HolderRelease<'_>, signature: &[u8], max_bytes: usize,
+) -> bool {
+    use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
+    if row.context != expected || !row.shares.iter().map(|(dealer, _)| dealer).eq(qualified.iter()) {
+        return false;
+    }
+    let Some(holder) = recovery.holders.get(row.holder_slot) else { return false };
+    let Ok(raw) = signature.try_into() else { return false };
+    let Some(message) = signatures::release_message(&row, max_bytes) else { return false };
+    let key = MLDSA65VerificationKey::new(holder.key);
+    portable::verify(&key, &message, signatures::SUCCESSOR_RELEASE_CONTEXT, &MLDSA65Signature::new(raw)).is_ok()
 }
 
 #[cfg(test)]

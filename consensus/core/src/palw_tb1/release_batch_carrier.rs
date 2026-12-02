@@ -138,6 +138,87 @@ pub(super) fn successor_certificate_from_batch(
         .map_err(|_| bad("successor release batch failed certificate verification"))
 }
 
+/// Assemble previously released message/signature pairs for a selected close.
+pub fn assemble_successor_batch(
+    state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
+    packets: &[Vec<u8>],
+) -> std::io::Result<Vec<u8>> {
+    use super::{freeze::Tb1MiningPurpose, rebootstrap::RecoveryPurpose, releases::successor_signature_matches};
+    use std::io;
+    let bad = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
+    let point = state.last_point().ok_or_else(|| bad("missing selected state"))?;
+    let recovery = state.tb1_initial_recovery()?.ok_or_else(|| bad("missing successor plan"))?;
+    let joint = state.tb1_successor_joint_ready()?.ok_or_else(|| bad("missing joint Ready"))?;
+    if !joint.matches_recovery(&recovery) || !(3..=4).contains(&packets.len()) {
+        return Err(bad("expected joint Ready and three or four distinct holder packets"));
+    }
+    let (exec_close, panel) = match purpose {
+        RecoveryPurpose::Exec => {
+            if state.tb1_exec_certificate(close).is_some() { return Err(bad("EXEC already has a certificate")); }
+            (close, None)
+        }
+        RecoveryPurpose::Panel => {
+            if state.tb1_panel_certificate(close).is_some() { return Err(bad("PANEL already has a certificate")); }
+            let receipt = state.tb1_panel_close(close).ok_or_else(|| bad("missing selected PANEL close"))?;
+            if receipt.block != close { return Err(bad("wrong PANEL close")); }
+            (receipt.exec_close(), Some(receipt))
+        }
+        RecoveryPurpose::Role => return Err(bad("expected EXEC or PANEL")),
+    };
+    let receipt = state.tb1_exec_close_receipt(exec_close).ok_or_else(|| bad("missing selected EXEC close"))?;
+    let prep = receipt.preparation_for(exec_close).ok_or_else(|| bad("wrong EXEC close"))?;
+    let (exec, panel_round) = state.tb1_exec_panel_preparation(prep, point.block).ok_or_else(|| bad("missing retained preparation"))?;
+    let (prepared, freeze, expected_purpose) = match panel {
+        Some(p) => (panel_round, p.closure().commitment(p.parent), Tb1MiningPurpose::Panel),
+        None => (exec, receipt.freeze_id, Tb1MiningPurpose::Exec),
+    };
+    let round = prepared.round();
+    let index = purpose.ordinal() as usize;
+    let schedule = &recovery.plan.rounds[index];
+    let qualified: Vec<_> = joint.rounds[index].qualified_ends().map(|(dealer, _)| dealer).collect();
+    if round.purpose != expected_purpose || round.schedule_id != recovery.statement.successor.as_bytes()
+        || round.roster_root != recovery.plan.roster.as_bytes() || round.role_epoch != recovery.statement.generation
+        || round.logical_round != purpose.ordinal() || round.close_blue_score != schedule.vss_and_freeze_blue[5]
+        || round.release_from_daa != schedule.release_from_daa || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
+        || !(round.release_from_daa..round.deadline_exclusive_daa).contains(&point.daa_score)
+        || qualified.as_slice() != prepared.qualification().dealers()
+    {
+        return Err(bad("release differs from the successor schedule, window or qualification"));
+    }
+    let round_ref = recovery.round_ref(purpose);
+    let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: prepared.qualification().root(), freeze_id: freeze };
+    let mut holders = std::collections::BTreeMap::new();
+    for packet in packets {
+        let msg_len = packet.len().checked_sub(3309).ok_or_else(|| bad("short successor signature"))?;
+        if msg_len > 4 + 64 + FIXED_RELEASE_FIELDS + 4 * SHARE_BYTES { return Err(bad("oversized holder packet")); }
+        let (message, signature) = packet.split_at(msg_len);
+        let decoded = decode_release(message, signature).map_err(|_| bad("invalid release message"))?;
+        let row = Tb1HolderRelease { context: decoded.context, holder_slot: decoded.holder_slot, shares: &decoded.shares };
+        if !successor_signature_matches(&recovery, context, &qualified, row, signature, msg_len)
+            || holders.insert(decoded.holder_slot, (msg_len, packet, decoded.shares)).is_some()
+        {
+            return Err(bad("incorrect or duplicate successor holder release"));
+        }
+    }
+    let coordinates = super::bootstrap::Tb1BootstrapPlan::coordinates();
+    let cells = super::reconstruction::matrix_cells(1, holders.len() - 3, holders.len())
+        .map_err(|_| bad("invalid successor matrix dimensions"))?;
+    for column in 0..qualified.len() {
+        let points: Vec<_> = holders.iter().map(|(&holder_slot, (_, _, shares))| {
+            super::Tb1DealerPoint { holder_slot, value: shares[column].1 }
+        }).collect();
+        super::reconstruction::reconstruct_dealer(&coordinates, 1, &points, cells)
+            .map_err(|_| bad("holder releases do not reconstruct a qualified dealer"))?;
+    }
+    let mut payload = SUCCESSOR_BATCH_TAG.to_vec();
+    payload.extend_from_slice(&(holders.len() as u32).to_be_bytes());
+    for (length, packet, _) in holders.into_values() {
+        payload.extend_from_slice(&(length as u32).to_be_bytes());
+        payload.extend_from_slice(packet);
+    }
+    Ok(payload)
+}
+
 fn successor_payload(transactions: &[crate::tx::Transaction]) -> Option<&[u8]> {
     let mut carriers = transactions.iter()
         .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)

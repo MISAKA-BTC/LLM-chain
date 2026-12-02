@@ -51,7 +51,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let [config, profile, path, block, root, rest @ ..] = args else {
         return Err("expected CONFIG PROFILE CARRIAGE BLOCK ROOT".into());
     };
-    let params = if matches!(command, "--t12-fund-recovery" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody") {
+    let params = if matches!(command, "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody") {
         if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
         kaspa_consensus_core::config::params::palw_t12_shipped_params()
     } else {
@@ -106,6 +106,15 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             return Err("expected active testnet-12 recovery at the supplied commitment".into());
         }
         return paid_qf1::fund_recovery_control(&params, &state, signed_carrier.as_ref(), funding.as_ref());
+    }
+    if command == "--t12-fund-release-batch" {
+        let [header_root, purpose, close, funding, packets @ ..] = rest else {
+            return Err("expected HEADER_COMMITMENT EXEC|PANEL CLOSE FUNDING_JSON SIGNED_HOLDER_PACKETS...".into());
+        };
+        if header_root.parse::<Hash64>()? != committed || !params.palw_t12_initial_recovery_active_at(point.daa_score) {
+            return Err("expected active testnet-12 recovery at the supplied commitment".into());
+        }
+        return paid_qf1::fund_successor_batch(&params, &state, purpose, close.parse()?, funding.as_ref(), packets);
     }
     if command == "--t12-record-joint-ready" {
         let [header_root, expected_plan, funding] = rest else {
@@ -633,7 +642,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--t12-fund-recovery" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }
