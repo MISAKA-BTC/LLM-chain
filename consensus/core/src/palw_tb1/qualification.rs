@@ -330,7 +330,7 @@ impl RetainedRound {
                 .roster
                 .holder_keys
                 .iter()
-                .map(|key| key.as_slice().try_into().expect("ML-DSA-65 verification key width"))
+                .map(|key| key.as_slice().try_into().expect("ML-DSA-87 verification key width"))
                 .collect(),
             faults: width(qualification.roster.f)?,
             deadline_position: qualification.preparation_deadline,
@@ -443,6 +443,72 @@ impl PreparedExecPanelCandidate {
     }
 }
 
+/// The public successor qualification keeps VSS identity and mining closure identity
+/// distinct. The holder keys in this view are the actual ML-DSA-65 keys of the
+/// selected roster, not the ML-DSA-87 keys used by the bootstrap qualification.
+pub struct SuccessorMiningQualification<'a> {
+    round: Tb1MiningRound,
+    root: [u8; 64],
+    pub ready: &'a super::vss_public::successor_ready::RetainedReadyCut,
+    pub holders: &'a [super::rebootstrap::RecoveryHolder; 4],
+}
+
+impl SuccessorMiningQualification<'_> {
+    pub fn round(&self) -> Tb1MiningRound {
+        self.round
+    }
+
+    pub fn root(&self) -> [u8; 64] {
+        self.root
+    }
+}
+
+pub struct SuccessorExecPanelQualification<'a> {
+    pub exec: SuccessorMiningQualification<'a>,
+    pub panel: SuccessorMiningQualification<'a>,
+}
+
+impl<'a> SuccessorExecPanelQualification<'a> {
+    /// Read the public qualification inputs for both rounds. Actual capacity
+    /// reservations and a PREPARED inclusion are checked by their native owner.
+    pub fn from_ready(
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        recovery: &'a super::rebootstrap::RecoveryReceipt,
+        ready: &'a super::vss_public::successor_ready::JointReadyReceipt,
+    ) -> io::Result<Self> {
+        use crate::{config::genesis::PALW_T12_GENESIS, palw_attempt_v2::palw_network_domain_v2_for};
+        if recovery.statement.genesis != PALW_T12_GENESIS.hash {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "successor qualification requires testnet-12"));
+        }
+        let chain = palw_network_domain_v2_for(b"testnet-12", Some(recovery.statement.genesis)).as_bytes();
+        let roots = state.tb1_successor_qualification_roots(recovery, ready)?;
+        let build = |i: usize, purpose| {
+            let schedule = &recovery.plan.rounds[i];
+            SuccessorMiningQualification {
+                round: Tb1MiningRound {
+                    chain_id: chain,
+                    roster_root: recovery.plan.roster.as_bytes(),
+                    role_epoch: recovery.statement.generation,
+                    logical_round: i as u64,
+                    purpose,
+                    schedule_id: recovery.statement.successor.as_bytes(),
+                    close_blue_score: schedule.vss_and_freeze_blue[5],
+                    release_from_daa: schedule.release_from_daa,
+                    deadline_exclusive_daa: schedule.deadline_exclusive_daa,
+                },
+                root: roots[i],
+                ready: &ready.rounds[i],
+                holders: &recovery.holders,
+            }
+        };
+        Ok(Self { exec: build(0, Tb1MiningPurpose::Exec), panel: build(1, Tb1MiningPurpose::Panel) })
+    }
+
+    pub fn rounds(&self) -> QualifiedExecPanel {
+        QualifiedExecPanel::from_roots(self.exec.round, self.exec.root, self.panel.round, self.panel.root)
+    }
+}
+
 impl QualifiedExecPanel {
     pub fn new(
         exec: Tb1MiningRound,
@@ -451,15 +517,19 @@ impl QualifiedExecPanel {
         panel_q: &Tb1Qualification<'_>,
     ) -> io::Result<Self> {
         check_panel_schedule(Tb1MiningPurpose::Exec, &exec, exec_q, &panel, panel_q)?;
+        Ok(Self::from_roots(exec, exec_q.root(), panel, panel_q.root()))
+    }
+
+    fn from_roots(exec: Tb1MiningRound, exec_qual: [u8; 64], panel: Tb1MiningRound, panel_qual: [u8; 64]) -> Self {
         let marker = Sha3_512::new()
             .chain_update(b"MISAKA/private/TB1/qualified-exec-panel/v1")
             .chain_update(exec.id())
-            .chain_update(exec_q.root())
+            .chain_update(exec_qual)
             .chain_update(panel.id())
-            .chain_update(panel_q.root())
+            .chain_update(panel_qual)
             .finalize()
             .into();
-        Ok(Self { exec, panel, exec_qual: exec_q.root(), panel_qual: panel_q.root(), marker })
+        Self { exec, panel, exec_qual, panel_qual, marker }
     }
 
     pub fn exec(&self) -> &Tb1MiningRound {

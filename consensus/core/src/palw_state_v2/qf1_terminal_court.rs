@@ -590,7 +590,8 @@ impl PalwChainStateV2 {
         rounds: &crate::palw_tb1::qualification::QualifiedExecPanel,
     ) -> std::io::Result<bool> {
         let Some(ready) = self.tb1_successor_joint_ready()? else { return Ok(false) };
-        if preparation_parent.tb1_successor_qualification_roots(recovery, &ready)? != [rounds.exec_qual(), rounds.panel_qual()] {
+        let expected = crate::palw_tb1::qualification::SuccessorExecPanelQualification::from_ready(preparation_parent, recovery, &ready)?;
+        if expected.rounds().commitment() != rounds.commitment() {
             return Ok(false);
         }
         if ready.block == preparation {
