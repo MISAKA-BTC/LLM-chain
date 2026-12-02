@@ -1,4 +1,4 @@
-"""Review or assemble the one-time TB1RCV02 testnet-12 certificate offline.
+"""Review or assemble a one-time TB1RCV02 or key-bound TB1RCV03 testnet-12 certificate offline.
 
 The proposal JSON has a ruleset object, stableAnchor, validFromDaa, deadlineExclusiveDaa,
 suite, seats, rounds, serviceFromDaa, serviceUntilExclusive, evidenceUntilExclusive,
@@ -452,6 +452,8 @@ def main():
     p.add_argument('--stage-policy', type=Path, help='compare the reviewed capacity table with the signed stagePolicyId')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
+    if (args.body_out or args.review_out or args.carrier_out) and not args.stage_policy:
+        p.error('--stage-policy is required to select the signed recovery format before writing an artifact')
     try:
         public = json.loads(args.manifest.read_bytes())
         manifest = bytes.fromhex(public['planBorshHex'])
@@ -473,8 +475,12 @@ def main():
         if bool(args.successor_public_keys) != key_bound:
             raise ValueError('the authenticated handover policy requires four public key files')
         context = KEY_BOUND_RECOVERY_CONTEXT if key_bound else COMMON_RECOVERY_CONTEXT
+        seat_bindings = []
         if key_bound:
-            body += bound_successor_keys(proposal['seats'], [json.loads(path.read_bytes()) for path in args.successor_public_keys])
+            key_roots = bound_successor_keys(proposal['seats'], [json.loads(path.read_bytes()) for path in args.successor_public_keys])
+            body += key_roots
+            seat_bindings = [dict(seat=i, **seat, keyCommitment=key_roots[64*i:64*(i+1)].hex())
+                             for i, seat in enumerate(proposal['seats'])]
         assignment = hash_bytes(context, body).hex()
         loads = capacity_review(proposal, short_freeze=short, authenticated_handover=key_bound)
         timing = None
@@ -483,7 +489,8 @@ def main():
             from misaka_wrpc_json import WsRpc
             with closing(WsRpc(port=args.timing_rpc_port, timeout=10)) as rpc:
                 samples = observe_timing(rpc)
-                depths = publication_depths(rpc, samples[0])
+                if not key_bound:
+                    depths = publication_depths(rpc, samples[0])
                 if key_bound:
                     timing = dict(publicationPolicy=policy, closeDepth=short_freeze_timing(samples),
                                   cohortPreparation='owner key registration, handover inclusion and lead time must be verified')
@@ -518,7 +525,9 @@ def main():
             with args.body_out.open('xb') as dst:
                 dst.write(body)
         print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
-                              context=context, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(), assignment=assignment, bodyBytes=len(body), publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,
+                              context=context if reviewed_policy else None, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(),
+                              assignment=assignment if reviewed_policy else None, bodyBytes=len(body) if reviewed_policy else None,
+                              successorKeyBindings=seat_bindings, publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,
                               roster=body[312:376].hex(), schedule=body[824:888].hex(),
                               chainChecksPending=['activation and predecessor state', 'anchor stability',
                                                  'inclusion DAA and blue', 'funded bond eligibility and duty capacity']),

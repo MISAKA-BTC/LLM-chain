@@ -298,7 +298,7 @@ d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6
 
 初回案の候補は読み取り専用の `tb1-common-candidates` で確認できる。指定した選択親、拘束額、候補上限で全候補を導出し、上限超過の場合は一覧を切り詰めずエラーを返す。未有効化時の試算にはその状態を表示する。
 
-運用上、初回案は `scripts/drills/tb1_common_recovery_request.py --review-out` で署名本文と公開manifestを含む確認資料にする。候補資格は選択枝の台帳と未使用Bondから再構成し、追加witnessの長さは0とする。各保有者は `--t12-sign-recovery ... common-authorize` で自ノードの選択枝と確認済み計画digestを照合する。集約者は元席の署名を検査して `--carrier-out` でcertificateを生成する。`--t12-fund-common-recovery` はcertificate・digest・手数料UTXOを再確認して取引JSONを出力する。実際の送信と有効化には各々の承認が必要である。
+運用上、初回案は `scripts/drills/tb1_common_recovery_request.py --stage-policy <採択済み容量表> --review-out` で署名本文と公開manifestを含む確認資料にする。候補資格は選択枝の台帳と未使用Bondから再構成し、追加witnessの長さは0とする。TB1HCR01では `--successor-public-keys` に後継4席の公開鍵資料を席順で指定し、各席のoperator・Bond・鍵commitmentと署名対象digestを照合する。各保有者は `--t12-sign-recovery ... common-authorize` で自ノードの選択枝と確認済み計画digestを照合する。集約者は元席の署名を検査して `--carrier-out` でcertificateを生成する。`--t12-fund-common-recovery` はcertificate・digest・手数料UTXOを再確認して取引JSONを出力する。実際の送信と有効化には各々の承認が必要である。
 
 選出後の `TB1KEY02` は役務IDと席に、共通Bond所有者が認可した役務署名鍵とEXEC・PANEL・ROLE別の通信認証鍵を束縛する。Nodeは所有者署名、各鍵の用途別所持署名、鍵の一意性と期限を確認する。鍵の束縛は参加希望の登録手続きではなく、既に義務を負う担当者による履行の一部である。私信の機密性には別途、suite所定の秘匿channelを使う。
 

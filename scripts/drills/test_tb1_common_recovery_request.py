@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -25,6 +26,61 @@ def proposal():
 
 
 class CommonRecoveryTest(unittest.TestCase):
+    def test_signing_artifacts_require_explicit_policy(self):
+        script = Path(r.__file__).resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'out'
+            for option in ('--review-out', '--body-out', '--carrier-out'):
+                result = subprocess.run([os.sys.executable, script, 'manifest', 'proposal', option, target],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('--stage-policy is required', result.stderr)
+                self.assertFalse(target.exists())
+
+    def test_key_bound_review_matches_signed_seat_order(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        manifest = bytes(10520)
+        predecessor = r.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', manifest).hex()
+        plan = proposal()
+        rows = [[100000]*6 for _ in range(28)]
+        profile = dict(partition=rows[0], phases=dict(EXEC=rows[1:10], PANEL=rows[10:19], ROLE=rows[19:]),
+                       maxOpenAssignments=2, publicationPolicy='TB1HCR01')
+        wire = b''.join(struct.pack('<6Q', *row) for row in rows) + struct.pack('<H', 2)
+        plan['ruleset']['stagePolicyId'] = r.hash_bytes('MISAKA/TB1/stage-capacity-policy/authenticated-handover/v1', wire).hex()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(r, 'PREDECESSOR', predecessor):
+            root = Path(tmp)
+            def save(name, value):
+                path = root / name
+                path.write_text(json.dumps(value))
+                return str(path)
+            args = ['review', save('manifest', dict(planBorshHex=manifest.hex(), planId=predecessor)), save('proposal', plan)]
+            out = StringIO()
+            with patch('sys.argv', args), redirect_stdout(out):
+                r.main()
+            self.assertIsNone(json.loads(out.getvalue())['assignment'])
+            keyfiles = []
+            for seat in range(4):
+                keys = [bytes([1 + seat*4 + k]) * 2592 for k in range(4)]
+                hashes = [r.hash_bytes('MISAKA/TB1/common-role/channel-key/v2', key).hex() for key in keys]
+                keyfiles.append(save(str(seat), dict(algorithm='ML-DSA-87', signingKeyHex=keys[0].hex(), endpointKey=hashes[0],
+                    channels=[dict(purpose=p, publicKeyHex=k.hex(), commitment=h)
+                              for p,k,h in zip(('EXEC','PANEL','ROLE'),keys[1:],hashes[1:])])))
+            packet = root / 'packet'
+            args += ['--stage-policy', save('policy', profile), '--review-out', str(packet), '--successor-public-keys', *keyfiles]
+            out = StringIO()
+            with patch('sys.argv', args), redirect_stdout(out):
+                r.main()
+            report = json.loads(out.getvalue())
+            body = packet.read_bytes()[:-len(manifest)]
+            self.assertEqual(len(body), 1708)
+            self.assertEqual(report['assignment'], r.hash_bytes(r.KEY_BOUND_RECOVERY_CONTEXT, body).hex())
+            for i, seat in enumerate(plan['seats']):
+                self.assertEqual(report['successorKeyBindings'][i],
+                                 dict(seat=i, **seat, keyCommitment=body[1452+64*i:1516+64*i].hex()))
+
     def test_reviewed_stage_policy_binds_every_slice(self):
         from hashlib import sha3_512
         from struct import pack
