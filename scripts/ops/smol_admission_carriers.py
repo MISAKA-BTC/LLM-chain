@@ -104,13 +104,27 @@ def freeze_file(path, digest, destination):
     destination.write_bytes(data)
 
 
-def check_migration(review, parent):
+def check_migration(review, parent, stage='binding'):
     cut = review['migrationActivationDaa']
+    daa = review['daa']
     rows = review['genesisMarkets']
-    require(review['selectedParent'] == parent and type(cut) is int and cut <= review['daa']
-            and bool(rows) and all(row['marketEligibleUnderMigrationRules'] is True
-                                   and row['enrollmentMarketError'] is None for row in rows),
+    require(review['selectedParent'] == parent and type(cut) is int and type(daa) is int
+            and 0 <= cut <= daa and bool(rows),
             'approved market migration conditions are not active at this selected parent')
+    enrolled = review['authorityEnrolled']
+    require(type(enrolled) is bool and stage in ('binding', 'enrollment', 'proposal', 'vote'),
+            'invalid admission stage or authority status')
+    if enrolled:
+        require(stage != 'enrollment', 'committee already enrolled')
+        require(review['enrolledAuthorityMatchesManifest'] is True, 'selected committee differs from approved manifest')
+        for row in rows:
+            pending = row['migrationPending'] is True and row['migrationCompleted'] is False and row['moe3Exists'] is False
+            complete = row['migrationCompleted'] is True and row['moe3Exists'] is True and row['migrationPending'] is False
+            require(pending or complete, 'missing or inconsistent selected genesis market migration')
+    else:
+        require(stage in ('binding', 'enrollment'), 'committee enrollment required')
+        require(all(row['marketEligibleUnderMigrationRules'] is True and row['enrollmentMarketError'] is None
+                    for row in rows), 'genesis market cannot start migration')
 
 
 def check_coin_maturity(entry, daa, maturity):
@@ -159,7 +173,7 @@ def prepare(args, rpc):
         base = [str(args.config), 'testnet-12', str(args.carriage), args.parent, args.state_root, args.header]
         review = [str(args.builder.resolve()), '--t12-review-mad2-enrollment', *base, str(manifest)]
         reviewed = json.loads(subprocess.run(review, stdout=subprocess.PIPE, check=True).stdout)
-        check_migration(reviewed, args.parent)
+        check_migration(reviewed, args.parent, args.stage)
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
         cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *base,

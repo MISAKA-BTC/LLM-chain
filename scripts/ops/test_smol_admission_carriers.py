@@ -37,13 +37,33 @@ class FundingTests(unittest.TestCase):
 
     def test_requires_active_migration_before_funding(self):
         market = dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None)
-        review = dict(selectedParent='p', daa=12, migrationActivationDaa=12, genesisMarkets=[market])
+        review = dict(selectedParent='p', daa=12, migrationActivationDaa=12, genesisMarkets=[market], authorityEnrolled=False)
         check_migration(review, 'p')
         for change in (dict(migrationActivationDaa=None), dict(migrationActivationDaa=13),
                        dict(selectedParent='other'), dict(genesisMarkets=[]),
                        dict(genesisMarkets=[dict(market, enrollmentMarketError='pending')])):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check_migration(dict(review, **change), 'p')
+
+    def test_followup_admission_uses_the_selected_committee_and_migration_state(self):
+        pending = dict(migrationPending=True, migrationCompleted=False, moe3Exists=False)
+        completed = dict(migrationPending=False, migrationCompleted=True, moe3Exists=True,
+                         marketEligibleUnderMigrationRules=False, enrollmentMarketError='already initialized')
+        review = dict(selectedParent='p', daa=20, migrationActivationDaa=12, authorityEnrolled=True,
+                      enrolledAuthorityMatchesManifest=True, genesisMarkets=[completed, pending])
+        for stage in ('binding', 'proposal', 'vote'):
+            check_migration(review, 'p', stage)
+        with self.assertRaisesRegex(ValueError, 'already enrolled'):
+            check_migration(review, 'p', 'enrollment')
+        for stage in ('proposal', 'vote'):
+            with self.assertRaisesRegex(ValueError, 'enrollment required'):
+                check_migration(dict(review, authorityEnrolled=False), 'p', stage)
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                check_migration(dict(review, enrolledAuthorityMatchesManifest=False), 'p', stage)
+            for row in (dict(completed, moe3Exists=False), dict(completed, migrationPending=True),
+                        dict(pending, migrationPending=False), dict(pending, moe3Exists=True)):
+                with self.subTest(stage=stage, row=row), self.assertRaisesRegex(ValueError, 'inconsistent'):
+                    check_migration(dict(review, genesisMarkets=[row]), 'p', stage)
 
     def test_pending_conflicts_with_authorized_root(self):
         txid, index = next(iter(ROOTS)).split(':')

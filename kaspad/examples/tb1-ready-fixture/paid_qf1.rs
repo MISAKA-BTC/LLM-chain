@@ -393,7 +393,8 @@ pub(super) fn enroll_mad2(
 
     let point = state.last_point().ok_or("missing selected parent")?;
     let plan = params.palw_mad2_plan_at(point.daa_score).ok_or("MAD2 plan is inactive")?;
-    let enrolled = state.mad2_admission_authority().is_some();
+    let authority = state.mad2_admission_authority();
+    let enrolled = authority.is_some();
     let mut genesis_rows = Vec::new();
     let mut ready = !enrolled;
     if params.palw_common_admission_active_at(point.daa_score) {
@@ -410,6 +411,7 @@ pub(super) fn enroll_mad2(
                     genesis_rows.push(serde_json::json!({
                         "model":class_id, "artifact":artifact_root, "wholeMarket":state.model_market(class_id),
                         "migrationPending":state.moe3_legacy_market_pending(*class_id),
+                        "migrationCompleted":state.moe3_legacy_market_migrated(*class_id),
                         "moe3Exists":state.moe3_market(*class_id).is_some(),
                         "marketEligibleUnderMigrationRules":state.check_admission_genesis_market(*class_id, *artifact_root, true).is_ok(),
                         "enrollmentMarketError":eligibility.err().map(|e| format!("{e:?}")),
@@ -433,6 +435,7 @@ pub(super) fn enroll_mad2(
     let Some(funding) = funding else {
         println!("{}", serde_json::json!({"selectedParent":point.block, "daa":point.daa_score, "plan":plan,
             "policy":policy, "version":version, "rosterMarker":Hash64::from_bytes(marker), "authorityEnrolled":enrolled,
+            "enrolledAuthorityMatchesManifest":authority.as_ref().is_some_and(|a| a.marker == marker && a.policy == policy && a.version == version),
             "marketAndAuthorityPreflightPassed":ready, "migrationActivationDaa":params.palw_current_protocol_cut(),
             "coinbaseSpendMaturityDaa":params.coinbase_spend_maturity(), "genesisMarkets":genesis_rows, "payloadBytes":payload.len()}));
         return Ok(());
