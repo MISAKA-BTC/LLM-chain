@@ -91,6 +91,18 @@ pub struct PlannedPermit {
     pub producer: PalwBondKeyV2,
 }
 
+impl PlannedPermit {
+    fn matches_receipt(&self, receipt: &crate::palw_unified_carrier_and_eligibility_v1::schedule::VerifiedScheduleSpend) -> bool {
+        let spend = &receipt.spend;
+        self.selected_parent == receipt.selected_parent && self.template_anchor == spend.signed_anchor
+            && self.signed_round == spend.signed_round && self.slot == spend.slot && self.index == spend.permit_index
+            && self.schedule_id == receipt.schedule_id && self.certificate_id == receipt.certificate_id
+            && self.certificate_block == receipt.certificate_block && self.publication_slot == receipt.publication_slot
+            && self.work == spend.work && self.producer == spend.producer && self.hold.purpose == spend.purpose
+            && self.hold.freeze == receipt.freeze && self.hold.freeze_block == receipt.freeze_block
+    }
+}
+
 /// Common TB1 integration implements this against the node's authenticated
 /// header/body view. Control carriers use native authority without SCHEDULE.
 mod sealed { pub trait Reader {} }
@@ -204,6 +216,16 @@ impl AcceptedCarrier {
             || !(receipt.freeze.first_slot..receipt.freeze.end_slot_exclusive).contains(&spend.slot)
         {
             return Err(ScheduleSpendError::Binding);
+        }
+        // The producer and validator must derive the same TX permit from the
+        // same publication at the signed anchor, including after a tip change.
+        if spend.purpose == ExecPurpose::Transactions {
+            let plan = authority.verify_assignment(
+                self.parent, spend.signed_anchor, spend.signed_round, certificate_block, publication, policy,
+            ).map_err(ScheduleSpendError::Publication)?;
+            if !plan.is_some_and(|plan| plan.matches_receipt(&receipt)) {
+                return Err(ScheduleSpendError::Binding);
+            }
         }
         let hold = CreditHold { freeze: receipt.freeze, freeze_block: receipt.freeze_block, purpose: spend.purpose };
         self.spend = Some(CertifiedUse { spend, hold, publication: certificate_block, certificate: receipt.certificate_id });
@@ -385,4 +407,42 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
         builder.write_kernel_row_encoded_v1(TABLE, &key(USED, *work), Some(&consumed))?;
     }
     builder.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&carrier.global_slot))
+}
+
+#[cfg(test)]
+mod schedule_binding_tests {
+    use super::*;
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::VerifiedScheduleSpend;
+
+    #[test]
+    fn transaction_spend_matches_the_planned_permit_at_its_anchor() {
+        let id = Hash64::from_u64_word;
+        let producer = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(1), 0));
+        let freeze = ScheduleFreeze {
+            network: id(2), carrier_network: [3; 32], policy_generation: 1, generation: 4, round: 5,
+            roster: id(6), purpose_domain: id(7), credit_set: id(8), reservation: id(9), allocation_policy: id(10),
+            first_slot: 20, end_slot_exclusive: 30,
+        };
+        let spend = ScheduledSpend {
+            work: id(11), producer, slot: 21, schedule_id: id(12), signed_anchor: id(13),
+            signed_round: 18, permit_index: 2, header: [14; 32], purpose: ExecPurpose::Transactions,
+        };
+        let receipt = VerifiedScheduleSpend {
+            publication_slot: 15, schedule_id: spend.schedule_id, freeze: freeze.clone(), selected_parent: id(16),
+            certificate_block: id(17), freeze_block: id(18), certificate_id: id(19), seed: [20; 32], spend: spend.clone(),
+        };
+        let plan = PlannedPermit {
+            schedule_id: spend.schedule_id, publication_slot: receipt.publication_slot, certificate_id: receipt.certificate_id,
+            certificate_block: receipt.certificate_block, selected_parent: receipt.selected_parent,
+            template_anchor: spend.signed_anchor, signed_round: spend.signed_round, slot: spend.slot, index: spend.permit_index,
+            work: spend.work, hold: CreditHold { freeze, freeze_block: receipt.freeze_block, purpose: spend.purpose }, producer,
+        };
+        assert!(plan.matches_receipt(&receipt));
+        assert!(!PlannedPermit { index: 3, ..plan.clone() }.matches_receipt(&receipt));
+        assert!(!PlannedPermit { certificate_block: id(99), ..plan.clone() }.matches_receipt(&receipt));
+        assert!(!PlannedPermit { selected_parent: spend.signed_anchor, ..plan.clone() }.matches_receipt(&receipt));
+        let mut other = plan;
+        other.hold.freeze.credit_set = id(99);
+        assert!(!other.matches_receipt(&receipt));
+    }
 }
