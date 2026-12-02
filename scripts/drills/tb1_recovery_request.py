@@ -100,6 +100,11 @@ def main():
     actual = hashlib.sha3_512(b'MISAKA/private/TB1/isolated-bootstrap/v1' + plan).hexdigest()
     if len(plan) != 10520 or actual != PREDECESSOR or manifest['planId'] != actual:
         parser.error('manifest differs from the testnet-12 recovery predecessor')
+    # Five VSS blue cuts precede the two bootstrap round triples. Native
+    # verification requires the certificate interval to start after preparation.
+    old_exec_release, = struct.unpack_from('<Q', plan, 64 + 4 * 2592 + 5 * 8 + 8)
+    if args.valid_from < old_exec_release:
+        parser.error('recovery interval opens before original EXEC preparation expires')
     if bool(args.plan) != bool(args.roster):
         parser.error('--plan requires --roster; --public-plan derives its own roster')
     if args.public_plan:
@@ -141,6 +146,14 @@ def main():
     rounds = hashlib.sha3_512(b'MISAKA/TB1/testnet12/rounds/v1' + rows).hexdigest()
     body = statement(GENESIS, args.ruleset, args.anchor, successor, rounds,
                      args.valid_from, args.deadline)
+    round_refs = {}
+    for logical_round, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
+        name = purpose.encode('ascii')
+        preimage = b''.join((b'MISAKA/TB1/testnet12/successor-round/v1',
+                             bytes.fromhex(GENESIS), digest(args.ruleset, 32), suite,
+                             struct.pack('<QB', 1, len(name)), name, struct.pack('<Q', logical_round),
+                             roster, bytes.fromhex(successor)))
+        round_refs[purpose] = hashlib.sha3_512(preimage).hexdigest()
     if args.carrier_out:
         if args.holder_proofs is None:
             parser.error('--carrier-out requires --holder-proofs')
@@ -166,7 +179,7 @@ def main():
                           predecessor=PREDECESSOR, generation=1, requiredRecoverySignatures=3,
                           recoveryKeySha3_512=[hashlib.sha3_512(plan[64+i*2592:64+(i+1)*2592]).hexdigest() for i in range(4)],
                           suite=suite.hex(), roster=roster.hex(),
-                          successor=successor, roundsCommitment=rounds, rounds=review,
+                          successor=successor, roundsCommitment=rounds, rounds=review, roundRefs=round_refs,
                           holderContext='MISAKA/TB1/testnet12/successor-holder/v1',
                           holders=[dict(slot=i, lease=lease.hex(), keySha3_512=hashlib.sha3_512(keys[i]).hexdigest(),
                                         messageHex=(body + bytes([i])).hex()) for i, lease in enumerate(leases)],

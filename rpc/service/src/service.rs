@@ -4140,9 +4140,11 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let recovery = if params.palw_t12_initial_recovery_active_at(now_daa) {
                 match session.spawn_blocking(move |c| c.palw_tb1_initial_recovery(tip)).await {
                     Ok(Some(receipt)) => {
-                        let rounds: Vec<_> = ["EXEC", "PANEL", "ROLE"].iter().zip(&receipt.plan.rounds).map(|(purpose, row)| {
+                        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+                        let rounds: Vec<_> = RecoveryPurpose::ORDERED.into_iter().zip(&receipt.plan.rounds).map(|(purpose, row)| {
                             serde_json::json!({
-                                "purpose": purpose, "vssAndFreezeBlue": row.vss_and_freeze_blue,
+                                "purpose": purpose.name(), "roundRef": receipt.round_ref(purpose).to_string(),
+                                "vssAndFreezeBlue": row.vss_and_freeze_blue,
                                 "releaseFromDaa": row.release_from_daa, "deadlineExclusiveDaa": row.deadline_exclusive_daa,
                                 "freezePolicy": row.freeze_policy.to_string(),
                             })

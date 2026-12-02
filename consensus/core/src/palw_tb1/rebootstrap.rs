@@ -163,7 +163,53 @@ pub struct RecoveryReceipt {
     pub holders: [RecoveryHolder; 4],
 }
 
+/// Domain of the first three VSS sessions authorized by a generation-one receipt.
+#[derive(Clone, Copy)]
+pub enum RecoveryPurpose {
+    Exec,
+    Panel,
+    Role,
+}
+
+impl RecoveryPurpose {
+    pub const ORDERED: [Self; 3] = [Self::Exec, Self::Panel, Self::Role];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Exec => "EXEC",
+            Self::Panel => "PANEL",
+            Self::Role => "ROLE",
+        }
+    }
+
+    fn ordinal(self) -> u64 {
+        match self {
+            Self::Exec => 0,
+            Self::Panel => 1,
+            Self::Role => 2,
+        }
+    }
+}
+
 impl RecoveryReceipt {
+    /// Derive only from the authenticated schedule and network identity. Retransmission
+    /// or re-inclusion of the same statement cannot create a second VSS session.
+    pub fn round_ref(&self, purpose: RecoveryPurpose) -> Hash64 {
+        let name = purpose.name().as_bytes();
+        Hash64::from_bytes(Sha3_512::new()
+            .chain_update(b"MISAKA/TB1/testnet12/successor-round/v1")
+            .chain_update(self.statement.genesis.as_bytes())
+            .chain_update(self.statement.ruleset.as_bytes())
+            .chain_update(self.plan.suite.as_bytes())
+            .chain_update(self.statement.generation.to_le_bytes())
+            .chain_update([name.len() as u8])
+            .chain_update(name)
+            .chain_update(purpose.ordinal().to_le_bytes())
+            .chain_update(self.plan.roster.as_bytes())
+            .chain_update(self.statement.successor.as_bytes())
+            .finalize().into())
+    }
+
     /// The preparation must use both authorized purpose schedules on this branch.
     pub fn matches_paid_rounds(&self, rounds: &super::qualification::QualifiedExecPanel, exec_policy: &[u8; 64]) -> bool {
         use super::freeze::Tb1MiningPurpose;

@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- 初回後継のEXEC/PANEL/ROLE別RoundRefのencodingをRFC-0006 §9.1に記録。署名依頼CLIと認可済みreceiptのcommittee RPCに接続。独立したVSS秘密材料の準備・交換と公開testnetでの照合は未実施。
+
 - TB1復旧署名依頼CLIは公開lease条件4件と用途別日程から後継計画・rosterを組み立て、重複担保・予約と期限の不整合を事前検出する。現行holder workerの起動は旧bootstrap用ML-DSA-87・2用途に固定されており、後継ML-DSA-65・独立ROLEのVSS経路への接続が残る。実署名・公開なし。
 
 - 登録済みHEX64の公開Courtと操作CLIにTraceGeometryを接続。指定したタイルの開示をTicketまで認証し、登録プログラムから導出した配置と照合する。位置レコード単独の開示でも、Trace rootへの所属を確認してからタイル数、decisionの有無、最終層carryのReadout開始位置を照合できる。ビルド・公開testnetでの実行は未実施。
