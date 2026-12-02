@@ -14,7 +14,7 @@ pub(super) fn provision(dir: &Path, round: Hash64) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-fn reserve(dir: &Path, round: Hash64, message: &[u8]) -> io::Result<()> {
+pub(super) fn reserve(dir: &Path, round: Hash64, message: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)

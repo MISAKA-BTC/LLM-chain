@@ -47,6 +47,11 @@ impl ConsensusApi for Branch {
         Ok((Default::default(), true))
     }
 
+    fn palw_tb1_short_freeze(&self, tip: Hash64, round: Hash64) -> io::Result<Option<[Hash64; 3]>> {
+        assert_eq!(tip, self.get_sink());
+        Ok((tip == block(3) && round == block(100)).then_some([tip, block(2), Hash64::from_bytes([31; 64])]))
+    }
+
     fn get_header(&self, hash: Hash64) -> ConsensusResult<std::sync::Arc<kaspa_consensus_core::header::Header>> {
         let mut header = kaspa_consensus_core::header::Header::from(&kaspa_consensus_core::config::genesis::SIMNET_GENESIS);
         header.hash = hash;
@@ -75,6 +80,38 @@ impl ConsensusApi for Branch {
     fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> ConsensusResult<bool> {
         Ok(low == high || low == block(1) || (low == block(2) && high == block(3)) || (low == block(4) && high == block(5)))
     }
+}
+
+#[test]
+fn short_share_requires_matching_certificate_and_halts_on_close_reorg() {
+    let dir = tempdir().unwrap();
+    let id = [18; 64];
+    let slot = 0;
+    type Journal = HolderJournal<Vec<u8>>;
+    Journal::provision_bound(dir.path(), id, slot).unwrap();
+    let branch = Branch { tip: 3, finalized: Some(1) };
+    let (mut journal, _) = Journal::resume_bound(dir.path(), id, Vec::new(), slot).unwrap();
+    let cut = freeze(original());
+    let epoch = stable_import_epoch(&branch).unwrap();
+    journal.short_round = Some(block(101));
+    assert!(journal.reserve_message(&branch, cut, b"release", epoch, None).is_err());
+    journal.short_round = Some(block(100));
+    let other = Tb1HolderFreeze { freeze_id: [32; 64], ..cut };
+    assert!(journal.reserve_message(&branch, other, b"release", epoch, None).is_err());
+    assert!(journal.read_record().unwrap().is_none());
+    journal.reserve_message(&branch, cut, b"release", epoch, None).unwrap();
+    drop(journal);
+    let (mut journal, anchor) = Journal::resume_bound(dir.path(), id, Vec::new(), slot).unwrap();
+    assert_eq!(anchor, Some(block(2)));
+    journal.short_round = Some(block(100));
+    journal.observe_branch(&branch).unwrap();
+    let previous = journal.read_record().unwrap();
+    assert!(journal.reserve_message(&branch, cut, b"different release", epoch, previous).is_err());
+    let error = journal.observe_branch(&B).unwrap_err();
+    assert!(matches!(custody_cause(&error), Tb1CustodyError::Halted));
+    drop(journal);
+    let (reopened, _) = Journal::resume_bound_with_policy(dir.path(), id, Vec::new(), slot, Some(block(100))).unwrap();
+    assert!(matches!(reopened.check_halt(), Err(Tb1CustodyError::Halted)));
 }
 
 #[test]

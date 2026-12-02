@@ -421,6 +421,11 @@ impl<K> HolderJournal<K> {
     }
 
     fn resume_bound(dir: &Path, id: [u8; 64], key: K, slot: u32) -> io::Result<(Self, Option<Hash64>)> {
+        Self::resume_bound_with_policy(dir, id, key, slot, None)
+    }
+
+    fn resume_bound_with_policy(dir: &Path, id: [u8; 64], key: K, slot: u32, short_round: Option<Hash64>)
+        -> io::Result<(Self, Option<Hash64>)> {
         let path = std::path::absolute(location(dir, &id))?;
         let file = options().open(&path)?;
         if !file.metadata()?.is_file() {
@@ -428,8 +433,13 @@ impl<K> HolderJournal<K> {
         }
         try_exclusive_lease(&file)
             .map_err(|error| if error.kind() == ErrorKind::WouldBlock { Tb1CustodyError::JournalInUse } else { error.into() })?;
-        let mut journal = Self { short_round: None, halt: None, file, path, directory: File::open(dir)?, id, key, slot };
-        let anchor = journal.read_record()?.as_ref().map(Self::record_anchor);
+        let mut journal = Self { short_round, halt: None, file, path, directory: File::open(dir)?, id, key, slot };
+        let anchor = match journal.read_record() {
+            Ok(record) => record.as_ref().map(Self::record_anchor),
+            // A durably aborted short round stays leased and halted while other rounds resume.
+            Err(Tb1CustodyError::Halted) if short_round.is_some() => None,
+            Err(error) => return Err(error.into()),
+        };
         Ok((journal, anchor))
     }
 

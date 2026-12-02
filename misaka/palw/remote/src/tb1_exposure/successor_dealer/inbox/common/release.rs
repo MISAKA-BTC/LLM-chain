@@ -14,9 +14,10 @@ mod short_vote;
 
 type CommonJournal = HolderJournal<Vec<u8>>;
 
-fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8]) -> [u8; 64] {
+fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8], short: bool) -> [u8; 64] {
     Sha3_512::new()
-        .chain_update(if key.len() == 1952 { b"MISAKA/TB1/common-duty/role-exposure/v2".as_slice() }
+        .chain_update(if short { b"MISAKA/TB1/common-duty/short-exposure/ML-DSA-87/v1".as_slice() }
+                      else if key.len() == 1952 { b"MISAKA/TB1/common-duty/role-exposure/v2".as_slice() }
                       else { b"MISAKA/TB1/common-duty/role-exposure/ML-DSA-87/v3".as_slice() })
         .chain_update(assignment.as_bytes())
         .chain_update(round.as_bytes())
@@ -31,7 +32,7 @@ pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize, short: 
     let mut manifest = OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join("role-journal"))?;
     for purpose in RecoveryPurpose::ORDERED {
         let round = epoch.round_ref(purpose);
-        let id = binding(epoch.assignment, round, seat as u8, key);
+        let id = binding(epoch.assignment, round, seat as u8, key, short);
         CommonJournal::provision_bound(dir, id, seat as u32)?;
         // Provision with the secret material; never manufacture a missing vote journal on restart.
         if short { short_vote::provision(dir, round)?; }
@@ -39,6 +40,7 @@ pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize, short: 
     }
     manifest.write_all(&[seat as u8])?;
     manifest.write_all(key)?;
+    if short { manifest.write_all(b"TB1SFR01")?; }
     manifest.sync_all()?;
     File::open(dir)?.sync_all()
 }
@@ -68,8 +70,12 @@ impl CommonRoleJournals {
                     if !manifest.metadata()?.is_file() {
                         return Err(invalid("invalid common journal manifest"));
                     }
-                    manifest.take(2786).read_to_end(&mut bytes)?;
+                    manifest.take(2794).read_to_end(&mut bytes)?;
                     // Previous installations provisioned only the ROLE round. No journal is manufactured on resume.
+                    let short = bytes.len() == 2793;
+                    let bytes = if short {
+                        bytes.strip_suffix(b"TB1SFR01").ok_or_else(|| invalid("invalid short duty manifest tag"))?
+                    } else { bytes.as_slice() };
                     if !matches!(bytes.len(), 2017 | 2145 | 2785) {
                         return Err(invalid("invalid common duty journal dimensions"));
                     }
@@ -86,9 +92,8 @@ impl CommonRoleJournals {
                         if journals.iter().any(|(v, _)| v == &round) {
                             return Err(invalid("repeated common duty journal"));
                         }
-                        let id = binding(assignment, round, seat, key);
-                        let (journal, _) =
-                            CommonJournal::resume_bound(&dir, id, key.to_vec(), seat as u32)?;
+                        let id = binding(assignment, round, seat, key, short);
+                        let (journal, _) = CommonJournal::resume_bound_with_policy(&dir, id, key.to_vec(), seat as u32, short.then_some(round))?;
                         journals.push((round, journal));
                     }
                     Ok(journals)
@@ -104,7 +109,11 @@ impl CommonRoleJournals {
             }
         }
         for (_, journal) in self.0.values_mut().flatten() {
-            result = result.and(journal.observe_branch(native));
+            let observation = journal.observe_branch(native);
+            if journal.short_round.is_some() && matches!(journal.halt, Some(Ok(()))) {
+                continue;
+            }
+            result = result.and(observation);
         }
         result
     }
@@ -150,18 +159,20 @@ impl CommonRoleJournals {
             .and_then(|js| js.iter_mut().find(|(r, _)| *r == round))
             .map(|(_, j)| j)
             .ok_or_else(|| invalid("missing persistent journal for the selected common duty"))?;
-        if journal.id != binding(expected, round, seat as u8, &epoch.keys[seat])
+        let short = short_freeze_policy.filter(|id| epoch.capacity_policy == Some(*id));
+        if journal.short_round != short.map(|_| round)
+            || journal.id != binding(expected, round, seat as u8, &epoch.keys[seat], short.is_some())
             || journal.slot as usize != seat
             || journal.key.as_slice() != key.verification_key.as_slice()
         {
             return Err(invalid("common ROLE journal binding differs"));
         }
+        journal.check_halt()?;
         let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
         let head = native.get_header(tip).map_err(io::Error::other)?;
         if head.hash != tip || !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score) {
             return Ok(None);
         }
-        let short = short_freeze_policy.filter(|id| epoch.capacity_policy == Some(*id));
         if short.is_none() && (!native.is_chain_ancestor_of(close, head.pruning_point).map_err(io::Error::other)?
             || !native.is_chain_ancestor_of(close, native.finality_point()).map_err(io::Error::other)?)
         {
@@ -239,19 +250,26 @@ impl CommonRoleJournals {
                     return Ok(None);
                 }
             }
-            if journal.read_record()?.is_some() { return Err(invalid("short freeze vote requested after share exposure")); }
-            let check = || -> io::Result<()> {
-                journal.check_halt()?;
-                journal.check_journal_path()?;
-                if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch {
-                    return Err(invalid("short freeze vote view changed"));
+            match native.palw_tb1_short_freeze(tip, round)? {
+                None => {
+                    if journal.read_record()?.is_some() { return Ok(None); }
+                    short_vote::record(&dir, &statement, seat as u8, key, || {
+                        journal.check_halt()?;
+                        journal.check_journal_path()?;
+                        if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch {
+                            return Err(invalid("short freeze vote view changed"));
+                        }
+                        Ok(())
+                    })?;
+                    return Ok(None);
                 }
-                Ok(())
-            };
-            short_vote::record(&dir, &statement, seat as u8, key, check)?;
-            // The freeze approval contains no VSS shares. The release path must first
-            // observe a native acceptance of the quorum certificate for this close.
-            return Ok(None);
+                Some([_, accepted_close, accepted_id]) if accepted_close == close && accepted_id == statement.freeze_id => {
+                    // Also binds the fourth seat when its vote was not included in the certificate.
+                    short_vote::reserve(&dir, round, &statement.message())?;
+                    journal.certified_window(native, freeze, import_epoch)?;
+                }
+                Some(_) => return Err(invalid("accepted short freeze differs from selected release")),
+            }
         }
         let mut shares = Vec::new();
         for (dealer, end) in ends {
@@ -288,10 +306,11 @@ mod tests {
         let a = Hash64::from_bytes([1; 64]);
         let b = Hash64::from_bytes([2; 64]);
         let k = [3; 2592];
-        let id = binding(a, b, 1, &k);
-        assert_ne!(id, binding(b, b, 1, &k));
-        assert_ne!(id, binding(a, a, 1, &k));
-        assert_ne!(id, binding(a, b, 2, &k));
-        assert_ne!(id, binding(a, b, 1, &[4; 2592]));
+        let id = binding(a, b, 1, &k, false);
+        assert_ne!(id, binding(a, b, 1, &k, true));
+        assert_ne!(id, binding(b, b, 1, &k, false));
+        assert_ne!(id, binding(a, a, 1, &k, false));
+        assert_ne!(id, binding(a, b, 2, &k, false));
+        assert_ne!(id, binding(a, b, 1, &[4; 2592], false));
     }
 }

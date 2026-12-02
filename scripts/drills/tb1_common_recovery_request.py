@@ -199,7 +199,7 @@ def capacity_review(proposal, *, short_freeze=False):
     if short_freeze:
         after_release.update(shortVoteReservation=(1, 8 + 64 + 385), shortVote=(1, 1 + COMMON_SIGNATURE_BYTES))
     after_release.update(exposureJournal=(1, exposed_journal), signedRelease=(1, release_packet))
-    shared = dict(marker=(1, 64), journalManifest=(1, 3 * 64 + 1 + COMMON_KEY_BYTES),
+    shared = dict(marker=(1, 64), journalManifest=(1, 3 * 64 + 1 + COMMON_KEY_BYTES + (8 if short_freeze else 0)),
                   miningReleaseRequests=(2, 64), ownerBindingBody=(1, key_body))
     cold_cache = (12, COMMON_KEY_BYTES)
     def sizes(layout):
