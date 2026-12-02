@@ -107,7 +107,7 @@ def assignment_windows(profile, proposal, accepted_blue, accepted_daa):
     return blue, daa
 
 
-def calendar_capacity(profile, blue, daa):
+def calendar_capacity(profile, blue, daa, *, require_fit=True):
     def peak(windows):
         starts = {start for start, _, _ in windows}
         return [max(sum(row[i] for lo, hi, row in windows if lo <= start < hi) for start in starts)
@@ -116,7 +116,7 @@ def calendar_capacity(profile, blue, daa):
     blue_peak, daa_peak = peak(blue), peak(daa)
     required = [b + d for b, d in zip(blue_peak, daa_peak)]
     for i, (need, limit) in enumerate(zip(required, profile['partition'])):
-        if need > limit:
+        if require_fit and need > limit:
             raise ValueError(f'TB1 column {i}: calendar needs {need}, partition allows {limit}')
     return dict(bluePeak=blue_peak, daaPeak=daa_peak, required=required,
                 partitionRemaining=[limit - need for need, limit in zip(required, profile['partition'])])
@@ -143,7 +143,20 @@ def certificate_overlap_capacity(profile, predecessor, successor):
     new_blue, new_daa = assignment_windows(profile, successor, blue, daa)
     def remaining(windows, now):
         return [(max(lo, now), hi, row) for lo, hi, row in windows if hi > now]
-    return calendar_capacity(profile, remaining(old_blue, blue) + new_blue, remaining(old_daa, daa) + new_daa)
+    blue_windows = remaining(old_blue, blue) + new_blue
+    result = calendar_capacity(profile, blue_windows, remaining(old_daa, daa) + new_daa)
+    # Native Calendar::add holds phase 8 for every purpose while this assignment
+    # has an open case. Only the successor horizon matters for this pair.
+    horizon = max(hi for _, hi, _ in old_daa + new_daa)
+    held = old_daa + [(predecessor['evidenceUntilExclusive'], horizon, stages[8])
+                      for stages in profile['phases'].values()]
+    protected = calendar_capacity(profile, blue_windows, remaining(held, daa) + new_daa, require_fit=False)
+    result['withPredecessorCaseStillOpen'] = dict(
+        required=protected['required'],
+        additionalPartitionNeeded=[max(0, -margin) for margin in protected['partitionRemaining']],
+        fits=all(margin >= 0 for margin in protected['partitionRemaining']),
+    )
+    return result
 
 
 def external_mass_review(profile, protected):

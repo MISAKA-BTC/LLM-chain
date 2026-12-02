@@ -81,6 +81,17 @@ class CommonRecoveryTest(unittest.TestCase):
             r.single_assignment_capacity(profile, plan)
         with self.assertRaisesRegex(ValueError, 'column 5'):
             r.certificate_overlap_capacity(profile, old, new)
+        # Only ROLE is still publishing at handover. An unresolved old case
+        # carries all three retention slices through the successor's releases.
+        for purpose in ('EXEC', 'PANEL'):
+            old['rounds'][purpose]['deadlineExclusiveDaa'] = 270
+        profile['partition'][5] = 65
+        review = r.certificate_overlap_capacity(profile, old, new)
+        self.assertEqual(review['required'][5], 65)
+        held = review['withPredecessorCaseStillOpen']
+        self.assertEqual(held['required'][5], 69)
+        self.assertEqual(held['additionalPartitionNeeded'], [0, 0, 0, 0, 0, 4])
+        self.assertFalse(held['fits'])
         profile.update(maxOpenAssignments=1, partition=[100]*6)
         with self.assertRaisesRegex(ValueError, 'two simultaneous'):
             r.certificate_overlap_capacity(profile, old, new)
