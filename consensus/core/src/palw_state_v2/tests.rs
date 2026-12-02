@@ -29092,6 +29092,19 @@ mod rfc12_market_income {
     }
 
     #[test]
+    fn moe3_registered_trades_require_the_owner_and_any_entitled_contributor() {
+        let (_, mut state, model) = fixture(1_000_000);
+        assert!(state.moe3_registered_payees_known(model));
+        let removed = state.bonds.remove(&bond_key(2)).unwrap();
+        assert!(!state.moe3_registered_payees_known(model));
+        state.model_lines.get_mut(&model).unwrap().contributor_permille_of_leg = 0;
+        assert!(state.moe3_registered_payees_known(model));
+        state.bonds.insert(bond_key(2), removed);
+        state.bonds.remove(&bond_key(1));
+        assert!(!state.moe3_registered_payees_known(model));
+    }
+
+    #[test]
     fn rfc12_carrier_buy_sell_income_uses_only_r_and_excludes_returned_principal() {
         let (p, state, class) = fixture(GROSS);
         let e = extras();

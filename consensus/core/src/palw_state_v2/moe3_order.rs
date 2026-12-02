@@ -296,6 +296,20 @@ impl PalwChainStateV2 {
         }
     }
 
+    /// RFC-0016 §2.3 requires registered fee recipients to be resolvable before a trade.
+    /// This also applies to small orders whose creator fee would round to zero.
+    pub(super) fn moe3_registered_payees_known(&self, model: Hash64) -> bool {
+        let Some(line) = self.model_line_or_founding(&model) else { return false };
+        if !line.owner.is_some_and(|key| self.bond(&key).is_some()) { return false; }
+        if line.contributor_permille_of_leg == 0 { return true; }
+        let Some(version) = self.model_version(&model, line.current) else { return false };
+        match version.adopted_from {
+            None => true,
+            Some(id) => self.model_proposals.get(&id).is_some_and(|proposal|
+                proposal.line_id == model && self.bond(&proposal.by).is_some()),
+        }
+    }
+
     fn order_quote(&self, order: Order, payer: Hash64, daa: u64, cut: Option<u64>)
         -> Result<Option<(Trade, u128, Vec<u8>)>, PalwStateV2Error>
     {
@@ -304,6 +318,10 @@ impl PalwChainStateV2 {
             || !self.model_mining_authorized_at_cut(order.model, daa, cut) { return Ok(None); }
         let Some(market) = self.read_moe3_market(order.model)? else { return Ok(None) };
         let Some(creator) = self.moe3_creator(order.model, daa, cut) else { return Ok(None) };
+        if creator == Creator::Registered && cut.is_some_and(|activation| daa >= activation)
+            && !self.moe3_registered_payees_known(order.model) {
+            return Ok(None);
+        }
         let Some(account) = self.position_source(order.model, payer, order.bond) else { return Ok(None) };
         let held: u128 = self.position_value(&account)?;
         let priced = match order.side {

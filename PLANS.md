@@ -413,3 +413,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - SmolLM2の初回binding署名前・送信前の選択台帳照合を review-binding に統合。後続4取引と同じ固定SHA256の委員会manifestを一時コピーしてnative照合に渡す。元登録者、root候補、承認UTXO・成熟・mempool・同一親を確認。変更manifestをnative実行前に拒否する回帰を含むPython試験10件成功。実署名・送信・支出なし。
 
 - POSITION売買の4ノード証跡に、元Finalと同じclaim・attempt・close・slot・reservationを持つ受賞ブロックのcoinbase出力を追加。発行outpoint・スクリプト・金額・原資DAA・消費済み予約と照合し、直後の選択ブロックで4台の受理IDを要求する。売却代金が支払待ちでも原資照合は先に保存する。既存Python経路試験8件成功、Rustは構文のみ。実受賞・売買照合は未実施。
+
+- RFC-0016 §2.3の登録者あり市場で、現行境界以降の売買はowner、および採用版で受取権を持つcontributorのbondを選択台帳から解決できる場合に約定する。宛先不明時の旧fee burn・ownerへの振替を防ぎ、購入は既存の返金経路を使う。端数でfeeが0になる注文も同じ受付条件。受取bond欠落・配分0のRust回帰を追加。構文・差分確認のみ、ビルド・公開有効化なし。
