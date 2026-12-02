@@ -88,7 +88,7 @@ FreezeRecord = {
 | 座標 | roster slotに対応する相異なる非0 field値。indexと鍵をnativeが固定 |
 | 秘密・係数 | 理想モデルでは独立一様。実装では適切なentropyでseedしたCSPRNGとrejection sampling |
 | VSS | Asharov–Lindell ECCC TR11-036 revision5 §5 Protocol5.6の完全手順 |
-| 認証 | ML-DSA-65。鍵登録・所有証明・context・正規符号化を検査 |
+| 認証 | ML-DSA-87（検証鍵2,592 B、署名4,627 B）。鍵登録・所有証明・context・正規符号化を検査 |
 | 私信 | ML-KEM-768、認証・鍵確認・用途別sessionを組み合わせたchannelとAES-256-GCM |
 | context/commitment hash | SHA3-512、64byte |
 | seed | SHAKE256、32byte |
@@ -278,6 +278,8 @@ testnet-12のこの後継計画では、PANELのfreeze policyに現行の一席�
 初回後継計画のVSS用RoundRef v1は、ASCII `MISAKA/TB1/testnet12/successor-round/v1`、genesis (64 B)、consensusParamsId (32 B)、suite (64 B)、role epoch（初回復旧世代1、u64 LE）、purpose名の長さ（u8）とASCII名、logical round（EXEC=0、PANEL=1、ROLE=2、u64 LE）、roster commitment・後継plan ID（各64 B）を順に連結したSHA3-512とする。日程は後継plan IDが固定する。同じ計画の再包含で識別子を変えない。各roundはこの識別子で独立した秘密材料を準備する。
 
 復旧carrier v1のpayloadはASCII `TB1RCV01`、署名本文376 B、後継計画512 B、元計画10520 B、後継roster開示8064 B、後継4席の所有署名13236 B、旧席番号昇順の3または4個の署名行（席u8と署名4627 B）を連結する。署名行数は全長から一意に求め、余剰byteは拒否する。検証時は元計画bytesから固定plan IDを再計算する。包含DAAは受付区間の下限を含み、上限を含まない。
+
+**旧形式の記録（2026-12-02改定）**　以下の4段落は旧後継形式の符号化を識別するために残す。新規共通役務の正規形式は、役務鍵・通信認証鍵・VSS公開記録・Ready・releaseをすべてML-DSA-87に統一する。新旧の鍵・署名・署名対象をバージョンで区別し、新形式で旧長や旧方式を受理しない。新規の容量・手数料計算には87の全長を使用する。
 
 後継rosterは席番号順の4行。各行は役務lease ID（64 B）とML-DSA-65検証鍵（1952 B）。roster commitmentはASCII `MISAKA/TB1/testnet12/successor-roster/v1` と全4行の連結のSHA3-512。各席は復旧本文376 Bと自席番号u8を連結した本文に、専用context `MISAKA/TB1/testnet12/successor-holder/v1` で署名する（3309 B/席）。旧席の認可は旧rosterで別に検証する。所有署名で確認できるのは後継鍵の所持と当該計画への同意であり、leaseの存在、担保、容量、期限、通信鍵との対応は選択親の台帳に照合する。
 
