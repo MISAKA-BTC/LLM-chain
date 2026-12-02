@@ -289,12 +289,15 @@ fn key(prefix: &[u8], id: Hash64) -> Vec<u8> {
 }
 
 fn future_schedule(first_slot: u64, carrier: &UnifiedCarrierV1, publication_lead_slots: u64) -> bool {
-    // The freeze consumes its signed global slot. Even the earliest distinct
-    // publication carrier must use a later slot and allow the full lead.
+    // Even an immediate publication cannot precede the current branch clock,
+    // and its carrier must occupy a later signed slot than the freeze.
+    let Some(publication) = carrier.global_slot.checked_add(1) else { return false };
     first_slot > carrier.rate_clock_slot()
-        && carrier.global_slot.checked_add(1)
-            .and_then(|publication| publication.checked_add(publication_lead_slots))
-            .is_some_and(|earliest| earliest <= first_slot)
+        && PublicationTiming {
+            freeze_signed_slot: carrier.global_slot,
+            publication_signed_slot: publication,
+            publication_clock_slot: publication.max(carrier.rate_clock_slot()),
+        }.admits(first_slot, publication_lead_slots)
 }
 
 fn matches_policy(freeze: &ScheduleFreeze, policy: &SchedulePolicy, network: Hash64) -> bool {
@@ -551,7 +554,11 @@ mod schedule_binding_tests {
         assert!(future_schedule(13, &carrier, 1));
         assert!(future_schedule(12, &UnifiedCarrierV1 { rate_clock_ms: 11_999, ..carrier }, 1));
         assert!(!future_schedule(13, &carrier, 3));
-        assert!(future_schedule(14, &carrier, 3));
+        assert!(!future_schedule(14, &carrier, 3));
+        assert!(future_schedule(15, &carrier, 3));
+        let current = UnifiedCarrierV1 { rate_clock_ms: 10_000, ..carrier };
+        assert!(!future_schedule(11, &current, 0));
+        assert!(future_schedule(12, &current, 0));
         assert!(!future_schedule(u64::MAX, &carrier, u64::MAX));
     }
 
@@ -559,6 +566,9 @@ mod schedule_binding_tests {
     fn publication_follows_freeze_and_preserves_lead_at_inclusion() {
         let timing = PublicationTiming { freeze_signed_slot: 12, publication_signed_slot: 13, publication_clock_slot: 15 };
         assert!(timing.admits(20, 5));
+        let immediate = PublicationTiming { publication_clock_slot: 13, ..timing };
+        assert!(!immediate.admits(13, 0));
+        assert!(immediate.admits(14, 0));
         assert!(!timing.admits(19, 5));
         assert!(!(PublicationTiming { freeze_signed_slot: 13, ..timing }).admits(20, 5));
         assert!(!(PublicationTiming { publication_signed_slot: 16, ..timing }).admits(20, 5));

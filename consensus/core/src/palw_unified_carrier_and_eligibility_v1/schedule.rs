@@ -78,6 +78,7 @@ pub struct PublicationTiming {
 impl PublicationTiming {
     pub fn admits(self, first_slot: u64, lead: u64) -> bool {
         self.freeze_signed_slot < self.publication_signed_slot
+            && self.publication_signed_slot < first_slot
             && self.publication_signed_slot <= self.publication_clock_slot
             && self.publication_clock_slot.checked_add(lead).is_some_and(|earliest| earliest <= first_slot)
     }

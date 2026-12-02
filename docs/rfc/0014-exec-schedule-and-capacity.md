@@ -30,7 +30,7 @@ ScheduleIdは対象集合、authority、seed、割当、未来slotを束縛す�
 
 未発効の新形式では、同じroundで最初のpermitを消費したブロックが、認証済みseed（32 B）と割当commitment（64 B）をそのroundのfreeze行に保存する。同じroundの後続消費はこの組と一致することを要する。cold復元・pruned IBDでは、この組とfreezeから各消費行のScheduleIdを再計算し、消費記録と対応しない組も拒否する。旧形式の行は従来の符号化で読み取る。
 
-予定表の公開先行期間、生成期間、包含猶予、closeを別に定める。 共通carrierではfreezeとその後の公開が別々のglobal slotを使う。予約する最初のslotは、freeze時のRateClockより未来で、かつfreezeの署名slot＋1＋公開先行期間以上を必要とする。公開時は実際の公開slotから先行期間を再確認する。validatorは到着した壁時計秒だけで有効性を決めず、署名slot・canonical authority・包含境界を検査する。
+予定表の公開先行期間、生成期間、包含猶予、closeを別に定める。 共通carrierではfreezeとその後の公開が別々のglobal slotを使う。予約する最初のslotは、freeze時のRateClockより未来で、かつ最早公開時計（freeze時のRateClock slotとfreeze署名slot＋1の大きい方）に公開先行期間を足した値以上とする。先行期間が0でも公開carrierと最初の割当は別の署名slotを使用する。公開時は実際の公開slotから先行期間を再確認する。validatorは到着した壁時計秒だけで有効性を決めず、署名slot・canonical authority・包含境界を検査する。
 
 ## 4. 共通carrierと1 BPS
 
