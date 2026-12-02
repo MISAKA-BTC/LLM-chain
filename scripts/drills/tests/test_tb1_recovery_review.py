@@ -4,10 +4,11 @@ import json
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tb1_recovery_request import GENESIS, PREDECESSOR, lease_digest, review_registered_leases, statement
+from tb1_recovery_request import GENESIS, PREDECESSOR, lease_digest, public_plan, review_registered_leases, statement
 
 
 class Review:
@@ -55,6 +56,24 @@ class RecoveryReviewTest(unittest.TestCase):
         rpc = Review(fault)
         sched = {p: dict(vssAndFreezeBlue=[20], releaseFromDaa=40, deadlineExclusiveDaa=70) for p in ('EXEC', 'PANEL', 'ROLE')}
         return review_registered_leases(rpc, rpc.leases, rpc.keys, sched, 11, 39, {}, rpc.anchor)
+
+    def test_archived_public_plan_opens_without_live_generation(self):
+        review = Review(None)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = []
+            for i, terms in enumerate(review.terms):
+                names.append(f'lease-{i}')
+                (root / names[-1]).write_bytes(terms)
+            path = root / 'plan.json'
+            rounds = {purpose: dict(vssAndFreezeBlue=list(range(10, 16)), releaseFromDaa=40,
+                                    deadlineExclusiveDaa=70, freezePolicy=Review.anchor)
+                      for purpose in ('EXEC', 'PANEL', 'ROLE')}
+            path.write_text(json.dumps(dict(suite=Review.tip, leaseTerms=names, rounds=rounds)))
+            plan, opening, terms_by_id = public_plan(path, 11, 39)
+            self.assertEqual(len(plan), 512)
+            self.assertEqual(opening, b''.join(k + v for k, v in zip(review.leases, review.keys)))
+            self.assertEqual(terms_by_id, dict(zip(review.leases, review.terms)))
 
     def test_native_statement_vector(self):
         body = statement(GENESIS, '11'*32, '22'*64, '33'*64, '44'*64, 10, 20)

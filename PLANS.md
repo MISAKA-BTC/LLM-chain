@@ -405,3 +405,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 4ノードの有償Final証跡の保存前に、Python側でも登録descriptor・同一attempt・四Rootと件数から元Ticketを再計算し、署名済み257-bit targetと厳密比較する。現行登録経路の固定値は2^255。既存HEX64ベクトル2件でtarget一致拒否・1大きいtarget受理・Root順序不一致拒否を照合。対象Python試験2件成功。実Finalの採取は未実施。
 
 - 公開4ノードの同一sink（DAA 23,496）でヘッダーPALW commitmentと追跡中の旧PanelBound 3件・4クラスの受付診断が一致。3件は期限23,521のまま、配備版の受付診断は21/21。期限超過による空きは未観測。[4ノードの実測](docs/evidence/palw/testnet12-four-node-court-23496.json)
+
+- 初回TB1復旧の署名前レビューは、観測したselected-chainの各区間で復旧後4件の後継鍵登録まで最初のVSS cutより前に収まるかを集計する。blue飛びと観測末尾の打切りを区別し、推定だけで有効化しない。旧v1公開計画のオフライン再読時の未定義変数も修正し、オンライン世代境界の照合は維持。ML-DSA-87試験鍵を含む現行22件と履歴3件が成功。正規署名は未取得。

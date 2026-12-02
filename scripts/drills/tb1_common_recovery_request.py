@@ -428,24 +428,42 @@ def initial_recovery_window(proposal, samples):
     last_recovery_for_fresh_custody = first_cut - len(proposal['seats']) - 1
     rows = list(reversed(samples))
     hit = missed = incomplete = 0
+    keys_ready = keys_late = keys_incomplete = 0
     for i, (_, origin_blue, origin_daa, _) in enumerate(rows[:-1]):
-        for _, candidate_blue, candidate_daa, _ in rows[i + 1:]:
+        for j in range(i + 1, len(rows)):
+            _, candidate_blue, candidate_daa, _ = rows[j]
             at_blue = blue + candidate_blue - origin_blue
             at_daa = daa + candidate_daa - origin_daa
             if at_blue > latest or at_daa >= end:
                 missed += 1
+                keys_late += 1
                 break
             if at_daa >= start:
                 hit += 1
+                # Four distinct selected children carry the four key bindings.
+                # Include observed blue jumps even when a suffix ends early.
+                final_index = j + len(proposal['seats'])
+                observed_end = min(final_index, len(rows) - 1)
+                last_blue = blue + rows[observed_end][1] - origin_blue
+                if last_blue + final_index - observed_end >= first_cut:
+                    keys_late += 1
+                elif final_index < len(rows):
+                    keys_ready += 1
+                else:
+                    keys_incomplete += 1
                 break
         else:
             incomplete += 1
+            keys_incomplete += 1
     return dict(observedTip=tip, observedBlue=blue, observedDaa=daa,
                 validFromDaa=start, deadlineExclusiveDaa=end, latestInclusionBlueByPurpose=ceilings,
                 windowClosedAtObservedTip=daa >= end or blue > latest,
                 latestRecoveryBlueForFreshCustody=last_recovery_for_fresh_custody,
                 freshCustodyUnreachableFromTip=daa >= end or blue >= last_recovery_for_fresh_custody,
                 historicalSuffixes=dict(withPossibleNextInclusion=hit, passedWindow=missed, incomplete=incomplete),
+                freshCustodySuffixes=dict(withFourRegistrationBlocks=keys_ready, missedWindow=keys_late,
+                                         incomplete=keys_incomplete,
+                                         assumption='Earliest recovery inclusion and one owner registration per subsequent selected block.'),
                 scope='Selected header increments relative to this tip. Inclusion also requires the authorized '
                       'cohort, stable anchor, capacity, custody and actual signatures.')
 

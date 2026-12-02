@@ -197,6 +197,19 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(r.initial_recovery_window(plan, [('b', 90, 190, 1), ('a', 89, 189, 0)])
                          ['historicalSuffixes']['incomplete'], 1)
 
+    def test_four_binding_blocks_must_all_precede_first_exchange(self):
+        plan = proposal()
+        for schedule in plan['rounds'].values():
+            schedule['vssAndFreezeBlue'][0] = 100
+        def review(scores):
+            samples = [('block', score, 200, i) for i, score in enumerate(scores)]
+            return r.initial_recovery_window(plan, samples[::-1])['freshCustodySuffixes']
+        fits = review([89, 90, 91, 92, 93, 94])
+        self.assertEqual((fits['withFourRegistrationBlocks'], fits['incomplete']), (1, 4))
+        # Same tip; a two-blue jump in the four registration blocks reaches the cut.
+        jumps = review([88, 89, 91, 92, 93, 94])
+        self.assertEqual((jumps['withFourRegistrationBlocks'], jumps['missedWindow']), (0, 2))
+
     def test_short_depth_replay_waits_for_daa_and_an_extra_carrier_edge(self):
         samples = [(str(i), 2*i, int(i >= 4), i*1000) for i in reversed(range(6))]
         review = r.short_freeze_timing(samples)

@@ -89,8 +89,6 @@ def public_plan(path, valid_from, deadline):
         canonical_terms[lease] = terms
         opening.extend(lease)
         opening.extend(key)
-    if generation['commonRolesActivationDaa'] is not None:
-        stop = min(stop, generation['commonRolesActivationDaa'])
     if begin >= stop:
         raise ValueError('no common inclusion DAA for certificate, leases and future releases')
     roster = hashlib.sha3_512(b'MISAKA/TB1/testnet12/successor-roster/v1' + opening).digest()
