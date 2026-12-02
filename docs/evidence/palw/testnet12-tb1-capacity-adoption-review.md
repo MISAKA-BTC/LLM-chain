@@ -61,3 +61,17 @@ releaseとcertificateの予約窓は同一であり、1用途につき合計51,7
 **履歴を1回再検証する際の安全側の上界**も算出できる。受理済みReadyと同じ席の再提出でも署名検証が起き、他の段階でも署名検証後の拒否があり得る。よって80は全履歴の作業上限には使えない。現行の選択履歴読取では、1取引が1用途・1段階の読取で到達するML-DSA-65検証は最大1回。dealer不一致は署名前に除外する。公開carrierの固定payload長は段階順に3,590／3,722／3,454／3,521 B。取引全体のtransient Massはpayload長の4倍以上なので、500,000のブロック上限から、署名検証の回数は **各選択ブロックで順に34／33／36／35回以下**。各段階の実ブロック数を乗じて足せば1回のcut読取の上界になる。署名前は署名する4区間のblue幅を各ブロック数の上界に使える。固定部や方針上のrelay上限を無視した保守的な算定で、再読・reorgの回数や走査自体のノードI/Oを含まない。[額面](../../../consensus/core/src/mass/mod.rs)・[署名の前置検査](../../../consensus/core/src/palw_tb1/ready_carrier.rs)・[ブロック上限](../../../consensus/src/pipeline/body_processor/body_validation_in_isolation.rs)
 
 既測15回は全て同一macOS環境での各5回。**Releaseテスト**は7席・6 dealer・ML-DSA-87の署名生成・復元・複数の受理／拒否までを含む0.19〜0.21秒。**多項式テスト**は7席・f=2、99通り＋対照1回の復元等を含む各0.04秒。**私信テスト**は別プロセス起動・鍵準備・loopback・ML-DSA-87のdealer通信1回を含む0.06〜0.09秒。この3ケースは既存の回帰・参考所要時間として再利用できる。4席のML-DSA-65検証単価やVPS上の1役務時間へ割戻すための内訳はない。次の較正に必要なのは4席の公開署名1件、3席・4席のrelease/復元/certificateの個別時間と、対象窓の実際の履歴読取量。私信の送達時間は役務端末で別に評価する。これらの単位を採択して初めて、上表の回数を共通の整数workに換算できる。[既測15回](testnet12-tb1-resource-baseline.json)
+
+### 4席VSSの既存実装による追加実測
+
+Mac（Apple M1 Max）の保存済みdebugテスト `kaspad_lib-275d295895bc5950`、SHA256 `976091e0950cbaf12d2a061c00029ec6d83db351695a0a0aa7378e6960f310f4` を使用した。ローカルの一時ディレクトリとloopbackで、対象1試験を1回実行。終了コード0、1件成功。テスト内の経過8.24秒、プロセス全体の経過8.28秒、user 4.72秒、sys 0.29秒、最大RSS 48,644,096 B。再現コマンドは以下。
+
+```sh
+/usr/bin/time -lp /private/tmp/palw-market-typecheck.jEDGgu/debug/deps/kaspad_lib-275d295895bc5950 \
+  --exact palw_tb1_holder::vss_exchange::tests::four_enrolled_workers_recover_all_dealer_pairs_and_cross_checks \
+  --test-threads=1
+```
+
+測定単位は4席、f=1、EXEC・PANELの2用途をまとめた私信交換・保存・復読1回。4 workerが並行してdealer rowとcross-checkを交換する。各用途×4受取席×4 dealerの計32組のrow・columnを復読し、それぞれ他の3席からのcross-check（計96件）を再適用して苦情がないことを確認する。時間にはbootstrap ML-DSA-87、初期化、署名生成、ローカルI/O、10 ms間隔のworker進行と必要時の再送が含まれる。ROLE、公私の混在する公開cut再走査、releaseの多項式復元、certificate検証は測定対象外。2用途を並列に進めるため8.28秒を2で割って1用途の期限には使えない。[実行した試験の処理](../../../kaspad/src/palw_tb1_holder/vss_exchange.rs)
+
+既存のMacテスト実行ファイル群の `--list`、保存済みreleaseツールと動的ライブラリを確認した。共通役務が使う `libcrux_ml_dsa::ml_dsa_65::portable::verify` を既知の1署名に対して反復できる既存の測定入口は確認できなかった。既存の7席多項式試験、4席bootstrapの上記所要時間はどちらも署名単価の算定から除く。次の許可済みビルドでは、現行の4席fixtureでReady署名検証、3席・4席のdealer復元、certificate直接照合をプロセス内で分けて計時すれば、未測の単価を取得できる。
