@@ -1,0 +1,111 @@
+{
+  "observedUtc": "2026-12-02T15:08:03.062528+00:00",
+  "anchor": "46f25712a5c3bc1602b53cd0605d0b5f31b9fe31efa55ebdaded4334561b341f7f3b3cc7a8aed0e9429245196f189a8f314885be115005883bf2045ecbf4fa0a",
+  "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+  "nodes": {
+    "misaka-ibm": {
+      "network": "testnet-12",
+      "sink": "17c35200363f5fa35d4b3e613596b8c251979c143a3930158680ae8c84ba24be16d7670a751056deb21fb5fd44c1fbff702da3343889d7d10c6f4b967c0df1ba",
+      "virtualDaa": 23446,
+      "anchorRoot": "35aa42f75a9d98f7f32a7c62aaa35e06db32677574ed95eb0ac81bbf20be942bbc1b07194affcab41ad4020dcabab70eabb3cb4045eff112127369919f8489fb",
+      "stableSink": true,
+      "artifact": "d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81",
+      "inflight": 0,
+      "panel": {
+        "registryState": "G14PanelOne",
+        "panelSize": 1,
+        "requiredReadySeats": 0,
+        "receiptQuorum": 1
+      },
+      "feeUtxos": {
+        "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2": {
+          "amount": 6081608351,
+          "valueAndScriptMatch": true
+        },
+        "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1": {
+          "amount": 243264334061,
+          "valueAndScriptMatch": true
+        }
+      },
+      "binarySha256": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87"
+    },
+    "root@95.111.236.186": {
+      "network": "testnet-12",
+      "sink": "17c35200363f5fa35d4b3e613596b8c251979c143a3930158680ae8c84ba24be16d7670a751056deb21fb5fd44c1fbff702da3343889d7d10c6f4b967c0df1ba",
+      "virtualDaa": 23446,
+      "anchorRoot": "35aa42f75a9d98f7f32a7c62aaa35e06db32677574ed95eb0ac81bbf20be942bbc1b07194affcab41ad4020dcabab70eabb3cb4045eff112127369919f8489fb",
+      "stableSink": true,
+      "artifact": "d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81",
+      "inflight": 0,
+      "panel": {
+        "registryState": "G14PanelOne",
+        "panelSize": 1,
+        "requiredReadySeats": 0,
+        "receiptQuorum": 1
+      },
+      "feeUtxos": {
+        "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2": {
+          "amount": 6081608351,
+          "valueAndScriptMatch": true
+        },
+        "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1": {
+          "amount": 243264334061,
+          "valueAndScriptMatch": true
+        }
+      },
+      "binarySha256": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87"
+    },
+    "root@5.104.81.23": {
+      "network": "testnet-12",
+      "sink": "17c35200363f5fa35d4b3e613596b8c251979c143a3930158680ae8c84ba24be16d7670a751056deb21fb5fd44c1fbff702da3343889d7d10c6f4b967c0df1ba",
+      "virtualDaa": 23446,
+      "anchorRoot": "35aa42f75a9d98f7f32a7c62aaa35e06db32677574ed95eb0ac81bbf20be942bbc1b07194affcab41ad4020dcabab70eabb3cb4045eff112127369919f8489fb",
+      "stableSink": true,
+      "artifact": "d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81",
+      "inflight": 0,
+      "panel": {
+        "registryState": "G14PanelOne",
+        "panelSize": 1,
+        "requiredReadySeats": 0,
+        "receiptQuorum": 1
+      },
+      "feeUtxos": {
+        "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2": {
+          "amount": 6081608351,
+          "valueAndScriptMatch": true
+        },
+        "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1": {
+          "amount": 243264334061,
+          "valueAndScriptMatch": true
+        }
+      },
+      "binarySha256": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87"
+    },
+    "root@169.58.232.113": {
+      "network": "testnet-12",
+      "sink": "17c35200363f5fa35d4b3e613596b8c251979c143a3930158680ae8c84ba24be16d7670a751056deb21fb5fd44c1fbff702da3343889d7d10c6f4b967c0df1ba",
+      "virtualDaa": 23446,
+      "anchorRoot": "35aa42f75a9d98f7f32a7c62aaa35e06db32677574ed95eb0ac81bbf20be942bbc1b07194affcab41ad4020dcabab70eabb3cb4045eff112127369919f8489fb",
+      "stableSink": true,
+      "artifact": "d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81",
+      "inflight": 0,
+      "panel": {
+        "registryState": "G14PanelOne",
+        "panelSize": 1,
+        "requiredReadySeats": 0,
+        "receiptQuorum": 1
+      },
+      "feeUtxos": {
+        "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1": {
+          "amount": 243264334061,
+          "valueAndScriptMatch": true
+        },
+        "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2": {
+          "amount": 6081608351,
+          "valueAndScriptMatch": true
+        }
+      },
+      "binarySha256": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87"
+    }
+  }
+}
