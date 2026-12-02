@@ -14,6 +14,7 @@ use std::{
     io,
 };
 
+pub mod funding;
 pub mod successor_ready;
 
 const TAG: &[u8; 8] = b"TB1VSP01";

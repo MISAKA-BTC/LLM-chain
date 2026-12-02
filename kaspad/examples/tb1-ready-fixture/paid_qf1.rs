@@ -615,6 +615,25 @@ pub(super) fn fund_recovery_control(
     Ok(())
 }
 
+pub(super) fn fund_common_vss(
+    params: &Params, state: &PalwChainStateV2, purpose: &str, cut: Hash64, packet: &std::path::Path, fees: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::{
+        rebootstrap::RecoveryPurpose, vss_public::{funding::{check_packet, MAX_PACKET_BYTES}, successor_ready::CommonVssEpoch},
+    };
+    let point = state.last_point().ok_or("missing selected point")?;
+    let epoch = CommonVssEpoch::from_state(state)?.ok_or("missing common operational keys")?;
+    let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
+    let packet = read(packet, MAX_PACKET_BYTES)?;
+    let (dealer, sender, phase) = check_packet(&packet, &epoch, purpose, point.blue_score, point.block, cut)
+        .ok_or("invalid common VSS packet, phase window, signer or preceding cut")?;
+    let tx = fund(&Config::new(params.clone()), recovery_fee_input(state, fees)?, packet)?;
+    println!("{}", serde_json::json!({"selectedParent":point.block,"purpose":purpose.name(),"round":epoch.round_ref(purpose),
+        "precedingCut":cut,"dealer":dealer,"sender":sender,"phase":phase,"transaction":tx,
+        "nativeTranscriptCheck":"pending selected-chain phase cuts, complaint/reveal history and duplicate checks"}));
+    Ok(())
+}
+
 pub(super) fn fund_common_ready(
     params: &Params, state: &PalwChainStateV2, purpose: &str, packet: &std::path::Path, fees: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
