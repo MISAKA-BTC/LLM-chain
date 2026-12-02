@@ -1,0 +1,161 @@
+{
+  "observedAt": "2026-12-02T16:36:15.556893+00:00",
+  "nodes": [
+    {
+      "identity": {
+        "peer": "cc05bb38-123b-48fa-aa53-9465deb635f5",
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+        "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+        "importEpoch": 0
+      },
+      "checkpoint": {
+        "block": "f818c6d1313a400a076a8d5a756d900b1666f0a6e53275582622da73d5cd520fe5a93d8fe05aa2227e3389b23d2cce0030da08cbd2af0345dc12b470356c6c0a",
+        "parent": "9c1bccfb54256ffbc4706a1c74d6edd39c052ac709e714b360643d5252970f1ec09997c28bdb15bf99e07320228e8cd0f5d2c47832e267673d6ace279036c0d3",
+        "daa": 23477,
+        "blue": 107163,
+        "palwCommitment": "a21d48830e20aae7be96484d598185f44396d72e542e0248cd3e0dca1156b1c01c5cd2b9f17e458215d6bff3afb80b3a78b9195fd52bf5d912c342c06df9424b",
+        "utxoCommitment": "ade8f6322cbf3b77f7abcfd4d4d61e84740ee749ba2a09bf01f6ee39e9d5ac08b743c2b6a68e9f129ec3218b0e880d8ff07f6a2771feb2d5ffb0ad2dd9a858f2"
+      },
+      "parentStateRoot": "a21d48830e20aae7be96484d598185f44396d72e542e0248cd3e0dca1156b1c01c5cd2b9f17e458215d6bff3afb80b3a78b9195fd52bf5d912c342c06df9424b",
+      "carriageBytes": 1710071,
+      "committeeObservationTip": "c5fcacd9495253b00ed4536c7e78127a4ca9428478dea41e800e64f6bcbc2d3272160a6fde35b3e66dedefb0f7f86b315e1b91b4e163e9e78cd3fac61962bebe",
+      "committeeAvailable": true,
+      "committee": {
+        "committeeSize": 4,
+        "commonAdmissionActiveNow": true,
+        "commonAdmissionFenceDaa": 22760,
+        "faultToleranceF": 1,
+        "fullProtocolFenceDaa": 22850,
+        "kind": "palwTb1Committee",
+        "mad2PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "nowDaa": 23479,
+        "qf1ActiveNow": true,
+        "qf1ReviewHoldLifted": true,
+        "scheduledPanelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+        "scheduledTb1PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "signatureAlgorithm": "ML-DSA-87",
+        "tb1BootstrapPlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "tb1PanelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+        "version": 1
+      }
+    },
+    {
+      "identity": {
+        "peer": "a7b39096-23f5-461b-b808-2499b56ae436",
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+        "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+        "importEpoch": 0
+      },
+      "checkpoint": {
+        "block": "f818c6d1313a400a076a8d5a756d900b1666f0a6e53275582622da73d5cd520fe5a93d8fe05aa2227e3389b23d2cce0030da08cbd2af0345dc12b470356c6c0a",
+        "parent": "9c1bccfb54256ffbc4706a1c74d6edd39c052ac709e714b360643d5252970f1ec09997c28bdb15bf99e07320228e8cd0f5d2c47832e267673d6ace279036c0d3",
+        "daa": 23477,
+        "blue": 107163,
+        "palwCommitment": "a21d48830e20aae7be96484d598185f44396d72e542e0248cd3e0dca1156b1c01c5cd2b9f17e458215d6bff3afb80b3a78b9195fd52bf5d912c342c06df9424b",
+        "utxoCommitment": "ade8f6322cbf3b77f7abcfd4d4d61e84740ee749ba2a09bf01f6ee39e9d5ac08b743c2b6a68e9f129ec3218b0e880d8ff07f6a2771feb2d5ffb0ad2dd9a858f2"
+      },
+      "parentStateRoot": "a21d48830e20aae7be96484d598185f44396d72e542e0248cd3e0dca1156b1c01c5cd2b9f17e458215d6bff3afb80b3a78b9195fd52bf5d912c342c06df9424b",
+      "carriageBytes": 1710071,
+      "committeeObservationTip": "c5fcacd9495253b00ed4536c7e78127a4ca9428478dea41e800e64f6bcbc2d3272160a6fde35b3e66dedefb0f7f86b315e1b91b4e163e9e78cd3fac61962bebe",
+      "committeeAvailable": true,
+      "committee": {
+        "committeeSize": 4,
+        "commonAdmissionActiveNow": true,
+        "commonAdmissionFenceDaa": 22760,
+        "faultToleranceF": 1,
+        "fullProtocolFenceDaa": 22850,
+        "kind": "palwTb1Committee",
+        "mad2PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "nowDaa": 23479,
+        "qf1ActiveNow": true,
+        "qf1ReviewHoldLifted": true,
+        "scheduledPanelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+        "scheduledTb1PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "signatureAlgorithm": "ML-DSA-87",
+        "tb1BootstrapPlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "tb1PanelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+        "version": 1
+      }
+    },
+    {
+      "identity": {
+        "peer": "c7dd6ae8-0971-47f6-985d-98654fb5fbec",
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+        "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+        "importEpoch": 0
+      },
+      "checkpoint": {
+        "block": "f818c6d1313a400a076a8d5a756d900b1666f0a6e53275582622da73d5cd520fe5a93d8fe05aa2227e3389b23d2cce0030da08cbd2af0345dc12b470356c6c0a",
+        "parent": "9c1bccfb54256ffbc4706a1c74d6edd39c052ac709e714b360643d5252970f1ec09997c28bdb15bf99e07320228e8cd0f5d2c47832e267673d6ace279036c0d3",
+        "daa": 23477,
+        "blue": 107163,
+        "palwCommitment": "a21d48830e20aae7be96484d598185f44396d72e542e0248cd3e0dca1156b1c01c5cd2b9f17e458215d6bff3afb80b3a78b9195fd52bf5d912c342c06df9424b",
+        "utxoCommitment": "ade8f6322cbf3b77f7abcfd4d4d61e84740ee749ba2a09bf01f6ee39e9d5ac08b743c2b6a68e9f129ec3218b0e880d8ff07f6a2771feb2d5ffb0ad2dd9a858f2"
+      },
+      "parentStateRoot": "a21d48830e20aae7be96484d598185f44396d72e542e0248cd3e0dca1156b1c01c5cd2b9f17e458215d6bff3afb80b3a78b9195fd52bf5d912c342c06df9424b",
+      "carriageBytes": 1710071,
+      "committeeObservationTip": "c5fcacd9495253b00ed4536c7e78127a4ca9428478dea41e800e64f6bcbc2d3272160a6fde35b3e66dedefb0f7f86b315e1b91b4e163e9e78cd3fac61962bebe",
+      "committeeAvailable": true,
+      "committee": {
+        "committeeSize": 4,
+        "commonAdmissionActiveNow": true,
+        "commonAdmissionFenceDaa": 22760,
+        "faultToleranceF": 1,
+        "fullProtocolFenceDaa": 22850,
+        "kind": "palwTb1Committee",
+        "mad2PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "nowDaa": 23479,
+        "qf1ActiveNow": true,
+        "qf1ReviewHoldLifted": true,
+        "scheduledPanelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+        "scheduledTb1PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "signatureAlgorithm": "ML-DSA-87",
+        "tb1BootstrapPlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "tb1PanelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+        "version": 1
+      }
+    },
+    {
+      "identity": {
+        "peer": "304458af-afa2-4d11-ae7f-6c5525ab3d81",
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+        "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+        "importEpoch": 0
+      },
+      "checkpoint": {
+        "block": "f818c6d1313a400a076a8d5a756d900b1666f0a6e53275582622da73d5cd520fe5a93d8fe05aa2227e3389b23d2cce0030da08cbd2af0345dc12b470356c6c0a",
+        "parent": "9c1bccfb54256ffbc4706a1c74d6edd39c052ac709e714b360643d5252970f1ec09997c28bdb15bf99e07320228e8cd0f5d2c47832e267673d6ace279036c0d3",
+        "daa": 23477,
+        "blue": 107163,
+        "palwCommitment": "a21d48830e20aae7be96484d598185f44396d72e542e0248cd3e0dca1156b1c01c5cd2b9f17e458215d6bff3afb80b3a78b9195fd52bf5d912c342c06df9424b",
+        "utxoCommitment": "ade8f6322cbf3b77f7abcfd4d4d61e84740ee749ba2a09bf01f6ee39e9d5ac08b743c2b6a68e9f129ec3218b0e880d8ff07f6a2771feb2d5ffb0ad2dd9a858f2"
+      },
+      "parentStateRoot": "a21d48830e20aae7be96484d598185f44396d72e542e0248cd3e0dca1156b1c01c5cd2b9f17e458215d6bff3afb80b3a78b9195fd52bf5d912c342c06df9424b",
+      "carriageBytes": 1710071,
+      "committeeObservationTip": "c5fcacd9495253b00ed4536c7e78127a4ca9428478dea41e800e64f6bcbc2d3272160a6fde35b3e66dedefb0f7f86b315e1b91b4e163e9e78cd3fac61962bebe",
+      "committeeAvailable": true,
+      "committee": {
+        "committeeSize": 4,
+        "commonAdmissionActiveNow": true,
+        "commonAdmissionFenceDaa": 22760,
+        "faultToleranceF": 1,
+        "fullProtocolFenceDaa": 22850,
+        "kind": "palwTb1Committee",
+        "mad2PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "nowDaa": 23479,
+        "qf1ActiveNow": true,
+        "qf1ReviewHoldLifted": true,
+        "scheduledPanelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+        "scheduledTb1PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "signatureAlgorithm": "ML-DSA-87",
+        "tb1BootstrapPlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+        "tb1PanelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+        "version": 1
+      }
+    }
+  ]
+}

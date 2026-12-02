@@ -380,3 +380,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 旧専任Holderのrelease署名・ML-DSA-65チャネルの送受信・新規custody作成をライブラリから削除。旧custodyの検査、曝露journal再開、共通役務のML-DSA-87送受信と予約済み署名処理を保全。変更5ファイルの構文確認のみ、ビルド未実施。
 - IBM の testnet-12 DAA 23,477（sink f818c6d1313a400a076a8d5a756d900b1666f0a6e53275582622da73d5cd520fe5a93d8fe05aa2227e3389b23d2cce0030da08cbd2af0345dc12b470356c6c0a）で、承認済み原資2件の額・script・未使用・mempool競合なしを照合。小額原資6,081,608,351 sompiは DAA 14,267 の coinbase。binding手順で署名前と送信前に同一親・成熟・原資を再確認する。未署名・未送信。
 - 旧 TB1RCV01 の署名依頼・carrier と専任 lease の新規生成を Python CLI から削除。保存済み元席・後継席署名の検証、旧 lease の原資・予約・期限の照会を維持。復旧関連23試験成功、旧出力オプション4種の拒否と履歴 lease の読み取りを確認。
+- 公開4ノードの異なるpeerでDAA 23,477の選択header・親・PALW/UTXO commitment・carriageの親state rootが一致。各carriageは1,710,071 Bの先頭ページを照合。DAA 23,479の同一先端でtb1-committeeは旧bootstrap plan、ML-DSA-87、commonAdmission/QF1 active。配備版RPCにinitialRecovery/bootstrapPreparation欄がなく、正規3署名や後継計画の成立はこの照会では判定不能。原票 testnet12-four-nodes-23477-tb1.json。
