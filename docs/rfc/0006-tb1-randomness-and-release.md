@@ -167,6 +167,20 @@ VSS終了時、正直holderはRoundRef、dealer、VSS終了までの公開transc
 
 登録・Originalが0件でも、所定のcanonical空集合と原scheduleを使う。空batchを理由に予定された公開を恣意的に省略しない。独立ROLEの進行を仕事件数へ依存させない。前段やnativeが不成立なら成功を捏造せず、元の未成功終端と明示回復へ進む。
 
+#### 短時間公開profile案（EXEC・PANEL・ROLE、新規登録限定、未有効化）
+
+共通役務のVSS・Ready・復元閾値を維持し、C・FおよびROLEの公開ゲートを以下に置き換える案とする。短縮の対象は対象集合を閉じてからの待機である。過去契約は登録時のprofileで再生し、既に期限切れのroundには適用しない。
+
+1. 次の用途・roundごとに独立した秘密と通信、有限のVSS準備枠を先に予約する。選出済み同一rosterで準備できる範囲に限る。EXEC登録、PANEL当選候補、ROLE適格候補は従来どおり各closeで固定する。準備済みpoolから都合のよいroundを選べないよう、仕事・世代・用途から参照するroundを公開前に一意に固定する。
+2. 深度候補は、同一選択枝上のcloseからselected-parent辺3本以上、blue差3以上、DAA差1以上の全条件とする。Holderは自ら再構成したnative状態で候補集合、QualRoot、round、元の期限・役務鍵を確認する。上限を超えた過去走査や壁時計での成功判定は行わない。
+3. 共通4席中3席のML-DSA-87個別署名を必要とする。専用contextは `MISAKA/TB1/common-duty/short-freeze/v1`。本文はnetwork、profile ruleset、assignment（各64 B）、purpose（EXEC=0/PANEL=1/ROLE=2の1 B）、RoundRef、close block、FreezeId（各64 B）の順。FreezeIdは用途に固有の集合・qualification・policyを束縛する。証明は `TB1SFR01`、本文385 B、席番号1 Bと署名4627 Bの3行を席昇順に並べた計14,277 B。署名の選び方、署名値、証明の包含blockはseedに混ぜない。
+4. 署名前に同一network・投入済み秘密セッション・用途で唯一の本文を耐久的にロックする。競合枝でも再利用不能な識別子とし、close・候補集合・署名鍵の差し替えで新規ロックを作れないことが必要。roster、鍵、秘密セッションの由来が枝間で変わる場合は別委員会にも同じ抽選権を与えない。先行役務と候補鍵の固定を証明できない状態からの短時間公開を停止する。並行署名、再起動、過去snapshotからのcustody再開について復元できない席は署名しない。
+5. NodeとHolderが同じnative closeと深度で証明を検証し、選択枝に証明が受理された後に限り正直席はshareを送る。送出前に曝露journalを永続化する。証明の3署名は公開許可だけを表す。share復元閾値、VSS検証、DAG選択、Court裁定は元の規則に従う。
+6. 同じcloseを保つ枝では同じ本文・同じ秘密だけを使用できる。closeが失われた場合は署名ロックと曝露履歴を保持し、別freezeへの再署名・再公開・既存Claimの移し替えを拒否する。新枝のNodeは孤立枝の秘密漏洩を推定できないため、履歴の不存在を受付条件に使わない。競合freezeの3署名を防ぐ保証には同一4席・故障1席以下・正直席の非巻戻しロックが必要。同じ試行権の再始動は禁止し、未成功終端後は事前固定された次の独立roundだけを使う。ROLE後継が確定できなければ新規受付を停止する。公開拒否は期限と元のDutyに従い証拠をCourtへ渡す。停止だけから悪意を推定しない。
+7. 必要資源は証明3署名の検証・伝播・保存と、release・復元certificateを含めて既存の段階別Mass枠に予約する。元のCourt義務を維持する。公開採択前に、選択枝の再構成・二重署名防止、1席停止、期限切れ、漏洩後reorg、同じ試行権の再割当拒否、restart・pruned/archival IBDでの鍵と証明再生を試験する。
+
+DAA 23,346時点の3区間（各64 selected-parent辺）では平均79.61〜82.49秒/辺。3辺×2用途の確認だけで7.96〜8.25分、証明包含に各1辺を加えると10.61〜11.00分。署名収集、別のshare・certificate搬送、LLM、Court、ROLEの所要時間は別途計上する。10分での公開完了は未実証。深度は運用候補であり、短距離reorg確率の上限を示すものではない。[観測窓](../evidence/palw/testnet12-common-tb1-clock-23346.json)
+
 ### 6.2 SCHEDULE、ROLE、ADMISSION
 
 - **SCHEDULE:** 未失効・未消費・未予約の適格credit集合、予約ID、割当policy、未来slot範囲を閉じ、安定化後にsigma_Sを公開する。割当を見て集合・区間を選び直さない。現在生成中のscheduleのpermitを、そのseedを運ぶcarrierの前提にしない。

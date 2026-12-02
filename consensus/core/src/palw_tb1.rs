@@ -33,6 +33,7 @@ pub mod reconstruction;
 pub mod release_batch_carrier;
 pub mod releases;
 pub mod signatures;
+pub mod short_freeze;
 pub mod vss_holder;
 pub mod vss_public;
 
