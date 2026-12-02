@@ -325,6 +325,35 @@ fn winning_original_transfers_its_bucket_entry_at_constant_occupancy() {
 }
 
 #[test]
+fn winner_stock_and_sweep_wait_for_the_claims_held_lot() {
+    let (state, params, existing) = source();
+    let extras = PalwTransitionExtrasV1 {
+        private_common_admission: true,
+        kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+    let point = ctx(3, 80, 3);
+    let hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
+        &params, &state.claims[&existing], palw_da_disclose_window_daa_v1(&params),
+    );
+    let reservation = h64(4001);
+    let claim = h64(5001);
+    court::reserve_winner_court_bucket(&mut builder, &point, h64(1), hard, reservation, 1025).unwrap();
+    court::assign_winner_court_bucket(&mut builder, hard, reservation, claim).unwrap();
+    bmr1::duty_exposure(&mut builder, bmr1::Duty::PanelSeat, claim, h64(1), bond_key(1), 1, true).unwrap();
+    assert_eq!(builder.state.winner_work_material_totals(hard + 1).unwrap(), (0, 1025));
+    court::release_elapsed_winner_buckets(&mut builder, hard + 1).unwrap();
+    assert_eq!(builder.state.winner_work_material_bytes(reservation), Some(1025));
+    bmr1::duty_exposure(&mut builder, bmr1::Duty::PanelSeat, claim, h64(1), bond_key(1), 1, false).unwrap();
+    assert_eq!(builder.state.winner_work_material_totals(hard + 1).unwrap(), (0, 0));
+    court::release_elapsed_winner_buckets(&mut builder, hard + 1).unwrap();
+    assert_eq!(builder.state.winner_work_material_bytes(reservation), None);
+}
+
+#[test]
 fn winner_slots_share_active_outside_ingress_across_deadline_buckets() {
     let (s, p, existing) = source();
     let p = p.with_court_outsider_lane_from_daa(Some(0));

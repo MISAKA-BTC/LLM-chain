@@ -369,9 +369,15 @@ impl PalwChainStateV2 {
     }
 
 
+    fn elapsed_winner_material_retained(&self, owner: Option<Hash64>, now: u64) -> Result<bool, &'static str> {
+        let Some(claim) = owner else { return Ok(false) };
+        if self.qf1_material_obligation_open(claim) { return Ok(true); }
+        self.claim_lot_pins_material(claim, now)
+    }
+
     /// Canonical work material on the selected state, split by whether the
     /// pre-EXEC slot has been assigned to a Claim. After the inclusive hard DAA,
-    /// an unresolved accepted Court obligation retains the assigned material.
+    /// a Court obligation, held or liable lot, or scheduled retirement review retains it.
     pub fn winner_work_material_totals(&self, now: u64) -> Result<(u128, u128), &'static str> {
         let Some(route) = &self.kernel_route else { return Ok((0, 0)) };
         let table = super::qf1_terminal_court::TABLE;
@@ -382,7 +388,7 @@ impl PalwChainStateV2 {
             let deadline = key.get(8..16).and_then(|bytes| bytes.try_into().ok()).map(u64::from_be_bytes)
                 .ok_or("invalid winner slot deadline")?;
             let owner = borsh::from_slice::<Option<Hash64>>(owner_bytes).map_err(|_| "invalid winner slot owner")?;
-            if deadline < now && !owner.is_some_and(|claim| self.qf1_material_obligation_open(claim)) {
+            if deadline < now && !self.elapsed_winner_material_retained(owner, now)? {
                 continue;
             }
             let id = key.get(16..).and_then(|bytes| bytes.try_into().ok()).ok_or("invalid winner slot key")?;
@@ -443,7 +449,7 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
             else { break };
         let owner = borsh::from_slice::<Option<Hash64>>(bytes).map_err(|_| refused("invalid winner Court reservation owner"))?;
         start = Excluded((table, key.clone()));
-        if owner.is_some_and(|claim| builder.state.qf1_material_obligation_open(claim)) {
+        if builder.state.elapsed_winner_material_retained(owner, now).map_err(refused)? {
             continue;
         }
         let key: [u8; 80] = key.as_slice().try_into().map_err(|_| refused("invalid winner Court reservation key"))?;
