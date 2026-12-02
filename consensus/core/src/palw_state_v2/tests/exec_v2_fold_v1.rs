@@ -2887,6 +2887,47 @@ mod amendment_1 {
     }
 
     #[test]
+    fn common_tb1_term_keeps_only_the_disputed_seat_and_preserves_prior_lots() {
+        use crate::palw_state_v2::bmr1::common_tb1;
+        let (p, parent, _, slices, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);
+        let mut extras = xx_slices(slices.iter().map(|k| k.covered.clone()).collect());
+        extras.private_common_admission = true;
+        let (state, _) = step_with(&parent, &p, 50, 120, &[], &extras).unwrap();
+        let point = ctx(51, 121, 51);
+        let roster = [20, 21, 5, 6].map(|n| {
+            let bond = bond_key(n);
+            (state.bond(&bond).unwrap().operator_id, bond)
+        });
+        let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &extras);
+        let fixture_id = Hash64::from_u64_word;
+        let id = fixture_id(521);
+        let prior = state.bmr1_source(roster[0].1).unwrap().reserved;
+        let mut duplicate = roster;
+        duplicate[3] = duplicate[0];
+        assert!(common_tb1::bind(&mut b, &point, id, &duplicate, 140, 145, 1).is_err());
+        assert!(b.state.tb1_common_service_duty(id).unwrap().is_none());
+        common_tb1::bind(&mut b, &point, id, &roster, 140, 145, 1).unwrap();
+        assert_eq!(b.state.bmr1_source(roster[0].1).unwrap().reserved, prior + 1);
+        assert!(common_tb1::bind(&mut b, &point, id, &roster, 140, 145, 1).is_err());
+        for case in [fixture_id(522), fixture_id(523)] {
+            common_tb1::evidence_case(&mut b, 144, id, 0, case, true).unwrap();
+            assert!(b.state.tb1_common_court_lot(id, 0, case).unwrap().is_some());
+            assert!(b.state.tb1_common_court_lot(id, 1, case).unwrap().is_none());
+        }
+        assert!(common_tb1::evidence_case(&mut b, 145, id, 1, fixture_id(524), true).is_err());
+        common_tb1::sweep(&mut b, 145).unwrap();
+        assert_eq!(b.state.tb1_holder_balance(roster[0].1).unwrap(), 1);
+        for &(_, bond) in &roster[1..] { assert_eq!(b.state.tb1_holder_balance(bond).unwrap(), 0); }
+        for (case, expected) in [(fixture_id(522), 1), (fixture_id(523), 0)] {
+            common_tb1::evidence_case(&mut b, 150, id, 0, case, false).unwrap();
+            common_tb1::sweep(&mut b, 150).unwrap();
+            assert_eq!(b.state.tb1_holder_balance(roster[0].1).unwrap(), expected);
+        }
+        assert_eq!(b.state.bmr1_source(roster[0].1).unwrap().reserved, prior);
+        assert_eq!(b.state.tb1_common_service_duty(id).unwrap().unwrap().seats, roster);
+    }
+
+    #[test]
     fn bmr1_executor_and_panel_duties_use_distinct_lots_of_one_bond() {
         use crate::palw_bmr1::Purpose;
         let (p, parent, claim, slices, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);

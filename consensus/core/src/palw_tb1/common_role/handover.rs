@@ -1,0 +1,200 @@
+//! An independently selected successor opens the schedule precommitted by its predecessor.
+//! The ROLE policy is derived after opening; the committed template does not contain
+//! future roster commitments or nested hashes of infinitely many successor templates.
+use super::{CommonRoleSeat, CommonRoleTerms, RoleSource, digest};
+use crate::{
+    Hash64,
+    palw_state_v2::PalwChainStateV2,
+    palw_tb1::rebootstrap::{RecoveryPlan, RecoveryPurpose, RecoveryRound},
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use std::io;
+
+pub const TAG: &[u8; 8] = b"TB1CHO01";
+pub const RECORD: &[u8] = b"TB1/common-handover/v1/";
+pub const CURRENT: &[u8] = b"TB1/common-handover-current/v1";
+
+#[derive(Clone, BorshDeserialize, BorshSerialize)]
+pub struct ScheduleOpening {
+    pub rounds: [RecoveryRound; 3],
+    pub blue_stride: u64,
+    pub daa_stride: u64,
+}
+
+impl ScheduleOpening {
+    pub fn commitment(&self) -> Hash64 {
+        digest(b"MISAKA/TB1/common-role/rolling-schedule/v1", &borsh::to_vec(self).expect("fixed-size schedule"))
+    }
+
+    fn next(&self) -> Option<Self> {
+        let mut next = self.clone();
+        for round in &mut next.rounds {
+            for cut in &mut round.vss_and_freeze_blue {
+                *cut = cut.checked_add(self.blue_stride)?;
+            }
+            round.release_from_daa = round.release_from_daa.checked_add(self.daa_stride)?;
+            round.deadline_exclusive_daa = round.deadline_exclusive_daa.checked_add(self.daa_stride)?;
+        }
+        Some(next)
+    }
+
+    pub fn successor(&self, terms: &CommonRoleTerms) -> Option<(Self, CommonRoleTerms)> {
+        let next = self.next()?;
+        let next_start = terms.service_from_daa.checked_add(self.daa_stride)?;
+        if terms.next_schedule != self.commitment()
+            || self.rounds[2].freeze_policy != Hash64::default()
+            || terms.service_until_exclusive > next_start
+            || self.daa_stride == 0
+            || self.blue_stride == 0
+            || self
+                .rounds
+                .iter()
+                .any(|r| r.release_from_daa <= terms.service_from_daa || r.deadline_exclusive_daa > terms.service_until_exclusive)
+            || self.rounds.iter().map(|r| r.vss_and_freeze_blue[5]).max()?
+                >= next.rounds.iter().map(|r| r.vss_and_freeze_blue[0]).min()?
+        {
+            return None;
+        }
+        let next_terms = CommonRoleTerms {
+            next_schedule: next.commitment(),
+            service_from_daa: next_start,
+            service_until_exclusive: terms.service_until_exclusive.checked_add(self.daa_stride)?,
+            evidence_until_exclusive: terms.evidence_until_exclusive.checked_add(self.daa_stride)?,
+            ..terms.clone()
+        };
+        Some((next, next_terms))
+    }
+
+    fn plan(&self, terms: &CommonRoleTerms, seats: &[CommonRoleSeat; 4]) -> Option<RecoveryPlan> {
+        let (_, next_terms) = self.successor(terms)?;
+        let mut rounds = self.rounds.clone();
+        rounds[2].freeze_policy = next_terms.policy_root();
+        let roster = digest(b"MISAKA/TB1/common-role/selected-roster/v1", &borsh::to_vec(seats).ok()?);
+        let plan = RecoveryPlan { suite: terms.next_suite, roster, rounds };
+        plan.commitments().ok()?;
+        Some(plan)
+    }
+}
+
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
+pub struct Handover {
+    pub block: Hash64,
+    pub parent: Hash64,
+    pub source_round: Hash64,
+    pub assignment: Hash64,
+    pub plan: RecoveryPlan,
+    pub seats: [CommonRoleSeat; 4],
+    pub opening: ScheduleOpening,
+}
+
+impl Handover {
+    pub fn round(&self) -> Hash64 {
+        super::super::vss_public::successor_ready::common_round_ref(self.assignment, RecoveryPurpose::Role)
+    }
+
+    pub fn open(
+        state: &PalwChainStateV2,
+        block: Hash64,
+        parent: Hash64,
+        blue: u64,
+        daa: u64,
+        payload: &[u8],
+    ) -> io::Result<Option<Self>> {
+        let Some((round, body)) = payload.strip_prefix(TAG).and_then(|p| p.split_first_chunk::<64>()) else { return Ok(None) };
+        let source_round = Hash64::from_bytes(*round);
+        let Ok(schedule) = borsh::from_slice::<ScheduleOpening>(body) else { return Ok(None) };
+        let Some(source) = RoleSource::selected(state)? else { return Ok(None) };
+        if source.round() != source_round {
+            return Ok(None);
+        }
+        // Outstanding old EXEC/PANEL/ROLE publication windows retain their original owner.
+        let old_end = match &source {
+            RoleSource::Legacy(r) => &r.plan,
+            RoleSource::Common(e) => &e.plan,
+        }
+        .rounds
+        .iter()
+        .map(|r| r.deadline_exclusive_daa)
+        .max()
+        .unwrap();
+        let Some(freeze) = state.tb1_common_role_freeze(source_round)? else { return Ok(None) };
+        let Some(selected) = state.tb1_common_role_assignment(source_round)? else { return Ok(None) };
+        if selected.round != source_round
+            || selected.freeze != freeze.id()
+            || daa < old_end
+            || daa < freeze.terms.service_from_daa
+            || daa >= freeze.terms.service_until_exclusive
+            || schedule.rounds.iter().any(|r| r.vss_and_freeze_blue[0].saturating_sub(blue) < 2 || daa >= r.release_from_daa)
+        {
+            return Ok(None);
+        }
+        let Some(plan) = schedule.plan(&freeze.terms, &selected.seats) else { return Ok(None) };
+        // All four selected signers must have established custody before activation.
+        let Some(duty) = state.tb1_common_service_duty(selected.freeze).map_err(io::Error::other)? else { return Ok(None) };
+        for (i, seat) in selected.seats.iter().enumerate() {
+            let Some(key) = state.tb1_common_duty_keys(selected.freeze, i as u8)? else { return Ok(None) };
+            if key.assignment != selected.freeze
+                || key.seat != i as u8
+                || key.operator != seat.operator
+                || key.bond != seat.bond
+                || duty.seats[i] != (seat.operator, seat.bond)
+            {
+                return Ok(None);
+            }
+        }
+        let receipt =
+            Self { block, parent, source_round, assignment: selected.freeze, plan, seats: selected.seats, opening: schedule };
+        Ok(state.tb1_common_handover(receipt.round())?.is_none().then_some(receipt))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opening() -> ScheduleOpening {
+        let row = RecoveryRound {
+            vss_and_freeze_blue: [10, 11, 12, 13, 14, 18],
+            release_from_daa: 51,
+            deadline_exclusive_daa: 54,
+            freeze_policy: Hash64::from_bytes([7; 64]),
+        };
+        let mut rounds = [row.clone(), row.clone(), row];
+        rounds[1].freeze_policy = crate::palw_tb1::panel_reply_carrier::replay_policy_id(1);
+        rounds[1].vss_and_freeze_blue[5] = 19;
+        rounds[1].release_from_daa = 52;
+        rounds[2].freeze_policy = Hash64::default();
+        ScheduleOpening { rounds, blue_stride: 20, daa_stride: 10 }
+    }
+
+    #[test]
+    fn later_terms_advance_only_the_precommitted_intervals() {
+        let first = opening();
+        assert_eq!(borsh::to_vec(&first).unwrap().len(), 400);
+        let terms = CommonRoleTerms {
+            next_suite: Hash64::from_bytes([3; 64]),
+            next_schedule: first.commitment(),
+            service_from_daa: 50,
+            service_until_exclusive: 57,
+            evidence_until_exclusive: 75,
+            exposure_sompi: 135,
+            max_candidates: 10,
+        };
+        let (next, next_terms) = first.successor(&terms).unwrap();
+        assert_eq!(next.rounds[0].vss_and_freeze_blue, [30, 31, 32, 33, 34, 38]);
+        assert_eq!(next.rounds[0].deadline_exclusive_daa, 64);
+        assert_eq!(next_terms.next_schedule, next.commitment());
+        assert_eq!(next_terms.service_from_daa, 60);
+        assert_eq!(next_terms.evidence_until_exclusive, 85);
+        assert_eq!(next_terms.exposure_sompi, 135);
+        assert_eq!(next_terms.max_candidates, 10);
+        assert_ne!(terms.policy_root(), next_terms.policy_root());
+        assert!(next.successor(&terms).is_none());
+        assert!(next.successor(&next_terms).is_some());
+        let mut invalid = first.clone();
+        invalid.daa_stride = 1;
+        assert!(invalid.successor(&CommonRoleTerms { next_schedule: invalid.commitment(), ..terms.clone() }).is_none());
+        invalid.daa_stride = u64::MAX;
+        assert!(invalid.successor(&CommonRoleTerms { next_schedule: invalid.commitment(), ..terms }).is_none());
+    }
+}

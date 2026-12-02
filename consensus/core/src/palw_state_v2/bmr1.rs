@@ -2,6 +2,7 @@
 //! same delta as its funding exposure. Untagged genesis reservations retain
 //! their original release contract.
 pub(super) mod review_hold;
+pub(super) mod common_tb1;
 pub(super) mod producer;
 pub(super) mod formula;
 use super::qf1_terminal_court::{TABLE, key};
@@ -205,6 +206,7 @@ pub enum Duty {
     Producer,
     ReceiptRights,
     Escrow,
+    CommonService,
 }
 
 /// Source and debit limit recorded by a Court authorization for one claim duty.
@@ -222,6 +224,7 @@ impl Duty {
             Self::Executor | Self::Producer | Self::ReceiptRights | Self::Escrow => Purpose::Mining,
             Self::PanelSeat => Purpose::Panel,
             Self::GateCAttestor => Purpose::GateC,
+            Self::CommonService => Purpose::CommonService,
         }
     }
 
@@ -233,6 +236,7 @@ impl Duty {
             Self::Producer => 4,
             Self::ReceiptRights => 5,
             Self::Escrow => 6,
+            Self::CommonService => 7,
         }
     }
 

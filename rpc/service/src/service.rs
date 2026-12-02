@@ -4116,6 +4116,47 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let (available, found, now_daa, view_json) = palw_user_view_answer(answer);
             return Ok(GetPalwFenceScheduleResponse { available, found, now_daa, view_json });
         }
+        if request.view == "tb1-common-candidates" {
+            let invalid = || RpcError::General("expected TIP/EXPOSURE_SOMPI/CANDIDATE_LIMIT/VALIDATOR_WITNESS_HEX".into());
+            let mut parts = request.key.split('/');
+            let tip = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let exposure = parts.next().ok_or_else(invalid)?.parse::<u64>().map_err(|_| invalid())?;
+            let limit = parts.next().ok_or_else(invalid)?.parse::<u32>().map_err(|_| invalid())?;
+            let hex = parts.next().ok_or_else(invalid)?;
+            if parts.next().is_some() || exposure == 0 || !(4..=4096).contains(&limit) || hex.len() > 131072 || hex.len() % 2 != 0 {
+                return Err(invalid());
+            }
+            let mut witness = vec![0; hex.len()/2];
+            if !hex.is_empty() { faster_hex::hex_decode(hex.as_bytes(), &mut witness).map_err(|_| invalid())?; }
+            static INVENTORY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = INVENTORY.try_acquire().map_err(|_| RpcError::General("common candidate inventory busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (daa, seats) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_tb1_common_candidates(tip, exposure, limit, &witness)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            let rows: Vec<_> = seats.iter().map(|s| serde_json::json!({"operator":s.operator,
+                "transactionId":s.bond.0.transaction_id,"index":s.bond.0.index})).collect();
+            return Ok(GetPalwFenceScheduleResponse { available:true,found:true,now_daa:daa,
+                view_json:serde_json::json!({"point":tip,"commonRolesActive":self.config.params.palw_tb1_common_roles_active_at(daa),
+                    "exposureSompi":exposure,"maxCandidates":limit,"seats":rows}).to_string() });
+        }
+        if request.view == "tb1-common-recovery-preview" {
+            use kaspa_consensus_core::Hash64;
+            let invalid = || RpcError::General("expected TIP/even-length hex recovery request (maximum 65536 bytes)".into());
+            let (point, encoded) = request.key.split_once('/').ok_or_else(invalid)?;
+            let tip = point.parse::<Hash64>().map_err(|_| invalid())?;
+            if encoded.is_empty() || encoded.len() > 2 * 65536 || encoded.len() % 2 != 0 { return Err(invalid()); }
+            let mut packet = vec![0; encoded.len() / 2];
+            faster_hex::hex_decode(encoded.as_bytes(), &mut packet).map_err(|_| invalid())?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (daa, assignment) = session.spawn_blocking(move |api| api.palw_tb1_common_recovery_preview(tip, &packet))
+                .await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
+                view_json: serde_json::json!({"point":tip,"assignment":assignment}).to_string() });
+        }
         if request.view == "tb1-recovery-anchor" {
             use kaspa_consensus_core::Hash64;
             let (tip, anchor) = request.key.split_once('/').ok_or_else(|| RpcError::General("expected TIP/ANCHOR".into()))?;
@@ -4144,6 +4185,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let session = instance.session().await;
             let daa = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score;
             if !self.config.params.palw_t12_initial_recovery_active_at(daa) { return Ok(GetPalwFenceScheduleResponse::default()); }
+            if self.config.params.palw_tb1_common_roles_active_at(daa) {
+                return Err(RpcError::General("dedicated leases are historical at this selection point; use the common ROLE candidate set".into()));
+            }
             let (leases, next) = session.spawn_blocking(move |api| api.palw_tb1_role_lease_page(tip, from, until, after)).await
                 .map_err(|e| RpcError::General(e.to_string()))?;
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
@@ -4274,6 +4318,12 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let doc = serde_json::json!({
                 "version": 1,
                 "kind": "palwTb1Committee",
+                "commonRolesActivationDaa": params.palw_tb1_common_roles_cut(),
+                "holderSelectionPolicy": if params.palw_tb1_common_roles_active_at(now_daa) {
+                    "commonEligibleRoles"
+                } else {
+                    "preCommonRoles"
+                },
                 "network": params.net.to_string(),
                 "nowDaa": now_daa,
                 "selectedTip": tip.to_string(),

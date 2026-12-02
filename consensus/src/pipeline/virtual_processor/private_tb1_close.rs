@@ -463,6 +463,69 @@ impl VirtualStateProcessor {
         Ok((finality, stable))
     }
 
+    /// Both controls are authenticated against the candidate's selected parent.
+    /// The wire carries opening data and selected block references, never a caller-supplied seed.
+    fn resolve_common_tb1_role(
+        &self, candidate: &Block, parent: Hash64, state: &PalwChainStateV2, payload: &[u8],
+        mut unspent: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<u64>,
+    ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::palw_tb1::{
+            common_role::{CommonRoleFreeze, CommonRoleTerms, RoleSource},
+            release_batch_carrier::verified_role_seed,
+        };
+        let params = &self.native_redemption_params_v33;
+        if !params.palw_tb1_common_roles_active_at(candidate.header.daa_score) { return Ok(None); }
+        let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+        let Some(recovery) = RoleSource::selected(state).map_err(unavailable)? else { return Ok(None) };
+        let history = CloseHistory(self);
+        let schedule = recovery.schedule();
+        let span = schedule.vss_and_freeze_blue[4] - schedule.vss_and_freeze_blue[0];
+        let Some((tag, data)) = payload.split_first_chunk::<8>() else { return Ok(None) };
+        let Some((cut, data)) = data.split_first_chunk::<64>() else { return Ok(None) };
+        let cut = Hash64::from_bytes(*cut);
+        let round = recovery.round();
+        let frozen = state.tb1_common_role_freeze(round).map_err(unavailable)?;
+        match tag {
+            b"TB1CRF01" => {
+                if frozen.is_some() || candidate.header.blue_score != schedule.vss_and_freeze_blue[5]
+                    || candidate.header.daa_score >= schedule.release_from_daa
+                { return Ok(None); }
+                let Some((terms, witness)) = data.split_first_chunk::<164>() else { return Ok(None) };
+                let Ok(terms) = borsh::from_slice::<CommonRoleTerms>(terms) else { return Ok(None) };
+                if !self.headers_store.has(cut).map_err(unavailable)? { return Ok(None); }
+                let Some(ready) = private_tb1_evidence_result(recovery.read_ready(&history, parent, cut, span))? else { return Ok(None) };
+                Ok(CommonRoleFreeze::from_parent(params, state, &recovery, &ready, terms, witness, candidate.hash(),
+                    candidate.header.blue_score, candidate.header.daa_score, unspent).ok()
+                    .map(|freeze| Qf1TerminalUpdate::CommonRoleFreeze(Box::new(freeze))))
+            }
+            b"TB1CRA01" => {
+                let Some(freeze) = frozen else { return Ok(None) };
+                let Ok(batch) = <[u8; 64]>::try_from(data) else { return Ok(None) };
+                let batch = Hash64::from_bytes(batch);
+                if cut != freeze.ready_cut || !self.headers_store.has(batch).map_err(unavailable)? || !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&candidate.header.daa_score)
+                    || !history.is_chain_ancestor_of(batch, parent).map_err(unavailable)?
+                { return Ok(None); }
+                let block = history.get_block(batch).map_err(unavailable)?;
+                let pre_batch = history.get_ghostdag_data(batch).map_err(unavailable)?.selected_parent;
+                if !self.tb1_recovery_anchor_at_parent(pre_batch, freeze.block).map_err(unavailable)?.1 { return Ok(None); }
+                let stable = history.get_header(pre_batch).map_err(unavailable)?;
+                let closed = history.get_header(freeze.block).map_err(unavailable)?;
+                let Some(ready) = private_tb1_evidence_result(recovery.read_ready(&history, freeze.parent, cut, span))? else { return Ok(None) };
+                let Some(seed) = private_tb1_evidence_result(verified_role_seed(&block, &recovery, &ready, &freeze, &closed, &stable,
+                    &candidate.header, params.max_block_mass as usize))? else { return Ok(None) };
+                let Ok(assignment) = freeze.assignment(round, freeze.id(), &seed, candidate.hash(), parent) else { return Ok(None) };
+                for seat in &assignment.seats {
+                    let Some(bond) = state.bond(&seat.bond) else { return Ok(None) };
+                    if bond.operator_id != seat.operator || unspent(&seat.bond.0).is_none_or(|balance| balance < bond.collateral) {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(Qf1TerminalUpdate::CommonRoleAssignment(Box::new(assignment))))
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn resolve_initial_tb1_recovery(
         &self,
         candidate: &Block,
@@ -474,14 +537,77 @@ impl VirtualStateProcessor {
             rebootstrap::{RecoveryReceipt, certificate_from_block},
             vss_public::successor_ready::{JOINT_READY_TAG, joint_ready_at_parent},
         };
-        if !self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(candidate.header.daa_score) {
-            return Ok(None);
+        if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(candidate.header.daa_score) {
+            use kaspa_consensus_core::{palw_tb1::common_keys::{CommonDutyKeyBinding, TAG}, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+            use kaspa_consensus_core::palw_tb1::common_rebootstrap;
+            use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::{COMMON_JOINT_TAG, CommonVssEpoch, common_joint_ready_at_parent};
+            if let Some(tx) = candidate.transactions.iter().find(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(common_rebootstrap::TAG)) {
+                let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+                if candidate.transactions.iter().filter(|row| row.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
+                    || state.tb1_initial_recovery().map_err(unavailable)?.is_some()
+                    || state.tb1_common_initial_recovery().map_err(unavailable)?.is_some() { return Ok(None); }
+                let Ok(terms) = common_rebootstrap::verify_certificate(&tx.payload, &self.native_redemption_params_v33,
+                    self.palw_native_ruleset_id, state, candidate.header.daa_score, candidate.header.blue_score, &mut unspent) else { return Ok(None) };
+                if self.palw_tb1_bootstrap_plan_at(candidate.header.daa_score) != Some(terms.predecessor)
+                    || state.tb1_bootstrap_prepared_block(parent, terms.predecessor).map_err(unavailable)?.is_some()
+                    || !self.tb1_recovery_anchor_at_parent(parent, terms.stable_anchor).map_err(unavailable)?.1
+                { return Ok(None); }
+                return Ok(Some(Qf1TerminalUpdate::CommonRecovery(Box::new(common_rebootstrap::CommonRecoveryReceipt {
+                    block: candidate.hash(), parent, terms,
+                }))));
+            }
+            let mut lifecycle = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
+            if let Some(assignment) = lifecycle.next().and_then(|tx| tx.payload.strip_prefix(COMMON_JOINT_TAG))
+                && lifecycle.next().is_none()
+            {
+                let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+                let Some(epoch) = CommonVssEpoch::from_state(state).map_err(unavailable)? else { return Ok(None) };
+                if assignment != epoch.assignment.as_byte_slice() || state.tb1_common_joint_ready(epoch.assignment).map_err(unavailable)?.is_some() {
+                    return Ok(None);
+                }
+                let evidence = private_tb1_evidence_result(common_joint_ready_at_parent(&CloseHistory(self), &epoch, parent, candidate))?;
+                return Ok(evidence.flatten().map(|ready| Qf1TerminalUpdate::CommonJointReady(Box::new(ready))));
+            }
+            let mut packets = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
+            if let Some(tx) = packets.find(|tx| tx.payload.starts_with(TAG)) {
+                if candidate.transactions.iter().filter(|row| row.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1 { return Ok(None); }
+                let binding = CommonDutyKeyBinding::verify_payload(&tx.payload, state, self.palw_network_domain_v2(), candidate.header.daa_score);
+                return Ok(binding.ok().map(|binding| Qf1TerminalUpdate::CommonDutyKeys(Box::new(binding))));
+            }
+            use kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict;
+            use kaspa_consensus_core::palw_tb1::common_role::handover;
+            let mut carriers = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
+            let first = carriers.next();
+            if let Some(tx) = first
+                && tx.payload.starts_with(handover::TAG) && carriers.clone().next().is_none()
+            {
+                let checked = handover::Handover::open(state, candidate.hash(), parent, candidate.header.blue_score,
+                    candidate.header.daa_score, &tx.payload).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+                return Ok(checked.map(|r| Qf1TerminalUpdate::CommonHandover(Box::new(r))));
+            }
+            if let Some(tx) = first
+                && tx.payload.starts_with(common_conflict::TAG)
+                && carriers.next().is_none()
+            {
+                let checked = common_conflict::verify(state, candidate.hash(), parent, candidate.header.daa_score, &tx.payload)
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+                return Ok(checked.map(Qf1TerminalUpdate::CommonReleaseConflict));
+            }
         }
         use kaspa_consensus_core::{palw_tb1::rebootstrap::registration_from_payload, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
         let mut controls = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-            && [b"TB1LSE01", b"TB1LEND1", b"TB1RCV01", JOINT_READY_TAG].iter().any(|tag| tx.payload.starts_with(tag.as_slice())));
+            && [b"TB1LSE01", b"TB1LEND1", b"TB1RCV01", JOINT_READY_TAG, b"TB1CRF01", b"TB1CRA01"].iter().any(|tag| tx.payload.starts_with(tag.as_slice())));
         let Some(control) = controls.next() else { return Ok(None) };
         if controls.next().is_some() { return Ok(None); }
+        if control.payload.starts_with(b"TB1CRF01") || control.payload.starts_with(b"TB1CRA01") {
+            return self.resolve_common_tb1_role(candidate, parent, state, &control.payload, unspent);
+        }
+        if !self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(candidate.header.daa_score) { return Ok(None); }
+        if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(candidate.header.daa_score)
+            && kaspa_consensus_core::palw_tb1::rebootstrap::opens_dedicated_holder_obligation(&control.payload)
+        {
+            return Ok(None);
+        }
         if let Some(plan) = control.payload.strip_prefix(JOINT_READY_TAG) {
             let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
             let Some(recovery) = state.tb1_initial_recovery().map_err(unavailable)? else { return Ok(None) };

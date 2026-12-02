@@ -8,9 +8,11 @@
 
 ## 1. 原資と役割
 
-miner account bond、model登録者責任bond、Panel検証bond、TB1/BFTの役務bond、手数料UTXO、報酬原資、market reserveを別勘定にする。残高があるだけで任意の役務へ拘束してよいことにはしない。
+miner account bond、model登録者責任bond、Panel検証bond、BFTの役務bond、手数料UTXO、報酬原資、market reserveを別勘定にする。残高があるだけで任意の役務へ拘束してよいことにはしない。
 
 modelと用途を固定したlotを使い、同じ元本の二重担保を禁止する。兼任者でもMININGとVERIFICATIONを分け、責任中の付替え・引出し・他modelへの逃避を認めない。
+
+RFC-0006の共通参加者方式では、TB1選出者の既存Bondの利用可能額を、元の役割・lot・用途を記録してTB1役務に予約する。専用Bondの新設や二重入金を要求しない。既存の採掘・検証・Court責任を先に保全し、未帰責の第三者の元本を回収対象に含めない。役務IDに選出epoch、round、席、元担保を結び、履行・期限・証拠・処分・解放を共通台帳で追跡する。BMR1の検証用担保保護と各違反の個別裁定を維持する。
 
 ## 2. 予算予約
 

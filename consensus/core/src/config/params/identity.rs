@@ -2981,6 +2981,10 @@ impl Params {
             h.write(b"palw_gdn_key_heads");
             h.write(activation.daa_score().to_le_bytes());
         }
+        if let Some(cut) = self.palw_tb1_common_roles_cut() {
+            h.write(b"palw_tb1_common_role_duties_v1");
+            h.write(cut.to_le_bytes());
+        }
         h.finalize()
     }
 

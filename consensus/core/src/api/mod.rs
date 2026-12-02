@@ -479,6 +479,17 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 recovery anchor unavailable"))
     }
 
+    /// Validate a prospective first common cohort against one selected state, finality point and UTXO view.
+    fn palw_tb1_common_candidates(&self, _tip: BlockHash, _exposure: u64, _limit: u32, _witness: &[u8])
+        -> std::io::Result<(u64, Vec<crate::palw_tb1::common_role::CommonRoleSeat>)>
+    {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 common candidate view unavailable"))
+    }
+
+    fn palw_tb1_common_recovery_preview(&self, _tip: BlockHash, _packet: &[u8]) -> std::io::Result<(u64, BlockHash)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 common recovery preview unavailable"))
+    }
+
     /// Canonical page of leases covering the whole window and funded at the selected parent.
     fn palw_tb1_role_lease_page(&self, _tip: BlockHash, _from: u64, _until: u64, _after: Option<BlockHash>)
         -> std::io::Result<(Vec<BlockHash>, Option<BlockHash>)>
@@ -499,8 +510,16 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"TB1 selected ledger unavailable"))
     }
 
+    fn palw_tb1_open_role_freeze(&self, _tip: BlockHash, _round: BlockHash)
+        -> std::io::Result<Option<(crate::palw_tb1::common_role::CommonRoleFreeze, usize)>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "common ROLE freeze unavailable"))
+    }
     fn palw_tb1_joint_ready(&self, _tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::vss_public::successor_ready::JointReadyReceipt>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 selected ledger unavailable"))
+    }
+
+    fn palw_tb1_role_source(&self, tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::common_role::RoleSource>> {
+        self.palw_tb1_initial_recovery(tip).map(|row| row.map(crate::palw_tb1::common_role::RoleSource::Legacy))
     }
 
     fn palw_tb1_initial_recovery(&self, _tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::rebootstrap::RecoveryReceipt>> {

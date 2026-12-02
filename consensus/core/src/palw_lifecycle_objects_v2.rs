@@ -1901,6 +1901,7 @@ pub const PALW_LIFECYCLE_NEW_KINDS_V1: &[(u8, &str, PalwLifecycleKindFenceV1)] =
 /// walk and its chunk reader, and the UTXO walk's rent. `Default` is every fence unarmed — the live build's reading of every new kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PalwLifecycleKindFencesV1 {
+    tb1_common_roles_cut: Option<u64>,
     /// Indexed by the fence's discriminant ([`PalwLifecycleKindFenceV1::ALL`]'s order).
     activations: [Option<crate::config::params::ForkActivation>; PalwLifecycleKindFenceV1::ALL.len()],
     // Reserved-only: tag176 has no live decoder/owner yet. Keep it OUT of ALL/NEW_KINDS until A4 lands the actual event.
@@ -2097,6 +2098,7 @@ impl crate::config::params::Params {
             .into_iter()
             .fold(
                 PalwLifecycleKindFencesV1 {
+                    tb1_common_roles_cut: self.palw_tb1_common_roles_cut(),
                     batch_court_v1: self.palw_batch_court_v1_fence(),
                     batch_plain_output_v2: self.palw_batch_plain_output_v2_fence(),
                     tokenizer_registration_v1: self.palw_tokenizer_registration_v1_fence().copied(),
@@ -2234,6 +2236,11 @@ pub fn validate_palw_lifecycle_tx_in_context_v1(
     fences: &PalwLifecycleKindFencesV1,
     ctx_daa_score: u64,
 ) -> Result<(), PalwLifecycleTxError> {
+    if fences.tb1_common_roles_cut.is_some_and(|cut| ctx_daa_score >= cut)
+        && crate::palw_tb1::rebootstrap::opens_dedicated_holder_obligation(payload)
+    {
+        return Err(PalwLifecycleTxError::ObjectMayNotRide("retired TB1 dedicated holder obligation"));
+    }
     if let Some(policy) = fences.tokenizer_registration_v1_at(ctx_daa_score)
         && crate::palw_tokenizer_registration_carriage_v1::tokenizer_registration_payload_shape_v1(payload, policy)
             .map_err(|_| PalwLifecycleTxError::Undecodable)?
@@ -6182,6 +6189,21 @@ mod batch_lifecycle_gate_tests {
         assert_eq!(before, None);
         assert_eq!(malformed_selected, None);
         assert_eq!(reselected, Some(0), "the control path observes the changed storage rate");
+    }
+
+    #[test]
+    fn common_role_cut_retires_only_new_dedicated_holder_controls() {
+        let fences = PalwLifecycleKindFencesV1 { tb1_common_roles_cut: Some(21), ..Default::default() };
+        for tag in [b"TB1LSE01", b"TB1RCV01"] {
+            let payload = [tag.as_slice(), &[0; 16]].concat();
+            assert!(validate_palw_lifecycle_tx_in_context_v1(&payload, &fences, 20).is_ok());
+            assert!(matches!(validate_palw_lifecycle_tx_in_context_v1(&payload, &fences, 21),
+                Err(PalwLifecycleTxError::ObjectMayNotRide("retired TB1 dedicated holder obligation"))));
+            assert!(validate_palw_lifecycle_tx_in_context_v1(&payload, &Default::default(), 21).is_ok());
+        }
+        for tag in [b"TB1LEND1", b"TB1JRD01"] {
+            assert!(validate_palw_lifecycle_tx_in_context_v1(tag, &fences, 21).is_ok());
+        }
     }
 
     #[test]

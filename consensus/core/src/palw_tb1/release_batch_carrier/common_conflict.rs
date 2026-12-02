@@ -1,0 +1,128 @@
+//! Evidence for contradictory common-duty ROLE ShareRelease messages.
+//! The body after TAG is a two-row TB1REL02 batch. Publication replay, an
+//! omitted response, and a different freeze are not contradictions.
+use super::{decode_successor_rows, release_message};
+use crate::{
+    Hash64,
+    palw_state_v2::PalwChainStateV2,
+    palw_tb1::{
+        rebootstrap::RecoveryPurpose, releases::Tb1HolderRelease, signatures::SUCCESSOR_RELEASE_CONTEXT,
+        vss_public::successor_ready::CommonVssEpoch,
+    },
+};
+use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
+use std::io;
+
+pub const TAG: &[u8; 8] = b"TB1CEV01";
+const MAX_BATCH: usize = 12 + 2 * (4 + 204 + 4 * 70 + 3309);
+
+/// The constructor is local to signature and selected-state verification.
+#[derive(Clone)]
+pub struct VerifiedConflict {
+    pub(crate) block: Hash64,
+    pub(crate) parent: Hash64,
+    pub(crate) assignment: Hash64,
+    pub(crate) seat: u8,
+}
+
+pub fn verify(
+    state: &PalwChainStateV2,
+    block: Hash64,
+    parent: Hash64,
+    daa: u64,
+    payload: &[u8],
+) -> io::Result<Option<VerifiedConflict>> {
+    let Some(packet) = payload.strip_prefix(TAG) else { return Ok(None) };
+    let Ok(rows) = decode_successor_rows(packet, 2, MAX_BATCH) else { return Ok(None) };
+    let [left, right] = rows.as_slice() else { return Ok(None) };
+    if left.holder_slot != right.holder_slot
+        || left.context != right.context
+        || left.shares.len() != right.shares.len()
+        || left.shares == right.shares
+    {
+        return Ok(None);
+    }
+    let Some(epoch) = CommonVssEpoch::for_role_round(state, Hash64::from_bytes(left.context.round_ref.try_into().expect("bounded 64-byte release RoundRef")))? else { return Ok(None) };
+    let round = epoch.round_ref(RecoveryPurpose::Role);
+    if left.context.round_ref != round.as_byte_slice() {
+        return Ok(None);
+    }
+    let Some(freeze) = state.tb1_common_role_freeze(round)? else { return Ok(None) };
+    if freeze.round != round
+        || left.context.freeze_id != freeze.id().as_bytes()
+        || left.context.qual_root != freeze.qual_root.as_bytes()
+        || freeze.qualified_dealer_mask > 15
+        || freeze.qualified_dealer_mask.count_ones() < 3
+    {
+        return Ok(None);
+    }
+    let assignment = epoch.assignment;
+    let seat = left.holder_slot as u8; // decoder restricts both slots to 0..4
+    let Some(duty) = state.tb1_common_service_duty(assignment).map_err(|_| io::Error::other("unreadable TB1 common duty"))? else {
+        return Ok(None);
+    };
+    if daa >= duty.evidence_until_exclusive || state.tb1_common_release_conflict(assignment, seat)?.is_some() {
+        return Ok(None);
+    }
+    if !signed_rows_match(&rows, freeze.qualified_dealer_mask, &epoch.keys[left.holder_slot]) {
+        return Ok(None);
+    }
+    Ok(Some(VerifiedConflict { block, parent, assignment, seat }))
+}
+
+fn signed_rows_match(rows: &[super::RetainedRelease<'_, &[u8]>], mask: u8, public: &[u8; 1952]) -> bool {
+    let dealers = || (0usize..4).filter(|&i| mask & (1u8 << i) != 0);
+    let key = MLDSA65VerificationKey::new(*public);
+    let mut previous = None;
+    for record in rows.iter() {
+        if !record.shares.iter().map(|(dealer, _)| *dealer).eq(dealers()) {
+            return false;
+        }
+        let row = Tb1HolderRelease { context: record.context, holder_slot: record.holder_slot, shares: &record.shares };
+        let Some(message) = release_message(&row, MAX_BATCH) else { return false };
+        let Ok(sig) = record.signature.try_into() else { return false };
+        // Canonical order uses signed messages and is independent of signature randomness.
+        if previous.as_ref().is_some_and(|first| first >= &message)
+            || portable::verify(&key, &message, SUCCESSOR_RELEASE_CONTEXT, &MLDSA65Signature::new(sig)).is_err()
+        {
+            return false;
+        }
+        previous = Some(message);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_tb1::{Tb1Field, releases::Tb1ReleaseContext};
+    use kaspa_math::Uint576;
+    use libcrux_ml_dsa::ml_dsa_65::{generate_key_pair, sign};
+    #[test]
+    fn identical_messages_alternate_domains_and_different_dealer_sets_are_rejected() {
+        let keys = generate_key_pair([13; 32]);
+        let key = keys.verification_key.as_slice().try_into().unwrap();
+        let context = Tb1ReleaseContext { round_ref: &[1; 64], qual_root: [2; 64], freeze_id: [3; 64] };
+        let packet = |value, domain: &[u8]| {
+            let shares = [1u64, 2, value].map(|v| Tb1Field(Uint576::from_u64(v)));
+            let pairs = [(0, shares[0]), (1, shares[1]), (2, shares[2])];
+            let row = Tb1HolderRelease { context, holder_slot: 2, shares: &pairs };
+            let message = release_message(&row, MAX_BATCH).unwrap();
+            let signature = sign(&keys.signing_key, &message, domain, [0; 32]).unwrap();
+            [&(message.len() as u32).to_be_bytes()[..], &message, signature.as_slice()].concat()
+        };
+        let a = packet(3, SUCCESSOR_RELEASE_CONTEXT);
+        let b = packet(4, SUCCESSOR_RELEASE_CONTEXT);
+        let wrong = packet(4, b"other");
+        let check = |first: &[u8], second: &[u8], mask| {
+            let payload = [b"TB1REL02".as_slice(), &2u32.to_be_bytes(), first, second].concat();
+            let rows = decode_successor_rows(&payload, 2, MAX_BATCH).unwrap();
+            signed_rows_match(&rows, mask, key)
+        };
+        assert!(check(&a, &b, 7));
+        assert!(!check(&a, &a, 7));
+        assert!(!check(&b, &a, 7));
+        assert!(!check(&a, &b, 11));
+        assert!(!check(&a, &wrong, 7));
+    }
+}

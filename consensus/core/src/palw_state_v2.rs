@@ -12009,6 +12009,7 @@ pub struct PalwChainStateV2 {
 
 mod chain_state;
 mod bmr1;
+pub use bmr1::common_tb1::CommonServiceDuty;
 pub use bmr1::{CourtLot as Bmr1CourtLot, Duty as Bmr1Duty};
 mod common_admission;
 pub(crate) mod qf1_terminal_court;
@@ -15157,6 +15158,7 @@ pub fn palw_v2_pre_object_base_retained_v1(
     if extras.private_common_admission {
         bmr1::review_hold::expire(&mut builder, ctx.daa_score)?;
         bmr1::producer::sweep(&mut builder, ctx.daa_score)?;
+        bmr1::common_tb1::sweep(&mut builder, ctx.daa_score)?;
     }
 
     block_preparation::prepare_block_objects_v1(

@@ -89,18 +89,20 @@ pub fn successor_broadcast_message(
 enum PublicRoster<'a> {
     Bootstrap(Tb1Roster<'a>),
     Successor(&'a super::rebootstrap::RecoveryReceipt),
+    Common(&'a successor_ready::CommonVssEpoch),
 }
 impl PublicRoster<'_> {
     fn dimensions(self) -> (usize, usize) {
         match self {
             Self::Bootstrap(r) => (r.coordinates.len(), r.f),
             Self::Successor(r) => (r.holders.len(), 1),
+            Self::Common(epoch) => (epoch.keys.len(), 1),
         }
     }
     fn wire(self) -> (&'static [u8; 8], usize) {
         match self {
             Self::Bootstrap(_) => (TAG, SIGNATURE_BYTES),
-            Self::Successor(_) => (SUCCESSOR_TAG, 3309),
+            Self::Successor(_) | Self::Common(_) => (SUCCESSOR_TAG, 3309),
         }
     }
     fn verify(self, frame: &PublicFrame<'_>) -> bool {
@@ -109,12 +111,17 @@ impl PublicRoster<'_> {
                 .holder_keys
                 .get(frame.sender)
                 .is_some_and(|key| signatures::verify(key, frame.signature, frame.message, VSS_PUBLIC_CONTEXT)),
-            Self::Successor(r) => {
+            Self::Successor(_) | Self::Common(_) => {
                 use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
-                let Some(holder) = r.holders.get(frame.sender) else { return false };
+                let key = match self {
+                    Self::Successor(r) => r.holders.get(frame.sender).map(|h| &h.key),
+                    Self::Common(epoch) => epoch.keys.get(frame.sender),
+                    Self::Bootstrap(_) => unreachable!(),
+                };
+                let Some(key) = key else { return false };
                 let Ok(sig) = frame.signature.try_into() else { return false };
                 portable::verify(
-                    &MLDSA65VerificationKey::new(holder.key),
+                    &MLDSA65VerificationKey::new(*key),
                     frame.message,
                     SUCCESSOR_PUBLIC_CONTEXT,
                     &MLDSA65Signature::new(sig),
@@ -496,6 +503,36 @@ fn ready_share_at_cut(
     }
     let expected_round = receipt.round_ref(purpose);
     let (transcript, cuts) = successor_phase(native, parent, receipt, purpose, dealer, max_span, 3)?;
+    private_ready_output(transcript, cuts, expected_round, dealer, holder, row, column, incoming)
+}
+
+/// A selected common duty may derive a Ready share only from its own authenticated exchange
+/// and the dealer transcript and cut reconstructed on the current selected chain.
+pub fn common_ready_share(
+    native: &dyn ConsensusApi, parent: Hash64, epoch: &successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, holder: usize,
+    row: &[Tb1Field; 2], column: &[Tb1Field; 2], incoming: &[Option<[Tb1Field; 2]>; 4], max_span: u64,
+) -> io::Result<(Hash64, Option<(Tb1VssEnd, Tb1Field)>)> {
+    if holder >= epoch.keys.len() || dealer >= epoch.keys.len() {
+        return Err(io::Error::other("unknown common duty VSS seat"));
+    }
+    let scores = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+    let window = VssPublicWindow {
+        exchange_end: Hash64::default(), complaints_end: scores[1], reveals_end: scores[2], consistent_end: scores[3],
+    };
+    let round = epoch.round_ref(purpose);
+    let (transcript, cuts) = read_public(native, parent, PublicRoster::Common(epoch), &round.as_bytes(),
+        dealer, window, max_span, 3, Some(scores[0]))?;
+    if !native.is_chain_ancestor_of(epoch.activated_at, cuts[0]).map_err(io::Error::other)? {
+        return Err(io::Error::other("common operational keys did not precede exchange cutoff"));
+    }
+    private_ready_output(transcript, cuts, round, dealer, holder, row, column, incoming)
+}
+
+fn private_ready_output(
+    transcript: PublicTranscript, cuts: [Hash64; 4], expected_round: Hash64, dealer: usize, holder: usize,
+    row: &[Tb1Field; 2], column: &[Tb1Field; 2], incoming: &[Option<[Tb1Field; 2]>; 4],
+) -> io::Result<(Hash64, Option<(Tb1VssEnd, Tb1Field)>)> {
     if !local_complaints_included(&transcript, holder, row, column, incoming)? || !transcript.passed(3) {
         return Ok((cuts[3], None));
     }

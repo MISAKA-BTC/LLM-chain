@@ -20,6 +20,7 @@ use std::{
 use zeroize::Zeroizing;
 
 mod inbox;
+pub use inbox::common;
 pub use inbox::{
     sign_successor_release, check_ready_custody, complaint_messages, consistency_message, cross_check_matches, received_pair, restore_joint_custody, retained_ready_message,
 };
@@ -43,7 +44,7 @@ fn journal_binding(receipt: &RecoveryReceipt, purpose: RecoveryPurpose, seat: us
         .chain_update(receipt.round_ref(purpose).as_bytes()).chain_update(holder.key).finalize().into())
 }
 
-/// Keep both generation-one exposure records live across changes of selected
+/// Keep all generation-one exposure records live across changes of selected
 /// plan, clock window or operator request. The signed receipt is consulted
 /// again before a particular journal may authorize a release.
 #[derive(Default)]
@@ -85,8 +86,12 @@ impl SuccessorReleaseJournals {
             count += 1;
             result = result.and(self.open_record(&dir, &path, &key, seat));
         }
-        if count != 2 { return result.and(Err(invalid("expected both provisioned successor exposure journals"))); }
-        self.discovered = result.is_ok() && self.open.len() == 2;
+        // The custody directory is created exactly once. Historical two-journal
+        // installations keep their EXEC/PANEL duties; a missing ROLE journal
+        // is never synthesized on resume.
+        let (expected, _) = custody_format(&mut open_file(root)?)?;
+        if count != expected { return result.and(Err(invalid("incomplete successor exposure journal set"))); }
+        self.discovered = result.is_ok() && self.open.len() == expected;
         result
     }
 
@@ -129,19 +134,34 @@ pub fn provision(root: &Path, receipt: &RecoveryReceipt, seat: usize, storage: &
     DirBuilder::new().mode(0o700).create(&dir)?;
     File::open(root)?.sync_all()?;
     let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join("dealer"))?;
+    file.write_all(CUSTODY_V2)?;
     file.write_all(&sealed)?;
     file.sync_all()?;
-    for purpose in [RecoveryPurpose::Exec, RecoveryPurpose::Panel] {
+    for purpose in RecoveryPurpose::ORDERED {
         super::SuccessorExposureJournal::provision_bound(&dir, journal_binding(receipt, purpose, seat)?, seat as u32)?;
     }
     File::open(dir)?.sync_all()
+}
+
+const CUSTODY_V2: &[u8; 8] = b"TB1CUST2";
+
+/// Format, READY coefficients, and expected journal set are in the same
+/// custody file. A missing journal can never downgrade the dealer generation.
+fn custody_format(file: &mut File) -> io::Result<(usize, u64)> {
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(0))?;
+    let mut first = [0; 8];
+    file.read_exact(&mut first)?;
+    if &first == CUSTODY_V2 && len == (3 * ROW + 8) as u64 { return Ok((3, 8)); }
+    if &first != CUSTODY_V2 && len == (3 * ROW) as u64 { return Ok((2, 0)); }
+    Err(invalid("invalid successor custody generation or length"))
 }
 
 fn open_file(root: &Path) -> io::Result<File> {
     let path = root.join("testnet12-successor-custody/dealer");
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.len() != (3 * ROW) as u64 {
+    if !meta.is_file() || meta.mode() & 0o077 != 0 {
         return Err(invalid("invalid successor custody file"));
     }
     Ok(file)
@@ -155,7 +175,8 @@ fn coefficients(
     storage: &[u8; 32],
 ) -> io::Result<[Tb1Field; 4]> {
     let aad = context(receipt, purpose, seat)?;
-    file.seek(SeekFrom::Start(purpose.ordinal() * ROW as u64))?;
+    let (_, offset) = custody_format(file)?;
+    file.seek(SeekFrom::Start(offset + purpose.ordinal() * ROW as u64))?;
     let mut row = Zeroizing::new(vec![0; ROW]);
     file.read_exact(&mut row)?;
     let (salt, body) = row.split_at_mut(32);
@@ -335,4 +356,24 @@ pub fn correction_messages(
         }
     }
     Ok(messages)
+}
+
+#[cfg(test)]
+mod journal_format_tests {
+    use super::*;
+
+    #[test]
+    fn expected_journals_come_from_the_custody_generation() {
+        for (prefix, length, expected) in [
+            (&[][..], 3 * ROW, Some((2, 0))),
+            (CUSTODY_V2.as_slice(), 3 * ROW + 8, Some((3, 8))),
+            (CUSTODY_V2.as_slice(), 3 * ROW, None),
+            (&[][..], 3 * ROW + 8, None),
+        ] {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(prefix).unwrap();
+            file.set_len(length as u64).unwrap();
+            assert_eq!(custody_format(&mut file).ok(), expected);
+        }
+    }
 }

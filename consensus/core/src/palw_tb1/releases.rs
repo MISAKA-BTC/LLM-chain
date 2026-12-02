@@ -260,8 +260,28 @@ pub(super) fn verify_successor_certificate(
 ) -> Result<([u8; 64], Tb1BeaconSeed), Tb1PolynomialError> {
     let index = purpose.ordinal() as usize;
     let ready = joint.rounds.get(index).ok_or(Tb1PolynomialError::ReleaseContext)?;
-    let schedule = &recovery.plan.rounds[index];
     if !joint.matches_recovery(recovery) || cut.context.round_ref != ready.round.as_byte_slice() {
+        return Err(Tb1PolynomialError::ReleaseContext);
+    }
+    let qualified: Vec<_> = ready.qualified_ends().map(|(dealer, _)| dealer).collect();
+    verify_qualified_releases(batch, recovery, purpose, cut, &qualified, resolved, limits)
+}
+
+pub(super) fn verify_qualified_releases(
+    batch: crate::Hash64, recovery: &super::rebootstrap::RecoveryReceipt, purpose: super::rebootstrap::RecoveryPurpose,
+    cut: &Tb1ReleaseCut<'_>, qualified: &[usize], resolved: &BTreeMap<usize, Tb1SignedRelease<'_, '_>>,
+    limits: super::publication::PublicationLimits,
+) -> Result<([u8; 64], Tb1BeaconSeed), Tb1PolynomialError> {
+    verify_release_roster(batch, recovery.round_ref(purpose), &recovery.plan.rounds[purpose.ordinal() as usize],
+        &std::array::from_fn(|i| recovery.holders[i].key), cut, qualified, resolved, limits)
+}
+
+pub(super) fn verify_release_roster(
+    batch: crate::Hash64, round: crate::Hash64, schedule: &super::rebootstrap::RecoveryRound, keys: &[[u8;1952];4],
+    cut: &Tb1ReleaseCut<'_>, qualified: &[usize], resolved: &BTreeMap<usize, Tb1SignedRelease<'_, '_>>,
+    limits: super::publication::PublicationLimits,
+) -> Result<([u8;64], Tb1BeaconSeed), Tb1PolynomialError> {
+    if cut.context.round_ref != round.as_byte_slice() || qualified.len() < 3 {
         return Err(Tb1PolynomialError::ReleaseContext);
     }
     let timing = |_| Tb1PolynomialError::ReleaseTiming;
@@ -277,18 +297,18 @@ pub(super) fn verify_successor_certificate(
     if resolved.len() > limits.records {
         return Err(Tb1PolynomialError::ReconstructionBudget);
     }
-    let qualified: Vec<_> = ready.qualified_ends().map(|(dealer, _)| dealer).collect();
+
     let mut releases = BTreeMap::new();
     for (&id, signed) in resolved {
         let row = signed.row;
         if (cut.release_from..cut.certificate_at).contains(&signed.accepted_position)
-            && successor_signature_matches(recovery, cut.context, &qualified, row, signed.signature, limits.message_bytes)
+            && roster_signature_matches(keys.get(row.holder_slot), cut.context, qualified, row, signed.signature, limits.message_bytes)
         {
             releases.insert(id, row);
         }
     }
     let coordinates = super::bootstrap::Tb1BootstrapPlan::coordinates();
-    let set = Tb1ReleaseSet { context: cut.context, roster: &coordinates, f: 1, qualified: &qualified, releases };
+    let set = Tb1ReleaseSet { context: cut.context, roster: &coordinates, f: 1, qualified, releases };
     let certificate = set.assemble(limits.matrix_cells)?;
     let seed = set.verify_seed(&certificate)?;
     let marker = super::publication::certificate_commitment(batch, &certificate).map_err(|_| Tb1PolynomialError::ReleaseContext)?;
@@ -299,14 +319,21 @@ pub(super) fn successor_signature_matches(
     recovery: &super::rebootstrap::RecoveryReceipt, expected: Tb1ReleaseContext<'_>, qualified: &[usize],
     row: Tb1HolderRelease<'_>, signature: &[u8], max_bytes: usize,
 ) -> bool {
+    roster_signature_matches(recovery.holders.get(row.holder_slot).map(|h| &h.key), expected, qualified, row, signature, max_bytes)
+}
+
+pub(super) fn roster_signature_matches(
+    key: Option<&[u8;1952]>, expected: Tb1ReleaseContext<'_>, qualified: &[usize],
+    row: Tb1HolderRelease<'_>, signature: &[u8], max_bytes: usize,
+) -> bool {
     use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
     if row.context != expected || !row.shares.iter().map(|(dealer, _)| dealer).eq(qualified.iter()) {
         return false;
     }
-    let Some(holder) = recovery.holders.get(row.holder_slot) else { return false };
+    let Some(key) = key else { return false };
     let Ok(raw) = signature.try_into() else { return false };
     let Some(message) = signatures::release_message(&row, max_bytes) else { return false };
-    let key = MLDSA65VerificationKey::new(holder.key);
+    let key = MLDSA65VerificationKey::new(*key);
     portable::verify(&key, &message, signatures::SUCCESSOR_RELEASE_CONTEXT, &MLDSA65Signature::new(raw)).is_ok()
 }
 

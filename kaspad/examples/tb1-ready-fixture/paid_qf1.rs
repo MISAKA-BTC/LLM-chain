@@ -427,8 +427,102 @@ pub(super) fn recovery_fee_input(state: &PalwChainStateV2, path: &std::path::Pat
     Ok(funding)
 }
 
+pub(super) fn common_role_keys(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, slot: u8, owner: &std::path::Path,
+    custody: &std::path::Path, fee: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let funding = recovery_fee_input(state, fee)?;
+    let wire = kaspad_lib::sign_common_role_keys(params, state, assignment, slot, owner, custody)?;
+    let transaction = fund(&Config::new(params.clone()), funding, wire)?;
+    println!("{}", serde_json::json!({"assignment":assignment,"seat":slot,"transaction":transaction}));
+    Ok(())
+}
+
+/// Price and sign only the fee input of an already authorized common-role certificate.
+pub(super) fn fund_common_recovery(
+    params: &Params,
+    state: &PalwChainStateV2,
+    port: u16,
+    approved: Hash64,
+    signed: &std::path::Path,
+    fee: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let point = state.last_point().ok_or("missing selected funding state")?;
+    let payload = read(signed, kaspa_consensus_core::palw_tb1::common_rebootstrap::MAX_FUNDING_CARRIER_BYTES)?;
+    let funding = recovery_fee_input(state, fee)?;
+    let amount = funding.output.value;
+    let input = funding.point;
+    tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(kaspad_lib::review_common_recovery_funding(
+        port, params, point.block, point.daa_score, point.blue_score, &payload, approved,
+        input, &funding.output.script_public_key, amount, funding.accepting_daa,
+    ))?;
+    let transaction = fund(&Config::new(params.clone()), funding, payload)?;
+    let change = transaction.outputs.first().ok_or("missing recovery change")?.value;
+    let fee_paid = amount.checked_sub(change).ok_or("invalid recovery change")?;
+    println!("{}", serde_json::json!({
+        "selectedParent": point.block, "daa": point.daa_score, "assignment": approved,
+        "fundingOutpoint": input, "feeSompi": fee_paid, "transaction": transaction
+    }));
+    Ok(())
+}
+
 /// Attach a separate fee input only after checking the existing detached
 /// authorizations and their referenced bond lots at the supplied state.
+pub(super) fn fund_common_role_control(
+    params: &Params, state: &PalwChainStateV2, request: &std::path::Path, fees: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::common_role::{CommonRoleTerms, RoleSource};
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+    enum Request {
+        Freeze { ready_cut: Hash64, terms: CommonRoleTerms, validator_witness_hex: String },
+        Assign { batch: Hash64 },
+        Handover { schedule_opening_hex: String },
+    }
+    let point = state.last_point().ok_or("missing selected ROLE point")?;
+    let plan = RoleSource::selected(state)?.ok_or("missing selected TB1 successor")?;
+    let round = plan.round();
+    let schedule = plan.schedule();
+    let assigned = state.tb1_common_role_assignment(round)?.is_some();
+    let prior = state.tb1_common_role_freeze(round)?;
+    let (action, bytes) = match serde_json::from_slice(&read(request, params.max_block_mass as usize)?)? {
+        Request::Freeze { ready_cut, terms, validator_witness_hex } => {
+            if assigned || prior.is_some() || point.blue_score >= schedule.vss_and_freeze_blue[5] || point.daa_score >= schedule.release_from_daa
+                || ready_cut == Hash64::default() || terms.policy_root() != schedule.freeze_policy {
+                return Err("invalid common ROLE freeze terms, timing or cut".into());
+            }
+            let mut bytes = b"TB1CRF01".to_vec();
+            bytes.extend_from_slice(ready_cut.as_byte_slice());
+            borsh::to_writer(&mut bytes, &terms)?;
+            let mut witness = vec![0; validator_witness_hex.len() / 2];
+            if !validator_witness_hex.is_empty() { faster_hex::hex_decode(validator_witness_hex.as_bytes(), &mut witness)?; }
+            bytes.extend_from_slice(&witness);
+            ("freeze", bytes)
+        }
+        Request::Handover { schedule_opening_hex } => {
+            use kaspa_consensus_core::palw_tb1::common_role::handover::{Handover, TAG};
+            if schedule_opening_hex.len() != 800 { return Err("expected a 400-byte TB1 schedule opening".into()); }
+            let mut opening = [0; 400];
+            faster_hex::hex_decode(schedule_opening_hex.as_bytes(), &mut opening)?;
+            let bytes = [TAG.as_slice(), round.as_byte_slice(), &opening].concat();
+            if Handover::open(state, Hash64::default(), point.block, point.blue_score, point.daa_score, &bytes)?.is_none() {
+                return Err("schedule opening, selected seats or handover window differs".into());
+            }
+            ("handover", bytes)
+        }
+        Request::Assign { batch } => {
+            let frozen = prior.ok_or("missing selected common ROLE freeze")?;
+            if assigned || batch == Hash64::default() || !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&point.daa_score) {
+                return Err("invalid ROLE publication reference or assignment window".into());
+            }
+            ("assign", [b"TB1CRA01".as_slice(), frozen.ready_cut.as_byte_slice(), batch.as_byte_slice()].concat())
+        }
+    };
+    let tx = fund(&Config::new(params.clone()), recovery_fee_input(state, fees)?, bytes)?;
+    println!("{}", serde_json::json!({"selectedParent":point.block,"round":round,"action":action,"transaction":tx}));
+    Ok(())
+}
+
 pub(super) fn fund_recovery_control(
     params: &Params, state: &PalwChainStateV2, signed: &std::path::Path, fees: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -438,7 +532,22 @@ pub(super) fn fund_recovery_control(
     };
     let point = state.last_point().ok_or("missing selected parent")?;
     let payload = read(signed, 64 << 10)?;
+    if params.palw_tb1_common_roles_active_at(point.daa_score)
+        && kaspa_consensus_core::palw_tb1::rebootstrap::opens_dedicated_holder_obligation(&payload)
+    {
+        return Err("common ROLE duties replaced dedicated holder enrollment and lease-backed recovery".into());
+    }
     let funding = recovery_fee_input(state, fees)?;
+    if payload.starts_with(kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::TAG) {
+        if !params.palw_tb1_common_roles_active_at(point.daa_score)
+            || kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::verify(
+                state, Hash64::default(), point.block, point.daa_score, &payload,
+            )?.is_none()
+        { return Err("inactive, stale or unverified common ROLE release evidence".into()); }
+        let tx = fund(&Config::new(params.clone()), funding, payload)?;
+        println!("{}", serde_json::json!({"selectedParent":point.block,"control":"commonRoleReleaseEvidence","transaction":tx}));
+        return Ok(());
+    }
     if let Some(raw) = payload.strip_prefix(b"TB1LEND1") {
         let id = Hash64::from_bytes(raw.try_into().map_err(|_| "expected one lease ID after TB1LEND1")?);
         state.tb1_expired_unused_lease(id, point.daa_score)?.ok_or("lease is absent, unexpired or used by the successor")?;
@@ -482,6 +591,24 @@ pub(super) fn fund_recovery_control(
     Ok(())
 }
 
+pub(super) fn fund_common_ready(
+    params: &Params, state: &PalwChainStateV2, purpose: &str, packet: &std::path::Path, fees: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::{
+        ready_carrier::check_common_ready_packet, rebootstrap::RecoveryPurpose, vss_public::successor_ready::CommonVssEpoch,
+    };
+    let point = state.last_point().ok_or("missing selected point")?;
+    let epoch = CommonVssEpoch::from_state(state)?.ok_or("missing common operational keys")?;
+    let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
+    let packet = read(packet, 4096)?;
+    let (dealer, holder) = check_common_ready_packet(&packet, &epoch, purpose, point.blue_score)
+        .ok_or("invalid common Ready packet, signer or inclusion window")?;
+    let tx = fund(&Config::new(params.clone()), recovery_fee_input(state, fees)?, packet)?;
+    println!("{}",serde_json::json!({"selectedParent":point.block,"round":epoch.round_ref(purpose),
+        "purpose":purpose.name(),"dealer":dealer,"holder":holder,"transaction":tx}));
+    Ok(())
+}
+
 pub(super) fn fund_successor_batch(
     params: &Params, state: &PalwChainStateV2, purpose: &str, close: Hash64,
     funding: &std::path::Path, paths: &[String],
@@ -491,7 +618,8 @@ pub(super) fn fund_successor_batch(
     let direction = match purpose {
         "EXEC" => RecoveryPurpose::Exec,
         "PANEL" => RecoveryPurpose::Panel,
-        _ => return Err("expected EXEC or PANEL".into()),
+        "ROLE" => RecoveryPurpose::Role,
+        _ => return Err("expected EXEC, PANEL or ROLE".into()),
     };
     let packets = paths.iter().map(|path| read(path.as_ref(), 4 << 10)).collect::<Result<Vec<_>, _>>()?;
     let payload = assemble_successor_batch(state, direction, close, &packets)?;
@@ -503,10 +631,9 @@ pub(super) fn fund_successor_batch(
 }
 
 pub(super) fn fund_joint_ready(
-    params: &Params, plan: Hash64, funding: Funding,
+    params: &Params, tag: &[u8;8], plan: Hash64, funding: Funding,
 ) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
-    use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::JOINT_READY_TAG;
-    let payload = [JOINT_READY_TAG.as_slice(), plan.as_byte_slice()].concat();
+    let payload = [tag.as_slice(), plan.as_byte_slice()].concat();
     fund(&Config::new(params.clone()), funding, payload)
 }
 

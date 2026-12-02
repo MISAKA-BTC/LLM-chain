@@ -318,19 +318,6 @@ pub fn sign_successor_release(
 ) -> io::Result<Vec<u8>> {
     use crate::tb1_exposure::{stable_import_epoch, Tb1HolderFreeze};
     use kaspa_consensus_core::palw_tb1::{freeze::Tb1MiningPurpose, releases::{Tb1HolderRelease, Tb1ReleaseContext}, signatures};
-    use libcrux_ml_dsa::ml_dsa_65;
-    let mining = match purpose {
-        RecoveryPurpose::Exec => Tb1MiningPurpose::Exec,
-        RecoveryPurpose::Panel => Tb1MiningPurpose::Panel,
-        RecoveryPurpose::Role => return Err(invalid("expected an EXEC or PANEL freeze")),
-    };
-    let id = journal_binding(receipt, purpose, holder)?;
-    if receipt.holders[holder].key.as_slice() != key.verification_key.as_slice() {
-        return Err(invalid("wrong successor release key"));
-    }
-    if journal.id != id || journal.slot as usize != holder || journal.key.as_slice() != key.verification_key.as_slice() {
-        return Err(invalid("release journal belongs to another successor duty"));
-    }
     journal.observe_branch(native)?;
     let epoch = stable_import_epoch(native)?;
     let tip = native.get_sink();
@@ -338,35 +325,96 @@ pub fn sign_successor_release(
     if selected_receipt.block != receipt.block || selected_receipt.statement.successor != receipt.statement.successor {
         return Err(invalid("recovery differs from selected receipt"));
     }
-    let joint = native.palw_tb1_joint_ready(tip)?.ok_or_else(|| invalid("missing joint Ready"))?;
-    let selected = native.palw_tb1_holder_freeze(tip, close, mining)?;
-    let index = purpose.ordinal() as usize;
-    let schedule = &receipt.plan.rounds[index];
-    let round = selected.prepared.round();
-    let qualification = selected.prepared.qualification();
-    let head = native.get_header(tip).map_err(io::Error::other)?;
-    if !joint.matches_recovery(receipt) || selected.close != close || round.purpose != mining
-        || round.logical_round != purpose.ordinal() || round.role_epoch != receipt.statement.generation
-        || round.schedule_id != receipt.statement.successor.as_bytes() || round.roster_root != receipt.plan.roster.as_bytes()
-        || round.close_blue_score != schedule.vss_and_freeze_blue[5] || round.release_from_daa != schedule.release_from_daa
-        || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
-        || !joint.rounds[index].qualified_ends().map(|(slot, _)| slot).eq(qualification.dealers().iter().copied())
-        || !native.is_chain_ancestor_of(joint.block, close).map_err(io::Error::other)?
-        || !native.is_chain_ancestor_of(close, head.pruning_point).map_err(io::Error::other)?
-    {
-        return Err(invalid("successor release lacks the selected stable and qualified freeze"));
+    // All signing terms, including seat keys, come from native selected state.
+    let receipt = &selected_receipt;
+    let id = journal_binding(receipt, purpose, holder)?;
+    if receipt.holders[holder].key.as_slice() != key.verification_key.as_slice() {
+        return Err(invalid("wrong successor release key"));
     }
-    let freeze = Tb1HolderFreeze::from_selected(native, close, &selected)?;
-    freeze.check_window(head.daa_score)?;
-    let mut shares = Vec::new();
-    for (dealer, end) in joint.rounds[index].qualified_ends() {
-        let [value] = ready_record(root, receipt, purpose, dealer, holder, end)?.read(storage)?;
-        shares.push((dealer, value));
+    if journal.id != id || journal.slot as usize != holder || journal.key.as_slice() != key.verification_key.as_slice() {
+        return Err(invalid("release journal belongs to another successor duty"));
+    }
+    let schedule = &receipt.plan.rounds[purpose.ordinal() as usize];
+    let head = native.get_header(tip).map_err(io::Error::other)?;
+    if head.hash != tip || !native.is_chain_ancestor_of(close, head.pruning_point).map_err(io::Error::other)? {
+        return Err(invalid("successor freeze is not on the stabilized selected branch"));
     }
     let round_ref = receipt.round_ref(purpose);
-    let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: qualification.root(), freeze_id: selected.freeze_id };
+    let (freeze, ends, limit) = if matches!(purpose, RecoveryPurpose::Role) {
+        use kaspa_consensus_core::palw_tb1::{common_role::qualification_root, vss_public::successor_ready::resolve_successor_ready_cut};
+        let (selected, limit) = native.palw_tb1_open_role_freeze(tip, round_ref)?.ok_or_else(|| invalid("missing unconsumed ROLE freeze"))?;
+        if selected.block != close || selected.round != round_ref || selected.terms.policy_root() != schedule.freeze_policy
+            || !native.is_chain_ancestor_of(receipt.block, selected.ready_cut).map_err(io::Error::other)?
+            || !native.is_chain_ancestor_of(selected.ready_cut, close).map_err(io::Error::other)?
+            || !native.is_chain_ancestor_of(close, native.finality_point()).map_err(io::Error::other)?
+        { return Err(invalid("ROLE freeze differs from the stable successor schedule")); }
+        let scores = schedule.vss_and_freeze_blue;
+        let span = scores[4].checked_sub(scores[0]).ok_or_else(|| invalid("invalid ROLE Ready window"))?;
+        let ready = resolve_successor_ready_cut(native, tip, selected.ready_cut, purpose, span)?;
+        let mask = ready.qualified_dealers().fold(0u8, |mask, dealer| mask | (1 << dealer));
+        if ready.round != round_ref || mask != selected.qualified_dealer_mask
+            || qualification_root(&ready).map_err(invalid)? != selected.qual_root {
+            return Err(invalid("ROLE Ready transcript differs from the frozen qualification"));
+        }
+        let ends = ready.qualified_dealers().map(|dealer|
+            ready.ends[dealer].map(|end| (dealer, end)).ok_or_else(|| invalid("missing qualified ROLE dealer end"))
+        ).collect::<io::Result<Vec<_>>>()?;
+        let freeze = Tb1HolderFreeze {
+            accepting_block: close, qual_root: selected.qual_root.as_bytes(), freeze_id: selected.id().as_bytes(),
+            release_from_daa: schedule.release_from_daa, deadline_exclusive_daa: schedule.deadline_exclusive_daa,
+        };
+        (freeze, ends, limit)
+    } else {
+        let joint = native.palw_tb1_joint_ready(tip)?.ok_or_else(|| invalid("missing joint Ready"))?;
+        let mining = if matches!(purpose, RecoveryPurpose::Exec) { Tb1MiningPurpose::Exec } else { Tb1MiningPurpose::Panel };
+        let selected = native.palw_tb1_holder_freeze(tip, close, mining)?;
+        let index = purpose.ordinal() as usize;
+        let round = selected.prepared.round();
+        let qual = selected.prepared.qualification();
+        if !joint.matches_recovery(receipt) || selected.close != close || round.purpose != mining
+            || round.logical_round != purpose.ordinal() || round.role_epoch != receipt.statement.generation
+            || round.schedule_id != receipt.statement.successor.as_bytes() || round.roster_root != receipt.plan.roster.as_bytes()
+            || round.close_blue_score != schedule.vss_and_freeze_blue[5] || round.release_from_daa != schedule.release_from_daa
+            || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
+            || !joint.rounds[index].qualified_ends().map(|(slot, _)| slot).eq(qual.dealers().iter().copied())
+            || !native.is_chain_ancestor_of(joint.block, close).map_err(io::Error::other)?
+        { return Err(invalid("successor release lacks the selected stable and qualified freeze")); }
+        (Tb1HolderFreeze::from_selected(native, close, &selected)?, joint.rounds[index].qualified_ends().collect(), selected.message_limit)
+    };
+    freeze.check_window(head.daa_score)?;
+    let mut shares = Vec::new();
+    for (dealer, end) in ends {
+        let record = ready_record(root, receipt, purpose, dealer, holder, end)?;
+        let value = match record.read::<1>(storage) {
+            Ok([value]) => value,
+            Err(e) if matches!(purpose, RecoveryPurpose::Role) && e.kind() == io::ErrorKind::NotFound => {
+                let ((row, column), incoming) = holder_inputs(root, receipt, purpose, dealer, holder, storage)?;
+                let value = kaspa_consensus_core::palw_tb1::vss_public::successor_ready::restore_ready_share(
+                    native, receipt, purpose, dealer, holder, end, &row, &column, &incoming)?;
+                let bytes = Zeroizing::new(value.to_bytes());
+                save(&record, storage, &bytes[..], [value])?;
+                let [saved] = record.read::<1>(storage)?;
+                if saved != value { return Err(invalid("restored ROLE Ready share differs")); }
+                value
+            }
+            Err(e) => return Err(e),
+        };
+        shares.push((dealer, value));
+    }
+    let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: freeze.qual_root, freeze_id: freeze.freeze_id };
     let row = Tb1HolderRelease { context, holder_slot: holder, shares: &shares };
-    let mut packet = signatures::release_message(&row, selected.message_limit).ok_or_else(|| invalid("oversized successor release"))?;
+    let packet = signatures::release_message(&row, limit).ok_or_else(|| invalid("oversized successor release"))?;
+    reserve_and_sign(native, tip, epoch, freeze, packet, key, journal)
+}
+
+fn reserve_and_sign(
+    native: &dyn kaspa_consensus_core::api::ConsensusApi, tip: kaspa_consensus_core::Hash64, epoch: u64,
+    freeze: crate::tb1_exposure::Tb1HolderFreeze, mut packet: Vec<u8>, key: &MLDSA65KeyPair,
+    journal: &mut crate::tb1_exposure::SuccessorExposureJournal,
+) -> io::Result<Vec<u8>> {
+    use crate::tb1_exposure::stable_import_epoch;
+    use kaspa_consensus_core::palw_tb1::signatures;
+    use libcrux_ml_dsa::ml_dsa_65;
     let previous = journal.read_record()?;
     if let Some(body) = &previous { freeze.check_window(journal.check_exposed(native, body, epoch)?)?; }
     journal.reserve_message(native, freeze, &packet, epoch, previous)?;
@@ -381,3 +429,5 @@ pub fn sign_successor_release(
     packet.extend(sig.as_slice());
     Ok(packet)
 }
+
+pub mod common;

@@ -1,7 +1,85 @@
 //! Reconstruct all four dealers at the immutable Ready deadline, using only
 //! accepted lifecycle records on its selected chain.
 use super::*;
-use crate::palw_tb1::{ready_carrier::verify_successor_ready, rebootstrap::RecoveryPurpose};
+use crate::palw_tb1::rebootstrap::RecoveryPurpose;
+
+use crate::palw_state_v2::PalwChainStateV2;
+use crate::palw_tb1::{common_role::CommonRoleSeat, rebootstrap::RecoveryPlan};
+
+/// Public keys from the selected, owner-authorized duties of the first v2 cohort.
+pub struct CommonVssEpoch {
+    pub assignment: Hash64,
+    pub plan: RecoveryPlan,
+    pub keys: [[u8; 1952]; 4],
+    pub activated_at: Hash64,
+    pub channels: [[Hash64; 3]; 4],
+}
+
+impl CommonVssEpoch {
+    pub fn from_state(state: &PalwChainStateV2) -> io::Result<Option<Self>> {
+        if let Some(round) = state.tb1_current_common_handover()? {
+            let receipt = state.tb1_common_handover(round)?.ok_or_else(|| io::Error::other("missing selected TB1 handover"))?;
+            if receipt.round() != round { return Err(io::Error::other("selected TB1 handover round mismatch")); }
+            let epoch = Self::load(state, receipt.assignment, receipt.plan, &receipt.seats, Some(receipt.block))?;
+            return epoch.map(Some).ok_or_else(|| io::Error::other("selected TB1 handover lost its bound custody"));
+        }
+        Self::initial(state)
+    }
+
+    pub fn for_role_round(state: &PalwChainStateV2, round: Hash64) -> io::Result<Option<Self>> {
+        if let Some(receipt) = state.tb1_common_handover(round)? {
+            if receipt.round() != round { return Err(io::Error::other("common handover index mismatch")); }
+            return Self::load(state, receipt.assignment, receipt.plan, &receipt.seats, Some(receipt.block));
+        }
+        Ok(Self::initial(state)?.filter(|e| e.round_ref(RecoveryPurpose::Role) == round))
+    }
+
+    fn initial(state: &PalwChainStateV2) -> io::Result<Option<Self>> {
+        let Some(receipt) = state.tb1_common_initial_recovery()? else { return Ok(None) };
+        let assignment = receipt.terms.assignment();
+        Self::load(state, assignment, receipt.terms.plan, &receipt.terms.seats, None)
+    }
+
+    fn load(state: &PalwChainStateV2, assignment: Hash64, plan: RecoveryPlan, seats: &[CommonRoleSeat; 4], opening: Option<Hash64>) -> io::Result<Option<Self>> {
+        let Some(duty) = state.tb1_common_service_duty(assignment).map_err(io::Error::other)? else { return Ok(None) };
+        let mut keys = [[0; 1952]; 4];
+        let mut latest = None;
+        let mut channels = [[Hash64::default(); 3]; 4];
+        for (index, seat) in seats.iter().enumerate() {
+            let Some(binding) = state.tb1_common_duty_keys(assignment, index as u8)? else { return Ok(None) };
+            if binding.operator != seat.operator || binding.bond != seat.bond
+                || duty.seats[index] != (seat.operator, seat.bond) {
+                return Err(io::Error::other("common TB1 operational key differs from selected duty"));
+            }
+            let (block, blue) = state.tb1_common_key_point(assignment, index as u8)?
+                .ok_or_else(|| io::Error::other("missing common TB1 key acceptance point"))?;
+            if latest.is_none_or(|(previous, _)| blue > previous) { latest = Some((blue, block)); }
+            keys[index] = binding.signing_key;
+            channels[index] = binding.channels;
+        }
+        let (_, activated_at) = latest.ok_or_else(|| io::Error::other("empty common TB1 roster"))?;
+        Ok(Some(Self { assignment, plan, keys, channels, activated_at: opening.unwrap_or(activated_at) }))
+    }
+
+    pub fn round_ref(&self, purpose: RecoveryPurpose) -> Hash64 {
+        common_round_ref(self.assignment, purpose)
+    }
+}
+
+pub(crate) fn common_round_ref(assignment: Hash64, purpose: RecoveryPurpose) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new()
+        .chain_update(b"MISAKA/TB1/testnet12/common-duty-round/v2")
+        .chain_update(assignment.as_bytes())
+        .chain_update(purpose.ordinal().to_le_bytes())
+        .finalize().into())
+}
+
+pub fn resolve_common_ready_cut(
+    native: &dyn ConsensusApi, tip: Hash64, cut: Hash64, purpose: RecoveryPurpose,
+    max_span: u64, epoch: &CommonVssEpoch,
+) -> io::Result<SuccessorReadyCut> {
+    read_epoch_cut(native, tip, cut, purpose, max_span, PublicRoster::Common(epoch))
+}
 
 pub struct SuccessorReadyCut {
     pub round: Hash64,
@@ -23,10 +101,11 @@ pub fn resolve_successor_ready_cut(
     purpose: RecoveryPurpose,
     max_span: u64,
 ) -> io::Result<SuccessorReadyCut> {
-    let receipt = native
-        .palw_tb1_initial_recovery(tip)?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing successor receipt"))?;
-    read_ready_cut(native, tip, cut, purpose, max_span, &receipt)
+    use crate::palw_tb1::common_role::RoleSource;
+    match native.palw_tb1_role_source(tip)?.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing selected successor keys"))? {
+        RoleSource::Legacy(receipt) => read_ready_cut(native, tip, cut, purpose, max_span, &receipt),
+        RoleSource::Common(epoch) => resolve_common_ready_cut(native, tip, cut, purpose, max_span, &epoch),
+    }
 }
 
 /// Resolve the independent ROLE Ready deadline from the selected tip. A
@@ -35,9 +114,8 @@ pub fn resolve_successor_ready_cut(
 pub fn selected_role_ready_cut(
     native: &dyn ConsensusApi, tip: Hash64, max_span: u64,
 ) -> io::Result<Option<SuccessorReadyCut>> {
-    let Some(receipt) = native.palw_tb1_initial_recovery(tip)? else { return Ok(None) };
-    let purpose = RecoveryPurpose::Role;
-    let scores = receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+    let Some(source) = native.palw_tb1_role_source(tip)? else { return Ok(None) };
+    let scores = source.schedule().vss_and_freeze_blue;
     let mut header = native.get_header(tip).map_err(io::Error::other)?;
     if header.hash != tip {
         return Err(io::Error::other("inconsistent selected ROLE tip"));
@@ -59,10 +137,10 @@ pub fn selected_role_ready_cut(
     if header.blue_score != scores[4] {
         return Ok(None);
     }
-    read_ready_cut(native, tip, header.hash, purpose, max_span, &receipt).map(Some)
+    source.read_ready(native, tip, header.hash, max_span).map(Some)
 }
 
-fn read_ready_cut(
+pub fn read_ready_cut(
     native: &dyn ConsensusApi,
     tip: Hash64,
     cut: Hash64,
@@ -70,11 +148,23 @@ fn read_ready_cut(
     max_span: u64,
     receipt: &crate::palw_tb1::rebootstrap::RecoveryReceipt,
 ) -> io::Result<SuccessorReadyCut> {
+    read_epoch_cut(native, tip, cut, purpose, max_span, PublicRoster::Successor(receipt))
+}
+
+fn read_epoch_cut(
+    native: &dyn ConsensusApi, tip: Hash64, cut: Hash64, purpose: RecoveryPurpose,
+    max_span: u64, roster: PublicRoster<'_>,
+) -> io::Result<SuccessorReadyCut> {
+    let (plan, authority, round) = match roster {
+        PublicRoster::Successor(receipt) => (&receipt.plan, receipt.block, receipt.round_ref(purpose)),
+        PublicRoster::Common(epoch) => (&epoch.plan, epoch.activated_at, epoch.round_ref(purpose)),
+        PublicRoster::Bootstrap(_) => return Err(io::Error::other("expected successor TB1 roster")),
+    };
     let invalid = |reason| io::Error::new(io::ErrorKind::InvalidData, reason);
     if !native.is_chain_ancestor_of(cut, tip).map_err(io::Error::other)? {
         return Err(invalid("Ready deadline is outside selected history"));
     }
-    let scores = receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+    let scores = plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
     let mut header = native.get_header(cut).map_err(io::Error::other)?;
     if header.hash != cut || header.blue_score != scores[4] || scores[4].checked_sub(scores[0]).is_none_or(|span| span > max_span) {
         return Err(invalid("expected bounded successor Ready deadline"));
@@ -100,13 +190,11 @@ fn read_ready_cut(
     if cuts.contains(&Hash64::default()) {
         return Err(invalid("missing selected successor VSS phase cut"));
     }
-    if !native.is_chain_ancestor_of(receipt.block, cuts[0]).map_err(io::Error::other)? {
+    if !native.is_chain_ancestor_of(authority, cuts[0]).map_err(io::Error::other)? {
         return Err(invalid("successor authorization does not precede the exchange cut"));
     }
-    let round = receipt.round_ref(purpose);
     let mut transcripts: [PublicTranscript; 4] = Default::default();
     let mut result = SuccessorReadyCut { round, cut, ends: [None; 4], holders: Default::default() };
-    let roster = PublicRoster::Successor(receipt);
     for (hash, blue) in blocks.into_iter().rev() {
         let block = native.get_block(hash).map_err(io::Error::other)?;
         if block.hash() != hash || block.header.blue_score != blue {
@@ -117,7 +205,12 @@ fn read_ready_cut(
             if phase == 3 {
                 for (dealer, end) in result.ends.iter().enumerate() {
                     if let Some(end) = end
-                        && let Some(row) = verify_successor_ready(&tx.payload, receipt, purpose, dealer, *end, blue)
+                        && let Some(row) = crate::palw_tb1::ready_carrier::verify_operational_ready(
+                            &tx.payload, round, scores, dealer, *end, blue, |slot| match roster {
+                                PublicRoster::Successor(receipt) => receipt.holders.get(slot).map(|holder| &holder.key),
+                                PublicRoster::Common(epoch) => epoch.keys.get(slot),
+                                PublicRoster::Bootstrap(_) => None,
+                            })
                     {
                         result.holders[dealer].insert(row.holder_slot);
                         break;
@@ -149,6 +242,7 @@ fn read_ready_cut(
 
 /// One-time recording of the public qualification evidence, before EXEC freeze.
 /// Funding and resource availability are separate checks at the point of use.
+pub const COMMON_JOINT_TAG: &[u8; 8] = b"TB1JRD02";
 pub const JOINT_READY_TAG: &[u8; 8] = b"TB1JRD01";
 
 #[derive(Clone, serde::Serialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
@@ -184,9 +278,17 @@ pub struct JointReadyReceipt {
 
 impl JointReadyReceipt {
     pub fn matches_recovery(&self, recovery: &crate::palw_tb1::rebootstrap::RecoveryReceipt) -> bool {
-        self.plan == recovery.statement.successor
+        self.matches_rounds(recovery.statement.successor, |p| recovery.round_ref(p))
+    }
+
+    pub fn matches_common(&self, epoch: &CommonVssEpoch) -> bool {
+        self.matches_rounds(epoch.assignment, |p| epoch.round_ref(p))
+    }
+
+    fn matches_rounds(&self, plan: Hash64, round: impl Fn(RecoveryPurpose) -> Hash64) -> bool {
+        self.plan == plan
             && self.rounds.iter().zip([RecoveryPurpose::Exec, RecoveryPurpose::Panel]).all(|(cut, purpose)| {
-                cut.round == recovery.round_ref(purpose)
+                cut.round == round(purpose)
                     && cut.cut != Hash64::default()
                     && cut.ends.iter().zip(cut.holder_masks).all(|(end, mask)| mask < 16 && (mask == 0 || end.is_some()))
                     && cut.holder_masks.iter().filter(|mask| mask.count_ones() >= 3).count() >= 3
@@ -224,7 +326,20 @@ pub fn joint_ready_at_parent(
     parent: Hash64,
     candidate: &crate::block::Block,
 ) -> io::Result<Option<JointReadyReceipt>> {
-    let [exec, panel, _] = &recovery.plan.rounds;
+    joint_epoch_ready(native, &recovery.plan, recovery.statement.successor, PublicRoster::Successor(recovery), parent, candidate)
+}
+
+pub fn common_joint_ready_at_parent(
+    native: &dyn ConsensusApi, epoch: &CommonVssEpoch, parent: Hash64, candidate: &crate::block::Block,
+) -> io::Result<Option<JointReadyReceipt>> {
+    joint_epoch_ready(native, &epoch.plan, epoch.assignment, PublicRoster::Common(epoch), parent, candidate)
+}
+
+fn joint_epoch_ready(
+    native: &dyn ConsensusApi, plan: &RecoveryPlan, plan_id: Hash64, roster: PublicRoster<'_>,
+    parent: Hash64, candidate: &crate::block::Block,
+) -> io::Result<Option<JointReadyReceipt>> {
+    let [exec, panel, _] = &plan.rounds;
     let deadlines = [exec.vss_and_freeze_blue[4], panel.vss_and_freeze_blue[4]];
     if candidate.header.blue_score <= deadlines[0].max(deadlines[1])
         || candidate.header.blue_score >= exec.vss_and_freeze_blue[5]
@@ -255,8 +370,8 @@ pub fn joint_ready_at_parent(
     }
     let [Some(exec_cut), Some(panel_cut)] = cuts else { return Ok(None) };
     let resolve = |purpose: RecoveryPurpose, cut| -> io::Result<Option<RetainedReadyCut>> {
-        let scores = recovery.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
-        let evidence = read_ready_cut(native, parent, cut, purpose, scores[4] - scores[0], recovery)?;
+        let scores = plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+        let evidence = read_epoch_cut(native, parent, cut, purpose, scores[4] - scores[0], roster)?;
         if evidence.qualified_dealers().count() < 3 {
             return Ok(None);
         }
@@ -269,5 +384,42 @@ pub fn joint_ready_at_parent(
     };
     let Some(exec) = resolve(RecoveryPurpose::Exec, exec_cut)? else { return Ok(None) };
     let Some(panel) = resolve(RecoveryPurpose::Panel, panel_cut)? else { return Ok(None) };
-    Ok(Some(JointReadyReceipt { block: candidate.hash(), parent, plan: recovery.statement.successor, rounds: [exec, panel] }))
+    Ok(Some(JointReadyReceipt { block: candidate.hash(), parent, plan: plan_id, rounds: [exec, panel] }))
+}
+
+#[cfg(test)]
+mod common_ready_tests {
+    use super::*;
+    use crate::palw_tb1::{
+        qualification::Tb1Ready,
+        ready_carrier::{SUCCESSOR_READY_CONTEXT, successor_ready_message, verify_operational_ready},
+    };
+    use libcrux_ml_dsa::ml_dsa_65;
+
+    #[test]
+    fn ready_binds_selected_key_round_end_and_original_window() {
+        let assignment = Hash64::from_bytes([11; 64]);
+        let round = common_round_ref(assignment, RecoveryPurpose::Role);
+        let key = ml_dsa_65::generate_key_pair([22; 32]);
+        let wrong = ml_dsa_65::generate_key_pair([23; 32]);
+        let end = Tb1VssEnd { end_anchor: [4; 64], transcript_root: [7; 64] };
+        let round_bytes = round.as_bytes();
+        let row = Tb1Ready { round_ref: &round_bytes, dealer_slot: 2, holder_slot: 1, end, position: 15, signature: &[] };
+        let mut message = successor_ready_message(&row).unwrap();
+        let signature = ml_dsa_65::sign(&key.signing_key, &message, SUCCESSOR_READY_CONTEXT, [0; 32]).unwrap();
+        message.extend_from_slice(signature.as_slice());
+        let check = |selected, packet_round, position, expected_end| {
+            verify_operational_ready(&message, packet_round, [1, 5, 10, 14, 20, 25], 2, expected_end, position,
+                |slot| (slot == 1).then_some(selected)).is_some()
+        };
+        let selected = key.verification_key.as_slice().try_into().unwrap();
+        assert!(check(selected, round, 15, end));
+        assert!(check(selected, round, 20, end));
+        assert!(!check(selected, round, 14, end));
+        assert!(!check(selected, round, 21, end));
+        assert!(!check(wrong.verification_key.as_slice().try_into().unwrap(), round, 15, end));
+        assert!(!check(selected, common_round_ref(assignment, RecoveryPurpose::Panel), 15, end));
+        assert!(!check(selected, common_round_ref(Hash64::from_bytes([12;64]), RecoveryPurpose::Role), 15, end));
+        assert!(!check(selected, round, 15, Tb1VssEnd { transcript_root: [8;64], ..end }));
+    }
 }

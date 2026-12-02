@@ -1,0 +1,225 @@
+//! Common-duty private exchange: immutable encrypted records scoped to the assigned cohort and purpose.
+use super::*;
+use kaspa_consensus_core::{
+    Hash64,
+    api::ConsensusApi,
+    palw_tb1::{
+        common_keys::channel_commitment,
+        qualification::Tb1Ready,
+        ready_carrier::successor_ready_message,
+        vss_public::{common_ready_share, successor_ready::CommonVssEpoch},
+    },
+};
+
+pub fn directory(root: &Path, epoch: &CommonVssEpoch) -> std::path::PathBuf {
+    root.join(format!("common-tb1-{}", epoch.assignment))
+}
+
+fn entry(dir: &Path, round: Hash64, kind: &[u8], dealer: usize, holder: usize, peer: usize) -> Delivery {
+    let mut aad = b"MISAKA/TB1/common-duty/custody/v2".to_vec();
+    aad.extend(round.as_bytes());
+    aad.extend(kind);
+    aad.extend([dealer as u8, holder as u8, peer as u8]);
+    let path = dir.join(blake2b_simd::blake2b(&aad).to_hex().as_str());
+    Delivery { path, aad }
+}
+
+/// Provision all three purpose-specific polynomials atomically once at assignment.
+/// An incomplete existing directory or an incorrect storage key is an error.
+pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 32], blue: u64) -> io::Result<()> {
+    if seat >= 4 {
+        return Err(invalid("unknown common duty seat"));
+    }
+    let dir = directory(root, epoch);
+    let marker = dir.with_extension("provisioned");
+    let check = || -> io::Result<()> {
+        let expected = epoch.assignment.as_bytes();
+        let mut stored = Vec::new();
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&marker)?
+            .take(65)
+            .read_to_end(&mut stored)?;
+        if stored.as_slice() != expected.as_slice() {
+            return Err(invalid("invalid common duty custody marker"));
+        }
+        for purpose in RecoveryPurpose::ORDERED {
+            entry(&dir, epoch.round_ref(purpose), b"coeff", seat, seat, seat).read::<4>(storage)?;
+        }
+        Ok(())
+    };
+    match std::fs::symlink_metadata(&dir) {
+        Ok(info) if info.is_dir() && info.mode() & 0o077 == 0 => return check(),
+        Ok(_) => return Err(invalid("invalid common duty custody directory")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    if epoch.plan.rounds.iter().any(|round| blue >= round.vss_and_freeze_blue[0]) {
+        return Err(invalid("cannot provision common custody after the first exchange cutoff"));
+    }
+    let tmp = tempfile::tempdir_in(root)?;
+    std::fs::set_permissions(tmp.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    for purpose in RecoveryPurpose::ORDERED {
+        let bytes = fresh_dealer_coefficients()?;
+        let record = entry(tmp.path(), epoch.round_ref(purpose), b"coeff", seat, seat, seat);
+        save(&record, storage, &bytes, decode_fields::<4>(&bytes)?)?;
+    }
+    // A missing directory after publication must never silently create a fresh polynomial in an old round.
+    release::provision(tmp.path(), epoch, seat)?;
+    let mut guard = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&marker)?;
+    guard.write_all(&epoch.assignment.as_bytes())?;
+    guard.sync_all()?;
+    File::open(root)?.sync_all()?;
+    std::fs::rename(tmp.path(), &dir)?;
+    File::open(root)?.sync_all()?;
+    check()
+}
+
+fn pair(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8; 32]) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
+    if dealer == holder {
+        let coeff = entry(dir, round, b"coeff", dealer, holder, holder).read(storage)?;
+        Ok(bootstrap_dealer_pair(coeff, Tb1BootstrapPlan::coordinates()[holder]))
+    } else {
+        let [a, b, c, d] = entry(dir, round, b"row", dealer, holder, dealer).read(storage)?;
+        Ok(([a, b], [c, d]))
+    }
+}
+
+pub fn transfer(
+    root: &Path,
+    epoch: &CommonVssEpoch,
+    purpose: RecoveryPurpose,
+    cross_dealer: Option<usize>,
+    sender: usize,
+    recipient: usize,
+    local: usize,
+    keys: [MLDSA65VerificationKey; 2],
+    own: &MLDSA65KeyPair,
+    storage: &[u8; 32],
+    stream: &mut (impl Read + Write),
+) -> io::Result<()> {
+    let dealer = cross_dealer.unwrap_or(sender);
+    if dealer >= 4 || sender >= 4 || recipient >= 4 || sender == recipient || (local != sender && local != recipient) {
+        return Err(invalid("invalid common duty private route"));
+    }
+    for (&seat, key) in [sender, recipient].iter().zip(&keys) {
+        let bytes = key.as_slice().try_into().map_err(|_| invalid("invalid common channel key length"))?;
+        if epoch.channels[seat][purpose.ordinal() as usize] != channel_commitment(bytes) {
+            return Err(invalid("common duty channel differs from authorized binding"));
+        }
+    }
+    if own.verification_key.as_slice() != keys[usize::from(local == recipient)].as_slice() {
+        return Err(invalid("local channel key differs from selected seat"));
+    }
+    let round = epoch.round_ref(purpose);
+    let cross = cross_dealer.is_some();
+    let record = Record::new(
+        round.as_bytes(),
+        dealer as u32,
+        sender as u32,
+        recipient as u32,
+        if cross { Phase::CrossCheck } else { Phase::Dealer },
+        0,
+        1,
+    )?;
+    let dir = directory(root, epoch);
+    if local == sender {
+        let mut body = Zeroizing::new(Vec::new());
+        if cross {
+            for v in cross_values(pair(&dir, round, dealer, sender, storage)?, recipient) {
+                body.extend(v.to_bytes());
+            }
+        } else {
+            let coeff = entry(&dir, round, b"coeff", dealer, dealer, dealer).read(storage)?;
+            let (row, col) = bootstrap_dealer_pair(coeff, Tb1BootstrapPlan::coordinates()[recipient]);
+            for v in row.into_iter().chain(col) {
+                body.extend(v.to_bytes());
+            }
+        }
+        record.send_successor(stream, own, &keys[1], &body)
+    } else {
+        let out = entry(&dir, round, if cross { b"cross" } else { b"row" }, dealer, recipient, sender);
+        record.receive_successor(stream, own, &keys[0], |body| {
+            if cross {
+                save(&out, storage, body, decode_fields::<2>(body)?)
+            } else {
+                save(&out, storage, body, decode_fields::<4>(body)?)
+            }
+        })
+    }
+}
+
+pub fn retained_ready(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    root: &Path,
+    epoch: &CommonVssEpoch,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    storage: &[u8; 32],
+) -> io::Result<Option<Vec<u8>>> {
+    if dealer >= 4 || holder >= 4 {
+        return Err(invalid("unknown common duty seat"));
+    }
+    let round = epoch.round_ref(purpose);
+    let scores = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+    let header = native.get_header(tip).map_err(io::Error::other)?;
+    if !(scores[3]..scores[4]).contains(&header.blue_score) {
+        return Ok(None);
+    }
+    let dir = directory(root, epoch);
+    let (row, column) = pair(&dir, round, dealer, holder, storage)?;
+    let mut incoming = [None; 4];
+    for (peer, fields) in incoming.iter_mut().enumerate().filter(|(peer, _)| *peer != holder) {
+        *fields = Some(entry(&dir, round, b"cross", dealer, holder, peer).read(storage)?);
+    }
+    let span = scores[4].checked_sub(scores[0]).ok_or_else(|| invalid("invalid common duty deadline"))?;
+    let (_, outcome) = common_ready_share(native, tip, epoch, purpose, dealer, holder, &row, &column, &incoming, span)?;
+    let Some((end, value)) = outcome else { return Ok(None) };
+    let mut label = b"ready".to_vec();
+    label.extend(end.end_anchor);
+    label.extend(end.transcript_root);
+    let out = entry(&dir, round, &label, dealer, holder, holder);
+    save(&out, storage, &Zeroizing::new(value.to_bytes())[..], [value])?;
+    if out.read::<1>(storage)? != [value] {
+        return Err(invalid("common duty Ready custody mismatch"));
+    }
+    let raw = round.as_bytes();
+    successor_ready_message(&Tb1Ready { round_ref: &raw, dealer_slot: dealer, holder_slot: holder, end, signature: &[], position: 0 })
+        .map(Some)
+        .ok_or_else(|| invalid("invalid common duty Ready body"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_deliveries_are_immutable_and_scoped_to_round_sender_and_receiver() {
+        let temp = tempfile::tempdir().unwrap();
+        let round = Hash64::from_bytes([1; 64]);
+        let key = [11; 32];
+        let mut fields = [0; 132];
+        fields[65] = 4;
+        fields[131] = 9;
+        let values = decode_fields::<2>(&fields).unwrap();
+        let record = entry(temp.path(), round, b"cross", 0, 1, 2);
+        save(&record, &key, &fields, values).unwrap();
+        save(&record, &key, &fields, values).unwrap();
+        assert_eq!(record.read::<2>(&key).unwrap(), values);
+        fields[131] = 8;
+        assert!(save(&record, &key, &fields, decode_fields::<2>(&fields).unwrap()).is_err());
+        for other in [
+            entry(temp.path(), Hash64::from_bytes([2; 64]), b"cross", 0, 1, 2),
+            entry(temp.path(), round, b"cross", 0, 2, 1),
+            entry(temp.path(), round, b"row", 0, 1, 2),
+        ] {
+            std::fs::copy(&record.path, &other.path).unwrap();
+            assert!(other.read::<2>(&key).is_err());
+        }
+    }
+}
+
+pub mod release;

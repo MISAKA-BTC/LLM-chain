@@ -4,6 +4,8 @@
 
 今回の新規採掘登録はRFC-0004の当選候補限定Panelを適用する。実LLMからの元Ticketと同じClaimをG14・Court・Final・PALWブロック・一回消費・MOE3決済まで追跡し、4ノードの同一DAG状態とPOSITION配分・実売買を照合する。旧登録の精算は登録時の規則を維持する。
 
+TB1の新規役務はMiner・Panel・Validatorの共通候補から独立ROLEで選出し、既存担保と役務台帳で管理する。切替後の新規受付、既存義務の終端、選出・VSS・署名・公開証明の4ノード一致までを検証する。
+
 [開発目標と完了条件](PALW_TESTNET_GOAL.md)に従い、BMR1 復旧後の実台帳で PALW ブロック、報酬、POSITION 決済と売買を追跡する。
 
 最終配布候補を固定する前に、採用済み条件をコード入口・試験・運用表示と照合する。仕様ごとに現行と互換を分け、実行済み試験と未検証事項を[対応表](docs/devnet/palw-testnet-spec-audit.md)から追跡する。新規ClaimにはG14の適格な一席、公開Court、Final、唯一Ticketを用いる。MAD2定足数、モデル配分、Court容量とepochは独立に確認する。

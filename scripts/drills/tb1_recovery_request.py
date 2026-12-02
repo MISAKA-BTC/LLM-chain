@@ -15,6 +15,7 @@ import struct
 GENESIS = 'a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23'
 PREDECESSOR = 'd352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f'
 DOMAIN = 'MISAKA/TB1/testnet12/rebootstrap/v1'
+COMMON_RECOVERY_CONTEXT = 'MISAKA/TB1/testnet12/common-duty-rebootstrap/v2'
 HOLDER_CONTEXT = 'MISAKA/TB1/testnet12/successor-holder/v1'
 
 
@@ -86,6 +87,8 @@ def public_plan(path, valid_from, deadline):
         canonical_terms[lease] = terms
         opening.extend(lease)
         opening.extend(key)
+    if generation['commonRolesActivationDaa'] is not None:
+        stop = min(stop, generation['commonRolesActivationDaa'])
     if begin >= stop:
         raise ValueError('no common inclusion DAA for certificate, leases and future releases')
     roster = hashlib.sha3_512(b'MISAKA/TB1/testnet12/successor-roster/v1' + opening).digest()
@@ -119,7 +122,7 @@ def review_recovery_generation(rpc, tip, tip_blue, tip_daa):
     if not response.get('available') or not response.get('found'):
         raise ValueError('TB1 committee state unavailable for recovery review')
     committee = json.loads(response['viewJson'])
-    required = {'network', 'selectedTip', 'selectedTipBlueScore', 'nowDaa', 'initialRecovery', 'bootstrapPreparation'}
+    required = {'network', 'selectedTip', 'selectedTipBlueScore', 'nowDaa', 'initialRecovery', 'bootstrapPreparation', 'commonRolesActivationDaa'}
     missing = required.difference(committee)
     if missing:
         raise ValueError(f'committee RPC lacks recovery review fields: {", ".join(sorted(missing))}')
@@ -133,7 +136,10 @@ def review_recovery_generation(rpc, tip, tip_blue, tip_daa):
         status = committee.get(field, {}).get('state')
         if status != 'absent':
             raise ValueError(f'{field} must be absent before first recovery, observed {status!r}')
-    return dict(predecessor=PREDECESSOR, preparation='absent', initialRecovery='absent')
+    cut = committee['commonRolesActivationDaa']
+    if cut is not None and (type(cut) is not int or not 0 <= cut < 2**64):
+        raise ValueError('invalid common role activation DAA')
+    return dict(predecessor=PREDECESSOR, preparation='absent', initialRecovery='absent', commonRolesActivationDaa=cut)
 
 
 def review_stable_anchor(rpc, tip, tip_daa, anchor):
@@ -196,6 +202,8 @@ def review_registered_leases(rpc, leases, keys, schedules, valid_from, deadline,
         reservations.update(ids)
         begin = max(begin, int(response['nowDaa']), int(row['fromDaa']))
         rows.append(row)
+    if generation['commonRolesActivationDaa'] is not None:
+        stop = min(stop, generation['commonRolesActivationDaa'])
     if begin >= stop:
         raise ValueError('registered leases have no remaining common recovery interval')
     if rpc.call('getBlockDagInfo')['sink'] != tip:
@@ -373,6 +381,7 @@ def verify_detached(openssl, key, signature, message, context):
     # DER SubjectPublicKeyInfo for ML-DSA-65/87, with absent parameters.
     formats = {HOLDER_CONTEXT: (1952, 3309, '308207b2300b0609608648016503040312038207a100'),
                DOMAIN: (2592, 4627, '30820a32300b060960864801650304031303820a2100')}
+    formats[COMMON_RECOVERY_CONTEXT] = formats[DOMAIN]
     key_size, sig_size, prefix = formats[context]
     if len(key) != key_size or len(signature) != sig_size:
         raise ValueError('invalid ML-DSA public key or signature length')

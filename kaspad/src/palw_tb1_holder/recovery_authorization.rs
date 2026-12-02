@@ -8,6 +8,49 @@ use kaspa_consensus_core::{
 use libcrux_ml_dsa::{ml_dsa_65, ml_dsa_87};
 use std::{error::Error, path::Path};
 
+const ORIGINAL_AUTHORITY_JOURNAL: &str = "testnet12-rebootstrap-authorization-generation-1";
+
+pub async fn sign_common_recovery(
+    port: u16,
+    root: &Path,
+    packet: &[u8],
+    approved_assignment: Hash64,
+    slot: usize,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    use kaspa_consensus_core::palw_tb1::{
+        bootstrap::Tb1BootstrapPlan,
+        common_rebootstrap::{BODY_LEN, CommonRecovery, DOMAIN, MAX_PREVIEW_BYTES},
+    };
+    if packet.len() > MAX_PREVIEW_BYTES {
+        return Err("oversize common recovery preview".into());
+    }
+    let (body, tail) = packet.split_first_chunk::<BODY_LEN>().ok_or("missing common recovery body")?;
+    let (manifest, _) = tail.split_first_chunk::<10520>().ok_or("missing original manifest")?;
+    let original: Tb1BootstrapPlan = borsh::from_slice(manifest)?;
+    let approval: CommonRecovery = borsh::from_slice(body)?;
+    let params = palw_t12_shipped_params();
+    if approved_assignment != approval.assignment()
+        || approval.ruleset != params.consensus_params_id()
+        || approval.genesis != params.genesis.hash
+        || approval.predecessor != original.id()
+        || approval.predecessor != kaspa_consensus_core::config::params::Params::palw_t12_public_tb1_plan_id_v1()
+        || approval.generation != 1
+    {
+        return Err("proposal differs from approved assignment or original testnet-12 generation".into());
+    }
+    let expected_key = original.holder_keys.get(slot).ok_or("invalid original authority seat")?;
+    super::recovery_review::confirm_common(port, packet, approved_assignment, approval.genesis, approval.ruleset).await?;
+    let key = holder_key::load(root, &original.holder_keys)?;
+    if key.verification_key.as_slice() != expected_key.as_slice() {
+        return Err("wrong local authority seat".into());
+    }
+    // A v1 authorization occupies exactly this same persistent generation slot.
+    retain_once(root, ORIGINAL_AUTHORITY_JOURNAL, body)?;
+    let sig = ml_dsa_87::sign(&key.signing_key, body, DOMAIN, [0; 32]).map_err(|_| "common recovery signing failed")?;
+    ml_dsa_87::verify(&key.verification_key, body, DOMAIN, &sig).map_err(|_| "common recovery verification failed")?;
+    Ok(sig.as_slice().to_vec())
+}
+
 pub async fn sign_testnet_recovery(
     port: u16,
     root: &Path,
@@ -30,7 +73,7 @@ pub async fn sign_testnet_recovery(
         if key.verification_key.as_slice() != original.holder_keys[slot].as_slice() {
             return Err("local key differs from the requested original seat".into());
         }
-        retain_once(root, "testnet12-rebootstrap-authorization-generation-1", body)?;
+        retain_once(root, ORIGINAL_AUTHORITY_JOURNAL, body)?;
         let sig = ml_dsa_87::sign(&key.signing_key, body, DOMAIN, [0; 32]).map_err(|_| "authorization signing failed")?;
         ml_dsa_87::verify(&key.verification_key, body, DOMAIN, &sig).map_err(|_| "authorization verification failed")?;
         Ok(sig.as_slice().to_vec())
@@ -48,5 +91,22 @@ pub async fn sign_testnet_recovery(
         let sig = ml_dsa_65::sign(&key.signing_key, &message, HOLDER_CONTEXT, [0; 32]).map_err(|_| "holder signing failed")?;
         ml_dsa_65::verify(&key.verification_key, &message, HOLDER_CONTEXT, &sig).map_err(|_| "holder proof verification failed")?;
         Ok(sig.as_slice().to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_original_authorization_reservation_survives_version_switch_and_retry() {
+        let v1 = vec![1; 376];
+        let v2 = vec![2; kaspa_consensus_core::palw_tb1::common_rebootstrap::BODY_LEN];
+        for (first, other) in [(&v1, &v2), (&v2, &v1)] {
+            let custody = tempfile::tempdir().unwrap();
+            retain_once(custody.path(), ORIGINAL_AUTHORITY_JOURNAL, first).unwrap();
+            retain_once(custody.path(), ORIGINAL_AUTHORITY_JOURNAL, first).unwrap();
+            assert!(retain_once(custody.path(), ORIGINAL_AUTHORITY_JOURNAL, other).is_err());
+            assert_eq!(std::fs::read(custody.path().join(ORIGINAL_AUTHORITY_JOURNAL)).unwrap().as_slice(), first.as_slice());
+        }
     }
 }

@@ -1,6 +1,8 @@
 //! Signed share-release preimages in a lifecycle transaction of the published
 //! batch block. Qualification, signatures and acceptance timing are verified
 //! independently by the reader of that block's branch.
+pub mod common_conflict;
+
 use super::{
     Tb1Field,
     releases::{Tb1HolderRelease, Tb1ReleaseContext},
@@ -119,7 +121,16 @@ pub(super) fn successor_certificate_from_batch(
     cut: &super::releases::Tb1ReleaseCut<'_>,
     limits: super::publication::PublicationLimits,
 ) -> std::io::Result<([u8; 64], super::releases::Tb1BeaconSeed)> {
-    use std::{collections::BTreeMap, io};
+    let rows = signed_successor_rows(block, limits)?;
+    let signed = release_views(block, &rows)?;
+    super::releases::verify_successor_certificate(block.hash(), recovery, joint, purpose, cut, &signed, limits)
+        .map_err(|_| bad("successor release batch failed certificate verification"))
+}
+
+fn signed_successor_rows(
+    block: &Block, limits: super::publication::PublicationLimits,
+) -> std::io::Result<Vec<RetainedRelease<'_, &'_ [u8]>>> {
+    use std::io;
     let bad = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
     let payload = successor_payload(&block.transactions).ok_or_else(|| bad("expected exactly one successor batch"))?;
     let rows = decode_successor_rows(payload, limits.records, limits.message_bytes)?;
@@ -129,13 +140,53 @@ pub(super) fn successor_certificate_from_batch(
     if marker != Some(successor_marker(payload)) {
         return Err(bad("successor batch differs from the coinbase commitment"));
     }
+    Ok(rows)
+}
+
+fn release_views<'a>(
+    block: &Block, rows: &'a [RetainedRelease<'a, &'a [u8]>],
+) -> std::io::Result<std::collections::BTreeMap<usize, super::releases::Tb1SignedRelease<'a, 'a>>> {
     let accepted_position = super::publication::position(block.header.daa_score, block.header.blue_score, 2)?;
-    let signed: BTreeMap<_, _> = rows.iter().enumerate().map(|(index, r)| {
+    Ok(rows.iter().enumerate().map(|(i, r)| {
         let row = Tb1HolderRelease { context: r.context, holder_slot: r.holder_slot, shares: &r.shares };
-        (index, super::releases::Tb1SignedRelease { row, accepted_position, signature: r.signature })
-    }).collect();
-    super::releases::verify_successor_certificate(block.hash(), recovery, joint, purpose, cut, &signed, limits)
-        .map_err(|_| bad("successor release batch failed certificate verification"))
+        (i, super::releases::Tb1SignedRelease { row, accepted_position, signature: r.signature })
+    }).collect())
+}
+
+/// Reconstruct the independent ROLE seed with the same signature and polynomial checks as EXEC/PANEL.
+/// The native caller verifies the selected ancestry and stability of the candidate freeze.
+pub fn verified_role_seed(
+    batch: &Block, source: &super::common_role::RoleSource, ready: &super::vss_public::successor_ready::SuccessorReadyCut,
+    freeze: &super::common_role::CommonRoleFreeze, closed: &crate::header::Header, stable: &crate::header::Header,
+    certificate: &crate::header::Header, max_mass: usize,
+) -> std::io::Result<super::releases::Tb1BeaconSeed> {
+    use super::{publication::{PublicationLimits, daa_start, position}, releases::Tb1ReleaseCut};
+    use std::io;
+    let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
+    let schedule = source.schedule();
+    if ready.round != source.round() || ready.cut != freeze.ready_cut || ready.round != freeze.round
+        || super::common_role::qualification_root(ready).map_err(invalid)? != freeze.qual_root
+        || closed.hash != freeze.block || closed.blue_score != schedule.vss_and_freeze_blue[5]
+    {
+        return Err(invalid("ROLE release does not open the frozen qualification"));
+    }
+    let closed_at = position(closed.daa_score, closed.blue_score, 0)?;
+    let stable_at = position(stable.daa_score, stable.blue_score, 1)?;
+    let cut = Tb1ReleaseCut {
+        context: Tb1ReleaseContext { round_ref: ready.round.as_byte_slice(), qual_root: freeze.qual_root.as_bytes(), freeze_id: freeze.id().as_bytes() },
+        closed_at, stable_at,
+        release_from: daa_start(schedule.release_from_daa)?.max(stable_at.checked_add(1).ok_or_else(|| invalid("ROLE position overflow"))?),
+        deadline_exclusive: daa_start(schedule.deadline_exclusive_daa)?,
+        certificate_at: position(certificate.daa_score, certificate.blue_score, 3)?,
+    };
+    let qualified: Vec<_> = ready.qualified_dealers().collect();
+    let cells = super::reconstruction::matrix_cells(1, 1, 4).map_err(|_| invalid("invalid ROLE matrix"))?;
+    let limits = PublicationLimits { records: 4, message_bytes: max_mass, matrix_cells: cells * 4 };
+    let rows = signed_successor_rows(batch, limits)?;
+    let signed = release_views(batch, &rows)?;
+    let (_, seed) = super::releases::verify_release_roster(batch.hash(), source.round(), schedule, &source.keys(), &cut, &qualified, &signed, limits)
+        .map_err(|_| invalid("invalid independent ROLE release certificate"))?;
+    Ok(seed)
 }
 
 /// Assemble previously released message/signature pairs for a selected close.
@@ -143,50 +194,69 @@ pub fn assemble_successor_batch(
     state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
     packets: &[Vec<u8>],
 ) -> std::io::Result<Vec<u8>> {
-    use super::{freeze::Tb1MiningPurpose, rebootstrap::RecoveryPurpose, releases::successor_signature_matches};
+    use super::{freeze::Tb1MiningPurpose, rebootstrap::RecoveryPurpose, releases::roster_signature_matches};
     use std::io;
     let bad = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
     let point = state.last_point().ok_or_else(|| bad("missing selected state"))?;
-    let recovery = state.tb1_initial_recovery()?.ok_or_else(|| bad("missing successor plan"))?;
-    let joint = state.tb1_successor_joint_ready()?.ok_or_else(|| bad("missing joint Ready"))?;
-    if !joint.matches_recovery(&recovery) || !(3..=4).contains(&packets.len()) {
-        return Err(bad("expected joint Ready and three or four distinct holder packets"));
+    let source = super::common_role::RoleSource::selected(state)?.ok_or_else(|| bad("missing selected successor keys"))?;
+    if !(3..=4).contains(&packets.len()) {
+        return Err(bad("expected three or four distinct holder packets"));
     }
-    let (exec_close, panel) = match purpose {
-        RecoveryPurpose::Exec => {
-            if state.tb1_exec_certificate(close).is_some() { return Err(bad("EXEC already has a certificate")); }
-            (close, None)
-        }
-        RecoveryPurpose::Panel => {
-            if state.tb1_panel_certificate(close).is_some() { return Err(bad("PANEL already has a certificate")); }
-            let receipt = state.tb1_panel_close(close).ok_or_else(|| bad("missing selected PANEL close"))?;
-            if receipt.block != close { return Err(bad("wrong PANEL close")); }
-            (receipt.exec_close(), Some(receipt))
-        }
-        RecoveryPurpose::Role => return Err(bad("expected EXEC or PANEL")),
-    };
-    let receipt = state.tb1_exec_close_receipt(exec_close).ok_or_else(|| bad("missing selected EXEC close"))?;
-    let prep = receipt.preparation_for(exec_close).ok_or_else(|| bad("wrong EXEC close"))?;
-    let (exec, panel_round) = state.tb1_exec_panel_preparation(prep, point.block).ok_or_else(|| bad("missing retained preparation"))?;
-    let (prepared, freeze, expected_purpose) = match panel {
-        Some(p) => (panel_round, p.closure().commitment(p.parent), Tb1MiningPurpose::Panel),
-        None => (exec, receipt.freeze_id, Tb1MiningPurpose::Exec),
-    };
-    let round = prepared.round();
     let index = purpose.ordinal() as usize;
-    let schedule = &recovery.plan.rounds[index];
-    let qualified: Vec<_> = joint.rounds[index].qualified_ends().map(|(dealer, _)| dealer).collect();
-    if round.purpose != expected_purpose || round.schedule_id != recovery.statement.successor.as_bytes()
-        || round.roster_root != recovery.plan.roster.as_bytes() || round.role_epoch != recovery.statement.generation
-        || round.logical_round != purpose.ordinal() || round.close_blue_score != schedule.vss_and_freeze_blue[5]
-        || round.release_from_daa != schedule.release_from_daa || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
-        || !(round.release_from_daa..round.deadline_exclusive_daa).contains(&point.daa_score)
-        || qualified.as_slice() != prepared.qualification().dealers()
-    {
-        return Err(bad("release differs from the successor schedule, window or qualification"));
+    let (schedule, round_ref, keys) = match &source {
+        super::common_role::RoleSource::Legacy(r) => (&r.plan.rounds[index], r.round_ref(purpose), std::array::from_fn(|i| r.holders[i].key)),
+        super::common_role::RoleSource::Common(e) => (&e.plan.rounds[index], e.round_ref(purpose), e.keys),
+    };
+    if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&point.daa_score) {
+        return Err(bad("successor release outside the published interval"));
     }
-    let round_ref = recovery.round_ref(purpose);
-    let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: prepared.qualification().root(), freeze_id: freeze };
+    let (qual_root, freeze_id, qualified) = if matches!(purpose, RecoveryPurpose::Role) {
+        let frozen = state.tb1_common_role_freeze(round_ref)?.ok_or_else(|| bad("missing selected ROLE freeze"))?;
+        if frozen.block != close || frozen.round != round_ref || frozen.terms.policy_root() != schedule.freeze_policy
+            || frozen.qualified_dealer_mask > 15 || frozen.qualified_dealer_mask.count_ones() < 3
+            || state.tb1_common_role_assignment(round_ref)?.is_some()
+        { return Err(bad("different, incomplete or consumed ROLE freeze")); }
+        let qualified: Vec<usize> = (0..4).filter(|&dealer| frozen.qualified_dealer_mask & (1u8 << dealer) != 0).collect();
+        (frozen.qual_root.as_bytes(), frozen.id().as_bytes(), qualified)
+    } else {
+        let super::common_role::RoleSource::Legacy(recovery) = &source else {
+            return Err(bad("common mining batch requires a retained common EXEC/PANEL preparation"));
+        };
+        let joint = state.tb1_successor_joint_ready()?.ok_or_else(|| bad("missing joint Ready"))?;
+        if !joint.matches_recovery(recovery) { return Err(bad("joint Ready differs from successor recovery")); }
+        let (exec_close, panel) = match purpose {
+            RecoveryPurpose::Exec => {
+                if state.tb1_exec_certificate(close).is_some() { return Err(bad("EXEC already has a certificate")); }
+                (close, None)
+            }
+            RecoveryPurpose::Panel => {
+                if state.tb1_panel_certificate(close).is_some() { return Err(bad("PANEL already has a certificate")); }
+                let receipt = state.tb1_panel_close(close).ok_or_else(|| bad("missing selected PANEL close"))?;
+                if receipt.block != close { return Err(bad("wrong PANEL close")); }
+                (receipt.exec_close(), Some(receipt))
+            }
+            RecoveryPurpose::Role => unreachable!("mining branch excludes ROLE"),
+        };
+        let receipt = state.tb1_exec_close_receipt(exec_close).ok_or_else(|| bad("missing selected EXEC close"))?;
+        let prep = receipt.preparation_for(exec_close).ok_or_else(|| bad("wrong EXEC close"))?;
+        let (exec, panel_round) = state.tb1_exec_panel_preparation(prep, point.block).ok_or_else(|| bad("missing retained preparation"))?;
+        let (prepared, freeze, expected_purpose) = match panel {
+            Some(p) => (panel_round, p.closure().commitment(p.parent), Tb1MiningPurpose::Panel),
+            None => (exec, receipt.freeze_id, Tb1MiningPurpose::Exec),
+        };
+        let round = prepared.round();
+        let qualified: Vec<_> = joint.rounds[index].qualified_ends().map(|(dealer, _)| dealer).collect();
+        if round.purpose != expected_purpose || round.schedule_id != recovery.statement.successor.as_bytes()
+            || round.roster_root != recovery.plan.roster.as_bytes() || round.role_epoch != recovery.statement.generation
+            || round.logical_round != purpose.ordinal() || round.close_blue_score != schedule.vss_and_freeze_blue[5]
+            || round.release_from_daa != schedule.release_from_daa || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
+            || qualified.as_slice() != prepared.qualification().dealers()
+        {
+            return Err(bad("release differs from the successor schedule, window or qualification"));
+        }
+        (prepared.qualification().root(), freeze, qualified)
+    };
+    let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root, freeze_id };
     let mut holders = std::collections::BTreeMap::new();
     for packet in packets {
         let msg_len = packet.len().checked_sub(3309).ok_or_else(|| bad("short successor signature"))?;
@@ -194,7 +264,7 @@ pub fn assemble_successor_batch(
         let (message, signature) = packet.split_at(msg_len);
         let decoded = decode_release(message, signature).map_err(|_| bad("invalid release message"))?;
         let row = Tb1HolderRelease { context: decoded.context, holder_slot: decoded.holder_slot, shares: &decoded.shares };
-        if !successor_signature_matches(&recovery, context, &qualified, row, signature, msg_len)
+        if !roster_signature_matches(keys.get(row.holder_slot), context, &qualified, row, signature, msg_len)
             || holders.insert(decoded.holder_slot, (msg_len, packet, decoded.shares)).is_some()
         {
             return Err(bad("incorrect or duplicate successor holder release"));

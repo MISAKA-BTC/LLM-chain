@@ -1,0 +1,87 @@
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+
+import tb1_common_recovery_request as r
+
+
+def proposal():
+    rounds = {}
+    for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
+        policy = hashlib.sha3_512(b'MISAKA/private/TB1/PANEL/stake-ticket/full-replay/v1\0\0\0\1').hexdigest()
+        rounds[purpose] = dict(vssAndFreezeBlue=[100, 104, 108, 112, 116, 120 + i],
+                               releaseFromDaa=250 + i, deadlineExclusiveDaa=275,
+                               freezePolicy=policy if purpose == 'PANEL' else 'fe' * 64)
+    return dict(ruleset='cc' * 32, stableAnchor='aa' * 64, validFromDaa=200, deadlineExclusiveDaa=210,
+                suite='dc' * 64, serviceFromDaa=220, serviceUntilExclusive=300, evidenceUntilExclusive=310,
+                exposureSompi=10, maxCandidates=8, rounds=rounds,
+                seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
+
+
+class CommonRecoveryTest(unittest.TestCase):
+    def test_wire(self):
+        body = r.body_for(proposal(), 200)
+        self.assertEqual(len(body), 1452)
+        self.assertEqual(struct.unpack_from('<QQ', body, 232), (200, 210))
+        self.assertEqual(struct.unpack_from('<QQQQI', body, 888), (220, 300, 310, 10, 8))
+        seats = body[924:]
+        self.assertEqual(body[312:376], hashlib.sha3_512(b'MISAKA/TB1/common-duty/first-cohort/v2' + seats).digest())
+        self.assertEqual(body[824:888], hashlib.sha3_512(b'MISAKA/TB1/common-duty/first-schedule/v2' + body[248:760]).digest())
+        self.assertEqual(body[376:440], struct.pack('<8Q', 100, 104, 108, 112, 116, 120, 250, 275))
+
+    def test_public_packet_for_node_review(self):
+        body = r.body_for(proposal(), 200)
+        manifest = bytes(10520)
+        witness = bytes(65536 - len(body) - len(manifest))
+        self.assertEqual(r.review_packet(body, manifest, witness), body + manifest + witness)
+        with self.assertRaises(ValueError):
+            r.review_packet(body, manifest, witness + b'x')
+
+    def test_noncanonical_proposals(self):
+        for mutate in (lambda p: p['seats'].reverse(),
+                       lambda p: p['rounds']['PANEL'].update(freezePolicy='cd' * 64),
+                       lambda p: p['rounds']['PANEL'].update(vssAndFreezeBlue=[1, 2, 3, 4, 119, 125]),
+                       lambda p: p.update(serviceUntilExclusive=270)):
+            p = proposal()
+            mutate(p)
+            with self.assertRaises(ValueError):
+                r.body_for(p, 200)
+
+    def test_detached_signatures_from_separate_reviewed_seats(self):
+        openssl = os.environ.get('OPENSSL') or shutil.which('openssl')
+        if not openssl or b'ML-DSA-87' not in subprocess.check_output([openssl, 'list', '-signature-algorithms']):
+            self.skipTest('requires OpenSSL with ML-DSA-87')
+        body = r.body_for(proposal(), 200)
+        assignment = r.hash_bytes(r.COMMON_RECOVERY_CONTEXT, body).hex()
+        manifest, votes = bytearray(10520), {}
+        with tempfile.TemporaryDirectory() as path:
+            directory = Path(path)
+            (directory / 'body').write_bytes(body)
+            def run(*args):
+                return subprocess.check_output([openssl, *args], cwd=directory, stderr=subprocess.PIPE)
+            for seat in (3, 0, 2):
+                run('genpkey', '-algorithm', 'ML-DSA-87', '-out', 'test.pem')
+                key = run('pkey', '-in', 'test.pem', '-pubout', '-outform', 'DER')[-2592:]
+                off = 64 + seat * 2592
+                manifest[off:off+2592] = key
+                def sign(context):
+                    return run('pkeyutl', '-sign', '-rawin', '-inkey', 'test.pem', '-in', 'body',
+                               '-pkeyopt', 'context-string:' + context)
+                votes[seat] = sign(r.COMMON_RECOVERY_CONTEXT)
+            carrier = r.assemble(body, manifest, votes, b'raw witness', assignment, openssl)
+            self.assertEqual(carrier, b'TB1RCV02' + body + manifest + b'\3'
+                             + b''.join(bytes([i]) + votes[i] for i in sorted(votes)) + b'raw witness')
+            votes[2] = sign('MISAKA/TB1/testnet12/rebootstrap/v1')
+            with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                r.assemble(body, manifest, votes, b'', assignment, openssl)
+            with self.assertRaisesRegex(ValueError, 'assignment'):
+                r.assemble(body, manifest, votes, b'', '0' * 128, openssl)
+
+
+if __name__ == '__main__':
+    unittest.main()

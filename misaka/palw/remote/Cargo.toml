@@ -46,7 +46,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time"], optional = t
 
 [features]
 # Local traced inference from a frozen private TB1 consumer.
-private-tb1-tir = ["misaka-palw-tir-exec/node", "dep:misaka-palw-base0", "dep:tempfile", "dep:kaspa-utils"]
+private-tb1-tir = ["misaka-palw-tir-exec/node", "dep:misaka-palw-base0", "dep:kaspa-utils"]
 # Private process adapter only; no native tag, activation height or credit.
 positive-miner = ["dep:misaka-palw-positive-contract", "dep:misaka-palw-tir-exec"]
 # Dedicated local spent-I/O anchors. No chain rollback or native activation.
@@ -78,7 +78,7 @@ workspace = true
 
 # Provider snapshots use a crash-released kernel lease on the supported hosts.
 [target.'cfg(unix)'.dependencies]
-tempfile = { workspace = true, optional = true }
+tempfile.workspace = true
 kaspa-utils = { workspace = true, optional = true }
 zeroize.workspace = true
 misaka-palw-tb1-channel = { path = "../tb1-channel" }

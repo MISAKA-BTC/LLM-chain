@@ -40,7 +40,7 @@ pub mod palw_improve_watch;
 pub mod palw_lane_watch;
 mod palw_tb1_holder;
 #[cfg(feature = "private-integration-config")]
-pub use palw_tb1_holder::sign_testnet_recovery;
+pub use palw_tb1_holder::{review_common_recovery_funding, sign_common_recovery, sign_common_role_keys, sign_testnet_recovery};
 pub use palw_tb1_holder::{request_successor_release, check_successor_joint_custody, SuccessorCrossChecks, sign_testnet_model_vote, sign_successor_ready, sign_successor_consistency, sign_successor_complaint, sign_successor_correction, enroll_tb1_holder, successor_complaints, successor_dealer_custody};
 /// LG14-B (RFC-0014 §4–§5 on the legacy V2 route): the public localizer and the producer's responder for the legacy held DA units.
 pub mod palw_legacy_held_v2;

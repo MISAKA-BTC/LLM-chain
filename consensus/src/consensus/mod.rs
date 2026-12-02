@@ -200,6 +200,28 @@ impl Consensus {
         round
     }
 
+    fn read_funded_tb1_state<T>(&self, tip: BlockHash, read: impl FnOnce(
+        &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        &mut dyn FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<u64>,
+    ) -> std::io::Result<T>) -> std::io::Result<T> {
+        use crate::model::stores::virtual_state::VirtualStateStoreReader;
+        use std::io::{Error, ErrorKind};
+        self.read_holder_state(tip, |state, _| {
+            let stores = self.virtual_stores.read();
+            let current = stores.state.get().map_err(Error::other)?;
+            if current.ghostdag_data.selected_parent != tip || state.last_point().is_none_or(|point| point.block != tip) {
+                return Err(Error::new(ErrorKind::WouldBlock, "selected TB1 funding view changed"));
+            }
+            let mut funding_error = None;
+            let result = read(state, &mut |outpoint| match stores.selected_parent_amount(&current, outpoint) {
+                Ok(amount) => amount,
+                Err(error) => { funding_error = Some(Error::other(error)); None }
+            });
+            if let Some(error) = funding_error { return Err(error); }
+            result
+        })
+    }
+
     pub fn new(
         db: Arc<DB>,
         config: Arc<Config>,
@@ -1449,6 +1471,33 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.tb1_recovery_anchor_at_parent(tip, anchor)
     }
 
+    fn palw_tb1_common_candidates(&self, tip: BlockHash, exposure: u64, limit: u32, witness: &[u8])
+        -> std::io::Result<(u64, Vec<kaspa_consensus_core::palw_tb1::common_role::CommonRoleSeat>)>
+    {
+        self.read_funded_tb1_state(tip, |state, unspent| {
+            let daa = state.last_point().ok_or_else(|| std::io::Error::other("missing selected point"))?.daa_score;
+            let rows = kaspa_consensus_core::palw_tb1::common_role::funded_common_candidates(
+                &self.config.params, state, exposure, limit, witness, unspent,
+            ).map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why))?;
+            Ok((daa, rows))
+        })
+    }
+
+    fn palw_tb1_common_recovery_preview(&self, tip: BlockHash, packet: &[u8]) -> std::io::Result<(u64, BlockHash)> {
+        use kaspa_consensus_core::palw_tb1::common_rebootstrap::preview_request;
+        use std::io::{Error, ErrorKind};
+        self.read_funded_tb1_state(tip, |state, unspent| {
+            let point = state.last_point().ok_or_else(|| Error::other("missing common recovery point"))?;
+            let params = &self.config.params;
+            let terms = preview_request(packet, params, params.consensus_params_id(), state, point.daa_score, point.blue_score, unspent)
+                .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
+            if !self.virtual_processor.tb1_recovery_anchor_at_parent(tip, terms.stable_anchor)?.1 {
+                return Err(Error::new(ErrorKind::InvalidData, "common recovery anchor is not stable"));
+            }
+            Ok((point.daa_score, terms.assignment()))
+        })
+    }
+
     fn palw_tb1_role_lease_page(&self, tip: BlockHash, from: u64, until: u64, after: Option<BlockHash>)
         -> std::io::Result<(Vec<BlockHash>, Option<BlockHash>)>
     {
@@ -1508,8 +1557,27 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_open_role_freeze(&self, tip: BlockHash, round: BlockHash)
+        -> std::io::Result<Option<(kaspa_consensus_core::palw_tb1::common_role::CommonRoleFreeze, usize)>> {
+        self.read_holder_state(tip, |state, limit| {
+            if state.tb1_common_role_assignment(round)?.is_some() { return Ok(None); }
+            Ok(state.tb1_common_role_freeze(round)?.map(|freeze| (freeze, limit)))
+        })
+    }
+
     fn palw_tb1_joint_ready(&self, tip: BlockHash) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::vss_public::successor_ready::JointReadyReceipt>> {
-        self.read_holder_state(tip, |state, _| state.tb1_successor_joint_ready())
+        self.read_holder_state(tip, |state, _| {
+            use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
+            match RoleSource::selected(state)? {
+                Some(RoleSource::Common(e)) => state.tb1_common_joint_ready(e.assignment),
+                Some(RoleSource::Legacy(_)) => state.tb1_successor_joint_ready(),
+                None => Ok(None),
+            }
+        })
+    }
+
+    fn palw_tb1_role_source(&self, tip: BlockHash) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::common_role::RoleSource>> {
+        self.read_holder_state(tip, |state, _| kaspa_consensus_core::palw_tb1::common_role::RoleSource::selected(state))
     }
 
     fn palw_tb1_initial_recovery(&self, tip: BlockHash) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt>> {

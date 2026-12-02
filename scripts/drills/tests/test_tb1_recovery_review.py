@@ -35,6 +35,7 @@ class Review:
         view = args['view']
         if view == 'tb1-committee':
             row = {'network': 'testnet-12', 'selectedTip': self.tip, 'selectedTipBlueScore': 12, 'nowDaa': 10,
+                   'commonRolesActivationDaa': {'cut-before': 10, 'cut-equal': 11, 'cut-after': 12}.get(self.fault),
                    'tb1BootstrapPlanId': PREDECESSOR, 'initialRecovery': {'state': 'absent'}, 'bootstrapPreparation': {'state': 'absent'}}
         elif view == 'tb1-recovery-anchor':
             row = {'point': self.tip, 'anchor': self.anchor, 'parentFinalityPoint': self.tip, 'stable': self.fault != 'unstable'}
@@ -65,6 +66,7 @@ class RecoveryReviewTest(unittest.TestCase):
 
     def test_current_selection_and_funding(self):
         self.assertEqual(self.review(None)['point'], Review.tip)
-        for fault in ('unstable', 'spent', 'reorg', 'duplicate-lot', 'repeat-channel'):
+        self.assertEqual(self.review('cut-after')['untilExclusiveDaa'], 12)
+        for fault in ('cut-before', 'cut-equal', 'unstable', 'spent', 'reorg', 'duplicate-lot', 'repeat-channel'):
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 self.review(fault)

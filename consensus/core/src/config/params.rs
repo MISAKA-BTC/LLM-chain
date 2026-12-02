@@ -5280,6 +5280,23 @@ impl Params {
             || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
+    /// Prospective testnet-12 boundary at the block accepting a new duty.
+    /// Existing lease settlement and previously accepted rounds keep their original terms.
+    pub fn palw_tb1_common_roles_cut(&self) -> Option<u64> {
+        const TESTNET12_COMMON_ROLES_DAA: Option<u64> = None;
+        if self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
+            && self.net == crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12)
+        {
+            TESTNET12_COMMON_ROLES_DAA
+        } else {
+            None
+        }
+    }
+
+    pub fn palw_tb1_common_roles_active_at(&self, daa: u64) -> bool {
+        self.palw_tb1_common_roles_cut().is_some_and(|cut| daa >= cut)
+    }
+
     /// The one-time public recovery boundary is pending adoption.
     pub fn palw_t12_initial_recovery_active_at(&self, daa_score: u64) -> bool {
         const ACTIVATION_DAA: Option<u64> = None;

@@ -1,0 +1,175 @@
+//! Shared-bond duties for a verified independent ROLE assignment. Only native
+//! selection may bind the four seats. No holder lease transaction is involved.
+use super::*;
+
+pub(in crate::palw_state_v2) const ASSIGNMENT: &[u8] = b"TB1/common-service/v1/";
+pub(in crate::palw_state_v2) const DUE: &[u8] = b"TB1/common-service-due/v1/";
+pub(in crate::palw_state_v2) const OPEN_CASE: &[u8] = b"TB1/common-service-case/v1/";
+const INVALID: PalwStateV2Error = PalwStateV2Error::DeltaMismatch("inconsistent TB1 common service duty");
+
+#[derive(Clone, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct CommonServiceDuty {
+    pub seats: [(Hash64, PalwBondKeyV2); 4],
+    pub service_until_exclusive: u64,
+    pub evidence_until_exclusive: u64,
+    pub exposure_sompi: u64,
+}
+
+fn due(end: u64, id: Hash64, seat: u8) -> Vec<u8> {
+    [DUE, &end.to_be_bytes(), id.as_byte_slice(), &[seat]].concat()
+}
+
+impl PalwChainStateV2 {
+    pub fn tb1_common_service_duty(&self, id: Hash64) -> Result<Option<CommonServiceDuty>, PalwStateV2Error> {
+        let key = [ASSIGNMENT, id.as_byte_slice()].concat();
+        self.kernel_route
+            .as_ref()
+            .and_then(|route| route.aux.get(&(TABLE, key)))
+            .map(|raw| borsh::from_slice(raw).map_err(|_| INVALID))
+            .transpose()
+    }
+
+    /// The shared court can authorize recovery only against the selected
+    /// signer's still-held service lot, preserving other liabilities.
+    pub fn tb1_common_court_lot(&self, id: Hash64, seat: u8, case: Hash64) -> Result<Option<CourtLot>, PalwStateV2Error> {
+        let Some(duty) = self.tb1_common_service_duty(id)? else { return Ok(None) };
+        let Some(&(operator, bond)) = duty.seats.get(usize::from(seat)) else { return Ok(None) };
+        let case_key = [OPEN_CASE, id.as_byte_slice(), &[seat], case.as_byte_slice()].concat();
+        let route = self.kernel_route.as_ref().ok_or(INVALID)?;
+        if !route.aux.contains_key(&(TABLE, case_key)) {
+            return Ok(None);
+        }
+        let (funding, index) = route.aux_row(TABLE, &Duty::CommonService.key(id, bond)).ok_or(INVALID)?;
+        let lot = self.bmr1_lot(bond, index).ok_or(INVALID)?;
+        if funding != bond
+            || lot.owner != operator
+            || lot.model != id
+            || lot.purpose != Purpose::CommonService
+            || !lot.held
+            || lot.remaining > duty.exposure_sompi
+        {
+            return Err(INVALID);
+        }
+        Ok(Some(CourtLot { duty: Duty::CommonService, bond, index, maximum: lot.remaining }))
+    }
+}
+
+pub(in crate::palw_state_v2) fn bind(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    id: Hash64,
+    seats: &[(Hash64, PalwBondKeyV2); 4],
+    service_until_exclusive: u64,
+    evidence_until_exclusive: u64,
+    exposure_sompi: u64,
+) -> Result<(), PalwStateV2Error> {
+    if id == Hash64::default()
+        || point.daa_score >= service_until_exclusive
+        || service_until_exclusive > evidence_until_exclusive
+        || exposure_sompi == 0
+        || builder.state.tb1_common_service_duty(id)?.is_some()
+    {
+        return Err(INVALID);
+    }
+    for (i, &(owner, bond)) in seats.iter().enumerate() {
+        let backing = builder.state.bond(&bond).ok_or(INVALID)?;
+        if owner == Hash64::default()
+            || backing.operator_id != owner
+            || seats[..i].iter().any(|&(prev_owner, prev_bond)| owner == prev_owner || bond == prev_bond)
+            || !palw_bond_may_take_work_v2(backing, builder.params.min_collateral_sompi)
+            || builder.gate_room(&bond, point.daa_score, PalwRcoreGateV1::Work)? < u128::from(exposure_sompi)
+        {
+            return Err(INVALID);
+        }
+    }
+    for &(_, bond) in seats {
+        let total = builder.state.tb1_holder_balance(bond)?.checked_add(exposure_sompi).ok_or(INVALID)?;
+        move_hold(builder, id, bond, Purpose::CommonService, Duty::CommonService.key(id, bond), exposure_sompi, true)?;
+        builder.write_kernel_row_encoded_v1(TABLE, &holder_lease_balance_key(bond), Some(&total))?;
+    }
+    let duty = CommonServiceDuty { seats: *seats, service_until_exclusive, evidence_until_exclusive, exposure_sompi };
+    builder.write_kernel_row_encoded_v1(TABLE, &[ASSIGNMENT, id.as_byte_slice()].concat(), Some(&duty))?;
+    for seat in 0..4 {
+        builder.write_kernel_row_encoded_v1(TABLE, &due(evidence_until_exclusive, id, seat), Some(&(id, seat)))?;
+    }
+    Ok(())
+}
+
+/// Called only on verified native Court opening or terminal transitions.
+/// Multiple timely cases keep just their own seat's reservation outstanding.
+pub(in crate::palw_state_v2) fn evidence_case(
+    builder: &mut TransitionBuilder<'_>,
+    daa: u64,
+    id: Hash64,
+    seat: u8,
+    case: Hash64,
+    open: bool,
+) -> Result<(), PalwStateV2Error> {
+    let duty = builder.state.tb1_common_service_duty(id)?.ok_or(INVALID)?;
+    if seat >= 4 || case == Hash64::default() || (open && daa >= duty.evidence_until_exclusive) {
+        return Err(INVALID);
+    }
+    let prefix = [OPEN_CASE, id.as_byte_slice(), &[seat]].concat();
+    let key = [prefix.as_slice(), case.as_byte_slice()].concat();
+    let route = builder.state.kernel_route.as_ref().ok_or(INVALID)?;
+    if route.aux.contains_key(&(TABLE, key.clone())) == open {
+        return Err(INVALID);
+    }
+    let index_key = due(duty.evidence_until_exclusive, id, seat);
+    builder.write_kernel_row_encoded_v1(TABLE, &key, open.then_some(&case))?;
+    if open {
+        builder.write_kernel_row(TABLE, index_key, None)
+    } else {
+        let outstanding = builder
+            .state
+            .kernel_route
+            .as_ref()
+            .ok_or(INVALID)?
+            .aux
+            .range((TABLE, prefix.clone())..)
+            .next()
+            .is_some_and(|((table, k), _)| *table == TABLE && k.starts_with(&prefix));
+        if !outstanding {
+            builder.write_kernel_row_encoded_v1(TABLE, &index_key, Some(&(id, seat)))?;
+        }
+        Ok(())
+    }
+}
+
+/// Drain up to one roster per transition. Open cases are absent from the
+/// release queue. Each frozen row remains available for historical replay.
+pub(in crate::palw_state_v2) fn sweep(builder: &mut TransitionBuilder<'_>, daa: u64) -> Result<(), PalwStateV2Error> {
+    let end = due(daa, Hash64::from_bytes([255; 64]), u8::MAX);
+    for _ in 0..4 {
+        let Some(route) = builder.state.kernel_route.as_ref() else { return Ok(()) };
+        let Some(((_, key), value)) = route.aux.range((TABLE, DUE.to_vec())..=(TABLE, end.clone())).next() else { return Ok(()) };
+        let (id, seat) = borsh::from_slice(value).map_err(|_| INVALID)?;
+        let duty = builder.state.tb1_common_service_duty(id)?.ok_or(INVALID)?;
+        let index_key = due(duty.evidence_until_exclusive, id, seat);
+        if *key != index_key || daa < duty.evidence_until_exclusive {
+            return Err(INVALID);
+        }
+        let &(operator, bond) = duty.seats.get(usize::from(seat)).ok_or(INVALID)?;
+        let pointer = Duty::CommonService.key(id, bond);
+        let (funding, index) = route.aux_row(TABLE, &pointer).ok_or(INVALID)?;
+        let lot = builder.state.bmr1_lot(bond, index).ok_or(INVALID)?;
+        if funding != bond || lot.owner != operator || !lot.held || lot.purpose != Purpose::CommonService || lot.model != id {
+            return Err(INVALID);
+        }
+        let total = builder.state.tb1_holder_balance(bond)?.checked_sub(duty.exposure_sompi).ok_or(INVALID)?;
+        if lot.remaining == 0 {
+            // Collection already debited the source. Clear its obligation and
+            // ownership index without asking the ledger to debit zero again.
+            let mut closed = lot;
+            closed.held = false;
+            closed.sequence = closed.sequence.checked_add(1).ok_or(INVALID)?;
+            builder.write_kernel_row_encoded_v1(TABLE, &lot_key(bond, index), Some(&closed))?;
+            builder.write_kernel_row(TABLE, pointer, None)?;
+        } else {
+            move_hold(builder, id, bond, Purpose::CommonService, pointer, lot.remaining, false)?;
+        }
+        builder.write_kernel_row_encoded_v1(TABLE, &holder_lease_balance_key(bond), (total != 0).then_some(&total))?;
+        builder.write_kernel_row(TABLE, index_key, None)?;
+    }
+    Ok(())
+}

@@ -24,9 +24,24 @@ use crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt;
 use crate::palw_tb1::{mad2_proposal::{ModelClass, Proposal}, mad2_quorum::VerifiedBallot};
 
 use crate::palw_tb1::rebootstrap::{HolderLease, RecoveryHolder, RecoveryPlan, RecoveryReceipt};
+const COMMON_DUTY_KEYS_PREFIX: &[u8] = b"TB1/common-role/keys/v1/";
+const COMMON_KEY_POINT_PREFIX: &[u8] = b"TB1/common-role/key-point/v1/";
+fn common_key_point_row(assignment: Hash64, seat: u8) -> Vec<u8> {
+    [COMMON_KEY_POINT_PREFIX, assignment.as_byte_slice(), &[seat]].concat()
+}
+fn common_keys_row(assignment: Hash64, seat: u8) -> Vec<u8> {
+    [COMMON_DUTY_KEYS_PREFIX, assignment.as_byte_slice(), &[seat]].concat()
+}
+
 const HOLDER_LEASE_PREFIX: &[u8] = b"TB1/holder-lease/v1/";
 use crate::palw_tb1::vss_public::successor_ready::JointReadyReceipt;
+use crate::palw_tb1::common_role::{CommonRoleAssignment, CommonRoleFreeze, CommonRoleSeat, CommonRoleTerms};
+use crate::palw_tb1::common_role::handover;
+const COMMON_ROLE_FREEZE: &[u8; 8] = b"TB1CRF01";
+const COMMON_ROLE_ASSIGNMENT: &[u8; 8] = b"TB1CRA01";
+const COMMON_JOINT_READY: &[u8] = b"TB1/common-joint-ready/v2/";
 const TB1_JOINT_READY: &[u8] = b"TB1/testnet12/joint-ready/v1";
+const COMMON_RECOVERY_KEY: &[u8] = b"TB1/testnet12/common-recovery/v2";
 const TB1_RECOVERY_KEY: &[u8] = b"TB1/testnet12/initial-recovery/v1";
 const MAD2_AUTHORITY_KEY: &[u8] = b"mad2-authority";
 
@@ -69,6 +84,10 @@ impl NativeWireScanV1 for review::Action {
     }
 }
 use crate::palw_tb1::mad2_admission::retirement;
+wire_struct!(CommonRoleTerms; Hash64, Hash64, u64, u64, u64, u64, u32);
+wire_struct!(CommonRoleSeat; Hash64, PalwBondKeyV2);
+wire_struct!(CommonRoleFreeze; Hash64, Hash64, Hash64, Hash64, Hash64, u8, CommonRoleTerms, Vec<CommonRoleSeat>);
+wire_struct!(CommonRoleAssignment; Hash64, Hash64, Hash64, Hash64, [CommonRoleSeat; 4]);
 wire_struct!(super::moe3_migration::Progress; Hash64, Hash64, bool, Option<Hash64>, u64);
 wire_struct!(crate::palw_bmr1::Offence; Hash64, Hash64, crate::palw_bmr1::Purpose, u64, u64, Hash64);
 wire_struct!(crate::palw_bmr1::CourtCollection; Hash64, PalwBondKeyV2, u64, u64, crate::palw_bmr1::Offence, u64, u64);
@@ -78,11 +97,12 @@ wire_struct!(retirement::Record; retirement::Ballot, [u8; 64], Hash64, u64);
 wire_struct!(review::Terms; review::Action, Hash64, Hash64, Hash64, Hash64, Option<Hash64>, u64, u64);
 wire_struct!(review::Record; review::Terms, Hash64);
 wire_struct!(Proposal; Hash64, Hash64, Hash64, ModelClass, ModelClass, Hash64, u64, u64, u64);
+wire_struct!(CommonServiceDuty; [(Hash64, PalwBondKeyV2); 4], u64, u64, u64);
 wire_struct!(crate::palw_bmr1::Source; PalwBondKeyV2, Hash64, u64, u64);
 impl NativeWireScanV1 for crate::palw_bmr1::Purpose {
     fn scan_native_wire_v1<R: std::io::Read>(frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
         match frame.byte()? {
-            0..=4 => Ok(NativeWireShapeV1::default()),
+            0..=5 => Ok(NativeWireShapeV1::default()),
             _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unknown BMR1 lot purpose")),
         }
     }
@@ -306,16 +326,46 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.len() == 73 && key[0] == b'Q' { return <(Hash64,PalwBondKeyV2)>::scan_native_wire_v1(frame); }
     if key.len() == 73 && key[0] == b'G' { return u32::scan_native_wire_v1(frame); }
     if key.len() == 141 && key[0] == b'H' { return <(u64,u64)>::scan_native_wire_v1(frame); }
-    if key.len() == 134 && key[0] == b'K' && matches!(key[1], 1..=6) {
+    if key.len() == 134 && key[0] == b'K' && matches!(key[1], 1..=7) {
         return <(PalwBondKeyV2, u64)>::scan_native_wire_v1(frame);
     }
     if key.len() == 69 && key[0] == b'F' { return crate::palw_bmr1::Source::scan_native_wire_v1(frame); }
     if key.len() == 77 && key[0] == b'L' { return crate::palw_bmr1::Lot::scan_native_wire_v1(frame); }
+    if key.strip_prefix(super::bmr1::common_tb1::ASSIGNMENT).is_some_and(|k| k.len() == 64) {
+        return CommonServiceDuty::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(super::bmr1::common_tb1::DUE).is_some_and(|k| k.len() == 73) {
+        return <(Hash64,u8)>::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(super::bmr1::common_tb1::OPEN_CASE).is_some_and(|k| k.len() == 129) {
+        return Hash64::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(b"TB1/held/").is_some_and(|b| b.len() == 68) { return u64::scan_native_wire_v1(frame); }
     if key.strip_prefix(b"TB1/lot/").is_some_and(|b| b.len() == 64) { return <(PalwBondKeyV2, u64)>::scan_native_wire_v1(frame); }
+    if key.strip_prefix(COMMON_KEY_POINT_PREFIX).is_some_and(|id| id.len() == 65 && id[64] < 4) {
+        return <(Hash64, u64)>::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(COMMON_DUTY_KEYS_PREFIX).is_some_and(|id| id.len() == 65 && id[64] < 4) {
+        return <[u8; crate::palw_tb1::common_keys::BODY_LEN]>::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(HOLDER_LEASE_PREFIX).is_some_and(|id| id.len() == 64) {
         return HolderLease::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(b"TB1/common-release-conflict/v1/").is_some_and(|rest| rest.len() == 65 && rest[64] < 4) {
+        return Hash64::scan_native_wire_v1(frame);
+    }
+    if key == handover::CURRENT { return Hash64::scan_native_wire_v1(frame); }
+    if key.strip_prefix(handover::RECORD).is_some_and(|id| id.len() == 64) {
+        return <[u8; 4 * 64 + 512 + 4 * 132 + 400]>::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(COMMON_ROLE_FREEZE.as_slice()).is_some_and(|id| id.len() == 64) {
+        return CommonRoleFreeze::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(COMMON_ROLE_ASSIGNMENT.as_slice()).is_some_and(|id| id.len() == 64) {
+        return CommonRoleAssignment::scan_native_wire_v1(frame);
+    }
+    if key == COMMON_RECOVERY_KEY { return <[u8; 128 + crate::palw_tb1::common_rebootstrap::BODY_LEN]>::scan_native_wire_v1(frame); }
+    if key.strip_prefix(COMMON_JOINT_READY).is_some_and(|id| id.len() == 64) { return JointReadyReceipt::scan_native_wire_v1(frame); }
     if key == TB1_JOINT_READY { return JointReadyReceipt::scan_native_wire_v1(frame); }
     if key == TB1_RECOVERY_KEY { return RecoveryReceipt::scan_native_wire_v1(frame); }
     if key == MAD2_AUTHORITY_KEY {
@@ -390,10 +440,17 @@ pub enum Qf1TerminalUpdate {
     CommonDecision(Box<AdmissionDecision>),
     CommonConflict(Box<AdmissionDecision>),
     AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
+    CommonRecovery(Box<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>),
+    CommonDutyKeys(Box<crate::palw_tb1::common_keys::VerifiedCommonDutyKeys>),
     HolderLeaseOpen(Box<HolderLease>),
     HolderLeaseExpire(Hash64),
     Recovery(Box<RecoveryReceipt>),
+    CommonJointReady(Box<JointReadyReceipt>),
     JointReady(Box<JointReadyReceipt>),
+    CommonRoleFreeze(Box<CommonRoleFreeze>),
+    CommonHandover(Box<handover::Handover>),
+    CommonReleaseConflict(crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict),
+    CommonRoleAssignment(Box<CommonRoleAssignment>),
     Preparation(PreparedExecPanelCandidate),
     ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>, std::collections::BTreeMap<Hash64, Hash64>),
     ExecCertificate(ExecCertificateReceipt),
@@ -536,6 +593,24 @@ impl PalwChainStateV2 {
         Some(bond.collateral)
     }
 
+    pub fn tb1_common_initial_recovery(&self) -> std::io::Result<Option<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>> {
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, COMMON_RECOVERY_KEY.to_vec())))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+    }
+
+    pub fn tb1_common_key_point(&self, assignment: Hash64, seat: u8) -> std::io::Result<Option<(Hash64, u64)>> {
+        self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, common_key_point_row(assignment, seat))))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+    }
+
+    pub fn tb1_common_duty_keys(&self, assignment: Hash64, seat: u8) -> std::io::Result<Option<crate::palw_tb1::common_keys::CommonDutyKeyBinding>> {
+        let key = common_keys_row(assignment, seat);
+        let Some(bytes) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key))) else { return Ok(None) };
+        let binding: crate::palw_tb1::common_keys::CommonDutyKeyBinding = borsh::from_slice(bytes)?;
+        if binding.assignment != assignment || binding.seat != seat { return Err(std::io::Error::other("invalid TB1 duty key index")); }
+        Ok(Some(binding))
+    }
+
     pub fn tb1_holder_lease(&self, id: Hash64) -> std::io::Result<Option<HolderLease>> {
         let row = [HOLDER_LEASE_PREFIX, id.as_byte_slice()].concat();
         let Some(bytes) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, row))) else { return Ok(None) };
@@ -599,6 +674,37 @@ impl PalwChainStateV2 {
             return Ok(None);
         }
         Ok(Some(lease))
+    }
+
+    /// Accepted evidence block for the first proven ROLE double release by this seat.
+    pub fn tb1_common_release_conflict(&self, assignment: Hash64, seat: u8) -> std::io::Result<Option<Hash64>> {
+        let k = [b"TB1/common-release-conflict/v1/".as_slice(), assignment.as_byte_slice(), &[seat]].concat();
+        self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, k))).map(|v| borsh::from_slice(v)).transpose()
+    }
+
+    pub fn tb1_current_common_handover(&self) -> std::io::Result<Option<Hash64>> {
+        self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, handover::CURRENT.to_vec())))
+            .map(|v| borsh::from_slice(v)).transpose()
+    }
+
+    pub fn tb1_common_handover(&self, round: Hash64) -> std::io::Result<Option<handover::Handover>> {
+        let k = [handover::RECORD, round.as_byte_slice()].concat();
+        self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, k))).map(|v| borsh::from_slice(v)).transpose()
+    }
+
+    pub fn tb1_common_role_freeze(&self, round: Hash64) -> std::io::Result<Option<CommonRoleFreeze>> {
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, public_key(COMMON_ROLE_FREEZE, round))))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+    }
+
+    pub fn tb1_common_role_assignment(&self, round: Hash64) -> std::io::Result<Option<CommonRoleAssignment>> {
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, public_key(COMMON_ROLE_ASSIGNMENT, round))))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+    }
+
+    pub fn tb1_common_joint_ready(&self, assignment: Hash64) -> std::io::Result<Option<JointReadyReceipt>> {
+        let k = [COMMON_JOINT_READY, assignment.as_byte_slice()].concat();
+        self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, k))).map(|bytes| borsh::from_slice(bytes)).transpose()
     }
 
     pub fn tb1_successor_joint_ready(&self) -> std::io::Result<Option<JointReadyReceipt>> {
@@ -1209,6 +1315,23 @@ pub(super) fn fold_terminal_court(
             let receipt = borsh::to_vec(&close).expect("fixed TB1 EXEC close receipt");
             return builder.write_kernel_row(TABLE, key(b'E', &point.block.as_bytes()), Some(receipt));
         }
+        Qf1TerminalUpdate::CommonRecovery(receipt) => {
+            if receipt.block != point.block || selected_parent != Some(receipt.parent)
+                || builder.state.tb1_initial_recovery().map_err(|_| mismatch("invalid TB1 recovery state"))?.is_some()
+                || builder.state.tb1_common_initial_recovery().map_err(|_| mismatch("invalid common TB1 recovery state"))?.is_some()
+            { return Err(mismatch("common TB1 recovery generation already used or point changed")); }
+            let proposal = &receipt.terms;
+            let seats = proposal.seats.map(|seat| (seat.operator, seat.bond));
+            super::bmr1::common_tb1::bind(builder, point, proposal.assignment(), &seats,
+                proposal.terms.service_until_exclusive, proposal.terms.evidence_until_exclusive, proposal.terms.exposure_sompi)?;
+            return builder.write_kernel_row_encoded_v1(TABLE, COMMON_RECOVERY_KEY, Some(receipt.as_ref()));
+        }
+        Qf1TerminalUpdate::CommonDutyKeys(verified) => {
+            let binding = verified.binding();
+            binding.check_selection(&builder.state, binding.network, point.daa_score).map_err(mismatch)?;
+            builder.write_kernel_row_encoded_v1(TABLE, &common_key_point_row(binding.assignment, binding.seat), Some(&(point.block, point.blue_score)))?;
+            return builder.write_kernel_row_encoded_v1(TABLE, &common_keys_row(binding.assignment, binding.seat), Some(binding));
+        }
         Qf1TerminalUpdate::HolderLeaseOpen(lease) => {
             let id = lease.id();
             let row = [HOLDER_LEASE_PREFIX, id.as_byte_slice()].concat();
@@ -1229,6 +1352,63 @@ pub(super) fn fold_terminal_court(
                 .map_err(|_| mismatch("invalid TB1 holder lease state"))?.ok_or(mismatch("TB1 holder lease unavailable or outstanding"))?;
             super::bmr1::move_holder_lease(builder, &lease, false)?;
             return builder.write_kernel_row(TABLE, row, None);
+        }
+        Qf1TerminalUpdate::CommonRoleFreeze(freeze) => {
+            let recovery = crate::palw_tb1::common_role::RoleSource::selected(&builder.state).map_err(|_| mismatch("invalid recovery state"))?
+                .ok_or(mismatch("ROLE freeze without predecessor"))?;
+            let schedule = recovery.schedule();
+            if point.block != freeze.block || selected_parent != Some(freeze.parent) || schedule.vss_and_freeze_blue[5] != point.blue_score
+                || point.daa_score >= schedule.release_from_daa || freeze.round != recovery.round()
+                || freeze.terms.policy_root() != schedule.freeze_policy || freeze.candidates.len() < 4
+                || freeze.candidates.len() > freeze.terms.max_candidates as usize
+                || freeze.candidates.windows(2).any(|w| w[0].operator >= w[1].operator)
+                || builder.state.tb1_common_role_freeze(freeze.round).map_err(|_| mismatch("invalid ROLE freeze"))?.is_some()
+            { return Err(mismatch("invalid or duplicate common ROLE freeze")); }
+            return builder.write_kernel_row_encoded_v1(TABLE, &public_key(COMMON_ROLE_FREEZE, freeze.round), Some(freeze.as_ref()));
+        }
+        Qf1TerminalUpdate::CommonHandover(receipt) => {
+            let origin = crate::palw_tb1::common_role::RoleSource::selected(&builder.state)
+                .map_err(|_| mismatch("invalid current TB1 epoch"))?.ok_or(mismatch("absent TB1 epoch"))?;
+            let round = receipt.round();
+            if selected_parent != Some(receipt.parent) || receipt.block != point.block || origin.round() != receipt.source_round
+                || builder.state.tb1_common_handover(round).map_err(|_| mismatch("invalid handover state"))?.is_some()
+            { return Err(mismatch("stale or duplicate ROLE handover")); }
+            let k = [handover::RECORD, round.as_byte_slice()].concat();
+            builder.write_kernel_row_encoded_v1(TABLE, &k, Some(receipt.as_ref()))?;
+            return builder.write_kernel_row_encoded_v1(TABLE, handover::CURRENT, Some(&round));
+        }
+        Qf1TerminalUpdate::CommonReleaseConflict(verified) => {
+            let duty = builder.state.tb1_common_service_duty(verified.assignment)?.ok_or(mismatch("missing common duty"))?;
+            if verified.block != point.block || selected_parent != Some(verified.parent) || verified.seat >= 4
+                || point.daa_score >= duty.evidence_until_exclusive
+                || builder.state.tb1_common_release_conflict(verified.assignment, verified.seat)
+                    .map_err(|_| mismatch("invalid TB1 conflict record"))?.is_some()
+            { return Err(mismatch("duplicate or stale TB1 conflict evidence")); }
+            let k = [b"TB1/common-release-conflict/v1/".as_slice(), verified.assignment.as_byte_slice(), &[verified.seat]].concat();
+            return builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&verified.block));
+        }
+        Qf1TerminalUpdate::CommonRoleAssignment(assignment) => {
+            let freeze = builder.state.tb1_common_role_freeze(assignment.round).map_err(|_| mismatch("invalid ROLE freeze"))?
+                .ok_or(mismatch("missing common ROLE freeze"))?;
+            if point.block != assignment.block || selected_parent != Some(assignment.parent)
+                || assignment.freeze != freeze.id() || point.daa_score >= freeze.terms.service_from_daa
+                || builder.state.tb1_common_role_assignment(assignment.round).map_err(|_| mismatch("invalid ROLE assignment"))?.is_some()
+                || assignment.seats.iter().enumerate().any(|(i,s)| assignment.seats[..i].contains(s)
+                    || freeze.candidates.binary_search_by_key(&s.operator, |row| row.operator).ok().is_none_or(|idx| freeze.candidates[idx] != *s))
+            { return Err(mismatch("invalid or duplicate common ROLE assignment")); }
+            let seats = assignment.seats.map(|s| (s.operator, s.bond));
+            super::bmr1::common_tb1::bind(builder, point, assignment.freeze, &seats,
+                freeze.terms.service_until_exclusive, freeze.terms.evidence_until_exclusive, freeze.terms.exposure_sompi)?;
+            return builder.write_kernel_row_encoded_v1(TABLE, &public_key(COMMON_ROLE_ASSIGNMENT, assignment.round), Some(assignment.as_ref()));
+        }
+        Qf1TerminalUpdate::CommonJointReady(ready) => {
+            let epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(&builder.state)
+                .map_err(|_| mismatch("invalid common epoch"))?.ok_or(mismatch("missing common epoch keys"))?;
+            if ready.block != point.block || selected_parent != Some(ready.parent) || !ready.matches_common(&epoch)
+                || builder.state.tb1_common_joint_ready(epoch.assignment).map_err(|_| mismatch("invalid common Ready"))?.is_some()
+            { return Err(mismatch("invalid or duplicate common joint Ready")); }
+            let k = [COMMON_JOINT_READY, epoch.assignment.as_byte_slice()].concat();
+            return builder.write_kernel_row_encoded_v1(TABLE, &k, Some(ready.as_ref()));
         }
         Qf1TerminalUpdate::JointReady(ready) => {
             let recovery = builder.state.tb1_initial_recovery().map_err(|_| mismatch("invalid TB1 recovery record"))?

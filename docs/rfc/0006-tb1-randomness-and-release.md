@@ -42,7 +42,7 @@ n=3f+1,\qquad t=f+1,\qquad q=n-f=2f+1.
 | FOW1の候補処理順 | 正規Ticketとslotによる固定順 | ready集合、cursor、全資源契約 | 独立ADMISSION抽選や二重Dを追加しない |
 | seed順位を使う別の新受付control profile | TB1 `ADMISSION` の `sigma_A` | 候補集合、事前D、順位規則、容量・対象epoch | 当該profileが明示採択された場合だけ使用。未設定なら無効 |
 | EXEC生成権schedule | TB1 `SCHEDULE` の `sigma_S` | 適格credit集合、予約、割当規則、未来slot範囲 | 未認証仕事からseedや権利を生成しない |
-| 次epoch保持者roster | 前epoch保持者によるTB1 `ROLE` の `sigma_R` | 次候補lease/担保lot集合、抽選規則、n/f、次suite/schedule | 自分のrosterを自分の未生成乱数で選ばない |
+| 次epoch保持者roster | 前epoch保持者によるTB1 `ROLE` の `sigma_R` | 共通候補集合・既存担保の利用可能量、抽選規則、n/f、次suite/schedule | 自分のrosterを自分の未生成乱数で選ばない |
 | negative、資料要求・応答、Court、取消・終端 | 新乱数を要求しない | 元claim、元予約、元期限 | TB1停止中も既受理救済を進める |
 | 任意評価の実用評価入力 | 独立TB1 `MODEL_AUDIT` | 不変candidate/descriptor、suite、生成規則、予算、期限、test集合規則 | 非報酬用途。最初の正直share前に固定。採掘Ticketを生まない |
 | 任意評価の再実行担当 | 別のTB1 `PANEL` | 非報酬評価の元提出物、pool、義務、原期限 | 評価提出後に固定。通常採掘PANELと別round |
@@ -101,9 +101,17 @@ TB1の64byte context digest、32byte seed、既存64byte native beaconは異な�
 
 ## 4. membership、ROLE、bootstrap
 
-役務leaseにowner、担保lot、役務期限、容量、ML-DSA鍵、用途別通信鍵、所有証明を束縛する。同じ担保lotを複数ticketへ使用しない。アドレス分割が実主体の分散を証明するとは扱わない。PALW実績や担保量からf上限が自動的に証明されたとはしない。
+### 共通参加者のTB1役務（採択済み・公開有効化前）
 
-新profileの次roster選出は、前epoch保持者が準備した**独立ROLE round**を使用する。次候補ticket集合・全順位規則・n/f・次suite/scheduleを、そのROLEの最初の正直share公開前にfreezeする。canonical順の候補とSHAKE streamから、固定policyに従う偏りを避けた抽選を行う。担保lot二重使用を拒否するが、実運営主体の集中は別に評価する。
+新規epochの母集団は、同じ安定した台帳状態で適格なMiner、Panel、Validatorの和集合とする。TB1専任Holderへの加入、TB1専用Bond・leaseの新設、担当希望の申告を選出条件から除く。本文のholderは当該roundのshareを保持する選出席を表す。
+
+Nodeは候補の資格、共通参加者の識別子、役務期間を覆う既存担保の未拘束額、既存参加者の認証済み所有者鍵、既存の役務と容量を選択枝で検査する。複数役割を兼ねる同一参加者は一候補とし、同じ元本を二つの義務に充当しない。候補集合・選出規則・用途・有効期間をROLE公開前に固定する。必要席数を確保できなければ当該新規roundの開始を保留する。
+
+ROLEで選出された時点で共通役務台帳に当該roundの義務が発生する。担当はVSS、認証されたshare配布・受領、Ready、所定のrelease、証拠とjournalの保持を元期限で履行する。Nodeは§5〜§8の公開VSS記録、署名、freezeと公開証明を検証する。役務失敗時は§9の未成功終端を使用し、処分は帰責可能な証拠、元の義務、対象担保を照合してRFC-0012の共通処理に渡す。同一違反の二重回収を拒否する。
+
+新方式は対象networkで事前に固定した境界以後の新規契約に適用する。旧版のplan、署名、専用lease、未決義務には成立時の検証・期限・清算規則を保持する。§9.1の旧4席中3署名は初回失敗からの一回限りの復旧認可に限る。共通方式の初回後継計画は共通候補・既存担保を束縛する版付き本文を用いる。旧版の署名や専用lease IDを新規の共通役務契約として読み替えない。
+
+新profileの次roster選出は、前epoch保持者が準備した**独立ROLE round**を使用する。次epochの共通候補集合・全順位規則・n/f・次suite/scheduleを、そのROLEの最初の正直share公開前にfreezeする。canonical順の候補とSHAKE streamから、固定policyに従う偏りを避けた抽選を行う。担保lot二重使用を拒否するが、実運営主体の集中は別に評価する。
 
 添付TB1で許容した「前epoch PANEL値から次rosterを派生する方式」は、対象集合を同じ公開前に閉じた場合だけ成立する設計だった。本統合では用途と公開gateの混線を避けるため独立ROLEへ置換する。公開済みPANELからROLEの未来未知性を作るfallbackはない。この追加sessionのVSS・通信・保持・復元・容量・合成を評価する。
 
@@ -111,14 +119,20 @@ TB1の64byte context digest、32byte seed、既存64byte native beaconは異な�
 
 辞退・不参加を見て別seedへ再選別しない。予備slotを設ける場合は全順位・義務・選択条件を同じfreezeに含め、別profileとして評価する。準備不成立は対応epochの新規受付停止へ接続する。未公開秘密を新rosterへ再共有して延命する方式は採らず、新roundに新秘密を準備する。
 
+testnet-12の共通方式では、`TB1CRF01` は元ROLEのReady cut、次epochのsuite・schedule・役務開始/終了・証拠期限・一席の拘束額・候補上限、必要な正規validator rosterのopeningを搬送する。Nodeは当該選択親から全候補を再導出し、受理したfreezeに候補、資格、期限を束縛する。本人が複数の適格なBondを持つ場合はcanonical outpoint順の先頭を用いる。現行testnet-12のvalidator資格の参照先は採択済みのMAD2 rosterである。役務を引き受けてもモデル採用への投票権は増えない。
+
+`TB1CRA01` は同じReady cutと選択枝のrelease batchを参照する。Nodeはbatch公開前の選択親でfreezeの安定性を検査し、ROLE専用署名・閾値・多項式から元のseedを再構成する。選出4席の義務と共通担保の拘束を同じ台帳遷移で記録する。既存の役務や正規Courtに拘束中の元本は再度使えない。各種controlの通常の取引手数料とMass制限を適用する。
+
+`TB1CHO01` は元のROLE roundと、その候補固定時にcommitした400 Bのscheduleを開示する。EXEC・PANEL・ROLE各128 Bにblue scoreとDAAの増分各8 Bを続ける。ROLEのpolicy欄はゼロで固定し、Nodeが次回の役務条件から実際のpolicyを導出する。4席の鍵束縛、旧3用途の公開期間終了、次計画の準備猶予を照合し、選択枝に次epochを記録する。増分・容量・期限の具体値は事前に認可したscheduleに従う。
+
 ### testnet-12通常後継のROLE順位案（設計レビュー中・未有効化）
 
 §4の全順位を相互運用できるようにするための提案。初回復旧の3/4署名は通常後継の選出には関与しない。以下の方式を採択するまでは、任意の64 BをROLEの実装済み順位policyとして扱わない。
 
-- 初回の通常後継では4席、f=1。対象は元ROLEのfreezeで固定した次epochの役務全期間を覆う、資金付きの適格なlease。拘束済み担保lotごとに1 ticketとし、担保額による追加の重みは設けない。各lease IDはowner・資金・lot・役務鍵・予約ID・期限を束縛する。集合は台帳から導出し、lease IDのunsigned byte辞書順を初期配列とする。送信者が候補や順序を指定する入口は設けない。
+- 初回の通常後継では4席、f=1とする案。上記の共通候補集合を使い、一参加者一候補とし、複数役割・担保額による重複加重を行わない。候補識別子のcanonical byte順を初期配列とする。
 - 元ROLEのFreezeIdはRoundRef・QualRoot・安定anchorに加え、この完全な候補集合、順位規則、席数・f、次suiteと次scheduleを束縛する。次scheduleの事前固定部分に未選出のroster rootを含めない。安定化と用途別予約の検証を済ませた元ROLEの正規公開から32 Bのseedを取得する。
-- SHAKE256への入力を ASCII `MISAKA/TB1/testnet12/ROLE/rank/v1`、元ROLEのRoundRef (64 B)、元ROLEのFreezeId (64 B)、元ROLEのseed (32 B) の連結とする。先頭から8 Bずつunsigned little-endian整数 x として一度だけ消費する。i=0から候補数−2まで、m=候補数−i、L=⌊2^64/m⌋×mを数学的整数で求め、x≥Lなら次の8 Bを読む。x<Lなら位置iとi+(x mod m)を交換する。m=1の段は入力を消費しない。この順序で全順位を保持する。
-- 同一保持者署名鍵は1席まで。順位順に初出の保持者鍵を取り、先頭4席を固定する。同じ鍵の別lotも抽選前には1 lotにつき1 ticketであり、複数lotを持つ保持者の選出確率は上がる。4種類の適格鍵を確保できない、または選出4席の義務を同時に予約できない場合は次epochの新規受付を停止する。辞退・容量不足で5位以下に繰り下げない。
+- SHAKE256への入力を ASCII `MISAKA/TB1/testnet12/ROLE/rank/v1`、元ROLEのRoundRef (64 B)、元ROLEのFreezeId (64 B)、元ROLEのseed (32 B) の連結とする。先頭から8 Bずつunsigned little-endian整数 x として一度だけ消費する。i=0から候補数−2まで、m=候補数−i、L=⌊2^64/m⌋×mを数学的整数で求め、x≥Lなら次の8 Bを読む。x<Lなら位置iとi+(x mod m)を交換する。m=1の段は入力を消費しない。この順序で全順位を保持する。 相互運用例としてRoundRefを0x01の64 B、FreezeIdを0x02の64 B、seedを0x03の32 Bとすると、先頭8 Bは `d82e2b1072cc929b`、整列済み9候補の最終順位は元位置で `[1,4,5,3,7,6,8,0,2]` となる。
+- 集合を凍結する前にoperatorを一意化し、順位の先頭4席を固定する。担保lotや兼任する役割の追加による選出確率の増加を防ぐ。4席分の独立した適格候補と容量を確保できない場合は新規受付を保留する。辞退・容量不足で順位を引き直さない。
 - 順位計算単独の照合値。RoundRefが0x01の64回、FreezeIdが0x02の64回、seedが0x00から0x1fの昇順で、初期配列を0〜7とすると、stream先頭8 Bは `abbe09515af4133e`、全順位は `[3,2,1,5,7,6,4,0]`。これは正規ROLE公開の実測値とは別のcodec照合用入力である。
 
 
@@ -238,6 +252,16 @@ d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6
 5. 次epochは§4の独立ROLEで選ぶ。通常運用では現epochのうちに次ROLEの候補・担保・suite・scheduleをfreezeし、control容量、実際のVSS各段の所要時間、stable inclusionの余裕を予約する。計画署名前に同一selected chainのblueとDAAを別々に測り、準備・EXEC・PANEL・ROLEが順に収まるかを見積もる。見積もりは包含保証ではない。通常後継を用意できなければ対応する新規受付を停止する。この復旧権を別世代に継承しない。それ以後の全停止からの回復には別の明示採択を要する。
 6. restartでは台帳の世代・後継・消費状態とローカルの署名・曝露journalを照合する。reorgでは台帳の効果だけをundoし、曝露したroundを別freezeに再利用しない。IBDは認可本文、署名、安定anchor、旧状態、後継commitment、使用世代を再検証する。署名・曝露履歴を復元できないholderは役務を再開しない。
 7. 有効化前に、認可の正常系、2署名、重複席、異なる本文・網・世代、期限両端、通常後継との競合、再利用、曝露後reorg、cold restart、IBDを照合する。合意状態に基づく拒否とholderローカルの停止を区別する。
+
+共通役務方式への初回復旧では `TB1RCV02` を使用する。独立ROLEがまだ存在しない初回に限り、旧4席中3席以上が、共通候補集合から選んだ4組のoperator・既存Bondと計画を同じ本文で認可する。Nodeは元計画、初回世代の未使用、安定anchorと受付期限、4席の適格性・担保を選択枝で検査する。専用署名domainは `MISAKA/TB1/testnet12/common-duty-rebootstrap/v2` とし、次epoch以降は§4の独立ROLEへ移る。
+
+初回案の候補は読み取り専用の `tb1-common-candidates` で確認できる。指定した選択親、拘束額、候補上限、validator rosterのopeningで全候補を導出し、上限超過の場合は一覧を切り詰めずエラーを返す。未有効化時の試算にはその状態を表示する。
+
+運用上、初回案は `scripts/drills/tb1_common_recovery_request.py --review-out` で公開manifestと候補資格witnessを含む確認資料にする。各保有者は `--t12-sign-recovery ... common-authorize` で自ノードの選択枝と確認済み計画digestを照合する。集約者は元席の署名を検査して `--carrier-out` でcertificateを生成する。`--t12-fund-common-recovery` はcertificate・digest・手数料UTXOを再確認して取引JSONを出力する。実際の送信と有効化には各々の承認が必要である。
+
+選出後の `TB1KEY01` は役務IDと席に、共通Bond所有者が認可した役務署名鍵とEXEC・PANEL・ROLE別の通信認証鍵を束縛する。Nodeは所有者署名、各鍵の用途別所持署名、鍵の一意性と期限を確認する。鍵の束縛は参加希望の登録手続きではなく、既に義務を負う担当者による履行の一部である。私信の機密性には別途、suite所定の秘匿channelを使う。
+
+以下の専用leaseを参照するwire記述は初回復旧の旧方式v1に限定する。
 
 復旧計画v1の公開encodingは512 B固定とする。先頭はsuite commitmentと順序付きroster commitment（各64 B）。続くEXEC、PANEL、ROLEの各128 Bは、exchange・complaint・reveal・consistent・ready・freezeのblue位置、release開始DAA、排他的期限DAA（各u64 LE）、freeze policy commitment（64 B）を格納する。後継plan IDはASCII `MISAKA/TB1/testnet12/successor/v1` と全512 Bの連結のSHA3-512、round一覧はASCII `MISAKA/TB1/testnet12/rounds/v1` と末尾384 Bの連結のSHA3-512とする。署名者はsuite、roster、各freeze policyの元資料と日程を照合する。commitmentの一致のみではrole資格、容量予約、native上の適用条件は成立しない。
 

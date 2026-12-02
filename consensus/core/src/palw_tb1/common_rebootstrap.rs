@@ -1,0 +1,239 @@
+//! One-time testnet-12 recovery into the common duty system when no predecessor ROLE seed exists.
+use super::{
+    bootstrap::Tb1BootstrapPlan,
+    common_role::{CommonRoleSeat, CommonRoleTerms, funded_common_candidates},
+    rebootstrap::RecoveryPlan,
+    signatures,
+};
+use crate::{
+    Hash, Hash64,
+    config::{genesis::PALW_T12_GENESIS, params::Params},
+    palw_state_v2::PalwChainStateV2,
+    tx::TransactionOutpoint,
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+use sha3::{Digest, Sha3_512};
+
+pub const TAG: &[u8; 8] = b"TB1RCV02";
+pub const DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/common-duty-rebootstrap/v2";
+pub const MAX_PREVIEW_BYTES: usize = 65_536;
+pub const BODY_LEN: usize = 248 + 512 + 164 + 4 * 132;
+
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
+pub struct CommonRecovery {
+    pub genesis: Hash64,
+    pub ruleset: Hash,
+    pub predecessor: Hash64,
+    pub generation: u64,
+    pub stable_anchor: Hash64,
+    pub valid_from_daa: u64,
+    pub deadline_exclusive_daa: u64,
+    pub plan: RecoveryPlan,
+    pub terms: CommonRoleTerms,
+    pub seats: [CommonRoleSeat; 4],
+}
+
+fn digest(domain: &[u8], bytes: &[u8]) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new().chain_update(domain).chain_update(bytes).finalize().into())
+}
+
+impl CommonRecovery {
+    pub fn assignment(&self) -> Hash64 {
+        digest(DOMAIN, &borsh::to_vec(self).expect("fixed common recovery"))
+    }
+
+    pub fn roster(seats: &[CommonRoleSeat; 4]) -> Hash64 {
+        digest(b"MISAKA/TB1/common-duty/first-cohort/v2", &borsh::to_vec(seats).expect("fixed seats"))
+    }
+
+    pub fn schedule(plan: &RecoveryPlan) -> Hash64 {
+        digest(b"MISAKA/TB1/common-duty/first-schedule/v2", &borsh::to_vec(plan).expect("fixed schedule"))
+    }
+
+    fn check_cohort(
+        &self,
+        params: &Params,
+        state: &PalwChainStateV2,
+        witness: &[u8],
+        unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+    ) -> Result<(), &'static str> {
+        let candidates = funded_common_candidates(params, state, self.terms.exposure_sompi, self.terms.max_candidates, witness, unspent)?;
+        if self
+            .seats
+            .iter()
+            .any(|s| candidates.binary_search_by_key(&s.operator, |c| c.operator).ok().is_none_or(|i| candidates[i] != *s))
+        {
+            return Err("first cohort lacks funded common role eligibility");
+        }
+        Ok(())
+    }
+
+    pub fn check_terms(&self, original: &Tb1BootstrapPlan, ruleset: Hash, daa: u64, blue: u64) -> Result<(), &'static str> {
+        self.plan.commitments()?;
+        if self.genesis != PALW_T12_GENESIS.hash
+            || self.ruleset != ruleset
+            || self.generation != 1
+            || self.predecessor != Params::palw_t12_public_tb1_plan_id_v1()
+            || original.id() != self.predecessor
+            || self.stable_anchor == Hash64::default()
+            || !(self.valid_from_daa..self.deadline_exclusive_daa).contains(&daa)
+            || self.valid_from_daa < original.rounds[0][1]
+            || self.terms.service_from_daa < self.deadline_exclusive_daa
+            || self.terms.service_from_daa >= self.terms.service_until_exclusive
+            || self.terms.service_until_exclusive > self.terms.evidence_until_exclusive
+            || self.terms.exposure_sompi == 0
+            || self.terms.max_candidates < 4
+            || self.plan.suite != self.terms.next_suite
+            || self.plan.roster != Self::roster(&self.seats)
+            || self.terms.next_schedule != Self::schedule(&self.plan)
+            || self.seats.windows(2).any(|s| s[0].operator >= s[1].operator)
+            || self.plan.rounds.iter().any(|r| {
+                r.vss_and_freeze_blue[0].saturating_sub(blue) < 2
+                    || r.release_from_daa <= self.terms.service_from_daa
+                    || r.deadline_exclusive_daa > self.terms.service_until_exclusive
+            })
+        {
+            return Err("invalid or expired common-duty recovery terms");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
+pub struct CommonRecoveryReceipt {
+    pub block: Hash64,
+    pub parent: Hash64,
+    pub terms: CommonRecovery,
+}
+
+/// The local signing node also confirms that the signed anchor is finalized on this branch.
+pub fn preview_request(
+    packet: &[u8],
+    params: &Params,
+    ruleset: Hash,
+    state: &PalwChainStateV2,
+    daa: u64,
+    blue: u64,
+    unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+) -> Result<CommonRecovery, &'static str> {
+    if packet.len() > MAX_PREVIEW_BYTES
+        || !params.palw_tb1_common_roles_active_at(daa)
+        || !params.palw_t12_initial_recovery_active_at(daa)
+    {
+        return Err("common-duty recovery preview unavailable");
+    }
+    let (body, rest) = packet.split_first_chunk::<BODY_LEN>().ok_or("short common recovery request")?;
+    let (manifest, witness) = rest.split_first_chunk::<10520>().ok_or("missing original manifest")?;
+    let terms: CommonRecovery = borsh::from_slice(body).map_err(|_| "invalid common recovery request")?;
+    let original: Tb1BootstrapPlan = borsh::from_slice(manifest).map_err(|_| "invalid original plan")?;
+    let point = state.last_point().ok_or("missing selected parent")?;
+    if (daa, blue) != (point.daa_score, point.blue_score)
+        || state.tb1_initial_recovery().map_err(|_| "invalid dedicated recovery state")?.is_some()
+        || state.tb1_common_initial_recovery().map_err(|_| "invalid common recovery state")?.is_some()
+        || params.palw_tb1_bootstrap_plan_at(daa) != Some(terms.predecessor)
+        || state.tb1_bootstrap_prepared_block(point.block, terms.predecessor).map_err(|_| "unknown preparation state")?.is_some()
+    {
+        return Err("wrong selection point, predecessor or used generation");
+    }
+    terms.check_terms(&original, ruleset, daa.max(terms.valid_from_daa), blue)?;
+    terms.check_cohort(params, state, witness, unspent)?;
+    Ok(terms)
+}
+
+pub fn verify_certificate(
+    payload: &[u8],
+    params: &Params,
+    ruleset: Hash,
+    state: &PalwChainStateV2,
+    daa: u64,
+    blue: u64,
+    unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+) -> Result<CommonRecovery, &'static str> {
+    if !params.palw_tb1_common_roles_active_at(daa) || !params.palw_t12_initial_recovery_active_at(daa) {
+        return Err("common-duty recovery inactive");
+    }
+    let (terms, witness) = read_signed(payload, ruleset, daa, blue)?;
+    terms.check_cohort(params, state, witness, unspent)?;
+    Ok(terms)
+}
+
+/// Check the exact signed statement, original authority manifest, quorum and inclusion window.
+pub fn read_signed(payload: &[u8], ruleset: Hash, daa: u64, blue: u64) -> Result<(CommonRecovery, &[u8]), &'static str> {
+    let (body, rest) = payload.strip_prefix(TAG).and_then(|p| p.split_first_chunk::<BODY_LEN>()).ok_or("short common recovery")?;
+    let (manifest, rest) = rest.split_first_chunk::<10520>().ok_or("missing original plan")?;
+    let (&count, rest) = rest.split_first().ok_or("missing recovery quorum")?;
+    if !(3..=4).contains(&count) {
+        return Err("invalid common recovery quorum");
+    }
+    let (votes, witness) = rest.split_at_checked(usize::from(count) * 4628).ok_or("short recovery quorum")?;
+    let original: Tb1BootstrapPlan = borsh::from_slice(manifest).map_err(|_| "invalid original plan")?;
+    let terms: CommonRecovery = borsh::from_slice(body).map_err(|_| "invalid common recovery")?;
+    terms.check_terms(&original, ruleset, daa, blue)?;
+    verify_authorizations(&original.holder_keys, body, votes)?;
+    Ok((terms, witness))
+}
+
+pub const MAX_FUNDING_CARRIER_BYTES: usize = MAX_PREVIEW_BYTES + 8 + 1 + 4 * 4628;
+
+/// Use the original signed bytes as the local node's preview input, excluding only the vote rows.
+pub fn signed_preview(payload: &[u8], ruleset: Hash, daa: u64, blue: u64, expected: Hash64) -> Result<Vec<u8>, &'static str> {
+    if payload.len() > MAX_FUNDING_CARRIER_BYTES {
+        return Err("oversize common recovery carrier");
+    }
+    let (terms, witness) = read_signed(payload, ruleset, daa, blue)?;
+    if terms.assignment() != expected {
+        return Err("carrier differs from approved common recovery");
+    }
+    let fixed = BODY_LEN + 10520;
+    if fixed + witness.len() > MAX_PREVIEW_BYTES {
+        return Err("oversize common recovery preview");
+    }
+    let mut packet = payload[TAG.len()..TAG.len() + fixed].to_vec();
+    packet.extend_from_slice(witness);
+    Ok(packet)
+}
+
+/// The first cohort is the only generation that uses the original four authority keys.
+fn verify_authorizations(keys: &[[u8; 2592]; 4], body: &[u8], votes: &[u8]) -> Result<(), &'static str> {
+    if votes.len() != 3 * 4628 && votes.len() != 4 * 4628 {
+        return Err("invalid recovery vote count");
+    }
+    let mut previous = None;
+    for vote in votes.chunks_exact(4628) {
+        let seat = vote[0];
+        if previous.is_some_and(|p| seat <= p) {
+            return Err("unordered common recovery seats");
+        }
+        let key = keys.get(usize::from(seat)).ok_or("unknown original authority seat")?;
+        if !signatures::verify(&MLDSA87VerificationKey::new(*key), &vote[1..], body, DOMAIN) {
+            return Err("invalid common recovery signature");
+        }
+        previous = Some(seat);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
+    #[test]
+    fn old_domain_and_repeated_seats_do_not_authorize_a_common_cohort() {
+        let keys = [1u8, 2, 3, 4].map(|s| generate_key_pair([s; 32]));
+        let public = keys.each_ref().map(|key| key.verification_key.as_slice().try_into().unwrap());
+        let message = [7; BODY_LEN];
+        let votes = |context: &[u8], seats: &[u8]| {
+            let mut out = Vec::new();
+            for &seat in seats {
+                out.push(seat);
+                out.extend_from_slice(sign(&keys[usize::from(seat)].signing_key, &message, context, [0; 32]).unwrap().as_slice());
+            }
+            out
+        };
+        assert!(verify_authorizations(&public, &message, &votes(DOMAIN, &[0, 2, 3])).is_ok());
+        assert!(verify_authorizations(&public, &message, &votes(super::super::rebootstrap::DOMAIN, &[0, 2, 3])).is_err());
+        assert!(verify_authorizations(&public, &message, &votes(DOMAIN, &[0, 2, 2])).is_err());
+        assert!(verify_authorizations(&public, &[8; BODY_LEN], &votes(DOMAIN, &[0, 2, 3])).is_err());
+    }
+}

@@ -31,7 +31,7 @@ pub struct RecoveryPlan {
 }
 
 impl RecoveryPlan {
-    fn commitments(&self) -> Result<(Hash64, Hash64), &'static str> {
+    pub(super) fn commitments(&self) -> Result<(Hash64, Hash64), &'static str> {
         if self.suite == Hash64::default() || self.roster == Hash64::default() {
             return Err("missing recovery suite or roster");
         }
@@ -114,6 +114,12 @@ impl HolderLease {
         Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/holder-lease/v1")
             .chain_update(borsh::to_vec(self).expect("fixed holder lease")).finalize().into())
     }
+}
+
+/// The candidate block fixes which generation may create a new reservation
+/// or authorize a new plan. Existing rounds keep their custody and release paths.
+pub fn opens_dedicated_holder_obligation(payload: &[u8]) -> bool {
+    payload.starts_with(b"TB1LSE01") || payload.starts_with(CARRIER)
 }
 
 /// Lease authorizations use the bond owner's registered key. The holder proves

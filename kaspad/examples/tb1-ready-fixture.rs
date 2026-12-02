@@ -53,7 +53,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let [config, profile, path, block, root, rest @ ..] = args else {
         return Err("expected CONFIG PROFILE CARRIAGE BLOCK ROOT".into());
     };
-    let params = if matches!(command, "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody") {
+    let params = if matches!(command, "--t12-common-role-control" | "--t12-fund-common-ready" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody") {
         if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
         kaspa_consensus_core::config::params::palw_t12_shipped_params()
     } else {
@@ -100,6 +100,31 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         }
         return paid_qf1::enroll_mad2(&params, &state, manifest.as_ref(), funding.as_ref());
     }
+    if command == "--t12-fund-common-ready" {
+        let [header, purpose, packet, fees] = rest else {
+            return Err("expected HEADER_COMMITMENT PURPOSE SIGNED_READY_PACKET FEE_JSON".into());
+        };
+        if header.parse::<Hash64>()? != committed || !params.palw_tb1_common_roles_active_at(point.daa_score) {
+            return Err("common duties inactive or selected header changed".into());
+        }
+        return paid_qf1::fund_common_ready(&params, &state, purpose, packet.as_ref(), fees.as_ref());
+    }
+    if command == "--t12-common-role-control" {
+        let [header_root, control, fees] = rest else {
+            return Err("expected HEADER_COMMITMENT COMMON_CONTROL_JSON FUNDING_JSON".into());
+        };
+        if header_root.parse::<Hash64>()? != committed || !params.palw_tb1_common_roles_active_at(point.daa_score) {
+            return Err("common ROLE inactive or selected header commitment differs".into());
+        }
+        return paid_qf1::fund_common_role_control(&params, &state, control.as_ref(), fees.as_ref());
+    }
+    if command == "--t12-fund-common-recovery" {
+        let [header, port, approved, signed, funding] = rest else {
+            return Err("expected HEADER_COMMITMENT LOCAL_WRPC_JSON_PORT APPROVED_ASSIGNMENT SIGNED_CERTIFICATE FEE_JSON".into());
+        };
+        if header.parse::<Hash64>()? != committed {return Err("common recovery funding header differs".into());}
+        return paid_qf1::fund_common_recovery(&params,&state,port.parse()?,approved.parse()?,signed.as_ref(),funding.as_ref());
+    }
     if command == "--t12-fund-recovery" {
         let [header_root, signed_carrier, funding] = rest else {
             return Err("expected HEADER_COMMITMENT LEASE_REGISTRATION_EXPIRY_OR_RECOVERY_PAYLOAD FUNDING_JSON".into());
@@ -111,12 +136,19 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     }
     if command == "--t12-fund-release-batch" {
         let [header_root, purpose, close, funding, packets @ ..] = rest else {
-            return Err("expected HEADER_COMMITMENT EXEC|PANEL CLOSE FUNDING_JSON SIGNED_HOLDER_PACKETS...".into());
+            return Err("expected HEADER_COMMITMENT EXEC|PANEL|ROLE CLOSE FUNDING_JSON SIGNED_HOLDER_PACKETS...".into());
         };
         if header_root.parse::<Hash64>()? != committed || !params.palw_t12_initial_recovery_active_at(point.daa_score) {
             return Err("expected active testnet-12 recovery at the supplied commitment".into());
         }
         return paid_qf1::fund_successor_batch(&params, &state, purpose, close.parse()?, funding.as_ref(), packets);
+    }
+    if command == "--t12-bind-common-role-keys" {
+        let [header, assignment, slot, owner, custody, funding] = rest else {
+            return Err("expected HEADER_COMMITMENT ASSIGNMENT SLOT OWNER_SEED CUSTODY FEE_JSON".into());
+        };
+        if header.parse::<Hash64>()? != committed { return Err("selected header commitment differs".into()); }
+        return paid_qf1::common_role_keys(&params, &state, assignment.parse()?, slot.parse()?, owner.as_ref(), custody.as_ref(), funding.as_ref());
     }
     if command == "--t12-role-lease-inventory" {
         let [header_root, from, until] = rest else {
@@ -124,6 +156,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         };
         if header_root.parse::<Hash64>()? != committed || !params.palw_t12_initial_recovery_active_at(point.daa_score) {
             return Err("expected active recovery at the supplied header commitment".into());
+        }
+        if params.palw_tb1_common_roles_active_at(point.daa_score) {
+            return Err("dedicated leases are historical at this selection point; use the common ROLE candidate set".into());
         }
         let (from, until) = (from.parse::<u64>()?, until.parse::<u64>()?);
         let mut leases = Vec::new();
@@ -144,10 +179,17 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         if header_root.parse::<Hash64>()? != committed || !params.palw_t12_initial_recovery_active_at(point.daa_score) {
             return Err("expected active testnet-12 recovery at the supplied commitment".into());
         }
-        let recovery = state.tb1_initial_recovery()?.ok_or("missing authorized successor")?;
+        use kaspa_consensus_core::palw_tb1::{
+            common_role::RoleSource, vss_public::successor_ready::{COMMON_JOINT_TAG, JOINT_READY_TAG},
+        };
+        let source = RoleSource::selected(&state)?.ok_or("missing authorized successor keys")?;
         let plan = expected_plan.parse::<Hash64>()?;
-        let [exec, panel, _] = &recovery.plan.rounds;
-        if plan != recovery.statement.successor || state.tb1_successor_joint_ready()?.is_some()
+        let (selected_id, schedule, prior, tag) = match &source {
+            RoleSource::Legacy(r) => (r.statement.successor, &r.plan, state.tb1_successor_joint_ready()?, JOINT_READY_TAG),
+            RoleSource::Common(e) => (e.assignment, &e.plan, state.tb1_common_joint_ready(e.assignment)?, COMMON_JOINT_TAG),
+        };
+        let [exec, panel, _] = &schedule.rounds;
+        if plan != selected_id || prior.is_some()
             || point.blue_score < exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4])
             || exec.vss_and_freeze_blue[5].saturating_sub(point.blue_score) < 2
             || point.daa_score >= exec.release_from_daa
@@ -155,7 +197,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             return Err("joint Ready request differs from the plan, ledger or available window".into());
         }
         let fee = paid_qf1::recovery_fee_input(&state, funding.as_ref())?;
-        let tx = paid_qf1::fund_joint_ready(&params, plan, fee)?;
+        let tx = paid_qf1::fund_joint_ready(&params, tag, plan, fee)?;
         println!("{}", serde_json::json!({"point":point.block,"plan":plan,"transaction":tx}));
         return Ok(());
     }
@@ -691,7 +733,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--t12-common-role-control" | "--t12-fund-common-ready" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-successor-custody" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }

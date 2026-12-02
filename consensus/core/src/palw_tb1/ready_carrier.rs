@@ -84,10 +84,31 @@ pub fn verify_successor_ready<'a>(
     end: Tb1VssEnd,
     position: u64,
 ) -> Option<Tb1Ready<'a>> {
+    verify_operational_ready(payload, receipt.round_ref(purpose),
+        receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue, dealer, end, position,
+        |slot| receipt.holders.get(slot).map(|h| &h.key))
+}
+
+/// Preflight for funding a locally produced packet. Native admission separately
+/// resolves the selected dealer transcript and checks its end at inclusion.
+pub fn check_common_ready_packet(
+    payload: &[u8], epoch: &super::vss_public::successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose, parent_blue: u64,
+) -> Option<(usize, usize)> {
+    let next_blue = parent_blue.checked_add(1)?;
+    let row = decode(payload, next_blue, SUCCESSOR_TAG, 3309)?;
+    let scores = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+    verify_operational_ready(payload, epoch.round_ref(purpose), scores, row.dealer_slot, row.end, next_blue,
+        |slot| epoch.keys.get(slot)).map(|r| (r.dealer_slot, r.holder_slot))
+}
+
+pub(crate) fn verify_operational_ready<'a, 'key>(
+    payload: &'a [u8], round: crate::Hash64, scores: [u64; 6], dealer: usize, end: Tb1VssEnd,
+    position: u64, key_for: impl FnOnce(usize) -> Option<&'key [u8; 1952]>,
+) -> Option<Tb1Ready<'a>> {
     use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
     let row = decode(payload, position, SUCCESSOR_TAG, 3309)?;
-    let scores = receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
-    if row.round_ref != receipt.round_ref(purpose).as_byte_slice()
+    if row.round_ref != round.as_byte_slice()
         || dealer >= 4
         || row.dealer_slot != dealer
         || row.end != end
@@ -96,7 +117,7 @@ pub fn verify_successor_ready<'a>(
     {
         return None;
     }
-    let key = MLDSA65VerificationKey::new(receipt.holders.get(row.holder_slot)?.key);
+    let key = MLDSA65VerificationKey::new(*key_for(row.holder_slot)?);
     let message = payload.get(..8 + READY_MESSAGE_BYTES)?;
     portable::verify(&key, message, SUCCESSOR_READY_CONTEXT, &MLDSA65Signature::new(row.signature.try_into().ok()?)).ok()?;
     Some(row)

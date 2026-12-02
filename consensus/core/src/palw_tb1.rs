@@ -2,7 +2,10 @@
 //! The native owner supplies the authenticated roster, VSS outcomes, original
 //! timing plan, branch positions and resource limits for the frozen purpose.
 pub mod bootstrap;
+pub mod common_role;
 pub mod candidate_carriage;
+pub mod common_keys;
+pub mod common_rebootstrap;
 pub mod winner_capacity;
 pub mod exec_close_carrier;
 pub mod exec_registration;
