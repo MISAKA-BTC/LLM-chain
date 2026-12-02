@@ -508,3 +508,8 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常CLIに mining moe3-source-template --original-block を接続。選択枝に収録されたOriginalからjobを読み、登録producerの通常宛先で原資指定RPCを要求し、返された同期済みtemplateの補助金と契約別宛先を照合する。原資要求が無効な場合の旧RPCの通常templateへのフォールバックを修正。隔離producerもSRC1/SRC2を保持し候補DAAで照合する。両版と親不一致のRust回帰を追加。構文・差分のみ確認し、公開採掘・決済は未実施。
 
 - 公開testnet-12の通常PALW producerに、運用者が特定の親とjobへ原資を指定する入口を接続。mining moe3-source-template の producerRequest を MISAKA_T12_MOE3_SOURCE_REQUEST が指す運用者管理ファイルへ原子的に置く形式。候補DAAの契約版、coinbase実体の正額補助金・宛先、台帳上の資金条件を照合する。署名前・公表前に要求と選択tipを再確認する。過去親の要求は通常生成を妨げず、資金指定だけでは受賞やTicket消費は成立しない。構文・差分確認のみ。公開環境の設定・署名・配備なし。
+
+### testnet-12 初回TB1認可の署名前確認
+
+- 初回は旧4席のうち3席が、同じ後継4公開鍵を含む v3 本文の `approval_id(domain, body)` を認可する。署名CLIは配布profileの初回復旧DAA・共通役務DAA・初回容量profileから `authorized_ruleset` を導出し、旧計画、世代1、選択台帳、ローカル席鍵を照合する。現在は採択値が揃わず、署名依頼用IDを確定できない。通常世代交代のhandover票は初回認可に使用しない。
+- 容量採択資料末尾の69〜72日/回は旧commitでのpruning待ちの観測。新規登録に短時間公開profileを選ぶ際はRFC-0006「短時間公開profile案」に基づいてfreeze条件と有効化境界を採択する。旧ML-DSA-65 Readyの計測値を共通ML-DSA-87の予約値に流用しない。
