@@ -560,13 +560,20 @@ impl VirtualStateProcessor {
             use kaspa_consensus_core::{palw_tb1::common_keys::{CommonDutyKeyBinding, TAG}, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
             use kaspa_consensus_core::palw_tb1::{common_rebootstrap, stage_capacity::Allocation};
             use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::{COMMON_JOINT_TAG, CommonVssEpoch, common_joint_ready_at_parent};
-            if let Some(tx) = candidate.transactions.iter().find(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(common_rebootstrap::TAG)) {
+            if let Some(tx) = candidate.transactions.iter().find(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && (tx.payload.starts_with(common_rebootstrap::TAG) || tx.payload.starts_with(common_rebootstrap::KEY_BOUND_TAG))) {
                 let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
                 if candidate.transactions.iter().filter(|row| row.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
                     || state.tb1_initial_recovery().map_err(unavailable)?.is_some()
                     || state.tb1_common_initial_recovery().map_err(unavailable)?.is_some() { return Ok(None); }
-                let Ok(terms) = common_rebootstrap::verify_certificate(&tx.payload, &self.native_redemption_params_v33,
-                    state, candidate.header.daa_score, candidate.header.blue_score, &mut unspent) else { return Ok(None) };
+                let verified = if tx.payload.starts_with(common_rebootstrap::KEY_BOUND_TAG) {
+                    common_rebootstrap::verify_key_bound_certificate(&tx.payload, &self.native_redemption_params_v33,
+                        state, candidate.header.daa_score, candidate.header.blue_score, &mut unspent)
+                        .map(|(terms, keys)| (terms, Some(Box::new(keys))))
+                } else {
+                    common_rebootstrap::verify_certificate(&tx.payload, &self.native_redemption_params_v33,
+                        state, candidate.header.daa_score, candidate.header.blue_score, &mut unspent).map(|terms| (terms, None))
+                };
+                let Ok((terms, authorization)) = verified else { return Ok(None) };
                 if self.palw_tb1_bootstrap_plan_at(candidate.header.daa_score) != Some(terms.predecessor)
                     || state.tb1_bootstrap_prepared_block(parent, terms.predecessor).map_err(unavailable)?.is_some()
                     || !self.tb1_recovery_anchor_at_parent(parent, terms.stable_anchor).map_err(unavailable)?.1
@@ -576,7 +583,7 @@ impl VirtualStateProcessor {
                 else { return Ok(None) };
                 return Ok(Some(Qf1TerminalUpdate::CommonRecovery(Box::new(common_rebootstrap::CommonRecoveryReceipt {
                     block: candidate.hash(), parent, terms,
-                }), Box::new(allocation))));
+                }), Box::new(allocation), authorization)));
             }
             let mut lifecycle = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
             if let Some(assignment) = lifecycle.next().and_then(|tx| tx.payload.strip_prefix(COMMON_JOINT_TAG))

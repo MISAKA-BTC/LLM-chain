@@ -18,7 +18,7 @@ import struct
 from pathlib import Path
 
 from tb1_recovery_request import (
-    COMMON_RECOVERY_CONTEXT, GENESIS, PREDECESSOR,
+    COMMON_RECOVERY_CONTEXT, KEY_BOUND_RECOVERY_CONTEXT, GENESIS, PREDECESSOR,
     carrier_load, digest, peak_interval_load, public_capacity_review, verify_detached,
     observe_timing, publication_depths, timing_review, timing_windows,
 )
@@ -43,7 +43,7 @@ def reviewed_stage_policy(profile, expected_id):
     """Encode the exact Rust stage_capacity::Policy fields in Borsh order."""
     short = isinstance(profile, dict) and 'publicationPolicy' in profile
     fields(profile, 'partition phases maxOpenAssignments' + (' publicationPolicy' if short else ''))
-    if short and profile['publicationPolicy'] != 'TB1SFR01':
+    if short and profile['publicationPolicy'] not in ('TB1SFR01', 'TB1HCR01'):
         raise ValueError('unknown TB1 publication policy')
     phases = profile['phases']
     fields(phases, 'EXEC PANEL ROLE')
@@ -62,6 +62,8 @@ def reviewed_stage_policy(profile, expected_id):
             append_resources(row)
     encoded.extend(struct.pack('<H', uint(profile['maxOpenAssignments'], 16)))
     domain = 'MISAKA/TB1/stage-capacity-policy/short-freeze/v1' if short else 'MISAKA/TB1/stage-capacity-policy/v1'
+    if profile.get("publicationPolicy") == "TB1HCR01":
+        domain = "MISAKA/TB1/stage-capacity-policy/authenticated-handover/v1"
     actual = hash_bytes(domain, encoded)
     if actual != digest(expected_id, 64):
         raise ValueError('stage resource table differs from the proposed signed policy')
@@ -367,26 +369,55 @@ def review_public_timing(proposal, samples, depths):
     return review
 
 
+def bound_successor_keys(seats, materials):
+    """Hash the ordered public key files produced by prepare_common_role_keys."""
+    if len(seats) != 4 or len(materials) != 4:
+        raise ValueError('four successor keysets required')
+    net = b'testnet-12'
+    network = hashlib.blake2b(struct.pack('<Q', len(net)) + net + bytes.fromhex(GENESIS),
+                              key=b'misaka-palw/attempt-v2/network-domain/v1').digest()
+    commitments = bytearray()
+    used = set()
+    for i, (seat, material) in enumerate(zip(seats, materials)):
+        if material['algorithm'] != 'ML-DSA-87' or [c['purpose'] for c in material['channels']] != ['EXEC', 'PANEL', 'ROLE']:
+            raise ValueError('invalid key suite or channel order')
+        signing = digest(material['signingKeyHex'], COMMON_KEY_BYTES)
+        channels = bytearray()
+        for key, advertised in [(signing, material['endpointKey'])] + [
+                (digest(c['publicKeyHex'], COMMON_KEY_BYTES), c['commitment']) for c in material['channels']]:
+            value = hash_bytes('MISAKA/TB1/common-role/channel-key/v2', key)
+            if not any(key) or key in used or value != digest(advertised, 64):
+                raise ValueError('duplicate, empty or mismatched successor key')
+            used.add(key)
+            if key != signing:
+                channels.extend(value)
+        identity = (network + bytes([i]) + digest(seat['operator'], 64) +
+                    digest(seat['transactionId'], 64) + struct.pack('<I', uint(seat['index'], 32)))
+        commitments.extend(hash_bytes('MISAKA/TB1/successor-duty-keys/v1', identity + signing + channels))
+    return bytes(commitments)
+
+
 def review_packet(body, manifest, witness):
     if witness:
         raise ValueError("all-bond recovery requires an empty roster witness")
-    if len(body) != 1452 or len(manifest) != 10520 or len(body) + len(manifest) + len(witness) > 65536:
+    if len(body) not in (1452, 1708) or len(manifest) != 10520 or len(body) + len(manifest) + len(witness) > 65536:
         raise ValueError('invalid size for local node review')
     return body + manifest + witness
 
 
 def assemble(body, manifest, votes, witness, approved, openssl):
     review_packet(body, manifest, witness)
-    if hash_bytes(COMMON_RECOVERY_CONTEXT, body).hex() != approved:
+    context = KEY_BOUND_RECOVERY_CONTEXT if len(body) == 1708 else COMMON_RECOVERY_CONTEXT
+    if hash_bytes(context, body).hex() != approved:
         raise ValueError('assignment differs from independently reviewed digest')
     if not 3 <= len(votes) <= 4:
         raise ValueError('three or four distinct original authority signatures required')
-    certificate = bytearray(b'TB1RCV02' + body + manifest + bytes([len(votes)]))
+    certificate = bytearray((b'TB1RCV03' if len(body) == 1708 else b'TB1RCV02') + body + manifest + bytes([len(votes)]))
     for seat, signature in sorted(votes.items()):
         if seat not in range(4):
             raise ValueError('unknown original authority seat')
         offset = 64 + seat * 2592
-        verify_detached(openssl, manifest[offset:offset + 2592], signature, body, COMMON_RECOVERY_CONTEXT)
+        verify_detached(openssl, manifest[offset:offset + 2592], signature, body, context)
         certificate.extend(bytes([seat]) + signature)
     return bytes(certificate) + witness
 
@@ -403,6 +434,7 @@ def main():
     p.add_argument('--approved-assignment', help='assignment digest from independent review')
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
     p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with 192 selected testnet-12 intervals')
+    p.add_argument('--successor-public-keys', type=Path, nargs=4, help='four public custody JSON files in signed seat order')
     p.add_argument('--stage-policy', type=Path, help='compare the reviewed capacity table with the signed stagePolicyId')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
@@ -414,14 +446,22 @@ def main():
             raise ValueError('manifest differs from the pinned original testnet-12 plan')
         proposal = json.loads(args.proposal.read_bytes())
         body = body_for(proposal, struct.unpack_from('<Q', manifest, 64 + 4 * 2592 + 6 * 8)[0])
-        assignment = hash_bytes(COMMON_RECOVERY_CONTEXT, body).hex()
+        duty_assignment = hash_bytes(COMMON_RECOVERY_CONTEXT, body).hex()
         witness = args.validator_witness.read_bytes() if args.validator_witness else b''
         if witness:
             raise ValueError("all-bond recovery requires an empty roster witness")
         reviewed_policy = None
         if args.stage_policy:
             reviewed_policy = reviewed_stage_policy(json.loads(args.stage_policy.read_bytes()), proposal['ruleset']['stagePolicyId'])
-        short = reviewed_policy is not None and reviewed_policy['profile'].get('publicationPolicy') == 'TB1SFR01'
+        policy = reviewed_policy['profile'].get('publicationPolicy') if reviewed_policy else None
+        short = policy in ('TB1SFR01', 'TB1HCR01')
+        key_bound = policy == 'TB1HCR01'
+        if bool(args.successor_public_keys) != key_bound:
+            raise ValueError('the authenticated handover policy requires four public key files')
+        context = KEY_BOUND_RECOVERY_CONTEXT if key_bound else COMMON_RECOVERY_CONTEXT
+        if key_bound:
+            body += bound_successor_keys(proposal['seats'], [json.loads(path.read_bytes()) for path in args.successor_public_keys])
+        assignment = hash_bytes(context, body).hex()
         loads = capacity_review(proposal, short_freeze=short)
         timing = None
         if args.timing_rpc_port is not None:
@@ -430,7 +470,10 @@ def main():
             with closing(WsRpc(port=args.timing_rpc_port, timeout=10)) as rpc:
                 samples = observe_timing(rpc)
                 depths = publication_depths(rpc, samples[0])
-                if short:
+                if key_bound:
+                    timing = dict(publicationPolicy=policy, closeDepth=short_freeze_timing(samples),
+                                  cohortPreparation='owner key registration, handover inclusion and lead time must be verified')
+                elif short:
                     timing = review_short_timing(proposal, samples, depths)
                 elif reviewed_policy is not None:
                     timing = review_public_timing(proposal, samples, depths)
@@ -461,7 +504,7 @@ def main():
             with args.body_out.open('xb') as dst:
                 dst.write(body)
         print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
-                              context=COMMON_RECOVERY_CONTEXT, signedRuleset=body[64:96].hex(), assignment=assignment, bodyBytes=len(body), publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,
+                              context=context, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(), assignment=assignment, bodyBytes=len(body), publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,
                               roster=body[312:376].hex(), schedule=body[824:888].hex(),
                               chainChecksPending=['activation and predecessor state', 'anchor stability',
                                                  'inclusion DAA and blue', 'funded bond eligibility and duty capacity']),

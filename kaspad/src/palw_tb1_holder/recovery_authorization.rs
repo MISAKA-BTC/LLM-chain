@@ -19,17 +19,17 @@ pub async fn sign_common_recovery(
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::Tb1BootstrapPlan,
-        common_rebootstrap::{BODY_LEN, CommonRecovery, DOMAIN, MAX_PREVIEW_BYTES, authorized_ruleset},
+        common_rebootstrap::{BODY_LEN, CommonRecovery, MAX_PREVIEW_BYTES, authorized_ruleset, review_body, approval_id},
     };
     if packet.len() > MAX_PREVIEW_BYTES {
         return Err("oversize common recovery preview".into());
     }
-    let (body, tail) = packet.split_first_chunk::<BODY_LEN>().ok_or("missing common recovery body")?;
-    let (manifest, _) = tail.split_first_chunk::<10520>().ok_or("missing original manifest")?;
-    let original: Tb1BootstrapPlan = borsh::from_slice(manifest)?;
-    let approval: CommonRecovery = borsh::from_slice(body)?;
     let params = palw_t12_shipped_params();
-    if approved_assignment != approval.assignment()
+    let (domain, size) = review_body(packet, &params)?;
+    let (body, manifest) = packet.split_at(size);
+    let original: Tb1BootstrapPlan = borsh::from_slice(manifest)?;
+    let approval: CommonRecovery = borsh::from_slice(&body[..BODY_LEN])?;
+    if approved_assignment != approval_id(domain, body)
         || Some(approval.ruleset) != authorized_ruleset(&params)
         || approval.genesis != params.genesis.hash
         || approval.predecessor != original.id()
@@ -46,8 +46,8 @@ pub async fn sign_common_recovery(
     }
     // A v1 authorization occupies exactly this same persistent generation slot.
     retain_once(root, ORIGINAL_AUTHORITY_JOURNAL, body)?;
-    let sig = ml_dsa_87::sign(&key.signing_key, body, DOMAIN, [0; 32]).map_err(|_| "common recovery signing failed")?;
-    ml_dsa_87::verify(&key.verification_key, body, DOMAIN, &sig).map_err(|_| "common recovery verification failed")?;
+    let sig = ml_dsa_87::sign(&key.signing_key, body, domain, [0; 32]).map_err(|_| "common recovery signing failed")?;
+    ml_dsa_87::verify(&key.verification_key, body, domain, &sig).map_err(|_| "common recovery verification failed")?;
     Ok(sig.as_slice().to_vec())
 }
 

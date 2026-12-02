@@ -27,6 +27,8 @@ pub struct Policy {
     /// Selected by the profile hash domain; the historic resource table encoding is unchanged.
     #[borsh(skip)]
     pub short_freeze: bool,
+    #[borsh(skip)]
+    pub authenticated_handover: bool,
 }
 
 impl Policy {
@@ -34,7 +36,8 @@ impl Policy {
         use sha3::{Digest, Sha3_512};
         Hash64::from_bytes(
             Sha3_512::new()
-                .chain_update(if self.short_freeze { b"MISAKA/TB1/stage-capacity-policy/short-freeze/v1".as_slice() }
+                .chain_update(if self.authenticated_handover { b"MISAKA/TB1/stage-capacity-policy/authenticated-handover/v1".as_slice() }
+                              else if self.short_freeze { b"MISAKA/TB1/stage-capacity-policy/short-freeze/v1".as_slice() }
                               else { b"MISAKA/TB1/stage-capacity-policy/v1".as_slice() })
                 .chain_update(borsh::to_vec(self).expect("fixed TB1 capacity profile"))
                 .finalize()
@@ -258,7 +261,7 @@ impl Allocation {
         evidence_end: u64,
     ) -> io::Result<Option<Self>> {
         let Some(policy) = params.palw_tb1_stage_capacity_policy() else { return Ok(None) };
-        if state.tb1_stage_reservation(assignment)?.is_some() {
+        if (policy.authenticated_handover && !policy.short_freeze) || state.tb1_stage_reservation(assignment)?.is_some() {
             return Ok(None);
         }
         let Some(reservation) = Reservation::make(policy, assignment, plan, blue, daa, evidence_end) else { return Ok(None) };
@@ -308,6 +311,7 @@ mod tests {
             phases: [[Resources([1; DIMENSIONS]); PHASES]; 3],
             max_open_assignments: 2,
             short_freeze: false,
+            authenticated_handover: false,
         };
         Reservation::make(&policy, Hash64::default(), &plan, 9, 10, 30).unwrap()
     }

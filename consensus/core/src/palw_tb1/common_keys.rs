@@ -41,10 +41,26 @@ pub fn channel_commitment(key: &[u8; 2592]) -> Hash64 {
 }
 
 impl CommonDutyKeyBinding {
+    /// Commit before the assignment opens. The assignment itself is bound by the
+    /// outer authorization, so pre-generating these public keys is non-circular.
+    pub fn successor_key_commitment(&self) -> Hash64 {
+        let seat = borsh::to_vec(&(self.network, self.seat, self.operator, self.bond))
+            .expect("fixed successor seat");
+        let mut hash = Sha3_512::new().chain_update(b"MISAKA/TB1/successor-duty-keys/v1")
+            .chain_update(seat).chain_update(self.signing_key);
+        for channel in &self.channels { hash.update(channel.as_byte_slice()); }
+        Hash64::from_bytes(hash.finalize().into())
+    }
+
     /// Recheck the actual selected seat at inclusion and inside the fold.
     pub fn check_selection(&self, state: &PalwChainStateV2, network: Hash64, daa: u64) -> Result<(), &'static str> {
         let duty =
             state.tb1_common_service_duty(self.assignment).map_err(|_| "invalid common duty state")?.ok_or("missing selected duty")?;
+        if let Some(committed) = state.tb1_initial_successor_keys(self.assignment).map_err(|_| "invalid recovered key commitments")? {
+            if committed.get(usize::from(self.seat)) != Some(&self.successor_key_commitment()) {
+                return Err("successor key material differs from the authorized recovery");
+            }
+        }
         if network != self.network
             || daa >= duty.service_until_exclusive
             || duty.seats.get(usize::from(self.seat)) != Some(&(self.operator, self.bond))

@@ -196,10 +196,11 @@ class CommonRecoveryTest(unittest.TestCase):
             self.skipTest('requires OpenSSL with ML-DSA-87')
         body = r.body_for(proposal(), 200)
         assignment = r.hash_bytes(r.COMMON_RECOVERY_CONTEXT, body).hex()
-        manifest, votes = bytearray(10520), {}
+        bound_body = body + b''.join(bytes([i]) * 64 for i in range(1, 5))
+        approval = r.hash_bytes(r.KEY_BOUND_RECOVERY_CONTEXT, bound_body).hex()
+        manifest, votes, bound_votes = bytearray(10520), {}, {}
         with tempfile.TemporaryDirectory() as path:
             directory = Path(path)
-            (directory / 'body').write_bytes(body)
             def run(*args):
                 return subprocess.check_output([openssl, *args], cwd=directory, stderr=subprocess.PIPE)
             for seat in (3, 0, 2):
@@ -210,7 +211,17 @@ class CommonRecoveryTest(unittest.TestCase):
                 def sign(context):
                     return run('pkeyutl', '-sign', '-rawin', '-inkey', 'test.pem', '-in', 'body',
                                '-pkeyopt', 'context-string:' + context)
+                (directory / 'body').write_bytes(bound_body)
+                bound_votes[seat] = sign(r.KEY_BOUND_RECOVERY_CONTEXT)
+                (directory / 'body').write_bytes(body)
                 votes[seat] = sign(r.COMMON_RECOVERY_CONTEXT)
+            bound_carrier = r.assemble(bound_body, manifest, bound_votes, b'', approval, openssl)
+            self.assertTrue(bound_carrier.startswith(b'TB1RCV03' + bound_body))
+            changed = bound_body[:-1] + b'X'
+            with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                r.assemble(changed, manifest, bound_votes, b'', r.hash_bytes(r.KEY_BOUND_RECOVERY_CONTEXT, changed).hex(), openssl)
+            with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                r.assemble(bound_body, manifest, votes, b'', approval, openssl)
             carrier = r.assemble(body, manifest, votes, b'', assignment, openssl)
             self.assertEqual(carrier, b'TB1RCV02' + body + manifest + b'\3'
                              + b''.join(bytes([i]) + votes[i] for i in sorted(votes)) + b'')

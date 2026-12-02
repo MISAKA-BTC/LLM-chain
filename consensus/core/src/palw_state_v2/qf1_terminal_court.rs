@@ -43,6 +43,7 @@ const COMMON_ROLE_ASSIGNMENT: &[u8; 8] = b"TB1CRA01";
 const COMMON_PREPARED: &[u8] = b"TB1/common-prepared/v2/";
 const COMMON_JOINT_READY: &[u8] = b"TB1/common-joint-ready/v2/";
 const TB1_JOINT_READY: &[u8] = b"TB1/testnet12/joint-ready/v1";
+const INITIAL_SUCCESSOR_KEYS: &[u8] = b"TB1/init-successor-keys/v3/";
 const COMMON_RECOVERY_KEY: &[u8] = b"TB1/testnet12/common-recovery/v2";
 const TB1_RECOVERY_KEY: &[u8] = b"TB1/testnet12/initial-recovery/v1";
 const MAD2_AUTHORITY_KEY: &[u8] = b"mad2-authority";
@@ -381,6 +382,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         return <[Hash64; 3]>::scan_native_wire_v1(frame);
     }
     if key == stage_capacity::ACTIVE { return Vec::<Hash64>::scan_native_wire_v1(frame); }
+    if key.strip_prefix(INITIAL_SUCCESSOR_KEYS).is_some_and(|id| id.len() == 64) { return <[Hash64; 4]>::scan_native_wire_v1(frame); }
     if key == COMMON_RECOVERY_KEY { return <[u8; 128 + crate::palw_tb1::common_rebootstrap::BODY_LEN]>::scan_native_wire_v1(frame); }
     if key.strip_prefix(COMMON_JOINT_READY).is_some_and(|id| id.len() == 64) { return JointReadyReceipt::scan_native_wire_v1(frame); }
     if key == TB1_JOINT_READY { return JointReadyReceipt::scan_native_wire_v1(frame); }
@@ -457,7 +459,7 @@ pub enum Qf1TerminalUpdate {
     CommonDecision(Box<AdmissionDecision>),
     CommonConflict(Box<AdmissionDecision>),
     AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
-    CommonRecovery(Box<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>, Box<stage_capacity::Allocation>),
+    CommonRecovery(Box<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>, Box<stage_capacity::Allocation>, Option<Box<crate::palw_tb1::common_rebootstrap::KeyBoundRecovery>>),
     ShortFreeze(Box<crate::palw_tb1::short_freeze::VerifiedFreeze>),
     CommonDutyKeys(Box<crate::palw_tb1::common_keys::VerifiedCommonDutyKeys>),
     HolderLeaseOpen(Box<HolderLease>),
@@ -626,6 +628,11 @@ impl PalwChainStateV2 {
         let prefix = [super::bmr1::common_tb1::OPEN_CASE, assignment.as_byte_slice()].concat();
         self.kernel_route.as_ref().and_then(|route| route.aux.range((TABLE, prefix.clone())..).next())
             .is_some_and(|((table, key), _)| *table == TABLE && key.starts_with(&prefix))
+    }
+
+    pub fn tb1_initial_successor_keys(&self, assignment: Hash64) -> std::io::Result<Option<[Hash64; 4]>> {
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, public_key(INITIAL_SUCCESSOR_KEYS, assignment))))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
     }
 
     pub fn tb1_common_initial_recovery(&self) -> std::io::Result<Option<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>> {
@@ -1483,13 +1490,17 @@ pub(super) fn fold_terminal_court(
             let receipt = borsh::to_vec(&close).expect("fixed TB1 EXEC close receipt");
             return builder.write_kernel_row(TABLE, key(b'E', &point.block.as_bytes()), Some(receipt));
         }
-        Qf1TerminalUpdate::CommonRecovery(receipt, allocation) => {
+        Qf1TerminalUpdate::CommonRecovery(receipt, allocation, authorization) => {
             if receipt.block != point.block || selected_parent != Some(receipt.parent)
                 || builder.state.tb1_initial_recovery().map_err(|_| mismatch("invalid TB1 recovery state"))?.is_some()
                 || builder.state.tb1_common_initial_recovery().map_err(|_| mismatch("invalid common TB1 recovery state"))?.is_some()
             { return Err(mismatch("common TB1 recovery generation already used or point changed")); }
             let proposal = &receipt.terms;
             commit_stage_allocation(builder, point, proposal.assignment(), &allocation)?;
+            if let Some(auth) = authorization {
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(INITIAL_SUCCESSOR_KEYS, proposal.assignment()), Some(&auth.keys))?;
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(b"TB1COA01", proposal.assignment()), Some(&auth.authority))?;
+            }
             let seats = proposal.seats.map(|seat| (seat.operator, seat.bond));
             super::bmr1::common_tb1::bind(builder, point, proposal.assignment(), &seats,
                 proposal.terms.service_until_exclusive, proposal.terms.evidence_until_exclusive, proposal.terms.exposure_sompi)?;

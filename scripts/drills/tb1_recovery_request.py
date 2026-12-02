@@ -414,12 +414,16 @@ def timing_review(rows, schedules, depths):
                 windows=windows, execToNonemptyPanel=original_window, observedPublicationDepths=depths, holderExchangeFinalityDepth=finality_depth, estimateUsingHighestObservedDaaPerBlue=projections)
 
 
+KEY_BOUND_RECOVERY_CONTEXT = 'MISAKA/TB1/testnet12/common-duty-rebootstrap/v3'
+
+
 def verify_detached(openssl, key, signature, message, context):
     """Check a reviewed seat's pure ML-DSA signature with its protocol context."""
     # DER SubjectPublicKeyInfo for ML-DSA-65/87, with absent parameters.
     formats = {HOLDER_CONTEXT: (1952, 3309, '308207b2300b0609608648016503040312038207a100'),
                DOMAIN: (2592, 4627, '30820a32300b060960864801650304031303820a2100')}
     formats[COMMON_RECOVERY_CONTEXT] = formats[DOMAIN]
+    formats[KEY_BOUND_RECOVERY_CONTEXT] = formats[DOMAIN]
     key_size, sig_size, prefix = formats[context]
     if len(key) != key_size or len(signature) != sig_size:
         raise ValueError('invalid ML-DSA public key or signature length')
