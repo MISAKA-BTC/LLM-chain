@@ -251,6 +251,44 @@ pub(super) fn build(
     Ok(())
 }
 
+pub(super) fn enroll_mad2(
+    params: &Params,
+    state: &PalwChainStateV2,
+    manifest: &std::path::Path,
+    funding: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for, palw_tb1::mad2_authority};
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PublicCommittee {
+        network: String,
+        plan_id: Hash64,
+        mad2_enrollment_payload_hex: String,
+    }
+
+    let point = state.last_point().ok_or("missing selected parent")?;
+    let plan = params.palw_mad2_plan_at(point.daa_score).ok_or("MAD2 plan is inactive")?;
+    if state.mad2_admission_authority().is_some() {
+        return Err("selected state already has a MAD2 authority".into());
+    }
+    let manifest: PublicCommittee = serde_json::from_slice(&read(manifest, 256 << 10)?)?;
+    if manifest.network != "testnet-12" || manifest.plan_id != plan {
+        return Err("public committee manifest differs from selected testnet-12 plan".into());
+    }
+    let encoded = manifest.mad2_enrollment_payload_hex.as_bytes();
+    if !encoded.len().is_multiple_of(2) { return Err("invalid enrollment hex length".into()); }
+    let mut payload = vec![0; encoded.len() / 2];
+    faster_hex::hex_decode(encoded, &mut payload)?;
+    let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+    let (marker, policy, version) = mad2_authority::assigned_payload(&payload, plan, domain.as_bytes())
+        .ok_or("MAD2 assignment differs from the committed plan")?;
+    let fees = serde_json::from_slice(&read(funding, 64 << 10)?)?;
+    let tx = fund(&Config::new(params.clone()), fees, payload)?;
+    println!("{}", serde_json::json!({"selectedParent":point.block, "plan":plan, "policy":policy,
+        "version":version, "rosterMarker":Hash64::from_bytes(marker), "transaction":tx}));
+    Ok(())
+}
+
 pub(super) fn fund_ready(params:&Params,directory:&std::path::Path,receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
     purpose:kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,dealer:usize,end:kaspa_consensus_core::palw_tb1::qualification::Tb1VssEnd,
     funding:&std::path::Path) -> Result<kaspa_rpc_core::RpcTransaction,Box<dyn std::error::Error>> {

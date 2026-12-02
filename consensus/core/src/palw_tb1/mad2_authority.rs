@@ -82,6 +82,11 @@ pub fn assigned_enrollment(txs: &[Transaction], plan_id: Hash64, network: [u8; 6
     if carriers.next().is_some() {
         return None;
     }
+    assigned_payload(payload, plan_id, network)
+}
+
+/// Verify the same plan and ordered assignment before an operator funds enrollment.
+pub fn assigned_payload(payload: &[u8], plan_id: Hash64, network: [u8; 64]) -> Option<([u8; 64], Hash64, u64)> {
     let mut terms = payload.strip_prefix(TAG)?;
     let plan: Tb1BootstrapPlan = borsh::BorshDeserialize::deserialize(&mut terms).ok()?;
     if plan.id() != plan_id || plan.isolation != assignment_digest(terms) {
