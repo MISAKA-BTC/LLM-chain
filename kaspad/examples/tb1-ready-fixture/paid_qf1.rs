@@ -1151,7 +1151,7 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
         "close":source.reference.close,"slot":source.reference.slot,"reservation":source.reference.reservation});
     match witness {
         [] => (),
-        [original_file, close_file] => {
+        [original_file, close_file, approval_files @ ..] if approval_files.len() <= 1 => {
             use kaspa_consensus_core::palw_tb1::{exec_registration::ExecRegistrationProfile, qf1_original_carrier::authenticate_certified_original};
             let orig = accepted_body(original_file.as_ref(), 64 << 20)?;
             let close = accepted_body(close_file.as_ref(), 64 << 20)?;
@@ -1163,6 +1163,17 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
                 return Err("Original has no registered paid HEX64 descriptor".into());
             };
             if !reg.ticket_qualified_panel { return Err("Original predates winner-only Panel admission".into()); }
+            if let [approval_file] = approval_files {
+                let approval = accepted_body(approval_file.as_ref(), 64 << 20)?;
+                let funding = Moe2AwardSource::from_transactions(approval.transactions.iter())
+                    .map_err(|_| "missing G14 approval funding reference")?;
+                if approval.hash() != receipt.approval || funding.reference != source.reference || draw.chain != chain.as_bytes() {
+                    return Err("G14 approval differs from the selected Final or its funded claim".into());
+                }
+                let marker = draw.verify_signed_replies(&approval)?;
+                report["g14Approval"] = serde_json::json!({"block":approval.hash(),"daa":approval.header.daa_score,
+                    "actor":receipt.actor,"duty":Hash64::from_bytes(draw.duty),"marker":Hash64::from_bytes(marker)});
+            }
             let quote = reg.quote.ok_or("missing Original payment quote")?;
             let parsed: misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody = borsh::from_slice(body.body)?;
             report["winner"] = serde_json::json!({"accepted":accepted,"descriptor":descriptor,"model":quote.model,

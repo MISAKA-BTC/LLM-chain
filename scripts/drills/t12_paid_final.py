@@ -55,10 +55,12 @@ def collect(peers, child, claim, marker, attempt, fixture, directory):
             and receipt["finalBlock"] == carriage["parent"], "unexpected public Final")
     original = save_block("original", hash64(receipt["originalBlock"]))
     close = save_block("exec-close", hash64(receipt["close"]))
-    verified = json.loads(subprocess.check_output(command + [str(original), str(close)]))
+    approval = save_block("g14-approval", hash64(receipt["approvalBlock"]))
+    verified = json.loads(subprocess.check_output(command + [str(original), str(close), str(approval)]))
     require(verified.get("winner") and verified["attempt"] == attempt and verified["court"] == "ReplayVerified",
             "winner-only Final and G14 evidence missing")
-    save_block("g14-approval", hash64(verified["approvalBlock"]))
+    require(verified.get("g14Approval", {}).get("block") == receipt["approvalBlock"],
+            "authenticated G14 approval body missing")
     after = observe(peers, child)
     require(after["checkpoint"] == checkpoint, "Final checkpoint moved during collection")
     for prior, current in zip(before["nodes"], after["nodes"]):

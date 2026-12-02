@@ -223,9 +223,7 @@ impl PanelReplayDuty {
 
     /// Verify a body against the draw already stored by its selected parent.
     pub fn verify_bound_replies(&self, selected_parent: Hash64, candidate: &Block) -> io::Result<PublishedPanelApproval> {
-        if qf1_marker(candidate) != Some(self.signed_reply_marker(candidate)?) {
-            return Err(invalid("local PANEL replies outside committed branch"));
-        }
+        self.verify_signed_replies(candidate)?;
         Ok(PublishedPanelApproval {
             original: self.original,
             original_block: self.original_block,
@@ -235,6 +233,16 @@ impl PanelReplayDuty {
             certificate: self.certificate,
             duty: self.duty,
         })
+    }
+
+    /// Authenticate the on-time replies and their coinbase commitment against this duty.
+    /// The caller authenticates the block and its membership in the selected history.
+    pub fn verify_signed_replies(&self, candidate: &Block) -> io::Result<[u8; 64]> {
+        let marker = self.signed_reply_marker(candidate)?;
+        if qf1_marker(candidate) != Some(marker) {
+            return Err(invalid("local PANEL replies outside committed branch"));
+        }
+        Ok(marker)
     }
 
     pub(crate) fn signed_reply_marker(&self, candidate: &Block) -> io::Result<[u8; 64]> {

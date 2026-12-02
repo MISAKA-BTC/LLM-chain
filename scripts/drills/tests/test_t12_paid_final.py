@@ -14,13 +14,15 @@ def h(i):
 
 
 class FinalCollectionTest(unittest.TestCase):
-    def collect(self, root, *, reorg=False, winner=True):
+    def collect(self, root, *, reorg=False, winner=True, approval=True):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
         checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), palwCommitment=h(4))
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
         attempt = "34" * 32
         report = dict(claim=h(6), finalMarker=h(7), finalBlock=h(2), originalBlock=h(8), close=h(9),
                       approvalBlock=h(10), attempt=attempt, court="ReplayVerified")
+        verified = dict(report, winner=dict(ticket=h(12)) if winner else None,
+                        g14Approval=dict(block=h(10)) if approval else {})
         after = dict(fleet, checkpoint=dict(checkpoint, parent=h(11))) if reorg else fleet
         node = Mock()
         node.call.return_value = dict(network="testnet-12")
@@ -28,7 +30,7 @@ class FinalCollectionTest(unittest.TestCase):
               patch.object(t12, "pinned_carriage", return_value=state) as carriage,
               patch.object(t12, "block_read", return_value=dict(verboseData=dict(isChainBlock=True))),
               patch.object(t12.subprocess, "check_output",
-                           side_effect=[json.dumps(report), json.dumps(dict(report, winner=dict(ticket=h(12)) if winner else None))])):
+                           side_effect=[json.dumps(report), json.dumps(verified)])):
             result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root)
             self.assertEqual(carriage.call_count, 4)
             return result
@@ -36,7 +38,8 @@ class FinalCollectionTest(unittest.TestCase):
     def test_requires_native_winner_and_stable_four_node_result(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            for reason, kwargs in (("checkpoint moved", dict(reorg=True)), ("winner-only", dict(winner=False))):
+            for reason, kwargs in (("checkpoint moved", dict(reorg=True)), ("winner-only", dict(winner=False)),
+                                   ("approval body missing", dict(approval=False))):
                 output = root / reason
                 with self.assertRaisesRegex(ValueError, reason):
                     self.collect(output, **kwargs)
