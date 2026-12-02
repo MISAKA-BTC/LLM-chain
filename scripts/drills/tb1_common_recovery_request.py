@@ -136,27 +136,18 @@ def external_mass_review(profile, protected):
 
 
 def initial_carrier_packing(recovery, bindings, protected):
-    """Optimistic block floor for recovery followed by all four indivisible key carriers."""
+    """Native recovery and each key registration require a sole lifecycle carrier in their block."""
     fields = ('computeMass', 'transientMass')
     protected_mass = (0, 0) if protected is None else protected
     available = [TESTNET12_BLOCK_MASS - uint(value) for value in protected_mass]
     key = carrier_load(1, bindings['payloadBytesPerRecord'])
-    seats = bindings['records']
-    per_block = min(limit // key[field] for field, limit in zip(fields, available))
     bounds = {}
-    separate = {}
     for label, load in [('threeSignatures', recovery['minimum']), ('fourSignatures', recovery['maximum'])]:
-        remaining = [limit - load[field] for field, limit in zip(fields, available)]
-        if per_block < 1 or min(remaining) < 0:
-            bounds[label] = separate[label] = None
-            continue
-        same_block = min(seats, *(limit // key[field] for field, limit in zip(fields, remaining)))
-        later = seats - same_block
-        bounds[label] = 1 + (later + per_block - 1) // per_block
-        separate[label] = 1 + (seats + per_block - 1) // per_block
-    return dict(minimumBlocks=bounds, minimumBlocksWithSeparateRecovery=separate, protectedMassApplied=protected is not None,
-                scope='Mass-only lower bound for one-input one-change carriers. Assumes recovery can precede '
-                      'key bindings in the same block. Excludes other TB1 traffic and any ordering or inclusion delay.')
+        fits = all(max(key[field], load[field]) <= limit for field, limit in zip(fields, available))
+        bounds[label] = 1 + bindings['records'] if fits else None
+    return dict(minimumBlocks=bounds, protectedMassApplied=protected is not None,
+                scope='One recovery block followed by one block per selected seat. Each transaction '
+                      'assumes one input and one change output. Excludes inclusion delays and private VSS work.')
 
 
 def recovery_ruleset(config):
@@ -431,6 +422,10 @@ def initial_recovery_window(proposal, samples):
     start, end = proposal['validFromDaa'], proposal['deadlineExclusiveDaa']
     ceilings = {purpose: row['vssAndFreezeBlue'][0] - 2 for purpose, row in proposal['rounds'].items()}
     latest = min(ceilings.values())
+    # The worker needs all four owner bindings and provisions strictly before the first cut.
+    # Each accepted binding needs its own selected block after the recovery.
+    first_cut = min(row['vssAndFreezeBlue'][0] for row in proposal['rounds'].values())
+    last_recovery_for_fresh_custody = first_cut - len(proposal['seats']) - 1
     rows = list(reversed(samples))
     hit = missed = incomplete = 0
     for i, (_, origin_blue, origin_daa, _) in enumerate(rows[:-1]):
@@ -448,6 +443,8 @@ def initial_recovery_window(proposal, samples):
     return dict(observedTip=tip, observedBlue=blue, observedDaa=daa,
                 validFromDaa=start, deadlineExclusiveDaa=end, latestInclusionBlueByPurpose=ceilings,
                 windowClosedAtObservedTip=daa >= end or blue > latest,
+                latestRecoveryBlueForFreshCustody=last_recovery_for_fresh_custody,
+                freshCustodyUnreachableFromTip=daa >= end or blue >= last_recovery_for_fresh_custody,
                 historicalSuffixes=dict(withPossibleNextInclusion=hit, passedWindow=missed, incomplete=incomplete),
                 scope='Selected header increments relative to this tip. Inclusion also requires the authorized '
                       'cohort, stable anchor, capacity, custody and actual signatures.')
@@ -655,9 +652,9 @@ def main():
                 else:
                     timing = dict(publicationPolicy='unverified', legacyProjection=review_public_timing(
                         proposal, samples, depths), shortFreezeProjection=review_short_timing(proposal, samples, depths))
-        if key_bound and timing and timing['recoveryWindow']['windowClosedAtObservedTip'] and (
+        if key_bound and timing and timing['recoveryWindow']['freshCustodyUnreachableFromTip'] and (
                 args.body_out or args.review_out or args.carrier_out):
-            raise ValueError('the observed selected tip has passed the signed recovery DAA or preparation blue window')
+            raise ValueError('insufficient remaining recovery DAA or selected blocks for four key registrations before fresh VSS preparation')
         if args.carrier_out:
             if not args.approved_assignment:
                 raise ValueError('assembly requires --approved-assignment')

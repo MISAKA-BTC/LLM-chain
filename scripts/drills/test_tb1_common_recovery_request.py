@@ -90,7 +90,7 @@ class CommonRecoveryTest(unittest.TestCase):
             with patch('sys.argv', args + ['--timing-rpc-port', '1']), patch('misaka_wrpc_json.WsRpc'), \
                     patch.object(r, 'observe_timing', return_value=expired), redirect_stderr(errors), self.assertRaises(SystemExit):
                 r.main()
-            self.assertIn('passed the signed recovery', errors.getvalue())
+            self.assertIn('four key registrations before fresh VSS preparation', errors.getvalue())
             self.assertFalse(packet.exists())
             out = StringIO()
             with patch('sys.argv', args), redirect_stdout(out):
@@ -187,6 +187,10 @@ class CommonRecoveryTest(unittest.TestCase):
         samples = [('tip', 96, 199, 2), ('b', 95, 198, 1), ('a', 92, 197, 0)]
         report = r.initial_recovery_window(plan, samples)
         self.assertEqual(report['latestInclusionBlueByPurpose']['ROLE'], 97)
+        self.assertEqual(report['latestRecoveryBlueForFreshCustody'], 94)
+        for tip, impossible in [(93, False), (94, True)]:
+            view = r.initial_recovery_window(plan, [('tip', tip, 200, 0)])
+            self.assertEqual(view['freshCustodyUnreachableFromTip'], impossible)
         self.assertEqual(report['historicalSuffixes'], dict(withPossibleNextInclusion=1, passedWindow=1, incomplete=0))
         for blue, daa, closed in [(97, 209, False), (98, 209, True), (97, 210, True)]:
             self.assertEqual(r.initial_recovery_window(plan, [('tip', blue, daa, 0)])['windowClosedAtObservedTip'], closed)
@@ -260,17 +264,16 @@ class CommonRecoveryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.body_for(dict(proposal(), ruleset=config), 200)
 
-    def test_initial_carriers_share_only_available_mass(self):
+    def test_initial_carriers_require_separate_blocks_and_available_mass(self):
         def bounds(compute, transient):
             report = r.capacity_review(proposal(), authenticated_handover=True, protected_mass=(compute, transient))
             return report['initialCarrierPacking']['minimumBlocks']
 
-        self.assertEqual(bounds(0, 0), dict(threeSignatures=2, fourSignatures=2))
+        self.assertEqual(bounds(0, 0), dict(threeSignatures=5, fourSignatures=5))
         baseline = r.capacity_review(proposal(), authenticated_handover=True)['initialCarrierPacking']
         self.assertFalse(baseline['protectedMassApplied'])
-        self.assertEqual(baseline['minimumBlocksWithSeparateRecovery'], dict(threeSignatures=3, fourSignatures=3))
-        # Leave exactly enough transient Mass for two key registrations per block.
-        self.assertEqual(bounds(0, 500000 - 2 * 165820), dict(threeSignatures=3, fourSignatures=3))
+        # Even two bindings that fit by Mass cannot share a selected block.
+        self.assertEqual(bounds(0, 500000 - 2 * 165820), dict(threeSignatures=5, fourSignatures=5))
         self.assertEqual(bounds(0, 500000 - 165819), dict(threeSignatures=None, fourSignatures=None))
         self.assertEqual(bounds(500000 - 52164, 0), dict(threeSignatures=None, fourSignatures=None))
 
