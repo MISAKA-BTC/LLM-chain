@@ -137,7 +137,7 @@ pub struct JointReadyReceipt {
 }
 
 impl JointReadyReceipt {
-    pub(crate) fn matches_recovery(&self, recovery: &crate::palw_tb1::rebootstrap::RecoveryReceipt) -> bool {
+    pub fn matches_recovery(&self, recovery: &crate::palw_tb1::rebootstrap::RecoveryReceipt) -> bool {
         self.plan == recovery.statement.successor
             && self.rounds.iter().zip([RecoveryPurpose::Exec, RecoveryPurpose::Panel]).all(|(cut, purpose)| {
                 cut.round == recovery.round_ref(purpose)
@@ -145,6 +145,24 @@ impl JointReadyReceipt {
                     && cut.ends.iter().zip(cut.holder_masks).all(|(end, mask)| mask < 16 && (mask == 0 || end.is_some()))
                     && cut.holder_masks.iter().filter(|mask| mask.count_ones() >= 3).count() >= 3
             })
+    }
+}
+
+/// Recompute a retained dealer output for a holder that still has its
+/// authenticated private inputs. Only the exact qualified public end can open it.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_ready_share(
+    native: &dyn ConsensusApi, recovery: &crate::palw_tb1::rebootstrap::RecoveryReceipt,
+    purpose: RecoveryPurpose, dealer: usize, holder: usize, end: Tb1VssEnd,
+    row: &[Tb1Field; 2], column: &[Tb1Field; 2], incoming: &[Option<[Tb1Field; 2]>; 4],
+) -> io::Result<Tb1Field> {
+    let scores = recovery.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
+    let anchor = Hash64::from_bytes(end.end_anchor);
+    let (cut, outcome) = ready_share_at_cut(native, anchor, recovery, purpose, dealer, holder, row, column, incoming,
+        scores[3].checked_sub(scores[0]).ok_or_else(|| io::Error::other("invalid VSS interval"))?)?;
+    match outcome {
+        Some((replayed, value)) if cut == anchor && replayed == end => Ok(value),
+        _ => Err(io::Error::other("private VSS replay differs from joint Ready")),
     }
 }
 

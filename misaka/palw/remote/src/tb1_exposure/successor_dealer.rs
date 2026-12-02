@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 mod inbox;
 pub use inbox::{
-    check_ready_custody, complaint_messages, consistency_message, cross_check_matches, received_pair, retained_ready_message,
+    check_ready_custody, complaint_messages, consistency_message, cross_check_matches, received_pair, restore_joint_custody, retained_ready_message,
 };
 
 const PLAIN: usize = 4 * 66;

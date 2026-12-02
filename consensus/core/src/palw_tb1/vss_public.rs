@@ -477,10 +477,25 @@ pub fn successor_ready_share(
     max_span: u64,
 ) -> io::Result<(Hash64, Option<(Tb1VssEnd, Tb1Field)>)> {
     let receipt = native.palw_tb1_initial_recovery(parent)?.ok_or_else(|| io::Error::other("missing successor receipt"))?;
-    if expected_round != receipt.round_ref(purpose) || holder >= receipt.holders.len() || dealer >= receipt.holders.len() {
+    if expected_round != receipt.round_ref(purpose) {
         return Err(io::Error::other("private exchange differs from selected successor"));
     }
-    let (transcript, cuts) = successor_phase(native, parent, &receipt, purpose, dealer, max_span, 3)?;
+    ready_share_at_cut(native, parent, &receipt, purpose, dealer, holder, row, column, incoming, max_span)
+}
+
+/// Replay the private holder output against the public VSS history at the
+/// supplied cut. The live preparation and cold recovery use the same rule.
+#[allow(clippy::too_many_arguments)]
+fn ready_share_at_cut(
+    native: &dyn ConsensusApi, parent: Hash64, receipt: &super::rebootstrap::RecoveryReceipt,
+    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, holder: usize,
+    row: &[Tb1Field; 2], column: &[Tb1Field; 2], incoming: &[Option<[Tb1Field; 2]>; 4], max_span: u64,
+) -> io::Result<(Hash64, Option<(Tb1VssEnd, Tb1Field)>)> {
+    if holder >= receipt.holders.len() || dealer >= receipt.holders.len() {
+        return Err(io::Error::other("unknown successor VSS slot"));
+    }
+    let expected_round = receipt.round_ref(purpose);
+    let (transcript, cuts) = successor_phase(native, parent, receipt, purpose, dealer, max_span, 3)?;
     if !local_complaints_included(&transcript, holder, row, column, incoming)? || !transcript.passed(3) {
         return Ok((cuts[3], None));
     }

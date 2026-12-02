@@ -37,6 +37,8 @@ pub(super) struct Exchange {
     correction_cuts: [Option<Hash64>; 3],
     consistency_cuts: [[Option<Hash64>; 4]; 3],
     ready_cuts: [[Option<Hash64>; 4]; 3],
+    checked_joint: Option<Hash64>,
+    last_joint_attempt: Option<(Hash64, Instant)>,
 }
 
 impl Exchange {
@@ -70,6 +72,8 @@ impl Exchange {
             correction_cuts: [None; 3],
             consistency_cuts: [[None; 4]; 3],
             ready_cuts: [[None; 4]; 3],
+            checked_joint: None,
+            last_joint_attempt: None,
         }))
     }
 
@@ -101,6 +105,7 @@ impl Exchange {
             head.blue_score,
             &receipt,
         ));
+        let correction_result = correction_result.and(self.restore_joint_if_due(native, tip, &head, &receipt));
         let eligible = |p: usize| {
             head.blue_score < receipt.plan.rounds[p].vss_and_freeze_blue[0] && head.daa_score < receipt.plan.rounds[p].release_from_daa
         };
@@ -164,6 +169,35 @@ impl Exchange {
         self.transfer(&receipt, RecoveryPurpose::ORDERED[p], phase.checked_sub(1), sender, r, &mut stream)?;
         if let Some(i) = index {
             self.done[i] = true;
+        }
+        correction_result
+    }
+
+    fn restore_joint_if_due(
+        &mut self, native: &dyn ConsensusApi, tip: Hash64, head: &kaspa_consensus_core::header::Header, receipt: &RecoveryReceipt,
+    ) -> io::Result<()> {
+        let [exec, panel, _] = &receipt.plan.rounds;
+        if head.blue_score <= exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4])
+            || head.daa_score >= exec.deadline_exclusive_daa.max(panel.deadline_exclusive_daa)
+        {
+            return Ok(());
+        }
+        if let Some(checked) = self.checked_joint {
+            if native.is_chain_ancestor_of(checked, tip).map_err(io::Error::other)? { return Ok(()); }
+            self.checked_joint = None;
+        }
+        let Some(joint) = native.palw_tb1_joint_ready(tip)? else { return Ok(()) };
+        if self.last_joint_attempt.is_some_and(|(block, t)| block == joint.block && t.elapsed() < Duration::from_secs(30)) {
+            return Ok(());
+        }
+        self.last_joint_attempt = Some((joint.block, Instant::now()));
+        let (holder, storage) = super::successor_seat(&self.root, receipt)?;
+        if holder != self.settings.slot {
+            return Err(io::Error::other("successor exchange slot differs from the custody signer"));
+        }
+        misaka_palw_remote::tb1_exposure::successor_dealer::restore_joint_custody(native, &self.root, receipt, &joint, holder, &storage)?;
+        if native.get_sink() == tip {
+            self.checked_joint = Some(joint.block);
         }
         Ok(())
     }

@@ -278,3 +278,35 @@ pub fn check_ready_custody(
     ready_record(root, receipt, purpose, dealer, holder, end)?.read::<1>(storage)?;
     Ok(())
 }
+
+/// Reopen all qualified columns without publishing any value. Only an absent
+/// derived share can be rebuilt; authentication failures must surface.
+pub fn restore_joint_custody(
+    native: &dyn kaspa_consensus_core::api::ConsensusApi, root: &Path, receipt: &RecoveryReceipt,
+    joint: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::JointReadyReceipt,
+    holder: usize, storage: &[u8; 32],
+) -> io::Result<()> {
+    use kaspa_consensus_core::palw_tb1::{qualification::Tb1VssEnd, vss_public::successor_ready::restore_ready_share};
+    if !joint.matches_recovery(receipt) {
+        return Err(invalid("joint Ready differs from the authorized successor"));
+    }
+    for (cut, purpose) in joint.rounds.iter().zip([RecoveryPurpose::Exec, RecoveryPurpose::Panel]) {
+        for (dealer, mask) in cut.holder_masks.iter().enumerate() {
+            if mask.count_ones() < 3 { continue; }
+            let (root_hash, anchor) = cut.ends[dealer].ok_or_else(|| invalid("qualified dealer lacks VSS end"))?;
+            let end = Tb1VssEnd { transcript_root: root_hash.as_bytes(), end_anchor: anchor.as_bytes() };
+            let record = ready_record(root, receipt, purpose, dealer, holder, end)?;
+            match record.read::<1>(storage) {
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+            let ((row, column), incoming) = holder_inputs(root, receipt, purpose, dealer, holder, storage)?;
+            let value = restore_ready_share(native, receipt, purpose, dealer, holder, end, &row, &column, &incoming)?;
+            let bytes = Zeroizing::new(value.to_bytes());
+            save(&record, storage, &bytes[..], [value])?;
+            if record.read::<1>(storage)? != [value] { return Err(invalid("restored Ready share differs")); }
+        }
+    }
+    Ok(())
+}
