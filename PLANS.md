@@ -190,3 +190,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 
 - TB1後継leaseの受付側を実装。選択親のlease・専用担保lot・bond所有者と、候補UTXOの未使用額、3用途の期限を照合する。既存DA provider leaseやPanel担保の流用を排除。lease登録・正規の容量予約・解除経路は未接続。静的差分確認のみ。
 - 後継holder leaseの登録・未使用期限切れ解除を未有効化のtestnet-12受付に接続。担保所有者の署名、funding UTXO、lot連番、既存work枠を照合し、専用lotとbond別拘束額を記録。拘束額を共通の担保余力と引出し判定に加算。使用済みleaseの責任終端、容量予約の実体照合は残る。ビルド・試験・配備・署名なし。
+- 有償EXEC closeのモデル照合を後継TB1日程に接続。準備親とclose親で同じ後継認可・EXEC/PANEL両日程・EXEC freeze policyが一致する場合、固定モデル以外も現行MAD2 YESと登録TIR/checker開示で検証。照合結果の再利用をモデル・descriptor・tokenizer等の一致単位に限定。既存targetを維持。SmolLM2のモデル固有Readout、後継日程の実準備・認可、公開Finalは未完了。静的差分のみ。

@@ -163,6 +163,24 @@ pub struct RecoveryReceipt {
     pub holders: [RecoveryHolder; 4],
 }
 
+impl RecoveryReceipt {
+    /// The preparation must use both authorized purpose schedules on this branch.
+    pub fn matches_paid_rounds(&self, rounds: &super::qualification::QualifiedExecPanel, exec_policy: &[u8; 64]) -> bool {
+        use super::freeze::Tb1MiningPurpose;
+        if self.plan.rounds[0].freeze_policy.as_bytes() != *exec_policy { return false; }
+        [rounds.exec(), rounds.panel()].into_iter()
+            .zip([Tb1MiningPurpose::Exec, Tb1MiningPurpose::Panel])
+            .zip(&self.plan.rounds)
+            .all(|((round, purpose), schedule)| {
+                round.purpose == purpose && round.roster_root == self.plan.roster.as_bytes()
+                    && round.schedule_id == self.statement.successor.as_bytes()
+                    && round.close_blue_score == schedule.vss_and_freeze_blue[5]
+                    && round.release_from_daa == schedule.release_from_daa
+                    && round.deadline_exclusive_daa == schedule.deadline_exclusive_daa
+            })
+    }
+}
+
 use crate::palw_native_resource_v1::wire::wire_struct;
 wire_struct!(RecoveryRound; [u64; 6], u64, u64, Hash64);
 wire_struct!(RecoveryPlan; Hash64, Hash64, [RecoveryRound; 3]);

@@ -256,7 +256,20 @@ pub fn verify_exec_close_with_rules(
         BTreeMap::new()
     };
     let mut checked_intents = BTreeSet::new();
-    let mut checked_paid_vote = None;
+    let mut checked_paid_models = BTreeSet::new();
+    let recovered_schedule = if config.palw_t12_initial_recovery_active_at(preparation.daa_score) {
+        let before = preparation_state.tb1_initial_recovery()?;
+        let after = parent.tb1_initial_recovery()?;
+        let names_successor = before.iter().chain(after.iter()).any(|receipt| {
+            [rounds.exec(), rounds.panel()].iter().any(|round| round.schedule_id == receipt.statement.successor.as_bytes())
+        });
+        if names_successor && !matches!((before, after), (Some(a), Some(b)) if a.block == b.block
+            && a.matches_paid_rounds(rounds, &closure.policy_root) && b.matches_paid_rounds(rounds, &closure.policy_root))
+        {
+            return Err(invalid("EXEC/PANEL round pair differs from the authorized successor"));
+        }
+        names_successor
+    } else { false };
     for (slot, row) in rows {
         if row.policy.as_bytes() != closure.policy_root
             || !(row.open_daa..row.deadline_exclusive_daa).contains(&point.daa_score)
@@ -309,17 +322,17 @@ pub fn verify_exec_close_with_rules(
                 let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else {
                     return Err(invalid("private paid execution requires the native Court"));
                 };
+                let legacy_instance = row.class_id.to_string() == private_paid::CLASS && row.model_root.to_string() == private_paid::INVENTORY
+                    && descriptor.to_string() == private_paid::DESCRIPTOR && row.tokenizer.to_string() == private_paid::TOKENIZER;
                 if !config.palw_paid_qf1_active_at(point.daa_score) || row.max_leaves > bundle.court.max_step_leaf_count()
-                    || row.class_id.to_string() != private_paid::CLASS || row.model_root.to_string() != private_paid::INVENTORY
-                    || descriptor.to_string() != private_paid::DESCRIPTOR || row.tokenizer.to_string() != private_paid::TOKENIZER
+                    || !(legacy_instance || recovered_schedule)
                     || row.target != private_paid::TARGET || quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms
                     || quote.limits.max_reward == 0 || quote.deadline < row.deadline_exclusive_daa
                 {
                     return Err(invalid("paid QF1 genesis, fixed instance, target or funding window differs"));
                 }
-                // The genesis pins one descriptor and the full eligible class. All slots
-                // may share the same two branch openings, while retaining independent budgets.
-                if checked_paid_vote != Some(accepted) {
+                // Share validation only across identical signed model openings.
+                if checked_paid_models.insert((accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves)) {
                     let program = programs.get(&descriptor).ok_or_else(|| invalid("missing paid QF1 checker disclosure"))?;
                     let model = ReadoutRegistration::from_exec(&row).map_err(invalid)?;
                     for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
@@ -327,7 +340,7 @@ pub fn verify_exec_close_with_rules(
                         if !decision.yes || state.effective_admission_at_cut(row.class_id, daa, config.palw_current_protocol_cut()) != Some(decision)
                             || !state.common_model_mining_authorized(row.class_id, daa)
                             || state.moe3_market(row.class_id).is_none()
-                            || decision.proposal.descriptor != descriptor || decision.proposal.artifact_root != row.model_root
+                            || decision.proposal.model != row.class_id || decision.proposal.descriptor != descriptor || decision.proposal.artifact_root != row.model_root
                             || active_kernel(config, daa) != Some(decision.proposal.kernel_contract)
                         {
                             return Err(invalid("paid QF1 requires the active registered common YES and its checker"));
@@ -336,7 +349,6 @@ pub fn verify_exec_close_with_rules(
                         let (_, _, tail) = model.open_program(record, program).map_err(invalid)?;
                         if !tail.is_empty() { return Err(invalid("trailing paid QF1 checker disclosure")); }
                     }
-                    checked_paid_vote = Some(accepted);
                 }
                 Ok(())
             }
