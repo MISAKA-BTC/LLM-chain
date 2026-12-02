@@ -560,3 +560,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - POSITION売却の受理前後で、同じ注文・DAA・move indexに属するowner／contributor手数料の受取先・額を既存の選択枝snapshotで照合する。見積のうちqueueで追跡できない差額は明示する。Rust・Python構文と差分のみ確認。実売買、受取人の着金、pool・burnへの差額の帰属は未実証。
 - TB1初回復旧の組立者が、承認済みassignmentに対して先着1〜2席のML-DSA-87署名もオフライン照合できるようにした。検証済み旧席番号と残席数を返す。certificate生成には従来どおり異なる3席以上を要求。既存の署名試験に部分受領のケースを追加。構文と差分のみ確認、実署名未取得。
 - TB1復旧のオフラインPython回帰33件成功（OpenSSL ML-DSA-87、skipなし）。使い捨て旧席鍵で1・2署名の部分照合、定足数未満の組立拒否、席番号を取り違えた署名の拒否、3署名certificateの全バイト（manifest・席順・署名列）を照合。実運用の前任署名と公開台帳での受理は未確認。
+- IBM公開testnetの選択sink a4d084b495809f4c（DAA 23,611、判定23,612）でSmolLM2の委員会未登録・認可なし・市場なし・モデル配分行なしを照合。別の選択sink 1af2c4efb8d166ad で承認済み2原資（0004533d…:2＝6,081,608,351 sompi、00022210…:1＝243,264,334,061 sompi）の金額・登録者script一致、mempool／orphan poolに使用入力なし。各照会中sink不変。初回binding候補rootの採択を確認中。支払・署名は未実施。
