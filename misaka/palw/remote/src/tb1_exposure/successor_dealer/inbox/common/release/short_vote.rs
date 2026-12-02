@@ -47,7 +47,7 @@ pub(super) fn record(
     seat: u8,
     key: &MLDSA87KeyPair,
     check: impl Fn() -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Vec<u8>> {
     use libcrux_ml_dsa::ml_dsa_87;
     let message = statement.message();
     check()?;
@@ -60,7 +60,8 @@ pub(super) fn record(
     vote.push(seat);
     vote.extend_from_slice(signature.as_slice());
     check()?;
-    retain_once(dir, &format!("freeze-vote-{}-{seat}", statement.round), &vote)
+    retain_once(dir, &format!("freeze-vote-{}-{seat}", statement.round), &vote)?;
+    Ok(vote)
 }
 
 #[cfg(test)]

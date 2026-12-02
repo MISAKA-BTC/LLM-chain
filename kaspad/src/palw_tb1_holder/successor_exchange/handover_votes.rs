@@ -13,13 +13,13 @@ use kaspa_consensus_core::{
 use std::{
     fs::OpenOptions,
     io::{self, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{SocketAddr, TcpStream},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-const TAG: &[u8; 4] = b"HCV1";
+pub(super) const TAG: &[u8; 4] = b"HCV1";
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
 const SEND_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -71,7 +71,6 @@ pub(super) fn name(statement: &Statement, seat: usize) -> String {
 impl Exchange {
     pub fn poll(
         &mut self,
-        listener: &TcpListener,
         ballot: &Ballot,
         seat: usize,
         peers: &[SocketAddr; 4],
@@ -79,20 +78,9 @@ impl Exchange {
         check_view: impl Fn() -> io::Result<()>,
     ) -> io::Result<()> {
         check_view()?;
-        // Bound each tick to one inbound frame and one outgoing peer. Advance the
-        // rotation before attempting the socket, including on rejection or timeout.
-        let incoming = match listener.accept() {
-            Ok((socket, _)) => TimedStream::new(socket, IO_TIMEOUT).and_then(|mut stream| {
-                let (signer, vote) = receive(&mut stream, &ballot.statement, seat, keys)?;
-                check_view()?;
-                retain_once(&ballot.directory, &name(&ballot.statement, signer), &vote)
-            }),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
-            Err(e) => Err(e),
-        };
         let quorum = self.collect_quorum(ballot, keys, &check_view);
         if self.last_send.is_some_and(|t| t.elapsed() < SEND_INTERVAL) {
-            return incoming.and(quorum);
+            return quorum;
         }
         check_view()?;
         let peer = self.next_peer;
@@ -102,7 +90,7 @@ impl Exchange {
         let outgoing = TcpStream::connect_timeout(&peers[peer], IO_TIMEOUT)
             .and_then(|s| TimedStream::new(s, IO_TIMEOUT))
             .and_then(|mut stream| send(&mut stream, &ballot.statement, seat, peer, &ballot.own_vote));
-        incoming.and(quorum).and(outgoing)
+        quorum.and(outgoing)
     }
 
     fn collect_quorum(&mut self, ballot: &Ballot, keys: &[[u8; 2592]; 4], check_view: impl Fn() -> io::Result<()>) -> io::Result<()> {
@@ -138,7 +126,7 @@ impl Exchange {
     }
 }
 
-fn read_record<const N: usize>(path: &Path) -> io::Result<Option<[u8; N]>> {
+pub(super) fn read_record<const N: usize>(path: &Path) -> io::Result<Option<[u8; N]>> {
     let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -160,15 +148,27 @@ fn send(w: &mut impl Write, statement: &Statement, from: usize, to: usize, vote:
     w.write_all(vote)
 }
 
-fn receive(r: &mut impl Read, statement: &Statement, local: usize, keys: &[[u8; 2592]; 4]) -> io::Result<(usize, [u8; VOTE_BYTES])> {
+pub(super) fn handle_body(
+    r: &mut impl Read,
+    ballot: &Ballot,
+    local: usize,
+    keys: &[[u8; 2592]; 4],
+    check_view: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    let (signer, vote) = receive_body(r, &ballot.statement, local, keys)?;
+    check_view()?;
+    retain_once(&ballot.directory, &name(&ballot.statement, signer), &vote)
+}
+
+fn receive_body(
+    r: &mut impl Read,
+    statement: &Statement,
+    local: usize,
+    keys: &[[u8; 2592]; 4],
+) -> io::Result<(usize, [u8; VOTE_BYTES])> {
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "incorrect predecessor ballot route or statement");
-    let mut tag = [0; 4];
     let mut route = [0; 2];
     let mut id = [0; 64];
-    r.read_exact(&mut tag)?;
-    if &tag != TAG {
-        return Err(bad());
-    }
     r.read_exact(&mut route)?;
     let signer = usize::from(route[0]);
     if signer >= 4 || signer == local || usize::from(route[1]) != local {
@@ -228,17 +228,17 @@ mod tests {
             );
             let mut wire = Vec::new();
             send(&mut wire, &statement, signer, 0, &vote).unwrap();
-            let (from, verified) = receive(&mut wire.as_slice(), &statement, 0, &pubkeys).unwrap();
+            let (from, verified) = receive_body(&mut &wire[4..], &statement, 0, &pubkeys).unwrap();
             assert_eq!(from, signer);
             retain_once(&directory, &name(&statement, from), &verified).unwrap();
             assert_eq!(std::fs::read(directory.join(name(&statement, from))).unwrap(), vote);
-            assert!(receive(&mut wire[..wire.len() - 1].as_ref(), &statement, 0, &pubkeys).is_err());
-            assert!(receive(&mut wire.as_slice(), &statement, 2, &pubkeys).is_err());
+            assert!(receive_body(&mut &wire[4..wire.len() - 1], &statement, 0, &pubkeys).is_err());
+            assert!(receive_body(&mut &wire[4..], &statement, 2, &pubkeys).is_err());
             wire[4] = (signer % 3 + 1) as u8;
-            assert!(receive(&mut wire.as_slice(), &statement, 0, &pubkeys).is_err());
+            assert!(receive_body(&mut &wire[4..], &statement, 0, &pubkeys).is_err());
             wire[4] = signer as u8;
             wire[6] ^= 1;
-            assert!(receive(&mut wire.as_slice(), &statement, 0, &pubkeys).is_err());
+            assert!(receive_body(&mut &wire[4..], &statement, 0, &pubkeys).is_err());
         }
         let mut vote = vec![0];
         vote.extend_from_slice(ml_dsa_87::sign(&keys[0].signing_key, &statement.message(), DOMAIN, [0; 32]).unwrap().as_slice());

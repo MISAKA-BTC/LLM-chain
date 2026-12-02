@@ -1,5 +1,6 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
+mod freeze_votes;
 mod handover_votes;
 
 use super::{read_configuration, read_key, vss_exchange::TimedStream};
@@ -74,6 +75,7 @@ pub(super) struct Exchange {
     last_ballot_tip: Option<(Hash64, u64)>,
     ballot: Option<handover_votes::Ballot>,
     vote_exchange: handover_votes::Exchange,
+    freeze_exchange: freeze_votes::Exchange,
     short_freeze_policy: Option<Hash64>,
     authenticated_policy: Option<Hash64>,
     written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
@@ -128,6 +130,7 @@ impl Exchange {
             last_ballot_tip: None,
             ballot: None,
             vote_exchange: Default::default(),
+            freeze_exchange: Default::default(),
             authenticated_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze && p.authenticated_handover).map(|p| p.id()),
             short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
             written_mining: Default::default(),
@@ -196,7 +199,8 @@ impl Exchange {
                 let key = super::common_mining_signer(&self.root, &directory)?;
                 let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 let Some((signed_round, signed_close, packet)) = self.common_journals.release(
-                    native, &self.root, assignment, purpose, close, seat, &key, &storage, self.short_freeze_policy, self.authenticated_policy)?
+                    native, &self.root, assignment, purpose, close, seat, &key, &storage, self.short_freeze_policy, self.authenticated_policy,
+                    |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
                     else { return Ok(None) };
                 if (signed_round, signed_close) != (round, close) {
                     return Err(io::Error::other("original TB1 mining request differs from signed journal"));
@@ -330,7 +334,8 @@ impl Exchange {
                     && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
                     && self.released[index] != Some(freeze.block)
                     && let Some((round, close, packet)) = self.common_journals.release(
-                        native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.short_freeze_policy, self.authenticated_policy)?
+                        native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.short_freeze_policy, self.authenticated_policy,
+                    |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
                 {
                     let locator = format!("common-role-release-{round}-{close}-{slot}");
                     let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());
@@ -356,15 +361,18 @@ impl Exchange {
         };
         let eligible = |p: usize| head.blue_score < plan.rounds[p].vss_and_freeze_blue[0]
             && head.daa_score < plan.rounds[p].release_from_daa;
-        if !(0..3).any(eligible) {
-            if let (RoleSource::Common(epoch), Some(ballot)) = (&source, &self.ballot)
-                && self.last_ballot_tip == Some((tip, status.epoch))
-            {
-                let exchange = self.vote_exchange.poll(&self.listener, ballot, slot, &peers, &epoch.keys,
-                    || handover_votes::current(native, tip, status.epoch));
-                return correction_result.and(exchange);
+        let current = || handover_votes::current(native, tip, status.epoch);
+        let mut result = correction_result;
+        if let RoleSource::Common(epoch) = &source {
+            let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, &current);
+            result = result.and(freeze);
+            if let Some(ballot) = &self.ballot && self.last_ballot_tip == Some((tip,status.epoch)) {
+                result = result.and(self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, &current));
             }
-            return correction_result;
+        }
+        let vss_open = (0..3).any(eligible);
+        if !vss_open && !matches!(&source, RoleSource::Common(epoch) if epoch.capacity_policy.is_some() && epoch.capacity_policy == self.short_freeze_policy) {
+            return result;
         }
         // First try all dealer routes, then the same directed pairs for each of four dealers.
         let total = self.done.len();
@@ -394,8 +402,19 @@ impl Exchange {
             stream.write_all(&h)?;
             (stream, h, Some(i))
         } else {
-            return correction_result;
+            return result;
         };
+        if index.is_none() && let RoleSource::Common(epoch) = &source {
+            if &header == freeze_votes::TAG {
+                return result.and(self.freeze_exchange.receive(&mut stream, &self.root, (tip,status.epoch), epoch.assignment, slot,
+                    &epoch.keys, current));
+            }
+            if &header == handover_votes::TAG {
+                let ballot = self.ballot.as_ref().filter(|_| self.last_ballot_tip == Some((tip,status.epoch)))
+                    .ok_or_else(|| io::Error::other("no current predecessor ballot"))?;
+                return result.and(handover_votes::handle_body(&mut stream, ballot, slot, &epoch.keys, current));
+            }
+        }
         let [p, sender, r, phase] = header.map(usize::from);
 
         if phase > 4
@@ -433,7 +452,7 @@ impl Exchange {
         if let Some(i) = index {
             self.done[i] = true;
         }
-        correction_result
+        result
     }
 
     fn common_channel(&self, native: &dyn ConsensusApi,

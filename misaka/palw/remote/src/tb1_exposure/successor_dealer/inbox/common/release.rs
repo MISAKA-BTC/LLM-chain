@@ -155,6 +155,7 @@ impl CommonRoleJournals {
         storage: &[u8; 32],
         short_freeze_policy: Option<Hash64>,
         authenticated_policy: Option<Hash64>,
+        on_reserved_vote: impl FnOnce(Hash64, u64, kaspa_consensus_core::palw_tb1::short_freeze::ShortFreeze, Vec<u8>),
     ) -> io::Result<Option<(Hash64, Hash64, Vec<u8>)>> {
         self.observe(native, root)?;
         let import_epoch = stable_import_epoch(native)?;
@@ -267,7 +268,7 @@ impl CommonRoleJournals {
             match native.palw_tb1_short_freeze(tip, round)? {
                 None => {
                     if journal.read_record()?.is_some() { return Ok(None); }
-                    short_vote::record(&dir, &statement, seat as u8, key, || {
+                    let vote = short_vote::record(&dir, &statement, seat as u8, key, || {
                         journal.check_halt()?;
                         journal.check_journal_path()?;
                         if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch {
@@ -275,6 +276,7 @@ impl CommonRoleJournals {
                         }
                         Ok(())
                     })?;
+                    on_reserved_vote(tip, import_epoch, statement, vote);
                     return Ok(None);
                 }
                 Some([_, accepted_close, accepted_id]) if accepted_close == close && accepted_id == statement.freeze_id => {
