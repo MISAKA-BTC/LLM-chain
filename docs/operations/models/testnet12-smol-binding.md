@@ -93,3 +93,26 @@ python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" lookup enrollment -
 ```
 
 段階名は enrollment、proposal、disclosure、vote。提案・開示の2件は一括で保存される。lookup は予約 ID・手数料・入力・transaction を読み出す。実際の再送前には同 ID の収録と mempool、対象段階の台帳状態を照合する。旧 DB の ID のみの予約には取引本体がないため、当時の署名済みファイルを使用する。
+
+### Miner・G14 Panelのtokenizer照合
+
+有償EXECを実行するMinerと、選出後に完全再実行するPanelは、登録された tokenizer.json の生バイトを使う。初回bindingの署名にはtokenizerファイルを使わない。各実行端末で次の照合ができる。整形して保存したJSONはバイト列が変わる。
+
+```bash
+python3 - "${TOKENIZER:?}" <<'PY'
+import hashlib
+import sys
+from pathlib import Path
+
+with Path(sys.argv[1]).open("rb") as stream:
+    data = stream.read(2104557)
+if len(data) != 2104556:
+    raise SystemExit("unexpected tokenizer size")
+digest = hashlib.blake2b(key=b"MISAKA/PALW/BASE0/TOKENIZER/V1\0\0")
+digest.update(len(data).to_bytes(8, "little"))
+digest.update(data)
+if digest.hexdigest() != "57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc79342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2":
+    raise SystemExit("registered SmolLM2 tokenizer commitment mismatch")
+print(digest.hexdigest())
+PY
+```
