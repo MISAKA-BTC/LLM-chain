@@ -311,7 +311,9 @@ impl PalwChainStateV2 {
     pub fn check_admission_genesis_market(&self, model: Hash64, artifact: Hash64, migrate: bool) -> Result<(), PalwStateV2Error> {
         if migrate {
             let row = self.class(&model).ok_or(PalwStateV2Error::TirRegistrationRefused("missing genesis class"))?;
-            if row.artifact_root != artifact || row.registrant_bond.is_some() || self.moe3_market(model).is_some() {
+            if row.artifact_root != artifact || row.registrant_bond.is_some() || self.moe3_market(model).is_some()
+                || self.moe3_legacy_market_pending(model) || self.moe3_legacy_market_migrated(model)
+            {
                 return Err(PalwStateV2Error::TirRegistrationRefused("invalid or already initialized genesis market"));
             }
         } else {

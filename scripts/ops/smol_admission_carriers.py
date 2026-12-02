@@ -151,7 +151,8 @@ def check_migration(review, parent, stage='binding'):
     else:
         require(stage in ('binding', 'enrollment'), 'committee enrollment required')
         require(all(row['marketEligibleUnderMigrationRules'] is True and row['enrollmentMarketError'] is None
-                    for row in rows), 'genesis market cannot start migration')
+                    and row.get('migrationPending') is False and row.get('migrationCompleted') is False
+                    and row.get('moe3Exists') is False for row in rows), 'genesis market cannot start migration')
 
 
 def check_binding(review, stage):

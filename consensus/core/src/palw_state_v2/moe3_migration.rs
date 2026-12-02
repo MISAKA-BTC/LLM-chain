@@ -341,7 +341,11 @@ mod tests {
             subsidy: 0,
         };
         for m in [qwen, base] {
-            begin_genesis_market(&mut b, &point, m, state.class(&m).unwrap().artifact_root).unwrap();
+            let artifact = state.class(&m).unwrap().artifact_root;
+            assert!(b.state.check_admission_genesis_market(m, artifact, true).is_ok());
+            begin_genesis_market(&mut b, &point, m, artifact).unwrap();
+            assert!(b.state.moe3_legacy_market_pending(m));
+            assert!(b.state.check_admission_genesis_market(m, artifact, true).is_err());
         }
         for i in 2..12 {
             point.block = Hash64::from_u64_word(i);

@@ -262,7 +262,8 @@ class FundingTests(unittest.TestCase):
             args = SimpleNamespace(fee_outpoint=source, parent='parent', header='header', state_root='root',
                                    carriage='carriage', config='config', builder=Path('builder'), manifest=manifest)
             review = dict(selectedParent='parent', daa=20, migrationActivationDaa=12, authorityEnrolled=False,
-                          genesisMarkets=[dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None)],
+                          genesisMarkets=[dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None,
+                                              migrationPending=False, migrationCompleted=False, moe3Exists=False)],
                           coinbaseSpendMaturityDaa=10, bindingReview=dict(inventory=INVENTORY,
                           container=None, activeRegistrant=dict(outpoint=REGISTRANT_BOND, address=ADDRESS)))
             profile = dict(genesisHash=TESTNET12_GENESIS, consensusParamsId='bc'*32, consensusScheduleId='cd'*32)
@@ -339,7 +340,8 @@ class FundingTests(unittest.TestCase):
         check_coin_maturity(dict(entry, isCoinbase=False), 101, 10)
 
     def test_requires_active_migration_before_funding(self):
-        market = dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None)
+        market = dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None,
+                      migrationPending=False, migrationCompleted=False, moe3Exists=False)
         review = dict(selectedParent='p', daa=12, migrationActivationDaa=12, genesisMarkets=[market], authorityEnrolled=False)
         check_migration(review, 'p')
         with self.assertRaisesRegex(ValueError, 'no market migration activation DAA'):
@@ -351,6 +353,10 @@ class FundingTests(unittest.TestCase):
                        dict(genesisMarkets=[dict(market, enrollmentMarketError='pending')])):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check_migration(dict(review, **change), 'p')
+
+        for key in ('migrationPending', 'migrationCompleted', 'moe3Exists'):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'cannot start migration'):
+                check_migration(dict(review, genesisMarkets=[dict(market, **{key: True})]), 'p')
 
     def test_followup_admission_uses_the_selected_committee_and_migration_state(self):
         pending = dict(migrationPending=True, migrationCompleted=False, moe3Exists=False)
