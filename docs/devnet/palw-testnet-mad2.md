@@ -35,4 +35,4 @@ mad2-admission の latestProposal は採否、期限未決、矛盾保留を sel
 
 市場移行を待たせる既存 Claim は RPC ビュー `moe3-migration-claims-page` にモデル ID を渡して確認する。続きは `モデルID/nextAfter` で読み、空のページでも nextAfter がある間は続ける。selectedBlock が途中で変わった場合は同じ親で取り直す。Claim の処理は元の義務・期限に従う。他モデルの未決件数を一律の登録条件に加えない。
 
-通常CLIでは `mining review-mad2-enrollment` で登録条件を確認する。オンライン照会の `daa` は開示した親状態、`reviewDaa` はその状態を確約する選択先端のDAA。市場移行と共通認可の有効化後、登録者が `mining fund-mad2-enrollment --pinned-block HASH --manifest PATH --class CLASS --funding PATH --output-packet PATH` で登録取引を準備できる。fundingには登録者の支出可能なoutpointと承認済みの手数料上限を指定する。今回のSmolLM2登録では `fee_cap` は489,762 sompi以下、全5取引の累計上限は2,005,236 sompi。準備時には送信しない。登録取引の提出には同じ選択先端を要し、変わった場合は新しい先端の市場・委員会状態を再確認する。
+通常CLIでは `mining review-mad2-enrollment` で登録条件を確認する。オンライン照会の `daa` は開示した親状態、`reviewDaa` はその状態を確約する選択先端のDAA。市場移行と共通認可の有効化後、登録者が `mining fund-mad2-enrollment --pinned-block HASH --manifest PATH --class CLASS --expected-container-root ROOT --funding PATH --output-packet PATH` で登録取引を準備できる。fundingには登録者の支出可能なoutpointと承認済みの手数料上限を指定する。今回のSmolLM2登録では `fee_cap` は489,762 sompi以下、全5取引の累計上限は2,005,236 sompi。準備時には送信しない。登録取引の提出には同じ選択先端を要し、変わった場合は新しい先端の市場・委員会状態を再確認する。

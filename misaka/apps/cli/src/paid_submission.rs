@@ -83,7 +83,7 @@ pub(crate) async fn mad2_intake_carriage(
 }
 
 pub async fn fund_mad2_enrollment(
-    ctx: &Ctx, pinned: Hash64, manifest: &Path, class: Hash64, funding: &Path, output: &Path,
+    ctx: &Ctx, pinned: Hash64, manifest: &Path, class: Hash64, expected_container_root: Hash64, funding: &Path, output: &Path,
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_tir_container_v1::palw_tir_container_registrant_v1};
     use misaka_cli::{mad2_enrollment, paid_hex64};
@@ -105,6 +105,11 @@ pub async fn fund_mad2_enrollment(
     if !review.enrollment_ready {
         return Err(error(format!("MAD2 enrollment unavailable: {}", review.report)));
     }
+    let bound = kaspa_consensus_core::palw_tir_container_v1::palw_tir_bound_container_v1(&view.state, class)
+        .ok_or_else(|| error("model container binding has not been accepted"))?;
+    if bound.container_root != expected_container_root {
+        return Err(error("selected model container differs from the expected binding"));
+    }
     let input = spendable_fee_input(&node, funding).await?;
     paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
     let (_, bond) = palw_tir_container_registrant_v1(&view.state, &class).map_err(error)?
@@ -121,7 +126,7 @@ pub async fn fund_mad2_enrollment(
     let fee = amount.checked_sub(change).ok_or_else(|| error("invalid enrollment change"))?;
     let id = Transaction::try_from(tx.clone()).map_err(error)?.id();
     save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
-    println!("{}", serde_json::json!({"transactionId":id,"feeSompi":fee,"payer":address.to_string(),"pinnedBlock":pinned,"packet":output}));
+    println!("{}", serde_json::json!({"transactionId":id,"feeSompi":fee,"payer":address.to_string(),"class":class,"containerRoot":expected_container_root,"pinnedBlock":pinned,"packet":output}));
     Ok(())
 }
 

@@ -538,6 +538,8 @@ enum MiningCmd {
         #[arg(long)]
         class: kaspa_consensus_core::Hash64,
         #[arg(long)]
+        expected_container_root: kaspa_consensus_core::Hash64,
+        #[arg(long)]
         funding: std::path::PathBuf,
         #[arg(long)]
         output_packet: std::path::PathBuf,
@@ -3800,8 +3802,8 @@ async fn run_cli() -> std::process::ExitCode {
             Ok(())
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundMad2Enrollment { pinned_block, manifest, class, funding, output_packet }) => Box::pin(async move {
-            paid_submission::fund_mad2_enrollment(ctx, pinned_block, &manifest, class, &funding, &output_packet).await
+        Command::Mining(MiningCmd::FundMad2Enrollment { pinned_block, manifest, class, expected_container_root, funding, output_packet }) => Box::pin(async move {
+            paid_submission::fund_mad2_enrollment(ctx, pinned_block, &manifest, class, expected_container_root, &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1EpochStart { pinned_block, successor_authority, funding, output_packet }) => Box::pin(async move {
