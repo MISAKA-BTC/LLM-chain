@@ -25,6 +25,38 @@ fn entry(dir: &Path, round: Hash64, kind: &[u8], dealer: usize, holder: usize, p
     Delivery { path, aad }
 }
 
+// Publish the discoverable marker only after the complete custody directory is durable.
+// The temporary record travels inside the directory, so a restart can finish the same
+// publication without sampling any new polynomial.
+const PENDING_MARKER: &str = "pending-provision-marker";
+
+fn verify_marker(path: &Path, expected: &[u8; 64]) -> io::Result<()> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() { return Err(invalid("invalid common duty custody marker")); }
+    let mut stored = Vec::new();
+    file.take(65).read_to_end(&mut stored)?;
+    if stored.as_slice() != expected { return Err(invalid("invalid common duty custody marker")); }
+    Ok(())
+}
+
+fn finish_publication(root: &File, dir: &Path, marker: &Path, assignment: &[u8; 64]) -> io::Result<()> {
+    let pending = dir.join(PENDING_MARKER);
+    match verify_marker(&pending, assignment) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return verify_marker(marker, assignment),
+        Err(e) => return Err(e),
+    }
+    root.sync_all()?;
+    match std::fs::hard_link(&pending, marker) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => verify_marker(marker, assignment)?,
+        Err(e) => return Err(e),
+    }
+    root.sync_all()?;
+    std::fs::remove_file(pending)?;
+    File::open(dir)?.sync_all()
+}
+
 /// Provision all three purpose-specific polynomials atomically once at assignment.
 /// An incomplete existing directory or an incorrect storage key is an error.
 pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 32], blue: u64, short_policy: Option<Hash64>) -> io::Result<()> {
@@ -33,26 +65,25 @@ pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 
     }
     let dir = directory(root, epoch);
     let marker = dir.with_extension("provisioned");
+    let root_fd = File::open(root)?;
+    // SAFETY: the live directory descriptor owns the lock until prepare returns.
+    if unsafe { libc::flock(root_fd.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
     let check = || -> io::Result<()> {
-        let expected = epoch.assignment.as_bytes();
-        let mut stored = Vec::new();
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&marker)?
-            .take(65)
-            .read_to_end(&mut stored)?;
-        if stored.as_slice() != expected.as_slice() {
-            return Err(invalid("invalid common duty custody marker"));
-        }
         for purpose in RecoveryPurpose::ORDERED {
             entry(&dir, epoch.round_ref(purpose), b"coeff", seat, seat, seat).read::<4>(storage)?;
         }
-        Ok(())
+        finish_publication(&root_fd, &dir, &marker, &epoch.assignment.as_bytes())
     };
     match std::fs::symlink_metadata(&dir) {
         Ok(info) if info.is_dir() && info.mode() & 0o077 == 0 => return check(),
         Ok(_) => return Err(invalid("invalid common duty custody directory")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    match std::fs::symlink_metadata(&marker) {
+        Ok(_) => return Err(invalid("previously provisioned common custody is missing")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
@@ -68,12 +99,8 @@ pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 
     }
     // A missing directory after publication must never silently create a fresh polynomial in an old round.
     release::provision(tmp.path(), epoch, seat, short_policy.is_some() && short_policy == epoch.capacity_policy)?;
-    let mut guard = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&marker)?;
-    guard.write_all(&epoch.assignment.as_bytes())?;
-    guard.sync_all()?;
-    File::open(root)?.sync_all()?;
+    retain_once(tmp.path(), PENDING_MARKER, &epoch.assignment.as_bytes())?;
     std::fs::rename(tmp.path(), &dir)?;
-    File::open(root)?.sync_all()?;
     check()
 }
 
@@ -240,6 +267,26 @@ pub fn retain_once(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_provisioning_publishes_only_the_staged_assignment() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("common-tb1-test");
+        let root_fd = File::open(root.path()).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        let marker = dir.with_extension("provisioned");
+        let assignment = [7; 64];
+        assert!(finish_publication(&root_fd, &dir, &marker, &assignment).is_err());
+        for already_linked in [false, true] {
+            retain_once(&dir, PENDING_MARKER, &assignment).unwrap();
+            if already_linked { std::fs::hard_link(dir.join(PENDING_MARKER), &marker).unwrap(); }
+            assert!(finish_publication(&root_fd, &dir, &marker, &[8; 64]).is_err());
+            finish_publication(&root_fd, &dir, &marker, &assignment).unwrap();
+            assert!(!dir.join(PENDING_MARKER).exists());
+            finish_publication(&root_fd, &dir, &marker, &assignment).unwrap();
+            std::fs::remove_file(&marker).unwrap();
+        }
+    }
 
     #[test]
     fn a_ready_reservation_survives_restart_before_the_share_and_refuses_another_end() {

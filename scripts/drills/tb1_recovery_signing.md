@@ -51,7 +51,7 @@ misaka --network testnet-12 --rpc "$WRPC" mining submit-lifecycle-packet --packe
 
 ### 後継役務の公開VSS記録の搬送
 
-該当する用途・段階の署名済み公開packetを指定する。preceding cutは計画がその段階の開始に定めたblue scoreの選択block。役務端末間で交換する私信や秘密鍵をこの入力に使わない。
+担当席のworkerは、対象割当の `common-tb1-{assignment}/vss-{round}-{dealer}-{seat}-{phase}-{index}.packet` に署名済み公開記録を保存する。申立てや訂正が発生しない段階では該当packetは生成されない。提出時は該当する用途・段階のファイルを指定する。preceding cutは計画がその段階の開始に定めたblue scoreの選択block。役務端末間で交換する私信や秘密鍵をこの入力に使わない。
 
 ```bash
 misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-vss \

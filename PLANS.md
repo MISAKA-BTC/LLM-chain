@@ -459,3 +459,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 公開4ノードのSmolLM2受賞・売買の照合を拡張。受賞元の選択親で署名済みPanel支払先・同periodのBFT planを開き、受賞前後の受取人別未払行から、順序付きcoinbase出力と4ノードでの受理まで追跡する。既存残額との合算時は受賞寄与額と出力額を別記。BFT planなしの枠は未払いとして記録。Python対象9件成功。Rustは構文のみ。実支払・公開Finalは未確認。
 - 通常CLIの有償登録・実計算前に、指定blockが選択チェーン上にあり、carriageの親・commitmentと一致することを照合。G14は採掘Originalの再実行前に受付と共通の署名・EXEC登録・四Root由来Ticket・登録時target検証を使用する。既承認・反証済み・期限後の承認処理は実推論前に終了。構文・差分のみ確認、公開推論と署名は未実施。
 - 共通役務の公開VSS（complaint・correction・consistent）の署名済みpacketを通常CLIで検査・資金付与する入口を追加。用途別roster、ML-DSA-87署名、選択チェーンの先行cutとblue score、現在sink、手数料入力を確認して提出前packetを保存。各取引の手数料試算・builder回帰を追加。Rustは構文のみ確認。初回3署名・VSS送信・支出は未実施。
+- 共通TB1の係数・署名journalを初期化する際、公開用markerの永続化直後に停止すると秘密材料のディレクトリが見つからず復帰できない順序を修正。割当単位の保存先を先に永続化し、同じ材料の公開だけを再開できる。旧markerのみが残る場合は再生成を拒否。中断位置2種のRust回帰を追加（未実行）、構文と差分確認。運用資料にworkerの公開VSS packet名を記録。
