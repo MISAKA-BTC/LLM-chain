@@ -75,6 +75,8 @@ def reviewed_stage_policy(profile, expected_id):
             if compute < load['computeMass'] or transient < load['transientMass'] or transport < SHORT_FREEZE_BYTES:
                 raise ValueError(f'{purpose} certificate slice cannot carry TB1SFR01')
     if profile.get('publicationPolicy') == 'TB1HCR01':
+        if not profile['partition'][2] or any(not stages[i][2] for stages in phases.values() for i in (0, 1, 2, 3, 4, 6, 7)):
+            raise ValueError('authenticated TB1 requires verifier work for private exchange, public VSS, release and certificate')
         load = carrier_load(1, HANDOVER_BYTES)
         compute, transient, _, _, transport, _ = phases['ROLE'][7]
         if compute < load['computeMass'] or transient < load['transientMass'] or transport < HANDOVER_BYTES:

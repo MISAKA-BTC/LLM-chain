@@ -99,6 +99,13 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
         partition: Resources([200_000; 6]), phases: [[Resources([1; 6]); 9]; 3],
         max_open_assignments: 2, short_freeze: true, authenticated_handover: true,
     };
+    const MISSING_READY_WORK: Policy = {
+        let mut policy = TEST_POLICY;
+        policy.phases[1][4].0[2] = 0;
+        policy
+    };
+    scheduled.palw_tb1_common_capacity = Some((old.consensus_params_id(), &MISSING_READY_WORK));
+    assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     const FULL_BLOCK: Policy = Policy { partition: Resources([500_000; 6]), ..TEST_POLICY };
     scheduled.palw_tb1_common_capacity = Some((old.consensus_params_id(), &FULL_BLOCK));
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());

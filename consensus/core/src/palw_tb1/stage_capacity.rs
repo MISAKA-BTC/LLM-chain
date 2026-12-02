@@ -32,6 +32,14 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// A signature or reconstruction cannot be covered by a zero-work reservation.
+    /// The positive weights and per-block budgets still require profile calibration.
+    pub(crate) fn reserves_verification_work(&self) -> bool {
+        self.partition.0[2] > 0 && self.phases.iter().all(|phases| {
+            [0, 1, 2, 3, 4, 6, 7].into_iter().all(|phase| phases[phase].0[2] > 0)
+        })
+    }
+
     pub fn id(&self) -> Hash64 {
         use sha3::{Digest, Sha3_512};
         Hash64::from_bytes(
@@ -279,7 +287,7 @@ impl Allocation {
         evidence_end: u64,
     ) -> io::Result<Option<Self>> {
         let Some(policy) = params.palw_tb1_stage_capacity_policy() else { return Ok(None) };
-        if (policy.authenticated_handover && !policy.short_freeze) || state.tb1_stage_reservation(assignment)?.is_some() {
+        if (policy.authenticated_handover && (!policy.short_freeze || !policy.reserves_verification_work())) || state.tb1_stage_reservation(assignment)?.is_some() {
             return Ok(None);
         }
         let Some(reservation) = Reservation::make(policy, assignment, plan, blue, daa, evidence_end) else { return Ok(None) };

@@ -290,6 +290,17 @@ class CommonRecoveryTest(unittest.TestCase):
         r.reviewed_stage_policy(profile, expected())
         report = r.capacity_review(proposal(), short_freeze=True, authenticated_handover=True)
         self.assertEqual([w['purpose'] for w in report['daaWindows'] if w['stage']=='successorAuthorization'], ['ROLE'])
+        for purpose in profile['phases']:
+            for phase in (0, 1, 2, 3, 4, 6, 7):
+                row = profile['phases'][purpose][phase]
+                row[2] = 0
+                with self.subTest(purpose=purpose, phase=phase), self.assertRaisesRegex(ValueError, 'verifier work'):
+                    r.reviewed_stage_policy(profile, expected())
+                row[2] = 100000
+        profile['partition'][2] = 0
+        with self.assertRaisesRegex(ValueError, 'verifier work'):
+            r.reviewed_stage_policy(profile, expected())
+        profile['partition'][2] = 100000
         profile['phases']['ROLE'][8][5] = r.INITIAL_PROOF_STOCK - 1
         with self.assertRaisesRegex(ValueError, 'retention'):
             r.reviewed_stage_policy(profile, expected())

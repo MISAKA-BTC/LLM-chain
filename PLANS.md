@@ -461,3 +461,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 共通役務の公開VSS（complaint・correction・consistent）の署名済みpacketを通常CLIで検査・資金付与する入口を追加。用途別roster、ML-DSA-87署名、選択チェーンの先行cutとblue score、現在sink、手数料入力を確認して提出前packetを保存。各取引の手数料試算・builder回帰を追加。Rustは構文のみ確認。初回3署名・VSS送信・支出は未実施。
 - 共通TB1の係数・署名journalを初期化する際、公開用markerの永続化直後に停止すると秘密材料のディレクトリが見つからず復帰できない順序を修正。割当単位の保存先を先に永続化し、同じ材料の公開だけを再開できる。旧markerのみが残る場合は再生成を拒否。中断位置2種のRust回帰を追加（未実行）、構文と差分確認。運用資料にworkerの公開VSS packet名を記録。
 - TB1の署名前レビューに、鍵登録後のEXEC・PANEL公開用制御取引の内訳を追加。苦情がない場合はネイティブworkerの規則に従って公開consistentを0件とする。各用途3 dealer・各3 Ready・3 releaseなら25取引7,579,650 sompi、4 dealer・各4 Ready・4 releaseなら39取引11,744,774 sompi。ROLE・採掘・Court・再送・初回5取引を除く。Python対象27件成功、支出なし。
+- TB1HCR01容量表を照合し、3用途の私信交換・苦情・訂正・整合確認・Ready・release・certificateで検証作業予約が0でも、他列が正なら通ることを確認。新profileの設定検査、初回・通常交代の割当受付、署名前レビューで拒否するよう修正。21箇所とpartitionのゼロ値を含むPython対象27件成功。実測単位・十分な予約量・有効化境界は未採択。Rustは構文確認のみ。

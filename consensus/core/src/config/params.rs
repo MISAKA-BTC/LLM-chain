@@ -5294,6 +5294,7 @@ impl Params {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("common TB1 roles require an adopted capacity profile"));
             };
             if !policy.short_freeze || !policy.authenticated_handover || policy.max_open_assignments == 0
+                || !policy.reserves_verification_work()
                 || policy.partition.0[..2].iter().any(|&mass| mass == 0 || mass >= self.max_block_mass)
             {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid authenticated TB1 capacity profile"));
