@@ -6,10 +6,51 @@ use crate::{
     Hash, Hash64,
     config::{genesis::PALW_T12_GENESIS, params::Params},
 };
-use borsh::BorshSerialize;
+use borsh::{BorshDeserialize, BorshSerialize};
+use sha3::{Digest, Sha3_512};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 
 pub const DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/rebootstrap/v1";
+
+/// Public schedule in EXEC, PANEL, ROLE order. Each round has independent
+/// VSS exchange, complaint, reveal, consistency, ready and freeze positions.
+#[derive(BorshDeserialize, BorshSerialize)]
+pub struct RecoveryRound {
+    pub vss_and_freeze_blue: [u64; 6],
+    pub release_from_daa: u64,
+    pub deadline_exclusive_daa: u64,
+    pub freeze_policy: Hash64,
+}
+
+#[derive(BorshDeserialize, BorshSerialize)]
+pub struct RecoveryPlan {
+    pub suite: Hash64,
+    pub roster: Hash64,
+    pub rounds: [RecoveryRound; 3],
+}
+
+impl RecoveryPlan {
+    fn commitments(&self) -> Result<(Hash64, Hash64), &'static str> {
+        if self.suite == Hash64::default() || self.roster == Hash64::default() {
+            return Err("missing recovery suite or roster");
+        }
+        for round in &self.rounds {
+            if round.freeze_policy == Hash64::default()
+                || round.release_from_daa >= round.deadline_exclusive_daa
+                || round.vss_and_freeze_blue.windows(2).any(|w| w[0] >= w[1])
+            {
+                return Err("invalid recovery round schedule");
+            }
+        }
+        let hash = |domain: &[u8], bytes: Vec<u8>| {
+            Hash64::from_bytes(Sha3_512::new().chain_update(domain).chain_update(bytes).finalize().into())
+        };
+        Ok((
+            hash(b"MISAKA/TB1/testnet12/successor/v1", borsh::to_vec(self).map_err(|_| "invalid plan")?),
+            hash(b"MISAKA/TB1/testnet12/rounds/v1", borsh::to_vec(&self.rounds).map_err(|_| "invalid rounds")?),
+        ))
+    }
+}
 
 /// Canonical Borsh field order. The ML-DSA context carries the wire version.
 #[derive(Clone, BorshSerialize)]
@@ -26,16 +67,17 @@ pub struct RecoveryStatement {
 }
 
 impl RecoveryStatement {
-    pub fn verify_certificate(&self, plan: &Tb1BootstrapPlan, ruleset: Hash, signatures: &[(u8, &[u8])]) -> Result<(), &'static str> {
+    pub fn verify_certificate(&self, plan: &Tb1BootstrapPlan, successor_plan: &RecoveryPlan, ruleset: Hash, signatures: &[(u8, &[u8])]) -> Result<(), &'static str> {
+        let (successor, rounds) = successor_plan.commitments()?;
         if self.genesis != PALW_T12_GENESIS.hash
             || self.ruleset != ruleset
             || self.generation != 1
             || self.predecessor != Params::palw_t12_public_tb1_plan_id_v1()
             || plan.id() != self.predecessor
             || self.stable_anchor == Hash64::default()
-            || self.successor == Hash64::default()
+            || self.successor != successor
             || self.successor == self.predecessor
-            || self.rounds_commitment == Hash64::default()
+            || self.rounds_commitment != rounds
             || self.valid_from_daa >= self.deadline_exclusive_daa
         {
             return Err("invalid testnet-12 recovery statement");

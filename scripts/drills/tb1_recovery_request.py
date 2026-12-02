@@ -1,7 +1,7 @@
 """Encode the testnet-12 recovery statement for independent offline review.
 
 All digests are canonical lowercase hex. Supply the stable native anchor and
-the commitments of the reviewed successor and its rounds. No keys are needed.
+the canonical public successor plan. No keys are needed.
 """
 import argparse
 import hashlib
@@ -32,8 +32,9 @@ def statement(genesis, ruleset, anchor, successor, rounds, valid_from, deadline)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path, help='published old committee manifest')
-    for name in ('ruleset', 'anchor', 'successor', 'rounds'):
+    for name in ('ruleset', 'anchor'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--plan', type=Path, required=True, help='512-byte canonical successor plan')
     parser.add_argument('--valid-from', type=int, required=True)
     parser.add_argument('--deadline', type=int, required=True)
     args = parser.parse_args()
@@ -42,9 +43,29 @@ def main():
     actual = hashlib.sha3_512(b'MISAKA/private/TB1/isolated-bootstrap/v1' + plan).hexdigest()
     if len(plan) != 10520 or actual != PREDECESSOR or manifest['planId'] != actual:
         parser.error('manifest differs from the testnet-12 recovery predecessor')
-    body = statement(GENESIS, args.ruleset, args.anchor, args.successor, args.rounds,
+    successor_plan = args.plan.read_bytes()
+    if len(successor_plan) != 512:
+        parser.error('expected suite and roster roots, followed by EXEC, PANEL and ROLE rows')
+    suite, roster = successor_plan[:64], successor_plan[64:128]
+    rows = successor_plan[128:]
+    if not any(suite) or not any(roster):
+        parser.error('missing suite or roster')
+    review = {}
+    for index, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
+        blue_and_daa = struct.unpack_from('<8Q', rows, index * 128)
+        policy = rows[index * 128 + 64:(index + 1) * 128]
+        blue = blue_and_daa[:6]
+        start, end = blue_and_daa[6:]
+        if not any(policy) or any(a >= b for a, b in zip(blue, blue[1:])) or start >= end:
+            parser.error(f'invalid {purpose} schedule')
+        review[purpose] = dict(vssAndFreezeBlue=blue, releaseFromDaa=start,
+                               deadlineExclusiveDaa=end, freezePolicy=policy.hex())
+    successor = hashlib.sha3_512(b'MISAKA/TB1/testnet12/successor/v1' + successor_plan).hexdigest()
+    rounds = hashlib.sha3_512(b'MISAKA/TB1/testnet12/rounds/v1' + rows).hexdigest()
+    body = statement(GENESIS, args.ruleset, args.anchor, successor, rounds,
                      args.valid_from, args.deadline)
-    print(json.dumps(dict(context=DOMAIN, unsignedStatementHex=body.hex(),
+    print(json.dumps(dict(context=DOMAIN, suite=suite.hex(), roster=roster.hex(),
+                          successor=successor, roundsCommitment=rounds, rounds=review, unsignedStatementHex=body.hex(),
                           sha3_512=hashlib.sha3_512(body).hexdigest()), indent=2))
 
 

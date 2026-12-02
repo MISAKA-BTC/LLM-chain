@@ -228,6 +228,8 @@ d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6
 6. restartでは台帳の世代・後継・消費状態とローカルの署名・曝露journalを照合する。reorgでは台帳の効果だけをundoし、曝露したroundを別freezeに再利用しない。IBDは認可本文、署名、安定anchor、旧状態、後継commitment、使用世代を再検証する。署名・曝露履歴を復元できないholderは役務を再開しない。
 7. 有効化前に、認可の正常系、2署名、重複席、異なる本文・網・世代、期限両端、通常後継との競合、再利用、曝露後reorg、cold restart、IBDを照合する。合意状態に基づく拒否とholderローカルの停止を区別する。
 
+復旧計画v1の公開encodingは512 B固定とする。先頭はsuite commitmentと順序付きroster commitment（各64 B）。続くEXEC、PANEL、ROLEの各128 Bは、exchange・complaint・reveal・consistent・ready・freezeのblue位置、release開始DAA、排他的期限DAA（各u64 LE）、freeze policy commitment（64 B）を格納する。後継plan IDはASCII `MISAKA/TB1/testnet12/successor/v1` と全512 Bの連結のSHA3-512、round一覧はASCII `MISAKA/TB1/testnet12/rounds/v1` と末尾384 Bの連結のSHA3-512とする。署名者はsuite、roster、各freeze policyの元資料と日程を照合する。commitmentの一致のみではrole資格、容量予約、native上の適用条件は成立しない。
+
 ## 10. control容量と既受理救済
 
 VSS私信・公開資料・cross-check・complaint・訂正・Ready・release・certificate・終端・保持・journalの全工程を事前予約する。全用途を同時に動かす場合は合算し、EXEC/PANEL二用途だけの添付容量例をSCHEDULE/ROLE等を含む総量として流用しない。
