@@ -25,11 +25,11 @@ def proposal():
                 seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
 
 
-def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48, close_gap=10):
+def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48, close_gap=10, common_expiry=None):
     opening = bytearray()
     for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
         freeze = role_placeholder if purpose == 'ROLE' else bytes.fromhex(plan['rounds'][purpose]['freezePolicy'])
-        opening.extend(struct.pack('<8Q', 600, 600 + complaint_width, 670, 690, 720, 740 + close_gap*i, 350 + 5*i, 355 + 5*i) + freeze)
+        opening.extend(struct.pack('<8Q', 600, 600 + complaint_width, 670, 690, 720, 740 + close_gap*i, 350 + 5*i, common_expiry or 355 + 5*i) + freeze)
     opening.extend(struct.pack('<QQ', blue_stride, daa_stride))
     schedule = r.hash_bytes('MISAKA/TB1/common-role/rolling-schedule/v1', opening)
     terms = dict(next_suite='dc'*64, next_schedule=schedule.hex(), service_from_daa=300,
@@ -76,6 +76,25 @@ class CommonRecoveryTest(unittest.TestCase):
                 else:
                     result = r.review_role_continuation(plan, terms, opening, profile)
                     self.assertEqual(result['roleHandoverBlueGaps'], dict(initial=14, rolling=14, minimum=14))
+
+    def test_rolling_capacity_can_exceed_initial_handover_capacity(self):
+        from unittest.mock import patch
+        plan = proposal()
+        for purpose in ('EXEC', 'PANEL'):
+            plan['rounds'][purpose]['deadlineExclusiveDaa'] = 270
+        terms, opening = continuation(plan, common_expiry=370)
+        phases = {purpose: [[1]*6 for _ in range(9)] for purpose in plan['rounds']}
+        for stages in phases.values():
+            stages[8][5] = 10
+        profile = dict(publicationPolicy='TB1HCR01', phases=phases, partition=[100]*6, maxOpenAssignments=2)
+        # Isolate calendar capacity from the independent carrier size check.
+        with patch.object(r, 'check_public_carriers'):
+            report = r.review_role_continuation(plan, terms, opening, profile)
+            self.assertEqual(report['certificateOverlapLowerBound']['required'][5], 65)
+            self.assertEqual(report['rollingCertificateOverlapLowerBound']['required'][5], 69)
+            profile['partition'][5] = 68
+            with self.assertRaisesRegex(ValueError, 'calendar needs 69'):
+                r.review_role_continuation(plan, terms, opening, profile)
 
     def test_handover_certificate_needs_simultaneous_retention(self):
         old = proposal()

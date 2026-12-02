@@ -739,7 +739,7 @@ def review_role_continuation(proposal, terms, opening, profile=None):
     if profile is not None:
         review['paidOriginalWindow'] = paid_original_window(
             rounds, profile.get('publicationPolicy') in ('TB1SFR01', 'TB1HCR01'))
-        successor = dict(rounds=rounds, validFromDaa=first, evidenceUntilExclusive=evidence)
+        successor = dict(rounds=rounds, validFromDaa=first, serviceUntilExclusive=end, evidenceUntilExclusive=evidence)
         check_public_carriers(profile, successor)
         review['singleAssignmentCapacity'] = single_assignment_capacity(profile, successor)
         if profile.get('publicationPolicy') == 'TB1HCR01':
@@ -756,6 +756,17 @@ def review_role_continuation(proposal, terms, opening, profile=None):
                                      f'from ROLE freeze to successor preparation; got {gap}')
             review['roleHandoverBlueGaps'] = dict(**gaps, minimum=minimum_gap)
             review['certificateOverlapLowerBound'] = certificate_overlap_capacity(profile, proposal, successor)
+            # The first ordinary generation may have different release windows
+            # and retention from the initial recovery generation. Check the
+            # signed rolling schedule against its own shifted successor.
+            next_rounds = {
+                purpose: dict(vssAndFreezeBlue=[cut + blue_stride for cut in row['vssAndFreezeBlue']],
+                              releaseFromDaa=row['releaseFromDaa'] + daa_stride,
+                              deadlineExclusiveDaa=row['deadlineExclusiveDaa'] + daa_stride)
+                for purpose, row in rounds.items()
+            }
+            rolling = dict(rounds=next_rounds, evidenceUntilExclusive=evidence + daa_stride)
+            review['rollingCertificateOverlapLowerBound'] = certificate_overlap_capacity(profile, successor, rolling)
     return review
 
 
