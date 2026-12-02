@@ -1257,8 +1257,8 @@ impl Qf1TerminalUpdate {
             route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, claim))));
         match self {
             Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
-            | Self::CommonConflict(_) | Self::CommonRecovery(_) | Self::CommonDutyKeys(_)
-            | Self::CommonJointReady(_) | Self::CommonRoleFreeze(_) | Self::CommonHandover(_)
+            | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_)
+            | Self::CommonJointReady(_) | Self::CommonRoleFreeze(_) | Self::CommonHandover(..)
             | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(_) => common,
             Self::Preparation(_) | Self::ExecClose(..) | Self::ExecCertificate(_)
             | Self::PanelClose(..) => winners,

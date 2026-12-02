@@ -510,6 +510,62 @@ impl<'a> SuccessorExecPanelQualification<'a> {
 }
 
 impl QualifiedExecPanel {
+    /// Rebuild the qualification of a common-duty cohort from the selected
+    /// assignment, its reserved service windows and both verified Ready cuts.
+    pub fn from_common_state(
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        epoch: &super::vss_public::successor_ready::CommonVssEpoch,
+    ) -> io::Result<Self> {
+        let joint = state.tb1_common_joint_ready(epoch.assignment)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing common joint Ready"))?;
+        Self::from_common_ready(state, epoch, &joint)
+    }
+
+    /// During candidate validation the joint receipt can be verified in
+    /// this block. Its block hash cannot be an input to the coinbase marker.
+    pub fn from_common_ready(
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        epoch: &super::vss_public::successor_ready::CommonVssEpoch,
+        joint: &super::vss_public::successor_ready::JointReadyReceipt,
+    ) -> io::Result<Self> {
+        use super::rebootstrap::RecoveryPurpose;
+        use crate::{config::genesis::PALW_T12_GENESIS, palw_attempt_v2::palw_network_domain_v2_for};
+        let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
+        let reservation = state.tb1_stage_reservation(epoch.assignment)?
+            .filter(|r| r.assignment == epoch.assignment)
+            .ok_or_else(|| invalid("missing assignment stage reservation"))?;
+        if !joint.matches_common(epoch) {
+            return Err(invalid("joint Ready differs from the common assignment"));
+        }
+        let chain = palw_network_domain_v2_for(b"testnet-12", Some(PALW_T12_GENESIS.hash));
+        let pair = |purpose: RecoveryPurpose, kind: Tb1MiningPurpose| -> io::Result<_> {
+            let i = purpose.ordinal() as usize;
+            let schedule = &epoch.plan.rounds[i];
+            let round = Tb1MiningRound {
+                chain_id: chain.as_bytes(), roster_root: epoch.plan.roster.as_bytes(), role_epoch: epoch.epoch_number,
+                logical_round: purpose.ordinal(), purpose: kind, schedule_id: epoch.assignment.as_bytes(),
+                close_blue_score: schedule.vss_and_freeze_blue[5], release_from_daa: schedule.release_from_daa,
+                deadline_exclusive_daa: schedule.deadline_exclusive_daa,
+            };
+            let mut hash = Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/common-mining-qualification/v1")
+                .chain_update(round.id()).chain_update(reservation.purpose_commitment(purpose).as_byte_slice())
+                .chain_update(borsh::to_vec(&joint.rounds[i])?);
+            for (key, channels) in epoch.keys.iter().zip(&epoch.channels) {
+                hash.update(key);
+                hash.update(channels[i].as_byte_slice());
+            }
+            Ok((round, hash.finalize().into()))
+        };
+        let (exec, exec_root) = pair(RecoveryPurpose::Exec, Tb1MiningPurpose::Exec)?;
+        let (panel, panel_root) = pair(RecoveryPurpose::Panel, Tb1MiningPurpose::Panel)?;
+        if exec.close_blue_score >= panel.close_blue_score || exec.release_from_daa >= panel.release_from_daa
+            || exec.release_from_daa >= exec.deadline_exclusive_daa || panel.release_from_daa >= panel.deadline_exclusive_daa
+        {
+            return Err(invalid("invalid common EXEC/PANEL close or release order"));
+        }
+        Ok(Self::from_roots(exec, exec_root, panel, panel_root))
+    }
+
     pub fn new(
         exec: Tb1MiningRound,
         exec_q: &Tb1Qualification<'_>,

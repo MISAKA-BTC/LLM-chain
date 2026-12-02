@@ -504,6 +504,17 @@ impl BranchPublicationGate {
             {
                 return Err(invalid("retained freeze differs from the authorized successor qualification"));
             }
+            if let super::common_role::RoleSource::Common(epoch) = &source {
+                let pair = super::qualification::QualifiedExecPanel::from_common_ready(state, epoch, &ready)?;
+                let (expected, root) = match purpose {
+                    RecoveryPurpose::Exec => (pair.exec(), pair.exec_qual()),
+                    RecoveryPurpose::Panel => (pair.panel(), pair.panel_qual()),
+                    RecoveryPurpose::Role => return Err(invalid("unexpected ROLE mining close")),
+                };
+                if round.id() != expected.id() || selected.prepared.qualification().root() != root {
+                    return Err(invalid("mining freeze differs from the reserved common Ready qualification"));
+                }
+            }
             gate.successor = Some(Box::new(SuccessorPublication { source, ready, purpose }));
         }
         Ok((gate, selected.prepared))
