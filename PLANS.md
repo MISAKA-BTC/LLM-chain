@@ -598,3 +598,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1容量採択で未測のrelease多項式復元・証明照合について、4席のうち3/4公開席×3/4資格dealerの4組を同じ最適化バイナリで個別計時する入口を追加。Rust構文確認のみ。時間・容量の採択値は未確定。
 
 - MAD2のモデル別配分照会を選択ブロック自身のDAAに固定し、同一epochの実在する行のみ表示する。行が欠けている場合にも選択epochと次の配分境界DAAを返し、SmolLM2の票受理監査で記録する。境界への到達は配分発生を保証しない。Python 14件成功、Rust構文確認、ビルドなし。
+
+- 2026-12-03 08:12 JST、公開4ノードの選択sinkとヘッダーのPALW commitmentが一致（DAA 23,628、blue 107,471）。照会中のsink移動なし。4台ともMAD2委員会未登録、SmolLM2の有効YESなし。復旧anchor照会は4台ともunknown view。署名・送信なし。原票 claims-evidence/fleet-recovery-and-admission-20261202T231235Z.json（SHA256 f7d8d07e88ff8520e65bbeb1aba048f7a59cf2bdef284096a01c9d625429c7d4）。
