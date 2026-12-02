@@ -167,6 +167,36 @@ def capacity_review(proposal):
                       'retained bytes, service work and pre-existing obligations. Blue scores can skip. No capacity is reserved.')
 
 
+def review_public_timing(proposal, samples, depths):
+    from fractions import Fraction
+    from math import ceil
+
+    review = timing_review(samples, proposal['rounds'], depths)
+    lag = max(depths['pruningDepth'], depths['observedBlueLag'])
+    windows = review['windows']
+    durations = [Fraction(w['headerTimeDeltaMs'], w['deltaBlue']) * lag for w in windows
+                 if w['headerTimeDeltaMs'] > 0]
+    review['onePruningCatchupEstimate'] = dict(
+        blue=lag, minimumHeaderMs=ceil(min(durations)) if durations else None,
+        maximumHeaderMs=ceil(max(durations)) if durations else None,
+        scope='One observed pruning lag projected using each positive header-time window. Excludes transport and inclusion.')
+    rates = [Fraction(w['deltaDaa'], w['deltaBlue']) for w in windows]
+    for purpose, schedule in proposal['rounds'].items():
+        projection = review['estimateUsingHighestObservedDaaPerBlue'][purpose]
+        freeze = schedule['vssAndFreezeBlue'][5]
+        if freeze < samples[0][1]:
+            projection['releaseReview'] = 'freeze already past; inspect its actual selected block'
+            continue
+        catchup_daa = samples[0][2] + ceil((freeze - samples[0][1] + lag) * max(rates))
+        open_daa = max(catchup_daa, schedule['releaseFromDaa'])
+        projection['estimatedRemainingDaaAfterStability'] = schedule['deadlineExclusiveDaa'] - open_daa
+        projection['releaseReview'] = ('no projected publication window' if open_daa >= schedule['deadlineExclusiveDaa']
+                                       else 'positive projected window; verify native ancestry and actual inclusion')
+    review['remainingDaaBeforeRecoveryExpiry'] = proposal['deadlineExclusiveDaa'] - samples[0][2]
+    review['scope'] = 'Selected-header observations; no guarantee of future inclusion, exact blue cuts or finality.'
+    return review
+
+
 def review_packet(body, manifest, witness):
     if witness:
         raise ValueError("all-bond recovery requires an empty roster witness")
@@ -225,10 +255,7 @@ def main():
             with closing(WsRpc(port=args.timing_rpc_port, timeout=10)) as rpc:
                 samples = observe_timing(rpc)
                 depths = publication_depths(rpc, samples[0])
-                timing = timing_review(samples, proposal['rounds'], depths)
-                timing['remainingDaaBeforeRecoveryExpiry'] = proposal['deadlineExclusiveDaa'] - samples[0][2]
-                timing['scope'] = 'Observed selected-header timing; future inclusion, exact blue cuts and finality are not guaranteed.'
-
+                timing = review_public_timing(proposal, samples, depths)
         if args.carrier_out:
             if not args.approved_assignment:
                 raise ValueError('assembly requires --approved-assignment')

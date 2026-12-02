@@ -65,6 +65,17 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(custody['logicalBytesPerSeatPerRound'], 4*312 + 12*180 + 4*114 + 4*(212+3521))
         self.assertEqual(custody['logicalBytesFourSeatsThreeRounds'], 12 * custody['logicalBytesPerSeatPerRound'])
 
+    def test_role_and_mining_release_wait_for_observed_pruning_lag(self):
+        samples = [(str(i), i, i // 2, i * 1000) for i in range(96, 35, -1)]
+        depths = dict(finalityDepth=10, pruningDepth=200, observedBlueLag=400)
+        plan = proposal()
+        plan['rounds']['ROLE'].update(releaseFromDaa=251, deadlineExclusiveDaa=252)
+        review = r.review_public_timing(plan, samples, depths)
+        estimates = review['estimateUsingHighestObservedDaaPerBlue']
+        self.assertEqual(review['onePruningCatchupEstimate']['minimumHeaderMs'], 400000)
+        self.assertEqual(estimates['ROLE']['releaseReview'], 'no projected publication window')
+        self.assertGreater(estimates['EXEC']['estimatedRemainingDaaAfterStability'], 0)
+
     def test_public_packet_for_node_review(self):
         body = r.body_for(proposal(), 200)
         manifest = bytes(10520)

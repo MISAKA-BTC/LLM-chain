@@ -1,0 +1,48 @@
+{
+  "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+  "observedAt": "2026-12-02T10:41:49.652184+00:00",
+  "tip": "d620710f278087990ffff5e4554f8b41928d2c0b03dab779369622eb2758f27a266b39c1453f2253682320c177240e3be097d8e082b4d51d8a157c0a3005ca95",
+  "daa": 23346,
+  "blue": 106898,
+  "depths": {
+    "finalityDepth": 600,
+    "pruningDepth": 74920,
+    "tip": "d620710f278087990ffff5e4554f8b41928d2c0b03dab779369622eb2758f27a266b39c1453f2253682320c177240e3be097d8e082b4d51d8a157c0a3005ca95",
+    "pruningPoint": "3e778e5ac5bd5bc613eee0d98ccef4db1284f3dafdd0bff6bb4a75ca5067defb3c42dd1b859d9931ceed4922aca4233d9c6ad3e6df8bb3ba5a7c2fadc0812674",
+    "pruningBlue": 31800,
+    "pruningDaa": 6612,
+    "observedBlueLag": 75098,
+    "observedDaaLag": 16734
+  },
+  "selectedIntervals": 192,
+  "selectedBlueIncrements": {
+    "1": 191,
+    "2": 1
+  },
+  "windows": [
+    {
+      "newest": "d620710f278087990ffff5e4554f8b41928d2c0b03dab779369622eb2758f27a266b39c1453f2253682320c177240e3be097d8e082b4d51d8a157c0a3005ca95",
+      "oldest": "d3b170c941bfcf2c5a0f47db121251ee347a2ac8e82ace3efc6ed8d33b45c69d8ccce284716cff6eb55157701ace6881486d2bc8fcf7e8ace517853d56b3bd96",
+      "selectedIntervals": 64,
+      "deltaBlue": 65,
+      "deltaDaa": 32,
+      "headerTimeMs": 5218261
+    },
+    {
+      "newest": "d3b170c941bfcf2c5a0f47db121251ee347a2ac8e82ace3efc6ed8d33b45c69d8ccce284716cff6eb55157701ace6881486d2bc8fcf7e8ace517853d56b3bd96",
+      "oldest": "7091a3daef09632f7cd5c3e44737f37299b65b9171c8a3770458dca3d3fdc66e12d9e858abe5186d6df10e56ecc58f0bd3bd88a01e7539d5ed572dc00bf4d83b",
+      "selectedIntervals": 64,
+      "deltaBlue": 64,
+      "deltaDaa": 32,
+      "headerTimeMs": 5094925
+    },
+    {
+      "newest": "7091a3daef09632f7cd5c3e44737f37299b65b9171c8a3770458dca3d3fdc66e12d9e858abe5186d6df10e56ecc58f0bd3bd88a01e7539d5ed572dc00bf4d83b",
+      "oldest": "0ba1d7cba29f1326c7acca90ae5f2f3ea2cf8950a5c11ff2d3a711d68a90a468a61d60903d6813541d4dd8bb3c9dba00dca5ba56fb9a5971a7811f6bd5d8fd45",
+      "selectedIntervals": 64,
+      "deltaBlue": 64,
+      "deltaDaa": 32,
+      "headerTimeMs": 5279197
+    }
+  ]
+}

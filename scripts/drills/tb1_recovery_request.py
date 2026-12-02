@@ -375,8 +375,10 @@ def timing_review(rows, schedules, depths):
     projections = {}
     for purpose, schedule in schedules.items():
         phases = {}
-        for phase, blue in zip(('exchange', 'complaint', 'reveal', 'consistent', 'ready', 'freeze'),
-                               schedule['vssAndFreezeBlue'], strict=True):
+        names = ('exchange', 'complaint', 'reveal', 'consistent', 'ready', 'freeze')
+        if len(schedule['vssAndFreezeBlue']) != len(names):
+            raise ValueError('expected six TB1 blue cuts')
+        for phase, blue in zip(names, schedule['vssAndFreezeBlue']):
             distance = blue - tip[1]
             estimate = tip[2] + ceil(distance * max(rates)) if distance >= 0 else None
             phases[phase] = dict(blue=blue, estimatedDaa=estimate)
