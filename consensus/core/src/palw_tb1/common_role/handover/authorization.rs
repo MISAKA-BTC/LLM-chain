@@ -123,6 +123,30 @@ impl Statement {
         })
     }
 
+    /// Recover the signed opening before the successor epoch starts. At this point
+    /// the certificate and successor edge exist, but the handover receipt does not.
+    pub fn certified_opening(
+        params: &Params, state: &PalwChainStateV2, expected_authority: Hash64,
+    ) -> io::Result<(Self, ScheduleOpening)> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "missing or inconsistent certified successor");
+        let current = CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
+        let predecessor = current.authority_id.ok_or_else(invalid)?;
+        let [assignment, authority, _] = state.tb1_cohort_successor(predecessor)?.ok_or_else(invalid)?;
+        if authority != expected_authority || state.tb1_cohort_authority(assignment)? != Some(authority) {
+            return Err(invalid());
+        }
+        let record = state.tb1_cohort_certificate(assignment)?.ok_or_else(invalid)?;
+        let start = record.len().checked_sub(CERTIFICATE_BYTES).ok_or_else(invalid)?;
+        let packet = record[start..].strip_prefix(TAG).ok_or_else(invalid)?;
+        let opening = borsh::from_slice(&packet[..OPENING_BYTES])?;
+        let (statement, source) = Self::selected(params, state, &opening)?;
+        if statement.id() != authority || statement.freeze != assignment || statement.parent_authority != predecessor {
+            return Err(invalid());
+        }
+        statement.verify_retained(&opening, &source.keys, &record)?;
+        Ok((statement, opening))
+    }
+
     /// Open a retained normal handover at a pinned state, including retired generations.
     /// Admission already checks these signatures. Recheck them on demand for audit.
     pub fn audit_handover(params: &Params, state: &PalwChainStateV2, successor_round: Hash64) -> io::Result<(Self, [usize; 3])> {

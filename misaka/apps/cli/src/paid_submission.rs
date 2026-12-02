@@ -173,6 +173,38 @@ pub async fn fund_tb1_release(
     save_tb1_control(&node, &view, pinned, serde_json::json!({"close":close,"purpose":purpose.name()}), payload, funding, output).await
 }
 
+pub async fn fund_tb1_epoch_start(
+    ctx: &Ctx, pinned: Hash64, successor: Hash64, funding: &Path, output: &Path,
+) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::{
+        common_role::handover::{Handover, TAG, authorization::Statement},
+        stage_capacity::Allocation,
+    };
+    let node = wallet::connect(ctx).await?;
+    let (view, head) = selected_carriage(&node, pinned).await?;
+    if !node.params.palw_tb1_common_roles_active_at(head.daa_score) {
+        return Err(error("common TB1 duties are inactive"));
+    }
+    let (statement, opening) = Statement::certified_opening(&node.params, &view.state, successor).map_err(error)?;
+    let mut payload = TAG.to_vec();
+    payload.extend_from_slice(statement.role_round.as_byte_slice());
+    borsh::to_writer(&mut payload, &opening).map_err(error)?;
+    let receipt = Handover::open(&view.state, pinned, view.parent, head.blue_score, head.daa_score, &payload)
+        .map_err(error)?.ok_or_else(|| error("successor opening is outside its start window or duty keys differ"))?;
+    if receipt.assignment != statement.freeze || receipt.epoch_number != statement.generation {
+        return Err(error("selected handover differs from the certified assignment or generation"));
+    }
+    let duty = view.state.tb1_common_service_duty(receipt.assignment).map_err(error)?
+        .ok_or_else(|| error("missing successor duty"))?;
+    if Allocation::check(&node.params, &view.state, receipt.assignment, &receipt.plan, head.blue_score,
+        head.daa_score, duty.evidence_until_exclusive).map_err(error)?.is_none() {
+        return Err(error("successor plan cannot reserve its stage capacity"));
+    }
+    let review = serde_json::json!({"successorAuthority":successor,"generation":receipt.epoch_number,
+        "assignment":receipt.assignment,"sourceRound":receipt.source_round,"successorRound":receipt.round()});
+    save_tb1_control(&node, &view, pinned, review, payload, funding, output).await
+}
+
 pub async fn fund_tb1_handover(
     ctx: &Ctx, pinned: Hash64, successor: Hash64, certificate: &Path, funding: &Path, output: &Path,
 ) -> CliResult {
