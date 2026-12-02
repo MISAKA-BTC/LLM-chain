@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from smol_admission_carriers import CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, check_binding, check_coin_maturity, check_migration, authorized_value, payment, spendable
+from smol_admission_carriers import ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, check_binding, check_coin_maturity, check_migration, authorized_value, payment, spendable
 from smol_fee_budget import reserve
 
 
@@ -31,6 +31,11 @@ class FundingTests(unittest.TestCase):
     def test_binding_acceptance_controls_each_admission_spend(self):
         row = {'class':CLASS, 'inventory':INVENTORY, 'container':None}
         review = dict(bindingReview=row)
+        for signer in [None, dict(outpoint=REGISTRANT_BOND, address='another'), dict(outpoint='another', address=ADDRESS)]:
+            row['activeRegistrant'] = signer
+            with self.assertRaisesRegex(ValueError, 'active SmolLM2 registrant'):
+                check_binding(review, 'binding')
+        row['activeRegistrant'] = dict(outpoint=REGISTRANT_BOND, address=ADDRESS)
         check_binding(review, 'binding')
         for stage in ('enrollment', 'proposal', 'vote'):
             with self.assertRaisesRegex(ValueError, 'not yet accepted'):

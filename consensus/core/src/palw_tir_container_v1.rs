@@ -247,7 +247,15 @@ pub fn palw_tir_container_binding_signer_v1<'a>(
     state: &'a crate::palw_state_v2::PalwChainStateV2,
     binding: &PalwTirContainerBindingV1,
 ) -> Result<Option<(&'a crate::palw_state_v2::PalwBondKeyV2, &'a crate::palw_state_v2::PalwBondStateV2)>, &'static str> {
-    let class = state.class(&binding.class_id).ok_or("a container binding names an unknown class")?;
+    palw_tir_container_registrant_v1(state, &binding.class_id)
+}
+
+/// Resolve the same selected registrant for pre-sign review before the opening is submitted.
+pub fn palw_tir_container_registrant_v1<'a>(
+    state: &'a crate::palw_state_v2::PalwChainStateV2,
+    class_id: &Hash64,
+) -> Result<Option<(&'a crate::palw_state_v2::PalwBondKeyV2, &'a crate::palw_state_v2::PalwBondStateV2)>, &'static str> {
+    let class = state.class(class_id).ok_or("a container binding names an unknown class")?;
     Ok(class
         .registrant_bond
         .as_ref()

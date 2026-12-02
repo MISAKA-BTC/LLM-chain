@@ -438,7 +438,14 @@ pub(super) fn enroll_mad2(
             let registered = state.class(&id).ok_or("requested binding class is not registered")?;
             state.tir_class_v1(&id).ok_or("requested binding class has no TIR record")?;
             let bound = kaspa_consensus_core::palw_tir_container_v1::palw_tir_bound_container_v1(state, id);
-            Ok(serde_json::json!({"class":id,"inventory":registered.artifact_root,"container":bound.map(|row| row.container_root)}))
+            let signer = kaspa_consensus_core::palw_tir_container_v1::palw_tir_container_registrant_v1(state, &id)?
+                .map(|(key, bond)| {
+                    let payload = kaspa_hashes::blake2b_512_address_payload(&bond.pubkey);
+                    let address = kaspa_addresses::Address::new(params.prefix(), kaspa_addresses::Version::PubKeyHashMlDsa87, &payload.as_bytes());
+                    serde_json::json!({"outpoint":format!("{}:{}", key.0.transaction_id, key.0.index), "address":address.to_string()})
+                });
+            Ok(serde_json::json!({"class":id,"inventory":registered.artifact_root,"container":bound.map(|row| row.container_root),
+                "activeRegistrant":signer}))
         }).transpose()?;
         println!("{}", serde_json::json!({"selectedParent":point.block, "daa":point.daa_score, "plan":plan,
             "policy":policy, "version":version, "rosterMarker":Hash64::from_bytes(marker), "authorityEnrolled":enrolled,

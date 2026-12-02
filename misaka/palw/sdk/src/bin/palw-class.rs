@@ -103,7 +103,7 @@ USAGE:
                         --eof-offer <offer.borsh> --policy <tokenizer-policy.borsh> --out <fresh-json>
     palw-class tir-container-binding --network <id> [--drill-salt <hex>] --artifact <class.palwtir>
                          --container <index.palwart> --expect-class <128hex> --expect-root <128hex>
-                         --expect-container-root <128hex> [--key-file <registrant seed>] --out <fresh-file>
+                         --expect-container-root <128hex> [--key-file <registrant seed> [--expect-registrant-address <address>]] --out <fresh-file>
     palw-class improve <policy|hard-case|opt-in|setter-set|dataset|artifact|licence|candidate|adapter-list|rollback>
                          --network <id> [--drill-salt <hex>] --key-file <ml-dsa-87 seed> [--bond <txid:index>]
                          [--spec <json>] [--parent <parent.palwtir> --section <candidate.palwtirs> | --artifact <candidate.palwtir>]
@@ -2413,6 +2413,10 @@ fn tir_container_binding(args: &mut Vec<String>, network: Option<&str>) -> Resul
     let network: NetworkId = network.ok_or("--network is required")?.parse().map_err(|why| format!("--network: {why}"))?;
     let salt = take_flag(args, "--drill-salt").map(|s| PalwDrillSaltV1::from_hex(&s).map_err(|why| why.to_string())).transpose()?;
     let key_file = take_flag(args, "--key-file");
+    let expected_registrant = take_flag(args, "--expect-registrant-address");
+    if expected_registrant.is_some() && key_file.is_none() {
+        return Err("--expect-registrant-address requires --key-file".into());
+    }
     let mut require = |flag: &str| take_flag(args, flag).ok_or_else(|| format!("{flag} is required"));
     let artifact = require("--artifact")?;
     let container = require("--container")?;
@@ -2440,6 +2444,11 @@ fn tir_container_binding(args: &mut Vec<String>, network: Option<&str>) -> Resul
     let context = PALW_TIR_CONTAINER_BINDING_SIGNATURE_CONTEXT_V1;
     let (stage, bytes) = if let Some(key_file) = key_file {
         let key = ValidatorKey::from_seed(load_validator_seed(&key_file)?);
+        if let Some(expected) = expected_registrant
+            && key.funding_address(params.prefix()).to_string() != expected
+        {
+            return Err("signing key differs from the expected registrant address".into());
+        }
         let signature = key.sign_message(message.as_byte_slice(), context)?;
         ("signed_object", borsh::to_vec(&tir_container_binding_object_v1(binding, signature)))
     } else {

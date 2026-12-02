@@ -28,6 +28,7 @@ CONTAINER = '2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aec
 MANIFEST = 'dc13a3c372ca5553f83ea5f891589bc0fa0b9a34eac0bcc92da92926c6b11405'
 CANDIDATE = '651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a'
 ADDRESS = 'misakatest:qf86yr8pd2tddtmxcgv2ka669jl4892th6eze9nswk734ucdmhm7klmfjr2g2xjccdys40zslud2erdzfmyngfxsw2f2k3upc5f2my0hnll0wcyk'
+REGISTRANT_BOND = '5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1'
 SCRIPT = '000076c4404fa20ce16a96d6af66c218ab775a2cbf53954bbeb22c967075bd1af30dddf7eb7f6990d4851a58c3490abc50ff1aac8da24ec93424d07292ab4781c512ad91f788a6'
 ROOTS = {
     '0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2': 6081608351,
@@ -137,6 +138,8 @@ def check_binding(review, stage):
     require(root is None or root == CONTAINER, 'conflicting immutable container binding')
     if stage == 'binding':
         require(root is None, 'binding already accepted; skip the binding transaction')
+        require(row.get('activeRegistrant') == dict(outpoint=REGISTRANT_BOND, address=ADDRESS),
+                'binding requires the selected active SmolLM2 registrant bond and address')
     else:
         require(root == CONTAINER, 'approved container binding is not yet accepted')
 

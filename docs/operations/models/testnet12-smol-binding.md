@@ -67,7 +67,8 @@ binding=(tir-container-binding --network testnet-12 --artifact "${ARTIFACT:?}" -
 palw-class "${binding[@]}" --out "$work/unsigned.borsh" > "$work/unsigned.json"
 jq -e '.stage == "unsigned_binding" and .signature_context == "misaka-palw/tir-container-binding/v1"
   and .network_domain == "24ad68f58ea4c11a3cce9e7f9a1080266fb9a2f1edcf8581cd339913cc434a1624af360cd74279ed2ef9fcc08788de73355b5c673261aeb5ba6094e91c72149f" and .signature_message == "e1d6260496d7c2b08a3231f1601071b82f8a51f9f721327806a672b41a966824cb1d5df812ce331397f041e92d648efea244a38b99e238431b0f136c0362fbc9"' "$work/unsigned.json" >/dev/null
-palw-class "${binding[@]}" --key-file "${REGISTRANT_KEY:?}" --out "$work/binding.object" > "$work/signed.json"
+registrant=$(PYTHONPATH=scripts/ops python3 -B -c 'from smol_admission_carriers import ADDRESS; print(ADDRESS)')
+palw-class "${binding[@]}" --key-file "${REGISTRANT_KEY:?}" --expect-registrant-address "$registrant" --out "$work/binding.object" > "$work/signed.json"
 jq -e --slurpfile u "$work/unsigned.json" '.stage == "signed_object" and .signature_message == $u[0].signature_message' "$work/signed.json" >/dev/null
 
 preview=(misaka --network testnet-12 --rpc "${WRPC:?}" --output json palw submit-object
