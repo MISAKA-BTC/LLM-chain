@@ -80,7 +80,7 @@ pub(crate) fn execute(
     {
         return Err("pending vote differs from the chosen network, candidate or proposal commitment".into());
     }
-    if !params.palw_current_protocol_active_at(point.daa_score)
+    if !registration::registered_hex64_active(params, point.daa_score)
         || !state.registered_hex64_opening_matches(proposal.model, request.anchor)
     {
         return Err("selected anchor has no active registered HEX64 opening".into());

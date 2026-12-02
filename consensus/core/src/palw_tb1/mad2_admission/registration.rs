@@ -93,6 +93,11 @@ pub(crate) fn split_hex64_program(wire: &[u8]) -> Option<(&[u8], &[u8], &[u8])> 
     Some((layout, base, frame))
 }
 
+/// Registered HEX64 proposals use both the disclosure rollout and the current admission fold.
+pub fn registered_hex64_active(params: &Params, daa: u64) -> bool {
+    params.palw_t12_initial_recovery_active_at(daa) && params.palw_current_protocol_active_at(daa)
+}
+
 pub fn open_registered_hex64(
     proposal: &AdmissionProposal, state: &crate::palw_state_v2::PalwChainStateV2, wire: &[u8], params: &Params, daa: u64,
 ) -> Option<crate::palw_qf1::decoder_spec::RegisteredDecoder> {
@@ -156,7 +161,7 @@ pub(crate) fn compatible(
             return None;
         }
         let wire = super::carrier(transactions, HEX64_TAG)?;
-        if !params.palw_current_protocol_active_at(daa) { return None; }
+        if !registered_hex64_active(params, daa) { return None; }
         return open_registered_hex64(proposal, state, wire, params, daa).map(|_| RegistrationOpening::RegisteredHex64);
     }
     let bytes = super::carrier(transactions, CANDIDATE_TAG)?;

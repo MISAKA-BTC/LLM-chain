@@ -699,6 +699,9 @@ pub(crate) fn propose(
     if candidate.network != "testnet-12" || request.deadline_exclusive <= point.daa_score {
         return Err("expected testnet-12 candidate and a future deadline".into());
     }
+    if !registration::registered_hex64_active(params, point.daa_score) {
+        return Err("registered HEX64 requires both the initial recovery and current protocol activation boundaries".into());
+    }
     let authority = state.mad2_admission_authority().ok_or("MAD2 authority is not enrolled")?;
     let bound = palw_tir_bound_container_v1(state, candidate.class_id).ok_or("class has no bound container")?;
     let mut wire = vec![0; candidate.program_disclosure_hex.len() / 2];
