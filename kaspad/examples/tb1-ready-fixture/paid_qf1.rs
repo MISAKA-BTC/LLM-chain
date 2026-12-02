@@ -1,6 +1,8 @@
 //! Build a fresh local paid EXEC from real bytes and an accepted common registration.
 #[path = "paid_hex64.rs"]
 pub(super) mod hex64;
+#[path = "model_capital.rs"]
+pub(super) mod model_capital;
 #[path = "mad2_vote.rs"]
 pub(super) mod mad2_vote;
 
