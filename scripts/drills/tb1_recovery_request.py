@@ -130,7 +130,18 @@ def review_registered_leases(rpc, leases, schedules, valid_from, deadline):
     return dict(point=tip, earliestCommonDaa=begin, untilExclusiveDaa=stop, leases=rows)
 
 
-def timing_review(rows, schedules):
+def exchange_finality_depth(rpc):
+    reply = rpc.call('getPalwFenceSchedule', {'view': 'pruned-storage', 'key': ''})
+    if not reply.get('available') or not reply.get('found'):
+        raise ValueError('selected node did not report its finality depth')
+    view = json.loads(reply['viewJson'])
+    depth = view.get('finalityDepth')
+    if view.get('kind') != 'palwPrunedStorage' or type(depth) is not int or depth <= 0:
+        raise ValueError('invalid finality depth in pruned-storage view')
+    return depth
+
+
+def timing_review(rows, schedules, finality_depth):
     from fractions import Fraction
     from math import ceil
     tip, oldest = rows[0], rows[-1]
@@ -152,11 +163,17 @@ def timing_review(rows, schedules):
             estimate = tip[2] + ceil(distance * max(rates)) if distance >= 0 else None
             phases[phase] = dict(blue=blue, estimatedDaa=estimate)
         estimate = phases['freeze']['estimatedDaa']
-        projections[purpose] = dict(phases=phases, releaseFromDaa=schedule['releaseFromDaa'],
+        # The exchange worker waits for the authorization block itself to be
+        # finalized. This nominal margin starts at the observation tip. Later
+        # inclusion, virtual-vs-tip blue differences and transport consume or
+        # shift the available window. Only the native ancestry check opens it.
+        margin = phases['exchange']['blue'] - tip[1] - finality_depth
+        projections[purpose] = dict(phases=phases, exchangeBlueMarginAfterOneFinalityDepthFromTip=margin,
+                                    releaseFromDaa=schedule['releaseFromDaa'],
                                     daaBeforeRelease=schedule['releaseFromDaa'] - estimate if estimate is not None else None)
     return dict(tip=tip[0], blue=tip[1], daa=tip[2], intervals=len(rows) - 1,
                 skippedBlueScores=tip[1] - oldest[1] - len(rows) + 1,
-                windows=windows, estimateUsingHighestObservedDaaPerBlue=projections)
+                windows=windows, holderExchangeFinalityDepth=finality_depth, estimateUsingHighestObservedDaaPerBlue=projections)
 
 
 def main():
@@ -252,7 +269,7 @@ def main():
         from misaka_wrpc_json import WsRpc
         rpc = WsRpc(port=args.timing_rpc_port, timeout=10)
         try:
-            timing = timing_review(observe_timing(rpc), review)
+            timing = timing_review(observe_timing(rpc), review, exchange_finality_depth(rpc))
         finally:
             rpc.close()
     registered = None

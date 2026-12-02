@@ -344,6 +344,15 @@ pub(super) fn fund_joint_ready(
     fund(&Config::new(params.clone()), funding, payload)
 }
 
+pub(super) fn fund_consistency(
+    params: &Params, directory: &std::path::Path, receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dealer: usize, cut: Hash64, funding: &std::path::Path,
+) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
+    let funding = serde_json::from_slice(&read(funding, 64 << 10)?)?;
+    let payload = kaspad_lib::sign_successor_consistency(directory, receipt, purpose, dealer, cut)?;
+    fund(&Config::new(params.clone()), funding, payload)
+}
+
 pub(super) fn fund_ready(params:&Params,directory:&std::path::Path,receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
     purpose:kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,dealer:usize,end:kaspa_consensus_core::palw_tb1::qualification::Tb1VssEnd,
     funding:&std::path::Path) -> Result<kaspa_rpc_core::RpcTransaction,Box<dyn std::error::Error>> {

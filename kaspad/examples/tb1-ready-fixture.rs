@@ -125,6 +125,17 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             return Err("expected an active recovery state at the selected header commitment".into());
         }
         let receipt = state.tb1_initial_recovery()?.ok_or("selected state has no authorized successor")?;
+        if action == "fund-consistent" {
+            use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+            let [purpose, dealer, funding] = extra else { return Err("expected PURPOSE DEALER FUNDING_JSON at the reveal deadline".into()) };
+            let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose.as_str()).ok_or("unknown VSS purpose")?;
+            if point.blue_score != receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[2] {
+                return Err("expected the state at the authorized reveal deadline".into());
+            }
+            let tx = paid_qf1::fund_consistency(&params, directory.as_ref(), &receipt, purpose, dealer.parse()?, point.block, funding.as_ref())?;
+            println!("{}", serde_json::json!({"successor":receipt.statement.successor, "round":receipt.round_ref(purpose), "transaction":tx}));
+            return Ok(());
+        }
         if action == "fund-ready" {
             let [purpose,dealer,root_hex,rpc_block,funding]=extra else {return Err("expected PURPOSE DEALER TRANSCRIPT_ROOT CONSISTENT_CUT_RPC_BLOCK FUNDING_JSON".into());};
             use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose,qualification::Tb1VssEnd};
