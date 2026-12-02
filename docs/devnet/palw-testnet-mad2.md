@@ -31,7 +31,7 @@ mad2-admission の latestProposal は採否、期限未決、矛盾保留を sel
 
 ## testnet-12 委員会登録前の市場照合
 
-選択済み親ブロックの carriage に対し、tb1-ready-fixture の `--t12-review-mad2-enrollment HEADER_COMMITMENT PUBLIC_COMMITTEE_JSON` を使う。支払鍵は不要。公開委員会と凍結計画を照合し、各 genesis 市場について適用中の規則での受付結果と、移行規則を適用した場合の結果を表示する。`marketAndAuthorityPreflightPassed` はその親での市場・委員会状態の検査結果で、正式な登録には資金付き取引の台帳受理が必要になる。
+選択済み親ブロックの carriage に対し、tb1-ready-fixture の `--t12-review-mad2-enrollment HEADER_COMMITMENT PUBLIC_COMMITTEE_JSON` を使う。支払鍵は不要。公開委員会と凍結計画を照合し、各 genesis 市場について適用中の規則での受付結果と、移行規則を適用した場合の結果を表示する。`marketAndAuthorityPreflightPassed` は評価DAAで共通認可・市場移行がともに有効で、委員会が未登録かつgenesis市場が1件以上あり全件が受付可能であることを示す値で、正式な登録には資金付き取引の台帳受理が必要になる。
 
 市場移行を待たせる既存 Claim は RPC ビュー `moe3-migration-claims-page` にモデル ID を渡して確認する。続きは `モデルID/nextAfter` で読み、空のページでも nextAfter がある間は続ける。selectedBlock が途中で変わった場合は同じ親で取り直す。Claim の処理は元の義務・期限に従う。他モデルの未決件数を一律の登録条件に加えない。
 
