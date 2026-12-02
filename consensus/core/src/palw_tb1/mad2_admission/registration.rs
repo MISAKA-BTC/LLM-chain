@@ -61,6 +61,53 @@ pub fn candidate_payload(object: &PalwConsensusObjectV2) -> std::io::Result<Vec<
     Ok(bytes)
 }
 
+/// HEX64 definitions for an existing class use a separate disclosure. The
+/// signed registration reference commits to its codec and the bound container.
+pub const HEX64_TAG: &[u8; 8] = b"MAD2HX01";
+
+pub fn hex64_registration_ref(model: Hash64, inventory: Hash64, container: Hash64, wire: &[u8]) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/MAD2/registered-hex64/v1")
+        .chain_update(model.as_bytes()).chain_update(inventory.as_bytes()).chain_update(container.as_bytes())
+        .chain_update(wire).finalize().into())
+}
+
+pub(crate) fn open_registered_hex64(
+    proposal: &AdmissionProposal, state: &crate::palw_state_v2::PalwChainStateV2, wire: &[u8], params: &Params, daa: u64,
+) -> Option<crate::palw_qf1::decoder_spec::DecoderSpec> {
+    use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
+    use crate::palw_tir_class_v1::{PalwTirClassV1, PalwTirLayoutV1, PALW_TIR_CLASS_VERSION_V1};
+    if !params.palw_t12_initial_recovery_active_at(daa)
+        || active_kernel(params, daa)? != proposal.kernel_contract
+        || wire.len() > crate::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES
+        || state.class(&proposal.model)?.artifact_root != proposal.artifact_root
+    { return None; }
+    let bound = crate::palw_tir_container_v1::palw_tir_bound_container_v1(state, proposal.model)?;
+    let container = bound.container_root;
+    if proposal.registration_ref != hex64_registration_ref(proposal.model, proposal.artifact_root, container, wire)
+        || proposal.readout.manifest != container || proposal.readout.final_norm != u16::MAX
+        || proposal.readout.scales.iter().any(|scale| *scale != Hash64::default())
+    { return None; }
+    let (layout_len, body) = wire.split_first_chunk::<4>()?;
+    let (base_len, body) = body.split_first_chunk::<4>()?;
+    let (layout, body) = body.split_at_checked(u32::from_le_bytes(*layout_len) as usize)?;
+    let (base, frame) = body.split_at_checked(u32::from_le_bytes(*base_len) as usize)?;
+    let mut reader = NativeWireReaderV1::new(layout, layout.len() as u64);
+    let shape = PalwTirLayoutV1::scan_native_wire_v1(&mut reader).ok()?;
+    if reader.remaining() != 0 || shape.heap > params.max_block_mass { return None; }
+    let record = state.tir_class_v1(&proposal.model)?;
+    let fence = params.palw_tir_v1_fence().filter(|f| f.activation.is_active(daa))?;
+    if record.prim_set_id != fence.prim_set_id || record.check_program_v1().is_err() { return None; }
+    let class = PalwTirClassV1 {
+        version: PALW_TIR_CLASS_VERSION_V1, program: record.program.as_ref().clone(),
+        layout: borsh::from_slice(layout).ok()?, tokenizer_id: record.tokenizer_id,
+    };
+    if class.layout_digest() != record.layout_digest { return None; }
+    let decoded = crate::palw_qf1::decoder_spec::DecoderSpec::open_registered(
+        &proposal.descriptor.as_bytes(), base, frame, proposal.model, proposal.artifact_root, &class,
+    ).ok()?;
+    (bound.bound_daa <= daa && bound.inner_leaf_count == u64::from(decoded.inventory_leaves)).then_some(decoded)
+}
+
 pub(crate) fn compatible(
     proposal: &AdmissionProposal,
     transactions: &[crate::tx::Transaction],
@@ -76,6 +123,15 @@ pub(crate) fn compatible(
     let kernel = active_kernel(params, daa)?;
     if proposal.kernel_contract != kernel {
         return None;
+    }
+    if params.palw_t12_initial_recovery_active_at(daa)
+        && transactions.iter().any(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(HEX64_TAG))
+    {
+        if transactions.iter().any(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(CANDIDATE_TAG)) {
+            return None;
+        }
+        let wire = super::carrier(transactions, HEX64_TAG)?;
+        return open_registered_hex64(proposal, state, wire, params, daa).map(|_| ());
     }
     let bytes = super::carrier(transactions, CANDIDATE_TAG)?;
     // Lifecycle tag 61 is the existing TIR registration. Reject other object

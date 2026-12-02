@@ -345,6 +345,14 @@ pub fn verify_exec_close_with_rules(
                         {
                             return Err(invalid("paid QF1 requires the active registered common YES and its checker"));
                         }
+                        if recovered_schedule && decision.proposal.readout.final_norm == u16::MAX {
+                            if model.tokenizer != state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing HEX64 class"))?.tokenizer_id
+                                || crate::palw_tb1::mad2_admission::registration::open_registered_hex64(
+                                    &decision.proposal, state, program, config, daa,
+                                ).is_none()
+                            { return Err(invalid("paid HEX64 disclosure differs from active registered decision")); }
+                            continue;
+                        }
                         let record = state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing registered QF1 program"))?;
                         let (_, _, tail) = model.open_program(record, program).map_err(invalid)?;
                         if !tail.is_empty() { return Err(invalid("trailing paid QF1 checker disclosure")); }

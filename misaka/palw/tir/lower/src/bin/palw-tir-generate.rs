@@ -431,6 +431,17 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
                     "node": spec.node, "slot": spec.slot, "width": spec.width
                 });
                 if let Some(f) = &frame {
+                    if a.describe_decoder && model.layout()?.is_some() {
+                        let layout = &model.header().layout;
+                        let base = spec.encode();
+                        let mut disclosure = Vec::new();
+                        disclosure.extend_from_slice(&u32::try_from(layout.len()).map_err(|_| "layout exceeds u32")?.to_le_bytes());
+                        disclosure.extend_from_slice(&u32::try_from(base.len()).map_err(|_| "decoder exceeds u32")?.to_le_bytes());
+                        disclosure.extend_from_slice(layout);
+                        disclosure.extend_from_slice(&base);
+                        disclosure.extend_from_slice(&encoded);
+                        description["hex64_program_disclosure_hex"] = hex(&disclosure).into();
+                    }
                     description["decoder_digest"] = spec.digest().to_hex().to_string().into();
                     description["attempt_frame"] = serde_json::json!(f);
                 }
