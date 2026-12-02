@@ -149,7 +149,7 @@ pub struct Fow1SuccessfulFinalV1 {
 
 // The two fixed-width prefixes distinguish the acceptance contract from its eventual successful Final.
 const G14_EXCLUDED_ACTORS: &[u8; 8] = b"G14EXCL1";
-const WINNER_TRACE_DESCRIPTOR: &[u8; 8] = b"G14WTRC1";
+pub(super) const WINNER_TRACE_DESCRIPTOR: &[u8; 8] = b"G14WTRC1";
 const WINNER_CLOSE_ASSIGNMENT: &[u8; 8] = b"TB1WCLS1";
 const PUBLIC_ORIGINAL: &[u8; 8] = b"FOW1G14A";
 const PUBLIC_FINAL: &[u8; 8] = b"FOW1G14F";
@@ -295,6 +295,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if let Some(rest) = key.strip_prefix(b"MOE3") && matches!(rest.len(), 9 | 33 | 65 | 129 | 133) {
         return match (rest.first(), rest.len()) {
             (Some(b'f'), 9) => <(Hash64, crate::palw_tb1::mad2_admission::service::Plan)>::scan_native_wire_v1(frame),
+            (Some(b'G'), 65) => <(Hash64, u64)>::scan_native_wire_v1(frame),
             (Some(b'r'), 65) => super::moe3_award::AwardReceipt::scan_native_wire_v1(frame),
             (Some(b'p'), 133) | (Some(b'h'), 129) => u128::scan_native_wire_v1(frame),
             (Some(b'w' | b's'), 65) | (Some(b'a'), 33) => Hash64::scan_native_wire_v1(frame),

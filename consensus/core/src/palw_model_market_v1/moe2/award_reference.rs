@@ -81,6 +81,9 @@ impl Moe2AwardReference {
         parent: &'s PalwChainStateV2,
         daa: u64,
     ) -> Result<&'s PalwBudgetClaimRowV1, &'static str> {
+        if parent.moe3_consumed_winner_permit(self.reservation)?.is_some() {
+            return Err("signed EXEC slot already consumed by a winner award");
+        }
         let row = parent
             .bond_budget()
             .and_then(|budget| budget.claim_row(&self.reservation))

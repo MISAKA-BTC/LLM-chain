@@ -3952,6 +3952,8 @@ impl PalwChainStateV2 {
         if let Some(route) = self.kernel_route_state_v1() {
             crate::palw_positive_rows_v2::restore::validate_positive_aux_restore_v2(&route.aux)
                 .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("inconsistent Positive aux rows: {error:?}")))?;
+            super::moe3_award::validate_winner_permits(route, Some(params.window_court()))
+                .map_err(|why| PalwStateV2Error::CarriageInconsistent(why.into()))?;
         }
         self.validate_public_verification_rows_v1()?;
         self.assert_vertex_consistency_v1()?;

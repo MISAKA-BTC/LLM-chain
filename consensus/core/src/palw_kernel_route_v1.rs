@@ -1655,6 +1655,7 @@ impl PalwKernelRouteStateV1 {
         }
         crate::palw_positive_rows_v2::restore::validate_positive_aux_restore_v2(&route.aux)
             .map_err(|error| format!("inconsistent Positive aux rows: {error:?}"))?;
+        crate::palw_state_v2::moe3_award::validate_winner_permits(&route, None)?;
         Ok(route)
     }
 

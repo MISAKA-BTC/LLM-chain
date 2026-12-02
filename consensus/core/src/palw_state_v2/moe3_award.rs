@@ -10,6 +10,9 @@ use crate::palw_security_certification_v1::Fow1CertificationSubjectV1;
 use crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work;
 use crate::tx::ScriptPublicKey;
 
+mod winner_permit;
+pub(crate) use winner_permit::validate_winner_permits;
+
 pub const TAG: &[u8; 8] = b"MOE3PAY1";
 
 /// A P2PKH destination derived directly from the salted genesis and the full
@@ -300,6 +303,12 @@ pub(super) fn apply(
     if !super::private_moe2_settlement::same_exec_reservation(funds, live) || funds.model.map(|p| p.0) != Some(model) || funds.bond != slot.quote.funding_bond {
         return Err(bad("MOE3 slot funding changed"));
     }
+    // Original admission writes this descriptor only for a funded, ticket-qualified
+    // HEX64 registration. Its policy was fixed at the EXEC close.
+    let qualified = winner_permit::qualified(route, reference.claim);
+    if qualified && !builder.state.winner_court_owned_by(slot.quote.deadline, reference.reservation, reference.claim).map_err(bad)? {
+        return Err(bad("winner award requires ownership of its original signed slot"));
+    }
     let payment = subject.certified_payment(parent, builder.params, daa).ok_or(bad("missing MOE3 Final or Gate C"))?;
     if subject.certified_payment(&builder.state, builder.params, daa) != Some(payment) {
         return Err(bad("MOE3 certified payment changed"));
@@ -361,6 +370,9 @@ pub(super) fn apply(
         builder.write_kernel_row_encoded_v1(TABLE, RETRY, Some(&pending))?;
     }
     receipt.check_conservation().map_err(bad)?;
+    if qualified {
+        builder.write_kernel_row_encoded_v1(TABLE, &row(b'G', reference.reservation.as_byte_slice()), Some(&(reference.claim, horizon)))?;
+    }
     builder.write_kernel_row_encoded_v1(TABLE, &claim, Some(&receipt))?;
     for k in uses { builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&reference.claim))?; }
     Ok(())
