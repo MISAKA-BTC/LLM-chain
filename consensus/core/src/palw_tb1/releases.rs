@@ -403,6 +403,50 @@ mod tests {
         }
     }
 
+    /// Time the two polynomial stages called by verify_release_roster after signature checks.
+    #[test]
+    #[ignore = "resource calibration using the optimized TB1 test binary"]
+    fn measure_four_seat_release_reconstruction() {
+        use std::{hint::black_box, time::Instant};
+        let roster = super::super::bootstrap::Tb1BootstrapPlan::coordinates();
+        let context = Tb1ReleaseContext { round_ref: &[3; 64], ..EXEC };
+        let coefficient = |byte| {
+            let mut bytes = [byte; 66];
+            bytes[0] = 1;
+            Tb1Field::from_bytes(&bytes).unwrap()
+        };
+        for dealers in [3, 4] {
+            let qualified: Vec<_> = (0..dealers).collect();
+            let constants: Vec<_> = qualified.iter().map(|&d| (d, coefficient(31 + d as u8))).collect();
+            let shares: Vec<Vec<_>> = roster.iter().map(|&x| constants.iter().map(|&(dealer, constant)| {
+                (dealer, coefficient(87 + dealer as u8).mul_add(x, constant))
+            }).collect()).collect();
+            for holders in [3, 4] {
+                let releases = shares.iter().take(holders).enumerate().map(|(holder_slot, shares)| {
+                    (holder_slot, Tb1HolderRelease { context, holder_slot, shares })
+                }).collect();
+                let set = Tb1ReleaseSet { context, roster: &roster, f: 1, qualified: &qualified, releases };
+                let budget = dealers * super::super::reconstruction::matrix_cells(1, holders - 3, holders).unwrap();
+                let certificate = set.assemble(budget).unwrap();
+                assert_eq!(set.verify(&certificate).unwrap(), constants);
+                for sample in 0..5 {
+                    let start = Instant::now();
+                    for _ in 0..32 {
+                        black_box(set.assemble(black_box(budget)).unwrap());
+                    }
+                    let reconstruction = start.elapsed();
+                    let start = Instant::now();
+                    for _ in 0..32 {
+                        black_box(set.verify_seed(black_box(&certificate)).unwrap());
+                    }
+                    let verification = start.elapsed();
+                    println!("release_polynomials holders={holders} dealers={dealers} sample={sample} batches=32 reconstruction_ns={} verify_seed_ns={} debug_assertions={}",
+                        reconstruction.as_nanos(), verification.as_nanos(), cfg!(debug_assertions));
+                }
+            }
+        }
+    }
+
     #[test]
     fn qualification_counts_every_eligible_dealer_before_the_fixed_cut() {
         use crate::palw_tb1::qualification::{Tb1DealerEnd, Tb1PreparationCut, Tb1Ready, Tb1VssEnd};

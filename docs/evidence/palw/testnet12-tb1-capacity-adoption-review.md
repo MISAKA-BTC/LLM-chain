@@ -75,6 +75,14 @@
 
 現行codecの14,277 Bの証明を使用し、通常の `ShortFreeze::verify_packet` で3席分のML-DSA-87署名を一括検査する。計時前に正規証明の受理と最後の署名者の鍵を取り違えた場合の拒否を確認する。各組の所要時間を32で割ると証明1件あたりの時間になる。署名作成・選択枝の確認深度・台帳書き込み・役務端末の通信は計時外。Ready単体との比較には同一実行ファイル・CPUの結果を用いる。
 
+**4席共通役務のrelease復元・証明照合（未測定）。** 上記と同じ最適化済み実行ファイルで、通常のrelease検証が呼ぶ多項式復元と、証明の直接照合・seed導出を個別に計時できる。
+
+```sh
+"$TB1_TEST_BINARY" --ignored --exact palw_tb1::releases::tests::measure_four_seat_release_reconstruction --nocapture
+```
+
+資格dealer数3・4と公開席数3・4の4通りで、事前に各dealerの復元定数と期待値を照合する。各組の `reconstruction_ns` と `verify_seed_ns` はそれぞれ32 batchの合計。正常なshareを用いた処理時間で、署名・通信・履歴読取・台帳書込は含まない。
+
 公開VSSの最大件数は1用途48／16／16／16件。無苦情で資格dealerが3ならReady最低9件を検証する。1回の選択履歴読取で、payload長×4だけでもブロック上限から署名検証数は段階順に25／24／26／25回以下。公開履歴の再読を数えるときは該当段階の選択ブロック数を掛ける。鍵束縛4席の合計は208,660／663,280 Mass。現行の[台帳適用](../../../consensus/src/pipeline/virtual_processor/private_tb1_close.rs)は初回認可と各席の鍵登録それぞれに、ブロック内の lifecycle 取引が1件であることを要求する。初回認可1ブロックの後に鍵登録4ブロックが必要となる。[workerの新規準備](../../../misaka/palw/remote/src/tb1_exposure/successor_dealer/inbox/common.rs)は最初のexchange cut未満に限るため、最初のcutを C とすると認可収録時のblueは最大 C−5。これは各選択ブロックでblueが1ずつ進み、遅延なく収録できる場合の上限である。
 
 初回復旧と4席の鍵登録を別々の5ブロックで処理する場合、1入力・釣銭1出力では最大の単一取引が鍵登録（52,165 compute／165,820 transient Mass）になる。各上限500,000から引くと、同じ各ブロックでCourt・通常処理向けに確保できる量は最大447,835／334,180。これは初期5取引の収録に必要な境界値で、実際のCourt需要や採択すべき予約量は別途照合する。署名前レビューの `initialCarrierPacking.headroomAfterLargestCarrier` は指定した保護Massと最大取引の両方を差し引いた残余を示す。

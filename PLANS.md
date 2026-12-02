@@ -594,3 +594,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - SmolLM2の委員会登録・有償descriptor提案/開示・YES票の読戻しで、搬送ブロックの署名済み本文とPALWの状態に加え、選択子ブロックのnative受理IDを照合する。部分受理・重複IDは費用精算の成功扱いから除外。関連Python試験23件成功。実取引の提出・支出なし。
 
 - I17のEXEC_SLICEは後続anchorのcovered-slice裁定でconsumptionを記録する。通常foldが搬送ヘッダ自身を受理anchorとして消費する経路を拒否し、cold/pruned snapshotも同じ組合せを拒否する。復元fixtureに自己消費の拒否を追加。Rust構文確認のみ、実行試験・profile有効化は未実施。
+
+- TB1容量採択で未測のrelease多項式復元・証明照合について、4席のうち3/4公開席×3/4資格dealerの4組を同じ最適化バイナリで個別計時する入口を追加。Rust構文確認のみ。時間・容量の採択値は未確定。
