@@ -189,7 +189,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
     freeze_blue = rounds['ROLE']['vssAndFreezeBlue'][5]
     blue_windows.append(dict(stage='candidateFreeze', purpose='ROLE', start=freeze_blue, end=freeze_blue + 1,
                              minimum=carrier_load(1, freeze_base), maximum=carrier_load(1, freeze_base)))
-    fixed = 8 + 1452 + 10520 + 1
+    fixed = 8 + 1452 + (4 * 64 if authenticated_handover else 0) + 10520 + 1
     daa_windows.append(dict(purpose='initialCohort', stage='recovery', start=proposal['validFromDaa'],
                             end=proposal['deadlineExclusiveDaa'], minimum=carrier_load(1, fixed + 3 * 4628),
                             maximum=carrier_load(1, fixed + 4 * 4628)))
@@ -215,6 +215,24 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
     after_release.update(exposureJournal=(1, exposed_journal), signedRelease=(1, release_packet))
     shared = dict(marker=(1, 64), journalManifest=(1, 3 * 64 + 1 + COMMON_KEY_BYTES + (8 if short_freeze else 0)),
                   miningReleaseRequests=(2, 64), ownerBindingBody=(1, key_body))
+    handover_exchange = {}
+    if authenticated_handover:
+        vote = 1 + COMMON_SIGNATURE_BYTES
+        # The predecessor journal is shared across this assignment's three purposes.
+        # It stores the 8-byte tag, 64-byte lock ID and exact signed Borsh statement.
+        statement = 13 * 64 + 2 * 8
+        shared.update(handoverVoteJournal=(1, 8 + 64 + statement), handoverVotes=(4, vote),
+                      handoverPacket=(1, HANDOVER_BYTES))
+        # HCV1 header, sender and recipient, statement ID, then one seat's vote.
+        push = 4 + 2 + 64 + vote
+        routes = 4 * 3
+        handover_exchange['handoverVoteExchange'] = dict(
+            bytesPerSuccessfulPush=push, directedRoutesFourSeats=routes,
+            logicalBytesOnePushPerDirectedRoute=push * routes,
+            scope='One normal handover with all four seats, counting each directed push once. '
+                  'Polling can send the same vote again, including after reaching quorum. '
+                  'Repeated pushes, partial transfers and transport headers are excluded. '
+                  'This count estimates neither total traffic nor a bandwidth limit.')
     cold_cache = (12, COMMON_KEY_BYTES)
     def sizes(layout):
         return {kind: dict(count=n, bytesPerFile=width) for kind, (n, width) in layout.items()}
@@ -252,6 +270,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                     logicalBytesPerRound=per_round, logicalBytesThreeRounds=3 * per_round,
                     scope='Four participating seats, both stream directions, one successful transfer per directed route. '
                           'Excludes retries and network headers; these bytes consume no public carrier Mass.'),
+                **handover_exchange,
                 reservationLedger=dict(
                     assignmentKeyBytes=len(b'TB1/stage-capacity/v1/') + 64,
                     assignmentValueBytes=2 * 64 + 2 * 8 + 3 * 9 * (2 * 8 + 6 * 8),
@@ -271,7 +290,8 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                     logicalBytesPerSeatWithColdCache=retained + logical(dict(channel=cold_cache)),
                     additionalAbortBytesPerExposedRound=64,
                     scope='One selected assignment after all three releases, four Ready dealers, local owner binding '
-                          'and two mining requests. Channel keys are shared across assignments. Excludes keys held by '
+                          'and two mining requests. The authenticated profile includes the completed predecessor vote journal, '
+                          'up to four retained votes and one assembled packet per seat. Channel keys are shared across assignments. Excludes keys held by '
                           'the operator, old duties, competing Ready ends, open Court cases, snapshots and allocation overhead.'),
                 scope='Non-contextual Mass for distinct public control transactions under the one-input/one-change shape. '
                       'Minimum assumes a successful four-seat cohort with three qualified dealers and no complaints. '
