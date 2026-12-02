@@ -70,7 +70,7 @@ pub(super) struct Exchange {
     settings: Settings,
     root: PathBuf,
     listener: TcpListener,
-    current_assignment: Option<Hash64>,
+    current_assignment: Option<(Hash64, Instant)>,
     mining_cursor: Option<Hash64>,
     last_ballot_tip: Option<(Hash64, u64)>,
     ballot: Option<handover_votes::Ballot>,
@@ -88,6 +88,11 @@ pub(super) struct Exchange {
     release_journals: SuccessorReleaseJournals,
     common_journals: misaka_palw_remote::tb1_exposure::successor_dealer::common::release::CommonRoleJournals,
     released: [Option<Hash64>; 3],
+}
+
+fn local_route_index(seat: usize, purpose: usize, sender: usize, recipient: usize, phase: usize) -> usize {
+    let peer = if sender == seat { recipient } else { sender };
+    phase * 24 + purpose * 8 + usize::from(sender > recipient) * 4 + peer
 }
 
 impl Exchange {
@@ -143,8 +148,8 @@ impl Exchange {
     }
 
     fn begin_assignment(&mut self, assignment: Hash64) {
-        if self.current_assignment == Some(assignment) { return; }
-        self.current_assignment = Some(assignment);
+        if self.current_assignment.is_some_and(|(active, _)| active == assignment) { return; }
+        self.current_assignment = Some((assignment, Instant::now()));
         self.last_ballot_tip = None;
         self.ballot = None;
         self.cursor = 0;
@@ -398,8 +403,19 @@ impl Exchange {
         misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(
             &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage, &mut stream,
         )?;
-        if let Some(i) = index {
-            self.done[i] = true;
+        // Both endpoints observe the same directed transfer. Incoming peers
+        // occupy lower peer indexes, which the outgoing scheduler never scans.
+        let route = local_route_index(slot, p, sender, r, phase);
+        debug_assert!(index.is_none_or(|outgoing| outgoing == route));
+        if !std::mem::replace(&mut self.done[route], true) {
+            let completed = self.done.iter().enumerate().filter(|(i, done)| **done && (i % 24) / 8 == p).count();
+            // Three peers, two directions, one dealer exchange and four cross-checks.
+            if completed == 30 && let Some((assignment, started)) = self.current_assignment {
+                kaspa_core::info!(
+                    "[palw-tb1-holder] VSS exchange complete assignment={assignment} seat={slot} purpose={} exchange_tip={tip} exchange_blue={} exchange_daa={} elapsed_ms={}",
+                    purpose.name(), head.blue_score, head.daa_score, started.elapsed().as_millis()
+                );
+            }
         }
         result
     }
@@ -509,5 +525,31 @@ mod common_peer_tests {
         epoch[0] = [9; 2592];
         assert!(peers.route(&epoch, &keys[0]).is_err());
         assert!(peers.route(&epoch, &keys[2]).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::local_route_index;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn each_seat_observes_thirty_distinct_transfers_per_purpose() {
+        for seat in 0..4 {
+            let mut all = BTreeSet::new();
+            for purpose in 0..3 {
+                for phase in 0..5 {
+                    for peer in (0..4).filter(|p| *p != seat) {
+                        for (sender, recipient) in [(seat, peer), (peer, seat)] {
+                            let index = local_route_index(seat, purpose, sender, recipient, phase);
+                            assert!(index < 120 && all.insert(index));
+                            assert_eq!((index / 24, index % 24 / 8, index % 4), (phase, purpose, peer));
+                            assert_eq!(index % 8 < 4, sender < recipient);
+                        }
+                    }
+                }
+                assert_eq!(all.len(), (purpose + 1) * 30);
+            }
+        }
     }
 }
