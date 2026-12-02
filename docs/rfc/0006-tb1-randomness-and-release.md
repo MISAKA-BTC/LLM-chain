@@ -236,6 +236,8 @@ d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6
 
 後継rosterは席番号順の4行。各行は役務lease ID（64 B）とML-DSA-65検証鍵（1952 B）。roster commitmentはASCII `MISAKA/TB1/testnet12/successor-roster/v1` と全4行の連結のSHA3-512。各席は復旧本文376 Bと自席番号u8を連結した本文に、専用context `MISAKA/TB1/testnet12/successor-holder/v1` で署名する（3309 B/席）。旧席の認可は旧rosterで別に検証する。所有署名で確認できるのは後継鍵の所持と当該計画への同意であり、leaseの存在、担保、容量、期限、通信鍵との対応は選択親の台帳に照合する。
 
+後継leaseの用途別通信鍵commitmentはASCII `MISAKA/TB1/testnet12/holder-channel-key/v1` と当該ML-DSA-65通信公開鍵1952 Bの連結のSHA3-512とする。EXEC・PANEL・ROLEの順に固定する。配布時は送受信双方が認可済みrosterのlease IDと各用途の鍵を照合し、この鍵で一回のML-KEM交換を認証する。初回4席のfield座標はroster順に1〜4、dealerの配布本文は受取席座標で評価したrowの2係数、columnの2係数の順とする（各66 B）。
+
 ## 10. control容量と既受理救済
 
 VSS私信・公開資料・cross-check・complaint・訂正・Ready・release・certificate・終端・保持・journalの全工程を事前予約する。全用途を同時に動かす場合は合算し、EXEC/PANEL二用途だけの添付容量例をSCHEDULE/ROLE等を含む総量として流用しない。

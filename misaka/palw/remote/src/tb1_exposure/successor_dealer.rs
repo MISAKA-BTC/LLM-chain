@@ -3,7 +3,9 @@
 use super::{invalid, vss_link::fresh_dealer_coefficients, vss_shares::record_key};
 use kaspa_consensus_core::palw_tb1::{
     Tb1Field,
-    rebootstrap::{RecoveryPurpose, RecoveryReceipt},
+    bootstrap::Tb1BootstrapPlan,
+    rebootstrap::{HolderLease, RecoveryPurpose, RecoveryReceipt},
+    vss_holder::bootstrap_dealer_pair,
 };
 use ring::{
     aead,
@@ -11,7 +13,7 @@ use ring::{
 };
 use std::{
     fs::{DirBuilder, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::Path,
 };
@@ -52,26 +54,115 @@ pub fn provision(root: &Path, receipt: &RecoveryReceipt, seat: usize, storage: &
     File::open(dir)?.sync_all()
 }
 
-pub fn check(root: &Path, receipt: &RecoveryReceipt, seat: usize, storage: &[u8; 32]) -> io::Result<()> {
+fn open_file(root: &Path) -> io::Result<File> {
     let path = root.join("testnet12-successor-custody/dealer");
-    let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.len() != (3 * ROW) as u64 {
         return Err(invalid("invalid successor custody file"));
     }
+    Ok(file)
+}
+
+fn coefficients(
+    file: &mut File,
+    receipt: &RecoveryReceipt,
+    seat: usize,
+    purpose: RecoveryPurpose,
+    storage: &[u8; 32],
+) -> io::Result<[Tb1Field; 4]> {
+    let aad = context(receipt, purpose, seat)?;
+    file.seek(SeekFrom::Start(purpose.ordinal() * ROW as u64))?;
+    let mut row = Zeroizing::new(vec![0; ROW]);
+    file.read_exact(&mut row)?;
+    let (salt, body) = row.split_at_mut(32);
+    let plain = record_key(storage, salt, &aad)?
+        .open_in_place(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(&aad), body)
+        .map_err(|_| invalid("successor custody differs from receipt or storage key"))?;
+    decode_fields(plain)
+}
+
+fn decode_fields(body: &[u8]) -> io::Result<[Tb1Field; 4]> {
+    let bytes: &[u8; PLAIN] = body.try_into().map_err(|_| invalid("invalid dealer record width"))?;
+    let mut fields = [Tb1Field::from_bytes(&[0; 66]).unwrap(); 4];
+    for (field, raw) in fields.iter_mut().zip(bytes.chunks_exact(66)) {
+        *field = Tb1Field::from_bytes(raw.try_into().expect("field width")).ok_or_else(|| invalid("noncanonical dealer field"))?;
+    }
+    Ok(fields)
+}
+
+pub fn check(root: &Path, receipt: &RecoveryReceipt, seat: usize, storage: &[u8; 32]) -> io::Result<()> {
+    let mut file = open_file(root)?;
     for purpose in RecoveryPurpose::ORDERED {
-        let aad = context(receipt, purpose, seat)?;
-        let mut row = Zeroizing::new(vec![0; ROW]);
-        file.read_exact(&mut row)?;
-        let (salt, body) = row.split_at_mut(32);
-        let plain = record_key(storage, salt, &aad)?
-            .open_in_place(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(&aad), body)
-            .map_err(|_| invalid("successor custody differs from receipt or storage key"))?;
-        for field in plain.chunks_exact(66) {
-            if Tb1Field::from_bytes(field.try_into().expect("field width")).is_none() {
-                return Err(invalid("noncanonical successor dealer coefficient"));
-            }
-        }
+        coefficients(&mut file, receipt, seat, purpose, storage)?;
     }
     Ok(())
+}
+
+use libcrux_ml_dsa::ml_dsa_65::{MLDSA65KeyPair, MLDSA65VerificationKey};
+use misaka_palw_tb1_channel::{Phase, Record};
+
+/// Both peers open the communication key against the purpose-specific commitment
+/// in each lease selected by the authorized receipt, before exchanging any row.
+pub struct DealerChannel<'a> {
+    receipt: &'a RecoveryReceipt,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    recipient: usize,
+    sender_key: MLDSA65VerificationKey,
+    recipient_key: MLDSA65VerificationKey,
+    record: Record,
+}
+
+impl<'a> DealerChannel<'a> {
+    pub fn open(
+        receipt: &'a RecoveryReceipt,
+        purpose: RecoveryPurpose,
+        sender: (usize, &HolderLease, MLDSA65VerificationKey),
+        receiver: (usize, &HolderLease, MLDSA65VerificationKey),
+    ) -> io::Result<Self> {
+        let check = |slot: usize, lease: &HolderLease, key: &MLDSA65VerificationKey| -> io::Result<()> {
+            let holder = receipt.holders.get(slot).ok_or_else(|| invalid("invalid successor channel seat"))?;
+            if holder.lease != lease.id() || holder.key != lease.holder_key || !lease.matches_channel_key(purpose, key) {
+                return Err(invalid("communication key or lease differs from authorized roster"));
+            }
+            Ok(())
+        };
+        let (dealer, sender_lease, sender_key) = sender;
+        let (recipient, recipient_lease, recipient_key) = receiver;
+        check(dealer, sender_lease, &sender_key)?;
+        check(recipient, recipient_lease, &recipient_key)?;
+        let record =
+            Record::new(receipt.round_ref(purpose).as_bytes(), dealer as u32, dealer as u32, recipient as u32, Phase::Dealer, 0, 1)?;
+        Ok(Self { receipt, purpose, dealer, recipient, sender_key, recipient_key, record })
+    }
+
+    pub fn send(&self, stream: &mut (impl Read + Write), key: &MLDSA65KeyPair, root: &Path, storage: &[u8; 32]) -> io::Result<()> {
+        if key.verification_key.as_slice() != self.sender_key.as_slice() {
+            return Err(invalid("local dealer channel key differs"));
+        }
+        let coeffs = coefficients(&mut open_file(root)?, self.receipt, self.dealer, self.purpose, storage)?;
+        let (row, column) = bootstrap_dealer_pair(coeffs, Tb1BootstrapPlan::coordinates()[self.recipient]);
+        let mut body = Zeroizing::new(Vec::with_capacity(PLAIN));
+        for field in row.into_iter().chain(column) {
+            body.extend_from_slice(&field.to_bytes());
+        }
+        self.record.send_successor(stream, key, &self.recipient_key, &body)
+    }
+
+    /// Acknowledge only after the caller has retained the row and column.
+    pub fn receive(
+        &self,
+        stream: &mut (impl Read + Write),
+        key: &MLDSA65KeyPair,
+        retain: impl FnOnce([Tb1Field; 2], [Tb1Field; 2]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if key.verification_key.as_slice() != self.recipient_key.as_slice() {
+            return Err(invalid("local receiver channel key differs"));
+        }
+        self.record.receive_successor(stream, key, &self.sender_key, |body| {
+            let [a, b, c, d] = decode_fields(body)?;
+            retain([a, b], [c, d])
+        })
+    }
 }

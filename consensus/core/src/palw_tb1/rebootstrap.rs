@@ -96,6 +96,11 @@ pub struct HolderLease {
 }
 
 impl HolderLease {
+    pub fn matches_channel_key(&self, purpose: RecoveryPurpose, key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey) -> bool {
+        let digest = Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/holder-channel-key/v1").chain_update(key.as_slice()).finalize();
+        self.communication_keys[purpose.ordinal() as usize].as_byte_slice() == digest.as_slice()
+    }
+
     pub fn id(&self) -> Hash64 {
         Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/holder-lease/v1")
             .chain_update(borsh::to_vec(self).expect("fixed holder lease")).finalize().into())
@@ -182,7 +187,7 @@ impl RecoveryPurpose {
         }
     }
 
-    fn ordinal(self) -> u64 {
+    pub fn ordinal(self) -> u64 {
         match self {
             Self::Exec => 0,
             Self::Panel => 1,

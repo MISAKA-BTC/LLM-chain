@@ -12,6 +12,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('terms', type=Path, help='canonical Borsh lease (2500 bytes)')
     parser.add_argument('--ruleset', required=True)
+    parser.add_argument('--channel-public-keys', nargs=3, type=Path, metavar=('EXEC', 'PANEL', 'ROLE'),
+                        help='verify the three raw ML-DSA-65 public communication keys against this lease')
     parser.add_argument('--signature', type=Path, help='detached ML-DSA-87 bond-owner signature')
     parser.add_argument('--carrier-out', type=Path, help='assemble registration payload in a new file')
     args = parser.parse_args()
@@ -24,6 +26,13 @@ def main():
     amount, start, end = struct.unpack_from('<QQQ', body, 2476)
     owner, holder = body[76:140], body[140:2092]
     keys = [body[i:i + 64] for i in range(2092, 2284, 64)]
+    if args.channel_public_keys:
+        for path, expected in zip(args.channel_public_keys, keys):
+            with path.open('rb') as stream:
+                public = stream.read(1953)
+            if (len(public) != 1952 or not any(public)
+                    or hashlib.sha3_512(b'MISAKA/TB1/testnet12/holder-channel-key/v1' + public).digest() != expected):
+                parser.error(f'communication key differs from lease: {path}')
     reservations = [body[i:i + 64] for i in range(2284, 2476, 64)]
     if (not lot or not amount or start >= end or not any(holder)
             or any(not all(any(v) for v in group) or len(set(group)) != 3 for group in (keys, reservations))):

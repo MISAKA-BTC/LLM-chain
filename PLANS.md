@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- 後継dealer配布用ライブラリを追加。各leaseの用途別通信鍵を検査し、認可済みRoundRefと受取席座標から専用のrow/columnを既存ML-KEM/ML-DSA-65通信路へ渡す。受信側の永続保存・worker接続と実網配送、cross-check・Readyは未実施。
+
 - 後継dealer用の provision/check を追加。指定ヘッダーのcommitmentと台帳receipt、後継席ML-DSA-65鍵を照合し、3用途の多項式を独立生成・暗号化保存する。再開確認は既存材料を読む。実鍵操作、ビルド、席間交換・VSS成立の実測は未実施。
 
 - 初回後継のEXEC/PANEL/ROLE別RoundRefのencodingをRFC-0006 §9.1に記録。署名依頼CLIと認可済みreceiptのcommittee RPCに接続。独立したVSS秘密材料の準備・交換と公開testnetでの照合は未実施。
