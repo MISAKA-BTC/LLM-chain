@@ -604,3 +604,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 当選限定OriginalのFinal後、決済資格の再読が新規採掘認可を要求していた箇所をFinalと同じ元契約の照合に統一。停止・廃止審査・Courtの拘束は維持。旧契約と新契約、停止・承認欠落を区別する回帰fixtureを拡張。有償登録CLIは証拠期限前に失効するMOE3見積もりを署名前に拒否する。Rust構文・差分確認のみ。公開決済・ビルドなし。
 - MOE3市場購入の再試行2経路で、当選済みClaimの元予約の消費者を照合し、後日の採用YES更新と分離した。安全停止・廃止審査、公開Court、署名期限を維持。旧受付との分岐と停止時の拒否を回帰試験に追記。Rust構文・差分のみ確認、試験実行と実決済は未確認。
 - 2026-12-03 08:20 JST、公開4ノードの異なるpeerで選択block 7a976802291f5c98…（DAA 23631、blue 107477）のPALW commitment・復元親root（08bf1d7e3d7443b5…）・UTXO commitment（3b522639c8b1143b…）が一致。全4台でscheduledTb1PlanIdは旧d352aa5b…、tb1-recovery-anchorはunknown view。Seat 7の正規JSONポートは26354、同ホストの26314は別プロセス。前任署名・取引送信なし。
+- SmolLM2のMAD2採択監査で、承認候補のprogram disclosure、model、inventory、containerから登録参照を再計算し、選択台帳のregistrationRefと署名済み開示payloadを照合。Python対象試験23件成功。IBMで前後sink一致（DAA 23632）、登録者の承認済み2 UTXOは額・script一致、mempool消費なし。委員会未登録・YESなし。既配備RPCにはselectedBlockがなく、前後sink照合は採択証明に用いていない。支出・ビルドなし。

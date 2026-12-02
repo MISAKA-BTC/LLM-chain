@@ -430,13 +430,21 @@ def verify_vote(args, rpc):
             and vote['decisionMarker'] == model.get('effectiveAdmissionMarker')
             and vote['commitment'] == proposal['commitment'],
             'effective admission differs from reserved proposal or vote')
+    disclosure = bytes.fromhex(candidate['programDisclosureHex'])
+    registration_ref = hashlib.sha3_512(
+        b'MISAKA/MAD2/registered-hex64/v1' + bytes.fromhex(CLASS + INVENTORY + CONTAINER) + disclosure
+    ).hexdigest()
+    require(opening.get('registrationRef') == registration_ref
+            and len(proposal['transactions']) == 2
+            and bytes.fromhex(proposal['transactions'][1]['payload']) == TAGS['disclosure'] + disclosure,
+            'selected registration or signed disclosure differs from approved SmolLM2 program')
     anchor, decision = vote['anchor'], model['effectiveAdmissionBlock']
     opening_daa, proposal_child = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'])
     decision_daa, vote_child = verify_inclusion(rpc, decision, vote, [vote['transactionId']], [vote['transaction']])
     require(opening_daa <= decision_daa < proposal['deadlineExclusive'] == vote['deadlineExclusive'],
             'accepted admission differs from the original deadline')
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during admission audit')
-    return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], model=CLASS, descriptor=opening['descriptor'],
+    return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], model=CLASS, descriptor=opening['descriptor'], registrationRef=registration_ref,
                 proposalBlock=anchor, proposalDaa=opening_daa, proposalAcceptingBlock=proposal_child, proposalTransactionIds=proposal['transactionIds'],
                 decisionBlock=decision, decisionDaa=decision_daa, decisionAcceptingBlock=vote_child, voteTransactionId=vote['transactionId'],
                 decisionMarker=vote['decisionMarker'], miningAuthorized=model['miningAuthorized'],
