@@ -17,6 +17,7 @@ import json
 import struct
 from pathlib import Path
 
+from tb1_public_carrier_capacity import check_public_carriers
 from tb1_recovery_request import (
     COMMON_RECOVERY_CONTEXT, KEY_BOUND_RECOVERY_CONTEXT, GENESIS, PREDECESSOR,
     carrier_load, digest, peak_interval_load, public_capacity_review, verify_detached,
@@ -523,6 +524,7 @@ def main():
         reviewed_policy = None
         if args.stage_policy:
             reviewed_policy = reviewed_stage_policy(json.loads(args.stage_policy.read_bytes()), proposal['ruleset']['stagePolicyId'])
+            check_public_carriers(reviewed_policy['profile'], proposal)
             reviewed_policy['singleAssignmentCapacity'] = single_assignment_capacity(reviewed_policy['profile'], proposal)
         policy = reviewed_policy['profile'].get('publicationPolicy') if reviewed_policy else None
         short = policy in ('TB1SFR01', 'TB1HCR01')
