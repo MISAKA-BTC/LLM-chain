@@ -20,7 +20,7 @@ use crate::{
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
-pub(super) const TAG: &[u8; 8] = b"TB1ORG01";
+pub const TAG: &[u8; 8] = b"TB1ORG01";
 pub const QF1_ORIGINAL_BODY_BYTES: usize = 4 * (8 + 64) + 32;
 const SIGNATURE_BYTES: usize = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 
@@ -342,6 +342,16 @@ pub fn authenticate_certified_original<'a, 'b>(
     block: &'b Block,
 ) -> Result<(Qf1OriginalCarrier<'b>, ExecRegistration<'a>, [u8; 64], &'a [u8]), &'static str> {
     let reference = source.reference;
+    let (context, registration, funding_ref) = certified_registration(parent, source, close)?;
+    let original = read_committed_original(chain, reference, close.header.daa_score, block, &registration)?;
+    check_signed_result(parent, reference, &original, &registration)?;
+    Ok((original, registration, funding_ref, context))
+}
+
+fn certified_registration<'a>(
+    parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &'a Block,
+) -> Result<(&'a [u8], ExecRegistration<'a>, [u8; 64]), &'static str> {
+    let reference = source.reference;
     let receipt = parent.tb1_exec_close_receipt(reference.close).ok_or("missing accepted QF1 EXEC close")?;
     let certificate = parent.tb1_exec_certificate(reference.close).ok_or("missing accepted QF1 EXEC certificate")?;
     if certificate.freeze_id != receipt.freeze_id || close.hash() != reference.close {
@@ -366,13 +376,62 @@ pub fn authenticate_certified_original<'a, 'b>(
     {
         return Err("QF1 Original reference differs from the certified EXEC registration");
     }
-    let original = read_committed_original(chain, reference, close.header.daa_score, block, &registration)?;
+    Ok((context, registration, funding_ref))
+}
+
+fn check_signed_result(
+    parent: &PalwChainStateV2, reference: Moe2AwardReference, original: &Qf1OriginalCarrier<'_>,
+    registration: &ExecRegistration<'_>,
+) -> Result<(), &'static str> {
     if registration.ticket_qualified_panel {
-        check_original_target(&original, &registration)?;
+        check_original_target(original, registration)?;
     }
-    original.check_ticket(attempt, certified_hex64_descriptor(parent, reference.close, &registration)?)?;
-    verify_original_owner(&original, reference, &registration)?;
-    Ok((original, registration, funding_ref, context))
+    original.check_ticket(reference.attempt, certified_hex64_descriptor(parent, reference.close, registration)?)?;
+    verify_original_owner(original, reference, registration)
+}
+
+/// Review a signed mining group against a selected branch before paying to relay it.
+/// The coinbase marker and actual inclusion scores are checked when a block is admitted.
+pub fn check_original_submission(
+    params: &crate::config::params::Params, parent: &PalwChainStateV2, close: &Block,
+    txs: &[crate::tx::Transaction], blue: u64, daa: u64,
+) -> Result<(), &'static str> {
+    let source = Moe2AwardSource::from_transactions(txs).map_err(|e| e.reason())?;
+    let reference = source.reference;
+    let (_, registration, _) = certified_registration(parent, source, close)?;
+    if params.palw_ticket_qualified_panel_active_at(close.header.daa_score) && !registration.ticket_qualified_panel {
+        return Err("post-cut Original requires a winner-qualified registration");
+    }
+    let mut originals = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG));
+    let original = Qf1OriginalCarrier::decode(&originals.next().ok_or("missing signed Original")?.payload)
+        .map_err(|_| "malformed signed Original")?;
+    if originals.next().is_some() { return Err("multiple signed Originals"); }
+    let chain = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
+    if signing_id(&chain, &registration.key, reference.slot, &reference.attempt, original.body) != reference.claim
+        || !(registration.open_daa..registration.deadline_exclusive_daa).contains(&daa) {
+        return Err("signed Original differs from its claim or intake window");
+    }
+    Qf1OriginalAdmission::check_certified_slot_open(parent, reference.close, reference.slot, blue)?;
+    check_signed_result(parent, reference, &original, &registration)?;
+    if registration.ticket_qualified_panel {
+        let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = registration.profile else {
+            return Err("winner requires a registered HEX64 decoder");
+        };
+        let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+            return Err("winner requires native state rules");
+        };
+        let decoder = winner_material_decoder(close, descriptor, &registration, parent, reference)?;
+        decoder.check_work_counts(registration.job_tokens, registration.max_leaves, original.counts_and_roots().0)?;
+        check_winner_funding(reference, parent, daa, &registration, close.header.daa_score)?;
+        let message = super::exec_registration::producer_consent_message(&chain, &registration.key, reference.slot);
+        let producer = super::exec_registration::original_producer(txs, parent, registration.beneficiary, &message)?
+            .ok_or("winner requires registered producer consent")?;
+        check_winner_intake_authority(parent, &bundle.state, params.palw_current_protocol_cut(), daa,
+            (registration.class_id, accepted, descriptor), producer)?;
+    } else {
+        reference.check_parent_reservation(parent, daa)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn authenticate_original<'a, 'b>(

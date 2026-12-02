@@ -476,3 +476,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常世代交代の `mining fund-tb1-handover` を追加。holder が保存した TB1HCR01 を、選択 tip の実 UTXO を読む RPC から validator と共通の受付関数へ渡し、要求した後継 authority ID と一致する場合だけ手数料付き取引を作成する。実署名の取得、送信、台帳受理、後継世代の開始は未確認。変更した Rust 6 ファイルの構文と差分の空白を確認した。
 
 - 通常世代交代の開始取引 `mining fund-tb1-epoch-start` を追加。指定 tip が commit した親状態から後継認証・公開鍵・3署名を照合して schedule opening を取り出し、旧公開窓の終了、新世代の開始窓、選出席、段階別容量を確認して TB1CHO01 を作成する。手数料付き packet の送信・包含と次世代の VSS 開始は未確認。
+
+- 通常CLIの署名済み Original 送信時に、推論開始後の締切経過や予約失効を検出する照合を追加。送信直前の選択tipがcommitした親状態から EXEC の登録・seed を開き、同一の四Root・Ticket・固定target・署名・原資・Panel締切を再確認する。実際の包含時スコア、coinbase marker、採択はvalidatorで判定する。Rust構文と差分のみ確認。実送信・Finalは未確認。

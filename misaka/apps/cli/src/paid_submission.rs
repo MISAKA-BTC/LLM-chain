@@ -458,6 +458,21 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("EXEC close parent changed; review the new freeze before submitting"));
         }
     }
+    use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
+    if native.iter().any(|tx| tx.payload.starts_with(qf1_original_carrier::TAG)) {
+        use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
+        let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
+        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let (live, header) = selected_carriage(&node, tip).await?;
+        let close = node.client.get_block(reference.close, true).await.map_err(error)?;
+        let close = kaspa_consensus_core::block::Block::try_from(close).map_err(error)?;
+        let earliest_blue = header.blue_score.checked_add(1).ok_or_else(|| error("no possible child blue score"))?;
+        qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native, earliest_blue, header.daa_score)
+            .map_err(error)?;
+        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+            return Err(error("selected tip changed during Original review; retry the signed packet"));
+        }
+    }
     for (wire, expected) in stage.transactions.into_iter().zip(&native) {
         let id = expected.id();
         match node.client.submit_transaction(wire, false).await {
