@@ -370,7 +370,7 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
             return Err("material request differs from selected winner or EXEC slot".into());
         }
         let (trace_root, trace_count) = case.trace_commitment();
-        let mut output = serde_json::json!({"point":point.block,"claim":claim,"actor":actor,"request":case.request_block(),
+        let mut output = serde_json::json!({"point":point.block,"claim":claim,"originalBlock":block,"actor":actor,"request":case.request_block(),
             "descriptor":descriptor,"attempt":hex(&attempt),"traceRoot":trace_root,"traceCount":trace_count,
             "traceIndex":case.trace_index(),"deadline":original_deadline,"requestDeadline":case.deadline(),"reviewDaa":intake_daa});
         let Operation::MaterialReply { request_block, payload, fees: [a, b], .. } = request.operation else {

@@ -36,12 +36,28 @@ class RetainedOriginalReply(unittest.TestCase):
             self.assertEqual(self.reply(i), b"TB1MREP1" + bytes.fromhex(self.actor) + struct.pack(">H", len(record)) + record + path)
 
     def test_selected_request_binds_trace_and_exclusive_deadline(self):
-        status = dict(descriptor=self.header["descriptor"], attempt=self.header["attempt"],
+        status = dict(claim=self.claim, actor=self.actor, traceIndex=2, descriptor=self.header["descriptor"], attempt=self.header["attempt"],
                       traceRoot=self.result["body"]["roots"][3], traceCount=3, reviewDaa=9, requestDeadline=10)
         self.assertEqual(self.reply(2, status), self.reply(2))
         for change in (dict(traceRoot=self.actor), dict(traceCount=2), dict(reviewDaa=10)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.reply(2, dict(status, **change))
+
+    def test_selected_panel_replay_supplies_the_same_opening(self):
+        expected = self.reply(1)
+        original = "03" * 64
+        self.header.update(original=original, claim=self.claim)
+        del self.result["claim"]
+        status = dict(claim=self.claim, actor=self.actor, traceIndex=1, originalBlock=original,
+                      traceRoot=self.result["body"]["roots"][3], traceCount=3, reviewDaa=9, requestDeadline=10,
+                      descriptor=self.header["descriptor"], attempt=self.header["attempt"])
+        self.assertEqual(self.reply(1, status), expected)
+        for invalid in (None, dict(status, originalBlock=self.actor), dict(status, traceIndex=2)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.reply(1, invalid)
+        self.result["submittedBody"] = self.result["body"]
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            self.reply(1, status)
 
     def test_refuses_outside_position_and_altered_journal(self):
         with self.assertRaises(ValueError):

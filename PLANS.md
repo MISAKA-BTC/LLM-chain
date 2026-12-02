@@ -586,3 +586,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1の2回目の世代交代レビューに、初回復旧世代の残存予約を含めた。初回証拠期限前なら3世代の同時割当数と全6列の必要量を照合する。初回と前任の双方に未決事件がある場合は、元期限後も保持するphase 8を別途試算し、新規割当が収まるか表示する。排他期限ちょうど・1 DAA前・割当上限2/3の境界を含むPython36件成功。公開設定・ビルド・署名に変更なし。
 - TB1の検証作業量採択に向け、Ready単体と同じ最適化済みテスト実行ファイルで短時間freeze証明1件の通常検証（14,277 B、3席ML-DSA-87）を計時できるようにした。既存の正規証明fixtureを共用。対象名・分母・除外工程を容量資料に記録。Rust構文・差分確認済み。ビルドと計時は未実施で、所要時間・採択値は未確定。
 - I17の未発効共通carrierで、固定集合・roster・policy・未来slotを含むfreeze、freeze block、独立seed、割当結果commitmentからScheduleIdを再計算する。producerのTX permit準備とvalidatorのTX／SLICE消費で照合し、異なる署名者組合せでも同じfreeze・seed・割当のIDを維持する。関連4 worktreeにCarrierHistory等の具体実装は見つからず、割当の正規再計算、publication、native reader接続は未完。Rust構文・差分確認のみ。
+
+- G14 完全再実行で一致した Panel の保存 journal からも、選択中の Court 資料要求への Trace opening を生成可能にした。CLI は対象 Original block を返し、exporter は Claim・block・要求座標・Trace commitment・期限を照合する。不一致 journal は拒否。Python 対象試験4件成功。公開台帳での資料供給・Final は未確認。

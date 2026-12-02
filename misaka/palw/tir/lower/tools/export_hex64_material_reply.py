@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Encode TB1MREP1 for one requested HEX64 Trace position in a retained Original journal."""
+"""Encode TB1MREP1 for one requested HEX64 Trace position from a retained Original or matching G14 replay journal."""
 import argparse
 import json
 import struct
@@ -18,7 +18,12 @@ def export(journal, claim, actor, index, status=None):
         last = line
     require(last is not None, "missing Original result")
     result = json.loads(last)
-    require(result["claim"] == claim, "journal is for a different Claim")
+    if "original" in header:
+        require(status is not None and header["original"] == status["originalBlock"]
+                and header["claim"] == claim, "replay differs from the selected Original")
+        require(result.keys() == {"body", "answer"}, "replay recorded a mismatch")
+    else:
+        require(result["claim"] == claim, "journal is for a different Claim")
     hash64(claim)
     actor_bytes = hash64(actor)
     spec = hash64(header["descriptor"])
@@ -31,6 +36,8 @@ def export(journal, claim, actor, index, status=None):
     inputs = header["inputTokens"]
     count, root = roots[3]
     if status is not None:
+        require((claim, actor, index) == (status["claim"], status["actor"], status["traceIndex"]),
+                "material request coordinates differ")
         require(type(index) is int and type(status["traceCount"]) is int and 0 <= index < count, "invalid material request position")
         require((status["descriptor"], status["attempt"], status["traceRoot"], status["traceCount"])
                 == (spec.hex(), attempt.hex(), root.hex(), count), "journal differs from the selected material request")
