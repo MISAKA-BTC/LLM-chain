@@ -630,7 +630,7 @@ impl PalwHeartbeatMinerService {
                 // operator's all-or-nothing request into a fee-only inclusion here.
                 if let Some(path) = &self.local_mad2_path
                     && template.block.transactions.len() > 1
-                    && let Some(packet) = local_mad2::LocalMad2::read(path).map_err(|e| e.to_string())?
+                    && let Ok(Some(packet)) = local_mad2::LocalMad2::read(path)
                     && packet.overlaps(&template.block.transactions[1..])
                 {
                     self.say_hold(Some("ordinary template contains a locally reserved MAD2 transaction".into()));

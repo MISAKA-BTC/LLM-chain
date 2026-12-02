@@ -12,7 +12,7 @@ use kaspa_consensus_core::{
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
     hashing::tx::hash,
     palw_tb1::mad2_admission::{AdmissionProposal, PROPOSAL_TAG, registration::HEX64_TAG},
-    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    subnets::{SUBNETWORK_ID_NATIVE, SUBNETWORK_ID_PALW_LIFECYCLE},
     tx::Transaction,
 };
 use serde::Deserialize;
@@ -92,8 +92,37 @@ impl LocalMad2 {
     }
 
     fn exact_pair(&self, body: &[Transaction]) -> bool {
-        body.len() == 2
-            && self.transactions.iter().all(|expected| body.iter().any(|tx| tx.id() == expected.id() && hash(tx) == hash(expected)))
+        self.transactions.iter().all(|expected| {
+            let mut copies = body.iter().filter(|tx| tx.id() == expected.id());
+            copies.next().is_some_and(|tx| hash(tx) == hash(expected)) && copies.next().is_none()
+        })
+    }
+
+    fn combined_selection(&self, ordinary: &[Transaction]) -> Option<Vec<Transaction>> {
+        let mut selected = Vec::with_capacity(ordinary.len() + 2);
+        for tx in ordinary {
+            if let Some(local) = self.transactions.iter().find(|local| local.id() == tx.id()) {
+                if hash(tx) != hash(local) {
+                    return None;
+                }
+                continue;
+            }
+            // A specialized lane (including Court) may own the coinbase marker or
+            // have its own carriage priority. Leave that template to its normal miner.
+            if tx.subnetwork_id != SUBNETWORK_ID_NATIVE
+                || tx.inputs.iter().any(|input| {
+                    self.transactions
+                        .iter()
+                        .flat_map(|local| &local.inputs)
+                        .any(|funding| input.previous_outpoint == funding.previous_outpoint)
+                })
+            {
+                return None;
+            }
+            selected.push(tx.clone());
+        }
+        selected.extend(self.transactions.iter().cloned());
+        Some(selected)
     }
 
     pub fn matches(&self, template: &BlockTemplate) -> bool {
@@ -126,9 +155,6 @@ impl super::PalwHeartbeatMinerService {
         }
         // Leave already selected traffic (including time-sensitive Court duties) in place.
         let Some(packet) = LocalMad2::read(path).map_err(|e| e.to_string())? else { return Ok(None) };
-        if ordinary.block.transactions.iter().skip(1).any(|tx| !packet.overlaps(std::slice::from_ref(tx))) {
-            return Ok(None);
-        }
         if packet.parent != ordinary.selected_parent_hash || ordinary.block.header.daa_score >= packet.deadline {
             return Ok(None);
         }
@@ -140,18 +166,47 @@ impl super::PalwHeartbeatMinerService {
         {
             return Ok(None);
         }
-        let candidate = self
-            .mining_manager
-            .clone()
-            .build_local_mad2_template(session, miner_data, packet.transactions.clone())
-            .await
-            .map_err(|e| e.to_string())?;
+        let Some(selected) = packet.combined_selection(&ordinary.block.transactions[1..]) else { return Ok(None) };
+        let limit = self.flow_context.config.params.max_block_mass;
+        let fits = fits_mass(
+            selected.iter().chain(ordinary.block.transactions.first()).map(|tx| {
+                let mass = session.calculate_transaction_non_contextual_masses(tx);
+                [mass.compute_mass, mass.transient_mass, tx.mass()]
+            }),
+            limit,
+        );
+        if !fits {
+            return Ok(None);
+        }
+        let expected: Vec<_> = selected.iter().map(hash).collect();
+        let candidate =
+            self.mining_manager.clone().build_local_mad2_template(session, miner_data, selected).await.map_err(|e| e.to_string())?;
+        if candidate.block.header.direct_parents() != ordinary.block.header.direct_parents()
+            || candidate.block.evm_payload != ordinary.block.evm_payload
+            || !candidate.block.transactions.iter().skip(1).map(hash).eq(expected)
+        {
+            return Ok(None);
+        }
         let (candidate, earliest) = session.heartbeat_adapt_block_template(candidate).map_err(|e| e.to_string())?;
         if !packet.matches(&candidate) {
             return Err("signed pair, parent, deadline or native coinbase admission marker mismatch".into());
         }
         Ok(Some((candidate, earliest)))
     }
+}
+
+fn fits_mass(rows: impl Iterator<Item = [u64; 3]>, limit: u64) -> bool {
+    let mut totals = [0u64; 3];
+    for row in rows {
+        for (total, mass) in totals.iter_mut().zip(row) {
+            let Some(next) = total.checked_add(mass) else { return false };
+            if next > limit {
+                return false;
+            }
+            *total = next;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -175,6 +230,19 @@ mod tests {
             commitment: Hash64::default(),
             transactions: [proposal.clone(), disclosure.clone()],
         };
+        let normal = Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![5]);
+        let combined = packet.combined_selection(std::slice::from_ref(&normal)).unwrap();
+        assert_eq!(combined.iter().map(hash).collect::<Vec<_>>(), [hash(&normal), hash(&proposal), hash(&disclosure)]);
+        assert!(packet.exact_pair(&combined));
+        assert!(packet.combined_selection(&[carrier(b"Court")]).is_none());
+        let mut conflicting = normal;
+        conflicting.inputs.push(proposal.inputs[0].clone());
+        conflicting.finalize();
+        assert!(packet.combined_selection(&[conflicting]).is_none());
+        assert!(fits_mass([[4, 6, 0], [6, 1, 10]].into_iter(), 10));
+        for over in [[7, 0, 0], [0, 5, 0], [0, 0, 11]] {
+            assert!(!fits_mass([[4, 6, 0], over].into_iter(), 10));
+        }
         let ordered = [disclosure.clone(), proposal.clone()];
         let marker = Some(packet.commitment.as_bytes());
         assert!(packet.matches_admission(packet.parent, 6, marker, &ordered));

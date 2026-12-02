@@ -1691,7 +1691,7 @@ impl MiningManagerProxy {
         self,
         consensus: &ConsensusProxy,
         miner_data: MinerData,
-        transactions: [Transaction; 2],
+        transactions: Vec<Transaction>,
     ) -> Result<BlockTemplate, BlockRuleError> {
         use crate::mempool::model::frontier::selectors::TakeAllSelector;
         consensus.clone().spawn_blocking(move |c| {
