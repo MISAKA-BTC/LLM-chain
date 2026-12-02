@@ -193,6 +193,16 @@ pub(super) fn position(model: Hash64, miner: PalwBondKeyV2) -> Vec<u8> {
 }
 
 impl PalwChainStateV2 {
+    /// Pending winners spend the market allocation of their already accepted award.
+    fn market_retry_authorized(&self, claim: Hash64, receipt: &AwardReceipt, daa: u64, cut: Option<u64>) -> Result<bool, PalwStateV2Error> {
+        let route = self.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing MOE3 retry ledger"))?;
+        if !winner_permit::qualified(route, claim) {
+            return Ok(self.model_mining_authorized_at_cut(receipt.model, daa, cut));
+        }
+        award_permit_horizon(route, claim, receipt.reservation).map_err(PalwStateV2Error::DeltaMismatch)?;
+        Ok(!self.common_model_stopped(receipt.model) && !self.retirement_review(receipt.model).is_some_and(|case| case.active(daa)))
+    }
+
     /// Observe a completed market leg and the three one-use records in one pinned state.
     pub fn moe3_terminal_award(&self, claim: Hash64, attempt: &[u8; 32]) -> Option<AwardReceipt> {
         let route = self.kernel_route.as_ref()?;
@@ -435,7 +445,7 @@ pub(super) fn retry_market(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
     let mut receipt = builder.state.moe3_award_receipt(pending.claim).ok_or(bad("MOE3 pending award absent"))?;
     let book = pending.checked_source(&receipt).map_err(bad)?;
     let mut quote = None;
-    if (pending.offer.valid_from..=pending.offer.deadline).contains(&point.daa_score) && builder.state.model_mining_authorized_at_cut(receipt.model, point.daa_score, builder.extras.current_protocol_cut)
+    if (pending.offer.valid_from..=pending.offer.deadline).contains(&point.daa_score) && builder.state.market_retry_authorized(pending.claim, &receipt, point.daa_score, builder.extras.current_protocol_cut)?
         && !builder.state.qf1_terminal_blocks_award(pending.claim)
         && builder.state.qf1_court_outcome_at(pending.claim, point.daa_score) == Some(Qf1CourtOutcome::ReplayVerified)
     {

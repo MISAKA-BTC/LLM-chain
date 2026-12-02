@@ -602,3 +602,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 2026-12-03 08:12 JST、公開4ノードの選択sinkとヘッダーのPALW commitmentが一致（DAA 23,628、blue 107,471）。照会中のsink移動なし。4台ともMAD2委員会未登録、SmolLM2の有効YESなし。復旧anchor照会は4台ともunknown view。署名・送信なし。原票 claims-evidence/fleet-recovery-and-admission-20261202T231235Z.json（SHA256 f7d8d07e88ff8520e65bbeb1aba048f7a59cf2bdef284096a01c9d625429c7d4）。
 
 - 当選限定OriginalのFinal後、決済資格の再読が新規採掘認可を要求していた箇所をFinalと同じ元契約の照合に統一。停止・廃止審査・Courtの拘束は維持。旧契約と新契約、停止・承認欠落を区別する回帰fixtureを拡張。有償登録CLIは証拠期限前に失効するMOE3見積もりを署名前に拒否する。Rust構文・差分確認のみ。公開決済・ビルドなし。
+- MOE3市場購入の再試行2経路で、当選済みClaimの元予約の消費者を照合し、後日の採用YES更新と分離した。安全停止・廃止審査、公開Court、署名期限を維持。旧受付との分岐と停止時の拒否を回帰試験に追記。Rust構文・差分のみ確認、試験実行と実決済は未確認。

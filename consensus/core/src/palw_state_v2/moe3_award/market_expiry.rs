@@ -117,7 +117,7 @@ pub(in crate::palw_state_v2) fn advance(builder: &mut TransitionBuilder<'_>, par
     let book = pending.checked_source(&receipt).map_err(bad)?;
     builder.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&claim))?;
     if point.daa_score <= last_attempt || !(pending.offer.valid_from..=receipt.deadline).contains(&point.daa_score)
-        || !builder.state.model_mining_authorized_at_cut(receipt.model, point.daa_score, builder.extras.current_protocol_cut)
+        || !builder.state.market_retry_authorized(claim, &receipt, point.daa_score, builder.extras.current_protocol_cut)?
         || builder.state.qf1_terminal_blocks_award(claim)
         || builder.state.qf1_court_outcome_at(claim, point.daa_score) != Some(Qf1CourtOutcome::ReplayVerified) {
         return Ok(());

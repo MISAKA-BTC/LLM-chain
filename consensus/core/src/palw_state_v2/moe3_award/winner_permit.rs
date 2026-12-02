@@ -129,6 +129,14 @@ mod tests {
         let permit = (table, row(b'G', slot.as_byte_slice()));
         route.aux.insert(permit.clone(), borsh::to_vec(&(claim, 19u64)).unwrap());
         assert!(validate_winner_permits(&route, Some(10)).is_ok());
+        // The market retry uses the consumed permit even when there is no current MAD2 YES.
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(route.clone());
+        assert!(state.market_retry_authorized(claim, &receipt, 10, Some(0)).unwrap());
+        assert!(!state.market_retry_authorized(id(22), &receipt, 10, Some(0)).unwrap());
+        let stop = super::super::key(b's', &receipt.model.as_bytes());
+        state.kernel_route.as_mut().unwrap().aux.insert((TABLE, stop), borsh::to_vec(&(id(23), 1u64, 1u64)).unwrap());
+        assert!(!state.market_retry_authorized(claim, &receipt, 10, Some(0)).unwrap());
         route.aux.insert(permit.clone(), borsh::to_vec(&(claim, 18u64)).unwrap());
         assert!(validate_winner_permits(&route, Some(10)).is_err());
         route.aux.insert(permit.clone(), borsh::to_vec(&(id(13), 19u64)).unwrap());
