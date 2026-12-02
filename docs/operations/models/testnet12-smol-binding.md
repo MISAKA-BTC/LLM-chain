@@ -2,11 +2,33 @@
 
 対象は有償認可5取引のうち最初の1件。旧観測 DAA 23,078 の未bindingと DAA 23,359 のfee入力を、実行時の選択台帳で照合する。既に同じbindingがある場合はその受付を使用する。異なるrootが確定していれば停止する。登録者が下記rootを採択し、選択台帳の登録bondの所有鍵を確認した段階で署名する。支払は照合済みの登録者coinbaseのうち少額の方を使用する。
 
+署名前と送信直前に、公開ノードから取得した同一親のcarriage・state root・header commitmentと登録委員会manifestを使って市場移行を照合する。以下の関数を同じBashセッションで定義する。JSON RPCは対象ノードのloopbackポートを使用する。
+
+```bash
+check_smol_migration() (
+  set -euo pipefail
+  "${BUILDER:?}" --t12-review-mad2-enrollment "${CONFIG:?}" testnet-12 "${CARRIAGE:?}" \
+    "${PARENT:?}" "${STATE_ROOT:?}" "${HEADER_ROOT:?}" "${MANIFEST:?}" |
+    PYTHONPATH=scripts/ops python3 -B -c '
+import json, sys
+from smol_admission_carriers import WsRpc, check_migration, snapshot
+parent, header, port = sys.argv[1:]
+check_migration(json.load(sys.stdin), parent)
+rpc = WsRpc(port=int(port))
+try:
+    snapshot(rpc, parent, header)
+finally:
+    rpc.close()
+' "$PARENT" "$HEADER_ROOT" "${JSON_RPC_PORT:-26314}"
+)
+```
+
 Bashで実行する。 `ARTIFACT` は登録済み .palwtir、`CONTAINER` は対応の .palwart インデックス、`REGISTRANT_KEY` は登録者の鍵ファイル、`WRPC` は対象ノードのBorsh wRPC接続先、`BUDGET_DB` は5取引共通の既存予算DBを指す。以下は候補rootと公開証跡の署名対象を固定する。
 
 ```bash
 set -euo pipefail
 umask 077
+check_smol_migration
 work=$(mktemp -d)
 fee_input=0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2
 cap=469687
@@ -35,6 +57,7 @@ python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" reserve binding "$t
 ここまでで署名済みbindingとfee予約が揃う。運用担当は公開条件と元の支出承認を照合した後、同じシェル・同じファイルで次の1件を送る。
 
 ```bash
+check_smol_migration
 "${preview[@]}" --expected-carrier-txid "$txid" --yes > "$work/submitted.json"
 ```
 
