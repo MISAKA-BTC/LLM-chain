@@ -728,6 +728,21 @@ pub fn prepare_proposal(
     prepare_proposal_at(params, state, daa, candidate_path, request_path)
 }
 
+/// Validate the supplied definition against the selected registration before signing any carrier or vote.
+pub(crate) fn check_candidate_disclosure(
+    proposal: &kaspa_consensus_core::palw_tb1::mad2_admission::AdmissionProposal,
+    state: &PalwChainStateV2, wire: &[u8], params: &Params, daa: u64, tokenizer: Option<Hash64>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(expected) = tokenizer
+        && state.tir_class_v1(&proposal.model).is_none_or(|row| row.tokenizer_id != expected)
+    {
+        return Err("candidate tokenizer differs from the selected TIR registration".into());
+    }
+    kaspa_consensus_core::palw_tb1::mad2_admission::registration::open_registered_hex64(proposal, state, wire, params, daa)
+        .ok_or("selected proposal does not bind the supplied HEX64 definition")?;
+    Ok(())
+}
+
 pub fn prepare_proposal_at(
     params: &Params, state: &PalwChainStateV2, intake_daa: u64, candidate_path: &Path, request_path: &Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
@@ -744,6 +759,7 @@ pub fn prepare_proposal_at(
         network: String,
         class_id: Hash64,
         inventory_root: Hash64,
+        tokenizer_id: Option<Hash64>,
         descriptor: Hash64,
         program_disclosure_hex: String,
     }
@@ -792,6 +808,7 @@ pub fn prepare_proposal_at(
     }) {
         return Err("selected state already has an effective YES for this HEX64 definition".into());
     }
+    check_candidate_disclosure(&proposal, state, &wire, params, intake_daa, candidate.tokenizer_id)?;
     let config = Config::new(params.clone());
     let mut disclosure = registration::HEX64_TAG.to_vec();
     disclosure.extend_from_slice(&wire);

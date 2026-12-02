@@ -47,6 +47,8 @@ struct SignedVote {
 struct Candidate {
     network: String,
     class_id: Hash64,
+    inventory_root: Option<Hash64>,
+    tokenizer_id: Option<Hash64>,
     descriptor: Hash64,
     program_disclosure_hex: String,
 }
@@ -106,6 +108,7 @@ fn prepare_request(
         || candidate.network != manifest.network
         || request.expected_commitment != Hash64::from_bytes(proposal.commitment(authority))
         || proposal.model != candidate.class_id
+        || candidate.inventory_root.is_some_and(|root| root != proposal.artifact_root)
         || proposal.descriptor != candidate.descriptor
     {
         return Err("pending vote differs from the chosen network, candidate or proposal commitment".into());
@@ -116,8 +119,7 @@ fn prepare_request(
         return Err("selected anchor has no active registered HEX64 opening".into());
     }
     let disclosure = decode(&candidate.program_disclosure_hex)?;
-    registration::open_registered_hex64(&proposal, state, &disclosure, params, intake_daa)
-        .ok_or("selected proposal does not bind the supplied HEX64 definition")?;
+    crate::paid_hex64::check_candidate_disclosure(&proposal, state, &disclosure, params, intake_daa, candidate.tokenizer_id)?;
     if request.yes {
         // A vote can close a proposal while a stop prevents the native fold from installing the approval.
         if state.common_model_stopped(proposal.model) {
