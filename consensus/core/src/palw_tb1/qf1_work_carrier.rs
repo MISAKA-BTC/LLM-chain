@@ -179,12 +179,20 @@ pub fn resolve_certified_work<'a>(
     resolve_work(chain, parent, source, close, original, disclosure, WorkPurpose::LegacyAward)
 }
 
+/// Open the work under the contract of the accepted Original for Final validation.
+pub fn resolve_final_work<'a>(
+    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block,
+    disclosure: &'a [u8],
+) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<WorkError>> {
+    resolve_work(chain, parent, source, close, original, disclosure, WorkPurpose::Final)
+}
+
 /// Resolve the Original under its registered admission contract and return a Final transition.
 pub fn final_from_disclosure(
     chain: &[u8; 64], parent: &PalwChainStateV2, selected_parent: Hash64, point: crate::palw_state_v2::PalwBlockContextV2,
     source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &[u8], protocol_cut: Option<u64>,
 ) -> Result<Option<([u8; 64], crate::palw_state_v2::Qf1TerminalUpdate)>, NativeDecodeErrorV1<WorkError>> {
-    let work = resolve_work(chain, parent, source, close, original, disclosure, WorkPurpose::Final)?;
+    let work = resolve_final_work(chain, parent, source, close, original, disclosure)?;
     Ok(crate::palw_state_v2::Qf1TerminalUpdate::successful_fow1_final(parent, selected_parent, point, &work, protocol_cut))
 }
 
