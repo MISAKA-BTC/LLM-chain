@@ -33,6 +33,13 @@ pub struct Moe2ExecCloseV1 {
     pub winner_slots: std::collections::BTreeMap<u64, u64>,
 }
 
+impl Moe2ExecCloseV1 {
+    pub(super) fn all_slots_are_winners(&self) -> bool {
+        !self.slots.is_empty() && self.slots.len() == self.winner_slots.len()
+            && self.slots.iter().all(|slot| self.winner_slots.get(&slot.slot).is_some_and(|bytes| *bytes > 0))
+    }
+}
+
 pub(super) fn fold_exec_close_v1(
     builder: &mut TransitionBuilder<'_>,
     parent: &PalwChainStateV2,
@@ -41,8 +48,8 @@ pub(super) fn fold_exec_close_v1(
 ) -> Result<(), PalwStateV2Error> {
     use super::palw_bond_budget_fold_v1::PalwBudgetGrowthV1;
     let public_winners = builder.extras.testnet_winner_contracts
-        && !close.slots.is_empty()
-        && close.slots.len() == close.winner_slots.len();
+        && close.all_slots_are_winners()
+        && builder.state.tb1_winner_close_assignment(close.block).is_some();
     if !(builder.extras.private_moe2_registration || public_winners)
         || point.daa_score < close.private_from
         || (point.block, point.blue_score, point.daa_score) != (close.block, close.blue_score, close.daa_score)

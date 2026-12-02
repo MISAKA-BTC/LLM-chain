@@ -147,6 +147,7 @@ pub struct Fow1SuccessfulFinalV1 {
 // The two fixed-width prefixes distinguish the acceptance contract from its eventual successful Final.
 const G14_EXCLUDED_ACTORS: &[u8; 8] = b"G14EXCL1";
 const WINNER_TRACE_DESCRIPTOR: &[u8; 8] = b"G14WTRC1";
+const WINNER_CLOSE_ASSIGNMENT: &[u8; 8] = b"TB1WCLS1";
 const PUBLIC_ORIGINAL: &[u8; 8] = b"FOW1G14A";
 const PUBLIC_FINAL: &[u8; 8] = b"FOW1G14F";
 
@@ -171,6 +172,10 @@ impl PalwChainStateV2 {
     /// Replay-key identities fixed by a current paid Original's signed EXEC registration and producer consent.
     pub(crate) fn g14_excluded_actors(&self, claim: Hash64) -> Option<(Hash64, Option<Hash64>)> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(G14_EXCLUDED_ACTORS, claim))
+    }
+
+    pub(super) fn tb1_winner_close_assignment(&self, close: Hash64) -> Option<Hash64> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(WINNER_CLOSE_ASSIGNMENT, close))
     }
 
     pub(crate) fn fow1_public_original(&self, claim: Hash64) -> Option<Hash64> {
@@ -277,7 +282,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.len() == G14_EXCLUDED_ACTORS.len() + 64 && key.starts_with(G14_EXCLUDED_ACTORS) {
         return <(Hash64, Option<Hash64>)>::scan_native_wire_v1(frame);
     }
-    if key.len() == PUBLIC_ORIGINAL.len() + 64 && (key.starts_with(PUBLIC_ORIGINAL) || key.starts_with(WINNER_TRACE_DESCRIPTOR)) {
+    if key.len() == PUBLIC_ORIGINAL.len() + 64 && (key.starts_with(PUBLIC_ORIGINAL) || key.starts_with(WINNER_TRACE_DESCRIPTOR) || key.starts_with(WINNER_CLOSE_ASSIGNMENT)) {
         return Hash64::scan_native_wire_v1(frame);
     }
     if key.len() == PUBLIC_FINAL.len() + 64 && key.starts_with(PUBLIC_FINAL) {
@@ -1252,7 +1257,7 @@ fn commit_stage_allocation(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
 impl Qf1TerminalUpdate {
     /// Public acceptance is scoped to verified common-duty carriers and to the contract
     /// selected at Original registration. Legacy variants retain their private profile.
-    fn eligible_on_testnet(&self, state: &PalwChainStateV2, common: bool, winners: bool) -> bool {
+    fn eligible_on_testnet(&self, state: &PalwChainStateV2, common: bool, winners: bool, funding: Option<&super::Moe2ExecCloseV1>) -> bool {
         let winner = |claim| state.kernel_route.as_ref().is_some_and(|route|
             route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, claim))));
         match self {
@@ -1260,12 +1265,19 @@ impl Qf1TerminalUpdate {
             | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_)
             | Self::CommonJointReady(_) | Self::CommonRoleFreeze(_) | Self::CommonHandover(..)
             | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(_) => common,
-            Self::Preparation(_) | Self::ExecClose(..) | Self::ExecCertificate(_)
-            | Self::PanelClose(..) => winners,
+            Self::ExecClose(receipt, roots, decisions) => winners && roots.is_some() && !decisions.is_empty()
+                && state.tb1_common_preparation_assignment(receipt.preparation).is_some()
+                && funding.is_some_and(|batch| batch.block == receipt.block
+                    && batch.selected_parent == receipt.selected_parent && batch.all_slots_are_winners()),
+            Self::ExecCertificate(receipt) => winners && state.tb1_winner_close_assignment(receipt.close).is_some(),
+            Self::PanelClose(receipt, _) => winners && state.tb1_winner_close_assignment(receipt.exec_close).is_some(),
             Self::Original(original) => winners && original.public_final
-                && original.panel_intake.as_ref().is_some_and(|intake| intake.winner_reservation.is_some()),
-            Self::PanelCertificate { draws, .. } => winners && draws.iter().all(|draw|
-                draw.selected.len() == 1 && winner(draw.original)),
+                && original.panel_intake.as_ref().is_some_and(|intake| intake.winner_reservation.is_some_and(|(reference, _)|
+                    reference.claim == original.original && reference.slot == intake.slot && reference.close == intake.close
+                    && state.tb1_winner_close_assignment(intake.close).is_some())),
+            Self::PanelCertificate { receipt, draws } => winners
+                && state.tb1_panel_close(receipt.close).is_some_and(|panel| state.tb1_winner_close_assignment(panel.exec_close).is_some())
+                && draws.iter().all(|draw| draw.certificate == receipt.certificate && draw.selected.len() == 1 && winner(draw.original)),
             Self::PanelApproval(approval) => winners && winner(approval.original()),
             Self::PanelMismatch(notice) => winners && winner(notice.original),
             Self::MaterialOpened(open) => winners && winner(open.original),
@@ -1290,9 +1302,20 @@ fn public_fold_rejects_legacy_cases_and_unregistered_claims() {
     let legacy = Qf1TerminalUpdate::Open(ruling);
     let unknown_case = Qf1TerminalUpdate::Verdict { block: case, marker: [3; 64] };
     let old_lease = Qf1TerminalUpdate::HolderLeaseExpire(claim);
-    for update in [legacy, unknown_case, old_lease] {
-        assert!(!update.eligible_on_testnet(&state, false, false));
-        assert!(!update.eligible_on_testnet(&state, true, true));
+    let unrelated_exec = Qf1TerminalUpdate::ExecCertificate(ExecCertificateReceipt {
+        certificate: case, parent: claim, close: claim, freeze_id: [0; 64], seed: [0; 32],
+    });
+    let unrelated_panel = Qf1TerminalUpdate::PanelCertificate {
+        receipt: PanelCertificateReceipt { certificate: case, parent: claim, close: claim, freeze_id: [0; 64], seed: [0; 32] },
+        draws: Vec::new(),
+    };
+    let unfunded_close = Qf1TerminalUpdate::ExecClose(
+        Moe2ExecCloseReceipt { block: case, selected_parent: claim, preparation: claim, freeze_id: [0; 64] },
+        None, Default::default(),
+    );
+    for update in [legacy, unknown_case, old_lease, unrelated_exec, unrelated_panel, unfunded_close] {
+        assert!(!update.eligible_on_testnet(&state, false, false, None));
+        assert!(!update.eligible_on_testnet(&state, true, true, None));
     }
 }
 
@@ -1304,7 +1327,7 @@ pub(super) fn fold_terminal_court(
 ) -> Result<(), PalwStateV2Error> {
     let mismatch = PalwStateV2Error::DeltaMismatch;
     if !builder.extras.private_moe2_registration
-        && !update.eligible_on_testnet(&builder.state, builder.extras.testnet_common_tb1, builder.extras.testnet_winner_contracts)
+        && !update.eligible_on_testnet(&builder.state, builder.extras.testnet_common_tb1, builder.extras.testnet_winner_contracts, builder.extras.private_moe2_exec_close.as_ref())
     {
         return Err(mismatch("QF1 terminal update outside its active profile"));
     }
@@ -1390,6 +1413,11 @@ pub(super) fn fold_terminal_court(
             let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("TB1 EXEC close has no preparation"))?;
             if !route.aux.contains_key(&(TABLE, key(b'P', &close.preparation.as_bytes()))) {
                 return Err(mismatch("TB1 EXEC close has no preparation"));
+            }
+            if !builder.extras.private_moe2_registration {
+                let assignment = builder.state.tb1_common_preparation_assignment(close.preparation)
+                    .ok_or(mismatch("winner EXEC close lacks common-duty preparation"))?;
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(WINNER_CLOSE_ASSIGNMENT, point.block), Some(&assignment))?;
             }
             if let Some(roots) = roots {
                 builder.write_kernel_row(TABLE, key(b'e', &point.block.as_bytes()), Some(borsh::to_vec(&roots).expect("fixed EXEC roots")))?;
