@@ -177,6 +177,8 @@ def capacity_review(proposal):
     for purpose in rounds:
         floors[purpose]['releaseBatch'] = batch['fourHoldersFourDealers']
         floors[purpose]['certificateOrAssignment'] = carrier_load(1, report['certificateReferencePayloadBytes'])
+    floors['EXEC']['jointReady'] = joint
+    floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
     return dict(blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
                 minimumBlockSliceForStageMaximum=floors,

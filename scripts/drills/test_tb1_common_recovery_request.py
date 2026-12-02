@@ -74,6 +74,8 @@ class CommonRecoveryTest(unittest.TestCase):
         floors = r.capacity_review(short)['minimumBlockSliceForStageMaximum']['EXEC']
         self.assertEqual(floors['ready'], r.carrier_load(6, 3521))
         self.assertEqual(floors['releaseBatch']['records'], 1)
+        self.assertEqual(report['minimumBlockSliceForStageMaximum']['EXEC']['jointReady'], r.carrier_load(1, 72))
+        self.assertEqual(report['minimumBlockSliceForStageMaximum']['ROLE']['candidateFreeze'], r.carrier_load(1, 236))
         custody = report['privateCustody']
         self.assertEqual(custody['logicalBytesPerSeatPerRound'], 4*312 + 12*180 + 4*114 + 4*(212+3521))
         self.assertEqual(custody['logicalBytesFourSeatsThreeRounds'], 12 * custody['logicalBytesPerSeatPerRound'])

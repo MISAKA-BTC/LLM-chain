@@ -113,6 +113,18 @@ impl Reservation {
                 }
             }
         }
+        // The joint Ready receipt occupies the EXEC freeze slice after both
+        // Ready cuts. The independent ROLE freeze carries the roster terms.
+        // Each transaction needs its entire Mass in one block of its own slice.
+        for (purpose, payload) in [(super::rebootstrap::RecoveryPurpose::Exec, 8 + 64),
+                                   (super::rebootstrap::RecoveryPurpose::Role, 8 + 64 + 2 * 64 + 4 * 8 + 4)] {
+            let Ok(mass) = native.non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..envelope })
+                else { return false };
+            let slice = self.windows[purpose.ordinal() as usize][5].resources;
+            if mass.compute_mass > slice.0[0] || mass.transient_mass > slice.0[1] {
+                return false;
+            }
+        }
         true
     }
 
@@ -299,6 +311,25 @@ mod tests {
         assert!(plan.admits_public_carriers(params, cap));
         plan.windows[0][4].resources.0[1] -= 1;
         assert!(!plan.admits_public_carriers(params, cap));
+    }
+
+    #[test]
+    fn control_carriers_fit_their_own_freeze_slice() {
+        let params = &crate::config::params::TESTNET_PARAMS;
+        let cap = Resources([params.max_block_mass; DIMENSIONS]);
+        let mut reservation = example();
+        for window in reservation.windows.iter_mut().flatten() {
+            window.resources = cap;
+            window.end = window.start + 64;
+        }
+        for (purpose, bytes) in [(RecoveryPurpose::Exec, 72), (RecoveryPurpose::Role, 236)] {
+            let index = purpose.ordinal() as usize;
+            let required = 29_964 + 4 * bytes;
+            reservation.windows[index][5].resources.0[1] = required - 1;
+            assert!(!reservation.admits_public_carriers(params, cap));
+            reservation.windows[index][5].resources.0[1] = required;
+            assert!(reservation.admits_public_carriers(params, cap));
+        }
     }
 
     #[test]
