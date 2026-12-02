@@ -30,6 +30,12 @@ pub fn sell_payout_key(daa: u64, move_index: u32, model: &Hash64, txid: &Hash64)
     model_payout_key(daa, move_index, model, txid, SELL_LEG)
 }
 
+/// Queue identities of the recipient legs created by distribute_model_leg for an order.
+pub fn order_creator_keys(daa: u64, move_index: u32, model: &Hash64, txid: &Hash64) -> [Hash64; 2] {
+    [b"moe3-trade-owner".as_slice(), b"moe3-trade-contributor".as_slice()]
+        .map(|leg| model_payout_key(daa, move_index, model, txid, leg))
+}
+
 pub const POSITION_TAG: &[u8; 8] = b"MOE3POS1";
 const CLAIM_TAG: &[u8; 8] = b"MOE3CL01";
 pub const TAG: &[u8; 8] = b"MOE3AM01";

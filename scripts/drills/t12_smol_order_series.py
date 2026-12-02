@@ -86,7 +86,7 @@ def order_delta(before, after, order):
     return dict(atoms=str(atoms), grossSompi=gross, burnSompi=burn, creatorSompi=creator, netSompi=net)
 
 
-def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_acceptance):
+def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_acceptance, creator_quote=None):
     """Follow this order's native queue key from insertion to the accepted output."""
     prior_cut, prior = read_queue(accepting)
     key = prior['key']
@@ -94,6 +94,7 @@ def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_ac
     expected = dict(payload=payee, amount=net)
     first = chain.index(accepting) + 1
     admission_cut = None
+    fee_evidence = {}
     for i in range(first, len(chain)):
         payment = chain[i]
         cut, view = read_queue(payment)
@@ -101,6 +102,8 @@ def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_ac
                 'named sale-net row missing or changed: check move index, recipient and amount')
         if admission_cut is None:
             admission_cut = cut
+            if creator_quote is not None:
+                fee_evidence['creatorFees'] = sale_creator_fees(prior['creatorFees'], view['creatorFees'], creator_quote)
         if not view['scheduled']:
             continue
         require(i + 1 < len(chain), 'scheduled sale payment needs a later selected acceptance')
@@ -116,8 +119,25 @@ def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_ac
                 'paid sale row did not drain')
         return dict(queueKey=key, recipient=payee, netSompi=net, beforeOrder=prior_cut,
                     afterOrder=admission_cut, scheduledIn=cut, drainedIn=drained_cut,
-                    output=out, outpoint=f"{out['txid']}:{out['index']}", acceptingBlock=child)
+                    output=out, outpoint=f"{out['txid']}:{out['index']}", acceptingBlock=child, **fee_evidence)
     raise ValueError('sale-net payment has not been scheduled within the selected interval')
+
+
+def sale_creator_fees(before, after, quoted):
+    queued = 0
+    evidence = {}
+    for role in ('owner', 'contributor'):
+        prior, current = before[role], after[role]
+        require(prior['key'] == current['key'] and prior['row'] is None,
+                'creator fee key changed or already existed before sale')
+        row = current['row']
+        if row is not None:
+            require(row['amount'] > 0 and row['payload'], 'invalid creator fee payout')
+            queued += row['amount']
+        evidence[role] = current
+    require(after['owner']['key'] != after['contributor']['key'] and queued <= quoted,
+            'creator payout keys overlap or exceed the quoted fee')
+    return dict(rows=evidence, quotedSompi=quoted, queuedSompi=queued, untracedSompi=quoted - queued)
 
 
 def service_accrual(award, plan, before, after):
@@ -338,7 +358,7 @@ def collect(args, peers):
 
     result['salePayment'] = dict(orderTx=args.sell_tx, acceptingDaa=daa, moveIndex=move_index,
                                  **sale_payment(chain, sell['acceptingBlock'], claim['payout'], sell['quote']['netSompi'],
-                                                queue_at, open_output, accepted_coinbase))
+                                                queue_at, open_output, accepted_coinbase, sell['quote']['creatorSompi']))
     result['servicePayments'] = service_payments(chain, award_block, result['serviceAccrual']['credits'],
                                                 following, service_queue, service_body, accepted_coinbase)
     closing_view = observe(peers, args.end)

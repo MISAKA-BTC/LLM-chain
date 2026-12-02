@@ -415,7 +415,7 @@ pub(super) fn queue(state: &PalwChainStateV2, committed: Hash64, payees: &[Strin
 pub(super) fn sell_payout(
     state: &PalwChainStateV2, committed: Hash64, args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, moe3_order::sell_payout_key};
+    use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, moe3_order::{order_creator_keys, sell_payout_key}};
     let [model, txid, daa, index, body @ ..] = args else {
         return Err("expected MODEL ORDER_TX ACCEPTING_DAA MOVE_INDEX [PAYMENT_BLOCK_JSON]".into());
     };
@@ -453,7 +453,11 @@ pub(super) fn sell_payout(
         }
         _ => return Err("expected one authenticated body for a scheduled sale payout".into()),
     };
-    println!("{}", json!({"committedRoot":committed,"key":key,"moveIndex":index,"scheduled":scheduled,
+    let creator_rows = order_creator_keys(daa, index, &model, &txid).map(|fee_key| {
+        let fee = state.pending_payout(&fee_key);
+        json!({"key":fee_key,"row":fee.map(|p| json!({"payload":p.payload,"amount":p.amount}))})
+    });
+    println!("{}", json!({"committedRoot":committed,"creatorFees":{"owner":creator_rows[0],"contributor":creator_rows[1]},"key":key,"moveIndex":index,"scheduled":scheduled,
         "row":row.map(|p| json!({"payload":p.payload,"amount":p.amount})),"output":output}));
     Ok(())
 }
