@@ -480,3 +480,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常CLIの署名済み Original 送信時に、推論開始後の締切経過や予約失効を検出する照合を追加。送信直前の選択tipがcommitした親状態から EXEC の登録・seed を開き、同一の四Root・Ticket・固定target・署名・原資・Panel締切を再確認する。実際の包含時スコア、coinbase marker、採択はvalidatorで判定する。Rust構文と差分のみ確認。実送信・Finalは未確認。
 
 - 通常CLIに公開testnet-12用の読み取り照会 `mining review-mad2-enrollment` を追加。公開genesis・params・scheduleと指定sinkを照合し、委員会・市場移行・登録者・containerを表示する。既存の手数料予約前レビューと読取処理を共通化した。予算・認可準備のPython回帰14件成功。Rust構文確認のみ。登録・支出・投票は未実施。
+
+- 2026-12-02 20:29 UTC 公開4ノードのサービス別JSON RPC（IBM 26314、5.104 26344、95.111 35354、169.58.232 26354）で、DAA 23,566 の同一ブロックが各選択枝にあり、header の PALW state root と params ID が一致することを確認。4台とも MAD2 authority 未登録、SmolLM2 authorized=false。IBM の旧Qwen市場は open、準備金161,246,540,513,507 sompi。台帳書込み・署名・資金使用なし。生の照会は claims-evidence/fleet-palw-admission-20261202T202920Z.json と ibm-admission-20261202T202819Z.json。
