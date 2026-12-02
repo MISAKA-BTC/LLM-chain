@@ -17,26 +17,13 @@ pub fn review(
     review_at(params, state, daa, manifest, review_class)
 }
 
-pub fn review_at(
-    params: &Params, state: &PalwChainStateV2, intake_daa: u64, manifest: &Path, review_class: Option<Hash64>,
-) -> Result<EnrollmentReview, Box<dyn Error>> {
-    use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for, palw_tb1::mad2_authority};
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PublicCommittee {
-        network: String,
-        plan_id: Hash64,
-        mad2_enrollment_payload_hex: String,
-    }
-
-    let point = state.last_point().ok_or("missing selected parent")?;
-    let plan = params.palw_mad2_plan_at(intake_daa).ok_or("MAD2 plan is inactive")?;
-    let authority = state.mad2_admission_authority();
-    let enrolled = authority.is_some();
+fn genesis_market_review(
+    params: &Params, state: &PalwChainStateV2, intake_daa: u64,
+) -> Result<(bool, Vec<serde_json::Value>), Box<dyn Error>> {
     let mut genesis_rows = Vec::new();
     let common_active = params.palw_common_admission_active_at(intake_daa);
     let migrate = params.palw_current_protocol_active_at(intake_daa);
-    let mut ready = !enrolled && common_active && migrate;
+    let mut ready = state.mad2_admission_authority().is_none() && common_active && migrate;
     if common_active {
         use kaspa_consensus_core::{palw_mode_v2::PalwConsensusMode, palw_state_v2::PalwConsensusObjectV2 as Object};
         let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing genesis manifest".into()); };
@@ -61,6 +48,44 @@ pub fn review_at(
         }
     }
     ready &= !genesis_rows.is_empty();
+    Ok((ready, genesis_rows))
+}
+
+/// Reopen the signed enrollment against the same chain rules used before funding.
+pub fn check_signed_enrollment(
+    params: &Params, state: &PalwChainStateV2, daa: u64, transactions: &[kaspa_consensus_core::tx::Transaction],
+) -> Result<(), Box<dyn Error>> {
+    let plan = params.palw_mad2_plan_at(daa).ok_or("MAD2 plan is inactive")?;
+    let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+        params.net.to_string().as_bytes(), Some(params.genesis.hash),
+    );
+    if transactions.len() != 1 || !genesis_market_review(params, state, daa)?.0 {
+        return Err("committee enrollment requires eligible genesis markets and an unregistered authority".into());
+    }
+    kaspa_consensus_core::palw_tb1::mad2_authority::assigned_enrollment(transactions, plan, network.as_bytes())
+        .ok_or("signed MAD2 enrollment differs from the selected plan")?;
+    Ok(())
+}
+
+pub fn review_at(
+    params: &Params, state: &PalwChainStateV2, intake_daa: u64, manifest: &Path, review_class: Option<Hash64>,
+) -> Result<EnrollmentReview, Box<dyn Error>> {
+    use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for, palw_tb1::mad2_authority};
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PublicCommittee {
+        network: String,
+        plan_id: Hash64,
+        mad2_enrollment_payload_hex: String,
+    }
+
+    let point = state.last_point().ok_or("missing selected parent")?;
+    let plan = params.palw_mad2_plan_at(intake_daa).ok_or("MAD2 plan is inactive")?;
+    let authority = state.mad2_admission_authority();
+    let enrolled = authority.is_some();
+    let common_active = params.palw_common_admission_active_at(intake_daa);
+    let migrate = params.palw_current_protocol_active_at(intake_daa);
+    let (ready, genesis_rows) = genesis_market_review(params, state, intake_daa)?;
     let manifest: PublicCommittee = serde_json::from_slice(&read(manifest, 256 << 10)?)?;
     if manifest.network != "testnet-12" || manifest.plan_id != plan {
         return Err("public committee manifest differs from selected testnet-12 plan".into());

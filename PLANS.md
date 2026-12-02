@@ -576,3 +576,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - I17の消費済みcreditの復元時にも、予約集合を固定したblockとSCHEDULEのcertificate公開blockが異なることを要求する。両者だけを同一にしたsnapshotの拒否試験を追加。Rust構文・差分確認済み、試験実行と実IBDは未実施。正規publicationとnative readerの供給は引き続き必要。
 - TB1初回3署名前の計画レビューで、ROLE freezeから次世代の最初のVSS交換締切まで、初回交代と以後の反復交代の両方に最速包含でも必要なblue差14を照合する。差13の各拒否と差14の境界を含むオフラインPython試験34件成功。署名・公開有効化・ビルドなし。
 - 再始動前の管理対象4ノードで、稼働testnet-12のバイナリSHA256がすべてc06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87であることを確認。選択block DAA 23619／blue 107453のPALW・UTXO commitment、各ノードの親状態root、genesis・params・scheduleが一致（docs/evidence/palw/testnet12-pre-recovery-fleet-23619.json）。IBMのDAA 23620で既存tb1-committeeは4席・ML-DSA-87・QF1 activeを返すが、後継計画のtb1-recovery-anchorはunknown view。現行配備では署名前の正規anchor照会に進めない。読み取りのみ。
+- SmolLM2のMAD2署名済み登録・提案・定足数取引の送信前にノードのgenesis・params・scheduleを再照合する。登録は送信する取引そのものから台帳validatorと同じ関数でplan・委員割当を再検査し、市場移行・未登録条件と確認済みsinkを要求する。周辺の手数料・搬送Python回帰23件成功、Rust構文確認。Rustの実行、送信、実資金消費なし。
