@@ -274,8 +274,9 @@ fn winning_original_transfers_its_bucket_entry_at_constant_occupancy() {
         court::reserve_winner_court_bucket(&mut b, &point, h64(1), hard, h64(4000+i), 1024+i).unwrap();
     }
     let full = |b: &mut TransitionBuilder<'_>| {
-        assert!(matches!(court::reserve_winner_court_bucket(b, &point, h64(1), hard, h64(9999), 2048),
-            Err(PalwStateV2Error::CourtClaimAdmissionFull { admitted, .. }) if admitted == cap));
+        let preview = court::check_winner_court_room(&b.state, &p, h64(1), point.daa_score, hard);
+        assert_eq!(preview, court::reserve_winner_court_bucket(b, &point, h64(1), hard, h64(9999), 2048));
+        assert!(matches!(preview, Err(PalwStateV2Error::CourtClaimAdmissionFull { admitted, .. }) if admitted == cap));
     };
     let total: u128 = (1..cap).map(|i| u128::from(1024+i)).sum();
     assert_eq!(b.state.winner_work_material_totals(hard).unwrap(), (total, 0));
@@ -384,14 +385,18 @@ fn winner_slots_share_active_outside_ingress_across_deadline_buckets() {
     }
     assert!(matches!(court::reserve_winner_court_bucket(&mut b, &point, h64(1), point.daa_score + width, h64(9999), 2048),
         Err(PalwStateV2Error::CourtSessionsAtCapacity { .. })));
+    assert!(matches!(court::check_winner_court_room(&b.state, &p, h64(1), point.daa_score, point.daa_score + width),
+        Err(PalwStateV2Error::CourtSessionsAtCapacity { .. })));
     b.state.court_sessions.clear();
     assert!(cap >= 2);
     for n in 1..cap {
+        court::check_winner_court_room(&b.state, &p, h64(1), point.daa_score, point.daa_score + width*n).unwrap();
         court::reserve_winner_court_bucket(&mut b, &point, h64(1), point.daa_score + width*n, h64(4000+n), 1024+n).unwrap();
     }
     court::assign_winner_court_bucket(&mut b, point.daa_score + width, h64(4001), h64(5001)).unwrap();
     let later = point.daa_score + width*cap;
     for result in [
+        court::check_winner_court_room(&b.state, &p, h64(1), point.daa_score, later),
         court::reserve_winner_court_bucket(&mut b, &point, h64(1), later, h64(9999), 2048),
         court::palw_court_ingress_claim_admits_v1(&b.state, &p, &h64(1), point.daa_score),
     ] {

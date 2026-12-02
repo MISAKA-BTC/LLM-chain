@@ -198,6 +198,11 @@ pub(super) fn build(
     {
         return Err("paid QF1 request differs from current admission, bounded funding or fee inputs".into());
     }
+    if ticket_qualified_panel {
+        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode
+            else { return Err("missing winner Court parameters".into()) };
+        kaspa_consensus_core::palw_state_v2::check_winner_court_room(state, &bundle.state, class, point.daa_score, quote.deadline)?;
+    }
     let funder = ml_dsa_87::generate_key_pair(seed(&request.funder_seed)?);
     let bond = state.bond(&quote.funding_bond).ok_or("missing funding bond")?;
     if bond.pubkey.as_slice() != funder.verification_key.as_slice() {

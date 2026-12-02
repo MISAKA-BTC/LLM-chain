@@ -327,12 +327,9 @@ fn winner_slots_with_hard_deadline(state: &PalwChainStateV2, first: u64, last: u
     route.aux.range((table, winner_deadline_prefix(first))..=(table, end)).count() as u64
 }
 
-pub(super) fn reserve_winner_court_bucket(
-    builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2,
-    class: Hash64, deadline: u64, reservation: Hash64, material_bytes: u64,
-) -> Result<(), PalwStateV2Error> {
-    let now = point.daa_score;
-    let params = builder.params;
+fn winner_court_admission_context(
+    state: &PalwChainStateV2, params: &PalwStateParamsV2, class: Hash64, now: u64, deadline: u64,
+) -> Result<CourtClaimAdmissionContextV2, PalwStateV2Error> {
     let mirror = params.court_capacity_v1().filter(|m| m.active_at(now))
         .ok_or_else(|| refused("winner has no active Court capacity policy"))?;
     let policy = mirror.policy;
@@ -343,7 +340,26 @@ pub(super) fn reserve_winner_court_bucket(
         from_daa: mirror.from_daa, width, bucket: deadline / width, cap: policy.admission_claims_per_bucket(turn),
         w_disclose: palw_da_disclose_window_daa_v1(params), class, exclude: None,
     };
-    check_shared_court_ingress_room(&builder.state, params, &class, now, None, true)?;
+    check_shared_court_ingress_room(state, params, &class, now, None, true)?;
+    Ok(context)
+}
+
+/// Check one proposed winner slot against the supplied state, without reserving a slot.
+/// Inclusion rechecks both shared ingress and the signed quote's deadline bucket.
+pub fn check_winner_court_room(
+    state: &PalwChainStateV2, params: &PalwStateParamsV2, class: Hash64, now: u64, deadline: u64,
+) -> Result<(), PalwStateV2Error> {
+    let context = winner_court_admission_context(state, params, class, now, deadline)?;
+    let funded = palw_funded_court_reserve_claims_v1(state);
+    check_court_claim_bucket_v2(state, params, context, &funded, now)
+}
+
+pub(super) fn reserve_winner_court_bucket(
+    builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2,
+    class: Hash64, deadline: u64, reservation: Hash64, material_bytes: u64,
+) -> Result<(), PalwStateV2Error> {
+    let now = point.daa_score;
+    let context = winner_court_admission_context(&builder.state, builder.params, class, now, deadline)?;
     builder.check_court_claim_context_native_v2(context, now)?;
     super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
     let table = super::qf1_terminal_court::TABLE;
