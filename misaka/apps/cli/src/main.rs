@@ -3616,8 +3616,7 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Mining(MiningCmd::RegisterPaidHex64 { pinned_block, preparation, request, output_packet }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
             let fail = |why: String| CliError::new(exit::GENERIC, why);
-            let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned_block)
-                .await.map_err(fail)?;
+            let (view, _) = paid_submission::selected_carriage(&node, pinned_block).await?;
             let rounds = view.state.tb1_prepared_mining_pair(preparation, view.parent).map_err(|e| fail(e.to_string()))?
                 .ok_or_else(|| fail("no qualified EXEC/PANEL preparation at the selected parent".into()))?;
             let packet = misaka_cli::paid_registration::prepare(&node.params, &view.state, preparation, &rounds, &request)
@@ -3629,8 +3628,7 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::PaidHex64 { pinned_block, request, output_packet }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
-            let verified = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned_block)
-                .await.map_err(|why| CliError::new(exit::GENERIC, why))?;
+            let (verified, _) = paid_submission::selected_carriage(&node, pinned_block).await?;
             let packet = misaka_cli::paid_hex64::prepare(&node.params, &verified.state, &request)
                 .map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
             if let Some(path) = output_packet {

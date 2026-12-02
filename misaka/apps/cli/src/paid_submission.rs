@@ -57,7 +57,20 @@ async fn tb1_fee_input(node: &wallet::NodeView, funding: &Path) -> Result<misaka
     Ok(input)
 }
 
-/// Prepare the fee-paying transaction only after the original quorum and live branch have been verified.
+/// Authenticate the pinned state and ensure its committing header is still selected.
+pub(crate) async fn selected_carriage(
+    node: &wallet::NodeView, pinned: Hash64,
+) -> Result<(kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1, kaspa_rpc_core::RpcHeader), CliError> {
+    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
+        .await.map_err(error)?;
+    let block = node.client.get_block(pinned, false).await.map_err(error)?;
+    if block.header.hash != pinned || block.header.palw_state_root != view.committed_root
+        || !block.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == pinned && v.selected_parent_hash == view.parent) {
+        return Err(error("paid operation carriage differs from the pinned selected header"));
+    }
+    Ok((view, block.header))
+}
+
 pub async fn fund_tb1_recovery(
     ctx: &Ctx, pinned: Hash64, port: u16, approved: Hash64, certificate: &Path, funding: &Path, output: &Path,
 ) -> CliResult {
@@ -67,13 +80,7 @@ pub async fn fund_tb1_recovery(
         return Err(error("initial TB1 recovery funding requires public testnet-12"));
     }
     let node = wallet::connect(ctx).await?;
-    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
-        .await.map_err(error)?;
-    let block = node.client.get_block(pinned, false).await.map_err(error)?;
-    if block.header.hash != pinned || block.header.palw_state_root != view.committed_root
-        || !block.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == pinned && v.selected_parent_hash == view.parent) {
-        return Err(error("recovery funding carriage differs from the pinned selected header"));
-    }
+    let (view, header) = selected_carriage(&node, pinned).await?;
     let input = tb1_fee_input(&node, funding).await?;
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() {
         return Err(error("use a separate fee UTXO outside registered bonds"));
@@ -83,7 +90,7 @@ pub async fn fund_tb1_recovery(
         return Err(error("initial recovery requires a successor-key-bound certificate"));
     }
     misaka_palw_remote::tb1_exposure::recovery_review::review_common_recovery_funding(
-        port, &node.params, pinned, block.header.daa_score, block.header.blue_score, &payload, approved,
+        port, &node.params, pinned, header.daa_score, header.blue_score, &payload, approved,
         input.point, &input.output.script_public_key, input.output.value, input.accepting_daa,
     ).await.map_err(error)?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
@@ -284,14 +291,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     if stage.genesis != node.params.genesis.hash {
         return Err(error("signed stage belongs to another genesis"));
     }
-    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, stage.pinned_block)
-        .await.map_err(error)?;
-    let pinned = node.client.get_block(stage.pinned_block, false).await.map_err(error)?;
-    if !pinned.verbose_data.is_some_and(|block| block.is_chain_block && block.hash == stage.pinned_block
-        && block.selected_parent_hash == stage.source_parent)
-    {
-        return Err(error("the signed stage preparation is outside the selected chain"));
-    }
+    let (view, _) = selected_carriage(&node, stage.pinned_block).await?;
     if view.parent != stage.source_parent {
         return Err(error("signed stage differs from its pinned parent"));
     }

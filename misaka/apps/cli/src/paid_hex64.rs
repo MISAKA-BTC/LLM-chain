@@ -596,9 +596,15 @@ pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result
         }
         Operation::Replay { original_block, panel_seed, replay_directory, fees: [reply_fee, reference_fee] } => {
             let original = accepted_body(&original_block, 64 << 20)?;
-            let reference =
-                Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
+            let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
+            let reference = source.reference;
             reference.check_execution_slot(reference.claim, attempt, &slot)?;
+            if let Some(approval) = state.qf1_panel_approval_block(reference.claim) {
+                return Err(format!("G14 approval already recorded in {approval}").into());
+            }
+            if state.qf1_court_outcome(reference.claim) != Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Pending) {
+                return Err("G14 approval requires a pending Original in its Court window".into());
+            }
             let draw = state.qf1_bound_panel_draw(chain, reference.claim, point.block).ok_or("missing G14 duty")?;
             let panel = ml_dsa_87::generate_key_pair(seed(&panel_seed)?);
             let actor = actor_id(&panel.verification_key);
@@ -613,10 +619,9 @@ pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result
             {
                 return Err("G14 assignment, actor or window differs".into());
             }
-            let wire = Qf1OriginalCarrier::from_block(&original).map_err(|_| "missing Original body")?;
-            if signing_id(&chain, &registration.key, request.slot, &attempt, wire.body) != reference.claim {
-                return Err("published Original body differs from the selected Claim ID".into());
-            }
+            // Use the same owner signature, Original marker, four-root Ticket and frozen
+            // target checks as admission before opening the model for full replay.
+            let (wire, _, _, _) = authenticate_certified_original(&chain, state, source, &close, &original)?;
             let submitted: LocalOriginalBody = borsh::from_slice(wire.body)?;
             let (artifact, decoder, input) = open_execution()?;
             let directory = replay_directory.as_deref().unwrap_or_else(|| path.parent()
