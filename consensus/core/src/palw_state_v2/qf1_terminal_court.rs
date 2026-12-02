@@ -365,6 +365,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(handover::RECORD).is_some_and(|id| id.len() == 64) {
         return <[u8; 8 + 4 * 64 + 512 + 4 * 132 + 400]>::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(crate::palw_tb1::short_freeze::TAG.as_slice()).is_some_and(|id| id.len() == 64) {
+        return <[Hash64; 3]>::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(COMMON_ROLE_FREEZE.as_slice()).is_some_and(|id| id.len() == 64) {
         return CommonRoleFreeze::scan_native_wire_v1(frame);
     }
@@ -455,6 +458,7 @@ pub enum Qf1TerminalUpdate {
     CommonConflict(Box<AdmissionDecision>),
     AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
     CommonRecovery(Box<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>, Box<stage_capacity::Allocation>),
+    ShortFreeze(Box<crate::palw_tb1::short_freeze::VerifiedFreeze>),
     CommonDutyKeys(Box<crate::palw_tb1::common_keys::VerifiedCommonDutyKeys>),
     HolderLeaseOpen(Box<HolderLease>),
     HolderLeaseExpire(Hash64),
@@ -721,6 +725,12 @@ impl PalwChainStateV2 {
     pub fn tb1_common_handover(&self, round: Hash64) -> std::io::Result<Option<handover::Handover>> {
         let k = [handover::RECORD, round.as_byte_slice()].concat();
         self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, k))).map(|v| borsh::from_slice(v)).transpose()
+    }
+
+    /// Certificate block, original close and freeze commitment on this branch.
+    pub fn tb1_short_freeze(&self, round: Hash64) -> std::io::Result<Option<[Hash64; 3]>> {
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, public_key(crate::palw_tb1::short_freeze::TAG, round))))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
     }
 
     pub fn tb1_common_role_freeze(&self, round: Hash64) -> std::io::Result<Option<CommonRoleFreeze>> {
@@ -1307,7 +1317,7 @@ impl Qf1TerminalUpdate {
             route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, claim))));
         match self {
             Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
-            | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_)
+            | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
             | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::CommonHandover(..)
             | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(_) => common,
             Self::ExecClose(receipt, roots, decisions) => winners && roots.is_some() && !decisions.is_empty()
@@ -1484,6 +1494,14 @@ pub(super) fn fold_terminal_court(
             super::bmr1::common_tb1::bind(builder, point, proposal.assignment(), &seats,
                 proposal.terms.service_until_exclusive, proposal.terms.evidence_until_exclusive, proposal.terms.exposure_sompi)?;
             return builder.write_kernel_row_encoded_v1(TABLE, COMMON_RECOVERY_KEY, Some(receipt.as_ref()));
+        }
+        Qf1TerminalUpdate::ShortFreeze(verified) => {
+            if verified.block != point.block || Some(verified.parent) != selected_parent
+                || builder.state.tb1_short_freeze(verified.round).map_err(|_| mismatch("invalid short freeze record"))?.is_some() {
+                return Err(mismatch("wrong branch or duplicate short freeze certificate"));
+            }
+            return builder.write_kernel_row_encoded_v1(TABLE, &public_key(crate::palw_tb1::short_freeze::TAG, verified.round),
+                Some(&[point.block, verified.close, verified.freeze_id]));
         }
         Qf1TerminalUpdate::CommonDutyKeys(verified) => {
             let binding = verified.binding();

@@ -618,6 +618,13 @@ impl VirtualStateProcessor {
             let mut carriers = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
             let first = carriers.next();
             if let Some(tx) = first
+                && tx.payload.starts_with(kaspa_consensus_core::palw_tb1::short_freeze::TAG) && carriers.clone().next().is_none()
+            {
+                let verified = kaspa_consensus_core::palw_tb1::short_freeze::ShortFreeze::verify_at_parent(
+                    &self.native_redemption_params_v33, &CloseHistory(self), state, parent, candidate.hash(), candidate.header.daa_score, &tx.payload);
+                return Ok(private_tb1_evidence_result(verified)?.map(|v| Qf1TerminalUpdate::ShortFreeze(Box::new(v))));
+            }
+            if let Some(tx) = first
                 && tx.payload.starts_with(handover::TAG) && carriers.clone().next().is_none()
             {
                 let checked = handover::Handover::open(state, candidate.hash(), parent, candidate.header.blue_score,

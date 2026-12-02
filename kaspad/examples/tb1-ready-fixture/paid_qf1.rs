@@ -634,6 +634,20 @@ pub(super) fn fund_common_vss(
     Ok(())
 }
 
+pub(super) fn fund_short_freeze(params: &Params, state: &PalwChainStateV2, purpose: &str, close: Hash64,
+    fees: &std::path::Path, paths: [&String; 3]) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, short_freeze::{ShortFreeze, VOTE_BYTES}};
+    let point = state.last_point().ok_or("missing selected point")?;
+    let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
+    let [first, second, third] = paths;
+    let votes = [read(first.as_ref(), VOTE_BYTES)?, read(second.as_ref(), VOTE_BYTES)?, read(third.as_ref(), VOTE_BYTES)?];
+    let payload = ShortFreeze::assemble(params, state, purpose, close, votes.each_ref().map(Vec::as_slice))?;
+    let tx = fund(&Config::new(params.clone()), recovery_fee_input(state, fees)?, payload)?;
+    println!("{}", serde_json::json!({"selectedParent": point.block, "purpose": purpose.name(), "close": close, "transaction": tx,
+        "nativeChecksPending": "selected-parent depth and inclusion in the release window"}));
+    Ok(())
+}
+
 pub(super) fn fund_common_ready(
     params: &Params, state: &PalwChainStateV2, purpose: &str, packet: &std::path::Path, fees: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {

@@ -196,12 +196,18 @@ pub fn verified_role_seed(
     Ok(seed)
 }
 
-/// Assemble previously released message/signature pairs for a selected close.
-pub fn assemble_successor_batch(
-    state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
-    packets: &[Vec<u8>],
-) -> std::io::Result<Vec<u8>> {
-    use super::{freeze::Tb1MiningPurpose, rebootstrap::RecoveryPurpose, releases::roster_signature_matches};
+/// Original schedule, qualification and authority reconstructed from one selected state.
+pub(super) struct SelectedRelease {
+    pub source: super::common_role::RoleSource,
+    pub round_ref: crate::Hash64,
+    pub qual_root: [u8; 64],
+    pub freeze_id: [u8; 64],
+    pub qualified: Vec<usize>,
+}
+
+pub(super) fn selected_release(state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose,
+    close: crate::Hash64) -> std::io::Result<SelectedRelease> {
+    use super::{freeze::Tb1MiningPurpose, rebootstrap::RecoveryPurpose};
     use std::io;
     let bad = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
     let point = state.last_point().ok_or_else(|| bad("missing selected state"))?;
@@ -216,14 +222,9 @@ pub fn assemble_successor_batch(
         let rounds = state.tb1_prepared_mining_pair(prep, point.block)?.ok_or_else(|| bad("missing mining PREPARED pair"))?;
         super::common_role::RoleSource::for_schedule(state, crate::Hash64::from_bytes(rounds.exec().schedule_id))?
     }.ok_or_else(|| bad("missing original successor keys"))?;
-    if !(3..=4).contains(&packets.len()) {
-        return Err(bad("expected three or four distinct holder packets"));
-    }
     let index = purpose.ordinal() as usize;
     let schedule = &source.plan().rounds[index];
     let round_ref = source.round_for(purpose);
-    let common = source.common_suite();
-    let (tag, signature_bytes) = batch_format(common);
     if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&point.daa_score) {
         return Err(bad("successor release outside the published interval"));
     }
@@ -282,6 +283,22 @@ pub fn assemble_successor_batch(
         }
         (root, freeze, qualified)
     };
+    Ok(SelectedRelease { source, round_ref, qual_root, freeze_id, qualified })
+}
+
+/// Assemble previously released message/signature pairs for a selected close.
+pub fn assemble_successor_batch(
+    state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
+    packets: &[Vec<u8>],
+) -> std::io::Result<Vec<u8>> {
+    use super::releases::roster_signature_matches;
+    let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+    if !(3..=4).contains(&packets.len()) {
+        return Err(bad("expected three or four distinct holder packets"));
+    }
+    let SelectedRelease { source, round_ref, qual_root, freeze_id, qualified } = selected_release(state, purpose, close)?;
+    let common = source.common_suite();
+    let (tag, signature_bytes) = batch_format(common);
     let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root, freeze_id };
     let mut holders = std::collections::BTreeMap::new();
     for packet in packets {

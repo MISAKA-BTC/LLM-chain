@@ -6,9 +6,18 @@ use std::io;
 
 pub const DOMAIN: &[u8] = b"MISAKA/TB1/common-duty/short-freeze/v1";
 pub const TAG: &[u8; 8] = b"TB1SFR01";
-const VOTE_BYTES: usize = 1 + 4627;
+pub const VOTE_BYTES: usize = 1 + 4627;
 const MESSAGE_BYTES: usize = 6 * 64 + 1;
 pub const CERTIFICATE_BYTES: usize = TAG.len() + MESSAGE_BYTES + 3 * VOTE_BYTES;
+
+#[derive(Clone)]
+pub struct VerifiedFreeze {
+    pub(crate) round: Hash64,
+    pub(crate) block: Hash64,
+    pub(crate) parent: Hash64,
+    pub(crate) close: Hash64,
+    pub(crate) freeze_id: Hash64,
+}
 
 /// Supplied by the selected native close and its assignment, never by the certificate.
 pub struct ShortFreeze {
@@ -34,6 +43,68 @@ impl ShortFreeze {
         bytes
     }
 
+    /// Build the candidate from the same authenticated close and qualification as the later release.
+    pub fn assemble(
+        params: &crate::config::params::Params,
+        state: &PalwChainStateV2,
+        purpose: RecoveryPurpose,
+        close: Hash64,
+        votes: [&[u8]; 3],
+    ) -> io::Result<Vec<u8>> {
+        let (statement, epoch) = Self::selected(params, state, purpose, close)?;
+        statement.assemble_votes(votes, |seat| Ok(MLDSA87VerificationKey::new(epoch.keys[usize::from(seat)])))
+    }
+
+    fn selected(
+        params: &crate::config::params::Params,
+        state: &PalwChainStateV2,
+        purpose: RecoveryPurpose,
+        close: Hash64,
+    ) -> io::Result<(Self, super::vss_public::successor_ready::CommonVssEpoch)> {
+        let bad = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
+        let policy = params
+            .palw_tb1_stage_capacity_policy()
+            .filter(|p| p.short_freeze)
+            .ok_or_else(|| bad("short freeze policy inactive"))?
+            .id();
+        let selected = super::release_batch_carrier::selected_release(state, purpose, close)?;
+        let super::common_role::RoleSource::Common(epoch) = selected.source else {
+            return Err(bad("short freeze requires a common duty assignment"));
+        };
+        if epoch.capacity_policy != Some(policy) || state.tb1_short_freeze(selected.round_ref)?.is_some() {
+            return Err(bad("missing signed capacity reservation or round already certified"));
+        }
+        let statement = Self {
+            network: params.genesis.hash,
+            ruleset: policy,
+            assignment: epoch.assignment,
+            purpose,
+            round: selected.round_ref,
+            close,
+            freeze_id: Hash64::from_bytes(selected.freeze_id),
+        };
+        Ok((statement, epoch))
+    }
+
+    fn assemble_votes(
+        &self,
+        mut votes: [&[u8]; 3],
+        selected_key: impl FnMut(u8) -> io::Result<MLDSA87VerificationKey>,
+    ) -> io::Result<Vec<u8>> {
+        if votes.iter().any(|vote| vote.len() != VOTE_BYTES) {
+            return Err(io::Error::other("incorrect short freeze vote length"));
+        }
+        votes.sort_unstable_by_key(|vote| vote[0]);
+        let mut payload = Vec::with_capacity(CERTIFICATE_BYTES);
+        payload.extend_from_slice(TAG);
+        payload.extend_from_slice(&self.message());
+        for vote in votes {
+            payload.extend_from_slice(vote);
+        }
+        self.check_votes(&payload, selected_key)?;
+        Ok(payload)
+    }
+
     /// Confirm at least three selected-parent edges; blue score alone does not count edges.
     pub fn check_depth(&self, native: &dyn ConsensusApi, parent: Hash64) -> io::Result<()> {
         let close = native.get_header(self.close).map_err(io::Error::other)?;
@@ -41,39 +112,51 @@ impl ShortFreeze {
         if tip.blue_score.checked_sub(close.blue_score).is_none_or(|n| n < 3)
             || tip.daa_score.checked_sub(close.daa_score).is_none_or(|n| n < 1)
         {
-            return Err(io::Error::other("short TB1 close lacks blue or DAA depth"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "short TB1 close lacks blue or DAA depth"));
         }
         let mut cursor = parent;
         for _ in 0..3 {
             cursor = native.get_ghostdag_data(cursor).map_err(io::Error::other)?.selected_parent;
         }
         if cursor != self.close && !native.is_chain_ancestor_of(self.close, cursor).map_err(io::Error::other)? {
-            return Err(io::Error::other("short TB1 close lacks selected-parent depth"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "short TB1 close lacks selected-parent depth"));
         }
         Ok(())
     }
 
-    /// The caller reconstructs this statement and the registration policy on the selected branch.
-    pub fn check_certificate(
-        &self,
+    /// Only purpose and close are lookup hints. Every signed byte is reconstructed at the selected parent.
+    pub fn verify_at_parent(
+        params: &crate::config::params::Params,
         native: &dyn ConsensusApi,
-        close_state: &PalwChainStateV2,
+        state: &PalwChainStateV2,
         parent: Hash64,
-        certificate: &[u8],
-    ) -> io::Result<()> {
-        if close_state.last_point().is_none_or(|point| point.block != self.close) {
-            return Err(io::Error::other("TB1 vote keys from another close"));
+        block: Hash64,
+        daa: u64,
+        payload: &[u8],
+    ) -> io::Result<VerifiedFreeze> {
+        let bad = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
+        if payload.len() != CERTIFICATE_BYTES || !payload.starts_with(TAG) || state.last_point().is_none_or(|p| p.block != parent) {
+            return Err(bad("invalid short freeze carrier or parent"));
         }
-        self.check_depth(native, parent)?;
-        self.check_votes(certificate, |seat| {
-            let key = close_state
-                .tb1_common_duty_keys(self.assignment, seat)?
-                .ok_or_else(|| io::Error::other("missing selected TB1 signing key"))?;
-            if key.network != self.network || key.assignment != self.assignment || key.seat != seat {
-                return Err(io::Error::other("TB1 signing key does not belong to frozen seat"));
+        let wire = &payload[TAG.len()..];
+        let purpose = *RecoveryPurpose::ORDERED.get(usize::from(wire[192])).ok_or_else(|| bad("invalid short freeze purpose"))?;
+        let close = Hash64::from_bytes(wire[257..321].try_into().unwrap());
+        let (statement, epoch) = Self::selected(params, state, purpose, close)?;
+        let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
+        if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&daa) {
+            return Err(bad("short freeze certificate outside original window"));
+        }
+        statement.check_depth(native, parent)?;
+        let pruning = native.get_header(parent).map_err(io::Error::other)?.pruning_point;
+        for origin in epoch.key_blocks.iter().chain(std::iter::once(&epoch.activated_at)) {
+            if !native.is_chain_ancestor_of(*origin, pruning).map_err(io::Error::other)?
+                || !native.is_chain_ancestor_of(*origin, close).map_err(io::Error::other)?
+            {
+                return Err(bad("short freeze roster or keys not fixed before close"));
             }
-            Ok(MLDSA87VerificationKey::new(key.signing_key))
-        })
+        }
+        statement.check_votes(payload, |seat| Ok(MLDSA87VerificationKey::new(epoch.keys[usize::from(seat)])))?;
+        Ok(VerifiedFreeze { round: statement.round, block, parent, close, freeze_id: statement.freeze_id })
     }
 
     fn check_votes(
@@ -86,15 +169,15 @@ impl ShortFreeze {
             .strip_prefix(TAG.as_slice())
             .and_then(|p| p.strip_prefix(message.as_slice()))
             .filter(|v| v.len() == 3 * VOTE_BYTES)
-            .ok_or_else(|| io::Error::other("incorrect TB1 freeze statement or quorum"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "incorrect TB1 freeze statement or quorum"))?;
         let mut last = None;
         for vote in votes.chunks_exact(VOTE_BYTES) {
             let seat = vote[0];
             if seat >= 4 || last.is_some_and(|previous| seat <= previous) {
-                return Err(io::Error::other("invalid TB1 freeze signer order"));
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 freeze signer order"));
             }
             if !signatures::verify(&selected_key(seat)?, &vote[1..], &message, DOMAIN) {
-                return Err(io::Error::other("invalid TB1 freeze approval"));
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 freeze approval"));
             }
             last = Some(seat);
         }
@@ -129,6 +212,10 @@ mod tests {
             cert.extend_from_slice(ml_dsa_87::sign(&keys[seat as usize].signing_key, &message, DOMAIN, [0; 32]).unwrap().as_slice());
         }
         assert_eq!(cert.len(), CERTIFICATE_BYTES);
+        let rows: Vec<_> = cert[TAG.len() + message.len()..].chunks_exact(VOTE_BYTES).collect();
+        assert_eq!(freeze.assemble_votes([rows[2], rows[0], rows[1]], key).unwrap(), cert);
+        assert!(freeze.assemble_votes([rows[0], rows[2], rows[0]], key).is_err());
+        assert!(freeze.assemble_votes([rows[0], rows[1], &rows[2][..3]], key).is_err());
         assert!(freeze.check_votes(&cert, key).is_ok());
         assert!(freeze.check_votes(&cert[..cert.len() - VOTE_BYTES], key).is_err());
         let second = TAG.len() + message.len() + VOTE_BYTES;
