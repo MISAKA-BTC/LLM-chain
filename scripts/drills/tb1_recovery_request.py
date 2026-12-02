@@ -1,4 +1,6 @@
-"""Encode the testnet-12 recovery statement for independent offline review.
+"""Review historical testnet-12 dedicated-holder recovery statements (TB1RCV01).
+
+New public plans use tb1_common_recovery_request.py and ML-DSA-87.
 
 All digests are canonical lowercase hex. Supply the stable native anchor and
 the canonical public successor plan. No keys are needed.

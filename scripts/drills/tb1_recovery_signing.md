@@ -1,6 +1,6 @@
-# testnet-12 TB1 復旧v1の席別署名
+# testnet-12 TB1 復旧v1の席別署名（履歴資料）
 
-本手順は専用leaseを参照する旧方式v1の署名本文に適用する。共通役務方式の切替後はRFC-0006 §4の共通候補と版付き後継計画を使う。
+本手順は既存のv1署名資料を識別・再検証するために保存する。新規の署名依頼・後継計画にはML-DSA-87の共通役務経路を使う。[設計原則](../../docs/PRINCIPLES.md)・[RFC-0006](../../docs/rfc/0006-tb1-randomness-and-release.md)。
 
 旧方式v1は採択済み後継計画と登録済み4 leaseを使う。各保有者は公開計画、元の4鍵のmanifest、ruleset、安定anchor、期限を独立に確認する。`tb1_recovery_request.py` に同じ入力と `--lease-rpc-port PORT` を渡し、選択親・旧準備の不成立・世代未使用・lease担保を確認する。JSON の `sha3_512` は376バイトの署名本文の指紋である。元の席の保有者はこの値を承認してから署名する。
 
