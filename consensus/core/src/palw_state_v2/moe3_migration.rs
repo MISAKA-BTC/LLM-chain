@@ -144,7 +144,7 @@ fn converted(old: Option<PalwModelMarketV1>, held: u64) -> Result<MarketAmounts,
 /// A claim can enter Final and debit the old market once. That spend is already in the
 /// old reserve for a Final, and a void cannot re-enter Final on the selected branch.
 impl PalwClaimStateV2 {
-    pub(crate) fn can_change_legacy_reserve(&self, model: Hash64) -> bool {
+    pub fn can_change_legacy_reserve(&self, model: Hash64) -> bool {
         self.class_id == model
             && self.escrowed_reward > 0
             && matches!(self.source, PalwClaimSourceV2::Attempt)

@@ -96,7 +96,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             json!({"claim": id, "class": c.class_id, "acceptedBlock": c.accepted_block,
             "acceptedDaa": c.accepted_daa, "phase": phase, "phaseDaa": phase_daa, "reason": reason,
             "bond": palw_bond_key_text_v1(&c.bond), "originalReserved": c.reserved.to_string(),
-            "originalEscrowedReward": c.escrowed_reward.to_string()})
+            "originalEscrowedReward": c.escrowed_reward.to_string(),
+            "canChangeLegacyReserve": c.can_change_legacy_reserve(c.class_id)})
         })
         .collect();
     let payouts: Vec<_> = state
