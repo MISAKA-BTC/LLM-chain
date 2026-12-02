@@ -13,6 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -438,13 +439,28 @@ def verify_vote(args, rpc):
             and len(proposal['transactions']) == 2
             and bytes.fromhex(proposal['transactions'][1]['payload']) == TAGS['disclosure'] + disclosure,
             'selected registration or signed disclosure differs from approved SmolLM2 program')
+    authority = report['authority']
+    kernel = opening.get('kernelContract')
+    require(isinstance(kernel, str) and TXID.fullmatch(kernel) and int(kernel, 16),
+            'missing selected HEX64 kernel contract')
+    # AdmissionProposal (MAD2PR02). Registered HEX64 fixes the Readout manifest,
+    # final_norm and all 37 scales. This authorization excludes a measurement ref.
+    readout = bytes.fromhex(CONTAINER) + b'\xff\xff' + bytes(37 * 64)
+    terms = (bytes.fromhex(proposal['proposalId'] + CLASS + INVENTORY + registration_ref)
+             + readout + bytes.fromhex(candidate['descriptor'] + kernel) + b'\x00'
+             + bytes.fromhex(authority['policy'])
+             + struct.pack('<QQQ', authority['version'], proposal['generation'], proposal['deadlineExclusive']))
+    commitment = hashlib.sha3_512(b'MISAKA/private/MAD2/MODEL_ADMISSION/proposal/v2'
+                                  + bytes.fromhex(authority['block'] + authority['rosterMarker']) + terms).hexdigest()
+    require(bytes.fromhex(proposal['transactions'][0]['payload']) == TAGS['proposal'] + terms
+            and commitment == vote['commitment'], 'signed MAD2 opening differs from the selected kernel, roster or proposal')
     anchor, decision = vote['anchor'], model['effectiveAdmissionBlock']
     opening_daa, proposal_child = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'])
     decision_daa, vote_child = verify_inclusion(rpc, decision, vote, [vote['transactionId']], [vote['transaction']])
     require(opening_daa <= decision_daa < proposal['deadlineExclusive'] == vote['deadlineExclusive'],
             'accepted admission differs from the original deadline')
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during admission audit')
-    return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], model=CLASS, descriptor=opening['descriptor'], registrationRef=registration_ref,
+    return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], model=CLASS, descriptor=opening['descriptor'], registrationRef=registration_ref, kernelContract=kernel,
                 proposalBlock=anchor, proposalDaa=opening_daa, proposalAcceptingBlock=proposal_child, proposalTransactionIds=proposal['transactionIds'],
                 decisionBlock=decision, decisionDaa=decision_daa, decisionAcceptingBlock=vote_child, voteTransactionId=vote['transactionId'],
                 decisionMarker=vote['decisionMarker'], miningAuthorized=model['miningAuthorized'],
