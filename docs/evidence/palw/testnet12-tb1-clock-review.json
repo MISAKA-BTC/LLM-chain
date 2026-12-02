@@ -1,0 +1,55 @@
+{
+  "tip": "265f079e219f36a1ffd5c22d646f43a0934a69cceb4760c9d76d09767a62e3f661c92356fbc7fcb329aa536bdce4b912addd346e9c58f264162dcdcd88200785",
+  "blue": 106097,
+  "daa": 22949,
+  "intervals": 192,
+  "skippedBlueScores": 1,
+  "windows": [
+    {
+      "first": "9d4e91dacac481350e69710606d26423026fd75f930071a8eaa67576012c8f3a7cb4bc61d12a2739775ec0cbb27675f28a734e59a1d4e8792c9d905d827f85a0",
+      "last": "265f079e219f36a1ffd5c22d646f43a0934a69cceb4760c9d76d09767a62e3f661c92356fbc7fcb329aa536bdce4b912addd346e9c58f264162dcdcd88200785",
+      "deltaBlue": 65,
+      "deltaDaa": 31,
+      "headerTimeDeltaMs": 145084596
+    },
+    {
+      "first": "1c29b1168f804c207f26783d5aa1a556e21778c7f43e1c4160a262befeea441b849e76a33e16c72a9a6c00e8a19f6a1196e1d87fdceb6bf1f4db036bbe3210b7",
+      "last": "9d4e91dacac481350e69710606d26423026fd75f930071a8eaa67576012c8f3a7cb4bc61d12a2739775ec0cbb27675f28a734e59a1d4e8792c9d905d827f85a0",
+      "deltaBlue": 64,
+      "deltaDaa": 32,
+      "headerTimeDeltaMs": 5202200
+    },
+    {
+      "first": "8bddd5543354b9ae1c2369443b19fdbef6d69c8e555f571d60f26b11f10076a12f386de820167b1eb05c6ab42449020b860083086e8816c640aedcb60ee854f6",
+      "last": "1c29b1168f804c207f26783d5aa1a556e21778c7f43e1c4160a262befeea441b849e76a33e16c72a9a6c00e8a19f6a1196e1d87fdceb6bf1f4db036bbe3210b7",
+      "deltaBlue": 64,
+      "deltaDaa": 32,
+      "headerTimeDeltaMs": 5256792
+    }
+  ],
+  "estimateUsingHighestObservedDaaPerBlue": {},
+  "legacyExecFreezeBlue": 107100,
+  "legacyExecReleaseFromDaa": 22950,
+  "legacyExecEstimatedFreezeDaa": 23451,
+  "network": "testnet-12",
+  "sampleSource": "misaka-ibm selected-parent headers",
+  "checkpointVerification": {
+    "nodes": 4,
+    "checkpoints": [
+      {
+        "daa": 22950,
+        "blue": 106098,
+        "requiredPreparationBlue": 107017,
+        "shortfallBlue": 919,
+        "hash": "55efbb214c5586e0c6b07f0405eda53434568d43055e20d67faaabe8df74c810156351a8457d68f3d15457462f0013ec3f4da3e5be392144af495426206325b8",
+        "palwStateRoot": "b526d7ff3fe36b624bf91150b9876d192c9a9cb43c68cd9e2be558e429e5a96b39f1a71b61b49fdede62646dea63a0a5db1f8b9c71656c211fe845f513ae4ccb"
+      },
+      {
+        "daa": 23166,
+        "blue": 106535,
+        "hash": "7dd7d7709b93ecd4c084de0bde37263e62aabb885ef872bf71b711a2fa30ba19f87c7e99eac6018360bf98e238a5146dd35b419cc699df34b40648d89c5a712e",
+        "palwStateRoot": "63ca2f6e99aca2e97153516febf8a5caa2c27aa351c3a0a968153a2e12a0768d03c00a0105d29783c1877b62be20f13201285c20e334f2f1bfdf0ad3d0fc8763"
+      }
+    ]
+  }
+}

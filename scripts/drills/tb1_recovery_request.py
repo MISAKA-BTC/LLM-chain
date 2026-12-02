@@ -77,6 +77,57 @@ def public_plan(path, valid_from, deadline):
     return digest(config['suite'], 64) + roster + rows, bytes(opening)
 
 
+def observe_timing(rpc, anchor=None):
+    """Read a pinned selected-parent window; every interval uses header DAA and blue."""
+    dag = rpc.call('getBlockDagInfo')
+    if dag['network'] != 'testnet-12':
+        raise ValueError('expected the public testnet-12 RPC')
+    tip = cursor = anchor or dag['sink']
+    rows = []
+    for _ in range(193):
+        block = rpc.call('getBlock', {'hash': cursor, 'includeTransactions': False})['block']
+        h, v = block['header'], block['verboseData']
+        if h['hash'] != cursor or v['hash'] != cursor or not v['isChainBlock']:
+            raise ValueError('timing sample left the selected chain')
+        rows.append((cursor, int(h['blueScore']), int(h['daaScore']), int(h['timestamp'])))
+        cursor = v['selectedParentHash']
+    # A tip advance is fine when the original tip is still selected.
+    if not rpc.call('getBlock', {'hash': tip, 'includeTransactions': False})['block']['verboseData']['isChainBlock']:
+        raise ValueError('timing anchor left the selected chain during sampling')
+    if any(a[1] <= b[1] or a[2] < b[2] for a, b in zip(rows, rows[1:])):
+        raise ValueError('nonmonotone timing sample')
+    return rows
+
+
+def timing_review(rows, schedules):
+    from fractions import Fraction
+    from math import ceil
+    tip, oldest = rows[0], rows[-1]
+    stride = (len(rows) - 1) // 3
+    windows = []
+    rates = []
+    for i in range(0, 3 * stride, stride):
+        newer, older = rows[i], rows[i + stride]
+        blue, daa = newer[1] - older[1], newer[2] - older[2]
+        rates.append(Fraction(daa, blue))
+        windows.append(dict(first=older[0], last=newer[0], deltaBlue=blue, deltaDaa=daa,
+                            headerTimeDeltaMs=newer[3] - older[3]))
+    projections = {}
+    for purpose, schedule in schedules.items():
+        phases = {}
+        for phase, blue in zip(('exchange', 'complaint', 'reveal', 'consistent', 'ready', 'freeze'),
+                               schedule['vssAndFreezeBlue'], strict=True):
+            distance = blue - tip[1]
+            estimate = tip[2] + ceil(distance * max(rates)) if distance >= 0 else None
+            phases[phase] = dict(blue=blue, estimatedDaa=estimate)
+        estimate = phases['freeze']['estimatedDaa']
+        projections[purpose] = dict(phases=phases, releaseFromDaa=schedule['releaseFromDaa'],
+                                    daaBeforeRelease=schedule['releaseFromDaa'] - estimate if estimate is not None else None)
+    return dict(tip=tip[0], blue=tip[1], daa=tip[2], intervals=len(rows) - 1,
+                skippedBlueScores=tip[1] - oldest[1] - len(rows) + 1,
+                windows=windows, estimateUsingHighestObservedDaaPerBlue=projections)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path, help='published old committee manifest')
@@ -92,6 +143,8 @@ def main():
     parser.add_argument('--signature', action='append', default=[], metavar='SEAT=FILE',
                         help='detached ML-DSA-87 signature for this statement, seats 0 through 3')
     parser.add_argument('--carrier-out', type=Path, help='assemble signed lifecycle payload in a new file')
+    parser.add_argument('--timing-rpc-port', type=int,
+                        help='sample a local testnet-12 wRPC JSON listener (or SSH forward) for the unsigned timing review')
     args = parser.parse_args()
     if bool(args.signature) != bool(args.carrier_out):
         parser.error('--signature and --carrier-out must be supplied together')
@@ -161,6 +214,14 @@ def main():
                              struct.pack('<QB', 1, len(name)), name, struct.pack('<Q', logical_round),
                              roster, bytes.fromhex(successor)))
         round_refs[purpose] = hashlib.sha3_512(preimage).hexdigest()
+    timing = None
+    if args.timing_rpc_port is not None:
+        from misaka_wrpc_json import WsRpc
+        rpc = WsRpc(port=args.timing_rpc_port, timeout=10)
+        try:
+            timing = timing_review(observe_timing(rpc), review)
+        finally:
+            rpc.close()
     if args.carrier_out:
         if args.holder_proofs is None:
             parser.error('--carrier-out requires --holder-proofs')
@@ -187,6 +248,7 @@ def main():
                           recoveryKeySha3_512=[hashlib.sha3_512(plan[64+i*2592:64+(i+1)*2592]).hexdigest() for i in range(4)],
                           suite=suite.hex(), roster=roster.hex(),
                           successor=successor, roundsCommitment=rounds, rounds=review, roundRefs=round_refs,
+                          selectedChainTimingReview=timing,
                           holderContext='MISAKA/TB1/testnet12/successor-holder/v1',
                           holders=[dict(slot=i, lease=lease.hex(), keySha3_512=hashlib.sha3_512(keys[i]).hexdigest(),
                                         messageHex=(body + bytes([i])).hex()) for i, lease in enumerate(leases)],
