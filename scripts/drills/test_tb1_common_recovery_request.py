@@ -65,6 +65,16 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(custody['logicalBytesPerSeatPerRound'], 4*312 + 12*180 + 4*114 + 4*(212+3521))
         self.assertEqual(custody['logicalBytesFourSeatsThreeRounds'], 12 * custody['logicalBytesPerSeatPerRound'])
 
+    def test_retention_after_publication(self):
+        retained = r.capacity_review(proposal())['releasedCustody']
+        rows = retained['filesPerSeatPerRound']
+        self.assertEqual(rows['signedRelease']['bytesPerFile'], 3793)
+        self.assertEqual(rows['exposureJournal']['bytesPerFile'], 412)
+        # Three independent purposes, but only EXEC and PANEL need request files.
+        self.assertEqual(retained['logicalBytesPerSeatExcludingCache'],
+                         3 * (18796 + 412 + 3793) + 64 + 2145 + 128 + 2405)
+        self.assertEqual(retained['logicalBytesPerSeatWithColdCache'] - retained['logicalBytesPerSeatExcludingCache'], 12*1952)
+
     def test_role_and_mining_release_wait_for_observed_pruning_lag(self):
         samples = [(str(i), i, i // 2, i * 1000) for i in range(96, 35, -1)]
         depths = dict(finalityDepth=10, pruningDepth=200, observedBlueLag=400)

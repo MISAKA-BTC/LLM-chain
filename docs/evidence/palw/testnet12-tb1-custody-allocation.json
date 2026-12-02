@@ -1,0 +1,104 @@
+{
+  "observedAt": "2026-12-02T10:52:16.910226+00:00",
+  "layout": {
+    "filesPerSeatPerRound": {
+      "ownPolynomial": {
+        "count": 1,
+        "bytesPerFile": 312
+      },
+      "incomingRows": {
+        "count": 3,
+        "bytesPerFile": 312
+      },
+      "crossChecks": {
+        "count": 12,
+        "bytesPerFile": 180
+      },
+      "qualifiedShares": {
+        "count": 4,
+        "bytesPerFile": 114
+      },
+      "reservedReadyBodies": {
+        "count": 4,
+        "bytesPerFile": 212
+      },
+      "signedReadyPackets": {
+        "count": 4,
+        "bytesPerFile": 3521
+      },
+      "exposureJournal": {
+        "count": 1,
+        "bytesPerFile": 412
+      },
+      "signedRelease": {
+        "count": 1,
+        "bytesPerFile": 3793
+      }
+    },
+    "sharedFilesPerSeat": {
+      "marker": {
+        "count": 1,
+        "bytesPerFile": 64
+      },
+      "journalManifest": {
+        "count": 1,
+        "bytesPerFile": 2145
+      },
+      "miningReleaseRequests": {
+        "count": 2,
+        "bytesPerFile": 64
+      },
+      "ownerBindingBody": {
+        "count": 1,
+        "bytesPerFile": 2405
+      }
+    },
+    "coldChannelCachePerSeat": {
+      "count": 12,
+      "bytesPerFile": 1952
+    },
+    "logicalBytesPerSeatExcludingCache": 73745,
+    "logicalBytesPerSeatWithColdCache": 97169,
+    "additionalAbortBytesPerExposedRound": 64,
+    "scope": "One selected assignment after all three releases, four Ready dealers, local owner binding and two mining requests. Channel keys are shared across assignments. Excludes keys held by the operator, old duties, competing Ready ends, open Court cases, snapshots and allocation overhead."
+  },
+  "nodes": {
+    "misaka-ibm": {
+      "port": 26314,
+      "files": 107,
+      "logicalBytes": 97169,
+      "allocatedFileBytes": 438272,
+      "allocatedDirectoryBytes": 24576,
+      "fsBlockBytes": 4096,
+      "openDatabaseOnSameDevice": true
+    },
+    "root@5.104.81.23": {
+      "port": 26344,
+      "files": 107,
+      "logicalBytes": 97169,
+      "allocatedFileBytes": 438272,
+      "allocatedDirectoryBytes": 24576,
+      "fsBlockBytes": 4096,
+      "openDatabaseOnSameDevice": true
+    },
+    "root@95.111.236.186": {
+      "port": 35354,
+      "files": 107,
+      "logicalBytes": 97169,
+      "allocatedFileBytes": 438272,
+      "allocatedDirectoryBytes": 24576,
+      "fsBlockBytes": 4096,
+      "openDatabaseOnSameDevice": true
+    },
+    "root@169.58.232.113": {
+      "port": 26354,
+      "files": 107,
+      "logicalBytes": 97169,
+      "allocatedFileBytes": 438272,
+      "allocatedDirectoryBytes": 24576,
+      "fsBlockBytes": 4096,
+      "openDatabaseOnSameDevice": true
+    }
+  },
+  "method": "Isolated synthetic files with selected-assignment byte lengths, 128-hex filenames, fresh four-seat key cache, three releases. File st_blocks after fsync on the running node database filesystem. No traffic, signing, real custody, Court or database operations. Directory totals depend on the test filenames."
+}

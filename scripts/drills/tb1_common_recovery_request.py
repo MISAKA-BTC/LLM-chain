@@ -130,6 +130,20 @@ def capacity_review(proposal):
                'crossChecks': (12, sealed(2)), 'qualifiedShares': (4, sealed(1)),
                'reservedReadyBodies': (4, ready_bytes - 3309), 'signedReadyPackets': (4, ready_bytes)}
     per_seat_round = sum(n * width for n, width in custody.values())
+    # A release file contains the signed message; transaction tags and row
+    # lengths are only added later when several files form a public batch.
+    release_packet = 4 + 3 * 64 + 2 * 4 + 4 * (4 + 66) + 3309
+    exposed_journal = (8 + 64 + 4) + (4 * 64 + 2 * 8) + 64
+    after_release = dict(custody)
+    after_release.update(exposureJournal=(1, exposed_journal), signedRelease=(1, release_packet))
+    shared = dict(marker=(1, 64), journalManifest=(1, 3 * 64 + 1 + 1952),
+                  miningReleaseRequests=(2, 64), ownerBindingBody=(1, key_body))
+    cold_cache = (12, 1952)
+    def sizes(layout):
+        return {kind: dict(count=n, bytesPerFile=width) for kind, (n, width) in layout.items()}
+    def logical(layout):
+        return sum(n * width for n, width in layout.values())
+    retained = 3 * logical(after_release) + logical(shared)
     # successor_exchange writes one four-byte route prefix per TCP stream;
     # tb1-channel exchanges a KEM offer/ciphertext, two ML-DSA-65 signatures,
     # two confirmation MACs and one AEAD tag. Count each exchange once.
@@ -155,10 +169,18 @@ def capacity_review(proposal):
                     logicalBytesPerRound=per_round, logicalBytesThreeRounds=3 * per_round,
                     scope='Four participating seats, both stream directions, one successful transfer per directed route. '
                           'Excludes retries and network headers; these bytes consume no public carrier Mass.'),
-                privateCustody=dict(filesPerSeatPerRound={kind: dict(count=n, bytesPerFile=width) for kind, (n, width) in custody.items()},
+                privateCustody=dict(filesPerSeatPerRound=sizes(custody),
                     logicalBytesPerSeatPerRound=per_seat_round, logicalBytesFourSeatsThreeRounds=12 * per_seat_round,
                     scope='One completed exchange per purpose, four Ready dealers, one branch. Excludes exposure journals, '
                           'release packets, filesystem allocation, indexes, snapshots, reorg and previous duties.'),
+                releasedCustody=dict(filesPerSeatPerRound=sizes(after_release), sharedFilesPerSeat=sizes(shared),
+                    coldChannelCachePerSeat=sizes(dict(channel=cold_cache))['channel'],
+                    logicalBytesPerSeatExcludingCache=retained,
+                    logicalBytesPerSeatWithColdCache=retained + logical(dict(channel=cold_cache)),
+                    additionalAbortBytesPerExposedRound=64,
+                    scope='One selected assignment after all three releases, four Ready dealers, local owner binding '
+                          'and two mining requests. Channel keys are shared across assignments. Excludes keys held by '
+                          'the operator, old duties, competing Ready ends, open Court cases, snapshots and allocation overhead.'),
                 scope='Non-contextual Mass for distinct public control transactions under the one-input/one-change shape. '
                       'Minimum assumes a successful four-seat cohort with three qualified dealers and no complaints. '
                       'Maximum sums independent stage maxima; these need not all occur together. Window peaks count only '
