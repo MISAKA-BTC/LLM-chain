@@ -2487,6 +2487,8 @@ pub struct Params {
     pub palw_full_protocol_v1: Option<ForkActivation>,
     /// Prospective current-protocol cut. Earlier blocks keep their original acceptance contracts.
     pub palw_current_protocol_v1: Option<ForkActivation>,
+    /// Frozen base fingerprint and adopted reservation table for the first common cohort.
+    pub palw_tb1_common_capacity: Option<(Hash, &'static crate::palw_tb1::stage_capacity::Policy)>,
     /// Testnet-12 transition from dedicated TB1 enrollment to common bonded duties.
     pub palw_tb1_common_roles_v1: Option<ForkActivation>,
     /// Initial TB1 recovery and registered HEX64 boundary on testnet-12. Dormant unless adopted.
@@ -5281,6 +5283,16 @@ impl Params {
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("common TB1 roles require testnet-12"));
         }
+        if self.palw_tb1_common_roles_cut().is_some() {
+            let Some((_, policy)) = self.palw_tb1_common_capacity else {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("common TB1 roles require an adopted capacity profile"));
+            };
+            if !policy.short_freeze || !policy.authenticated_handover || policy.max_open_assignments == 0
+                || policy.partition.0[..2].iter().any(|&mass| mass == 0 || mass >= self.max_block_mass)
+            {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid authenticated TB1 capacity profile"));
+            }
+        }
         if let Some(at) = self.palw_t12_initial_recovery_v1.filter(|at| *at != ForkActivation::never())
             && !self.palw_tb1_common_roles_active_at(at.daa_score())
         {
@@ -5324,9 +5336,8 @@ impl Params {
     /// Generation one's base params fingerprint is frozen with its adopted capacity
     /// profile so a later node upgrade can replay the original signed certificate.
     pub fn palw_tb1_initial_capacity_profile(&self) -> Option<(Hash, &'static crate::palw_tb1::stage_capacity::Policy)> {
-        const TESTNET12_PROFILE: Option<(Hash, &crate::palw_tb1::stage_capacity::Policy)> = None;
         self.palw_tb1_common_roles_cut()?;
-        TESTNET12_PROFILE
+        self.palw_tb1_common_capacity
     }
 
     pub fn palw_tb1_stage_capacity_policy(&self) -> Option<&'static crate::palw_tb1::stage_capacity::Policy> {
@@ -6569,6 +6580,7 @@ impl Params {
             palw_common_admission_v1: self.palw_common_admission_v1,
             palw_full_protocol_v1: self.palw_full_protocol_v1,
             palw_current_protocol_v1: self.palw_current_protocol_v1,
+            palw_tb1_common_capacity: self.palw_tb1_common_capacity,
             palw_tb1_common_roles_v1: self.palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1: self.palw_t12_initial_recovery_v1,
             palw_ticket_qualified_panel_v1: self.palw_ticket_qualified_panel_v1,
@@ -7771,6 +7783,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_ticket_qualified_panel_v1: None,
@@ -8165,6 +8178,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_ticket_qualified_panel_v1: None,
@@ -8541,6 +8555,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_ticket_qualified_panel_v1: None,
@@ -11505,6 +11520,7 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_common_admission_v1 = None;
     params.palw_full_protocol_v1 = None;
     params.palw_current_protocol_v1 = None;
+    params.palw_tb1_common_capacity = None;
     params.palw_tb1_common_roles_v1 = None;
     params.palw_t12_initial_recovery_v1 = None;
     params.palw_ticket_qualified_panel_v1 = None;
@@ -14275,6 +14291,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_ticket_qualified_panel_v1: None,

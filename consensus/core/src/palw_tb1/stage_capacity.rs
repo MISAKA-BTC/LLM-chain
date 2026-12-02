@@ -19,7 +19,7 @@ pub const WIRE_BYTES: usize = 64 * 2 + 8 * 2 + 3 * PHASES * (16 + DIMENSIONS * 8
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Resources(pub [u64; DIMENSIONS]);
 
-#[derive(Clone, BorshSerialize)]
+#[derive(Clone, Debug, BorshSerialize)]
 pub struct Policy {
     pub partition: Resources,
     pub phases: [[Resources; PHASES]; 3],

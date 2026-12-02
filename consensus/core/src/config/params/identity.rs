@@ -1237,6 +1237,7 @@ impl Params {
             palw_common_admission_v1,
             palw_full_protocol_v1,
             palw_current_protocol_v1,
+            palw_tb1_common_capacity: _,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
             palw_ticket_qualified_panel_v1,
@@ -3018,8 +3019,9 @@ impl Params {
                 h.write(b"palw_tb1_common_recovery_ruleset_v2");
                 h.write(ruleset.as_bytes());
             }
-            if let Some(policy) = self.palw_tb1_stage_capacity_policy() {
+            if let Some((base, policy)) = self.palw_tb1_initial_capacity_profile() {
                 h.write(b"palw_tb1_stage_capacity_v1");
+                h.write(base.as_bytes());
                 h.write(policy.id().as_byte_slice());
             }
             h.write(b"palw_tb1_all_eligible_bonds_role_duties_v2");
@@ -3188,6 +3190,7 @@ impl Params {
             palw_common_admission_v1,
             palw_full_protocol_v1,
             palw_current_protocol_v1,
+            palw_tb1_common_capacity: _,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
             palw_ticket_qualified_panel_v1,
@@ -4886,6 +4889,7 @@ impl Params {
             palw_common_admission_v1,
             palw_full_protocol_v1,
             palw_current_protocol_v1,
+            palw_tb1_common_capacity,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
             palw_ticket_qualified_panel_v1,
@@ -5685,6 +5689,11 @@ impl Params {
             h.write(at.daa_score().to_le_bytes());
         }
         if let Some(at) = palw_tb1_common_roles_v1.filter(|f| *f != ForkActivation::never()) {
+            if let Some((base, policy)) = palw_tb1_common_capacity {
+                h.write(b"palw_tb1_initial_capacity_profile");
+                h.write(base.as_bytes());
+                h.write(policy.id().as_byte_slice());
+            }
             h.write(b"palw_tb1_common_roles_v1");
             h.write(at.daa_score().to_le_bytes());
         }
