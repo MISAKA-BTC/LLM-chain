@@ -1,7 +1,6 @@
-//! Operator-local, selected-parent-pinned input from paid_hex64::propose.
+//! Operator-local, selected-parent-pinned input for MAD2 enrollment, proposals and quorum decisions.
 //! Opt in on one testnet-12 heartbeat miner by setting MISAKA_T12_HEARTBEAT_MAD2_PACKET
-//! to a path in an operator-owned directory. Atomically install the proposal command's
-//! complete JSON at that .json path. This is permission to mine that exact signed pair
+//! to a path in an operator-owned directory. Atomically install the reviewed heartbeat packet at that .json path. This is permission to mine those exact signed carriers
 //! at the named parent. Remove it to withdraw the request. Replacing a stale request
 //! requires a fresh, authorized packet. The adjacent .submitted-child file tracks the
 //! mined child across restarts; its acceptance is checked against the native store.
@@ -38,12 +37,35 @@ struct Packet {
     transactions: [kaspa_rpc_core::RpcTransaction; 2],
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SingleStage { Enrollment, Vote }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SinglePacket {
+    stage: SingleStage,
+    selected_parent: BlockHash,
+    template_parent: BlockHash,
+    marker: Hash64,
+    deadline_exclusive: Option<u64>,
+    transaction_id: Hash64,
+    transaction: kaspa_rpc_core::RpcTransaction,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AdmissionPacket {
+    Single(SinglePacket),
+    Proposal(Packet),
+}
+
 pub(super) struct LocalMad2 {
     pub parent: BlockHash,
     reviewed_parent: BlockHash,
     pub deadline: u64,
     commitment: Hash64,
-    pub transactions: [Transaction; 2],
+    pub transactions: Vec<Transaction>,
 }
 
 impl LocalMad2 {
@@ -65,7 +87,26 @@ impl LocalMad2 {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(io::Error::other("oversized local MAD2 packet"));
         }
-        let packet: Packet = serde_json::from_slice(&bytes)?;
+        let packet = match serde_json::from_slice::<AdmissionPacket>(&bytes)? {
+            AdmissionPacket::Proposal(packet) => packet,
+            AdmissionPacket::Single(packet) => {
+                use kaspa_consensus_core::palw_tb1::{mad2_admission::QUORUM_TAG, mad2_authority};
+                let tx = Transaction::try_from(packet.transaction).map_err(|e| io::Error::other(e.to_string()))?;
+                let (tag, deadline) = match (packet.stage, packet.deadline_exclusive) {
+                    (SingleStage::Enrollment, None) => (mad2_authority::TAG, u64::MAX),
+                    (SingleStage::Vote, Some(end)) if end > 0 => (QUORUM_TAG, end),
+                    _ => return Err(io::Error::other("invalid MAD2 stage deadline")),
+                };
+                if packet.template_parent == packet.selected_parent || tx.id() != packet.transaction_id || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+                    || tx.inputs.len() != 1 || !tx.payload.starts_with(tag) || packet.marker == Hash64::default() {
+                    return Err(io::Error::other("signed MAD2 carrier differs from its submission"));
+                }
+                return Ok(Some(Self {
+                    parent: packet.template_parent, reviewed_parent: packet.selected_parent,
+                    deadline, commitment: packet.marker, transactions: vec![tx],
+                }));
+            }
+        };
         let [first, second] = packet.transactions;
         let first = Transaction::try_from(first).map_err(|e| io::Error::other(e.to_string()))?;
         let second = Transaction::try_from(second).map_err(|e| io::Error::other(e.to_string()))?;
@@ -90,13 +131,13 @@ impl LocalMad2 {
             reviewed_parent: packet.selected_parent,
             deadline: packet.deadline_exclusive,
             commitment: packet.commitment,
-            transactions: [first, second],
+            transactions: vec![first, second],
         }))
     }
 
     fn ordinary_without_reserved(&self, body: &[Transaction]) -> Option<Vec<Transaction>> {
         use std::collections::{HashMap, HashSet};
-        let reserved = self.transactions.each_ref().map(Transaction::id);
+        let reserved = self.transactions.iter().map(Transaction::id).collect::<Vec<_>>();
         // Once a carrier is already confirmed, its change is ordinary funding.
         // Remove descendants only of a carrier actually removed from this body.
         let mut pending: Vec<_> = body.iter().map(Transaction::id).filter(|id| reserved.contains(id)).collect();
@@ -122,7 +163,7 @@ impl LocalMad2 {
         Some(body.iter().filter(|tx| !removed.contains(&tx.id())).cloned().collect())
     }
 
-    fn exact_pair(&self, body: &[Transaction]) -> bool {
+    fn exact_carriers(&self, body: &[Transaction]) -> bool {
         self.transactions.iter().all(|expected| {
             let mut copies = body.iter().filter(|tx| tx.id() == expected.id());
             copies.next().is_some_and(|tx| hash(tx) == hash(expected)) && copies.next().is_none()
@@ -130,7 +171,7 @@ impl LocalMad2 {
     }
 
     fn combined_selection(&self, ordinary: &[Transaction]) -> Option<Vec<Transaction>> {
-        let mut selected = Vec::with_capacity(ordinary.len() + 2);
+        let mut selected = Vec::with_capacity(ordinary.len() + self.transactions.len());
         for tx in ordinary {
             if let Some(local) = self.transactions.iter().find(|local| local.id() == tx.id()) {
                 if hash(tx) != hash(local) {
@@ -168,7 +209,7 @@ impl LocalMad2 {
     }
 
     fn matches_admission(&self, parent: BlockHash, daa: u64, marker: Option<[u8; 64]>, body: &[Transaction]) -> bool {
-        self.parent == parent && daa < self.deadline && marker == Some(self.commitment.as_bytes()) && self.exact_pair(body)
+        self.parent == parent && daa < self.deadline && marker == Some(self.commitment.as_bytes()) && self.exact_carriers(body)
     }
 }
 
@@ -234,7 +275,7 @@ impl super::PalwHeartbeatMinerService {
             return Ok(None);
         };
         if !packet.matches(&candidate) {
-            return Err("signed pair, parent, deadline or native coinbase admission marker mismatch".into());
+            return Err("signed carriers, parent, deadline or native coinbase admission marker mismatch".into());
         }
         Ok(Some((candidate, earliest)))
     }
@@ -296,6 +337,32 @@ mod tests {
     }
 
     #[test]
+    fn single_vote_packet_requires_exact_signed_carrier_and_open_deadline() {
+        use kaspa_consensus_core::palw_tb1::mad2_admission::QUORUM_TAG;
+        let mut vote = carrier(QUORUM_TAG);
+        vote.inputs.push(TransactionInput::new(Default::default(), vec![1], 0, 0));
+        vote.finalize();
+        let parent = Hash64::from_u64_word(2);
+        let marker = Hash64::from_u64_word(3);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vote.json");
+        let mut json = serde_json::json!({
+            "stage":"vote", "selectedParent":Hash64::from_u64_word(1), "templateParent":parent,
+            "marker":marker, "deadlineExclusive":9, "transactionId":vote.id(),
+            "transaction":kaspa_rpc_core::RpcTransaction::from(&vote)
+        });
+        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        let packet = LocalMad2::read(&path).unwrap().unwrap();
+        assert!(packet.matches_admission(parent, 8, Some(marker.as_bytes()), std::slice::from_ref(&vote)));
+        assert!(!packet.matches_admission(parent, 9, Some(marker.as_bytes()), std::slice::from_ref(&vote)));
+        assert!(!packet.matches_admission(parent, 8, None, std::slice::from_ref(&vote)));
+        json["stage"] = serde_json::json!("enrollment");
+        json.as_object_mut().unwrap().remove("deadlineExclusive");
+        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(LocalMad2::read(&path).is_err());
+    }
+
+    #[test]
     fn fallback_excludes_both_reserved_lineages_and_preserves_unrelated_court_in_order() {
         use kaspa_consensus_core::tx::TransactionOutpoint;
         let proposal = carrier(PROPOSAL_TAG);
@@ -305,7 +372,7 @@ mod tests {
             parent: Hash64::default(),
             deadline: 7,
             commitment: Hash64::default(),
-            transactions: [proposal.clone(), disclosure.clone()],
+            transactions: vec![proposal.clone(), disclosure.clone()],
         };
         let spend = |parent: &Transaction, tag: u8| {
             Transaction::new(
@@ -342,12 +409,12 @@ mod tests {
             parent: Hash64::default(),
             deadline: 7,
             commitment: Hash64::default(),
-            transactions: [proposal.clone(), disclosure.clone()],
+            transactions: vec![proposal.clone(), disclosure.clone()],
         };
         let normal = Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![5]);
         let combined = packet.combined_selection(std::slice::from_ref(&normal)).unwrap();
         assert_eq!(combined.iter().map(hash).collect::<Vec<_>>(), [hash(&normal), hash(&proposal), hash(&disclosure)]);
-        assert!(packet.exact_pair(&combined));
+        assert!(packet.exact_carriers(&combined));
         assert!(packet.combined_selection(&[carrier(b"Court")]).is_none());
         let mut conflicting = normal;
         conflicting.inputs.push(proposal.inputs[0].clone());
@@ -365,11 +432,11 @@ mod tests {
         assert!(!packet.matches_admission(packet.parent, 6, None, &ordered));
         assert!(!packet.matches_admission(packet.parent, 6, Some([1; 64]), &ordered));
         assert!(packet.ordinary_without_reserved(std::slice::from_ref(&proposal)).unwrap().is_empty());
-        assert!(!packet.exact_pair(std::slice::from_ref(&proposal)));
-        assert!(!packet.exact_pair(&[proposal.clone(), proposal.clone()]));
+        assert!(!packet.exact_carriers(std::slice::from_ref(&proposal)));
+        assert!(!packet.exact_carriers(&[proposal.clone(), proposal.clone()]));
         proposal.inputs[0].signature_script[0] = 2;
         proposal.finalize();
         assert_eq!(proposal.id(), packet.transactions[0].id());
-        assert!(!packet.exact_pair(&[proposal, disclosure]));
+        assert!(!packet.exact_carriers(&[proposal, disclosure]));
     }
 }

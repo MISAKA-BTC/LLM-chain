@@ -113,6 +113,27 @@ def lookup_packet(db, stage):
         return json.loads(saved[0])
 
 
+def heartbeat_packet(db, stage):
+    """Recover an exact, previously reserved submission for the local heartbeat miner."""
+    packet = lookup_packet(db, stage)
+    parent = packet.get("templateParent")
+    if not isinstance(parent, str) or not TXID.fullmatch(parent) or parent == packet["selectedParent"]:
+        raise ValueError("saved packet has no reviewed template parent")
+    if stage == "proposal":
+        return packet
+    marker = packet.get({"enrollment": "rosterMarker", "vote": "decisionMarker"}[stage])
+    if not isinstance(marker, str) or not TXID.fullmatch(marker) or not int(marker, 16):
+        raise ValueError("missing native admission marker")
+    output = dict(stage=stage, selectedParent=packet["selectedParent"], templateParent=parent, marker=marker,
+                  transactionId=packet["transactionId"], transaction=packet["transaction"])
+    if stage == "vote":
+        end = packet.get("deadlineExclusive")
+        if type(end) is not int or not 0 < end < 2**64:
+            raise ValueError("saved vote has no certified proposal deadline")
+        output["deadlineExclusive"] = end
+    return output
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True)
@@ -127,8 +148,12 @@ if __name__ == "__main__":
     read.add_argument("--include-transaction", action="store_true")
     packet = commands.add_parser("lookup-packet")
     packet.add_argument("stage", choices=["enrollment", "proposal", "vote"])
+    heartbeat = commands.add_parser("heartbeat-packet")
+    heartbeat.add_argument("stage", choices=["enrollment", "proposal", "vote"])
     args = parser.parse_args()
-    if args.command == "lookup-packet":
+    if args.command == "heartbeat-packet":
+        print(json.dumps(heartbeat_packet(args.db, args.stage)))
+    elif args.command == "lookup-packet":
         print(json.dumps(lookup_packet(args.db, args.stage)))
     elif args.command == "lookup":
         print(json.dumps(lookup(args.db, args.stage, include_transaction=args.include_transaction)))

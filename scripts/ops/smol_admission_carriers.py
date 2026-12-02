@@ -269,8 +269,7 @@ def prepare(args, rpc):
     require(spendable(rpc, fees) == coins, 'funding changed during signing')
     _, latest = snapshot(rpc, args.parent, args.header, include_sink=True)
     require(latest == template_parent, 'reviewed carriage child changed during signing')
-    if args.stage == 'proposal':
-        result['templateParent'] = template_parent
+    result['templateParent'] = template_parent
     reserve(args.db, reservations, signed_transactions=dict(zip(ids, txs)), packet=result)
     return result
 

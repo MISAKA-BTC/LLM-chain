@@ -4,7 +4,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from smol_fee_budget import LIMITS, TOTAL, lookup, lookup_packet, reserve
+from smol_fee_budget import LIMITS, TOTAL, heartbeat_packet, lookup, lookup_packet, reserve
 
 
 class FeeBudgetTests(unittest.TestCase):
@@ -75,6 +75,27 @@ class FeeBudgetTests(unittest.TestCase):
         packet = dict(selectedParent="ab" * 64, decisionMarker="cd" * 64, transactionId=entry[1], transaction={"payload":"vote"})
         reserve(self.db, [entry], signed_transactions={entry[1]:packet["transaction"]}, packet=packet)
         self.assertEqual(lookup_packet(self.db, "vote"), packet)
+
+    def test_heartbeat_exports_original_enrollment_and_vote(self):
+        for stage, key in (("enrollment", "rosterMarker"), ("vote", "decisionMarker")):
+            entry = self.rows[stage]
+            transaction = {"payload": stage}
+            packet = dict(selectedParent="ab"*64, templateParent="bc"*64, transactionId=entry[1], transaction=transaction)
+            packet[key] = "cd"*64
+            if stage == "vote":
+                packet["deadlineExclusive"] = 82
+            reserve(self.db, [entry], signed_transactions={entry[1]:transaction}, packet=packet)
+            expected = dict(packet, stage=stage, marker=packet[key])
+            del expected[key]
+            self.assertEqual(heartbeat_packet(self.db, stage), expected)
+
+    def test_heartbeat_rejects_vote_missing_original_deadline(self):
+        entry = self.rows["vote"]
+        packet = dict(selectedParent="ab"*64, templateParent="bc"*64, decisionMarker="cd"*64,
+                      transactionId=entry[1], transaction={"payload":"vote"})
+        reserve(self.db, [entry], signed_transactions={entry[1]:packet["transaction"]}, packet=packet)
+        with self.assertRaisesRegex(ValueError, "deadline"):
+            heartbeat_packet(self.db, "vote")
 
     def test_pair_rolls_back_on_conflict(self):
         proposal, disclosure = self.rows['proposal'], self.rows['disclosure']

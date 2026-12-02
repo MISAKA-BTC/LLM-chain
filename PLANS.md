@@ -486,3 +486,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常CLIの `mining sign-mad2-model-vote` を追加。指定した公開tipのモデル・投票中anchor・期限を確認し、親状態に記録されたdescriptor・committee・commitmentに対する自席のYES／NOだけを既存journal経由で署名する。fixtureの提案照合・票集約処理をCLIライブラリと共通化。実鍵による署名、委員会登録、有償認可、ビルドは未実施。
 
 - MAD2提案・開示のpacketで、RPCが照合した親状態とheartbeatが次に採掘する選択tipが1ブロックずれる問題を修正。両hashを保存し、minerは直接の選択親関係、期限、取引とnative markerを照合する。委員会登録・提案・集約票のbuilder出力を元の手数料予約と同一DB transactionで保持し、中断後も再署名せず復元可能。Pythonの予算・認可試験16件成功、Rust構文確認。公開収録・支出は未実施。
+
+- MAD2の委員会登録・集約票もheartbeatのローカル入力に接続した。手数料予約DBから署名済み取引・元の親・markerを復元し、voteは元の提案期限も照合する。Pythonの予算・認可試験18件成功。Rustの単一票回帰を追加し、構文のみ確認。公開収録、台帳上のモデル認可は未確認。

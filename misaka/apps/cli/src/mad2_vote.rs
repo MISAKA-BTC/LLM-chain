@@ -170,7 +170,7 @@ fn prepare_request(
             if decision.anchor != request.anchor || decision.proposal != proposal || decision.yes != request.yes {
                 return Err("funded MAD2 decision differs from the reviewed ballot".into());
             }
-            Ok(serde_json::json!({"transactionId":id,"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"decisionMarker":Hash64::from_bytes(marker),"transaction":tx}))
+            Ok(serde_json::json!({"transactionId":id,"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"decisionMarker":Hash64::from_bytes(marker),"deadlineExclusive":proposal.deadline_exclusive,"transaction":tx}))
         }
     }
 }

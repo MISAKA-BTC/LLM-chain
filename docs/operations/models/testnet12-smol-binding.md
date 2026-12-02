@@ -109,6 +109,14 @@ python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" lookup-packet propo
 
 提案packetの `selectedParent` は照合済みの台帳状態、`templateParent` はその状態をheaderで確約した選択tip。heartbeatはこの親子関係と、提案・開示の両方を含むtemplateの合意markerを確認する。復元時にどちらのhashも書き換えない。初期のDBに提出用JSONがない場合は元のbuilder出力を使う。
 
+heartbeat用の入力は、署名済み取引を予約した同じDBから復元する。段階名は `enrollment`、`proposal`、`vote`。以下は集約票のJSONを標準出力に表示する。
+
+```bash
+python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" heartbeat-packet vote
+```
+
+委員会登録には roster marker、集約票には decision marker と提案の元期限を使用する。運用担当が掲載を指示する際は、復元したJSON全体を設定済みの `MISAKA_T12_HEARTBEAT_MAD2_PACKET` のパスへ原子的に配置する。収録後は取引IDと選択枝の `mad2-admission` を照合する。
+
 ### Miner・G14 Panelのtokenizer照合
 
 有償EXECを実行するMinerと、選出後に完全再実行するPanelは、登録された tokenizer.json の生バイトを使う。初回bindingの署名にはtokenizerファイルを使わない。各実行端末で次の照合ができる。整形して保存したJSONはバイト列が変わる。
