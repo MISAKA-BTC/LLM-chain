@@ -67,6 +67,7 @@ pub fn verify_ready_packet<'a>(
 pub const SUCCESSOR_READY_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/Ready/v1";
 pub const COMMON_READY_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/common/Ready/v2";
 const COMMON_TAG: &[u8; 8] = b"TB1RDY03";
+pub const COMMON_READY_PACKET_BYTES: usize = COMMON_TAG.len() + READY_MESSAGE_BYTES + SIGNATURE_BYTES;
 const SUCCESSOR_TAG: &[u8; 8] = b"TB1RDY02";
 
 pub fn successor_ready_message(row: &Tb1Ready<'_>) -> Option<Vec<u8>> {

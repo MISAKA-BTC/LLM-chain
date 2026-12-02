@@ -619,12 +619,12 @@ pub(super) fn fund_common_ready(
     params: &Params, state: &PalwChainStateV2, purpose: &str, packet: &std::path::Path, fees: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::palw_tb1::{
-        ready_carrier::check_common_ready_packet, rebootstrap::RecoveryPurpose, vss_public::successor_ready::CommonVssEpoch,
+        ready_carrier::{COMMON_READY_PACKET_BYTES, check_common_ready_packet}, rebootstrap::RecoveryPurpose, vss_public::successor_ready::CommonVssEpoch,
     };
     let point = state.last_point().ok_or("missing selected point")?;
     let epoch = CommonVssEpoch::from_state(state)?.ok_or("missing common operational keys")?;
     let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
-    let packet = read(packet, 4096)?;
+    let packet = read(packet, COMMON_READY_PACKET_BYTES)?;
     let (dealer, holder) = check_common_ready_packet(&packet, &epoch, purpose, point.blue_score)
         .ok_or("invalid common Ready packet, signer or inclusion window")?;
     let tx = fund(&Config::new(params.clone()), recovery_fee_input(state, fees)?, packet)?;
@@ -637,7 +637,7 @@ pub(super) fn fund_successor_batch(
     params: &Params, state: &PalwChainStateV2, purpose: &str, close: Hash64,
     funding: &std::path::Path, paths: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, release_batch_carrier::assemble_successor_batch};
+    use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, release_batch_carrier::{MAX_SUCCESSOR_PACKET_BYTES, assemble_successor_batch}};
     if !(3..=4).contains(&paths.len()) { return Err("expected three or four signed holder packets".into()); }
     let direction = match purpose {
         "EXEC" => RecoveryPurpose::Exec,
@@ -645,7 +645,7 @@ pub(super) fn fund_successor_batch(
         "ROLE" => RecoveryPurpose::Role,
         _ => return Err("expected EXEC, PANEL or ROLE".into()),
     };
-    let packets = paths.iter().map(|path| read(path.as_ref(), 4 << 10)).collect::<Result<Vec<_>, _>>()?;
+    let packets = paths.iter().map(|path| read(path.as_ref(), MAX_SUCCESSOR_PACKET_BYTES)).collect::<Result<Vec<_>, _>>()?;
     let payload = assemble_successor_batch(state, direction, close, &packets)?;
     let fee = recovery_fee_input(state, funding)?;
     let tx = fund(&Config::new(params.clone()), fee, payload)?;

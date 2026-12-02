@@ -263,7 +263,7 @@ d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6
 
 運用上、初回案は `scripts/drills/tb1_common_recovery_request.py --review-out` で署名本文と公開manifestを含む確認資料にする。候補資格は選択枝の台帳と未使用Bondから再構成し、追加witnessの長さは0とする。各保有者は `--t12-sign-recovery ... common-authorize` で自ノードの選択枝と確認済み計画digestを照合する。集約者は元席の署名を検査して `--carrier-out` でcertificateを生成する。`--t12-fund-common-recovery` はcertificate・digest・手数料UTXOを再確認して取引JSONを出力する。実際の送信と有効化には各々の承認が必要である。
 
-選出後の `TB1KEY01` は役務IDと席に、共通Bond所有者が認可した役務署名鍵とEXEC・PANEL・ROLE別の通信認証鍵を束縛する。Nodeは所有者署名、各鍵の用途別所持署名、鍵の一意性と期限を確認する。鍵の束縛は参加希望の登録手続きではなく、既に義務を負う担当者による履行の一部である。私信の機密性には別途、suite所定の秘匿channelを使う。
+選出後の `TB1KEY02` は役務IDと席に、共通Bond所有者が認可した役務署名鍵とEXEC・PANEL・ROLE別の通信認証鍵を束縛する。Nodeは所有者署名、各鍵の用途別所持署名、鍵の一意性と期限を確認する。鍵の束縛は参加希望の登録手続きではなく、既に義務を負う担当者による履行の一部である。私信の機密性には別途、suite所定の秘匿channelを使う。
 
 以下の専用leaseを参照するwire記述は初回復旧の旧方式v1に限定する。
 
@@ -278,6 +278,8 @@ testnet-12のこの後継計画では、PANELのfreeze policyに現行の一席�
 初回後継計画のVSS用RoundRef v1は、ASCII `MISAKA/TB1/testnet12/successor-round/v1`、genesis (64 B)、consensusParamsId (32 B)、suite (64 B)、role epoch（初回復旧世代1、u64 LE）、purpose名の長さ（u8）とASCII名、logical round（EXEC=0、PANEL=1、ROLE=2、u64 LE）、roster commitment・後継plan ID（各64 B）を順に連結したSHA3-512とする。日程は後継plan IDが固定する。同じ計画の再包含で識別子を変えない。各roundはこの識別子で独立した秘密材料を準備する。
 
 復旧carrier v1のpayloadはASCII `TB1RCV01`、署名本文376 B、後継計画512 B、元計画10520 B、後継roster開示8064 B、後継4席の所有署名13236 B、旧席番号昇順の3または4個の署名行（席u8と署名4627 B）を連結する。署名行数は全長から一意に求め、余剰byteは拒否する。検証時は元計画bytesから固定plan IDを再計算する。包含DAAは受付区間の下限を含み、上限を含まない。
+
+共通役務では、鍵登録 `TB1KEY02`、公開VSS `TB1VSP03`、Ready `TB1RDY03`、release batch `TB1REL03`、矛盾証拠 `TB1CEV02` を使用する。選択枝の割当で署名方式と用途別domainを確定する。署名付きReadyの全長は4,839 B。4席・4 dealerのrelease batchの全長は20,472 Bである。
 
 **旧形式の記録（2026-12-02改定）**　以下の4段落は旧後継形式の符号化を識別するために残す。新規共通役務の正規形式は、役務鍵・通信認証鍵・VSS公開記録・Ready・releaseをすべてML-DSA-87に統一する。新旧の鍵・署名・署名対象をバージョンで区別し、新形式で旧長や旧方式を受理しない。新規の容量・手数料計算には87の全長を使用する。
 

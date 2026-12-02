@@ -12,9 +12,11 @@ use crate::{block::Block, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 
 pub(super) const TAG: &[u8; 8] = b"TB1REL01";
-pub(super) const SIGNATURE_BYTES: usize = 4627;
+pub(super) const SIGNATURE_BYTES: usize = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 const SHARE_BYTES: usize = 4 + 66;
 const FIXED_RELEASE_FIELDS: usize = 64 + 64 + 4 + 4;
+/// Largest individual common-duty release, with the four qualified dealer shares.
+pub const MAX_SUCCESSOR_PACKET_BYTES: usize = 4 + 64 + FIXED_RELEASE_FIELDS + 4 * SHARE_BYTES + SIGNATURE_BYTES;
 const MIN_MESSAGE_BYTES: usize = 4 + 1 + FIXED_RELEASE_FIELDS;
 
 pub struct PublishedRelease<'a> {
