@@ -334,6 +334,21 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertIsNone(incomplete['closeToPublication'])
         self.assertIsNone(incomplete['exclusiveDaaOffsetCoveringSample'])
 
+    def test_authenticated_handover_clock_includes_all_four_bindings_and_certificate(self):
+        rows = [(str(i), i, i // 2, i * 1000) for i in range(12)]
+        self.assertNotIn('ordinaryHandover', r.short_freeze_timing(rows[::-1]))
+        def handover(rows):
+            return r.short_freeze_timing(rows[::-1], authenticated_handover=True)['ordinaryHandover']
+        report = handover(rows)
+        self.assertEqual(report['roleFreezeToCertificate'], dict(samples=1, minMs=11000, medianMs=11000, maxMs=11000))
+        self.assertEqual(report['assignmentToCertificate']['minMs'], 5000)
+        self.assertEqual(report['exclusiveDaaOffsetFromAssignment'], 3)
+        self.assertEqual(report['exclusiveDaaOffsetFromFreeze'], 6)
+        self.assertEqual(report['incompleteAtTip'], 11)
+        incomplete = handover(rows[:-1])
+        self.assertIsNone(incomplete['exclusiveDaaOffsetFromFreeze'])
+        self.assertIsNone(incomplete['assignmentToCertificate'])
+
     def test_key_material_binds_seat_and_all_three_channels(self):
         materials = []
         for seat in range(4):

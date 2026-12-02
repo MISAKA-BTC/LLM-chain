@@ -496,3 +496,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1HCR01の後継認証は前任ROLEの期限内に台帳のAllocationを照合するため、稼働予約が最低2世代分必要。署名前チェックで認証可能な最も遅いDAA・blue scoreにおける両世代の予約ピークを計算し、下限でも収まらない計画を拒否する。未決Court・他の予約・実際の収録時点は台帳で別途照合する。対象Python試験34件成功。
 
 - I17のEXEC_TX受理で、同じpublication・署名anchor・roundからproducer用のpermitを再導出し、receiptのcredit・予約・slot・証明書・選択親と照合する。選択チェーンとmerged carrierに共通適用。座標やcredit集合の不一致を扱うRust回帰を追加し、構文確認済み。実行・実receiptでの確認は未実施。共通ROLEのScheduleOpeningは3用途の世代交代用で、独立SCHEDULEの供給実装は調査した作業ツリーから見つからなかった。
+
+- 通常ROLEの後継認証に必要な時間を既存の193ヘッダーで再生。ROLE割当後の4鍵登録と前任認証には最低5選択ブロックを要する。両端のある182窓でfreeze→認証の中央値886.658秒、全観測窓を含む排他的期限はfreeze DAA＋7。実署名の収集・実収録は未計測。署名前レビューに集計を追加し対象Python試験35件成功。

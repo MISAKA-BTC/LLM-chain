@@ -444,7 +444,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                       'retained bytes, service work and pre-existing obligations. Blue scores can skip. No capacity is reserved.')
 
 
-def short_freeze_timing(samples):
+def short_freeze_timing(samples, *, authenticated_handover=False):
     """Replay depth and publication dependencies on a newest-first selected header sample."""
     from statistics import median
 
@@ -484,7 +484,7 @@ def short_freeze_timing(samples):
     one_publication = [rows[end][3] - rows[start][3] for start, end in published.items()]
     both_publications = [rows[published[mid]][3] - rows[start][3]
                          for start, mid in published.items() if mid in published]
-    return dict(publicationPolicy='TB1SFR01', selectedEdges=3, deltaBlue=3, deltaDaa=1,
+    report = dict(publicationPolicy='TB1SFR01', selectedEdges=3, deltaBlue=3, deltaDaa=1,
                 confirmationHeaderTime=stats(confirmed), withOneInclusionEdge=stats(elapsed),
                 incompleteAtTip=unavailable,
                 consecutiveExecPanel=dict(headerTime=stats(paired), withinTenMinutes=sum(t <= 600000 for t in paired),
@@ -501,6 +501,24 @@ def short_freeze_timing(samples):
                                                  'Model PANEL close at EXEC publication, omitting all intervening work.'),
                 scope='Overlapping historical selected-chain cuts. Header-time differences include clock variation. '
                       'One extra edge models a carrier slot; quorum, inclusion, share release and deadlines are unverified.')
+
+    if authenticated_handover:
+        # ROLE publication creates the four successor duties. Each binding is
+        # the sole lifecycle transaction of its block. TB1HCR01 reads all four
+        # bindings from its selected parent, before the old ROLE deadline.
+        windows = [(start, assigned, assigned + 5) for start, assigned in published.items()
+                   if assigned + 5 < len(rows)]
+        def exclusive_offset(origins):
+            return max((rows[end][2] - rows[origin][2] + 1 for origin, end in origins), default=None)
+        report['ordinaryHandover'] = dict(
+            roleFreezeToCertificate=stats([rows[end][3] - rows[start][3] for start, _, end in windows]),
+            assignmentToCertificate=stats([rows[end][3] - rows[assigned][3] for _, assigned, end in windows]),
+            exclusiveDaaOffsetFromFreeze=exclusive_offset((start, end) for start, _, end in windows),
+            exclusiveDaaOffsetFromAssignment=exclusive_offset((assigned, end) for _, assigned, end in windows),
+            incompleteAtTip=len(rows) - len(windows),
+            assumption='Immediate four successor key registrations after ROLE assignment, then predecessor certificate. '
+                       'Earliest inclusion only; excludes vote collection, other traffic and activation.')
+    return report
 
 
 def initial_recovery_window(proposal, samples):
@@ -814,7 +832,7 @@ def main():
                 if not key_bound:
                     depths = publication_depths(rpc, samples[0])
                 if key_bound:
-                    timing = dict(publicationPolicy=policy, closeDepth=short_freeze_timing(samples),
+                    timing = dict(publicationPolicy=policy, closeDepth=short_freeze_timing(samples, authenticated_handover=True),
                                   recoveryWindow=initial_recovery_window(proposal, samples),
                                   cohortPreparation='owner key registration, handover inclusion and lead time must be verified')
                 elif short:
