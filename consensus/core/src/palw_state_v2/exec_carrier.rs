@@ -41,6 +41,36 @@ pub enum ReservationChange {
     CancelIssued { work: Hash64 },
 }
 
+/// Reconstruct each round's frozen credit set from the actual reservation effects.
+fn verify_freeze_sets(changes: &[ReservationChange]) -> Result<(), PalwStateV2Error> {
+    use std::collections::BTreeMap;
+    use sha3::{Digest, Sha3_512};
+    let mut rounds = BTreeMap::new();
+    for change in changes {
+        let ReservationChange::Freeze { work, hold } = change else { continue };
+        let freeze = &hold.freeze;
+        let (expected, members) = rounds.entry((freeze.generation, freeze.round))
+            .or_insert_with(|| (freeze, BTreeMap::new()));
+        if *expected != freeze || members.insert(*work, hold.purpose).is_some() {
+            return Err(PalwStateV2Error::DeltaMismatch("inconsistent SCHEDULE freeze or duplicate credit"));
+        }
+    }
+    for (_, (freeze, members)) in rounds {
+        let mut digest = Sha3_512::new();
+        digest.update(b"MISAKA/PALW/SCHEDULE/credit-set/v1");
+        // The caller bounds the entire carrier by max_reservation_changes (u32).
+        digest.update((members.len() as u64).to_le_bytes());
+        for (work, purpose) in members {
+            digest.update(work.as_byte_slice());
+            digest.update([match purpose { ExecPurpose::Transactions => 0, ExecPurpose::Slice => 1 }]);
+        }
+        if Hash64::from_bytes(digest.finalize().into()) != freeze.credit_set {
+            return Err(PalwStateV2Error::DeltaMismatch("SCHEDULE credit set differs from frozen reservations"));
+        }
+    }
+    Ok(())
+}
+
 /// Native header/transaction validator's receipt. Its producer checks the
 /// canonical RateClock, signature, payload binding, Mass and control authority.
 /// Freeze changes are accepted-prefix effects from before SCHEDULE release.
@@ -378,6 +408,7 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
         && carrier.global_slot <= previous {
         return Err(bad("common carrier slot already closed"));
     }
+    verify_freeze_sets(&accepted.changes)?;
     super::palw_kernel_route_fold_v1::ensure_route_header(builder, ctx)?;
     for change in &accepted.changes {
         match change {
@@ -439,6 +470,25 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
 mod schedule_binding_tests {
     use super::*;
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::VerifiedScheduleSpend;
+
+    #[test]
+    fn freeze_opens_the_exact_set_of_work_and_purpose_pairs() {
+        let id = Hash64::from_u64_word;
+        let freeze = ScheduleFreeze {
+            network: id(2), carrier_network: [3; 32], policy_generation: 1, generation: 4, round: 5,
+            roster: id(6), purpose_domain: id(7), credit_set: "b4a26ce723ef516c658d27edeaf028dee8f52a819ea3f742b06872a716bf0a8c712deee8bba9802294b4b6c185080a44ec963c706d6d17df38e6daba4403bb06".parse().unwrap(),
+            reservation: id(9), allocation_policy: id(10), first_slot: 20, end_slot_exclusive: 30,
+        };
+        let change = |byte, purpose| ReservationChange::Freeze {
+            work: Hash64::from_bytes([byte; 64]), hold: CreditHold { freeze: freeze.clone(), freeze_block: id(18), purpose },
+        };
+        let tx = change(1, ExecPurpose::Transactions);
+        let slice = change(2, ExecPurpose::Slice);
+        assert!(verify_freeze_sets(&[slice.clone(), tx.clone()]).is_ok());
+        assert!(verify_freeze_sets(std::slice::from_ref(&tx)).is_err());
+        assert!(verify_freeze_sets(&[slice.clone(), tx.clone(), tx.clone()]).is_err());
+        assert!(verify_freeze_sets(&[tx, change(2, ExecPurpose::Transactions)]).is_err());
+    }
 
     #[test]
     fn a_delayed_carrier_can_only_freeze_future_slots() {
