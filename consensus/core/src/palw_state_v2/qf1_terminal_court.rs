@@ -550,6 +550,21 @@ impl PalwChainStateV2 {
             .map(|bytes| borsh::from_slice(bytes)).transpose()
     }
 
+    /// The two snapshots are the selected parents of EXEC close and preparation.
+    /// The preparation block itself may record the joint Ready cuts.
+    pub fn tb1_joint_ready_at_preparation(
+        &self, recovery: &RecoveryReceipt, preparation: Hash64, preparation_parent: &Self,
+    ) -> std::io::Result<bool> {
+        let Some(ready) = self.tb1_successor_joint_ready()? else { return Ok(false) };
+        if !ready.matches_recovery(recovery) {
+            return Ok(false);
+        }
+        if ready.block == preparation {
+            return Ok(preparation_parent.last_point().is_some_and(|p| p.block == ready.parent));
+        }
+        Ok(preparation_parent.tb1_successor_joint_ready()?.is_some_and(|earlier| earlier.block == ready.block))
+    }
+
     pub fn tb1_initial_recovery(&self) -> std::io::Result<Option<RecoveryReceipt>> {
         self.kernel_route.as_ref()
             .and_then(|route| route.aux.get(&(TABLE, TB1_RECOVERY_KEY.to_vec())))

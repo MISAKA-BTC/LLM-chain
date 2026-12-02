@@ -264,3 +264,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 公開testnetのgetPalwPanelSeatsは4台ともQwen 10行・SmolLM2 8行で各行eligible=true、getPalwClassPanelStatusは両モデルでG14PanelOne・事前要件0席。各ノード読取中はsink不変、観測時点はDAA 23183〜23184。これらは個別Claimの当選・独立operator数・実行能力の証跡とは別。現行の後継用DrawPolicyにおける候補の登録方式を照会。公開HEX64 replayは、独立推論の各positionのtoken・tile数/root・Readout、入力・生成列、work commitmentを担当duty別に永続化してから承認署名する。同じdutyの再試行は既存の完全一致を確認。構文・差分のみ。実署名・ビルドなし。
 - 有償HEX64のG14再実行で、提出されたOriginalと異なる場合も比較記録を保存するよう変更。選出席は同一dutyの署名判断を鍵の保管ディレクトリに記録する。元の提出物への反証を確認した後、対象relationについて選出席の通知を作成できる。差分・構文のみ確認。実署名・公開試験・ビルドは未実施。
 - 公開HEX64のOriginal、再実行承認、反証・通知、Final、descriptor提案で手数料入力を署名・推論前に照合する。同じ入力の重複と選択状態に登録されたbondの使用を拒否する。IBMの既存ノードでtestnet-12、DAA 23186、sink f0e64135…ee46d9dを読み取った。構文・差分確認のみ。実送信、ビルド、新規Finalなし。
+- 復旧世代のEXEC closeと署名前のHEX64作成処理で、共同Readyが準備ブロック自身かその選択親までに記録されたことを照合する。準備より後のReadyでは受付不可。容量予約・資料可用性・releaseは別の未完条件。構文・差分のみ確認。ビルド・配備なし。

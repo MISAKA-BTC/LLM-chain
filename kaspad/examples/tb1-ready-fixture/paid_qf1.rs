@@ -238,6 +238,9 @@ pub(super) fn build(
         }
         let recovery = state.tb1_initial_recovery()?.ok_or("missing successor plan")?;
         let policy = recovery.plan.rounds[0].freeze_policy.as_bytes();
+        if !state.tb1_joint_ready_at_preparation(&recovery, preparation, &prepared)? {
+            return Err("joint successor Ready cuts missing at the selected preparation".into());
+        }
         let prepared_recovery = prepared.tb1_initial_recovery()?.ok_or("missing recovery at preparation")?;
         if prepared_recovery.block != recovery.block || !prepared_recovery.matches_paid_rounds(rounds, &policy)
             || !recovery.matches_paid_rounds(rounds, &policy)

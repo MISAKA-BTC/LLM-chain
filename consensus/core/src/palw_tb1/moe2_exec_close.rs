@@ -270,10 +270,18 @@ pub fn verify_exec_close_with_rules(
         let names_successor = before.iter().chain(after.iter()).any(|receipt| {
             [rounds.exec(), rounds.panel()].iter().any(|round| round.schedule_id == receipt.statement.successor.as_bytes())
         });
-        if names_successor && !matches!((before, after), (Some(a), Some(b)) if a.block == b.block
-            && a.matches_paid_rounds(rounds, &closure.policy_root) && b.matches_paid_rounds(rounds, &closure.policy_root))
-        {
-            return Err(invalid("EXEC/PANEL round pair differs from the authorized successor"));
+        if names_successor {
+            let (Some(at_preparation), Some(at_close)) = (before, after) else {
+                return Err(invalid("missing successor receipt at preparation or EXEC close"));
+            };
+            if at_preparation.block != at_close.block || !at_preparation.matches_paid_rounds(rounds, &closure.policy_root)
+                || !at_close.matches_paid_rounds(rounds, &closure.policy_root)
+            {
+                return Err(invalid("EXEC/PANEL round pair differs from the authorized successor"));
+            }
+            if !parent.tb1_joint_ready_at_preparation(&at_close, carrier.preparation, preparation_state)? {
+                return Err(invalid("successor EXEC preparation lacks both selected Ready cuts"));
+            }
         }
         names_successor
     } else { false };
