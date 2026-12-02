@@ -624,7 +624,11 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("selected tip changed during Original review; retry the signed packet"));
         }
     }
-    if native.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG)) {
+    use kaspa_consensus_core::palw_tb1::{panel_reply_carrier, panel_mismatch};
+    let approval = native.iter().any(|tx| tx.payload.starts_with(panel_reply_carrier::TAG));
+    let mismatch = native.iter().any(|tx| tx.payload.starts_with(panel_mismatch::TAG));
+    if approval || mismatch {
+        if approval && mismatch { return Err(error("conflicting G14 approval and mismatch notice")); }
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_state_v2::Qf1CourtOutcome};
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
@@ -639,7 +643,15 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             || live.state.qf1_court_outcome(reference.claim) != Some(Qf1CourtOutcome::Pending) {
             return Err(error("G14 reply requires a pending selected Original without approval"));
         }
-        draw.check_reply_group(&native, header.daa_score).map_err(error)?;
+        if mismatch {
+            let (relation, _) = panel_mismatch::PublishedPanelMismatch::check_notice_group(&draw, &native, header.daa_score)
+                .ok_or_else(|| error("invalid or expired G14 mismatch notice for the selected duty"))?;
+            if live.state.qf1_panel_mismatch_pending(reference.claim, relation) {
+                return Err(error("G14 mismatch notice already pending"));
+            }
+        } else {
+            draw.check_reply_group(&native, header.daa_score).map_err(error)?;
+        }
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
             return Err(error("selected tip changed during G14 reply review; retry the signed packet"));
         }

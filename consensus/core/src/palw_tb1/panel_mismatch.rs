@@ -59,10 +59,18 @@ impl PublishedPanelMismatch {
     pub(crate) fn signed_notice(
         duty: &PanelReplayDuty, parent: Hash64, candidate: &Block,
     ) -> Option<(Qf1TerminalRelation, [u8; 64])> {
-        if candidate.header.daa_score >= duty.deadline || !candidate.header.direct_parents().contains(&parent) {
+        if !candidate.header.direct_parents().contains(&parent) {
             return None;
         }
-        let mut carriers = candidate.transactions.iter().filter_map(|tx| {
+        Self::check_notice_group(duty, &candidate.transactions, candidate.header.daa_score)
+    }
+
+    /// Validate the signed notice before relay, or before checking its mined marker.
+    pub fn check_notice_group(
+        duty: &PanelReplayDuty, transactions: &[crate::tx::Transaction], daa: u64,
+    ) -> Option<(Qf1TerminalRelation, [u8; 64])> {
+        if daa >= duty.deadline { return None; }
+        let mut carriers = transactions.iter().filter_map(|tx| {
             (tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).then_some(())?;
             tx.payload.strip_prefix(TAG)
         });

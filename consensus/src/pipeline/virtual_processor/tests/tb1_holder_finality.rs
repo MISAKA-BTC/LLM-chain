@@ -3332,6 +3332,10 @@ async fn exercise_prepared_exec_certificate(
                 let payload = encode_panel_mismatch(&key.verification_key, relation, observation, &signature);
                 let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
                 let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
+                use kaspa_consensus_core::palw_tb1::panel_mismatch::PublishedPanelMismatch;
+                let expected = draw.selected.contains(&actor_id(&key.verification_key)).then_some((relation, marker));
+                assert_eq!(PublishedPanelMismatch::check_notice_group(&draw, &txs, draw.deadline - 1), expected);
+                assert!(PublishedPanelMismatch::check_notice_group(&draw, &txs, draw.deadline).is_none());
                 (stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs), marker)
             };
             let (rejected, _) = notice_template(node, outsider);

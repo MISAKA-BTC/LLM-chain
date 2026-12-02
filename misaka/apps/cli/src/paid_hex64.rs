@@ -444,6 +444,7 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
             if draw.original_block != block
                 || draw.deadline != deadline || draw.selected.as_slice() != [actor]
                 || state.qf1_panel_approval_block(reference.claim).is_some()
+                || state.qf1_court_outcome(reference.claim) != Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Pending)
                 || state.qf1_panel_mismatch_pending(reference.claim, relation) {
                 return Err("notice differs from the live G14 duty or is already pending".into());
             }
