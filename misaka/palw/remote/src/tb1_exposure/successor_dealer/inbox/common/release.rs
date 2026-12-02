@@ -195,7 +195,7 @@ impl CommonRoleJournals {
                 || r.deadline_exclusive_daa != schedule.deadline_exclusive_daa
                 || cut.round != round
                 || !native.is_chain_ancestor_of(joint.block, close).map_err(io::Error::other)?
-                || !cut.qualified_ends().map(|(d, _)| d).eq(selected.prepared.qualification().dealers().iter().copied())
+                || !cut.qualified_ends().map(|(d, _)| d).eq(selected.prepared.dealers().iter().copied())
             {
                 return Err(invalid("common mining freeze differs from selected schedule or qualification"));
             }

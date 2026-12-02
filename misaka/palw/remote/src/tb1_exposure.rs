@@ -224,7 +224,7 @@ impl Tb1HolderFreeze {
         let round = selected.prepared.round();
         Ok(Self {
             accepting_block: close,
-            qual_root: selected.prepared.qualification().root(),
+            qual_root: selected.prepared.root(),
             freeze_id: selected.freeze_id,
             release_from_daa: round.release_from_daa,
             deadline_exclusive_daa: round.deadline_exclusive_daa,

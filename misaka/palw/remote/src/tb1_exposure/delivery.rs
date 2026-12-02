@@ -44,7 +44,7 @@ impl Tb1ExposureJournal {
         key: &MLDSA87KeyPair,
         randomness: [u8; 32],
     ) -> io::Result<Vec<u8>> {
-        let qualified = round.prepared.qualification();
+        let qualified = round.prepared.bootstrap()?;
         let freeze = Tb1HolderFreeze::from_selected(native, close, round)?;
         if native.get_sink() != tip || super::stable_import_epoch(native)? != epoch {
             return Err(super::Tb1CustodyError::ViewChanged { tip }.into());
@@ -141,7 +141,7 @@ impl HolderBatch {
     ) -> io::Result<Option<Self>> {
         let tip = native.get_sink();
         let selected = native.palw_tb1_holder_freeze(tip, close, purpose)?;
-        let q = selected.prepared.qualification();
+        let q = selected.prepared.bootstrap()?;
         let roster = q.roster();
         if roster.coordinates.len() != directories.len() {
             return Err(invalid("TB1 publisher outboxes differ from native roster size"));
@@ -178,7 +178,7 @@ impl HolderBatch {
         let epoch = super::stable_import_epoch(native)?;
         let tip = native.get_sink();
         let selected = native.palw_tb1_holder_freeze(tip, close, purpose)?;
-        let q = selected.prepared.qualification();
+        let q = selected.prepared.bootstrap()?;
         let roster = q.roster();
         if !(roster.coordinates.len() - roster.f..=roster.coordinates.len()).contains(&packets.len()) {
             return Err(invalid("TB1 publication requires a holder quorum"));

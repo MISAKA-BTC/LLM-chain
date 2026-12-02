@@ -157,7 +157,7 @@ impl Tb1ExposureJournal {
         if !plan.rounds(round.chain_id)?.iter().any(|r| r.id() == id) {
             return Err(invalid("stored TB1 release differs from native bootstrap schedule"));
         }
-        let qualification = selected.prepared.qualification();
+        let qualification = selected.prepared.bootstrap()?;
         let mut shares = Vec::with_capacity(qualification.dealers().len());
         for &dealer in qualification.dealers() {
             let (terminal, value) = self.read_share(&id, dealer, storage_key)?;

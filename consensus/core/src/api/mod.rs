@@ -556,7 +556,7 @@ pub trait ConsensusApi: Send + Sync {
         let selected = self.palw_tb1_holder_round(tip, close, purpose)?;
         let freeze_id = crate::palw_tb1::publication::resolve_published_freeze(self, close, &selected.closure, &selected.prepared.qualification())?;
         Ok(crate::palw_tb1::publication::SelectedHolderFreeze {
-            close, freeze_id, prepared: selected.prepared, message_limit: selected.message_limit,
+            close, freeze_id, prepared: crate::palw_tb1::publication::PreparedMiningRound::Bootstrap(selected.prepared), message_limit: selected.message_limit,
         })
     }
 

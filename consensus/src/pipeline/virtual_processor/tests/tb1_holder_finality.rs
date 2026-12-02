@@ -775,7 +775,7 @@ async fn native_preparation(profile: PreparationFixture) {
         vp.db.write(prune).unwrap();
         assert!(cold.get_block(close.hash()).is_err());
         let stored = cold.palw_tb1_holder_freeze(tip, close.hash(), exec.purpose).unwrap();
-        assert_eq!((stored.freeze_id, stored.prepared.qualification().root()), (receipt.freeze_id, exec_q.root()));
+        assert_eq!((stored.freeze_id, stored.prepared.root()), (receipt.freeze_id, exec_q.root()));
         assert!(cold.palw_tb1_holder_freeze(tip, close.hash(), panel.purpose).is_err());
         let mut journal = Tb1ExposureJournal::resume(custody.path(), &exec.id(), &keys[0].verification_key, 0).unwrap();
         let mut sign = |native: &dyn kaspa_consensus_core::api::ConsensusApi| {
@@ -870,7 +870,7 @@ async fn native_preparation(profile: PreparationFixture) {
         vp.db.write(prune).unwrap();
         assert!(cold.get_block(close.hash()).is_err());
         let frozen = cold.palw_tb1_holder_freeze(observation_tip.hash(), close.hash(), round.purpose).unwrap();
-        assert_eq!((frozen.prepared.qualification().root(), frozen.freeze_id),
+        assert_eq!((frozen.prepared.root(), frozen.freeze_id),
             (q.root(), closure.commitment(node.api().get_ghostdag_data(close.hash()).unwrap().selected_parent)));
         let mut journal = Tb1ExposureJournal::resume(custody, &round.id(), &keys[0].verification_key, 0).unwrap();
         let packet = journal.sign_stored_bootstrap_release(cold.as_ref(), close.hash(), round.purpose, plan, &storage_keys[0], &keys[0], [74; 32]).unwrap();

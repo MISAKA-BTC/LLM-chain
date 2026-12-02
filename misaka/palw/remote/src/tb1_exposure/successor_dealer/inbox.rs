@@ -370,7 +370,7 @@ pub fn sign_successor_release(
         let selected = native.palw_tb1_holder_freeze(tip, close, mining)?;
         let index = purpose.ordinal() as usize;
         let round = selected.prepared.round();
-        let qual = selected.prepared.qualification();
+        let qual = selected.prepared.bootstrap()?;
         if !joint.matches_recovery(receipt) || selected.close != close || round.purpose != mining
             || round.logical_round != purpose.ordinal() || round.role_epoch != receipt.statement.generation
             || round.schedule_id != receipt.statement.successor.as_bytes() || round.roster_root != receipt.plan.roster.as_bytes()

@@ -368,6 +368,8 @@ pub struct PreparedTb1Round {
 }
 
 impl PreparedTb1Round {
+    pub(super) fn dealers(&self) -> &[usize] { &self.dealers }
+
     pub fn round(&self) -> Tb1MiningRound {
         self.round
     }
