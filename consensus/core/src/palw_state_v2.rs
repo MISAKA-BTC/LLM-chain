@@ -21807,6 +21807,7 @@ pub struct PalwTransitionExtrasV1 {
     pub testnet_common_tb1: bool,
     /// Winner-qualified funded contracts with the public Court on testnet-12.
     pub testnet_winner_contracts: bool,
+    pub winner_material_stock_bytes: Option<u64>,
     /// Complete, authenticated EXEC set resolved by the owner for this block.
     pub private_moe2_exec_close: Option<Moe2ExecCloseV1>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,

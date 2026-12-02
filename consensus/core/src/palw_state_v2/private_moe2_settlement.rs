@@ -64,7 +64,7 @@ pub(super) fn fold_exec_close_v1(
     let policy = &builder.params.bond_budget().ok_or(PalwStateV2Error::DeltaMismatch("MOE2 EXEC has no budget policy"))?.policy;
     if !close.winner_slots.is_empty() {
         builder.state.check_winner_material_stock(point.daa_score, close.winner_slots.values().copied(),
-            crate::palw_tb1::winner_capacity::TESTNET12_WINNER_MATERIAL_STOCK_BYTES)
+            builder.extras.winner_material_stock_bytes)
             .map_err(PalwStateV2Error::DeltaMismatch)?;
     }
     for slot in &close.slots {

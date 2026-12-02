@@ -4211,6 +4211,7 @@ impl VirtualStateProcessor {
             && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa_score);
         let mut extras = kaspa_consensus_core::palw_state_v2::PalwTransitionExtrasV1 {
             testnet_common_tb1,
+            winner_material_stock_bytes: self.native_redemption_params_v33.palw_winner_material_stock_at(daa_score),
             testnet_winner_contracts: testnet_common_tb1
                 && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa_score),
             private_common_admission: common_admission && point.block != self.genesis.hash,

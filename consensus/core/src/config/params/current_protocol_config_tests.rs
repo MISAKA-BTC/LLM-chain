@@ -40,6 +40,16 @@ fn ticket_qualified_registration_has_its_own_advertised_boundary() {
 
     let cut = 99_876;
     scheduled.palw_ticket_qualified_panel_v1 = Some(ForkActivation::new(cut));
+    assert!(scheduled.validate_palw_current_protocol_v1().is_err());
+    scheduled.palw_winner_material_stock_bytes = Some(0);
+    assert!(scheduled.validate_palw_current_protocol_v1().is_err());
+    scheduled.palw_winner_material_stock_bytes = Some(1234);
+    assert_eq!(scheduled.palw_winner_material_stock_at(cut - 1), None);
+    assert_eq!(scheduled.palw_winner_material_stock_at(cut), Some(1234));
+    let mut other = scheduled.clone();
+    other.palw_winner_material_stock_bytes = Some(1235);
+    assert_ne!(other.consensus_schedule_id(), scheduled.consensus_schedule_id());
+    assert_ne!(other.consensus_params_id(), scheduled.consensus_params_id());
     assert!(scheduled.validate_palw_current_protocol_v1().is_ok());
     assert!(!scheduled.palw_ticket_qualified_panel_active_at(cut - 1));
     assert!(scheduled.palw_ticket_qualified_panel_active_at(cut));
@@ -50,6 +60,7 @@ fn ticket_qualified_registration_has_its_own_advertised_boundary() {
     assert_ne!(fork_id_v1(&scheduled, cut).fired, fork_id_v1(&old, cut).fired);
 
     let mut wrong_network = super::MAINNET_PARAMS.clone();
+    wrong_network.palw_winner_material_stock_bytes = scheduled.palw_winner_material_stock_bytes;
     wrong_network.palw_ticket_qualified_panel_v1 = scheduled.palw_ticket_qualified_panel_v1;
     assert!(!wrong_network.palw_ticket_qualified_panel_active_at(cut));
     assert!(wrong_network.validate_palw_current_protocol_v1().is_err());

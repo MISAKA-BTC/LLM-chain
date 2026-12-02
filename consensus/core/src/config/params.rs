@@ -2493,6 +2493,8 @@ pub struct Params {
     pub palw_tb1_common_roles_v1: Option<ForkActivation>,
     /// Initial TB1 recovery and registered HEX64 boundary on testnet-12. Dormant unless adopted.
     pub palw_t12_initial_recovery_v1: Option<ForkActivation>,
+    /// Dedicated canonical winner material bytes, after protecting existing storage obligations.
+    pub palw_winner_material_stock_bytes: Option<u64>,
     /// RFC-0004 winner-only intake, fixed at funded registration. Dormant on shipped networks.
     pub palw_ticket_qualified_panel_v1: Option<ForkActivation>,
     /// Source-block DAA for new expiry-burn market funding contracts.
@@ -5299,6 +5301,11 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery requires common roles at its activation"));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
+            && self.palw_winner_material_stock_bytes.unwrap_or(0) == 0
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("ticket-qualified Panel requires a positive winner material stock"));
+        }
+        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
             && !self.is_palw_testnet12_genesis()
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
@@ -5368,6 +5375,10 @@ impl Params {
     pub fn palw_ticket_qualified_panel_active_at(&self, registration_daa: u64) -> bool {
         self.is_palw_testnet12_genesis()
             && self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && at.is_active(registration_daa))
+    }
+
+    pub fn palw_winner_material_stock_at(&self, daa: u64) -> Option<u64> {
+        self.palw_winner_material_stock_bytes.filter(|_| self.palw_ticket_qualified_panel_active_at(daa))
     }
 
     pub fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
@@ -6583,6 +6594,7 @@ impl Params {
             palw_tb1_common_capacity: self.palw_tb1_common_capacity,
             palw_tb1_common_roles_v1: self.palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1: self.palw_t12_initial_recovery_v1,
+            palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1: self.palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
             palw_court_clock_v2: self.palw_court_clock_v2,
@@ -7786,6 +7798,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
+    palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_court_clock_v2: None,
@@ -8181,6 +8194,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
+    palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_court_clock_v2: None,
@@ -8558,6 +8572,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
+    palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_court_clock_v2: None,
@@ -11523,6 +11538,7 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_tb1_common_capacity = None;
     params.palw_tb1_common_roles_v1 = None;
     params.palw_t12_initial_recovery_v1 = None;
+    params.palw_winner_material_stock_bytes = None;
     params.palw_ticket_qualified_panel_v1 = None;
     params.palw_moe3_market_burn_v2 = None;
     params.sync_palw_g14_gates_v1();
@@ -14294,6 +14310,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
+    palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_court_clock_v2: None,

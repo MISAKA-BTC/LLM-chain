@@ -9,10 +9,6 @@ use crate::{
     palw_tb1::qf1_original_carrier::QF1_ORIGINAL_BODY_BYTES,
 };
 
-/// Dedicated stock for canonical winner material after protecting prior
-/// obligations. The public activation requires a measured allocation.
-pub const TESTNET12_WINNER_MATERIAL_STOCK_BYTES: Option<u64> = None;
-
 /// One funded lifecycle transaction, one ML-DSA-87 input and one change output.
 pub(super) fn funded_control_envelope() -> NativeCarrierEnvelopeV22 {
     let signature = MLDSA87_SIGNATURE_LEN as u64;

@@ -326,9 +326,9 @@ pub(super) fn build(
     };
     let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, max_positions as usize)?;
     let winner_stage_masses = if let Some(bytes) = work_material_bytes {
-        use kaspa_consensus_core::palw_tb1::winner_capacity::{TESTNET12_WINNER_MATERIAL_STOCK_BYTES, winner_stage_masses};
+        use kaspa_consensus_core::palw_tb1::winner_capacity::winner_stage_masses;
         let stages = winner_stage_masses(params, context.len(), u32::try_from(job_tokens.len())?, request.max_leaves)?;
-        state.check_winner_material_stock(point.daa_score, std::iter::once(bytes), TESTNET12_WINNER_MATERIAL_STOCK_BYTES)?;
+        state.check_winner_material_stock(point.daa_score, std::iter::once(bytes), params.palw_winner_material_stock_at(point.daa_score))?;
         Some(stages)
     } else { None };
     let key = registration_key(&context);

@@ -1240,6 +1240,7 @@ impl Params {
             palw_tb1_common_capacity: _,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
+            palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
             palw_court_clock_v2,
@@ -2249,6 +2250,10 @@ impl Params {
             h.write(at.daa_score().to_le_bytes());
         }
         if let Some(at) = self.palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
+            if let Some(bytes) = self.palw_winner_material_stock_bytes {
+                h.write(b"palw_winner_material_stock_bytes");
+                h.write(bytes.to_le_bytes());
+            }
             h.write(b"palw_ticket_qualified_panel_v1");
             h.write(at.daa_score().to_le_bytes());
         }
@@ -3193,6 +3198,7 @@ impl Params {
             palw_tb1_common_capacity: _,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
+            palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
             palw_court_clock_v2,
@@ -4892,6 +4898,7 @@ impl Params {
             palw_tb1_common_capacity,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
+            palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
             palw_court_clock_v2,
@@ -5702,6 +5709,10 @@ impl Params {
             h.write(at.daa_score().to_le_bytes());
         }
         if let Some(at) = palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
+            if let Some(bytes) = palw_winner_material_stock_bytes {
+                h.write(b"palw_winner_material_stock_bytes");
+                h.write(bytes.to_le_bytes());
+            }
             h.write(b"palw_ticket_qualified_panel_v1");
             h.write(at.daa_score().to_le_bytes());
         }
