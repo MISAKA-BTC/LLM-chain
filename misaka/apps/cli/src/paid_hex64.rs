@@ -362,15 +362,17 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
         use kaspa_consensus_core::palw_tb1::panel_material::{MAX_TRACE_PATH_DEPTH, material_reply_marker, material_reply_max_bytes};
         let (claim, actor) = (*claim, *actor);
         let case = state.qf1_pending_material_case_at(claim, actor, intake_daa)?.ok_or("no live material request")?;
-        let (block, deadline) = state.qf1_original_receipt(claim).ok_or("missing selected Original")?;
+        let (block, original_deadline) = state.qf1_original_receipt(claim).ok_or("missing selected Original")?;
         let reference = Moe2AwardReference::for_slot(claim, attempt, &slot);
         if !registration.ticket_qualified_panel || case.attempt() != attempt
             || !state.qf1_panel_intake_slot_matches(close.hash(), request.slot, claim, block)
         {
             return Err("material request differs from selected winner or EXEC slot".into());
         }
+        let (trace_root, trace_count) = case.trace_commitment();
         let mut output = serde_json::json!({"point":point.block,"claim":claim,"actor":actor,"request":case.request_block(),
-            "traceIndex":case.trace_index(),"deadline":deadline});
+            "descriptor":descriptor,"attempt":hex(&attempt),"traceRoot":trace_root,"traceCount":trace_count,
+            "traceIndex":case.trace_index(),"deadline":original_deadline,"requestDeadline":case.deadline(),"reviewDaa":intake_daa});
         let Operation::MaterialReply { request_block, payload, fees: [a, b], .. } = request.operation else {
             return Ok(output);
         };

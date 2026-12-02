@@ -23,9 +23,9 @@ class RetainedOriginalReply(unittest.TestCase):
         self.result = dict(claim=self.claim, answer=[17], body=dict(counts=[n for n, _ in roots],
                            roots=[r.hex() for _, r in roots], ticket=list(work_ticket(spec, attempt, roots))))
 
-    def reply(self, index):
+    def reply(self, index, status=None):
         stream = io.BytesIO(b"".join((json.dumps(row) + "\n").encode() for row in [self.header, *self.rows, self.result]))
-        return export(stream, self.claim, self.actor, index)
+        return export(stream, self.claim, self.actor, index, status)
 
     def test_each_position_and_canonical_path(self):
         leaves = [digest("MISAKA/PALW/TIR/hex64-work/leaf/v1", struct.pack("<BQ", 4, i) + record)
@@ -34,6 +34,14 @@ class RetainedOriginalReply(unittest.TestCase):
         for i, path in enumerate([leaves[1] + leaves[2], leaves[0] + leaves[2], pair]):
             record = self.records[i]
             self.assertEqual(self.reply(i), b"TB1MREP1" + bytes.fromhex(self.actor) + struct.pack(">H", len(record)) + record + path)
+
+    def test_selected_request_binds_trace_and_exclusive_deadline(self):
+        status = dict(descriptor=self.header["descriptor"], attempt=self.header["attempt"],
+                      traceRoot=self.result["body"]["roots"][3], traceCount=3, reviewDaa=9, requestDeadline=10)
+        self.assertEqual(self.reply(2, status), self.reply(2))
+        for change in (dict(traceRoot=self.actor), dict(traceCount=2), dict(reviewDaa=10)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.reply(2, dict(status, **change))
 
     def test_refuses_outside_position_and_altered_journal(self):
         with self.assertRaises(ValueError):

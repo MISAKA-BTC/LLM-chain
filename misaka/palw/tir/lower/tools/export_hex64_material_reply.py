@@ -9,7 +9,7 @@ from check_decoder_work import digest, hash64, require, trace_records, work_tick
 from export_ticket_tile import work_path
 
 
-def export(journal, claim, actor, index):
+def export(journal, claim, actor, index, status=None):
     header = json.loads(journal.readline())
     require(header["version"] == 1, "unknown Original journal")
     start = journal.tell()
@@ -30,6 +30,12 @@ def export(journal, claim, actor, index):
     require(work_ticket(spec, attempt, roots) == bytes(body["ticket"]), "invalid retained Ticket")
     inputs = header["inputTokens"]
     count, root = roots[3]
+    if status is not None:
+        require(type(index) is int and type(status["traceCount"]) is int and 0 <= index < count, "invalid material request position")
+        require((status["descriptor"], status["attempt"], status["traceRoot"], status["traceCount"])
+                == (spec.hex(), attempt.hex(), root.hex(), count), "journal differs from the selected material request")
+        require(type(status["reviewDaa"]) is int and type(status["requestDeadline"]) is int
+                and 0 <= status["reviewDaa"] < status["requestDeadline"], "material request closed at review")
     require(len(inputs) == roots[0][0] > 0 and len(answer) == roots[1][0] > 0
             and count == len(inputs) + len(answer), "invalid retained Trace geometry")
     journal.seek(start)
@@ -56,12 +62,21 @@ def export(journal, claim, actor, index):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("journal", type=Path)
-    parser.add_argument("claim")
-    parser.add_argument("actor")
-    parser.add_argument("index", type=int)
+    parser.add_argument("--request-status", type=Path, help="JSON from the selected material_request_status operation")
+    parser.add_argument("claim", nargs="?")
+    parser.add_argument("actor", nargs="?")
+    parser.add_argument("index", nargs="?", type=int)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
+    status = None
+    if args.request_status:
+        if any(v is not None for v in (args.claim, args.actor, args.index)):
+            parser.error("use either --request-status or CLAIM ACTOR INDEX")
+        status = json.loads(args.request_status.read_bytes())
+        args.claim, args.actor, args.index = status["claim"], status["actor"], status["traceIndex"]
+    elif any(v is None for v in (args.claim, args.actor, args.index)):
+        parser.error("expected CLAIM ACTOR INDEX or --request-status")
     with args.journal.open("rb") as stream:
-        payload = export(stream, args.claim, args.actor, args.index)
+        payload = export(stream, args.claim, args.actor, args.index, status)
     with args.output.open("xb") as out:
         out.write(payload)

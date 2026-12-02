@@ -258,6 +258,8 @@ impl PanelMaterialCase {
         Some(())
     }
 
+    pub fn trace_commitment(&self) -> (Hash64, u64) { (self.root, self.count) }
+    pub fn deadline(&self) -> u64 { self.deadline }
     pub fn trace_index(&self) -> u64 { self.index }
     pub fn request_block(&self) -> Hash64 { self.request }
     pub fn attempt(&self) -> [u8; 32] { self.attempt }
