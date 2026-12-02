@@ -510,6 +510,26 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("selected tip changed during Original review; retry the signed packet"));
         }
     }
+    if native.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG)) {
+        use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_state_v2::Qf1CourtOutcome};
+        let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
+        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let (live, header) = selected_carriage(&node, tip).await?;
+        let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+            node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
+        ).as_bytes();
+        let draw = live.state.qf1_bound_panel_draw(chain, reference.claim, live.parent)
+            .ok_or_else(|| error("signed G14 reply has no selected duty"))?;
+        if live.state.qf1_original_receipt(reference.claim) != Some((draw.original_block, draw.deadline))
+            || live.state.qf1_panel_approval_block(reference.claim).is_some()
+            || live.state.qf1_court_outcome(reference.claim) != Some(Qf1CourtOutcome::Pending) {
+            return Err(error("G14 reply requires a pending selected Original without approval"));
+        }
+        draw.check_reply_group(&native, header.daa_score).map_err(error)?;
+        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+            return Err(error("selected tip changed during G14 reply review; retry the signed packet"));
+        }
+    }
     use kaspa_consensus_core::palw_state_v2::moe3_award;
     if native.iter().any(|tx| tx.payload.starts_with(moe3_award::TAG)) {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;

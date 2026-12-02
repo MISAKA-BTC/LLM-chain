@@ -377,7 +377,7 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
             Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
         reference.check_execution_slot(reference.claim, attempt, &slot)?;
         let (block, deadline) = state.qf1_original_receipt(reference.claim).ok_or("missing admitted Original")?;
-        if block != original.hash() || point.daa_score >= deadline {
+        if block != original.hash() || intake_daa >= deadline {
             return Err("challenge outside admitted Original or window".into());
         }
         let body = Qf1OriginalCarrier::from_block(&original).map_err(|_| "missing Original body")?;
@@ -637,7 +637,7 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
                 || draw.original_block != original.hash()
                 || draw.selected.as_slice() != [actor]
                 || panel.verification_key.as_slice() == registration.owner
-                || point.daa_score >= draw.deadline
+                || intake_daa >= draw.deadline
             {
                 return Err("G14 assignment, actor or window differs".into());
             }

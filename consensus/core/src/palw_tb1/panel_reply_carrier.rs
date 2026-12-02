@@ -246,10 +246,15 @@ impl PanelReplayDuty {
     }
 
     pub(crate) fn signed_reply_marker(&self, candidate: &Block) -> io::Result<[u8; 64]> {
-        if candidate.header.daa_score >= self.deadline {
+        self.check_reply_group(&candidate.transactions, candidate.header.daa_score)
+    }
+
+    /// Authenticate the fee-paying group before relay or before checking its mined marker.
+    pub fn check_reply_group(&self, transactions: &[crate::tx::Transaction], daa: u64) -> io::Result<[u8; 64]> {
+        if daa >= self.deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let raw = panel_replies_from_block(candidate, self.selected.len())
+        let raw = panel_replies_from_transactions(transactions, self.selected.len())
             .map_err(|error| invalid(&format!("PANEL reply carrier: {error:?}")))?;
         let replies: Vec<_> = raw
             .chunks_exact(REPLY_BYTES)
@@ -290,9 +295,13 @@ pub fn decode_panel_replies(payload: &[u8], seats: usize) -> Result<&[u8], Panel
 }
 
 pub fn panel_replies_from_block(block: &Block, seats: usize) -> Result<&[u8], PanelReplyCarrierError> {
+    panel_replies_from_transactions(&block.transactions, seats)
+}
+
+fn panel_replies_from_transactions(transactions: &[crate::tx::Transaction], seats: usize) -> Result<&[u8], PanelReplyCarrierError> {
     use PanelReplyCarrierError::{Missing, Multiple};
     let mut carriers =
-        block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG));
+        transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG));
     let carrier = carriers.next().ok_or(Missing)?;
     if carriers.next().is_some() {
         return Err(Multiple);
