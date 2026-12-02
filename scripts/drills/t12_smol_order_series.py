@@ -169,6 +169,22 @@ def sale_creator_fees(before, after, quoted):
     return dict(rows=evidence, quotedSompi=quoted, queuedSompi=queued, poolSompi=pool, untracedSompi=quoted - queued - pool)
 
 
+def sale_fee_payments(chain, accepting, sale, queue, output, accepted):
+    payments = {}
+    outpoints = {sale['outpoint']}
+    for role, fee in sale['creatorFees']['rows'].items():
+        if fee['row'] is None:
+            continue
+        row = fee['row']
+        payment = sale_payment(chain, accepting, row['payload'], row['amount'],
+                               lambda block: queue(block, role), lambda block: output(block, role), accepted)
+        require(payment['queueKey'] == fee['key'] and payment['outpoint'] not in outpoints,
+                'sale fee payment differs from its order leg or repeats a paid outpoint')
+        outpoints.add(payment['outpoint'])
+        payments[role] = payment
+    return payments
+
+
 def service_accrual(award, plan, before, after):
     require(plan['bftPaid'] is award['bftPaid'], 'source plan and award disagree on BFT service')
     require(len(plan['panel']) == 1 and bool(plan['bft']) == award['bftPaid'], 'unexpected service roster')
@@ -380,14 +396,24 @@ def collect(args, peers):
         return read_committed_state(args.fixture, '-', 'testnet-12', peers, block, '--read-t12-sell-payout',
                                     [*queue_fields, *files])
 
+    sale_bodies = {}
+    def sale_body(block, filename):
+        if block not in sale_bodies:
+            file = args.output / filename
+            write_new(file, block_read(peers[0], block, True))
+            sale_bodies[block] = str(file)
+        return sale_bodies[block]
+
     def open_output(block):
-        file = args.output/'sale-payment-block.json'
-        write_new(file, block_read(peers[0], block, True))
-        return queue_at(block, [str(file)])
+        return queue_at(block, [sale_body(block, 'sale-payment-block.json')])
 
     result['salePayment'] = dict(orderTx=args.sell_tx, acceptingDaa=daa, moveIndex=move_index,
                                  **sale_payment(chain, sell['acceptingBlock'], claim['payout'], sell['quote']['netSompi'],
                                                 queue_at, open_output, accepted_coinbase, sell['quote']['creatorSompi']))
+    result['saleCreatorPayments'] = sale_fee_payments(
+        chain, sell['acceptingBlock'], result['salePayment'],
+        lambda block, role: queue_at(block, ['--leg', role]),
+        lambda block, role: queue_at(block, ['--leg', role, sale_body(block, 'sale-fee-' + block + '.json')]), accepted_coinbase)
     result['servicePayments'] = service_payments(chain, award_block, result['serviceAccrual']['credits'],
                                                 following, service_queue, service_body, accepted_coinbase)
     closing_view = observe(peers, args.end)

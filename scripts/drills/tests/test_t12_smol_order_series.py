@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from t12_smol_order_series import order_cash_flow, order_delta, selected_orders, sale_creator_fees, sale_payment, service_accrual, service_payments
+from t12_smol_order_series import order_cash_flow, order_delta, selected_orders, sale_creator_fees, sale_fee_payments, sale_payment, service_accrual, service_payments
 
 
 class SelectedOrdersTests(unittest.TestCase):
@@ -115,6 +115,24 @@ class SalePaymentTests(unittest.TestCase):
         def open_output(block):
             return self.cuts[block], dict(self.views[block], output=self.output)
         return sale_payment(self.chain, 'sale', 'seller', 90, read, open_output, self.acceptance)
+
+    def test_creator_legs_paid_in_different_blocks_even_with_same_payee(self):
+        chain = ['sale', 'a', 'b', 'c']
+        rows = {role: dict(key=role, row=dict(payload='same', amount=4)) for role in ('owner', 'contributor')}
+        sale = dict(outpoint='cb-a:0', creatorFees=dict(rows=rows))
+        def queue(block, role):
+            idx = chain.index(block)
+            due = 1 if role == 'owner' else 2
+            return dict(parent=chain[idx-1]), dict(key=role, row=rows[role]['row'] if 0 < idx <= due else None,
+                                                  scheduled=idx == due)
+        def output(block, role):
+            cut, view = queue(block, role)
+            return cut, dict(view, output=dict(block=block, txid='cb-'+block, index=1, amount=4))
+        paid = sale_fee_payments(chain, 'sale', sale, queue, output, self.acceptance)
+        self.assertEqual([paid[r]['outpoint'] for r in rows], ['cb-a:1', 'cb-b:1'])
+        self.assertEqual(self.acceptance.call_args_list, [unittest.mock.call('a','b','cb-a'), unittest.mock.call('b','c','cb-b')])
+        with self.assertRaisesRegex(ValueError, 'repeats a paid outpoint'):
+            sale_fee_payments(chain, 'sale', dict(sale, outpoint='cb-a:1'), queue, output, self.acceptance)
 
     def test_order_row_persists_until_scheduled_then_drains(self):
         evidence = self.collect()

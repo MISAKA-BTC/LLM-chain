@@ -432,7 +432,18 @@ pub(super) fn sell_payout(
     } else {
         index.parse()?
     };
-    let key = payout_key(index);
+    let creator_keys = order_creator_keys(daa, index, &model, &txid);
+    let (key, body) = match body {
+        [flag, role, rest @ ..] if flag == "--leg" => {
+            let key = match role.as_str() {
+                "owner" => creator_keys[0],
+                "contributor" => creator_keys[1],
+                _ => return Err("unknown sale creator fee leg".into()),
+            };
+            (key, rest)
+        }
+        _ => (payout_key(index), body),
+    };
     let row = state.pending_payout(&key);
     let rank = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).position(|(k, _)| *k == key);
     let scheduled = rank.is_some();
@@ -453,7 +464,7 @@ pub(super) fn sell_payout(
         }
         _ => return Err("expected one authenticated body for a scheduled sale payout".into()),
     };
-    let creator_rows = order_creator_keys(daa, index, &model, &txid).map(|fee_key| {
+    let creator_rows = creator_keys.map(|fee_key| {
         let fee = state.pending_payout(&fee_key);
         json!({"key":fee_key,"row":fee.map(|p| json!({"payload":p.payload,"amount":p.amount}))})
     });
