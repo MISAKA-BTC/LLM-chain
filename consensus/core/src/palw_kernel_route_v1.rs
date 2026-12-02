@@ -837,9 +837,20 @@ impl PalwKernelRouteStateV1 {
             pending.checked_source(&receipt).map_err(|reason| Error::new(ErrorKind::InvalidData, reason))?;
             Some(pending.claim())
         } else { None };
+        // Every issuance, including a pre-funding-binding award, consumes one attempt.
+        // An additional reverse pointer could make the same terminal receipt attest to two attempts.
+        let mut consumed_attempts = std::collections::BTreeSet::new();
+        for ((_, key), raw) in aux.range((TABLE, b"MOE3a".to_vec())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3a")) {
+            let owner: Hash64 = borsh::from_slice(raw)?;
+            if key.len() != 5 + 32 || !consumed_attempts.insert(owner) {
+                return Err(corrupt());
+            }
+        }
         for ((_, key), raw) in aux.range((TABLE, b"MOE3r".to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3r")) {
             let claim = Hash64::from_bytes(key[5..].try_into().map_err(|_| corrupt())?);
+            if !consumed_attempts.remove(&claim) { return Err(corrupt()); }
             let receipt: AwardReceipt = borsh::from_slice(raw)?;
             receipt.check_conservation().map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
             let retry_key = [expiry::PENDING, claim.as_byte_slice()].concat();
@@ -862,6 +873,7 @@ impl PalwKernelRouteStateV1 {
                 }
             }
         }
+        if !consumed_attempts.is_empty() { return Err(corrupt()); }
         for ((_, key), value) in aux.range((TABLE, b"MOE3U".to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3U")) {
             let claim: [u8; 64] = key[5..].try_into().map_err(|_| corrupt())?;

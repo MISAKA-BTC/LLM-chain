@@ -692,6 +692,12 @@ mod conservation_tests {
         let plan_key = |period: u64| (TABLE, row(b'f', &period.to_be_bytes()));
         route.aux.insert(plan_key(2), borsh::to_vec(&(receipt.bft_authority, plan(2))).unwrap());
         route.check_moe3_snapshot(None).unwrap();
+        let extra_attempt = (TABLE, row(b'a', &[19; 32]));
+        route.aux.insert(extra_attempt.clone(), borsh::to_vec(&claim).unwrap());
+        assert!(route.check_moe3_snapshot(None).is_err());
+        route.aux.insert(extra_attempt.clone(), borsh::to_vec(&id(20)).unwrap());
+        assert!(route.check_moe3_snapshot(None).is_err());
+        route.aux.remove(&extra_attempt);
         receipt.bft_paid = true;
         route.aux.insert(receipt_key, borsh::to_vec(&receipt).unwrap());
         assert!(route.check_moe3_snapshot(None).is_err());
