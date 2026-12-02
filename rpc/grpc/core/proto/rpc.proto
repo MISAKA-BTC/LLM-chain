@@ -17,7 +17,7 @@ package protowire.kaspapq;
 // Mirrors `kaspa_addresses::Version` (in crypto/addresses/src/lib.rs):
 //   PUB_KEY                  = 0 — legacy Schnorr (parser-only in kaspa-pq).
 //   PUB_KEY_ECDSA            = 1 — legacy ECDSA (parser-only in kaspa-pq).
-//   PUB_KEY_HASH_ML_DSA_65   = 2 — kaspa-pq standard send (P2PKH over ML-DSA-65).
+//   PUB_KEY_HASH_ML_DSA_65   = 2 — legacy RPC label for the ML-DSA-87 P2PKH address version.
 //   SCRIPT_HASH              = 8 — P2SH (script hash).
 //
 // Discriminants match the on-chain version byte (see
