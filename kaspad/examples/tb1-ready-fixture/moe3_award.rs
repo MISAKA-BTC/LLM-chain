@@ -423,11 +423,17 @@ pub(super) fn sell_payout(
     let txid = txid.parse()?;
     let daa = daa.parse()?;
     let payout_key = |i| sell_payout_key(daa, i, &model, &txid);
-    let index: u32 = if index == "auto" {
+    let index: u32 = if index == "auto" || index == "auto-creator" {
         // Local discovery bound only. An operator can supply any exact u32 move index.
-        let mut matches = (0..1024).filter(|&i| state.pending_payout(&payout_key(i)).is_some());
-        let found = matches.next().ok_or("sale-net row absent in first 1024 move indices; supply verified --sell-move-index")?;
-        if matches.next().is_some() { return Err("ambiguous native sale-net rows".into()); }
+        let mut matches = (0..1024).filter(|&i| {
+            if index == "auto-creator" {
+                order_creator_keys(daa, i, &model, &txid).iter().any(|key| state.pending_payout(key).is_some())
+            } else {
+                state.pending_payout(&payout_key(i)).is_some()
+            }
+        });
+        let found = matches.next().ok_or("no matching order payout in first 1024 move indices; supply the exact order move index")?;
+        if matches.next().is_some() { return Err("ambiguous native order payout rows".into()); }
         found
     } else {
         index.parse()?

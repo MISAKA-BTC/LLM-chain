@@ -123,7 +123,7 @@ def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_ac
         if admission_cut is None:
             admission_cut = cut
             if creator_quote is not None:
-                fee_evidence['creatorFees'] = sale_creator_fees(prior['creatorFees'], view['creatorFees'], creator_quote)
+                fee_evidence['creatorFees'] = order_creator_fees(prior['creatorFees'], view['creatorFees'], creator_quote)
         if not view['scheduled']:
             continue
         require(i + 1 < len(chain), 'scheduled sale payment needs a later selected acceptance')
@@ -143,7 +143,7 @@ def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_ac
     raise ValueError('sale-net payment has not been scheduled within the selected interval')
 
 
-def sale_creator_fees(before, after, quoted):
+def order_creator_fees(before, after, quoted):
     terms = before['terms']
     require(terms and terms == after['terms'] and terms['owner'], 'sale fee recipients or policy changed across acceptance')
     share = min(1000, terms['contributorPermille'])
@@ -169,10 +169,9 @@ def sale_creator_fees(before, after, quoted):
     return dict(rows=evidence, quotedSompi=quoted, queuedSompi=queued, poolSompi=pool, untracedSompi=quoted - queued - pool)
 
 
-def sale_fee_payments(chain, accepting, sale, queue, output, accepted):
+def order_fee_payments(chain, accepting, fees, queue, output, accepted, outpoints):
     payments = {}
-    outpoints = {sale['outpoint']}
-    for role, fee in sale['creatorFees']['rows'].items():
+    for role, fee in fees['rows'].items():
         if fee['row'] is None:
             continue
         row = fee['row']
@@ -410,10 +409,33 @@ def collect(args, peers):
     result['salePayment'] = dict(orderTx=args.sell_tx, acceptingDaa=daa, moveIndex=move_index,
                                  **sale_payment(chain, sell['acceptingBlock'], claim['payout'], sell['quote']['netSompi'],
                                                 queue_at, open_output, accepted_coinbase, sell['quote']['creatorSompi']))
-    result['saleCreatorPayments'] = sale_fee_payments(
-        chain, sell['acceptingBlock'], result['salePayment'],
+    used_outputs = {result['salePayment']['outpoint']}
+    result['saleCreatorPayments'] = order_fee_payments(
+        chain, sell['acceptingBlock'], result['salePayment']['creatorFees'],
         lambda block, role: queue_at(block, ['--leg', role]),
-        lambda block, role: queue_at(block, ['--leg', role, sale_body(block, 'sale-fee-' + block + '.json')]), accepted_coinbase)
+        lambda block, role: queue_at(block, ['--leg', role, sale_body(block, 'sale-fee-' + block + '.json')]), accepted_coinbase, used_outputs)
+    buy = movements['buy']
+    buy_index = args.buy_move_index
+    require(buy_index is None or 0 <= buy_index < 2**32, 'buy move index outside native u32')
+    buy_fields = [SMOL, args.buy_tx, str(buy['after']['stateDaa'])]
+    def buy_queue(block, role=None, body=None):
+        fields = [*buy_fields, 'auto-creator' if buy_index is None else str(buy_index)]
+        if role is not None:
+            fields += ['--leg', role]
+        if body is not None:
+            fields.append(body)
+        return read_committed_state(args.fixture, '-', 'testnet-12', peers, block, '--read-t12-sell-payout', fields)
+    next_cut, buy_after = buy_queue(buy['child'])
+    buy_index = buy_after['moveIndex']
+    prior_cut, buy_before = buy_queue(buy['acceptingBlock'])
+    require(next_cut == buy['afterCarriage'] and prior_cut == buy['beforeCarriage'],
+            'buy fee snapshots differ from order acceptance')
+    buy_fees = order_creator_fees(buy_before['creatorFees'], buy_after['creatorFees'], buy['quote']['creatorSompi'])
+    result['buyCreatorFees'] = dict(orderTx=args.buy_tx, moveIndex=buy_index, **buy_fees)
+    result['buyCreatorPayments'] = order_fee_payments(
+        chain, buy['acceptingBlock'], buy_fees, buy_queue,
+        lambda block, role: buy_queue(block, role, sale_body(block, 'buy-fee-' + block + '.json')),
+        accepted_coinbase, used_outputs)
     result['servicePayments'] = service_payments(chain, award_block, result['serviceAccrual']['credits'],
                                                 following, service_queue, service_body, accepted_coinbase)
     closing_view = observe(peers, args.end)
@@ -435,6 +457,8 @@ if __name__ == '__main__':
     parser.add_argument('--max-blocks',type=int,default=4096)
     parser.add_argument('--funding-block', type=hash64, action='append', default=[],
                         help='block containing an order input transaction; repeat to verify both native network fees')
+    parser.add_argument('--buy-move-index', type=int,
+                        help='exact purchase move index; required when no creator payout row was queued or discovery exceeds 1023')
     parser.add_argument('--sell-move-index', type=int,
                         help='exact native market move index (default: search indices 0 through 1023)')
     parser.add_argument('--attempt',required=True)
