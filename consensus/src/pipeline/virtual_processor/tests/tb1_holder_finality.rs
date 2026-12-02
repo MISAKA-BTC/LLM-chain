@@ -2032,7 +2032,7 @@ async fn exercise_prepared_exec_certificate(
         borsh::BorshSerialize::serialize(&case.body, &mut body.as_mut_slice()).unwrap();
         fixture = Some(case);
     }
-    let original_template = |node: &mut Rig, attempt, body: &[u8; QF1_ORIGINAL_BODY_BYTES]| {
+    let original_template = |node: &mut Rig, attempt, body: &[u8; QF1_ORIGINAL_BODY_BYTES], automatic_marker: bool| {
         let claim = signing_id(&chain, &slot.registration, slot.slot, &attempt, body);
         let signature = ml_dsa_87::sign(
             owner,
@@ -2054,7 +2054,9 @@ async fn exercise_prepared_exec_certificate(
         let txs = stable_panel::evidence_transactions(node, payloads);
         let txids: Vec<_> = txs.iter().map(|tx| tx.id()).collect();
         let mut miner = new_miner_data();
-        miner.extra_data = claim.as_byte_slice().to_vec();
+        if !automatic_marker {
+            miner.extra_data = claim.as_byte_slice().to_vec();
+        }
         (claim, txids, stable_panel::heartbeat_with_transactions(node, miner, txs))
     };
     let (_, before_original) = node.chain.tip_state();
@@ -2063,7 +2065,7 @@ async fn exercise_prepared_exec_certificate(
     if native_court_expiry() == Some(CourtExpiry::Clear) {
         let mut forged_ticket = body;
         forged_ticket[QF1_ORIGINAL_BODY_BYTES - 32..].fill(0);
-        let (claim, txids, template) = original_template(node, correct_attempt, &forged_ticket);
+        let (claim, txids, template) = original_template(node, correct_attempt, &forged_ticket, false);
         let block = node.take(template, "QF1 Original with a signed substituted Ticket").await;
         await_certificate_fixture_checkpoint(node, &block.header).await;
         assert!(txids.iter().all(|id| block.transactions.iter().any(|tx| tx.id() == *id)));
@@ -2074,7 +2076,7 @@ async fn exercise_prepared_exec_certificate(
         peer_log!("TB1 native withheld Original and PANEL intake for a signed substituted Ticket");
     }
     for (attempt, expected) in [(wrong_attempt, None), (correct_attempt, Some(Qf1OriginalVerification::AwaitingReplay))] {
-        let (claim, txids, template) = original_template(node, attempt, &body);
+        let (claim, txids, template) = original_template(node, attempt, &body, expected.is_some());
         let block = node.take(template, "QF1 Original referencing the retained EXEC certificate").await;
         await_certificate_fixture_checkpoint(node, &block.header).await;
         assert!(txids.iter().all(|id| block.transactions.iter().any(|tx| tx.id() == *id)));
@@ -2335,7 +2337,7 @@ async fn exercise_prepared_exec_certificate(
         borsh::BorshSerialize::serialize(&alternative_roots.each_ref().map(|root| root.digest), &mut writer).unwrap();
         borsh::BorshSerialize::serialize(&ticket(alternative_roots.each_ref()).unwrap(), &mut writer).unwrap();
 
-        let (duplicate, _, template) = original_template(node, correct_attempt, &alternative);
+        let (duplicate, _, template) = original_template(node, correct_attempt, &alternative, false);
         assert_ne!(duplicate, original);
         let (_, admitted) = node.chain.tip_state();
         assert_eq!(
@@ -2359,7 +2361,7 @@ async fn exercise_prepared_exec_certificate(
             await_certificate_fixture_checkpoint(node, &heartbeat.header).await;
         }
         let (panel_parent, state) = node.chain.tip_state();
-        let (_, _, late) = original_template(node, correct_attempt, &alternative);
+        let (_, _, late) = original_template(node, correct_attempt, &alternative, false);
         let late = late.to_immutable();
         assert_eq!(late.header.blue_score, round.close_blue_score);
         let source = Moe2AwardSource::from_transactions(late.transactions.iter()).unwrap();

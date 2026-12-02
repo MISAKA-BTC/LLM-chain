@@ -141,6 +141,33 @@ impl VirtualStateProcessor {
             Err(_) => return Ok(()),
         };
         let tag = *tag;
+        if &tag == kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG {
+            use kaspa_consensus_core::{
+                palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+                palw_tb1::qf1_original_carrier::check_original_submission,
+            };
+            if self.private_moe2_registration_from.is_none_or(|from| daa < from) && !self.palw_common_admission_active_at(daa) {
+                return Ok(());
+            }
+            let txs = &template.block.transactions;
+            let Ok(source) = Moe2AwardSource::from_transactions(txs.iter()) else { return Ok(()) };
+            let reference = source.reference;
+            let parent = template.selected_parent_hash;
+            let state = self.tb1_template_parent_state(parent)?;
+            let Some(certificate) = state.tb1_exec_certificate(reference.close) else { return Ok(()) };
+            let history = CloseHistory(self);
+            let unavailable = |_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable);
+            if !history.is_chain_ancestor_of(reference.close, parent).map_err(unavailable)?
+                || !history.is_chain_ancestor_of(certificate.certificate(), parent).map_err(unavailable)?
+            {
+                return Ok(());
+            }
+            let close = history.get_block(reference.close).map_err(unavailable)?;
+            if check_original_submission(&self.native_redemption_params_v33, &state, &close, txs, template.block.header.blue_score, daa).is_ok() {
+                template.miner_data.extra_data.extend_from_slice(reference.claim.as_byte_slice());
+            }
+            return Ok(());
+        }
         if &tag == mad2_authority::TAG {
             if let Some(plan_id) = self.palw_mad2_plan_at(daa)
                 && let Some((marker, _, _)) = mad2_authority::assigned_enrollment(
