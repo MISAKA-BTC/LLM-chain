@@ -39,7 +39,7 @@ pub mod palw_host_ledger;
 pub mod palw_improve_watch;
 pub mod palw_lane_watch;
 mod palw_tb1_holder;
-pub use palw_tb1_holder::{SuccessorCrossChecks, sign_testnet_model_vote, sign_successor_ready, sign_successor_consistency, enroll_tb1_holder, successor_complaints, successor_dealer_custody};
+pub use palw_tb1_holder::{SuccessorCrossChecks, sign_testnet_model_vote, sign_successor_ready, sign_successor_consistency, sign_successor_complaint, enroll_tb1_holder, successor_complaints, successor_dealer_custody};
 /// LG14-B (RFC-0014 §4–§5 on the legacy V2 route): the public localizer and the producer's responder for the legacy held DA units.
 pub mod palw_legacy_held_v2;
 /// V04 (the pre-t12 drill of 2026-09-25): the order a collector offers licences in (node policy).

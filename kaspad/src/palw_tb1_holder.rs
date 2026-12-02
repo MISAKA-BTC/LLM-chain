@@ -137,6 +137,24 @@ pub fn successor_complaints(root:&Path, receipt:&kaspa_consensus_core::palw_tb1:
     misaka_palw_remote::tb1_exposure::successor_dealer::complaint_messages(root,receipt,purpose,dealer,slot,&storage,cut)
 }
 
+/// Sign one entry from the same ordered complaint list shown to the operator.
+pub fn sign_successor_complaint(
+    root: &Path, receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dealer: usize,
+    cut: kaspa_consensus_core::Hash64, index: usize,
+) -> io::Result<Vec<u8>> {
+    use kaspa_consensus_core::palw_tb1::vss_public::SUCCESSOR_PUBLIC_CONTEXT;
+    let (holder, storage) = successor_seat(root, receipt)?;
+    let messages = misaka_palw_remote::tb1_exposure::successor_dealer::complaint_messages(
+        root, receipt, purpose, dealer, holder, &storage, cut,
+    )?;
+    let message = messages.get(index).ok_or_else(|| io::Error::other("no local complaint at this index"))?;
+    let round = receipt.round_ref(purpose);
+    let directory = root.join("testnet12-successor-custody");
+    successor_exchange::retain_once(&directory, &format!("reserved-complaints-{round}-{dealer}-{holder}"), &borsh::to_vec(&messages)?)?;
+    sign_reserved_successor(root, receipt, holder, message.clone(), SUCCESSOR_PUBLIC_CONTEXT)
+}
+
 /// Sign the consistency statement produced by the local private cross-checks
 /// and the selected public correction cut. The statement contains no shares.
 pub fn sign_successor_consistency(
@@ -180,20 +198,27 @@ fn sign_successor_draft(
     holder: usize,
     draft_name: &str,
     reservation: &str,
-    mut message: Vec<u8>,
+    message: Vec<u8>,
     context: &[u8],
 ) -> io::Result<Vec<u8>> {
-    use libcrux_ml_dsa::ml_dsa_65;
     let directory = root.join("testnet12-successor-custody");
     let draft: Vec<Vec<u8>> = read_configuration(&directory.join(format!("unsigned-{draft_name}.borsh")))?;
     if draft.as_slice() != std::slice::from_ref(&message) {
         return Err(io::Error::other("statement differs from verified local TB1 draft"));
     }
+    successor_exchange::retain_once(&directory, &format!("reserved-{reservation}"), &message)?;
+    sign_reserved_successor(root, receipt, holder, message, context)
+}
+
+fn sign_reserved_successor(
+    root: &Path, receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    holder: usize, mut message: Vec<u8>, context: &[u8],
+) -> io::Result<Vec<u8>> {
+    use libcrux_ml_dsa::ml_dsa_65;
     let key = ml_dsa_65::generate_key_pair(read_key(&root.join("successor-signing.seed"))?);
     if key.verification_key.as_slice() != receipt.holders[holder].key.as_slice() {
         return Err(io::Error::other("holder signing key changed"));
     }
-    successor_exchange::retain_once(&directory, &format!("reserved-{reservation}"), &message)?;
     let signature = ml_dsa_65::sign(&key.signing_key, &message, context, [0; 32])
         .map_err(|_| io::Error::other("successor statement signing failed"))?;
     ml_dsa_65::verify(&key.verification_key, &message, context, &signature)
