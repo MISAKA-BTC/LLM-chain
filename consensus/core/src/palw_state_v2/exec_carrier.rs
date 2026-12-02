@@ -237,6 +237,11 @@ fn key(prefix: &[u8], id: Hash64) -> Vec<u8> {
     [prefix, id.as_byte_slice()].concat()
 }
 
+fn future_schedule(first_slot: u64, carrier: &UnifiedCarrierV1) -> bool {
+    // A carrier may arrive within the grace period for its signed slot.
+    first_slot > carrier.rate_clock_slot()
+}
+
 fn timely_publication(slot: u64, freeze: &ScheduleFreeze, policy: &SchedulePolicy) -> bool {
     slot.checked_add(policy.publication_lead_slots).is_some_and(|earliest| earliest <= freeze.first_slot)
 }
@@ -373,7 +378,7 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
                 }
                 let used = [LOCK, work.as_byte_slice(), hold.freeze.reservation.as_byte_slice()].concat();
                 if hold.freeze_block != ctx.block || !matches_policy(&hold.freeze, &policy, network)
-                    || hold.freeze.first_slot <= carrier.global_slot || builder.state.exec_credit_hold(*work).is_some()
+                    || !future_schedule(hold.freeze.first_slot, carrier) || builder.state.exec_credit_hold(*work).is_some()
                     || builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, used.clone()))) {
                     return Err(bad("invalid or repeated EXEC reservation"));
                 }
@@ -418,6 +423,20 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
 mod schedule_binding_tests {
     use super::*;
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::VerifiedScheduleSpend;
+
+    #[test]
+    fn a_delayed_carrier_can_only_freeze_future_slots() {
+        let carrier = UnifiedCarrierV1 {
+            version: 1, network_id: [1; 32], policy_generation: 1, global_slot: 10,
+            carrier_kind: UnifiedCarrierKindV1::CourtOnlyCarrier, header_id: [2; 32],
+            rate_clock_ms: 12_000, payload_wire_bytes: 0, payload_flow: Default::default(),
+        };
+        assert!(GlobalPermitBookV1::check_carrier_window(&carrier, UAI1_CARRIER_SLOT_MS_V1, 2, &Default::default()).is_ok());
+        assert!(!future_schedule(11, &carrier));
+        assert!(!future_schedule(12, &carrier));
+        assert!(future_schedule(13, &carrier));
+        assert!(future_schedule(12, &UnifiedCarrierV1 { rate_clock_ms: 11_999, ..carrier }));
+    }
 
     #[test]
     fn transaction_spend_matches_the_planned_permit_at_its_anchor() {

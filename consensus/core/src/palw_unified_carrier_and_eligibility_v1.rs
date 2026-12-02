@@ -67,6 +67,12 @@ pub struct UnifiedCarrierV1 {
     pub payload_flow: Cad1FlowVectorV1,
 }
 
+impl UnifiedCarrierV1 {
+    pub(crate) fn rate_clock_slot(&self) -> u64 {
+        self.rate_clock_ms / UAI1_CARRIER_SLOT_MS_V1
+    }
+}
+
 /// Errors returned by the unified eligibility gate, 5-phase batch executor, and 1 BPS permit book.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnifiedEligibilityErrorV1 {
@@ -237,7 +243,7 @@ impl GlobalPermitBookV1 {
         if slot_ms != UAI1_CARRIER_SLOT_MS_V1 {
             return Err(UnifiedEligibilityErrorV1::InvalidCarrierSlotWidth(slot_ms));
         }
-        let current_slot = carrier.rate_clock_ms / UAI1_CARRIER_SLOT_MS_V1;
+        let current_slot = carrier.rate_clock_slot();
         if carrier.global_slot > current_slot {
             return Err(UnifiedEligibilityErrorV1::CarrierPermitFutureSlot { global_slot: carrier.global_slot, current_slot });
         }
