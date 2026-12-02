@@ -229,7 +229,14 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(review['closeToPublication']['minMs'], 360000)
         self.assertEqual(review['pairedHeaderTime'], dict(samples=1, minMs=720000, medianMs=720000, maxMs=720000))
         self.assertEqual((review['pairedWithinTenMinutes'], review['pairedIncompleteAtTip']), (0, 12))
-        self.assertIsNone(r.short_freeze_timing(rows[:5][::-1])['publicationSlots']['closeToPublication'])
+        jumped = [(h, 3 * b, d // 2, t) for h, b, d, t in rows]
+        offsets = r.short_freeze_timing(jumped[::-1])['publicationSlots']
+        self.assertEqual(offsets['observedDaaDeltaRange'], [3, 3])
+        self.assertEqual(offsets['observedBlueDeltaRange'], [18, 18])
+        self.assertEqual(offsets['exclusiveDaaOffsetCoveringSample'], 4)
+        incomplete = r.short_freeze_timing(rows[:5][::-1])['publicationSlots']
+        self.assertIsNone(incomplete['closeToPublication'])
+        self.assertIsNone(incomplete['exclusiveDaaOffsetCoveringSample'])
 
     def test_key_material_binds_seat_and_all_three_channels(self):
         materials = []

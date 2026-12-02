@@ -409,6 +409,10 @@ def short_freeze_timing(samples):
     # The release batch observes its parent certificate; publication observes a
     # batch already in selected history. Neither can share its predecessor's block.
     published = {start: cert + 2 for start, cert in inclusion.items() if cert + 2 < len(rows)}
+    # The publication block itself must be strictly before deadlineExclusiveDaa.
+    # These are offsets from an actual close, independent of the wall clock.
+    daa_steps = [rows[end][2] - rows[start][2] for start, end in published.items()]
+    blue_steps = [rows[end][1] - rows[start][1] for start, end in published.items()]
     one_publication = [rows[end][3] - rows[start][3] for start, end in published.items()]
     both_publications = [rows[published[mid]][3] - rows[start][3]
                          for start, mid in published.items() if mid in published]
@@ -419,6 +423,9 @@ def short_freeze_timing(samples):
                                           incompleteAtTip=len(rows) - len(paired),
                                           assumption='Immediate second close at the first modeled inclusion edge.'),
                 publicationSlots=dict(closeToPublication=stats(one_publication),
+                                      observedDaaDeltaRange=[min(daa_steps), max(daa_steps)] if daa_steps else None,
+                                      observedBlueDeltaRange=[min(blue_steps), max(blue_steps)] if blue_steps else None,
+                                      exclusiveDaaOffsetCoveringSample=max(daa_steps) + 1 if daa_steps else None,
                                       pairedHeaderTime=stats(both_publications),
                                       pairedWithinTenMinutes=sum(t <= 600000 for t in both_publications),
                                       pairedIncompleteAtTip=len(rows) - len(both_publications),
