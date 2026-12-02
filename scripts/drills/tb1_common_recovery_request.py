@@ -291,6 +291,12 @@ INITIAL_PROOF_STOCK = 8 + 1708 + 10520 + 1 + 4 * 4628 + 4 + 4 * 64 + 64
 SHORT_FREEZE_BYTES = 8 + 6 * 64 + 1 + 3 * (1 + COMMON_SIGNATURE_BYTES)
 
 
+def paid_original_window(rounds, short_freeze):
+    gap = rounds['PANEL']['vssAndFreezeBlue'][5] - rounds['EXEC']['vssAndFreezeBlue'][5]
+    minimum_gap = 8 if short_freeze else 4
+    return dict(closeBlueGap=gap, minimumBlueGap=minimum_gap, fitsEarliestOriginal=gap >= minimum_gap)
+
+
 def capacity_review(proposal, *, short_freeze=False, authenticated_handover=False, protected_mass=None):
     rounds = proposal['rounds']
     report = public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES)
@@ -403,10 +409,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
         floors[purpose]['certificateOrAssignment'] = carrier_load(1, report['certificateReferencePayloadBytes'])
     floors['EXEC']['jointReady'] = joint
     floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
-    gap = rounds['PANEL']['vssAndFreezeBlue'][5] - rounds['EXEC']['vssAndFreezeBlue'][5]
-    minimum_gap = 8 if short_freeze else 4
-    return dict(paidOriginalWindow=dict(closeBlueGap=gap, minimumBlueGap=minimum_gap,
-                                        fitsEarliestOriginal=gap >= minimum_gap),
+    return dict(paidOriginalWindow=paid_original_window(rounds, short_freeze),
                 signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
                 initialCarrierPacking=initial_carrier_packing(recovery, setup, protected_mass),
@@ -721,6 +724,8 @@ def review_role_continuation(proposal, terms, opening, profile=None):
     review = dict(rolePolicy=policy, scheduleCommitment=schedule.hex(), earliestHandoverDaa=first,
                   lastHandoverBlue=min(c[0] for c in cuts)-2)
     if profile is not None:
+        review['paidOriginalWindow'] = paid_original_window(
+            rounds, profile.get('publicationPolicy') in ('TB1SFR01', 'TB1HCR01'))
         successor = dict(rounds=rounds, validFromDaa=first, evidenceUntilExclusive=evidence)
         check_public_carriers(profile, successor)
         review['singleAssignmentCapacity'] = single_assignment_capacity(profile, successor)
@@ -873,8 +878,10 @@ def main():
             continuation = review_role_continuation(
                 proposal, json.loads(terms_path.read_bytes()), schedule_path.read_bytes(),
                 reviewed_policy['profile'] if reviewed_policy else None)
-        elif key_bound and (args.body_out or args.review_out):
-            raise ValueError('preparing an unsigned recovery artifact requires --role-continuation terms and rolling schedule')
+            if key_bound and (args.body_out or args.review_out or args.carrier_out) and not continuation['paidOriginalWindow']['fitsEarliestOriginal']:
+                raise ValueError('successor rolling schedule cannot include a paid Original before PANEL close (minimum blue gap 8)')
+        elif key_bound and (args.body_out or args.review_out or args.carrier_out):
+            raise ValueError('preparing a recovery artifact requires --role-continuation terms and rolling schedule')
         if args.carrier_out:
             if not args.approved_assignment:
                 raise ValueError('assembly requires --approved-assignment')

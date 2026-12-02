@@ -25,11 +25,11 @@ def proposal():
                 seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
 
 
-def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48):
+def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48, close_gap=10):
     opening = bytearray()
     for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
         freeze = role_placeholder if purpose == 'ROLE' else bytes.fromhex(plan['rounds'][purpose]['freezePolicy'])
-        opening.extend(struct.pack('<8Q', 600, 600 + complaint_width, 670, 690, 720, 740 + 10*i, 350 + 5*i, 355 + 5*i) + freeze)
+        opening.extend(struct.pack('<8Q', 600, 600 + complaint_width, 670, 690, 720, 740 + close_gap*i, 350 + 5*i, 355 + 5*i) + freeze)
     opening.extend(struct.pack('<QQ', blue_stride, daa_stride))
     schedule = r.hash_bytes('MISAKA/TB1/common-role/rolling-schedule/v1', opening)
     terms = dict(next_suite='dc'*64, next_schedule=schedule.hex(), service_from_daa=300,
@@ -157,6 +157,22 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertIn('requires --role-continuation', errors.getvalue())
             self.assertFalse(packet.exists())
             opening_path = root / 'opening.borsh'
+            for gap in (7, 8):
+                candidate = json.loads(json.dumps(plan))
+                candidate_terms, candidate_opening = continuation(candidate, close_gap=gap)
+                opening_path.write_bytes(candidate_opening)
+                candidate_args = args.copy()
+                candidate_args[2] = save('rolling-plan', candidate)
+                candidate_args += ['--role-continuation', save('rolling-terms', candidate_terms), str(opening_path)]
+                if gap == 7:
+                    with patch('sys.argv', candidate_args), redirect_stderr(errors), self.assertRaises(SystemExit):
+                        r.main()
+                    self.assertIn('successor rolling schedule cannot include a paid Original', errors.getvalue())
+                    self.assertFalse(packet.exists())
+                else:
+                    with patch('sys.argv', candidate_args), redirect_stdout(StringIO()):
+                        r.main()
+                    packet.unlink()
             opening_path.write_bytes(opening)
             args += ['--role-continuation', save('terms.json', terms), str(opening_path)]
             out = StringIO()
