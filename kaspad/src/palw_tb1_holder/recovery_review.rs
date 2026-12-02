@@ -39,7 +39,7 @@ pub(super) async fn confirm_common(
     port: u16,
     packet: &[u8],
     assignment: Hash64,
-    genesis: Hash64,
+    params: &kaspa_consensus_core::config::params::Params,
     ruleset: kaspa_consensus_core::Hash,
 ) -> Result<Hash64> {
     let rpc = connect_local(port).await?;
@@ -47,8 +47,8 @@ pub(super) async fn confirm_common(
         let dag = rpc.get_block_dag_info().await?;
         let status = rpc.get_palw_node_status().await?;
         if dag.network.to_string() != "testnet-12"
-            || status.genesis_hash != genesis.to_string()
-            || status.consensus_params_id != ruleset.to_string()
+            || status.genesis_hash != params.genesis.hash.to_string()
+            || status.consensus_params_id != params.consensus_params_id().to_string()
         {
             return Err("wrong review network".into());
         }
@@ -61,6 +61,7 @@ pub(super) async fn confirm_common(
             view(&rpc, "tb1-common-recovery-preview", format!("{tip}/{}", faster_hex::hex_string(packet)), head.daa_score).await?;
         if response["point"] != tip.to_string()
             || response["assignment"] != assignment.to_string()
+            || response["commonRecoveryRuleset"] != ruleset.to_string()
             || rpc.get_block_dag_info().await?.sink != tip
         {
             return Err("selected common-duty authorization changed during review".into());
@@ -186,12 +187,13 @@ pub async fn review_common_recovery_funding(
 ) -> Result<()> {
     let packet = kaspa_consensus_core::palw_tb1::common_rebootstrap::signed_preview(
         carrier,
-        params.consensus_params_id(),
+        params,
         daa,
         blue,
         approved,
     )?;
-    if confirm_common(port, &packet, approved, params.genesis.hash, params.consensus_params_id()).await? != tip {
+    let ruleset = kaspa_consensus_core::palw_tb1::common_rebootstrap::authorized_ruleset(params).ok_or("common recovery ruleset unavailable")?;
+    if confirm_common(port, &packet, approved, params, ruleset).await? != tip {
         return Err("funding state no longer matches selected approval tip".into());
     }
     let address = kaspa_txscript::extract_script_pub_key_address(script, params.prefix())?;

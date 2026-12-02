@@ -4151,8 +4151,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let session = instance.session().await;
             let (daa, assignment) = session.spawn_blocking(move |api| api.palw_tb1_common_recovery_preview(tip, &packet))
                 .await.map_err(|e| RpcError::General(e.to_string()))?;
+            let ruleset = kaspa_consensus_core::palw_tb1::common_rebootstrap::authorized_ruleset(&self.config.params)
+                .ok_or_else(|| RpcError::General("common recovery schedule or capacity policy missing".into()))?;
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
-                view_json: serde_json::json!({"point":tip,"assignment":assignment}).to_string() });
+                view_json: serde_json::json!({"point":tip,"assignment":assignment,"commonRecoveryRuleset":ruleset}).to_string() });
         }
         if request.view == "tb1-recovery-anchor" {
             use kaspa_consensus_core::Hash64;

@@ -19,7 +19,7 @@ pub async fn sign_common_recovery(
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::Tb1BootstrapPlan,
-        common_rebootstrap::{BODY_LEN, CommonRecovery, DOMAIN, MAX_PREVIEW_BYTES},
+        common_rebootstrap::{BODY_LEN, CommonRecovery, DOMAIN, MAX_PREVIEW_BYTES, authorized_ruleset},
     };
     if packet.len() > MAX_PREVIEW_BYTES {
         return Err("oversize common recovery preview".into());
@@ -30,7 +30,7 @@ pub async fn sign_common_recovery(
     let approval: CommonRecovery = borsh::from_slice(body)?;
     let params = palw_t12_shipped_params();
     if approved_assignment != approval.assignment()
-        || approval.ruleset != params.consensus_params_id()
+        || Some(approval.ruleset) != authorized_ruleset(&params)
         || approval.genesis != params.genesis.hash
         || approval.predecessor != original.id()
         || approval.predecessor != kaspa_consensus_core::config::params::Params::palw_t12_public_tb1_plan_id_v1()
@@ -39,7 +39,7 @@ pub async fn sign_common_recovery(
         return Err("proposal differs from approved assignment or original testnet-12 generation".into());
     }
     let expected_key = original.holder_keys.get(slot).ok_or("invalid original authority seat")?;
-    super::recovery_review::confirm_common(port, packet, approved_assignment, approval.genesis, approval.ruleset).await?;
+    super::recovery_review::confirm_common(port, packet, approved_assignment, &params, approval.ruleset).await?;
     let key = holder_key::load(root, &original.holder_keys)?;
     if key.verification_key.as_slice() != expected_key.as_slice() {
         return Err("wrong local authority seat".into());

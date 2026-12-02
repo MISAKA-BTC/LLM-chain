@@ -577,7 +577,7 @@ impl VirtualStateProcessor {
                     || state.tb1_initial_recovery().map_err(unavailable)?.is_some()
                     || state.tb1_common_initial_recovery().map_err(unavailable)?.is_some() { return Ok(None); }
                 let Ok(terms) = common_rebootstrap::verify_certificate(&tx.payload, &self.native_redemption_params_v33,
-                    self.palw_native_ruleset_id, state, candidate.header.daa_score, candidate.header.blue_score, &mut unspent) else { return Ok(None) };
+                    state, candidate.header.daa_score, candidate.header.blue_score, &mut unspent) else { return Ok(None) };
                 if self.palw_tb1_bootstrap_plan_at(candidate.header.daa_score) != Some(terms.predecessor)
                     || state.tb1_bootstrap_prepared_block(parent, terms.predecessor).map_err(unavailable)?.is_some()
                     || !self.tb1_recovery_anchor_at_parent(parent, terms.stable_anchor).map_err(unavailable)?.1

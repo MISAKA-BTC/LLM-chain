@@ -1489,7 +1489,7 @@ impl ConsensusApi for Consensus {
         self.read_funded_tb1_state(tip, |state, unspent| {
             let point = state.last_point().ok_or_else(|| Error::other("missing common recovery point"))?;
             let params = &self.config.params;
-            let terms = preview_request(packet, params, params.consensus_params_id(), state, point.daa_score, point.blue_score, unspent)
+            let terms = preview_request(packet, params, state, point.daa_score, point.blue_score, unspent)
                 .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
             if !self.virtual_processor.tb1_recovery_anchor_at_parent(tip, terms.stable_anchor)?.1 {
                 return Err(Error::new(ErrorKind::InvalidData, "common recovery anchor is not stable"));

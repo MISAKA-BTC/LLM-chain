@@ -5306,11 +5306,16 @@ impl Params {
     }
 
     /// The one-time public recovery boundary is pending adoption.
-    pub fn palw_t12_initial_recovery_active_at(&self, daa_score: u64) -> bool {
+    pub fn palw_t12_initial_recovery_cut(&self) -> Option<u64> {
         const ACTIVATION_DAA: Option<u64> = None;
-        self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
-            && self.net == crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12)
-            && ACTIVATION_DAA.is_some_and(|from| daa_score >= from)
+        if self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
+            && self.net == crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12) {
+            ACTIVATION_DAA
+        } else { None }
+    }
+
+    pub fn palw_t12_initial_recovery_active_at(&self, daa_score: u64) -> bool {
+        self.palw_t12_initial_recovery_cut().is_some_and(|from| daa_score >= from)
     }
 
     /// Applied at the block that accepts the funded EXEC registration, before seed publication.

@@ -13,12 +13,27 @@ use crate::{
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
-use sha3::{Digest, Sha3_512};
+use sha3::{Digest, Sha3_256, Sha3_512};
 
 pub const TAG: &[u8; 8] = b"TB1RCV02";
 pub const DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/common-duty-rebootstrap/v2";
 pub const MAX_PREVIEW_BYTES: usize = 65_536;
 pub const BODY_LEN: usize = 248 + 512 + 164 + 4 * 132;
+
+/// Signature identity for the common recovery generation. Unscheduled profiles
+/// cannot produce a value suitable for preview, signer approval or acceptance.
+pub fn authorized_ruleset(params: &Params) -> Option<Hash> {
+    let recovery = params.palw_t12_initial_recovery_cut()?;
+    let common = params.palw_tb1_common_roles_cut()?;
+    let policy = params.palw_tb1_stage_capacity_policy()?.id();
+    Some(recovery_ruleset(params.consensus_params_id(), recovery, common, policy))
+}
+
+fn recovery_ruleset(base: Hash, recovery: u64, common: u64, policy: Hash64) -> Hash {
+    Hash::from_bytes(Sha3_256::new().chain_update(b"MISAKA/TB1/testnet12/common-recovery-ruleset/v2")
+        .chain_update(base.as_bytes()).chain_update(recovery.to_le_bytes())
+        .chain_update(common.to_le_bytes()).chain_update(policy.as_byte_slice()).finalize().into())
+}
 
 #[derive(Clone, BorshSerialize, BorshDeserialize)]
 pub struct CommonRecovery {
@@ -68,9 +83,12 @@ impl CommonRecovery {
         Ok(())
     }
 
-    pub fn check_terms(&self, original: &Tb1BootstrapPlan, ruleset: Hash, daa: u64, blue: u64) -> Result<(), &'static str> {
+    fn check_terms(&self, original: &Tb1BootstrapPlan, params: &Params, daa: u64, blue: u64) -> Result<(), &'static str> {
+        let ruleset = authorized_ruleset(params).ok_or("missing authorized common recovery schedule or capacity policy")?;
         self.plan.commitments()?;
-        if self.genesis != PALW_T12_GENESIS.hash
+        if !params.palw_t12_initial_recovery_active_at(self.valid_from_daa)
+            || !params.palw_tb1_common_roles_active_at(self.valid_from_daa)
+            || self.genesis != PALW_T12_GENESIS.hash
             || self.ruleset != ruleset
             || self.generation != 1
             || self.predecessor != Params::palw_t12_public_tb1_plan_id_v1()
@@ -110,7 +128,6 @@ pub struct CommonRecoveryReceipt {
 pub fn preview_request(
     packet: &[u8],
     params: &Params,
-    ruleset: Hash,
     state: &PalwChainStateV2,
     daa: u64,
     blue: u64,
@@ -136,7 +153,7 @@ pub fn preview_request(
     {
         return Err("wrong selection point, predecessor or used generation");
     }
-    terms.check_terms(&original, ruleset, daa.max(terms.valid_from_daa), blue)?;
+    terms.check_terms(&original, params, daa.max(terms.valid_from_daa), blue)?;
     terms.check_cohort(params, state, unspent)?;
     if super::stage_capacity::Allocation::check(params, state, terms.assignment(), &terms.plan, blue,
         daa.max(terms.valid_from_daa), terms.terms.evidence_until_exclusive).map_err(|_| "invalid TB1 capacity ledger")?.is_none() {
@@ -148,7 +165,6 @@ pub fn preview_request(
 pub fn verify_certificate(
     payload: &[u8],
     params: &Params,
-    ruleset: Hash,
     state: &PalwChainStateV2,
     daa: u64,
     blue: u64,
@@ -157,13 +173,13 @@ pub fn verify_certificate(
     if !params.palw_tb1_common_roles_active_at(daa) || !params.palw_t12_initial_recovery_active_at(daa) {
         return Err("common-duty recovery inactive");
     }
-    let (terms, _) = read_signed(payload, ruleset, daa, blue)?;
+    let terms = read_signed(payload, params, daa, blue)?;
     terms.check_cohort(params, state, unspent)?;
     Ok(terms)
 }
 
 /// Check the exact signed statement, original authority manifest, quorum and inclusion window.
-pub fn read_signed(payload: &[u8], ruleset: Hash, daa: u64, blue: u64) -> Result<(CommonRecovery, &[u8]), &'static str> {
+fn read_signed(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Result<CommonRecovery, &'static str> {
     let (body, rest) = payload.strip_prefix(TAG).and_then(|p| p.split_first_chunk::<BODY_LEN>()).ok_or("short common recovery")?;
     let (manifest, rest) = rest.split_first_chunk::<10520>().ok_or("missing original plan")?;
     let (&count, rest) = rest.split_first().ok_or("missing recovery quorum")?;
@@ -174,29 +190,23 @@ pub fn read_signed(payload: &[u8], ruleset: Hash, daa: u64, blue: u64) -> Result
     if !witness.is_empty() { return Err("unexpected trailing all-bond recovery bytes"); }
     let original: Tb1BootstrapPlan = borsh::from_slice(manifest).map_err(|_| "invalid original plan")?;
     let terms: CommonRecovery = borsh::from_slice(body).map_err(|_| "invalid common recovery")?;
-    terms.check_terms(&original, ruleset, daa, blue)?;
+    terms.check_terms(&original, params, daa, blue)?;
     verify_authorizations(&original.holder_keys, body, votes)?;
-    Ok((terms, witness))
+    Ok(terms)
 }
 
 pub const MAX_FUNDING_CARRIER_BYTES: usize = MAX_PREVIEW_BYTES + 8 + 1 + 4 * 4628;
 
 /// Use the original signed bytes as the local node's preview input, excluding only the vote rows.
-pub fn signed_preview(payload: &[u8], ruleset: Hash, daa: u64, blue: u64, expected: Hash64) -> Result<Vec<u8>, &'static str> {
+pub fn signed_preview(payload: &[u8], params: &Params, daa: u64, blue: u64, expected: Hash64) -> Result<Vec<u8>, &'static str> {
     if payload.len() > MAX_FUNDING_CARRIER_BYTES {
         return Err("oversize common recovery carrier");
     }
-    let (terms, _) = read_signed(payload, ruleset, daa, blue)?;
+    let terms = read_signed(payload, params, daa, blue)?;
     if terms.assignment() != expected {
         return Err("carrier differs from approved common recovery");
     }
-    let fixed = BODY_LEN + 10520;
-    if fixed + witness.len() > MAX_PREVIEW_BYTES {
-        return Err("oversize common recovery preview");
-    }
-    let mut packet = payload[TAG.len()..TAG.len() + fixed].to_vec();
-    packet.extend_from_slice(witness);
-    Ok(packet)
+    Ok(payload[TAG.len()..TAG.len() + BODY_LEN + 10520].to_vec())
 }
 
 /// The first cohort is the only generation that uses the original four authority keys.
@@ -223,6 +233,18 @@ fn verify_authorizations(keys: &[[u8; 2592]; 4], body: &[u8], votes: &[u8]) -> R
 mod tests {
     use super::*;
     use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
+    #[test]
+    fn recovery_schedule_binds_both_cuts_and_policy() {
+        let base = Hash::from_bytes([0xcc; 32]);
+        let policy = Hash64::from_bytes([0xab; 64]);
+        let digest = recovery_ruleset(base, 123, 150, policy);
+        assert_eq!(digest.to_string(), "bb338707721730c000d32883ba5804d99eb117981da2d3933dd31f52de1ab230");
+        assert_ne!(digest, base);
+        assert_ne!(digest, recovery_ruleset(base, 124, 150, policy));
+        assert_ne!(digest, recovery_ruleset(base, 123, 151, policy));
+        assert_ne!(digest, recovery_ruleset(base, 123, 150, Hash64::from_bytes([0xba; 64])));
+    }
+
     #[test]
     fn old_domain_and_repeated_seats_do_not_authorize_a_common_cohort() {
         let keys = [1u8, 2, 3, 4].map(|s| generate_key_pair([s; 32]));
