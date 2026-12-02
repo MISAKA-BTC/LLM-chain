@@ -219,6 +219,17 @@ impl PalwChainStateV2 {
         (head == anchor && generation == p.generation && daa < p.deadline_exclusive).then_some(p)
     }
 
+    /// Generation permitted by the selected branch when opening a new model proposal.
+    pub fn next_admission_generation(&self, model: Hash64, daa: u64) -> Option<u64> {
+        let route = self.kernel_route.as_ref()?;
+        let head: Option<(Hash64, u64)> = route.aux_row(TABLE, &key(b'm', &model.as_bytes()));
+        match head {
+            Some((anchor, generation)) if self.common_admission_pending(anchor, daa).is_none() => generation.checked_add(1),
+            Some(_) => None,
+            None => Some(1),
+        }
+    }
+
     /// Only the proposal and signed decision enter this journal. Registration and
     /// accounting must validate the candidate independently before consuming a YES.
     pub fn common_admission_update(
@@ -257,16 +268,10 @@ impl PalwChainStateV2 {
         }
         if let Some(p) = mad2_admission::opening(txs, authority, daa) {
             let seen: Option<Hash64> = route.aux_row(TABLE, &key(b'l', &p.proposal_id.as_bytes()));
-            let head: Option<(Hash64, u64)> = route.aux_row(TABLE, &key(b'm', &p.model.as_bytes()));
             if seen.is_some() || self.retired_artifact(p.artifact_root) || self.bmr1_retirement(p.model).is_some() {
                 return None;
             }
-            let next = match head {
-                Some((anchor, generation)) if self.common_admission_pending(anchor, daa).is_none() => generation.checked_add(1)?,
-                Some(_) => return None,
-                None => 1,
-            };
-            if p.generation != next {
+            if p.generation != self.next_admission_generation(p.model, daa)? {
                 return None;
             }
             mad2_admission::registration::compatible(&p, txs, params, self, daa, signed)?;

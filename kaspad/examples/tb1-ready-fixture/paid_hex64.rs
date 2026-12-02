@@ -427,3 +427,83 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     );
     Ok(())
 }
+
+/// Prepare both carriers for inclusion together under the enrolled public committee.
+pub(crate) fn propose(
+    params: &Params,
+    state: &PalwChainStateV2,
+    candidate_path: &Path,
+    request_path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::{
+        palw_qf1::ReadoutMetadata,
+        palw_tb1::mad2_admission::{AdmissionProposal, registration},
+        palw_tir_container_v1::palw_tir_bound_container_v1,
+        tx::Transaction,
+    };
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Candidate {
+        network: String,
+        class_id: Hash64,
+        inventory_root: Hash64,
+        descriptor: Hash64,
+        program_disclosure_hex: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct ProposalRequest {
+        proposal_id: Hash64,
+        deadline_exclusive: u64,
+        measurement_ref: Option<Hash64>,
+        fees: [Funding; 2],
+    }
+
+    let point = state.last_point().ok_or("missing selected parent")?;
+    let candidate: Candidate = serde_json::from_slice(&read(candidate_path, 1 << 20)?)?;
+    let request: ProposalRequest = serde_json::from_slice(&read(request_path, 64 << 10)?)?;
+    let [opening_fee, disclosure_fee] = request.fees;
+    if candidate.network != "testnet-12" || opening_fee.point == disclosure_fee.point || request.deadline_exclusive <= point.daa_score {
+        return Err("expected testnet-12 candidate, distinct fee inputs and a future deadline".into());
+    }
+    let authority = state.mad2_admission_authority().ok_or("MAD2 authority is not enrolled")?;
+    let bound = palw_tir_bound_container_v1(state, candidate.class_id).ok_or("class has no bound container")?;
+    let mut wire = vec![0; candidate.program_disclosure_hex.len() / 2];
+    if !candidate.program_disclosure_hex.len().is_multiple_of(2) { return Err("odd HEX64 disclosure length".into()); }
+    faster_hex::hex_decode(candidate.program_disclosure_hex.as_bytes(), &mut wire)?;
+    let proposal = AdmissionProposal {
+        proposal_id: request.proposal_id,
+        model: candidate.class_id,
+        artifact_root: candidate.inventory_root,
+        registration_ref: registration::hex64_registration_ref(candidate.class_id, candidate.inventory_root, bound.container_root, &wire),
+        readout: ReadoutMetadata { manifest: bound.container_root, final_norm: u16::MAX, scales: [Hash64::default(); kaspa_consensus_core::palw_qf1::ROLES] },
+        descriptor: candidate.descriptor,
+        kernel_contract: registration::active_kernel(params, point.daa_score).ok_or("inactive TIR kernel")?,
+        measurement_ref: request.measurement_ref,
+        policy: authority.policy,
+        policy_version: authority.version,
+        generation: state.next_admission_generation(candidate.class_id, point.daa_score).ok_or("model cannot open a new generation")?,
+        deadline_exclusive: request.deadline_exclusive,
+    };
+    if state.effective_admission_at_cut(proposal.model, point.daa_score, params.palw_current_protocol_cut()).is_some_and(|decision| {
+        decision.yes && decision.proposal.descriptor == proposal.descriptor
+            && decision.proposal.registration_ref == proposal.registration_ref && decision.proposal.kernel_contract == proposal.kernel_contract
+    }) {
+        return Err("selected state already has an effective YES for this HEX64 definition".into());
+    }
+    let config = Config::new(params.clone());
+    let mut disclosure = registration::HEX64_TAG.to_vec();
+    disclosure.extend_from_slice(&wire);
+    let transactions = [fund(&config, opening_fee, proposal.evidence_payload()?)?, fund(&config, disclosure_fee, disclosure)?];
+    let native = transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>()?;
+    let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+    // Registered HEX64 is checked against the historical class. This command never proposes a new class registration.
+    let (marker, _) = state.common_admission_update(&native, network.as_bytes(), point.daa_score, params, |_, _| false)
+        .ok_or("proposal or disclosure rejected at the selected parent")?;
+    if marker != proposal.commitment(authority) { return Err("unexpected proposal commitment".into()); }
+    println!("{}", serde_json::json!({"selectedParent":point.block,"proposalId":proposal.proposal_id,"descriptor":proposal.descriptor,
+        "generation":proposal.generation,"deadlineExclusive":proposal.deadline_exclusive,"commitment":Hash64::from_bytes(marker),
+        "transactions":transactions}));
+    Ok(())
+}
