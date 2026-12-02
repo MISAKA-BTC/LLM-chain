@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from t12_smol_order_series import order_delta, selected_orders
+from t12_smol_order_series import order_delta, selected_orders, sale_payment
 
 
 class SelectedOrdersTests(unittest.TestCase):
@@ -40,6 +40,53 @@ class SelectedOrdersTests(unittest.TestCase):
             self.check(['a','b','end'],[('a',['buy']),('b',['buy','sell'])])
         with self.assertRaises(ValueError):
             self.check(['a','end','new'],[('a',['buy']),('new',['sell'])])
+
+
+class SalePaymentTests(unittest.TestCase):
+    def setUp(self):
+        self.chain = ['orderSource', 'sale', 'wait', 'payment', 'accept']
+        row = dict(payload='seller', amount=90)
+        self.cuts = {b: dict(parent=a) for a, b in zip(self.chain, self.chain[1:])}
+        self.views = {b: dict(row=row if b in ('wait', 'payment') else None, key='order-key',
+                              scheduled=b == 'payment') for b in self.cuts}
+        self.output = dict(block='payment', txid='coinbase', index=2, amount=90)
+        self.acceptance = Mock()
+
+    def collect(self):
+        def read(block):
+            return self.cuts[block], self.views[block]
+        def open_output(block):
+            return self.cuts[block], dict(self.views[block], output=self.output)
+        return sale_payment(self.chain, 'sale', 'seller', 90, read, open_output, self.acceptance)
+
+    def test_order_row_persists_until_scheduled_then_drains(self):
+        evidence = self.collect()
+        self.assertEqual(evidence['outpoint'], 'coinbase:2')
+        self.assertEqual(evidence['afterOrder']['parent'], 'sale')
+        self.acceptance.assert_called_once_with('payment', 'accept', 'coinbase')
+
+    def test_matching_amount_without_order_row_or_wrong_recipient_is_insufficient(self):
+        for row in (None, dict(payload='other', amount=90), dict(payload='seller', amount=89)):
+            self.views['wait']['row'] = row
+            with self.assertRaisesRegex(ValueError, 'sale-net row'):
+                self.collect()
+
+    def test_duplicate_prior_row_and_missing_drain_are_rejected(self):
+        self.views['sale']['row'] = self.views['wait']['row']
+        with self.assertRaisesRegex(ValueError, 'already present'):
+            self.collect()
+        self.views['sale']['row'] = None
+        self.views['accept']['row'] = self.views['wait']['row']
+        with self.assertRaisesRegex(ValueError, 'did not drain'):
+            self.collect()
+
+    def test_maturity_or_acceptance_outside_interval_is_pending(self):
+        self.chain.pop()
+        with self.assertRaisesRegex(ValueError, 'later selected acceptance'):
+            self.collect()
+        self.views['payment']['scheduled'] = False
+        with self.assertRaisesRegex(ValueError, 'not been scheduled'):
+            self.collect()
 
 
 if __name__ == '__main__':

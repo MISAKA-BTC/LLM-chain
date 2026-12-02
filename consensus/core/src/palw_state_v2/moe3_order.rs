@@ -11,6 +11,25 @@ native_struct!(Order; genesis, model, bond, deadline, side);
 native_tuple_struct!(AcceptedOrder; action);
 native_enum!(AuthenticatedAction; Trade { order, payer, txid }, Legacy { model, deadline, owner, payer });
 
+/// Native payout row identity shared by the order fold and the committed-state reader.
+pub(super) fn model_payout_key(daa: u64, move_index: u32, class_id: &Hash64, holder: &Hash64, leg: &[u8]) -> Hash64 {
+    let mut h = keyed(PALW_STATE_V2_DOMAIN_MODEL_PAYOUT);
+    h.update(class_id.as_byte_slice());
+    h.update(holder.as_byte_slice());
+    h.update(&daa.to_le_bytes());
+    h.update(&move_index.to_le_bytes());
+    h.update(leg);
+    let mut key_bytes = finish(h).as_bytes();
+    key_bytes[0] = PALW_STATE_V2_MODEL_PAYOUT_KEY_PREFIX;
+    Hash64::from_bytes(key_bytes)
+}
+
+const SELL_LEG: &[u8] = b"moe3-sell";
+
+pub fn sell_payout_key(daa: u64, move_index: u32, model: &Hash64, txid: &Hash64) -> Hash64 {
+    model_payout_key(daa, move_index, model, txid, SELL_LEG)
+}
+
 const CLAIM_TAG: &[u8; 8] = b"MOE3CL01";
 pub const TAG: &[u8; 8] = b"MOE3AM01";
 #[derive(Clone, Copy, Debug, Eq, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
@@ -293,7 +312,7 @@ pub(super) fn fold(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContext
         }
     }
     if selling {
-        builder.write_model_fee(point, &order.model, &txid, b"moe3-sell", Some(payer), trade.cash.net)?;
+        builder.write_model_fee(point, &order.model, &txid, SELL_LEG, Some(payer), trade.cash.net)?;
     }
     builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &order.model.as_bytes()), Some(&trade.after))?;
     if held == 0 { builder.write_kernel_row(TABLE, out_key, None)?; } else {

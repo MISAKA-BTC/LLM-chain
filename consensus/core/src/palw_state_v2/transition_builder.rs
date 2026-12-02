@@ -8880,15 +8880,7 @@ impl<'a> TransitionBuilder<'a> {
     /// Pure counterpart of the queue write: budget admission and payment use
     /// exactly the same immutable move/leg key before either ledger is changed.
     pub(super) fn model_fee_key_v1(&self, ctx: &PalwBlockContextV2, class_id: &Hash64, holder: &Hash64, leg: &[u8]) -> Hash64 {
-        let mut h = keyed(PALW_STATE_V2_DOMAIN_MODEL_PAYOUT);
-        h.update(class_id.as_byte_slice());
-        h.update(holder.as_byte_slice());
-        h.update(&ctx.daa_score.to_le_bytes());
-        h.update(&self.model_moves.to_le_bytes());
-        h.update(leg);
-        let mut key_bytes = finish(h).as_bytes();
-        key_bytes[0] = PALW_STATE_V2_MODEL_PAYOUT_KEY_PREFIX;
-        Hash64::from_bytes(key_bytes)
+        super::moe3_order::model_payout_key(ctx.daa_score, self.model_moves, class_id, holder, leg)
     }
 
     /// **How many payout rows a market move of this shape will write, at most** (audit M-10).

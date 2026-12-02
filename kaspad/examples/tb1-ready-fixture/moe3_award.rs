@@ -53,7 +53,7 @@ pub(super) fn market(state: &PalwChainStateV2, committed: Hash64, args: &[String
     println!(
         "{}",
         json!({
-            "committedRoot":committed, "realCash":pool.real_cash.to_string(), "virtualCash":pool.virtual_cash.to_string(),
+            "committedRoot":committed, "stateDaa":state.last_point().ok_or("missing market point")?.daa_score, "realCash":pool.real_cash.to_string(), "virtualCash":pool.virtual_cash.to_string(),
             "seedFloor":pool.seed_floor.to_string(), "inventory":pool.inventory.to_string(), "holders":pool.holders.to_string(),
             "retired":pool.retired.to_string(), "issued":pool.issued.to_string(),
             "minerPosition":state.moe3_position_atoms(model, miner).to_string()
@@ -309,5 +309,48 @@ pub(super) fn queue(state: &PalwChainStateV2, committed: Hash64, payees: &[Strin
         }
     }
     println!("{}", json!({"committedRoot":committed,"rows":rows}));
+    Ok(())
+}
+
+/// Read the native sale-net row and optionally open its scheduled coinbase output.
+pub(super) fn sell_payout(
+    state: &PalwChainStateV2, committed: Hash64, args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, moe3_order::sell_payout_key};
+    let [model, txid, daa, index, body @ ..] = args else {
+        return Err("expected MODEL ORDER_TX ACCEPTING_DAA MOVE_INDEX [PAYMENT_BLOCK_JSON]".into());
+    };
+    let model = model.parse()?;
+    let txid = txid.parse()?;
+    let daa = daa.parse()?;
+    let payout_key = |i| sell_payout_key(daa, i, &model, &txid);
+    let index: u32 = if index == "auto" {
+        // Local discovery bound only. An operator can supply any exact u32 move index.
+        let mut matches = (0..1024).filter(|&i| state.pending_payout(&payout_key(i)).is_some());
+        let found = matches.next().ok_or("sale-net row absent in first 1024 move indices; supply verified --sell-move-index")?;
+        if matches.next().is_some() { return Err("ambiguous native sale-net rows".into()); }
+        found
+    } else {
+        index.parse()?
+    };
+    let key = payout_key(index);
+    let row = state.pending_payout(&key);
+    let scheduled = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).any(|(k, _)| *k == key);
+    let output = match body {
+        [] => None,
+        [file] if scheduled => {
+            let row = row.ok_or("missing scheduled sell payout")?;
+            let block = super::paid_qf1::accepted_body(file.as_ref(), 64 << 20)?;
+            let coinbase = block.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing native coinbase")?;
+            let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&row.payload.as_bytes());
+            let mut matches = coinbase.outputs.iter().enumerate().filter(|(_, out)| out.value == row.amount && out.script_public_key == script);
+            let (vout, _) = matches.next().ok_or("scheduled sell payout absent from coinbase")?;
+            if matches.next().is_some() { return Err("ambiguous sell payment outputs".into()); }
+            Some(json!({"block":block.hash(),"txid":coinbase.id(),"index":vout,"script":script,"amount":row.amount}))
+        }
+        _ => return Err("expected one authenticated body for a scheduled sale payout".into()),
+    };
+    println!("{}", json!({"committedRoot":committed,"key":key,"moveIndex":index,"scheduled":scheduled,
+        "row":row.map(|p| json!({"payload":p.payload,"amount":p.amount})),"output":output}));
     Ok(())
 }
