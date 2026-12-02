@@ -1,0 +1,136 @@
+//! Individual journaled votes and funded publication of an independently collected model quorum.
+use super::{Funding, fund, randomness, read};
+use kaspa_consensus_core::{
+    Hash64,
+    config::{Config, params::Params},
+    palw_state_v2::PalwChainStateV2,
+    palw_tb1::{mad2_admission::registration, mad2_quorum::Witness},
+};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
+use misaka_palw_remote::tb1_exposure::mad2_ballot::{AdmissionRoster, AdmissionSignature, OpenProposal, Vote};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Manifest {
+    network: String,
+    mad2_terms_hex: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Request {
+    anchor: Hash64,
+    expected_commitment: Hash64,
+    candidate: PathBuf,
+    yes: bool,
+    operation: Operation,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Operation {
+    Sign { slot: u32, directory: PathBuf },
+    Assemble { votes: Vec<SignedVote>, funding: Funding },
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SignedVote {
+    slot: u32,
+    signature_hex: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Candidate {
+    network: String,
+    class_id: Hash64,
+    descriptor: Hash64,
+    program_disclosure_hex: String,
+}
+
+fn decode(encoded: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if !encoded.len().is_multiple_of(2) {
+        return Err("odd hexadecimal field length".into());
+    }
+    let mut bytes = vec![0; encoded.len() / 2];
+    faster_hex::hex_decode(encoded.as_bytes(), &mut bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) fn execute(
+    params: &Params,
+    state: &PalwChainStateV2,
+    manifest: &Path,
+    request: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let manifest: Manifest = serde_json::from_slice(&read(manifest, 256 << 10)?)?;
+    let request: Request = serde_json::from_slice(&read(request, 128 << 10)?)?;
+    let candidate: Candidate = serde_json::from_slice(&read(&request.candidate, 1 << 20)?)?;
+    let point = state.last_point().ok_or("missing selected parent")?;
+    let authority = state.mad2_admission_authority().ok_or("no enrolled model authority")?;
+    let proposal = state.common_admission_pending(request.anchor, point.daa_score).ok_or("no pending proposal at anchor")?;
+    if manifest.network != "testnet-12"
+        || candidate.network != manifest.network
+        || request.expected_commitment != Hash64::from_bytes(proposal.commitment(authority))
+        || proposal.model != candidate.class_id
+        || proposal.descriptor != candidate.descriptor
+    {
+        return Err("pending vote differs from the chosen network, candidate or proposal commitment".into());
+    }
+    let disclosure = decode(&candidate.program_disclosure_hex)?;
+    registration::open_registered_hex64(&proposal, state, &disclosure, params, point.daa_score)
+        .ok_or("selected proposal does not bind the supplied HEX64 definition")?;
+    // Assignment terms begin with policy and version, then the canonical epoch, f and ordered keys.
+    let terms = decode(&manifest.mad2_terms_hex)?;
+    let witness = Witness::decode(terms.get(72..).ok_or("short MAD2 assignment")?).ok_or("invalid MAD2 roster")?;
+    if terms[..64] != authority.policy.as_bytes()
+        || terms[64..72] != authority.version.to_be_bytes()
+        || witness.f != 1
+        || !witness.quorum.is_empty()
+    {
+        return Err("manifest differs from enrolled testnet committee".into());
+    }
+    let mut keys = [[0u8; 2592]; 4];
+    for (key, bytes) in keys.iter_mut().zip(witness.keys.chunks_exact(2592)) {
+        key.copy_from_slice(bytes);
+    }
+    let public = keys.each_ref().map(|key| MLDSA87VerificationKey::new(*key));
+    let roster = AdmissionRoster {
+        chain_id: &manifest.network,
+        genesis: params.genesis.hash,
+        epoch: witness.epoch,
+        keys: &public,
+        fault_budget: witness.f,
+    };
+    let ballot = OpenProposal::read_common_carriage(&roster, state, request.anchor)?;
+    let vote = if request.yes { Vote::Yes } else { Vote::No };
+    match request.operation {
+        Operation::Sign { slot, directory } => {
+            let signature = kaspad_lib::sign_testnet_model_vote(&directory, &keys, &ballot, state, slot, vote, randomness()?)?;
+            println!("{}", serde_json::to_string(&SignedVote { slot, signature_hex: faster_hex::hex_string(signature.as_slice()) })?);
+        }
+        Operation::Assemble { mut votes, funding } => {
+            votes.sort_by_key(|row| row.slot);
+            let mut signatures = Vec::with_capacity(votes.len());
+            for row in &votes {
+                let bytes = decode(&row.signature_hex)?;
+                signatures.push(MLDSA87Signature::new(bytes.try_into().map_err(|_| "invalid MAD2 signature length")?));
+            }
+            let rows = votes
+                .iter()
+                .zip(&signatures)
+                .map(|(row, signature)| AdmissionSignature { slot: row.slot, signature })
+                .collect::<Vec<_>>();
+            let payload = ballot.assigned_quorum_payload(vote, &rows)?;
+            let tx = fund(&Config::new(params.clone()), funding, payload)?;
+            println!(
+                "{}",
+                serde_json::json!({"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"transaction":tx})
+            );
+        }
+    }
+    Ok(())
+}

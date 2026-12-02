@@ -49,6 +49,20 @@ fn read_key(path: &Path) -> io::Result<[u8; 32]> {
     Ok(bytes)
 }
 
+/// Sign one explicitly chosen model ballot and keep its reservation in the seat's own directory.
+pub fn sign_testnet_model_vote(
+    directory: &Path,
+    keys: &[[u8; 2592]; 4],
+    ballot: &misaka_palw_remote::tb1_exposure::mad2_ballot::OpenProposal<'_>,
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    slot: u32,
+    vote: misaka_palw_remote::tb1_exposure::mad2_ballot::Vote,
+    randomness: [u8; 32],
+) -> io::Result<ml_dsa_87::MLDSA87Signature> {
+    let key = holder_key::load(directory, keys)?;
+    ballot.sign_common_carriage(state, directory, slot, &key, vote, randomness)
+}
+
 fn read_configuration<T: borsh::BorshDeserialize>(path: &Path) -> io::Result<T> {
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
     let meta = file.metadata()?;
