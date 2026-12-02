@@ -1262,6 +1262,10 @@ impl PalwChainStateV2 {
                 .any(|relation| self.qf1_panel_mismatch_pending(original, relation))
     }
 
+    pub(super) fn qf1_material_obligation_open(&self, original: Hash64) -> bool {
+        self.qf1_court_holds_open(original, &self.qf1_court_status(original))
+    }
+
     pub fn qf1_terminal_blocks_award(&self, original: Hash64) -> bool {
         let status = self.qf1_court_status(original);
         status.refuted || self.qf1_court_holds_open(original, &status)

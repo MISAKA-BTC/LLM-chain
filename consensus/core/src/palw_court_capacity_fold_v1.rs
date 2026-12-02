@@ -370,18 +370,24 @@ impl PalwChainStateV2 {
 
 
     /// Canonical work material on the selected state, split by whether the
-    /// pre-EXEC slot has been assigned to a Claim. The hard DAA is inclusive.
+    /// pre-EXEC slot has been assigned to a Claim. After the inclusive hard DAA,
+    /// an unresolved accepted Court obligation retains the assigned material.
     pub fn winner_work_material_totals(&self, now: u64) -> Result<(u128, u128), &'static str> {
         let Some(route) = &self.kernel_route else { return Ok((0, 0)) };
         let table = super::qf1_terminal_court::TABLE;
         let end = winner_court_slot(u64::MAX, Hash64::from_bytes([255; 64]));
         let mut registered = 0u128;
         let mut assigned = 0u128;
-        for ((_, key), owner_bytes) in route.aux.range((table, winner_deadline_prefix(now))..=(table, end)) {
+        for ((_, key), owner_bytes) in route.aux.range((table, winner_deadline_prefix(0))..=(table, end)) {
+            let deadline = key.get(8..16).and_then(|bytes| bytes.try_into().ok()).map(u64::from_be_bytes)
+                .ok_or("invalid winner slot deadline")?;
+            let owner = borsh::from_slice::<Option<Hash64>>(owner_bytes).map_err(|_| "invalid winner slot owner")?;
+            if deadline < now && !owner.is_some_and(|claim| self.qf1_material_obligation_open(claim)) {
+                continue;
+            }
             let id = key.get(16..).and_then(|bytes| bytes.try_into().ok()).ok_or("invalid winner slot key")?;
             let size = self.winner_work_material_bytes(Hash64::from_bytes(id)).ok_or("missing winner material quantity")?;
             if size == 0 { return Err("empty winner material quantity"); }
-            let owner = borsh::from_slice::<Option<Hash64>>(owner_bytes).map_err(|_| "invalid winner slot owner")?;
             let total = if owner.is_some() { &mut assigned } else { &mut registered };
             *total = total.checked_add(u128::from(size)).ok_or("winner material total overflow")?;
         }
@@ -426,12 +432,20 @@ pub(super) fn assign_winner_court_bucket(
 }
 
 /// The fee quote's hard DAA is inclusive. Retire only this capacity index
-/// after its last service unit. Court records and settlement liabilities have their own clocks.
+/// once the owning Claim has also discharged all accepted material and Court obligations.
 pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>, now: u64) -> Result<(), PalwStateV2Error> {
     let table = super::qf1_terminal_court::TABLE;
+    use std::ops::Bound::{Excluded, Included};
+    let mut start = Included((table, WINNER_COURT_SLOT.to_vec()));
+    let end = (table, winner_deadline_prefix(now));
     while let Some(route) = builder.state.kernel_route.as_ref() {
-        let Some(((_, key), _)) = route.aux.range((table, WINNER_COURT_SLOT.to_vec())..(table, winner_deadline_prefix(now))).next()
+        let Some(((_, key), bytes)) = route.aux.range((start, Excluded(end.clone()))).next()
             else { break };
+        let owner = borsh::from_slice::<Option<Hash64>>(bytes).map_err(|_| refused("invalid winner Court reservation owner"))?;
+        start = Excluded((table, key.clone()));
+        if owner.is_some_and(|claim| builder.state.qf1_material_obligation_open(claim)) {
+            continue;
+        }
         let key: [u8; 80] = key.as_slice().try_into().map_err(|_| refused("invalid winner Court reservation key"))?;
         let reservation = Hash64::from_bytes(key[16..].try_into().expect("fixed winner slot key"));
         if builder.state.winner_work_material_bytes(reservation).is_some() {

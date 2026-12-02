@@ -297,7 +297,27 @@ fn winning_original_transfers_its_bucket_entry_at_constant_occupancy() {
     assert!(court::assign_winner_court_bucket(&mut b, hard + 1, h64(4001), h64(5001)).is_err());
     // The existing escrow claim retains its own place. Rechecking its admission excludes itself.
     b.check_funded_original_court_admission_native_v2(existing, point.daa_score).unwrap();
+    // A timely material request survives its hard cut while unresolved. An elapsed
+    // independent reservation can still be reclaimed during the same sweep.
+    let claim = h64(5001);
+    let table = crate::palw_state_v2::qf1_terminal_court::TABLE;
+    let mut case_key = crate::palw_state_v2::qf1_terminal_court::key(b'M', &claim.as_bytes());
+    case_key.extend_from_slice(h64(5002).as_byte_slice());
+    let mut case = crate::palw_tb1::panel_material::PanelMaterialCase {
+        request: h64(6001), deadline: hard, attempt: [1; 32], root: h64(6002), count: 1, index: 0, pending: true,
+    };
+    b.write_kernel_row_encoded_v1(table, &case_key, Some(&case)).unwrap();
+    assert_eq!(b.state.winner_work_material_totals(hard + 1).unwrap(), (0, 1025));
+    assert!(b.state.check_winner_material_stock(hard + 1, [cap - 1024].into_iter(), Some(cap)).is_err());
     court::release_elapsed_winner_buckets(&mut b, hard + 1).unwrap();
+    court::release_elapsed_winner_buckets(&mut b, hard + 1).unwrap();
+    assert_eq!(b.state.winner_work_material_bytes(h64(4001)), Some(1025));
+    assert_eq!(b.state.winner_work_material_totals(hard + 1).unwrap(), (0, 1025));
+    assert_eq!(b.state.winner_work_material_bytes(h64(4002)), None);
+    case.pending = false;
+    b.write_kernel_row_encoded_v1(table, &case_key, Some(&case)).unwrap();
+    court::release_elapsed_winner_buckets(&mut b, hard + 2).unwrap();
+    assert_eq!(b.state.winner_work_material_totals(hard + 2).unwrap(), (0, 0));
     assert_eq!(b.state.winner_work_material_bytes(h64(4001)), None);
     assert!(!b.state.kernel_route.as_ref().unwrap().aux.keys().any(|(_, key)| key.starts_with(court::WINNER_COURT_SLOT)));
     assert!(court::assign_winner_court_bucket(&mut b, hard, h64(4001), h64(5001)).is_err());
