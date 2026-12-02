@@ -347,6 +347,18 @@ fn successor_marker(payload: &[u8]) -> [u8; 64] {
     Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/release-batch/v1").chain_update(payload).finalize().into()
 }
 
+/// Match the previously authenticated common-duty packet to the body and coinbase of its mined block.
+pub fn matches_common_batch(block: &Block, expected_hash: crate::Hash64, canonical_payload: &[u8]) -> bool {
+    if super::verify_accepted_body(block, expected_hash).is_err()
+        || successor_payload(&block.transactions, true) != Some(canonical_payload) {
+        return false;
+    }
+    let marker = block.transactions.first().filter(|tx| tx.is_coinbase())
+        .and_then(|tx| crate::coinbase::coinbase_payload_extra_data(&tx.payload))
+        .and_then(crate::coinbase::palw_coinbase_marker);
+    marker == Some(successor_marker(canonical_payload))
+}
+
 pub fn successor_batch_template_marker(transactions: &[crate::tx::Transaction], max_bytes: usize, common_active: bool) -> Option<[u8; 64]> {
     let common = common_active && transactions.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(COMMON_BATCH_TAG));
     let payload = successor_payload(transactions, common)?;

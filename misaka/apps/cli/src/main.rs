@@ -472,7 +472,7 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
-    /// Fund a signed short freeze certificate or a common TB1 release batch at its original close.
+    /// Fund a short freeze, common release batch or mining publication reference at its original close.
     #[cfg(unix)]
     FundTb1Release {
         #[arg(long, value_enum)]
@@ -483,6 +483,9 @@ enum MiningCmd {
         purpose: String,
         #[arg(long)]
         close: kaspa_consensus_core::Hash64,
+        /// Selected block containing the release batch (reference stage only).
+        #[arg(long)]
+        batch_block: Option<kaspa_consensus_core::Hash64>,
         /// One freeze certificate, three freeze votes, or three to four signed release packets.
         #[arg(long, num_args = 1..=4)]
         files: Vec<std::path::PathBuf>,
@@ -3587,8 +3590,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::fund_tb1_recovery(ctx, pinned_block, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundTb1Release { stage, pinned_block, purpose, close, files, funding, output_packet }) => Box::pin(async move {
-            paid_submission::fund_tb1_release(ctx, stage, pinned_block, &purpose, close, &files, &funding, &output_packet).await
+        Command::Mining(MiningCmd::FundTb1Release { stage, pinned_block, purpose, close, batch_block, files, funding, output_packet }) => Box::pin(async move {
+            paid_submission::fund_tb1_release(ctx, stage, pinned_block, &purpose, close, batch_block, &files, &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1JointReady { pinned_block, assignment, funding, output_packet }) => Box::pin(async move {

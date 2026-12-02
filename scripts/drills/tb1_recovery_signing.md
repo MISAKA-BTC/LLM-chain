@@ -89,3 +89,14 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
 ```
 
 各段階の署名済み取引は submit-lifecycle-packet で個別に送信する。batchの作成時に各holderの署名とqualified dealerの復元を照合する。freezeのnative深度と実際の収録期限はNodeが受理時に検証する。batch収録後は当該purposeの公開参照が別途必要。
+
+EXEC・PANELでは、batch収録後に同じholder packet一式と、そのbatchが収録された選択チェーン上のblock hashを指定する。
+
+```bash
+misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
+  --stage reference --purpose "$PURPOSE" --close "$CLOSE" --pinned-block "$CURRENT_SINK" \
+  --batch-block "$BATCH_BLOCK" --files "$RELEASE_A" "$RELEASE_B" "$RELEASE_C" \
+  --funding "$REFERENCE_FUNDING" --output-packet "$REFERENCE_PACKET"
+```
+
+4席のbatchには4席分すべてを指定する。CLIはbatch親の状態と現在のcarriageから同じ署名済みbatchを組み立て、当該blockのbodyとcoinbase commitmentを照合する。生成したpacketを提出後、元のcloseに対するcertificateと公開blockを台帳で確認する。ROLEは独立した後継選出手順を使用する。

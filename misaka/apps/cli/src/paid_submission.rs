@@ -103,10 +103,10 @@ pub async fn fund_tb1_recovery(
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
-pub enum Tb1ReleaseStage { Freeze, Batch }
+pub enum Tb1ReleaseStage { Freeze, Batch, Reference }
 
 pub async fn fund_tb1_release(
-    ctx: &Ctx, stage: Tb1ReleaseStage, pinned: Hash64, purpose: &str, close: Hash64,
+    ctx: &Ctx, stage: Tb1ReleaseStage, pinned: Hash64, purpose: &str, close: Hash64, batch_block: Option<Hash64>,
     files: &[std::path::PathBuf], funding: &Path, output: &Path,
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2,
@@ -117,12 +117,42 @@ pub async fn fund_tb1_release(
         return Err(error("common TB1 duties are inactive"));
     }
     let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or_else(|| error("unknown TB1 purpose"))?;
+    if matches!(stage, Tb1ReleaseStage::Reference) != batch_block.is_some() {
+        return Err(error("--batch-block is required exclusively for the reference stage"));
+    }
     let payload = match stage {
         Tb1ReleaseStage::Freeze => misaka_cli::tb1_release::freeze_payload(&node.params, &view.state, purpose, close, files).map_err(error)?,
-        Tb1ReleaseStage::Batch => {
+        Tb1ReleaseStage::Batch | Tb1ReleaseStage::Reference => {
             let batch = misaka_cli::tb1_release::batch_payload(&node.params, &view.state, purpose, close, files).map_err(error)?;
             if !batch.starts_with(COMMON_BATCH_TAG) { return Err(error("expected a common-duty release batch")); }
-            batch
+            if let Some(id) = batch_block {
+                use kaspa_consensus_core::palw_tb1::{
+                    publication::{ExecCertificateReference, PanelCertificateReference},
+                    release_batch_carrier::matches_common_batch,
+                };
+                let reference = match purpose {
+                    RecoveryPurpose::Exec => ExecCertificateReference { close, batch: id }.encode(),
+                    RecoveryPurpose::Panel => PanelCertificateReference { close, batch: id }.encode(),
+                    RecoveryPurpose::Role => return Err(error("ROLE uses the successor assignment path")),
+                };
+                let mined = node.client.get_block(id, true).await.map_err(error)?;
+                if !mined.verbose_data.as_ref().is_some_and(|v| v.is_chain_block && v.hash == id) {
+                    return Err(error("release batch is outside the selected chain"));
+                }
+                let native = kaspa_consensus_core::block::Block::try_from(mined).map_err(error)?;
+                if !matches_common_batch(&native, id, &batch) {
+                    return Err(error("mined body or coinbase differs from the authenticated batch"));
+                }
+                let prior = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, id)
+                    .await.map_err(error)?;
+                let original = misaka_cli::tb1_release::batch_payload(&node.params, &prior.state, purpose, close, files).map_err(error)?;
+                if original != batch {
+                    return Err(error("batch parent and selected state disagree about the release"));
+                }
+                reference
+            } else {
+                batch
+            }
         }
     };
     let input = tb1_fee_input(&node, funding).await?;
