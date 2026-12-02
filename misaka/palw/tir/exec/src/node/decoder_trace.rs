@@ -5,13 +5,13 @@ use kaspa_consensus_core::{
     Hash64,
     palw_artifact::{
         PalwArtifactMerkleFrontierV1, PalwArtifactMultiproofStreamV1, PalwArtifactMultiproofV1, PalwArtifactOperandV1,
-        artifact_leaf_parts_v1, reconstruct_artifact_multiproof_root_v1,
+        artifact_leaf_parts_v1,
     },
 };
 use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
 
-pub const TILE_DOMAIN: &str = "MISAKA/PALW/TIR/local-decoder-trace/tile/v1";
-pub const POSITION_DOMAIN: &[u8] = b"MISAKA/PALW/TIR/local-decoder-trace/position/v1";
+pub use kaspa_consensus_core::palw_qf1::hex64_tiles::{POSITION_DOMAIN, TILE_DOMAIN, verify_tile};
+use kaspa_consensus_core::palw_qf1::hex64_tiles::{ReadoutCoordinates, position_root, readout_fragment};
 
 pub struct DecoderPositionTrace {
     position: u32,
@@ -29,40 +29,6 @@ pub struct DecoderPositionTrace {
 struct TileRequest {
     index: u32,
     operand: Option<PalwArtifactOperandV1>,
-}
-
-fn position_root(key: &[u8; 64], pos: u32, count: u64, root: Hash64) -> Hash64 {
-    let mut h = blake2b_simd::Params::new().key(POSITION_DOMAIN).to_state();
-    h.update(key).update(&pos.to_le_bytes()).update(&count.to_le_bytes()).update(&root.as_bytes());
-    Hash64::from_bytes(*h.finalize().as_array())
-}
-
-/// Authenticate the selected tile's framed bytes against a previously fixed position root.
-pub fn verify_tile<'a>(
-    key: &[u8; 64],
-    pos: u32,
-    index: u32,
-    expected_root: Hash64,
-    opening: &'a PalwArtifactMultiproofV1,
-) -> TirResult<&'a [u8]> {
-    let [(at, operand)] = opening.opened.as_slice() else {
-        return Err(invalid("expected one decoder trace tile"));
-    };
-    if *at != index
-        || operand.tensor_name != TILE_DOMAIN
-        || operand.layer.is_some()
-        || operand.row_start != 0
-        || operand.bytes.get(..4) != Some(pos.to_le_bytes().as_slice())
-        || operand.bytes.len() > 2048
-        || opening.siblings.len() > 32
-    {
-        return Err(invalid("incorrect decoder trace tile coordinates"));
-    }
-    let root = reconstruct_artifact_multiproof_root_v1(opening).map_err(|_| invalid("invalid decoder tile path"))?;
-    if position_root(key, pos, u64::from(opening.leaf_count), root) != expected_root {
-        return Err(invalid("decoder tile does not match position root"));
-    }
-    Ok(&operand.bytes)
 }
 
 /// Check a bounded fragment of the original Readout against its authenticated numerical producer.
@@ -85,38 +51,10 @@ pub fn verify_readout_tile(
         return Err(invalid("incorrect decoder Readout fragment length"));
     }
     let frame = verify_tile(key, pos, index, expected_root, opening)?;
-    if readout_fragment(frame, pos, source, first_lane)? != expected {
+    if readout_fragment(frame, pos, &ReadoutCoordinates { block: source.block, layer: source.layer, node: source.node, slot: source.slot, width: source.width }, first_lane)? != expected {
         return Err(invalid("decoder Readout fragment differs from authenticated producer tile"));
     }
     Ok(())
-}
-
-/// Parse one authenticated tile against the decoder's canonical Readout coordinates.
-pub(super) fn readout_fragment<'a>(
-    frame: &'a [u8],
-    pos: u32,
-    source: &crate::readout::DecoderReadout,
-    first_lane: u32,
-) -> TirResult<&'a [u8]> {
-    if first_lane >= source.width || !first_lane.is_multiple_of(64) {
-        return Err(invalid("unaligned or out-of-range Readout lane"));
-    }
-    let count = (source.width - first_lane).min(64) as u8;
-    // Encode the expected canonical producer independently of the observation sink.
-    let mut header = Vec::with_capacity(24);
-    header.extend(pos.to_le_bytes());
-    header.extend(source.slot.to_le_bytes());
-    header.push(source.block);
-    header.extend(source.layer.to_le_bytes());
-    header.extend(source.node.to_le_bytes());
-    header.extend([misaka_palw_tir::DType::I32.tag(), 1]);
-    header.extend(source.width.to_le_bytes());
-    header.extend(first_lane.to_le_bytes());
-    header.push(count);
-    frame
-        .strip_prefix(header.as_slice())
-        .filter(|v| v.len() == usize::from(count) * 4)
-        .ok_or_else(|| invalid("incorrect authenticated Readout producer coordinates"))
 }
 
 impl DecoderPositionTrace {

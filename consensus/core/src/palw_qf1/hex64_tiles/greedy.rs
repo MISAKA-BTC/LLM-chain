@@ -24,8 +24,8 @@ impl DecisionLogits {
         Self::for_node(spec, position, &p, &info, p.schedule.layers.len() + 1, p.logits)
     }
 
-    pub(crate) fn program(spec: &[u8; 64], mut data: &[u8]) -> Result<TirProgramV1, String> {
-        if data.len() > super::super::decoder_court::MAX_COURT_BYTES || take(&mut data, 8)? != b"PALWLOG1" {
+    pub fn program(spec: &[u8; 64], mut data: &[u8]) -> Result<TirProgramV1, String> {
+        if data.len() > super::MAX_READOUT_OPENING_BYTES || take(&mut data, 8)? != b"PALWLOG1" {
             return Err("invalid decision program evidence".into());
         }
         let desc = read_descriptor(spec, &mut data)?;
@@ -35,7 +35,7 @@ impl DecisionLogits {
         TirProgramV1::decode_canonical(data).map_err(|e| e.to_string())
     }
 
-    pub(crate) fn for_node(
+    pub fn for_node(
         spec: &[u8; 64],
         position: u32,
         p: &TirProgramV1,
@@ -118,7 +118,7 @@ impl DecisionLogits {
         Ok((opened, self.dtype.decode_le(&data[at..at + self.dtype.width()])))
     }
 
-    pub(crate) fn values(&self, attempt: &[u8; 32], ticket: &[u8; 32], first: u32, evidence: &[u8]) -> Result<Vec<i128>, String> {
+    pub fn values(&self, attempt: &[u8; 32], ticket: &[u8; 32], first: u32, evidence: &[u8]) -> Result<Vec<i128>, String> {
         let (_, data) = self.fragment(attempt, ticket, first, evidence)?;
         Ok(data.chunks_exact(self.dtype.width()).map(|b| self.dtype.decode_le(b)).collect())
     }
@@ -138,9 +138,7 @@ impl DecisionLogits {
 
     /// The verifier authenticates the absolute tile before interpreting any bytes as a tensor.
     /// Only a contradiction inside that authenticated payload is returned as a finding.
-    pub(crate) fn check_geometry(
-        &self, attempt: &[u8; 32], ticket: &[u8; 32], lane: u32, evidence: &[u8],
-    ) -> Result<Option<String>, String> {
+    pub fn check_geometry(&self, attempt: &[u8; 32], ticket: &[u8; 32], lane: u32, evidence: &[u8]) -> Result<Option<String>, String> {
         let opened = open_position_tile(&self.spec, attempt, ticket, self.position, TileIndex::Absolute(self.index(lane)?), evidence)?;
         Ok(self.payload(lane, opened.tiles, opened.bytes).err())
     }

@@ -30,8 +30,8 @@ struct Request {
     close_block: PathBuf,
     slot: u64,
     artifact: Option<PathBuf>,
-    tokenizer: PathBuf,
-    job: PathBuf,
+    tokenizer: Option<PathBuf>,
+    job: Option<PathBuf>,
     /// Canonical base and frame preimages from the adopted descriptor.
     base: Option<PathBuf>,
     frame: Option<PathBuf>,
@@ -41,6 +41,11 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
+    Challenge {
+        original_block: PathBuf,
+        evidence: Challenge,
+        fees: [Funding; 2],
+    },
     Original {
         owner_seed: PathBuf,
         producer_seed: PathBuf,
@@ -56,6 +61,50 @@ enum Operation {
         panel_seed: PathBuf,
         fee: Funding,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "relation", rename_all = "snake_case", deny_unknown_fields)]
+enum Challenge {
+    Readout { position: u32, lane: u32, tile: PathBuf, row: PathBuf },
+    Decision { position: u32, selected: u32, candidate: u32, chosen_tile: PathBuf, candidate_tile: PathBuf, answer_path: PathBuf },
+}
+
+impl Challenge {
+    fn disclosure(
+        self,
+    ) -> Result<(kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation, Vec<u8>), Box<dyn std::error::Error>> {
+        use kaspa_consensus_core::{
+            palw_qf1::{hex64_terminal::MAX_READOUT_OPENING_BYTES, hex64_tiles::MAX_TICKET_TILE_BYTES},
+            palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation,
+        };
+        let mut wire = Vec::new();
+        let tile = |wire: &mut Vec<u8>, path: &Path| -> Result<(), Box<dyn std::error::Error>> {
+            let bytes = read(path, MAX_TICKET_TILE_BYTES)?;
+            wire.extend_from_slice(&u32::try_from(bytes.len())?.to_le_bytes());
+            wire.extend_from_slice(&bytes);
+            Ok(())
+        };
+        let relation = match self {
+            Self::Readout { position, lane, tile: numerical, row } => {
+                wire.extend(position.to_le_bytes());
+                wire.extend(lane.to_le_bytes());
+                tile(&mut wire, &numerical)?;
+                wire.extend(read(&row, MAX_READOUT_OPENING_BYTES)?);
+                Qf1TerminalRelation::ReadoutChunk
+            }
+            Self::Decision { position, selected, candidate, chosen_tile, candidate_tile, answer_path } => {
+                for value in [position, selected, candidate] {
+                    wire.extend(value.to_le_bytes());
+                }
+                tile(&mut wire, &chosen_tile)?;
+                tile(&mut wire, &candidate_tile)?;
+                wire.extend(read(&answer_path, 32 * 64)?);
+                Qf1TerminalRelation::DecodeDecision
+            }
+        };
+        Ok((relation, wire))
+    }
 }
 
 fn infer(
@@ -137,8 +186,55 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         close_daa: close.header.daa_score,
         quote: registration.quote.ok_or("missing paid quote")?,
     };
-    let job = read(&request.job, 32 << 10)?;
-    let tokenizer = read(&request.tokenizer, 32 << 20)?;
+    let config = Config::new(params.clone());
+    if let Operation::Challenge { original_block, evidence, fees: [a, b] } = request.operation {
+        use kaspa_consensus_core::{
+            palw_qf1::hex64_tiles,
+            palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
+        };
+        if a.point == b.point {
+            return Err("challenge fee inputs must be distinct".into());
+        }
+        let original = accepted_body(&original_block, 64 << 20)?;
+        let reference =
+            Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
+        reference.check_execution_slot(reference.claim, attempt, &slot)?;
+        let (block, deadline) = state.qf1_original_receipt(reference.claim).ok_or("missing admitted Original")?;
+        if block != original.hash() || point.daa_score >= deadline {
+            return Err("challenge outside admitted Original or window".into());
+        }
+        let body = Qf1OriginalCarrier::from_block(&original).map_err(|_| "missing Original body")?;
+        if signing_id(&chain, &registration.key, request.slot, &attempt, body.body) != reference.claim {
+            return Err("Original identity differs from selected receipt".into());
+        }
+        let ticket = body.body.last_chunk::<32>().ok_or("short Original ticket")?;
+        let (relation, disclosure) = evidence.disclosure()?;
+        let payload = Qf1TerminalCarrier { relation, original_block: block, disclosure: &disclosure }
+            .encode()
+            .map_err(|_| "challenge exceeds Court disclosure bound")?;
+        let refuted = match relation {
+            Qf1TerminalRelation::ReadoutChunk => hex64_tiles::judge_readout(&descriptor.as_bytes(), &attempt, ticket, &disclosure)?,
+            Qf1TerminalRelation::DecodeDecision => hex64_tiles::judge_decision(
+                &descriptor.as_bytes(),
+                &attempt,
+                ticket,
+                state.tir_class_v1(&registration.class_id).ok_or("missing registered class")?,
+                &disclosure,
+            )?,
+            _ => return Err("unsupported challenge relation".into()),
+        };
+        if !refuted {
+            return Err("opening establishes no computational mismatch".into());
+        }
+        let txs = [fund(&config, a, payload)?, fund(&config, b, reference.encode().to_vec())?];
+        println!(
+            "{}",
+            serde_json::json!({"point":point.block,"originalBlock":block,"claim":reference.claim,"deadline":deadline,"transactions":txs})
+        );
+        return Ok(());
+    }
+    let job = read(request.job.as_deref().ok_or("missing signed job source")?, 32 << 10)?;
+    let tokenizer = read(request.tokenizer.as_deref().ok_or("missing registered tokenizer")?, 32 << 20)?;
     if blake2b_simd::blake2b(&job).as_bytes() != source.as_byte_slice()
         || palw_tokenizer_raw_commitment_v1(&tokenizer) != registration.tokenizer
     {
@@ -149,7 +245,6 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     if ids.len() != registration.job_tokens as usize || prompt_token_ids_root_v1(&ids)? != registration.job {
         return Err("job tokens differ from the signed slot".into());
     }
-    let config = Config::new(params.clone());
     if let Operation::Final { original_block, fees: [a, b, c] } = request.operation {
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG, final_from_disclosure};
         if a.point == b.point || a.point == c.point || b.point == c.point {
@@ -202,7 +297,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     let input = decoder.input_tokens(&frame, &attempt, &ids)?;
     let run = || infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos);
     let packet = match request.operation {
-        Operation::Final { .. } => unreachable!("Final returned before inference"),
+        Operation::Challenge { .. } | Operation::Final { .. } => unreachable!("Final returned before inference"),
         Operation::Original { owner_seed, producer_seed, producer_bond, fees: [a, b, c] } => {
             Moe2AwardReference::for_slot(Hash64::default(), attempt, &slot).check_parent_reservation(state, point.daa_score)?;
             if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&point.daa_score)

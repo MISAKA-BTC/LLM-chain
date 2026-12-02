@@ -312,7 +312,8 @@ impl Qf1TerminalRuling {
         };
         let (outcome, case_marker, verdict_domain): (_, [u8; 64], &[u8]) = match (hex64, carrier.relation) {
             (Some(descriptor), relation) => {
-                use crate::palw_qf1::hex64_terminal;
+                use crate::palw_qf1::{hex64_terminal, hex64_tiles};
+
                 let spec = descriptor.as_bytes();
                 let (refuted, case_domain, verdict_domain): (bool, &[u8], &[u8]) = match relation {
                     Qf1TerminalRelation::End => {
@@ -325,6 +326,18 @@ impl Qf1TerminalRuling {
                         let early = hex64_terminal::check_ticket_interior_eos(&spec, &reference.attempt, original.ticket(), carrier.disclosure)
                             .map_err(|_| "invalid HEX64 interior answer opening")?;
                         (early, b"MISAKA/PALW/HEX64/court/early-eos/v1", b"MISAKA/PALW/HEX64/court/early-eos/verdict/v1")
+                    }
+                    Qf1TerminalRelation::ReadoutChunk => {
+                        let mismatch = hex64_tiles::judge_readout(&spec, &reference.attempt, original.ticket(), carrier.disclosure)
+                            .map_err(|_| "invalid registered HEX64 Readout disclosure")?;
+                        (mismatch, b"MISAKA/PALW/HEX64/court/readout/v1", b"MISAKA/PALW/HEX64/court/readout/verdict/v1")
+                    }
+                    Qf1TerminalRelation::DecodeDecision => {
+                        let (parent, _, _) = certified.ok_or("HEX64 decision requires a certified close")?;
+                        let class = parent.tir_class_v1(&registration.class_id).ok_or("missing certified HEX64 class")?;
+                        let mismatch = hex64_tiles::judge_decision(&spec, &reference.attempt, original.ticket(), class, carrier.disclosure)
+                            .map_err(|_| "invalid registered HEX64 decision disclosure")?;
+                        (mismatch, b"MISAKA/PALW/HEX64/court/decision/v1", b"MISAKA/PALW/HEX64/court/decision/verdict/v1")
                     }
                     Qf1TerminalRelation::ExecInput => {
                         let (_, _, close) = certified.ok_or("HEX64 input requires a certified close")?;
