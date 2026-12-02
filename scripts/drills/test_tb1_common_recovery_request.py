@@ -156,6 +156,12 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(review['withOneInclusionEdge'], dict(samples=2, minMs=4000, medianMs=4500, maxMs=5000))
         self.assertEqual(review['incompleteAtTip'], 4)
 
+    def test_paired_close_uses_the_next_observed_daa_advance(self):
+        rows = [(str(i), i, int(i >= 3) + int(i >= 10), i * 60000) for i in range(13)]
+        pair = r.short_freeze_timing(rows[::-1])['consecutiveExecPanel']
+        self.assertEqual(pair['headerTime'], dict(samples=3, minMs=540000, medianMs=600000, maxMs=660000))
+        self.assertEqual((pair['withinTenMinutes'], pair['incompleteAtTip']), (2, 10))
+
     def test_key_material_binds_seat_and_all_three_channels(self):
         materials = []
         for seat in range(4):

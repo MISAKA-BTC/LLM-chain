@@ -343,6 +343,7 @@ def short_freeze_timing(samples):
     rows = list(reversed(samples))
     elapsed = []
     confirmed = []
+    inclusion = {}
     unavailable = 0
     for start, close in enumerate(rows):
         for i in range(start + 3, len(rows)):
@@ -350,6 +351,7 @@ def short_freeze_timing(samples):
             if at[1] - close[1] >= 3 and at[2] - close[2] >= 1:
                 confirmed.append(at[3] - close[3])
                 if i + 1 < len(rows):
+                    inclusion[start] = i + 1
                     elapsed.append(rows[i + 1][3] - close[3])
                 else:
                     unavailable += 1
@@ -360,9 +362,16 @@ def short_freeze_timing(samples):
     def stats(values):
         return dict(samples=len(values), minMs=min(values), medianMs=median(values), maxMs=max(values)) if values else None
 
+    # Optimistic timing model: start the second close at the first certificate
+    # slot. Actual EXEC publication, computation and candidate intake add work.
+    paired = [rows[inclusion[mid]][3] - rows[start][3]
+              for start, mid in inclusion.items() if mid in inclusion]
     return dict(publicationPolicy='TB1SFR01', selectedEdges=3, deltaBlue=3, deltaDaa=1,
                 confirmationHeaderTime=stats(confirmed), withOneInclusionEdge=stats(elapsed),
                 incompleteAtTip=unavailable,
+                consecutiveExecPanel=dict(headerTime=stats(paired), withinTenMinutes=sum(t <= 600000 for t in paired),
+                                          incompleteAtTip=len(rows) - len(paired),
+                                          assumption='Immediate second close at the first modeled inclusion edge.'),
                 scope='Overlapping historical selected-chain cuts. Header-time differences include clock variation. '
                       'One extra edge models a carrier slot; quorum, inclusion, share release and deadlines are unverified.')
 

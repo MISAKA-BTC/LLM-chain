@@ -1,0 +1,49 @@
+{
+  "network": "testnet-12",
+  "node": "misaka-ibm",
+  "observedUtc": "2026-12-02T15:16:57.472458+00:00",
+  "tip": [
+    "ea9cdb8ee686cd20d894359dd0bbea9ce3fd58b2870edbca12339a188c6825a156528e10f9b3a65ddd424e56f4b29eb5156fc549b77d5762615ec7353e23e28f",
+    107106,
+    23449,
+    1796224504552
+  ],
+  "oldest": [
+    "e26b7ac3b92a7cd2faf541caa97ddfc4ffff5b7b2e6d5746bf12be85e0e8ada7b4364b317602c2dfe776bd96cd030508626b1f6f9e51c50c81cb16d79346fb56",
+    106911,
+    23353,
+    1796209069422
+  ],
+  "selectedIntervals": 192,
+  "review": {
+    "publicationPolicy": "TB1SFR01",
+    "selectedEdges": 3,
+    "deltaBlue": 3,
+    "deltaDaa": 1,
+    "confirmationHeaderTime": {
+      "samples": 190,
+      "minMs": 143042,
+      "medianMs": 272528.5,
+      "maxMs": 375324
+    },
+    "withOneInclusionEdge": {
+      "samples": 189,
+      "minMs": 283058,
+      "medianMs": 317079,
+      "maxMs": 404304
+    },
+    "incompleteAtTip": 4,
+    "consecutiveExecPanel": {
+      "headerTime": {
+        "samples": 185,
+        "minMs": 577970,
+        "medianMs": 638155,
+        "maxMs": 736530
+      },
+      "withinTenMinutes": 5,
+      "incompleteAtTip": 8,
+      "assumption": "Immediate second close at the first modeled inclusion edge."
+    },
+    "scope": "Overlapping historical selected-chain cuts. Header-time differences include clock variation. One extra edge models a carrier slot; quorum, inclusion, share release and deadlines are unverified."
+  }
+}
