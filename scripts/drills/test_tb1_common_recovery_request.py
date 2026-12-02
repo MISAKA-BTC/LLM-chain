@@ -282,17 +282,17 @@ class CommonRecoveryTest(unittest.TestCase):
     def test_handover_window_uses_all_blue_cuts_and_exclusive_daa(self):
         plan = proposal()
         plan['rounds']['ROLE']['vssAndFreezeBlue'][0] = 99
-        # From the tip (96, 199), one observed next edge fits (97, 200);
+        # From the tip (93, 199), one observed next edge fits (94, 200);
         # the other jumps straight past the ROLE ceiling.
-        samples = [('tip', 96, 199, 2), ('b', 95, 198, 1), ('a', 92, 197, 0)]
+        samples = [('tip', 93, 199, 2), ('b', 92, 198, 1), ('a', 89, 197, 0)]
         report = r.initial_recovery_window(plan, samples)
-        self.assertEqual(report['latestInclusionBlueByPurpose']['ROLE'], 97)
+        self.assertEqual(report['latestInclusionBlueByPurpose']['ROLE'], 94)
         self.assertEqual(report['latestRecoveryBlueForFreshCustody'], 94)
         for tip, impossible in [(93, False), (94, True)]:
             view = r.initial_recovery_window(plan, [('tip', tip, 200, 0)])
             self.assertEqual(view['freshCustodyUnreachableFromTip'], impossible)
         self.assertEqual(report['historicalSuffixes'], dict(withPossibleNextInclusion=1, passedWindow=1, incomplete=0))
-        for blue, daa, closed in [(96, 209, False), (97, 209, True), (98, 209, True), (96, 210, True)]:
+        for blue, daa, closed in [(93, 209, False), (94, 209, True), (95, 209, True), (93, 210, True)]:
             self.assertEqual(r.initial_recovery_window(plan, [('tip', blue, daa, 0)])['windowClosedAtObservedTip'], closed)
         self.assertEqual(r.initial_recovery_window(plan, [('b', 90, 190, 1), ('a', 89, 189, 0)])
                          ['historicalSuffixes']['incomplete'], 1)

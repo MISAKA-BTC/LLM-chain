@@ -176,6 +176,7 @@ fn read_key_bound(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Resul
     if !(3..=4).contains(&count) || votes.len() != usize::from(count) * 4628 { return Err("invalid predecessor quorum"); }
     let original: Tb1BootstrapPlan = borsh::from_slice(manifest).map_err(|_| "invalid predecessor manifest")?;
     terms.check_terms(&original, params, daa, blue)?;
+    check_fresh_custody(blue, terms.plan.rounds.each_ref().map(|r| r.vss_and_freeze_blue[0]))?;
     verify_authorizations_in_domain(&original.holder_keys, body, votes, domain)?;
     Ok((terms, KeyBoundRecovery { certificate: payload.to_vec(), keys, authority: approval_id(domain, body) }))
 }
@@ -183,8 +184,12 @@ fn read_key_bound(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Resul
 /// Each of the four owner bindings occupies a separate selected child of the
 /// recovery block. The worker can first provision fresh VSS custody after the
 /// last binding, strictly before every purpose's first exchange cutoff.
-fn fresh_custody_fits(recovery_blue: u64, first_cuts: [u64; 3]) -> bool {
-    recovery_blue.checked_add(4).is_some_and(|bound| first_cuts.into_iter().all(|cut| bound < cut))
+fn check_fresh_custody(recovery_blue: u64, first_cuts: [u64; 3]) -> Result<(), &'static str> {
+    if recovery_blue.checked_add(4).is_some_and(|bound| first_cuts.into_iter().all(|cut| bound < cut)) {
+        Ok(())
+    } else {
+        Err("insufficient selected blocks for four successor bindings before initial VSS exchange")
+    }
 }
 
 /// The local signing node also confirms that the signed anchor is finalized on this branch.
@@ -217,8 +222,8 @@ pub fn preview_request(
     }
     // The reviewed state belongs to the selected tip; only a descendant can carry the certificate.
     let earliest_blue = blue.checked_add(1).ok_or("no possible recovery child blue score")?;
-    if domain == KEY_BOUND_DOMAIN && !fresh_custody_fits(earliest_blue, terms.plan.rounds.each_ref().map(|r| r.vss_and_freeze_blue[0])) {
-        return Err("insufficient selected blocks for four successor bindings before initial VSS exchange");
+    if domain == KEY_BOUND_DOMAIN {
+        check_fresh_custody(earliest_blue, terms.plan.rounds.each_ref().map(|r| r.vss_and_freeze_blue[0]))?;
     }
     terms.check_terms(&original, params, daa.max(terms.valid_from_daa), earliest_blue)?;
     terms.check_cohort(params, state, unspent)?;
@@ -318,9 +323,9 @@ mod tests {
     use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
     #[test]
     fn initial_review_leaves_four_binding_blocks_before_every_exchange_cut() {
-        assert!(fresh_custody_fits(94, [100, 101, 99]));
-        assert!(!fresh_custody_fits(95, [100, 101, 99]));
-        assert!(!fresh_custody_fits(u64::MAX - 3, [u64::MAX; 3]));
+        assert!(check_fresh_custody(94, [100, 101, 99]).is_ok());
+        assert!(check_fresh_custody(95, [100, 101, 99]).is_err());
+        assert!(check_fresh_custody(u64::MAX - 3, [u64::MAX; 3]).is_err());
     }
 
     #[test]

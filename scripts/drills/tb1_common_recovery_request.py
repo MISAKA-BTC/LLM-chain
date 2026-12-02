@@ -556,12 +556,11 @@ def initial_recovery_window(proposal, samples):
     """Apply the native inclusive blue lead and exclusive DAA expiry to observed header increments."""
     tip, blue, daa, _ = samples[0]
     start, end = proposal['validFromDaa'], proposal['deadlineExclusiveDaa']
-    ceilings = {purpose: row['vssAndFreezeBlue'][0] - 2 for purpose, row in proposal['rounds'].items()}
+    ceilings = {purpose: row['vssAndFreezeBlue'][0] - len(proposal['seats']) - 1 for purpose, row in proposal['rounds'].items()}
     latest = min(ceilings.values())
     # The worker needs all four owner bindings and provisions strictly before the first cut.
     # Each accepted binding needs its own selected block after the recovery.
     first_cut = min(row['vssAndFreezeBlue'][0] for row in proposal['rounds'].values())
-    last_recovery_for_fresh_custody = first_cut - len(proposal['seats']) - 1
     rows = list(reversed(samples))
     hit = missed = incomplete = 0
     keys_ready = keys_late = keys_incomplete = 0
@@ -606,10 +605,10 @@ def initial_recovery_window(proposal, samples):
     return dict(observedTip=tip, observedBlue=blue, observedDaa=daa,
                 validFromDaa=start, deadlineExclusiveDaa=end, latestInclusionBlueByPurpose=ceilings,
                 windowClosedAtObservedTip=daa >= end or blue >= latest,
-                latestRecoveryBlueForFreshCustody=last_recovery_for_fresh_custody,
+                latestRecoveryBlueForFreshCustody=latest,
                 observedFourBindingDaaRange=(registration_daa_range(samples, len(proposal['seats']))
                                              if len(samples) > len(proposal['seats']) else None),
-                freshCustodyUnreachableFromTip=daa >= end or blue >= last_recovery_for_fresh_custody,
+                freshCustodyUnreachableFromTip=daa >= end or blue >= latest,
                 freshVssStart=dict(withAllPurposesOpen=all_exchanges_open, openByPurpose=exchange_open,
                                    evaluatedRegistrationWindows=keys_ready,
                                    scope='At the fourth binding, before any private exchange. Counts only fully observed registration windows.'),
