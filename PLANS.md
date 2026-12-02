@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- 後継VSS受信は行・列をround・両席・leaseに束縛して暗号化し、ファイルとディレクトリの同期後にACKする。同一再送は照合し、不一致は拒否。custody CLIで各用途の開封可能なdealer席を表示。実通信、相互照合、Readyは未実測。
+
 - 後継dealer配布用ライブラリを追加。各leaseの用途別通信鍵を検査し、認可済みRoundRefと受取席座標から専用のrow/columnを既存ML-KEM/ML-DSA-65通信路へ渡す。受信側の永続保存・worker接続と実網配送、cross-check・Readyは未実施。
 
 - 後継dealer用の provision/check を追加。指定ヘッダーのcommitmentと台帳receipt、後継席ML-DSA-65鍵を照合し、3用途の多項式を独立生成・暗号化保存する。再開確認は既存材料を読む。実鍵操作、ビルド、席間交換・VSS成立の実測は未実施。

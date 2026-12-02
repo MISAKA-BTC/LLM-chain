@@ -87,8 +87,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         if initialize && receipt.plan.rounds.iter().any(|r| point.daa_score >= r.release_from_daa) {
             return Err("successor dealer preparation is too late for this state".into());
         }
-        let slot = kaspad_lib::successor_dealer_custody(directory.as_ref(), &receipt, initialize)?;
-        println!("{}", serde_json::json!({"successor":receipt.statement.successor, "stateBlock":point.block, "seat":slot, "dealerCustody":"verified"}));
+        let (slot, [exec, panel, role]) = kaspad_lib::successor_dealer_custody(directory.as_ref(), &receipt, initialize)?;
+        println!("{}", serde_json::json!({"successor":receipt.statement.successor, "stateBlock":point.block, "seat":slot, "dealerCustody":"verified",
+            "availableDealerInputs":{"EXEC":exec, "PANEL":panel, "ROLE":role}}));
         return Ok(());
     }
     if command == "--read-legacy-market" && rest.is_empty() {

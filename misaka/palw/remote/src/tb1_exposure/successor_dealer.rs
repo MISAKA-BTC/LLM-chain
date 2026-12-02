@@ -19,6 +19,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod inbox;
+pub use inbox::received_pair;
+
 const PLAIN: usize = 4 * 66;
 const ROW: usize = 32 + PLAIN + 16;
 
@@ -150,19 +153,15 @@ impl<'a> DealerChannel<'a> {
         self.record.send_successor(stream, key, &self.recipient_key, &body)
     }
 
-    /// Acknowledge only after the caller has retained the row and column.
-    pub fn receive(
-        &self,
-        stream: &mut (impl Read + Write),
-        key: &MLDSA65KeyPair,
-        retain: impl FnOnce([Tb1Field; 2], [Tb1Field; 2]) -> io::Result<()>,
-    ) -> io::Result<()> {
+    /// Commit the authenticated private record before sending the channel acknowledgment.
+    pub fn receive(&self, stream: &mut (impl Read + Write), key: &MLDSA65KeyPair, root: &Path, storage: &[u8; 32]) -> io::Result<()> {
         if key.verification_key.as_slice() != self.recipient_key.as_slice() {
             return Err(invalid("local receiver channel key differs"));
         }
+        // A valid enrollment is required even when this is the first peer delivery.
+        coefficients(&mut open_file(root)?, self.receipt, self.recipient, self.purpose, storage)?;
         self.record.receive_successor(stream, key, &self.sender_key, |body| {
-            let [a, b, c, d] = decode_fields(body)?;
-            retain([a, b], [c, d])
+            inbox::retain(root, self.receipt, self.purpose, self.dealer, self.recipient, storage, body)
         })
     }
 }

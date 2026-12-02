@@ -65,7 +65,8 @@ pub fn successor_dealer_custody(
     root: &Path,
     receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
     initialize: bool,
-) -> io::Result<usize> {
+) -> io::Result<(usize, [Vec<usize>; 3])> {
+    use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
     use misaka_palw_remote::tb1_exposure::successor_dealer;
     let seed = read_key(&root.join("successor-signing.seed"))?;
     let storage = read_key(&root.join("storage.key"))?;
@@ -79,7 +80,17 @@ pub fn successor_dealer_custody(
         successor_dealer::provision(root, receipt, slot, &storage)?;
     }
     successor_dealer::check(root, receipt, slot, &storage)?;
-    Ok(slot)
+    let mut available: [Vec<usize>; 3] = Default::default();
+    for (purpose, slots) in RecoveryPurpose::ORDERED.into_iter().zip(&mut available) {
+        for dealer in 0..receipt.holders.len() {
+            match successor_dealer::received_pair(root, receipt, purpose, dealer, slot, &storage) {
+                Ok(_) => slots.push(dealer),
+                Err(e) if dealer != slot && e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok((slot, available))
 }
 
 pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
