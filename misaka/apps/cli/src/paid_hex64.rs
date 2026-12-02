@@ -531,12 +531,8 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
             "attempt":hex(&attempt),"descriptor":descriptor,"reviewDaa":intake_daa,"result":{"claim":source.reference.claim,"marker":hex(&marker),"transactions":txs}}));
     }
     let open_execution = || -> Result<_, Box<dyn std::error::Error>> {
-        let artifact = TirArtifactV1::open(request.artifact.as_deref().ok_or("execution requires the registered artifact")?)?;
-        let (inventory, leaves) = artifact.inventory_root()?;
+        let artifact_path = request.artifact.as_deref().ok_or("execution requires the registered artifact")?;
         let (layout, base, frame) = kaspa_consensus_core::palw_qf1::certified_hex64_program(&close, descriptor)?;
-        if artifact.header().layout.as_slice() != layout {
-            return Err("local artifact layout differs from the certified EXEC disclosure".into());
-        }
         for (path, expected) in [(request.base.as_deref(), base), (request.frame.as_deref(), frame)] {
             if let Some(path) = path {
                 if read(path, expected.len())?.as_slice() != expected {
@@ -544,20 +540,27 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
                 }
             }
         }
+        let artifact = TirArtifactV1::open(artifact_path)?;
+        if artifact.header().layout.as_slice() != layout {
+            return Err("local artifact layout differs from the certified EXEC disclosure".into());
+        }
         let decoder = DecoderSpec::open_registered(
             &descriptor.as_bytes(), base, frame,
             registration.class_id,
-            inventory,
+            registration.model_root,
             &artifact.class()?,
         )?;
-        if registration.model_root != inventory
-            || leaves != decoder.spec.inventory_leaves
-            || decoder.spec.tokenizer_id != registration.tokenizer.as_bytes()
+        if decoder.spec.tokenizer_id != registration.tokenizer.as_bytes()
             || !decoder.accepts_exec(registration.vocab, registration.max_positions, registration.job_tokens, registration.decode_tokens)
         {
             return Err("local decoder differs from the certified EXEC terms".into());
         }
         let input = decoder.input_tokens(frame, &attempt, &ids)?;
+        // Scan tensor bytes only after the class, disclosure and input terms agree.
+        let (inventory, leaves) = artifact.inventory_root()?;
+        if inventory != registration.model_root || leaves != decoder.spec.inventory_leaves {
+            return Err("local weight inventory differs from the certified EXEC terms".into());
+        }
         Ok((artifact, decoder, input))
     };
     let mine = matches!(&request.operation, Operation::Mine { .. });
