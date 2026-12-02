@@ -367,3 +367,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - Mac Studio上のSmolLM2-1.7B実資材と既存SDKで未署名bindingを再生成。保存済みBorshと全バイト一致（SHA256 7c340b64da102b5bf72c6068d093049b1aa519fe41bea83a0f8e086e3770961d）。初回binding手順にindex・segmentの実体照合を追加し、1,869,559,364 Bの正規segmentの通過と不一致の拒否を確認。登録者によるroot指定、公開台帳でのbinding・MAD2認可は未成立。
 - SmolLM2認可5取引の運用手順を更新。選択親のTIR登録とinventoryを照合し、同じcontainerの登録済み状態ならbindingへの再支出を停止。後続4取引は指定rootの台帳受付を要求し、異なるrootで全段階を停止。Python対象試験9件成功、Rustの構文を確認。公開台帳での受付、署名・支出、ビルドは未実施。
 - RFC-0004の当選候補限定Panelの有効化境界は関数内定数で、将来値を設定してもfork IDに現れなかった。登録時DAAに適用する専用Paramsを追加し、既存のfingerprint・schedule・fork IDに接続。全presetは未設定。市場移行は別のcurrent protocol境界で、登録済みHEX64にはさらに初回復旧境界が必要。None/never・境界前後・他network拒否のRust回帰を追加し、構文・差分を確認。コンパイルとRust試験、公開有効化は未実施。
+- aux212-c03-integrationの未コミット作業から、BMR1責任lotによる当選資料保持を5b161c2f6で統合。未解決Court、拘束中または責任期限当日のlot、モデルの退任review中の資料を容量に計上し、同じ判定でGCから除外。責任期限・別claim・欠落lot・容量と解放の回帰2件を追加。Rust構文と差分を確認。permit保持、旧MOE3PAY1残額の元契約、cold復元との一致は引き続き未確認。
