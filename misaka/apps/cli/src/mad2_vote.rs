@@ -70,6 +70,21 @@ pub fn prepare(
     prepare_request(params, state, manifest, request)
 }
 
+/// Package existing member signatures without opening any member signing key.
+pub fn prepare_quorum_packet(
+    params: &Params, state: &PalwChainStateV2, manifest: &Path, request: &Path,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let request: Request = serde_json::from_slice(&read(request, 128 << 10)?)?;
+    if !matches!(&request.operation, Operation::Assemble { .. }) {
+        return Err("quorum publication requires previously signed votes".into());
+    }
+    let mut report = prepare_request(params, state, manifest, request)?;
+    let tx = report.as_object_mut().and_then(|fields| fields.remove("transaction")).ok_or("missing funded quorum")?;
+    report["transactions"] = serde_json::json!([tx]);
+    report["point"] = report["selectedParent"].clone();
+    Ok(report)
+}
+
 pub fn sign(
     params: &Params, state: &PalwChainStateV2, manifest: &Path, candidate: PathBuf,
     anchor: Hash64, expected_commitment: Hash64, yes: bool, slot: u32, directory: PathBuf,

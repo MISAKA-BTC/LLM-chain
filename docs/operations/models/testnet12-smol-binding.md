@@ -187,3 +187,13 @@ misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining sign-mad2-mod
 ```
 
 出力の `slot` と `signatureHex` は集約用の1票。YES集約には異なる3席が同じ提案に対して署名した票を使用する。委員の署名に手数料入力は不要。提案の期限は送信・収録時にも適用される。
+
+集約要求JSONには `anchor`、`expectedCommitment`、`candidate`（候補JSONのパス）、`yes` を指定する。`operation.action` は `assemble`、`operation.votes` は各委員から受け取った票の配列、`operation.funding` は承認済みの手数料入力1件とする。
+
+```bash
+misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining prepare-mad2-model-quorum \
+  --pinned-block "${PINNED_BLOCK:?}" --manifest "${MANIFEST:?}" --request "${QUORUM_REQUEST:?}" \
+  --output-packet "${QUORUM_PACKET:?}"
+```
+
+集約取引のIDと決定markerを記録する。提出時は `mining submit-paid-hex64 --packet "${QUORUM_PACKET:?}"` を使用する。収録後は同じ提案anchor、descriptor、決定markerが選択台帳にあることを確認する。

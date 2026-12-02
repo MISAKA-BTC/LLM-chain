@@ -495,16 +495,30 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("EXEC close parent changed; review the new freeze before submitting"));
         }
     }
-    if native.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_admission::PROPOSAL_TAG)) {
+    use kaspa_consensus_core::{palw_state_v2::Qf1TerminalUpdate, palw_tb1::mad2_admission};
+    let quorum = native.iter().any(|tx| tx.payload.starts_with(mad2_admission::QUORUM_TAG));
+    if quorum || native.iter().any(|tx| tx.payload.starts_with(mad2_admission::PROPOSAL_TAG)) {
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let (live, header) = selected_carriage(&node, tip).await?;
         let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
         );
-        live.state.common_admission_update(&native, network.as_bytes(), header.daa_score, &node.params, |_, _| false)
-            .ok_or_else(|| error("MAD2 proposal and disclosure no longer admissible"))?;
+        let (_, update) = live.state.common_admission_update(&native, network.as_bytes(), header.daa_score, &node.params, |_, _| false)
+            .ok_or_else(|| error("MAD2 packet no longer admissible"))?;
+        match update {
+            Qf1TerminalUpdate::CommonOpening(..) if !quorum => (),
+            Qf1TerminalUpdate::CommonDecision(decision) if quorum && native.len() == 1 => {
+                if decision.yes {
+                    if live.state.common_model_stopped(decision.proposal.model) {
+                        return Err(error("model stopped before quorum submission"));
+                    }
+                    live.state.check_registered_hex64_market(decision.proposal.model).map_err(error)?;
+                }
+            }
+            _ => return Err(error("packet no longer opens a proposal or records its first decision")),
+        }
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
-            return Err(error("selected tip changed during MAD2 proposal review; retry the signed packet"));
+            return Err(error("selected tip changed during MAD2 packet review; retry the signed packet"));
         }
     }
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
