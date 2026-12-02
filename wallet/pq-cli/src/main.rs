@@ -70,7 +70,7 @@ enum CliError {
     Bip32(#[from] kaspa_bip32::Error),
     #[error("hex decode: {0}: {1}")]
     Hex(String, String),
-    #[error("ml-dsa-65 signature failed to verify under the kaspa-pq tx context")]
+    #[error("ml-dsa-87 signature failed to verify under the kaspa-pq tx context")]
     SignatureInvalid,
     #[error("public key length mismatch: expected {expected} bytes, got {got}")]
     PublicKeyLength { expected: usize, got: usize },

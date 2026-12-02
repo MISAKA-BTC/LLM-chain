@@ -416,7 +416,7 @@ mod tests {
         println!("P2SH spk script (hex)     : {}", hex(spk.script()));
 
         let json = format!(
-            "{{\n  \"scheme\": \"ml-dsa-65 2-of-3 P2SH multisig\",\n  \"devnet_address\": \"{addr}\",\n  \"redeem_script_blake2b\": \"{}\",\n  \"p2sh_script_public_key_hex\": \"{}\",\n  \"keys\": [\n{}\n  ]\n}}\n",
+            "{{\n  \"scheme\": \"ml-dsa-87 2-of-3 P2SH multisig\",\n  \"devnet_address\": \"{addr}\",\n  \"redeem_script_blake2b\": \"{}\",\n  \"p2sh_script_public_key_hex\": \"{}\",\n  \"keys\": [\n{}\n  ]\n}}\n",
             hex(redeem_hash.as_bytes()),
             hex(spk.script()),
             (0..3)

@@ -89,14 +89,15 @@ impl Reservation {
             return false;
         }
         let envelope = super::winner_capacity::funded_control_envelope();
-        let frame = 8 + 64 + 64 + 4 + 4 + 1 + 3309;
+        let signature_bytes = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64;
+        let frame = 8 + 64 + 64 + 4 + 4 + 1 + signature_bytes;
         let release_message = 4 + 3 * 64 + 4 + 4 + 4 * (4 + 66);
         let stages = [
             (1, 48u64, frame + 4 + 2 * 66),
             (2, 16, frame + 4 + 4 * 66),
             (3, 16, frame),
-            (4, 16, 8 + super::ready_carrier::READY_MESSAGE_BYTES as u64 + 3309),
-            (6, 1, 8 + 4 + 4 * (4 + release_message + 3309)),
+            (4, 16, 8 + super::ready_carrier::READY_MESSAGE_BYTES as u64 + signature_bytes),
+            (6, 1, 8 + 4 + 4 * (4 + release_message + signature_bytes)),
             (7, 1, 8 + 2 * 64),
         ];
         for (phase, count, payload) in stages {
@@ -304,7 +305,7 @@ mod tests {
         }
         assert!(plan.admits_public_carriers(params, cap));
         let ready = &mut plan.windows[0][4];
-        ready.resources.0[1] = 44_048; // 29,964 + 4 * 3,521 = one Ready.
+        ready.resources.0[1] = 49_320; // 29,964 + 4 * 4,839 = one Ready.
         ready.end = ready.start + 15;
         assert!(!plan.admits_public_carriers(params, cap));
         plan.windows[0][4].end += 1;
