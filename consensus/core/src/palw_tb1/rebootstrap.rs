@@ -102,6 +102,27 @@ impl HolderLease {
     }
 }
 
+/// Lease authorizations use the bond owner's registered key. The holder proves
+/// possession separately when consenting to a particular successor statement.
+pub fn registration_from_payload(payload: &[u8], ruleset: Hash, state: &crate::palw_state_v2::PalwChainStateV2, daa: u64)
+    -> Option<HolderLease>
+{
+    let (body, signature) = payload.strip_prefix(b"TB1LSE01")?.split_first_chunk::<2500>()?;
+    if signature.len() != 4627 { return None; }
+    let lease: HolderLease = borsh::from_slice(body).ok()?;
+    let bond = state.bond(&lease.funding)?;
+    if bond.operator_id != lease.owner || lease.lot_index == 0 || lease.amount_sompi == 0
+        || lease.from_daa >= lease.until_exclusive_daa || daa >= lease.until_exclusive_daa
+        || lease.holder_key == [0; 1952]
+        || [lease.communication_keys, lease.control_reservations].iter().any(|ids| {
+            ids.contains(&Hash64::default()) || ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2]
+        })
+    { return None; }
+    let key = MLDSA87VerificationKey::new(bond.pubkey.as_slice().try_into().ok()?);
+    let message = [PALW_T12_GENESIS.hash.as_byte_slice(), ruleset.as_bytes().as_slice(), body.as_slice()].concat();
+    signatures::verify(&key, signature, &message, b"MISAKA/TB1/testnet12/holder-lease-owner/v1").then_some(lease)
+}
+
 const HOLDER_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/successor-holder/v1";
 const ROSTER_DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/successor-roster/v1";
 

@@ -3058,8 +3058,10 @@ pub fn palw_bond_committed_checked_v2(
     let drafts = palw_court_family_material_fold_v1::draft_reservations::reserved_principal(state, bond, now_daa)?;
     let (_, detached) = state.bmr1_review_balance(*bond, now_daa)?;
     let producer = state.bmr1_producer_tail(*bond, now_daa)?;
+    let tb1 = state.tb1_holder_balance(*bond)?;
     legacy
-        .checked_add(u128::from(detached))
+        .checked_add(u128::from(tb1))
+        .and_then(|n| n.checked_add(u128::from(detached)))
         .and_then(|n| n.checked_add(producer))
         .and_then(|n| n.checked_add(native))
         .and_then(|n| n.checked_add(drafts))
@@ -3732,7 +3734,7 @@ pub fn palw_bond_collateral_is_locked_checked_v7(
     raw_depth: Option<u64>,
     duty_gate: bool,
 ) -> Result<bool, PalwStateV2Error> {
-    if state.bmr1_review_balance(*key, now_daa)?.0 > 0 || state.bmr1_producer_tail(*key, now_daa)? > 0 || crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
+    if state.tb1_holder_balance(*key)? > 0 || state.bmr1_review_balance(*key, now_daa)?.0 > 0 || state.bmr1_producer_tail(*key, now_daa)? > 0 || crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
         return Ok(true);
     }
     Ok(palw_bond_collateral_is_locked_legacy_v6(state, params, key, bond, now_daa, withdrawal_delay_daa, raw_depth, duty_gate))

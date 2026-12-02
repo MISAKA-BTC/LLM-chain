@@ -461,6 +461,32 @@ pub(super) fn duty_exposure(
     move_hold(builder, model, bond, duty.purpose(), duty.key(claim, bond), amount, take)
 }
 
+/// The lease id scopes this protected lot. The dedicated balance is the work
+/// exposure for these lots alone, so mining and Panel lots are not counted twice.
+pub(super) fn holder_lease_balance_key(bond: PalwBondKeyV2) -> Vec<u8> {
+    [b"TB1/held/".as_slice(), bond.0.transaction_id.as_byte_slice(), &bond.0.index.to_be_bytes()].concat()
+}
+
+impl PalwChainStateV2 {
+    pub(super) fn tb1_holder_balance(&self, bond: PalwBondKeyV2) -> Result<u64, PalwStateV2Error> {
+        let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, holder_lease_balance_key(bond)))) else { return Ok(0) };
+        borsh::from_slice(raw).map_err(|_| PalwStateV2Error::DeltaMismatch("invalid TB1 held balance"))
+    }
+}
+
+pub(super) fn move_holder_lease(builder: &mut TransitionBuilder<'_>, lease: &crate::palw_tb1::rebootstrap::HolderLease, take: bool)
+    -> Result<(), PalwStateV2Error>
+{
+    let id = lease.id();
+    let bond = lease.funding;
+    let held = builder.state.tb1_holder_balance(bond)?;
+    let next = if take { held.checked_add(lease.amount_sompi) } else { held.checked_sub(lease.amount_sompi) }
+        .ok_or(PalwStateV2Error::DeltaMismatch("invalid TB1 held balance change"))?;
+    let pointer = [b"TB1/lot/".as_slice(), id.as_byte_slice()].concat();
+    move_hold(builder, id, bond, Purpose::Tb1Holder, pointer, lease.amount_sompi, take)?;
+    builder.write_kernel_row_encoded_v1(TABLE, &holder_lease_balance_key(bond), (next != 0).then_some(&next))
+}
+
 fn move_hold(
     builder: &mut TransitionBuilder<'_>,
     model: Hash64,

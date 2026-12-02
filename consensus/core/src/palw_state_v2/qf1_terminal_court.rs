@@ -290,6 +290,8 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.len() == 69 && key[0] == b'F' { return crate::palw_bmr1::Source::scan_native_wire_v1(frame); }
     if key.len() == 77 && key[0] == b'L' { return crate::palw_bmr1::Lot::scan_native_wire_v1(frame); }
+    if key.strip_prefix(b"TB1/held/").is_some_and(|b| b.len() == 68) { return u64::scan_native_wire_v1(frame); }
+    if key.strip_prefix(b"TB1/lot/").is_some_and(|b| b.len() == 64) { return <(PalwBondKeyV2, u64)>::scan_native_wire_v1(frame); }
     if key.strip_prefix(HOLDER_LEASE_PREFIX).is_some_and(|id| id.len() == 64) {
         return HolderLease::scan_native_wire_v1(frame);
     }
@@ -366,6 +368,8 @@ pub enum Qf1TerminalUpdate {
     CommonDecision(Box<AdmissionDecision>),
     CommonConflict(Box<AdmissionDecision>),
     AdmissionBallot { vote: VerifiedBallot, track_generation: bool },
+    HolderLeaseOpen(Box<HolderLease>),
+    HolderLeaseExpire(Hash64),
     Recovery(Box<RecoveryReceipt>),
     Preparation(PreparedExecPanelCandidate),
     ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>),
@@ -489,6 +493,17 @@ impl PalwChainStateV2 {
             { return Ok(false); }
         }
         Ok(true)
+    }
+
+    pub fn tb1_expired_unused_lease(&self, id: Hash64, daa: u64) -> std::io::Result<Option<HolderLease>> {
+        let row = [HOLDER_LEASE_PREFIX, id.as_byte_slice()].concat();
+        let Some(bytes) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, row))) else { return Ok(None) };
+        let lease: HolderLease = borsh::from_slice(bytes)?;
+        if lease.id() != id { return Err(std::io::Error::other("invalid TB1 holder lease row")); }
+        if daa < lease.until_exclusive_daa || self.tb1_initial_recovery()?.is_some_and(|r| r.holders.iter().any(|h| h.lease == id)) {
+            return Ok(None);
+        }
+        Ok(Some(lease))
     }
 
     pub fn tb1_initial_recovery(&self) -> std::io::Result<Option<RecoveryReceipt>> {
@@ -1021,6 +1036,27 @@ pub(super) fn fold_terminal_court(
             }
             let receipt = borsh::to_vec(&close).expect("fixed TB1 EXEC close receipt");
             return builder.write_kernel_row(TABLE, key(b'E', &point.block.as_bytes()), Some(receipt));
+        }
+        Qf1TerminalUpdate::HolderLeaseOpen(lease) => {
+            let id = lease.id();
+            let row = [HOLDER_LEASE_PREFIX, id.as_byte_slice()].concat();
+            let bond = builder.state.bond(&lease.funding).ok_or(mismatch("missing TB1 holder funding"))?;
+            let prior = builder.state.bmr1_source(lease.funding).map_or(0, |s| s.sequence);
+            if !palw_bond_may_take_work_v2(bond, builder.params.min_collateral_sompi)
+                || bond.operator_id != lease.owner || prior.checked_add(1) != Some(lease.lot_index)
+                || builder.gate_room(&lease.funding, point.daa_score, PalwRcoreGateV1::Work)? < u128::from(lease.amount_sompi)
+                || builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, row.clone())))
+            { return Err(mismatch("unavailable TB1 holder collateral")); }
+            super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
+            super::bmr1::move_holder_lease(builder, &lease, true)?;
+            return builder.write_kernel_row_encoded_v1(TABLE, &row, Some(lease.as_ref()));
+        }
+        Qf1TerminalUpdate::HolderLeaseExpire(id) => {
+            let row = [HOLDER_LEASE_PREFIX, id.as_byte_slice()].concat();
+            let lease = builder.state.tb1_expired_unused_lease(id, point.daa_score)
+                .map_err(|_| mismatch("invalid TB1 holder lease state"))?.ok_or(mismatch("TB1 holder lease unavailable or outstanding"))?;
+            super::bmr1::move_holder_lease(builder, &lease, false)?;
+            return builder.write_kernel_row(TABLE, row, None);
         }
         Qf1TerminalUpdate::Recovery(receipt) => {
             let statement = &receipt.statement;

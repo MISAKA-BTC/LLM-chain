@@ -449,11 +449,34 @@ impl VirtualStateProcessor {
         candidate: &Block,
         parent: Hash64,
         state: &PalwChainStateV2,
-        unspent: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<u64>,
+        mut unspent: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<u64>,
     ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
         use kaspa_consensus_core::palw_tb1::rebootstrap::{RecoveryReceipt, certificate_from_block};
         if !self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(candidate.header.daa_score) {
             return Ok(None);
+        }
+        use kaspa_consensus_core::{palw_tb1::rebootstrap::registration_from_payload, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+        let mut controls = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && [b"TB1LSE01", b"TB1LEND1", b"TB1RCV01"].iter().any(|tag| tx.payload.starts_with(tag.as_slice())));
+        let Some(control) = controls.next() else { return Ok(None) };
+        if controls.next().is_some() { return Ok(None); }
+        if control.payload.starts_with(b"TB1LSE01") {
+            let Some(lease) = registration_from_payload(&control.payload, self.palw_native_ruleset_id, state, candidate.header.daa_score) else {
+                return Ok(None);
+            };
+            let Some(bond) = state.bond(&lease.funding) else { return Ok(None) };
+            let sequence = state.bmr1_source(lease.funding).map_or(0, |source| source.sequence);
+            if sequence.checked_add(1) != Some(lease.lot_index) || unspent(&lease.funding.0).is_none_or(|amount| amount < bond.collateral) {
+                return Ok(None);
+            }
+            return Ok(Some(Qf1TerminalUpdate::HolderLeaseOpen(Box::new(lease))));
+        }
+        if let Some(bytes) = control.payload.strip_prefix(b"TB1LEND1") {
+            let Ok(raw) = bytes.try_into() else { return Ok(None) };
+            let id = Hash64::from_bytes(raw);
+            let expired = state.tb1_expired_unused_lease(id, candidate.header.daa_score)
+                .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+            return Ok(expired.map(|_| Qf1TerminalUpdate::HolderLeaseExpire(id)));
         }
         let Ok(Some((statement, plan, holders))) = certificate_from_block(candidate, self.palw_native_ruleset_id) else {
             return Ok(None);

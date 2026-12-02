@@ -189,3 +189,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1復旧carrierに後継4席のlease ID・ML-DSA-65公開鍵・所有署名を追加。台帳はroster開示を保持し、署名依頼ツールは席ごとの署名本文を出力。所有証明と旧rosterの3/4認可を独立検証する実装。親状態のlease適格性確認、実holderの指定・鍵準備・署名・VSSは未完了。静的差分のみ、ビルド・試験なし。
 
 - TB1後継leaseの受付側を実装。選択親のlease・専用担保lot・bond所有者と、候補UTXOの未使用額、3用途の期限を照合する。既存DA provider leaseやPanel担保の流用を排除。lease登録・正規の容量予約・解除経路は未接続。静的差分確認のみ。
+- 後継holder leaseの登録・未使用期限切れ解除を未有効化のtestnet-12受付に接続。担保所有者の署名、funding UTXO、lot連番、既存work枠を照合し、専用lotとbond別拘束額を記録。拘束額を共通の担保余力と引出し判定に加算。使用済みleaseの責任終端、容量予約の実体照合は残る。ビルド・試験・配備・署名なし。
