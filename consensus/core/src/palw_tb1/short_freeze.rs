@@ -90,7 +90,7 @@ impl ShortFreeze {
         close: Hash64,
         votes: [&[u8]; 3],
     ) -> io::Result<Vec<u8>> {
-        let (statement, epoch) = Self::selected_for_funding(params, state, purpose, close)?;
+        let (statement, epoch) = Self::selected(params, state, purpose, close)?;
         statement.assemble_votes(votes, &epoch.keys)
     }
 
@@ -245,19 +245,8 @@ impl ShortFreeze {
 
     pub fn verify_for_funding(params: &crate::config::params::Params, state: &PalwChainStateV2,
         purpose: RecoveryPurpose, close: Hash64, certificate: &[u8]) -> io::Result<()> {
-        let (statement, epoch) = Self::selected_for_funding(params, state, purpose, close)?;
-        statement.verify_packet(&epoch.keys, certificate)
-    }
-
-    fn selected_for_funding(params: &crate::config::params::Params, state: &PalwChainStateV2,
-        purpose: RecoveryPurpose, close: Hash64) -> io::Result<(Self, super::vss_public::successor_ready::CommonVssEpoch)> {
         let (statement, epoch) = Self::selected(params, state, purpose, close)?;
-        let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
-        let daa = state.last_point().ok_or_else(|| io::Error::other("missing selected point"))?.daa_score;
-        if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&daa) {
-            return Err(io::Error::other("short freeze outside selected funding window"));
-        }
-        Ok((statement, epoch))
+        statement.verify_packet(&epoch.keys, certificate)
     }
 
     pub fn verify_packet(&self, keys: &[[u8; 2592]; 4], certificate: &[u8]) -> io::Result<()> {
