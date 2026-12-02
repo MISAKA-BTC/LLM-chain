@@ -475,7 +475,7 @@ pub(super) fn fund_common_role_control(
     #[derive(serde::Deserialize)]
     #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
     enum Request {
-        Freeze { ready_cut: Hash64, terms: CommonRoleTerms, validator_witness_hex: String },
+        Freeze { ready_cut: Hash64, terms: CommonRoleTerms },
         Assign { batch: Hash64 },
         Handover { schedule_opening_hex: String },
     }
@@ -486,7 +486,7 @@ pub(super) fn fund_common_role_control(
     let assigned = state.tb1_common_role_assignment(round)?.is_some();
     let prior = state.tb1_common_role_freeze(round)?;
     let (action, bytes) = match serde_json::from_slice(&read(request, params.max_block_mass as usize)?)? {
-        Request::Freeze { ready_cut, terms, validator_witness_hex } => {
+        Request::Freeze { ready_cut, terms } => {
             if assigned || prior.is_some() || point.blue_score >= schedule.vss_and_freeze_blue[5] || point.daa_score >= schedule.release_from_daa
                 || ready_cut == Hash64::default() || terms.policy_root() != schedule.freeze_policy {
                 return Err("invalid common ROLE freeze terms, timing or cut".into());
@@ -494,9 +494,6 @@ pub(super) fn fund_common_role_control(
             let mut bytes = b"TB1CRF01".to_vec();
             bytes.extend_from_slice(ready_cut.as_byte_slice());
             borsh::to_writer(&mut bytes, &terms)?;
-            let mut witness = vec![0; validator_witness_hex.len() / 2];
-            if !validator_witness_hex.is_empty() { faster_hex::hex_decode(validator_witness_hex.as_bytes(), &mut witness)?; }
-            bytes.extend_from_slice(&witness);
             ("freeze", bytes)
         }
         Request::Handover { schedule_opening_hex } => {

@@ -37,7 +37,7 @@ class CommonRecoveryTest(unittest.TestCase):
     def test_public_packet_for_node_review(self):
         body = r.body_for(proposal(), 200)
         manifest = bytes(10520)
-        witness = bytes(65536 - len(body) - len(manifest))
+        witness = b''
         self.assertEqual(r.review_packet(body, manifest, witness), body + manifest + witness)
         with self.assertRaises(ValueError):
             r.review_packet(body, manifest, witness + b'x')
@@ -73,9 +73,9 @@ class CommonRecoveryTest(unittest.TestCase):
                     return run('pkeyutl', '-sign', '-rawin', '-inkey', 'test.pem', '-in', 'body',
                                '-pkeyopt', 'context-string:' + context)
                 votes[seat] = sign(r.COMMON_RECOVERY_CONTEXT)
-            carrier = r.assemble(body, manifest, votes, b'raw witness', assignment, openssl)
+            carrier = r.assemble(body, manifest, votes, b'', assignment, openssl)
             self.assertEqual(carrier, b'TB1RCV02' + body + manifest + b'\3'
-                             + b''.join(bytes([i]) + votes[i] for i in sorted(votes)) + b'raw witness')
+                             + b''.join(bytes([i]) + votes[i] for i in sorted(votes)) + b'')
             votes[2] = sign('MISAKA/TB1/testnet12/rebootstrap/v1')
             with self.assertRaisesRegex(ValueError, 'signature verification failed'):
                 r.assemble(body, manifest, votes, b'', assignment, openssl)

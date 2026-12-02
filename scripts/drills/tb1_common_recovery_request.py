@@ -85,6 +85,8 @@ def body_for(proposal, old_exec_release):
 
 
 def review_packet(body, manifest, witness):
+    if witness:
+        raise ValueError("all-bond recovery requires an empty roster witness")
     if len(body) != 1452 or len(manifest) != 10520 or len(body) + len(manifest) + len(witness) > 65536:
         raise ValueError('invalid size for local node review')
     return body + manifest + witness
@@ -116,7 +118,7 @@ def main():
     output.add_argument('--carrier-out', type=Path, help='write the verified signature bundle with its supplied witness')
     p.add_argument('--signature', action='append', default=[], metavar='ORIGINAL_SLOT=FILE')
     p.add_argument('--approved-assignment', help='assignment digest from independent review')
-    p.add_argument('--validator-witness', type=Path, help='canonical public MAD2 witness bytes, empty file if absent')
+    p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
     try:
@@ -129,21 +131,21 @@ def main():
         body = body_for(proposal, struct.unpack_from('<Q', manifest, 64 + 4 * 2592 + 6 * 8)[0])
         assignment = hash_bytes(COMMON_RECOVERY_CONTEXT, body).hex()
         if args.carrier_out:
-            if not args.validator_witness or not args.approved_assignment:
-                raise ValueError('assembly requires --validator-witness and --approved-assignment')
+            if not args.approved_assignment:
+                raise ValueError('assembly requires --approved-assignment')
             votes = {}
             for item in args.signature:
                 slot, sep, filename = item.partition('=')
                 if not sep or slot not in ('0', '1', '2', '3') or int(slot) in votes:
                     raise ValueError('expected distinct original seats 0..3 as SLOT=FILE')
                 votes[int(slot)] = Path(filename).read_bytes()
-            carrier = assemble(body, manifest, votes, args.validator_witness.read_bytes(), args.approved_assignment, args.openssl)
+            carrier = assemble(body, manifest, votes, (args.validator_witness.read_bytes() if args.validator_witness else b''), args.approved_assignment, args.openssl)
             with args.carrier_out.open('xb') as dst:
                 dst.write(carrier)
         elif args.review_out:
-            if not args.validator_witness or args.signature or args.approved_assignment:
-                raise ValueError('review requires --validator-witness and an unsigned proposal')
-            packet = review_packet(body, manifest, args.validator_witness.read_bytes())
+            if args.signature or args.approved_assignment:
+                raise ValueError('review requires an unsigned proposal')
+            packet = review_packet(body, manifest, (args.validator_witness.read_bytes() if args.validator_witness else b''))
             with args.review_out.open('xb') as dst:
                 dst.write(packet)
         elif args.signature or args.approved_assignment or args.validator_witness:
@@ -155,7 +157,7 @@ def main():
                               context=COMMON_RECOVERY_CONTEXT, assignment=assignment, bodyBytes=len(body),
                               roster=body[312:376].hex(), schedule=body[824:888].hex(),
                               chainChecksPending=['activation and predecessor state', 'anchor stability',
-                                                 'inclusion DAA and blue', 'MAD2 witness, funded eligibility and duty capacity']),
+                                                 'inclusion DAA and blue', 'funded bond eligibility and duty capacity']),
                          indent=2))
     except (ValueError, KeyError, OSError, TypeError) as error:
         p.error(str(error))

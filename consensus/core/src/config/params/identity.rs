@@ -2982,7 +2982,7 @@ impl Params {
             h.write(activation.daa_score().to_le_bytes());
         }
         if let Some(cut) = self.palw_tb1_common_roles_cut() {
-            h.write(b"palw_tb1_common_role_duties_v1");
+            h.write(b"palw_tb1_all_eligible_bonds_role_duties_v2");
             h.write(cut.to_le_bytes());
         }
         h.finalize()

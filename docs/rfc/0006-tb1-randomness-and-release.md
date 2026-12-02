@@ -103,7 +103,7 @@ TB1の64byte context digest、32byte seed、既存64byte native beaconは異な�
 
 ### 共通参加者のTB1役務（採択済み・公開有効化前）
 
-新規epochの母集団は、同じ安定した台帳状態で適格なMiner、Panel、Validatorの和集合とする。TB1専任Holderへの加入、TB1専用Bond・leaseの新設、担当希望の申告を選出条件から除く。本文のholderは当該roundのshareを保持する選出席を表す。
+新規epochの母集団は、同じ安定した台帳状態で既存Bondを保有する全operatorのうち、元本・所有鍵・役務適格性・拘束余力を確認できた集合とする。TB1専任Holderへの加入、TB1専用Bond・leaseの新設、担当希望の申告を選出条件から除く。本文のholderは当該roundのshareを保持する選出席を表す。
 
 Nodeは候補の資格、共通参加者の識別子、役務期間を覆う既存担保の未拘束額、既存参加者の認証済み所有者鍵、既存の役務と容量を選択枝で検査する。複数役割を兼ねる同一参加者は一候補とし、同じ元本を二つの義務に充当しない。候補集合・選出規則・用途・有効期間をROLE公開前に固定する。必要席数を確保できなければ当該新規roundの開始を保留する。
 
@@ -119,7 +119,7 @@ ROLEで選出された時点で共通役務台帳に当該roundの義務が発�
 
 辞退・不参加を見て別seedへ再選別しない。予備slotを設ける場合は全順位・義務・選択条件を同じfreezeに含め、別profileとして評価する。準備不成立は対応epochの新規受付停止へ接続する。未公開秘密を新rosterへ再共有して延命する方式は採らず、新roundに新秘密を準備する。
 
-testnet-12の共通方式では、`TB1CRF01` は元ROLEのReady cut、次epochのsuite・schedule・役務開始/終了・証拠期限・一席の拘束額・候補上限、必要な正規validator rosterのopeningを搬送する。Nodeは当該選択親から全候補を再導出し、受理したfreezeに候補、資格、期限を束縛する。本人が複数の適格なBondを持つ場合はcanonical outpoint順の先頭を用いる。現行testnet-12のvalidator資格の参照先は採択済みのMAD2 rosterである。役務を引き受けてもモデル採用への投票権は増えない。
+testnet-12の共通方式では、`TB1CRF01` は元ROLEのReady cut、次epochのsuite・schedule・役務開始/終了・証拠期限・一席の拘束額・候補上限を搬送する。Nodeは当該選択親から全候補を再導出し、受理したfreezeに候補、資格、期限を束縛する。本人が複数の適格なBondを持つ場合はcanonical outpoint順の先頭を用いる。現行のMiner配分、G14 roster所属、MAD2委員会所属はTB1候補の受付条件に含めない。役務を引き受けてもモデル採用への投票権は増えない。
 
 `TB1CRA01` は同じReady cutと選択枝のrelease batchを参照する。Nodeはbatch公開前の選択親でfreezeの安定性を検査し、ROLE専用署名・閾値・多項式から元のseedを再構成する。選出4席の義務と共通担保の拘束を同じ台帳遷移で記録する。既存の役務や正規Courtに拘束中の元本は再度使えない。各種controlの通常の取引手数料とMass制限を適用する。
 
@@ -255,7 +255,7 @@ d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6
 
 共通役務方式への初回復旧では `TB1RCV02` を使用する。独立ROLEがまだ存在しない初回に限り、旧4席中3席以上が、共通候補集合から選んだ4組のoperator・既存Bondと計画を同じ本文で認可する。Nodeは元計画、初回世代の未使用、安定anchorと受付期限、4席の適格性・担保を選択枝で検査する。専用署名domainは `MISAKA/TB1/testnet12/common-duty-rebootstrap/v2` とし、次epoch以降は§4の独立ROLEへ移る。
 
-初回案の候補は読み取り専用の `tb1-common-candidates` で確認できる。指定した選択親、拘束額、候補上限、validator rosterのopeningで全候補を導出し、上限超過の場合は一覧を切り詰めずエラーを返す。未有効化時の試算にはその状態を表示する。
+初回案の候補は読み取り専用の `tb1-common-candidates` で確認できる。指定した選択親、拘束額、候補上限で全候補を導出し、上限超過の場合は一覧を切り詰めずエラーを返す。未有効化時の試算にはその状態を表示する。
 
 運用上、初回案は `scripts/drills/tb1_common_recovery_request.py --review-out` で公開manifestと候補資格witnessを含む確認資料にする。各保有者は `--t12-sign-recovery ... common-authorize` で自ノードの選択枝と確認済み計画digestを照合する。集約者は元席の署名を検査して `--carrier-out` でcertificateを生成する。`--t12-fund-common-recovery` はcertificate・digest・手数料UTXOを再確認して取引JSONを出力する。実際の送信と有効化には各々の承認が必要である。
 

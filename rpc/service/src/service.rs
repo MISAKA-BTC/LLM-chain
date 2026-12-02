@@ -4117,24 +4117,21 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available, found, now_daa, view_json });
         }
         if request.view == "tb1-common-candidates" {
-            let invalid = || RpcError::General("expected TIP/EXPOSURE_SOMPI/CANDIDATE_LIMIT/VALIDATOR_WITNESS_HEX".into());
+            let invalid = || RpcError::General("expected TIP/EXPOSURE_SOMPI/CANDIDATE_LIMIT".into());
             let mut parts = request.key.split('/');
             let tip = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
             let exposure = parts.next().ok_or_else(invalid)?.parse::<u64>().map_err(|_| invalid())?;
             let limit = parts.next().ok_or_else(invalid)?.parse::<u32>().map_err(|_| invalid())?;
-            let hex = parts.next().ok_or_else(invalid)?;
-            if parts.next().is_some() || exposure == 0 || !(4..=4096).contains(&limit) || hex.len() > 131072 || hex.len() % 2 != 0 {
+            if parts.next().is_some() || exposure == 0 || !(4..=4096).contains(&limit) {
                 return Err(invalid());
             }
-            let mut witness = vec![0; hex.len()/2];
-            if !hex.is_empty() { faster_hex::hex_decode(hex.as_bytes(), &mut witness).map_err(|_| invalid())?; }
             static INVENTORY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
             let permit = INVENTORY.try_acquire().map_err(|_| RpcError::General("common candidate inventory busy".into()))?;
             let instance = self.consensus_manager.consensus();
             let session = instance.session().await;
             let (daa, seats) = session.spawn_blocking(move |api| {
                 let _permit = permit;
-                api.palw_tb1_common_candidates(tip, exposure, limit, &witness)
+                api.palw_tb1_common_candidates(tip, exposure, limit, &[])
             }).await.map_err(|e| RpcError::General(e.to_string()))?;
             let rows: Vec<_> = seats.iter().map(|s| serde_json::json!({"operator":s.operator,
                 "transactionId":s.bond.0.transaction_id,"index":s.bond.0.index})).collect();

@@ -2,10 +2,6 @@
 pub mod handover;
 
 use super::{
-    mad2_authority::roster_marker,
-    mad2_quorum::Witness,
-    panel_policy::Tb1PanelPolicy,
-    panel_reply_carrier::actor_id,
     rebootstrap::{RecoveryPurpose, RecoveryReceipt},
     releases::Tb1BeaconSeed,
     vss_public::successor_ready::{RetainedReadyCut, SuccessorReadyCut},
@@ -14,8 +10,6 @@ use crate::{
     Hash64,
     config::params::Params,
     mldsa87_primitives::MLDSA87_PUBKEY_LEN,
-    palw_attempt_v2::palw_network_domain_v2_for,
-    palw_bond_budget_v1::palw_assignment_amounts_v1,
     palw_mode_v2::PalwConsensusMode,
     palw_state_v2::{
         PalwBondKeyV2, PalwChainStateV2, PalwRcoreGateV1, palw_bond_may_take_work_v2, palw_operator_id_v2, palw_rcore_gate_room_v1,
@@ -23,12 +17,13 @@ use crate::{
     tx::TransactionOutpoint,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 use sha3::{
     Digest, Sha3_512, Shake256,
     digest::{ExtendableOutput, Update, XofReader},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 
 #[derive(Clone, BorshDeserialize, BorshSerialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -203,22 +198,8 @@ pub fn funded_common_candidates(
     if exposure_sompi == 0 || max_candidates < 4 {
         return Err("invalid common candidate duty limits");
     }
-    let panel = Tb1PanelPolicy::try_from_slice(include_bytes!("testnet12-panel-policy.borsh")).map_err(|_| "invalid G14 policy")?;
-    if params.palw_tb1_panel_policy_at(point.daa_score) != Some(panel.id()) {
-        return Err("unknown selected G14 candidate policy");
-    }
-    let mut validators = BTreeSet::new();
-    if let Some(authority) = state.mad2_admission_authority() {
-        let witness = Witness::decode(validator_witness).ok_or("missing active validator roster opening")?;
-        let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-        let keys = witness.keys.chunks_exact(MLDSA87_PUBKEY_LEN);
-        if !witness.quorum.is_empty() || authority.marker != roster_marker(network.as_bytes(), witness.epoch, witness.f, keys.clone())
-        {
-            return Err("validator roster differs from the selected authority");
-        }
-        validators.extend(keys.map(palw_operator_id_v2));
-    } else if !validator_witness.is_empty() {
-        return Err("unexpected validator roster");
+    if !validator_witness.is_empty() {
+        return Err("all-bond candidate snapshot has no roster opening");
     }
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         return Err("missing native common bond policy");
@@ -228,18 +209,9 @@ pub fn funded_common_candidates(
         if bond.registered_daa > point.daa_score
             || !palw_bond_may_take_work_v2(bond, bundle.state.min_collateral_sompi())
             || state.bond_freeze_of_v1(id).is_some()
+            || bond.pubkey.len() != MLDSA87_PUBKEY_LEN
             || bond.operator_id != palw_operator_id_v2(&bond.pubkey)
         {
-            continue;
-        }
-        let key: [u8; MLDSA87_PUBKEY_LEN] = bond.pubkey.as_slice().try_into().map_err(|_| "invalid active bond signing key")?;
-        let actor = actor_id(&MLDSA87VerificationKey::new(key));
-        let miner = state.bond_budget().and_then(|book| book.assignment_row(id)).is_some_and(|assignment| {
-            palw_assignment_amounts_v1(assignment, bond.collateral, true).iter().any(|(model, amount)| {
-                *amount > 0 && state.model_mining_authorized_at_cut(*model, point.daa_score, params.palw_current_protocol_cut())
-            })
-        });
-        if !(miner || validators.contains(&bond.operator_id) || panel.candidates.iter().any(|&(a, w)| a == actor && w > 0)) {
             continue;
         }
         let reserved = state.bmr1_source(*id).map_or(0, |source| source.reserved);
