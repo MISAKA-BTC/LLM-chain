@@ -625,6 +625,14 @@ enum MiningCmd {
         #[arg(long)]
         exec_close: kaspa_consensus_core::Hash64,
     },
+    /// Read one Claim's Original, selected Panel duty, approval and Court outcome.
+    #[cfg(unix)]
+    ReviewG14Claim {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        claim: kaspa_consensus_core::Hash64,
+    },
     /// Sign the complete selected G14 intake with the policy's material-provider key.
     #[cfg(unix)]
     PrepareTb1PanelAssignments {
@@ -3853,6 +3861,10 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::ReviewTb1PanelIntake { pinned_block, exec_close }) => Box::pin(async move {
             paid_submission::review_panel_intake(ctx, pinned_block, exec_close).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewG14Claim { pinned_block, claim }) => Box::pin(async move {
+            paid_submission::review_g14_claim(ctx, pinned_block, claim).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareTb1PanelAssignments { pinned_block, exec_close, materials, provider_seed, output }) => Box::pin(async move {

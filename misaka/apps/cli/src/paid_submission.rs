@@ -478,6 +478,36 @@ pub async fn review_panel_intake(ctx: &Ctx, pinned: Hash64, close: Hash64) -> Cl
     Ok(())
 }
 
+pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64) -> CliResult {
+    use kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome;
+    let node = wallet::connect(ctx).await?;
+    let (view, _) = selected_carriage(&node, pinned).await?;
+    let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+        node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
+    );
+    let original = view.state.qf1_original_receipt(claim);
+    let panel = view.state.qf1_bound_panel_draw(chain.as_bytes(), claim, view.parent)
+        .map(|draw| serde_json::json!({
+            "originalBlock": draw.original_block, "certificate": draw.certificate,
+            "duty": Hash64::from_bytes(draw.duty), "selected": draw.selected, "deadlineDaa": draw.deadline,
+        }));
+    let court = view.state.qf1_court_outcome(claim).map(|outcome| match outcome {
+        Qf1CourtOutcome::Pending => "pending",
+        Qf1CourtOutcome::Unverified => "unverified",
+        Qf1CourtOutcome::Refuted => "refuted",
+        Qf1CourtOutcome::ReplayVerified => "replayVerified",
+    });
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("selected tip changed during G14 Claim review"));
+    }
+    println!("{}", serde_json::json!({
+        "pinnedBlock": pinned, "stateParent": view.parent, "claim": claim,
+        "original": original.map(|(block, deadline)| serde_json::json!({"block": block, "deadlineDaa": deadline})),
+        "panel": panel, "approvalBlock": view.state.qf1_panel_approval_block(claim), "courtOutcome": court,
+    }));
+    Ok(())
+}
+
 pub async fn prepare_panel_assignments(
     ctx: &Ctx, pinned: Hash64, close: Hash64, materials: &Path, provider_seed: &Path, output: &Path,
 ) -> CliResult {

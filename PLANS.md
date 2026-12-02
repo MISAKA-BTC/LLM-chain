@@ -619,3 +619,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 未発効I17の新規roundで、最初に消費されたpermitの認証済みSCHEDULE seedと割当rootをfreeze行に記録。producer・merged slice・消費側が以後の割当と照合し、cold/pruned復元で全消費のScheduleIdを再計算。旧freeze形式の読み取りを維持。未公開の消費・割当差し替え・消費の欠落を検出する回帰ケース追加。Rust構文と差分確認のみ。正規publication供給・実reader・公開有効化は未完。
 - 共通TB1のPANEL closeを通常CLIに接続。提供者が選択枝のslot順で全Originalの資料割当へ署名し、別の支払者が既存Mass・fee入力で搬送する。送信前に同じEXEC close・受付集合・署名・期限を再照合し、同期済みテンプレートのblue scoreが計画と一致する時だけrelay。旧packetの読取と登録済みG14 policyを維持。Rust構文・差分確認済み。ビルド・新CLI実行・公開網収録は未実施。
 - 共通TB1のPANEL署名に必要な受付一覧を通常CLIの mining review-tb1-panel-intake から読めるようにした。指定sinkがcommitする親状態、EXEC close、期限と全Originalをslot順に提示。署名側も同じ読取で容量・各期限・行数を事前照合する。初回bootstrapの旧固定窓は運用文書で履歴と明記。Rust構文・差分確認のみ。
+- 通常CLIに mining review-g14-claim を追加。指定sinkがcommitする親状態から、同一ClaimのOriginal・選出席・certificate・承認block・Court判定を照会する。署名や資金を必要としない。Rust構文・差分確認のみ。正規receiptによる実行は未確認。
