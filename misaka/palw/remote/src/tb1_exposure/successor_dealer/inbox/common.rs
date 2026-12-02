@@ -5,7 +5,7 @@ use kaspa_consensus_core::{
     api::ConsensusApi,
     palw_tb1::{
         common_keys::channel_commitment,
-        qualification::Tb1Ready,
+        qualification::{Tb1Ready, Tb1VssEnd},
         ready_carrier::successor_ready_message,
         vss_public::{common_ready_share, successor_ready::CommonVssEpoch},
     },
@@ -178,23 +178,82 @@ pub fn retained_ready(
     let span = scores[4].checked_sub(scores[0]).ok_or_else(|| invalid("invalid common duty deadline"))?;
     let (_, outcome) = common_ready_share(native, tip, epoch, purpose, dealer, holder, &row, &column, &incoming, span)?;
     let Some((end, value)) = outcome else { return Ok(None) };
+    if native.get_sink() != tip {
+        return Ok(None);
+    }
+    retain_ready_output(&dir, round, dealer, holder, end, value, storage).map(Some)
+}
+
+fn retain_ready_output(
+    dir: &Path, round: Hash64, dealer: usize, holder: usize, end: Tb1VssEnd, value: Tb1Field, storage: &[u8; 32],
+) -> io::Result<Vec<u8>> {
+    let raw = round.as_bytes();
+    let message = successor_ready_message(&Tb1Ready { round_ref: &raw, dealer_slot: dealer, holder_slot: holder, end, signature: &[], position: 0 })
+        .ok_or_else(|| invalid("invalid common duty Ready body"))?;
+    // The reservation key excludes the fork-specific end. Only its original
+    // message may proceed to creation of an end-specific encrypted share.
+    retain_once(dir, &format!("reserved-ready-{round}-{dealer}-{holder}"), &message)?;
     let mut label = b"ready".to_vec();
     label.extend(end.end_anchor);
     label.extend(end.transcript_root);
-    let out = entry(&dir, round, &label, dealer, holder, holder);
+    let out = entry(dir, round, &label, dealer, holder, holder);
     save(&out, storage, &Zeroizing::new(value.to_bytes())[..], [value])?;
     if out.read::<1>(storage)? != [value] {
         return Err(invalid("common duty Ready custody mismatch"));
     }
-    let raw = round.as_bytes();
-    successor_ready_message(&Tb1Ready { round_ref: &raw, dealer_slot: dealer, holder_slot: holder, end, signature: &[], position: 0 })
-        .map(Some)
-        .ok_or_else(|| invalid("invalid common duty Ready body"))
+    Ok(message)
+}
+
+/// Sync the record and directory before returning, including on identical retries.
+pub fn retain_once(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let path = directory.join(name);
+    let mut pending = tempfile::NamedTempFile::new_in(directory)?;
+    pending.write_all(bytes)?;
+    pending.as_file().sync_all()?;
+    match pending.persist_noclobber(&path) {
+        Ok(_) => (),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+            let mut saved = Vec::new();
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&path)?
+                .take(bytes.len() as u64 + 1)
+                .read_to_end(&mut saved)?;
+            if saved.as_slice() != bytes {
+                return Err(io::Error::other("conflicting stored successor phase record"));
+            }
+        }
+        Err(e) => return Err(e.error),
+    }
+    std::fs::File::open(directory)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ready_reservation_survives_restart_before_the_share_and_refuses_another_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let round = Hash64::from_bytes([31; 64]);
+        let value = Tb1Field::from_bytes(&[0; 66]).unwrap();
+        let key = [64; 32];
+        let first = Tb1VssEnd { end_anchor: [2; 64], transcript_root: [3; 64] };
+        let other = Tb1VssEnd { end_anchor: [5; 64], ..first };
+        let message = successor_ready_message(&Tb1Ready {
+            round_ref: round.as_byte_slice(), dealer_slot: 1, holder_slot: 0, end: first, signature: &[], position: 0,
+        }).unwrap();
+        retain_once(dir.path(), &format!("reserved-ready-{round}-1-0"), &message).unwrap();
+        let count = || std::fs::read_dir(dir.path()).unwrap().count();
+        assert!(retain_ready_output(dir.path(), round, 1, 0, other, value, &key).is_err());
+        assert_eq!(count(), 1);
+        assert_eq!(retain_ready_output(dir.path(), round, 1, 0, first, value, &key).unwrap(), message);
+        assert_eq!(retain_ready_output(dir.path(), round, 1, 0, first, value, &key).unwrap(), message);
+        assert!(retain_ready_output(dir.path(), round, 1, 0, other, value, &key).is_err());
+        assert_eq!(count(), 2);
+    }
 
     #[test]
     fn private_deliveries_are_immutable_and_scoped_to_round_sender_and_receiver() {

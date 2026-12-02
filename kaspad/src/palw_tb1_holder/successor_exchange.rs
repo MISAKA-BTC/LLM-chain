@@ -414,7 +414,6 @@ impl Exchange {
                 };
                 if native.get_sink()!=tip { return Ok(()); }
                 let id = format!("{round}-{dealer}-{slot}");
-                retain_once(&dir,&format!("reserved-ready-{id}"),&message)?;
                 let signature = ml_dsa_65::sign(&key.signing_key,&message,SUCCESSOR_READY_CONTEXT,[0;32])
                     .map_err(|_| io::Error::other("common duty Ready signing failed"))?;
                 ml_dsa_65::verify(&key.verification_key,&message,SUCCESSOR_READY_CONTEXT,&signature)
@@ -623,31 +622,7 @@ pub(super) fn draft_filename(name: &str) -> String {
     format!("unsigned-{}.borsh", blake2b_simd::blake2b(name.as_bytes()).to_hex())
 }
 
-/// Sync the record and directory before returning, including on identical retries.
-pub(super) fn retain_once(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let path = directory.join(name);
-    let mut pending = tempfile::NamedTempFile::new_in(directory)?;
-    pending.write_all(bytes)?;
-    pending.as_file().sync_all()?;
-    match pending.persist_noclobber(&path) {
-        Ok(_) => (),
-        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-            let mut saved = Vec::new();
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&path)?
-                .take(bytes.len() as u64 + 1)
-                .read_to_end(&mut saved)?;
-            if saved.as_slice() != bytes {
-                return Err(io::Error::other("conflicting stored successor phase record"));
-            }
-        }
-        Err(e) => return Err(e.error),
-    }
-    std::fs::File::open(directory)?.sync_all()?;
-    Ok(())
-}
+pub(super) use misaka_palw_remote::tb1_exposure::successor_dealer::common::retain_once;
 
 #[cfg(test)]
 mod common_peer_tests {
