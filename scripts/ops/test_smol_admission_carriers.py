@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from smol_admission_carriers import ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot
+from smol_admission_carriers import ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot
 from smol_fee_budget import reserve
 
 
@@ -64,6 +64,10 @@ class FundingTests(unittest.TestCase):
                           genesisMarkets=[dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None)],
                           coinbaseSpendMaturityDaa=10, bindingReview=dict(inventory=INVENTORY,
                           container=None, activeRegistrant=dict(outpoint=REGISTRANT_BOND, address=ADDRESS)))
+            profile = dict(genesisHash='ab'*64, consensusParamsId='bc'*32, consensusScheduleId='cd'*32)
+            review.update(profile)
+            rpc = Mock()
+            rpc.call.return_value = profile
             review['bindingReview']['class'] = CLASS
             def native(command):
                 frozen = Path(command[-2])
@@ -75,11 +79,11 @@ class FundingTests(unittest.TestCase):
                   patch('smol_admission_carriers.snapshot') as snapshot,
                   patch('smol_admission_carriers.spendable', return_value={source:entry}),
                   patch('smol_admission_carriers.subprocess.check_output', side_effect=native) as builder):
-                self.assertEqual(binding_preflight(args, Mock())['feeOutpoint'], source)
+                self.assertEqual(binding_preflight(args, rpc)['feeOutpoint'], source)
                 self.assertEqual(snapshot.call_count, 2)
                 manifest.write_bytes(b'other committee')
                 with self.assertRaisesRegex(ValueError, 'unexpected approved file'):
-                    binding_preflight(args, Mock())
+                    binding_preflight(args, rpc)
                 self.assertEqual(builder.call_count, 1)
 
     def test_binding_acceptance_controls_each_admission_spend(self):
@@ -106,6 +110,16 @@ class FundingTests(unittest.TestCase):
         row['inventory'] = '00' * 64
         with self.assertRaisesRegex(ValueError, 'identity'):
             check_binding(review, 'binding')
+
+    def test_local_review_requires_deployed_profile(self):
+        profile = dict(genesisHash='ab'*64, consensusParamsId='bc'*32, consensusScheduleId='cd'*32)
+        rpc = Mock()
+        rpc.call.return_value = profile
+        check_live_profile(profile, rpc)
+        for key in profile:
+            for value in (None, '00', 'ef'*(len(profile[key])//2)):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    check_live_profile(dict(profile, **{key:value}), rpc)
 
     def test_coinbase_maturity_at_selected_parent(self):
         entry = dict(blockDaaScore=100, isCoinbase=True)

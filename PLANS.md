@@ -455,3 +455,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 共通役務の短時間freeze証明・release batchの資金付与を通常CLIに接続。元のpurpose/closeに固定し、fixtureと組立・署名検証・復元処理を共有。選択台帳に従って各段階を個別に保存・提出する。Rust構文と差分のみ確認。実公開・支出・ビルドなし。
 - 通常CLIでEXEC・PANELの公開参照取引を作成可能にした。元のclose、batch親と現在のcarriage、選択チェーン上の収録body・coinbaseを照合する。構文・差分のみ確認。実certificateの収録、Final、I17のSCHEDULE receipt接続は未確認。
 - 2026-12-03 04:37 JST、公開testnet-12の4台を読み取り照合。DAA 23,547、blue score 107,308、選択block fe8e2f040cc7dad1…156642f75 で親・PALW/UTXO commitment・親state root・合意設定が一致し、4 peer IDは相異なる。169.58.232.113の対象JSON RPCは26354（26314は異なる設定で未同期）。IBMの稼働RPCは tb1-committee を返すが tb1-successor-joint-ready は unknown view。後継共同Ready・新規有償Finalは未確認。実測ファイル fleet-20261202T193723Z.json はローカル claims-evidence に保存。
+- 公開IBMノードの同一sink前後（DAA 23,549）でSmolLM2のMAD2委員会未登録、effectiveAdmissionYes=null、market=null、配分行なしを確認。5取引の署名前レビューに、ローカル設定のgenesis・合意パラメータID・有効化スケジュールIDと稼働RPCの照合を追加。市場移行の採択境界をローカル設定だけで成立扱いしない。Python対象14件成功、Rustは構文のみ。署名・支出なし。

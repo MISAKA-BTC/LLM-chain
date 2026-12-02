@@ -168,9 +168,19 @@ def native_context(args):
     return [str(args.config), 'testnet-12', str(args.carriage), args.parent, args.state_root, args.header]
 
 
-def review_admission(args, manifest, stage):
+def check_live_profile(review, rpc):
+    status = rpc.call('getPalwNodeStatus')
+    for field, size in [('genesisHash', 128), ('consensusParamsId', 64), ('consensusScheduleId', 64)]:
+        value = review.get(field)
+        require(isinstance(value, str) and len(value) == size and all(c in '0123456789abcdef' for c in value)
+                and int(value, 16) != 0 and status.get(field) == value,
+                f'reviewed {field} differs from the running node')
+
+
+def review_admission(args, manifest, stage, rpc):
     command = [str(args.builder.resolve()), '--t12-review-mad2-enrollment', *native_context(args), str(manifest), CLASS]
     review = json.loads(subprocess.check_output(command))
+    check_live_profile(review, rpc)
     check_migration(review, args.parent, stage)
     check_binding(review, stage)
     return review
@@ -185,7 +195,7 @@ def binding_preflight(args, rpc):
     with TemporaryDirectory() as temp:
         manifest = Path(temp) / 'manifest.json'
         freeze_file(args.manifest, MANIFEST, manifest)
-        review = review_admission(args, manifest, 'binding')
+        review = review_admission(args, manifest, 'binding', rpc)
     fees = [dict(point=dict(transactionId=txid, index=int(index)))]
     entry = spendable(rpc, fees).get(source)
     require(entry is not None and entry['scriptPublicKey'] == SCRIPT and entry['amount'] == ROOTS[source],
@@ -230,7 +240,7 @@ def prepare(args, rpc):
         if args.stage == 'vote':
             request['candidate'] = str(candidate)
         checked.write_text(json.dumps(request))
-        reviewed = review_admission(args, manifest, args.stage)
+        reviewed = review_admission(args, manifest, args.stage, rpc)
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
         cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *native_context(args),

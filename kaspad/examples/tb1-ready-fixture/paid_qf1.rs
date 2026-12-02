@@ -110,7 +110,8 @@ pub(super) fn enroll_mad2(
         println!("{}", serde_json::json!({"selectedParent":point.block, "daa":point.daa_score, "plan":plan,
             "policy":policy, "version":version, "rosterMarker":Hash64::from_bytes(marker), "authorityEnrolled":enrolled,
             "enrolledAuthorityMatchesManifest":authority.as_ref().is_some_and(|a| a.marker == marker && a.policy == policy && a.version == version),
-            "bindingReview":binding, "marketAndAuthorityPreflightPassed":ready, "migrationActivationDaa":params.palw_current_protocol_cut(),
+            "consensusParamsId":params.consensus_params_id().to_string(), "consensusScheduleId":params.consensus_schedule_id().to_string(),
+            "genesisHash":params.genesis.hash, "bindingReview":binding, "marketAndAuthorityPreflightPassed":ready, "migrationActivationDaa":params.palw_current_protocol_cut(),
             "coinbaseSpendMaturityDaa":params.coinbase_spend_maturity(), "genesisMarkets":genesis_rows, "payloadBytes":payload.len()}));
         return Ok(());
     };
