@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- 締切ブロックまでの選択枝を一度読み、4 dealerのVSS終端と署名済みReadyを照合する参照経路を追加。getPalwFenceScheduleのview=tb1-successor-ready、key=用途/締切blockで各dealerの署名席とQを取得する。RPCの走査上限は1024 blue、合意規則の上限ではない。定足数成立の実測、資源予約を含むPREPAREDは未確認。
+
 - 後継Readyは選択枝のVSS終端、全peerの照合、必要な異議の包含を確認し、訂正済みなら訂正行のshareを採用。終端anchor・transcript rootに束縛して暗号化保存・再読後に未署名Readyを用意する。実署名・掲載・定足数成立は未実測。
 
 - 後継席のConsistent判定をholder workerに接続。選択枝の訂正終了cutで、全私信、自己異議の包含、共同異議の解消、自己訂正の有無、他席の訂正値を照合し、条件成立時のみ未署名本文を保存。実署名・包含・Ready未実測。
