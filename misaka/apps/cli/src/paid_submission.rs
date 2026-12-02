@@ -116,8 +116,7 @@ pub async fn fund_tb1_release(
     ctx: &Ctx, stage: Tb1ReleaseStage, pinned: Hash64, purpose: &str, close: Hash64, batch_block: Option<Hash64>,
     files: &[std::path::PathBuf], funding: &Path, output: &Path,
 ) -> CliResult {
-    use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2,
-        palw_tb1::{rebootstrap::RecoveryPurpose, release_batch_carrier::COMMON_BATCH_TAG}};
+    use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, release_batch_carrier::COMMON_BATCH_TAG};
     let node = wallet::connect(ctx).await?;
     let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned).await.map_err(error)?;
     if !node.params.palw_tb1_common_roles_active_at(view.parent_daa) {
@@ -140,7 +139,16 @@ pub async fn fund_tb1_release(
                 let reference = match purpose {
                     RecoveryPurpose::Exec => ExecCertificateReference { close, batch: id }.encode(),
                     RecoveryPurpose::Panel => PanelCertificateReference { close, batch: id }.encode(),
-                    RecoveryPurpose::Role => return Err(error("ROLE uses the successor assignment path")),
+                    RecoveryPurpose::Role => {
+                        use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
+                        let source = RoleSource::selected(&view.state).map_err(error)?.ok_or_else(|| error("missing ROLE source"))?;
+                        let freeze = view.state.tb1_common_role_freeze(source.round()).map_err(error)?
+                            .ok_or_else(|| error("missing ROLE freeze"))?;
+                        if freeze.block != close || freeze.round != source.round() {
+                            return Err(error("batch does not refer to the selected ROLE freeze"));
+                        }
+                        [b"TB1CRA01".as_slice(), freeze.ready_cut.as_byte_slice(), id.as_byte_slice()].concat()
+                    }
                 };
                 let mined = node.client.get_block(id, true).await.map_err(error)?;
                 if !mined.verbose_data.as_ref().is_some_and(|v| v.is_chain_block && v.hash == id) {
@@ -162,7 +170,46 @@ pub async fn fund_tb1_release(
             }
         }
     };
-    let input = tb1_fee_input(&node, funding).await?;
+    save_tb1_control(&node, &view, pinned, serde_json::json!({"close":close,"purpose":purpose.name()}), payload, funding, output).await
+}
+
+pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: &Path, funding: &Path, output: &Path) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::common_role::{CommonRoleTerms, RoleSource};
+    let node = wallet::connect(ctx).await?;
+    let (view, head) = selected_carriage(&node, pinned).await?;
+    let source = RoleSource::selected(&view.state).map_err(error)?.ok_or_else(|| error("missing selected ROLE source"))?;
+    let round = source.round();
+    let schedule = source.schedule();
+    if !node.params.palw_tb1_common_roles_active_at(head.daa_score)
+        || head.blue_score < schedule.vss_and_freeze_blue[4] || head.blue_score >= schedule.vss_and_freeze_blue[5]
+        || head.daa_score >= schedule.release_from_daa || view.state.tb1_common_role_freeze(round).map_err(error)?.is_some()
+        || view.state.tb1_common_role_assignment(round).map_err(error)?.is_some() {
+        return Err(error("selected ROLE round is outside the candidate freeze window or already closed"));
+    }
+    let terms: CommonRoleTerms = serde_json::from_slice(&misaka_cli::paid_hex64::read(terms, node.params.max_block_mass as usize)
+        .map_err(error)?).map_err(error)?;
+    if terms.policy_root() != schedule.freeze_policy {
+        return Err(error("ROLE terms differ from the selected freeze policy"));
+    }
+    let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+        view: "tb1-successor-ready".into(), key: "ROLE/selected".into(),
+    }).await.map_err(error)?;
+    if !response.available || !response.found || response.now_daa != head.daa_score {
+        return Err(error("ROLE Ready cut unavailable at the pinned DAA"));
+    }
+    let cut = qualified_ready_cut(&response.view_json, pinned, "ROLE", round)?;
+    let mut payload = b"TB1CRF01".to_vec();
+    payload.extend_from_slice(cut.as_byte_slice());
+    borsh::to_writer(&mut payload, &terms).map_err(error)?;
+    save_tb1_control(&node, &view, pinned, serde_json::json!({"readyCut":cut,"round":round,"purpose":"ROLE"}), payload, funding, output).await
+}
+
+async fn save_tb1_control(
+    node: &wallet::NodeView, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    pinned: Hash64, mut report: serde_json::Value, payload: Vec<u8>, funding: &Path, output: &Path,
+) -> CliResult {
+    use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2};
+    let input = tb1_fee_input(node, funding).await?;
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("fee output is a registered bond or the selected tip changed"));
     }
@@ -172,8 +219,11 @@ pub async fn fund_tb1_release(
     let change = native.outputs.first().ok_or_else(|| error("missing TB1 control change"))?.value;
     let fee = amount.checked_sub(change).ok_or_else(|| error("invalid TB1 control change"))?;
     save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":[transaction]}))?;
-    println!("{}", serde_json::json!({"close":close,"purpose":purpose.name(),"pinnedBlock":pinned,
-        "transactionId":native.id(),"feeSompi":fee,"packet":output}));
+    report["pinnedBlock"] = serde_json::json!(pinned);
+    report["transactionId"] = serde_json::json!(native.id());
+    report["feeSompi"] = serde_json::json!(fee);
+    report["packet"] = serde_json::json!(output);
+    println!("{report}");
     Ok(())
 }
 

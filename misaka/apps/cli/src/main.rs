@@ -472,7 +472,20 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
-    /// Fund a short freeze, common release batch or mining publication reference at its original close.
+    /// Prepare the common ROLE candidate freeze from its qualified Ready cut and committed terms.
+    #[cfg(unix)]
+    FundTb1RoleFreeze {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        /// JSON opening of the selected ROLE schedule's freeze policy.
+        #[arg(long)]
+        terms: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
+    /// Fund a short freeze, common release batch, mining reference or ROLE assignment.
     #[cfg(unix)]
     FundTb1Release {
         #[arg(long, value_enum)]
@@ -3605,6 +3618,10 @@ async fn run_cli() -> std::process::ExitCode {
             pinned_block, local_rpc_port, approved_assignment, certificate, funding, output_packet,
         }) => Box::pin(async move {
             paid_submission::fund_tb1_recovery(ctx, pinned_block, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundTb1RoleFreeze { pinned_block, terms, funding, output_packet }) => Box::pin(async move {
+            paid_submission::fund_tb1_role_freeze(ctx, pinned_block, &terms, &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1Release { stage, pinned_block, purpose, close, batch_block, files, funding, output_packet }) => Box::pin(async move {
