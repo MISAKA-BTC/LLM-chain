@@ -141,7 +141,11 @@ class FundingTests(unittest.TestCase):
         market = dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None)
         review = dict(selectedParent='p', daa=12, migrationActivationDaa=12, genesisMarkets=[market], authorityEnrolled=False)
         check_migration(review, 'p')
-        for change in (dict(migrationActivationDaa=None), dict(migrationActivationDaa=13),
+        with self.assertRaisesRegex(ValueError, 'no market migration activation DAA'):
+            check_migration(dict(review, migrationActivationDaa=None, daa=99999), 'p')
+        with self.assertRaisesRegex(ValueError, 'activates at DAA 13; selected parent DAA is 12'):
+            check_migration(dict(review, migrationActivationDaa=13), 'p')
+        for change in (dict(migrationActivationDaa=False), dict(migrationActivationDaa=-1),
                        dict(selectedParent='other'), dict(genesisMarkets=[]),
                        dict(genesisMarkets=[dict(market, enrollmentMarketError='pending')])):
             with self.subTest(change=change), self.assertRaises(ValueError):

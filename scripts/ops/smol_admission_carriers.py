@@ -124,9 +124,12 @@ def check_migration(review, parent, stage='binding'):
     cut = review['migrationActivationDaa']
     daa = review['daa']
     rows = review['genesisMarkets']
-    require(review['selectedParent'] == parent and type(cut) is int and type(daa) is int
-            and 0 <= cut <= daa and bool(rows),
-            'approved market migration conditions are not active at this selected parent')
+    require(review['selectedParent'] == parent and type(daa) is int and daa >= 0,
+            'market review differs from the selected parent or its DAA')
+    require(cut is not None, 'deployed profile has no market migration activation DAA')
+    require(type(cut) is int and cut >= 0, 'invalid market migration activation DAA')
+    require(daa >= cut, f'market migration activates at DAA {cut}; selected parent DAA is {daa}')
+    require(isinstance(rows, list) and rows, 'missing genesis market review')
     enrolled = review['authorityEnrolled']
     require(type(enrolled) is bool and stage in ('binding', 'enrollment', 'proposal', 'vote'),
             'invalid admission stage or authority status')
