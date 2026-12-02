@@ -334,6 +334,19 @@ pub fn prepare_for_parent(
         Some(stages)
     } else { None };
     let key = registration_key(&context);
+    // The close hash will only exist after inclusion. Use the pinned parent as
+    // a scratch reservation namespace; no resulting reservation ID leaves this preview.
+    let funding_preview = if ticket_qualified_panel {
+        let (capital, ask) = quote.budget_ask_at(params, state, parent_daa)
+            .map_err(|reason| format!("paid registration funding terms refused: {reason:?}"))?;
+        let mut budget = state.bond_budget().ok_or("missing native bond budget")?.clone();
+        let policy = &bundle.state.bond_budget().ok_or("missing native budget policy")?.policy;
+        let slot = Moe2ExecSlot { registration: key, slot: request.slot, close: close_parent, close_daa: parent_daa, quote };
+        let epoch = slot.reserve_budget(&mut budget, policy, capital, ask, &mut Vec::new())
+            .map_err(|reason| format!("paid registration has insufficient or unavailable budget: {reason:?}"))?;
+        Some(serde_json::json!({"block":point.block, "evaluatedAtDaa":parent_daa, "allocationEpoch":epoch,
+            "rewardSompi":ask.reward_sompi, "minimumLiabilitySompi":ask.liability_sompi.to_string(), "bondCollateralSompi":capital}))
+    } else { None };
     let signature = ml_dsa_87::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, randomness()?).map_err(|_| "owner signature")?;
     let funding_ref = Moe2ExecSlot::consent_ref(key, request.slot);
     let consent = ml_dsa_87::sign(&funder.signing_key, &funding_ref, Moe2ExecSlot::CONSENT_DOMAIN, randomness()?)
@@ -372,6 +385,7 @@ pub fn prepare_for_parent(
     let mut result = serde_json::json!({"transactions":transactions,"freezeParent":request.parent,"freeze":Hash64::from_bytes(freeze),
         "panelPayees":payees.iter().map(|(actor, bond, payout)| serde_json::json!({"actor":actor,"bond":bond.0,"payout":payout})).collect::<Vec<_>>(),
         "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,"class":class,"descriptor":descriptor});
+    if let Some(preview) = funding_preview { result["fundingAtParent"] = preview; }
     if let Some(room) = court_room { result["courtBucketAtParent"] = room; }
     if let Some(bytes) = work_material_bytes {
         let (unassigned, assigned) = state.winner_work_material_totals(parent_daa)?;

@@ -429,7 +429,8 @@ impl ExecInputBatch<'_> {
             .filter(|_| bundle.state.bond_budget_active_at(daa))
             .ok_or_else(|| invalid("inactive MOE2 budget at close"))?
             .policy;
-        bundle.state.model_tier_v1().filter(|c| c.active_at(daa)).ok_or_else(|| invalid("missing MOE2 catalog"))?;
+        // Each signed quote checks its own market through budget_ask_at.
+        // Only historical MOE2 allocations require the tier catalog.
         let post;
         let state = if let Some(d) = delta.as_deref() {
             post = apply_delta_v2(state, d, &bundle.state).map_err(io::Error::other)?;
