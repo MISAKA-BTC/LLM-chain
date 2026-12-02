@@ -502,3 +502,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 公開4台でDAA 23,574の選択block・PALW rootが一致。SmolLM2のMAD2委員会未登録・YESなし・市場なし、配分行は取得されず。証跡はローカル claims-evidence/smol-readiness-20261202T204949Z.json。登録後の照合用に verify-enrollment を追加し、選択台帳の委員会marker・policy・versionと予約済み署名取引の本文・親・収録blockを確認する。対象Python試験20件成功、Rust構文確認のみ。資金未使用。
 
 - 通常heartbeatはQF1 Originalの取引タグを認識してもclaim markerを生成せず、既存の台帳試験はそのmarkerを手入力していた。選択親で認証済みEXEC closeと公開証明の祖先関係を照合し、候補ブロックのblue/DAAで共通Original受付検査に合格した場合だけcoinbaseへClaim IDを入れるよう接続。既存試験の正常系を自動markerに変更。Rust構文と差分のみ確認、ビルド・実行・配備は未実施。
+
+- MOE3受賞の通常CLIで、親状態を共有する別ブロックを報酬原資として指定できた。署名前に原資ブロックと指定した選択ブロックの一致を確認し、送信前にもその実body・元ClaimのOriginal・原資script・選択tipを照合する。保存済みpacketも同じ送信検査を通る。Finalのheartbeat markerは既存の共通検証を使用。Rust構文・差分を確認し、ビルド・公開決済は未実施。

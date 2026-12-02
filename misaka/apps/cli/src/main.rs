@@ -3796,7 +3796,7 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Mining(MiningCmd::PaidHex64 { pinned_block, request, output_packet }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
             let (verified, _) = paid_submission::selected_carriage(&node, pinned_block).await?;
-            let packet = misaka_cli::paid_hex64::prepare(&node.params, &verified.state, &request)
+            let packet = misaka_cli::paid_hex64::prepare_at(&node.params, &verified.state, &request, Some(pinned_block))
                 .map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
             if let Some(path) = output_packet {
                 paid_submission::save(&path, pinned_block, node.params.genesis.hash, &packet)?;

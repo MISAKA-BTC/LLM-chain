@@ -274,6 +274,12 @@ fn reserve_panel_result(seed_path: &Path, duty: &[u8; 64], approves: bool) -> st
 }
 
 pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    prepare_at(params, state, path, None)
+}
+
+/// Online callers also pin the selected child that commits the supplied parent state.
+pub fn prepare_at(params: &Params, state: &PalwChainStateV2, path: &Path, pinned_block: Option<Hash64>)
+    -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let request: Request = serde_json::from_slice(&read(path, 64 << 10)?)?;
     let point = state.last_point().ok_or("missing selected testnet-12 point")?;
     if !params.palw_t12_initial_recovery_active_at(point.daa_score) {
@@ -452,6 +458,9 @@ pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{TAG, resolve_moe3_award_work};
         let original = accepted_body(&original_block, 64 << 20)?;
         let source = accepted_body(&source_block, 64 << 20)?;
+        if pinned_block.is_some_and(|pinned| pinned != source.hash()) {
+            return Err("MOE3 subsidy source differs from the pinned selected block".into());
+        }
         let job = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
         job.reference.check_execution_slot(job.reference.claim, attempt, &slot)?;
         if slot.quote.plan != kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms {

@@ -473,6 +473,21 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("selected tip changed during Original review; retry the signed packet"));
         }
     }
+    use kaspa_consensus_core::palw_state_v2::moe3_award;
+    if native.iter().any(|tx| tx.payload.starts_with(moe3_award::TAG)) {
+        use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
+        let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
+        let (original, _) = view.state.qf1_original_receipt(reference.claim).ok_or_else(|| error("missing MOE3 Original"))?;
+        let source = node.client.get_block(stage.pinned_block, true).await.map_err(error)?;
+        let source = kaspa_consensus_core::block::Block::try_from(source).map_err(error)?;
+        kaspa_consensus_core::palw_tb1::verify_accepted_body(&source, stage.pinned_block)
+            .map_err(|why| error(format!("cannot authenticate MOE3 source body: {why:?}")))?;
+        misaka_cli::paid_hex64::check_moe3_funding_source(&node.params, &view.state, &source, reference, original)
+            .map_err(error)?;
+        if node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
+            return Err(error("MOE3 subsidy source is no longer the selected tip"));
+        }
+    }
     for (wire, expected) in stage.transactions.into_iter().zip(&native) {
         let id = expected.id();
         match node.client.submit_transaction(wire, false).await {
