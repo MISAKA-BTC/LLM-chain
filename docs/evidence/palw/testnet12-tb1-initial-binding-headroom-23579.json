@@ -1,0 +1,47 @@
+{
+  "network": "testnet-12",
+  "daaRange": [
+    23484,
+    23579
+  ],
+  "sources": {
+    "tb1-freeze-window-20261202T210344Z.json": "e43bdb9c391db48ccdb9f4cc5f1d4fe9f6485821df8f5ec760f85119e531147c",
+    "tb1-block-mass-23484-23579.json": "107e1185660c2f39cdb9da937e1d1fd5cd79b96bedbc889677d4ca202a40818d"
+  },
+  "selectedBlocks": 193,
+  "occupiedLifecycleBlocks": 23,
+  "eligibleRecoveryBlocks": 170,
+  "completeWindows": 166,
+  "rightCensored": 4,
+  "blueDeltaHistogram": {
+    "4": 108,
+    "5": 26,
+    "6": 18,
+    "7": 14
+  },
+  "daaDelta": {
+    "min": 2,
+    "median": 2.0,
+    "max": 4
+  },
+  "elapsedMs": {
+    "min": 283772,
+    "median": 324663.5,
+    "max": 618123
+  },
+  "earliestExclusiveCutOffsetCoveringSample": 8,
+  "worstBlueExample": {
+    "recovery": "7d34f2111583682398abb017637bf19771ac5fc87683869a7866352280c26e4d8ca83fe81d9b30a08c6fa1101be2a69bc2f6246538e35a83ec87228949f2cddb",
+    "bindings": [
+      "5ad0a2a6e807ec612282ffec38ad29281946ff4dd96de251304ecf29c67ab4ed4fa6178fbe6249694814889e82d4a814f5fd654caf97e2624b25eba7ba735e2f",
+      "9bd46de1c2c1b96f94f4e471344997cdeb18c3d7021250deb273fc968ca744a6f50e5a9ca626f370d3e683bc2cea1bb55e7fb4a53cbfd6384d0e2fb888f5ae0b",
+      "d29d44ba1590ef2960e7c4d9e4e9aae5097003f3bda8ad5f6dfc82e140810766aea3619718689ba462ef22c3a0596447f3f6c20b70b2ecdd93cd675aebc9010f",
+      "db7c9170d6c50f660519edf9c95a7f24f7c8dc088b9fc5ab353bc690befe535daa7006e7de78d9464c241be9a2544f8991428fa79e3dee8c42bbf6e4fa95d858"
+    ],
+    "blueDelta": 7,
+    "daaDelta": 4,
+    "elapsedMs": 457681,
+    "skippedLifecycleBlocks": 3
+  },
+  "method": "At each selected block without a non-coinbase transaction, place TB1RCV03 and then one of the four ordered owner key bindings in each next available block. Preserve all observed transactions; every occupied block in this sample already carries lifecycle 0x4b. Exclude trailing starts with fewer than four available descendants. Model only key inclusion before the first blue cutoff; signatures, delivery, private VSS exchange, fees, adopted capacity and actual eligibility remain separate."
+}
