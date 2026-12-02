@@ -168,14 +168,11 @@ impl super::PalwHeartbeatMinerService {
         }
         let Some(selected) = packet.combined_selection(&ordinary.block.transactions[1..]) else { return Ok(None) };
         let limit = self.flow_context.config.params.max_block_mass;
-        let fits = fits_mass(
-            selected.iter().chain(ordinary.block.transactions.first()).map(|tx| {
-                let mass = session.calculate_transaction_non_contextual_masses(tx);
-                [mass.compute_mass, mass.transient_mass, tx.mass()]
-            }),
-            limit,
-        );
-        if !fits {
+        let resource_mass = |tx: &Transaction| {
+            let mass = session.calculate_transaction_non_contextual_masses(tx);
+            [mass.compute_mass, mass.transient_mass, tx.mass()]
+        };
+        if !fits_mass(selected.iter().chain(ordinary.block.transactions.first()).map(resource_mass), limit) {
             return Ok(None);
         }
         let expected: Vec<_> = selected.iter().map(hash).collect();
@@ -186,6 +183,7 @@ impl super::PalwHeartbeatMinerService {
         // Check the exact body and payload on the template that will enter PoW.
         if candidate.block.header.direct_parents() != ordinary.block.header.direct_parents()
             || candidate.block.evm_payload != ordinary.block.evm_payload
+            || !fits_mass(candidate.block.transactions.iter().map(resource_mass), limit)
             || !candidate.block.transactions.iter().skip(1).map(hash).eq(expected)
         {
             return Ok(None);
