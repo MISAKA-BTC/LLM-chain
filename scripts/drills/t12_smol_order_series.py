@@ -2,15 +2,17 @@
 
 The buy and sell must name the awarded miner bond. --end is a selected child
 committing a state at or after both acceptances. This verifies accepted order
-IDs and their terms. A refunded order or unpaid sale still requires separate
-balance-delta and coinbase settlement evidence before reporting a filled trade.
+IDs, terms and the aggregate market and miner-bond movement at each acceptance.
+A matching interval still needs order-specific payout evidence for the sale.
 """
 import argparse
 from contextlib import closing, ExitStack
+from functools import lru_cache
 import json
 from pathlib import Path
 import subprocess
 
+from check_moe3_award import check_trade, read_committed_state
 from misaka_wrpc_json import WsRpc
 from palw_devnet_spent import pinned_carriage
 from palw_fleet_pin import observe
@@ -49,6 +51,39 @@ def selected_orders(rpc, final, end, txids, maximum):
     return chain, events
 
 
+def order_delta(before, after, order):
+    """Compare the observed market/bond movement with a registered model order quote."""
+    real, virtual, inventory = (int(before[k]) for k in ('realCash', 'virtualCash', 'inventory'))
+    reserve = real + virtual
+    terms = order['terms']
+    buying = order['side'] == 'buy'
+    require(buying or order['side'] == 'sell', 'unknown order side')
+    if buying:
+        gross = int(terms['grossSompi'])
+    else:
+        atoms = int(terms['atoms'])
+        require(0 < atoms <= int(before['minerPosition']), 'sale exceeds the awarded bond balance')
+        gross = reserve * atoms // (inventory + atoms)
+        require(gross <= real - int(before['seedFloor']), 'sale exceeds spendable reserve')
+    require(gross > 0, 'empty cash leg')
+    burn, creator = gross * 5 // 100, gross // 100
+    net = gross - burn - creator
+    if buying:
+        atoms = inventory * net // (reserve + net)
+        require(atoms > 0 and atoms >= int(terms['minAtoms']), 'purchase below minimum')
+    else:
+        require(net >= int(terms['minNetSompi']), 'sale below minimum')
+    moved = atoms if buying else -atoms
+    changes = dict(realCash=net if buying else -gross, inventory=-moved, holders=moved, minerPosition=moved,
+                   issued=0, retired=0, virtualCash=0, seedFloor=0)
+    for cut in (before, after):
+        require(sum(int(cut[k]) for k in ('inventory', 'holders', 'retired')) == int(cut['issued']),
+                'order cut has inconsistent POSITION supply')
+    for key, delta in changes.items():
+        require(int(after[key]) - int(before[key]) == delta, f'order interval differs from quote in {key}')
+    return dict(atoms=str(atoms), grossSompi=gross, burnSompi=burn, creatorSompi=creator, netSompi=net)
+
+
 def collect(args, peers):
     require(args.buy_tx != args.sell_tx, 'buy and sell require distinct transaction IDs')
     args.output.mkdir(parents=True, exist_ok=False)
@@ -85,6 +120,7 @@ def collect(args, peers):
     require({k:v for k,v in views['buy'].items() if k != 'order'} ==
             {k:v for k,v in views['sell'].items() if k != 'order'}, 'different terminal award or state')
     state = views['buy']
+    require(state['creator'] == 'registered', 'unexpected SmolLM2 market fee schedule')
     agreed = None
     for peer in peers:
         chain, events = selected_orders(peer,claim['finalBlock'],args.end,[args.buy_tx,args.sell_tx],args.max_blocks)
@@ -101,6 +137,31 @@ def collect(args, peers):
                     'source body must be the selected parent of the accepting block')
         require(agreed is None or agreed == (chain,events), 'four nodes disagree on selected series or acceptances')
         agreed = chain, events
+    chain, _ = agreed
+    terminal = state['marketTerminal']
+    index = chain.index(terminal)
+    child = chain[index + 1]
+    fields = [SMOL, state['minerBondTx'], str(state['minerBondIndex'])]
+
+    @lru_cache(maxsize=6)
+    def market_at(block):
+        return read_committed_state(args.fixture, '-', 'testnet-12', peers, block, '--read-t12-market', fields)
+    before_cut, before = market_at(terminal)
+    after_cut, after = market_at(child)
+    require(before_cut['parent'] == chain[index - 1] and after_cut['parent'] == terminal,
+            'award settlement snapshots do not bracket the selected market transition')
+    allocation = check_trade(before, after, dict(state, minerAtoms=state['rewardAtoms']))
+    movements = {}
+    for side, view in views.items():
+        order = view['order']
+        accepting = agreed[1][order['txid']]
+        successor = chain[chain.index(accepting) + 1]
+        prior_cut, prior = market_at(accepting)
+        next_cut, following = market_at(successor)
+        require(prior_cut['parent'] == order['sourceBlock'] and next_cut['parent'] == accepting,
+                'order snapshots do not bracket its acceptance')
+        movements[side] = dict(acceptingBlock=accepting, child=successor, beforeCarriage=prior_cut, before=prior,
+                               afterCarriage=next_cut, after=following, quote=order_delta(prior, following, order))
     last = observe(peers,args.end)
     require(first['checkpoint'] == last['checkpoint'] and
             [(n['peer'],n['importEpoch']) for n in first['nodes']] == [(n['peer'],n['importEpoch']) for n in last['nodes']],
@@ -108,6 +169,10 @@ def collect(args, peers):
     result = dict(final=claim, awardAndPositions={k:v for k,v in state.items() if k != 'order'},
                   acceptedOrders={side:dict(views[side]['order'],acceptingBlock=agreed[1][views[side]['order']['txid']])
                                   for side in ('buy','sell')}, fleet=last)
+    result['marketTransition'] = dict(block=terminal, child=child, beforeCarriage=before_cut, before=before,
+                                      afterCarriage=after_cut, after=after)
+    result['allocation'] = allocation
+    result['orderMarketDeltas'] = movements
     write_new(args.output/'order-series.json',result)
     return result
 

@@ -123,7 +123,7 @@ pub(super) fn public_position(
         "panelSompi":award.panel,"bftSompi":award.bft,"lpAtoms":award.lp_atoms.to_string(),
         "committedRoot":committed,"genesis":params.genesis.hash,"block":point.block,"daa":point.daa_score,
         "claim":claim,"attempt":attempt_hex,"awardBlock":award.block,"work":award.work,"model":award.model,
-        "rewardAtoms":award.miner_atoms.to_string(),"minerBondTx":award.miner.0.transaction_id,"minerBondIndex":award.miner.0.index,
+        "grossAtoms":award.gross_atoms.to_string(),"rewardAtoms":award.miner_atoms.to_string(),"minerBondTx":award.miner.0.transaction_id,"minerBondIndex":award.miner.0.index,
         "bondPayout":state.bond(&award.miner).map(|b| b.payout_payload),
         "bondAtoms":state.moe3_position_atoms(award.model, award.miner).to_string(),
         "payer":payer,"walletAtoms":state.moe3_wallet_atoms(award.model,payer).to_string(),"creator":creator,

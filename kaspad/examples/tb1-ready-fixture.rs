@@ -53,7 +53,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let [config, profile, path, block, root, rest @ ..] = args else {
         return Err("expected CONFIG PROFILE CARRIAGE BLOCK ROOT".into());
     };
-    let params = if matches!(command, "--t12-common-role-control" | "--t12-fund-common-ready" | "--t12-fund-common-vss" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-position" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-review-mad2-enrollment" | "--t12-assign-model-capital" | "--t12-common-release-request" | "--t12-successor-custody") {
+    let params = if matches!(command, "--t12-common-role-control" | "--t12-fund-common-ready" | "--t12-fund-common-vss" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-market" | "--read-t12-position" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-review-mad2-enrollment" | "--t12-assign-model-capital" | "--t12-common-release-request" | "--t12-successor-custody") {
         if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
         kaspa_consensus_core::config::params::palw_t12_shipped_params()
     } else {
@@ -413,7 +413,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     if command == "--read-t12-position" {
         return moe3_award::public_position(&state, &params, committed, rest);
     }
-    if command == "--read-moe3-market" {
+    if matches!(command, "--read-moe3-market" | "--read-t12-market") {
         return moe3_award::market(&state, committed, rest);
     }
     if command == "--read-moe3-award" {
@@ -791,7 +791,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--t12-common-role-control" | "--t12-fund-common-ready" | "--t12-fund-common-vss" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-position" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-review-mad2-enrollment" | "--t12-assign-model-capital" | "--t12-common-release-request" | "--t12-successor-custody" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--t12-common-role-control" | "--t12-fund-common-ready" | "--t12-fund-common-vss" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-market" | "--read-t12-position" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-review-mad2-enrollment" | "--t12-assign-model-capital" | "--t12-common-release-request" | "--t12-successor-custody" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }

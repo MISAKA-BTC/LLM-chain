@@ -19,12 +19,16 @@ class AwaitingSettlement(ValueError):
 
 
 def read_state(args, peers, block, command, fields):
+    return read_committed_state(args.reader, args.config.resolve(), args.profile, peers, block, command, fields)
+
+
+def read_committed_state(reader, config, profile, peers, block, command, fields):
     with BytesIO() as data:
         capture = pinned_carriage(peers[0], block, data)
         for peer in peers[1:]:
             require(pinned_carriage(peer, block) == capture, 'selected state carriage differs across peers')
         raw = subprocess.check_output([
-            args.reader.resolve(), command, args.config.resolve(), args.profile, '/dev/stdin',
+            reader.resolve(), command, config, profile, '/dev/stdin',
             capture['parent'], capture['root'], *fields
         ], input=data.getvalue(), timeout=60)
     result = json.loads(raw)
