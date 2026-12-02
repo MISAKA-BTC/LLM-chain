@@ -9417,22 +9417,35 @@ impl VirtualStateProcessor {
                 verdicts.judged.push((block, Err(Refusal::PermitNotGranted)));
                 continue;
             }
-            // **RFC-0008 v2: an `EXEC_SLICE` carrier holds no permit and is judged by no permit verdict** — the fold judges it, by the
-            // six admission rules, against its running state. It is a lane member (in `round_blocks`, so its body is inert) and never
-            // `permitted`, so it pays and accepts nothing here.
-            if exec_v2
+            // A SCHEDULE receipt may reserve a slice slot only for its signed carrier.
+            // Authenticate these coordinates before excluding competitors for the same slot or credit.
+            if let Some((receipt, _)) = verified
+                && let Some(spend) = receipt.spend().filter(|s| s.purpose == ExecPurpose::Slice)
+            {
+                let missing_history = || PalwLocalTransitionFaultV1::Context(
+                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+                let header = self.headers_store.get_header(block).map_err(|_| missing_history())?;
+                let parent = self.ghostdag_store.get_selected_parent(block).map_err(|_| missing_history())?;
+                let bound = exec_v2 && PalwExecV2Envelope::decode(&header.palw_commitment).is_ok_and(|envelope| {
+                    envelope.matches_scheduled_slice(self.palw_network_domain_v2(), parent, spend.signed_anchor, spend.producer)
+                });
+                if bound {
+                    scheduled_slots.insert(spend.slot);
+                    scheduled_work.insert(spend.work);
+                    verdicts.scheduled.push(receipt.clone());
+                } else {
+                    verdicts.judged.push((block, Err(Refusal::PermitNotGranted)));
+                }
+                continue;
+            }
+            // Historical slices are judged by the fold and carry no TX permit.
+            if verified.is_none() && exec_v2
                 && self.headers_store.get_header(block).is_ok_and(|header| {
                     PalwExecV2Envelope::is_v2_carriage(&header.palw_commitment)
                         && PalwExecV2Envelope::decode(&header.palw_commitment)
                             .is_ok_and(|envelope| envelope.subtype == kaspa_consensus_core::palw_exec_v2::PalwExecSubtypeV2::Slice)
                 })
             {
-                if let Some((receipt, _)) = verified
-                    && let Some(spend) = receipt.spend().filter(|s| s.purpose == ExecPurpose::Slice) {
-                    scheduled_slots.insert(spend.slot);
-                    scheduled_work.insert(spend.work);
-                    verdicts.scheduled.push(receipt.clone());
-                }
                 continue;
             }
             let judged = (|| -> Result<(PalwExecPermitUseV1, PalwRoundLineageV1, kaspa_consensus_core::palw_state_v2::PalwBondKeyV2), Refusal> {
@@ -9442,6 +9455,9 @@ impl VirtualStateProcessor {
                 // of those four.
                 let envelope = if exec_v2 && PalwExecV2Envelope::is_v2_carriage(&header.palw_commitment) {
                     let v2 = PalwExecV2Envelope::decode(&header.palw_commitment).map_err(|_| Refusal::EnvelopeUndecodable)?;
+                    if verified.is_some() && (v2.subtype != kaspa_consensus_core::palw_exec_v2::PalwExecSubtypeV2::Tx || v2.validate_shape().is_err()) {
+                        return Err(Refusal::EnvelopeUndecodable);
+                    }
                     let permit = v2.tx_permit.ok_or(Refusal::EnvelopeUndecodable)?;
                     PalwExecEnvelopeV1 {
                         version: kaspa_consensus_core::palw_execution_lane_v1::PALW_EXEC_ENVELOPE_VERSION_V1,

@@ -383,6 +383,17 @@ pub struct PalwExecV2Envelope {
 }
 
 impl PalwExecV2Envelope {
+    /// Bind an already authenticated SCHEDULE slice receipt to the native carrier.
+    pub fn matches_scheduled_slice(&self, network: Hash64, parent: Hash64, signed_anchor: Hash64, producer: PalwBondKeyV2) -> bool {
+        self.subtype == PalwExecSubtypeV2::Slice
+            && self.network_domain == network
+            && self.anchor == parent
+            && self.anchor == signed_anchor
+            && self.executor_bond == producer
+            && self.validate_shape().is_ok()
+            && self.work_slice.as_ref().is_some_and(|slice| palw_work_slice_payload_root_v2(slice) == self.payload_root)
+    }
+
     /// The header-carriage wire form: magic, then borsh.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = PALW_EXEC_V2_CARRIAGE_MAGIC.to_vec();
@@ -729,6 +740,19 @@ mod tests {
             pubkey: vec![5; PALW_EXEC_MLDSA87_PUBKEY_LEN],
             signature: vec![6; PALW_EXEC_MLDSA87_SIGNATURE_LEN],
         }
+    }
+
+    #[test]
+    fn scheduled_slice_matches_its_native_coordinates_and_payload() {
+        let mut envelope = slice_envelope(slice(0, 0, 1));
+        assert!(envelope.matches_scheduled_slice(h(1), h(2), h(2), bond(7)));
+        assert!(!envelope.matches_scheduled_slice(h(9), h(2), h(2), bond(7)));
+        assert!(!envelope.matches_scheduled_slice(h(1), h(9), h(2), bond(7)));
+        assert!(!envelope.matches_scheduled_slice(h(1), h(2), h(9), bond(7)));
+        assert!(!envelope.matches_scheduled_slice(h(1), h(2), h(2), bond(9)));
+        assert!(!tx_envelope(h(3)).matches_scheduled_slice(h(1), h(2), h(2), bond(7)));
+        envelope.payload_root = h(99);
+        assert!(!envelope.matches_scheduled_slice(h(1), h(2), h(2), bond(7)));
     }
 
     const GENESIS_TS: u64 = 1_000_000;
