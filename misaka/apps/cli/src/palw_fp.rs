@@ -415,6 +415,18 @@ pub async fn submit_objects_v2_capped(
     allow_duplicate: bool,
     maximum_total_fee_sompi: Option<u64>,
 ) -> Result<Vec<String>, CliError> {
+    submit_objects_with_funding(ctx, ks, paths, yes, allow_duplicate, maximum_total_fee_sompi, None).await
+}
+
+pub async fn submit_objects_with_funding(
+    ctx: &Ctx,
+    ks: &crate::keys::KeySource,
+    paths: &[std::path::PathBuf],
+    yes: bool,
+    allow_duplicate: bool,
+    maximum_total_fee_sompi: Option<u64>,
+    fee_outpoint: Option<kaspa_consensus_core::tx::TransactionOutpoint>,
+) -> Result<Vec<String>, CliError> {
     use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
     use kaspa_consensus_core::tx::UtxoEntry;
 
@@ -520,13 +532,14 @@ pub async fn submit_objects_v2_capped(
     }
     let key = ks.load_key()?;
     let addr = key.funding_address(nv.params.prefix());
-    // Every carrier here pays only its fee and returns its change to `addr`, so a panel's reserved
-    // fee outpoint at this key may fund it — last (see `lifecycle_candidates_v1`).
-    let candidates = lifecycle_candidates_v1(&nv, &addr).await?;
-    let (first_outpoint, first_entry) = candidates
-        .first()
-        .cloned()
-        .ok_or_else(|| CliError::new(exit::GENERIC, format!("no mature, unbonded, unspent UTXO at {addr} to fund the carrier")))?;
+    // Automatic selection preserves the historical panel fee fallback. A pinned payment uses
+    // only confirmed, unreserved funds and fails if a pending transaction spends them.
+    let candidates = candidates_v1(&nv, &addr, fee_outpoint.is_none(), fee_outpoint.is_some()).await?;
+    let (first_outpoint, first_entry) = select_first_carrier_input(candidates, fee_outpoint)
+        .ok_or_else(|| match fee_outpoint {
+            Some(point) => CliError::generic(format!("requested fee outpoint {point} is unavailable at {addr}")),
+            None => CliError::generic(format!("no mature, unbonded, unspent UTXO at {addr} to fund the carrier")),
+        })?;
 
     // Build every carrier first — chained on the previous one's change — so a refusal costs nothing.
     let mut funding_outpoint = first_outpoint;
@@ -648,7 +661,7 @@ pub(crate) async fn spendable_candidates_v1(
     nv: &crate::wallet::NodeView,
     addr: &kaspa_addresses::Address,
 ) -> Result<Vec<(kaspa_consensus_core::tx::TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)>, CliError> {
-    candidates_v1(nv, addr, false).await
+    candidates_v1(nv, addr, false, false).await
 }
 
 /// **[`spendable_candidates_v1`] with this node's panel reservation admitted LAST** — for a
@@ -666,19 +679,42 @@ pub(crate) async fn lifecycle_candidates_v1(
     nv: &crate::wallet::NodeView,
     addr: &kaspa_addresses::Address,
 ) -> Result<Vec<(kaspa_consensus_core::tx::TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)>, CliError> {
-    candidates_v1(nv, addr, true).await
+    candidates_v1(nv, addr, true, false).await
+}
+
+fn select_first_carrier_input<T>(
+    candidates: Vec<(kaspa_consensus_core::tx::TransactionOutpoint, T)>,
+    requested: Option<kaspa_consensus_core::tx::TransactionOutpoint>,
+) -> Option<(kaspa_consensus_core::tx::TransactionOutpoint, T)> {
+    candidates.into_iter().find(|(point, _)| requested.is_none_or(|wanted| wanted == *point))
+}
+
+#[cfg(test)]
+#[test]
+fn pinned_carrier_uses_only_the_requested_outpoint() {
+    use kaspa_consensus_core::tx::TransactionOutpoint;
+    let first = TransactionOutpoint::new(Default::default(), 0);
+    let second = TransactionOutpoint::new(Default::default(), 1);
+    assert_eq!(select_first_carrier_input(vec![(first, 1), (second, 2)], Some(second)), Some((second, 2)));
+    assert_eq!(select_first_carrier_input(vec![(first, 1)], Some(second)), None);
+    assert_eq!(select_first_carrier_input(vec![(first, 1), (second, 2)], None), Some((first, 1)));
 }
 
 async fn candidates_v1(
     nv: &crate::wallet::NodeView,
     addr: &kaspa_addresses::Address,
     admit_reserved: bool,
+    confirmed_only: bool,
 ) -> Result<Vec<(kaspa_consensus_core::tx::TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)>, CliError> {
     use kaspa_consensus_core::tx::UtxoEntry;
     let all = crate::wallet::page_all(nv, addr).await?;
     let mut pending_spent: std::collections::HashSet<kaspa_consensus_core::tx::TransactionOutpoint> = Default::default();
     let mut pending_change: Vec<(kaspa_consensus_core::tx::TransactionOutpoint, UtxoEntry)> = Vec::new();
-    if let Ok(entries) = nv.client.get_mempool_entries_by_addresses(vec![addr.clone()], false, false).await {
+    let pending = nv.client.get_mempool_entries_by_addresses(vec![addr.clone()], confirmed_only, false).await;
+    if confirmed_only && let Err(error) = &pending {
+        return Err(CliError::generic(format!("cannot check the requested fee outpoint against the mempool: {error}")));
+    }
+    if let Ok(entries) = pending {
         use kaspa_consensus_core::tx::{TransactionInput, TransactionOutpoint, TransactionOutput};
         let my_spk = kaspa_txscript::pay_to_address_script(addr);
         let mut seen: std::collections::BTreeSet<kaspa_consensus_core::tx::TransactionId> = Default::default();
@@ -733,7 +769,9 @@ async fn candidates_v1(
         .filter(|u| u.mature && !u.bonded && (admit_reserved || !u.reserved) && !pending_spent.contains(&u.outpoint))
         .map(|u| (u.outpoint, u.entry.clone()))
         .collect();
-    candidates.extend(pending_change.into_iter().filter(|(outpoint, _)| !pending_spent.contains(outpoint)));
+    if !confirmed_only {
+        candidates.extend(pending_change.into_iter().filter(|(outpoint, _)| !pending_spent.contains(outpoint)));
+    }
     // Largest first — and a reservation, where admitted, only after everything else.
     candidates.sort_by(|a, b| reserved.contains(&a.0).cmp(&reserved.contains(&b.0)).then_with(|| b.1.amount.cmp(&a.1.amount)));
     Ok(candidates)
