@@ -142,24 +142,60 @@ impl Statement {
         Ok(true)
     }
 
+    /// Verify a single ballot against its authenticated predecessor seat.
+    pub fn verify_vote(&self, keys: &[[u8; 2592]; 4], expected_seat: usize, vote: &[u8]) -> io::Result<()> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid predecessor vote");
+        let key = keys.get(expected_seat).ok_or_else(invalid)?;
+        if vote.len() != VOTE_BYTES || usize::from(vote[0]) != expected_seat
+            || !signatures::verify(&MLDSA87VerificationKey::new(*key), &vote[1..], &self.message(), DOMAIN)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn check_votes(&self, keys: &[[u8; 2592]; 4], votes: &[u8]) -> io::Result<[usize; 3]> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid predecessor quorum");
         if votes.len() != 3 * VOTE_BYTES {
             return Err(invalid());
         }
-        let message = self.message();
         let mut seats = [0; 3];
         for (i, vote) in votes.chunks_exact(VOTE_BYTES).enumerate() {
             let seat = usize::from(vote[0]);
-            if seat >= 4
-                || (i > 0 && seat <= seats[i - 1])
-                || !signatures::verify(&MLDSA87VerificationKey::new(keys[seat]), &vote[1..], &message, DOMAIN)
-            {
+            if i > 0 && seat <= seats[i - 1] {
                 return Err(invalid());
             }
+            self.verify_vote(keys, seat, vote)?;
             seats[i] = seat;
         }
         Ok(seats)
+    }
+
+    /// Construct the canonical quorum available locally. An absent or invalid
+    /// fourth ballot cannot withhold a certificate signed by the other three.
+    pub fn packet_from_votes(
+        &self,
+        opening: &ScheduleOpening,
+        keys: &[[u8; 2592]; 4],
+        votes: [Option<&[u8]>; 4],
+    ) -> io::Result<Option<Vec<u8>>> {
+        if opening.commitment() != self.schedule {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "incorrect successor schedule opening"));
+        }
+        let mut packet = Vec::with_capacity(CERTIFICATE_BYTES);
+        packet.extend_from_slice(TAG);
+        borsh::to_writer(&mut packet, opening)?;
+        for (seat, vote) in votes.into_iter().enumerate() {
+            if let Some(vote) = vote {
+                if self.verify_vote(keys, seat, vote).is_ok() {
+                    packet.extend_from_slice(vote);
+                    if packet.len() == CERTIFICATE_BYTES {
+                        return Ok(Some(packet));
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub fn assemble(
@@ -249,6 +285,7 @@ mod tests {
     #[test]
     fn selected_keys_and_role_result_bind_one_successor_independently_of_quorum() {
         let h = Hash64::from_u64_word;
+        let opening: ScheduleOpening = borsh::from_slice(&[0; OPENING_BYTES]).unwrap();
         let mut statement = Statement {
             genesis: h(1),
             policy: h(2),
@@ -260,7 +297,7 @@ mod tests {
             generation: 2,
             key_commitments: [h(8), h(9), h(10), h(11)],
             plan: h(12),
-            schedule: h(13),
+            schedule: opening.commitment(),
             deadline_exclusive_daa: 17,
         };
         let id = statement.id();
@@ -279,6 +316,16 @@ mod tests {
         }
         assert!(statement.check_votes(&public, &selected([0, 0, 1])).is_err());
         assert!(statement.check_votes(&public, &selected([3, 2, 1])).is_err());
+        let mut available = votes.each_ref().map(|vote| Some(vote.as_slice()));
+        available[0] = Some(votes[1].as_slice());
+        let packet = statement.packet_from_votes(&opening, &public, available).unwrap().unwrap();
+        assert_eq!(packet.len(), CERTIFICATE_BYTES);
+        assert_eq!(&packet[TAG.len() + OPENING_BYTES..], selected([1, 2, 3]).as_slice());
+        available[1] = None;
+        assert!(statement.packet_from_votes(&opening, &public, available).unwrap().is_none());
+        let mut other_schedule = opening.clone();
+        other_schedule.daa_stride += 1;
+        assert!(statement.packet_from_votes(&other_schedule, &public, available).is_err());
         let first = selected([0, 1, 2]);
         assert!(statement.check_votes(&public, &first[..first.len() - 1]).is_err());
         statement.key_commitments.swap(1, 2);

@@ -1606,7 +1606,7 @@ impl ConsensusApi for Consensus {
 
     fn palw_tb1_handover_ballot(
         &self, tip: BlockHash, assignment: BlockHash, seat: usize, initial_opening: Option<&[u8]>,
-    ) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Statement>> {
+    ) -> std::io::Result<Option<(kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Statement, kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening)>> {
         use kaspa_consensus_core::palw_tb1::common_role::handover::{ScheduleOpening, authorization::Statement};
         use std::io::{Error, ErrorKind};
         self.read_funded_tb1_state(tip, |state, unspent| {
@@ -1630,7 +1630,7 @@ impl ConsensusApi for Consensus {
             if state.tb1_cohort_authority(statement.freeze)?.is_some()
                 || !statement.successor_ready(&self.config.params, state, &opening, point.blue_score, point.daa_score, unspent)?
             { return Ok(None); }
-            Ok(Some(statement))
+            Ok(Some((statement, opening)))
         })
     }
 

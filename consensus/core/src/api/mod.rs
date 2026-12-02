@@ -533,7 +533,7 @@ pub trait ConsensusApi: Send + Sync {
 
     fn palw_tb1_handover_ballot(
         &self, _tip: BlockHash, _assignment: BlockHash, _seat: usize, _initial_opening: Option<&[u8]>,
-    ) -> std::io::Result<Option<crate::palw_tb1::common_role::handover::authorization::Statement>> {
+    ) -> std::io::Result<Option<(crate::palw_tb1::common_role::handover::authorization::Statement, crate::palw_tb1::common_role::handover::ScheduleOpening)>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 handover authorization unavailable"))
     }
 
