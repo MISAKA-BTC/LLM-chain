@@ -20,6 +20,7 @@ use std::{
 mod holder_key;
 mod ready_fees;
 mod vss_exchange;
+mod successor_exchange;
 use kaspa_consensus_core::config::Config;
 use kaspa_p2p_flows::flow_context::FlowContext;
 use ready_fees::{MaterialTask, ReadyFees};
@@ -206,6 +207,7 @@ pub(super) struct ConfiguredHolder {
 }
 
 enum Worker {
+    Successor(Box<successor_exchange::Exchange>),
     Bootstrap(Holder),
     Material { fees: ReadyFees },
 }
@@ -216,6 +218,12 @@ impl ConfiguredHolder {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires a configured bootstrap plan"));
         }
         let mut fees = ReadyFees::open(root)?;
+        if let Some(exchange) = successor_exchange::Exchange::open(root, params)? {
+            if fees.is_some() {
+                return Err(io::Error::other("successor exchange requires a separate holder directory"));
+            }
+            return Ok(Self { worker: Worker::Successor(Box::new(exchange)), _material_lease: None });
+        }
         let lease = if fees.as_ref().is_some_and(|f| !f.material_tasks().is_empty()) {
             let file = std::fs::File::open(root)?;
             misaka_palw_remote::monetary_material::try_exclusive_lease(&file)?;
@@ -271,6 +279,12 @@ impl AsyncService for HolderService {
                         let mut holder = holder.lock().unwrap();
                         let holder = match &mut holder.worker {
                             Worker::Material { fees } => return (false, false, fees.material_tasks()),
+                            Worker::Successor(exchange) => {
+                                if config.params.palw_t12_initial_recovery_active_at(head.daa_score) {
+                                    exchange.poll(api);
+                                }
+                                return (false, false, Vec::new());
+                            }
                             Worker::Bootstrap(holder) => holder,
                         };
                         holder.poll(api);
@@ -353,6 +367,7 @@ impl HolderService {
                 let mut h = holder.lock().unwrap();
                 let fees = match &mut h.worker {
                     Worker::Material { fees, .. } => fees,
+                    Worker::Successor(_) => return Ok(None),
                     Worker::Bootstrap(holder) => {
                         let Some(fees) = &mut holder.fees else { return Ok(None) };
                         fees

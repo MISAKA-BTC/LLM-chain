@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- 後継dealer通信をholderサービスへ接続。専用holderディレクトリの successor-peers.json は slot（0〜3）、peers（4席順のIP:port）、successor（認可対象ID）を指定する。lease-{slot}.borsh、channel-{slot}-{EXEC|PANEL|ROLE}.pub、ローカルのchannel-{用途}.seed、storage.key、準備済みcustodyを使用。確定済み認可と交換期限を確認して送受信する。稼働ノードでは未設定・未実行。cross-check以降は未接続。
+
 - 後継VSS受信は行・列をround・両席・leaseに束縛して暗号化し、ファイルとディレクトリの同期後にACKする。同一再送は照合し、不一致は拒否。custody CLIで各用途の開封可能なdealer席を表示。実通信、相互照合、Readyは未実測。
 
 - 後継dealer配布用ライブラリを追加。各leaseの用途別通信鍵を検査し、認可済みRoundRefと受取席座標から専用のrow/columnを既存ML-KEM/ML-DSA-65通信路へ渡す。受信側の永続保存・worker接続と実網配送、cross-check・Readyは未実施。

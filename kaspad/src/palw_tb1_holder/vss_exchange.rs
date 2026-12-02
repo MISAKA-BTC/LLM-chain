@@ -11,11 +11,15 @@ use std::{
 };
 
 // Share one socket I/O deadline across the handshake, including partial reads.
-struct TimedStream {
+pub(super) struct TimedStream {
     socket: TcpStream,
     deadline: Instant,
 }
 impl TimedStream {
+    pub(super) fn new(socket: TcpStream, timeout: Duration) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
+        Ok(Self { socket, deadline: Instant::now() + timeout })
+    }
     fn wait(&self, events: libc::c_short) -> io::Result<()> {
         use std::os::fd::AsRawFd;
         let mut fd = libc::pollfd { fd: self.socket.as_raw_fd(), events, revents: 0 };
@@ -179,8 +183,7 @@ impl VssExchange {
             }
             (None, None) => return Ok(()),
         };
-        socket.set_nonblocking(true)?;
-        let mut stream = TimedStream { socket, deadline: Instant::now() + timeout };
+        let mut stream = TimedStream::new(socket, timeout)?;
         let i = if let Some(i) = outgoing {
             stream.write_all(&self.routes[i].header)?;
             i
