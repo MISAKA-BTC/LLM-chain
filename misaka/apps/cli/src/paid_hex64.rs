@@ -791,6 +791,32 @@ pub fn fund(config: &Config, funding: Funding, bytes: Vec<u8>) -> Result<kaspa_r
     Ok(kaspa_rpc_core::RpcTransaction::from(&tx))
 }
 
+/// Validate the selected cohort's signed Ready for the prospective carrier window.
+pub fn prepare_tb1_ready(
+    params: &Params, state: &PalwChainStateV2, parent_blue: u64, purpose: &str, signed_ready: &std::path::Path, input: Funding,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::{
+        ready_carrier::{COMMON_READY_PACKET_BYTES, check_common_ready_packet},
+        rebootstrap::RecoveryPurpose, vss_public::successor_ready::CommonVssEpoch,
+    };
+    let point = state.last_point().ok_or("missing selected point")?;
+    if !params.palw_tb1_common_roles_active_at(point.daa_score) || state.bond(&PalwBondKeyV2(input.point)).is_some() {
+        return Err("Ready funding requires active common duties and a separate fee UTXO".into());
+    }
+    let epoch = CommonVssEpoch::from_state(state)?.ok_or("missing common operational keys")?;
+    let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
+    let payload = read(signed_ready, COMMON_READY_PACKET_BYTES)?;
+    let (dealer, holder) = check_common_ready_packet(&payload, &epoch, purpose, parent_blue)
+        .ok_or("invalid common Ready packet, signer or inclusion window")?;
+    let amount = input.output.value;
+    let tx = fund(&Config::new(params.clone()), input, payload)?;
+    let native = kaspa_consensus_core::tx::Transaction::try_from(tx.clone())?;
+    let change = native.outputs.first().ok_or("missing Ready change")?.value;
+    let fee = amount.checked_sub(change).ok_or("invalid Ready change")?;
+    Ok(serde_json::json!({"point":point.block,"assignment":epoch.assignment,"round":epoch.round_ref(purpose),
+        "purpose":purpose.name(),"dealer":dealer,"holder":holder,"transactionId":native.id(),"feeSompi":fee,"transactions":[tx]}))
+}
+
 /// Sign the selected TB1 seat's key binding and fund it with a separate fee output.
 pub fn prepare_tb1_key_binding(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,

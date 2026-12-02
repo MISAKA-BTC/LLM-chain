@@ -48,3 +48,15 @@ misaka --network testnet-12 --rpc "$WRPC" mining submit-lifecycle-packet --packe
 ```
 
 最初のコマンドで取引ID・手数料と保存結果を確認し、送信権限のある担当者が2番目を実行する。4席について、各登録の選択枝での受理を確認してからVSSの準備状況を判定する。
+
+### 後継役務のReady搬送
+
+選択席のworkerが保存した `ready-packet-{round}-{dealer}-{slot}` と、その役務用に支出権限のある手数料入力を指定する。
+
+```bash
+misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-ready \
+  --pinned-block "$SINK" --purpose "$PURPOSE" --signed-ready "$SIGNED_READY" \
+  --funding "$FUNDING" --output-packet "$PACKET"
+```
+
+出力のround・dealer・holder・取引ID・手数料を照合し、送信時は上記の submit-lifecycle-packet を使用する。次のblue scoreは受付窓の最速候補を表す。実際の収録位置、VSS終端と署名の対応、Readyの集計は選択台帳で確認する。Ready締切到達後の照会は getPalwFenceSchedule の view に `tb1-successor-ready`、key に `EXEC/selected`、`PANEL/selected`、`ROLE/selected` を指定する。各用途の締切blockが存在し、履歴が取得できた場合に、その用途のdealerごとのReady席を返す。

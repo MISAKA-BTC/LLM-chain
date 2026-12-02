@@ -366,18 +366,11 @@ pub(super) fn fund_short_freeze(params: &Params, state: &PalwChainStateV2, purpo
 pub(super) fn fund_common_ready(
     params: &Params, state: &PalwChainStateV2, purpose: &str, packet: &std::path::Path, fees: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use kaspa_consensus_core::palw_tb1::{
-        ready_carrier::{COMMON_READY_PACKET_BYTES, check_common_ready_packet}, rebootstrap::RecoveryPurpose, vss_public::successor_ready::CommonVssEpoch,
-    };
     let point = state.last_point().ok_or("missing selected point")?;
-    let epoch = CommonVssEpoch::from_state(state)?.ok_or("missing common operational keys")?;
-    let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
-    let packet = read(packet, COMMON_READY_PACKET_BYTES)?;
-    let (dealer, holder) = check_common_ready_packet(&packet, &epoch, purpose, point.blue_score)
-        .ok_or("invalid common Ready packet, signer or inclusion window")?;
-    let tx = fund(&Config::new(params.clone()), recovery_fee_input(state, fees)?, packet)?;
-    println!("{}",serde_json::json!({"selectedParent":point.block,"round":epoch.round_ref(purpose),
-        "purpose":purpose.name(),"dealer":dealer,"holder":holder,"transaction":tx}));
+    let funding = recovery_fee_input(state, fees)?;
+    let ready = hex64::prepare_tb1_ready(params, state, point.blue_score, purpose, packet, funding)?;
+    println!("{}",serde_json::json!({"selectedParent":point.block,"round":ready["round"],
+        "purpose":ready["purpose"],"dealer":ready["dealer"],"holder":ready["holder"],"transaction":ready["transactions"][0]}));
     Ok(())
 }
 

@@ -472,6 +472,20 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Fund one signed TB1 Ready from the selected cohort and save the submission packet.
+    #[cfg(unix)]
+    FundTb1Ready {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long, value_parser = ["EXEC", "PANEL", "ROLE"])]
+        purpose: String,
+        #[arg(long)]
+        signed_ready: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Prepare the local TB1 seat keyset and print only its public commitments and keys.
     #[cfg(unix)]
     PrepareTb1Keys {
@@ -3540,6 +3554,10 @@ async fn run_cli() -> std::process::ExitCode {
             pinned_block, local_rpc_port, approved_assignment, certificate, funding, output_packet,
         }) => Box::pin(async move {
             paid_submission::fund_tb1_recovery(ctx, pinned_block, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundTb1Ready { pinned_block, purpose, signed_ready, funding, output_packet }) => Box::pin(async move {
+            paid_submission::fund_tb1_ready(ctx, pinned_block, &purpose, &signed_ready, &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareTb1Keys { custody }) => Box::pin(async move {

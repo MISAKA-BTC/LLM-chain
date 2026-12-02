@@ -173,11 +173,8 @@ pub fn resolve_successor_ready_cut(
     purpose: RecoveryPurpose,
     max_span: u64,
 ) -> io::Result<SuccessorReadyCut> {
-    use crate::palw_tb1::common_role::RoleSource;
-    match native.palw_tb1_role_source(tip)?.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing selected successor keys"))? {
-        RoleSource::Legacy(receipt) => read_ready_cut(native, tip, cut, purpose, max_span, &receipt),
-        RoleSource::Common(epoch) => resolve_common_ready_cut(native, tip, cut, purpose, max_span, &epoch),
-    }
+    let source = native.palw_tb1_role_source(tip)?.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing selected successor keys"))?;
+    source.read_purpose_ready(native, tip, cut, purpose, max_span)
 }
 
 /// Resolve the independent ROLE Ready deadline from the selected tip. A
@@ -186,30 +183,36 @@ pub fn resolve_successor_ready_cut(
 pub fn selected_role_ready_cut(
     native: &dyn ConsensusApi, tip: Hash64, max_span: u64,
 ) -> io::Result<Option<SuccessorReadyCut>> {
+    selected_purpose_ready_cut(native, tip, RecoveryPurpose::Role, max_span)
+}
+
+pub fn selected_purpose_ready_cut(
+    native: &dyn ConsensusApi, tip: Hash64, purpose: RecoveryPurpose, max_span: u64,
+) -> io::Result<Option<SuccessorReadyCut>> {
     let Some(source) = native.palw_tb1_role_source(tip)? else { return Ok(None) };
-    let scores = source.schedule().vss_and_freeze_blue;
+    let scores = source.plan().rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
     let mut header = native.get_header(tip).map_err(io::Error::other)?;
     if header.hash != tip {
-        return Err(io::Error::other("inconsistent selected ROLE tip"));
+        return Err(io::Error::other("inconsistent selected TB1 tip"));
     }
     if header.blue_score < scores[4] {
         return Ok(None);
     }
     if header.blue_score.checked_sub(scores[0]).is_none_or(|span| span > max_span) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ROLE Ready history exceeds query limit"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 Ready history exceeds query limit"));
     }
     while header.blue_score > scores[4] {
         let selected = native.get_ghostdag_data(header.hash).map_err(io::Error::other)?.selected_parent;
         let prior = native.get_header(selected).map_err(io::Error::other)?;
         if prior.hash != selected || prior.blue_score >= header.blue_score {
-            return Err(io::Error::other("inconsistent selected ROLE history"));
+            return Err(io::Error::other("inconsistent selected TB1 history"));
         }
         header = prior;
     }
     if header.blue_score != scores[4] {
         return Ok(None);
     }
-    source.read_ready(native, tip, header.hash, max_span).map(Some)
+    source.read_purpose_ready(native, tip, header.hash, purpose, max_span).map(Some)
 }
 
 pub fn read_ready_cut(

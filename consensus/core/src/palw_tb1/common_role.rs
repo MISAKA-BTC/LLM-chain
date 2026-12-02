@@ -402,10 +402,15 @@ impl RoleSource {
     pub(super) fn common_suite(&self) -> bool { matches!(self, Self::Common(_)) }
 
     pub fn read_ready(&self, native: &dyn crate::api::ConsensusApi, tip: Hash64, cut: Hash64, span: u64) -> std::io::Result<SuccessorReadyCut> {
+        self.read_purpose_ready(native, tip, cut, RecoveryPurpose::Role, span)
+    }
+
+    pub(super) fn read_purpose_ready(&self, native: &dyn crate::api::ConsensusApi, tip: Hash64, cut: Hash64,
+        purpose: RecoveryPurpose, span: u64) -> std::io::Result<SuccessorReadyCut> {
         use super::vss_public::successor_ready::{read_ready_cut, resolve_common_ready_cut};
         match self {
-            Self::Legacy(r) => read_ready_cut(native, tip, cut, RecoveryPurpose::Role, span, r),
-            Self::Common(e) => resolve_common_ready_cut(native, tip, cut, RecoveryPurpose::Role, span, e),
+            Self::Legacy(r) => read_ready_cut(native, tip, cut, purpose, span, r),
+            Self::Common(e) => resolve_common_ready_cut(native, tip, cut, purpose, span, e),
         }
     }
 }

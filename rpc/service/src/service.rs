@@ -4297,10 +4297,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 view_json:serde_json::json!({"point":tip,"jointReady":report}).to_string() });
         }
         if request.view == "tb1-successor-ready" {
-            use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::{resolve_successor_ready_cut, selected_role_ready_cut}};
+            use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::{resolve_successor_ready_cut, selected_purpose_ready_cut}};
             let (name,hash)=request.key.split_once('/').ok_or_else(|| RpcError::General("expected PURPOSE/READY_CUT_BLOCK".into()))?;
             let purpose=RecoveryPurpose::ORDERED.into_iter().find(|p|p.name()==name).ok_or_else(||RpcError::General("unknown successor purpose".into()))?;
-            let cut = if name == "ROLE" && hash == "selected" {
+            let cut = if hash == "selected" {
                 None
             } else {
                 Some(hash.parse::<kaspa_consensus_core::Hash64>().map_err(|_|RpcError::General("invalid Ready cut block".into()))?)
@@ -4317,7 +4317,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 // RPC work limit, independent of schedule validity.
                 let result = match cut {
                     Some(cut) => resolve_successor_ready_cut(api, tip, cut, purpose, 1024)?,
-                    None => match selected_role_ready_cut(api, tip, 1024)? {
+                    None => match selected_purpose_ready_cut(api, tip, purpose, 1024)? {
                         Some(result) => result,
                         None => return Ok(None),
                     },

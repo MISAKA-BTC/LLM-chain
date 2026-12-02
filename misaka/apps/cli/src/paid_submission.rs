@@ -102,6 +102,26 @@ pub async fn fund_tb1_recovery(
     Ok(())
 }
 
+pub async fn fund_tb1_ready(
+    ctx: &Ctx, pinned: Hash64, purpose: &str, ready: &Path, funding: &Path, output: &Path,
+) -> CliResult {
+    let node = wallet::connect(ctx).await?;
+    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
+        .await.map_err(error)?;
+    let block = node.client.get_block(pinned, false).await.map_err(error)?;
+    let input = tb1_fee_input(&node, funding).await?;
+    if block.header.hash != pinned || block.header.palw_state_root != view.committed_root
+        || !block.verbose_data.is_some_and(|v| v.hash == pinned && v.is_chain_block && v.selected_parent_hash == view.parent)
+        || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("signed Ready requires a current selected sink and its committed parent state"));
+    }
+    let packet = misaka_cli::paid_hex64::prepare_tb1_ready(&node.params, &view.state, block.header.blue_score, purpose, ready, input)
+        .map_err(error)?;
+    save(output, pinned, node.params.genesis.hash, &packet)?;
+    println!("{packet}");
+    Ok(())
+}
+
 pub async fn prepare_tb1_binding(
     ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: &Path, funding: &Path, destination: &Path,
 ) -> CliResult {
