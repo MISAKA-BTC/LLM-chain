@@ -20,7 +20,9 @@ use std::{
 use zeroize::Zeroizing;
 
 mod inbox;
-pub use inbox::{complaint_messages, consistency_message, cross_check_matches, received_pair, retained_ready_message};
+pub use inbox::{
+    check_ready_custody, complaint_messages, consistency_message, cross_check_matches, received_pair, retained_ready_message,
+};
 
 const PLAIN: usize = 4 * 66;
 const ROW: usize = 32 + PLAIN + 16;

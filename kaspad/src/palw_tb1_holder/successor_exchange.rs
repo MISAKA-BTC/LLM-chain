@@ -203,30 +203,7 @@ impl Exchange {
     }
 
     fn store_draft(&self, name: &str, bodies: &[Vec<u8>]) -> io::Result<()> {
-        let directory = self.root.join("testnet12-successor-custody");
-        let path = directory.join(name);
-        let bytes = borsh::to_vec(bodies)?;
-        let mut pending = tempfile::NamedTempFile::new_in(&directory)?;
-        pending.write_all(&bytes)?;
-        pending.as_file().sync_all()?;
-        match pending.persist_noclobber(&path) {
-            Ok(_) => (),
-            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-                let mut saved = Vec::new();
-                OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(&path)?
-                    .take(bytes.len() as u64 + 1)
-                    .read_to_end(&mut saved)?;
-                if saved != bytes {
-                    return Err(io::Error::other("conflicting stored successor phase record"));
-                }
-            }
-            Err(e) => return Err(e.error),
-        }
-        std::fs::File::open(directory)?.sync_all()?;
-        Ok(())
+        retain_once(&self.root.join("testnet12-successor-custody"), name, &borsh::to_vec(bodies)?)
     }
 
     fn prepare_holder_phase(
@@ -311,4 +288,30 @@ impl Exchange {
             link.receive(stream, &key, &self.root, &storage)
         }
     }
+}
+
+/// Sync the record and directory before returning, including on identical retries.
+pub(super) fn retain_once(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let path = directory.join(name);
+    let mut pending = tempfile::NamedTempFile::new_in(directory)?;
+    pending.write_all(bytes)?;
+    pending.as_file().sync_all()?;
+    match pending.persist_noclobber(&path) {
+        Ok(_) => (),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+            let mut saved = Vec::new();
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&path)?
+                .take(bytes.len() as u64 + 1)
+                .read_to_end(&mut saved)?;
+            if saved.as_slice() != bytes {
+                return Err(io::Error::other("conflicting stored successor phase record"));
+            }
+        }
+        Err(e) => return Err(e.error),
+    }
+    std::fs::File::open(directory)?.sync_all()?;
+    Ok(())
 }

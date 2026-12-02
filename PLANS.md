@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- custody CLIの fund-ready は指定した終端block・署名席・保管share・worker生成本文を照合し、round/dealer/席ごとの本文を永続予約して署名する。指定したtestnet手数料入力と上限で掲載用取引を作る。実鍵による作成、送信・包含は未実施。
+
 - 締切ブロックまでの選択枝を一度読み、4 dealerのVSS終端と署名済みReadyを照合する参照経路を追加。getPalwFenceScheduleのview=tb1-successor-ready、key=用途/締切blockで各dealerの署名席とQを取得する。RPCの走査上限は1024 blue、合意規則の上限ではない。定足数成立の実測、資源予約を含むPREPAREDは未確認。
 
 - 後継Readyは選択枝のVSS終端、全peerの照合、必要な異議の包含を確認し、訂正済みなら訂正行のshareを採用。終端anchor・transcript rootに束縛して暗号化保存・再読後に未署名Readyを用意する。実署名・掲載・定足数成立は未実測。

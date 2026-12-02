@@ -123,6 +123,32 @@ pub fn successor_complaints(root:&Path, receipt:&kaspa_consensus_core::palw_tb1:
     misaka_palw_remote::tb1_exposure::successor_dealer::complaint_messages(root,receipt,purpose,dealer,slot,&storage,cut)
 }
 
+/// Explicit operator action. Pin one Ready per seat/dealer/round before signing,
+/// independently of branch rollback. The receiver enforces actual inclusion time.
+pub fn sign_successor_ready(root:&Path, receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    purpose:kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,dealer:usize,end:kaspa_consensus_core::palw_tb1::qualification::Tb1VssEnd)
+    -> io::Result<Vec<u8>> {
+    use kaspa_consensus_core::palw_tb1::{ready_carrier::{successor_ready_message,SUCCESSOR_READY_CONTEXT},qualification::Tb1Ready};
+    use libcrux_ml_dsa::ml_dsa_65;
+    let (holder,storage)=successor_seat(root,receipt)?;
+    misaka_palw_remote::tb1_exposure::successor_dealer::check_ready_custody(root,receipt,purpose,dealer,holder,end,&storage)?;
+    let round=receipt.round_ref(purpose);
+    let raw=round.as_bytes();
+    let row=Tb1Ready{round_ref:&raw,dealer_slot:dealer,holder_slot:holder,end,signature:&[],position:0};
+    let mut message=successor_ready_message(&row).ok_or_else(|| io::Error::other("invalid successor Ready"))?;
+    let directory=root.join("testnet12-successor-custody");
+    let cut=kaspa_consensus_core::Hash64::from_bytes(end.end_anchor);
+    let draft:Vec<Vec<u8>>=read_configuration(&directory.join(format!("unsigned-ready-{round}-{cut}-{dealer}.borsh")))?;
+    if draft.as_slice()!=std::slice::from_ref(&message) { return Err(io::Error::other("Ready differs from local verified draft")); }
+    let key=ml_dsa_65::generate_key_pair(read_key(&root.join("successor-signing.seed"))?);
+    if key.verification_key.as_slice()!=receipt.holders[holder].key.as_slice() { return Err(io::Error::other("holder signing key changed")); }
+    successor_exchange::retain_once(&directory,&format!("reserved-ready-{round}-{dealer}-{holder}"),&message)?;
+    let signature=ml_dsa_65::sign(&key.signing_key,&message,SUCCESSOR_READY_CONTEXT,[0;32]).map_err(|_| io::Error::other("Ready signing failed"))?;
+    ml_dsa_65::verify(&key.verification_key,&message,SUCCESSOR_READY_CONTEXT,&signature).map_err(|_| io::Error::other("Ready verification failed"))?;
+    message.extend(signature.as_slice());
+    Ok(message)
+}
+
 pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
     use kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for;
     use misaka_palw_remote::tb1_exposure::{

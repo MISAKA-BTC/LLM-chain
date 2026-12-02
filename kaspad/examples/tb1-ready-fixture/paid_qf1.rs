@@ -251,6 +251,14 @@ pub(super) fn build(
     Ok(())
 }
 
+pub(super) fn fund_ready(params:&Params,directory:&std::path::Path,receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    purpose:kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,dealer:usize,end:kaspa_consensus_core::palw_tb1::qualification::Tb1VssEnd,
+    funding:&std::path::Path) -> Result<kaspa_rpc_core::RpcTransaction,Box<dyn std::error::Error>> {
+    let funding:Funding=serde_json::from_slice(&read(funding,64<<10)?)?;
+    let payload=kaspad_lib::sign_successor_ready(directory,receipt,purpose,dealer,end)?;
+    fund(&Config::new(params.clone()),funding,payload)
+}
+
 fn fund(config: &Config, funding: Funding, bytes: Vec<u8>) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
     let payer = ml_dsa_87::generate_key_pair(seed(&funding.payer_seed)?);
     let entry = UtxoEntry::new(funding.output.value, funding.output.script_public_key, funding.accepting_daa, false);

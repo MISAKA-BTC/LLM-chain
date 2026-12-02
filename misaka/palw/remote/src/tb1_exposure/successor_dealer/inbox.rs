@@ -231,11 +231,7 @@ pub fn retained_ready_message(
     let Some((end, value)) = outcome else {
         return Ok((cut, None));
     };
-    let mut record = Delivery::new(root, receipt, purpose, dealer, holder)?;
-    record.aad.extend(b"/ready/");
-    record.aad.extend(end.end_anchor);
-    record.aad.extend(end.transcript_root);
-    record.path.set_extension(format!("ready-{cut}"));
+    let record = ready_record(root, receipt, purpose, dealer, holder, end)?;
     let bytes = Zeroizing::new(value.to_bytes());
     save(&record, storage, &bytes[..], [value])?;
     if record.read::<1>(storage)? != [value] {
@@ -252,4 +248,33 @@ pub fn retained_ready_message(
     })
     .ok_or_else(|| invalid("invalid successor Ready coordinates"))?;
     Ok((cut, Some(message)))
+}
+
+fn ready_record(
+    root: &Path,
+    receipt: &RecoveryReceipt,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    end: kaspa_consensus_core::palw_tb1::qualification::Tb1VssEnd,
+) -> io::Result<Delivery> {
+    let mut record = Delivery::new(root, receipt, purpose, dealer, holder)?;
+    record.aad.extend(b"/ready/");
+    record.aad.extend(end.end_anchor);
+    record.aad.extend(end.transcript_root);
+    record.path.set_extension(format!("ready-{}", kaspa_consensus_core::Hash64::from_bytes(end.end_anchor)));
+    Ok(record)
+}
+
+pub fn check_ready_custody(
+    root: &Path,
+    receipt: &RecoveryReceipt,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    end: kaspa_consensus_core::palw_tb1::qualification::Tb1VssEnd,
+    storage: &[u8; 32],
+) -> io::Result<()> {
+    ready_record(root, receipt, purpose, dealer, holder, end)?.read::<1>(storage)?;
+    Ok(())
 }

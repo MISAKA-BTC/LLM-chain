@@ -79,6 +79,21 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             return Err("expected an active recovery state at the selected header commitment".into());
         }
         let receipt = state.tb1_initial_recovery()?.ok_or("selected state has no authorized successor")?;
+        if action == "fund-ready" {
+            let [purpose,dealer,root_hex,rpc_block,funding]=extra else {return Err("expected PURPOSE DEALER TRANSCRIPT_ROOT CONSISTENT_CUT_RPC_BLOCK FUNDING_JSON".into());};
+            use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose,qualification::Tb1VssEnd};
+            let purpose=RecoveryPurpose::ORDERED.into_iter().find(|p|p.name()==purpose.as_str()).ok_or("unknown Ready purpose")?;
+            let rpc:kaspa_rpc_core::RpcBlock=serde_json::from_reader(fs::File::open(rpc_block)?.take(4<<20))?;
+            let block:kaspa_consensus_core::block::Block=rpc.try_into()?;
+            if block.hash()!=point.block || kaspa_consensus_core::hashing::header::hash(&block.header)!=point.block ||
+                block.header.blue_score!=receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[3] {
+                return Err("expected selected state at the consistent-phase deadline".into());
+            }
+            let end=Tb1VssEnd{end_anchor:point.block.as_bytes(),transcript_root:root_hex.parse::<Hash64>()?.as_bytes()};
+            let tx=paid_qf1::fund_ready(&params,directory.as_ref(),&receipt,purpose,dealer.parse()?,end,funding.as_ref())?;
+            println!("{}",serde_json::json!({"successor":receipt.statement.successor,"round":receipt.round_ref(purpose),"transaction":tx}));
+            return Ok(());
+        }
         if action == "complaints" {
             use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
             let [purpose, dealer, rpc_block] = extra else { return Err("expected PURPOSE DEALER EXCHANGE_CUT_RPC_BLOCK".into()) };
