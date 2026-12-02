@@ -245,23 +245,29 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
     release_packet = 4 + 3 * 64 + 2 * 4 + 4 * (4 + 66) + COMMON_SIGNATURE_BYTES
     exposed_journal = (8 + 64 + 4) + (4 * 64 + 2 * 8) + 64
     after_release = dict(custody)
+    vote_exchange = {}
+    vote = 1 + COMMON_SIGNATURE_BYTES
+    # One application frame per directed sender/recipient pair on a successful pass.
+    push = 4 + 2 + 64 + vote
+    routes = 4 * 3
     if short_freeze:
-        after_release.update(shortVoteReservation=(1, 8 + 64 + 385), shortVote=(1, 1 + COMMON_SIGNATURE_BYTES))
+        after_release.update(shortVoteReservation=(1, 8 + 64 + 385), shortVote=(4, vote),
+                             shortCertificate=(1, SHORT_FREEZE_BYTES))
+        vote_exchange['shortFreezeVoteExchange'] = dict(
+            bytesPerSuccessfulPush=push, directedRoutesFourSeats=routes,
+            logicalBytesOneRound=routes * push, logicalBytesThreeRounds=3 * routes * push,
+            scope='One successful SFV1 vote per directed route per purpose. Excludes retransmissions and transport headers.')
     after_release.update(exposureJournal=(1, exposed_journal), signedRelease=(1, release_packet))
     shared = dict(marker=(1, 64), journalManifest=(1, 3 * 64 + 1 + COMMON_KEY_BYTES + (8 if short_freeze else 0)),
                   miningReleaseRequests=(2, 64), ownerBindingBody=(1, key_body))
-    handover_exchange = {}
     if authenticated_handover:
-        vote = 1 + COMMON_SIGNATURE_BYTES
         # The predecessor journal is shared across this assignment's three purposes.
         # It stores the 8-byte tag, 64-byte lock ID and exact signed Borsh statement.
         statement = 13 * 64 + 2 * 8
         shared.update(handoverVoteJournal=(1, 8 + 64 + statement), handoverVotes=(4, vote),
                       handoverPacket=(1, HANDOVER_BYTES))
         # HCV1 header, sender and recipient, statement ID, then one seat's vote.
-        push = 4 + 2 + 64 + vote
-        routes = 4 * 3
-        handover_exchange['handoverVoteExchange'] = dict(
+        vote_exchange['handoverVoteExchange'] = dict(
             bytesPerSuccessfulPush=push, directedRoutesFourSeats=routes,
             logicalBytesOnePushPerDirectedRoute=push * routes,
             scope='One normal handover with all four seats, counting each directed push once. '
@@ -305,7 +311,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                     logicalBytesPerRound=per_round, logicalBytesThreeRounds=3 * per_round,
                     scope='Four participating seats, both stream directions, one successful transfer per directed route. '
                           'Excludes retries and network headers; these bytes consume no public carrier Mass.'),
-                **handover_exchange,
+                **vote_exchange,
                 reservationLedger=dict(
                     assignmentKeyBytes=len(b'TB1/stage-capacity/v1/') + 64,
                     assignmentValueBytes=2 * 64 + 2 * 8 + 3 * 9 * (2 * 8 + 6 * 8),

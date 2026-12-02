@@ -147,7 +147,9 @@ class CommonRecoveryTest(unittest.TestCase):
         review = r.capacity_review(proposal(), short_freeze=True)
         legacy = r.capacity_review(proposal())
         field = 'logicalBytesPerSeatExcludingCache'
-        self.assertEqual(review['releasedCustody'][field] - legacy['releasedCustody'][field], 8 + 3*(457 + 4628))
+        self.assertEqual(review['releasedCustody'][field] - legacy['releasedCustody'][field], 8 + 3*(457 + 4*4628 + 14277))
+        self.assertEqual(review['shortFreezeVoteExchange']['logicalBytesThreeRounds'], 169128)
+        self.assertNotIn('shortFreezeVoteExchange', legacy)
         self.assertEqual([w['minimum'] for w in review['daaWindows'] if w['stage'] == 'shortFreezeCertificate'], [load]*3)
 
     def test_short_depth_replay_waits_for_daa_and_an_extra_carrier_edge(self):
