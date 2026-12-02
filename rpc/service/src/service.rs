@@ -1103,7 +1103,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             && (self.config.params.private_fow1_public_final() && self.palw_drill_pay_payloads.is_some()
                 || self.palw_drill_pay_payloads.is_none()
                     && self.config.params.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(session.get_virtual_daa_score())));
-        if expiry_burn && !funding_requested { return Err(RpcError::UnsupportedFeature); }
+        if (expiry_burn || legacy_source) && !funding_requested { return Err(RpcError::UnsupportedFeature); }
         let (script_public_key, miner_extra, funding_job) = if funding_requested {
             // The request dedicates this template's worker destination to a
             // single job. The selected-parent and candidate-DAA checks below

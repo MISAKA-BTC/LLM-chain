@@ -2335,7 +2335,9 @@ impl PalwProducerService {
         };
         #[cfg(feature = "private-integration-config")]
         let miner_data = match source {
-            Some(job) => MinerData::new(kaspa_consensus_core::palw_state_v2::moe3_award::funding_script(self.config.genesis_hash, job), miner_data.extra_data),
+            Some((job, expiry_burn)) => MinerData::new(
+                kaspa_consensus_core::palw_state_v2::moe3_award::source_script(self.config.genesis_hash, job, expiry_burn), miner_data.extra_data,
+            ),
             None => miner_data,
         };
         let mut template = self
@@ -2345,12 +2347,15 @@ impl PalwProducerService {
             .await
             .map_err(|e| format!("no block template: {e}"))?;
         #[cfg(feature = "private-integration-config")]
-        if let Some(job) = source {
+        if let Some((job, expiry_burn)) = source {
             let parent = template.selected_parent_hash;
             if parent != facts.chain_point {
                 return Err("MOE3 source template moved from the requested parent".into());
             }
             let daa = template.block.header.daa_score;
+            if expiry_burn != self.consensus_config.params.moe3_market_burn_active(daa) {
+                return Err("MOE3 source request differs from activation at source DAA".into());
+            }
             session.clone().spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job))
                 .await.map_err(|e| e.to_string())?;
         }

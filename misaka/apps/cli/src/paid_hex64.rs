@@ -855,8 +855,6 @@ pub fn check_moe3_funding_source(
     params: &kaspa_consensus_core::config::params::Params, state: &PalwChainStateV2, source: &kaspa_consensus_core::block::Block,
     reference: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference, accepted: Hash64,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use kaspa_consensus::processes::coinbase::CoinbaseManager;
-    use kaspa_consensus_core::palw_state_v2::moe3_award::source_script;
     let point = state.last_point().ok_or("missing selected point for MOE3 source")?;
     // Rule E's selected source header commits the preceding state. The caller
     // pins that carriage before staging; the node rechecks at the child DAA.
@@ -867,6 +865,14 @@ pub fn check_moe3_funding_source(
     {
         return Err("MOE3 source, selected Original, signed plan or fee inputs differ".into());
     }
+    check_source_subsidy(params, source, reference)
+}
+
+pub fn check_source_subsidy(
+    params: &Params, source: &kaspa_consensus_core::block::Block, reference: Moe2AwardReference,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus::processes::coinbase::CoinbaseManager;
+    use kaspa_consensus_core::palw_state_v2::moe3_award::source_script;
     let coinbase = source.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing source coinbase")?;
     let data = CoinbaseManager::new(params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len,
         params.deflationary_phase_daa_score, params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history())

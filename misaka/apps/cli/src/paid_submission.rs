@@ -425,6 +425,42 @@ pub async fn prepare_tb1_binding(
     Ok(())
 }
 
+pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64) -> CliResult {
+    use kaspa_consensus_core::{block::Block, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        palw_state_v2::moe3_award, palw_tb1::verify_accepted_body};
+    let node = wallet::connect(ctx).await?;
+    let original = node.client.get_block(original_block, true).await.map_err(error)?;
+    if !original.verbose_data.as_ref().is_some_and(|v| v.is_chain_block && v.hash == original_block) {
+        return Err(error("MOE3 Original is outside the selected chain"));
+    }
+    let original = Block::try_from(original).map_err(error)?;
+    verify_accepted_body(&original, original_block).map_err(|why| error(format!("invalid Original body: {why:?}")))?;
+    let job = Moe2AwardReference::from_transactions(original.transactions.iter()).map_err(|why| error(why.reason()))?;
+    let info = node.client.get_block_dag_info().await.map_err(error)?;
+    let (view, _) = selected_carriage(&node, info.sink).await?;
+    if view.state.qf1_original_receipt(job.claim).map(|(block, _)| block) != Some(original_block) {
+        return Err(error("source job differs from the selected Original receipt"));
+    }
+    let genesis = node.params.genesis.hash;
+    let expiry_burn = node.params.moe3_market_burn_active(info.virtual_daa_score);
+    let producer = view.state.qf1_original_producer(job.claim, original_block)
+        .and_then(|key| view.state.bond(&key)).ok_or_else(|| error("missing Original producer payout"))?;
+    // A node that ignores the source request returns the ordinary producer script;
+    // check_source_subsidy below then rejects that template.
+    let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&producer.payout_payload.as_bytes());
+    let address = kaspa_txscript::extract_script_pub_key_address(&script, node.params.prefix()).map_err(error)?;
+    let extra = moe3_award::source_template_request_at(genesis, job, expiry_burn);
+    let template = node.client.get_block_template(address, extra).await.map_err(error)?;
+    let block = Block::try_from(template.block.clone()).map_err(error)?;
+    if !template.is_synced || !block.header.direct_parents().contains(&info.sink)
+        || node.client.get_block_dag_info().await.map_err(error)?.sink != info.sink {
+        return Err(error("MOE3 template requires a synchronized node and a current source parent"));
+    }
+    misaka_cli::paid_hex64::check_source_subsidy(&node.params, &block, job).map_err(error)?;
+    println!("{}", serde_json::json!({"claim":job.claim,"originalBlock":original_block,"sink":info.sink,"template":template}));
+    Ok(())
+}
+
 pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     let stage: SignedStage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
     let node = wallet::connect(ctx).await?;

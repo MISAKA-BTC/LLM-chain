@@ -504,3 +504,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常heartbeatはQF1 Originalの取引タグを認識してもclaim markerを生成せず、既存の台帳試験はそのmarkerを手入力していた。選択親で認証済みEXEC closeと公開証明の祖先関係を照合し、候補ブロックのblue/DAAで共通Original受付検査に合格した場合だけcoinbaseへClaim IDを入れるよう接続。既存試験の正常系を自動markerに変更。Rust構文と差分のみ確認、ビルド・実行・配備は未実施。
 
 - MOE3受賞の通常CLIで、親状態を共有する別ブロックを報酬原資として指定できた。署名前に原資ブロックと指定した選択ブロックの一致を確認し、送信前にもその実body・元ClaimのOriginal・原資script・選択tipを照合する。保存済みpacketも同じ送信検査を通る。Finalのheartbeat markerは既存の共通検証を使用。Rust構文・差分を確認し、ビルド・公開決済は未実施。
+
+- 通常CLIに mining moe3-source-template --original-block を接続。選択枝に収録されたOriginalからjobを読み、登録producerの通常宛先で原資指定RPCを要求し、返された同期済みtemplateの補助金と契約別宛先を照合する。原資要求が無効な場合の旧RPCの通常templateへのフォールバックを修正。隔離producerもSRC1/SRC2を保持し候補DAAで照合する。両版と親不一致のRust回帰を追加。構文・差分のみ確認し、公開採掘・決済は未実施。

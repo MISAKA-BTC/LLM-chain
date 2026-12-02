@@ -1,7 +1,7 @@
 //! One parent-pinned job for a local paid-profile source miner.
 use kaspa_consensus_core::{
     Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-    palw_state_v2::moe3_award::source_template_reference,
+    palw_state_v2::moe3_award::{SOURCE_REQUEST_V2, source_template_reference},
 };
 use serde::Deserialize;
 use std::{fs::File, io::Read};
@@ -13,7 +13,7 @@ struct Request {
     extra_data: String,
 }
 
-pub(super) fn requested(genesis: Hash64, parent: Hash64) -> Result<Option<Moe2AwardReference>, String> {
+pub(super) fn requested(genesis: Hash64, parent: Hash64) -> Result<Option<(Moe2AwardReference, bool)>, String> {
     let launch = std::env::var_os("MISAKA_PRIVATE_MOE3_LAUNCH_DIR").map(std::path::PathBuf::from);
     let path = launch.as_ref().map(|dir| dir.join("source-request.json"))
         .or_else(|| std::env::var_os("MISAKA_PRIVATE_MOE3_SOURCE_REQUEST").map(Into::into));
@@ -27,9 +27,15 @@ pub(super) fn requested(genesis: Hash64, parent: Hash64) -> Result<Option<Moe2Aw
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() > 4096 { return Err("oversize private source request".into()); }
-    let request: Request = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    decode_source_request(genesis, parent, &bytes).map(Some)
+}
+
+fn decode_source_request(genesis: Hash64, parent: Hash64, bytes: &[u8]) -> Result<(Moe2AwardReference, bool), String> {
+    let request: Request = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if request.parent != parent { return Err("private source request is for another selected parent".into()); }
-    source_template_reference(genesis, request.extra_data.as_bytes()).map(Some).map_err(str::to_owned)
+    let bytes = request.extra_data.as_bytes();
+    let job = source_template_reference(genesis, bytes).map_err(str::to_owned)?;
+    Ok((job, bytes.starts_with(SOURCE_REQUEST_V2)))
 }
 
 /// A paid-profile signer can hand its sealed award to a separate submitBlock
@@ -87,5 +93,23 @@ pub(super) fn reserve_floor_finish(parent: Hash64) -> Result<Option<std::path::P
         Ok(()) => Ok(Some(finishing)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("private floor completion permit: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod source_contract_tests {
+    use super::*;
+    use kaspa_consensus_core::palw_state_v2::moe3_award::source_template_request_at;
+
+    #[test]
+    fn local_source_preserves_the_requested_contract_and_parent() {
+        let id = Hash64::from_u64_word;
+        let job = Moe2AwardReference { claim: id(1), attempt: [2; 32], close: id(3), slot: 4, reservation: id(5) };
+        for v2 in [false, true] {
+            let extra = String::from_utf8(source_template_request_at(id(6), job, v2)).unwrap();
+            let wire = serde_json::to_vec(&serde_json::json!({"parent":id(7),"extraData":extra})).unwrap();
+            assert_eq!(decode_source_request(id(6), id(7), &wire).unwrap(), (job, v2));
+            assert!(decode_source_request(id(6), id(8), &wire).is_err());
+        }
     }
 }

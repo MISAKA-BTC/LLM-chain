@@ -644,6 +644,12 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Request a worker block template that dedicates its subsidy to this accepted Original.
+    #[cfg(unix)]
+    Moe3SourceTemplate {
+        #[arg(long)]
+        original_block: kaspa_consensus_core::Hash64,
+    },
     /// Prepare the signed carriers for a registered HEX64 mining or Court stage at a pinned header.
     #[cfg(unix)]
     PaidHex64 {
@@ -3791,6 +3797,10 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::save(&output_packet, pinned_block, node.params.genesis.hash, &packet)?;
             println!("{packet}");
             Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::Moe3SourceTemplate { original_block }) => Box::pin(async move {
+            paid_submission::moe3_source_template(ctx, original_block).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PaidHex64 { pinned_block, request, output_packet }) => Box::pin(async move {
