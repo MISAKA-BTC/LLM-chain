@@ -136,6 +136,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
                 if used.spend.work != work
                     || used.certificate_block == hold.freeze_block
                     || used.spend.producer != award.miner
+                    || (used.spend.purpose == super::ExecPurpose::Slice && used.accepting == used.carrier)
                     || used.spend.purpose != hold.purpose
                     || used.spend.slot > last_slot
                     || !(hold.freeze.first_slot..hold.freeze.end_slot_exclusive)
@@ -280,6 +281,10 @@ mod tests {
         assert!(check_snapshot(&route).is_err()); // consumption is ahead of selected cursor
         route.aux.insert(cursor, borsh::to_vec(&12u64).unwrap());
         check_snapshot(&route).unwrap(); // later heartbeat advanced the cursor
+        let mut self_settled = spent_row.clone();
+        self_settled.accepting = self_settled.carrier;
+        route.aux.insert(spent.clone(), borsh::to_vec(&self_settled).unwrap());
+        assert!(check_snapshot(&route).is_err()); // no distinct covering anchor for this slice
         let mut premature = spent_row.clone();
         premature.certificate_block = premature.reservation.freeze_block;
         route.aux.insert(spent.clone(), borsh::to_vec(&premature).unwrap());

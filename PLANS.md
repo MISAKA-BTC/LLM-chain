@@ -592,3 +592,5 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1 初回3署名前の通常ROLE継続審査で、同一strideの反復により過去の複数世代が証拠期限内に残る場合の、割当数と6資源列の必須保持量を算出する。最新の認証可能DAAでも不足する案を拒否。37件の対象Python試験成功（ML-DSA-87対応OpenSSL、公開署名は未取得）。
 
 - SmolLM2の委員会登録・有償descriptor提案/開示・YES票の読戻しで、搬送ブロックの署名済み本文とPALWの状態に加え、選択子ブロックのnative受理IDを照合する。部分受理・重複IDは費用精算の成功扱いから除外。関連Python試験23件成功。実取引の提出・支出なし。
+
+- I17のEXEC_SLICEは後続anchorのcovered-slice裁定でconsumptionを記録する。通常foldが搬送ヘッダ自身を受理anchorとして消費する経路を拒否し、cold/pruned snapshotも同じ組合せを拒否する。復元fixtureに自己消費の拒否を追加。Rust構文確認のみ、実行試験・profile有効化は未実施。

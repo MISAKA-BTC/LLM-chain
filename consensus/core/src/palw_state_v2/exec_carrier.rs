@@ -341,6 +341,11 @@ pub(super) fn apply(builder: &mut TransitionBuilder<'_>, parent: &PalwChainState
     if accepted.block != ctx.block {
         return Err(bad("common carrier differs from accepting header"));
     }
+    // Slice admission is decided by a later covering anchor. Its own
+    // header has no covered-slice verdict with which to debit the credit.
+    if accepted.spend().is_some_and(|spend| spend.purpose == ExecPurpose::Slice) {
+        return Err(bad("accepting carrier cannot settle its own EXEC slice"));
+    }
     for merged in &extras.merged_exec_carriers {
         if merged.block == ctx.block || merged.spend.is_none() || !merged.changes.is_empty() {
             return Err(bad("unexpected carrier in EXEC prefix"));
