@@ -80,6 +80,28 @@ pub struct RecoveryHolder {
     pub key: [u8; 1952],
 }
 
+/// Terms of a single native holder lease. Each communication-key commitment
+/// and control-capacity reservation is ordered EXEC, PANEL, ROLE.
+#[derive(Clone, BorshDeserialize, BorshSerialize)]
+pub struct HolderLease {
+    pub funding: crate::palw_state_v2::PalwBondKeyV2,
+    pub lot_index: u64,
+    pub owner: Hash64,
+    pub holder_key: [u8; 1952],
+    pub communication_keys: [Hash64; 3],
+    pub control_reservations: [Hash64; 3],
+    pub amount_sompi: u64,
+    pub from_daa: u64,
+    pub until_exclusive_daa: u64,
+}
+
+impl HolderLease {
+    pub fn id(&self) -> Hash64 {
+        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/holder-lease/v1")
+            .chain_update(borsh::to_vec(self).expect("fixed holder lease")).finalize().into())
+    }
+}
+
 const HOLDER_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/successor-holder/v1";
 const ROSTER_DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/successor-roster/v1";
 
@@ -124,6 +146,7 @@ use crate::palw_native_resource_v1::wire::wire_struct;
 wire_struct!(RecoveryRound; [u64; 6], u64, u64, Hash64);
 wire_struct!(RecoveryPlan; Hash64, Hash64, [RecoveryRound; 3]);
 wire_struct!(RecoveryStatement; Hash64, Hash, Hash64, u64, Hash64, Hash64, Hash64, u64, u64);
+wire_struct!(HolderLease; crate::palw_state_v2::PalwBondKeyV2, u64, Hash64, [u8; 1952], [Hash64; 3], [Hash64; 3], u64, u64, u64);
 wire_struct!(RecoveryHolder; Hash64, [u8; 1952]);
 wire_struct!(RecoveryReceipt; Hash64, Hash64, RecoveryStatement, RecoveryPlan, [RecoveryHolder; 4]);
 

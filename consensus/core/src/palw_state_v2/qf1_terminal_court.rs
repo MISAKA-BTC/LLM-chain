@@ -23,7 +23,8 @@ use crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt;
 
 use crate::palw_tb1::{mad2_proposal::{ModelClass, Proposal}, mad2_quorum::VerifiedBallot};
 
-use crate::palw_tb1::rebootstrap::RecoveryReceipt;
+use crate::palw_tb1::rebootstrap::{HolderLease, RecoveryHolder, RecoveryPlan, RecoveryReceipt};
+const HOLDER_LEASE_PREFIX: &[u8] = b"TB1/holder-lease/v1/";
 const TB1_RECOVERY_KEY: &[u8] = b"TB1/testnet12/initial-recovery/v1";
 const MAD2_AUTHORITY_KEY: &[u8] = b"mad2-authority";
 
@@ -79,7 +80,7 @@ wire_struct!(crate::palw_bmr1::Source; PalwBondKeyV2, Hash64, u64, u64);
 impl NativeWireScanV1 for crate::palw_bmr1::Purpose {
     fn scan_native_wire_v1<R: std::io::Read>(frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
         match frame.byte()? {
-            0..=3 => Ok(NativeWireShapeV1::default()),
+            0..=4 => Ok(NativeWireShapeV1::default()),
             _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unknown BMR1 lot purpose")),
         }
     }
@@ -289,6 +290,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.len() == 69 && key[0] == b'F' { return crate::palw_bmr1::Source::scan_native_wire_v1(frame); }
     if key.len() == 77 && key[0] == b'L' { return crate::palw_bmr1::Lot::scan_native_wire_v1(frame); }
+    if key.strip_prefix(HOLDER_LEASE_PREFIX).is_some_and(|id| id.len() == 64) {
+        return HolderLease::scan_native_wire_v1(frame);
+    }
     if key == TB1_RECOVERY_KEY { return RecoveryReceipt::scan_native_wire_v1(frame); }
     if key == MAD2_AUTHORITY_KEY {
         return AdmissionAuthorityReceipt::scan_native_wire_v1(frame);
@@ -453,6 +457,38 @@ impl PalwChainStateV2 {
 
     pub fn mad2_verified_ballot(&self, accepted: Hash64) -> Option<VerifiedBallot> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'q', &accepted.as_bytes()))
+    }
+
+    pub fn tb1_recovery_holders_funded(
+        &self, holders: &[RecoveryHolder; 4], plan: &RecoveryPlan, daa: u64,
+        mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+    ) -> std::io::Result<bool> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(false) };
+        let mut lots = std::collections::BTreeSet::new();
+        let mut reservations = std::collections::BTreeSet::new();
+        for holder in holders {
+            let key = [HOLDER_LEASE_PREFIX, holder.lease.as_byte_slice()].concat();
+            let Some(bytes) = route.aux.get(&(TABLE, key)) else { return Ok(false) };
+            let lease: HolderLease = borsh::from_slice(bytes)?;
+            if lease.id() != holder.lease || lease.holder_key != holder.key || !lots.insert((lease.funding, lease.lot_index))
+                || lease.amount_sompi == 0 || !(lease.from_daa..lease.until_exclusive_daa).contains(&daa)
+                || plan.rounds.iter().any(|round| round.deadline_exclusive_daa > lease.until_exclusive_daa)
+                || lease.communication_keys.contains(&Hash64::default())
+                || lease.communication_keys.iter().collect::<std::collections::BTreeSet<_>>().len() != 3
+                || lease.control_reservations.iter().any(|id| *id == Hash64::default() || !reservations.insert(*id))
+            { return Ok(false); }
+            let Some(bond) = self.bond(&lease.funding) else { return Ok(false) };
+            let Some(lot) = self.bmr1_lot(lease.funding, lease.lot_index) else { return Ok(false) };
+            let Some(source) = self.bmr1_source(lease.funding) else { return Ok(false) };
+            if !matches!(bond.status, PalwBondStatusV2::Active) || bond.operator_id != lease.owner
+                || source.owner != lease.owner || source.funding != lease.funding || source.sequence < lease.lot_index
+                || lot.purpose != crate::palw_bmr1::Purpose::Tb1Holder || lot.model != holder.lease
+                || lot.funding != lease.funding || lot.index != lease.lot_index || lot.owner != lease.owner
+                || !lot.held || lot.remaining != lease.amount_sompi || source.reserved < lot.remaining
+                || source.reserved > bond.collateral || unspent(&lease.funding.0).is_none_or(|amount| amount < bond.collateral)
+            { return Ok(false); }
+        }
+        Ok(true)
     }
 
     pub fn tb1_initial_recovery(&self) -> std::io::Result<Option<RecoveryReceipt>> {

@@ -13,6 +13,8 @@ pub enum Purpose {
     Mining,
     Panel,
     GateC,
+    /// Model-independent collateral dedicated to a TB1 holder lease.
+    Tb1Holder,
 }
 
 impl Purpose {

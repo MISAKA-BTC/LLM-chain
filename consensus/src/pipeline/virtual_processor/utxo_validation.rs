@@ -2686,7 +2686,7 @@ impl VirtualStateProcessor {
             .and_then(|tx| coinbase_payload_extra_data(&tx.payload))
             .and_then(palw_coinbase_marker)
         else {
-            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state);
+            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point).map(|entry| entry.amount));
         };
         if let Some(plan_id) = self.palw_mad2_plan_at(header.daa_score)
             && state.mad2_admission_authority().is_none()
