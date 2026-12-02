@@ -510,6 +510,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"TB1 selected ledger unavailable"))
     }
 
+    /// Accepted short-freeze certificate block, close and FreezeId at the pinned selected tip.
+    fn palw_tb1_short_freeze(&self, _tip: BlockHash, _round: BlockHash) -> std::io::Result<Option<[BlockHash; 3]>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected TB1 short certificate unavailable"))
+    }
+
     fn palw_tb1_open_role_freeze(&self, _tip: BlockHash, _round: BlockHash)
         -> std::io::Result<Option<(crate::palw_tb1::common_role::CommonRoleFreeze, usize)>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "common ROLE freeze unavailable"))

@@ -379,6 +379,7 @@ fn custody_anchor_state(native: &dyn ConsensusApi, anchor: Hash64, epoch: u64) -
 /// quarantined across close, restart and restore using independent durable
 /// state in that case. A partial marker makes the journal unreadable.
 pub struct HolderJournal<K> {
+    short_round: Option<Hash64>,
     halt: Option<Result<(), Arc<io::Error>>>,
     file: File,
     path: PathBuf,
@@ -427,7 +428,7 @@ impl<K> HolderJournal<K> {
         }
         try_exclusive_lease(&file)
             .map_err(|error| if error.kind() == ErrorKind::WouldBlock { Tb1CustodyError::JournalInUse } else { error.into() })?;
-        let mut journal = Self { halt: None, file, path, directory: File::open(dir)?, id, key, slot };
+        let mut journal = Self { short_round: None, halt: None, file, path, directory: File::open(dir)?, id, key, slot };
         let anchor = journal.read_record()?.as_ref().map(Self::record_anchor);
         Ok((journal, anchor))
     }
@@ -538,8 +539,39 @@ impl<K> HolderJournal<K> {
         Hash64::from_bytes(body[..64].try_into().expect("fixed anchor width"))
     }
 
+    /// A selected close survives loss of an including certificate. Its share may only be
+    /// emitted again after a matching certificate has been accepted on the current branch.
+    fn short_branch(native: &dyn ConsensusApi, close: Hash64, epoch: u64) -> Result<(bool, u64, Hash64), Tb1CustodyError> {
+        let tip = native.get_sink();
+        if stable_import_epoch(native)? != epoch { return Err(Tb1CustodyError::ViewChanged { tip }); }
+        let selected = native.is_chain_ancestor_of(close, tip).map_err(Tb1CustodyError::NativeRead)?;
+        let daa = native.get_header(tip).map_err(Tb1CustodyError::NativeRead)?.daa_score;
+        if native.get_sink() != tip || stable_import_epoch(native)? != epoch { return Err(Tb1CustodyError::ViewChanged { tip }); }
+        Ok((selected, daa, tip))
+    }
+
+    fn certified_window(&self, native: &dyn ConsensusApi, freeze: Tb1HolderFreeze, epoch: u64) -> Result<(), Tb1CustodyError> {
+        if let Some(round) = self.short_round {
+            let (selected, daa, tip) = Self::short_branch(native, freeze.accepting_block, epoch)?;
+            if !selected { return Err(Tb1CustodyError::DifferentBranch); }
+            let receipt = native.palw_tb1_short_freeze(tip, round)?;
+            if native.get_sink() != tip || stable_import_epoch(native)? != epoch { return Err(Tb1CustodyError::ViewChanged { tip }); }
+            if !receipt.is_some_and(|[_, close, id]| close == freeze.accepting_block && id.as_bytes() == freeze.freeze_id) {
+                return Err(Tb1CustodyError::NativeUnavailable("matching TB1 short freeze certificate unavailable"));
+            }
+            freeze.check_window(daa)?;
+        }
+        Ok(())
+    }
+
     fn check_exposed(&mut self, native: &dyn ConsensusApi, body: &[u8; BODY], epoch: u64) -> Result<u64, Tb1CustodyError> {
         let anchor = Self::record_anchor(body);
+        if self.short_round.is_some() {
+            let (selected, daa, _) = Self::short_branch(native, anchor, epoch)?;
+            if selected { return Ok(daa); }
+            let checksum = Self::checksum(&header(&self.id, self.slot), body);
+            return Err(self.halt_round(Some(Self::abort_marker(&checksum))));
+        }
         let (state, daa, _) = custody_anchor_state(native, anchor, epoch)?;
         match state {
             AnchorState::Finalized => Ok(daa),
@@ -635,15 +667,16 @@ impl<K> HolderJournal<K> {
         body[192..256].copy_from_slice(&Sha3_512::digest(message));
         body[256..264].copy_from_slice(&freeze.release_from_daa.to_be_bytes());
         body[264..].copy_from_slice(&freeze.deadline_exclusive_daa.to_be_bytes());
+        self.certified_window(native, freeze, epoch)?;
         match previous {
             Some(previous) if previous != body => return Err(Tb1CustodyError::Conflict),
             Some(_) => {}
             None => {
                 freeze.check_tip_deadline(native)?;
-                let (state, daa, _) = custody_anchor_state(native, freeze.accepting_block, epoch)?;
-                freeze.check_window(daa)?;
-                if !matches!(state, AnchorState::Finalized) {
-                    return Err(Tb1CustodyError::NotFinalized);
+                if self.short_round.is_none() {
+                    let (state, daa, _) = custody_anchor_state(native, freeze.accepting_block, epoch)?;
+                    freeze.check_window(daa)?;
+                    if !matches!(state, AnchorState::Finalized) { return Err(Tb1CustodyError::NotFinalized); }
                 }
                 let checksum = Self::checksum(&header(&self.id, self.slot), &body);
                 self.file.seek(SeekFrom::End(0))?;

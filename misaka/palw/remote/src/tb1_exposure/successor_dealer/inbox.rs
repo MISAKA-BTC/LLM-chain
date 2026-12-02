@@ -435,6 +435,7 @@ fn reserve_and_sign_with<K>(
     let sig = sign(&packet, &journal.key)?;
     let saved = journal.read_record()?.ok_or_else(|| invalid("missing successor exposure reservation"))?;
     freeze.check_window(journal.check_exposed(native, &saved, epoch)?)?;
+    journal.certified_window(native, freeze, epoch)?;
     if stable_import_epoch(native)? != epoch || native.get_sink() != tip { return Err(invalid("selected successor view changed")); }
     journal.check_journal_path()?;
     packet.extend(sig.as_slice());

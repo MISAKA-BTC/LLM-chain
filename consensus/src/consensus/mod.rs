@@ -1557,6 +1557,10 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_short_freeze(&self, tip: BlockHash, round: BlockHash) -> std::io::Result<Option<[BlockHash; 3]>> {
+        self.read_holder_state(tip, |state, _| state.tb1_short_freeze(round))
+    }
+
     fn palw_tb1_open_role_freeze(&self, tip: BlockHash, round: BlockHash)
         -> std::io::Result<Option<(kaspa_consensus_core::palw_tb1::common_role::CommonRoleFreeze, usize)>> {
         self.read_holder_state(tip, |state, limit| {
