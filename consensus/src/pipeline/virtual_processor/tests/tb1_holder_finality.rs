@@ -2820,6 +2820,9 @@ async fn exercise_prepared_exec_certificate(
             let opened = node.take(template, "shared public End request without a seat").await;
             let (_, pending) = node.chain.tip_state();
             assert!(pending.qf1_pending_material_case(original, key).unwrap().is_some());
+            let (_, deadline) = pending.qf1_original_receipt(original).unwrap();
+            assert!(pending.qf1_pending_material_case_at(original, key, deadline - 1).unwrap().is_some());
+            assert!(pending.qf1_pending_material_case_at(original, key, deadline).unwrap().is_none());
             assert!(pending.qf1_terminal_blocks_award(original));
             assert_eq!(pending.qf1_court_outcome(original), Some(Qf1CourtOutcome::Pending));
             let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(opened.hash()).unwrap();

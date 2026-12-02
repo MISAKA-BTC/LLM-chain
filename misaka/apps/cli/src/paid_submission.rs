@@ -620,6 +620,30 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("selected tip changed during G14 reply review; retry the signed packet"));
         }
     }
+    use kaspa_consensus_core::palw_tb1::panel_material::REPLY_TAG;
+    let mut replies = native.iter().filter_map(|tx| tx.payload.strip_prefix(REPLY_TAG.as_slice()));
+    if let Some(reply) = replies.next() {
+        use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
+        if replies.next().is_some() {
+            return Err(error("multiple Court material replies in one signed group"));
+        }
+        let (actor, _) = reply.split_first_chunk::<64>().ok_or_else(|| error("missing Court material actor"))?;
+        let actor = Hash64::from_bytes(*actor);
+        let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
+        let expected = view.state.qf1_pending_material_case_at(reference.claim, actor, head.daa_score).map_err(error)?
+            .ok_or_else(|| error("material request was not pending at the signed stage"))?;
+        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let (live, header) = selected_carriage(&node, tip).await?;
+        let current = live.state.qf1_pending_material_case_at(reference.claim, actor, header.daa_score).map_err(error)?
+            .ok_or_else(|| error("material request is closed or its reply deadline has passed"))?;
+        if current.request_block() != expected.request_block() || current.attempt() != reference.attempt
+            || live.state.qf1_original_receipt(reference.claim) != view.state.qf1_original_receipt(reference.claim) {
+            return Err(error("material reply differs from the selected request or Original"));
+        }
+        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+            return Err(error("selected tip changed during material reply review; retry the signed packet"));
+        }
+    }
     use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, work_disclosure};
     if native.iter().any(|tx| tx.payload.starts_with(FINAL_TAG)) {
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_tb1::candidate_carriage};

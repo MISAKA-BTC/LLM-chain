@@ -361,7 +361,7 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
     if let Operation::MaterialRequestStatus { claim, actor } | Operation::MaterialReply { claim, actor, .. } = &request.operation {
         use kaspa_consensus_core::palw_tb1::panel_material::{MAX_TRACE_PATH_DEPTH, material_reply_marker, material_reply_max_bytes};
         let (claim, actor) = (*claim, *actor);
-        let case = state.qf1_pending_material_case(claim, actor)?.ok_or("no live material request")?;
+        let case = state.qf1_pending_material_case_at(claim, actor, intake_daa)?.ok_or("no live material request")?;
         let (block, deadline) = state.qf1_original_receipt(claim).ok_or("missing selected Original")?;
         let reference = Moe2AwardReference::for_slot(claim, attempt, &slot);
         if !registration.ticket_qualified_panel || case.attempt() != attempt

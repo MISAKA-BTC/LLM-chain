@@ -1275,6 +1275,13 @@ impl PalwChainStateV2 {
         Ok((case.pending && daa < case.deadline && !self.qf1_court_status(original).refuted).then_some(case))
     }
 
+    /// Check a request in the committed state at the prospective carrier's DAA.
+    pub fn qf1_pending_material_case_at(
+        &self, original: Hash64, actor: Hash64, daa: u64,
+    ) -> std::io::Result<Option<PanelMaterialCase>> {
+        Ok(self.qf1_pending_material_case(original, actor)?.filter(|case| daa < case.deadline))
+    }
+
     /// Selected request block for a fulfilled shared position. Older seat requests
     /// retain their individual keys and continue to use the historical reply path.
     pub fn qf1_public_answer_request(
