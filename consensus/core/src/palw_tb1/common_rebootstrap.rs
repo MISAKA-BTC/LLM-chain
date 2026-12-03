@@ -28,6 +28,9 @@ pub const BODY_LEN: usize = 248 + 512 + 164 + 4 * 132;
 pub fn authorized_ruleset(params: &Params) -> Option<Hash> {
     let recovery = params.palw_t12_initial_recovery_cut()?;
     let common = params.palw_tb1_common_roles_cut()?;
+    if common != recovery || params.palw_current_protocol_cut() != Some(recovery) {
+        return None;
+    }
     let (base, policy) = params.palw_tb1_initial_capacity_profile()?;
     Some(recovery_ruleset(base, recovery, common, policy.id()))
 }

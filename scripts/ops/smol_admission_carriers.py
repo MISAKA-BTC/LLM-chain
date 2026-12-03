@@ -155,6 +155,10 @@ def check_migration(review, parent, stage='binding', proposal_authority=None):
             'market review differs from the selected parent or its DAA')
     require(cut is not None, 'deployed profile has no market migration activation DAA')
     require(type(cut) is int and cut >= 0, 'invalid market migration activation DAA')
+    for field in ('initialRecoveryActivationDaa', 'commonRolesActivationDaa'):
+        boundary = review.get(field)
+        require(type(boundary) is int and boundary == cut,
+                f'{field} differs from the adopted shared market activation DAA')
     require(daa >= cut, f'market migration activates at DAA {cut}; selected parent DAA is {daa}')
     require(isinstance(rows, list) and rows, 'missing genesis market review')
     enrolled = review['authorityEnrolled']

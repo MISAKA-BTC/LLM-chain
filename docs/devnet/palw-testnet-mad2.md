@@ -19,7 +19,7 @@ DAA 23,682 の照会では、対象4ノードの `consensusScheduleId` は
 `150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d`。
 全台の `fence-schedule`（264項目）でコンテナ結合の境界は18,400、common admissionは22,760、full protocolは22,850。
 市場移行に使う `palw_current_protocol_v1` の項目は返らなかった。
-登録前には対象バイナリと台帳の同一親から `migrationActivationDaa` とgenesis市場の移行条件を確認する。
+登録前には、稼働Nodeと設定IDが一致するCLIで選択親を指定し、`migrationActivationDaa`、`commonRolesActivationDaa`、`initialRecoveryActivationDaa` が同じ発効DAAを示すことを確認する。その親のDAAが境界に到達し、genesis市場の移行条件が揃うと署名前レビューを進められる。
 
 seat7 の運用ツールは `--rpc-port 26354` で `misaka-t12-seat7.service` に接続する。
 同じホストの26314は別サービスで、上記観測時に同じgenesisでDAA 19,224を返した。

@@ -121,6 +121,7 @@ pub fn review_at(
         "enrolledAuthorityMatchesManifest":authority.as_ref().is_some_and(|a| a.marker == marker && a.policy == policy && a.version == version),
         "consensusParamsId":params.consensus_params_id().to_string(), "consensusScheduleId":params.consensus_schedule_id().to_string(),
         "genesisHash":params.genesis.hash, "bindingReview":binding, "marketAndAuthorityPreflightPassed":ready, "migrationActivationDaa":params.palw_current_protocol_cut(),
+        "commonRolesActivationDaa":params.palw_tb1_common_roles_cut(), "initialRecoveryActivationDaa":params.palw_t12_initial_recovery_cut(),
         "commonAdmissionActive":common_active, "marketMigrationActive":migrate,
         "coinbaseSpendMaturityDaa":params.coinbase_spend_maturity(), "genesisMarkets":genesis_rows, "payloadBytes":payload.len()});
     Ok(EnrollmentReview { report, payload, enrollment_ready: ready })

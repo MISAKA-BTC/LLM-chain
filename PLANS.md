@@ -833,3 +833,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - I17のSCHEDULE準備は、freezeブロック適用後の選択状態から世代・roundの予約行を読んで全freezeを保持する。freeze署名・share公開・certificate再構成で同じ内容を照合し、同一ブロックの別予約への準備結果の流用を拒否する。Rust構文と差分のみ確認。公開profileと実reader接続は未完了。
 - I17の時計選定で、Nodeの仮想先端のPMTと指定ブロックのPMTを区別した。既存の `calc_past_median_time_for_known_hash` は指定枝の候補値を与えるが、親PMTだけを全carrierの時刻にすると、同じ親で中央値が進まず、cursorがそのslotを消費済みの間は次のheartbeatも作れない場合がある。公開profileの時計規則を決める際は、同一親からの次slot生成、許容timestamp上限、分岐・IBDでの同値を一緒に検証する。TB1の＋512境界はこの時計選定に依存しない。
 - testnet-12の現行プロトコル（MAD2・MOE3等）はTB1共通役務・初回復旧と同一DAAに切り替える方針を採択。Node設定検査で部分設定・異なる境界を拒否し、4台観測ツールに3項目を出力する。公開presetの具体値はビルド許可時の観測待ち。後継署名・モデル認可・公開取引は未実施。
+- SmolLM2の署名前レビューにも3境界を接続。稼働Nodeとparams/schedule IDを照合したCLIの市場移行・共通役務・初回復旧のDAAが欠落、不一致、未到達なら資金使用前に停止する。TB1署名用rulesetも同じ境界を要求する。認可・予算のPython対象27件成功。実署名・台帳認可は未実施。

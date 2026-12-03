@@ -354,7 +354,7 @@ class FundingTests(unittest.TestCase):
             manifest.write_bytes(b'original committee')
             args = SimpleNamespace(fee_outpoint=source, parent='parent', header='header', state_root='root',
                                    carriage='carriage', config='config', builder=Path('builder'), manifest=manifest)
-            review = dict(selectedParent='parent', daa=20, migrationActivationDaa=12, authorityEnrolled=False,
+            review = dict(selectedParent='parent', daa=20, migrationActivationDaa=12, commonRolesActivationDaa=12, initialRecoveryActivationDaa=12, authorityEnrolled=False,
                           genesisMarkets=[dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None,
                                               migrationPending=False, migrationCompleted=False, moe3Exists=False)],
                           coinbaseSpendMaturityDaa=10, bindingReview=dict(inventory=INVENTORY, registeredHex64MarketEligible=True,
@@ -444,17 +444,26 @@ class FundingTests(unittest.TestCase):
     def test_requires_active_migration_before_funding(self):
         market = dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None,
                       migrationPending=False, migrationCompleted=False, moe3Exists=False)
-        review = dict(selectedParent='p', daa=12, migrationActivationDaa=12, genesisMarkets=[market], authorityEnrolled=False)
+        review = dict(selectedParent='p', daa=12, migrationActivationDaa=12, commonRolesActivationDaa=12, initialRecoveryActivationDaa=12, genesisMarkets=[market], authorityEnrolled=False)
         check_migration(review, 'p')
         with self.assertRaisesRegex(ValueError, 'no market migration activation DAA'):
             check_migration(dict(review, migrationActivationDaa=None, daa=99999), 'p')
         with self.assertRaisesRegex(ValueError, 'activates at DAA 13; selected parent DAA is 12'):
-            check_migration(dict(review, migrationActivationDaa=13), 'p')
+            check_migration(dict(review, migrationActivationDaa=13, commonRolesActivationDaa=13, initialRecoveryActivationDaa=13), 'p')
         for change in (dict(migrationActivationDaa=False), dict(migrationActivationDaa=-1),
                        dict(selectedParent='other'), dict(genesisMarkets=[]),
                        dict(genesisMarkets=[dict(market, enrollmentMarketError='pending')])):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check_migration(dict(review, **change), 'p')
+
+        for field in ('commonRolesActivationDaa', 'initialRecoveryActivationDaa'):
+            for boundary in (None, False, 11, 13):
+                with self.subTest(field=field, boundary=boundary), self.assertRaisesRegex(ValueError, field):
+                    check_migration(dict(review, **{field: boundary}), 'p')
+            missing = dict(review)
+            del missing[field]
+            with self.assertRaisesRegex(ValueError, field):
+                check_migration(missing, 'p')
 
         for key in ('migrationPending', 'migrationCompleted', 'moe3Exists'):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'cannot start migration'):
@@ -464,7 +473,7 @@ class FundingTests(unittest.TestCase):
         pending = dict(migrationPending=True, migrationCompleted=False, moe3Exists=False)
         completed = dict(migrationPending=False, migrationCompleted=True, moe3Exists=True,
                          marketEligibleUnderMigrationRules=False, enrollmentMarketError='already initialized')
-        review = dict(selectedParent='p', daa=20, migrationActivationDaa=12, authorityEnrolled=True,
+        review = dict(selectedParent='p', daa=20, migrationActivationDaa=12, commonRolesActivationDaa=12, initialRecoveryActivationDaa=12, authorityEnrolled=True,
                       enrolledAuthorityMatchesManifest=True, genesisMarkets=[completed, pending])
         for stage in ('binding', 'proposal', 'vote'):
             check_migration(review, 'p', stage)
@@ -482,7 +491,7 @@ class FundingTests(unittest.TestCase):
 
     def test_vote_funding_uses_proposal_roster_after_rotation(self):
         roster = dict(rosterMarker='a'*128, policy='b'*128, version=1)
-        review = dict(roster, selectedParent='p', daa=20, migrationActivationDaa=12,
+        review = dict(roster, selectedParent='p', daa=20, migrationActivationDaa=12, commonRolesActivationDaa=12, initialRecoveryActivationDaa=12,
                       authorityEnrolled=True, enrolledAuthorityMatchesManifest=False,
                       genesisMarkets=[dict(migrationPending=False, migrationCompleted=True, moe3Exists=True)])
         check_migration(review, 'p', 'vote', roster)

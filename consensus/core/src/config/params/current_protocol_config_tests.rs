@@ -187,6 +187,7 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
                crate::palw_tb1::common_rebootstrap::authorized_ruleset(&scheduled));
     for mismatch in [None, Some(ForkActivation::never()), Some(ForkActivation::new(cut + 1))] {
         scheduled.palw_current_protocol_v1 = mismatch;
+        assert!(crate::palw_tb1::common_rebootstrap::authorized_ruleset(&scheduled).is_none());
         assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     }
     scheduled.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
