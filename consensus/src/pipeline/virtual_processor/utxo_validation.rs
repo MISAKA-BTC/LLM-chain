@@ -4252,12 +4252,8 @@ impl VirtualStateProcessor {
         accepted_tx_ids: impl ExactSizeIterator<Item = kaspa_consensus_core::TransactionId>,
         selected_parent: kaspa_consensus_core::BlockHash,
     ) -> kaspa_consensus_core::AcceptedIdMerkleRoot {
-        use kaspa_hashes::{AcceptedIdMerkleBranchHash64, HasherBase};
         let parent_root = self.headers_store.get_header(selected_parent).unwrap().accepted_id_merkle_root;
-        let leaves_root = kaspa_consensus_core::merkle::calc_accepted_id_merkle_root_pre_crescendo(accepted_tx_ids.collect());
-        let mut hasher = AcceptedIdMerkleBranchHash64::new();
-        hasher.update(parent_root.as_byte_slice()).update(leaves_root.as_byte_slice());
-        hasher.finalize()
+        kaspa_consensus_core::merkle::chained_accepted_id_root(parent_root, accepted_tx_ids.collect())
     }
 }
 

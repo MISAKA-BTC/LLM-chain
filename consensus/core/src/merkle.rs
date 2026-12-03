@@ -51,6 +51,14 @@ pub fn calc_accepted_id_merkle_root_pre_crescendo(mut accepted_tx_ids: Vec<Trans
     })
 }
 
+/// Commit this block's accepted transaction IDs on top of the selected parent's root.
+pub fn chained_accepted_id_root(parent_root: AcceptedIdMerkleRoot, ids: Vec<TransactionId>) -> AcceptedIdMerkleRoot {
+    let leaves = calc_accepted_id_merkle_root_pre_crescendo(ids);
+    let mut hasher = AcceptedIdMerkleBranchHash64::new();
+    hasher.update(parent_root.as_byte_slice()).update(leaves.as_byte_slice());
+    hasher.finalize()
+}
+
 /// Hash64 merkle root, with the per-branch hashing closure
 /// supplied by the caller. The closure approach side-steps the
 /// `HasherBase` / `Hasher` trait split — each Hash64 hasher has
