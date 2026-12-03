@@ -328,6 +328,15 @@ DAA 23,484〜23,579 の既存193ブロックの取引別計測で、transient Ma
 | 23,519 | d1579dada2ef29de | 58,773 | 265,056 | 14,164 |
 | 23,532 | 0dcfa5c185cd7c50 | 65,509 | 292,000 | 41,108 |
 
-毎ブロックでTB1下限を専有すると、この3件は単独でも残枠に収まらない。これらの取引が旧Courtの期限付き義務だったかは未確認。各段階の予約が重なる区間、ピーク外の搬送機会、旧契約の期限を照合して採択値を決める。
+毎ブロックでTB1下限を専有すると、この3件は単独でも残枠に収まらない。3件とも旧registryの席準備資料 `SeatReadinessProvedV2` だった。各段階の予約が重なる区間、ピーク外の搬送機会、旧契約の期限を照合して採択値を決める。
 
 別の条件として、同じブロックに1入力・1釣銭のCourt搬送2件とTB1下限を入れる場合、2件のpayload合計は最大47,741 B（通常取引を含める前）。OneMoveが34,002 Bなら、もう1件に残るのは13,739 B。OneMoveとsessionには別の操作予算も適用される。2件の同時収容を全Claimの必要条件とする根拠はない。
+
+193ブロックの計測表に記録された全48取引について、IBMの `getBlock(includeTransactions=true)` でblock hashと取引IDを指定して照合した。全48件の所属ブロックが選択枝上にあった。配備版の [lifecycle wire](https://github.com/MISAKA-BTC/LLM-chain/blob/e4da2f2d6/consensus/core/src/palw_lifecycle_objects_v2.rs) は先頭2バイトにversionを持ち、その次の1バイトが [Borsh列挙型](https://github.com/MISAKA-BTC/LLM-chain/blob/e4da2f2d6/consensus/core/src/palw_state_v2.rs) の位置を表す。subnetwork 0x4b・version 1を照合した結果は次の通り。
+
+| 取引種別 | tag | 件数 | transient Massの最小〜最大 |
+|---|---:|---:|---:|
+| SeatReadinessProvedV2 | 50 | 42 | 165,356〜292,000 |
+| ReceiptLicensedV2 | 49 | 6 | 49,352〜49,352 |
+
+この標本にはCourt申立て・応答・裁定の搬送例が0件だった。3件の超過は通常トラフィックとの同時収容の制約を示す。既存Court義務の保護量の算出には、旧契約で受理される操作のサイズ・期限と実際の搬送可能区間を使う。観測0件を予約0の根拠には使えない。
