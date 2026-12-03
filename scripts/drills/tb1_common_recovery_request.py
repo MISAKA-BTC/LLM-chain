@@ -620,6 +620,12 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
         cuts = rounds[purpose]['vssAndFreezeBlue']
         body_reads[purpose] = cuts[4] - cuts[0]
     total_body_reads = sum(body_reads.values())
+    # The joint marker precedes the EXEC freeze cut and its parent strictly
+    # precedes the marker. Each ancestry step projects one parent and one score.
+    earliest_ready = min(rounds[p]['vssAndFreezeBlue'][4] for p in body_reads)
+    latest_parent = rounds['EXEC']['vssAndFreezeBlue'][5] - 2
+    parent_reads = max(0, latest_parent - earliest_ready) + total_body_reads
+    score_reads = parent_reads + 3  # joint parent and the two Ready cuts
     # Consensus charges four transient Mass per estimated non-coinbase byte.
     # Coinbase, headers and GHOSTDAG reads are outside this bound.
     non_coinbase_bytes_per_block = TESTNET12_BLOCK_MASS // 4
@@ -648,6 +654,8 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                         publicTransportCalendar=public_transport_calendar(rounds, floors, protected_mass))
                    if authenticated_handover and protected_mass is not None else {}),
                 jointReadyHistoryReadBounds=dict(selectedBodiesByPurpose=body_reads, totalSelectedBodies=total_body_reads,
+                                                maxParentLinks=parent_reads, maxBlueScores=score_reads,
+                                                ancestryProjectedBytes=64 * parent_reads + 8 * score_reads,
                                                 nonCoinbaseMassAccountedBytesPerBody=non_coinbase_bytes_per_block,
                                                 totalNonCoinbaseMassAccountedBytes=total_body_reads * non_coinbase_bytes_per_block,
                                                 coinbaseOutputLimit=coinbase_outputs, coinbasePayloadLimit=coinbase_payload,

@@ -191,28 +191,27 @@ pub fn selected_purpose_ready_cut(
 ) -> io::Result<Option<SuccessorReadyCut>> {
     let Some(source) = native.palw_tb1_role_source(tip)? else { return Ok(None) };
     let scores = source.plan().rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
-    let mut header = native.get_header(tip).map_err(io::Error::other)?;
-    if header.hash != tip {
-        return Err(io::Error::other("inconsistent selected TB1 tip"));
-    }
-    if header.blue_score < scores[4] {
+    let mut hash = tip;
+    let mut blue = native.get_header_blue_score(hash).map_err(io::Error::other)?;
+    if blue < scores[4] {
         return Ok(None);
     }
-    if header.blue_score.checked_sub(scores[0]).is_none_or(|span| span > max_span) {
+    if blue.checked_sub(scores[0]).is_none_or(|span| span > max_span) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 Ready history exceeds query limit"));
     }
-    while header.blue_score > scores[4] {
-        let selected = native.get_selected_parent_hash(header.hash).map_err(io::Error::other)?;
-        let prior = native.get_header(selected).map_err(io::Error::other)?;
-        if prior.hash != selected || prior.blue_score >= header.blue_score {
+    while blue > scores[4] {
+        let selected = native.get_selected_parent_hash(hash).map_err(io::Error::other)?;
+        let prior = native.get_header_blue_score(selected).map_err(io::Error::other)?;
+        if prior >= blue {
             return Err(io::Error::other("inconsistent selected TB1 history"));
         }
-        header = prior;
+        hash = selected;
+        blue = prior;
     }
-    if header.blue_score != scores[4] {
+    if blue != scores[4] {
         return Ok(None);
     }
-    source.read_purpose_ready(native, tip, header.hash, purpose, max_span).map(Some)
+    source.read_purpose_ready(native, tip, hash, purpose, max_span).map(Some)
 }
 
 pub fn read_ready_cut(
@@ -240,27 +239,29 @@ fn read_epoch_cut(
         return Err(invalid("Ready deadline is outside selected history"));
     }
     let scores = plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
-    let mut header = native.get_header(cut).map_err(io::Error::other)?;
-    if header.hash != cut || header.blue_score != scores[4] || scores[4].checked_sub(scores[0]).is_none_or(|span| span > max_span) {
+    let mut hash = cut;
+    let mut blue = native.get_header_blue_score(hash).map_err(io::Error::other)?;
+    if blue != scores[4] || scores[4].checked_sub(scores[0]).is_none_or(|span| span > max_span) {
         return Err(invalid("expected bounded successor Ready deadline"));
     }
     let mut blocks = Vec::new();
     let mut cuts = [Hash64::default(); 4];
     loop {
-        if let Ok(i) = scores[..4].binary_search(&header.blue_score) {
-            cuts[i] = header.hash;
+        if let Ok(i) = scores[..4].binary_search(&blue) {
+            cuts[i] = hash;
         }
-        if header.blue_score == scores[0] {
+        if blue == scores[0] {
             break;
         }
         blocks.try_reserve(1).map_err(io::Error::other)?;
-        blocks.push((header.hash, header.blue_score));
-        let selected = native.get_selected_parent_hash(header.hash).map_err(io::Error::other)?;
-        let prior = native.get_header(selected).map_err(io::Error::other)?;
-        if prior.hash != selected || prior.blue_score >= header.blue_score || prior.blue_score < scores[0] {
+        blocks.push((hash, blue));
+        let selected = native.get_selected_parent_hash(hash).map_err(io::Error::other)?;
+        let prior = native.get_header_blue_score(selected).map_err(io::Error::other)?;
+        if prior >= blue || prior < scores[0] {
             return Err(invalid("missing selected successor exchange boundary"));
         }
-        header = prior;
+        hash = selected;
+        blue = prior;
     }
     if cuts.contains(&Hash64::default()) {
         return Err(invalid("missing selected successor VSS phase cut"));
@@ -430,26 +431,25 @@ fn joint_epoch_ready(
     {
         return Ok(None);
     }
-    let mut header = native.get_header(parent).map_err(io::Error::other)?;
-    if header.hash != parent {
-        return Err(io::Error::other("inconsistent selected Ready parent"));
-    }
+    let mut hash = parent;
+    let mut blue = native.get_header_blue_score(hash).map_err(io::Error::other)?;
     let mut cuts = [None; 2];
     loop {
         for (index, deadline) in deadlines.iter().enumerate() {
-            if header.blue_score == *deadline {
-                cuts[index] = Some(header.hash);
+            if blue == *deadline {
+                cuts[index] = Some(hash);
             }
         }
-        if header.blue_score <= deadlines[0].min(deadlines[1]) {
+        if blue <= deadlines[0].min(deadlines[1]) {
             break;
         }
-        let selected = native.get_selected_parent_hash(header.hash).map_err(io::Error::other)?;
-        let prior = native.get_header(selected).map_err(io::Error::other)?;
-        if prior.hash != selected || prior.blue_score >= header.blue_score {
+        let selected = native.get_selected_parent_hash(hash).map_err(io::Error::other)?;
+        let prior = native.get_header_blue_score(selected).map_err(io::Error::other)?;
+        if prior >= blue {
             return Err(io::Error::other("inconsistent selected Ready history"));
         }
-        header = prior;
+        hash = selected;
+        blue = prior;
     }
     let [Some(exec_cut), Some(panel_cut)] = cuts else { return Ok(None) };
     let resolve = |purpose: RecoveryPurpose, cut| -> io::Result<Option<RetainedReadyCut>> {

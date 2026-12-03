@@ -3759,6 +3759,15 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Resolve the header's blue score at the exact requested block.
+    fn get_header_blue_score(&self, hash: BlockHash) -> ConsensusResult<u64> {
+        let header = self.get_header(hash)?;
+        if header.hash != hash {
+            return Err(ConsensusError::HeaderNotFound(hash));
+        }
+        Ok(header.blue_score)
+    }
+
     /// Selected-chain readers only need the parent link, including on pruned nodes.
     fn get_selected_parent_hash(&self, hash: BlockHash) -> ConsensusResult<BlockHash> {
         self.get_ghostdag_data(hash).map(|data| data.selected_parent)
