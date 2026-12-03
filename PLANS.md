@@ -641,3 +641,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - I17のSCHEDULEで、自身のfreeze・乱数公開ブロックを同じpermitの搬送先または消費の受理先とする循環を、通常受付・状態適用・cold/pruned復元で拒否。4種類の復元回帰ケースを追加。構文・差分確認のみ。正規publicationとnative readerの接続・公開実証は未完了。
 - SmolLM2の初回binding受理監査と釣銭原資追跡で、収録payload内の14,740 Bのbinding全体をMacの未署名候補SHA256に照合し、ML-DSA-87署名欄の長さと末尾も検査。実物の未署名openingを照合、予算・認可用Python試験23件成功。root採択は別途照会中。登録者署名・支出・台帳受理は未実施。
 - 有償Originalの送信前に、同期済み実テンプレートのblue・DAAで登録時target、署名、PANEL締切・資金期限を既存検証器で再審査。tip blue＋1を実際の収録可能scoreとみなす経路を削除。Rust構文・差分確認のみ。実送信・Final未実施。
+- TB1容量用のVSS完了標本で、各用途の30経路の初回成功時のtip間の祖先関係・import世代を逐次照合。途中で履歴が分岐した標本は完了時に元の枝に戻っても除外する。再送・役務処理・合意規則は従来どおり。Rust構文と差分を確認、実測は未実施。

@@ -74,6 +74,22 @@ struct AssignmentStart {
     observed: Instant,
 }
 
+/// Continuity of the first successful transfer on each directed route for one purpose.
+#[derive(Default, Clone, Copy)]
+struct TransferHistory {
+    last_tip: Option<Hash64>,
+    interrupted: bool,
+}
+
+impl TransferHistory {
+    fn record(&mut self, start: AssignmentStart, tip: Hash64, import_epoch: u64,
+        on_chain: impl FnOnce(Hash64, Hash64) -> bool) {
+        let previous = self.last_tip.unwrap_or(start.tip);
+        self.interrupted |= import_epoch != start.import_epoch || (previous != tip && !on_chain(previous, tip));
+        self.last_tip = Some(tip);
+    }
+}
+
 pub(super) struct Exchange {
     settings: Settings,
     root: PathBuf,
@@ -89,6 +105,7 @@ pub(super) struct Exchange {
     written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
     cursor: usize,
     done: [bool; 120],
+    transfer_history: [TransferHistory; 3],
     accept_first: bool,
     last_warning: Option<Instant>,
     common_public_cuts: [[[Option<Hash64>; 4]; 3]; 3],
@@ -154,6 +171,7 @@ impl Exchange {
             written_mining: Default::default(),
             cursor: 0,
             done: [false; 120],
+            transfer_history: Default::default(),
             accept_first: true,
             last_warning: None,
             common_public_cuts: Default::default(),
@@ -171,6 +189,7 @@ impl Exchange {
         self.ballot = None;
         self.cursor = 0;
         self.done.fill(false);
+        self.transfer_history = Default::default();
         self.ready_cuts = [[None; 4]; 3];
         self.released = [None; 3];
         self.common_public_cuts = Default::default();
@@ -413,10 +432,13 @@ impl Exchange {
         // occupy lower peer indexes, which the outgoing scheduler never scans.
         let route = local_route_index(slot, p, sender, r, phase);
         debug_assert!(index.is_none_or(|outgoing| outgoing == route));
-        if !std::mem::replace(&mut self.done[route], true) {
+        if !std::mem::replace(&mut self.done[route], true) && let Some(start) = self.current_assignment {
+            self.transfer_history[p].record(start, tip, status.epoch, |from, to| {
+                matches!(native.is_chain_ancestor_of(from, to), Ok(true))
+            });
             let completed = self.done.iter().enumerate().filter(|(i, done)| **done && (i % 24) / 8 == p).count();
             // Three peers, two directions, one dealer exchange and four cross-checks.
-            if completed == 30 && let Some(start) = self.current_assignment {
+            if completed == 30 {
                 let elapsed_ms = start.observed.elapsed().as_millis();
                 let completion_tip = native.get_sink();
                 let Ok(completion) = native.get_header(completion_tip) else {
@@ -432,9 +454,10 @@ impl Exchange {
                     && handover_votes::current(native, completion_tip, status.epoch).is_ok();
                 let within_window = completion.blue_score < schedule.vss_and_freeze_blue[0]
                     && completion.daa_score < schedule.release_from_daa;
-                let sample_usable = same_view && on_branch && within_window;
+                let transfers_contiguous = !self.transfer_history[p].interrupted;
+                let sample_usable = transfers_contiguous && same_view && on_branch && within_window;
                 kaspa_core::info!(
-                    "[palw-tb1-holder] VSS exchange complete assignment={} seat={slot} purpose={} exchange_tip={tip} exchange_blue={} exchange_daa={} elapsed_ms={elapsed_ms} start_tip={} start_import_epoch={} exchange_import_epoch={} completion_tip={completion_tip} completion_blue={} completion_daa={} exchange_cut_blue={} release_from_daa={} sample_usable={sample_usable}",
+                    "[palw-tb1-holder] VSS exchange complete assignment={} seat={slot} purpose={} exchange_tip={tip} exchange_blue={} exchange_daa={} elapsed_ms={elapsed_ms} start_tip={} start_import_epoch={} exchange_import_epoch={} completion_tip={completion_tip} completion_blue={} completion_daa={} exchange_cut_blue={} release_from_daa={} sample_usable={sample_usable} transfers_contiguous={transfers_contiguous}",
                     start.assignment, purpose.name(), head.blue_score, head.daa_score, start.tip, start.import_epoch, status.epoch,
                     completion.blue_score, completion.daa_score, schedule.vss_and_freeze_blue[0], schedule.release_from_daa
                 );
@@ -567,6 +590,19 @@ mod route_tests {
         std::fs::write(&file, [7]).unwrap();
         assert!(super::initial_handover_opening(custody.path(), 1).is_err());
         assert!(super::initial_handover_opening(custody.path(), 2).unwrap().is_none());
+    }
+
+    #[test]
+    fn returning_to_the_original_branch_or_import_does_not_repair_a_sample() {
+        let id = super::Hash64::from_u64_word;
+        let start = super::AssignmentStart { assignment: id(1), tip: id(2), import_epoch: 4, observed: super::Instant::now() };
+        for (epoch, same_branch) in [(4, false), (5, true), (4, true)] {
+            let mut history = super::TransferHistory::default();
+            history.record(start, id(3), 4, |from, to| (from, to) == (id(2), id(3)));
+            history.record(start, id(4), epoch, |_, _| same_branch);
+            history.record(start, id(5), 4, |_, _| true);
+            assert_eq!(history.interrupted, epoch != 4 || !same_branch);
+        }
     }
 
     #[test]
