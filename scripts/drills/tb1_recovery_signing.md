@@ -198,6 +198,8 @@ planのassignmentを入れる。公開候補の `packet` は
 | 初回後継候補 | `getPalwFenceSchedule` の view `tb1-common-candidates`、key `TIP/EXPOSURE_SOMPI/CANDIDATE_LIMIT`。選択枝のMiner・Panel・Validator、Bond outpoint、役務適格性、未拘束額を照合する。 |
 | 署名前の鍵と認可 | 同じRPCの `tb1-key-binding-preview`、`tb1-common-recovery-preview`、`tb1-handover-preview`。署名者が確認した選択tip、assignment、rosterと認可対象の本文を保存する。 |
 | 公開済み割当 | view `schedule-publication`、key `TIP/ANCHOR/FREEZE/CERTIFICATE/GENERATION/ROUND/SLOT`。native readerが検証したScheduleIdと当該slotの割当を読む。受理後の状態は `schedule-retained-slot`、key `TIP/GENERATION/ROUND/SLOT` で照合する。 |
+| 時計 | view `schedule-rate-clock` に選択親のhashを渡し、`rateClockMs` と `globalSlot` を読む。 |
+| 矛盾releaseの検証 | view `schedule-conflict-preview` のkeyに `TIP/FIRST_SIGNED_RELEASE_HEX/SECOND_SIGNED_RELEASE_HEX` を指定する。元の役務への帰属を確認できたときに搬送用payloadが返る。 |
 | Creditと責任lot | view `exec-credit-state`、key `TIP/WORK` と、view `tb1-conflict-status`、key `TIP/ASSIGNMENT/SEAT`。対象workの権利状態、違反席の責任と事件の進行を別々に確認する。 |
 
 公開前に `ReserveOpening::commitment()` で対象credit、各purpose、予約条件を確定し、planの
@@ -264,7 +266,7 @@ custodyを復元するときは、秘密と対応するjournal・公表済み記
 | restart・rollback | Ready保存直後、freeze lock確保直後、share公表直後、搬送署名後に再開し、同じ署名対象・公表済み値を復元する。枝から消えた定足数や別のfreezeには署名しない。 |
 | 役務交代・Court | ROLE選出と前任3席による後継鍵認証を通す。真正な矛盾releaseを提出し、席・責任lot・元期限、実回収と49/51配分を追う。別の用途・席、単なる再送は証拠として拒否する。 |
 | 資金付き搬送 | 指定outpoint・費用上限の候補だけを通常mempoolへ提出し、同じ元本の重複使用、Bondの手数料流用、上限超過を拒否する。 |
-| Creditと時計 | 成功Final、予約、未来slot割当、1回の消費、解放・取消・期限を元枝・reorg後の枝で照合する。slot欠落、別branch receipt、未発効設定、他workへの流用を拒否する。 |
+| Creditと時計 | 成功Final、予約、未来slot割当、1回の消費、解放・取消・期限を元枝・reorg後の枝で照合する。slot欠落、別branch receipt、未発効設定、他workへの流用を拒否する。slot 0と通常slotでTX・SLICEを同時に準備し、再起動・再送をまたいで一方にだけ署名できることを確認する。 |
 | active/staging・IBD | archival/pruned双方で同一freeze、認証済みcertificate、allocation root、creditとPALW rootを照合する。import中・staging切替時の署名を保留し、保持不足時は読取りエラーを返す。 |
 
 ### 予約・端末payloadのオフライン準備
