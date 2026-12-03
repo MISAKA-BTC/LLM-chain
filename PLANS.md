@@ -817,3 +817,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 初回後継候補の署名前公開資料にgenesis、元計画ID、世代1、4席順のroster commitmentを併記。生成には既存の復旧本文と同じ符号化を使用。共同Readyの選択枝走査で必要なblue scoreをcompact headerから読み、署名前レビューには日程から求めた親リンクとscoreの読取回数上限を表示する。表示bytesはこれら2項目の論理量で、本文取得・祖先照会を別計上。容量レビュー54試験成功、Rust構文を確認。署名・ビルド・公開有効化なし。
 - 共同Readyの受理・template経路は候補blockのhashでcompact blue scoreと既存の通常／保持本文を読み、全headerの再取得を省く。50/18/18/18 blueの日程で共同Ready単体の候補を64 MiB、ML-DSA-87検査8,192回として容量レビューに記録。総partition・有効化境界は未採択。
 - 初回と通常ROLE交代の日程について、署名前レビューに共同Readyの論理読取上界（本文＋compact ancestry）、実予約、上界を覆うための追加bytesを表示する。各日程から独立に計算し、署名検査回数と未採択のwork単位は別欄で扱う。公開policy・署名本文は変更していない。
+- SmolLM2初回bindingの登録者鍵の保管をIBMで確認。DAA 23,763の同一sinkで4ノードのBond :1公開鍵（ML-DSA-87、2,592 B）が一致し、そのaddress payloadと承認済み原資script、IBMで鍵から導出したアドレスを照合。採択済み14,740 B openingから署名messageを再計算。4台ともMAD2未登録・有償認可なし。署名・送信なし。

@@ -1,0 +1,31 @@
+{
+  "observedUtc": "2026-12-03T05:03:31.884437+00:00",
+  "hosts": [
+    "misaka-ibm",
+    "root@5.104.81.23",
+    "root@95.111.236.186",
+    "root@169.58.232.113"
+  ],
+  "commonObservation": {
+    "sink": "531bf71610776d42a23e08b70bb00c6d17fa1afcd7977a3687ec93bd788eb72d49f011d2fdcae987da56f61b11b568d8da549ee563b4a1615e15d59f1cdd872a",
+    "virtualDaa": 23763,
+    "ownerPublicKeySha256": "8c17fd814d049065ceb6d3ce085c2413b5eb3d2fd673b79a47ce66832815209b",
+    "ownerAddressPayload": "4fa20ce16a96d6af66c218ab775a2cbf53954bbeb22c967075bd1af30dddf7eb7f6990d4851a58c3490abc50ff1aac8da24ec93424d07292ab4781c512ad91f7",
+    "authorityEnrolled": false,
+    "modelAuthorized": false
+  },
+  "registrantBond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1",
+  "registeredClass": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+  "adoptedContainer": "2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be",
+  "bindingBytes": 14740,
+  "bindingSha256": "7c340b64da102b5bf72c6068d093049b1aa519fe41bea83a0f8e086e3770961d",
+  "signatureContext": "misaka-palw/tir-container-binding/v1",
+  "networkDomain": "24ad68f58ea4c11a3cce9e7f9a1080266fb9a2f1edcf8581cd339913cc434a1624af360cd74279ed2ef9fcc08788de73355b5c673261aeb5ba6094e91c72149f",
+  "signatureMessage": "e1d6260496d7c2b08a3231f1601071b82f8a51f9f721327806a672b41a966824cb1d5df812ce331397f041e92d648efea244a38b99e238431b0f136c0362fbc9",
+  "scope": "Four live node-reported keys and model admission states at a common sink. The signature message was recomputed from the unsigned opening. The custody host derived the funding address locally without signing. No test of market migration or authorization.",
+  "registrantCustody": {
+    "host": "misaka-ibm",
+    "derivedAddress": "misakatest:qf86yr8pd2tddtmxcgv2ka669jl4892th6eze9nswk734ucdmhm7klmfjr2g2xjccdys40zslud2erdzfmyngfxsw2f2k3upc5f2my0hnll0wcyk",
+    "keyBasename": "t12-bond-1.key"
+  }
+}

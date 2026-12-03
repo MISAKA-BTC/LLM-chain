@@ -2,6 +2,8 @@
 
 対象は有償認可5取引のうち最初の1件。旧観測 DAA 23,078 の未bindingと DAA 23,359 のfee入力を、実行時の選択台帳で照合する。既に同じbindingがある場合はその受付を使用する。異なるrootが確定していれば停止する。初回結合先としてユーザーが採択したrootは `2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be`。対応する[未署名の結合データ](../../evidence/palw/testnet12-smollm2-initial-binding.borsh)を照合し、市場移行の発効と選択台帳の登録bondの所有鍵を確認した段階で登録者が署名する。支払は照合済みの登録者coinbaseのうち少額の方を使用する。
 
+DAA 23,763で4台の同じsinkを照合し、登録Bondの公開鍵から導いたP2PKH payloadが承認済み手数料原資のscriptと一致した。IBMの既存CLIで `/etc/misaka/t12/t12-bond-1.key` から同じ登録者アドレスを導出できた。この端末で署名前に `misaka --network testnet-12 --output json key address --key-file "$REGISTRANT_KEY"` の結果と登録者アドレスを照合できる。[登録者と署名本文の照合記録](../../evidence/palw/testnet12-smol-registrant-signing-review-23763.json)
+
 管理対象4ノードに同じ署名前候補を配置した。以下のパスは各ノードのローカルファイルを指す。index は129,035 bytes、segment は1,869,559,364 bytes。全4台で下記の候補SHA256と一致した。
 
 ```bash
@@ -56,6 +58,8 @@ palw-class "${binding[@]}" --out "$work/unsigned.borsh" > "$work/unsigned.json"
 jq -e '.stage == "unsigned_binding" and .signature_context == "misaka-palw/tir-container-binding/v1"
   and .network_domain == "24ad68f58ea4c11a3cce9e7f9a1080266fb9a2f1edcf8581cd339913cc434a1624af360cd74279ed2ef9fcc08788de73355b5c673261aeb5ba6094e91c72149f" and .signature_message == "e1d6260496d7c2b08a3231f1601071b82f8a51f9f721327806a672b41a966824cb1d5df812ce331397f041e92d648efea244a38b99e238431b0f136c0362fbc9"' "$work/unsigned.json" >/dev/null
 registrant=$(PYTHONPATH=scripts/ops python3 -B -c 'from smol_admission_carriers import ADDRESS; print(ADDRESS)')
+misaka --network testnet-12 --output json key address --key-file "${REGISTRANT_KEY:?}" |
+  jq -e --arg address "$registrant" '.ok == true and .address == $address' >/dev/null
 reviewed_tip=$(check_smol_migration | jq -er '.selectedTip')
 palw-class "${binding[@]}" --key-file "${REGISTRANT_KEY:?}" --expect-registrant-address "$registrant" --out "$work/binding.object" > "$work/signed.json"
 jq -e --slurpfile u "$work/unsigned.json" '.stage == "signed_object" and .signature_message == $u[0].signature_message' "$work/signed.json" >/dev/null
