@@ -1,0 +1,119 @@
+{
+  "palw_common_duty": {
+    "recovery_daa": 100000,
+    "winner_registration_daa": 100000,
+    "difficulty_snapshot": "743d8c130582c901da91b9ce0bccf5542c626b7232dde7287b748bb7b0fa12933df70b0623181a26eae6b41502db0823d3c0a0330441112a9bb0d5ccb576fa93",
+    "target_high": 0,
+    "target_low": [
+      128,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "court_clock": {
+      "from_daa": 100000,
+      "notice": 3799,
+      "hard": 12239,
+      "material": 15241,
+      "liability": 15241,
+      "data": 6872,
+      "reexecution": 128,
+      "filing": 1144,
+      "adjudication": 8,
+      "inclusion": 32,
+      "daa_per_service_unit": 2,
+      "replay_units_per_daa": 137338765924,
+      "network_stock_bytes": 33554432,
+      "evidence_bytes": 9939228,
+      "source_body_bytes": 500000,
+      "max_position_tiles": 20800
+    },
+    "service_capacity": {
+      "compute_mass": 91981,
+      "transient_mass": 200460,
+      "verification_units": 137344553588
+    },
+    "model_governance": {
+      "activation_daa": 100000,
+      "full_protocol_daa": 22850,
+      "admission_plan": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+      "policy_id": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+      "safety_assignment": "453ebc66d3fcefeffcba58f2faf9c778359f2cc5a019e826d9d96a83cfc5695e8c75e74848cd900df958f559e812e82092f1cf42b66076bc3d1992aef2810c07",
+      "resume_assignment": "fb59319d77b7ff6b91c86356358cfee9ee4e1b3245f66ea547c1db14d8858346ff3885b1e2afcae1d341541c2e8c976181e647cad06b90904b2f3d97efedd93d",
+      "pause_sompi": 0,
+      "resume_sompi": 0,
+      "service_until_exclusive": 104096,
+      "evidence_window_daa": 64,
+      "service_bond_sompi": 20165333013,
+      "max_retirement_review_daa": 64,
+      "registered_hex64": true,
+      "service_grant": false,
+      "retirement_review_grant": true,
+      "retirement_grant": true
+    },
+    "post_final": {
+      "from_daa": 100000,
+      "notice_width_daa": 3783,
+      "miner_liability_sompi": 1778248056000,
+      "panel_liability_sompi": 1778248056000,
+      "max_reward_sompi": 444562014000
+    },
+    "bond_policy": {
+      "from_daa": 100000,
+      "registrant_principal": 20165333013,
+      "panel_principal": 1778248056000,
+      "miner_cap": 1778248056000,
+      "max_review_daa": 64,
+      "unwind_units": 2,
+      "service_period_daa": 4096
+    },
+    "supplier_attribution": {
+      "from_daa": 100000,
+      "inclusion_delay_daa": 1,
+      "protected_pair_mass": 100000,
+      "relay_sompi_per_kg": 10000
+    },
+    "local_evidence": {
+      "from_daa": 100000,
+      "concurrent_cases": 2,
+      "openings_per_case": 859,
+      "parameter_pieces_per_case": 16,
+      "parallel_openings": 16
+    },
+    "split_filing": {
+      "from_daa": 100000,
+      "cases_per_claim": 2,
+      "witness_bytes": 4394899,
+      "chunk_bytes": 16384,
+      "min_fee_per_part": 967200
+    }
+  }
+}

@@ -130,3 +130,16 @@ SmolLM2 専用の `smol_admission_carriers.py enrollment` は `--manifest` の�
 
 
 発効境界を固定した後は、同じ署名前照合ツールの `--activation-daa A --manifest PUBLIC_JSON --profile-service-grant granted`（役務支払計画の権限を留保する場合は `withheld`）で初回の `ModelGovernanceProfile` 候補JSONを生成する。引数は採択された権限に合わせる。旧 full protocol 境界22,850、固定manifestのpolicyと用途別鍵割当、両廃止権限、審理上限64、担保と役務終端を含む。これは設定のオフライン照合用で、公開presetへの適用や席の同意とは別の工程である。
+
+### 事後Courtと初回委員会の設定を同時に照合する
+
+署名前に、配備候補と同じソースのCLIで設定ファイルを読む。以下の `PROFILE` は審査対象ファイル、`CUT` はその設定の発効DAAとする。
+
+```sh
+misaka --network testnet-12 --override-params-file "$PROFILE" config review-paid-profile --daa "$((CUT-1))"
+misaka --network testnet-12 --override-params-file "$PROFILE" config review-paid-profile --daa "$CUT"
+```
+
+初回設定では境界直前の `activeWinnerTarget`、`activeModelGovernance`、`activePostFinalPolicy` はいずれも null。境界で初回Ticketのtarget・snapshot、委員会の用途別割当・役務期限・権限、Courtの予約量・責任額・最大quoteのFinal期限を読み取れる。両出力の設定IDと日程IDは一致する。これは手元の設定ファイルが表す値であり、4ノードの実設定と委員会の台帳登録・投票は別途照合する。
+
+[CLI試験用の設定](../../misaka/apps/cli/tests/fixtures/testnet12-paid-review-only.json) は、発効DAAを100,000に仮置きして固定manifestと初回Ticketを読み合わせるためのfixture。申立幅3,783、Final受付幅16、quote・責任額、BMR1の登録者元本・役務周期・解消処理量、役務支払計画権限の留保を含む試験条件を使用する。公開設定への転用には各値の採択と実際の発効境界の確定を要する。

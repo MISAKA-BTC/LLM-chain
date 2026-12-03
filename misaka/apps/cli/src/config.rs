@@ -24,12 +24,20 @@ pub fn review_paid_profile(ctx: &crate::node::Ctx, daa: u64) -> Result<serde_jso
         let clock = params.palw_winner_court_clock.ok_or("missing paid Court clock")?;
         p.terms(daa, clock, p.max_reward_sompi)
     }).transpose().map_err(|e| CliError::new(exit::CONFIG, e))?;
+    let winner_target = params.palw_paid_registration_target(daa)
+        .filter(|_| params.palw_ticket_qualified_panel_active_at(daa))
+        .map(|(snapshot, target)| {
+            serde_json::json!({"snapshot":snapshot, "targetHex":faster_hex::hex_string(&target)})
+        });
     Ok(serde_json::json!({
         "network":ctx.network, "genesisHash":params.genesis.hash.to_string(), "evaluatedAtDaa":daa,
         "consensusParamsId":params.consensus_params_id().to_string(),
         "consensusScheduleId":params.consensus_schedule_id().to_string(),
         "configuredPostFinalPolicy":params.palw_post_final_policy, "activePostFinalPolicy":policy,
         "termsAtMaximumQuote":terms,
+        "activeWinnerTarget":winner_target,
+        "activeWinnerServiceCapacity":params.palw_winner_service_capacity_at(daa),
+        "activeModelGovernance":params.public_model_profile_at(daa),
     }))
 }
 
@@ -268,5 +276,24 @@ mod paid_profile_tests {
         std::fs::write(file.path(), b"invalid profile").unwrap();
         ctx.override_params_file = Some(file.path().to_owned());
         assert!(review_paid_profile(&ctx, 24065).is_err());
+        // Fixed review-only boundary; this file is never loaded by a network preset.
+        std::fs::write(file.path(), include_bytes!("../tests/fixtures/testnet12-paid-review-only.json")).unwrap();
+        let cut = 100_000;
+        let before = review_paid_profile(&ctx, cut - 1).unwrap();
+        let active = review_paid_profile(&ctx, cut).unwrap();
+        assert!(before["activePostFinalPolicy"].is_null());
+        assert_eq!(before["consensusScheduleId"], active["consensusScheduleId"]);
+        assert_ne!(review["consensusParamsId"], active["consensusParamsId"]);
+        let terms = &active["termsAtMaximumQuote"];
+        assert_eq!(terms["last_final_daa"], cut + 16);
+        assert_eq!(terms["notice_width_daa"], 3783);
+        assert_eq!(terms["panel_liability_sompi"], 1_778_248_056_000u64);
+        assert!(before["activeWinnerTarget"].is_null());
+        assert!(before["activeModelGovernance"].is_null());
+        let governance = &active["activeModelGovernance"];
+        assert_eq!(governance["service_bond_sompi"], 20_165_333_013u64);
+        assert_eq!(governance["service_until_exclusive"], cut + 4096);
+        assert_eq!(active["activeWinnerTarget"]["targetHex"], format!("0080{}", "00".repeat(31)));
+        assert_eq!(active["activeWinnerServiceCapacity"]["compute_mass"], 91_981);
     }
 }
