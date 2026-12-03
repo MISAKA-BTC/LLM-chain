@@ -843,3 +843,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - DAA 23784 の同一選択親でIBMの公開RPCからTB1初回5取引の手数料候補を確認。復旧はIBM、鍵登録は各Bond所有者の1入力。所有者script・非coinbase・未使用・mempool競合なし・Bond登録なし・SmolLM2原資除外を確認した。総上限候補3,162,273 sompi、釣銭は元所有者。支出承認待ち。候補は docs/evidence/palw/testnet12-tb1-initial-fee-candidates.json。
 - TB1初回5入力と総額3,162,273 sompiの手数料上限をユーザーが承認。固定した証跡から各席の未署名FUNDINGを生成する運用入口を追加し、5入力の独立・上限合計・支払script幅を照合。通常CLIは資金署名前にmempoolとorphan poolの競合も確認する。3署名、公開配備・有効化は別工程で、支出なし。
 - SCHEDULEの既存割当はquantum発行経路であり、公開候補の受領readerが要求する凍結済みExecCreditの割当式は未確定。RFC-0014 §3.1に保護枠を除いたslot集合とcredit集合の独立順位付け案を記載し、PythonとNode.jsで同一の割当・rootを確認した。採択・実装・有効化は未実施。
+- 承認済みTB1初回5入力を4台のローカル予約込みPALW拘束一覧とstake bond全件に照合。各台が元のDAA 23,784を選択枝に保持し、同ブロックのPALW・UTXO commitmentが一致。IBM 180、seat5 173、seat7 166、Host95 25件の各PALW一覧と指定5入力の交差は0、stake bondは各台0件。観測時の非拘束を確認、署名前に再照合する。証跡は docs/evidence/palw/testnet12-tb1-initial-fee-lock-review.json。

@@ -1,0 +1,49 @@
+{
+  "network": "testnet-12",
+  "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+  "inputsFromCommit": "5064a2f35",
+  "inputsFromFile": "testnet12-tb1-initial-fee-candidates.json",
+  "sharedCheckpoint": {
+    "block": "a86a5675c0c24ccfc8b933b4507f9b5bf45e03569853b1f5842fac8a5af0e86e945edfd3206cd78c3983d7c2a03cc4d68652906af437bf634c3eca542b62f6a5",
+    "parent": "5a1c94ce3b75a7c1160fedab46dd3df598234c33f77c4f2c06f41beff19a3afcdecdffa39f43789889274dad6d7529d0a4b9c98f67867bc2bcc47ddf8b17da31",
+    "daa": 23784,
+    "blue": 107785,
+    "palwCommitment": "7a4e86be5a34849df72594cc0b9321388f75c32bab90fd850a66358a909fd6c2f886167d1215a384d435e54a2570794458e741a4d2a5b2417c4052ba91e5bb46",
+    "utxoCommitment": "254fa6b77758c4e5145d9cd50a048b30817c42542306847c0984c9ec4e646aa4953a1f672d63434b4b1c5a2661568084ff29d0ac108a0969000c99c5aa4954ae"
+  },
+  "observations": [
+    {
+      "node": "IBM",
+      "tip": "b2a62b391ffc3d067588ff215ab1e1909e342bd742a67e5e70871247cf6e03f5ea6227f730db2fb26eade66cb14ea94535eb8069794aed637d9b2ff12233bb2b",
+      "palwLockCount": 180,
+      "stakeBondCount": 0,
+      "palwConflicts": [],
+      "stakeConflicts": []
+    },
+    {
+      "node": "seat5",
+      "tip": "b2a62b391ffc3d067588ff215ab1e1909e342bd742a67e5e70871247cf6e03f5ea6227f730db2fb26eade66cb14ea94535eb8069794aed637d9b2ff12233bb2b",
+      "palwLockCount": 173,
+      "stakeBondCount": 0,
+      "palwConflicts": [],
+      "stakeConflicts": []
+    },
+    {
+      "node": "seat7",
+      "tip": "b2a62b391ffc3d067588ff215ab1e1909e342bd742a67e5e70871247cf6e03f5ea6227f730db2fb26eade66cb14ea94535eb8069794aed637d9b2ff12233bb2b",
+      "palwLockCount": 166,
+      "stakeBondCount": 0,
+      "palwConflicts": [],
+      "stakeConflicts": []
+    },
+    {
+      "node": "Host95",
+      "tip": "b2a62b391ffc3d067588ff215ab1e1909e342bd742a67e5e70871247cf6e03f5ea6227f730db2fb26eade66cb14ea94535eb8069794aed637d9b2ff12233bb2b",
+      "palwLockCount": 25,
+      "stakeBondCount": 0,
+      "palwConflicts": [],
+      "stakeConflicts": []
+    }
+  ],
+  "scope": "Read-only lock intersection for the five approved outpoints. Each node retained the observed tip during its own queries. No reservations or spends."
+}
