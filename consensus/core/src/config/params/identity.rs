@@ -1248,6 +1248,9 @@ impl Params {
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
+            palw_qf1_supplier_attribution,
+            palw_winner_court_clock,
+            palw_bmr1_policy,
             palw_court_clock_v2,
             palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1,
@@ -1739,6 +1742,9 @@ impl Params {
             ("palw_model_panel_one_retention_v1", palw_model_panel_one_retention_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_common_admission_v1", palw_common_admission_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_full_protocol_v1", palw_full_protocol_v1.filter(|f| *f != ForkActivation::never())),
+            ("palw_qf1_supplier_attribution", palw_qf1_supplier_attribution.map(|p| ForkActivation::new(p.from_daa))),
+            ("palw_winner_court_clock", palw_winner_court_clock.map(|p| ForkActivation::new(p.from_daa))),
+            ("palw_bmr1_policy", palw_bmr1_policy.map(|p| ForkActivation::new(p.from_daa))),
             ("palw_current_protocol_v1", palw_current_protocol_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_tb1_common_roles_v1", palw_tb1_common_roles_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_t12_initial_recovery_v1", palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never())),
@@ -2270,6 +2276,18 @@ impl Params {
         if let Some(at) = self.palw_full_protocol_v1.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_full_protocol_v1");
             h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(policy) = self.palw_qf1_supplier_attribution {
+            h.write(b"palw_qf1_supplier_attribution");
+            h.write(borsh::to_vec(&policy).expect("fixed QF1 supplier policy"));
+        }
+        if let Some(policy) = self.palw_winner_court_clock {
+            h.write(b"palw_winner_court_clock");
+            h.write(borsh::to_vec(&policy).expect("fixed Court policy"));
+        }
+        if let Some(policy) = self.palw_bmr1_policy {
+            h.write(b"palw_bmr1_policy");
+            h.write(policy.id().as_bytes());
         }
         if let Some(at) = self.palw_current_protocol_v1.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_current_protocol_v1");
@@ -3234,6 +3252,9 @@ impl Params {
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
+            palw_qf1_supplier_attribution,
+            palw_winner_court_clock,
+            palw_bmr1_policy,
             palw_court_clock_v2,
             palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1,
@@ -4305,6 +4326,9 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(policy) = palw_qf1_supplier_attribution.as_mut() { visit(&mut policy.from_daa); }
+        if let Some(policy) = palw_winner_court_clock.as_mut() { visit(&mut policy.from_daa); }
+        if let Some(policy) = palw_bmr1_policy.as_mut() { visit(&mut policy.from_daa); }
         if let Some(at) = palw_current_protocol_v1.as_mut()
             && *at != ForkActivation::never()
         {
@@ -4941,6 +4965,9 @@ impl Params {
             palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
+            palw_qf1_supplier_attribution,
+            palw_winner_court_clock,
+            palw_bmr1_policy,
             palw_court_clock_v2,
             palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1,
@@ -5730,6 +5757,18 @@ impl Params {
         if let Some(at) = palw_full_protocol_v1.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_full_protocol_v1");
             h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(policy) = palw_qf1_supplier_attribution {
+            h.write(b"palw_qf1_supplier_attribution");
+            h.write(borsh::to_vec(policy).expect("fixed QF1 supplier policy"));
+        }
+        if let Some(policy) = palw_winner_court_clock {
+            h.write(b"palw_winner_court_clock");
+            h.write(borsh::to_vec(policy).expect("fixed Court policy"));
+        }
+        if let Some(policy) = palw_bmr1_policy {
+            h.write(b"palw_bmr1_policy");
+            h.write(policy.id().as_bytes());
         }
         if let Some(at) = palw_current_protocol_v1.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_current_protocol_v1");

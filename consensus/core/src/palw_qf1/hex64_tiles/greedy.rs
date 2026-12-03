@@ -105,7 +105,7 @@ impl DecisionLogits {
         })
     }
 
-    pub(super) fn position_layout(&self) -> (u64, u64) {
+    pub(crate) fn position_layout(&self) -> (u64, u64) {
         (u64::from(self.tiles), u64::from(self.first_tile))
     }
 

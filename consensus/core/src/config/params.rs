@@ -2503,6 +2503,9 @@ pub struct Params {
     pub palw_ticket_qualified_panel_v1: Option<ForkActivation>,
     /// Source-block DAA for new expiry-burn market funding contracts.
     pub palw_moe3_market_burn_v2: Option<ForkActivation>,
+    pub palw_qf1_supplier_attribution: Option<crate::palw_tb1::material_supplier::AttributionPolicy>,
+    pub palw_winner_court_clock: Option<crate::palw_tb1::winner_clock::Policy>,
+    pub palw_bmr1_policy: Option<crate::palw_bmr1_consent::Policy>,
     /// **G14 U06/U07 court clock v2 (DORMANT, lane g14p/court-clock; RFC-0026 §2-3, RFC-0014 2026-10-19 §B/§D, ADR-0198 A).** A claim
     /// whose ORIGINAL acceptance is at/after this height has every court clock derived from that acceptance (`a + 3,120` normal,
     /// `a + 10,000` once disputed — one rooted extension); older claims keep the old clock (T15). `None` on every shipped preset;
@@ -5277,6 +5280,26 @@ impl Params {
             && self.palw_current_protocol_cut().is_none_or(|cut| start.daa_score() <= cut) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("MOE3 market burn must follow the current protocol cut"));
         }
+        if let Some(policy) = self.palw_qf1_supplier_attribution
+            && (!policy.valid(self.max_block_mass)
+                || self.palw_winner_court_clock.is_none_or(|clock| clock.from_daa > policy.from_daa
+                    || clock.daa_per_service_unit <= policy.inclusion_delay_daa)
+                || self.palw_bmr1_policy.is_none_or(|bmr| bmr.from_daa > policy.from_daa)) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid funded QF1 supplier attribution policy"));
+        }
+        if self.palw_winner_court_clock.is_some_and(|policy| !policy.valid()) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid HEX64 Court window or service budgets"));
+        }
+        if let Some(policy) = self.palw_bmr1_policy
+            && (self.palw_current_protocol_cut().is_none_or(|cut| cut > policy.from_daa)
+                || self.palw_rcore_plus_fence().is_none_or(|gate| !gate.is_active(policy.from_daa))
+                || !self.palw_common_admission_v1_fence().is_some_and(|gate| gate.is_active(policy.from_daa))
+                || policy.service_period_daa == 0 || policy.registrant_principal == 0
+                || policy.unwind_units < 2 || policy.from_daa == u64::MAX
+                || policy.panel_principal == 0 || policy.miner_cap == 0 || policy.max_review_daa == 0)
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid public BMR1 policy"));
+        }
         if let Some(cut) = self.palw_current_protocol_v1.filter(|f| *f != ForkActivation::never())
             && self.palw_full_protocol_v1_fence().is_none_or(|full| full.daa_score() >= cut.daa_score())
         {
@@ -5306,7 +5329,7 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery requires common roles at its activation"));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
-            && self.palw_winner_material_stock_bytes.unwrap_or(0) == 0
+            && self.palw_ticket_qualified_panel_v1.and_then(|at| self.winner_stock_limit(at.daa_score())).is_none()
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("ticket-qualified Panel requires a positive winner material stock"));
         }
@@ -5317,7 +5340,7 @@ impl Params {
                 "ticket-qualified Panel registration is supported only on testnet-12",
             ));
         }
-        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never()) && !self.winner_registration_inputs_valid() {
+        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && !self.winner_registration_inputs_valid(at.daa_score())) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("winner registration requires an adopted difficulty snapshot and target"));
         }
         if self.palw_exec_schedule.is_some_and(|policy| policy.activation_daa != u64::MAX) && self.palw_winner_schedule_policy().is_none() {
@@ -5384,17 +5407,24 @@ impl Params {
 
     /// Applied at the block that accepts the funded EXEC registration, before seed publication.
     pub fn palw_ticket_qualified_panel_active_at(&self, registration_daa: u64) -> bool {
-        self.winner_registration_inputs_valid()
+        self.winner_registration_inputs_valid(registration_daa)
             && self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && at.is_active(registration_daa))
     }
 
     pub fn palw_winner_material_stock_at(&self, daa: u64) -> Option<u64> {
-        self.palw_winner_material_stock_bytes.filter(|_| self.palw_ticket_qualified_panel_active_at(daa))
+        self.winner_stock_limit(daa).filter(|_| self.palw_ticket_qualified_panel_active_at(daa))
     }
 
-    fn winner_registration_inputs_valid(&self) -> bool {
+    fn winner_stock_limit(&self, daa: u64) -> Option<u64> {
+        if let Some(clock) = self.palw_winner_court_clock.filter(|clock| daa >= clock.from_daa) {
+            return clock.valid().then_some(clock.network_stock_bytes);
+        }
+        self.palw_winner_material_stock_bytes.filter(|bytes| *bytes > 0)
+    }
+
+    fn winner_registration_inputs_valid(&self, daa: u64) -> bool {
         self.is_palw_testnet12_genesis()
-            && self.palw_winner_material_stock_bytes.is_some_and(|bytes| bytes > 0)
+            && self.winner_stock_limit(daa).is_some()
             && self.palw_winner_difficulty.is_some_and(|(snapshot, target)| {
                 snapshot != crate::Hash64::default() && target != [0; 33]
                     && crate::palw_tb1::exec_registration::exec_target_threshold(&target).is_some()
@@ -5410,7 +5440,7 @@ impl Params {
     pub fn palw_paid_registration_target(&self, close_daa: u64) -> Option<(crate::Hash64, [u8; 33])> {
         if !self.palw_paid_qf1_active_at(close_daa) { return None; }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && at.is_active(close_daa)) {
-            return self.palw_winner_difficulty.filter(|_| self.winner_registration_inputs_valid());
+            return self.palw_winner_difficulty.filter(|_| self.winner_registration_inputs_valid(close_daa));
         }
         Some((self.genesis.hash, crate::palw_qf1::private_paid::TARGET))
     }
@@ -6633,6 +6663,9 @@ impl Params {
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1: self.palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
+            palw_qf1_supplier_attribution: self.palw_qf1_supplier_attribution,
+            palw_winner_court_clock: self.palw_winner_court_clock,
+            palw_bmr1_policy: self.palw_bmr1_policy,
             palw_court_clock_v2: self.palw_court_clock_v2,
             palw_panel_da_disclosure_v1: self.palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1: self.palw_staged_float_constraint_v1,
@@ -7839,6 +7872,9 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
+    palw_qf1_supplier_attribution: None,
+    palw_winner_court_clock: None,
+    palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -8237,6 +8273,9 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
+    palw_qf1_supplier_attribution: None,
+    palw_winner_court_clock: None,
+    palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -8617,6 +8656,9 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
+    palw_qf1_supplier_attribution: None,
+    palw_winner_court_clock: None,
+    palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -11585,6 +11627,9 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_winner_material_stock_bytes = None;
     params.palw_ticket_qualified_panel_v1 = None;
     params.palw_moe3_market_burn_v2 = None;
+    params.palw_qf1_supplier_attribution = None;
+    params.palw_winner_court_clock = None;
+    params.palw_bmr1_policy = None;
     params.sync_palw_g14_gates_v1();
     params
 }
@@ -14359,6 +14404,9 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
+    palw_qf1_supplier_attribution: None,
+    palw_winner_court_clock: None,
+    palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,

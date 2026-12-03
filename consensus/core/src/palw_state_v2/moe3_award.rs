@@ -331,6 +331,14 @@ impl PalwChainStateV2 {
                         }
                     }
                 }
+                let binding = route.aux.get(&(TABLE, super::bmr1::qf1::award_service_key(&key[prefix.len()..])))
+                    .map(|raw| borsh::from_slice::<(Hash64, u64)>(raw)).transpose().map_err(|e| invalid(&e.to_string()))?;
+                let expected_binding = params.palw_bmr1_policy.filter(|policy| funding.source_daa >= policy.from_daa)
+                    .map(|policy| policy.period(funding.source_daa).map(|period| (policy.id(), period))
+                        .ok_or_else(|| invalid("invalid BMR1 service period"))).transpose()?;
+                if binding != expected_binding {
+                    return Err(invalid("MOE3 service policy differs from the funding source"));
+                }
                 if source.is_some_and(|daa| daa != funding.source_daa) {
                     return Err(invalid("MOE3 funding source DAA differs from its header"));
                 }
@@ -619,8 +627,12 @@ pub(super) fn apply(
     let authority_state = if source_bound { parent } else { &builder.state };
     let authority = authority_state.mad2_admission_authority().ok_or(bad("MOE3 BFT service owner absent"))?;
     let source_daa = parent.last_point().ok_or(bad("MOE3 service source missing"))?.daa_score;
-    let period = source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
-    let service = parent.read_service_plan(period)?;
+    let policy = builder.extras.bmr1_policy.filter(|p| source_daa >= p.from_daa);
+    let period = match policy {
+        Some(p) => p.period(source_daa).ok_or(bad("invalid BMR1 service period"))?,
+        None => source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA,
+    };
+    let service = parent.read_bmr1_service_plan(policy, period)?;
     if service.as_ref().is_some_and(|(owner, _)| *owner != authority.block) {
         return Err(bad("MOE3 service plan differs from source authority"));
     }
@@ -673,6 +685,9 @@ pub(super) fn apply(
             return Err(bad("MOE3 issued output already reserved"));
         }
         builder.write_kernel_row_encoded_v1(TABLE, &owner_key, Some(&reference.claim))?;
+        if let Some(policy) = policy {
+            builder.write_kernel_row_encoded_v1(TABLE, &super::bmr1::qf1::award_service_key(reference.claim.as_byte_slice()), Some(&(policy.id(), period)))?;
+        }
         let funding = IssuedFunding { outpoint: award.funding, output_value: award.output_value, attempt: reference.attempt, source_daa, expiry_close_slot: award.expiry_burn.then_some((reference.close, reference.slot)) };
         if award.expiry_burn {
             let debit = market_expiry::ServiceDebit::from_award(reference.claim, &receipt, &funding).map_err(bad)?;

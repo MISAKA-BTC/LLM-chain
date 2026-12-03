@@ -287,7 +287,8 @@ pub fn prepare_for_parent(
         artifact.check_weights_unmodified()?;
         ids = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer_bytes)?.encode_without_specials(std::str::from_utf8(&input)?)?;
         let source_digest = Hash64::from_bytes(*blake2b_simd::blake2b(&input).as_array());
-        let mode = Qf1Use::RegisteredHex64 { ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
+        let court_policy = params.palw_winner_court_clock.filter(|p| ticket_qualified_panel && parent_daa >= p.from_daa);
+        let mode = Qf1Use::RegisteredHex64 { court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
         let program = [BALLOT_PROGRAM_TAG.as_slice(), descriptor.as_byte_slice(), wire.as_slice()].concat();
         (mode, ids.as_slice(), decoder.vocab, decoder.max_positions, policy, program)
     } else {
@@ -307,8 +308,8 @@ pub fn prepare_for_parent(
         }
     };
     let work_material_bytes = match mode {
-        Qf1Use::RegisteredHex64 { ticket_qualified_panel: true, decoder, .. } =>
-            Some(decoder.maximum_work_material_bytes(u32::try_from(job_tokens.len())?)?),
+        Qf1Use::RegisteredHex64 { ticket_qualified_panel: true, decoder, court_policy, .. } =>
+            Some(decoder.winner_reserved_bytes(u32::try_from(job_tokens.len())?, court_policy)?),
         _ => None,
     };
     let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);

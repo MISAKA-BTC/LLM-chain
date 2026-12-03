@@ -260,6 +260,8 @@ pub mod palw_block_commitment;
 /// `accepted_daa + W`) and the model-bond allocation — fences `palw_bond_budget_v1` and `palw_model_bond_allocation_v1` (dormant, refused
 /// when armed).
 pub mod palw_bmr1;
+pub mod palw_bmr1_consent;
+pub mod palw_bmr1_service;
 pub mod palw_bond_budget_v1;
 /// **ADR-0176 cap derivation harness** (ユーザー方針 2026-10-15 item 8): the Stage 2/3 simulator over the real budget engine; decides
 /// nothing (validation-phase instrument).

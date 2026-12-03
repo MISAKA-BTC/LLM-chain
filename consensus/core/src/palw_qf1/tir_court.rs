@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 pub(crate) const MAX_DISCLOSURE_BYTES: usize = 256 * 1024;
 // This isolated one-lane case only admits cones within these element and reduction budgets.
-const LIMITS: DemandLimits = DemandLimits { max_elements: 1 << 18, max_terms: 1 << 20 };
+pub const LIMITS: DemandLimits = DemandLimits { max_elements: 1 << 18, max_terms: 1 << 20 };
 
 pub(crate) fn judge_registered_tir(
     terminal: &Qf1TerminalContext<'_>,
@@ -33,10 +33,10 @@ pub(crate) fn judge_registered_tir(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Coordinate {
-    pub(super) context: DemandContext,
-    pub(super) node: u16,
-    pub(super) tile: u32,
+pub struct Coordinate {
+    pub context: DemandContext,
+    pub node: u16,
+    pub tile: u32,
 }
 
 fn take<'a, const N: usize>(wire: &mut &'a [u8]) -> Result<&'a [u8; N], &'static str> {
@@ -54,7 +54,7 @@ impl Coordinate {
         Ok(Self { context: DemandContext { pos, occurrence }, node, tile })
     }
 
-    pub(super) fn locate(self, space: &PalwTirStepSpaceV1, job: PalwTirJobShapeV1) -> Option<Tile> {
+    pub fn locate(self, space: &PalwTirStepSpaceV1, job: PalwTirJobShapeV1) -> Option<Tile> {
         let DemandContext { pos, occurrence } = self.context;
         let occurrence = usize::from(occurrence);
         let &(_, layer) = space.occurrences().get(occurrence)?;
@@ -71,17 +71,17 @@ impl Coordinate {
     }
 }
 
-pub(super) struct Tile {
-    index: u64,
-    pub(super) dtype: DType,
-    pub(super) lanes: u32,
+pub struct Tile {
+    pub index: u64,
+    pub dtype: DType,
+    pub lanes: u32,
     start: u32,
     stage: u8,
     layer: u16,
 }
 
 impl Tile {
-    pub(super) fn open<'a>(&self, coordinate: Coordinate, trace: &TreeRoot, wire: &mut &'a [u8]) -> Result<&'a [u8], &'static str> {
+    pub fn open<'a>(&self, coordinate: Coordinate, trace: &TreeRoot, wire: &mut &'a [u8]) -> Result<&'a [u8], &'static str> {
         let len = self.dtype.width() * self.lanes as usize;
         let record = read_opening(trace, self.index, 23 + len, wire)?;
         let mut header = [0; 23];

@@ -198,6 +198,17 @@ fn run() -> Result<std::process::ExitCode, String> {
             }
             return Ok(std::process::ExitCode::SUCCESS);
         }
+        [mode, params, spec, attempt, ticket, pos, layer, node, lane, dir, out] if mode == "file-history" => {
+            let mut q = history_request(spec, pos, layer, node, lane)?;
+            q.attempt = hex(attempt)?;
+            q.ticket = hex(ticket)?;
+            let mut load = tile_loader(dir)?;
+            let filing = history::filing(&read(params, MAX_COURT_BYTES)?, &q, &mut |p, i| {
+                load(p, i)?.ok_or_else(|| format!("missing {p}-{i}.bin"))
+            })?.ok_or("committed lane agrees with replay")?;
+            write_material(out, &filing)?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         [mode, params, spec, attempt, ticket, pos, layer, node, lane, dir] if mode == "check-history" => {
             let mut q = history_request(spec, pos, layer, node, lane)?;
             q.attempt = hex(attempt)?;

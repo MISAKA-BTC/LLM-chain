@@ -1787,6 +1787,16 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_qf1_supplier_reply_funding(&self, tip: BlockHash, claim: BlockHash,
+        initial: [kaspa_consensus_core::tx::TransactionOutpoint; 2]) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::material_supplier::SupplierFunding>> {
+        self.read_holder_state(tip, |state, _| Ok(state.qf1_supplier_reply_funding(claim, initial)))
+    }
+
+    fn palw_qf1_pending_opening_page(&self, tip: BlockHash, original: Option<BlockHash>, after: Option<&[u8]>)
+        -> std::io::Result<kaspa_consensus_core::palw_tb1::panel_material::PendingOpeningPage> {
+        self.read_holder_state(tip, |state, _| state.qf1_pending_opening_page(original, after))
+    }
+
     fn palw_qf1_pending_material_case(
         &self, tip: BlockHash, original: BlockHash, actor: BlockHash,
     ) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::panel_material::PanelMaterialCase>> {
@@ -1808,6 +1818,124 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_qf1_source_body(&self, hash: BlockHash) -> ConsensusResult<Block> {
+        let local = self.storage.headers_store.get_header(hash).and_then(|header|
+            self.virtual_processor.qf1_source_transactions(hash).map(|transactions| Block::from_arcs(header, transactions)));
+        match local {
+            Ok(block) => Ok(block),
+            Err(kaspa_database::prelude::StoreError::KeyNotFound(_)) => self.read_holder_state(self.get_sink(),
+                |state, _| state.qf1_retained_source_body(hash))
+                .map_err(|e| ConsensusError::GeneralOwned(e.to_string()))?.ok_or(ConsensusError::BlockNotFound(hash)),
+            Err(e) => Err(ConsensusError::GeneralOwned(e.to_string())),
+        }
+    }
+
+    fn palw_qf1_deadlines(&self, tip: BlockHash, claim: BlockHash)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::winner_clock::Deadlines>> {
+        self.read_holder_state(tip, |state, _| Ok(state.qf1_deadlines(claim)))
+    }
+
+    fn palw_qf1_selected_verdict(&self, tip: BlockHash, claim: BlockHash)
+        -> std::io::Result<Option<(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome, Option<BlockHash>)>> {
+        self.read_holder_state(tip, |state, _| Ok(state.qf1_court_outcome(claim)
+            .map(|outcome| (outcome, state.qf1_court_deciding_block(claim)))))
+    }
+
+    fn palw_qf1_public_opening(&self, tip: BlockHash, claim: BlockHash, position: kaspa_consensus_core::palw_tb1::panel_material::PublicOpening)
+        -> std::io::Result<Option<(Vec<u8>, Vec<[u8; 64]>)>> {
+        self.read_holder_state(tip, |state, _| {
+            if let Some((record, path)) = state.qf1_retained_opening(claim, position) {
+                return Ok(Some((record.to_vec(), path.chunks_exact(64).map(|v| v.try_into().expect("verified sibling")).collect())));
+            }
+            let Some(at) = state.qf1_public_opening_reply_block(claim, position) else { return Ok(None) };
+            let block = self.virtual_processor.qf1_source_block_at(state, at).map_err(std::io::Error::other)?;
+            kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, at).map_err(|_| std::io::ErrorKind::InvalidData)?;
+            let (record, path) = state.qf1_answered_public_opening(claim, &block, position).ok_or(std::io::ErrorKind::InvalidData)?;
+            Ok(Some((record.to_vec(), path.chunks_exact(64).map(|v| v.try_into().expect("verified sibling")).collect())))
+        })
+    }
+
+    fn palw_qf1_check_public_material_reply(&self, tip: BlockHash, claim: BlockHash, actor: BlockHash, payload: &[u8])
+        -> std::io::Result<bool> {
+        self.read_holder_state(tip, |state, _| state.qf1_check_public_material_reply(claim, actor, payload))
+    }
+
+    fn palw_qf1_public_opening_request(&self, tip: BlockHash, claim: BlockHash,
+        openings: &[kaspa_consensus_core::palw_tb1::panel_material::PublicOpening]) -> std::io::Result<Option<[Vec<u8>; 2]>> {
+        use kaspa_consensus_core::{palw_state_v2::Qf1CourtOutcome, palw_tb1::panel_material::OriginalMaterial};
+        self.read_holder_state(tip, |state, _| {
+            let daa = state.last_point().ok_or(std::io::ErrorKind::WouldBlock)?.daa_score;
+            let params = &self.config.params;
+            let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+            let Some(terms) = kaspa_consensus_core::palw_tb1::panel_material::PublicMaterialTerms::selected(state, domain.as_bytes(), claim)
+                else { return Ok(None) };
+            if !self.config.params.palw_final_material_validation_at(daa)
+                || state.qf1_filing_end(claim).is_none_or(|end| daa >= end)
+                || state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::Refuted) { return Ok(None); }
+            let retained = self.virtual_processor.qf1_imported_material.read().get(&terms.original_block).map(|row| row.1);
+            let material = if let Some(material) = retained { material } else {
+                let block = self.virtual_processor.qf1_source_block_at(state, terms.original_block).map_err(std::io::Error::other)?;
+                OriginalMaterial::from_accepted(&block, terms.original_block)
+                    .map_err(|_| std::io::ErrorKind::InvalidData)?.ok_or(std::io::ErrorKind::InvalidData)?
+            };
+            Ok(material.quote_openings(state, &terms, tip, openings))
+        })
+    }
+
+    fn palw_qf1_history_work(&self, tip: BlockHash, claim: BlockHash)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork>> {
+        use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_state_v2::Qf1CourtOutcome, palw_tb1::qf1_terminal_carrier::HistoryWork};
+        use std::io::{Error, ErrorKind};
+        self.read_holder_state(tip, |state, _| {
+            let Some((block, deadline)) = state.qf1_original_receipt(claim) else { return Ok(None) };
+            let daa = state.last_point().ok_or(ErrorKind::WouldBlock)?.daa_score;
+            if daa >= deadline || self.config.params.palw_tb1_panel_policy_at(daa).is_none()
+                || (state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::Refuted)
+                    && (state.qf1_deadlines(claim).is_none() || !state.qf1_panel_material_pending(claim))) { return Ok(None); }
+            let origin = self.virtual_processor.qf1_source_block_at(state, block).map_err(Error::other)?;
+            let reference = Moe2AwardReference::from_transactions(origin.transactions.iter())
+                .map_err(|e| Error::new(ErrorKind::InvalidData, e.reason()))?;
+            let close = self.virtual_processor.qf1_source_block_at(state, reference.close).map_err(Error::other)?;
+            let params = &self.config.params;
+            let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                params.net.to_string().as_bytes(), Some(params.genesis.hash));
+            HistoryWork::from_original(network.as_bytes(), state, claim, &origin, &close)
+                .map_err(|e| Error::new(ErrorKind::InvalidData, e))
+        })
+    }
+
+    fn palw_qf1_checked_history_filing(&self, tip: BlockHash, claim: BlockHash, evidence: &[u8])
+        -> std::io::Result<Option<[Vec<u8>; 2]>> {
+        self.palw_qf1_next_history_step(tip, claim, &[], evidence)
+    }
+
+    fn palw_qf1_next_history_step(&self, tip: BlockHash, claim: BlockHash, preparation: &[u8], evidence: &[u8])
+        -> std::io::Result<Option<[Vec<u8>; 2]>> {
+        use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_state_v2::Qf1CourtOutcome, palw_tb1::qf1_terminal_carrier::Qf1TerminalCarrier};
+        use std::io::{Error, ErrorKind};
+        self.read_holder_state(tip, |state, _| {
+            let Some((block, deadline)) = state.qf1_original_receipt(claim) else { return Ok(None) };
+            let daa = state.last_point().ok_or(ErrorKind::WouldBlock)?.daa_score;
+            if daa >= deadline || self.config.params.palw_tb1_panel_policy_at(daa).is_none()
+                || state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::Refuted) { return Ok(None); }
+            let origin = self.virtual_processor.qf1_source_block_at(state, block).map_err(Error::other)?;
+            let reference = Moe2AwardReference::from_transactions(origin.transactions.iter())
+                .map_err(|e| Error::new(ErrorKind::InvalidData, e.reason()))?;
+            let close = self.virtual_processor.qf1_source_block_at(state, reference.close).map_err(Error::other)?;
+            let params = &self.config.params;
+            let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                params.net.to_string().as_bytes(), Some(params.genesis.hash));
+            (if preparation.is_empty() {
+                Qf1TerminalCarrier::prepared_history_filing(network.as_bytes(), state, claim, &origin, &close, evidence, params)
+            } else {
+                Qf1TerminalCarrier::next_history_step(network.as_bytes(), state, claim, &origin, &close, preparation, evidence)
+            })
+                .map_err(|e| Error::new(ErrorKind::InvalidData, e))
+        })
+    }
+
     fn palw_qf1_live_original_page(&self, tip: BlockHash, after: Option<BlockHash>)
         -> std::io::Result<(Vec<(BlockHash, BlockHash)>, Option<BlockHash>)> {
         self.read_holder_state(tip, |state, _| state.qf1_live_original_page(after))
@@ -1820,11 +1948,13 @@ impl ConsensusApi for Consensus {
             if !kaspa_consensus_core::palw_tb1::bootstrap::holder_public_end_request_at(&self.config.params, daa) {
                 return Err(std::io::ErrorKind::Unsupported.into());
             }
-            let Some(draw) = state.qf1_panel_draw(claim) else { return Ok(None) };
-            Ok((daa.checked_add(1).is_some_and(|at| at < draw.deadline)
+            let Some((block, _)) = state.qf1_original_receipt(claim) else { return Ok(None) };
+            if state.qf1_deadlines(claim).is_none() && state.qf1_panel_draw(claim).is_none() { return Ok(None); }
+            Ok((state.qf1_filing_end(claim).is_some_and(|end| daa < end)
+                && daa.checked_add(1).is_some_and(|at| state.qf1_hard_end(claim).is_some_and(|end| at < end))
                 && !state.qf1_material_request_exists(claim, record.request_key(claim))
                 && state.qf1_court_outcome(claim) != Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted))
-                .then_some(draw.original_block))
+                .then_some(block))
         })
     }
 
@@ -1835,9 +1965,22 @@ impl ConsensusApi for Consensus {
     fn palw_qf1_retained_original(&self, tip: BlockHash, claim: BlockHash, block: BlockHash)
         -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial>> {
         self.read_holder_state(tip, |state, _| {
-            let Some((selected, deadline)) = state.qf1_original_receipt(claim) else { return Ok(None) };
+            let Some((selected, _)) = state.qf1_original_receipt(claim) else { return Ok(None) };
+            let deadline = state.qf1_retention_end(claim).ok_or(std::io::ErrorKind::InvalidData)?;
             let daa = state.last_point().ok_or(std::io::ErrorKind::InvalidData)?.daa_score;
             if selected != block || daa >= deadline { return Ok(None); }
+            if state.qf1_deadlines(claim).is_some() {
+                let body = match self.virtual_processor.qf1_source_block_at(state, block) {
+                    Ok(body) => body,
+                    Err(kaspa_database::prelude::StoreError::KeyNotFound(_)) => return Ok(None),
+                    Err(e) => return Err(std::io::Error::other(e)),
+                };
+                return kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial::from_accepted(&body, block)
+                    .map_err(|e| match e {
+                        kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(()) => std::io::ErrorKind::InvalidData.into(),
+                        kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => std::io::Error::other(why.to_string()),
+                    });
+            }
             Ok(self.virtual_processor.qf1_imported_material.read().get(&block)
                 .filter(|(until, _)| *until == deadline).map(|(_, material)| *material))
         })
@@ -1853,12 +1996,18 @@ impl ConsensusApi for Consensus {
             if self.config.params.palw_tb1_panel_policy_at(daa).is_none() {
                 return Ok((Vec::new(), None));
             }
-            let (page, next) = state.qf1_live_original_page(after)?;
+            let (page, next) = state.qf1_retained_original_page(after)?;
             let mut missing = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
             for (claim, block) in page {
-                if !self.virtual_processor.qf1_imported_material.read().contains_key(&block)
-                    && !self.storage.block_transactions_store.has(block).map_err(std::io::Error::other)? {
-                    missing.push((claim, block));
+                let close = state.qf1_source_close(claim);
+                for hash in std::iter::once(block).chain(close) {
+                    if !seen.insert(hash) { continue; }
+                    let cached = if close.is_some() { state.qf1_has_source_body(hash) || self.virtual_processor.qf1_source_bodies.read().contains_key(&hash) }
+                        else { self.virtual_processor.qf1_imported_material.read().contains_key(&hash) };
+                    if !cached && !self.storage.block_transactions_store.has(hash).map_err(std::io::Error::other)? {
+                        missing.push((claim, hash));
+                    }
                 }
             }
             Ok((missing, next))
@@ -1869,14 +2018,36 @@ impl ConsensusApi for Consensus {
         use kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial;
         use std::io::{Error, ErrorKind};
         self.read_holder_state(tip, |state, _| {
-            let (expected, deadline) = state.qf1_original_receipt(claim).ok_or(ErrorKind::InvalidData)?;
+            let (expected, _) = state.qf1_original_receipt(claim).ok_or(ErrorKind::InvalidData)?;
+            let deadline = state.qf1_retention_end(claim).ok_or(ErrorKind::InvalidData)?;
             let daa = state.last_point().ok_or(ErrorKind::InvalidData)?.daa_score;
             if self.config.params.palw_tb1_panel_policy_at(daa).is_none() { return Err(ErrorKind::Unsupported.into()); }
             if daa >= deadline { return Err(ErrorKind::WouldBlock.into()); }
-            if self.storage.headers_store.get_header(expected).map_err(Error::other)?.hash != block.hash() {
-                return Err(ErrorKind::InvalidData.into());
-            }
+            let hash = block.hash();
+            let close = state.qf1_source_close(claim);
+            if hash != expected && close != Some(hash) { return Err(ErrorKind::InvalidData.into()); }
+            if self.storage.headers_store.get_header(hash).map_err(Error::other)?.hash != hash { return Err(ErrorKind::InvalidData.into()); }
             use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+            if close.is_some() {
+                kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|e| match e {
+                    NativeDecodeErrorV1::Decode(()) => Error::from(ErrorKind::InvalidData),
+                    NativeDecodeErrorV1::Resource(why) => Error::other(why.to_string()),
+                })?;
+                let size = kaspa_consensus_core::palw_tb1::winner_clock::source_body_size(&block).ok_or(ErrorKind::InvalidData)?;
+                if state.qf1_deadlines(claim).is_none_or(|clock| size > clock.source_body_bytes) { return Err(ErrorKind::InvalidData.into()); }
+                let limit = self.config.params.palw_winner_court_clock.ok_or(ErrorKind::InvalidData)?.network_stock_bytes;
+                let mut bodies = self.virtual_processor.qf1_source_bodies.write();
+                bodies.retain(|_, entry| entry.0 > daa);
+                if let Some(entry) = bodies.get_mut(&hash) {
+                    entry.0 = entry.0.max(deadline);
+                } else {
+                    if bodies.values().try_fold(size, |n, entry| n.checked_add(entry.1)).is_none_or(|used| used > limit) {
+                        return Err(Error::other("retained winner source capacity exhausted"));
+                    }
+                    bodies.insert(hash, (deadline, size, block.transactions.clone()));
+                }
+                return Ok(());
+            }
             let material = OriginalMaterial::from_accepted(&block, expected).map_err(|error| match error {
                 NativeDecodeErrorV1::Decode(()) => Error::new(ErrorKind::InvalidData, "QF1 Original body commitment mismatch"),
                 NativeDecodeErrorV1::Resource(why) => Error::other(why.to_string()),

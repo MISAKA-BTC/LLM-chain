@@ -4221,6 +4221,17 @@ impl VirtualStateProcessor {
                 && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa_score),
             private_common_admission: common_admission && point.block != self.genesis.hash,
             current_protocol_cut: self.native_redemption_params_v33.palw_current_protocol_cut(),
+            winner_material_stock: self.native_redemption_params_v33.palw_winner_court_clock
+                .filter(|policy| daa_score >= policy.from_daa)
+                .and_then(|_| self.native_redemption_params_v33.palw_winner_material_stock_at(daa_score)),
+            bmr1_policy: self.native_redemption_params_v33.palw_bmr1_policy.filter(|p| daa_score >= p.from_daa),
+            g14_consent: None,
+            bmr1_evidence: None,
+            bmr1_execution: None,
+            qf1_empty_service_block: None,
+            qf1_service_input_values: None,
+            bmr1_funding: None,
+            bmr1_finder: None,
             common_admission_from_daa: self.common_admission_from_daa_v1(),
             common_admission_kernel: common_admission.then(|| kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(&self.native_redemption_params_v33, daa_score)).flatten(),
             private_moe2_registration: self.private_moe2_registration_from.is_some_and(|from| daa_score >= from),

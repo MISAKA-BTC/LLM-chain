@@ -571,6 +571,7 @@ pub(super) fn prepare_ordered_prefix_v1<'a>(
         }
         bmr1::review_hold::expire(&mut builder, ctx.daa_score)?;
         bmr1::producer::sweep(&mut builder, ctx.daa_score)?;
+        bmr1::qf1::sweep(&mut builder, ctx.daa_score)?;
         if let Some(review) = review {
             common_admission::apply_review(&mut builder, parent.last_point().map(|p| p.block), ctx, review)?;
         }

@@ -2137,7 +2137,7 @@ impl PalwChainStateV2 {
     ) -> Result<u128, PalwStateV2Error> {
         let legacy = self.palw_slashable_available_v1(bond, now_daa, settled_anchor_depth, window_court);
         let held = crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(self, bond, now_daa)?;
-        Ok(legacy.saturating_sub(held))
+        Ok(legacy.saturating_sub(held).saturating_sub(super::bmr1::qf1::balance(self, *bond)?.into()))
     }
 
     /// **The `Valid` locks on `bond` the fold counts as live at `now_daa`, by claim** — the filter
@@ -4443,9 +4443,10 @@ impl PalwChainStateV2 {
         // it — which is exactly why they are not one map: folding registrations into
         // `reserved_exposure` would have made the check above unable to state anything.
         let mut registry: BTreeMap<PalwBondKeyV2, u128> = BTreeMap::new();
-        let price = params.registration_exposure_sompi() as u128;
-        if price > 0 {
-            for record in self.classes.values() {
+        {
+            for (model, record) in &self.classes {
+                let price = u128::from(super::bmr1::qf1::registrant_amount(self, *model)?.unwrap_or(params.registration_exposure_sompi()));
+                if price == 0 { continue; }
                 let live = matches!(record.status, PalwClassStatusV2::Active | PalwClassStatusV2::Registered { .. });
                 if let (true, Some(bond)) = (live, record.registrant_bond) {
                     *registry.entry(bond).or_insert(0) += price;

@@ -30,6 +30,7 @@ pub struct Moe2ExecCloseV1 {
     pub daa_score: u64,
     pub private_from: u64,
     pub slots: Vec<Moe2ExecSlot>,
+    pub winner_stock_only: bool,
     pub winner_slots: std::collections::BTreeMap<u64, u64>,
 }
 
@@ -63,8 +64,12 @@ pub(super) fn fold_exec_close_v1(
     }
     let policy = &builder.params.bond_budget().ok_or(PalwStateV2Error::DeltaMismatch("MOE2 EXEC has no budget policy"))?.policy;
     if !close.winner_slots.is_empty() {
-        builder.state.check_winner_material_stock(point.daa_score, close.winner_slots.values().copied(),
-            builder.extras.winner_material_stock_bytes)
+        let stock = if close.winner_stock_only {
+            builder.extras.winner_material_stock
+        } else {
+            builder.extras.winner_material_stock_bytes
+        };
+        builder.state.check_winner_material_stock(point.daa_score, close.winner_slots.values().copied(), stock)
             .map_err(PalwStateV2Error::DeltaMismatch)?;
     }
     for slot in &close.slots {
@@ -78,7 +83,11 @@ pub(super) fn fold_exec_close_v1(
             {
                 return Err(PalwStateV2Error::DeltaMismatch("winner model decision changed before reserving funds"));
             }
-            super::palw_court_capacity_fold_v1::reserve_winner_court_bucket(builder, point, slot.quote.model, slot.quote.deadline, slot.reservation_key(), material_bytes)?;
+            if close.winner_stock_only {
+                super::palw_court_capacity_fold_v1::reserve_winner_stock(builder, point, slot.quote.deadline, slot.reservation_key(), material_bytes)?;
+            } else {
+                super::palw_court_capacity_fold_v1::reserve_winner_court_bucket(builder, point, slot.quote.model, slot.quote.deadline, slot.reservation_key(), material_bytes)?;
+            }
         }
         let refuse = |why| PalwStateV2Error::BondBudgetRefused(format!("MOE2 EXEC slot {}: {why:?}", slot.slot));
         let (capital, ask) =

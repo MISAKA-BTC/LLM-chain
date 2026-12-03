@@ -286,10 +286,18 @@ def history_dispute(claim, panel, result, artifact, checker, pins, output, direc
     """Use the first changed numerical lane to plan or check a decoder-layer operation."""
     record, pos, index = map(int, result["coordinate"].split(","))
     if not matching_tile_geometry(result):
+        require(output is None or (output.suffix != ".filing" and output.name != "history-lane.json"),
+                "history lane comparison requires matching tensor geometry")
         return layer_geometry_dispute(claim, result, artifact, checker, pins, output, directory)
     layer, node, lane = changed_lane(result)
     require(layer != 65535, "tile is outside the decoder layers")
     coordinates = dict(position=pos, layer=layer, node=node, lane=lane)
+    if output is not None and output.name == "history-lane.json":
+        with tempfile.NamedTemporaryFile(dir=output.parent) as staged:
+            staged.write(json.dumps(dict(coordinates, ticket=list(bytes.fromhex(pins[2])))).encode())
+            staged.flush()
+            os.link(staged.name, output)
+        return dict(status="localized", coordinates=coordinates)
     selector = list(map(str, (pos, layer, node, lane)))
     program = directory / "program.bin"
     program.write_bytes(export_logit_program(claim, artifact))
@@ -356,6 +364,15 @@ def history_dispute(claim, panel, result, artifact, checker, pins, output, direc
     else:
         collected = [available[key] for key in used]
         tiles.write_bytes(export_record_tiles(dict(claim, trace_openings=collected), record))
+    if output.suffix == ".filing":
+        # Publish only a complete checked disclosure to a concurrently scanning holder.
+        with tempfile.TemporaryDirectory(dir=output.parent) as staging:
+            filing = Path(staging) / "history.filing"
+            checked = subprocess.run([checker, "file-history", params, *pins, *selector, tiles, filing],
+                                     capture_output=True, text=True)
+            require(checked.returncode == 0, "history filing rejected: " + checked.stderr.strip())
+            os.link(filing, output)
+        return dict(status="contradiction", coordinates=coordinates, opening_count=len(used), filing=str(output))
     checked = subprocess.run([checker, "check-history", params, *pins, *selector, tiles], capture_output=True, text=True)
     require(checked.returncode == 2, "claim arithmetic contradiction unconfirmed: " + (checked.stderr or checked.stdout).strip())
     publish_bundle(output, (params, tiles), "history.json", coordinates)
@@ -391,7 +408,7 @@ if __name__ == "__main__":
     mode.add_argument("--layer-model", type=Path, help="plan decoder-layer arithmetic or prepare its parameter openings")
     mode.add_argument("--claim-readout", type=Path, help="original claimed Readout stream")
     parser.add_argument("--panel-readout", type=Path, help="compare independent raw Readouts when the position traces match")
-    parser.add_argument("--evidence", type=Path, help="save an authenticated numerical contradiction to a new ZIP")
+    parser.add_argument("--evidence", type=Path, help="save an authenticated contradiction to a new ZIP or a decoder-layer history.filing")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="palw-localize-") as tmp:

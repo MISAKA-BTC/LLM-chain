@@ -64,6 +64,13 @@ impl RegisteredDecoder {
         u64::from(self.frame_tokens) + u64::from(job_tokens) + u64::from(answers)
     }
 
+    pub fn winner_reserved_bytes(&self, job_tokens: u32, service: Option<crate::palw_tb1::winner_clock::Policy>) -> Result<u64, &'static str> {
+        let base = self.maximum_work_material_bytes(job_tokens)?;
+        let Some(policy) = service else { return Ok(base); };
+        policy.source_body_bytes.checked_mul(2).and_then(|n| n.checked_add(base)).and_then(|n| n.checked_add(policy.evidence_bytes))
+            .ok_or("winner data and evidence reservation overflows")
+    }
+
     /// Canonical bytes of one full-length paid Original and its four sets of leaf preimages.
     /// Excludes model artifacts, Merkle indexes, filesystem encoding and additional custodians.
     pub fn maximum_work_material_bytes(&self, job_tokens: u32) -> Result<u64, &'static str> {
@@ -98,6 +105,15 @@ impl RegisteredDecoder {
 
     pub fn matches_frame(&self, frame: &[u8]) -> bool {
         blake2b_simd::Params::new().key(FRAME_DOMAIN).hash(frame).as_bytes() == self.descriptor.as_byte_slice()
+    }
+
+    pub fn job_input_offset(&self, frame: &[u8]) -> Result<u64, String> {
+        if !self.matches_frame(frame) { return Err("different registered frame".into()); }
+        let mut wire = frame.get(64..).ok_or("short HEX64 frame")?;
+        let prefix = frame_segment(&mut wire)?;
+        frame_segment(&mut wire)?;
+        let middle = frame_segment(&mut wire)?;
+        Ok(64 + (prefix.len() / 4) as u64 + (middle.len() / 4) as u64)
     }
 
     /// Render the same registered frame used to admit this EXEC registration.

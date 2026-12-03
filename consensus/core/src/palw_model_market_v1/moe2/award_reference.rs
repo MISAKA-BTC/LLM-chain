@@ -170,19 +170,25 @@ impl<'a> Moe2AwardSource<'a> {
     }
 
     pub fn from_transactions(txs: impl IntoIterator<Item = &'a Transaction>) -> Result<Self, Moe2AwardReferenceError> {
+        Self::from_transactions_with_carrier(txs).map(|(source, _)| source)
+    }
+
+    pub(crate) fn from_transactions_with_carrier(txs: impl IntoIterator<Item = &'a Transaction>)
+        -> Result<(Self, &'a Transaction), Moe2AwardReferenceError> {
         use Moe2AwardReferenceError::*;
         let mut candidates = txs.into_iter().filter(|tx| {
             tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && (tx.payload.starts_with(TAG) || tx.payload.starts_with(CONTEXT_TAG))
         });
-        let payload = &candidates.next().ok_or(Missing)?.payload;
+        let carrier = candidates.next().ok_or(Missing)?;
+        let payload = &carrier.payload;
         if candidates.next().is_some() {
             return Err(Multiple);
         }
         if payload.starts_with(TAG) {
-            return Moe2AwardReference::decode(payload).map(Self::archived);
+            return Ok((Self::archived(Moe2AwardReference::decode(payload)?), carrier));
         }
         let context = payload.get(LENGTH..).filter(|bytes| valid_context_size(bytes)).ok_or(Encoding)?;
-        Ok(Self { reference: Moe2AwardReference::read_fields(payload), context: Some(context) })
+        Ok((Self { reference: Moe2AwardReference::read_fields(payload), context: Some(context) }, carrier))
     }
 
     pub(crate) fn registration_context(&self) -> Option<&'a [u8]> {

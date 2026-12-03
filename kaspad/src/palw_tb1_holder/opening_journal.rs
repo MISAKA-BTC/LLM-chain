@@ -1,0 +1,142 @@
+//! Open a requested work leaf directly from a retained HEX64 Original journal.
+use super::*;
+use kaspa_consensus_core::{
+    Hash64, palw_artifact::PalwArtifactMultiproofStreamV1,
+    palw_qf1::{TreeKind, hex64_terminal::hash},
+    palw_tb1::{panel_material::PublicOpening, qf1_terminal_carrier::HistoryWork},
+};
+use misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody;
+use std::io::{BufRead, BufReader};
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Header {
+    version: u32,
+    descriptor: Hash64,
+    attempt: String,
+    input_tokens: Vec<u32>,
+    decode_limit: u32,
+    eos: Option<u32>,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Position {
+    position: u32,
+    token: u32,
+    tiles: u64,
+    root: Hash64,
+    readout_first_tile: Option<u64>,
+    readout_hex: Option<String>,
+}
+#[derive(serde::Deserialize)]
+struct End { claim: Hash64, body: LocalOriginalBody, answer: Vec<u32> }
+
+fn row<T: serde::de::DeserializeOwned>(source: &mut impl BufRead, limit: u64) -> io::Result<T> {
+    let mut bytes = Vec::new();
+    source.take(limit + 1).read_until(b'\n', &mut bytes)?;
+    if bytes.len() as u64 > limit || bytes.last() != Some(&b'\n') { return Err(invalid("oversized or incomplete Original journal row")); }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+pub(super) fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: PublicOpening, model: Option<&Path>) -> io::Result<Vec<u8>> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(directory.join(format!("original-{claim}.jsonl")))?;
+    if !file.metadata()?.is_file() { return Err(invalid("expected regular HEX64 Original journal")); }
+    let mut reader = BufReader::new(file);
+    let header: Header = row(&mut reader, 4096 + 11 * work.counts[0])?;
+    if header.version != 1 || header.descriptor != work.descriptor || header.attempt != faster_hex::hex_string(&work.attempt)
+        || header.decode_limit != work.limit || header.eos != work.eos || header.input_tokens.len() as u64 != work.counts[0] {
+        return Err(invalid("journal header differs from certified work"));
+    }
+    if let Some(index) = query.tile {
+        use misaka_palw_tir_exec::{NoSink, TirExecutor, node::{TirArtifactV1, decoder_spec::DecoderSpec, decoder_trace::DecoderPositionTrace}};
+        if query.tree != TreeKind::Trace || query.index >= work.counts[3] - 1 { return Err(invalid("invalid nested opening")); }
+        let artifact = TirArtifactV1::open(model.ok_or(io::ErrorKind::NotFound)?).map_err(invalid)?;
+        let spec = DecoderSpec::from_artifact(&artifact, work.limit, work.eos).map_err(invalid)?;
+        DecoderSpec::from_hex64_preimages(&work.descriptor.as_bytes(), &spec.encode(), &work.frame).map_err(invalid)?;
+        let mut exec = TirExecutor::new(artifact.plan(), artifact.params()).map_err(invalid)?;
+        for pos in 0..=query.index {
+            let r: Position = row(&mut reader, 4096 + 8 * u64::from(work.decoder.spec.width))?;
+            if u64::from(r.position) != pos { return Err(invalid("out-of-order retained position")); }
+            if pos < query.index {
+                exec.step(r.token, &mut NoSink).map_err(invalid)?;
+                continue;
+            }
+            let count = u32::try_from(r.tiles).map_err(invalid)?;
+            let mut trace = DecoderPositionTrace::with_opening(r.position, count, index).map_err(invalid)?;
+            exec.step(r.token, &mut trace).map_err(invalid)?;
+            artifact.check_weights_unmodified().map_err(invalid)?;
+            if trace.commitment(&work.descriptor.as_bytes()).map_err(invalid)? != (r.tiles, r.root) {
+                return Err(invalid("independent tile differs from retained Original position"));
+            }
+            let proof = trace.into_opening().map_err(invalid)?;
+            let (_, operand) = proof.opened.into_iter().next().ok_or_else(|| invalid("empty tile opening"))?;
+            let mut payload = u16::try_from(operand.bytes.len()).map_err(invalid)?.to_be_bytes().to_vec();
+            payload.extend(operand.bytes);
+            for sibling in proof.siblings { payload.extend(sibling.as_bytes()); }
+            return Ok(payload);
+        }
+        return Err(invalid("absent nested opening"));
+    }
+    let tree = query.tree;
+    let count = u32::try_from(work.counts[tree as usize - 1]).map_err(invalid)?;
+    let index = u32::try_from(query.index).map_err(invalid)?;
+    let mut stream = PalwArtifactMultiproofStreamV1::new(count, &[index]).ok_or_else(|| invalid("index outside retained work"))?;
+    let mut target = None;
+    let mut at = 0u64;
+    let mut push = |bytes: &[u8]| {
+        let digest = hash(b"MISAKA/PALW/TIR/hex64-work/leaf/v1", &[&[tree as u8], &at.to_le_bytes(), bytes]);
+        stream.push(digest);
+        if at == query.index { target = Some((digest, bytes.to_vec())); }
+        at += 1;
+    };
+    if tree == TreeKind::Input { for id in header.input_tokens { push(&id.to_le_bytes()); } }
+    let positions = work.counts[3] - 1;
+    let width = u64::from(work.decoder.spec.width);
+    for pos in 0..positions {
+        let r: Position = row(&mut reader, 4096 + 8 * width)?;
+        if u64::from(r.position) != pos { return Err(invalid("out-of-order Original journal position")); }
+        if tree == TreeKind::Trace {
+            let mut bytes = vec![1];
+            bytes.extend(r.position.to_le_bytes());
+            bytes.extend(r.tiles.to_le_bytes());
+            bytes.extend(r.root.as_bytes());
+            bytes.push(u8::from(r.readout_first_tile.is_some()));
+            if let Some(first) = r.readout_first_tile { bytes.extend(first.to_le_bytes()); }
+            push(&bytes);
+        }
+        if tree == TreeKind::Readout && pos + 1 >= work.counts[0] {
+            let decision = u32::try_from(pos + 1 - work.counts[0]).map_err(invalid)?;
+            let hex = r.readout_hex.ok_or_else(|| invalid("missing retained Readout row"))?;
+            if hex.len() as u64 != width * 8 { return Err(invalid("incorrect retained Readout width")); }
+            for (chunk, hex) in hex.as_bytes().chunks(512).enumerate() {
+                let mut bytes = vec![0; 8 + hex.len() / 2];
+                bytes[..4].copy_from_slice(&decision.to_le_bytes());
+                bytes[4..8].copy_from_slice(&((chunk as u32) * 64).to_le_bytes());
+                faster_hex::hex_decode(hex, &mut bytes[8..]).map_err(invalid)?;
+                push(&bytes);
+            }
+        }
+    }
+    let end: End = row(&mut reader, 4096 + 11 * work.counts[1])?;
+    if !reader.fill_buf()?.is_empty() || end.claim != claim || end.body.ticket != work.ticket || end.body.roots != work.roots
+        || end.body.counts != work.counts || end.answer.len() as u64 != work.counts[1] {
+        return Err(invalid("different retained Original"));
+    }
+    if tree == TreeKind::Answer { for id in &end.answer { push(&id.to_le_bytes()); } }
+    if tree == TreeKind::Trace {
+        let last = *end.answer.last().ok_or_else(|| invalid("missing retained Answer"))?;
+        let mut bytes = vec![2, u8::from(Some(last) == work.eos)];
+        for value in [u32::try_from(positions).map_err(invalid)?, u32::try_from(end.answer.len()).map_err(invalid)?, work.limit, last] {
+            bytes.extend(value.to_le_bytes());
+        }
+        for root in &work.roots[..3] { bytes.extend(root.as_bytes()); }
+        push(&bytes);
+    }
+    let (leaf, bytes) = target.ok_or_else(|| invalid("journal omitted requested leaf"))?;
+    let path = stream.single_hash_path(index, leaf).ok_or_else(|| invalid("incorrect journal leaf count"))?;
+    let mut payload = u16::try_from(bytes.len()).map_err(invalid)?.to_be_bytes().to_vec();
+    payload.extend(bytes);
+    for sibling in path { payload.extend(sibling.as_bytes()); }
+    Ok(payload)
+}

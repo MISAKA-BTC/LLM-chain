@@ -835,6 +835,13 @@ impl PalwKernelRouteStateV1 {
             let claim = aux.get(&(TABLE, key.to_vec())).map(|raw| borsh::from_slice::<Hash64>(raw)).transpose()?;
             reserve_markers.push((key, claim, false));
         }
+        use crate::palw_state_v2::bmr1::qf1::{award_service_key, public_service_plan};
+        let binding_prefix = award_service_key(&[]);
+        for ((_, key), _) in aux.range((TABLE, binding_prefix.clone())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&binding_prefix)) {
+            let claim = &key[binding_prefix.len()..];
+            if claim.len() != 64 || !aux.contains_key(&(TABLE, [b"MOE3U".as_slice(), claim].concat())) { return Err(corrupt()); }
+        }
         let mut service_authorities = BTreeMap::new();
         for ((_, key), raw) in aux.range((TABLE, b"MOE3f".to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3f")) {
@@ -906,8 +913,13 @@ impl PalwKernelRouteStateV1 {
             let receipt: AwardReceipt = borsh::from_slice(aux.get(&(TABLE, receipt_key)).ok_or_else(corrupt)?)?;
             // Plans are fixed before their period opens and remain in selected state.
             let period = funding.source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
-            let service = service_authorities.get(&period);
-            if receipt.bft_paid != service.is_some() || service.is_some_and(|owner| *owner != receipt.bft_authority) {
+            let service = if let Some(raw) = aux.get(&(TABLE, award_service_key(&claim))) {
+                let (policy, source_period): (Hash64, u64) = borsh::from_slice(raw)?;
+                public_service_plan(self, policy, source_period)?.map(|(authority, _)| authority)
+            } else {
+                service_authorities.get(&period).copied()
+            };
+            if receipt.bft_paid != service.is_some() || service.is_some_and(|owner| owner != receipt.bft_authority) {
                 return Err(Error::new(ErrorKind::InvalidData, "MOE3 service payment differs from its source-period plan"));
             }
             let attempt_key = [b"MOE3a".as_slice(), &funding.attempt].concat();

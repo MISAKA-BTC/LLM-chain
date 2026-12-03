@@ -3,6 +3,9 @@
 use super::*;
 #[path = "public_scan.rs"]
 mod public_scan;
+use misaka_palw_remote::tb1_exposure::exec_input::registered_audit;
+#[path = "opening_journal.rs"]
+mod opening_journal;
 use kaspa_consensus_core::{
     config::Config,
     palw_state_v2::PalwBondKeyV2,
@@ -29,11 +32,19 @@ struct Funding {
 #[serde(deny_unknown_fields)]
 struct PanelMaterialFunding {
     #[serde(default)]
+    next_fee_pairs: Vec<[String; 2]>,
+    fee_pair_file: Option<FeePairFile>,
+    #[serde(default)]
+    public_openings: Vec<kaspa_consensus_core::palw_tb1::panel_material::PublicOpening>,
+    history_model: Option<std::path::PathBuf>,
+    history_filing_directory: Option<std::path::PathBuf>,
+    #[serde(default)]
     public_request: bool,
     #[serde(default)]
     after_public_last_chunk: bool,
     original: Option<kaspa_consensus_core::Hash64>,
     outpoints: [String; 2],
+    #[serde(default)]
     end_record: bool,
     #[serde(default)]
     retry_from_change: bool,
@@ -42,12 +53,61 @@ struct PanelMaterialFunding {
 #[serde(deny_unknown_fields)]
 struct PanelAnswerFunding {
     #[serde(default)]
+    supplier_contract: bool,
+    journal_directory: Option<std::path::PathBuf>,
+    journal_model: Option<std::path::PathBuf>,
+    retained_generation: Option<std::path::PathBuf>,
+    #[serde(default)]
     retry_from_change: bool,
     #[serde(default)]
     discover_original: bool,
     original: Option<kaspa_consensus_core::Hash64>,
-    actor: AnswerActor,
+    #[serde(default)]
+    discover_openings: bool,
+    actor: Option<AnswerActor>,
+    #[serde(default)]
+    next_fee_pairs: Vec<[String; 2]>,
+    fee_pair_file: Option<FeePairFile>,
     outpoints: [String; 2],
+}
+
+/// One JSON pair per line. The operator authorizes the exact number of
+/// pairs and the existing per-transaction cap applies to every listed input.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeePairFile {
+    path: std::path::PathBuf,
+    count: u32,
+}
+
+fn load_fee_pairs(root: &Path, inline: &[[String; 2]], external: Option<&FeePairFile>,
+    parse: &mut impl FnMut(&str) -> io::Result<TransactionOutpoint>) -> io::Result<Vec<[TransactionOutpoint; 2]>> {
+    use std::io::{BufRead, BufReader};
+    let Some(spec) = external else {
+        return inline.iter().map(|pair| Ok([parse(&pair[0])?, parse(&pair[1])?])).collect();
+    };
+    if !inline.is_empty() || spec.count == 0 || spec.path.as_os_str().is_empty() {
+        return Err(invalid("expected one nonempty Court fee pair list"));
+    }
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join(&spec.path))?;
+    // 128 hex characters, a colon and at most ten decimal index digits per outpoint.
+    const MAX_LINE: u64 = 2 * (128 + 1 + 10) + 16;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > MAX_LINE * u64::from(spec.count) {
+        return Err(invalid("incorrect Court funding file extent"));
+    }
+    let mut reader = BufReader::new(file);
+    let mut pairs = Vec::new();
+    let mut line = Vec::new();
+    for _ in 0..spec.count {
+        line.clear();
+        (&mut reader).take(MAX_LINE + 1).read_until(b'\n', &mut line)?;
+        if line.len() as u64 > MAX_LINE { return Err(invalid("oversized fee pair")); }
+        let pair: [String; 2] = serde_json::from_slice(&line)?;
+        pairs.push([parse(&pair[0])?, parse(&pair[1])?]);
+    }
+    if !reader.fill_buf()?.is_empty() { return Err(invalid("unexpected extra fee pairs")); }
+    Ok(pairs)
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash, serde::Deserialize)]
@@ -55,6 +115,7 @@ struct PanelAnswerFunding {
 enum AnswerActor {
     Fixed(kaspa_consensus_core::Hash64),
     Public(SharedPosition),
+    Opening(kaspa_consensus_core::palw_tb1::panel_material::PublicOpening),
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash, serde::Deserialize)]
@@ -66,18 +127,104 @@ impl AnswerActor {
         use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord;
         match self {
             Self::Fixed(actor) => actor,
+            Self::Opening(opening) => opening.key(original),
             Self::Public(SharedPosition::PublicEnd) => PublicEndRecord::End.request_key(original),
             Self::Public(SharedPosition::PublicLastChunk) => PublicEndRecord::LastChunk.request_key(original),
         }
     }
 }
 struct PanelAnswer {
+    opening_scan: Option<(kaspa_consensus_core::Hash64, Option<Vec<u8>>)>,
+    next_fee_pairs: Vec<[TransactionOutpoint; 2]>,
     retry_inputs: Option<(kaspa_consensus_core::Hash64, [TransactionOutpoint; 2])>,
     spec: PanelAnswerFunding,
     points: [TransactionOutpoint; 2],
     directory: std::path::PathBuf,
     scan: Option<(kaspa_consensus_core::Hash64, Option<kaspa_consensus_core::Hash64>)>,
     deferred: bool,
+}
+type MaterialReply = (Vec<u8>, kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference);
+
+fn opening_file_reply(
+    native: &dyn ConsensusApi, tip: kaspa_consensus_core::Hash64, original: kaspa_consensus_core::Hash64,
+    opening: kaspa_consensus_core::palw_tb1::panel_material::PublicOpening, answer: &PanelAnswer,
+) -> io::Result<Option<MaterialReply>> {
+    use kaspa_consensus_core::palw_tb1::panel_material::{material_reply_max_bytes, MAX_TRACE_PATH_DEPTH, REPLY_TAG};
+    let name = match opening.tile {
+        Some(tile) => format!("trace-{}-{tile}.opening", opening.index),
+        None => format!("{}-{}.opening", opening.tree as u8, opening.index),
+    };
+    misaka_palw_remote::tb1_exposure::exec_input::material_request::public_opening_reply(native, tip, original, opening, || {
+        let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(answer.directory.join(original.to_string()).join(name)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && answer.spec.journal_directory.is_some() => {
+                let journal = answer.spec.journal_directory.as_deref().expect("configured journal");
+                let work = native.palw_qf1_history_work(tip, original)?.ok_or(io::ErrorKind::WouldBlock)?;
+                return opening_journal::opening(journal, original, &work, opening, answer.spec.journal_model.as_deref());
+            }
+            Err(e) => return Err(e),
+        };
+        if !file.metadata()?.is_file() { return Err(invalid("expected regular opening file")); }
+        let cap = material_reply_max_bytes(MAX_TRACE_PATH_DEPTH) - REPLY_TAG.len() - 64;
+        let mut bytes = Vec::new();
+        file.take(cap as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > cap { return Err(invalid("opening exceeds reply capacity")); }
+        Ok(bytes)
+    })
+}
+
+fn prepared_history_filing(native: &dyn ConsensusApi, tip: kaspa_consensus_core::Hash64,
+    claim: kaspa_consensus_core::Hash64, directory: &Path) -> io::Result<Option<[Vec<u8>; 2]>> {
+    use kaspa_consensus_core::{palw_qf1::hex64_history::{MAX_FILING_BYTES, MAX_LOCAL_FILING_BYTES},
+        palw_tb1::qf1_terminal_carrier::{Qf1TerminalRelation, TAG}};
+    let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(directory.join(claim.to_string()).join("history.filing")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !file.metadata()?.is_file() { return Err(invalid("expected regular history disclosure")); }
+    let mut prefix = [0; 9];
+    file.read_exact(&mut prefix)?;
+    let cap = if prefix.starts_with(TAG) {
+        let relation = Qf1TerminalRelation::from_code(prefix[8]).ok_or_else(|| invalid("unknown Court relation"))?;
+        TAG.len() + 1 + 64 + if relation == Qf1TerminalRelation::TirLane { MAX_LOCAL_FILING_BYTES } else { relation.max_disclosure_bytes() }
+    } else if prefix.starts_with(b"PALWHCW1") { MAX_LOCAL_FILING_BYTES } else { MAX_FILING_BYTES };
+    let mut evidence = prefix.to_vec();
+    file.take((cap - prefix.len() + 1) as u64).read_to_end(&mut evidence)?;
+    if evidence.len() > cap { return Err(invalid("oversized public history disclosure")); }
+    native.palw_qf1_checked_history_filing(tip, claim, &evidence)
+}
+
+impl PanelAnswer {
+    fn discovered_reply(&mut self, native: &dyn ConsensusApi, tip: kaspa_consensus_core::Hash64) -> io::Result<Option<MaterialReply>> {
+        let after = match &self.opening_scan {
+            Some((head, None)) if *head == tip => return Ok(None),
+            Some((head, cursor)) if *head == tip || same_material_branch(native, *head, tip)? => cursor.as_deref(),
+            _ => None,
+        };
+        let page = native.palw_qf1_pending_opening_page(tip, self.spec.original, after)?;
+        for (claim, opening) in page.positions {
+            if self.spec.supplier_contract && native.palw_qf1_supplier_reply_funding(tip, claim, self.points)?.is_none() {
+                continue;
+            }
+            match opening_file_reply(native, tip, claim, opening, self) {
+                Ok(Some(pair)) => return Ok(Some(pair)),
+                Ok(None) => (),
+                Err(e) if native.get_sink() != tip => return Err(e),
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => self.deferred = true,
+                Err(e) => kaspa_core::warn!("[palw-tb1-holder] unusable opening for {claim} at {opening:?}: {e}"),
+            }
+        }
+        if page.next.is_none() && self.deferred {
+            self.opening_scan = None;
+            self.deferred = false;
+        } else {
+            self.opening_scan = Some((tip, page.next));
+        }
+        Ok(None)
+    }
 }
 #[derive(Clone, Copy)]
 pub(super) enum MaterialTask {
@@ -86,8 +233,11 @@ pub(super) enum MaterialTask {
 }
 
 struct PanelMaterial {
+    matched: std::collections::VecDeque<(kaspa_consensus_core::Hash64, kaspa_consensus_core::Hash64)>,
+    replay: Option<registered_audit::Replay>,
     public_scan: Option<public_scan::PublicScan>,
     spec: PanelMaterialFunding,
+    next_fee_pairs: Vec<[TransactionOutpoint; 2]>,
     points: [TransactionOutpoint; 2],
     seat: Option<MLDSA87KeyPair>,
     retry_inputs: Option<(kaspa_consensus_core::Hash64, [TransactionOutpoint; 2])>,
@@ -222,31 +372,76 @@ impl ReadyFees {
             .transpose()?;
         let panel_material = spec
             .panel_material
-            .map(|spec| -> io::Result<_> {
+            .map(|mut spec| -> io::Result<_> {
+                if !spec.public_openings.is_empty() && (!spec.public_request || spec.after_public_last_chunk
+                    || spec.history_filing_directory.is_some() || spec.history_model.is_some()
+                    || kaspa_consensus_core::palw_tb1::panel_material::PublicOpening::encode_batch(
+                        kaspa_consensus_core::Hash64::default(), &spec.public_openings).is_none()) {
+                    return Err(invalid("invalid ordered public opening request"));
+                }
+                if let Some(model) = &mut spec.history_model {
+                    if !spec.public_request || spec.after_public_last_chunk || model.as_os_str().is_empty() {
+                        return Err(invalid("independent replay requires a model and public request funding"));
+                    }
+                    *model = root.join(&*model);
+                }
+                if let Some(dir) = &mut spec.history_filing_directory {
+                    if !spec.public_request || spec.after_public_last_chunk || dir.as_os_str().is_empty() {
+                        return Err(invalid("public history filing requires its evidence directory and independent funding"));
+                    }
+                    *dir = root.join(&*dir);
+                }
                 if spec.after_public_last_chunk && !(spec.public_request && spec.end_record) {
                     return Err(invalid("ordered End requires a public End request"));
                 }
                 if spec.retry_from_change && spec.original.is_none() {
                     return Err(invalid("PANEL retry funding requires a named Original"));
                 }
+                if (!spec.next_fee_pairs.is_empty() || spec.fee_pair_file.is_some()) && (!spec.public_request || spec.retry_from_change) {
+                    return Err(invalid("public opening sequences require dedicated fee pairs"));
+                }
+                let next_fee_pairs = load_fee_pairs(root, &spec.next_fee_pairs, spec.fee_pair_file.as_ref(), &mut parse)?;
                 let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
                 let seat = if spec.public_request { None } else { Some(ml_dsa_87::generate_key_pair(read_key(&root.join("panel-material.seed"))?)) };
                 let public_scan = spec.public_request.then(|| public_scan::PublicScan::new(root));
-                Ok(PanelMaterial { public_scan, spec, points, seat, retry_inputs: None, scan: None, deferred_draw: false })
+                Ok(PanelMaterial { matched: Default::default(), replay: None, public_scan, spec, points, next_fee_pairs, seat, retry_inputs: None, scan: None, deferred_draw: false })
             })
             .transpose()?;
         let mut answers = Vec::new();
-        let mut subjects: HashSet<(Option<kaspa_consensus_core::Hash64>, AnswerActor)> = HashSet::new();
-        for spec in spec.panel_answers {
+        let mut subjects: HashSet<(Option<kaspa_consensus_core::Hash64>, Option<AnswerActor>)> = HashSet::new();
+        for mut spec in spec.panel_answers {
+            if spec.supplier_contract && (!spec.discover_openings || spec.retry_from_change
+                || !spec.next_fee_pairs.is_empty() || spec.fee_pair_file.is_some()) {
+                return Err(invalid("supplier-contract responder uses the signed pair and indexed opening discovery"));
+            }
+            if spec.journal_model.is_some() && spec.journal_directory.is_none()
+                || spec.journal_directory.is_some() && (spec.retained_generation.is_some()
+                    || spec.actor.is_some_and(|actor| !matches!(actor, AnswerActor::Opening(_)))) {
+                return Err(invalid("Original journals require an indexed opening responder"));
+            }
+            for path in [&mut spec.journal_directory, &mut spec.journal_model].into_iter().flatten() {
+                if path.as_os_str().is_empty() { return Err(invalid("empty journal source path")); }
+                *path = root.join(&*path);
+            }
             if spec.discover_original == spec.original.is_some() || (spec.discover_original && spec.retry_from_change) {
                 return Err(invalid("select one named Original or explicit discovery using the initial fee inputs"));
+            }
+            if spec.discover_openings != spec.actor.is_none() {
+                return Err(invalid("select a fixed answer subject or enable opening discovery"));
+            }
+            if spec.actor.is_none() && (spec.retry_from_change || spec.retained_generation.is_some()) {
+                return Err(invalid("indexed discovery reads public opening files and uses dedicated fee pairs"));
+            }
+            if spec.retry_from_change && (!spec.next_fee_pairs.is_empty() || spec.fee_pair_file.is_some()) {
+                return Err(invalid("select dedicated reply inputs or retry from change"));
             }
             for &(other_id, other_actor) in &subjects {
                 let overlaps = match (spec.original, other_id) {
                     (Some(id), Some(other)) if id != other => false,
-                    (Some(id), _) | (_, Some(id)) => spec.actor.key(id) == other_actor.key(id),
-                    (None, None) => match (spec.actor, other_actor) {
-                        (AnswerActor::Fixed(_), AnswerActor::Public(_)) | (AnswerActor::Public(_), AnswerActor::Fixed(_)) => true,
+                    _ if spec.actor.is_none() || other_actor.is_none() => true,
+                    (Some(id), _) | (_, Some(id)) => spec.actor.map(|s| s.key(id)) == other_actor.map(|s| s.key(id)),
+                    (None, None) => match (spec.actor.unwrap(), other_actor.unwrap()) {
+                        (AnswerActor::Fixed(_), AnswerActor::Public(_) | AnswerActor::Opening(_)) | (AnswerActor::Public(_) | AnswerActor::Opening(_), AnswerActor::Fixed(_)) => true,
                         (left, right) => left == right,
                     },
                 };
@@ -254,7 +449,8 @@ impl ReadyFees {
             }
             subjects.insert((spec.original, spec.actor));
             let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
-            answers.push(PanelAnswer { spec, points, directory: root.to_owned(), scan: None, deferred: false, retry_inputs: None });
+            let next_fee_pairs = load_fee_pairs(root, &spec.next_fee_pairs, spec.fee_pair_file.as_ref(), &mut parse)?;
+            answers.push(PanelAnswer { opening_scan: None, next_fee_pairs, spec, points, directory: root.to_owned(), scan: None, deferred: false, retry_inputs: None });
         }
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
             return Err(invalid("missing Ready fee input or cap"));
@@ -273,6 +469,16 @@ impl ReadyFees {
         }))
     }
 
+    pub(super) fn public_court_tasks_only(&self) -> bool {
+        !self.requires_exchange() && (self.panel_material.is_some() || !self.answers.is_empty())
+            && self.panel_material.as_ref().is_none_or(|request| {
+                let spec = &request.spec;
+                spec.public_request && (spec.history_model.is_some() || spec.history_filing_directory.is_some()
+                    || !spec.public_openings.is_empty())
+            })
+            && self.answers.iter().all(|answer| !matches!(answer.spec.actor, Some(AnswerActor::Fixed(_))))
+    }
+
     pub(super) fn requires_exchange(&self) -> bool {
         self.points.iter().flatten().any(Option::is_some)
             || self.preparation.is_some()
@@ -286,12 +492,15 @@ impl ReadyFees {
         }
         if let Some(plan) = &mut self.panel_material {
             if self.material_view.is_some() && let Some(scan) = &mut plan.public_scan { scan.invalidate(); }
+            plan.matched.clear();
+            plan.replay = None;
             plan.scan = None;
             plan.deferred_draw = false;
             plan.retry_inputs = None;
         }
         for answer in &mut self.answers {
             answer.retry_inputs = None;
+            answer.opening_scan = None;
             answer.scan = None;
             answer.deferred = false;
         }
@@ -322,13 +531,42 @@ impl ReadyFees {
         use kaspa_consensus_core::palw_qf1::terminal::{END_BYTES, LAST_CHUNK_BYTES};
         use misaka_palw_remote::tb1_exposure::exec_input::material_request::end_material_reply;
         let answer = &mut self.answers[i];
-        let [a, b] = answer.points;
+        if answer.spec.supplier_contract {
+            let Some((reply, reference)) = answer.discovered_reply(native, tip)? else { return Ok(None) };
+            let Some(contract) = native.palw_qf1_supplier_reply_funding(tip, reference.claim, answer.points)? else { return Ok(None) };
+            let [a, b] = contract.inputs;
+            let (Some(first), Some(second)) = (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) else { return Ok(None) };
+            if contract.inputs.iter().any(|point| native.palw_bond_payout_payload_v2(PalwBondKeyV2(*point)).is_some()) {
+                return Ok(None);
+            }
+            answer.retry_inputs = Some((tip, contract.inputs));
+            use kaspa_pq_validator_core::palw_carrier::fund_supplier_response;
+            return Ok(Some([
+                fund_supplier_response(config, &self.payer, a, &first, reply, contract.fees[0], self.cap).map_err(invalid)?,
+                fund_supplier_response(config, &self.payer, b, &second, reference.encode().to_vec(), contract.fees[1], self.cap).map_err(invalid)?,
+            ]));
+        }
+        let points = if answer.next_fee_pairs.is_empty() { answer.points } else {
+            let Some(&points) = std::iter::once(&answer.points).chain(&answer.next_fee_pairs)
+                .find(|points| points.iter().all(|point| native.get_virtual_utxo_entry(*point).is_some())) else { return Ok(None) };
+            answer.retry_inputs = Some((tip, points));
+            points
+        };
+        let [a, b] = points;
         let funding = match (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) {
             (Some(first), Some(second)) => Some([(a, first), (b, second)]),
             _ if answer.spec.retry_from_change => None,
             _ => return Ok(None),
         };
-        if matches!(answer.spec.actor, AnswerActor::Public(_))
+        let Some(subject) = answer.spec.actor else {
+            let Some([(a, first), (b, second)]) = funding else { return Ok(None) };
+            let Some((reply, reference)) = answer.discovered_reply(native, tip)? else { return Ok(None) };
+            return Ok(Some([
+                self.fund_unbonded(native, config, a, &first, reply)?,
+                self.fund_unbonded(native, config, b, &second, reference.encode().to_vec())?,
+            ]));
+        };
+        if matches!(subject, AnswerActor::Public(_))
             && !kaspa_consensus_core::palw_tb1::bootstrap::holder_public_material_at(
                 &config.params, native.get_header(tip).map_err(io::Error::other)?.daa_score,
             )
@@ -341,7 +579,7 @@ impl ReadyFees {
             let after = match answer.scan {
                 Some((head, None)) if head == tip => return Ok(None),
                 Some((head, after)) if head == tip => after,
-                Some((previous, Some(cursor))) if matches!(answer.spec.actor, AnswerActor::Public(_))
+                Some((previous, Some(cursor))) if matches!(subject, AnswerActor::Public(_))
                     && same_material_branch(native, previous, tip)? =>
                 {
                     // Finish the pass, then rescan for claims inserted before the cursor.
@@ -353,12 +591,12 @@ impl ReadyFees {
                     None
                 }
             };
-            let (pending, next) = match answer.spec.actor {
+            let (pending, next) = match subject {
                 AnswerActor::Fixed(actor) => {
                     let (pending, next) = native.palw_qf1_pending_material_page(tip, actor, after)?;
                     (pending.first().copied(), next)
                 }
-                subject @ AnswerActor::Public(_) => {
+                subject @ (AnswerActor::Public(_) | AnswerActor::Opening(_)) => {
                     let (live, next) = native.palw_qf1_live_original_page(tip, after)?;
                     let mut pending = None;
                     for (original, _) in live {
@@ -377,22 +615,31 @@ impl ReadyFees {
             original
         };
         let mut not_held = false;
-        let actor = answer.spec.actor.key(original);
-        let prepared = end_material_reply(native, tip, original, actor, || {
-            let path = answer.directory.join(format!("{original}.end"));
-            let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
-                .inspect_err(|error| not_held = error.kind() == io::ErrorKind::NotFound)?;
-            if !file.metadata()?.is_file() {
-                return Err(invalid("expected regular QF1 End disclosure"));
-            }
-            let max = LAST_CHUNK_BYTES + END_BYTES + 2 * 63 * 64;
-            let mut bytes = Vec::new();
-            file.take(max as u64 + 1).read_to_end(&mut bytes)?;
-            if bytes.len() > max {
-                return Err(invalid("oversized QF1 End disclosure"));
-            }
-            Ok(bytes)
-        });
+        let actor = subject.key(original);
+        let prepared = if let AnswerActor::Opening(opening) = subject {
+            opening_file_reply(native, tip, original, opening, answer)
+                .inspect_err(|e| not_held = e.kind() == io::ErrorKind::NotFound)
+        } else if let Some(path) = &answer.spec.retained_generation {
+            misaka_palw_remote::tb1_exposure::exec_input::material_request::archive_material_reply(
+                native, tip, original, actor, path,
+            )
+        } else {
+            end_material_reply(native, tip, original, actor, || {
+                let path = answer.directory.join(format!("{original}.end"));
+                let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
+                    .inspect_err(|error| not_held = error.kind() == io::ErrorKind::NotFound)?;
+                if !file.metadata()?.is_file() {
+                    return Err(invalid("expected regular QF1 End disclosure"));
+                }
+                let max = LAST_CHUNK_BYTES + END_BYTES + 2 * 63 * 64;
+                let mut bytes = Vec::new();
+                file.take(max as u64 + 1).read_to_end(&mut bytes)?;
+                if bytes.len() > max {
+                    return Err(invalid("oversized QF1 End disclosure"));
+                }
+                Ok(bytes)
+            })
+        };
         let (reply, reference) = match prepared {
             Ok(Some(pair)) => pair,
             other => {
@@ -428,6 +675,13 @@ impl ReadyFees {
         ]))
     }
 
+    pub(super) fn observe_verdicts(&mut self, native: &dyn ConsensusApi, tip: kaspa_consensus_core::Hash64) -> io::Result<()> {
+        if let Some(scan) = self.panel_material.as_mut().and_then(|plan| plan.public_scan.as_mut()) {
+            scan.observe(native, tip)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn pending_material_points(&self, tip: kaspa_consensus_core::Hash64) -> Option<[TransactionOutpoint; 2]> {
         let plan = self.panel_material.as_ref()?;
         Some(match plan.retry_inputs {
@@ -445,7 +699,14 @@ impl ReadyFees {
         use kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id;
         use misaka_palw_remote::tb1_exposure::exec_input::material_request::{EndOpening, end_material_request_for_draw};
         let Some(plan) = &mut self.panel_material else { return Ok(None) };
-        let [a, b] = plan.points;
+        let mut points = plan.points;
+        if !plan.next_fee_pairs.is_empty() {
+            let Some(next) = std::iter::once(&plan.points).chain(&plan.next_fee_pairs)
+                .find(|pair| pair.iter().all(|point| native.get_virtual_utxo_entry(*point).is_some())) else { return Ok(None) };
+            points = *next;
+            plan.retry_inputs = Some((tip, points));
+        }
+        let [a, b] = points;
         let funding = match (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) {
             (Some(x), Some(y)) => Some([(a, x), (b, y)]),
             _ if plan.spec.retry_from_change => None,
@@ -496,6 +757,49 @@ impl ReadyFees {
             let mut request = None;
             for (claim, block) in claims {
                 if plan.spec.original.is_some_and(|id| id != claim) { continue; }
+                if !plan.spec.public_openings.is_empty() {
+                    if let Some(pair) = native.palw_qf1_public_opening_request(tip, claim, &plan.spec.public_openings)? {
+                        request = Some((block, pair));
+                        break;
+                    }
+                    continue;
+                }
+                if let Some(dir) = &plan.spec.history_filing_directory {
+                    match prepared_history_filing(native, tip, claim, dir) {
+                        Ok(Some(pair)) => {
+                            request = Some((block, pair));
+                            break;
+                        }
+                        Ok(None) => (),
+                        Err(e) if native.get_sink() != tip => return Err(e),
+                        Err(e) => kaspa_core::warn!("[palw-tb1-holder] unusable prepared filing for {claim}: {e}"),
+                    }
+                }
+                if let Some(model) = &plan.spec.history_model {
+                    if plan.matched.contains(&(claim, block)) { continue; }
+                    match registered_audit::audit_live_original(native, tip, claim, model, plan.spec.history_filing_directory.as_deref(), &mut plan.replay) {
+                        Ok(Some(pair)) => {
+                            request = Some((block, pair));
+                            break;
+                        }
+                        Ok(None) if plan.replay.as_ref().is_some_and(|r| r.matches_original(claim, block)) => {
+                            // Only retain identities after all four roots, counts and the ticket match.
+                            // Eviction costs another local replay and has no effect on consensus.
+                            if plan.matched.len() == 1024 { plan.matched.pop_front(); }
+                            plan.matched.push_back((claim, block));
+                            continue;
+                        }
+                        Ok(None) => (),
+                        Err(e) if plan.spec.original.is_some() || native.get_sink() != tip => return Err(e),
+                        Err(e) => kaspa_core::warn!("[palw-tb1-holder] deferred public replay for {claim}: {e}"),
+                    }
+                    plan.deferred_draw = true;
+                    continue;
+                }
+                if plan.spec.history_filing_directory.is_some() {
+                    plan.deferred_draw = true;
+                    continue;
+                }
                 match public_end_material_request(native, tip, claim, record) {
                     Ok(Some(pair)) => {
                         // This claim's End is eligible at this tip. Its LastChunk
@@ -525,6 +829,11 @@ impl ReadyFees {
             };
             request
         };
+        if plan.spec.history_model.is_some() || plan.spec.history_filing_directory.is_some() || packet.starts_with(kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG) {
+            let filed = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::decode(&reference)
+                .map_err(|e| invalid(e.reason()))?;
+            if let Some(scan) = &plan.public_scan { scan.track(filed.claim)?; }
+        }
         let [(a, input), (b, reference_input)] = if let Some(funding) = funding {
             funding
         } else {

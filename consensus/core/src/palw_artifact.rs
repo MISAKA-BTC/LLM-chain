@@ -510,6 +510,21 @@ impl PalwArtifactMultiproofStreamV1 {
         }
     }
 
+    /// Single-leaf path for callers with a domain-specific leaf hash and the same
+    /// odd-node promotion rule. The caller authenticates its domain and tree root.
+    pub fn single_hash_path(self, index: u32, leaf: Hash64) -> Option<Vec<Hash64>> {
+        let mut at = u64::from(index);
+        if self.pushed != self.leaf_count || !self.drawn.contains(&at) || self.kept.get(&(0, at)) != Some(&leaf) {
+            return None;
+        }
+        let mut path = Vec::new();
+        for (level, &width) in self.widths.iter().enumerate() {
+            if (at ^ 1) < width { path.push(*self.kept.get(&(level, at ^ 1))?); }
+            at /= 2;
+        }
+        Some(path)
+    }
+
     /// **The proof over the leaves actually opened** — a subset of the draw, in any order; the same
     /// value [`palw_artifact_multiproof_v1`] returns over the full leaf vector. `None` when the stream
     /// was not exactly `leaf_count` leaves, an opened index was not drawn or repeats, or an operand is

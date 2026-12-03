@@ -91,6 +91,45 @@ def export_end(report, record):
     return b"PALWEND1" + headers + descriptor_fields(desc) + last + end + y_path + t_path
 
 
+def readout_leaves(stream, width, count):
+    chunks = (width + 63) // 64
+    for i in range(count):
+        row, tile = divmod(i, chunks)
+        lane = tile * 64
+        size = min(64, width - lane) * 4
+        raw = stream.read(size)
+        require(len(raw) == size, "short Readout chunk")
+        yield struct.pack("<II", row, lane) + raw
+
+
+def public_leaf(report, record, kind, index, readout, lengths):
+    run = report["records"][record]
+    desc = report["decoder_spec"]
+    roots, _ = work_headers(run["work"])
+    require(kind in (1, 2, 3, 4), "invalid Original tree")
+    count, root = roots[kind - 1]
+    if kind in (1, 2):
+        records = (struct.pack("<I", token) for token in run["input_ids" if kind == 1 else "generated"])
+    elif kind == 4:
+        records = trace_records(run["trace_positions"], run["input_ids"], run["generated"], desc["max_new_tokens"],
+                                desc["width"], run["work"]["stop"] == "EOS", roots[:3])
+    else:
+        width = desc["width"]
+        require(readout and lengths and len(run["generated"]) == lengths[record], "missing Readout stream layout")
+        require(count == lengths[record] * ((width + 63) // 64), "incorrect Readout count")
+        with readout.open("rb") as rows:
+            require(os.fstat(rows.fileno()).st_size == 4 * width * sum(lengths), "invalid Readout stream length")
+            rows.seek(4 * width * sum(lengths[:record]))
+            leaf, path, top = work_path(kind, count, index, readout_leaves(rows, width, count))
+    if kind != 3:
+        leaf, path, top = work_path(kind, count, index, records)
+    prefix = bytes.fromhex(desc["digest"]) + bytes.fromhex(run["attempt"])
+    require(digest("MISAKA/PALW/TIR/hex64-work/root/v1", prefix + struct.pack("<BQ", kind, count) + top) == root,
+            "supplied work records differ from Original root")
+    require(0 < len(leaf) <= 4096 and len(path) <= 63 * 64, "public opening exceeds reply bound")
+    return struct.pack(">H", len(leaf)) + leaf + path
+
+
 def export_readout(replay, stream, answer_lengths=None):
     opening = replay["trace_opening"]
     records = replay["records"]
@@ -113,16 +152,7 @@ def export_readout(replay, stream, answer_lengths=None):
     require(len(answer_lengths) == len(records) and answer_lengths[record] == len(run["generated"]), "Readout batch layout")
     require(stream.tell() == 4 * width * sum(answer_lengths), "Readout file length")
     stream.seek(4 * width * sum(answer_lengths[:record]))
-    def row_leaves():
-        for i in range(count):
-            row, tile = divmod(i, chunks)
-            lane = tile * 64
-            n = min(64, width-lane) * 4
-            raw = stream.read(n)
-            require(len(raw) == n, "short Readout chunk")
-            yield struct.pack("<II", row, lane) + raw
-
-    leaf, path, top = work_path(3, count, target, row_leaves())
+    leaf, path, top = work_path(3, count, target, readout_leaves(stream, width, count))
     root = digest("MISAKA/PALW/TIR/hex64-work/root/v1", bytes.fromhex(desc["digest"]) +
                   bytes.fromhex(run["attempt"]) + struct.pack("<BQ", 3, count) + top)
     require(root.hex() == run["work"]["roots"][2], "Readout differs from original root")
@@ -307,6 +337,11 @@ if __name__ == "__main__":
     parser.add_argument("--claim-report", type=Path, help="use the disputed report’s work paths at a matching Panel position")
     parser.add_argument("--assigned-panel", action="store_true", help="take openings from a singleton Panel replay for the specified original claim record")
     mode = parser.add_mutually_exclusive_group()
+    parser.add_argument("--material-readout", type=Path, help="raw Readout stream for a public Readout leaf")
+    mode.add_argument("--material-tile", nargs=3, type=int, metavar=("RECORD", "POSITION", "TILE"),
+                      help="export a public response for an authenticated Trace position's numerical tile")
+    mode.add_argument("--material-leaf", nargs=3, type=int, metavar=("RECORD", "TREE", "INDEX"),
+                      help="export one public supply record; tree IDs are Input 1, Answer 2, Readout 3 and Trace 4")
     mode.add_argument("--readout", type=Path, help="open the matching decision and lanes from the raw Readout file")
     mode.add_argument("--record-tiles", type=int, metavar="RECORD", help="pack all reported tiles for a record into one history opening set")
     mode.add_argument("--end", type=int, metavar="RECORD", help="open the final answer token and terminal record")
@@ -316,6 +351,15 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         record = args.end if args.end is not None else args.record_tiles
+        if args.material_tile:
+            record, position, tile = args.material_tile
+            require(min(args.material_tile) >= 0 and not (args.claim_report or args.assigned_panel or args.coordinate or args.material_readout),
+                    "invalid public tile selection")
+            args.coordinate = f"{record},{position},{tile}"
+        if args.material_leaf:
+            record, tree, index = args.material_leaf
+            require(record >= 0 and not (args.claim_report or args.assigned_panel or args.coordinate), "invalid public material selection")
+            require((tree == 3) == bool(args.material_readout), "public Readout leaf requires its raw stream")
         if args.coordinate is not None and record is None:
             record = int(args.coordinate.split(",", 1)[0])
         claim = None
@@ -329,10 +373,10 @@ if __name__ == "__main__":
         elif args.logit_program and record is None:
             replay = DecoderReport(args.replay).read_metadata()
         else:
-            replay, answer_lengths = load_opening_report(args.replay, record, args.readout)
+            replay, answer_lengths = load_opening_report(args.replay, record, args.material_readout or args.readout)
         if args.record_tiles is not None:
             require(args.coordinate is None, "--record-tiles selects the whole record")
-        elif args.coordinate is not None or (args.logit_program is None and args.end is None):
+        elif args.coordinate is not None or (args.logit_program is None and args.end is None and args.material_leaf is None):
             replay = select_opening(replay, args.coordinate)
         if args.claim_report and args.record_tiles is None:
             require(not (args.logit_program or args.end is not None or args.readout or args.execution_token),
@@ -344,6 +388,14 @@ if __name__ == "__main__":
             if args.claim_report and claim is None:
                 claim = selected_report(args.claim_report, args.record_tiles)
             data = export_record_tiles(replay, args.record_tiles, claim)
+        elif args.material_tile:
+            opening = replay["trace_opening"]
+            # Authenticate the outer position before exporting its numerical path.
+            position_prefixes(replay, record, [opening])
+            framed = tile_suffix(bytearray(), opening)
+            data = framed[:2][::-1] + framed[2:]
+        elif args.material_leaf:
+            data = public_leaf(replay, record, tree, index, args.material_readout, answer_lengths)
         elif args.logit_program:
             data = export_logit_program(replay, args.logit_program)
         elif args.decision_token:

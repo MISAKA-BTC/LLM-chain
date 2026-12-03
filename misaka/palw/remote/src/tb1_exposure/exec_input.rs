@@ -30,6 +30,15 @@ use std::{
 };
 
 pub mod material_request;
+#[cfg(unix)]
+pub mod registered_audit;
+
+fn check_audit_view(native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result<()> {
+    if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
 /// Typed reasons retained by the history readers' I/O-compatible APIs.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Tb1HistoryError {
@@ -201,9 +210,9 @@ impl ExecInputTerms<'_> {
         self.threshold()?;
         let job = prompt_token_ids_root_v1(self.job_tokens).map_err(|_| invalid("invalid job token commitment"))?;
         let mut c = Vec::new();
-        if let Some(Qf1Use::RegisteredHex64 { decoder, accepted, source_digest, ticket_qualified_panel, .. }) = self.qf1 {
+        if let Some(Qf1Use::RegisteredHex64 { decoder, accepted, source_digest, ticket_qualified_panel, court_policy, .. }) = self.qf1 {
             use kaspa_consensus_core::palw_tb1::exec_registration::{HEX64_PAID_CONTEXT_DOMAIN, HEX64_TICKET_QUALIFIED_DOMAIN};
-            c.extend_from_slice(if ticket_qualified_panel { HEX64_TICKET_QUALIFIED_DOMAIN } else { HEX64_PAID_CONTEXT_DOMAIN });
+            c.extend_from_slice(if court_policy.is_some() { kaspa_consensus_core::palw_tb1::exec_registration::HEX64_COURT_CONTEXT_DOMAIN } else if ticket_qualified_panel { HEX64_TICKET_QUALIFIED_DOMAIN } else { HEX64_PAID_CONTEXT_DOMAIN });
             for root in [accepted, decoder.descriptor, source_digest] {
                 c.extend_from_slice(root.as_byte_slice());
             }
@@ -253,6 +262,13 @@ impl ExecInputTerms<'_> {
         for value in [self.max_leaves, self.open_daa, self.deadline_exclusive_daa] {
             c.extend_from_slice(&value.to_be_bytes());
         }
+        if let Some(Qf1Use::RegisteredHex64 { court_policy: Some(clock), ticket_qualified_panel, .. }) = self.qf1 {
+            if !ticket_qualified_panel || clock.deadlines(self.open_daa, self.deadline_exclusive_daa,
+                self.moe2_quote.ok_or_else(|| invalid("missing winner funding"))?.deadline).is_none() {
+                return Err(invalid("insufficient signed HEX64 Court horizons"));
+            }
+            c.extend(borsh::to_vec(&clock)?);
+        }
         if let Some(quote) = self.moe2_quote {
             if quote.model != self.class_id
                 || quote.artifact_root != self.model_root
@@ -301,6 +317,7 @@ struct RegisteredInput<'a> {
 }
 
 pub struct ExecInputBatch<'a> {
+    audit_material_directory: Option<std::path::PathBuf>,
     root: [u8; 64],
     rounds: QualifiedExecPanel,
     preparation: Hash64,
@@ -308,6 +325,13 @@ pub struct ExecInputBatch<'a> {
 }
 
 impl<'a> ExecInputBatch<'a> {
+    /// Locally held producer generations are indexed by their admitted claim ID.
+    /// The replay instance supplies its own independent retained-file budget.
+    pub fn with_audit_material_directory(mut self, directory: std::path::PathBuf) -> Self {
+        self.audit_material_directory = Some(directory);
+        self
+    }
+
     /// Validate each signed preimage, reject any slot or RegKey alias and
     /// hash in slot order. ML-DSA signing randomness cannot change a launch.
     pub fn from_signed(
@@ -415,7 +439,7 @@ impl<'a> ExecInputBatch<'a> {
         }
         let root =
             input_set_root(preparation, rounds.commitment(), &allocations).map_err(|_| invalid("EXEC registration count overflow"))?;
-        Ok(Self { preparation, rounds: *rounds, root, entries })
+        Ok(Self { preparation, rounds: *rounds, root, entries, audit_material_directory: None })
     }
 
     pub fn root(&self) -> [u8; 64] {

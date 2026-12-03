@@ -54,7 +54,7 @@ pub fn profile_transition_tag(transactions: &[Transaction], mad2_assigned: bool,
             TRANSITION_TAGS.contains(tag)
                 || (common && public_material && *tag == super::qf1_work_carrier::FINAL_TAG)
                 || (common && *tag == crate::palw_state_v2::moe3_award::TAG)
-                || (public_material && *tag == panel_material::PUBLIC_END_REQUEST_TAG)
+                || (public_material && matches!(*tag, panel_material::PUBLIC_END_REQUEST_TAG | qf1_terminal_carrier::PARAMETER_TAG))
                 || (common && [super::mad2_admission::service::TAG, super::mad2_admission::PROPOSAL_TAG, super::mad2_admission::QUORUM_TAG, super::mad2_admission::control::TAG, super::mad2_admission::review::TAG, super::mad2_admission::retirement::TAG].contains(tag))
                 || (mad2_assigned
                     && [

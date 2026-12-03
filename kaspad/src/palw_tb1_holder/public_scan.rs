@@ -28,11 +28,58 @@ struct Page {
 pub(super) struct PublicScan {
     path: PathBuf,
     reset: bool,
+    watches: Option<std::fs::ReadDir>,
 }
 
 impl PublicScan {
     pub fn new(root: &Path) -> Self {
-        Self { path: root.join("public-material-page-v1.json"), reset: false }
+        Self { path: root.join("public-material-page-v1.json"), reset: false, watches: None }
+    }
+
+    fn watch_directory(&self) -> &Path { self.path.parent().expect("holder directory") }
+
+    pub fn track(&self, claim: Hash64) -> io::Result<()> {
+        let dir = self.watch_directory().join("court-verdicts");
+        std::fs::create_dir_all(&dir)?;
+        let result = OpenOptions::new().create_new(true).write(true).open(dir.join(claim.to_string()));
+        match result {
+            Ok(file) => { file.sync_all()?; std::fs::File::open(dir)?.sync_all() }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Revisit terminal observations too. A reorganization can remove either
+    /// the Original or the decision. The selected branch is authoritative.
+    pub fn observe(&mut self, native: &dyn super::ConsensusApi, tip: Hash64) -> io::Result<()> {
+        let dir = self.watch_directory().join("court-verdicts");
+        if self.watches.is_none() {
+            match std::fs::read_dir(&dir) {
+                Ok(entries) => self.watches = Some(entries),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
+        for _ in 0..64 {
+            let Some(entry) = self.watches.as_mut().and_then(Iterator::next) else { self.watches = None; break };
+            let entry = entry?;
+            if !entry.file_type()?.is_file() { continue; }
+            let Some(claim) = entry.file_name().to_str().and_then(|s| s.parse::<Hash64>().ok()) else { continue };
+            let result = native.palw_qf1_selected_verdict(tip, claim)?;
+            let observation = match result {
+                None => "OriginalAbsent".to_owned(),
+                Some((outcome, decision)) => format!("{outcome:?} {}", decision.map_or_else(String::new, |id| id.to_string())),
+            };
+            let mut old = String::new();
+            OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(entry.path())?.take(256).read_to_string(&mut old)?;
+            if old.lines().next() == Some(observation.as_str()) { continue; }
+            let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+            writeln!(tmp, "{observation}\n{tip}")?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(entry.path())?;
+            std::fs::File::open(&dir)?.sync_all()?;
+        }
+        Ok(())
     }
 
     pub fn invalidate(&mut self) {

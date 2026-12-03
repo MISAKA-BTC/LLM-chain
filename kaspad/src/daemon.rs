@@ -694,6 +694,10 @@ pub(crate) fn create_core_with_runtime_inner(
             .build(),
     });
 
+    let court_worker = args.palw_court_worker_dir.as_ref().map(|dir| {
+        crate::palw_tb1_holder::ConfiguredHolder::open_public(&config.params, std::path::Path::new(dir))
+            .unwrap_or_else(|error| panic!("could not start configured public Court worker: {error}"))
+    });
     let tb1_holder = args.palw_tb1_holder_dir.as_ref().map(|dir| {
         crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured TB1 holder: {error}"))
@@ -1983,6 +1987,9 @@ Do you confirm? (y/n)";
         let holder = crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(extra))
             .unwrap_or_else(|error| panic!("could not start second independent TB1 holder: {error}"));
         async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
+    }
+    if let Some(worker) = court_worker {
+        async_runtime.register(Arc::new(worker.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
     if let Some(holder) = tb1_holder {
         async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));

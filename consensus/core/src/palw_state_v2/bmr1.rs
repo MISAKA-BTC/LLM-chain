@@ -4,6 +4,7 @@
 pub(super) mod review_hold;
 pub(super) mod common_tb1;
 pub(super) mod producer;
+pub(crate) mod qf1;
 pub(super) mod formula;
 use super::qf1_terminal_court::{TABLE, key};
 use super::*;
@@ -107,6 +108,20 @@ impl PalwChainStateV2 {
             scope.claims += 1;
             scope.remaining_quanta += u64::from(quanta - used);
         }
+        for (_, id) in qf1::exec_rights(self, model, room)? {
+            let funding = self.bond_budget().and_then(|book| book.claim_row(&id))
+                .ok_or(invalid("BMR1 EXEC funding absent"))?;
+            if !funding.open || !funding.live || funding.model.map(|m| m.0) != Some(model)
+                || funding.consumed.claims != 0 || !matches!(funding.origin, PalwBudgetOriginV1::Moe2ExecBound { .. }) {
+                return Err(invalid("BMR1 EXEC reward source changed"));
+            }
+            hash.update(b"BMR1/unissued/EXEC/v1");
+            hash.update(id.as_byte_slice());
+            hash.update(borsh::to_vec(funding).map_err(|_| invalid("BMR1 EXEC reward encoding"))?);
+            scope.unissued_budget_sompi += u128::from(funding.reserved.reward_sompi);
+            scope.claims = scope.claims.checked_add(1).ok_or(invalid("BMR1 EXEC count overflow"))?;
+            scope.remaining_quanta += 1;
+        }
         scope.digest = Hash64::from_bytes(hash.finalize().into());
         Ok(scope)
     }
@@ -139,8 +154,14 @@ pub(super) fn cancel_receipts(
         return Err(invalid);
     }
     let mut cancellations = Vec::new();
-    if builder.state.collect_bmr1_receipt_scope(model, review_hold::PRIVATE_UNWIND_UNITS, Some(&mut cancellations))? != signed {
+    if builder.state.collect_bmr1_receipt_scope(model, qf1::review_limit(&builder.state, opening.terms.case_id)?, Some(&mut cancellations))? != signed {
         return Err(invalid);
+    }
+    // The permanent model record rejects new awards. Keep the original EXEC
+    // funding row readable by the Court and persist the exact cancelled right.
+    for (k, id) in qf1::exec_rights(&builder.state, model, qf1::review_limit(&builder.state, opening.terms.case_id)?)? {
+        builder.write_kernel_row_encoded_v1(TABLE, &cancelled_receipt_key(id), Some(&opening.terms.case_id))?;
+        builder.write_kernel_row(TABLE, k, None)?;
     }
     for right in cancellations {
         if builder.state.bond_budget().and_then(|b| b.claim_row(&right.claim)).is_some_and(|row| row.open) {
@@ -207,6 +228,9 @@ pub enum Duty {
     ReceiptRights,
     Escrow,
     CommonService,
+    Qf1Miner,
+    Qf1Panel,
+    Qf1Supplier,
 }
 
 /// Source and debit limit recorded by a Court authorization for one claim duty.
@@ -221,10 +245,10 @@ pub struct CourtLot {
 impl Duty {
     fn purpose(self) -> Purpose {
         match self {
-            Self::Executor | Self::Producer | Self::ReceiptRights | Self::Escrow => Purpose::Mining,
-            Self::PanelSeat => Purpose::Panel,
+            Self::Qf1Miner | Self::Executor | Self::Producer | Self::ReceiptRights | Self::Escrow => Purpose::Mining,
+            Self::Qf1Panel | Self::PanelSeat => Purpose::Panel,
             Self::GateCAttestor => Purpose::GateC,
-            Self::CommonService => Purpose::CommonService,
+            Self::CommonService | Self::Qf1Supplier => Purpose::CommonService,
         }
     }
 
@@ -237,6 +261,9 @@ impl Duty {
             Self::ReceiptRights => 5,
             Self::Escrow => 6,
             Self::CommonService => 7,
+            Self::Qf1Miner => 8,
+            Self::Qf1Panel => 9,
+            Self::Qf1Supplier => 10,
         }
     }
 
@@ -267,11 +294,17 @@ impl PalwChainStateV2 {
     pub fn bmr1_review_funding_available(
         &self,
         model: Hash64,
-        mut unspent_amount: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+        unspent_amount: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
     ) -> bool {
+        self.bmr1_review_funding_with_policy(model, None, unspent_amount)
+    }
+
+    pub fn bmr1_review_funding_with_policy(&self, model: Hash64, policy: Option<crate::palw_bmr1_consent::Policy>,
+        mut unspent_amount: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>) -> bool {
+        let capacity = policy.map_or(review_hold::PRIVATE_UNWIND_UNITS, |p| p.unwind_units);
         let mut previous = None;
         let mut funded = true;
-        let scope = self.visit_retirement_lots(model, review_hold::PRIVATE_UNWIND_UNITS, |debit| {
+        let scope = self.visit_retirement_lots(model, capacity, |debit| {
             let funding = debit.lot.funding;
             if funded && previous != Some(funding) {
                 // On the first debit of a bond the projection is its current
@@ -463,7 +496,8 @@ pub(super) fn registration_exposure(
     bond: PalwBondKeyV2,
     take: bool,
 ) -> Result<(), PalwStateV2Error> {
-    let amount = builder.params.registration_exposure_sompi();
+    let amount = if take { builder.extras.bmr1_policy.map(|p| p.registrant_principal) }
+        else { qf1::registrant_amount(&builder.state, model)? }.unwrap_or(builder.params.registration_exposure_sompi());
     let pointer = key(b'J', &model.as_bytes());
     if !take && !builder.state.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, pointer.clone()))) {
         let registered = builder.state.class(&model).map(|row| row.registered_daa);
