@@ -793,6 +793,16 @@ async fn lifecycle_inclusion_clock(
     Ok((header.blue_score, header.daa_score))
 }
 
+async fn final_source_body(
+    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, hash: Hash64,
+) -> Result<kaspa_consensus_core::block::Block, CliError> {
+    if let Some(body) = state.qf1_retained_source_body(hash).map_err(error)? {
+        return Ok(body);
+    }
+    let body = node.client.get_block(hash, true).await.map_err(error)?;
+    kaspa_consensus_core::block::Block::try_from(body).map_err(error)
+}
+
 pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     let stage: SignedStage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
     let node = wallet::connect(ctx).await?;
@@ -1031,13 +1041,13 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
     }
     use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, work_disclosure};
-    if native.iter().any(|tx| tx.payload.starts_with(FINAL_TAG)) {
+    if let Some(marker) = native.iter().find(|tx| tx.payload.starts_with(FINAL_TAG)) {
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_tb1::candidate_carriage};
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let (live, header) = selected_carriage(&node, tip).await?;
-        let daa = header.daa_score;
+        let (_, daa) = lifecycle_inclusion_clock(&node, &header, marker).await?;
         if !node.params.palw_fow1_public_final_active_at(daa)
-            || !native.iter().any(|tx| tx.payload.as_slice() == FINAL_TAG)
+            || marker.payload.as_slice() != FINAL_TAG
             || candidate_carriage::profile_transition_tag(&native, true, true, node.params.palw_final_material_validation_at(daa)).ok() != Some(Some(FINAL_TAG)) {
             return Err(error("signed group is not an active public Final request"));
         }
@@ -1048,10 +1058,8 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
         source.reference.check_parent_reservation(&live.state, daa).map_err(error)?;
         let disclosure = work_disclosure(&native).map_err(error)?;
-        let close = node.client.get_block(source.reference.close, true).await.map_err(error)?;
-        let original = node.client.get_block(original, true).await.map_err(error)?;
-        let close = kaspa_consensus_core::block::Block::try_from(close).map_err(error)?;
-        let original = kaspa_consensus_core::block::Block::try_from(original).map_err(error)?;
+        let close = final_source_body(&node, &live.state, source.reference.close).await?;
+        let original = final_source_body(&node, &live.state, original).await?;
         misaka_cli::paid_hex64::review_final(&node.params, &live.state, live.parent, daa, source, &close, &original, disclosure)
             .map_err(error)?;
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {

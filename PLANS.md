@@ -16,6 +16,8 @@
 
 6回は承認、採択と候補検証が順調な場合の作業配分。I17の新規接続と回帰修正を考慮した計画枠は8〜10回。長い工程は次回に継続する。稼働中Hotfixの配備digestは `c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87`。前回バックアップの使い回しを避け、次回更新直前の各台の状態から取得する。
 
+- 第3工程で、公開Finalの署名済み送信前検査も候補テンプレートのDAAで行うよう変更。EXEC closeとOriginal本文は選択枝の保持資料を優先し、欠落時はブロックRPCから取得して共通Final検査へ渡す。公開Finalの実送信・prunedノードでの実行確認は第5工程以降。
+
 - 第2工程進行中。既存193ブロックから、TB1下限を常時専有すると同じブロックに入らない取引を3件確認。最大超過は41,108 transient Mass。全48取引のwireを配備版と照合し、超過3件を含む42件は旧席準備、6件は旧licenceと確認。この標本にCourt搬送は含まれず、旧義務の操作上限と期限から別途保護量を求める。選択親でつながる193ブロックの54個の42 DAA窓では、TB1下限とCourt最大形状1件がtransient上同居できる機会は各72〜75件。DAA 23,689で21件の元時計を同一tipで取得。全件turn 42、進行中Court/DA sessionは0件、7件はvoided。両Mass列およびV11操作別予算を照合。単一Court搬送の保護量は仮定した形状で52,203 / 165,972。templateは実選出carrierのMassのみを控除し、未使用TB1予約は通常取引に利用可能。標本48件でselector Massを照合。通常処理を同時に保証する保護量の採択は未確定。[容量の採択資料](docs/evidence/palw/testnet12-tb1-capacity-adoption-review.md)。
 
 - MinerとOriginal受付は登録時の同じticket_qualifiesで判定し、target同値を拒否することをソース照合。G14承認・不一致notice・Court資料応答は送信時に直前tipのDAAを使っていたため、Originalと同じ同期済み候補テンプレートのDAAで元期限を再検査するよう修正。Rust構文と差分確認のみ。実送信・Finalは未確認。
