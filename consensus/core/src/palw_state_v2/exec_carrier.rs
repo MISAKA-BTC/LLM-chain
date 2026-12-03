@@ -307,7 +307,7 @@ impl AcceptedCarrier {
         use crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleSpendError;
         let receipt = authority.verify_spend(self.parent, certificate_block, publication, &spend)
             .map_err(ScheduleSpendError::Publication)?;
-        let seed = *receipt.seed.for_publication(&receipt.freeze, receipt.freeze_block, certificate_block, receipt.certificate_id).ok_or(ScheduleSpendError::Binding)?;
+        let seed = *receipt.seed.for_publication(self.parent, spend.signed_anchor, &receipt.freeze, receipt.freeze_block, certificate_block, receipt.certificate_id).ok_or(ScheduleSpendError::Binding)?;
         if self.spend.is_some() || self.carrier.carrier_kind != UnifiedCarrierKindV1::ExecCarrier
             || receipt.selected_parent != self.parent || receipt.certificate_block != certificate_block
             || receipt.schedule_id != spend.schedule_id || receipt.spend != spend || spend.header != self.carrier.header_id || spend.slot != self.carrier.global_slot
@@ -408,7 +408,7 @@ impl PalwChainStateV2 {
         daa: u64, cut: Option<u64>) -> Option<crate::palw_execution_lane_v1::PalwExecPermitV1> {
         let award = self.active_work(plan.work, daa, cut).ok()?;
         let bond = self.bond(&plan.producer)?;
-        let seed = plan.seed.for_publication(&plan.hold.freeze, plan.hold.freeze_block, plan.certificate_block, plan.certificate_id)?;
+        let seed = plan.seed.for_publication(plan.selected_parent, plan.template_anchor, &plan.hold.freeze, plan.hold.freeze_block, plan.certificate_block, plan.certificate_id)?;
         if !plan.hold.admits_opening(self, seed, plan.allocation_root) { return None; }
         if self.last_point()?.block != plan.selected_parent || plan.hold.purpose != ExecPurpose::Transactions
             || plan.schedule_id != plan.hold.freeze.schedule_id(plan.hold.freeze_block, seed, plan.allocation_root)
@@ -673,7 +673,7 @@ mod schedule_binding_tests {
         };
         let receipt = VerifiedScheduleSpend {
             timing: PublicationTiming { freeze_signed_slot: 12, publication_signed_slot: 14, publication_clock_slot: 15 }, schedule_id: spend.schedule_id, freeze: freeze.clone(), selected_parent: id(16),
-            certificate_block: id(17), freeze_block: id(18), certificate_id: id(19), seed: ScheduleSeed::fixture(&freeze, id(18), id(17), id(19), [20; 32]), allocation_root: id(24), spend: spend.clone(),
+            certificate_block: id(17), freeze_block: id(18), certificate_id: id(19), seed: ScheduleSeed::fixture(id(16), spend.signed_anchor, &freeze, id(18), id(17), id(19), [20; 32]), allocation_root: id(24), spend: spend.clone(),
         };
         let plan = PlannedPermit {
             seed: receipt.seed, allocation_root: receipt.allocation_root, schedule_id: spend.schedule_id, timing: receipt.timing, certificate_id: receipt.certificate_id,
@@ -682,10 +682,12 @@ mod schedule_binding_tests {
             work: spend.work, hold: CreditHold { freeze, freeze_block: receipt.freeze_block, purpose: spend.purpose }, producer,
         };
         assert!(plan.matches_receipt(&receipt));
-        assert_eq!(receipt.seed.for_publication(&receipt.freeze, id(18), id(17), id(19)), Some(&[20; 32]));
-        assert!(receipt.seed.for_publication(&receipt.freeze, id(26), id(17), id(19)).is_none());
-        assert!(receipt.seed.for_publication(&receipt.freeze, id(18), id(26), id(19)).is_none());
-        assert!(receipt.seed.for_publication(&receipt.freeze, id(18), id(17), id(26)).is_none());
+        assert_eq!(receipt.seed.for_publication(id(16), id(13), &receipt.freeze, id(18), id(17), id(19)), Some(&[20; 32]));
+        assert!(receipt.seed.for_publication(id(16), id(13), &receipt.freeze, id(26), id(17), id(19)).is_none());
+        assert!(receipt.seed.for_publication(id(16), id(13), &receipt.freeze, id(18), id(26), id(19)).is_none());
+        assert!(receipt.seed.for_publication(id(16), id(13), &receipt.freeze, id(18), id(17), id(26)).is_none());
+        assert!(receipt.seed.for_publication(id(26), id(13), &receipt.freeze, id(18), id(17), id(19)).is_none());
+        assert!(receipt.seed.for_publication(id(16), id(26), &receipt.freeze, id(18), id(17), id(19)).is_none());
         assert_ne!(plan.schedule_id, receipt.freeze.schedule_id(receipt.freeze_block, &[21; 32], receipt.allocation_root));
         assert_ne!(plan.schedule_id, receipt.freeze.schedule_id(receipt.freeze_block, &[20; 32], id(25)));
         assert_ne!(plan.schedule_id, receipt.freeze.schedule_id(id(26), &[20; 32], receipt.allocation_root));

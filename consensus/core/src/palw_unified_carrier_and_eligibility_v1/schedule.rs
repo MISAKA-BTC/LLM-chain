@@ -200,6 +200,8 @@ impl ScheduleFreeze {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScheduleSeed {
     reconstructed: ReconstructedSeed,
+    selected_parent: Hash64,
+    signed_anchor: Hash64,
     certificate_block: Hash64,
     certificate_id: Hash64,
 }
@@ -439,14 +441,18 @@ impl ScheduleBatch<'_> {
         Ok(ScheduleTemplateMarker { parent: template_parent, blue_score: candidate_blue, marker })
     }
 
-    /// Authenticate the actual certificate on the consumer's selected prefix.
+    /// Authenticate the certificate at signing and again on the accepting branch.
     pub fn published_seed(
-        &self, native: &dyn crate::api::ConsensusApi, parent: Hash64, certificate_block: Hash64,
+        &self, native: &dyn crate::api::ConsensusApi, parent: Hash64, signed_anchor: Hash64, certificate_block: Hash64,
         prepared: &SchedulePreparation<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
     ) -> std::io::Result<ScheduleSeed> {
         use std::io::{Error, ErrorKind};
         if certificate_block != parent && !native.is_chain_ancestor_of(certificate_block, parent).map_err(Error::other)? {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate outside reader prefix"));
+        }
+        if signed_anchor != parent && signed_anchor != certificate_block
+            && !native.is_chain_ancestor_of(certificate_block, signed_anchor).map_err(Error::other)? {
+            return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate outside signed anchor prefix"));
         }
         let blue = native.get_header(certificate_block).map_err(Error::other)?.blue_score;
         let predecessor = native.get_ghostdag_data(certificate_block).map_err(Error::other)?.selected_parent;
@@ -454,7 +460,7 @@ impl ScheduleBatch<'_> {
         if !native.palw_coinbase_commits_to(self.freeze.network.as_bytes(), certificate_block, &marker).map_err(Error::other)? {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate commitment missing"));
         }
-        Ok(ScheduleSeed { reconstructed: seed, certificate_block, certificate_id: Hash64::from_bytes(marker) })
+        Ok(ScheduleSeed { reconstructed: seed, selected_parent: parent, signed_anchor, certificate_block, certificate_id: Hash64::from_bytes(marker) })
     }
 
     fn reconstruct(
@@ -526,17 +532,18 @@ impl ScheduleSeed {
         self.certificate_id
     }
 
-    pub fn for_publication(&self, freeze: &ScheduleFreeze, block: Hash64, certificate_block: Hash64, certificate_id: Hash64) -> Option<&[u8; 32]> {
+    pub fn for_publication(&self, selected_parent: Hash64, signed_anchor: Hash64, freeze: &ScheduleFreeze, block: Hash64, certificate_block: Hash64, certificate_id: Hash64) -> Option<&[u8; 32]> {
         let seed = &self.reconstructed;
-        (self.certificate_block == certificate_block && self.certificate_id == certificate_id
+        (self.selected_parent == selected_parent && self.signed_anchor == signed_anchor
+            && self.certificate_block == certificate_block && self.certificate_id == certificate_id
             && seed.freeze_id == freeze.tb1_freeze_id(seed.round, &seed.qualification, block)).then_some(&seed.bytes)
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture(freeze: &ScheduleFreeze, block: Hash64, certificate_block: Hash64, certificate_id: Hash64, bytes: [u8; 32]) -> Self {
+    pub(crate) fn fixture(selected_parent: Hash64, signed_anchor: Hash64, freeze: &ScheduleFreeze, block: Hash64, certificate_block: Hash64, certificate_id: Hash64, bytes: [u8; 32]) -> Self {
         let round = freeze.tb1_round_ref(Hash64::default(), Hash64::default());
         let qualification = [0; 64];
-        Self { reconstructed: ReconstructedSeed { bytes, round, qualification, freeze_id: freeze.tb1_freeze_id(round, &qualification, block) }, certificate_block, certificate_id }
+        Self { reconstructed: ReconstructedSeed { bytes, round, qualification, freeze_id: freeze.tb1_freeze_id(round, &qualification, block) }, selected_parent, signed_anchor, certificate_block, certificate_id }
     }
 }
 
