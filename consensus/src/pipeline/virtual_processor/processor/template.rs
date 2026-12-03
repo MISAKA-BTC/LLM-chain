@@ -322,8 +322,12 @@ impl VirtualStateProcessor {
         if template.miner_data.extra_data.is_empty()
             && let Some(policy) = self.exec_schedule_policy_at(template.block.header.daa_score)
         {
-            if let Some(marker) = self.schedule_certificate_template_marker(template.selected_parent_hash, blue_score, &policy)? {
-                template.miner_data.extra_data.extend_from_slice(&marker);
+            // Publishing is optional. Missing quorum, retained evidence or a ready plan
+            // defers this marker while the native heartbeat and Court clock advance.
+            match self.schedule_certificate_template_marker(template.selected_parent_hash, blue_score, &policy) {
+                Ok(Some(marker)) => template.miner_data.extra_data.extend_from_slice(&marker),
+                Ok(None) => (),
+                Err(reason) => kaspa_core::debug!("SCHEDULE publication deferred at {}: {reason}", template.selected_parent_hash),
             }
         }
         template.reserve_current_coinbase_change_v2().map_err(RuleError::LocalNativeCapacityUnavailable)?;
