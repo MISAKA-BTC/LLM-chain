@@ -15,9 +15,11 @@ const COMMON_SIGN_CONTEXT: &[u8] = b"MISAKA/TB1/common/channel/ML-DSA-87/v1";
 const SIGN_CONTEXT: &[u8] = b"MISAKA/TB1/VSS/channel/v1";
 const PK: usize = 1184;
 const CT: usize = 1088;
-#[cfg(all(test, unix))]
-const SIG: usize = 4627;
+const SIG: usize = MLDSA87Signature::len();
 const CONFIRM: usize = 32;
+
+// Keep the existing wire suite fixed even if the dependency's aliases change.
+const _: () = assert!(SIG == 4627 && MLDSA87VerificationKey::len() == 2592);
 
 #[derive(Clone, Copy)]
 pub enum Phase {
@@ -82,8 +84,8 @@ impl ChannelSigner for MLDSA87KeyPair {
         stream.write_all(sig.as_slice())
     }
     fn verify(stream: &mut impl Read, public: &Self::Public, msg: &[u8; 64], context: &[u8]) -> io::Result<()> {
-        let sig = MLDSA87Signature::new(read(stream)?);
-        ml_dsa_87::verify(public, msg, context, &sig).map_err(|_| invalid("TB1 handshake signature differs"))
+        let sig = MLDSA87Signature::new(read::<SIG>(stream)?);
+        ml_dsa_87::portable::verify(public, msg, context, &sig).map_err(|_| invalid("TB1 handshake signature differs"))
     }
 }
 
@@ -179,6 +181,8 @@ impl Record {
         hmac::verify(&keys.confirm, &transcript, &read::<CONFIRM>(stream)?)
             .map_err(|_| invalid("TB1 receiver key confirmation failed"))?;
         let mut encrypted = Zeroizing::new(body.to_vec());
+        // This fresh encapsulation supplies a one-record traffic key. Retrying
+        // the same Record runs the handshake again; this key is never retained.
         keys.traffic
             .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key([0; 12]), aead::Aad::from(transcript), &mut *encrypted)
             .map_err(|_| invalid("TB1 encryption failed"))?;
@@ -276,6 +280,27 @@ mod tests {
         }
     }
 
+    /// A captured or adversarial peer transcript; outgoing bytes remain
+    /// inspectable so a failed handshake cannot conceal premature disclosure.
+    struct ScriptedPeer {
+        incoming: io::Cursor<Vec<u8>>,
+        sent: Vec<u8>,
+    }
+    impl Read for ScriptedPeer {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            self.incoming.read(out)
+        }
+    }
+    impl Write for ScriptedPeer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.sent.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     fn exchange(
         receiver_seq: u64,
         sender_flip: Option<usize>,
@@ -319,6 +344,38 @@ mod tests {
         assert_ne!(&offer[..PK], &next[..PK]);
         assert_ne!(&one[CT + SIG..], &two[CT + SIG..]);
         assert!(!one.windows(132).any(|b| b == [17; 132]));
+    }
+
+    #[test]
+    fn a_valid_signature_does_not_make_a_noncanonical_kem_key_valid() {
+        let sender = ml_dsa_87::generate_key_pair([1; 32]);
+        let recipient = ml_dsa_87::generate_key_pair([2; 32]);
+        let record = Record::new([7; 64], 2, 0, 1, Phase::CrossCheck, 0, 1).unwrap();
+        // All-ones encodes ML-KEM polynomial coefficients outside its modulus.
+        let invalid_key = MlKem768PublicKey::from([0xff; PK]);
+        assert!(!mlkem768::validate_public_key(&invalid_key));
+        let context = record.context(sender.verification_key.as_slice(), recipient.verification_key.as_slice());
+        let offer = digest(&[b"offer", &context, invalid_key.as_slice()]);
+        let mut incoming = invalid_key.as_slice().to_vec();
+        recipient.write_signature(&mut incoming, &offer, SIGN_CONTEXT).unwrap();
+        let mut peer = ScriptedPeer { incoming: io::Cursor::new(incoming), sent: vec![] };
+        let error = record.send(&mut peer, &sender, &recipient.verification_key, &[17; 132]).unwrap_err();
+        assert_eq!(error.to_string(), "invalid TB1 ML-KEM public key");
+        assert!(peer.sent.is_empty(), "reject before encapsulation and before sending private fields");
+    }
+
+    #[test]
+    fn replayed_receiver_confirmation_cannot_release_a_second_record() {
+        let (sent, received, first, captured) = exchange(0, None, None, false, false);
+        assert!(sent && received);
+        let sender = ml_dsa_87::generate_key_pair([1; 32]);
+        let recipient = ml_dsa_87::generate_key_pair([2; 32]);
+        let record = Record::new([7; 64], 2, 0, 1, Phase::CrossCheck, 0, 1).unwrap();
+        let mut peer = ScriptedPeer { incoming: io::Cursor::new(captured), sent: vec![] };
+        let error = record.send(&mut peer, &sender, &recipient.verification_key, &[17; 132]).unwrap_err();
+        assert_eq!(error.to_string(), "TB1 receiver key confirmation failed");
+        assert_eq!(peer.sent.len(), CT + SIG, "no private record before confirmation of the new encapsulation");
+        assert_ne!(&peer.sent[..CT], &first[..CT], "retry uses fresh encapsulation randomness even for a replayed offer");
     }
     #[test]
     fn mismatched_context_keys_and_confirmation_withhold_private_fields() {
@@ -373,15 +430,18 @@ mod tests {
 
     #[test]
     fn context_encoding_binds_direction_phase_and_field_count() {
-        let s = MLDSA87VerificationKey::new([17; 2592]);
-        let r = MLDSA87VerificationKey::new([34; 2592]);
+        let s = MLDSA87VerificationKey::new([17; MLDSA87VerificationKey::len()]);
+        let r = MLDSA87VerificationKey::new([34; MLDSA87VerificationKey::len()]);
         let hash = Record::new([7; 64], 2, 0, 1, Phase::CrossCheck, 0, 1).unwrap().context(s.as_slice(), r.as_slice());
+        // Independently reproduced by test-vectors/context_reference.py from
+        // the unchanged 5392-byte preimage. The former e7f7b189... vector used
+        // 1952-byte ML-DSA-65 keys; this fixture already used ML-DSA-87 (2592).
         assert_eq!(
             hash,
             [
-                231, 247, 177, 137, 237, 240, 164, 93, 98, 67, 81, 225, 34, 109, 236, 144, 114, 15, 200, 27, 64, 178, 36, 89, 191,
-                146, 192, 9, 149, 229, 120, 30, 166, 16, 54, 87, 88, 251, 14, 133, 207, 72, 15, 243, 146, 195, 27, 204, 252, 13, 144,
-                127, 76, 208, 251, 68, 149, 210, 142, 74, 39, 147, 170, 12
+                68, 19, 35, 198, 52, 38, 117, 236, 15, 68, 116, 241, 182, 188, 193, 175, 118, 43, 208, 6, 44, 22, 148, 62, 126, 196,
+                61, 154, 247, 28, 5, 155, 213, 189, 152, 158, 178, 1, 244, 187, 243, 196, 65, 98, 108, 54, 22, 0, 76, 210, 148, 33,
+                109, 184, 252, 2, 238, 42, 108, 123, 225, 158, 213, 134
             ]
         );
         assert_ne!(Record::new([7; 64], 2, 1, 0, Phase::CrossCheck, 0, 1).unwrap().context(r.as_slice(), s.as_slice()), hash);

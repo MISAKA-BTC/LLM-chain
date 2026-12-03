@@ -81,7 +81,7 @@ impl PublishedPanelMismatch {
         }
         let (observation, fields) = fields.split_first_chunk::<64>()?;
         let observation = Hash64::from_bytes(*observation);
-        let (key, signature) = fields.split_first_chunk::<2592>()?;
+        let (key, signature) = fields.split_first_chunk::<{ crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN }>()?;
         if signature.len() != SIGNATURE_BYTES || carriers.next().is_some() || observation == Hash64::default() {
             return None;
         }

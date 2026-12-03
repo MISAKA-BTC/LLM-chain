@@ -1,69 +1,51 @@
-//! kaspa-pq UTXO accumulator: LtHash32_1024.
+//! Versioned LtHash32_1024 UTXO accumulators.
 //!
-//! This module replaces the upstream Kaspa 3072-bit multiplicative MuHash
-//! with a 32-bit-lane, 1024-lane additive LtHash (Meta LtHash32_1024). The
-//! struct name `MuHash` is **kept** during the kaspa-pq PoC so that
-//! downstream call sites do not have to be retyped; the internal data and
-//! the on-the-wire serialization, however, are completely different.
+//! `LegacyV1` preserves the original BLAKE2b-256/ChaCha20 element map, all old
+//! commitments and the untagged 4096-byte persisted state. `Shake256V2` feeds the
+//! complete canonical element into domain-separated SHAKE256 and reads 4096 bytes
+//! directly, without a 256-bit intermediate fingerprint. The version is part of
+//! the persisted state; accumulators of different versions cannot be combined.
 //!
-//! Public surface that downstream crates rely on (preserved):
-//!   - [`MuHash::new`]
-//!   - [`MuHash::add_element`] / [`MuHash::remove_element`]
-//!   - [`MuHash::add_element_builder`] / [`MuHash::remove_element_builder`]
-//!     plus the [`MuHashElementBuilder`] hasher-style API.
-//!   - [`MuHash::combine`] (component-wise addition mod 2^32).
-//!   - [`MuHash::serialize`] / [`MuHash::deserialize`] (4096 bytes, was 384).
-//!   - [`MuHash::finalize`] — kaspa-pq (ADR-0004 / design §12): returns the
-//!     64-byte [`Hash64`] UTXO-set commitment (keyed BLAKE2b-512 under the
-//!     `b"UtxoCommitment64"` domain), so it matches every other 64-byte PQ
-//!     consensus identity. Only this final down-hash is 64-byte; the element
-//!     hash and the u3072/LtHash math are unchanged.
-//!   - [`EMPTY_MUHASH`] — finalize of a fresh accumulator (4096 zero bytes).
-//!   - [`SERIALIZED_MUHASH_SIZE`] — now `LTHASH_STATE_BYTES` = 4096.
-//!   - [`OverflowError`] / [`MuHashError`] — kept for API compat but never
-//!     actually returned, because every byte string of the correct length
-//!     decodes to a valid LtHash state.
-//!
-//! See docs/adr/0003-lthash-utxo-accumulator.md for the design rationale,
-//! docs/adr/0004-utxo-commitment64.md for why the PoC finalize is still
-//! 32 bytes.
+//! Consensus selects the version from its explicit activation rule and rehashes
+//! the entire UTXO view at a transition. An old accumulator cannot be converted
+//! by changing its tag. `new()` deliberately remains legacy for historical callers.
+//! Neither element-map domain is an address or wallet-key derivation domain.
 
 use borsh::{BorshDeserialize, BorshSerialize};
-use kaspa_hashes::{Hash, Hash64, Hasher, HasherBase, MuHashElementHash, UtxoCommitmentHash64};
+use kaspa_hashes::{Hash, Hash64, HasherBase, MuHashElementHash, UtxoCommitmentHash64};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{RngCore, SeedableRng};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, Visitor},
 };
+use sha3::{
+    Shake256,
+    digest::{ExtendableOutput, Update, XofReader},
+};
 use std::error::Error;
 use std::fmt::Display;
 
-/// Number of 32-bit lanes in the LtHash state.
 pub const LTHASH_LANES: usize = 1024;
-/// Bytes per LtHash lane (32-bit lanes => 4 bytes).
 pub const LTHASH_LANE_BYTES: usize = 4;
-/// Serialized LtHash state size in bytes (`LTHASH_LANES * LTHASH_LANE_BYTES`).
 pub const LTHASH_STATE_BYTES: usize = LTHASH_LANES * LTHASH_LANE_BYTES;
-
-/// Output size of `finalize()` in bytes. kaspa-pq (ADR-0004 / design §12):
-/// the UTXO commitment is 64-byte (BLAKE2b-512) so it matches every other
-/// PQ consensus identity.
 pub const HASH_SIZE: usize = 64;
-
-/// Serialized accumulator state size. Renamed conceptually to "LtHash state
-/// size" — but the constant name is kept for source compatibility with the
-/// many call sites that already reference `SERIALIZED_MUHASH_SIZE`.
+/// Legacy raw-state length. V2 persistence uses one tag byte followed by these lanes.
 pub const SERIALIZED_MUHASH_SIZE: usize = LTHASH_STATE_BYTES;
+pub const VERSIONED_MUHASH_SIZE: usize = LTHASH_STATE_BYTES + 1;
 
-/// `MuHash::new().finalize()` — the 64-byte commitment of an empty UTXO set.
-///
-/// kaspa-pq (ADR-0004 / design §12): concretely this is
-/// `UtxoCommitmentHash64::hash([0u8; 4096])` (keyed BLAKE2b-512 over the
-/// LtHash state). The value below is asserted at runtime by
-/// `test_empty_hash`; if the underlying hasher or state size ever changes,
-/// that test will fail and this constant must be re-derived from the test
-/// panic.
+/// These new UTXO-only domains MUST NOT be used for address/key derivation.
+pub const LTHASH_V2_ELEMENT_DOMAIN: &[u8] = b"LLMarket/UTXO/LtHash32/SHAKE256/v2\0";
+pub const LTHASH_V2_FINAL_DOMAIN: &[u8] = b"UtxoCommitment64/SHAKE256-LtHash32/v2";
+const V2_STATE_TAG: u8 = 2;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MuHashScheme {
+    #[default]
+    LegacyV1,
+    Shake256V2,
+}
+
 pub const EMPTY_MUHASH: Hash64 = Hash64::from_bytes([
     0x7c, 0xa0, 0x83, 0xb7, 0xbf, 0x5b, 0xe3, 0x81, 0x23, 0xa2, 0x45, 0x77, 0x46, 0x16, 0x07, 0x6e, 0x1c, 0x5f, 0x04, 0x43, 0xa1,
     0xa7, 0xbe, 0x2a, 0xa8, 0xee, 0x7f, 0x6d, 0x7d, 0x10, 0x9e, 0x38, 0x6f, 0xe8, 0xb0, 0x97, 0xba, 0x7c, 0xa0, 0xb3, 0x9a, 0xd0,
@@ -71,174 +53,209 @@ pub const EMPTY_MUHASH: Hash64 = Hash64::from_bytes([
     0xdc,
 ]);
 
-/// LtHash32_1024 UTXO accumulator.
-///
-/// The state is `LTHASH_LANES` ( = 1024 ) lanes of 32 bits each. Add and
-/// remove are component-wise addition and subtraction modulo `2^32`.
-/// `combine` is component-wise addition.
-///
-/// Note: 32-bit lanes wrap after 2^32 identical additions. The kaspa-pq
-/// design defends against this by **always** including the spending
-/// outpoint `(txid, index)` in the element bytes (see
-/// `consensus/core/src/muhash.rs::write_utxo`), which makes every UTXO
-/// element uniquely tagged.
-// `MuHash` derives `Borsh{Serialize,Deserialize}` natively because Borsh
-// supports primitive arrays of any length. The serde `Serialize` /
-// `Deserialize` impls are written by hand (further down this file) because
-// serde does not provide derives for `[T; N]` with `N > 32`. The serde
-// encoding is the same 4096-byte little-endian state that
-// `MuHash::serialize` produces.
-#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Debug)]
 pub struct MuHash {
-    /// `[u32; LTHASH_LANES]` stored as a fixed-size array so that
-    /// `BorshSerialize` / `BorshDeserialize` are trivially correct
-    /// (Borsh handles primitive arrays natively).
     lanes: [u32; LTHASH_LANES],
+    scheme: MuHashScheme,
 }
 
-/// Kept for API compatibility with the upstream multiplicative MuHash.
-/// LtHash32_1024 cannot overflow: every 4096-byte sequence is a valid
-/// state, so this error is no longer constructed.
 #[derive(Debug, PartialEq, Eq)]
 pub struct OverflowError;
-
 impl Display for OverflowError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Overflow in the MuHash field")
     }
 }
-
 impl Error for OverflowError {}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MuHashError {
+    NonNormalizedValue,
+    SchemeMismatch { left: MuHashScheme, right: MuHashScheme },
+    InvalidStateLength(usize),
+    UnknownStateTag(u8),
+}
+impl Display for MuHashError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NonNormalizedValue => write!(f, "non-normalized accumulator"),
+            Self::SchemeMismatch { left, right } => write!(f, "UTXO accumulator scheme mismatch: {left:?} / {right:?}"),
+            Self::InvalidStateLength(n) => write!(f, "invalid UTXO accumulator state length: {n}"),
+            Self::UnknownStateTag(tag) => write!(f, "unknown UTXO accumulator state tag: {tag}"),
+        }
+    }
+}
+impl Error for MuHashError {}
+
 impl MuHash {
-    /// Return an empty initialized accumulator. `finalize()` on a fresh
-    /// `MuHash` equals [`EMPTY_MUHASH`].
     #[inline]
     pub fn new() -> Self {
-        Self { lanes: [0u32; LTHASH_LANES] }
+        Self::new_with_scheme(MuHashScheme::LegacyV1)
     }
 
-    /// Hash `data` and add it to the accumulator. Supports arbitrary-length
-    /// input via the keyed BLAKE2b-256 [`MuHashElementHash`] (domain
-    /// separator `"MuHashElement"`).
     #[inline]
+    pub fn new_with_scheme(scheme: MuHashScheme) -> Self {
+        Self { lanes: [0; LTHASH_LANES], scheme }
+    }
+
+    #[inline]
+    pub fn scheme(&self) -> MuHashScheme {
+        self.scheme
+    }
+
+    #[inline]
+    pub fn empty_like(&self) -> Self {
+        Self::new_with_scheme(self.scheme)
+    }
+
     pub fn add_element(&mut self, data: &[u8]) {
-        let lanes = element_lanes(MuHashElementHash::hash(data));
-        for (s, e) in self.lanes.iter_mut().zip(lanes.iter()) {
-            *s = s.wrapping_add(*e);
-        }
+        let mut writer = self.add_element_builder();
+        writer.update(data);
+        writer.finalize();
     }
 
-    /// Hash `data` and remove it from the accumulator.
-    #[inline]
     pub fn remove_element(&mut self, data: &[u8]) {
-        let lanes = element_lanes(MuHashElementHash::hash(data));
-        for (s, e) in self.lanes.iter_mut().zip(lanes.iter()) {
-            *s = s.wrapping_sub(*e);
-        }
+        let mut writer = self.remove_element_builder();
+        writer.update(data);
+        writer.finalize();
     }
 
-    /// Return a hasher-style builder that, on `finalize`, adds the hashed
-    /// element to the accumulator.
-    #[inline]
     pub fn add_element_builder(&mut self) -> MuHashElementBuilder<'_> {
-        MuHashElementBuilder::new(&mut self.lanes, BuilderSign::Add)
+        MuHashElementBuilder::new(&mut self.lanes, BuilderSign::Add, self.scheme)
     }
 
-    /// Return a hasher-style builder that, on `finalize`, removes the
-    /// hashed element from the accumulator.
-    #[inline]
     pub fn remove_element_builder(&mut self) -> MuHashElementBuilder<'_> {
-        MuHashElementBuilder::new(&mut self.lanes, BuilderSign::Remove)
+        MuHashElementBuilder::new(&mut self.lanes, BuilderSign::Remove, self.scheme)
     }
 
-    /// Merge `other`'s lanes into `self`. Equivalent to manually applying
-    /// every add/remove operation that produced `other`.
-    #[inline]
-    pub fn combine(&mut self, other: &Self) {
+    /// Reject before mutation, even when one side is empty. Callers handling
+    /// untrusted/imported state must propagate this error instead of retagging it.
+    pub fn try_combine(&mut self, other: &Self) -> Result<(), MuHashError> {
+        if self.scheme != other.scheme {
+            return Err(MuHashError::SchemeMismatch { left: self.scheme, right: other.scheme });
+        }
         for (s, o) in self.lanes.iter_mut().zip(other.lanes.iter()) {
             *s = s.wrapping_add(*o);
         }
+        Ok(())
     }
 
-    /// kaspa-pq (ADR-0004 / design §12): 64-byte finalize — keyed
-    /// `BLAKE2b-512` (`UtxoCommitmentHash64`, domain `"UtxoCommitment64"`)
-    /// over the 4096-byte serialized LtHash state. This is the UTXO-set
-    /// commitment stored in the block header's `utxo_commitment` field; it
-    /// is 64-byte so it carries the full security margin of LtHash32_1024
-    /// and matches every other PQ consensus identity. The element hash and
-    /// the LtHash group math are unchanged — only this final down-hash is
-    /// 64-byte. The `&mut self` receiver is retained for source
-    /// compatibility with upstream Kaspa's `MuHash::finalize`; no
-    /// normalization is performed.
-    #[inline]
+    /// Compatibility surface for callers whose construction already fixes the scheme.
+    pub fn combine(&mut self, other: &Self) {
+        self.try_combine(other).expect("cannot combine UTXO accumulator schemes");
+    }
+
     pub fn finalize(&mut self) -> Hash64 {
-        let bytes = self.serialize();
-        UtxoCommitmentHash64::hash(bytes)
+        let bytes = self.lane_bytes();
+        match self.scheme {
+            MuHashScheme::LegacyV1 => UtxoCommitmentHash64::hash(bytes),
+            MuHashScheme::Shake256V2 => {
+                let digest = blake2b_simd::Params::new().hash_length(64).key(LTHASH_V2_FINAL_DOMAIN).hash(&bytes);
+                Hash64::from_bytes(digest.as_bytes().try_into().expect("64-byte BLAKE2b output"))
+            }
+        }
     }
 
-    /// Serialize the LtHash state as little-endian 32-bit lanes. The byte
-    /// length is `SERIALIZED_MUHASH_SIZE` = 4096.
-    #[inline]
-    pub fn serialize(&mut self) -> [u8; SERIALIZED_MUHASH_SIZE] {
-        let mut out = [0u8; SERIALIZED_MUHASH_SIZE];
-        for (i, lane) in self.lanes.iter().enumerate() {
-            let off = i * LTHASH_LANE_BYTES;
-            out[off..off + LTHASH_LANE_BYTES].copy_from_slice(&lane.to_le_bytes());
+    fn lane_bytes(&self) -> [u8; LTHASH_STATE_BYTES] {
+        let mut out = [0; LTHASH_STATE_BYTES];
+        for (lane, bytes) in self.lanes.iter().zip(out.chunks_exact_mut(4)) {
+            bytes.copy_from_slice(&lane.to_le_bytes());
         }
         out
     }
 
-    /// Deserialize a 4096-byte LtHash state. Always succeeds — every byte
-    /// sequence of the correct length is a valid state. The `Result`
-    /// signature is preserved for source compatibility with upstream
-    /// Kaspa's `MuHash::deserialize`.
-    #[inline]
+    /// Historical untagged raw codec, deliberately restricted to V1. Use the
+    /// versioned codec or serde for V2 so a round trip cannot erase its scheme.
+    pub fn serialize(&mut self) -> [u8; SERIALIZED_MUHASH_SIZE] {
+        assert_eq!(self.scheme, MuHashScheme::LegacyV1, "V2 requires serialize_versioned or serde");
+        self.lane_bytes()
+    }
+
     pub fn deserialize(data: [u8; SERIALIZED_MUHASH_SIZE]) -> Result<Self, OverflowError> {
-        let mut lanes = [0u32; LTHASH_LANES];
-        for (i, lane) in lanes.iter_mut().enumerate() {
-            let off = i * LTHASH_LANE_BYTES;
-            *lane = u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
+        Ok(Self::from_lanes(&data, MuHashScheme::LegacyV1))
+    }
+
+    fn from_lanes(data: &[u8; LTHASH_STATE_BYTES], scheme: MuHashScheme) -> Self {
+        let mut lanes = [0; LTHASH_LANES];
+        for (lane, bytes) in lanes.iter_mut().zip(data.chunks_exact(4)) {
+            *lane = u32::from_le_bytes(bytes.try_into().expect("four-byte lane"));
         }
-        Ok(Self { lanes })
+        Self { lanes, scheme }
+    }
+
+    /// V1 remains byte-for-byte identical to its old payload. V2 is exactly
+    /// `0x02 || lanes_le`, with a distinct length and no alternate encodings.
+    pub fn serialize_versioned(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(VERSIONED_MUHASH_SIZE);
+        if self.scheme == MuHashScheme::Shake256V2 {
+            bytes.push(V2_STATE_TAG);
+        }
+        bytes.extend_from_slice(&self.lane_bytes());
+        bytes
+    }
+
+    pub fn deserialize_versioned(data: &[u8]) -> Result<Self, MuHashError> {
+        match data.len() {
+            LTHASH_STATE_BYTES => Ok(Self::from_lanes(data.try_into().expect("checked length"), MuHashScheme::LegacyV1)),
+            VERSIONED_MUHASH_SIZE => {
+                if data[0] != V2_STATE_TAG {
+                    return Err(MuHashError::UnknownStateTag(data[0]));
+                }
+                Ok(Self::from_lanes(data[1..].try_into().expect("checked length"), MuHashScheme::Shake256V2))
+            }
+            n => Err(MuHashError::InvalidStateLength(n)),
+        }
     }
 }
 
-#[derive(Debug)]
-pub enum MuHashError {
-    /// Retained for API compatibility with upstream Kaspa, where a `MuHash`
-    /// could not be unwrapped to a `Uint3072` (the multiplicative-MuHash
-    /// field element) while the denominator was still non-trivial.
-    /// LtHash32_1024 has no denominator, so this variant is never
-    /// produced by kaspa-pq code, but downstream `match` arms that
-    /// handle it remain valid.
-    NonNormalizedValue,
-}
-
-/// LtHash element-to-lane-vector expansion.
-///
-/// The 32-byte BLAKE2b-256 element fingerprint seeds a ChaCha20 stream,
-/// which produces `LTHASH_STATE_BYTES` of pseudo-random bytes; these are
-/// reinterpreted as `LTHASH_LANES` little-endian `u16`s.
-///
-/// This is a domain-separation choice the kaspa-pq PoC inherits from
-/// upstream Kaspa's element-to-U3072 expansion (which used the same
-/// MuHashElementHash + ChaCha20 chain, sized to 384 bytes). The ADR
-/// allows a BLAKE3 XOF as an alternative; we keep the ChaCha20 chain for
-/// the PoC because it (a) needs no new dependency and (b) reuses the
-/// already-domain-separated `MuHashElementHash` so add/remove are bound
-/// to the kaspa-pq UTXO context.
-#[inline]
-fn element_lanes(hash: Hash) -> [u32; LTHASH_LANES] {
-    let mut bytes = [0u8; LTHASH_STATE_BYTES];
-    let mut stream = ChaCha20Rng::from_seed(hash.as_bytes());
-    stream.fill_bytes(&mut bytes);
-    let mut lanes = [0u32; LTHASH_LANES];
-    for (i, lane) in lanes.iter_mut().enumerate() {
-        let off = i * LTHASH_LANE_BYTES;
-        *lane = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+fn lanes_from_bytes(bytes: &[u8; LTHASH_STATE_BYTES]) -> [u32; LTHASH_LANES] {
+    let mut lanes = [0; LTHASH_LANES];
+    for (lane, bytes) in lanes.iter_mut().zip(bytes.chunks_exact(4)) {
+        *lane = u32::from_le_bytes(bytes.try_into().expect("four-byte lane"));
     }
     lanes
+}
+
+/// Only historical V1 elements pass through this 32-byte compression.
+fn legacy_element_lanes(hash: Hash) -> [u32; LTHASH_LANES] {
+    let mut bytes = [0; LTHASH_STATE_BYTES];
+    ChaCha20Rng::from_seed(hash.as_bytes()).fill_bytes(&mut bytes);
+    lanes_from_bytes(&bytes)
+}
+
+enum ElementHasher {
+    Legacy(MuHashElementHash),
+    Shake256(Shake256),
+}
+impl ElementHasher {
+    fn new(scheme: MuHashScheme) -> Self {
+        match scheme {
+            MuHashScheme::LegacyV1 => Self::Legacy(MuHashElementHash::new()),
+            MuHashScheme::Shake256V2 => {
+                let mut hasher = Shake256::default();
+                hasher.update(LTHASH_V2_ELEMENT_DOMAIN);
+                Self::Shake256(hasher)
+            }
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Legacy(hasher) => hasher.write(bytes),
+            Self::Shake256(hasher) => hasher.update(bytes),
+        }
+    }
+
+    fn finalize(self) -> [u32; LTHASH_LANES] {
+        match self {
+            Self::Legacy(hasher) => legacy_element_lanes(hasher.finalize()),
+            Self::Shake256(hasher) => {
+                let mut bytes = [0; LTHASH_STATE_BYTES];
+                hasher.finalize_xof().read(&mut bytes);
+                lanes_from_bytes(&bytes)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,112 +264,94 @@ enum BuilderSign {
     Remove,
 }
 
-/// Hasher-style builder for incrementally feeding data into the
-/// accumulator. The `finalize(self)` step applies the resulting element
-/// to the borrowed `lanes` array using the configured sign.
 pub struct MuHashElementBuilder<'a> {
     lanes_field: &'a mut [u32; LTHASH_LANES],
     sign: BuilderSign,
-    element_hasher: MuHashElementHash,
+    element_hasher: ElementHasher,
 }
-
 impl HasherBase for MuHashElementBuilder<'_> {
     fn update<A: AsRef<[u8]>>(&mut self, data: A) -> &mut Self {
-        self.element_hasher.write(data);
+        self.element_hasher.update(data.as_ref());
         self
     }
 }
-
 impl<'a> MuHashElementBuilder<'a> {
-    fn new(lanes_field: &'a mut [u32; LTHASH_LANES], sign: BuilderSign) -> Self {
-        Self { lanes_field, sign, element_hasher: MuHashElementHash::new() }
+    fn new(lanes_field: &'a mut [u32; LTHASH_LANES], sign: BuilderSign, scheme: MuHashScheme) -> Self {
+        Self { lanes_field, sign, element_hasher: ElementHasher::new(scheme) }
     }
-
     pub fn finalize(self) {
-        let lanes = element_lanes(self.element_hasher.finalize());
-        match self.sign {
-            BuilderSign::Add => {
-                for (s, e) in self.lanes_field.iter_mut().zip(lanes.iter()) {
-                    *s = s.wrapping_add(*e);
-                }
-            }
-            BuilderSign::Remove => {
-                for (s, e) in self.lanes_field.iter_mut().zip(lanes.iter()) {
-                    *s = s.wrapping_sub(*e);
-                }
-            }
+        let lanes = self.element_hasher.finalize();
+        for (s, e) in self.lanes_field.iter_mut().zip(lanes.iter()) {
+            *s = match self.sign {
+                BuilderSign::Add => s.wrapping_add(*e),
+                BuilderSign::Remove => s.wrapping_sub(*e),
+            };
         }
     }
 }
-
 impl Default for MuHash {
-    #[inline]
     fn default() -> Self {
         Self::new()
     }
 }
-
 impl kaspa_utils::mem_size::MemSizeEstimator for MuHash {
     fn estimate_mem_units(&self) -> usize {
         1
     }
 }
 
-// Manual serde impls: see the comment above the `MuHash` struct. The wire
-// format is the same 4096-byte little-endian state that
-// `MuHash::serialize` produces, so swapping the on-disk store between
-// borsh and serde-based encoders yields the same bytes.
+// DB stores use serde/bincode: the existing V1 byte-string is untouched, while
+// V2 preserves its tag across restart. Old binaries reject V2's different length.
 impl Serialize for MuHash {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut bytes = [0u8; SERIALIZED_MUHASH_SIZE];
-        for (i, lane) in self.lanes.iter().enumerate() {
-            let off = i * LTHASH_LANE_BYTES;
-            bytes[off..off + LTHASH_LANE_BYTES].copy_from_slice(&lane.to_le_bytes());
-        }
-        serializer.serialize_bytes(&bytes)
+        serializer.serialize_bytes(&self.serialize_versioned())
     }
 }
-
 impl<'de> Deserialize<'de> for MuHash {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct MuHashVisitor;
         impl<'de> Visitor<'de> for MuHashVisitor {
             type Value = MuHash;
-
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                write!(f, "a {} -byte LtHash32_1024 state", SERIALIZED_MUHASH_SIZE)
+                write!(f, "a 4096-byte legacy or tagged 4097-byte SHAKE256 UTXO accumulator")
             }
-
             fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<MuHash, E> {
-                if bytes.len() != SERIALIZED_MUHASH_SIZE {
-                    return Err(E::invalid_length(bytes.len(), &self));
-                }
-                let mut data = [0u8; SERIALIZED_MUHASH_SIZE];
-                data.copy_from_slice(bytes);
-                MuHash::deserialize(data).map_err(|_| E::custom("LtHash deserialize failed"))
+                MuHash::deserialize_versioned(bytes).map_err(E::custom)
             }
-
             fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<MuHash, E> {
                 self.visit_bytes(&bytes)
             }
-
             fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<MuHash, A::Error> {
-                // For sequence-style encoders (bincode in some configurations
-                // serializes byte slices as sequences). Fill a buffer one
-                // u8 at a time, then delegate to the byte path.
-                let mut data = [0u8; SERIALIZED_MUHASH_SIZE];
-                for (i, slot) in data.iter_mut().enumerate() {
-                    *slot = seq.next_element::<u8>()?.ok_or_else(|| de::Error::invalid_length(i, &self))?;
+                let mut bytes = Vec::with_capacity(VERSIONED_MUHASH_SIZE);
+                while let Some(byte) = seq.next_element::<u8>()? {
+                    if bytes.len() == VERSIONED_MUHASH_SIZE {
+                        return Err(de::Error::invalid_length(bytes.len() + 1, &self));
+                    }
+                    bytes.push(byte);
                 }
-                if seq.next_element::<u8>()?.is_some() {
-                    // Trailing bytes — but we already consumed `SERIALIZED_MUHASH_SIZE`,
-                    // so any further element is an error.
-                    return Err(de::Error::invalid_length(SERIALIZED_MUHASH_SIZE + 1, &self));
-                }
-                MuHash::deserialize(data).map_err(|_| de::Error::custom("LtHash deserialize failed"))
+                self.visit_bytes(&bytes)
             }
         }
         deserializer.deserialize_bytes(MuHashVisitor)
+    }
+}
+
+// Historical Borsh is an unframed 4096-byte array, so it has no safe in-band
+// version discriminator. Preserve its exact V1 contract and reject V2 writes;
+// V2 callers must use serialize_versioned/deserialize_versioned or serde.
+impl BorshSerialize for MuHash {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        if self.scheme != MuHashScheme::LegacyV1 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "V2 requires the versioned UTXO accumulator codec"));
+        }
+        writer.write_all(&self.lane_bytes())
+    }
+}
+impl BorshDeserialize for MuHash {
+    fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let mut data = [0; LTHASH_STATE_BYTES];
+        reader.read_exact(&mut data)?;
+        Ok(Self::from_lanes(&data, MuHashScheme::LegacyV1))
     }
 }
 
@@ -380,9 +379,8 @@ mod tests {
     #[test]
     fn test_empty_hash() {
         // The `EMPTY_MUHASH` constant must equal `MuHash::new().finalize()`.
-        // If this test fails after a change to the underlying hasher, the
-        // constant must be re-derived from `MuHash::new().finalize()` and
-        // pasted back into `lib.rs`.
+        // This is a historical consensus constant: never regenerate it to
+        // accommodate another scheme. A new scheme has its own empty root.
         let mut empty = MuHash::new();
         let got = empty.finalize();
         assert_eq!(got, EMPTY_MUHASH, "EMPTYHEX={}=END", got);
@@ -562,5 +560,138 @@ mod tests {
         }
 
         assert_eq!(direct.finalize(), via_builder.finalize());
+    }
+}
+
+#[cfg(test)]
+mod pq_v2_tests {
+    use super::*;
+
+    // Generated independently with Python hashlib + original-layout ChaCha20.
+    // See scripts/verify/pq-utxo-commitment-reference.py and the checked-in JSON.
+    const V1_ROOTS: [&str; 4] = [
+        "7ca083b7bf5be38123a245774616076e1c5f0443a1a7be2aa8ee7f6d7d109e386fe8b097ba7ca0b39ad0b37dc44b19c96d7a686ae5694ad9dded95eee2a276dc",
+        "897de3051bbd6af55f1a374d6f611260078c269596d214a8fc71c161090d852453bee001d056ee7cdb1a0b5c7e897640c2e244f3d5a78bc85f67f34983e9cb3a",
+        "c8332adba2d555983a9ce2cd488b3c59852c5e77a8d87e63edf7df82241ffc3177800e24a0a69a62ab278bf18986e947bf61910d728b924696d86ef86460d0e3",
+        "e9a67cb226d4f1d33c5fa2a5c2d246e716dc06dd15b3f53a880c98e45323b788ea6e92d2f3eada43259d28fde3cde64b68bb7e9b3f33fdbe42dde3ce025c8456",
+    ];
+    const V2_ROOTS: [&str; 4] = [
+        "15f0bd5c5730f4abb5ea9bbd8bc975231ea1e40ff43730d56caaec3d559980d3a9d46aa6f22965df6004e02f95916da99825123c540f7be6f309261a29d70229",
+        "bb0d20de2825e6d9e77757814d5e08b51a0aff212a6ccbd7c05e33094a64e10c0b34105ee1830773cf4859e1676716d20ed5932bc9ad291765836a468d44e459",
+        "9d342cb307f6f6bfa4278a6444610ab9b7b29681e06d8f4217faa442e20a8486312fe92377bed192fc6eee0cd602a1c15ca84bc688d511c40f686d56e7de96e8",
+        "3584267dcfb6cb280ecfc003fd981d50862b19c9db0548c83c6c9184ea0b00cfc153cc903f0bcb99371bed758f95e4015725f07461fc82d774a86e700c28751f",
+    ];
+
+    fn sample(scheme: MuHashScheme) -> MuHash {
+        let mut acc = MuHash::new_with_scheme(scheme);
+        acc.add_element(b"hello kaspa-pq");
+        acc
+    }
+
+    #[test]
+    fn independent_vectors_preserve_v1_and_pin_the_full_input_v2_map() {
+        for (scheme, roots) in [(MuHashScheme::LegacyV1, V1_ROOTS), (MuHashScheme::Shake256V2, V2_ROOTS)] {
+            let mut empty = MuHash::new_with_scheme(scheme);
+            assert_eq!(empty.finalize().to_string(), roots[0]);
+            assert_eq!(sample(scheme).finalize().to_string(), roots[1]);
+            let mut mixed = empty.empty_like();
+            for value in [b"alpha".as_slice(), b"beta", b"gamma"] {
+                mixed.add_element(value);
+            }
+            mixed.remove_element(b"beta");
+            assert_eq!(mixed.finalize().to_string(), roots[2]);
+            let mut long = empty.empty_like();
+            long.add_element(&(0..=255u8).collect::<Vec<_>>().repeat(17));
+            assert_eq!(long.finalize().to_string(), roots[3]);
+        }
+    }
+
+    #[test]
+    fn v2_streaming_parallel_add_and_remove_agree_with_independent_roots() {
+        let mut a = MuHash::new_with_scheme(MuHashScheme::Shake256V2);
+        let mut b = a.empty_like();
+        a.add_element(b"alpha");
+        b.add_element(b"gamma");
+        a.try_combine(&b).unwrap();
+        assert_eq!(a.finalize().to_string(), V2_ROOTS[2]);
+        a.remove_element(b"alpha");
+        a.remove_element(b"gamma");
+        assert_eq!(a.finalize().to_string(), V2_ROOTS[0]);
+        let mut writer = a.add_element_builder();
+        writer.update(b"hello ");
+        writer.update(b"kaspa-");
+        writer.update(b"pq");
+        writer.finalize();
+        assert_eq!(a.finalize().to_string(), V2_ROOTS[1]);
+    }
+
+    #[test]
+    fn mixed_schemes_fail_before_mutating_including_empty_states() {
+        for left in [MuHashScheme::LegacyV1, MuHashScheme::Shake256V2] {
+            let right = if left == MuHashScheme::LegacyV1 { MuHashScheme::Shake256V2 } else { MuHashScheme::LegacyV1 };
+            for populated in [false, true] {
+                let mut a = if populated { sample(left) } else { MuHash::new_with_scheme(left) };
+                let before = a.serialize_versioned();
+                assert_eq!(a.try_combine(&MuHash::new_with_scheme(right)), Err(MuHashError::SchemeMismatch { left, right }));
+                assert_eq!(a.serialize_versioned(), before);
+                assert_eq!(a.try_combine(&sample(right)), Err(MuHashError::SchemeMismatch { left, right }));
+                assert_eq!(a.serialize_versioned(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn persistence_preserves_legacy_bytes_and_v2_tag_across_restart() {
+        for scheme in [MuHashScheme::LegacyV1, MuHashScheme::Shake256V2] {
+            let mut acc = sample(scheme);
+            let payload = acc.serialize_versioned();
+            let bytes = bincode::serialize(&acc).unwrap();
+            // Frozen bincode-1 byte-string framing. Old rows must not be migrated.
+            let mut expected = (payload.len() as u64).to_le_bytes().to_vec();
+            expected.extend_from_slice(&payload);
+            assert_eq!(bytes, expected);
+            let mut restored: MuHash = bincode::deserialize(&bytes).unwrap();
+            assert_eq!(restored.scheme(), scheme);
+            assert_eq!(restored.finalize(), acc.finalize());
+            assert_eq!(restored.serialize_versioned(), payload);
+            if scheme == MuHashScheme::LegacyV1 {
+                assert_eq!(payload.len(), 4096);
+                assert_eq!(payload.as_slice(), MuHash::serialize(&mut acc));
+                assert_eq!(borsh::to_vec(&acc).unwrap(), payload);
+                let mut old: MuHash = borsh::from_slice(&payload).unwrap();
+                assert_eq!(old.finalize(), acc.finalize());
+            } else {
+                assert_eq!(payload.len(), 4097);
+                assert_eq!(payload[0], 2);
+                assert_eq!(borsh::to_vec(&acc).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+                assert!(borsh::from_slice::<MuHash>(&payload).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn versioned_codec_rejects_unknown_tags_and_noncanonical_lengths() {
+        let mut encoded = sample(MuHashScheme::Shake256V2).serialize_versioned();
+        for tag in 0..=255u8 {
+            if tag != 2 {
+                encoded[0] = tag;
+                assert_eq!(MuHash::deserialize_versioned(&encoded).unwrap_err(), MuHashError::UnknownStateTag(tag));
+                let framed = bincode::serialize(&encoded).unwrap();
+                assert!(bincode::deserialize::<MuHash>(&framed).is_err());
+            }
+        }
+        for size in [0, 1, 4095, 4098, 8192] {
+            assert_eq!(MuHash::deserialize_versioned(&vec![2; size]).unwrap_err(), MuHashError::InvalidStateLength(size));
+        }
+        // Every 4096-byte string is valid V1. Only a caller with the expected
+        // header-derived scheme can reject a V2 message truncated to that size.
+        let truncated = MuHash::deserialize_versioned(&encoded[..4096]).unwrap();
+        assert_eq!(truncated.scheme(), MuHashScheme::LegacyV1);
+    }
+
+    #[test]
+    #[should_panic(expected = "V2 requires serialize_versioned or serde")]
+    fn legacy_raw_writer_does_not_silently_drop_v2_scheme() {
+        MuHash::serialize(&mut sample(MuHashScheme::Shake256V2));
     }
 }

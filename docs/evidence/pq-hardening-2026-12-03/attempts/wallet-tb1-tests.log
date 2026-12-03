@@ -1,0 +1,102 @@
+   Compiling kaspa-consensus-core v1.1.0 ($REPOSITORY/consensus/core)
+   Compiling kaspa-txscript v1.1.0 ($REPOSITORY/crypto/txscript)
+   Compiling kaspa-notify v1.1.0 ($REPOSITORY/notify)
+   Compiling kaspa-consensus-client v1.1.0 ($REPOSITORY/consensus/client)
+   Compiling kaspa-consensus-wasm v1.1.0 ($REPOSITORY/consensus/wasm)
+   Compiling kaspa-bip32 v1.1.0 ($REPOSITORY/wallet/bip32)
+warning: type alias `Entropy16` is never used
+  --> wallet/bip32/src/mnemonic/phrase.rs:23:10
+   |
+23 | pub type Entropy16 = [u8; 16];
+   |          ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `kaspa-bip32` (lib) generated 1 warning
+   Compiling kaspa-index-core v1.1.0 ($REPOSITORY/indexes/core)
+   Compiling kaspa-consensus-notify v1.1.0 ($REPOSITORY/consensus/notify)
+   Compiling kaspa-mining-errors v1.1.0 ($REPOSITORY/mining/errors)
+   Compiling kaspa-rpc-core v1.1.0 ($REPOSITORY/rpc/core)
+   Compiling kaspa-wrpc-client v1.1.0 ($REPOSITORY/rpc/wrpc/client)
+   Compiling kaspa-wallet-keys v1.1.0 ($REPOSITORY/wallet/keys)
+   Compiling kaspa-pq-cli v1.1.0 ($REPOSITORY/wallet/pq-cli)
+warning: `kaspa-bip32` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6m 37s
+     Running unittests src/lib.rs ($WORKSPACE/build-target/debug/deps/kaspa_bip32-703f8549e08e3b04)
+
+running 8 tests
+test derivation_path::tests::round_trip ... ok
+test derivation_path::tests::parent ... ok
+test mnemonic::phrase::pq_generation_tests::new_wallet_generation_rejects_twelve_words_in_native_and_wasm_apis ... ok
+test xkey::tests::bip32_test_vector_1_xpub ... ok
+test xkey::tests::bip32_test_vector_1_xprv ... ok
+test prefix::tests::constants ... ok
+test mnemonic::phrase::pq_generation_tests::new_wallet_generation_uses_twenty_four_words_and_256_bits ... ok
+test mnemonic::phrase::pq_generation_tests::existing_twelve_word_wallet_keeps_its_bip39_seed ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/main.rs ($WORKSPACE/build-target/debug/deps/kaspa_pq_cli-468832df80f37c19)
+
+running 5 tests
+test tests::encrypted_seed_wrong_magic_fails ... ok
+test tests::init_creates_a_twenty_four_word_wallet_by_default ... ok
+test tests::init_rejects_twelve_words_without_writing_a_seed_file ... ok
+test tests::encrypted_seed_roundtrip ... ok
+test tests::encrypted_seed_wrong_password_fails ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.20s
+
+     Running unittests src/lib.rs ($WORKSPACE/build-target/debug/deps/kaspa_wallet_keys-aba49e50048aafee)
+
+running 19 tests
+test kaspa_pq::tests::change_separates_keys ... ok
+test kaspa_pq::tests::account_separates_keys ... ok
+test kaspa_pq::tests::derivation_is_deterministic ... ok
+test kaspa_pq::tests::index_separates_keys ... ok
+test kaspa_pq::tests::network_id_separates_keys ... ok
+test kaspa_pq::tests::address_format_keeps_the_existing_nist_keygen_vector ... ok
+test kaspa_pq::tests::keypair_round_trip_and_address_shape ... ok
+test kaspa_pq_wasm::tests::address_rejects_legacy_prefixes ... ok
+test kaspa_pq_wasm::tests::keypair_roundtrip_from_mnemonic ... ok
+test kaspa_pq::tests::signature_does_not_verify_under_wrong_context ... ok
+test kaspa_pq_wasm::tests::address_uses_misaka_prefix ... ok
+test kaspa_pq::tests::native_signer_skips_foreign_and_prefilled_inputs ... ok
+test kaspa_pq::tests::native_signer_round_trips_through_engine ... ok
+test kaspa_pq::tests::sign_and_locally_verify ... ok
+test kaspa_pq_wasm::tests::wrong_length_inputs_are_rejected_with_clear_messages ... ok
+test kaspa_pq::tests::sign_with_context_roundtrip_and_separation ... ok
+test kaspa_pq_wasm::tests::signature_does_not_verify_under_tampered_message ... ok
+test kaspa_pq_wasm::tests::sign_then_verify_roundtrip ... ok
+test kaspa_pq::tests::legacy_address_disabled_on_all_kaspa_pq_nets ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running unittests src/lib.rs ($WORKSPACE/build-target/debug/deps/misaka_palw_tb1_channel-be1f70239ca2726b)
+
+running 7 tests
+test tests::context_encoding_binds_direction_phase_and_field_count ... FAILED
+test tests::a_valid_signature_does_not_make_a_noncanonical_kem_key_valid ... ok
+test tests::process_peers_exchange_private_dealer_fields ... ok
+test tests::replayed_receiver_confirmation_cannot_release_a_second_record ... ok
+test tests::sender_waits_for_authenticated_acceptance ... ok
+test tests::fresh_session_authenticates_both_holders_and_one_record ... ok
+test tests::mismatched_context_keys_and_confirmation_withhold_private_fields ... ok
+
+failures:
+
+---- tests::context_encoding_binds_direction_phase_and_field_count stdout ----
+
+thread 'tests::context_encoding_binds_direction_phase_and_field_count' (2413) panicked at misaka/palw/tb1-channel/src/lib.rs:343:9:
+assertion `left == right` failed
+  left: [68, 19, 35, 198, 52, 38, 117, 236, 15, 68, 116, 241, 182, 188, 193, 175, 118, 43, 208, 6, 44, 22, 148, 62, 126, 196, 61, 154, 247, 28, 5, 155, 213, 189, 152, 158, 178, 1, 244, 187, 243, 196, 65, 98, 108, 54, 22, 0, 76, 210, 148, 33, 109, 184, 252, 2, 238, 42, 108, 123, 225, 158, 213, 134]
+ right: [231, 247, 177, 137, 237, 240, 164, 93, 98, 67, 81, 225, 34, 109, 236, 144, 114, 15, 200, 27, 64, 178, 36, 89, 191, 146, 192, 9, 149, 229, 120, 30, 166, 16, 54, 87, 88, 251, 14, 133, 207, 72, 15, 243, 146, 195, 27, 204, 252, 13, 144, 127, 76, 208, 251, 68, 149, 210, 142, 74, 39, 147, 170, 12]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::context_encoding_binds_direction_phase_and_field_count
+
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.16s
+
+error: test failed, to rerun pass `-p misaka-palw-tb1-channel --lib`

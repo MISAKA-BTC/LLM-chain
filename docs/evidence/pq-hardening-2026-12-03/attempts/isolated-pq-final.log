@@ -1,0 +1,54 @@
+warning: patch `libcrux-platform v0.0.4 ($REPOSITORY/vendor/libcrux-platform)` was not used in the crate graph
+warning: patch `tonic v0.14.5 ($REPOSITORY/vendor/tonic)` was not used in the crate graph
+help: Check that the patched package version and available features are compatible
+      with the dependency requirements. If the patch has a different version from
+      what is locked in the Cargo.lock file, run `cargo update` to use the new
+      version. This may also occur with an optional dependency that is not enabled.
+   Compiling pq-isolated-verification v0.0.0 ($WORKSPACE/review/pq-isolated-final)
+    Finished `test` profile [unoptimized] target(s) in 4.78s
+     Running $REPOSITORY/consensus/tests/pq_db_compatibility.rs ($WORKSPACE/build-target/debug/deps/pq_db_compatibility-754cafed55604590)
+
+running 4 tests
+test utxo_state_v9_direct_factory_rejects_incompatible_versions_before_cleanup ... ok
+test utxo_state_v9_direct_factory_upgrades_before_consensus_creation ... ok
+test utxo_state_v9_upgrade_preserves_inventory_and_legacy_generation_files ... ok
+test utxo_state_v9_upgrade_write_failure_cannot_publish_a_writable_version ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+     Running $REPOSITORY/consensus/core/tests/pq_mad2_auth.rs ($WORKSPACE/build-target/debug/deps/pq_mad2_auth-ca248ced00bbf19b)
+
+running 2 tests
+test mad2_public_verify_binds_context_and_matches_the_existing_signature_backend ... ok
+test mad2_public_verify_checks_general_quorums_and_rejects_malformed_evidence ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.50s
+
+     Running $REPOSITORY/crypto/txscript/tests/pq_policy.rs ($WORKSPACE/build-target/debug/deps/pq_policy-240a6a0252815da5)
+
+running 4 tests
+test pq_only_disables_exactly_the_legacy_secp256k1_signature_opcodes ... ok
+test pq_only_keeps_the_mldsa_signature_opcodes ... ok
+test pq_only_keeps_the_p2pkh_template_opcodes ... ok
+test script_policy_constants_are_correct ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running $REPOSITORY/consensus/tests/pq_utxo_commitment_v2.rs ($WORKSPACE/build-target/debug/deps/pq_utxo_commitment_v2-b57676a6178879d4)
+
+running 2 tests
+test utxo_commitment_v2_pipeline_crosses_fork_rebuilds_branches_and_cold_reopens ... ok
+test utxo_commitment_v2_pruning_import_checks_scheme_and_actual_staged_rows ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+     Running $REPOSITORY/consensus/core/tests/pq_utxo_policy.rs ($WORKSPACE/build-target/debug/deps/pq_utxo_policy-a25caa705976f0e0)
+
+running 5 tests
+test dormant_utxo_commitment_v2_preserves_original_shipped_fingerprints ... 
+thread 'dormant_utxo_commitment_v2_preserves_original_shipped_fingerprints' (400) has overflowed its stack
+fatal runtime error: stack overflow, aborting
+error: test failed, to rerun pass `--test pq_utxo_policy`
+
+Caused by:
+  process didn't exit successfully: `$WORKSPACE/build-target/debug/deps/pq_utxo_policy-a25caa705976f0e0 --test-threads=1` (signal: 6, SIGABRT: process abort signal)

@@ -244,6 +244,21 @@ Mac Studio の [SmolLM2 1.7B 実推論](docs/evidence/palw/t12-smollm2-instruct-
 - [ ] restart・reorg・IBD
 - [ ] 監査提出用コード・証跡整理
 
+## 耐量子性修正（2026-12-03、添付版の検証記録）
+
+本節は添付ZIPの基点 f010b24a0 とその変更後ソースについての記録。統合先preでの試験結果は別に記録する。下記の過去のBMR1実測・配備記録は今回の検証証跡として流用しない。
+
+1. アドレスと鍵導出を変更禁止として元ソースを保存し、既存12語復元と4 network prefixの独立固定値を照合する。
+2. UTXO要素写像をV1/V2に分離し、V1の全byte契約を保存、V2はfull-input SHAKE256と専用final domainを使う。selected-parent全UTXOの再計算と旧root照合を切替・reorgに接続する。
+3. DB v8→v9はmetadataだけを同期更新し、旧行・世代を保存する。V2状態のtagを永続化する。pruning point自身のDAAでimport方式を決め、streamと実表の二重検査を行う。
+4. 新規乱数生成を24語に限定し、入力拒否をwalletのclose/storage書込みより前に行う。既存12語のparse、import、鍵導出は維持する。
+5. ML-DSA-87の検証backendと固定長検査を揃え、MAD2の共通検証で固定roster/定足数を確認する。TB1 channelの非canonical鍵・再利用確認を追加する。RFC-0006のsuite記載を87に一致させる。
+6. 固定Rust toolchainで部品・認証・方式境界・DB・通常pipelineの試験とビルドを実行し、失敗原因を残す。結果は `docs/evidence/pq-hardening-2026-12-03.md` に記録する。
+
+2026-12-04 JSTに実装と選択対象の検証を確定した。Rust試験は重複を除く74件が成功。アドレス関連35ソース比較・7独立固定値、UTXO V1/V2とTB1 contextの参照計算が一致した。kaspad（default EVMを含む）・wallet-core・palw-remote（private-tb1-tirを含む）のcargo checkも成功した。codegenのSIGKILLを受け、17件は同じtest.rsとproduction public APIを使う依存固定の外部projectで実行し、元ソース・検証規則は変更していない。全unit/workspace suite、release build・実台帳・複数ノード試験は完了扱いにしない。TB1とLtHash構成全体の量子安全性の定量的合成評価も未完である。
+
+公開presetの `utxo_commitment_v2` は `None` のまま。公開採用には対象networkの発効DAAの固定、全参加ノードの更新、実台帳replay・複数ノード同期・切替負荷の検証が必要であり、この作業では実行しない。アドレスの変更や旧commitmentの上書きで互換性を解消しない。
+
 ## BMR1 最終成果物と4ノード切替
 
 ビルド対象は `e4da2f2d6b834118d8e531dde3e23b0304132dc5`、Linux x86_64 の kaspad SHA-256 は `c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87`。最終バイナリで親 ce4d0ccd から子 a65ac1e5 を選択し、再起動・再投入後も全152,302 UTXOのcommitmentと索引が一致した。最終リプレイの証跡manifest SHA-256 は `48e89aed014c6e730cfda6aacf73c1dbcd38261fc5672bd309e5da85f29bf191`。
@@ -1089,3 +1104,5 @@ IBMの同一選択tip DAA 23,975で、既知の旧Claim 21件はreceipt_licensed
 2026-12-04　4台のHotfix復元対象を各unitのMainPIDから照合。全台で現用appdir配下の meta、consensus-001、utxoindex のDBロックを確認した。systemdの実効DropInPathsには /run/ 上の設定がIBMで6件、Host95で1件、Host5で3件ある（Host113のseat7は0件）。停止前に各unitのFragmentPathとDropInPathsの実ファイル・元パスを控え、/etc/のみを復元元としない。IBM・Host5・Host113の /run/misaka-palw はtmpfs上のホスト共有メモリ予約台帳。署名journalは席別に保全し、過去のホスト共有予約を稼働中の別プロセスへ上書きしない。3台の資料provider指定は同じHost113のHTTP endpointで、8088のlistenerはseat7とは別のpalw-evidenceプロセス。seat7更新中も既存資料を供給するこのプロセスを更新対象に含めない。今回は起動引数・DBロック・unit・listenerの読取りまで。応答資料の完全性や新設Courtの供給能力は別途実証する。
 
 2026-12-04　初回testnet-12検証用に事後申立3,783 DAA、quote上限444,562,014,000 sompi、Miner・承認Panel責任各1,778,248,056,000 sompiを採択。MAD2初回委員のBFT役務計画認証権限を有効にする設定を用意した。支払周期64 DAA、役務任期4,096 DAA、3/4署名、既存5%と登録席の受取先を使用。固定公開manifestと発効境界から同一の設定を組み立てる手順は docs/devnet/palw-testnet-mad2.md。仮境界100,000でCLIの発効前後の設定照合1件、境界移動を含む設定生成1件、Smol準備用Python試験31件が成功。kaspad・misaka-cliのlocked/offline型検査終了0、TB1・MAD2・Court等のRust対象回帰は重複なし139件成功・失敗0、手動計測3件ignore。実発効DAAはビルド許可時に4台から算定する。公開release・署名・配備・支出・実Finalは未実施。
+
+2026-12-04　次回候補用に LLM-chain-pq-hardened.zip（SHA256 5ce47c9667193d5ba43c732381b86fdeff8b5b253c7de7dfaf00305d7ec990ab）の変更を pre@2b67d21d6 に統合。元ZIPの基点は f010b24a。EXEC v4・G14・MAD2の固定rosterと署名journalを維持し、購入の返金上限に達した際にも選択中のMuHash方式を維持する。統合版のkaspad／misaka-cli型検査終了0、TB1通信8件、MAD2認証2件、UTXO policy 5件が成功。pre基点とのアドレス不変性はソース35項目・参照ベクトル7項目で一致し、UTXO V1／V2独立ベクトルも一致。添付元の試験記録は統合版の実行数に含めない。公開testnetのUTXO V2発効DAAは未設定。現行IBM releaseは2b67d21d6に固定。統合版での稼働DB移行・実ノードIBD・配備は未実施。

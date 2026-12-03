@@ -401,7 +401,7 @@ fn sign_reserved(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let sig = ml_dsa_87::sign(&key.signing_key, &ballot, domain, randomness)
                 .map_err(|_| invalid("MAD2 ballot signing failed"))?;
-            ml_dsa_87::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+            ml_dsa_87::portable::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
             let staging = path.with_extension("sig.pending");
             let mut output = super::options().create(true).truncate(true).open(&staging)?;
             output.write_all(sig.as_slice())?;
@@ -412,7 +412,7 @@ fn sign_reserved(
         Err(error) => return Err(error),
     };
     dir.sync_all()?;
-    ml_dsa_87::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+    ml_dsa_87::portable::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
     let saved = record.metadata()?;
     let named = std::fs::symlink_metadata(path)?;
     if (saved.dev(), saved.ino()) != (named.dev(), named.ino()) {

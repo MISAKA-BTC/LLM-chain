@@ -1242,6 +1242,12 @@ impl VirtualStateProcessor {
         // One material preimage for the complete UTXO candidate: tokenizer and
         // Manifest lookahead, Round fees, accepted handoffs and miner rewards.
         use kaspa_consensus_core::palw_model_pause_v1::carrier::{self as model_burn, CarrierPosition, FundedControl};
+        if ctx.multiset_hash.scheme() != self.utxo_commitment_scheme_at(pov_daa_score) {
+            return Err(NativeCoverageV1::unsupported::<Self>(
+                "UTXO commitment mapping",
+                "parent accumulator mapping differs from the accepting header's profile",
+            ));
+        }
         let batch_material_schedule = self.palw_material_schedule_v3(pov_daa_score).ok();
         let collectible_fee = |tx: &Transaction, fee: u64, burned: u64, source_daa: u64| {
             let remaining = self.palw_fee_before_batch_v1(tx, fee, burned, pov_daa_score);
@@ -1589,7 +1595,7 @@ impl VirtualStateProcessor {
                 } else {
                     body_admitted = false;
                     validated_transactions.clear();
-                    inner_multiset = MuHash::new();
+                    inner_multiset = ctx.multiset_hash.empty_like();
                     info!("[palw-round-lane] Round {merged_block} native body refused: recipient reward budget exhausted");
                 }
             }
@@ -1603,7 +1609,9 @@ impl VirtualStateProcessor {
             };
             let manifest_body = if body_admitted { manifest_trial } else { None };
 
-            ctx.multiset_hash.combine(&inner_multiset);
+            ctx.multiset_hash
+                .try_combine(&inner_multiset)
+                .map_err(|why| NativeCoverageV1::unsupported::<Self>("UTXO transaction accumulation", &why.to_string()))?;
 
             // kaspa-pq ADR-0018 §F bridge wiring: classify each accepted tx's fee. A tx creating
             // ≥1 EVM_DEPOSIT_LOCK output (recognised by the SAME `parse_evm_deposit_lock` the
@@ -2333,6 +2341,12 @@ impl VirtualStateProcessor {
             pass.require_reconciled_v3().map_err(crate::errors::RuleError::LocalNativeCapacityUnavailable)?;
         }
         // Verify header UTXO commitment
+        if ctx.multiset_hash.scheme() != self.utxo_commitment_scheme_at(header.daa_score) {
+            return Err(LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<Self>(
+                "UTXO commitment mapping",
+                "candidate accumulator has the wrong mapping version",
+            )));
+        }
         let expected_commitment = ctx.multiset_hash.finalize();
         if expected_commitment != header.utxo_commitment {
             return Err(BadUTXOCommitment(header.hash, header.utxo_commitment, expected_commitment));
@@ -4011,6 +4025,7 @@ impl VirtualStateProcessor {
         // tx spending a non-releasable bond is SKIPPED (not accepted, not muhashed). `None` ⇒ inert.
         bond_filter: Option<BondSpendFilter>,
     ) -> (SmallVec<[(ValidatedTransaction<'a>, u32); 2]>, MuHash) {
+        let scheme = self.utxo_commitment_scheme_at(pov_daa_score);
         self.thread_pool.install(|| {
             txs.par_iter() // We can do this in parallel without complications since block body validation already ensured
                 // that all txs within each block are independent
@@ -4026,15 +4041,15 @@ impl VirtualStateProcessor {
                     )
                     .ok()
                     .map(|vtx| {
-                        let mh = MuHash::from_transaction(&vtx, pov_daa_score);
+                        let mh = MuHash::from_transaction_with_scheme(&vtx, pov_daa_score, scheme);
                         (smallvec![(vtx, i as u32)], mh)
                     })
                 })
                 .reduce(
-                    || (smallvec![], MuHash::new()),
+                    || (smallvec![], MuHash::new_with_scheme(scheme)),
                     |mut a, mut b| {
                         a.0.append(&mut b.0);
-                        a.1.combine(&b.1);
+                        a.1.try_combine(&b.1).expect("transaction reducers share the accepting header's mapping");
                         a
                     },
                 )
@@ -4814,9 +4829,10 @@ fn reserve_funded_buys(
     let before = txs.len();
     txs.retain(|(tx, _)| !kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy(tx, genesis) || slots.reserve().is_ok());
     if txs.len() != before {
-        *multiset = MuHash::new();
+        let scheme = multiset.scheme();
+        *multiset = multiset.empty_like();
         for (tx, _) in txs.iter() {
-            multiset.combine(&MuHash::from_transaction(tx, score));
+            multiset.combine(&MuHash::from_transaction_with_scheme(tx, score, scheme));
         }
     }
 }
@@ -4841,17 +4857,19 @@ mod tests {
         let make = |i, order| key.build_moe3_order_tx(order, &[(TransactionOutpoint::new(Hash64::from_u64_word(i), 0), entry.clone())], 400_000, 1_000_000_000_000).unwrap();
         let paid = make(1, trade);
         let foreign = make(2, Order { genesis: model, ..trade });
-        let mut body = smallvec![
-            (ValidatedTransaction { tx: &paid, entries: vec![entry.clone()], calculated_fee: 400_000 }, 1),
-            (ValidatedTransaction { tx: &foreign, entries: vec![entry], calculated_fee: 400_000 }, 2)
-        ];
-        let mut hash = MuHash::from_transaction(&body[1].0, 13);
-        let expected = hash.clone().finalize();
-        hash.combine(&MuHash::from_transaction(&body[0].0, 13));
-        let mut unavailable = RefundSlots::at_parent(&PalwChainStateV2::genesis());
-        reserve_funded_buys(&mut body, &mut hash, 13, genesis, &mut unavailable);
-        assert_eq!(hash.finalize(), expected);
-        assert_eq!(body.iter().map(|(tx, index)| (tx.tx.id(), *index, tx.calculated_fee)).collect::<Vec<_>>(), vec![(foreign.id(), 2, 400_000)]);
+        for scheme in [kaspa_muhash::MuHashScheme::LegacyV1, kaspa_muhash::MuHashScheme::Shake256V2] {
+            let mut body = smallvec![
+                (ValidatedTransaction { tx: &paid, entries: vec![entry.clone()], calculated_fee: 400_000 }, 1),
+                (ValidatedTransaction { tx: &foreign, entries: vec![entry.clone()], calculated_fee: 400_000 }, 2)
+            ];
+            let mut hash = MuHash::from_transaction_with_scheme(&body[1].0, 13, scheme);
+            let expected = hash.clone().finalize();
+            hash.combine(&MuHash::from_transaction_with_scheme(&body[0].0, 13, scheme));
+            let mut unavailable = RefundSlots::at_parent(&PalwChainStateV2::genesis());
+            reserve_funded_buys(&mut body, &mut hash, 13, genesis, &mut unavailable);
+            assert_eq!(hash.finalize(), expected);
+            assert_eq!(body.iter().map(|(tx, index)| (tx.tx.id(), *index, tx.calculated_fee)).collect::<Vec<_>>(), vec![(foreign.id(), 2, 400_000)]);
+        }
     }
 
     #[test]

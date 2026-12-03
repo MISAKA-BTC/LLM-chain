@@ -32,7 +32,7 @@ pub const MATERIAL_DOMAIN: &[u8] = b"MISAKA/private/TB1/PANEL/material-assignmen
 pub struct Tb1PanelPolicy {
     pub candidates: [(Hash64, u64); 3],
     pub seats: u32,
-    pub material_provider: [u8; 2592],
+    pub material_provider: [u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN],
     pub max_originals: u8,
 }
 

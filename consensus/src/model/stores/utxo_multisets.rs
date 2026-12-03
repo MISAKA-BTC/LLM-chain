@@ -13,8 +13,8 @@ use std::sync::Arc;
 // of the multiplicative-MuHash field and reconstructed `MuHash` from it on
 // read. LtHash32_1024 has no compressed-field representation, so we just
 // store the `MuHash` directly. The wire format is its serde encoding,
-// which is the 4096-byte little-endian LtHash state (see
-// `crypto/muhash/src/lib.rs`).
+// which preserves the untagged 4096-byte legacy state and tags the V2 state
+// with its mapping version (see `crypto/muhash/src/lib.rs`).
 
 pub trait UtxoMultisetsStoreReader {
     fn get(&self, hash: BlockHash) -> Result<MuHash, StoreError>;

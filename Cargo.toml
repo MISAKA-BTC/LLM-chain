@@ -639,3 +639,5 @@ assertions_on_constants = "allow"
 # tonic 0.14.5: release oversized per-stream encode buffers after each frame.
 [patch.crates-io]
 tonic = { path = "vendor/tonic" }
+# Preserve libcrux-platform 0.0.4 with explicit CPUID unsafe blocks for Rust 1.93.
+libcrux-platform = { path = "vendor/libcrux-platform" }

@@ -93,7 +93,7 @@ impl Tb1HolderFreeze {
         let key = qualified.roster().holder_keys.get(signed.row.holder_slot).ok_or_else(|| invalid("TB1 holder outside roster"))?;
         let message =
             qualified.holder_release_message(&signed.row, key, message_limit).map_err(super::Tb1CustodyError::InvalidRelease)?;
-        ml_dsa_87::verify(key, &message, RELEASE_CONTEXT, signed.signature)
+        ml_dsa_87::portable::verify(key, &message, RELEASE_CONTEXT, signed.signature)
             .map_err(|_| invalid("invalid TB1 holder packet signature"))?;
         Ok(record)
     }

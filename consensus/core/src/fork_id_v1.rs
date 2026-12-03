@@ -621,6 +621,7 @@ mod tests {
     fn set_fence_for_probe(params: &mut Params, name: &str, at: ForkActivation) {
         let court = || crate::config::params::current_protocol_config_tests::funded_court_fixture(at.daa_score());
         match name {
+            "utxo_commitment_v2" => params.utxo_commitment_v2 = Some(at),
             // Independent later fences are probed separately; neither changes the production codec or policy.
             "palw_model_panel_one_v1" => params.palw_model_panel_one_v1 = Some(at),
             "palw_model_panel_one_retention_v1" => params.palw_model_panel_one_retention_v1 = Some(at),

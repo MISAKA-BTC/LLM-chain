@@ -142,6 +142,7 @@ enum Command {
     /// Generate a fresh BIP39 mnemonic and save it to `--mnemonic-file`.
     /// Refuses to overwrite an existing file.
     Init {
+        /// New wallets require w24 (256-bit entropy). Existing 12-word files remain readable.
         #[arg(long, value_enum, default_value_t = WordCountFlag::W24)]
         words: WordCountFlag,
     },
@@ -473,13 +474,15 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    //! Unit tests focused on the encrypted seed path, which is the only
-    //! piece with non-trivial native logic in the binary. Network paths
+    //! New-wallet entropy policy and compatibility with existing encrypted seeds. Network paths
     //! (`info`, `submit-tx`) require a live node and are exercised
     //! manually instead.
 
     use super::*;
     use tempfile::TempDir;
+
+    const EXISTING_TWELVE_WORD_PHRASE: &str =
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
     fn cli_for(file: PathBuf, password_env: Option<String>) -> Cli {
         Cli {
@@ -493,17 +496,48 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn init_rejects_twelve_words_without_writing_a_seed_file() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("new-seed.txt");
+        let cli = Cli::try_parse_from([
+            "kaspa-pq-cli",
+            "--plaintext",
+            "--mnemonic-file",
+            path.to_str().unwrap(),
+            "init",
+            "--words",
+            "w12",
+        ])
+        .unwrap();
+        assert!(matches!(run(cli).await, Err(CliError::Bip32(kaspa_bip32::Error::MnemonicGenerationWordCount(12)))));
+        assert!(!path.exists(), "rejected generation must not create a secret file");
+    }
+
+    #[tokio::test]
+    async fn init_creates_a_twenty_four_word_wallet_by_default() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("new-seed.txt");
+        let cli =
+            Cli::try_parse_from(["kaspa-pq-cli", "--plaintext", "--mnemonic-file", path.to_str().unwrap(), "init"]).unwrap();
+        run(cli).await.unwrap();
+        let phrase = std::fs::read_to_string(path).unwrap();
+        let mnemonic = Mnemonic::new(phrase.trim(), Language::English).unwrap();
+        assert_eq!(mnemonic.entropy().len(), 32);
+        assert_eq!(mnemonic.phrase().split_whitespace().count(), 24);
+    }
+
     #[test]
     fn encrypted_seed_roundtrip() {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("seed.kpq");
 
-        // Save (init flow) ...
+        // Load a pre-existing 12-word wallet; new generation no longer allows this size.
         unsafe {
             std::env::set_var("KASPA_PQ_TEST_PW", "correct horse battery staple");
         }
         let cli = cli_for(path.clone(), Some("KASPA_PQ_TEST_PW".to_string()));
-        let mnemonic = Mnemonic::random(WordCount::Words12, Language::English).unwrap_or_else(|_| panic!("mnemonic"));
+        let mnemonic = Mnemonic::new(EXISTING_TWELVE_WORD_PHRASE, Language::English).unwrap();
         let phrase = mnemonic.phrase().to_string();
         save_mnemonic(&cli, &mnemonic).unwrap();
 
@@ -511,6 +545,18 @@ mod tests {
         let cli_read = cli_for(path.clone(), Some("KASPA_PQ_TEST_PW".to_string()));
         let recovered = read_mnemonic(&cli_read).unwrap_or_else(|e| panic!("read_mnemonic: {e}"));
         assert_eq!(recovered.phrase(), phrase);
+
+        // Freeze the old simnet/account-0/change-0/index-0 derivation. The expected
+        // keygen seed was independently computed from the unchanged source with
+        // Python PBKDF2-HMAC-SHA512 + length-prefixed keyed BLAKE2b-256.
+        let expected = kaspa_pq::KaspaPqMlDsa87KeyPair::from_seed([
+            0x3c, 0xe8, 0xaa, 0xd0, 0xfb, 0xfc, 0x9b, 0x8f, 0x5b, 0x84, 0xf0, 0x0c, 0xc7, 0x8b, 0x81, 0x76,
+            0xc2, 0x18, 0x6e, 0xf1, 0x85, 0x6c, 0xcf, 0xf2, 0x35, 0x40, 0x68, 0xa4, 0x24, 0xb9, 0x2e, 0xc0,
+        ]);
+        let seed = recovered.to_seed("");
+        let actual = kaspa_pq::derive_keypair(cli_read.network.id(), 0, 0, 0, seed.as_bytes());
+        assert_eq!(actual.public_key_bytes(), expected.public_key_bytes());
+        assert_eq!(actual.address(cli_read.network.prefix()), expected.address(cli_read.network.prefix()));
 
         // File format: magic + salt + nonce + ciphertext.
         let raw = std::fs::read(&path).unwrap();
@@ -527,7 +573,7 @@ mod tests {
             std::env::set_var("KASPA_PQ_TEST_PW_BAD", "shibbboleth");
         }
         let cli_good = cli_for(path.clone(), Some("KASPA_PQ_TEST_PW_GOOD".to_string()));
-        let mnemonic = Mnemonic::random(WordCount::Words12, Language::English).unwrap_or_else(|_| panic!("mnemonic"));
+        let mnemonic = Mnemonic::new(EXISTING_TWELVE_WORD_PHRASE, Language::English).unwrap();
         save_mnemonic(&cli_good, &mnemonic).unwrap();
 
         let cli_bad = cli_for(path.clone(), Some("KASPA_PQ_TEST_PW_BAD".to_string()));

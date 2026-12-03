@@ -601,7 +601,7 @@ fn verify_original_owner(
 ) -> Result<(), &'static str> {
     let key = MLDSA87VerificationKey::new(*registration.owner);
     let signature = MLDSA87Signature::new(*original.signature);
-    ml_dsa_87::verify(&key, reference.claim.as_byte_slice(), b"MISAKA/private/QF1/local-original-signature/v1", &signature)
+    ml_dsa_87::portable::verify(&key, reference.claim.as_byte_slice(), b"MISAKA/private/QF1/local-original-signature/v1", &signature)
         .map_err(|_| "invalid native QF1 Original owner signature")
 }
 

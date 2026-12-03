@@ -61,13 +61,17 @@ impl VirtualState {
     }
 
     pub fn from_genesis(genesis: &GenesisBlock, ghostdag_data: GhostdagData) -> Self {
+        Self::from_genesis_with_scheme(genesis, ghostdag_data, kaspa_muhash::MuHashScheme::LegacyV1)
+    }
+
+    pub fn from_genesis_with_scheme(genesis: &GenesisBlock, ghostdag_data: GhostdagData, scheme: kaspa_muhash::MuHashScheme) -> Self {
         Self {
             parents: vec![genesis.hash],
             ghostdag_data,
             daa_score: genesis.daa_score,
             bits: genesis.bits,
             past_median_time: genesis.timestamp,
-            multiset: MuHash::new(),
+            multiset: MuHash::new_with_scheme(scheme),
             utxo_diff: UtxoDiff::default(), // Virtual diff is initially empty since genesis receives no reward
             accepted_tx_ids: genesis.build_genesis_transactions().into_iter().map(|tx| tx.id()).collect(),
             mergeset_rewards: BlockHashMap::new(),

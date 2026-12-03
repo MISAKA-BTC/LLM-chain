@@ -548,6 +548,7 @@ pub struct VirtualStateProcessor {
 
     // Config
     pub(super) genesis: GenesisBlock,
+    pub(super) utxo_commitment_v2: Option<kaspa_consensus_core::config::params::ForkActivation>,
     pub(super) max_block_parents: kaspa_consensus_core::config::params::ForkedParam<u16>,
     pub(super) mergeset_size_limit: kaspa_consensus_core::config::params::ForkedParam<u64>,
     /// ADR-0068 Phase 1 (F3a): the heartbeat width bound's fence (same activation as the lane —
@@ -1468,6 +1469,7 @@ mod template_parent_snapshot_v1;
 mod tokenizer_registration_admission_v1;
 mod tokenizer_registration_read_v1;
 pub(super) mod tokenizer_registration_v1;
+mod utxo_commitment_v2;
 pub(crate) use palw_evm_asof_v2::NativeEvmAsOfFaultV2;
 pub use palw_pruning_capture_v1::PalwPruningCaptureFaultV1;
 
@@ -1559,6 +1561,7 @@ impl VirtualStateProcessor {
             thread_pool,
 
             genesis: params.genesis.clone(),
+            utxo_commitment_v2: params.utxo_commitment_v2,
             pow_blake2b_sha3_activation: params.pow_blake2b_sha3_activation,
             pow_palw_activation: params.pow_palw_activation,
             pow_palw_ollama_activation: params.pow_palw_ollama_activation,
@@ -2613,9 +2616,13 @@ impl VirtualStateProcessor {
                         };
 
                     let selected_parent_multiset_hash = self.utxo_multisets_store.get(selected_parent).unwrap();
+                    let selected_parent_multiset_hash =
+                        self.multiset_for_utxo_view_v2(selected_parent_multiset_hash, &stores.utxo_set, &*diff, pov_daa_score)?;
                     let selected_parent_utxo_view = (&stores.utxo_set).compose(&*diff);
 
-                    let mut ctx = UtxoProcessingContext::new(mergeset_data.into(), selected_parent_multiset_hash);
+                    // Keep the exact converted parent for fee/Manifest replay;
+                    // a boundary rehash scans the full set only once per candidate.
+                    let mut ctx = UtxoProcessingContext::new(mergeset_data.into(), selected_parent_multiset_hash.clone());
 
                     // `bond_view` currently equals the bond set as-of `selected_parent`
                     // (the verify point's selected-parent view — Addendum B §B.3),
@@ -2720,11 +2727,8 @@ impl VirtualStateProcessor {
                             self.preview_candidate_relay_fees_v2(&ctx, state, &positive_point, &header, &assignment_raw_actions)
                         })?
                     {
-                        use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
                         drop(assignment_raw_actions);
-                        let parent_multiset = self.utxo_multisets_store.get(selected_parent).map_err(|why| {
-                            NativeCoverageV1::unsupported::<Self>("relay fee replay parent MuHash", &why.to_string())
-                        })?;
+                        let parent_multiset = selected_parent_multiset_hash.clone();
                         self.replay_relay_utxo_fees_v2(
                             &mut ctx,
                             &selected_parent_utxo_view,
@@ -2775,8 +2779,7 @@ impl VirtualStateProcessor {
                         let mut utxo_budget = manifest_requests_v3::NativeManifestReplayBudgetV3::new_v3(
                             usize::try_from(policy.replay_passes).map_err(|_| unavailable("UTXO retry bound overflow"))?,
                         );
-                        let parent_multiset =
-                            self.utxo_multisets_store.get(selected_parent).map_err(|why| unavailable(&why.to_string()))?;
+                        let parent_multiset = selected_parent_multiset_hash.clone();
                         let mut quote = |cost, retained, archive| policy.charge_v3(cost, retained, archive);
                         match self.converge_manifest_candidate_v3(
                             current,
@@ -3971,6 +3974,9 @@ impl VirtualStateProcessor {
         *self.palw_exec_v2_virtual_anchor.lock() = exec_anchor.map(|anchor| (virtual_ghostdag_data.selected_parent, anchor));
         let virtual_non_daa =
             self.palw_exec_v2_non_daa(&virtual_daa_window.mergeset_non_daa, &virtual_ghostdag_data, virtual_daa_window.daa_score);
+        let selected_parent_multiset = self
+            .multiset_for_utxo_view_v2(selected_parent_multiset, &virtual_stores.utxo_set, &*accumulated_diff, daa)
+            .map_err(RuleError::LocalNativeCapacityUnavailable)?;
         let mut ctx = UtxoProcessingContext::new((&virtual_ghostdag_data).into(), selected_parent_multiset);
         let virtual_bits = self.window_manager.calculate_difficulty_bits(&virtual_ghostdag_data, &virtual_daa_window);
         let virtual_past_median_time = self.window_manager.calc_past_median_time(&virtual_ghostdag_data)?.0;
@@ -6421,7 +6427,7 @@ impl VirtualStateProcessor {
         self.commit_utxo_state(
             self.genesis.hash,
             UtxoDiff::default(),
-            MuHash::new(),
+            MuHash::new_with_scheme(self.utxo_commitment_scheme_at(self.genesis.daa_score)),
             AcceptanceData::default(),
             ZERO_HASH64,
             Vec::new(),
@@ -6441,7 +6447,11 @@ impl VirtualStateProcessor {
         // Init virtual state
         self.commit_virtual_state(
             self.virtual_stores.upgradable_read(),
-            Arc::new(VirtualState::from_genesis(&self.genesis, self.ghostdag_manager.ghostdag(&[self.genesis.hash]))),
+            Arc::new(VirtualState::from_genesis_with_scheme(
+                &self.genesis,
+                self.ghostdag_manager.ghostdag(&[self.genesis.hash]),
+                self.utxo_commitment_scheme_at(self.genesis.daa_score),
+            )),
             &Default::default(),
             &Default::default(),
             VirtualEvmHeads::DeriveFromSelection,
@@ -6606,15 +6616,36 @@ impl VirtualStateProcessor {
                 reason: "target changed before UTXO append".into(),
             });
         }
+        let target = pruning.pruning_point().map_err(|why| {
+            PruningImportError::PruningPointImportContextUnavailable(
+                point.unwrap_or_default(),
+                format!("UTXO import pruning target: {why}"),
+            )
+        })?;
+        let header = self.headers_store.get_header(target).map_err(|why| {
+            PruningImportError::PruningPointImportContextUnavailable(target, format!("UTXO import mapping header: {why}"))
+        })?;
+        let scheme = self.utxo_commitment_scheme_at(header.daa_score);
+        if multiset.scheme() != scheme {
+            return Err(PruningImportError::PruningPointImportContextUnavailable(
+                target,
+                "UTXO import accumulator mapping differs from the target header's profile".into(),
+            ));
+        }
         let mut meta = self.pruning_meta_stores.write();
         meta.utxo_set.write_many(chunk).expect("writing an authorized UTXO import chunk cannot fail");
         let inner = self.install(|| {
-            chunk.par_iter().map(|(outpoint, entry)| MuHash::from_utxo(outpoint, entry)).reduce(MuHash::new, |mut a, b| {
-                a.combine(&b);
-                a
-            })
+            chunk.par_iter().map(|(outpoint, entry)| MuHash::from_utxo_with_scheme(outpoint, entry, scheme)).reduce(
+                || MuHash::new_with_scheme(scheme),
+                |mut a, b| {
+                    a.try_combine(&b).expect("UTXO import reducers share the target header's mapping");
+                    a
+                },
+            )
         });
-        multiset.combine(&inner);
+        multiset.try_combine(&inner).map_err(|why| {
+            PruningImportError::PruningPointImportContextUnavailable(target, format!("UTXO import accumulation: {why}"))
+        })?;
         Ok(())
     }
 
@@ -6669,6 +6700,13 @@ impl VirtualStateProcessor {
         };
         require_target(self.pruning_point_store.read().pruning_point().map_err(|e| unavailable("pruning-point store", e))?)?;
         let new_pruning_point_header = self.headers_store.get_header(new_pruning_point).map_err(|e| unavailable("L1 header", e))?;
+        let scheme = self.utxo_commitment_scheme_at(new_pruning_point_header.daa_score);
+        if imported_utxo_multiset.scheme() != scheme {
+            return Err(PruningImportError::PruningPointImportContextUnavailable(
+                new_pruning_point,
+                "UTXO import accumulator mapping differs from the target header's profile".into(),
+            ));
+        }
         let imported_utxo_multiset_hash = imported_utxo_multiset.finalize();
         if imported_utxo_multiset_hash != new_pruning_point_header.utxo_commitment {
             return Err(PruningImportError::ImportedMultisetHashMismatch(
@@ -6703,7 +6741,7 @@ impl VirtualStateProcessor {
         // shared staging table after another append stream interleaved. Verify the
         // actual locked table before clearing a single virtual UTXO. Memory stays
         // bounded to 1,000 rows; this extra scan runs only during an import.
-        let mut staged_multiset = MuHash::new();
+        let mut staged_multiset = MuHash::new_with_scheme(scheme);
         for chunk in &pruning_meta_read.utxo_set.iterator().chunks(1000) {
             let rows: Vec<_> = chunk
                 .map(|row| {
@@ -6716,12 +6754,20 @@ impl VirtualStateProcessor {
                 })
                 .collect::<PruningImportResult<_>>()?;
             let chunk_multiset = self.install(|| {
-                rows.par_iter().map(|(outpoint, entry)| MuHash::from_utxo(outpoint, entry)).reduce(MuHash::new, |mut a, b| {
-                    a.combine(&b);
-                    a
-                })
+                rows.par_iter().map(|(outpoint, entry)| MuHash::from_utxo_with_scheme(outpoint, entry, scheme)).reduce(
+                    || MuHash::new_with_scheme(scheme),
+                    |mut a, b| {
+                        a.try_combine(&b).expect("UTXO import reducers share the target header's mapping");
+                        a
+                    },
+                )
             });
-            staged_multiset.combine(&chunk_multiset);
+            staged_multiset.try_combine(&chunk_multiset).map_err(|why| {
+                PruningImportError::PruningPointImportContextUnavailable(
+                    new_pruning_point,
+                    format!("UTXO staged table accumulation: {why}"),
+                )
+            })?;
         }
         let staged_hash = staged_multiset.finalize();
         if staged_hash != new_pruning_point_header.utxo_commitment {

@@ -86,7 +86,7 @@ pub fn set_genesis_utxo_commitment_from_config(config: &mut Config) {
     let hardcoded_commitment = config.params.genesis.utxo_commitment;
     let hardcoded_hash = config.params.genesis.hash;
 
-    let mut genesis_multiset = MuHash::new();
+    let mut genesis_multiset = MuHash::new_with_scheme(config.params.utxo_commitment_scheme_at(config.params.genesis.daa_score));
     for (outpoint, entry) in genesis_initial_utxo_set(config) {
         genesis_multiset.add_utxo(&outpoint, &entry);
     }
@@ -137,7 +137,7 @@ pub fn set_genesis_utxo_commitment_from_config(config: &mut Config) {
 /// multiset is validated against the genesis `utxo_commitment` set above.
 pub fn set_initial_utxo_set(config: &Config, consensus: Arc<Consensus>, genesis_hash: BlockHash) {
     let utxo_set = genesis_initial_utxo_set(config);
-    let mut genesis_multiset = MuHash::new();
+    let mut genesis_multiset = MuHash::new_with_scheme(config.params.utxo_commitment_scheme_at(config.params.genesis.daa_score));
     consensus.append_imported_pruning_point_utxos(&utxo_set, &mut genesis_multiset).unwrap();
     consensus.import_pruning_point_utxo_set(genesis_hash, genesis_multiset).unwrap();
 }

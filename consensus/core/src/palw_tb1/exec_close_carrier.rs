@@ -18,8 +18,8 @@ use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 use std::collections::BTreeMap;
 
 pub const EXEC_CLOSE_CARRIER_TAG: &[u8; 8] = b"TB1EXC01";
-const OWNER_SIGNATURE_BYTES: usize = 4627;
-const FUNDER_SIGNATURE_BYTES: usize = 4627;
+const OWNER_SIGNATURE_BYTES: usize = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
+const FUNDER_SIGNATURE_BYTES: usize = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 const LEGACY_CONTEXT_LIMIT: usize = 4096;
 // The fixed paid preimage carries the 2,592-byte owner key, three profile roots,
 // twelve common roots and a fixed-size signed pre-draw quote (395 B).
@@ -177,7 +177,7 @@ impl<'a> ExecCloseCarrier<'a> {
         let (mut carrier, count, mut bytes) = Self::read_prefix(payload, max_records)?;
         // Slot, funding reference, context length, at least one context byte,
         // owner signature and consent tag must exist before allocating rows.
-        if count > bytes.len() / (8 + 64 + 2 + 1 + 4627 + 1) {
+        if count > bytes.len() / (8 + 64 + 2 + 1 + OWNER_SIGNATURE_BYTES + 1) {
             return Err(Encoding);
         }
         carrier.records.reserve_exact(count);

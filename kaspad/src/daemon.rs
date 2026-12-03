@@ -37,7 +37,7 @@ use kaspa_consensus::{
     consensus::factory::MultiConsensusManagementStore, model::stores::headers::DbHeadersStore, pipeline::monitor::ConsensusMonitor,
 };
 use kaspa_consensus::{
-    consensus::factory::{Factory as ConsensusFactory, LATEST_DB_VERSION},
+    consensus::factory::{Factory as ConsensusFactory, LATEST_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION},
     params::{OverrideParams, Params},
     pipeline::ProcessingCounters,
 };
@@ -954,6 +954,37 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         .with_storage_bounds(small_db_bounds)
         .build()
         .unwrap();
+
+    // Check the writer format before genesis inspection or any automatic
+    // reset/deletion path. An unsupported version is never a reason to delete
+    // or relabel data: only v8 and v9 can enter the normal startup path.
+    // The v8 → v9 transition only tags future accumulator rows; the v8 rows
+    // remain readable and no consensus or UTXO database is rewritten here.
+    {
+        let mut management = MultiConsensusManagementStore::new(meta_db.clone());
+        let version = management.version().unwrap_or_else(|error| {
+            println!("Cannot read the node database version: {error}. Database reset was not attempted.");
+            exit(1);
+        });
+        if !matches!(version, UNTAGGED_UTXO_STATE_DB_VERSION | LATEST_DB_VERSION) {
+            println!(
+                "Refusing to open node database version {version} with this build (version {LATEST_DB_VERSION}). \
+                 Only version {UNTAGGED_UTXO_STATE_DB_VERSION} has a compatible metadata-only upgrade. \
+                 Use a compatible binary or restore a matching backup. The database will not be deleted or relabeled."
+            );
+            exit(1);
+        }
+        let upgraded = management.prepare_writable_version().unwrap_or_else(|error| {
+            println!("Cannot durably prepare the node database writer version: {error}. Startup stopped before consensus writes.");
+            exit(1);
+        });
+        if upgraded {
+            info!(
+                "Node database metadata upgraded from version {UNTAGGED_UTXO_STATE_DB_VERSION} to {LATEST_DB_VERSION}; \
+                 consensus generations and UTXO rows were retained. Returning to an older binary requires a pre-upgrade database backup."
+            );
+        }
+    }
 
     // Reset Condition: Need to reset DB if we can't find genesis in current DB
     if !is_db_reset_needed && (args.testnet || args.devnet || args.simnet) {

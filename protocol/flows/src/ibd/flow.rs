@@ -2792,6 +2792,8 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         import_session: PruningImportSessionV1,
     ) -> Result<(), ProtocolError> {
         let pruning_point = import_session.point;
+        let point_header = import_context_header(consensus, pruning_point).await?;
+        let scheme = self.ctx.config.utxo_commitment_scheme_at(point_header.daa_score);
         info!("downloading the pruning point utxoset, this can take a little while.");
         self.router
             .enqueue(make_message!(
@@ -2800,7 +2802,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             ))
             .await?;
         let mut chunk_stream = PruningPointUtxosetChunkStream::new(&self.router, &mut self.incoming_route);
-        let mut multiset = MuHash::new();
+        let mut multiset = MuHash::new_with_scheme(scheme);
         while let Some(chunk) = chunk_stream.next(pruning_point).await? {
             multiset = consensus
                 .clone()

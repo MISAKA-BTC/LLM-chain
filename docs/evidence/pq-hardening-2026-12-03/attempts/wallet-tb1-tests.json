@@ -1,0 +1,64 @@
+{
+  "name": "wallet-tb1-tests",
+  "cargo_args": [
+    "--config",
+    "profile.dev.package.kaspa-consensus-core.opt-level=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus-core.debug=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus.opt-level=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus.debug=0",
+    "test",
+    "--locked",
+    "-p",
+    "kaspa-bip32",
+    "-p",
+    "kaspa-wallet-keys",
+    "-p",
+    "kaspa-pq-cli",
+    "-p",
+    "misaka-palw-tb1-channel",
+    "--lib",
+    "--bins"
+  ],
+  "exit_code": 101,
+  "elapsed_seconds": 400.07,
+  "rust_version": "1.93.0",
+  "log": "wallet-tb1-tests.log",
+  "test_summaries": [
+    {
+      "status": "ok",
+      "passed": 8,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0
+    },
+    {
+      "status": "ok",
+      "passed": 5,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0
+    },
+    {
+      "status": "ok",
+      "passed": 19,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0
+    },
+    {
+      "status": "FAILED",
+      "passed": 6,
+      "failed": 1,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0
+    }
+  ],
+  "evidence_role": "earlier_attempt_not_counted"
+}

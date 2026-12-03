@@ -108,9 +108,9 @@ pub fn verify_payloads<'a>(
         let bond_sig = bond_sig.try_into().map_err(|_| "invalid PANEL bond consent length")?;
         let bond_key = MLDSA87VerificationKey::new(record.pubkey.as_slice().try_into().map_err(|_| "invalid PANEL bond key")?);
         let signed = message(chain, freeze, actor, bond, record.payout_payload);
-        ml_dsa_87::verify(&actor_key, &signed, DOMAIN, &MLDSA87Signature::new(*actor_sig))
+        ml_dsa_87::portable::verify(&actor_key, &signed, DOMAIN, &MLDSA87Signature::new(*actor_sig))
             .map_err(|_| "invalid PANEL actor consent")?;
-        ml_dsa_87::verify(&bond_key, &signed, DOMAIN, &MLDSA87Signature::new(bond_sig)).map_err(|_| "invalid PANEL bond consent")?;
+        ml_dsa_87::portable::verify(&bond_key, &signed, DOMAIN, &MLDSA87Signature::new(bond_sig)).map_err(|_| "invalid PANEL bond consent")?;
         rows.push((actor, bond, record.payout_payload));
     }
     Ok(rows)

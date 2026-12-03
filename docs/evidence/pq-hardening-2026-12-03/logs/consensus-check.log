@@ -1,0 +1,38 @@
+   Compiling kaspa-hashes v1.1.0 ($REPOSITORY/crypto/hashes)
+   Compiling lz4-sys v1.11.1+lz4-1.10.0
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling bzip2-sys v0.1.11+1.0.8
+   Compiling libz-sys v1.1.31
+    Checking misaka-palw-panel v1.1.0 ($REPOSITORY/misaka/palw/panel)
+    Checking kaspa-muhash v1.1.0 ($REPOSITORY/crypto/muhash)
+    Checking kaspa-merkle v1.1.0 ($REPOSITORY/crypto/merkle)
+    Checking kaspa-consensus-core v1.1.0 ($REPOSITORY/consensus/core)
+    Checking num-bigint v0.4.6
+    Checking tinyvec_macros v0.1.1
+    Checking tinyvec v1.8.0
+    Checking num-rational v0.4.2
+   Compiling num-traits v0.2.19
+    Checking num-iter v0.1.45
+    Checking num-complex v0.4.6
+    Checking num v0.4.3
+   Compiling enum-primitive-derive v0.3.0
+    Checking unicode-normalization v0.1.25
+    Checking misaka-palw-tir-artifact v1.1.0 ($REPOSITORY/misaka/palw/tir/artifact)
+    Checking tempfile v3.13.0
+    Checking bincode v1.3.3
+    Checking misaka-palw-host-security v1.1.0 ($REPOSITORY/misaka/palw/security)
+    Checking duration-string v0.4.0
+    Checking unicode-properties v0.1.4
+    Checking crossbeam-channel v0.5.15
+   Compiling librocksdb-sys v0.17.3+10.4.2
+    Checking kaspa-txscript v1.1.0 ($REPOSITORY/crypto/txscript)
+    Checking kaspa-notify v1.1.0 ($REPOSITORY/notify)
+    Checking kaspa-consensus-notify v1.1.0 ($REPOSITORY/consensus/notify)
+    Checking kaspa-pq-validator-core v1.1.0 ($REPOSITORY/misaka/pq/validator-core)
+    Checking misaka-palw-base0 v1.1.0 ($REPOSITORY/misaka/palw/base0)
+    Checking kaspa-consensusmanager v1.1.0 ($REPOSITORY/components/consensusmanager)
+    Checking kaspa-pow v1.1.0 ($REPOSITORY/consensus/pow)
+    Checking rocksdb v0.24.0
+    Checking kaspa-database v1.1.0 ($REPOSITORY/database)
+    Checking kaspa-consensus v1.1.0 ($REPOSITORY/consensus)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4m 55s
