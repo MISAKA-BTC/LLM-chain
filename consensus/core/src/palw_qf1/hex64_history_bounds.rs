@@ -5,15 +5,21 @@ use misaka_palw_tir::{Block, Prim, Ref, TirProgramV1, demand::history_length_v1,
 use super::hex64_history::{LIMITS, MAX_PIECES, MAX_TILES, PARAM_FRAGMENT_BYTES, MAX_COURT_BYTES};
 
 #[derive(Clone, Copy, Default)]
-struct Cost { elements: u64, terms: u64, openings: u64, pieces: u64 }
+struct Cost { elements: u64, terms: u64, openings: u64, historical_openings: u64, pieces: u64 }
 
 impl Cost {
     fn add(&mut self, part: Self, times: u64) {
         self.elements = self.elements.saturating_add(part.elements.saturating_mul(times));
         self.terms = self.terms.saturating_add(part.terms.saturating_mul(times));
         self.openings = self.openings.saturating_add(part.openings.saturating_mul(times));
+        self.historical_openings = self.historical_openings.saturating_add(part.historical_openings.saturating_mul(times));
         self.pieces = self.pieces.saturating_add(part.pieces.saturating_mul(times));
     }
+}
+
+// The reader keys a vector by (position, absolute tile) and a token by position.
+fn opening_count(cost: Cost, current_coordinates: u64) -> u64 {
+    cost.openings.min(current_coordinates).saturating_add(cost.historical_openings)
 }
 
 fn dimensions(p: &TirProgramV1, b: &Block, input: Ref, h: usize) -> Vec<usize> {
@@ -41,6 +47,15 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
     }
     for (id, block) in p.blocks.iter().enumerate() {
         let h = history_length_v1(info, id as u8, last).ok_or("invalid maximum history height")?;
+        // Carry inputs refer to committed outputs of the preceding occurrence at this position.
+        // Count every carry tile plus the current token, even if this cone only reads a subset.
+        let mut current_coordinates = 1u64;
+        for carry in &block.carry_in {
+            let lanes = carry.shape.iter().try_fold(1u64, |v, d| v.checked_mul(d.at(h) as u64))
+                .ok_or("carry extent overflow")?;
+            current_coordinates = current_coordinates.saturating_add(lanes.div_ceil(64).max(1));
+        }
+        let historical_leaf = Cost { elements: 1, historical_openings: 1, ..Cost::default() };
         let mut block_work = 0u128;
         let mut costs: Vec<Cost> = Vec::with_capacity(block.nodes.len());
         for n in &block.nodes {
@@ -64,24 +79,26 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
             block_work = block_work.checked_add(lanes.checked_mul(per_lane).ok_or("replay cost overflow")?)
                 .ok_or("replay cost overflow")?;
             let mut cost = Cost { elements: 1, terms, ..Cost::default() };
-            if matches!(n.prim, Prim::HistAppend { .. }) { cost.add(leaf, 1); }
+            if matches!(n.prim, Prim::HistAppend { .. }) { cost.add(historical_leaf, 1); }
             for &r in &n.inputs {
                 let operand = match r {
                     Ref::Node(j) => costs[j as usize],
                     Ref::Param(_) => Cost { pieces: 1, ..Cost::default() },
                     Ref::Input(0) | Ref::CarryIn(_) => leaf,
-                    Ref::State(_) => Cost { terms: u64::from(last), ..leaf },
+                    Ref::State(_) => Cost { terms: u64::from(last), ..historical_leaf },
                     _ => Cost::default(),
                 };
                 cost.add(operand, fan);
             }
             if n.commit {
                 let pieces = cost.pieces.min(u64::from(inventory));
-                if !n.out.dtype.committable() || pieces > MAX_PIECES as u64 || cost.openings > MAX_TILES as u64
+                if !n.out.dtype.committable() || pieces > MAX_PIECES as u64 || opening_count(cost, current_coordinates) > MAX_TILES as u64
                     || cost.terms > LIMITS.max_terms || cost.elements > LIMITS.max_elements
                     || (headers as u64).saturating_add(pieces.saturating_mul(PARAM_FRAGMENT_BYTES as u64)) > MAX_COURT_BYTES as u64 {
                     return Err("maximum local TIR relation exceeds the admitted Court codec");
                 }
+                // This output becomes an operand only for subsequent nodes.
+                current_coordinates = current_coordinates.saturating_add(u64::try_from(lanes).map_err(|_| "tile extent overflow")?.div_ceil(64).max(1));
                 costs.push(leaf);
             } else { costs.push(cost); }
         }
@@ -89,4 +106,18 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
     }
     std::iter::once(&p.schedule.pre).chain(&p.schedule.layers).chain(std::iter::once(&p.schedule.post))
         .try_fold(0u128, |n, id| n.checked_add(work[*id as usize])).ok_or("scheduled replay cost overflow")
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_coordinate_bound_does_not_discount_earlier_positions() {
+        let cost = Cost { openings: 12_289, historical_openings: 480, ..Cost::default() };
+        assert_eq!(opening_count(cost, 32), 512);
+        assert_eq!(opening_count(cost, 33), 513);
+        assert_eq!(opening_count(Cost { openings: 2, ..cost }, 32), 482);
+    }
 }
