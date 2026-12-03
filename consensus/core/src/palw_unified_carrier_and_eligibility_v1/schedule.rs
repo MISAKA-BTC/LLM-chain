@@ -179,11 +179,66 @@ pub struct ScheduleSeed {
     freeze_id: Hash64,
 }
 
+/// SCHEDULE v1 freeze votes are distinct from mining and ROLE approvals.
+pub const SCHEDULE_FREEZE_DOMAIN: &[u8] = b"MISAKA/TB1/SCHEDULE/short-freeze/v1";
+pub const SCHEDULE_FREEZE_TAG: &[u8; 8] = b"TB1SFS01";
+
+/// Acceptance coordinates of a funded freeze certificate on the selected branch.
+#[derive(Clone, Copy)]
+pub struct ScheduleStability {
+    pub accepted_in: Hash64,
+    pub carrier: Hash64,
+    pub transaction: Hash64,
+}
+
+impl ScheduleStability {
+    fn verify(
+        &self, native: &dyn crate::api::ConsensusApi, freeze_block: Hash64, freeze_id: Hash64,
+        roster: crate::palw_tb1::qualification::Tb1Roster<'_>,
+    ) -> std::io::Result<()> {
+        use crate::palw_tb1::{short_freeze, signatures};
+        use std::io::{Error, ErrorKind};
+        let invalid = |message| Error::new(ErrorKind::InvalidData, message);
+        if roster.f != 1 || roster.holder_keys.len() != 4 {
+            return Err(invalid("SCHEDULE v1 requires the fixed four-seat roster"));
+        }
+        let predecessor = native.get_ghostdag_data(self.carrier).map_err(Error::other)?.selected_parent;
+        short_freeze::check_selected_depth(native, freeze_block, predecessor)?;
+        if self.carrier == self.accepted_in || !native.is_chain_ancestor_of(self.carrier, self.accepted_in).map_err(Error::other)? {
+            return Err(invalid("SCHEDULE freeze certificate outside selected history"));
+        }
+        let accepted = native.get_block_acceptance_data(self.accepted_in).map_err(Error::other)?;
+        let mut entries = accepted.iter().filter(|g| g.block_hash == self.carrier)
+            .flat_map(|g| &g.accepted_transactions).filter(|e| e.transaction_id == self.transaction);
+        let entry = entries.next().ok_or_else(|| invalid("missing accepted SCHEDULE freeze certificate"))?;
+        let body = native.get_block(self.carrier).map_err(Error::other)?;
+        let tx = body.transactions.get(entry.index_within_block as usize)
+            .filter(|tx| tx.id() == self.transaction && tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE)
+            .ok_or_else(|| invalid("SCHEDULE freeze certificate acceptance/body mismatch"))?;
+        if body.hash() != self.carrier || entries.next().is_some() { return Err(invalid("ambiguous SCHEDULE freeze certificate")); }
+        let votes = tx.payload.strip_prefix(SCHEDULE_FREEZE_TAG.as_slice())
+            .and_then(|bytes| bytes.strip_prefix(freeze_id.as_byte_slice()))
+            .filter(|bytes| bytes.len() == 3 * short_freeze::VOTE_BYTES)
+            .ok_or_else(|| invalid("invalid SCHEDULE freeze statement or quorum"))?;
+        let mut previous = None;
+        for vote in votes.chunks_exact(short_freeze::VOTE_BYTES) {
+            let seat = usize::from(vote[0]);
+            let key = roster.holder_keys.get(seat).ok_or_else(|| invalid("invalid SCHEDULE freeze seat"))?;
+            if previous.is_some_and(|last| last >= seat)
+                || !signatures::verify(key, &vote[1..], freeze_id.as_byte_slice(), SCHEDULE_FREEZE_DOMAIN) {
+                return Err(invalid("invalid SCHEDULE freeze vote"));
+            }
+            previous = Some(seat);
+        }
+        Ok(())
+    }
+}
+
 /// Coordinates resolved from the selected plan and its accepted release batch.
 pub struct ScheduleBatch<'a> {
     pub freeze: &'a ScheduleFreeze,
     pub freeze_block: Hash64,
-    pub stable_block: Hash64,
+    pub stability: ScheduleStability,
     pub suite: Hash64,
     pub timing: ScheduleTimingPlan,
     pub carrier: Hash64,
@@ -237,7 +292,8 @@ impl ScheduleBatch<'_> {
         &self, native: &dyn crate::api::ConsensusApi, template_parent: Hash64, certificate_at: u64,
         prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
     ) -> std::io::Result<([u8; 64], ScheduleSeed)> {
-        let Self { freeze, freeze_block, stable_block, suite, timing, carrier, batch_tx, accepting } = *self;
+        let Self { freeze, freeze_block, stability, suite, timing, carrier, batch_tx, accepting } = *self;
+        let stable_block = stability.accepted_in;
         let timing_plan = timing.commitment()?;
         let ScheduleTimingPlan { release_from, deadline_exclusive, .. } = timing;
         use crate::palw_tb1::{
@@ -276,6 +332,7 @@ impl ScheduleBatch<'_> {
         }
         let qualification = prepared.root();
         let freeze_id = freeze.tb1_freeze_id(round, &qualification, freeze_block);
+        stability.verify(native, freeze_block, freeze_id, prepared.roster())?;
         let round_bytes = round.as_bytes();
         let context = Tb1ReleaseContext { round_ref: &round_bytes, qual_root: qualification, freeze_id: freeze_id.as_bytes() };
         let cut = Tb1ReleaseCut { context, closed_at: score(freeze_block)?, stable_at: score(stable_block)?,

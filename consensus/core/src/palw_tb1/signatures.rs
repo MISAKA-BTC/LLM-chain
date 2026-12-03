@@ -54,7 +54,7 @@ pub fn release_message(row: &Tb1HolderRelease<'_>, byte_limit: usize) -> Option<
     Some(bytes)
 }
 
-pub(super) fn verify(key: &MLDSA87VerificationKey, signature: &[u8], message: &[u8], domain: &[u8]) -> bool {
+pub(crate) fn verify(key: &MLDSA87VerificationKey, signature: &[u8], message: &[u8], domain: &[u8]) -> bool {
     let Ok(raw) = signature.try_into() else { return false };
     portable::verify(key, message, domain, &MLDSA87Signature::new(raw)).is_ok()
 }

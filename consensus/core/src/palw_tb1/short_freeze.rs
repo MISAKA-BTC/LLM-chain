@@ -146,21 +146,7 @@ impl ShortFreeze {
 
     /// Confirm at least three selected-parent edges; blue score alone does not count edges.
     pub fn check_depth(&self, native: &dyn ConsensusApi, parent: Hash64) -> io::Result<()> {
-        let close = native.get_header(self.close).map_err(io::Error::other)?;
-        let tip = native.get_header(parent).map_err(io::Error::other)?;
-        if tip.blue_score.checked_sub(close.blue_score).is_none_or(|n| n < 3)
-            || tip.daa_score.checked_sub(close.daa_score).is_none_or(|n| n < 1)
-        {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "short TB1 close lacks blue or DAA depth"));
-        }
-        let mut cursor = parent;
-        for _ in 0..3 {
-            cursor = native.get_ghostdag_data(cursor).map_err(io::Error::other)?.selected_parent;
-        }
-        if cursor != self.close && !native.is_chain_ancestor_of(self.close, cursor).map_err(io::Error::other)? {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "short TB1 close lacks selected-parent depth"));
-        }
-        Ok(())
+        check_selected_depth(native, self.close, parent)
     }
 
     /// The short profile pins the assignment and every operational key on the
@@ -267,6 +253,24 @@ impl ShortFreeze {
         }
         Ok(())
     }
+}
+
+pub(crate) fn check_selected_depth(native: &dyn ConsensusApi, close_block: Hash64, parent: Hash64) -> io::Result<()> {
+    let close = native.get_header(close_block).map_err(io::Error::other)?;
+    let tip = native.get_header(parent).map_err(io::Error::other)?;
+    if tip.blue_score.checked_sub(close.blue_score).is_none_or(|n| n < 3)
+        || tip.daa_score.checked_sub(close.daa_score).is_none_or(|n| n < 1)
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "short TB1 close lacks blue or DAA depth"));
+    }
+    let mut cursor = parent;
+    for _ in 0..3 {
+        cursor = native.get_ghostdag_data(cursor).map_err(io::Error::other)?.selected_parent;
+    }
+    if cursor != close_block && !native.is_chain_ancestor_of(close_block, cursor).map_err(io::Error::other)? {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "short TB1 close lacks selected-parent depth"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
