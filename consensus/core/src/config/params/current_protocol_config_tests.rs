@@ -128,12 +128,12 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     use crate::palw_tb1::stage_capacity::{Policy, Resources};
     const TEST_POLICY: Policy = Policy {
-        partition: Resources([200_000, 200_000, 32, 32, 32, 2_000_000]), phases: [[Resources([1, 1, 1, 1, 1, 594_071]); 9]; 3],
+        partition: Resources([200_000, 200_000, 32, 32, 32, 2_000_000]), phases: [[Resources([1, 1, 1, 1, 1, 606_539]); 9]; 3],
         max_open_assignments: 2, short_freeze: true, authenticated_handover: true,
     };
     for purpose in 0..3 {
         let mut policy = TEST_POLICY;
-        let required = [504_957, 504_885, 594_071][purpose];
+        let required = [504_957, 504_885, 606_539][purpose];
         policy.phases[purpose][8].0[5] = required;
         assert!(policy.reserves_public_evidence(4));
         policy.phases[purpose][8].0[5] -= 1;
@@ -145,6 +145,9 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     assert!(exact_partition.reserves_public_evidence(4));
     exact_partition.partition.0[5] -= 1;
     assert!(!exact_partition.reserves_public_evidence(4));
+    let mut missing_joint_ready_work = TEST_POLICY;
+    missing_joint_ready_work.phases[0][5].0[2] = 0;
+    assert!(!missing_joint_ready_work.reserves_verification_work());
     const MISSING_READY_WORK: Policy = {
         let mut policy = TEST_POLICY;
         policy.phases[1][4].0[2] = 0;

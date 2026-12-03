@@ -50,7 +50,8 @@ impl Policy {
     /// A signature or reconstruction cannot be covered by a zero-work reservation.
     /// The positive weights and per-block budgets still require profile calibration.
     pub(crate) fn reserves_verification_work(&self) -> bool {
-        self.partition.0[2] > 0 && self.phases.iter().all(|phases| {
+        // The joint Ready carrier in EXEC phase 5 rechecks both selected Ready histories.
+        self.partition.0[2] > 0 && self.phases[0][5].0[2] > 0 && self.phases.iter().all(|phases| {
             [0, 1, 2, 3, 4, 6, 7].into_iter().all(|phase| phases[phase].0[2] > 0)
         })
     }
@@ -68,7 +69,10 @@ impl Policy {
         let seat = 64 + 64 + 4;
         let freeze_row = 5 * 64 + 1 + 164 + 4 + u64::from(max_candidates) * seat;
         let assignment_row = 4 * 64 + 4 * seat;
-        let role = freeze_row + assignment_row + filings + ROLE_FREEZE_BYTES + super::common_role::handover::authorization::CERTIFICATE_BYTES as u64 + proof as u64;
+        // The four operators share one roster across the three purposes.
+        // Each seat has its own binding row and (accepting block, blue score) row.
+        let key_rows = 4 * (super::common_keys::BODY_LEN as u64 + 64 + 8);
+        let role = key_rows + freeze_row + assignment_row + filings + ROLE_FREEZE_BYTES + super::common_role::handover::authorization::CERTIFICATE_BYTES as u64 + proof as u64;
         // All three evidence windows begin at assignment acceptance. Even one
         // assignment must fit its declared reservations in the shared partition.
         let mut remaining = self.partition.0[5];

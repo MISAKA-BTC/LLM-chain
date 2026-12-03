@@ -105,6 +105,45 @@ python3 scripts/ops/smol_admission_carriers.py verify-binding \
 
 受理ブロックの直前・直後の状態を、各ヘッダーのcommitmentに照合する。同じclassとinventoryが直前は未binding、直後は指定rootであることを要求する。同じrootを再提出しても初回bindingの成功には数えない。出力には両commitment、取引ID、元UTXO・実費・釣銭が残る。この照合はブロック単位の状態変化を確認する。釣銭の現在の未使用状態は、次回支払時の照合対象である。
 
+### 5取引の署名前入力
+
+次のテンプレートは `scripts/ops/smol_admission_carriers.py` 用。署名・送信は別工程。bindingでは上記の未署名Borshと `review-binding --fee-outpoint` を使う。後続の `enrollment`、`proposal`、`vote` は各々のJSONを `--request` で渡す。提案と技術開示は `proposal` 1回で別々の2取引になる。
+
+| 取引 | 入力を確定する条件 | 手数料上限（sompi） |
+|---|---|---:|
+| binding | 採択済みroot、未署名Borsh、登録者の承認済み元UTXO | 469,687 |
+| enrollment | 選択枝上のbinding、公開manifest、市場移行の発効とgenesis市場の適格性 | 489,762 |
+| proposal | 委員登録の受理、HEX64有効化、候補descriptor、提案ID、将来の排他的DAA期限 | 263,950 |
+| disclosure | 同じ候補の開示。手数料入力はproposalと別のoutpoint | 250,000 |
+| vote | 同一提案の実anchor・commitmentと、元rosterの異なる3席の署名 | 531,837 |
+
+総上限は2,005,236 sompi。下記のBashは要求JSONだけを組み立てる。各段階が到来してから実値を設定する。手数料元は承認済み2本またはその確認済み釣銭に限る。釣銭の履歴は `--history` に `{"元取引ID":"その取引を載せたブロックhash"}` の形式で渡す。Pythonラッパーが選択UTXOから `output` と `accepting_daa` を設定する。鍵はローカルファイルのパスのみを渡す。
+
+```bash
+fee_input_json() {
+  jq -en --arg txid "${1%:*}" --argjson index "${1##*:}" --arg path "${PAYER_SEED_FILE:?}" --argjson cap "$2" '
+    select(($txid | test("^[0-9a-f]{128}$")) and ($index | type == "number" and floor == . and . >= 0 and . < 4294967296)) |
+    {point:{transactionId:$txid,index:$index},payer_seed:$path,fee_cap:$cap}'
+}
+# 各コマンドの標準出力が該当段階の --request JSON
+fee_input_json "${ENROLLMENT_OUTPOINT:?}" 489762
+
+jq -en --arg id "${PROPOSAL_ID:?}" --argjson deadline "${DEADLINE_EXCLUSIVE_DAA:?}" \
+  --argjson a "$(fee_input_json "${PROPOSAL_OUTPOINT:?}" 263950)" \
+  --argjson b "$(fee_input_json "${DISCLOSURE_OUTPOINT:?}" 250000)" '
+  select($a.point != $b.point) |
+  {proposalId:$id,deadlineExclusive:$deadline,measurementRef:null,fees:[$a,$b]}'
+
+jq -en --arg anchor "${PROPOSAL_ANCHOR:?}" --arg commitment "${PROPOSAL_COMMITMENT:?}" \
+  --arg candidate "${CANDIDATE:?}" --slurpfile votes "${THREE_VOTES_JSON:?}" \
+  --argjson fee "$(fee_input_json "${VOTE_OUTPOINT:?}" 531837)" '
+  select(($votes | length) == 1 and ($votes[0] | type == "array" and length == 3)) |
+  {anchor:$anchor,expectedCommitment:$commitment,candidate:$candidate,yes:true,
+   operation:{action:"assemble",votes:$votes[0],funding:$fee}}'
+```
+
+`PROPOSAL_ID` は64 Bの提案識別子（16進128桁）。`THREE_VOTES_JSON` は各委員の正規出力から `slot` と `signatureHex` の2項目を取り出した3要素の配列。anchor・commitmentと釣銭txidには選択枝で受理された値を使用する。
+
 後続の委員会登録・提案・開示・投票では、smol_admission_carriers.py が署名済み取引と手数料予約を同じ SQLite トランザクションで保存する。出力を受け取る前に中断した場合は、同じ DB から各段階の送信用取引を復元できる。
 
 ```bash

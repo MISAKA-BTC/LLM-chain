@@ -75,6 +75,8 @@ def reviewed_stage_policy(profile, expected_id, max_candidates=4):
             if compute < load['computeMass'] or transient < load['transientMass'] or transport < SHORT_FREEZE_BYTES:
                 raise ValueError(f'{purpose} certificate slice cannot carry TB1SFR01')
     if profile.get('publicationPolicy') == 'TB1HCR01':
+        if not phases['EXEC'][5][2]:
+            raise ValueError('joint Ready needs verifier work in the EXEC freeze slice')
         if not profile['partition'][2] or any(not stages[i][2] for stages in phases.values() for i in (0, 1, 2, 3, 4, 6, 7)):
             raise ValueError('authenticated TB1 requires verifier work for private exchange, public VSS, release and certificate')
         load = carrier_load(1, HANDOVER_BYTES)
@@ -84,7 +86,7 @@ def reviewed_stage_policy(profile, expected_id, max_candidates=4):
         vss = sum(count * size for _, count, size in public_vss_shapes(COMMON_SIGNATURE_BYTES))
         common = vss + SHORT_FREEZE_BYTES + release_batch_bytes(4, 4, COMMON_SIGNATURE_BYTES) + 8 + 2 * 64
         filings = 4 * (3 * 64 + 4 + 8 + release_batch_bytes(2, 4, COMMON_SIGNATURE_BYTES))
-        extra = {'EXEC': 8 + 64, 'PANEL': 0, 'ROLE': filings + 236 + HANDOVER_BYTES + INITIAL_PROOF_STOCK + 489 + 132 * uint(max_candidates, 32) + 784}
+        extra = {'EXEC': 8 + 64, 'PANEL': 0, 'ROLE': 4 * (COMMON_KEY_BODY_BYTES + 64 + 8) + filings + 236 + HANDOVER_BYTES + INITIAL_PROOF_STOCK + 489 + 132 * uint(max_candidates, 32) + 784}
         for purpose, stages in phases.items():
             minimum = common + extra[purpose]
             if stages[8][5] < minimum:
@@ -386,6 +388,7 @@ def body_for(proposal, old_exec_release):
 
 
 COMMON_KEY_BYTES = 2592
+COMMON_KEY_BODY_BYTES = 64 * 3 + 68 + 1 + COMMON_KEY_BYTES + 3 * 64
 COMMON_SIGNATURE_BYTES = 4627
 
 
@@ -515,7 +518,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                             end=proposal['deadlineExclusiveDaa'], minimum=carrier_load(1, fixed + 3 * 4628),
                             maximum=carrier_load(1, fixed + 4 * 4628))
     daa_windows.append(recovery)
-    key_body = 64 * 3 + 68 + 1 + COMMON_KEY_BYTES + 3 * 64
+    key_body = COMMON_KEY_BODY_BYTES
     setup = carrier_load(4, 8 + key_body + 2 * COMMON_SIGNATURE_BYTES + 3 * (COMMON_KEY_BYTES + COMMON_SIGNATURE_BYTES))
     # Common custody filenames are keyed by round, dealer and seat. On one
     # selected branch with four Ready dealers, retransmission reuses each file.
