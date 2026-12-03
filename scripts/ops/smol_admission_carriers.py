@@ -515,11 +515,16 @@ def selected_admission(rpc):
     return tip, report
 
 
-def verify_enrollment(args, rpc, *, settled=False):
+def verify_enrollment(args, rpc, *, decision_yes=None):
     packet = lookup_packet(args.db, 'enrollment')
     tip, report = selected_admission(rpc)
-    frozen = (report.get('model') or {}).get('effectiveAdmissionAuthority') if settled else None
-    authority = report['authority'] if frozen is None else frozen
+    authority = report['authority']
+    model = report.get('model') or {}
+    if decision_yes is True:
+        authority = model.get('effectiveAdmissionAuthority')
+    elif decision_yes is False:
+        authority = (model.get('latestDecision') or {}).get('authority')
+    require(isinstance(authority, dict), 'missing frozen decision authority')
     require(authority.get('rosterMarker') == packet['rosterMarker'] and authority['policy'] == packet['policy']
             and authority['version'] == packet['version'],
             'selected admission authority differs from reviewed enrollment')
@@ -584,8 +589,8 @@ def verify_proposal(args, rpc):
     packet = lookup_packet(args.db, 'proposal')
     enrollment = lookup_packet(args.db, 'enrollment')
     tip, report = selected_admission(rpc)
-    frozen = report['model'].get('pendingAdmissionAuthority')
-    authority = report['authority'] if frozen is None else frozen
+    authority = report['model'].get('pendingAdmissionAuthority')
+    require(isinstance(authority, dict), 'missing frozen proposal authority')
     require(all(authority.get(field) == enrollment[field] for field in ('rosterMarker', 'policy', 'version')),
             'proposal committee differs from the funded enrollment')
     model = report['model']
@@ -621,8 +626,8 @@ def verify_vote(args, rpc):
         require(anchor == model['effectiveAdmissionAnchor'] and vote['decisionMarker'] == model.get('effectiveAdmissionMarker'),
                 'effective admission differs from reserved proposal or vote')
         opening, decision = model['effectiveAdmissionOpening'], model['effectiveAdmissionBlock']
-        frozen = model.get('effectiveAdmissionAuthority')
-        authority = report['authority'] if frozen is None else frozen
+        authority = model.get('effectiveAdmissionAuthority')
+        require(isinstance(authority, dict), 'missing frozen decision authority')
     else:
         latest = model.get('latestDecision') or {}
         status = model.get('latestProposal') or {}
@@ -686,8 +691,8 @@ def verify_assignment(args, rpc):
 def verify_budget(args, rpc):
     """Reconcile all five accepted fees and the permitted change ancestry at one selected tip."""
     binding = verify_binding(args, rpc)
-    enrollment = verify_enrollment(args, rpc, settled=True)
     vote = verify_vote(args, rpc)
+    enrollment = verify_enrollment(args, rpc, decision_yes=vote['yes'])
     tip = binding['selectedTip']
     require(tip == enrollment['selectedTip'] == vote['selectedTip'], 'different selected tips in fee audit')
     ids = [binding['transactionId'], enrollment['transactionId'], *vote['proposalTransactionIds'], vote['voteTransactionId']]

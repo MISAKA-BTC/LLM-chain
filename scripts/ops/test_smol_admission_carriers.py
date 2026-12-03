@@ -65,7 +65,7 @@ class FundingTests(unittest.TestCase):
             with patch.multiple('smol_admission_carriers',
                     verify_binding=Mock(return_value=dict(selectedTip=tip,transactionId=ids[0],feeInput=sources[0],changeSompi=amounts[0])),
                     verify_enrollment=Mock(return_value=dict(selectedTip=tip,transactionId=ids[1],enrollmentBlock='e')),
-                    verify_vote=Mock(return_value=dict(selectedTip=tip,proposalTransactionIds=ids[2:4],voteTransactionId=ids[4],
+                    verify_vote=Mock(return_value=dict(yes=True,selectedTip=tip,proposalTransactionIds=ids[2:4],voteTransactionId=ids[4],
                                                        proposalBlock='p',decisionBlock='v')),
                     block=Mock(side_effect=lambda rpc,digest,body:dict(header={'hash':digest},transactions=blocks[digest]))):
                 args, rpc = SimpleNamespace(db=db), Mock(call=Mock(return_value={'sink':tip}))
@@ -140,7 +140,7 @@ class FundingTests(unittest.TestCase):
             self.assertEqual(audit()['enrollmentDaa'], 30)
             report['model'] = dict(effectiveAdmissionAuthority=dict(report['authority']))
             report['authority']['version'] = 2
-            self.assertEqual(audit(settled=True)['enrollmentBlock'], block)
+            self.assertEqual(audit(decision_yes=True)['enrollmentBlock'], block)
             with self.assertRaisesRegex(ValueError, 'authority differs'):
                 audit()
             report['authority']['version'] = 1
@@ -169,7 +169,7 @@ class FundingTests(unittest.TestCase):
         vote = dict(templateParent=anchor, yes=True, anchor=anchor, deadlineExclusive=32,
                     decisionMarker=marker, commitment=commitment, transactionId=c, transaction=txs[2])
         model = dict(model=CLASS, effectiveAdmissionYes=True, effectiveAdmissionAnchor=anchor,
-                     effectiveAdmissionBlock=decision, effectiveAdmissionMarker=marker,
+                     effectiveAdmissionBlock=decision, effectiveAdmissionMarker=marker, effectiveAdmissionAuthority=authority,
                      effectiveAdmissionOpening=dict(descriptor=descriptor, artifactRoot=INVENTORY, registrationRef=registration_ref, kernelContract=kernel, generation=1),
                      registeredTirInventoryRoot=INVENTORY, containerBinding=dict(containerRoot=CONTAINER, boundDaa=27),
                      miningAuthorized=False, selectedEpochAllocation=None)
@@ -191,9 +191,11 @@ class FundingTests(unittest.TestCase):
         accepted_proposal = [a,b]
         args = SimpleNamespace(db='unused', candidate=candidate)
         latest = dict(anchor=anchor, state='VOTING', generation=1, deadlineExclusive=32)
-        with patch.dict(model, stopped=False, latestProposal=latest, pendingAdmissionOpening=model['effectiveAdmissionOpening']), patch.dict(report, nowDaa=31), patch(
+        with patch.dict(model, stopped=False, latestProposal=latest, pendingAdmissionAuthority=authority, pendingAdmissionOpening=model['effectiveAdmissionOpening']), patch.dict(report, nowDaa=31), patch(
                 'smol_admission_carriers.lookup_packet', side_effect=lambda db, stage: prop if stage == 'proposal' else authority):
             rpc = Mock(call=call)
+            with patch.dict(model, pendingAdmissionAuthority=None), self.assertRaisesRegex(ValueError, 'frozen proposal authority'):
+                verify_proposal(args, rpc)
             opening = verify_proposal(args, rpc)
             self.assertEqual((opening['commitment'], opening['proposalAcceptingBlock']), (commitment, decision))
             with patch.dict(model, pendingAdmissionAuthority=authority), patch.dict(report, authority=dict(authority, rosterMarker=anchor)):
@@ -212,6 +214,8 @@ class FundingTests(unittest.TestCase):
             accepted_proposal = [a,b]
         with patch('smol_admission_carriers.lookup_packet', side_effect=lambda db, stage: prop if stage == 'proposal' else vote):
             rpc = Mock(call=call)
+            with patch.dict(model, effectiveAdmissionAuthority=None), self.assertRaisesRegex(ValueError, 'frozen decision authority'):
+                verify_vote(args, rpc)
             result = verify_vote(args, rpc)
             rejected = dict(block=decision, anchor=anchor, yes=False, marker=marker,
                             opening=model['effectiveAdmissionOpening'], authority=authority)
