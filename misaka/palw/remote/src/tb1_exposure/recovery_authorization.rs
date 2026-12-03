@@ -43,7 +43,9 @@ pub async fn sign_common_recovery(
     if slot >= original.holder_keys.len() {
         return Err("invalid original authority seat".into());
     }
-    super::recovery_review::confirm_common(port, packet, approved_assignment, &params, approval.ruleset).await?;
+    let payout_script = crate::bundle::funding_spk_of_pubkey_v1(&original.holder_keys[slot]);
+    super::recovery_review::confirm_common(port, packet, approved_assignment, &params, approval.ruleset,
+        &payout_script, approval.valid_from_daa).await?;
     let key = holder_key::load_signing_seat(root, &original.holder_keys, slot)?;
     // A v1 authorization occupies exactly this same persistent generation slot.
     retain_once(root, ORIGINAL_AUTHORITY_JOURNAL, body)?;

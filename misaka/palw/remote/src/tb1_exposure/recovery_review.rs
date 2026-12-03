@@ -53,24 +53,44 @@ async fn selected_review_header(
     Ok(head)
 }
 
+fn check_preview(response: &Value, tip: Hash64, assignment: Hash64, ruleset: kaspa_consensus_core::Hash,
+    root: Hash64, daa: u64, blue: u64) -> Result<()> {
+    if response["point"] != tip.to_string() || response["assignment"] != assignment.to_string()
+        || response["commonRecoveryRuleset"] != ruleset.to_string() || response["committedRoot"] != root.to_string()
+        || response["candidateClock"] != serde_json::json!([daa, blue]) {
+        return Err("recovery preview differs from the selected state, clock or approved assignment".into());
+    }
+    Ok(())
+}
+
 pub(super) async fn confirm_common(
     port: u16,
     packet: &[u8],
     assignment: Hash64,
     params: &kaspa_consensus_core::config::params::Params,
     ruleset: kaspa_consensus_core::Hash,
+    payout_script: &kaspa_consensus_core::tx::ScriptPublicKey,
+    valid_from_daa: u64,
 ) -> Result<Hash64> {
+    let address = kaspa_txscript::extract_script_pub_key_address(payout_script, params.prefix())?;
     let rpc = connect_local(port).await?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         let head = selected_review_header(&rpc, params).await?;
         let tip = head.hash;
-        let response =
-            view(&rpc, "tb1-common-recovery-preview", format!("{tip}/{}", faster_hex::hex_string(packet)), head.daa_score).await?;
-        if response["point"] != tip.to_string()
-            || response["assignment"] != assignment.to_string()
-            || response["commonRecoveryRuleset"] != ruleset.to_string()
-            || rpc.get_block_dag_info().await?.sink != tip
-        {
+        let template = rpc.get_block_template(address, Vec::new()).await?;
+        let candidate = &template.block.header;
+        if !template.is_synced || !candidate.parents_by_level.first().is_some_and(|parents| parents.contains(&tip))
+            || candidate.daa_score < head.daa_score || candidate.blue_score <= head.blue_score {
+            return Err("signing template does not extend the reviewed tip".into());
+        }
+        // Before the signed window opens this is a feasibility check. Funding
+        // rechecks the actual inclusion clock just before spending.
+        let daa = candidate.daa_score.max(valid_from_daa);
+        let blue = candidate.blue_score;
+        let key = format!("{tip}/{}/{daa}/{blue}", faster_hex::hex_string(packet));
+        let response = view(&rpc, "tb1-common-recovery-preview", key, head.daa_score).await?;
+        check_preview(&response, tip, assignment, ruleset, candidate.palw_state_root, daa, blue)?;
+        if rpc.get_block_dag_info().await?.sink != tip {
             return Err("selected common-duty authorization changed during review".into());
         }
         Ok(tip)
@@ -113,13 +133,7 @@ pub async fn review_common_recovery_funding(
         let ruleset = common_rebootstrap::authorized_ruleset(params).ok_or("common recovery ruleset unavailable")?;
         let key = format!("{tip}/{}/{candidate_daa}/{candidate_blue}", faster_hex::hex_string(&packet));
         let response = view(&rpc, "tb1-common-recovery-preview", key, daa).await?;
-        if response["point"] != tip.to_string() || response["assignment"] != approved.to_string()
-            || response["commonRecoveryRuleset"] != ruleset.to_string()
-            || response["committedRoot"] != candidate.palw_state_root.to_string()
-            || response["candidateClock"] != serde_json::json!([candidate_daa, candidate_blue])
-        {
-            return Err("funding template differs from the authorized recovery preview".into());
-        }
+        check_preview(&response, tip, approved, ruleset, candidate.palw_state_root, candidate_daa, candidate_blue)?;
         let mut cursor = String::new();
         loop {
             let page = rpc.get_utxos_by_address_page(address.clone(), cursor.clone(), 256).await?;
@@ -149,4 +163,28 @@ pub async fn review_common_recovery_funding(
     .await;
     let _ = rpc.disconnect().await;
     result?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signer_and_funder_require_the_reviewed_parent_root_and_both_clock_values() {
+        let tip = Hash64::from_bytes([1; 64]);
+        let assignment = Hash64::from_bytes([2; 64]);
+        let ruleset = kaspa_consensus_core::Hash::from_bytes([3; 32]);
+        let root = Hash64::from_bytes([4; 64]);
+        let valid = serde_json::json!({"point":tip, "assignment":assignment, "commonRecoveryRuleset":ruleset,
+            "committedRoot":root, "candidateClock":[401, 815]});
+        assert!(check_preview(&valid, tip, assignment, ruleset, root, 401, 815).is_ok());
+        for (field, replacement) in [
+            ("committedRoot", serde_json::json!(tip)), ("candidateClock", serde_json::json!([401, 814])),
+            ("candidateClock", serde_json::json!([400, 815])), ("candidateClock", Value::Null),
+        ] {
+            let mut changed = valid.clone();
+            changed[field] = replacement;
+            assert!(check_preview(&changed, tip, assignment, ruleset, root, 401, 815).is_err());
+        }
+    }
 }

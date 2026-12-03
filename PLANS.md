@@ -856,3 +856,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1のテンプレートと検証で、通常DB・本文キャッシュに行がなければ、処理中の枝の状態に保持したQF1資料から本文を復元する。復元側は指定block hash・ヘッダー・取引Merkle rootを検査し、EXEC close・Ready・coinbase markerで同じ本文を使う。旧bootstrapは枝状態を渡さない。破損時は停止。Rust構文・差分確認のみ。復元可能な対象はQF1が実際に保持した本文であり、SCHEDULE受付履歴全体の保持は別途必要。
 - QF1本文を2件で共有し、1件の保持終了後にcarriageへ直列化し、native preflight・期待state rootを指定したcold復元・本文全bytes照合を行う回帰ケースを追加。最後の保持終了で削除する差分を巻き戻し、元rootと本文を復元してから再適用する。Rust構文・差分確認のみ。実行試験、公開網のrestart・IBDは未実施。
 - TB1初回後継計画の署名前previewに --preview-pay-address を追加。同期済みtemplateのDAA・blueをNodeへ渡し、同じtip・時計・親PALW commitmentについて計画が受付可能か照合する。将来期限の見積りだけを行う従来モードも維持。IBMの現行ノードでtemplate取得成功（DAA 23,796、blue 107,810）。公開後継計画の受付判定・署名は未実施。対象Python 55件成功。
+- 旧席のcommon-authorizeでも鍵を開く前に同期済みのローカルtemplateを取得し、選択親・親commitment・実blue score・計画本文をNodeのpreviewと照合。発効済みで計画の受付開始前ならDAAだけを有効開始まで進めた見込み確認を許し、支払時は実時計で再検査する。登録済み旧席公開鍵からtemplate宛先を導出。署名・支払が同じ応答検査を使用。Rust構文・差分確認、関連するオフラインPython 55件成功。Rust回帰ケースは実行前。公開署名・支払なし。
