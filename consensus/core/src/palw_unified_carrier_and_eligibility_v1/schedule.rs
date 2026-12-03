@@ -1,6 +1,7 @@
 //! Consumer boundary for RFC-0006 §6.2 and RFC-0014 §3. These are native
 //! verification inputs. The TB1 suite owns the wire codec and publication gate.
 pub mod allocation;
+pub mod meter;
 mod plan;
 pub use plan::{CHANNEL_DOMAIN, SEAT_DOMAIN, SchedulePlan, SchedulePlanBody, ScheduleLimits};
 mod receipt;
@@ -32,6 +33,7 @@ impl NativeRateClockPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SchedulePolicy {
+    pub carrier_meter: meter::CarrierMeter,
     pub rate_clock: NativeRateClockPolicy,
     pub history_blocks: u32,
     pub history_bytes_per_block: u32,

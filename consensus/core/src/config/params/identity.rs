@@ -1830,6 +1830,10 @@ impl Params {
             h.write(schedule.max_schedule_slots.to_le_bytes());
             h.write(schedule.max_reservation_changes.to_le_bytes());
             h.write(schedule.carrier_network);
+            h.write(b"native_carrier_borsh_mass_meter_v1");
+            for row in schedule.carrier_meter.rows() {
+                for dimension in row.as_array() { h.write(dimension.to_le_bytes()); }
+            }
             for dimension in schedule.flow_cap.as_array() { h.write(dimension.to_le_bytes()); }
         }
     }
