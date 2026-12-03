@@ -385,6 +385,13 @@ class CommonRecoveryTest(unittest.TestCase):
             close = review['execCloseAfterTimelyReady']
             self.assertEqual(tuple(close[k] for k in ('missingCloseBlue', 'reachedReleaseDaa', 'withinScoreWindow')), expected)
 
+    def test_original_room_waits_for_certificate_daa_and_separate_original(self):
+        rows = [(None, i, i // 2, 1000 * i) for i in range(12)]
+        # DAA 3 first occurs at index 6. Batch at 7, publication at 8.
+        self.assertEqual(r.original_intake_room(rows, 0, 10, 3, 5), 1000)
+        self.assertIsNone(r.original_intake_room(rows, 0, 9, 3, 5))
+        self.assertIsNone(r.original_intake_room(rows, 0, 10, 3, 4))
+
     def test_joint_ready_reserves_its_entire_slice_until_exec_freeze(self):
         plan = proposal()
         plan.update(serviceUntilExclusive=420, evidenceUntilExclusive=430)

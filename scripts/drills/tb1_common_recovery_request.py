@@ -733,6 +733,9 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
     lead = ex['releaseFromDaa'] - origin_daa
     complete = missing = no_candidate = late = on_time = 0
     missing_close = late_close = timely_close = 0
+    room_ms = []
+    panel_suffix = panel_missing = no_intake = 0
+    panel_offset = panel['vssAndFreezeBlue'][5] - origin_blue
     minimum_leads = []
     for _, base, base_daa, _ in rows:
         if base + close > blues[-1]:
@@ -760,14 +763,48 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
                 late_close += 1
             else:
                 timely_close += 1
+                target = base + panel_offset
+                if target > blues[-1]:
+                    panel_suffix += 1
+                elif target not in daa_at_blue:
+                    panel_missing += 1
+                else:
+                    room = original_intake_room(rows, bisect_right(blues, base + close) - 1,
+                                                bisect_right(blues, target) - 1, base_daa + lead,
+                                                base_daa + ex['deadlineExclusiveDaa'] - origin_daa)
+                    if room is None:
+                        no_intake += 1
+                    else:
+                        room_ms.append(room)
     return dict(available=True, complete=complete, insufficientSuffix=len(rows)-complete,
                 missingReadyCut=missing, noCandidateBeforeClose=no_candidate, reachedReleaseDaa=late,
+                originalIntake=dict(incompletePanelSuffix=panel_suffix, missingPanelCloseBlue=panel_missing,
+                                    noOriginalSlot=no_intake, withSlot=len(room_ms),
+                                    minHeaderRoomMs=min(room_ms, default=None),
+                                    assumption='Earliest certificate, batch and publication; excludes Panel DAA, '
+                                               'funding, registration expiry, traffic and signature/network delay.'),
                 execCloseAfterTimelyReady=dict(missingCloseBlue=missing_close, reachedReleaseDaa=late_close,
                                               withinScoreWindow=timely_close),
                 candidateBeforeRelease=on_time, proposedReleaseDaaOffset=lead,
                 minimumReleaseDaaOffsetCoveringEligibleSample=max(minimum_leads, default=None),
                 scope='Both Ready cutoff headers and a prospective joint receipt. Excludes votes, '
                       'funding, actual inclusion, EXEC publication and prior VSS phase success.')
+
+
+def original_intake_room(rows, close, panel, release, expiry):
+    """Earliest possible EXEC publication to last eligible Original on an observed branch."""
+    # rows are oldest first; close and panel are exact selected-header indexes.
+    # The certificate checks depth at its parent and its own DAA window.
+    for cert in range(close + 4, panel):
+        parent = rows[cert - 1]
+        if parent[1] - rows[close][1] < 3 or parent[2] - rows[close][2] < 1 or rows[cert][2] < release:
+            continue
+        publication = cert + 2  # batch, then its publication in a separate block
+        last_original = panel - 1
+        if publication >= last_original or rows[publication][2] >= expiry:
+            break
+        return rows[last_original][3] - rows[publication][3]
+    return None
 
 
 def initial_recovery_window(proposal, samples, private_round_bytes=None, *, parent_carriage=False):
