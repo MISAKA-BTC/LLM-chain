@@ -434,6 +434,38 @@ def verify_enrollment(args, rpc):
                 version=authority['version'], rosterMarker=authority['rosterMarker'])
 
 
+def verify_candidate_opening(args, proposal, authority, opening):
+    candidate_bytes = args.candidate.read_bytes()
+    require(hashlib.sha256(candidate_bytes).hexdigest() == CANDIDATE, 'different approved SmolLM2 candidate')
+    candidate = json.loads(candidate_bytes)
+    require(isinstance(opening, dict) and candidate['descriptor'] == opening.get('descriptor') == proposal['descriptor']
+            and opening.get('artifactRoot') == INVENTORY and opening.get('generation') == proposal['generation'],
+            'selected opening differs from the pinned SmolLM2 candidate')
+    disclosure = bytes.fromhex(candidate['programDisclosureHex'])
+    registration_ref = hashlib.sha3_512(
+        b'MISAKA/MAD2/registered-hex64/v1' + bytes.fromhex(CLASS + INVENTORY + CONTAINER) + disclosure
+    ).hexdigest()
+    require(opening.get('registrationRef') == registration_ref
+            and len(proposal['transactions']) == 2
+            and bytes.fromhex(proposal['transactions'][1]['payload']) == TAGS['disclosure'] + disclosure,
+            'selected registration or signed disclosure differs from approved SmolLM2 program')
+    kernel = opening.get('kernelContract')
+    require(isinstance(kernel, str) and TXID.fullmatch(kernel) and int(kernel, 16),
+            'missing selected HEX64 kernel contract')
+    # AdmissionProposal (MAD2PR02). Registered HEX64 fixes the Readout manifest,
+    # final_norm and all 37 scales. This authorization excludes a measurement ref.
+    readout = bytes.fromhex(CONTAINER) + b'\xff\xff' + bytes(37 * 64)
+    terms = (bytes.fromhex(proposal['proposalId'] + CLASS + INVENTORY + registration_ref)
+             + readout + bytes.fromhex(candidate['descriptor'] + kernel) + b'\x00'
+             + bytes.fromhex(authority['policy'])
+             + struct.pack('<QQQ', authority['version'], proposal['generation'], proposal['deadlineExclusive']))
+    commitment = hashlib.sha3_512(b'MISAKA/private/MAD2/MODEL_ADMISSION/proposal/v2'
+                                  + bytes.fromhex(authority['block'] + authority['rosterMarker']) + terms).hexdigest()
+    require(bytes.fromhex(proposal['transactions'][0]['payload']) == TAGS['proposal'] + terms
+            and commitment == proposal['commitment'], 'signed MAD2 opening differs from the selected kernel, roster or proposal commitment')
+    return registration_ref, kernel
+
+
 def verify_proposal(args, rpc):
     packet = lookup_packet(args.db, 'proposal')
     enrollment = lookup_packet(args.db, 'enrollment')
@@ -451,57 +483,29 @@ def verify_proposal(args, rpc):
     require(len(ids) == len(transactions) == 2 and all(
         bytes.fromhex(tx['payload']).startswith(TAGS[stage])
         for tx, stage in zip(transactions, ('proposal', 'disclosure'))), 'expected the signed proposal and disclosure')
-    terms = bytes.fromhex(transactions[0]['payload'])[len(TAGS['proposal']):]
-    commitment = hashlib.sha3_512(b'MISAKA/private/MAD2/MODEL_ADMISSION/proposal/v2'
-                                  + bytes.fromhex(authority['block'] + authority['rosterMarker']) + terms).hexdigest()
-    require(commitment == packet['commitment'], 'proposal commitment differs from the selected committee')
+    registration, kernel = verify_candidate_opening(args, packet, authority, model.get('pendingAdmissionOpening'))
+    commitment = packet['commitment']
     anchor = latest['anchor']
     daa, child = verify_inclusion(rpc, anchor, packet, ids, transactions)
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during proposal audit')
     return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], proposalBlock=anchor, proposalDaa=daa,
                 proposalAcceptingBlock=child, proposalTransactionIds=ids, commitment=commitment,
+                descriptor=packet['descriptor'], registrationRef=registration, kernelContract=kernel,
                 generation=latest['generation'], deadlineExclusive=latest['deadlineExclusive'])
 
 
 def verify_vote(args, rpc):
     proposal, vote = (lookup_packet(args.db, stage) for stage in ('proposal', 'vote'))
-    candidate_bytes = args.candidate.read_bytes()
-    require(hashlib.sha256(candidate_bytes).hexdigest() == CANDIDATE, 'different approved SmolLM2 candidate')
-    candidate = json.loads(candidate_bytes)
     tip, report = selected_admission(rpc)
     model = report['model']
     require(model['model'] == CLASS and model.get('effectiveAdmissionYes') is True,
             'no effective SmolLM2 YES at the selected tip')
     opening = model['effectiveAdmissionOpening']
-    require(candidate['descriptor'] == opening['descriptor'] == proposal['descriptor']
-            and opening['artifactRoot'] == INVENTORY and opening['generation'] == proposal['generation']
-            and vote['yes'] is True and vote['anchor'] == model['effectiveAdmissionAnchor']
+    require(vote['yes'] is True and vote['anchor'] == model['effectiveAdmissionAnchor']
             and vote['decisionMarker'] == model.get('effectiveAdmissionMarker')
             and vote['commitment'] == proposal['commitment'],
             'effective admission differs from reserved proposal or vote')
-    disclosure = bytes.fromhex(candidate['programDisclosureHex'])
-    registration_ref = hashlib.sha3_512(
-        b'MISAKA/MAD2/registered-hex64/v1' + bytes.fromhex(CLASS + INVENTORY + CONTAINER) + disclosure
-    ).hexdigest()
-    require(opening.get('registrationRef') == registration_ref
-            and len(proposal['transactions']) == 2
-            and bytes.fromhex(proposal['transactions'][1]['payload']) == TAGS['disclosure'] + disclosure,
-            'selected registration or signed disclosure differs from approved SmolLM2 program')
-    authority = report['authority']
-    kernel = opening.get('kernelContract')
-    require(isinstance(kernel, str) and TXID.fullmatch(kernel) and int(kernel, 16),
-            'missing selected HEX64 kernel contract')
-    # AdmissionProposal (MAD2PR02). Registered HEX64 fixes the Readout manifest,
-    # final_norm and all 37 scales. This authorization excludes a measurement ref.
-    readout = bytes.fromhex(CONTAINER) + b'\xff\xff' + bytes(37 * 64)
-    terms = (bytes.fromhex(proposal['proposalId'] + CLASS + INVENTORY + registration_ref)
-             + readout + bytes.fromhex(candidate['descriptor'] + kernel) + b'\x00'
-             + bytes.fromhex(authority['policy'])
-             + struct.pack('<QQQ', authority['version'], proposal['generation'], proposal['deadlineExclusive']))
-    commitment = hashlib.sha3_512(b'MISAKA/private/MAD2/MODEL_ADMISSION/proposal/v2'
-                                  + bytes.fromhex(authority['block'] + authority['rosterMarker']) + terms).hexdigest()
-    require(bytes.fromhex(proposal['transactions'][0]['payload']) == TAGS['proposal'] + terms
-            and commitment == vote['commitment'], 'signed MAD2 opening differs from the selected kernel, roster or proposal')
+    registration_ref, kernel = verify_candidate_opening(args, proposal, report['authority'], opening)
     anchor, decision = vote['anchor'], model['effectiveAdmissionBlock']
     opening_daa, proposal_child = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'])
     decision_daa, vote_child = verify_inclusion(rpc, decision, vote, [vote['transactionId']], [vote['transaction']])

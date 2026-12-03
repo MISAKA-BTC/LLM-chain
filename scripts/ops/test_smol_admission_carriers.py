@@ -161,11 +161,15 @@ class FundingTests(unittest.TestCase):
         accepted_proposal = [a,b]
         args = SimpleNamespace(db='unused', candidate=candidate)
         latest = dict(anchor=anchor, state='VOTING', generation=1, deadlineExclusive=32)
-        with patch.dict(model, stopped=False, latestProposal=latest), patch.dict(report, nowDaa=31), patch(
+        with patch.dict(model, stopped=False, latestProposal=latest, pendingAdmissionOpening=model['effectiveAdmissionOpening']), patch.dict(report, nowDaa=31), patch(
                 'smol_admission_carriers.lookup_packet', side_effect=lambda db, stage: prop if stage == 'proposal' else authority):
             rpc = Mock(call=call)
             opening = verify_proposal(args, rpc)
             self.assertEqual((opening['commitment'], opening['proposalAcceptingBlock']), (commitment, decision))
+            with patch.dict(model['pendingAdmissionOpening'], descriptor=kernel), self.assertRaisesRegex(ValueError, 'pinned SmolLM2'):
+                verify_proposal(args, rpc)
+            with patch.dict(txs[1], payload=b'MAD2HX01'.hex()), self.assertRaisesRegex(ValueError, 'signed disclosure'):
+                verify_proposal(args, rpc)
             with patch.dict(report, nowDaa=32), self.assertRaisesRegex(ValueError, 'not open'):
                 verify_proposal(args, rpc)
             with patch.dict(prop, commitment='ee'*64), self.assertRaisesRegex(ValueError, 'commitment'):

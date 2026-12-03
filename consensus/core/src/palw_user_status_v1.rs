@@ -874,6 +874,11 @@ pub fn palw_status_view_with_cut_v1(
                 let receipt = state.effective_admission_receipt_at_cut(m, now, cut);
                 let decision = receipt.map(|(_, decision)| decision);
                 let latest = state.latest_admission_status(m, now);
+                let pending = latest.as_ref().and_then(|status| state.common_admission_pending(status.anchor, now));
+                let opening = |p: crate::palw_tb1::mad2_admission::AdmissionProposal| json!({
+                    "artifactRoot": p.artifact_root, "registrationRef": p.registration_ref,
+                    "descriptor": p.descriptor, "kernelContract": p.kernel_contract, "generation": p.generation,
+                });
                 let selected_daa = state.last_point().map(|point| point.daa_score);
                 let allocation_policy = params.bond_budget();
                 let selected_epoch = selected_daa.and_then(|daa| allocation_policy?.allocation_epoch_at(daa));
@@ -903,11 +908,8 @@ pub fn palw_status_view_with_cut_v1(
                     "effectiveAdmissionAnchor": decision.map(|d| d.anchor),
                     "effectiveAdmissionBlock": receipt.map(|(block, _)| block),
                     "effectiveAdmissionMarker": decision.map(|d| Hash64::from_bytes(d.marker)),
-                    "effectiveAdmissionOpening": decision.map(|d| json!({
-                        "artifactRoot": d.proposal.artifact_root, "registrationRef": d.proposal.registration_ref,
-                        "descriptor": d.proposal.descriptor, "kernelContract": d.proposal.kernel_contract,
-                        "generation": d.proposal.generation,
-                    })),
+                    "effectiveAdmissionOpening": decision.map(|d| opening(d.proposal)),
+                    "pendingAdmissionOpening": pending.map(opening),
                     "latestProposal": latest.as_ref(),
                     "latestProposalConflictingQuorums": latest.as_ref().and_then(|p| p.opposing_quorums).map(|(yes, no)| json!({"yesBlock":yes,"noBlock":no})),
                 })

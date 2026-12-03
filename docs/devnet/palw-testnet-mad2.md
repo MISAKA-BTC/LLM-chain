@@ -38,3 +38,5 @@ mad2-admission の latestProposal は採否、期限未決、矛盾保留を sel
 通常CLIでは `mining review-mad2-enrollment` で登録条件を確認する。オンライン照会の `daa` は開示した親状態、`reviewDaa` はその状態を確約する選択先端のDAA。市場移行と共通認可の有効化後、登録者が `mining fund-mad2-enrollment --pinned-block HASH --manifest PATH --class CLASS --expected-container-root ROOT --funding PATH --output-packet PATH` で登録取引を準備できる。fundingには登録者の支出可能なoutpointと承認済みの手数料上限を指定する。今回のSmolLM2登録では `fee_cap` は489,762 sompi以下、全5取引の累計上限は2,005,236 sompi。準備時には送信しない。登録取引の提出には同じ選択先端を要し、変わった場合は新しい先端の市場・委員会状態を再確認する。
 
 SmolLM2の提案・開示を収録した後、3票を集める前に `python3 scripts/ops/smol_admission_carriers.py verify-proposal --db FEES_DB --rpc-port PORT` で選択枝を照会できる。登録時の委員会と同じこと、投票期限内であること、予約済みの署名済み2取引が同じ提案blockに入り、その選択子で両方とも受理されたことを確認する。出力の `proposalBlock` と `commitment` が署名対象となる。投票集約取引の準備時にも同じ照合を行う。
+
+投票前照会では `pendingAdmissionOpening` のdescriptor・inventory・登録参照・kernelを使用し、固定候補から復元した提案本文とprogram開示を、収録済み2取引に照合する。投票者は出力の `descriptor`、`registrationRef`、`kernelContract`、`commitment` を確認できる。保留提案のopeningを返さない旧ノードでは、この投票前照合は完了しない。
