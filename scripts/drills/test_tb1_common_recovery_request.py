@@ -436,6 +436,19 @@ class CommonRecoveryTest(unittest.TestCase):
                 self.assertEqual(start['openByPurpose'], dict(zip(('EXEC', 'PANEL', 'ROLE'), expected)))
                 self.assertEqual(start['withAllPurposesOpen'], int(all(expected)))
 
+    def test_transport_after_fourth_binding_ends_at_first_blue_or_daa_cut(self):
+        plan = proposal()
+        # At the first suffix's fourth binding, projected blue=12 and DAA=207.
+        samples = [(str(i), i, 195+i, i) for i in reversed(range(8))]
+        for purpose, blue, daa in [('EXEC', 14, 250), ('PANEL', 99, 208), ('ROLE', 99, 207)]:
+            plan['rounds'][purpose].update(vssAndFreezeBlue=list(range(blue, blue+6)), releaseFromDaa=daa)
+        report = r.initial_recovery_window(plan, samples, 11)['privateTransportAfterBindings']
+        self.assertEqual(report['EXEC'], dict(complete=1, incomplete=2, alreadyClosed=0,
+                         minimumIntervals=2, bytesPerSelectedIntervalAtShortestWindow=6))
+        self.assertEqual(report['PANEL']['minimumIntervals'], 1)
+        self.assertEqual(report['ROLE']['alreadyClosed'], 3)
+        self.assertIsNone(report['ROLE']['bytesPerSelectedIntervalAtShortestWindow'])
+
     def test_short_freeze_plan_needs_room_for_a_winning_original(self):
         plan = proposal()
         start = plan['rounds']['EXEC']['vssAndFreezeBlue'][5]

@@ -593,7 +593,7 @@ def registration_daa_range(samples, seats):
     return [min(increments), max(increments)]
 
 
-def initial_recovery_window(proposal, samples):
+def initial_recovery_window(proposal, samples, private_round_bytes=None):
     """Apply the native inclusive blue lead and exclusive DAA expiry to observed header increments."""
     tip, blue, daa, _ = samples[0]
     start, end = proposal['validFromDaa'], proposal['deadlineExclusiveDaa']
@@ -607,6 +607,8 @@ def initial_recovery_window(proposal, samples):
     keys_ready = keys_late = keys_incomplete = 0
     exchange_open = {purpose: 0 for purpose in proposal['rounds']}
     all_exchanges_open = 0
+    transport = {purpose: dict(complete=0, incomplete=0, alreadyClosed=0, minimumIntervals=None)
+                 for purpose in proposal['rounds']}
     for i, (_, origin_blue, origin_daa, _) in enumerate(rows[:-1]):
         for j in range(i + 1, len(rows)):
             _, candidate_blue, candidate_daa, _ = rows[j]
@@ -635,6 +637,24 @@ def initial_recovery_window(proposal, samples):
                     open_purposes = [p for p, row in proposal['rounds'].items() if last_daa < row['releaseFromDaa']]
                     for purpose in open_purposes:
                         exchange_open[purpose] += 1
+                    if private_round_bytes is not None:
+                        for purpose, schedule in proposal['rounds'].items():
+                            row = transport[purpose]
+                            for stop in range(final_index, len(rows)):
+                                projected_blue = blue + rows[stop][1] - origin_blue
+                                projected_daa = daa + rows[stop][2] - origin_daa
+                                if (projected_blue >= schedule['vssAndFreezeBlue'][0]
+                                        or projected_daa >= schedule['releaseFromDaa']):
+                                    intervals = stop - final_index
+                                    if intervals == 0:
+                                        row['alreadyClosed'] += 1
+                                    else:
+                                        row['complete'] += 1
+                                        previous = row['minimumIntervals']
+                                        row['minimumIntervals'] = intervals if previous is None else min(intervals, previous)
+                                    break
+                            else:
+                                row['incomplete'] += 1
                     if len(open_purposes) == len(exchange_open):
                         all_exchanges_open += 1
                 else:
@@ -643,6 +663,11 @@ def initial_recovery_window(proposal, samples):
         else:
             incomplete += 1
             keys_incomplete += 1
+    if private_round_bytes is not None:
+        for row in transport.values():
+            count = row['minimumIntervals']
+            row['bytesPerSelectedIntervalAtShortestWindow'] = (
+                (private_round_bytes + count - 1) // count if count else None)
     return dict(observedTip=tip, observedBlue=blue, observedDaa=daa,
                 validFromDaa=start, deadlineExclusiveDaa=end, latestInclusionBlueByPurpose=ceilings,
                 windowClosedAtObservedTip=daa >= end or blue >= latest,
@@ -650,6 +675,7 @@ def initial_recovery_window(proposal, samples):
                 observedFourBindingDaaRange=(registration_daa_range(samples, len(proposal['seats']))
                                              if len(samples) > len(proposal['seats']) else None),
                 freshCustodyUnreachableFromTip=daa >= end or blue >= latest,
+                **(dict(privateTransportAfterBindings=transport) if private_round_bytes is not None else {}),
                 freshVssStart=dict(withAllPurposesOpen=all_exchanges_open, openByPurpose=exchange_open,
                                    evaluatedRegistrationWindows=keys_ready,
                                    scope='At the fourth binding, before any private exchange. Counts only fully observed registration windows.'),
@@ -979,7 +1005,7 @@ def main():
                     depths = publication_depths(rpc, samples[0])
                 if key_bound:
                     timing = dict(publicationPolicy=policy, closeDepth=short_freeze_timing(samples, authenticated_handover=True),
-                                  recoveryWindow=initial_recovery_window(proposal, samples),
+                                  recoveryWindow=initial_recovery_window(proposal, samples, loads['privateExchange']['logicalBytesPerRound']),
                                   cohortPreparation='owner key registration, handover inclusion and lead time must be verified')
                 elif short:
                     timing = review_short_timing(proposal, samples, depths)
