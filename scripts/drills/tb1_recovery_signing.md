@@ -60,7 +60,7 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-recovery \
 
 ### 現行CLIでの後継公開鍵準備・4席の登録
 
-各後継者が自分の端末で `misaka mining prepare-tb1-keys --custody "$CUSTODY"` を実行し、標準出力の公開鍵JSONを初回計画の対応する席に渡す。鍵とstorage.keyは指定した既存ディレクトリ内に保存される。再実行では同じ公開鍵を返す。
+既存席の棚卸し・復元後の照合では `misaka mining prepare-tb1-keys --existing-only --custody "$CUSTODY"` を使う。保管場所が空・不完全なら失敗し、鍵を新設しない。初回準備では各後継者が自分の端末で `misaka mining prepare-tb1-keys --custody "$CUSTODY"` を実行し、標準出力の公開鍵JSONを初回計画の対応する席に渡す。鍵とstorage.keyは指定した既存ディレクトリ内に保存される。再実行では同じ公開鍵を返す。
 
 初回計画を収録したブロックの次の選択ブロックで、CLIが参照する親状態に初めて役務が現れる。4席の鍵登録を各1ブロックで収録する場合、復旧収録から4席目の収録まで最短5選択区間を要する。署名前のオンライン日程審査はこの1区間を含める。
 

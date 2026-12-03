@@ -712,6 +712,9 @@ enum MiningCmd {
     PrepareTb1Keys {
         #[arg(long)]
         custody: std::path::PathBuf,
+        /// Export existing public material only. A missing or incomplete seat is an error.
+        #[arg(long)]
+        existing_only: bool,
     },
     /// Sign one assigned TB1 seat's key registration and save its funded lifecycle packet.
     #[cfg(unix)]
@@ -3907,8 +3910,9 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::fund_tb1_vss(ctx, pinned_block, &purpose, preceding_cut, &signed_vss, &funding, &output_packet).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::PrepareTb1Keys { custody }) => Box::pin(async move {
-            let keys = misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_keys(&custody)
+        Command::Mining(MiningCmd::PrepareTb1Keys { custody, existing_only }) => Box::pin(async move {
+            use misaka_palw_remote::tb1_exposure::common_keys::{existing_common_role_keys, prepare_common_role_keys};
+            let keys = if existing_only { existing_common_role_keys(&custody) } else { prepare_common_role_keys(&custody) }
                 .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
             println!("{keys}");
             Ok(())

@@ -74,6 +74,9 @@ pub fn sign_common_role_keys(
     Ok(wire)
 }
 
+const COMMON_KEY_FILES: [&str; 4] =
+    ["common-signing-87.seed", "common-channel-EXEC-87.seed", "common-channel-PANEL-87.seed", "common-channel-ROLE-87.seed"];
+
 /// Prepare one operator's independent ML-DSA-87 duty and channel keys. The CLI
 /// returns only public routing material. Existing keysets are never regenerated.
 pub fn prepare_common_role_keys(custody: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
@@ -82,15 +85,13 @@ pub fn prepare_common_role_keys(custody: &Path) -> Result<serde_json::Value, Box
         io::{Read, Write},
         os::unix::fs::{OpenOptionsExt, PermissionsExt},
     };
-    const FILES: [&str; 4] =
-        ["common-signing-87.seed", "common-channel-EXEC-87.seed", "common-channel-PANEL-87.seed", "common-channel-ROLE-87.seed"];
     let directory = custody.join("common-87-keys");
     match fs::symlink_metadata(&directory) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let staging = tempfile::Builder::new().prefix(".tb1-common-87-").tempdir_in(custody)?;
             fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o700))?;
             let mut source = fs::File::open("/dev/urandom")?;
-            for name in FILES.into_iter().chain(["storage.key"]) {
+            for name in COMMON_KEY_FILES.into_iter().chain(["storage.key"]) {
                 let mut seed = [0; 32];
                 source.read_exact(&mut seed)?;
                 let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(staging.path().join(name))?;
@@ -107,6 +108,15 @@ pub fn prepare_common_role_keys(custody: &Path) -> Result<serde_json::Value, Box
         Err(e) => return Err(e.into()),
         Ok(_) => {}
     }
+    let public = existing_common_role_keys(custody)?;
+    fs::File::open(custody)?.sync_all()?;
+    Ok(public)
+}
+
+/// Export an existing seat's public material without creating or repairing custody.
+pub fn existing_common_role_keys(custody: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let directory = custody.join("common-87-keys");
     let meta = fs::symlink_metadata(&directory)?;
     if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
         return Err("expected private common key directory".into());
@@ -114,7 +124,7 @@ pub fn prepare_common_role_keys(custody: &Path) -> Result<serde_json::Value, Box
     let storage = read_key(&directory.join("storage.key"))?;
     let mut public = Vec::new();
     let mut commitments = Vec::new();
-    for name in FILES {
+    for name in COMMON_KEY_FILES {
         let seed = read_key(&directory.join(name))?;
         if seed == storage {
             return Err("storage and signing keys must differ".into());
@@ -128,7 +138,6 @@ pub fn prepare_common_role_keys(custody: &Path) -> Result<serde_json::Value, Box
         public.push(faster_hex::hex_string(bytes));
         commitments.push(commitment);
     }
-    fs::File::open(custody)?.sync_all()?;
     Ok(serde_json::json!({"algorithm":"ML-DSA-87", "signingKeyHex":public[0], "endpointKey":commitments[0].to_string(),
         "channels":["EXEC","PANEL","ROLE"].iter().enumerate().map(|(i,p)| serde_json::json!({"purpose":p,
             "publicKeyHex":public[i+1],"commitment":commitments[i+1].to_string()})).collect::<Vec<_>>() }))
@@ -140,7 +149,10 @@ mod tests {
     #[test]
     fn provision_reuses_published_keys_and_refuses_partial_keysets() {
         let custody = tempfile::tempdir().unwrap();
+        assert!(existing_common_role_keys(custody.path()).is_err());
+        assert!(std::fs::read_dir(custody.path()).unwrap().next().is_none());
         let public = prepare_common_role_keys(custody.path()).unwrap();
+        assert_eq!(public, existing_common_role_keys(custody.path()).unwrap());
         assert_eq!(public["signingKeyHex"].as_str().unwrap().len(), 2592 * 2);
         assert_eq!(public, prepare_common_role_keys(custody.path()).unwrap());
         let missing = custody.path().join("common-87-keys/common-channel-ROLE-87.seed");
