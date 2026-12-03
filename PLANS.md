@@ -1047,3 +1047,5 @@ IBMの同一選択tip DAA 23,975で、既知の旧Claim 21件はreceipt_licensed
 - 1件の論理予約20,089,560 Bに対して総stock案32 MiB（残余13,464,872 B）。旧義務の予約を優先し、不足時は受付を待つ。1件の署名contextに対する3軸需要は91,949／200,460 Mass、137,344,553,588検証単位。公開前に他の保護枠と現台帳を再照合する。
 - 既存の製品relay料率10,000 sompi/1,000 Massを使用。最大16 KiB断片の最低本体料金案967,200 sompi、参照の非contextual最低309,240 sompi。供給者応答ペアの非contextual Massは62,772＋30,924＝93,696。保護上限案100,000の残り6,304は入力固有storage Mass等の余裕。実費・資金入力・包含・支出許可は別途必要。
 - 最短jobのRust受付式、局所／分割予約、供給者との間隔、段階別サービス需要、元期限・原資の等号と1 DAA不足を対象試験1件で照合した。公開網の有効化、署名、Linux公開候補での全体検証は未実施。
+
+初回Court案で異議がない場合も、`qf1_court_outcome_at` は `qf1_hard_end = hard_until + 1` まで Pending を返す。初回申立期限（Original＋3,120）の通過だけではFinalを作成できない。最短のDAA下限はOriginal＋11,561で、選択枝上の期限処理による `HARD_CLOSED`、G14承認、未解決義務なし、原資とproducer資格の継続も必要。約21日は過去の速度でこの下限に達するまでの外挿であり、Final取引の包含予定ではない。根拠は `consensus/core/src/palw_state_v2/qf1_terminal_court.rs` の `fow1_public_final_cut`、`qf1_court_outcome_at`、`HARD_DUE` 処理。公開設定の採択前に静的確認した。
