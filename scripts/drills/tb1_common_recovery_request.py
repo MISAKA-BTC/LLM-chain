@@ -386,6 +386,31 @@ INITIAL_PROOF_STOCK = 8 + 1708 + 10520 + 1 + 4 * 4628 + 4 + 4 * 64 + 64
 SHORT_FREEZE_BYTES = 8 + 6 * 64 + 1 + 3 * (1 + COMMON_SIGNATURE_BYTES)
 
 
+STAGE_RESERVATION_BYTES = 2 * 64 + 2 * 8 + 3 * 9 * (2 * 8 + 6 * 8)
+
+
+def initial_ledger_writes(recovery, key_body):
+    """Borsh value bytes in the authenticated recovery and four CommonDutyKeys folds."""
+    bond = 64 + 4
+    source = bond + 64 + 2 * 8
+    # Fresh common-service lot, with liability_until=None and held=true.
+    lot = bond + 64 + 8 + 64 + 1 + 8 + 1 + 1 + 8
+    fixed = dict(successorKeyCommitments=4 * 64, authority=64, recoveryReceipt=2 * 64 + 1452,
+                 stageReservation=STAGE_RESERVATION_BYTES, activeIndex=4 + 64,
+                 duty=4 * (64 + bond) + 3 * 8, dueRows=4 * (64 + 1),
+                 bondSources=4 * source, lots=4 * lot, dutyPointers=4 * (bond + 8), heldBalances=4 * 8)
+    per_binding = key_body + 64 + 8
+    cases = {}
+    for votes, size in [('threeVotes', 'minimum'), ('fourVotes', 'maximum')]:
+        certificate = 4 + recovery[size]['payloadBytesPerRecord']
+        activation = certificate + sum(fixed.values())
+        cases[votes] = dict(certificate=certificate, recoveryValueBytes=activation,
+                            throughFourBindingsValueBytes=activation + 4 * per_binding)
+    return dict(fixedRecoveryValues=fixed, eachBindingValueBytes=per_binding, **cases,
+                scope='First assignment and four distinct seats. New values written including replacements. '
+                      'Excludes row keys, secondary indexes, UTXO, undo, snapshots and physical DB I/O.')
+
+
 def paid_original_window(rounds, short_freeze):
     gap = rounds['PANEL']['vssAndFreezeBlue'][5] - rounds['EXEC']['vssAndFreezeBlue'][5]
     minimum_gap = 8 if short_freeze else 4
@@ -563,6 +588,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                 paidOriginalWindow=paid_original_window(rounds, short_freeze),
                 signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
+                **(dict(initialLedgerWrites=initial_ledger_writes(recovery, key_body)) if authenticated_handover else {}),
                 initialCarrierPacking=initial_carrier_packing(recovery, setup, protected_mass),
                 **(dict(miningPublicationFees=mining_publication_fees(report)) if short_freeze else {}),
                 minimumBlockSliceForStageMaximum=floors,
@@ -574,7 +600,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                 **vote_exchange,
                 reservationLedger=dict(
                     assignmentKeyBytes=len(b'TB1/stage-capacity/v1/') + 64,
-                    assignmentValueBytes=2 * 64 + 2 * 8 + 3 * 9 * (2 * 8 + 6 * 8),
+                    assignmentValueBytes=STAGE_RESERVATION_BYTES,
                     activeIndexKeyBytes=len(b'TB1/stage-capacity-active/v1'),
                     activeIndexLengthPrefixBytes=4, activeIndexBytesPerOpenAssignment=64,
                     scope='Encoded stage reservation rows only. One immutable row per accepted assignment and one '

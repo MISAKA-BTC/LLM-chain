@@ -492,3 +492,9 @@ Nodeの `Calendar::add` は元期限経過後も未決caseがある割当の3用
 | retained bytes | 認証付きROLEの初回証跡31,073 Bと、EXEC・PANEL各1 B以上の正の予約により1割当あたり31,075 B以上。少なくとも前任・後継2世代で62,150 B、別の期限切れ世代に未決caseが残れば3世代で93,225 B以上。実資料・DBを含む推奨保存上限はこれより別途算出する。 |
 
 署名前レビューの `rollingRetentionFloor.expiredAssignmentsWithOpenCases` は実際に指定された段階表から1旧割当あたりの追加6列、追加保持可能数の上限と制約列を返す。未決caseの既存資料を破棄して枠を空ける処理はない。この上限を実際の選択枝に対する受付保証として使用しない。
+
+### 初回再始動と4席登録の台帳書き込み
+
+TB1RCV03の初回割当1件・異なる4席を前提に、Nodeの通常の状態遷移が書き込むBorsh値を計上。初回復旧では、署名済み原文（Vec長を含む）26,125 B（3署名）／30,753 B（4署名）、鍵commitment 256 B、認可ID 64 B、受付receipt 1,580 B、予約1,872 B、active索引68 B、役務552 B、期限索引4件260 B、Bond source 592 B、lot 892 B、lotポインタ304 B、拘束残高32 B。合計32,597／37,225 B。その後、鍵登録ごとにbinding本文3,045 Bとblock・blue 72 Bを書き込む。4席登録までの合計は45,065／49,693 B。各数値は1ノード分。
+
+これらは既存値の更新も含む論理書込量。前節の合意予約には署名証明など重複する項目があるため単純加算しない。DBキー、二次索引、UTXO、undo、snapshot、既存資料、端末journal、物理I/Oは別。署名前レビューの `initialLedgerWrites` に内訳を表示する。[初回復旧と鍵登録](../../../consensus/core/src/palw_state_v2/qf1_terminal_court.rs)・[役務の拘束](../../../consensus/core/src/palw_state_v2/bmr1/common_tb1.rs)

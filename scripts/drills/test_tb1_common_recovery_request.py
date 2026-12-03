@@ -421,6 +421,16 @@ class CommonRecoveryTest(unittest.TestCase):
         rounds['PANEL']['releaseFromDaa'] = 8
         self.assertGreater(review()['closeReachedReleaseDaa'], 0)
 
+    def test_initial_ledger_values_use_stored_binding_and_original_vote_count(self):
+        plan = proposal()
+        self.assertNotIn('initialLedgerWrites', r.capacity_review(plan))
+        writes = r.capacity_review(plan, short_freeze=True, authenticated_handover=True)['initialLedgerWrites']
+        self.assertEqual(writes['fourVotes']['certificate'] + 4 * 64 + 64, r.INITIAL_PROOF_STOCK)
+        self.assertEqual(writes['threeVotes']['certificate'], 26125)
+        self.assertEqual(writes['eachBindingValueBytes'], 3045 + 72)
+        self.assertEqual(writes['threeVotes']['throughFourBindingsValueBytes'], 45065)
+        self.assertEqual(writes['fourVotes']['throughFourBindingsValueBytes'], 49693)
+
     def test_joint_ready_reserves_its_entire_slice_until_exec_freeze(self):
         plan = proposal()
         plan.update(serviceUntilExclusive=420, evidenceUntilExclusive=430)
