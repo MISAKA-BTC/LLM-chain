@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 mod short_vote;
 
 use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::{
-    SCHEDULE_FREEZE_DOMAIN, ScheduleFreeze, ScheduleRound, ScheduleTimingPlan,
+    SCHEDULE_FREEZE_DOMAIN, ScheduleFreeze, SchedulePreparation, ScheduleRound, ScheduleTimingPlan,
 };
 
 // Keep this in the seat's persistent custody root. A branch, plan or key
@@ -32,10 +32,10 @@ pub fn record_schedule_vote(
     root: &Path, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
-    prepared: &kaspa_consensus_core::palw_tb1::qualification::Tb1Qualification<'_>,
+    prepared: &SchedulePreparation<'_>,
     seat: u8, key: &MLDSA87KeyPair,
 ) -> io::Result<Vec<u8>> {
-    let roster = prepared.roster();
+    let roster = prepared.qualification().roster();
     if roster.f != 1 || roster.holder_keys.len() != 4 ||
         roster.holder_keys.get(usize::from(seat)).is_none_or(|k| k.as_slice() != key.verification_key.as_slice()) {
         return Err(invalid("SCHEDULE signing key differs from the prepared seat"));
@@ -54,10 +54,10 @@ pub fn collect_schedule_votes(
     native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
-    prepared: &kaspa_consensus_core::palw_tb1::qualification::Tb1Qualification<'_>,
+    prepared: &SchedulePreparation<'_>,
     votes: [Option<&[u8]>; 4],
 ) -> io::Result<Option<Vec<u8>>> {
-    let roster = prepared.roster();
+    let roster = prepared.qualification().roster();
     if roster.f != 1 { return Err(invalid("unexpected SCHEDULE fault threshold")); }
     let keys = roster.holder_keys.try_into().map_err(|_| invalid("unexpected SCHEDULE roster size"))?;
     let id = round.freeze_vote_id(native, tip, state, freeze, block, timing, prepared)?;
@@ -84,7 +84,7 @@ pub fn sign_schedule_release(
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
     stability: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleStability,
-    prepared: &kaspa_consensus_core::palw_tb1::qualification::Tb1Qualification<'_>,
+    prepared: &SchedulePreparation<'_>,
     seat: u8, key: &MLDSA87KeyPair, shares: &[(usize, kaspa_consensus_core::palw_tb1::Tb1Field)], byte_limit: usize,
 ) -> io::Result<Vec<u8>> {
     use libcrux_ml_dsa::ml_dsa_87;
@@ -96,11 +96,11 @@ pub fn sign_schedule_release(
     };
     current()?;
     let round_ref = round.round_ref();
-    if prepared.round_ref() != round_ref.as_byte_slice() { return Err(invalid("wrong SCHEDULE custody round")); }
+    if prepared.qualification().round_ref() != round_ref.as_byte_slice() { return Err(invalid("wrong SCHEDULE custody round")); }
     let id = stability.release_id(native, tip, state, freeze, block, round.suite, timing, prepared)?;
-    let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: prepared.root(), freeze_id: id.as_bytes() };
+    let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: prepared.qualification().root(), freeze_id: id.as_bytes() };
     let row = Tb1HolderRelease { context, holder_slot: usize::from(seat), shares };
-    let mut packet = prepared.holder_release_message(&row, &key.verification_key, byte_limit)
+    let mut packet = prepared.qualification().holder_release_message(&row, &key.verification_key, byte_limit)
         .map_err(|_| invalid("SCHEDULE share vector or seat differs from qualification"))?;
     current()?;
     short_vote::reserve(root, schedule_vote_lock(round), id.as_byte_slice())?;
@@ -121,19 +121,19 @@ pub fn collect_schedule_releases(
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
     stability: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleStability,
-    prepared: &kaspa_consensus_core::palw_tb1::qualification::Tb1Qualification<'_>,
+    prepared: &SchedulePreparation<'_>,
     packets: &[Option<&[u8]>; 4], limits: kaspa_consensus_core::palw_tb1::publication::PublicationLimits,
 ) -> io::Result<Vec<u8>> {
     let check_view = || -> io::Result<()> {
         if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch
-            || prepared.round_ref() != round.round_ref().as_byte_slice() {
+            || prepared.qualification().round_ref() != round.round_ref().as_byte_slice() {
             return Err(invalid("SCHEDULE batch view or round changed"));
         }
         Ok(())
     };
     check_view()?;
     let id = stability.release_id(native, tip, state, freeze, block, round.suite, timing, prepared)?;
-    let payload = kaspa_consensus_core::palw_tb1::release_batch_carrier::assemble_schedule_releases(prepared, id, packets, limits)
+    let payload = kaspa_consensus_core::palw_tb1::release_batch_carrier::assemble_schedule_releases(prepared.qualification(), id, packets, limits)
         .map_err(|_| invalid("SCHEDULE release batch failed verification"))?;
     check_view()?;
     Ok(payload)

@@ -100,6 +100,25 @@ pub struct ScheduleRound {
     pub timing_plan: Hash64,
 }
 
+/// Ready and VSS records replayed through the exact selected block that froze the credit set.
+pub struct SchedulePreparation<'a> {
+    freeze_block: Hash64,
+    qualification: crate::palw_tb1::qualification::Tb1Qualification<'a>,
+}
+
+impl<'a> SchedulePreparation<'a> {
+    pub fn qualification(&self) -> &crate::palw_tb1::qualification::Tb1Qualification<'a> {
+        &self.qualification
+    }
+
+    fn at_freeze(&self, block: Hash64) -> std::io::Result<&crate::palw_tb1::qualification::Tb1Qualification<'a>> {
+        if self.freeze_block != block {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE preparation belongs to another freeze block"));
+        }
+        Ok(&self.qualification)
+    }
+}
+
 impl ScheduleRound {
     pub fn round_ref(&self) -> Hash64 {
         use sha3::{Digest, Sha3_512};
@@ -114,11 +133,11 @@ impl ScheduleRound {
     /// staging). A Ready carried in a merge block counts at its accepting
     /// selected block, and a body entry without acceptance does not count.
     pub fn prepare_on_branch<'a>(
-        &self, native: &dyn crate::api::ConsensusApi, parent: Hash64,
+        &self, native: &dyn crate::api::ConsensusApi, freeze_block: Hash64,
         roster: crate::palw_tb1::qualification::Tb1Roster<'a>, round_ref: &'a [u8; 64],
         timing: &ScheduleTimingPlan, dealers: &'a [usize],
         max_span: u64, max_entries: usize, max_ready: usize,
-    ) -> std::io::Result<crate::palw_tb1::qualification::Tb1Qualification<'a>> {
+    ) -> std::io::Result<SchedulePreparation<'a>> {
         use crate::palw_tb1::{qualification::{Tb1PreparationCut, Tb1Ready, Tb1Qualification}, ready_carrier};
         use std::io::{Error, ErrorKind};
         let invalid = |msg| Error::new(ErrorKind::InvalidData, msg);
@@ -128,13 +147,13 @@ impl ScheduleRound {
             || self.timing_plan != timing.commitment()? || roster.f != 1 || roster.coordinates.len() != 4 {
             return Err(invalid("inconsistent SCHEDULE preparation inputs"));
         }
-        let mut header = native.get_header(parent).map_err(Error::other)?;
+        let mut header = native.get_header(freeze_block).map_err(Error::other)?;
         let observed_through = header.blue_score;
-        if header.hash != parent || observed_through < deadline || observed_through - timing.exchange_through > max_span {
+        if header.hash != freeze_block || observed_through < deadline || observed_through - timing.exchange_through > max_span {
             return Err(invalid("selected prefix does not cover bounded SCHEDULE Ready window"));
         }
         let mut remaining = max_entries;
-        let dealer_ends = crate::palw_tb1::vss_public::schedule_dealer_ends(native, parent, roster, round_ref,
+        let dealer_ends = crate::palw_tb1::vss_public::schedule_dealer_ends(native, freeze_block, roster, round_ref,
             [timing.exchange_through, timing.complaints_through, timing.reveals_through, after], max_span, &mut remaining)?;
         let mut records = Vec::new();
         while header.blue_score > after {
@@ -157,8 +176,9 @@ impl ScheduleRound {
             round_ref, dealer_slot: *dealer, holder_slot: *holder, position: *position, end: *end, signature,
         }).collect();
         let cut = Tb1PreparationCut { round_ref, deadline_position: deadline, observed_through, dealer_ends: &dealer_ends, ready: &ready };
-        Tb1Qualification::resolve(roster, round_ref, timing.resources.as_bytes(), dealers, &cut, max_ready, ready_carrier::READY_MESSAGE_BYTES)
-            .map_err(|_| invalid("invalid selected SCHEDULE qualification"))
+        let qualification = Tb1Qualification::resolve(roster, round_ref, timing.resources.as_bytes(), dealers, &cut, max_ready, ready_carrier::READY_MESSAGE_BYTES)
+            .map_err(|_| invalid("invalid selected SCHEDULE qualification"))?;
+        Ok(SchedulePreparation { freeze_block, qualification })
     }
 
 }
@@ -243,9 +263,10 @@ impl ScheduleRound {
     pub fn freeze_vote_id(
         &self, native: &dyn crate::api::ConsensusApi, tip: Hash64, state: &crate::palw_state_v2::PalwChainStateV2,
         freeze: &ScheduleFreeze, block: Hash64, timing: &ScheduleTimingPlan,
-        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>,
+        prepared: &SchedulePreparation<'_>,
     ) -> std::io::Result<Hash64> {
         use std::io::{Error, ErrorKind};
+        let prepared = prepared.at_freeze(block)?;
         let round = self.round_ref();
         if timing.commitment()? != self.timing_plan || freeze.tb1_round_ref(self.suite, self.timing_plan) != round
             || prepared.round_ref() != round.as_byte_slice()
@@ -329,9 +350,10 @@ fn accepted_publication(
 impl ScheduleStability {
     fn verified_id(
         &self, native: &dyn crate::api::ConsensusApi, freeze: &ScheduleFreeze, block: Hash64,
-        round: Hash64, prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>,
+        round: Hash64, prepared: &SchedulePreparation<'_>,
     ) -> std::io::Result<Hash64> {
         use std::io::{Error, ErrorKind};
+        let prepared = prepared.at_freeze(block)?;
         if prepared.round_ref() != round.as_byte_slice()
             || prepared.roster_root().map_err(|_| Error::new(ErrorKind::InvalidData, "invalid SCHEDULE roster"))? != freeze.roster.as_bytes() {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE qualification differs from freeze"));
@@ -345,7 +367,7 @@ impl ScheduleStability {
     pub fn release_id(
         &self, native: &dyn crate::api::ConsensusApi, tip: Hash64, state: &crate::palw_state_v2::PalwChainStateV2,
         freeze: &ScheduleFreeze, block: Hash64, suite: Hash64, timing: &ScheduleTimingPlan,
-        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>,
+        prepared: &SchedulePreparation<'_>,
     ) -> std::io::Result<Hash64> {
         use std::io::{Error, ErrorKind};
         let round = freeze.tb1_round_ref(suite, timing.commitment()?);
@@ -411,7 +433,7 @@ impl ScheduleBatch<'_> {
     /// The producer cannot obtain an authenticated ScheduleSeed from this API.
     pub fn template_marker(
         &self, native: &dyn crate::api::ConsensusApi, template_parent: Hash64, candidate_blue: u64,
-        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
+        prepared: &SchedulePreparation<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
     ) -> std::io::Result<ScheduleTemplateMarker> {
         let (marker, _) = self.reconstruct(native, template_parent, candidate_blue, prepared, limits)?;
         Ok(ScheduleTemplateMarker { parent: template_parent, blue_score: candidate_blue, marker })
@@ -420,7 +442,7 @@ impl ScheduleBatch<'_> {
     /// Authenticate the actual certificate on the consumer's selected prefix.
     pub fn published_seed(
         &self, native: &dyn crate::api::ConsensusApi, parent: Hash64, certificate_block: Hash64,
-        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
+        prepared: &SchedulePreparation<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
     ) -> std::io::Result<ScheduleSeed> {
         use std::io::{Error, ErrorKind};
         if certificate_block != parent && !native.is_chain_ancestor_of(certificate_block, parent).map_err(Error::other)? {
@@ -437,7 +459,7 @@ impl ScheduleBatch<'_> {
 
     fn reconstruct(
         &self, native: &dyn crate::api::ConsensusApi, template_parent: Hash64, certificate_at: u64,
-        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
+        prepared: &SchedulePreparation<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
     ) -> std::io::Result<([u8; 64], ReconstructedSeed)> {
         let Self { freeze, freeze_block, stability, suite, timing, carrier, batch_tx, accepting } = *self;
         let stable_block = stability.accepted_in;
@@ -475,8 +497,9 @@ impl ScheduleBatch<'_> {
             return Err(invalid("invalid SCHEDULE release carrier or publication window"));
         }
         let round = freeze.tb1_round_ref(suite, timing_plan);
-        let qualification = prepared.root();
         let freeze_id = stability.verified_id(native, freeze, freeze_block, round, prepared)?;
+        let prepared = prepared.qualification();
+        let qualification = prepared.root();
         let round_bytes = round.as_bytes();
         let context = Tb1ReleaseContext { round_ref: &round_bytes, qual_root: qualification, freeze_id: freeze_id.as_bytes() };
         let cut = Tb1ReleaseCut { context, closed_at, stable_at,

@@ -792,3 +792,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1HCR01のROLE保持予約に、候補上限に応じたfreeze台帳行と後継4席の割当行を追加。署名前の継続計画審査とNodeのfreeze受付に接続。Pythonの復旧計画回帰53件が成功。公開容量・有効化境界・実署名は未確定。
 - 通常交代後のROLE freeze作成に、選択枝のhandoverと前世代のfreezeから当該世代のtermsを導く経路を接続。初回のみ外部openingが必要。通常CLIの手数料署名前にもNodeと共通の候補保存枠検査を実施。Rust構文・差分確認、公開網での世代交代は未実証。
 - 公開SmolLM2用の4台照合に --distribution-only を追加。実売買前に同一Finalの受賞原資、coinbase受付、POSITION購入・配分とMiner残高差分を既存の照合器で記録できる。受賞・注文検証のPython回帰33件成功。公開Final、配布の実測、実売買は未実施。
+- SCHEDULE のfreeze投票・share解放・batch集約・certificate読取りで、汎用の資格情報を直接渡す経路を除去した。freeze blockの選択履歴からVSSとReadyを再構成した結果を受け取り、別block由来の結果を拒否する。Rust構文と差分を確認。公開profile用のnative carrier・RateClock readerと正規publicationの実動は未完了。
