@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- V11 適用時の旧BASE単発申立てを合意コードと照合。想定57,677 BはOneMoveのobject上限34,000 Bを超え受付不可。1入力1釣銭なら単一申立てのtransient上限165,972。session・通常処理・既存Finalの異議予約は別途保全する。
+
 - IBM の同期済み testnet-12（選択tip DAA 23675、照会前後同一）で MAD2 委員会未登録・SmolLM2 未認可を確認。TB1HCR01 の予約式と既存 carrier 形状から、公開窓を分けても既存Court・通常処理へ残せる transient Mass は最大250,892と算出。旧BASE契約との適合と採択値は未確定。
 
 - SmolLM2 の投票 CLI は、選択台帳から開いた ballot と依頼の commitment を署名・手数料付き組立ての前に照合する。manifest の policy/version は元提案と照合し、委員交代後に新しい委員会を参照して元提案を拒否する重複判定を除去。Rust のコンパイル・実署名は未実施。
