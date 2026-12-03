@@ -1810,6 +1810,23 @@ impl ConsensusApi for Consensus {
             &self.config.params, state, purpose, close, packets))
     }
 
+
+    fn palw_schedule_mass_parameters(&self) -> std::io::Result<kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
+        Ok(kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(&self.config.params))
+    }
+
+    fn palw_schedule_service_backed(&self, tip: BlockHash, assignment: BlockHash) -> std::io::Result<bool> {
+        self.read_funded_tb1_state(tip, |state, unspent| {
+            let point = state.last_point().ok_or_else(|| std::io::Error::other("missing selected SCHEDULE duty point"))?;
+            for seat in 0..4 {
+                if !state.tb1_mining_duty_backed(assignment, seat, point.daa_score, &mut *unspent).map_err(std::io::Error::other)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
+    }
+
     fn palw_tb1_funded_mining_duty(&self, tip: BlockHash, assignment: BlockHash, seat: usize, close: BlockHash,
         purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose)
         -> std::io::Result<Option<(kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,

@@ -1,0 +1,491 @@
+//! Unactivated testnet-12 candidate for pre-VSS SCHEDULE plan disclosure. A
+//! profile pins one previously accepted block. Only funded records accepted
+//! there can open plans, so replay and signer choice cannot replace the plan.
+use super::{SchedulePolicy, SchedulePreparation, ScheduleRound, ScheduleTimingPlan};
+use crate::{
+    Hash64,
+    api::ConsensusApi,
+    palw_state_v2::PalwChainStateV2,
+    palw_tb1::{
+        bootstrap::Tb1BootstrapPlan,
+        publication::PublicationLimits,
+        qualification::Tb1Roster,
+        signatures,
+        stage_capacity::{self, Resources},
+    },
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+use sha3::{Digest, Sha3_512};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
+
+const TAG: &[u8; 8] = b"TB1SPL01";
+const SIGNATURE_BYTES: usize = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
+pub const SEAT_DOMAIN: &[u8] = b"MISAKA/TB1/SCHEDULE/plan-seat/v1";
+pub const CHANNEL_DOMAIN: &[u8] = b"MISAKA/TB1/SCHEDULE/plan-channel/v1";
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+fn digest(label: &[u8], bytes: &[u8]) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new().chain_update(label).chain_update(bytes).finalize().into())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct ScheduleLimits {
+    pub max_span: u64,
+    pub max_entries: u32,
+    pub max_ready: u32,
+    pub max_release_message: u32,
+    pub max_matrix_cells: u32,
+}
+
+impl ScheduleLimits {
+    pub fn publication(self) -> PublicationLimits {
+        PublicationLimits {
+            records: 4,
+            message_bytes: self.max_release_message as usize,
+            matrix_cells: self.max_matrix_cells as usize,
+        }
+    }
+}
+
+/// Fixed-width unsigned body. Phase boundaries are inclusive through Ready;
+/// release begins at cuts[5] and ends before cuts[6]. The first five resource
+/// dimensions are per-block, the last is simultaneously retained stock.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct SchedulePlanBody {
+    pub network: Hash64,
+    pub carrier_network: [u8; 32],
+    pub policy_generation: u64,
+    pub suite: Hash64,
+    pub generation: u64,
+    pub round: u64,
+    pub assignment: Hash64,
+    pub cohort_authority: Hash64,
+    pub roster: Hash64,
+    pub channel_keys: [[u8; 2592]; 4],
+    pub cuts: [u64; 7],
+    pub evidence_until_exclusive_daa: u64,
+    pub phases: [Resources; 9],
+    pub limits: ScheduleLimits,
+}
+
+impl SchedulePlanBody {
+    pub fn signing_statement(&self, seat: u8) -> io::Result<Vec<u8>> {
+        if seat >= 4 {
+            return Err(invalid("unknown SCHEDULE plan seat"));
+        }
+        // Delegate this independent channel once per certified cohort. Funding or
+        // revising another round does not require a new four-party plan vote.
+        borsh::to_vec(&(
+            self.network,
+            self.carrier_network,
+            self.assignment,
+            self.cohort_authority,
+            self.roster,
+            seat,
+            &self.channel_keys[usize::from(seat)],
+        ))
+    }
+
+    fn id(&self) -> io::Result<Hash64> {
+        Ok(digest(b"MISAKA/TB1/SCHEDULE/plan/v1", &borsh::to_vec(self)?))
+    }
+
+    pub fn check_candidate(
+        &self,
+        policy: &SchedulePolicy,
+        anchor_blue: u64,
+        mass: &crate::palw_native_carriage_v22::NativeCarriageMassParamsV22,
+    ) -> io::Result<()> {
+        let plan = SchedulePlan::from_body(self.clone(), Vec::new(), anchor_blue, policy)?;
+        plan.check_carriage(mass)?;
+        check_plan_calendar(std::slice::from_ref(&plan), anchor_blue, policy)
+    }
+
+    pub fn verify_enrollment(
+        &self,
+        seat: u8,
+        key: &MLDSA87VerificationKey,
+        seat_signature: &[u8],
+        channel_signature: &[u8],
+    ) -> io::Result<()> {
+        let statement = self.signing_statement(seat)?;
+        let channel = MLDSA87VerificationKey::new(self.channel_keys[usize::from(seat)]);
+        if !signatures::verify(key, seat_signature, &statement, SEAT_DOMAIN)
+            || !signatures::verify(&channel, channel_signature, &statement, CHANNEL_DOMAIN)
+        {
+            return Err(invalid("SCHEDULE seat delegation or independent channel possession failed"));
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self, seat_signatures: [&[u8]; 4], channel_signatures: [&[u8]; 4]) -> io::Result<Vec<u8>> {
+        let mut out = TAG.to_vec();
+        out.extend_from_slice(&borsh::to_vec(self)?);
+        for (seat, channel) in seat_signatures.into_iter().zip(channel_signatures) {
+            if seat.len() != SIGNATURE_BYTES || channel.len() != SIGNATURE_BYTES {
+                return Err(invalid("invalid SCHEDULE plan signature length"));
+            }
+            out.extend_from_slice(seat);
+            out.extend_from_slice(channel);
+        }
+        Ok(out)
+    }
+}
+
+/// The approved anchor, bounded funded acceptance coordinates, and profile
+/// partition were checked by read_all. The common service duty and its
+/// original registered keys are checked against the actual consuming prefix.
+pub struct SchedulePlan {
+    body: SchedulePlanBody,
+    votes: Vec<u8>,
+    round: ScheduleRound,
+    timing: ScheduleTimingPlan,
+    policy: SchedulePolicy,
+    anchor_blue: u64,
+}
+
+impl SchedulePlan {
+    pub fn round(&self) -> ScheduleRound {
+        self.round
+    }
+    pub fn timing(&self) -> ScheduleTimingPlan {
+        self.timing
+    }
+    pub fn limits(&self) -> ScheduleLimits {
+        self.body.limits
+    }
+    pub fn assignment(&self) -> Hash64 {
+        self.body.assignment
+    }
+    pub fn channel_keys(&self) -> &[[u8; 2592]; 4] {
+        &self.body.channel_keys
+    }
+    pub fn phase_resources(&self) -> &[Resources; 9] {
+        &self.body.phases
+    }
+
+    fn decode(payload: &[u8], anchor_blue: u64, policy: &SchedulePolicy) -> io::Result<Self> {
+        let raw = payload.strip_prefix(TAG).ok_or_else(|| invalid("invalid SCHEDULE plan tag"))?;
+        let split = raw.len().checked_sub(8 * SIGNATURE_BYTES).ok_or_else(|| invalid("incomplete SCHEDULE plan"))?;
+        let (raw_body, votes) = raw.split_at(split);
+        Self::from_body(borsh::from_slice(raw_body)?, votes.to_vec(), anchor_blue, policy)
+    }
+
+    fn from_body(body: SchedulePlanBody, votes: Vec<u8>, anchor_blue: u64, policy: &SchedulePolicy) -> io::Result<Self> {
+        let id = body.id()?;
+        let [exchange_through, complaints_through, reveals_through, ready_after, ready_through, release_from, deadline_exclusive] =
+            body.cuts;
+        let resources = digest(
+            b"MISAKA/TB1/SCHEDULE/resources/v1",
+            &borsh::to_vec(&(body.assignment, body.cuts, body.evidence_until_exclusive_daa, body.phases, body.limits))?,
+        );
+        let timing = ScheduleTimingPlan {
+            governing_plan: id,
+            resources,
+            exchange_through,
+            complaints_through,
+            reveals_through,
+            ready_after,
+            ready_through,
+            release_from,
+            deadline_exclusive,
+        };
+        let round = ScheduleRound {
+            network: body.network,
+            suite: body.suite,
+            generation: body.generation,
+            round: body.round,
+            roster: body.roster,
+            timing_plan: timing.commitment()?,
+        };
+        if body.carrier_network != policy.carrier_network
+            || body.policy_generation != policy.generation
+            || [body.network, body.roster, body.suite, body.assignment, body.cohort_authority].contains(&Hash64::default())
+            || anchor_blue >= exchange_through
+            || body.limits.max_span < deadline_exclusive - exchange_through
+            || body.limits.max_entries < body.limits.max_ready
+            || body.limits.max_entries < 96
+            || body.limits.max_ready < 16
+            || body.limits.max_release_message < (4 + 3 * 64 + 8 + 4 * 70)
+            || (body.limits.max_matrix_cells as usize)
+                < 4 * crate::palw_tb1::reconstruction::matrix_cells(1, 1, 4)
+                    .map_err(|_| invalid("invalid four-seat SCHEDULE reconstruction dimensions"))?
+            || body.channel_keys.contains(&[0; 2592])
+            || body.channel_keys.iter().collect::<BTreeSet<_>>().len() != 4
+            || body.evidence_until_exclusive_daa <= policy.activation_daa
+        {
+            return Err(invalid("SCHEDULE plan does not fit the configured clock, roster or limits"));
+        }
+        Ok(Self { body, votes, round, timing, policy: *policy, anchor_blue })
+    }
+
+    fn check_carriage(&self, native: &crate::palw_native_carriage_v22::NativeCarriageMassParamsV22) -> io::Result<()> {
+        use crate::palw_native_carriage_v22::NativeCarrierEnvelopeV22;
+        use crate::palw_tb1::{ready_carrier, winner_capacity::funded_control_envelope};
+        let cuts = self.body.cuts;
+        let ready = ready_carrier::READY_PACKET_BYTES as u64;
+        let release = 8 + 4 + 4 * (4 + (4 + 3 * 64 + 8 + 4 * 70) + SIGNATURE_BYTES as u64);
+        let freeze = super::SCHEDULE_FREEZE_TAG.len() as u64 + 64 + 3 * (1 + SIGNATURE_BYTES as u64);
+        let broadcast = 8 + 2 * 64 + 8 + 1 + SIGNATURE_BYTES as u64;
+        for (phase, count, bytes, width) in [
+            (1, 48u64, broadcast + 4 + 2 * 66, cuts[1] - cuts[0]),
+            (2, 16, broadcast + 4 + 4 * 66, cuts[2] - cuts[1]),
+            (3, 16, broadcast, cuts[3] - cuts[2]),
+            (4, 16, ready, cuts[4] - cuts[3]),
+            (5, 1, freeze, 1),
+            (6, 1, release, 1),
+            (7, 1, 8 + 2 * 64, 1),
+        ] {
+            let mass = native
+                .non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: bytes, ..funded_control_envelope() })
+                .map_err(io::Error::other)?;
+            let axes = self.body.phases[phase].0;
+            let per_block = (axes[0] / mass.compute_mass.max(1)).min(axes[1] / mass.transient_mass.max(1)).min(axes[4] / bytes);
+            if per_block == 0 || count.div_ceil(per_block) > width {
+                return Err(invalid("SCHEDULE phase cannot carry its maximum complete funded records"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read_all(native: &dyn ConsensusApi, policy: &SchedulePolicy, parent: Hash64) -> io::Result<Vec<Self>> {
+        if policy.plan_anchor == Hash64::default()
+            || parent != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, parent).map_err(io::Error::other)?
+        {
+            return Err(invalid("approved SCHEDULE plan anchor outside selected prefix"));
+        }
+        let header = native.get_header(policy.plan_anchor).map_err(io::Error::other)?;
+        if crate::hashing::header::hash(&header) != policy.plan_anchor {
+            return Err(invalid("SCHEDULE plan anchor header differs"));
+        }
+        let mut remaining = policy.max_plan_entries as usize;
+        let mut plans = BTreeMap::<(u64, u64), Self>::new();
+        let mut material_bytes = 0u64;
+        super::visit_schedule_plan_carriers_at(native, policy.plan_anchor, &mut remaining, |_, tx| {
+            if tx.payload.starts_with(TAG) {
+                material_bytes = material_bytes
+                    .checked_add(tx.payload.len() as u64)
+                    .filter(|&bytes| bytes <= policy.schedule_partition.0[5])
+                    .ok_or_else(|| invalid("SCHEDULE plan packets exceed reserved stock"))?;
+                let plan = Self::decode(&tx.payload, header.blue_score, policy)?;
+                match plans.entry((plan.body.generation, plan.body.round)) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(plan);
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut entry) if entry.get().body == plan.body => {
+                        // Enrollment signatures may be randomized or retransmitted. Only
+                        // the immutable plan body contributes to the round and resource IDs.
+                        entry.get_mut().votes.extend_from_slice(&plan.votes);
+                    }
+                    _ => return Err(invalid("conflicting SCHEDULE plans in approved anchor")),
+                }
+            }
+            Ok(())
+        })?;
+        let plans: Vec<_> = plans.into_values().collect();
+        check_plan_calendar(&plans, header.blue_score, policy)?;
+        let native_mass = native.palw_schedule_mass_parameters()?;
+        for p in &plans {
+            p.check_carriage(&native_mass)?;
+        }
+        Ok(plans)
+    }
+
+    pub fn read(
+        native: &dyn ConsensusApi,
+        policy: &SchedulePolicy,
+        parent: Hash64,
+        generation: u64,
+        round: u64,
+    ) -> io::Result<Option<Self>> {
+        Ok(Self::read_all(native, policy, parent)?.into_iter().find(|p| p.round.generation == generation && p.round.round == round))
+    }
+
+    pub fn check_backing(
+        &self,
+        state: &PalwChainStateV2,
+        mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+    ) -> io::Result<bool> {
+        let point = state.last_point().ok_or_else(|| invalid("missing selected SCHEDULE duty point"))?;
+        for seat in 0..4 {
+            if !state.tb1_mining_duty_backed(self.body.assignment, seat, point.daa_score, &mut unspent).map_err(io::Error::other)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn epoch(&self, state: &PalwChainStateV2) -> io::Result<crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch> {
+        use crate::palw_tb1::common_role::RoleSource;
+        let Some(RoleSource::Common(epoch)) = RoleSource::for_schedule(state, self.body.assignment)? else {
+            return Err(invalid("SCHEDULE requires the original common-bond authority"));
+        };
+        if epoch.epoch_number != self.body.generation
+            || epoch.plan.suite != self.body.suite
+            || epoch.authority_id != Some(self.body.cohort_authority)
+            || !epoch.uses_authenticated_policy(Some(stage_capacity::TESTNET12_INITIAL_POLICY.id()))?
+        {
+            return Err(invalid("SCHEDULE authority differs from authenticated common cohort"));
+        }
+        Ok(epoch)
+    }
+
+    pub fn check_anchor(&self, native: &dyn ConsensusApi, state: &PalwChainStateV2) -> io::Result<()> {
+        if !self.epoch(state)?.authenticated_at(native, self.policy.plan_anchor)? {
+            return Err(invalid("SCHEDULE plan preceded common seat authorization"));
+        }
+        Ok(())
+    }
+
+    pub fn roster_keys(&self, state: &PalwChainStateV2) -> io::Result<[MLDSA87VerificationKey; 4]> {
+        let point = state.last_point().ok_or_else(|| invalid("missing SCHEDULE duty state"))?;
+        let epoch = self.epoch(state)?;
+        let first = state.tb1_common_duty_keys(self.body.assignment, 0)?.ok_or_else(|| invalid("missing common seat binding"))?;
+        if first.network != self.round.network
+            || point.daa_score < self.policy.activation_daa
+            || state.tb1_cohort_authority(self.body.assignment)? != Some(self.body.cohort_authority)
+        {
+            return Err(invalid("SCHEDULE common cohort is not authorized in this prefix"));
+        }
+        let duty = state
+            .tb1_common_service_duty(self.body.assignment)
+            .map_err(io::Error::other)?
+            .ok_or_else(|| invalid("missing SCHEDULE common service duty"))?;
+        if point.daa_score >= duty.service_until_exclusive
+            || point.daa_score >= self.body.evidence_until_exclusive_daa
+            || duty.evidence_until_exclusive < self.body.evidence_until_exclusive_daa
+            || duty.exposure_sompi == 0
+        {
+            return Err(invalid("SCHEDULE duty is outside its original bond term"));
+        }
+        let partition = stage_capacity::TESTNET12_INITIAL_POLICY
+            .partition
+            .subtract(self.policy.schedule_partition)
+            .ok_or_else(|| invalid("SCHEDULE exceeds the adopted common partition"))?;
+        if !stage_capacity::existing_duties_fit(state, partition)? {
+            return Err(invalid("existing duties still occupy the proposed SCHEDULE partition"));
+        }
+        let channel_ids = self.body.channel_keys.each_ref().map(crate::palw_tb1::common_keys::channel_commitment);
+        let mut keys = Vec::with_capacity(4);
+        for seat in 0..4 {
+            if state.tb1_common_key_point(self.body.assignment, seat as u8)?.is_none_or(|(_, blue)| blue > self.anchor_blue)
+                || channel_ids.contains(&crate::palw_tb1::common_keys::channel_commitment(&epoch.keys[seat]))
+                || epoch.channels[seat].iter().any(|id| channel_ids.contains(id))
+            {
+                return Err(invalid("SCHEDULE channel is not independent of the selected duty keys"));
+            }
+            let signing = MLDSA87VerificationKey::new(epoch.keys[seat]);
+            let start = seat * 2 * SIGNATURE_BYTES;
+            if !self.votes.chunks_exact(8 * SIGNATURE_BYTES).any(|batch| {
+                let (seat_vote, channel_vote) = batch[start..start + 2 * SIGNATURE_BYTES].split_at(SIGNATURE_BYTES);
+                self.body.verify_enrollment(seat as u8, &signing, seat_vote, channel_vote).is_ok()
+            }) {
+                return Err(invalid("missing valid SCHEDULE channel enrollment"));
+            }
+            keys.push(signing);
+        }
+        let keys: [MLDSA87VerificationKey; 4] = keys.try_into().map_err(|_| invalid("incomplete SCHEDULE common roster"))?;
+        let coordinates = Tb1BootstrapPlan::coordinates();
+        let root = (Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 })
+            .root()
+            .map_err(|_| invalid("invalid SCHEDULE roster keys"))?;
+        if self.round.roster.as_bytes() != root {
+            return Err(invalid("SCHEDULE roster differs from its fixed coordinates and keys"));
+        }
+        Ok(keys)
+    }
+
+    pub fn prepare_on_branch<'a>(
+        &self,
+        native: &dyn ConsensusApi,
+        freeze_block: Hash64,
+        state: &PalwChainStateV2,
+        roster: Tb1Roster<'a>,
+        round_ref: &'a [u8; 64],
+    ) -> io::Result<SchedulePreparation<'a>> {
+        if !native.is_chain_ancestor_of(self.policy.plan_anchor, freeze_block).map_err(io::Error::other)? {
+            return Err(invalid("SCHEDULE freeze does not descend from its plan"));
+        }
+        self.check_anchor(native, state)?;
+        self.roster_keys(state)?;
+        let limits = self.limits();
+        let mut prepared = self.round.prepare_cut(
+            native,
+            freeze_block,
+            state,
+            roster,
+            round_ref,
+            &self.timing,
+            None,
+            limits.max_span,
+            limits.max_entries as usize,
+            limits.max_ready as usize,
+        )?;
+        prepared.plan_anchor = Some(self.policy.plan_anchor);
+        Ok(prepared)
+    }
+}
+
+/// All plans fixed by the anchor share the same carved-out six-dimensional
+/// partition. Keep every plan's evidence stock reserved so unresolved cases
+/// never release space merely because its original deadline passed.
+fn check_plan_calendar(plans: &[SchedulePlan], anchor_blue: u64, policy: &SchedulePolicy) -> io::Result<()> {
+    let mut events = BTreeMap::<u64, [i128; 6]>::new();
+    let mut stock = policy.history_stock_bytes().ok_or_else(|| invalid("invalid SCHEDULE history stock allocation"))?;
+    for plan in plans {
+        let body = &plan.body;
+        let [exchange, complaint, reveal, consistent, ready, release, end] = body.cuts;
+        let bounds = [anchor_blue, exchange + 1, complaint + 1, reveal + 1, consistent + 1, ready + 1, release, end];
+        for (phase, axes) in body.phases.iter().take(8).enumerate() {
+            let (start, end) = if phase == 7 { (release, end) } else { (bounds[phase], bounds[phase + 1]) };
+            if axes.0[2] == 0 || axes.0[3] == 0 || axes.0[4] == 0 {
+                return Err(invalid("SCHEDULE phase lacks verification, IO or transport capacity"));
+            }
+            for (dimension, &value) in axes.0.iter().enumerate() {
+                events.entry(start).or_default()[dimension] += i128::from(value);
+                events.entry(end).or_default()[dimension] -= i128::from(value);
+            }
+        }
+        let keep = body.phases[8];
+        if keep.0[..5] != [0; 5] {
+            return Err(invalid("SCHEDULE retention row must contain standing stock only"));
+        }
+        let inventory = u64::from(policy.max_reservation_changes) * 65;
+        let slot_bytes = policy.max_schedule_slots.checked_mul(8).ok_or_else(|| invalid("SCHEDULE slot inventory overflow"))?;
+        // Retained coordinates (carrier, transaction and index) plus the permanent
+        // anchor key/framing. A retransmission occupies its own retained record.
+        let copies = (plan.votes.len() / (8 * SIGNATURE_BYTES)).max(1) as u64;
+        let per_copy = borsh::object_length(body)? as u64 + 8 + 8 * SIGNATURE_BYTES as u64 + 136;
+        let packets =
+            per_copy.checked_mul(copies).and_then(|n| n.checked_add(160)).ok_or_else(|| invalid("SCHEDULE plan stock overflow"))?;
+        let minimum = inventory
+            .checked_add(slot_bytes)
+            .and_then(|n| n.checked_add(packets))
+            .and_then(|n| n.checked_add(470_000 + 20_472 + 3 * (1 + SIGNATURE_BYTES as u64) + 72 + 8))
+            .ok_or_else(|| invalid("SCHEDULE retained obligation overflow"))?;
+        if keep.0[5] < minimum {
+            return Err(invalid("SCHEDULE stock cannot retain its plan, VSS and frozen inventory"));
+        }
+        stock = stock.checked_add(keep.0[5]).ok_or_else(|| invalid("SCHEDULE stock overflow"))?;
+    }
+    let mut current = [0i128; 6];
+    current[5] = i128::from(stock);
+    if stock > policy.schedule_partition.0[5] {
+        return Err(invalid("SCHEDULE retention exceeds the approved partition"));
+    }
+    for deltas in events.into_values() {
+        for i in 0..6 {
+            current[i] += deltas[i];
+            if current[i] > i128::from(policy.schedule_partition.0[i]) {
+                return Err(invalid("overlapping SCHEDULE phases exceed partition"));
+            }
+        }
+    }
+    Ok(())
+}

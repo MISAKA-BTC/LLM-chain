@@ -1,6 +1,8 @@
 //! Consumer boundary for RFC-0006 §6.2 and RFC-0014 §3. These are native
 //! verification inputs. The TB1 suite owns the wire codec and publication gate.
 pub mod allocation;
+mod plan;
+pub use plan::{CHANNEL_DOMAIN, SEAT_DOMAIN, SchedulePlan, SchedulePlanBody, ScheduleLimits};
 mod receipt;
 pub use receipt::{PublishedSchedule, ScheduleSlotAuthority};
 pub mod history;
@@ -37,6 +39,9 @@ pub struct SchedulePolicy {
     pub generation: u64,
     pub purpose_domain: Hash64,
     pub allocation_policy: Hash64,
+    pub plan_anchor: Hash64,
+    pub max_plan_entries: u32,
+    pub schedule_partition: crate::palw_tb1::stage_capacity::Resources,
     pub credit_lifetime_daa: u64,
     pub permit_lifetime_slots: u64,
     pub publication_lead_slots: u64,
@@ -130,6 +135,8 @@ pub struct SchedulePreparation<'a> {
     freeze: ScheduleFreeze,
     freeze_block: Hash64,
     qualification: crate::palw_tb1::qualification::Tb1Qualification<'a>,
+    needs_approved_plan: bool,
+    plan_anchor: Option<Hash64>,
 }
 
 impl<'a> SchedulePreparation<'a> {
@@ -138,7 +145,7 @@ impl<'a> SchedulePreparation<'a> {
     }
 
     fn at_freeze(&self, freeze: &ScheduleFreeze, block: Hash64) -> std::io::Result<&crate::palw_tb1::qualification::Tb1Qualification<'a>> {
-        if self.freeze_block != block || &self.freeze != freeze {
+        if self.freeze_block != block || &self.freeze != freeze || (self.needs_approved_plan && self.plan_anchor.is_none()) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE preparation differs from the selected reservation freeze"));
         }
         Ok(&self.qualification)
@@ -159,10 +166,18 @@ impl ScheduleRound {
     /// staging). A Ready carried in a merge block counts at its accepting
     /// selected block, and a body entry without acceptance does not count.
     pub fn prepare_on_branch<'a>(
+        &self, native: &dyn crate::api::ConsensusApi, freeze_block: Hash64, state: &crate::palw_state_v2::PalwChainStateV2,
+        roster: crate::palw_tb1::qualification::Tb1Roster<'a>, round_ref: &'a [u8; 64], timing: &ScheduleTimingPlan,
+        dealers: &'a [usize], max_span: u64, max_entries: usize, max_ready: usize,
+    ) -> std::io::Result<SchedulePreparation<'a>> {
+        self.prepare_cut(native, freeze_block, state, roster, round_ref, timing, Some(dealers), max_span, max_entries, max_ready)
+    }
+
+    fn prepare_cut<'a>(
         &self, native: &dyn crate::api::ConsensusApi, freeze_block: Hash64,
         state: &crate::palw_state_v2::PalwChainStateV2,
         roster: crate::palw_tb1::qualification::Tb1Roster<'a>, round_ref: &'a [u8; 64],
-        timing: &ScheduleTimingPlan, dealers: &'a [usize],
+        timing: &ScheduleTimingPlan, dealers: Option<&'a [usize]>,
         max_span: u64, max_entries: usize, max_ready: usize,
     ) -> std::io::Result<SchedulePreparation<'a>> {
         use crate::palw_tb1::{qualification::{Tb1PreparationCut, Tb1Ready, Tb1Qualification}, ready_carrier};
@@ -209,9 +224,10 @@ impl ScheduleRound {
             round_ref, dealer_slot: *dealer, holder_slot: *holder, position: *position, end: *end, signature,
         }).collect();
         let cut = Tb1PreparationCut { round_ref, deadline_position: deadline, observed_through, dealer_ends: &dealer_ends, ready: &ready };
-        let qualification = Tb1Qualification::resolve(roster, round_ref, timing.resources.as_bytes(), dealers, &cut, max_ready, ready_carrier::READY_MESSAGE_BYTES)
+        let qualification = Tb1Qualification::resolve_set(roster, round_ref, timing.resources.as_bytes(), dealers, &cut, max_ready, ready_carrier::READY_MESSAGE_BYTES)
             .map_err(|_| invalid("invalid selected SCHEDULE qualification"))?;
-        Ok(SchedulePreparation { freeze, freeze_block, qualification })
+        let needs_approved_plan = state.frozen_exec_inventory(&freeze, freeze_block)?.is_some();
+        Ok(SchedulePreparation { freeze, freeze_block, qualification, needs_approved_plan, plan_anchor: None })
     }
 
 }

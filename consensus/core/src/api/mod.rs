@@ -588,6 +588,15 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    fn palw_schedule_mass_parameters(&self) -> std::io::Result<crate::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native SCHEDULE mass parameters unavailable"))
+    }
+
+    /// Four still-backed common service lots in a single selected parent and UTXO view.
+    fn palw_schedule_service_backed(&self, _tip: BlockHash, _assignment: BlockHash) -> std::io::Result<bool> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected SCHEDULE funding view unavailable"))
+    }
+
     /// Resolve the still-funded original common mining obligation at this selected tip.
     fn palw_tb1_funded_mining_duty(&self, _tip: BlockHash, _assignment: BlockHash, _seat: usize, _close: BlockHash,
         _purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose)

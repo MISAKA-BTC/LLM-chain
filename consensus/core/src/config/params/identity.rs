@@ -1820,6 +1820,9 @@ impl Params {
             h.write(schedule.generation.to_le_bytes());
             h.write(schedule.purpose_domain.as_byte_slice());
             h.write(schedule.allocation_policy.as_byte_slice());
+            h.write(schedule.plan_anchor.as_byte_slice());
+            h.write(schedule.max_plan_entries.to_le_bytes());
+            for value in schedule.schedule_partition.0 { h.write(value.to_le_bytes()); }
             h.write(schedule.credit_lifetime_daa.to_le_bytes());
             h.write(schedule.permit_lifetime_slots.to_le_bytes());
             h.write(schedule.publication_lead_slots.to_le_bytes());

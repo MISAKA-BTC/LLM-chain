@@ -16,8 +16,16 @@ pub const WIRE_BYTES: usize = 64 * 2 + 8 * 2 + 3 * PHASES * (16 + DIMENSIONS * 8
 
 /// Compute Mass, transient Mass, verifier work, I/O bytes, transport bytes, retained bytes.
 /// First five columns are per-block service slices; the last is simultaneous stock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize, serde::Deserialize)]
 pub struct Resources(pub [u64; DIMENSIONS]);
+
+impl Resources {
+    pub fn subtract(self, reserved: Self) -> Option<Self> {
+        let mut result = self.0;
+        for (available, value) in result.iter_mut().zip(reserved.0) { *available = available.checked_sub(value)?; }
+        Some(Self(result))
+    }
+}
 
 #[derive(Clone, Debug, BorshSerialize)]
 pub struct Policy {
@@ -348,6 +356,23 @@ impl Calendar {
     }
 }
 
+/// Check the old selected duties before using the new SCHEDULE partition. A
+/// cut may occur while older reservations still occupy some of its capacity.
+pub(crate) fn existing_duties_fit(state: &PalwChainStateV2, remaining: Resources) -> io::Result<bool> {
+    let point = state.last_point().ok_or_else(|| io::Error::other("missing selected TB1 capacity point"))?;
+    let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+    let active = state.tb1_open_stage_assignments()?;
+    if active.len() > usize::from(u16::MAX) || active.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(io::Error::other("invalid active TB1 capacity index"));
+    }
+    for id in active {
+        let row = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing selected TB1 capacity row"))?;
+        if row.assignment != id { return Err(io::Error::other("selected TB1 capacity identity differs")); }
+        calendar.add(&row, point.blue_score, point.daa_score, state.tb1_stage_has_open_case(id));
+    }
+    Ok(calendar.fits(remaining))
+}
+
 /// Only the native policy and the already checked public plan are inputs.
 /// A duplicate assignment is never a new reservation. History I/O errors
 /// are returned to the node separately from an ordinary capacity refusal.
@@ -393,7 +418,11 @@ impl Allocation {
         let Err(insert) = next.binary_search(&assignment) else { return Ok(None) };
         next.insert(insert, assignment);
         calendar.add(&reservation, blue, daa, false);
-        Ok((next.len() <= usize::from(policy.max_open_assignments) && calendar.fits(policy.partition)).then_some(Self {
+        let partition = if let Some(schedule) = params.palw_winner_schedule_policy().filter(|p| daa >= p.activation_daa) {
+            let Some(remaining) = policy.partition.subtract(schedule.schedule_partition) else { return Ok(None) };
+            remaining
+        } else { policy.partition };
+        Ok((next.len() <= usize::from(policy.max_open_assignments) && calendar.fits(partition)).then_some(Self {
             reservation,
             prior,
             next,

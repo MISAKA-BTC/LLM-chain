@@ -123,10 +123,13 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
         history_blocks: 2, history_bytes_per_block: 8192,
             rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentMedianV1 { origin_ms: 0 },
         activation_daa: cut, generation: 1, purpose_domain: crate::Hash64::from_u64_word(18),
-        allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(), credit_lifetime_daa: 10,
+        allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
+        plan_anchor: crate::Hash64::from_u64_word(19), max_plan_entries: 8,
+        schedule_partition: crate::palw_tb1::stage_capacity::Resources([1, 1, 1, 1, 1, 1_048_576]), credit_lifetime_daa: 10,
         permit_lifetime_slots: 2, publication_lead_slots: 0, max_schedule_slots: 3,
         max_reservation_changes: 1, carrier_network: [1; 32], flow_cap: Default::default(),
     };
+    check_schedule_plan_window_and_stock(policy);
     params.palw_exec_schedule = Some(policy);
     assert_eq!(params.palw_winner_schedule_policy(), Some(policy));
     params.validate_palw_current_protocol_v1().unwrap();
@@ -156,6 +159,40 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
         params.palw_exec_schedule = Some(invalid);
         assert!(params.validate_palw_current_protocol_v1().is_err());
     }
+}
+
+// Use the config fixture's native clock and history limits. No plan is signed,
+// funded, or pinned by this candidate review.
+fn check_schedule_plan_window_and_stock(base: crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) {
+    use crate::palw_native_carriage_v22::NativeCarriageMassParamsV22;
+    use crate::palw_tb1::stage_capacity::{Resources, TESTNET12_INITIAL_POLICY};
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::{ScheduleLimits, SchedulePlanBody, SchedulePolicy};
+    let id = crate::Hash64::from_u64_word;
+    let mass = NativeCarriageMassParamsV22::from_consensus_params(&palw_t12_shipped_params());
+    let mut phases = TESTNET12_INITIAL_POLICY.phases[0];
+    phases[5] = phases[7]; // SCHEDULE carries three full freeze signatures in this phase.
+    let policy = SchedulePolicy { schedule_partition: Resources([80_000, 220_000, 16_384, 120 << 20, 3 << 20, 4 << 20]), ..base };
+    let plan = SchedulePlanBody {
+        network: id(1), carrier_network: base.carrier_network, policy_generation: base.generation,
+        suite: id(2), generation: 1, round: 3, assignment: id(4), cohort_authority: id(5), roster: id(6),
+        cuts: [10, 60, 80, 100, 120, 127, 135], channel_keys: std::array::from_fn(|i| [i as u8 + 1; 2592]),
+        evidence_until_exclusive_daa: base.activation_daa + 100, phases,
+        limits: ScheduleLimits { max_span: 140, max_entries: 512, max_ready: 16, max_release_message: 500, max_matrix_cells: 80 },
+    };
+    assert!(plan.check_candidate(&policy, 1, &mass).is_ok());
+    assert!(plan.check_candidate(&policy, 10, &mass).is_err());
+    let mut short = plan.clone();
+    short.cuts[1] = short.cuts[0] + 1;
+    assert!(short.check_candidate(&policy, 1, &mass).is_err());
+    let mut missing = plan.clone();
+    missing.phases[8].0[5] = 470_000;
+    assert!(missing.check_candidate(&policy, 1, &mass).is_err());
+    let mut next_round = plan.clone();
+    next_round.round += 1;
+    assert_eq!(next_round.signing_statement(0).unwrap(), plan.signing_statement(0).unwrap());
+    next_round.channel_keys[0][0] ^= 1;
+    assert_ne!(next_round.signing_statement(0).unwrap(), plan.signing_statement(0).unwrap());
+    assert!(plan.signing_statement(4).is_err());
 }
 
 #[test]

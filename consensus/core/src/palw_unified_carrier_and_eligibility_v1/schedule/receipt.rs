@@ -79,7 +79,7 @@ impl ScheduleBatch<'_> {
         let point = freeze_state.last_point().ok_or_else(|| invalid("missing SCHEDULE freeze state"))?;
         let freeze = self.freeze;
         let header = native.get_header(certificate_block).map_err(io::Error::other)?;
-        if point.block != self.freeze_block
+        if prepared.plan_anchor != Some(policy.plan_anchor) || point.block != self.freeze_block
             || point.daa_score < policy.activation_daa
             || freeze.policy_generation != policy.generation
             || freeze.carrier_network != policy.carrier_network

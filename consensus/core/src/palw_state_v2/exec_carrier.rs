@@ -82,6 +82,14 @@ pub(crate) fn credit_set_root(members: &std::collections::BTreeMap<Hash64, ExecP
     Hash64::from_bytes(digest.finalize().into())
 }
 
+fn within_change_limit(changes: &[ReservationChange], policy: &SchedulePolicy) -> bool {
+    // One slot opening belongs to a nonempty set of credit reservations.
+    // Opening their calendar does not consume an extra credit-change allowance.
+    let limit = u64::from(policy.max_reservation_changes);
+    changes.len() as u64 <= 2 * limit
+        && changes.iter().filter(|change| !matches!(change, ReservationChange::EligibleSlots { .. })).count() as u64 <= limit
+}
+
 /// Reconstruct each round's frozen credit set from the actual reservation effects.
 fn verify_freeze_sets(changes: &[ReservationChange]) -> Result<(), PalwStateV2Error> {
     use std::collections::BTreeMap;
@@ -348,7 +356,7 @@ impl<H: CarrierHistory> ChainCarrierReader<H> {
     fn read_native(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy) -> Result<AcceptedCarrier, LookupError> {
         let accepted = AcceptedCarrier::from_native(&self.0, parent, block, policy)?;
         accepted.check_policy(policy).map_err(LookupError::Invalid)?;
-        if accepted.changes.len() > policy.max_reservation_changes as usize {
+        if !within_change_limit(&accepted.changes, policy) {
             return Err(LookupError::Invalid("SCHEDULE reservation changes exceed the profile bound"));
         }
         let mut freezes = std::collections::BTreeMap::new();
@@ -629,7 +637,7 @@ impl PalwChainStateV2 {
     }
 
     /// Read the freeze written by the selected state's reservation transition.
-    pub(crate) fn pending_schedule_freeze(&self, generation: u64, round: u64) -> std::io::Result<Option<(Hash64, ScheduleFreeze)>> {
+    pub fn pending_schedule_freeze(&self, generation: u64, round: u64) -> std::io::Result<Option<(Hash64, ScheduleFreeze)>> {
         let key = [ROUND_FREEZE, &generation.to_be_bytes(), &round.to_be_bytes()].concat();
         let Some(raw) = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key))) else { return Ok(None); };
         let (block, freeze, stage) = restore::decode_seal(raw)?;
@@ -787,7 +795,7 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
     let network = extras.kernel_route.as_ref().ok_or(bad("missing common carrier network"))?.network_domain;
     if !extras.testnet_winner_contracts || ctx.daa_score < policy.activation_daa
         || parent.last_point().map(|p| p.block) != Some(accepted.parent)
-        || accepted.changes.len() > policy.max_reservation_changes as usize
+        || !within_change_limit(&accepted.changes, &policy)
         || (carrier.carrier_kind == UnifiedCarrierKindV1::ExecCarrier) != accepted.spend.is_some()
     {
         return Err(bad("common carrier differs from selected block or policy"));

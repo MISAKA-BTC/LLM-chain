@@ -59,6 +59,10 @@ impl ConsensusApi for CloseHistory<'_> {
         match self.1 { Some(state) => state.retained_schedule_acceptance(block), None => Ok(None) }
     }
 
+    fn palw_schedule_mass_parameters(&self) -> std::io::Result<kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
+        Ok(kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(&self.0.native_redemption_params_v33))
+    }
+
     fn get_block(&self, block: Hash64) -> ConsensusResult<Block> {
         let local = self.0.headers_store.get_header(block).and_then(|header| {
             self.0.qf1_source_transactions(block).map(|txs| Block::from_arcs(header, txs))
