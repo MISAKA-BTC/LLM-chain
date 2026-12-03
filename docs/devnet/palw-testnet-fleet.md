@@ -141,6 +141,8 @@ jq -en --slurpfile ref docs/evidence/palw/testnet12-22920-peer-history-reference
 
 旧4席中3席が後継計画を認可する前に、各後継候補端末で用意した4種の公開鍵を、operator順のBond・席に結び付けてレビューする。鍵保管先はその候補の運営者が定める。初回復旧の収録後、4台で同じ後継計画と `dutyAssignment` を確認してから次の手順を使用する。席番号はこの割当内の番号で、Bond outpointのindexは別の値である。
 
+testnet-12の後継候補では、Bond `:7` と `:6` の所有者端末は169.58、`:0` はIBM、`:5` は5.104。候補 `:6` の役務鍵所持署名はHost95で作成し、その公開資料を169.58で確認する。各所有者端末の `/etc/misaka/t12/t12-bond-<index>.key` は16進形式のまま指定できる。署名時は当該割当に実際に選ばれた席とBondを再照合する。[4台で照合した候補と保管先](../evidence/palw/testnet12-tb1-successor-public/bond-owner-review.json)
+
 1. 役務鍵を保管する端末で、署名対象の割当を含む選択状態を確認し、4種の役務鍵の所持署名を作成する。
 
    ```bash

@@ -1024,7 +1024,11 @@ pub fn read(path: &std::path::Path, cap: usize) -> Result<Vec<u8>, Box<dyn std::
 }
 
 pub fn seed(path: &std::path::Path) -> Result<[u8; 32], Box<dyn std::error::Error>> {
-    read(path, 32)?.try_into().map_err(|_| "expected a 32-byte signing seed".into())
+    // Existing paid fixtures supply raw seeds. Operator key files use the CLI's hex format.
+    if std::fs::metadata(path)?.len() == 32 {
+        return read(path, 32)?.try_into().map_err(|_| "expected a 32-byte signing seed".into());
+    }
+    Ok(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(path)?)
 }
 
 pub fn randomness() -> std::io::Result<[u8; 32]> {

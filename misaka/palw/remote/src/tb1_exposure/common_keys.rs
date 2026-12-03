@@ -11,15 +11,38 @@ use kaspa_consensus_core::{
 use libcrux_ml_dsa::ml_dsa_87;
 use std::{error::Error, path::Path};
 
-pub fn read_key(path: &Path) -> io::Result<[u8; 32]> {
-    let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+fn private_key_file(path: &Path) -> io::Result<std::fs::File> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() != 32 || meta.mode() & 0o077 != 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "TB1 key must be a private 32-byte regular file"));
+    if !meta.is_file() || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a private regular key file"));
+    }
+    Ok(file)
+}
+
+pub fn read_key(path: &Path) -> io::Result<[u8; 32]> {
+    let mut file = private_key_file(path)?;
+    if file.metadata()?.len() != 32 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a 32-byte TB1 custody key"));
     }
     let mut bytes = [0; 32];
     file.read_exact(&mut bytes)?;
     Ok(bytes)
+}
+
+/// Bond owners and fee payers may use the hex file written by the operator CLI.
+pub fn read_operator_seed(path: &Path) -> io::Result<[u8; 32]> {
+    let mut input = Vec::new();
+    private_key_file(path)?.take(67).read_to_end(&mut input)?;
+    if let Ok(raw) = <[u8; 32]>::try_from(input.as_slice()) {
+        return Ok(raw);
+    }
+    let line = input.strip_suffix(b"\r\n").or_else(|| input.strip_suffix(b"\n")).unwrap_or(&input);
+    let mut seed = [0; 32];
+    if line.len() != 64 || faster_hex::hex_decode(line, &mut seed).is_err() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a raw or hexadecimal 32-byte operator seed"));
+    }
+    Ok(seed)
 }
 
 pub fn sign_common_role_keys(
@@ -91,7 +114,7 @@ fn selected_owner(
     let duty = state.tb1_common_service_duty(assignment)?.ok_or("missing selected duty")?;
     let &(operator, bond) = duty.seats.get(usize::from(seat)).ok_or("invalid duty seat")?;
     let registered = state.bond(&bond).ok_or("missing duty bond")?;
-    let owner = ml_dsa_87::generate_key_pair(read_key(owner_seed)?);
+    let owner = ml_dsa_87::generate_key_pair(read_operator_seed(owner_seed)?);
     if registered.operator_id != operator || registered.pubkey.as_slice() != owner.verification_key.as_slice() {
         return Err("key differs from selected duty owner".into());
     }
@@ -209,6 +232,32 @@ pub fn existing_common_role_keys(custody: &Path) -> Result<serde_json::Value, Bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn operator_seed_accepts_deployed_hex_and_custody_stays_raw() {
+        use std::{fs, os::unix::fs::{PermissionsExt, symlink}};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner");
+        let seed = [0xab; 32];
+        fs::write(&path, seed).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_operator_seed(&path).unwrap(), seed);
+        for ending in ["", "\n", "\r\n"] {
+            fs::write(&path, format!("{}{ending}", faster_hex::hex_string(&seed))).unwrap();
+            assert_eq!(read_operator_seed(&path).unwrap(), seed);
+            assert!(read_key(&path).is_err());
+        }
+        for invalid in ["f".repeat(63), "z".repeat(64), "f".repeat(67)] {
+            fs::write(&path, invalid).unwrap();
+            assert!(read_operator_seed(&path).is_err());
+        }
+        fs::write(&path, seed).unwrap();
+        let link = dir.path().join("link");
+        symlink(&path, &link).unwrap();
+        assert!(read_operator_seed(&link).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_operator_seed(&path).is_err());
+    }
+
     #[test]
     fn provision_reuses_published_keys_and_refuses_partial_keysets() {
         let custody = tempfile::tempdir().unwrap();
