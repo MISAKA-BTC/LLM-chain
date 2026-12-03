@@ -221,6 +221,14 @@ pub struct ChainCarrierReader<H>(pub H);
 
 impl<H: CarrierHistory> sealed::Reader for ChainCarrierReader<H> {}
 
+impl<H: CarrierHistory> ChainCarrierReader<H> {
+    fn read_native(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy) -> Result<AcceptedCarrier, LookupError> {
+        let accepted = AcceptedCarrier::from_native(&self.0, parent, block, policy)?;
+        accepted.check_policy(policy).map_err(LookupError::Invalid)?;
+        Ok(accepted)
+    }
+}
+
 impl<H: CarrierHistory> CarrierSource for ChainCarrierReader<H> {
     fn certificate_template_marker(&self, parent: Hash64, blue: u64, policy: &SchedulePolicy)
         -> Result<Option<ScheduleTemplateMarker>, LookupError> {
@@ -230,12 +238,16 @@ impl<H: CarrierHistory> CarrierSource for ChainCarrierReader<H> {
     fn inclusion_window(&self, parent: Hash64, accepting: Option<Hash64>, daa: u64, policy: &SchedulePolicy)
         -> Result<InclusionWindow, LookupError> {
         let Some(block) = accepting else {
-            return self.0.template_window(parent, daa, policy).map_err(LookupError::Local);
+            let window = self.0.template_window(parent, daa, policy).map_err(LookupError::Local)?;
+            if !window.permits_signing_slot(window.accepting_slot, policy.permit_lifetime_slots) {
+                return Err(LookupError::Invalid("template slot outside RateClock window"));
+            }
+            return Ok(window);
         };
         if self.0.selected_parent(block)? != parent {
             return Err(LookupError::Invalid("carrier does not extend the accepting prefix"));
         }
-        let carrier = AcceptedCarrier::from_native(&self.0, parent, block, policy)?;
+        let carrier = self.read_native(parent, block, policy)?;
         Ok(carrier.inclusion_window())
     }
 
@@ -251,7 +263,7 @@ impl<H: CarrierHistory> CarrierSource for ChainCarrierReader<H> {
     }
 
     fn merged(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy) -> Result<AcceptedCarrier, LookupError> {
-        let carrier = AcceptedCarrier::from_native(&self.0, parent, block, policy)?;
+        let carrier = self.read_native(parent, block, policy)?;
         if carrier.carrier.carrier_kind != UnifiedCarrierKindV1::ExecCarrier {
             return Err(LookupError::Invalid("expected scheduled EXEC carrier"));
         }
@@ -261,7 +273,7 @@ impl<H: CarrierHistory> CarrierSource for ChainCarrierReader<H> {
 
     fn resolve(&self, point: &PalwBlockContextV2, policy: &SchedulePolicy) -> Result<AcceptedCarrier, LookupError> {
         let parent = self.0.selected_parent(point.block)?;
-        let carrier = AcceptedCarrier::from_native(&self.0, parent, point.block, policy)?;
+        let carrier = self.read_native(parent, point.block, policy)?;
         if carrier.carrier.carrier_kind != UnifiedCarrierKindV1::ExecCarrier {
             return Ok(carrier);
         }
@@ -279,6 +291,14 @@ fn schedule_error(error: crate::palw_unified_carrier_and_eligibility_v1::schedul
 }
 
 impl AcceptedCarrier {
+    fn check_policy(&self, policy: &SchedulePolicy) -> Result<(), &'static str> {
+        if self.carrier.network_id != policy.carrier_network || self.carrier.policy_generation != policy.generation {
+            return Err("common carrier differs from network or policy generation");
+        }
+        GlobalPermitBookV1::check_carrier_window(&self.carrier, UAI1_CARRIER_SLOT_MS_V1, policy.permit_lifetime_slots, &policy.flow_cap)
+            .map_err(|_| "common carrier exceeds slot window or capacity")
+    }
+
     fn inclusion_window(&self) -> InclusionWindow {
         InclusionWindow { accepting_slot: self.carrier.global_slot, rate_clock_ms: self.carrier.rate_clock_ms }
     }
@@ -297,13 +317,12 @@ impl AcceptedCarrier {
         let award = state.active_work(work, daa, cut).ok()?;
         if self.parent != parent || self.block != block || !self.changes.is_empty()
             || state.last_point()?.block != parent || !matches_policy(&hold.freeze, policy, network)
-            || self.carrier.network_id != policy.carrier_network || self.carrier.policy_generation != policy.generation
             || !hold.admits_opening(state, seed, *allocation_root)
             || state.exec_credit_hold(work).as_ref() != Some(hold) || award.miner != spend.producer
             || state.exec_slot_cursor().is_some_and(|slot| spend.slot <= slot) {
             return None;
         }
-        GlobalPermitBookV1::check_carrier_window(&self.carrier, UAI1_CARRIER_SLOT_MS_V1, policy.permit_lifetime_slots, &policy.flow_cap).ok()?;
+        self.check_policy(policy).ok()?;
         let (_, claim, _) = state.winner_exec_credit(work)?;
         Some(crate::palw_exec_view_v1::PalwRoundLineageV1 { quantum_id: work, claim_id: Some(claim),
             quantum_index: None, class_id: Some(award.model) })
@@ -528,13 +547,11 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
     if !extras.testnet_winner_contracts || ctx.daa_score < policy.activation_daa
         || parent.last_point().map(|p| p.block) != Some(accepted.parent)
         || accepted.changes.len() > policy.max_reservation_changes as usize
-        || carrier.network_id != policy.carrier_network || carrier.policy_generation != policy.generation
         || (carrier.carrier_kind == UnifiedCarrierKindV1::ExecCarrier) != accepted.spend.is_some()
     {
         return Err(bad("common carrier differs from selected block or policy"));
     }
-    GlobalPermitBookV1::check_carrier_window(carrier, UAI1_CARRIER_SLOT_MS_V1, policy.permit_lifetime_slots, &policy.flow_cap)
-        .map_err(|_| bad("common carrier exceeds slot window or capacity"))?;
+    accepted.check_policy(&policy).map_err(bad)?;
     if let Some(previous) = builder.state.exec_slot_cursor()
         && carrier.global_slot <= previous {
         return Err(bad("common carrier slot already closed"));
