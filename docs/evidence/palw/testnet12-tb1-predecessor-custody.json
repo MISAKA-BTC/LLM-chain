@@ -1,0 +1,44 @@
+{
+  "observedUtc": "2026-12-03T05:12:46.092705+00:00",
+  "predecessorPlan": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+  "directory": "/root/t12-committee",
+  "seats": [
+    {
+      "host": "misaka-ibm",
+      "file": "seat0-ibm-node0.secret.json",
+      "seat": 0,
+      "verificationKeySha256": "d65099913385f405bd74681e47c8dc667b9a28a305a09b609970728542b21d9b",
+      "generationJournalPresent": false,
+      "seedPresent": false,
+      "defaultExpandedKeyPresent": false
+    },
+    {
+      "host": "root@5.104.81.23",
+      "file": "seat1-seat5.secret.json",
+      "seat": 1,
+      "verificationKeySha256": "a93f9831b3874b5a115c56c3bab6daa106288bedf0893f186c9e2e84b72cb2c1",
+      "generationJournalPresent": false,
+      "seedPresent": false,
+      "defaultExpandedKeyPresent": false
+    },
+    {
+      "host": "root@169.58.232.113",
+      "file": "seat2-seat7.secret.json",
+      "seat": 2,
+      "verificationKeySha256": "f0c632f12c5fb06bf90155714aa0a791298f8696936ded2f8498ef0a3672408e",
+      "generationJournalPresent": false,
+      "seedPresent": false,
+      "defaultExpandedKeyPresent": false
+    },
+    {
+      "host": "root@95.111.236.186",
+      "file": "seat3-host95.secret.json",
+      "seat": 3,
+      "verificationKeySha256": "962ccd5d478157e5ae73b5490d05a08c0273938619d496e13d3bb8319a633a59",
+      "generationJournalPresent": false,
+      "seedPresent": false,
+      "defaultExpandedKeyPresent": false
+    }
+  ],
+  "scope": "Public fields and generation-lock presence at the named path only. No signature or keypair self-test."
+}

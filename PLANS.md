@@ -819,3 +819,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 初回と通常ROLE交代の日程について、署名前レビューに共同Readyの論理読取上界（本文＋compact ancestry）、実予約、上界を覆うための追加bytesを表示する。各日程から独立に計算し、署名検査回数と未採択のwork単位は別欄で扱う。公開policy・署名本文は変更していない。
 - SmolLM2初回bindingの登録者鍵の保管をIBMで確認。DAA 23,763の同一sinkで4ノードのBond :1公開鍵（ML-DSA-87、2,592 B）が一致し、そのaddress payloadと承認済み原資script、IBMで鍵から導出したアドレスを照合。採択済み14,740 B openingから署名messageを再計算。4台ともMAD2未登録・有償認可なし。署名・送信なし。
 - DAA 23,764の同一sinkで後継候補4席のBond所有公開鍵・operator・Work gateの入力を4台で照合し、各所有者端末で同じアドレスを導出。:6はHost95で所持署名、169.58で所有者認可。運用中の鍵は64文字hex（:6は末尾LF）で従来のraw専用所有者readerでは登録不能。TB1所有者と有償CLIの入力にhex対応を追加し、役務鍵のraw形式を維持。Rust構文・差分確認。実署名・配備・ビルドなし。
+- 旧4端末の既設委員会JSONの公開鍵を元TB1 planの同番号席と照合。既設ディレクトリに通常readerが要求する2種の既定ファイルがなかったため、TB1初回署名・MAD2採否票で対象席固有の既設ファイルを読めるよう修正。署名journalの位置・domainは維持。ML-DSA-87対応OpenSSLの模擬3票集約を含むPython回帰54件成功。Rust構文と差分を確認。実票・ビルド・送信なし。

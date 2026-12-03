@@ -155,7 +155,7 @@ fn prepare_request(
     let vote = if request.yes { Vote::Yes } else { Vote::No };
     match request.operation {
         Operation::Sign { slot, directory } => {
-            let key = misaka_palw_remote::tb1_exposure::holder_key::load(&directory, &keys)?;
+            let key = misaka_palw_remote::tb1_exposure::holder_key::load_signing_seat(&directory, &keys, slot as usize)?;
             let signature = ballot.sign_common_carriage(state, &directory, slot, &key, vote, randomness()?)?;
             Ok(serde_json::to_value(SignedVote { slot, signature_hex: faster_hex::hex_string(signature.as_slice()) })?)
         }

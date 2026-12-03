@@ -137,6 +137,21 @@ jq -en --slurpfile ref docs/evidence/palw/testnet12-22920-peer-history-reference
 
 公開Finalを照合する際は、Final準備結果の `result.marker` とClaim IDを保存する。全ノードの選択枝に共通する最近のブロックを指定し、通常CLIの `mining review-g14-claim --pinned-block BLOCK --claim CLAIM --final-marker MARKER` で `stateParent`、`palwCommitment`、`parentStateRoot` と `publicFinalReceipt` を比較する。後者は台帳に収録されたFinalのDAA、G14承認block、担当者、duty、Miner bond、支払先を返す。Courtが再実行済みと判定した段階でも、指定markerのFinal receiptがなければこの照会は失敗する。
 
+## 初回TB1の旧席による認可
+
+旧計画の席順は0＝IBM、1＝5.104、2＝169.58、3＝Host95。各端末の既設 `/root/t12-committee` にある席別の公開鍵を元planと照合済み。後継候補のBond順は別の割当になる。[旧席の公開鍵照合](../evidence/palw/testnet12-tb1-predecessor-custody.json)
+
+日程・容量・境界を採択して同一の署名packetとassignment IDを固定した後、各旧席は自身の同期ノードに対し、通常CLIで次を実行する。従来の世代署名journalを使用した席はその保管ディレクトリを引き続き使用する。各端末に既設の `seat<番号>-*.secret.json` を直接利用でき、既存の `signing.seed` または `committee-seat.json` があれば従来どおり優先する。
+
+```bash
+misaka --network testnet-12 mining authorize-tb1-recovery \
+  --local-rpc-port "$JSON_RPC_PORT" --custody "$CUSTODY" --seat "$OLD_SEAT" \
+  --review-packet "$REVIEW_PACKET" --approved-assignment "$ASSIGNMENT" \
+  --output-signature "$DETACHED_SIGNATURE"
+```
+
+集約者は旧席番号と署名を対応付け、`tb1_common_recovery_request.py --check-signatures` で照合する。異なる3席以上が揃えば同じ本文と `--carrier-out` で証明書を作成できる。
+
 ## 初回TB1でBond所有者と役務鍵の保管先が異なる場合
 
 旧4席中3席が後継計画を認可する前に、各後継候補端末で用意した4種の公開鍵を、operator順のBond・席に結び付けてレビューする。鍵保管先はその候補の運営者が定める。初回復旧の収録後、4台で同じ後継計画と `dutyAssignment` を確認してから次の手順を使用する。席番号はこの割当内の番号で、Bond outpointのindexは別の値である。

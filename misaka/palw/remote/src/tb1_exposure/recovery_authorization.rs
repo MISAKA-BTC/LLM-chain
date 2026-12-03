@@ -40,12 +40,11 @@ pub async fn sign_common_recovery(
     {
         return Err("proposal differs from approved assignment or original testnet-12 generation".into());
     }
-    let expected_key = original.holder_keys.get(slot).ok_or("invalid original authority seat")?;
-    super::recovery_review::confirm_common(port, packet, approved_assignment, &params, approval.ruleset).await?;
-    let key = holder_key::load(root, &original.holder_keys)?;
-    if key.verification_key.as_slice() != expected_key.as_slice() {
-        return Err("wrong local authority seat".into());
+    if slot >= original.holder_keys.len() {
+        return Err("invalid original authority seat".into());
     }
+    super::recovery_review::confirm_common(port, packet, approved_assignment, &params, approval.ruleset).await?;
+    let key = holder_key::load_signing_seat(root, &original.holder_keys, slot)?;
     // A v1 authorization occupies exactly this same persistent generation slot.
     retain_once(root, ORIGINAL_AUTHORITY_JOURNAL, body)?;
     let sig = ml_dsa_87::sign(&key.signing_key, body, domain, [0; 32]).map_err(|_| "common recovery signing failed")?;

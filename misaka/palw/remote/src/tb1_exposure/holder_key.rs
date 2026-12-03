@@ -25,8 +25,38 @@ pub fn load(root: &Path, roster: &[[u8; 2592]; 4]) -> io::Result<MLDSA87KeyPair>
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let file =
-        OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join("committee-seat.json"))?;
+    load_expanded(&root.join("committee-seat.json"), roster)
+}
+
+/// Both journaled signer commands take the existing custody directory. The
+/// deployed committee keeps its expanded key under a seat-specific filename.
+pub fn load_signing_seat(root: &Path, roster: &[[u8; 2592]; 4], slot: usize) -> io::Result<MLDSA87KeyPair> {
+    let expected = roster.get(slot).ok_or_else(|| io::Error::other("invalid committee slot"))?;
+    let key = match load(root, roster) {
+        Err(missing) if missing.kind() == io::ErrorKind::NotFound => {
+            let prefix = format!("seat{slot}-");
+            let mut candidate = None;
+            for entry in std::fs::read_dir(root)? {
+                let entry = entry?;
+                if entry.file_name().to_str().is_some_and(|s| s.starts_with(&prefix) && s.ends_with(".secret.json")) {
+                    if candidate.is_some() {
+                        return Err(io::Error::other("multiple expanded keys for committee slot"));
+                    }
+                    candidate = Some(entry.path());
+                }
+            }
+            load_expanded(&candidate.ok_or(missing)?, roster)?
+        }
+        result => result?,
+    };
+    if key.verification_key.as_slice() != expected.as_slice() {
+        return Err(io::Error::other("wrong local authority seat"));
+    }
+    Ok(key)
+}
+
+fn load_expanded(path: &Path, roster: &[[u8; 2592]; 4]) -> io::Result<MLDSA87KeyPair> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
     let meta = file.metadata()?;
     const MAX_BYTES: u64 = 16384;
     if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.len() > MAX_BYTES {
@@ -103,6 +133,15 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(load(dir.path(), &roster).unwrap().verification_key.as_ref(), &roster[1]);
         assert!(load(dir.path(), &[[0; 2592]; 4]).is_err());
+        let named = dir.path().join("seat1-example.secret.json");
+        fs::rename(&path, &named).unwrap();
+        assert_eq!(load_signing_seat(dir.path(), &roster, 1).unwrap().verification_key.as_ref(), &roster[1]);
+        assert!(load_signing_seat(dir.path(), &roster, 0).is_err());
+        let second = dir.path().join("seat1-other.secret.json");
+        fs::hard_link(&named, &second).unwrap();
+        assert!(load_signing_seat(dir.path(), &roster, 1).is_err());
+        fs::remove_file(second).unwrap();
+        fs::rename(named, &path).unwrap();
         write(&other.signing_key);
         assert!(load(dir.path(), &roster).is_err());
         write(&key.signing_key);
