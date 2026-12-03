@@ -1,5 +1,6 @@
 //! Selected-prefix effects for the common carrier profile. Branch-local records
 //! use the kernel row journal, the same delta and restore path as the paid award.
+mod native_heap;
 pub(crate) mod restore;
 
 use super::*;
