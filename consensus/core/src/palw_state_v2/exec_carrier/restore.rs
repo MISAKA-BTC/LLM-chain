@@ -125,7 +125,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
         if !suffix.is_empty() {
             return Err(invalid());
         }
-        cursor = Some(borsh::from_slice::<u64>(raw)?);
+        cursor = Some(super::decode_carrier_cursor(raw)?.0);
     }
     // Released holds leave their lock and round freeze in history.
     let mut locks = BTreeSet::new();

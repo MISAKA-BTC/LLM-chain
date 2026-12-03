@@ -44,6 +44,37 @@ impl ScheduleBatch<'_> {
         policy: &SchedulePolicy,
         publication: &crate::palw_state_v2::exec_carrier::AcceptedCarrier,
     ) -> io::Result<PublishedSchedule> {
+        if publication.block() != certificate_block || !publication.is_schedule_control(policy) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "SCHEDULE publication requires a verified control carrier"));
+        }
+        self.published_at_window(native, parent, anchor, certificate_block, prepared, limits, freeze_state, policy, publication.inclusion_window())
+    }
+
+    /// Reopen the clock recorded by the same native transition on restart
+    /// or IBD. Authenticate its elapsed time again at the certificate parent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_published_schedule(
+        &self, native: &dyn ConsensusApi, parent: Hash64, anchor: Hash64, certificate_block: Hash64,
+        prepared: &SchedulePreparation<'_>, limits: PublicationLimits, freeze_state: &PalwChainStateV2,
+        policy: &SchedulePolicy, certificate_state: &PalwChainStateV2,
+    ) -> io::Result<PublishedSchedule> {
+        let clock = certificate_state.publication_window(certificate_block)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing admitted SCHEDULE control clock"))?;
+        let parent_block = native.get_selected_parent_hash(certificate_block).map_err(io::Error::other)?;
+        let daa = native.get_header(certificate_block).map_err(io::Error::other)?.daa_score;
+        let elapsed = native.palw_schedule_rate_clock_ms(parent_block, daa).map_err(|err| io::Error::other(format!("{err:?}")))?;
+        if elapsed != Some(clock.rate_clock_ms) || !clock.permits_signing_slot(clock.accepting_slot, policy.permit_lifetime_slots) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "SCHEDULE publication clock differs from selected parent"));
+        }
+        self.published_at_window(native, parent, anchor, certificate_block, prepared, limits, freeze_state, policy, clock)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn published_at_window(
+        &self, native: &dyn ConsensusApi, parent: Hash64, anchor: Hash64, certificate_block: Hash64,
+        prepared: &SchedulePreparation<'_>, limits: PublicationLimits, freeze_state: &PalwChainStateV2,
+        policy: &SchedulePolicy, clock: crate::palw_state_v2::exec_carrier::InclusionWindow,
+    ) -> io::Result<PublishedSchedule> {
         let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
         let point = freeze_state.last_point().ok_or_else(|| invalid("missing SCHEDULE freeze state"))?;
         let freeze = self.freeze;
@@ -55,13 +86,10 @@ impl ScheduleBatch<'_> {
             || policy.allocation_policy != super::allocation::rank_pair_policy_id()
             || freeze.allocation_policy != policy.allocation_policy
             || freeze.purpose_domain != policy.purpose_domain
-            || publication.block() != certificate_block
-            || !publication.is_schedule_control(policy)
             || crate::hashing::header::hash(&header) != certificate_block
         {
             return Err(invalid("SCHEDULE freeze or publication carrier differs from policy"));
         }
-        let clock = publication.inclusion_window();
         let timing = PublicationTiming {
             freeze_signed_slot: freeze_state.exec_slot_cursor().ok_or_else(|| invalid("missing SCHEDULE freeze slot"))?,
             publication_signed_slot: clock.accepting_slot,

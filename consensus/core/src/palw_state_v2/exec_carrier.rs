@@ -162,6 +162,27 @@ pub struct InclusionWindow {
     pub rate_clock_ms: u64,
 }
 
+/// Post-transition cursor at the physical carrier that closed the slot. The
+/// prefix retained only the slot in the original layout. A legacy cursor
+/// cannot authenticate a certificate's publication time.
+#[derive(Clone, Copy, borsh::BorshDeserialize, borsh::BorshSerialize)]
+pub(super) struct CarrierClockRow {
+    version: u8,
+    block: Hash64,
+    slot: u64,
+    clock_ms: u64,
+    control: bool,
+}
+
+pub(super) fn decode_carrier_cursor(bytes: &[u8]) -> std::io::Result<(u64, Option<CarrierClockRow>)> {
+    if bytes.len() == size_of::<u64>() { return borsh::from_slice(bytes).map(|slot| (slot, None)); }
+    let row: CarrierClockRow = borsh::from_slice(bytes)?;
+    if row.version != 2 || row.slot > row.clock_ms / UAI1_CARRIER_SLOT_MS_V1 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid retained common carrier clock"));
+    }
+    Ok((row.slot, Some(row)))
+}
+
 impl InclusionWindow {
     pub fn permits_signing_slot(self, slot: u64, lifetime: u64) -> bool {
         let current_slot = self.rate_clock_ms / UAI1_CARRIER_SLOT_MS_V1;
@@ -649,7 +670,19 @@ impl PalwChainStateV2 {
     }
 
     pub fn exec_slot_cursor(&self) -> Option<u64> {
-        self.kernel_route.as_ref()?.aux_row(TABLE, CURSOR)
+        let bytes = self.kernel_route.as_ref()?.aux.get(&(TABLE, CURSOR.to_vec()))?;
+        decode_carrier_cursor(bytes).ok().map(|(slot, _)| slot)
+    }
+
+    /// Only the certified block's exact post-state can expose its control
+    /// clock. The canonical branch, certificate and plan are checked by the
+    /// publication reader.
+    pub(crate) fn publication_window(&self, block: Hash64) -> Option<InclusionWindow> {
+        if self.last_point()?.block != block { return None; }
+        let bytes = self.kernel_route.as_ref()?.aux.get(&(TABLE, CURSOR.to_vec()))?;
+        let (_, row) = decode_carrier_cursor(bytes).ok()?;
+        let row = row?;
+        (row.block == block && row.control).then_some(InclusionWindow { accepting_slot: row.slot, rate_clock_ms: row.clock_ms })
     }
 
     pub fn planned_exec_permit(&self, plan: &PlannedPermit, policy: &SchedulePolicy, network: Hash64,
@@ -851,7 +884,9 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
             certificate_id: *certificate, reservation: hold.clone(), spend: spend.clone() };
         builder.write_kernel_row_encoded_v1(TABLE, &key(USED, *work), Some(&consumed))?;
     }
-    builder.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&carrier.global_slot))
+    let clock = CarrierClockRow { version: 2, block: accepted.block, slot: carrier.global_slot,
+        clock_ms: carrier.rate_clock_ms, control: carrier.carrier_kind != UnifiedCarrierKindV1::ExecCarrier };
+    builder.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&clock))
 }
 
 #[cfg(test)]
@@ -912,6 +947,16 @@ mod schedule_binding_tests {
         combined.extend(other_round);
         assert!(verify_freeze_sets(&combined).is_err());
         assert!(verify_freeze_sets(&[tx, change(2, ExecPurpose::Transactions)]).is_err());
+    }
+
+    #[test]
+    fn legacy_cursor_cannot_open_a_certificate_clock() {
+        assert!(matches!(decode_carrier_cursor(&9u64.to_le_bytes()), Ok((9, None))));
+        let clock = CarrierClockRow { version: 2, block: Hash64::from_u64_word(2), slot: 9, clock_ms: 9_123, control: true };
+        assert!(matches!(decode_carrier_cursor(&borsh::to_vec(&clock).unwrap()), Ok((9, Some(row))) if row.block == clock.block && row.control));
+        for bad in [CarrierClockRow { version: 1, ..clock }, CarrierClockRow { slot: 10, ..clock }] {
+            assert!(decode_carrier_cursor(&borsh::to_vec(&bad).unwrap()).is_err());
+        }
     }
 
     #[test]
