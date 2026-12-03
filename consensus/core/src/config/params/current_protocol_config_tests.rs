@@ -130,6 +130,8 @@ fn winner_service_axes_have_distinct_identities_and_preserve_tb1_headroom() {
     let mut params = palw_t12_shipped_params();
     assert!(params.palw_winner_service_capacity.is_none());
     let cut = 99_876;
+    let full = params.palw_full_protocol_v1_fence().unwrap().daa_score();
+    params.palw_t12_model_governance = Some(crate::palw_tb1::mad2_profile::test_profile(cut, full));
     let gate = Some(ForkActivation::new(cut));
     params.palw_current_protocol_v1 = gate;
     params.palw_tb1_common_roles_v1 = gate;
@@ -170,6 +172,8 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::{PublicationTiming, SchedulePolicy};
     let mut params = palw_t12_shipped_params();
     let cut = 99_876;
+    let full = params.palw_full_protocol_v1_fence().unwrap().daa_score();
+    params.palw_t12_model_governance = Some(crate::palw_tb1::mad2_profile::test_profile(cut, full));
     params.palw_ticket_qualified_panel_v1 = Some(ForkActivation::new(cut));
     params.palw_winner_material_stock_bytes = Some(1234);
     params.palw_winner_court_clock = Some(court_clock(cut));
@@ -418,6 +422,7 @@ fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
     assert!(params.palw_tb1_bootstrap_plan_at(cut).is_none());
     assert!(params.palw_paid_registration_target(cut).is_none());
     let mut panel = panel_policy::testnet12_panel_policy().unwrap();
+    panel.candidates.sort_by_key(|(actor, _)| *actor);
     panel.max_originals = 2;
     let mut stage = stage_capacity::TESTNET12_INITIAL_POLICY;
     stage.max_open_assignments = 1;
@@ -443,6 +448,8 @@ fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
     assert_eq!(params.palw_tb1_bootstrap_plan_at(cut), Some(card.predecessor_plan));
     assert_eq!(params.palw_tb1_stage_capacity_policy().unwrap().id(), card.stage_capacity.id());
     assert_eq!(panel_policy::public_panel_policy(&params, cut).unwrap().id(), card.panel.id());
+    assert!(params.palw_paid_registration_target(cut).is_none());
+    params.palw_winner_service_capacity = Some(service_capacity());
     assert_eq!(params.palw_paid_registration_target(cut), Some((card.difficulty, target)));
     params.palw_winner_difficulty = None;
     assert!(params.palw_paid_registration_target(cut).is_none());

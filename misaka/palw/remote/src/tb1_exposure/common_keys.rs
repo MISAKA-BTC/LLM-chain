@@ -224,9 +224,11 @@ pub fn existing_common_role_keys(custody: &Path) -> Result<serde_json::Value, Bo
         public.push(faster_hex::hex_string(bytes));
         commitments.push(commitment);
     }
-    Ok(serde_json::json!({"algorithm":"ML-DSA-87", "signingKeyHex":public[0], "endpointKey":commitments[0].to_string(),
-        "channels":["EXEC","PANEL","ROLE"].iter().enumerate().map(|(i,p)| serde_json::json!({"purpose":p,
-            "publicKeyHex":public[i+1],"commitment":commitments[i+1].to_string()})).collect::<Vec<_>>() }))
+    let channels: Vec<_> = ["EXEC", "PANEL", "ROLE"].iter().enumerate().map(|(i, purpose)| {
+        serde_json::json!({"purpose": purpose, "publicKeyHex": public[i + 1], "commitment": commitments[i + 1].to_string()})
+    }).collect();
+    Ok(serde_json::json!({"algorithm": "ML-DSA-87", "signingKeyHex": public[0],
+        "endpointKey": commitments[0].to_string(), "channels": channels}))
 }
 
 /// Explicitly enroll or inspect the independent fourth channel. Existing three-purpose

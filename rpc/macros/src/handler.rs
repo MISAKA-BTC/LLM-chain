@@ -38,7 +38,7 @@ impl Handler {
         //let name = handler.to_token_stream().to_string();
 
         // replace _v_2 with _v2
-        let snake_case_name = name.to_case(Case::Snake).replacen("_v_", "_v", 1);
+        let snake_case_name = name.to_case(Case::Snake).replacen("_v_", "_v", 1).replace("moe_3_", "moe3_");
 
         let fn_call = Ident::new(&format!("{}_call", snake_case_name.clone()), Span::call_site());
         let fn_with_suffix = fn_suffix.map(|suffix| Ident::new(&format!("{}_{suffix}", snake_case_name.clone()), Span::call_site()));

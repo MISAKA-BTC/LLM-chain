@@ -138,7 +138,9 @@ mod tests {
         assert!(split_check(Policy { hard: exact.hard - 1, ..exact }, 700).is_err());
         // Use attainable material/liability offsets for the actual signed horizon.
         let bounded = Policy { material: exact.hard, liability: exact.hard, ..exact };
-        let actual = bounded.deadlines(10, u64::MAX, u64::MAX).unwrap();
+        let signed_end = 10 + bounded.hard + 1;
+        assert!(bounded.deadlines(10, u64::MAX, u64::MAX).is_none());
+        let actual = bounded.deadlines(10, signed_end, signed_end).unwrap();
         assert_eq!(actual.hard_until - actual.notice_until, tail);
         let max = crate::palw_qf1::hex64_history::MAX_LOCAL_FILING_BYTES as u32;
         let max_split = super::super::SplitFilingPolicy { witness_bytes: max, ..split };

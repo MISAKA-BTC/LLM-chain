@@ -838,7 +838,7 @@ impl VirtualStateProcessor {
         };
         let params = &self.native_redemption_params_v33;
         if !params.palw_tb1_common_roles_active_at(candidate.header.daa_score) { return Ok(None); }
-        let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+        fn unavailable<E>(_: E) -> PalwLocalTransitionFaultV1 { PalwLocalTransitionFaultV1::Context(HistoryUnavailable) }
         let Some(recovery) = RoleSource::selected(state).map_err(unavailable)? else { return Ok(None) };
         let history = CloseHistory(self, Some(state));
         let schedule = recovery.schedule();

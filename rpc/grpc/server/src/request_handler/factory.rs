@@ -90,6 +90,7 @@ impl Factory {
                 GetEvmTxInclusionStatus,
                 SubmitEvmDepositClaim,
                 GetValidatorStatus,
+                GetPrecommitDuty,
                 GetTokenLedgerEntry,
                 GetPalwProducerFacts,
                 GetPalwDerivedArtifacts,

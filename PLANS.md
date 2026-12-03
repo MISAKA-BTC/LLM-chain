@@ -955,3 +955,11 @@ SmolLM2最短jobの登録済み幾何を使用する。入力97、回答2、Read
 静的な容量比較例（公開profile未採択）。通常証拠9,939,228 Bに、2事件・各最大4,394,899 B・断片16,384 Bを仮定すると、1事件269断片、専用保存量は計9,124,850 B、証拠枠の合計は19,064,078 B（18.18 MiB）。専用枠には本文・事件ヘッダ・各断片の索引と支払記録を含む。この値はNodeの証拠領域の算例であり、共有モデル、供給者の台帳外TRACE、元本文その他のClaim保持量は別途扱う。公開profileにはモデルの許容演算、Mass、元期限内の全段階、既存義務と包含余裕を満たす設定が必要。今回ビルド・動作確認・公開適用は未実施。
 
 現行native Courtマーカーは1ブロック1件のため、新規の分割対応slotは期間の重なる別slotがある間は登録を待つ。同一EXECバッチやhard当日でも同じ受付規則を用いる。この保守的な制限は公開時の並行度に影響する。
+
+### 統合後の型検査・対象回帰（866f32db7 に対する修正）
+
+`cargo check --locked --offline -p kaspad --bin kaspad -p misaka-cli --bin misaka` は終了コード0。TB1・MAD2・Courtを対象に、次のコマンドで62件成功、失敗0、無視0、対象外6,250件。公開設定の変更はない。実台帳リプレイ、4台への配備、公開Claim以降の決済はこの検査の対象外。
+
+```sh
+cargo test --offline --locked -p kaspa-consensus-core --lib -- palw_tb1::common_rebootstrap palw_tb1::common_role palw_tb1::common_keys palw_tb1::winner_capacity palw_tb1::winner_clock qf1_terminal_court palw_winner_service_vector_fold_v1 current_protocol_config_tests palw_tb1::stage_capacity palw_tb1::rebootstrap mad2 claim_court_admission split_prefix
+```

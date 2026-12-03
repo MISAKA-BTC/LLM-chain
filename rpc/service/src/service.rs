@@ -4488,7 +4488,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let timing = crate::tb1_committee::plan_timing(&request.key, pinned, chain, header.blue_score, now_daa)
                 .map_err(RpcError::General)?;
             let prepared = if let Some(plan) = pinned {
-                Some(session.spawn_blocking(move |c| c.palw_tb1_bootstrap_prepared_block(tip, plan)).await)
+                Some(session.clone().spawn_blocking(move |c| c.palw_tb1_bootstrap_prepared_block(tip, plan)).await)
             } else { None };
             let (prepared_block, prepared_status) = match prepared {
                 Some(Ok(Some(block))) => (Some(block), "prepared"),
@@ -4497,7 +4497,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 None => (None, "inactive"),
             };
             let recovery = if params.palw_common_recovery_active_at(now_daa) {
-                match session.spawn_blocking(move |c| c.palw_tb1_initial_recovery(tip)).await {
+                match session.clone().spawn_blocking(move |c| c.palw_tb1_initial_recovery(tip)).await {
                     Ok(Some(receipt)) => {
                         use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
                         let rounds: Vec<_> = RecoveryPurpose::ORDERED.into_iter().zip(&receipt.plan.rounds).map(|(purpose, row)| {

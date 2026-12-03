@@ -6,7 +6,7 @@ use kaspa_consensus_core::{
     palw_qf1::{TreeKind, hex64_terminal::hash},
     palw_tb1::{panel_material::PublicOpening, qf1_terminal_carrier::HistoryWork},
 };
-use super::LocalOriginalBody;
+use super::material_request::LocalOriginalBody;
 use std::io::{BufRead, BufReader};
 
 #[derive(serde::Deserialize)]

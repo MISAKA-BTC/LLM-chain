@@ -658,8 +658,7 @@ pub(crate) async fn status(ctx: &Ctx, profile: Profile, class_id: String) -> Cli
                 println!("                      {}", b.what);
                 println!("next                  {}", b.next);
             }
-            None => {
-                println!("registry              no blocking entry reported");
+            None => println!("registry              no blocking entry reported"),
         }
     }
     Ok(())
