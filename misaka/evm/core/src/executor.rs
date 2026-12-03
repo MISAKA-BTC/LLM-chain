@@ -256,6 +256,7 @@ pub fn execute_block_evm_with_retained_market_v2(
 #[derive(Clone)]
 pub struct PqExecutionAuthority<'a> {
     pub registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    pub legacy_reserved: &'static [[u8; 20]],
     pub fixed_contracts: std::sync::Arc<crate::pq_assets::FixedContracts>,
     /// Fixed by the launch network profile before activation.
     pub slh_verify_gas: std::num::NonZeroU64,
@@ -269,7 +270,7 @@ impl<'a> PqExecutionAuthority<'a> {
         genesis: kaspa_hashes::Hash64,
     ) -> Option<Self> {
         let fixed_contracts = std::sync::Arc::new(crate::pq_assets::reviewed_contracts(rules.contracts)?);
-        Some(Self { registry, fixed_contracts, slh_verify_gas: rules.slh_verify_gas, genesis })
+        Some(Self { registry, fixed_contracts, legacy_reserved: rules.legacy_reserved, slh_verify_gas: rules.slh_verify_gas, genesis })
     }
 }
 

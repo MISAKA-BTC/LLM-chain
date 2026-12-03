@@ -1036,6 +1036,7 @@ mod tests {
             borsh::to_vec(&(owner, policy.generation, policy.key_commitment, false)).unwrap(),
         );
         let auth = crate::executor::PqExecutionAuthority {
+            legacy_reserved: &[],
             registry: &registry, genesis, fixed_contracts: Default::default(), slh_verify_gas: 500_000u64.try_into().unwrap(),
         };
         let target = Address::with_last_byte(1); // ecrecover is disabled under these frame rules

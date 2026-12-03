@@ -7,7 +7,7 @@ use kaspa_consensus_core::{
     Hash64,
     palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
     palw_state_v2::PalwDeltaEntryV2,
-    pq_accounts::{internal_address, is_authority_carrier, protocol_address},
+    pq_accounts::{internal_address, is_authority_carrier, protocol_address, registration_address},
 };
 use kaspa_hashes::blake2b_512_address_payload;
 use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
@@ -38,6 +38,11 @@ fn registration_and_rotation_follow_selected_owner_and_generation() {
     let register =
         [COMMAND_MAGIC.as_slice(), &[0], owner.as_byte_slice(), &[0], &old_keys, &sign_old(opening, REGISTER, &mut rng)].concat();
     assert!(is_authority_carrier(&register));
+    assert_eq!(registration_address(domain, &register), Some(addr));
+    assert_eq!(registration_address(domain, &register[..register.len() - 1]), None);
+    let mut invalid_policy = register.clone();
+    invalid_policy[COMMAND_MAGIC.len() + 65] = 2;
+    assert_eq!(registration_address(domain, &invalid_policy), None);
     assert!(route.pq_account_command(42, &register, |_| Ok(false)).is_err());
     let entry = route.pq_account_command(42, &register, |a| Ok(a == addr)).unwrap();
     let PalwDeltaEntryV2::KernelRouteRow { table, key, old: None, new: Some(value) } = entry else { panic!("expected insertion") };
@@ -58,6 +63,7 @@ fn registration_and_rotation_follow_selected_owner_and_generation() {
         &successor_slh,
     ]
     .concat();
+    assert_eq!(registration_address(domain, &rotate), None);
     let entry = route.pq_account_command(43, &rotate, |_| panic!("rotation must use existing owner")).unwrap();
     let PalwDeltaEntryV2::KernelRouteRow { table: t, key: k, old: Some(prev), new: Some(v) } = entry else {
         panic!("expected update")

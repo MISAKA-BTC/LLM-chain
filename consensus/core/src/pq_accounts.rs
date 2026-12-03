@@ -22,6 +22,9 @@ pub struct LaunchRules {
     pub activation_daa: u64,
     pub slh_verify_gas: std::num::NonZeroU64,
     pub contracts: &'static [ContractPin],
+    /// Sorted internal addresses encumbered by legacy rights at migration,
+    /// including rights held in reviewed contracts' own storage.
+    pub legacy_reserved: &'static [[u8; 20]],
     /// Ordered, independently pre-enrolled SLH recovery keys committed by the network profile.
     pub recovery_roster: &'static [[u8; 64]],
     pub recovery_generation: u64,
@@ -40,6 +43,17 @@ const FREEZE_MAGIC: &[u8; 8] = b"LMCFRZ01";
 /// Accepted-order native lifecycle carriers recognized by the launch profile.
 pub fn is_authority_carrier(payload: &[u8]) -> bool {
     payload.starts_with(FREEZE_MAGIC) || payload.starts_with(misaka_pq_auth::account::COMMAND_MAGIC)
+}
+
+/// Locate a structurally complete enrollment for batched vacancy lookups. The
+/// state writer independently verifies the owner, both signatures and generation.
+pub fn registration_address(network: Hash64, payload: &[u8]) -> Option<[u8; 20]> {
+    use misaka_pq_auth::account::{COMMAND_MAGIC, KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTES};
+    let body = payload.strip_prefix(COMMAND_MAGIC)?;
+    if body.len() != 66 + KEY_PAIR_BYTES + SIGNATURE_PAIR_BYTES || body[0] != 0 || body[65] > 1 {
+        return None;
+    }
+    Some(internal_address(network, Hash64::from_slice(&body[1..65])))
 }
 
 const TABLE: u8 = 212;
@@ -161,7 +175,9 @@ impl PalwKernelRouteStateV1 {
             return self.pq_freeze_certificate(profile, parent, daa, payload);
         }
         self.pq_account_command(daa, payload, |address| {
-            if profile.contracts.iter().any(|pin| pin.address == address) { return Ok(false); }
+            if profile.legacy_reserved.binary_search(&address).is_ok() || profile.contracts.iter().any(|pin| pin.address == address) {
+                return Ok(false);
+            }
             vacant(address)
         })
     }

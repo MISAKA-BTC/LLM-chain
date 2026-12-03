@@ -1237,6 +1237,8 @@ pub struct VirtualStateProcessor {
     // read by the cfg(evm) chain-context step only
     pub(super) evm_payload_store: Arc<DbEvmPayloadStore>,
     pub(super) evm_heads_store: Arc<RwLock<DbEvmCanonicalHeadsStore>>,
+    /// Recipient locks in the virtual UTXO base, built on the first PQ enrollment.
+    pq_deposit_owners: parking_lot::Mutex<Option<pq_enrollment::DepositOwners>>,
     /// ADR-0109 Decision 1: the deposit-lock index — every lock the virtual set holds, claimed by
     /// every template unasked. Staged in `commit_virtual_state` from the same diff as the set.
     pub(super) evm_deposit_lock_store: Arc<RwLock<DbEvmDepositLockStore>>,
@@ -1458,6 +1460,7 @@ mod native_reserve_v1;
 mod palw;
 pub(in crate::pipeline::virtual_processor) mod palw_accept;
 mod palw_candidate_v3;
+mod pq_enrollment;
 mod palw_evm_asof_v2;
 pub(crate) mod palw_h1_guard;
 mod palw_pruning_capture_v1;
@@ -1647,6 +1650,7 @@ impl VirtualStateProcessor {
             evm_state_store: storage.evm_state_store.clone(),
             evm_payload_store: storage.evm_payload_store.clone(),
             evm_heads_store: storage.evm_heads_store.clone(),
+            pq_deposit_owners: Default::default(),
             evm_deposit_lock_store: storage.evm_deposit_lock_store.clone(),
             palw_mempool_locked_cache: Default::default(),
             evm_receipts_store: storage.evm_receipts_store.clone(),
@@ -4226,6 +4230,10 @@ impl VirtualStateProcessor {
             self.db.write(batch).unwrap();
         }
 
+        if self.evm_pq_launch.is_some() && let Some(owners) = self.pq_deposit_owners.lock().as_mut() {
+            owners.apply(accumulated_diff);
+        }
+
         // Calling the drops explicitly after the batch is written in order to avoid possible errors.
         drop(virtual_write);
         drop(selected_chain_write);
@@ -6779,6 +6787,7 @@ impl VirtualStateProcessor {
             // Copy the pruning-point UTXO set into virtual's UTXO set.
             #[cfg(any(test, feature = "private-integration-config"))]
             self.pruning_import_crash_checkpoint("utxo-before-virtual-copy");
+            *self.pq_deposit_owners.lock() = None;
             virtual_write.utxo_set.clear().unwrap();
             #[cfg(any(test, feature = "private-integration-config"))]
             self.pruning_import_crash_checkpoint("utxo-after-virtual-clear");

@@ -19,6 +19,11 @@ pub(crate) enum EvmChainContextFaultV2 {
     Local(PalwLocalTransitionFaultV1),
 }
 
+pub(super) struct ManifestEvmProjection {
+    pub actions: Vec<kaspa_consensus_core::evm::model_market::PalwEvmMarketActionV1>,
+    pub vacant: std::collections::BTreeSet<[u8; 20]>,
+}
+
 impl VirtualStateProcessor {
     /// Disposable market effects for Manifest fee selection. No UTXO bridge
     /// effects or commit-ready EVM rows escape this method: acceptance can
@@ -33,7 +38,7 @@ impl VirtualStateProcessor {
         ctx: &UtxoProcessingContext<'_>,
         palw_state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         template_payload: Option<&kaspa_consensus_core::evm::EvmExecutionPayload>,
-    ) -> Result<Option<kaspa_consensus_core::evm::EvmExecutionResult>, EvmChainContextFaultV2> {
+    ) -> Result<Option<(kaspa_consensus_core::evm::EvmExecutionResult, std::collections::BTreeSet<[u8; 20]>)>, EvmChainContextFaultV2> {
         use crate::model::stores::evm::EvmPayloadStoreReader;
         ctx.require_no_evm_stage_v3().map_err(|why| EvmChainContextFaultV2::Local(why.into()))?;
         let fences = self.palw_evm_market_fences_at(header.daa_score);
@@ -83,7 +88,7 @@ impl VirtualStateProcessor {
             ctx.palw_round_verdicts.as_ref().map(|v| kaspa_consensus_core::evm::evm_distinct_permitted_rounds_v1(&v.uses)).unwrap_or(0)
         }));
         let ordered = self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score);
-        let (result, _, _, _, _) = crate::processes::evm::evm_execute_acceptance_with_parent(
+        let (result, child_snapshot, _, _, parent_snapshot) = crate::processes::evm::evm_execute_acceptance_with_parent(
             &self.evm_header_store,
             &self.evm_state_store,
             &self.evm_payload_store,
@@ -104,7 +109,11 @@ impl VirtualStateProcessor {
         if self.evm_shadow_state_backend && !seed_prevalidated {
             self.shadow_validate_parent_seed(parent);
         }
-        Ok(Some(result))
+        let mut vacant = pq_enrollment::requested(ctx, palw_state);
+        pq_enrollment::exclude_accounts(&mut vacant, &parent_snapshot);
+        pq_enrollment::exclude_accounts(&mut vacant, &child_snapshot);
+        for claim in &result.applied_deposit_claims { vacant.remove(&claim.evm_address.as_bytes()); }
+        Ok(Some((result, vacant)))
     }
 
     #[cfg(not(feature = "evm"))]
@@ -115,7 +124,7 @@ impl VirtualStateProcessor {
         ctx: &UtxoProcessingContext<'_>,
         _palw_state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         _template_payload: Option<&kaspa_consensus_core::evm::EvmExecutionPayload>,
-    ) -> Result<Option<kaspa_consensus_core::evm::EvmExecutionResult>, EvmChainContextFaultV2> {
+    ) -> Result<Option<(kaspa_consensus_core::evm::EvmExecutionResult, std::collections::BTreeSet<[u8; 20]>)>, EvmChainContextFaultV2> {
         ctx.require_no_evm_stage_v3().map_err(|why| EvmChainContextFaultV2::Local(why.into()))?;
         if header.daa_score >= self.evm_activation_daa_score {
             panic!("Manifest fee projection reached an active EVM lane in a binary built without evm");
@@ -130,11 +139,11 @@ impl VirtualStateProcessor {
         ctx: &UtxoProcessingContext<'_>,
         state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         payload: Option<&kaspa_consensus_core::evm::EvmExecutionPayload>,
-    ) -> Result<Vec<kaspa_consensus_core::evm::model_market::PalwEvmMarketActionV1>, EvmChainContextFaultV2> {
+    ) -> Result<ManifestEvmProjection, EvmChainContextFaultV2> {
         Ok(self
             .execute_manifest_evm_projection_v3(current, header, ctx, state, payload)?
-            .map(|result| result.market_actions)
-            .unwrap_or_default())
+            .map(|(result, vacant)| ManifestEvmProjection { actions: result.market_actions, vacant })
+            .unwrap_or_else(|| ManifestEvmProjection { actions: Vec::new(), vacant: Default::default() }))
     }
 
     /// Only after native fees converge may bridge inputs be checked against
@@ -148,7 +157,7 @@ impl VirtualStateProcessor {
         state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         payload: &kaspa_consensus_core::evm::EvmExecutionPayload,
     ) -> Result<(), EvmChainContextFaultV2> {
-        let Some(result) = self.execute_manifest_evm_projection_v3(header.hash, header, ctx, state, Some(payload))? else {
+        let Some((result, _)) = self.execute_manifest_evm_projection_v3(header.hash, header, ctx, state, Some(payload))? else {
             return Ok(());
         };
         let claim_view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);

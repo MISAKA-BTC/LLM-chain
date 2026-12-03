@@ -184,6 +184,11 @@ impl Params {
         kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
     ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
         if let Some(profile) = &self.evm_pq_launch {
+            if profile.legacy_reserved.windows(2).any(|a| a[0] >= a[1])
+                || profile.contracts.iter().any(|pin| profile.legacy_reserved.binary_search(&pin.address).is_ok())
+            {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ legacy reservations must be unique, sorted and disjoint from active fixed contracts"));
+            }
             if !misaka_pq_auth::freeze::valid_roster(profile.recovery_roster) {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ launch requires a fixed 3f+1 recovery roster with distinct SLH keys"));
             }

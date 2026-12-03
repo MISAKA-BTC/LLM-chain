@@ -90,7 +90,8 @@ pub(crate) fn register<DB: Database, EXT: AssetContext>(
         let auth = ctx.external.authority().ok_or_else(|| EVMError::Custom("missing PQ frame authority".into()))?;
         let nonce = ctx.evm.load_account(inputs.caller)?.info.nonce;
         let address = inputs.created_address(nonce);
-        let occupied = auth.fixed_contracts.contains_key(&address)
+        let occupied = auth.legacy_reserved.binary_search(&address.into_array()).is_ok()
+            || auth.fixed_contracts.contains_key(&address)
             || kaspa_consensus_core::pq_accounts::protocol_address(address.into_array())
             || address.into_array() == kaspa_consensus_core::evm::WMISAKA_ADDRESS.as_bytes()
             || auth.registry.pq_address_bound(address.into_array()).map_err(|e| EVMError::Custom(e.to_string()))?
@@ -196,6 +197,7 @@ mod tests {
         });
         snapshot.accounts.sort_by_key(|row| row.address.as_bytes());
         let mut auth = PqExecutionAuthority {
+            legacy_reserved: &[],
             registry: &registry,
             genesis,
             slh_verify_gas: std::num::NonZeroU64::new(500_000).unwrap(),
