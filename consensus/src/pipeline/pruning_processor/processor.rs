@@ -494,6 +494,41 @@ impl PruningProcessor {
         info!("Pruning point UTXO commitment was verified correctly (sanity test)");
     }
 
+    fn court_evm_pins(&self, point: BlockHash) -> Result<BlockHashSet, String> {
+        let mut pins = BlockHashSet::default();
+        if self.config.palw_winner_court_clock.is_none() { return Ok(pins); }
+        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &self.config.palw_consensus_mode else {
+            return Ok(pins);
+        };
+        let store = self.palw_state_v2_store.read().clone();
+        let (captured, state) = store.load_pruning_snapshot_retained_v1(&bundle.state).map_err(|e| e.to_string())?
+            .ok_or("missing Court pruning snapshot")?;
+        if captured != point { return Err("Court pruning snapshot changed".into()); }
+        state.qf1_collect_source_hashes(&mut pins).map_err(|e| e.to_string())?;
+        drop(state);
+        let (_, tip) = store.load_tip_retained_v1(&bundle.state).map_err(|e| e.to_string())?.ok_or("missing selected Court tip")?;
+        tip.qf1_collect_source_hashes(&mut pins).map_err(|e| e.to_string())?;
+        Ok(pins)
+    }
+
+    fn release_court_evm_pins(&self, pins: &BlockHashSet) -> Result<(), String> {
+        use crate::model::stores::block_transactions::BlockTransactionsStoreReader;
+        let prefix = [kaspa_database::registry::DatabaseStorePrefixes::Qf1RetainedEvmPayload as u8];
+        for row in self.db.iterator(rocksdb::IteratorMode::From(&prefix, rocksdb::Direction::Forward)) {
+            let (key, _) = row.map_err(|e| e.to_string())?;
+            let Some(suffix) = key.strip_prefix(prefix.as_slice()) else { break };
+            let hash = BlockHash::try_from_slice(suffix).map_err(|_| "invalid Court payload pin")?;
+            if pins.contains(&hash) { continue; }
+            let mut batch = WriteBatch::default();
+            if !self.block_transactions_store.has(hash).map_err(|e| e.to_string())? {
+                self.evm_payload_store.delete_batch(&mut batch, hash).map_err(|e| e.to_string())?;
+            }
+            batch.delete(key);
+            self.db.write(batch).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     fn prune(&self, new_pruning_point: BlockHash, retention_period_root: BlockHash) -> Result<(), String> {
         if self.config.is_archival {
             warn!("The node is configured as an archival node -- avoiding data pruning. Note this might lead to heavy disk usage.");
@@ -534,6 +569,9 @@ impl PruningProcessor {
         info!("Header and Block pruning: waiting for consensus write permissions...");
 
         let mut prune_guard = self.pruning_lock.blocking_write();
+
+        let court_evm_pins = self.court_evm_pins(new_pruning_point)?;
+        self.release_court_evm_pins(&court_evm_pins)?;
 
         info!("Starting Header and Block pruning...");
 
@@ -742,8 +780,8 @@ impl PruningProcessor {
                 // keep_blocks, so deleting buried blocks' EVM state is safe; archival
                 // (`is_archival`) nodes skip pruning entirely and retain everything.
                 //
-                // The full snapshot (206), payload, receipts and trace are ALWAYS
-                // reclaimed here. §12: whether this block's EVM STATE remains
+                // A Court source retains its EVM payload through its funded obligations.
+                // The full snapshot (206), receipts and trace are reclaimed here. §12: whether this block's EVM STATE remains
                 // queryable past pruning depends on `--evm-history-mode`:
                 //   - `archive`: keep the header + archive diff (220) + checkpoint
                 //     (221) so `reconstruct_evm_state_at` can rebuild this pruned
@@ -763,7 +801,15 @@ impl PruningProcessor {
                     self.gc_pruned_block_evm_rpc_indexes(&mut batch, current);
                 }
                 self.evm_state_store.delete_batch(&mut batch, current).unwrap();
-                self.evm_payload_store.delete_batch(&mut batch, current).unwrap();
+                if court_evm_pins.contains(&current) {
+                    use crate::model::stores::evm::EvmPayloadStoreReader;
+                    if self.evm_payload_store.has(current).map_err(|e| e.to_string())? {
+                        let prefix = [kaspa_database::registry::DatabaseStorePrefixes::Qf1RetainedEvmPayload as u8];
+                        batch.put([prefix.as_slice(), current.as_byte_slice()].concat(), []);
+                    }
+                } else {
+                    self.evm_payload_store.delete_batch(&mut batch, current).unwrap();
+                }
                 self.evm_receipts_store.delete_batch(&mut batch, current).unwrap();
                 // §11: the per-block trace replay plan is reclaimed with the rest of
                 // the block's EVM rows (a trace cannot outlive its pre-state snapshot).

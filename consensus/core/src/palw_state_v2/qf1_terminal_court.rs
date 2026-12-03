@@ -1216,7 +1216,7 @@ impl PalwChainStateV2 {
             let claim = Hash64::from_bytes(key[1..].try_into().map_err(|_| std::io::ErrorKind::InvalidData)?);
             let (block, deadline): (Hash64, u64) = borsh::from_slice(bytes)?;
             let end = if retention { self.qf1_retention_end(claim) } else { self.qf1_filing_end(claim) };
-            if daa < end.unwrap_or(deadline) { result.push((claim, block)); }
+            if daa < end.unwrap_or(deadline) || retention && self.qf1_has_source_body(block) { result.push((claim, block)); }
             last = Some(claim);
         }
         Ok((result, if rows.peek().is_some() { last } else { None }))
@@ -1356,6 +1356,16 @@ impl PalwChainStateV2 {
         if let Some(receipt) = self.qf1_first_refutation(original) { return Some(receipt.decision); }
         if let Some((decision, _, _)) = self.qf1_expired_hold(original) { return Some(decision); }
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(HARD_CLOSED, original))
+    }
+
+    /// Source bodies still owned by selected Court obligations, including unresolved duties.
+    pub fn qf1_collect_source_hashes(&self, hashes: &mut crate::BlockHashSet) -> std::io::Result<()> {
+        let Some(route) = &self.kernel_route else { return Ok(()) };
+        for ((table, key), _) in route.aux.range((TABLE, SOURCE_META.to_vec())..) {
+            let Some(suffix) = key.strip_prefix(SOURCE_META.as_slice()).filter(|_| *table == TABLE) else { break };
+            hashes.insert(Hash64::try_from_slice(suffix).map_err(|_| std::io::ErrorKind::InvalidData)?);
+        }
+        Ok(())
     }
 
     pub fn qf1_has_source_body(&self, hash: Hash64) -> bool {

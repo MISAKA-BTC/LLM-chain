@@ -2006,8 +2006,19 @@ impl ConsensusApi for Consensus {
                     if !seen.insert(hash) { continue; }
                     let cached = if close.is_some() { state.qf1_has_source_body(hash) || self.virtual_processor.qf1_source_bodies.read().contains_key(&hash) }
                         else { self.virtual_processor.qf1_imported_material.read().contains_key(&hash) };
-                    if !cached && !self.storage.block_transactions_store.has(hash).map_err(std::io::Error::other)? {
+                    if self.storage.block_transactions_store.has(hash).map_err(std::io::Error::other)? { continue; }
+                    if !cached {
                         missing.push((claim, hash));
+                    } else if close.is_some() {
+                        use crate::model::stores::evm::EvmPayloadStoreReader;
+                        if self.storage.evm_payload_store.has(hash).map_err(std::io::Error::other)? { continue; }
+                        let header = match self.storage.headers_store.get_header(hash).optional().map_err(std::io::Error::other)? {
+                            Some(header) => header,
+                            None => state.qf1_retained_source_body(hash)?.ok_or(std::io::ErrorKind::NotFound)?.header,
+                        };
+                        if !kaspa_consensus_core::evm::evm_payload_matches_header(&header, &Default::default()) {
+                            missing.push((claim, hash));
+                        }
                     }
                 }
             }
@@ -2023,19 +2034,37 @@ impl ConsensusApi for Consensus {
             let deadline = state.qf1_retention_end(claim).ok_or(ErrorKind::InvalidData)?;
             let daa = state.last_point().ok_or(ErrorKind::InvalidData)?.daa_score;
             if self.config.params.palw_tb1_panel_policy_at(daa).is_none() { return Err(ErrorKind::Unsupported.into()); }
-            if daa >= deadline { return Err(ErrorKind::WouldBlock.into()); }
             let hash = block.hash();
             let close = state.qf1_source_close(claim);
+            if daa >= deadline && !(close.is_some() && state.qf1_has_source_body(expected) && state.qf1_has_source_body(hash)) {
+                return Err(ErrorKind::WouldBlock.into());
+            }
             if hash != expected && close != Some(hash) { return Err(ErrorKind::InvalidData.into()); }
-            if self.storage.headers_store.get_header(hash).map_err(Error::other)?.hash != hash { return Err(ErrorKind::InvalidData.into()); }
+            if let Some(header) = self.storage.headers_store.get_header(hash).optional().map_err(Error::other)? {
+                if header.hash != hash { return Err(ErrorKind::InvalidData.into()); }
+            } else if !state.qf1_has_source_body(hash) {
+                return Err(ErrorKind::InvalidData.into());
+            }
             use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
             if close.is_some() {
                 kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|e| match e {
                     NativeDecodeErrorV1::Decode(()) => Error::from(ErrorKind::InvalidData),
                     NativeDecodeErrorV1::Resource(why) => Error::other(why.to_string()),
                 })?;
+                if !kaspa_consensus_core::evm::evm_payload_matches_header(&block.header, &block.evm_payload) {
+                    return Err(ErrorKind::InvalidData.into());
+                }
                 let size = kaspa_consensus_core::palw_tb1::winner_clock::source_body_size(&block).ok_or(ErrorKind::InvalidData)?;
                 if state.qf1_deadlines(claim).is_none_or(|clock| size > clock.source_body_bytes) { return Err(ErrorKind::InvalidData.into()); }
+                if !block.evm_payload.is_empty() {
+                    use crate::model::stores::evm::EvmPayloadStore;
+                    let mut batch = rocksdb::WriteBatch::default();
+                    self.storage.evm_payload_store.insert_batch(&mut batch, hash, (*block.evm_payload).clone()).map_err(Error::other)?;
+                    let prefix = [kaspa_database::registry::DatabaseStorePrefixes::Qf1RetainedEvmPayload as u8];
+                    batch.put([prefix.as_slice(), hash.as_byte_slice()].concat(), []);
+                    self.db.write(batch).map_err(Error::other)?;
+                }
+                if state.qf1_has_source_body(hash) { return Ok(()); }
                 let limit = self.config.params.palw_winner_court_clock.ok_or(ErrorKind::InvalidData)?.network_stock_bytes;
                 let mut bodies = self.virtual_processor.qf1_source_bodies.write();
                 bodies.retain(|_, entry| entry.0 > daa);

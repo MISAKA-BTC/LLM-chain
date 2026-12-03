@@ -64,6 +64,8 @@ pub enum DatabaseStorePrefixes {
     /// Compact point/root-bound native allocation inventory, atomically staged
     /// with its pruning snapshot. Never a consensus/rooted field.
     PalwNativeSnapshotInventoryV1 = 62,
+    /// Local ownership of an EVM payload row held for a pruned Court source block.
+    Qf1RetainedEvmPayload = 63,
 
     // ---- Metadata ----
     MultiConsensusMetadata = 124,
