@@ -60,6 +60,25 @@ impl SupplierFunding {
         self.fees[0].checked_add(self.fees[1])
     }
 
+    /// One funded response and reference for every distinct admissible opening.
+    /// Local contracts reuse signed payer change, including the last positive output.
+    pub fn response_turns(self, terms: SupplierTerms, local: Option<super::winner_capacity::LocalEvidencePolicy>) -> Option<u64> {
+        let turns = match local {
+            None => 1,
+            Some(p) if self.reuse_response_change && p.valid() =>
+                u64::from(p.concurrent_cases).checked_mul(u64::from(p.openings_per_case))?,
+            Some(_) => return None,
+        };
+        (self.total_fee()?.checked_mul(turns)? <= terms.maximum_total_fee).then_some(turns)
+    }
+
+    pub fn covers_registration(self, params: &crate::config::params::Params, state: &PalwChainStateV2, terms: SupplierTerms,
+        local: super::winner_capacity::LocalEvidencePolicy, lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>) -> bool {
+        let Some(turns) = self.response_turns(terms, Some(local)) else { return false };
+        let Some(amounts) = self.available(params, state, terms.bond, lookup) else { return false };
+        super::winner_capacity::supplier_pair_turns_fit(params, amounts, self.fees, self.attribution, turns)
+    }
+
     pub fn available(self, params: &crate::config::params::Params, state: &PalwChainStateV2, supplier: PalwBondKeyV2,
         mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>) -> Option<[u64; 2]> {
         let pubkey = &state.bond(&supplier)?.pubkey;
@@ -146,4 +165,29 @@ fn supplier_consent_covers_the_last_liability_score() {
     assert!(terms.covers_liability(100));
     assert!(!terms.covers_liability(101));
     assert!(!(SupplierTerms { maximum_total_fee: 0, ..terms }).covers_liability(100));
+}
+
+#[test]
+fn local_supplier_funds_each_opening_and_preserves_payer_change() {
+    let params = &crate::config::params::TESTNET_PARAMS;
+    let attribution = AttributionPolicy { from_daa: 0, inclusion_delay_daa: 1,
+        protected_pair_mass: params.max_block_mass, relay_sompi_per_kg: 1 };
+    let point = |index| TransactionOutpoint::new(Hash64::default(), index);
+    let local = super::winner_capacity::LocalEvidencePolicy { from_daa: 0, concurrent_cases: 2,
+        openings_per_case: 3, parameter_pieces_per_case: 1, parallel_openings: 1 };
+    let funding = SupplierFunding { attribution, inputs: [point(0), point(1)], fees: [100_000, 200_000], reuse_response_change: true };
+    let terms = SupplierTerms { bond: PalwBondKeyV2(point(2)), lot: 1, principal: 1, maximum_total_fee: 1_800_000, max_until_exclusive: 100 };
+    assert_eq!(funding.response_turns(terms, Some(local)), Some(6));
+    assert_eq!(funding.response_turns(SupplierTerms { maximum_total_fee: 1_799_999, ..terms }, Some(local)), None);
+    let single = SupplierFunding { reuse_response_change: false, ..funding };
+    assert_eq!(single.response_turns(terms, None), Some(1));
+    assert_eq!(single.response_turns(terms, Some(local)), None);
+    assert_eq!(SupplierFunding { fees: [u64::MAX / 3, 1], ..funding }.response_turns(
+        SupplierTerms {maximum_total_fee:u64::MAX,..terms},Some(local)),None);
+    let fits = |amounts| super::winner_capacity::supplier_pair_turns_fit(params, amounts, funding.fees, attribution, 6);
+    // Each independently funded leg must leave positive, standard change on its last turn.
+    assert!(!fits([600_000,u64::MAX/2]));
+    assert!(!fits([u64::MAX/2,1_200_000]));
+    assert!(!fits([u64::MAX/2,1_200_001]));
+    assert!(fits([u64::MAX/2,u64::MAX/2]));
 }

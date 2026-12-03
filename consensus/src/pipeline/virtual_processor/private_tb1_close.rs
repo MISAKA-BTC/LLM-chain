@@ -230,9 +230,23 @@ impl VirtualStateProcessor {
                 return Ok(());
             }
             let close = history.get_block(reference.close).map_err(unavailable)?;
-            if check_original_submission(&self.native_redemption_params_v33, &state, &close, txs, template.block.header.blue_score, daa).is_ok() {
-                template.miner_data.extra_data.extend_from_slice(reference.claim.as_byte_slice());
+            let Ok(contract) = check_original_submission(&self.native_redemption_params_v33, &state, &close, txs, template.block.header.blue_score, daa)
+                else { return Ok(()) };
+            if let Some((terms, funding, local)) = contract {
+                use crate::model::stores::virtual_state::VirtualStateStoreReader;
+                use kaspa_consensus_core::utxo::utxo_view::UtxoView;
+                let stores = self.virtual_stores.read();
+                let view = stores.state.get().map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
+                let parents = template.block.header.direct_parents();
+                if view.ghostdag_data.selected_parent != parent || view.parents.len() != parents.len()
+                    || !parents.iter().all(|hash| view.parents.contains(hash)) {
+                    return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
+                }
+                if !funding.covers_registration(&self.native_redemption_params_v33, &state, terms, local, |point| stores.utxo_set.get(point)) {
+                    return Ok(());
+                }
             }
+            template.miner_data.extra_data.extend_from_slice(reference.claim.as_byte_slice());
             return Ok(());
         }
         if &tag == kaspa_consensus_core::palw_tb1::mad2_rotation::TAG {

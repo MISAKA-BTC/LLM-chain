@@ -1065,8 +1065,11 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let (live, header) = selected_carriage(&node, tip).await?;
         let close = qf1_source_body(&node, &live.state, reference.close).await?;
         let (blue, daa) = lifecycle_inclusion_clock(&node, &header, original_tx).await?;
-        qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native, blue, daa)
-            .map_err(error)?;
+        if let Some(contract) = qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native, blue, daa)
+            .map_err(error)? {
+            misaka_cli::paid_hex64::check_submitted_supplier_inputs(&node.client, &node.params, &live.state, contract, tip)
+                .await.map_err(error)?;
+        }
         let tip_body = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, tip).await.map_err(error)?;
         let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),

@@ -123,7 +123,10 @@ impl Qf1OriginalAdmission {
     pub fn supplier_funding_available(&self, params: &crate::config::params::Params, state: &PalwChainStateV2,
         lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>) -> bool {
         self.supplier_funding.is_none_or(|funding|
-            self.supplier.is_some_and(|terms| funding.available(params, state, terms.bond, lookup).is_some()))
+            self.supplier.is_some_and(|terms| match self.local_evidence {
+                Some((local, _)) => funding.covers_registration(params, state, terms, local, lookup),
+                None => funding.available(params, state, terms.bond, lookup).is_some(),
+            }))
     }
 
     /// A local inference slot may be registered for other services, but only a
@@ -238,8 +241,10 @@ impl Qf1OriginalAdmission {
                 &registration.key, original.body, policy, ends.liability_until)?,
             _ => None,
         };
-        if registration.local_evidence_policy.is_some() && supplier.and_then(|(_, funding)| funding).is_none() {
-            return Err("local Court evidence requires funded supplier consent");
+        if let Some(local) = registration.local_evidence_policy {
+            let (terms, Some(funding)) = supplier.ok_or("local Court evidence requires supplier consent")?
+                else { return Err("local Court evidence requires funded supplier consent") };
+            funding.response_turns(terms, Some(local)).ok_or("supplier fees do not cover the signed local opening quota")?;
         }
         let source_bodies = if let Some(clock) = clocks {
             let pack = |b: &Block| -> Result<_, &'static str> {
@@ -477,7 +482,7 @@ pub fn winner_packet_terms(chain: &[u8; 64], txs: &[crate::tx::Transaction]) -> 
 pub fn check_original_submission(
     params: &crate::config::params::Params, parent: &PalwChainStateV2, close: &Block,
     txs: &[crate::tx::Transaction], blue: u64, daa: u64,
-) -> Result<(), &'static str> {
+) -> Result<Option<(super::material_supplier::SupplierTerms, super::material_supplier::SupplierFunding, super::winner_capacity::LocalEvidencePolicy)>, &'static str> {
     let source = Moe2AwardSource::from_transactions(txs).map_err(|e| e.reason())?;
     let reference = source.reference;
     let (_, registration, _) = certified_registration(parent, source, close)?;
@@ -494,12 +499,22 @@ pub fn check_original_submission(
         return Err("signed Original differs from its claim or intake window");
     }
     Qf1OriginalAdmission::check_certified_slot_open(parent, reference.close, reference.slot, blue)?;
+    let mut funded_local = None;
     if let Some(policy) = registration.court_policy {
         let funded_until = registration.quote.ok_or("missing Court funding quote")?.deadline;
         let clocks = policy.deadlines(daa, registration.deadline_exclusive_daa, funded_until)
             .ok_or("Original too late for signed Court horizons")?;
         let supplier = super::material_supplier::consent(parent, txs, &chain, &reference, &registration.key,
             original.body, policy, clocks.liability_until)?;
+        if let Some(local) = registration.local_evidence_policy {
+            let (terms, Some(funding)) = supplier.ok_or("missing local material supplier")?
+                else { return Err("missing signed response funding") };
+            funding.response_turns(terms, Some(local)).ok_or("supplier fees do not cover the signed local opening quota")?;
+            if txs.iter().flat_map(|tx| &tx.inputs).any(|input| funding.inputs.contains(&input.previous_outpoint)) {
+                return Err("Original spends a reserved response input");
+            }
+            funded_local = Some((terms, funding, local));
+        }
         let attribution = params.palw_qf1_supplier_attribution.filter(|policy| close.header.daa_score >= policy.from_daa);
         if supplier.and_then(|(_, funding)| funding).map(|f| f.attribution) != attribution {
             return Err("supplier funding differs from active Court attribution policy");
@@ -524,7 +539,7 @@ pub fn check_original_submission(
     } else {
         reference.check_parent_reservation(parent, daa)?;
     }
-    Ok(())
+    Ok(funded_local)
 }
 
 pub(crate) fn authenticate_original<'a, 'b>(

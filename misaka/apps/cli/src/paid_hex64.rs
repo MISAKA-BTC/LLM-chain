@@ -90,6 +90,9 @@ struct SupplierOffer {
     maximum_total_fee: u64,
     max_until_exclusive: u64,
     response_inputs: [kaspa_consensus_core::tx::TransactionOutpoint; 2],
+    /// Offline preview in signed input order. Online preparation reads both
+    /// values from the pinned node, regardless of these optional previews.
+    response_utxos: Option<[UtxoEntry; 2]>,
     response_fees: [u64; 2],
     reuse_response_change: bool,
     publication_fee: Funding,
@@ -459,6 +462,48 @@ pub async fn candidate_clock(
     Ok((block.header.blue_score, block.header.daa_score))
 }
 
+async fn read_supplier_inputs(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
+    bond: PalwBondKeyV2, inputs: [TransactionOutpoint; 2], tip: Hash64,
+) -> Result<[UtxoEntry; 2], Box<dyn std::error::Error>> {
+    use kaspa_rpc_core::api::rpc::RpcApi;
+    if inputs[0] == inputs[1] || client.get_block_dag_info().await?.sink != tip { return Err("invalid response pair or changed tip".into()); }
+    let owner = state.bond(&bond).ok_or("missing material supplier bond")?;
+    let payload = kaspa_hashes::blake2b_512_address_payload(&owner.pubkey);
+    let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
+    let address = kaspa_txscript::extract_script_pub_key_address(&script, params.prefix())?;
+    let mut found = [None, None];
+    let mut cursor = String::new();
+    loop {
+        let page = client.get_utxos_by_address_page(address.clone(), cursor.clone(), 128).await?;
+        for row in page.entries {
+            let point = TransactionOutpoint::from(row.outpoint);
+            if let Some(i) = inputs.iter().position(|input| *input == point)
+                && found[i].replace(UtxoEntry::from(row.utxo_entry)).is_some() { return Err("duplicate indexed response input".into()); }
+        }
+        if found.iter().all(Option::is_some) || page.next_cursor.is_empty() { break; }
+        if page.next_cursor == cursor { return Err("response input index cursor stalled".into()); }
+        cursor = page.next_cursor;
+    }
+    if client.get_block_dag_info().await?.sink != tip { return Err("selected tip changed during response funding review".into()); }
+    let [Some(response), Some(reference)] = found else { return Err("both signed supplier inputs must be unspent".into()); };
+    Ok([response, reference])
+}
+
+pub async fn check_submitted_supplier_inputs(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
+    (terms, funding, local): (kaspa_consensus_core::palw_tb1::material_supplier::SupplierTerms,
+        kaspa_consensus_core::palw_tb1::material_supplier::SupplierFunding,
+        kaspa_consensus_core::palw_tb1::winner_capacity::LocalEvidencePolicy), tip: Hash64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let entries = read_supplier_inputs(client, params, state, terms.bond, funding.inputs, tip).await?;
+    if !funding.covers_registration(params, state, terms, local,
+        |input| funding.inputs.iter().position(|outpoint| outpoint == input).map(|i| entries[i].clone())) {
+        return Err("response inputs cannot fund all admitted material turns with protected change".into());
+    }
+    Ok(())
+}
+
 /// The selected header commits its parent's state, so its own Original may not
 /// yet be visible in the authenticated slot index.
 pub async fn prepare_online(
@@ -467,6 +512,17 @@ pub async fn prepare_online(
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let mut request = Request::load(path)?;
     request.close_block.resolve_online(client, state).await?;
+    if let Operation::Mine { supplier: Some(offer), .. } | Operation::Original { supplier: Some(offer), .. } = &mut request.operation {
+        let close = request.close_block.open(state)?;
+        let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("missing selected EXEC close")?;
+        let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot)
+            .map_err(|_| "invalid certified supplier slot")?;
+        if registration.local_evidence_policy.is_some() {
+            offer.response_utxos = Some(read_supplier_inputs(client, params, state, PalwBondKeyV2(offer.bond),
+                offer.response_inputs, header.hash).await?);
+        }
+        request.close_block = SourceBody::Loaded(Box::new(close));
+    }
     match &mut request.operation {
         Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
         | Operation::Final { original_block, .. } | Operation::Award { original_block, .. } => {
@@ -827,7 +883,7 @@ fn prepare_with_tip(
                 return Err("Original signing authority differs".into());
             }
             let attribution = params.palw_qf1_supplier_attribution.filter(|p| close.header.daa_score >= p.from_daa && registration.court_policy.is_some());
-            if supplier.is_some() != attribution.is_some() {
+            if supplier.is_some() != attribution.is_some() || (registration.local_evidence_policy.is_some() && supplier.is_none()) {
                 return Err("funded supplier offer differs from the registered Court policy".into());
             }
             let court = registration.court_policy.map(|policy| {
@@ -846,6 +902,13 @@ fn prepare_with_tip(
                     maximum_total_fee: offer.maximum_total_fee, max_until_exclusive: offer.max_until_exclusive };
                 let funding = SupplierFunding { attribution, inputs: offer.response_inputs, fees: offer.response_fees,
                     reuse_response_change: offer.reuse_response_change };
+                if let Some(local) = registration.local_evidence_policy {
+                    let entries = offer.response_utxos.as_ref().ok_or("provide both response_utxos for offline local Court preparation")?;
+                    if !funding.covers_registration(params, state, terms, local,
+                        |input| funding.inputs.iter().position(|outpoint| outpoint == input).map(|i| entries[i].clone())) {
+                        return Err("supplier change or fees cannot cover the signed opening quota".into());
+                    }
+                }
                 let signer = ml_dsa_87::generate_key_pair(seed(&offer.signer_seed)?);
                 if !state.bond(&terms.bond).is_some_and(|b| b.pubkey.as_slice() == signer.verification_key.as_slice())
                     || !terms.covers_liability(clocks.liability_until)

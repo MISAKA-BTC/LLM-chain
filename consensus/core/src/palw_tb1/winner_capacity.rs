@@ -56,17 +56,31 @@ fn carrier_stage(params: &Params, name: &'static str, payloads: &[u64], require_
 /// change to their authenticated P2PKH script. Check all three block Mass axes.
 pub(super) fn supplier_pair_fits(params: &Params, amounts: [u64; 2], fees: [u64; 2],
     policy: super::material_supplier::AttributionPolicy) -> bool {
+    supplier_pair_turns_fit(params, amounts, fees, policy, 1)
+}
+
+pub(super) fn supplier_pair_turns_fit(params: &Params, amounts: [u64; 2], fees: [u64; 2],
+    policy: super::material_supplier::AttributionPolicy, turns: u64) -> bool {
     use crate::{mass::{calc_storage_mass, UtxoCell}, tx::TransactionOutput};
-    if !policy.valid(params.max_block_mass) { return false; }
+    if turns == 0 || !policy.valid(params.max_block_mass) { return false; }
     let reply = super::panel_material::material_reply_max_bytes(super::panel_material::MAX_TRACE_PATH_DEPTH) as u64;
     let script = p2pkh_mldsa87_spk(&[0; 64]);
     let total = [reply, LENGTH as u64].into_iter().enumerate().try_fold(0u64, |sum, (i, bytes)| {
         let fee = fees[i];
-        let change = amounts[i].checked_sub(fee).filter(|value| *value > 0)?;
+        let change = amounts[i].checked_sub(fee.checked_mul(turns)?).filter(|value| *value > 0)?;
         let source = TransactionOutput::new(amounts[i], script.clone());
         let output = TransactionOutput::new(change, script.clone());
-        let storage = calc_storage_mass(false, std::iter::once(UtxoCell::from(&source)),
-            std::iter::once(UtxoCell::from(&output)), params.storage_mass_parameter)?;
+        let output_cell = UtxoCell::from(&output);
+        let storage = if turns == 1 {
+            calc_storage_mass(false, std::iter::once(UtxoCell::from(&source)), std::iter::once(output_cell), params.storage_mass_parameter)?
+        } else {
+            // Every intermediate payer change is >= the final change. The harmonic
+            // output term bounds contextual Mass independently of input credit and
+            // native integer rounding. No loop over a potentially large signed quota.
+            let p = output_cell.plurality;
+            if change.checked_add(fee)? < p { return None; }
+            params.storage_mass_parameter.checked_mul(p)?.checked_mul(p)?.checked_div(change)?
+        };
         let (_, compute, transient) = carrier_stage(params, "supplierResponse", &[bytes], true).ok()?;
         let mass = compute.max(transient).max(storage);
         if mass > crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS { return None; }
