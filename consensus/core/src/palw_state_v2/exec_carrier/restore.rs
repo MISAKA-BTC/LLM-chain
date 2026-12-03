@@ -304,6 +304,28 @@ mod tests {
     };
 
     #[test]
+    fn acceptance_snapshot_binds_positions_to_the_rotating_block_index() {
+        use super::super::history::{NEXT, POINT, SLOT, ScheduleAcceptance};
+        let id = Hash64::from_u64_word;
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(1), id(2)), None, Default::default());
+        let block = id(7);
+        let row = (id(8), 1, id(9), b"TB1VSP01".to_vec());
+        let index = (TABLE, [SLOT, &0u32.to_be_bytes()].concat());
+        let point = (TABLE, [POINT, block.as_byte_slice()].concat());
+        route.aux.insert((TABLE, NEXT.to_vec()), borsh::to_vec(&1u32).unwrap());
+        route.aux.insert(index.clone(), borsh::to_vec(&block).unwrap());
+        assert!(check_snapshot(&route).is_err());
+        route.aux.insert(point.clone(), borsh::to_vec(&Some(ScheduleAcceptance { entries: 1, rows: vec![row.clone()] })).unwrap());
+        assert!(check_snapshot(&route).is_ok());
+        route.aux.insert(point.clone(), borsh::to_vec(&Some(ScheduleAcceptance { entries: 2, rows: vec![row.clone(), row] })).unwrap());
+        assert!(check_snapshot(&route).is_err());
+        route.aux.insert(point, vec![0]);
+        assert!(check_snapshot(&route).is_ok());
+        route.aux.remove(&index);
+        assert!(check_snapshot(&route).is_err());
+    }
+
+    #[test]
     fn restored_credit_follows_its_award_reservation_and_common_cursor() {
         let id = Hash64::from_u64_word;
         let mut route = PalwKernelRouteStateV1::new(

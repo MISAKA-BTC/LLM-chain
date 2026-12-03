@@ -131,6 +131,7 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
             carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
     };
     check_schedule_plan_window_and_stock(policy);
+    check_reservation_opening(policy);
     params.palw_exec_schedule = Some(policy);
     assert_eq!(params.palw_winner_schedule_policy(), Some(policy));
     params.validate_palw_current_protocol_v1().unwrap();
@@ -152,6 +153,9 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     assert_ne!(params.consensus_schedule_id(), zero_lead_id);
     assert!(!slots.admits(12, 1));
     for invalid in [
+        SchedulePolicy { exec_slot_mask: 0, ..policy },
+        SchedulePolicy { exec_slot_mask: u64::MAX, ..policy },
+        SchedulePolicy { history_blocks: 0, ..policy },
         SchedulePolicy { permit_lifetime_slots: 0, ..policy },
         SchedulePolicy { carrier_network: [0; 32], ..policy },
         SchedulePolicy { purpose_domain: crate::Hash64::default(), ..policy },
@@ -160,6 +164,28 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
         params.palw_exec_schedule = Some(invalid);
         assert!(params.validate_palw_current_protocol_v1().is_err());
     }
+}
+
+fn check_reservation_opening(policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) {
+    use crate::palw_state_v2::exec_carrier::control::ReserveOpening;
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::{ExecPurpose, ScheduleFreeze};
+    let id = crate::Hash64::from_u64_word;
+    let freeze = ScheduleFreeze { network: id(51), carrier_network: policy.carrier_network, policy_generation: policy.generation,
+        generation: 1, round: 2, roster: id(52), purpose_domain: policy.purpose_domain, credit_set: id(0), reservation: id(53),
+        allocation_policy: policy.allocation_policy, first_slot: 101, end_slot_exclusive: 103 };
+    let opening = ReserveOpening::new(freeze.clone(), [(id(54), ExecPurpose::Slice)].into_iter().collect());
+    let packet = opening.payload().unwrap();
+    assert_eq!(ReserveOpening::decode(&packet, &policy).unwrap(), opening);
+    let mut unrelated = opening.clone();
+    unrelated.freeze.first_slot -= 1;
+    assert_ne!(unrelated.commitment().unwrap(), opening.commitment().unwrap());
+    let wrong_type = ReserveOpening::new(freeze, [(id(54), ExecPurpose::Transactions)].into_iter().collect());
+    assert_ne!(wrong_type.commitment().unwrap(), opening.commitment().unwrap());
+    let mut changed = packet;
+    *changed.last_mut().unwrap() = 0;
+    assert!(ReserveOpening::decode(&changed, &policy).is_err());
+    changed.push(0);
+    assert!(ReserveOpening::decode(&changed, &policy).is_err());
 }
 
 // Use the config fixture's native clock and history limits. No plan is signed,
