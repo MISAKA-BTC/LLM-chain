@@ -12,6 +12,8 @@ pub struct LocalEvidencePolicy {
     pub parallel_openings: u32,
 }
 
+crate::palw_native_resource_v1::wire::wire_struct!(LocalEvidencePolicy;u64,u32,u32,u32,u32);
+
 impl LocalEvidencePolicy {
     pub fn valid(self) -> bool {
         self.from_daa != u64::MAX && self.concurrent_cases > 0 && self.openings_per_case > 0

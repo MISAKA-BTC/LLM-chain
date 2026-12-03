@@ -1140,27 +1140,6 @@ mod tests {
     }
 
     #[test]
-    fn original_only_court_view_keeps_historical_terms_unset() {
-        let claim = Hash64::from_bytes([1; 64]);
-        let original = Hash64::from_bytes([2; 64]);
-        let preset = palw_t12_shipped_params();
-        let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &preset.palw_consensus_mode else {
-            panic!("missing PALW state parameters");
-        };
-        let policy = crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(claim, original);
-        let mut route = crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(policy, None, Default::default());
-        let key = [b"R".as_slice(), claim.as_byte_slice()].concat();
-        route.aux.insert((212, key), borsh::to_vec(&(original, 700u64)).unwrap());
-        let mut state = PalwChainStateV2::genesis();
-        state.kernel_route = Some(route);
-        let doc = palw_court_state_json_v1(&state, &bundle.state, PalwCourtTargetV1::Claim(claim), &Default::default()).unwrap();
-        assert_eq!(doc["winnerCourtContract"]["originalDeadlineExclusive"], 700);
-        assert!(doc["winnerCourtContract"]["signedClock"].is_null());
-        assert!(doc["winnerCourtContract"]["reservedServicePerDaa"].is_null());
-        assert!(doc["winnerCourtContract"]["appliedClock"].is_null());
-    }
-
-    #[test]
     fn fence_schedule_names_every_fence_and_marks_none_armed_on_dormant_preset() {
         let params = palw_t12_shipped_params();
         let doc = palw_fence_schedule_json_v1(&params, 0);

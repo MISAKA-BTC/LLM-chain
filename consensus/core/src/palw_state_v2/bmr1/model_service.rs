@@ -130,7 +130,7 @@ impl PalwChainStateV2 {
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         if !route.aux.contains_key(&(TABLE, report_key(PENDING, enrollment, slot, anchor))) { return Ok(None); }
         let (owner, bond, exposure, _) = self.mad2_service_seat(enrollment, slot).ok_or(INVALID)?;
-        let (funding, index) = route.aux_row(TABLE, &Duty::CommonService.key(enrollment, bond)).ok_or(INVALID)?;
+        let (funding, index): (PalwBondKeyV2, u64) = route.aux_row(TABLE, &Duty::CommonService.key(enrollment, bond)).ok_or(INVALID)?;
         let lot = self.bmr1_lot(bond, index).ok_or(INVALID)?;
         if funding != bond || lot.funding != bond || lot.owner != owner || lot.model != enrollment || lot.index != index
             || !lot.held || lot.purpose != Purpose::CommonService || lot.remaining > exposure { return Err(INVALID); }

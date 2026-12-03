@@ -91,7 +91,7 @@ impl AdmissionProposal {
     }
 }
 
-pub(super) fn carrier<'a>(txs: &'a [Transaction], tag: &[u8; 8]) -> Option<&'a [u8]> {
+pub(crate) fn carrier<'a>(txs: &'a [Transaction], tag: &[u8; 8]) -> Option<&'a [u8]> {
     let mut rows =
         txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).filter_map(|tx| tx.payload.strip_prefix(tag));
     let row = rows.next()?;

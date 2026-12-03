@@ -23,6 +23,8 @@ pub struct SplitFilingPolicy {
     pub min_fee_per_part: u64,
 }
 
+crate::palw_native_resource_v1::wire::wire_struct!(SplitFilingPolicy;u64,u32,u32,u32,u64);
+
 impl SplitFilingPolicy {
     pub const WIRE_BYTES: usize = 8 + 3 * 4 + 8;
     pub fn reserved_bytes(self) -> Result<u64, &'static str> {

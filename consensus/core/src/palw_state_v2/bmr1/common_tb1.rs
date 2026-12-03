@@ -59,7 +59,7 @@ impl PalwChainStateV2 {
         if borsh::from_slice::<Hash64>(raw).map_err(|_| INVALID)? != case {
             return Err(INVALID);
         }
-        let (funding, index) = route.aux_row(TABLE, &Duty::CommonService.key(id, bond)).ok_or(INVALID)?;
+        let (funding, index): (PalwBondKeyV2, u64) = route.aux_row(TABLE, &Duty::CommonService.key(id, bond)).ok_or(INVALID)?;
         let lot = self.bmr1_lot(bond, index).ok_or(INVALID)?;
         if funding != bond || lot.funding != funding || lot.index != index
             || lot.owner != operator
@@ -199,7 +199,7 @@ pub(super) fn release_service_seat(builder: &mut TransitionBuilder<'_>, id: Hash
     exposure: u64) -> Result<(), PalwStateV2Error> {
     let route = builder.state.kernel_route.as_ref().ok_or(INVALID)?;
     let pointer = Duty::CommonService.key(id, bond);
-    let (funding, index) = route.aux_row(TABLE, &pointer).ok_or(INVALID)?;
+    let (funding, index): (PalwBondKeyV2, u64) = route.aux_row(TABLE, &pointer).ok_or(INVALID)?;
     let lot = builder.state.bmr1_lot(bond, index).ok_or(INVALID)?;
     if funding != bond || lot.owner != operator || !lot.held || lot.purpose != Purpose::CommonService || lot.model != id {
         return Err(INVALID);

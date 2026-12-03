@@ -542,7 +542,7 @@ pub(in crate::palw_state_v2) fn finish_distribution(b: &mut TransitionBuilder<'_
 }
 
 fn filing_key(claim: Hash64, evidence: Hash64, payer: Hash64) -> Vec<u8> {
-    row(FILED_BY, &[claim.as_byte_slice(), evidence.as_byte_slice(), payer.as_byte_slice()].concat())
+    row(FILED_BY, &[claim.as_byte_slice().as_slice(), evidence.as_byte_slice(), payer.as_byte_slice()].concat())
 }
 
 pub(in crate::palw_state_v2) fn submitted(state: &PalwChainStateV2, receipt: RecoveryReceipt, reporter: PalwBondKeyV2)
@@ -599,7 +599,7 @@ pub(crate) fn award_service_key(claim: &[u8]) -> Vec<u8> {
 }
 
 fn service_key(policy: Hash64, period: u64) -> Vec<u8> {
-    row(SERVICE, &[policy.as_byte_slice(), &period.to_be_bytes()].concat())
+    row(SERVICE, &[policy.as_byte_slice().as_slice(), &period.to_be_bytes()].concat())
 }
 
 pub(crate) fn public_service_plan(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, policy: Hash64, period: u64)
@@ -647,10 +647,10 @@ pub(in crate::palw_state_v2) fn public_court_update(extras: &PalwTransitionExtra
         | Qf1TerminalUpdate::SuccessFinal(_) | Qf1TerminalUpdate::ExecCertificate(_) | Qf1TerminalUpdate::ExecClose(..)
         | Qf1TerminalUpdate::CommonAuthority { .. } | Qf1TerminalUpdate::CommonOpening(..)
         | Qf1TerminalUpdate::CommonDecision(_) | Qf1TerminalUpdate::CommonConflict(_)
-        | Qf1TerminalUpdate::Preparation(_) | Qf1TerminalUpdate::CommonRecovery(_)
+        | Qf1TerminalUpdate::Preparation(_) | Qf1TerminalUpdate::CommonRecovery(..)
         | Qf1TerminalUpdate::CommonDutyKeys(_) | Qf1TerminalUpdate::CommonRoleFreeze(_)
-        | Qf1TerminalUpdate::CommonHandover(_) | Qf1TerminalUpdate::CommonReleaseConflict(_)
-        | Qf1TerminalUpdate::CommonRoleAssignment(_) | Qf1TerminalUpdate::CommonJointReady(_)
+        | Qf1TerminalUpdate::CommonHandover(..) | Qf1TerminalUpdate::CommonReleaseConflict(_)
+        | Qf1TerminalUpdate::CommonRoleAssignment(_) | Qf1TerminalUpdate::CommonJointReady(..)
         | Qf1TerminalUpdate::HolderLeaseOpen(_) | Qf1TerminalUpdate::HolderLeaseExpire(_))
 }
 

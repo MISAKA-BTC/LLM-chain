@@ -614,3 +614,26 @@ fn timed_slot_rates_follow_registration_assignment_and_release_deltas() {
     // The original still owns its accepted rate even after the service and unclaimed stock expire.
     assert_eq!(released.kernel_route.as_ref().unwrap().aux_row::<ServiceVector>(TABLE, &rate_key), Some(rate));
 }
+
+#[test]
+fn original_only_court_view_keeps_historical_terms_unset() {
+    use crate::config::params::palw_t12_shipped_params;
+    use crate::palw_user_views_v1::{palw_court_state_json_v1, PalwCourtTargetV1};
+    let claim = Hash64::from_bytes([1; 64]);
+    let original = Hash64::from_bytes([2; 64]);
+    let preset = palw_t12_shipped_params();
+    let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &preset.palw_consensus_mode else {
+        panic!("missing PALW state parameters");
+    };
+    let policy = crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(claim, original);
+    let mut route = crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(policy, None, Default::default());
+    let key = [b"R".as_slice(), claim.as_byte_slice()].concat();
+    route.aux.insert((212, key), borsh::to_vec(&(original, 700u64)).unwrap());
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(route);
+    let doc = palw_court_state_json_v1(&state, &bundle.state, PalwCourtTargetV1::Claim(claim), &Default::default()).unwrap();
+    assert_eq!(doc["winnerCourtContract"]["originalDeadlineExclusive"], 700);
+    assert!(doc["winnerCourtContract"]["signedClock"].is_null());
+    assert!(doc["winnerCourtContract"]["reservedServicePerDaa"].is_null());
+    assert!(doc["winnerCourtContract"]["appliedClock"].is_null());
+}
