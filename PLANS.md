@@ -824,3 +824,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - ROLE段階7はReady履歴とbatchを含む105本文、対象読取25,437,082 B、ML-DSA-87最大2,604回、復元最大80セル・乗加算360回・逆元16回。初回・通常交代の署名前レビューに反映。Nodeではbatchの親だけを読み、有効な公開条件を確認してから本文を取得。Python回帰54件成功、Rust構文・差分確認。公開署名・変更配備なし。
 - testnet-12のTB1HCR01段階表を設計値として採択。新規署名依頼・本文・証明書の出力を採択済みstagePolicyIdに固定。発効境界・旧席3署名・公開有効化は未確定。
 - Node側にも初回復旧の採択済み容量表を実装。共通役務を有効にする設定の検査で別表を拒否する。Rust宣言の28行を採択済みJSONと照合し、署名前ツールと同じpolicy IDを再計算。Rust構文確認のみ。公開presetの境界は未設定。
+- 公開4台でDAA 23,770（blue 107,758）の選択親・PALW/UTXO commitment・復元state root・旧params IDを再照合。初回後継計画が参照する旧params IDと採択容量表をtestnet-12 presetに保持し、共通役務・初回復旧の発効境界は未設定。証跡は docs/evidence/palw/testnet12-pre-recovery-fleet-23770.json。

@@ -11623,7 +11623,13 @@ pub fn palw_rc_shipped_params() -> Params {
 /// `palw_class_receipt_window` are all in force at DAA 0. Only the rows the operator put in the
 /// genesis are in the genesis BLOCK.
 pub fn palw_t12_shipped_params() -> Params {
-    palw_t12_public_params_over_v1(palw_t12_base_params())
+    let mut params = palw_t12_public_params_over_v1(palw_t12_base_params());
+    // Deployed pre-recovery fingerprint at DAA 23,770. Keep it stable when future fences are added.
+    params.palw_tb1_common_capacity = Some((
+        "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e".parse().expect("testnet-12 pre-recovery params ID"),
+        &crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY,
+    ));
+    params
 }
 
 /// All-model producer migration, separately scheduled after the kernel slice.

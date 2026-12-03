@@ -112,6 +112,12 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
 fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     let old = palw_t12_shipped_params();
     let mut scheduled = old.clone();
+    assert!(old.palw_tb1_initial_capacity_profile().is_none());
+    let (base, policy) = scheduled.palw_tb1_common_capacity.take().expect("dormant recovery profile");
+    assert_eq!(base.to_string(), "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e");
+    assert_eq!(policy.id(), crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id());
+    assert_eq!(scheduled.consensus_params_id(), old.consensus_params_id());
+    assert_eq!(scheduled.consensus_schedule_id(), old.consensus_schedule_id());
     scheduled.palw_t12_initial_recovery_v1 = Some(ForkActivation::never());
     assert!(!scheduled.palw_t12_initial_recovery_active_at(u64::MAX));
     assert_eq!(scheduled.consensus_params_id(), old.consensus_params_id());
