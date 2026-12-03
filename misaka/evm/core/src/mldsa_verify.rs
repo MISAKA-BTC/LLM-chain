@@ -97,6 +97,17 @@ pub fn run_f003_verify(input: &[u8]) -> bool {
     }
 }
 
+/// Launch F003 format 3: version, SLH-DSA-SHAKE-256s public key, message
+/// digest and signature. Verification cannot authorize an account operation.
+pub const F003_SLH_VERSION: u8 = 3;
+pub const F003_SLH_DOMAIN: &[u8] = b"MISAKA/evm/F003/slh-shake-256s/v1";
+fn run_slh_verify(input: &[u8]) -> bool {
+    if input.first() != Some(&F003_SLH_VERSION) || input.len() != 1 + 64 + 64 + 29792 {
+        return false;
+    }
+    misaka_pq_auth::verify(misaka_pq_auth::SignaturePolicy::SlhDsaShake256s, &input[1..65], &input[129..], &input[65..129], F003_SLH_DOMAIN)
+}
+
 /// The 32-byte ABI-bool output (`0x…01` for `true`, all-zero for `false`).
 fn abi_bool(b: bool) -> Bytes {
     let mut out = [0u8; 32];
@@ -113,6 +124,13 @@ fn abi_bool(b: bool) -> Bytes {
 /// handler is absent and a call to `0x…F003` behaves as a call to an empty
 /// account (byte-identical execution).
 pub fn register_f003_mldsa_verify<EXT, DB: Database>(handler: &mut EvmHandler<'_, EXT, DB>) {
+    register_versioned_verify(handler, None);
+}
+
+pub(crate) fn register_versioned_verify<EXT, DB: Database>(
+    handler: &mut EvmHandler<'_, EXT, DB>,
+    slh_gas: Option<std::num::NonZeroU64>,
+) {
     let prev = handler.execution.call.clone();
     handler.execution.call = std::sync::Arc::new(move |ctx, inputs| {
         let f003 = f003_address();
@@ -122,7 +140,9 @@ pub fn register_f003_mldsa_verify<EXT, DB: Database>(handler: &mut EvmHandler<'_
         // Charge the fixed cost first; an under-gassed call fails outright (this is
         // the per-block/per-tx bound on verify CPU — paid by malformed calls too).
         let mut gas = Gas::new(inputs.gas_limit);
-        if !gas.record_cost(F003_VERIFY_GAS) {
+        let slh = slh_gas.filter(|_| inputs.input.first() == Some(&F003_SLH_VERSION));
+        let cost = slh.map_or(F003_VERIFY_GAS, |price| price.get().max(F003_VERIFY_GAS));
+        if !gas.record_cost(cost) {
             return Ok(FrameOrResult::Result(FrameResult::Call(CallOutcome::new(
                 InterpreterResult { result: InstructionResult::PrecompileOOG, output: Bytes::new(), gas },
                 inputs.return_memory_offset.clone(),
@@ -140,7 +160,7 @@ pub fn register_f003_mldsa_verify<EXT, DB: Database>(handler: &mut EvmHandler<'_
                 inputs.return_memory_offset.clone(),
             ))));
         }
-        let ok = run_f003_verify(&inputs.input);
+        let ok = if slh.is_some() { run_slh_verify(&inputs.input) } else { run_f003_verify(&inputs.input) };
         Ok(FrameOrResult::Result(FrameResult::Call(CallOutcome::new(
             InterpreterResult { result: InstructionResult::Return, output: abi_bool(ok), gas },
             inputs.return_memory_offset.clone(),

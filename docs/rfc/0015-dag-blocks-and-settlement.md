@@ -85,6 +85,8 @@ destination は生成時に 0 の1バイト、呼出時に 1 の1バイトと20�
 
 初回の固定コード実装では、管理者・実装先をruntime bytecode内に固定して審査した契約を対象とする。審査記録はアドレス、実コードhash、許可する委任先を結合し、実行中にも委任先のコードhashを照合する。新規入金と値付きCALLは選択枝のPQ所有者または審査済みコードを受取先とする。初期profileではSELFDESTRUCTによる強制移転と残高付きCREATEを閉じる。残高・登録済み所有者・予約済み役務アドレスに重なるCREATEも拒否する。経済操作のない通常のbytecode実行は継続できる。
 
+PQ実行profileではF003の版3でSLH-DSA-SHAKE-256sを検証する。入力は版1バイト、公開鍵64バイト、メッセージdigest 64バイト、署名29,792バイトの順とし、署名domainは `MISAKA/evm/F003/slh-shake-256s/v1` とする。返り値はABI boolで、形式不備にも所定の検証gasを先に課す。旧profileでは版3は未知の版として扱う。公開時のgas単価は別途固定し、F003の既存検証単価を下限とする。
+
 既存EOAの残高・未決入出金・allowance・注文は切替直前の選択枝で棚卸しする。事前に正規のPQ結合を立証できない資産は保全・凍結し、再割当や自動burnを禁止する。旧blockの再生には当時の規則を使用する。切替境界前後で所有者、供給量、reserve、nonce、commitmentの一致をreorg・restart・IBDで確認する。内部番号の割当、旧資産移行、PQ envelope、precompileの詳細と発効DAAは未確定である。
 
 ## 10. 係争と不可逆な支払い

@@ -175,7 +175,7 @@ pub fn simulate_call_with_authority(
         .append_handler_register_box({
             let f003_active = env.f003_active;
             Box::new(move |h| {
-                crate::precompiles::register_all_misaka_precompiles(h, f003_active, market.clone());
+                crate::precompiles::register_for_profile(h, f003_active, market.clone(), pq.map(|p| p.slh_verify_gas));
                 if let Some(auth) = pq {
                     crate::pq_assets::register(h, auth.registry.clone(), auth.fixed_contracts.clone(), market.clone());
                 }

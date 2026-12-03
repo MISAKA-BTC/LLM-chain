@@ -254,6 +254,8 @@ pub fn execute_block_evm_with_retained_market_v2(
 pub struct PqExecutionAuthority {
     pub registry: std::sync::Arc<kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
     pub fixed_contracts: std::sync::Arc<crate::pq_assets::FixedContracts>,
+    /// Fixed by the launch network profile before activation.
+    pub slh_verify_gas: std::num::NonZeroU64,
     pub genesis: kaspa_hashes::Hash64,
 }
 
@@ -531,6 +533,7 @@ fn execute_block_evm_inner_v2(
     // (tip reroute / F002 burn) go through `evm.db_mut()` instead of dropping
     // and re-borrowing the CacheDB.
     let basefee = derived.base_fee_per_gas;
+    let slh_gas = pq.map(|p| p.slh_verify_gas);
     let pq_contracts = pq.map(|p| (p.registry.clone(), p.fixed_contracts.clone()));
     let mut evm = Evm::builder()
         .with_db(&mut state_db)
@@ -552,7 +555,7 @@ fn execute_block_evm_inner_v2(
         // F003 iff its fence is active. Both executor and the eth_call simulator
         // register through this one fn so they can never diverge (parity).
         .append_handler_register_box(Box::new(move |h| {
-            crate::precompiles::register_all_misaka_precompiles(h, f003_active, market_for_seam.clone());
+            crate::precompiles::register_for_profile(h, f003_active, market_for_seam.clone(), slh_gas);
             if let Some((registry, contracts)) = &pq_contracts {
                 crate::pq_assets::register(h, registry.clone(), contracts.clone(), market_for_seam.clone());
             }

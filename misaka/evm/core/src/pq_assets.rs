@@ -167,7 +167,12 @@ mod tests {
             storage: vec![],
         });
         snapshot.accounts.sort_by_key(|row| row.address.as_bytes());
-        let mut auth = PqExecutionAuthority { registry: Arc::new(registry), genesis, fixed_contracts: Arc::new(BTreeMap::new()) };
+        let mut auth = PqExecutionAuthority {
+            registry: Arc::new(registry),
+            genesis,
+            slh_verify_gas: std::num::NonZeroU64::new(500_000).unwrap(),
+            fixed_contracts: Arc::new(BTreeMap::new()),
+        };
         let env = EthCallEnv::default();
         let call = EthCall { to: Some(target), ..Default::default() };
         let run = |auth: &PqExecutionAuthority, call: &EthCall| {
@@ -183,6 +188,18 @@ mod tests {
         Arc::get_mut(&mut auth.fixed_contracts).unwrap().get_mut(&address).unwrap().code_hash = hash;
         assert!(run(&auth, &call));
         assert!(run(&auth, &payment));
+        let verify = EthCall {
+            to: Some(kaspa_consensus_core::evm::MISAKA_MLDSA_VERIFY_PRECOMPILE),
+            data: vec![crate::mldsa_verify::F003_SLH_VERSION],
+            gas_limit: 800_000,
+            ..call.clone()
+        };
+        auth.slh_verify_gas = std::num::NonZeroU64::new(900_000).unwrap();
+        assert!(!run(&auth, &verify));
+        auth.slh_verify_gas = std::num::NonZeroU64::new(600_000).unwrap();
+        let outcome = simulate_call_with_authority(&snapshot, &env, &verify, Some(&auth)).unwrap();
+        assert!(outcome.success && outcome.gas_used >= 600_000);
+        assert_eq!(outcome.output, vec![0; 32]);
         let classical = EthCall { to: Some(EvmAddress::from_bytes(Address::with_last_byte(1).into_array())), ..call };
         assert!(!run(&auth, &classical));
     }
