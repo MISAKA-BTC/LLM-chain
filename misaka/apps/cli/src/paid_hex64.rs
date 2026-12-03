@@ -39,6 +39,12 @@ struct Request {
     operation: Operation,
 }
 
+impl Request {
+    fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        Ok(serde_json::from_slice(&read(path, 64 << 10)?)?)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
@@ -341,17 +347,40 @@ pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result
 /// Online callers also pin the selected child that commits the supplied parent state.
 pub fn prepare_at(params: &Params, state: &PalwChainStateV2, path: &Path, pinned_block: Option<Hash64>)
     -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_with_tip(params, state, path, pinned_block, None)
+    prepare_with_tip(params, state, path, Request::load(path)?, pinned_block, None, None)
 }
 
 pub fn prepare_at_header(params: &Params, state: &PalwChainStateV2, path: &Path, header: &kaspa_rpc_core::RpcHeader)
     -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_with_tip(params, state, path, Some(header.hash), Some((header.blue_score, header.daa_score)))
+    prepare_with_tip(params, state, path, Request::load(path)?, Some(header.hash), Some((header.blue_score, header.daa_score)), None)
 }
 
-fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinned_block: Option<Hash64>, tip_scores: Option<(u64, u64)>)
-    -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let request: Request = serde_json::from_slice(&read(path, 64 << 10)?)?;
+/// The selected header commits its parent's state, so its own Original may not
+/// yet be visible in the authenticated slot index.
+pub async fn prepare_online(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
+    path: &Path, header: &kaspa_rpc_core::RpcHeader,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    use kaspa_rpc_core::api::rpc::RpcApi;
+    let request = Request::load(path)?;
+    let tip_body = if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }) {
+        let block = kaspa_consensus_core::block::Block::try_from(client.get_block(header.hash, true).await?)?;
+        kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, header.hash)
+            .map_err(|e| format!("cannot authenticate the mining tip body: {e:?}"))?;
+        if client.get_block_dag_info().await?.sink != header.hash {
+            return Err("mining requires the current selected tip; refresh before starting inference".into());
+        }
+        Some(block)
+    } else {
+        None
+    };
+    prepare_with_tip(params, state, path, request, Some(header.hash), Some((header.blue_score, header.daa_score)), tip_body.as_ref())
+}
+
+fn prepare_with_tip(
+    params: &Params, state: &PalwChainStateV2, path: &Path, request: Request, pinned_block: Option<Hash64>,
+    tip_scores: Option<(u64, u64)>, tip_body: Option<&kaspa_consensus_core::block::Block>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let point = state.last_point().ok_or("missing selected testnet-12 point")?;
     if !params.palw_t12_initial_recovery_active_at(point.daa_score) {
         return Err("testnet-12 recovery is inactive".into());
@@ -387,6 +416,13 @@ fn prepare_with_tip(params: &Params, state: &PalwChainStateV2, path: &Path, pinn
     if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }) {
         let earliest_blue = tip_blue.checked_add(1).ok_or("no possible child blue score")?;
         Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
+        if let Some(tip) = tip_body
+            && let Ok(source) = Moe2AwardSource::from_transactions(tip.transactions.iter())
+            && (source.reference.close, source.reference.slot) == (close.hash(), request.slot)
+            && Qf1OriginalAdmission::prepare_certified(&chain, state, source, &close, tip).is_ok()
+        {
+            return Err("selected tip already carries an Original for this EXEC slot; recheck its receipt on the next selected block".into());
+        }
         let funding = Moe2AwardReference::for_slot(Hash64::default(), attempt, &slot);
         if registration.ticket_qualified_panel {
             check_winner_funding(funding, state, intake_daa, &registration, close.header.daa_score)?;

@@ -627,3 +627,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常CLIのFinal準備・提出前照合で、台帳適用が拒否する既精算attemptを検出する。review-g14-claim に --final-marker を指定すると、同一Claimの台帳上の公開Final receiptを要求し、Final DAA・承認block・duty・Miner・支払先を照合できる。Rust構文と差分確認のみ。公開Final未実証。
 - 公開4ノードの異なるpeerでDAA 23646・blue 107508の共通選択block f55db0b4824e24e6…を固定。PALW・UTXO commitmentと親stateRootが全台一致、前後のimport世代と選択親も一致。原票 claims-evidence/palw-fleet-final-baseline-djplzymh.json。読み取り専用のG14/Final照会は、先端伸長後も指定ブロックの選択状態・親・commitmentを再照合して同じ状態を返すよう修正。Rust構文・差分確認のみ。公開Finalのreceiptは未実証。
 - 初回4鍵後の私信搬送量を既存193ヘッダーと原取引から再計算。締切blue差9/10/12で1用途あたり最短窓の平均下限は353,052/235,368/141,221 B毎選択ブロック間隔。署名前のオンライン日程審査にblueと公開開始DAAの先着判定・未観測の区別を追加。対象Python試験40件成功。実VSSの転送時間・公開容量の採択は未確定。
+- 通常CLIの有償Mine／Originalで、親状態の使用済みslot検査に加えて、現在の選択tip自身の認証済みbodyも確認する。同じEXEC close・slotのOriginalがそのtipで既に正規受付検証を通る場合、次の選択ブロックのreceiptを待ち、重複推論と署名を避ける。Rust構文・差分確認のみ。実推論・公開Final未実証。
