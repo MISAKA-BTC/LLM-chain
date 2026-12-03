@@ -288,6 +288,19 @@ class FundingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'reserved signed transaction'):
                 authorized_value(txid+':0',rpc,{txid:block},db)
 
+    def test_repository_manifest_serves_enrollment_and_vote(self):
+        from smol_admission_carriers import MANIFEST_DIGESTS, freeze_file
+        evidence = Path(__file__).resolve().parents[2] / 'docs/evidence/palw'
+        with tempfile.TemporaryDirectory() as directory:
+            frozen = Path(directory) / 'committee.json'
+            freeze_file(evidence / 'testnet12-mad2-enrollment-public.json', MANIFEST_DIGESTS, frozen)
+            committee = json.loads(frozen.read_bytes())
+        predecessor = json.loads((evidence / 'testnet12-tb1-predecessor-public.json').read_bytes())
+        self.assertEqual(committee['network'], 'testnet-12')
+        self.assertEqual(committee['planId'], predecessor['planId'])
+        self.assertEqual(committee['mad2EnrollmentPayloadHex'],
+                         b'MAD2AU01'.hex() + predecessor['planBorshHex'] + committee['mad2TermsHex'])
+
     def test_binding_preflight_pins_manifest_before_native_review(self):
         source, amount = next(iter(ROOTS.items()))
         with tempfile.TemporaryDirectory() as directory:
@@ -311,7 +324,7 @@ class FundingTests(unittest.TestCase):
                 self.assertEqual(frozen.read_bytes(), b'original committee')
                 return json.dumps(review)
             entry = dict(amount=amount, scriptPublicKey=SCRIPT, blockDaaScore=10, isCoinbase=True)
-            with (patch('smol_admission_carriers.MANIFEST', hashlib.sha256(manifest.read_bytes()).hexdigest()),
+            with (patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(manifest.read_bytes()).hexdigest(),)),
                   patch('smol_admission_carriers.snapshot', return_value=20) as snapshot,
                   patch('smol_admission_carriers.spendable', return_value={source:entry}),
                   patch('smol_admission_carriers.subprocess.check_output', side_effect=native) as builder):

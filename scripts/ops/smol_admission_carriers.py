@@ -27,7 +27,8 @@ from tb1_recovery_request import GENESIS as TESTNET12_GENESIS
 CLASS = 'f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370'
 INVENTORY = 'd1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81'
 CONTAINER = '2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be'
-MANIFEST = 'dc13a3c372ca5553f83ea5f891589bc0fa0b9a34eac0bcc92da92926c6b11405'
+ROLLOUT_MANIFEST = 'dc13a3c372ca5553f83ea5f891589bc0fa0b9a34eac0bcc92da92926c6b11405'
+MANIFEST_DIGESTS = (ROLLOUT_MANIFEST, '9c52ed50f8e91a00900770a48008693c7d85ff4b4e3b4845888ebe9d1d43ee87')
 CANDIDATE = '651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a'
 ADDRESS = 'misakatest:qf86yr8pd2tddtmxcgv2ka669jl4892th6eze9nswk734ucdmhm7klmfjr2g2xjccdys40zslud2erdzfmyngfxsw2f2k3upc5f2my0hnll0wcyk'
 REGISTRANT_BOND = '5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1'
@@ -135,9 +136,9 @@ def spendable(rpc, fees):
     return {point(r['outpoint']):r['utxoEntry'] for r in coins if point(r['outpoint']) in expected}
 
 
-def freeze_file(path, digest, destination):
+def freeze_file(path, digests, destination):
     data = path.read_bytes()
-    require(hashlib.sha256(data).hexdigest() == digest, f'unexpected approved file: {path}')
+    require(hashlib.sha256(data).hexdigest() in digests, f'unexpected approved file: {path}')
     destination.write_bytes(data)
 
 
@@ -239,7 +240,7 @@ def verify_binding(args, rpc):
     parent_daa, tip = snapshot(rpc, args.parent, args.header, include_sink=True)
     with TemporaryDirectory() as temp:
         manifest = Path(temp) / 'manifest.json'
-        freeze_file(args.manifest, MANIFEST, manifest)
+        freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
         review = read_admission(args, manifest, rpc, parent_daa)
     check_binding(review, 'verify-binding')
     accepted = block(rpc, args.accepting_block)
@@ -272,7 +273,7 @@ def verify_binding(args, rpc):
     with TemporaryDirectory() as temp:
         directory = Path(temp)
         manifest = directory / 'manifest.json'
-        freeze_file(args.manifest, MANIFEST, manifest)
+        freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
         before = binding_at_header(args, rpc, accepted['header'], parent, manifest, directory)
         after = (review['bindingReview'] if args.parent == args.accepting_block and tip == added[1]
                  else binding_at_header(args, rpc, child['header'], args.accepting_block, manifest, directory))
@@ -297,7 +298,7 @@ def binding_preflight(args, rpc):
     daa = snapshot(rpc, args.parent, args.header)
     with TemporaryDirectory() as temp:
         manifest = Path(temp) / 'manifest.json'
-        freeze_file(args.manifest, MANIFEST, manifest)
+        freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
         review = review_admission(args, manifest, 'binding', rpc, daa)
     fees = [dict(point=dict(transactionId=txid, index=int(index)))]
     entry = spendable(rpc, fees).get(source)
@@ -343,8 +344,8 @@ def prepare(args, rpc):
     with TemporaryDirectory() as temp:
         directory = Path(temp)
         manifest, candidate, checked = (directory/name for name in ('manifest.json','candidate.json','request.json'))
-        freeze_file(args.manifest, MANIFEST, manifest)
-        freeze_file(args.candidate, CANDIDATE, candidate)
+        freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
+        freeze_file(args.candidate, (CANDIDATE,), candidate)
         if args.stage == 'vote':
             request['candidate'] = str(candidate)
         checked.write_text(json.dumps(request))
