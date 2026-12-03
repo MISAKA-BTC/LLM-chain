@@ -807,3 +807,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - DAA 23,750、IBMの同期済み選択sink 6d41b495…f50db93 の前後一致で getPalwModelRegistry は bondsActive=25、bondsWithHeadroom=14。Hotfix の registry は全Bondを走査してActiveを数えるため、この時点の全TB1候補数には25という上界がある。14はready用の担保倍率を使う別の集計。後継4席を決める根拠には使わない。容量案でこの時点の全Activeを収容する場合、ROLEの候補保存の可変項は132×25=3,300 B（他の固定項は別）。8件のgenesis Bondだけを母集団とせず、署名前・収録時の実候補集合を共通判定器で確認する。
 - SCHEDULEの通常TX producerが参照するpermit一覧と署名直前の再照会に、同じ選択sinkのtemplate RateClockを接続。未来・期限超過slotは署名対象から外し、時計履歴が読めない場合はview取得失敗を返す。包含時には別途、受理carrierより前のslotを要求する。境界回帰を追加しRust構文・差分確認。具体的な公開CarrierHistory reader、公開FinalとPOSITION配布は未確認。ビルド・配備なし。
 - TB1署名前レビューは通常ROLEのcommitmentと突合したtermsから公開証拠の保持下限を表示する。候補上限25の例はEXEC 506,637 B、PANEL 504,885 B、ROLE 609,311 B。計1,620,833 B/割当。容量レビューのPython回帰54件成功。合意値の採択・公開署名・配備なし。
+- 初回TB1共同Readyの署名前容量レビューにBorsh取引一覧の論理読取上界を追加。208本文の日程は50,373,024 B以下で、ヘッダー・GHOSTDAGを含まない。容量レビューPython回帰54件成功。公開設定は未変更。

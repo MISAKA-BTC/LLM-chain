@@ -633,6 +633,15 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
     fixed_tx = 2 + 5 * 8 + 20 + 32
     coinbase_bytes = fixed_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 8 + 150)
 
+    # Logical encoding of Vec<Transaction> in Borsh. Transaction includes
+    # mass and the cached 64-byte id. Each input costs three bytes less than
+    # the Mass estimate, and each output costs four bytes less.
+    fixed_borsh_tx = 2 + 3 * 4 + 8 + 20 + 8 + 8 + 64
+    max_non_coinbase_count = non_coinbase_bytes_per_block // fixed_tx
+    non_coinbase_borsh = non_coinbase_bytes_per_block + max_non_coinbase_count * (fixed_borsh_tx - fixed_tx)
+    coinbase_borsh = fixed_borsh_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 4 + 150)
+    tx_vector_borsh = 4 + non_coinbase_borsh + coinbase_borsh
+
     floors['EXEC']['jointReady'] = joint
     floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
     return dict(**(dict(publicPreparationRoom=public_preparation_room(report, protected_mass),
@@ -643,7 +652,9 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                                                 totalNonCoinbaseMassAccountedBytes=total_body_reads * non_coinbase_bytes_per_block,
                                                 coinbaseOutputLimit=coinbase_outputs, coinbasePayloadLimit=coinbase_payload,
                                                 coinbaseEstimatedBytesPerBody=coinbase_bytes,
-                                                totalTransactionEstimatedBytes=total_body_reads * (non_coinbase_bytes_per_block + coinbase_bytes)),
+                                                totalTransactionEstimatedBytes=total_body_reads * (non_coinbase_bytes_per_block + coinbase_bytes),
+                                                transactionVectorBorshBytesPerBody=tx_vector_borsh,
+                                                totalTransactionVectorBorshBytes=total_body_reads * tx_vector_borsh),
                 jointReadySignatureChecksPerHistoryReplay=dict(byPurpose=joint_checks, upperBound=sum(joint_checks.values())),
                 paidOriginalWindow=paid_original_window(rounds, short_freeze),
                 signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
