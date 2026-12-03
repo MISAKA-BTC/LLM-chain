@@ -24530,6 +24530,8 @@ fn apply_kernel_route_row_v1(
     let Some(kernel) = state.kernel_route.as_mut() else {
         return Err(PalwStateV2Error::DeltaMismatch("a kernel route row for a state with no kernel route"));
     };
+    crate::pq_accounts::check_delta(Hash64::from_bytes(kernel.header.policy.network_domain), table, key, old.as_deref(), new.as_deref())
+        .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid PQ policy journal entry"))?;
     let ledger_table = table < crate::palw_kernel_route_v1::PALW_KERNEL_ROUTE_TABLE_BOND_KEYS_V1;
     if ledger_table {
         // GAP 8: a ledger row applied or reverted outside the fold — the cached ledger is no longer the rows'.

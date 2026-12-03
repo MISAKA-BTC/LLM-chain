@@ -3987,6 +3987,7 @@ dependencies = [
  "misaka-palw-positive-contract",
  "misaka-palw-tir",
  "misaka-palw-tir-sketch",
+ "misaka-pq-auth",
  "rand 0.8.6",
  "secp256k1",
  "serde",

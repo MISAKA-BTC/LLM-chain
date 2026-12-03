@@ -807,6 +807,7 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
             positive_gate_c_schedule_v2,
             ledger_cache: KernelLedgerCacheV1::default(),
         };
+        route.check_pq_accounts()?;
         route.check_moe3_snapshot(None)?;
         Ok(route)
     }
@@ -1867,6 +1868,7 @@ impl PalwKernelRouteStateV1 {
         }
         crate::palw_positive_rows_v2::restore::validate_positive_aux_restore_v2(&route.aux)
             .map_err(|error| format!("inconsistent Positive aux rows: {error:?}"))?;
+        route.check_pq_accounts().map_err(|e| e.to_string())?;
         route.check_moe3_snapshot(None).map_err(|e| e.to_string())?;
         Ok(route)
     }

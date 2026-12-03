@@ -79,6 +79,8 @@ chain ID、gas schedule、payload limit、script bridge、receipt形式と発効
 
 destination は生成時に 0 の1バイト、呼出時に 1 の1バイトと20バイト宛先を使う。期限当日は有効とする。取引全体に既存payload上限を適用し、末尾余剰、未知の宛先tag、priority_feeがmax_feeを超える取引を拒否する。署名はcalldata末尾までの本文と現在の所有者・鍵世代・鍵commitment・両署名要否を認証する。内部送信元とnative所有者の結合、鍵世代、方式の有効性は検証ノードが選択枝から取得する。実行時はnonceとgasも検査する。
 
+初期実装の内部番号候補は、domain `MISAKA/evm/account-index/v1` の keyed BLAKE2b-512 にnetwork domainと完全長native所有者を順に入力した先頭20バイトとする。認証済み行には完全長の所有者、世代、鍵commitment、両署名要否を保存する。登録時に現存口座・旧債務・予約済み番号との競合を検査する。衝突時は既存行を保持し、新規登録を拒否する。鍵の交換は同じ所有者の世代を1だけ進める。復元時にも行の所有者と内部番号を再照合する。
+
 旧ECRECOVERの認可、ECDSA permit・meta-transaction、楕円曲線署名・pairingを用いる旧bridge等を保護資産の認可経路から除く。ローンチprofileは該当precompileを無効化または保護資産から隔離し、版付きML-DSA・SLH-DSA検証precompileの入出力、失敗時の挙動、gasと最大入力を固定する。任意bytecodeは旧検証を自前で実装できるため、precompile停止のみで全アプリの耐量子性を保証できない。初回ローンチで正規LMC・POSITIONを保有・操作できる契約は、管理者、実装code hash、許可する委任先とその実装を事前に審査・固定したものに限る。未登録契約、未固定proxy、実行時に任意の委任先へ渡せる契約は対象外とする。登録時だけでなく直接・内部呼出し、delegatecall、契約生成、強制的な残高移動、bridge、allowanceの各経路で固定条件を検査する。境界を実証できない経路は有効化しない。
 
 既存EOAの残高・未決入出金・allowance・注文は切替直前の選択枝で棚卸しする。事前に正規のPQ結合を立証できない資産は保全・凍結し、再割当や自動burnを禁止する。旧blockの再生には当時の規則を使用する。切替境界前後で所有者、供給量、reserve、nonce、commitmentの一致をreorg・restart・IBDで確認する。内部番号の割当、旧資産移行、PQ envelope、precompileの詳細と発効DAAは未確定である。

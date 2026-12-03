@@ -234,7 +234,7 @@ pub fn execute_block_evm(
     if input.market.palw_view.is_some() && input.market.palw_view_owned_v2.is_some() {
         return Err(EvmExecError::InvariantViolation("both legacy and retained market views supplied".into()));
     }
-    execute_block_evm_inner_v2(state_db, input, input.market.palw_view_owned_v2.clone())
+    execute_block_evm_inner_v2(state_db, input, input.market.palw_view_owned_v2.clone(), None)
 }
 
 /// Replay-only retained market input; consensus keeps the original entry point.
@@ -247,13 +247,32 @@ pub fn execute_block_evm_with_retained_market_v2(
     if input.market.palw_view.is_some() || input.market.palw_view_owned_v2.is_some() {
         return Err(EvmExecError::InvariantViolation("both legacy and retained replay market views supplied".into()));
     }
-    execute_block_evm_inner_v2(state_db, input, Some(view))
+    execute_block_evm_inner_v2(state_db, input, Some(view), None)
+}
+
+/// Values resolved from the selected parent when executing the PQ ruleset.
+pub struct PqExecutionAuthority<'a> {
+    pub registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    pub genesis: kaspa_hashes::Hash64,
+    pub normal_active: bool,
+}
+
+pub fn execute_block_evm_pq(
+    state_db: CacheDB<EmptyDB>,
+    input: &EvmBlockInput,
+    authority: &PqExecutionAuthority<'_>,
+) -> Result<(EvmExecutionResult, CacheDB<EmptyDB>), EvmExecError> {
+    if input.market.palw_view.is_some() && input.market.palw_view_owned_v2.is_some() {
+        return Err(EvmExecError::InvariantViolation("both legacy and retained market views supplied".into()));
+    }
+    execute_block_evm_inner_v2(state_db, input, input.market.palw_view_owned_v2.clone(), Some(authority))
 }
 
 fn execute_block_evm_inner_v2(
     mut state_db: CacheDB<EmptyDB>,
     input: &EvmBlockInput,
     retained_view: Option<kaspa_consensus_core::evm::view_owned_v2::NativeEvmViewOwnedV2>,
+    pq: Option<&PqExecutionAuthority<'_>>,
 ) -> Result<(EvmExecutionResult, CacheDB<EmptyDB>), EvmExecError> {
     let parent_state_root = input.parent.map(|p| p.state_root).unwrap_or(EVM_GENESIS_STATE_ROOT);
     let coinbase = to_revm_address(&input.payload.evm_coinbase);
@@ -269,6 +288,19 @@ fn execute_block_evm_inner_v2(
     // the commitment root covers it, so a re-execution from the stores runs under the cap the
     // block was validated with, and a block that claims another cap does not reconstruct.
     let derived = env::EvmDerivedEnv { gas_limit: input.user_gas_cap.max(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK), ..derived };
+
+    let decode_candidate = |raw: &[u8]| {
+        let Some(auth) = pq else { return Ok(crate::tx::decode_tx_to_env(raw)) };
+        let binding = match misaka_pq_auth::evm::claimed_binding(raw) {
+            Some((owner, sender)) => auth.registry.pq_account(owner, sender)
+                .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?
+                .map(|policy| misaka_pq_auth::evm::SpendContext {
+                    genesis: auth.genesis, chain_id: derived.chain_id, daa: input.daa_score, sender, policy, normal_active: auth.normal_active,
+                }),
+            None => None,
+        };
+        Ok::<_, EvmExecError>(crate::tx::decode_pq_tx_to_env(raw, |_, _| binding))
+    };
 
     let mut gas_used: u64 = 0;
     let mut applied_claims: Vec<DepositClaim> = Vec::new();
@@ -422,7 +454,7 @@ fn execute_block_evm_inner_v2(
                 outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 5 });
                 continue;
             }
-            let txenv = match crate::tx::decode_tx_to_env(&cand.raw) {
+            let txenv = match decode_candidate(&cand.raw)? {
                 Ok(t) => t,
                 Err(_) => {
                     // Defensive: class-1 material (syntactically inadmissible) that
@@ -646,7 +678,7 @@ fn execute_block_evm_inner_v2(
                 outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 3 });
                 continue;
             }
-            let txenv = match crate::tx::decode_tx_to_env(&cand.raw) {
+            let txenv = match decode_candidate(&cand.raw)? {
                 Ok(t) => t,
                 Err(_) => {
                     skipped_tx_count += 1; // class 1 (defensive; unreachable for a body-valid payload)

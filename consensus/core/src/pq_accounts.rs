@@ -1,0 +1,204 @@
+//! Canonical PQ account rows. One row stores both the full owner and its current
+//! policy, so a branch delta cannot update a reverse index independently.
+use crate::{Hash64, palw_kernel_route_v1::PalwKernelRouteStateV1, palw_state_v2::PalwDeltaEntryV2};
+use borsh::{BorshDeserialize, BorshSerialize};
+use kaspa_hashes::blake2b_512_keyed;
+use misaka_pq_auth::account::AccountPolicy;
+use std::io::{Error, ErrorKind, Result};
+
+const TABLE: u8 = 212;
+const PREFIX: &[u8] = b"PQ/account/v1/";
+
+#[derive(BorshSerialize, BorshDeserialize)]
+struct Record {
+    owner: Hash64,
+    generation: u64,
+    commitment: Hash64,
+    require_both: bool,
+}
+
+fn encode(policy: AccountPolicy) -> Result<Vec<u8>> {
+    borsh::to_vec(&Record {
+        owner: policy.owner,
+        generation: policy.generation,
+        commitment: policy.key_commitment,
+        require_both: policy.require_both_for_spend,
+    })
+}
+
+pub fn internal_address(network: Hash64, owner: Hash64) -> [u8; 20] {
+    let mut data = [0; 128];
+    data[..64].copy_from_slice(network.as_byte_slice());
+    data[64..].copy_from_slice(owner.as_byte_slice());
+    let digest = blake2b_512_keyed(b"MISAKA/evm/account-index/v1", &data);
+    let mut address = [0; 20];
+    address.copy_from_slice(&digest.as_byte_slice()[..20]);
+    address
+}
+
+fn key(address: [u8; 20]) -> Vec<u8> {
+    [PREFIX, &address].concat()
+}
+
+fn invalid(reason: &'static str) -> Error {
+    Error::new(ErrorKind::InvalidData, reason)
+}
+
+fn decode(network: Hash64, key: &[u8], raw: &[u8]) -> Result<AccountPolicy> {
+    let record: Record = borsh::from_slice(raw)?;
+    if key.strip_prefix(PREFIX) != Some(internal_address(network, record.owner).as_slice()) {
+        return Err(invalid("PQ policy owner does not match its internal address"));
+    }
+    Ok(AccountPolicy {
+        owner: record.owner,
+        generation: record.generation,
+        key_commitment: record.commitment,
+        require_both_for_spend: record.require_both,
+    })
+}
+
+/// Validate a journal's forward transition, including while reverting it.
+pub(crate) fn check_delta(network: Hash64, table: u8, key: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Result<()> {
+    if table != TABLE || !key.starts_with(PREFIX) {
+        return Ok(());
+    }
+    let next = decode(network, key, new.ok_or_else(|| invalid("PQ policy deletion"))?)?;
+    let valid = match old {
+        None => next.generation == 0,
+        Some(raw) => {
+            let prior = decode(network, key, raw)?;
+            prior.owner == next.owner && prior.generation.checked_add(1) == Some(next.generation)
+        }
+    };
+    if !valid {
+        return Err(invalid("invalid PQ policy generation transition"));
+    }
+    Ok(())
+}
+
+impl PalwKernelRouteStateV1 {
+    /// A truncated-address collision never confers control over the occupant.
+    pub fn pq_account(&self, owner: Hash64, address: [u8; 20]) -> Result<Option<AccountPolicy>> {
+        let network = Hash64::from_bytes(self.header.policy.network_domain);
+        if internal_address(network, owner) != address {
+            return Ok(None);
+        }
+        let k = (TABLE, key(address));
+        self.aux.get(&k).map(|raw| decode(network, &k.1, raw)).transpose().map(|p| p.filter(|p| p.owner == owner))
+    }
+
+    pub(crate) fn check_pq_accounts(&self) -> Result<()> {
+        let network = Hash64::from_bytes(self.header.policy.network_domain);
+        for ((table, key), value) in self.aux.range((TABLE, PREFIX.to_vec())..) {
+            if *table != TABLE || !key.starts_with(PREFIX) {
+                break;
+            }
+            decode(network, key, value)?;
+        }
+        Ok(())
+    }
+
+    /// Decode the complete account command from an accepted native carrier.
+    /// Key and witness sizes are fixed by the v1 suite. No trailing bytes or
+    /// wire-supplied key lengths are permitted.
+    pub fn pq_account_command(&self, payload: &[u8], vacant: impl FnOnce([u8; 20]) -> Result<bool>) -> Result<PalwDeltaEntryV2> {
+        const KEY_PAIR: usize = 2592 + 64;
+        const SIGNATURE_PAIR: usize = 4627 + 29792;
+        let body = payload.strip_prefix(b"LMCAUTH1").ok_or_else(|| invalid("unknown PQ command format"))?;
+        let (&op, rest) = body.split_first().ok_or_else(|| invalid("missing PQ command tag"))?;
+        let (owner, rest) = rest.split_first_chunk::<64>().ok_or_else(|| invalid("missing PQ owner"))?;
+        let (&flag, rest) = rest.split_first().ok_or_else(|| invalid("missing PQ policy flag"))?;
+        if flag > 1 {
+            return Err(invalid("invalid PQ policy flag"));
+        }
+        let owner = Hash64::from_bytes(*owner);
+        let (keys, rest) = rest.split_at_checked(KEY_PAIR).ok_or_else(|| invalid("short PQ public keys"))?;
+        let (signatures, rest) = rest.split_at_checked(SIGNATURE_PAIR).ok_or_else(|| invalid("short PQ authorization"))?;
+        match op {
+            0 if rest.is_empty() => self.enroll_pq_account(owner, keys, signatures, flag == 1, vacant),
+            1 if rest.len() == KEY_PAIR + SIGNATURE_PAIR => {
+                let (next_keys, possession) = rest.split_at(KEY_PAIR);
+                self.rotate_pq_account(owner, keys, signatures, next_keys, possession, flag == 1)
+            }
+            _ => Err(invalid("invalid PQ command operation or payload length")),
+        }
+    }
+
+    /// The caller checks the launch fence and supplies a selected-branch
+    /// vacancy lookup covering balances, code, legacy obligations and protocol
+    /// addresses. Fail closed if that lookup has no authoritative result.
+    pub fn enroll_pq_account(
+        &self,
+        owner: Hash64,
+        keys: &[u8],
+        signatures: &[u8],
+        require_both: bool,
+        vacant: impl FnOnce([u8; 20]) -> Result<bool>,
+    ) -> Result<PalwDeltaEntryV2> {
+        let network = Hash64::from_bytes(self.header.policy.network_domain);
+        let address = internal_address(network, owner);
+        let key = key(address);
+        if self.aux.contains_key(&(TABLE, key.clone())) || !vacant(address)? {
+            return Err(invalid("PQ internal address already occupied or reserved"));
+        }
+        let policy = AccountPolicy::enroll(network, owner, None, keys, signatures, require_both)
+            .ok_or_else(|| invalid("invalid PQ enrollment"))?;
+        Ok(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(encode(policy)?) })
+    }
+
+    pub fn rotate_pq_account(
+        &self,
+        owner: Hash64,
+        old_keys: &[u8],
+        authorization: &[u8],
+        new_keys: &[u8],
+        possession: &[u8],
+        require_both: bool,
+    ) -> Result<PalwDeltaEntryV2> {
+        let network = Hash64::from_bytes(self.header.policy.network_domain);
+        let address = internal_address(network, owner);
+        let previous = self.pq_account(owner, address)?.ok_or_else(|| invalid("missing PQ owner binding"))?;
+        let next = previous
+            .rotate(network, old_keys, authorization, new_keys, possession, require_both)
+            .ok_or_else(|| invalid("invalid PQ key rotation"))?;
+        Ok(PalwDeltaEntryV2::KernelRouteRow {
+            table: TABLE,
+            key: key(address),
+            old: Some(encode(previous)?),
+            new: Some(encode(next)?),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+    use misaka_palw_kernel::rows::LedgerScalarsV1;
+
+    #[test]
+    fn selected_branch_binding_survives_restore_and_rejects_occupied_slots() {
+        let network = Hash64::from_u64_word(1);
+        let owner = Hash64::from_u64_word(2);
+        let policy = palw_kernel_route_policy_v1(network, owner);
+        let network = Hash64::from_bytes(policy.network_domain);
+        let mut route = PalwKernelRouteStateV1::new(policy, None, LedgerScalarsV1::default());
+        let address = internal_address(network, owner);
+        let row = AccountPolicy { owner, generation: 0, key_commitment: network, require_both_for_spend: true };
+        let raw = encode(row).unwrap();
+        let key = key(address);
+        assert!(check_delta(network, TABLE, &key, None, Some(&raw)).is_ok());
+        assert!(check_delta(network, TABLE, &key, Some(&raw), Some(&raw)).is_err());
+        let successor = encode(AccountPolicy { generation: 1, ..row }).unwrap();
+        assert!(check_delta(network, TABLE, &key, Some(&raw), Some(&successor)).is_ok());
+        assert!(check_delta(network, TABLE, &key, Some(&raw), None).is_err());
+        route.aux.insert((TABLE, key.clone()), raw.clone());
+        assert!(route.enroll_pq_account(owner, &[], &[], false, |_| panic!("occupied address")).is_err());
+        let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
+        assert_eq!(restored.aux_root(), route.aux_root());
+        assert_eq!(restored.pq_account(owner, address).unwrap(), Some(row));
+        assert!(restored.pq_account(network, address).unwrap().is_none());
+        route.aux.insert((TABLE, key), encode(AccountPolicy { owner: network, ..row }).unwrap());
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&route).unwrap()).is_err());
+    }
+}
