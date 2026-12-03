@@ -35,7 +35,7 @@ misaka --network testnet-12 mining authorize-tb1-recovery \
 
 CLIはローカルノードの同期状態、genesis、合意パラメータ、選択sinkでの復旧previewを照合し、従来と同じ永続journalへ署名対象を固定する。生成物は当該1席のML-DSA-87署名。組立者は異なる旧席の署名を同じassignmentに対して照合し、公開用certificateを作る。署名依頼側に秘密鍵を渡す工程はない。
 
-組立者は署名が届くたび、同じmanifest・proposal・stage policy・後継公開鍵4組・ROLE継続資料を指定した `tb1_common_recovery_request.py` に、`--check-signatures --approved-assignment "$APPROVED_ASSIGNMENT"` と、受領済みの各席の `--signature SEAT=FILE` を渡す。`signatureReview` は同じ本文・専用domainで検証できた旧席番号と、不足する席数を返す。3席以上揃ったら同じ入力で `--check-signatures` を `--carrier-out "$CERTIFICATE"` に替えて組み立てる。
+組立者は署名が届くたび、同じmanifest・proposal・stage policy・後継公開鍵4組・ROLE継続資料を指定した `tb1_common_recovery_request.py` に、`--check-signatures --approved-assignment "$APPROVED_ASSIGNMENT"` と、受領済みの各席の `--signature SEAT=FILE` を渡す。`signatureReview` は同じ本文・専用domainで検証できた旧席番号と、不足する席数を返す。3席以上揃ったら同じ入力で `--check-signatures` を `--carrier-out "$CERTIFICATE"` に替えて組み立てる。4席すべてから届いた場合も全署名を検証し、承認済み手数料で搬送できるよう席番号の小さい3席を収録する。出力の `verifiedOriginalSeats` と `certificateOriginalSeats` で照合する。
 
 ### 初回から通常ROLE交代へ引き継ぐ資料
 

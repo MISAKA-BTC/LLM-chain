@@ -1071,7 +1071,7 @@ class CommonRecoveryTest(unittest.TestCase):
             directory = Path(path)
             def run(*args):
                 return subprocess.check_output([openssl, *args], cwd=directory, stderr=subprocess.PIPE)
-            for seat in (3, 0, 2):
+            for seat in (3, 0, 2, 1):
                 run('genpkey', '-algorithm', 'ML-DSA-87', '-out', 'test.pem')
                 key = run('pkey', '-in', 'test.pem', '-pubout', '-outform', 'DER')[-2592:]
                 off = 64 + seat * 2592
@@ -1089,13 +1089,17 @@ class CommonRecoveryTest(unittest.TestCase):
                 self.assertEqual(checked, sorted(partial.items()))
                 with self.assertRaisesRegex(ValueError, 'three or four'):
                     r.assemble(bound_body, manifest, partial, b'', approval, openssl)
-            bound_carrier = r.assemble(bound_body, manifest, bound_votes, b'', approval, openssl)
+            bound_carrier = r.assemble(bound_body, manifest, {s: bound_votes[s] for s in (3, 0, 2)}, b'', approval, openssl)
             prefix = b'TB1RCV03' + bound_body + manifest
             self.assertEqual(bound_carrier[:len(prefix)], prefix)
             expected_votes = b''.join(bytes([seat]) + bound_votes[seat] for seat in (0, 2, 3))
             self.assertEqual(bound_carrier[len(prefix):], bytes([3]) + expected_votes)
             with self.assertRaisesRegex(ValueError, 'signature verification failed'):
                 r.verified_votes(bound_body, manifest, {0: bound_votes[2]}, b'', approval, openssl)
+            funded = r.assemble(bound_body, manifest, bound_votes, b'', approval, openssl, quorum_only=True)
+            self.assertEqual(funded, prefix + bytes([3]) + b''.join(bytes([s]) + bound_votes[s] for s in (0, 1, 2)))
+            with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                r.assemble(bound_body, manifest, {**bound_votes, 3: bound_votes[0]}, b'', approval, openssl, quorum_only=True)
             changed = bound_body[:-1] + b'X'
             with self.assertRaisesRegex(ValueError, 'signature verification failed'):
                 r.assemble(changed, manifest, bound_votes, b'', r.hash_bytes(r.KEY_BOUND_RECOVERY_CONTEXT, changed).hex(), openssl)

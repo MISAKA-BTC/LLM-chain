@@ -1372,10 +1372,13 @@ def verified_votes(body, manifest, votes, witness, approved, openssl):
     return verified
 
 
-def assemble(body, manifest, votes, witness, approved, openssl):
+def assemble(body, manifest, votes, witness, approved, openssl, *, quorum_only=False):
     if not 3 <= len(votes) <= 4:
         raise ValueError('three or four distinct original authority signatures required')
     ordered = verified_votes(body, manifest, votes, witness, approved, openssl)
+    if quorum_only:
+        # The approved public fee covers three signatures. Verify every input before selecting the quorum.
+        ordered = ordered[:3]
     return (b'TB1RCV03' + body + manifest + bytes([len(ordered)])
             + b''.join(bytes([seat]) + signature for seat, signature in ordered) + witness)
 
@@ -1469,7 +1472,8 @@ def main():
             reviewed_policy['jointReadyReservation'] = joint_ready_reservation(reviewed_policy['profile'], loads)
         if key_bound and reviewing:
             packing = loads['initialCarrierPacking']
-            label = 'fourSignatures' if len(args.signature) == 4 else 'threeSignatures'
+            # Public assembly carries exactly the funded quorum, including when four votes arrive.
+            label = 'threeSignatures'
             if packing['minimumBlocks'][label] is None:
                 raise ValueError(f"initial recovery or key binding cannot fit beside protected block Mass: "
                                  f"{packing['headroomAfterLargestCarrier'][label]}")
@@ -1540,7 +1544,10 @@ def main():
                 vote_review = dict(assignment=assignment, verifiedOriginalSeats=seats,
                                    additionalSeatsRequired=max(0, 3 - len(seats)))
             else:
-                carrier = assemble(body, manifest, votes, witness, args.approved_assignment, args.openssl)
+                carrier = assemble(body, manifest, votes, witness, args.approved_assignment, args.openssl, quorum_only=True)
+                seats = sorted(votes)
+                vote_review = dict(assignment=assignment, verifiedOriginalSeats=seats,
+                                   certificateOriginalSeats=seats[:3], additionalSeatsRequired=0)
                 with args.carrier_out.open('xb') as dst:
                     dst.write(carrier)
         elif args.review_out:
