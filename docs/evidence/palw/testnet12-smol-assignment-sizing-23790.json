@@ -1,0 +1,83 @@
+{
+  "observer": "misaka-ibm",
+  "network": "testnet-12",
+  "sink": "575f2bc9971bde152744792ed50596683fe5e0c05dfd93574dd578f574d858af0146bc1145b205e9b0ff5eca0e75ceaad73b8bda74d0ae10c30df1d33a33811a",
+  "virtualDaa": 23790,
+  "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+  "rows": {
+    "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0": {
+      "bondCollateral": 93906221001040,
+      "bondCommitted": "682557204430",
+      "bondExposureCeiling": "46953110500520",
+      "bondProducerFloorShortfall": 0,
+      "bondReservedExposure": "2240592557",
+      "notReadyReason": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]"
+    },
+    "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1": {
+      "bondCollateral": 93906221001040,
+      "bondCommitted": "1207675610201",
+      "bondExposureCeiling": "46953110500520",
+      "bondProducerFloorShortfall": 0,
+      "bondReservedExposure": "0",
+      "notReadyReason": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]"
+    },
+    "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:2": {
+      "bondCollateral": 93906321001040,
+      "bondCommitted": "899055422475",
+      "bondExposureCeiling": "46953160500520",
+      "bondProducerFloorShortfall": 0,
+      "bondReservedExposure": "320084651",
+      "notReadyReason": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]"
+    },
+    "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:3": {
+      "bondCollateral": 93906321001040,
+      "bondCommitted": "1011717424354",
+      "bondExposureCeiling": "46953160500520",
+      "bondProducerFloorShortfall": 0,
+      "bondReservedExposure": "640169302",
+      "notReadyReason": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]"
+    },
+    "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:4": {
+      "bondCollateral": 93906321001040,
+      "bondCommitted": "926820817131",
+      "bondExposureCeiling": "46953160500520",
+      "bondProducerFloorShortfall": 0,
+      "bondReservedExposure": "0",
+      "notReadyReason": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]"
+    },
+    "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5": {
+      "bondCollateral": 93906321001040,
+      "bondCommitted": "1116908176921",
+      "bondExposureCeiling": "46953160500520",
+      "bondProducerFloorShortfall": 0,
+      "bondReservedExposure": "6721778490",
+      "notReadyReason": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]"
+    },
+    "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:6": {
+      "bondCollateral": 93906321001040,
+      "bondCommitted": "1207675610201",
+      "bondExposureCeiling": "46953160500520",
+      "bondProducerFloorShortfall": 0,
+      "bondReservedExposure": "0",
+      "notReadyReason": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]"
+    },
+    "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:7": {
+      "bondCollateral": 93906321001040,
+      "bondCommitted": "1121574781797",
+      "bondExposureCeiling": "46953160500520",
+      "bondProducerFloorShortfall": 0,
+      "bondReservedExposure": "2560677208",
+      "notReadyReason": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]"
+    }
+  },
+  "illustrativeFirstEpochAllocation": {
+    "assumptions": "One active assigned bond, no clipping, new model has no earlier counted capital, common coefficients, other aggregate weight held at observed epoch 7 value, no prior model block reservations. Reward and liability headroom are separate.",
+    "referenceDaa": 23789,
+    "otherWeight": "154618351126956",
+    "averageEpochs": 7,
+    "assignmentSompi": 20165333013,
+    "modelWeight": "154618351126956",
+    "availableBlockUnitsAtSecondDaa": 1000000,
+    "availableBlockUnitsAtSecondDaaWithOneLessSompi": 999999
+  }
+}
