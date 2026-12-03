@@ -1,5 +1,21 @@
 # 実装計画と進捗
 
+## 次回 testnet-12 更新の実行計画（2026-12-03）
+
+起点は `pre@41479b695`。更新の完了点は、候補を管理4ノードへ配備し、同一選択ブロックの台帳 commitment と資産状態が一致すること。公開 Final、ブロック生成、決済、POSITION 売買はその後も継続する。各回は以下の成果が得られたときに閉じる。署名待ち・ビルド待ちで同じ調査を反復しない。
+
+| 回 | 工程 | 次へ進む証跡 |
+|---|---|---|
+| 1 | 配備対象、仕様と実装の不足、バイナリ作成前後の依存を特定。 | 確認済み。旧4席の公開manifest、SmolLM2採択root、承認済み5取引の上限を再利用。現行コード上、登録HEX64には市場移行と初回復旧の有効化が両方必要。I17に独立SCHEDULEの公開元・選択枝readerが欠けている。 |
+| 2 | TB1・旧Courtの容量と期限を確定。市場移行、当選target・難易度snapshot、保存量、Court期限、対象経済契約の適用境界をまとめ、各値に実測・仕様の根拠を付けて採択を求める。後継席の公開鍵と署名可能な保有者を確認。 | 適用前後の契約表、旧責任と通常処理の余裕、担当者・採択待ちの一覧。足りない測定だけ実施。 |
+| 3 | SCHEDULEの独立VSS・freeze・publication・certificate、割当とnative RateClockを選択枝上の実readerに接続。active/staging DBの双方、生成・受理・一回消費を接続。並行して登録→FOW1→G14→Court、決済・POSITIONの入口と履歴互換を統合。 | 署名者の差で割当が変わらず、reorgで別集合に再利用できないことを含む実装と回帰ケース。未採択値は公開有効化しない。 |
+| 4 | 全実装統合後にソース、Cargo.lock、toolchain、target・featureを固定し、許可を得て対象試験・最終ビルドを実行。 | commit埋込みを先に照合し、原則1回のLinux配布用releaseでcommit・SHA256・試験ログを保存。 |
+| 5 | 同じ候補で実台帳リプレイ、restart、reorg、archival/pruned IBD、隔離環境の実モデル経路を検証。 | 旧債務・残高・commitment一致、旧版へ戻せるバックアップの復元確認。修正した場合は候補を更新して影響範囲を再検証。 |
+| 6 | 配備許可後に有効化前に4台を協調更新。各unit・DB・席固有journalを保全し、起動バイナリ、genesis、schedule、同期と同一親のcommitment・会計を比較。 | 4台分のbefore/after、共通block IDとroot、復旧可能な退避先。途中で不一致が出たら公開有効化を見送る。 |
+| 更新後 | 正規3署名によるTB1再始動、独立ROLE継続、市場移行・SmolLM2結合・MAD2認可・配分、実LLM→当選Claim→G14→Court→Final。元Ticketによる実ブロックと一回消費、MOE3決済、POSITION配分・購入・売却を追跡。 | 同じClaimから4ノードのblock・決済・取引IDと前後残高を照合。実票・自然当選・流動性に依存。 |
+
+6回は承認、採択と候補検証が順調な場合の作業配分。I17の新規接続と回帰修正を考慮した計画枠は8〜10回。長い工程は次回に継続する。稼働中Hotfixの配備digestは `c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87`。前回バックアップの使い回しを避け、次回更新直前の各台の状態から取得する。
+
 - SmolLM2 の初回 PALWART3 結合先としてユーザーが root `2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be` を採択。未署名bindingを正本へ保存し、運用試験に使用。市場移行の発効、登録者署名、公開台帳での受理は未実施。
 
 - IBM の同期済み testnet-12、DAA 23,684（前後同一 sink `feb6f19dad4fdb1d0ca5dad468fd55155aac2552b5a37b64931e710e7ed94651bf86a9d93acafeb619b7183d6b74895e775ed96c39309c755573e0ee397cc6dc`）で再照合。配備版 getPalwProducerFacts が SmolLM2 に TIR_CLASS_CONTAINER_UNBOUND を返した。attempt の判定は登録クラスの選択状態に PALWART3 結合行が存在しないときのもので、未結合を確認。旧 BASE executor :5 の全 claim（truncated=false）を23,593の非終端一覧と比較し、同一21 ID・同一段階、openCourts 合計0。内訳は provisional 3、panel_bound 3、receipt_licensed 15。将来の Court 保護 Mass はこれだけでは決定できない。
