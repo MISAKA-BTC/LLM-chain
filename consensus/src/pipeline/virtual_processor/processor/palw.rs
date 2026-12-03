@@ -12989,7 +12989,15 @@ impl VirtualStateProcessor {
         let policy = self.exec_schedule_policy_at(virtual_state.daa_score);
         let mut scheduled = None;
         let permits = if let Some(policy) = policy {
-            let planned = self.exec_carrier_source.get()?.planned(sink, anchor, round, &policy).ok()?;
+            let source = self.exec_carrier_source.get()?;
+            let planned = source.planned(sink, anchor, round, &policy).ok()?;
+            let planned = match planned {
+                Some(plan) => {
+                    let window = source.inclusion_window(sink, None, virtual_state.daa_score, &policy).ok()?;
+                    window.permits_signing_slot(plan.slot, policy.permit_lifetime_slots).then_some(plan)
+                }
+                None => None,
+            };
             planned.filter(|p| p.selected_parent == sink && p.template_anchor == anchor && p.signed_round == round)
                 .and_then(|p| {
                     let permit = state.planned_exec_permit(&p, &policy, self.palw_network_domain_v2(), virtual_state.daa_score,

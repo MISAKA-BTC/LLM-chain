@@ -95,10 +95,14 @@ pub struct InclusionWindow {
 }
 
 impl InclusionWindow {
-    pub fn admits_merged_slot(self, slot: u64, policy: &SchedulePolicy) -> bool {
+    pub fn permits_signing_slot(self, slot: u64, lifetime: u64) -> bool {
         let current_slot = self.rate_clock_ms / UAI1_CARRIER_SLOT_MS_V1;
-        self.accepting_slot <= current_slot && slot < self.accepting_slot
-            && current_slot - slot <= policy.permit_lifetime_slots
+        current_slot.checked_sub(slot).is_some_and(|age| age <= lifetime)
+    }
+
+    pub fn admits_merged_slot(self, slot: u64, policy: &SchedulePolicy) -> bool {
+        self.accepting_slot <= self.rate_clock_ms / UAI1_CARRIER_SLOT_MS_V1 && slot < self.accepting_slot
+            && self.permits_signing_slot(slot, policy.permit_lifetime_slots)
     }
 }
 
@@ -622,6 +626,15 @@ mod schedule_binding_tests {
         combined.extend(other_round);
         assert!(verify_freeze_sets(&combined).is_err());
         assert!(verify_freeze_sets(&[tx, change(2, ExecPurpose::Transactions)]).is_err());
+    }
+
+    #[test]
+    fn signing_checks_slot_age_before_the_merge() {
+        let window = InclusionWindow { accepting_slot: 10, rate_clock_ms: 10_999 };
+        assert!(window.permits_signing_slot(10, 0));
+        assert!(window.permits_signing_slot(8, 2));
+        assert!(!window.permits_signing_slot(7, 2));
+        assert!(!window.permits_signing_slot(11, u64::MAX));
     }
 
     #[test]
