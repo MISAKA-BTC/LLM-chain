@@ -5,7 +5,7 @@ use kaspa_consensus_core::{
     mass::MassCalculator,
     palw_model_market_v1::{
         PalwModelSellWindowV1,
-        moe3::{MarketAmounts, trade::Creator},
+        moe3::trade::Creator,
         palw_model_sell_window_v1,
     },
     palw_state_v2::{
@@ -43,43 +43,31 @@ fn number(row: &Value, field: &str) -> Result<u128, CliError> {
     row[field].as_str().and_then(|s| misaka_palw_sdk::moe3_position::atoms(s).ok()).ok_or_else(|| CliError::generic(format!("invalid MOE3 {field}")))
 }
 
-fn read_market(doc: &Value) -> Result<(MarketAmounts, Creator), CliError> {
+fn read_creator(doc: &Value) -> Result<Creator, CliError> {
     if doc["tradeFeePayeesAdmitted"].as_bool() == Some(false) {
         return Err(CliError::generic("selected market cannot resolve its registered fee recipients"));
     }
     if doc["tradingAuthorized"].as_bool() != Some(true) || doc["market"].is_null() {
         return Err(CliError::generic("selected state has no authorized MOE3 market"));
     }
-    let creator = match doc["creator"].as_str() {
-        Some("genesis") => Creator::Genesis,
-        Some("registered") => Creator::Registered,
-        _ => return Err(CliError::generic("selected market has no authenticated creator terms")),
-    };
-    let m = &doc["market"];
-    let market = MarketAmounts {
-        virtual_cash: number(m, "virtualCash")?,
-        real_cash: number(m, "realCash")?,
-        seed_floor: number(m, "seedFloor")?,
-        inventory: number(m, "inventory")?,
-        holders: number(m, "holders")?,
-        retired: number(m, "retired")?,
-        issued: number(m, "issued")?,
-    };
-    market.effective_reserve().map_err(|e| CliError::generic(format!("invalid market: {e:?}")))?;
-    Ok((market, creator))
+    match doc["creator"].as_str() {
+        Some("genesis") => Ok(Creator::Genesis),
+        Some("registered") => Ok(Creator::Registered),
+        _ => Err(CliError::generic("selected market has no authenticated creator terms")),
+    }
 }
 
 fn fund_order(
-    node: &NodeView,
+    params: &kaspa_consensus_core::config::params::Params,
     key: &ValidatorKey,
     order: Order,
     mut candidates: Vec<(TransactionOutpoint, UtxoEntry)>,
 ) -> Result<(Transaction, u64), CliError> {
     let calc = MassCalculator::new(
-        node.params.mass_per_tx_byte,
-        node.params.mass_per_script_pub_key_byte,
-        node.params.mass_per_sig_op,
-        node.params.storage_mass_parameter,
+        params.mass_per_tx_byte,
+        params.mass_per_script_pub_key_byte,
+        params.mass_per_sig_op,
+        params.storage_mass_parameter,
     );
     let cash = match order.side {
         Side::Buy { gross, .. } => gross,
@@ -93,22 +81,26 @@ fn fund_order(
         funding.push((outpoint, entry));
         let Some(room) = total.checked_sub(cash) else { continue };
         let mut fee = PALW_TX_FEE_FLOOR_SOMPI;
-        // A fee changes the change output and therefore its storage mass. Limit repricing
-        // at a dust boundary and try another spendable input if no fixed fee fits.
-        for _ in 0..4 {
-            if fee >= room {
+        loop {
+            if fee > room || (cash == 0 && fee == room) {
                 break;
             }
-            let tx = key.build_moe3_order_tx(order, &funding, fee, node.params.storage_mass_parameter).map_err(CliError::generic)?;
-            let mass = calc.calc_non_contextual_masses(&tx).max().max(tx.mass());
-            let required = relay_fee_for_compute_mass(mass).max(PALW_TX_FEE_FLOOR_SOMPI);
-            if fee >= required {
+            let tx = key.build_moe3_order_tx(order, &funding, fee, params.storage_mass_parameter).map_err(CliError::generic)?;
+            let masses = calc.calc_non_contextual_masses(&tx);
+            let required = relay_fee_for_compute_mass(masses.compute_mass);
+            if fee < required {
+                // Removing change can lower the compute fee at an exact-spend boundary.
+                if fee == room { break; }
+                fee = required.min(room);
+                continue;
+            }
+            if masses.max().max(tx.mass()) <= kaspa_consensus_core::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS {
                 return Ok((tx, fee));
             }
-            fee = required;
+            break;
         }
     }
-    Err(CliError::generic("insufficient spendable native funds for the order and its fee"))
+    Err(CliError::generic("no spendable input set covers the order and fee within the relay mass limit"))
 }
 
 pub(crate) async fn trade(
@@ -173,7 +165,15 @@ pub(crate) async fn trade(
         return submit(ctx, &node, &key, order, what, yes).await;
     }
     let market_doc = view(&node, "moe3-market", model.to_string()).await?;
-    let (market, creator) = read_market(&market_doc)?;
+    let creator = read_creator(&market_doc)?;
+    let parent = market_doc["selectedBlock"].as_str().ok_or_else(|| CliError::generic("missing selected market parent"))?;
+    let payer = Hash64::from_bytes(key.reward_spk_payload());
+    let account = misaka_palw_sdk::moe3_position::read_position(&node.client, kaspa_rpc_core::GetMoe3PositionRequest {
+        parent: parent.to_owned(), model: model.to_string(), owner: payer.to_string(), spender: payer.to_string(),
+        bond_txid: bond.map(|b| b.0.transaction_id.to_string()).unwrap_or_default(),
+        bond_index: bond.map(|b| b.0.index).unwrap_or_default(),
+    }).await.map_err(rpc_failure)?;
+    let market = misaka_palw_sdk::moe3_position::market_amounts(&account).map_err(CliError::generic)?;
     let trade = match side {
         Side::Buy { gross, .. } => market.buy_atoms(gross, creator),
         Side::Sell { atoms, .. } => market.sell_atoms(atoms, creator),
@@ -185,24 +185,13 @@ pub(crate) async fn trade(
         Side::Sell { min_net, .. } if trade.cash.net < min_net => return Err(CliError::generic("quote below minimum proceeds")),
         _ => {}
     }
-    let payer = Hash64::from_bytes(key.reward_spk_payload());
-    let (kind, owner) = match bond {
-        Some(b) => ("moe3-bond", kaspa_consensus_core::palw_user_views_v1::palw_bond_key_text_v1(&b)),
-        None => ("moe3-wallet", payer.to_string()),
-    };
-    let account = view(&node, kind, format!("{model}/{owner}")).await?;
-    if market_doc["selectedBlock"].as_str().is_none() || market_doc["selectedBlock"] != account["selectedBlock"] {
-        return Err(CliError::generic("selected parent changed while quoting the order"));
-    }
-    if matches!(side, Side::Sell { atoms, .. } if number(&account, "atoms")? < atoms) {
+    let balance = misaka_palw_sdk::moe3_position::atoms(&account.balance_atoms).map_err(CliError::generic)?;
+    if matches!(side, Side::Sell { atoms, .. } if balance < atoms) {
         return Err(CliError::generic("insufficient POSITION balance"));
-    }
-    if bond.is_some() && account["payoutPayload"].as_str() != Some(payer.to_string().as_str()) {
-        return Err(CliError::generic("bond payout address differs from the order signer"));
     }
     let order = Order { genesis: node.params.genesis.hash, model, bond, deadline, side };
     let what = format!(
-        "MOE3 {:?}, model {model}, owner {owner}, deadline {deadline}, quote {} atoms, gross {} sompi, net {}, burn {}, creator {}",
+        "MOE3 {:?}, model {model}, owner {payer}, bond {bond:?}, deadline {deadline}, quote {} atoms, gross {} sompi, net {}, burn {}, creator {}",
         side, trade.atoms, trade.cash.gross, trade.cash.net, trade.cash.burn, trade.cash.registrant
     );
     submit(ctx, &node, &key, order, what, yes).await
@@ -211,8 +200,38 @@ pub(crate) async fn trade(
 async fn submit(ctx: &Ctx, node: &NodeView, key: &ValidatorKey, order: Order, what: String, yes: bool) -> CliResult {
     let addr = key.funding_address(node.params.prefix());
     let inputs = crate::palw_fp::spendable_candidates_v1(node, &addr).await?;
-    let (tx, fee) = fund_order(node, key, order, inputs)?;
+    let (tx, fee) = fund_order(&node.params, key, order, inputs)?;
     let result = crate::palw_model::submit_move(ctx, node, tx, fee, &what, yes).await;
     let _ = node.client.disconnect().await;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{config::params::Params, network::{NetworkId, NetworkType}, tx::PopulatedTransaction};
+
+    #[test]
+    fn exact_funding_builds_one_signed_buy_deposit_without_change() {
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let key = ValidatorKey::from_seed([7; 32]);
+        let model = Hash64::from_u64_word(22);
+        let gross = 50_000_000;
+        let order = Order { genesis: params.genesis.hash, model, bond: None, deadline: 101,
+            side: Side::Buy { gross, min_atoms: 10, sink_index: 0 } };
+        let op = TransactionOutpoint::new(Hash64::from_u64_word(8), 0);
+        let spk = kaspa_txscript::pay_to_address_script(&key.funding_address(params.prefix()));
+        let input = |fee| UtxoEntry::new(gross + fee, spk.clone(), 80, false);
+        let sample = key.build_moe3_order_tx(order, &[(op, input(PALW_TX_FEE_FLOOR_SOMPI))],
+            PALW_TX_FEE_FLOOR_SOMPI, params.storage_mass_parameter).unwrap();
+        let calc = MassCalculator::new(params.mass_per_tx_byte, params.mass_per_script_pub_key_byte,
+            params.mass_per_sig_op, params.storage_mass_parameter);
+        let expected = relay_fee_for_compute_mass(calc.calc_non_contextual_masses(&sample).compute_mass);
+        let (tx, fee) = fund_order(&params, &key, order, vec![(op, input(expected))]).unwrap();
+        assert_eq!(fee, expected);
+        assert_eq!(tx.outputs.len(), 1);
+        assert_eq!(tx.outputs[0].value, gross);
+        assert!(Order::accepted_at(&PopulatedTransaction::new(&tx, vec![input(expected)]), order.genesis, true).is_some());
+        assert!(fund_order(&params, &key, order, vec![(op, input(expected - 1))]).is_err());
+    }
 }
