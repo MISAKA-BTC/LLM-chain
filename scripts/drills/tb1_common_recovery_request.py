@@ -593,11 +593,14 @@ def registration_daa_range(samples, seats):
     return [min(increments), max(increments)]
 
 
-def initial_recovery_window(proposal, samples, private_round_bytes=None):
+def initial_recovery_window(proposal, samples, private_round_bytes=None, *, parent_carriage=False):
     """Apply the native inclusive blue lead and exclusive DAA expiry to observed header increments."""
     tip, blue, daa, _ = samples[0]
     start, end = proposal['validFromDaa'], proposal['deadlineExclusiveDaa']
-    ceilings = {purpose: row['vssAndFreezeBlue'][0] - len(proposal['seats']) - 1 for purpose, row in proposal['rounds'].items()}
+    # bind-tb1-keys reads the state committed by the selected header, which
+    # first includes the recovery duty in the recovery block's selected child.
+    binding_intervals = len(proposal['seats']) + int(parent_carriage)
+    ceilings = {purpose: row['vssAndFreezeBlue'][0] - binding_intervals - 1 for purpose, row in proposal['rounds'].items()}
     latest = min(ceilings.values())
     # The worker needs all four owner bindings and provisions strictly before the first cut.
     # Each accepted binding needs its own selected block after the recovery.
@@ -622,7 +625,7 @@ def initial_recovery_window(proposal, samples, private_round_bytes=None):
                 hit += 1
                 # Four distinct selected children carry the four key bindings.
                 # Include observed blue jumps even when a suffix ends early.
-                final_index = j + len(proposal['seats'])
+                final_index = j + binding_intervals
                 observed_end = min(final_index, len(rows) - 1)
                 last_blue = blue + rows[observed_end][1] - origin_blue
                 last_daa = daa + rows[observed_end][2] - origin_daa
@@ -672,8 +675,9 @@ def initial_recovery_window(proposal, samples, private_round_bytes=None):
                 validFromDaa=start, deadlineExclusiveDaa=end, latestInclusionBlueByPurpose=ceilings,
                 windowClosedAtObservedTip=daa >= end or blue >= latest,
                 latestRecoveryBlueForFreshCustody=latest,
-                observedFourBindingDaaRange=(registration_daa_range(samples, len(proposal['seats']))
-                                             if len(samples) > len(proposal['seats']) else None),
+                selectedIntervalsFromRecoveryToFourthBinding=binding_intervals,
+                observedFourBindingDaaRange=(registration_daa_range(samples, binding_intervals)
+                                             if len(samples) > binding_intervals else None),
                 freshCustodyUnreachableFromTip=daa >= end or blue >= latest,
                 **(dict(privateTransportAfterBindings=transport) if private_round_bytes is not None else {}),
                 freshVssStart=dict(withAllPurposesOpen=all_exchanges_open, openByPurpose=exchange_open,
@@ -682,7 +686,8 @@ def initial_recovery_window(proposal, samples, private_round_bytes=None):
                 historicalSuffixes=dict(withPossibleNextInclusion=hit, passedWindow=missed, incomplete=incomplete),
                 freshCustodySuffixes=dict(withFourRegistrationBlocks=keys_ready, missedWindow=keys_late,
                                          incomplete=keys_incomplete,
-                                         assumption='Earliest recovery inclusion and one owner registration per subsequent selected block, before duty expiry and the first blue cut.'),
+                                         assumption=('One selected child exposes the recovery duty to the CLI before four separate binding blocks.' if parent_carriage
+                                                     else 'Four binding blocks immediately after recovery.')),
                 scope='Selected header increments relative to this tip. Inclusion also requires the authorized '
                       'cohort, stable anchor, capacity, custody and actual signatures.')
 
@@ -1005,7 +1010,7 @@ def main():
                     depths = publication_depths(rpc, samples[0])
                 if key_bound:
                     timing = dict(publicationPolicy=policy, closeDepth=short_freeze_timing(samples, authenticated_handover=True),
-                                  recoveryWindow=initial_recovery_window(proposal, samples, loads['privateExchange']['logicalBytesPerRound']),
+                                  recoveryWindow=initial_recovery_window(proposal, samples, loads['privateExchange']['logicalBytesPerRound'], parent_carriage=True),
                                   cohortPreparation='owner key registration, handover inclusion and lead time must be verified')
                 elif short:
                     timing = review_short_timing(proposal, samples, depths)
@@ -1015,7 +1020,7 @@ def main():
                     timing = dict(publicationPolicy='unverified', legacyProjection=review_public_timing(
                         proposal, samples, depths), shortFreezeProjection=review_short_timing(proposal, samples, depths))
         if key_bound and timing and timing['recoveryWindow']['freshCustodyUnreachableFromTip'] and reviewing:
-            raise ValueError('insufficient remaining recovery DAA or selected blocks for four key registrations before fresh VSS preparation')
+            raise ValueError('insufficient remaining recovery DAA or selected blocks for parent-state visibility and four CLI key registrations before fresh VSS preparation')
         continuation = None
         if args.role_continuation:
             terms_path, schedule_path = args.role_continuation

@@ -400,6 +400,18 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(r.initial_recovery_window(plan, [('b', 90, 190, 1), ('a', 89, 189, 0)])
                          ['historicalSuffixes']['incomplete'], 1)
 
+    def test_owner_cli_waits_for_the_header_committing_the_recovery_duty(self):
+        plan = proposal()
+        for row in plan['rounds'].values():
+            row['vssAndFreezeBlue'][0] = 100
+        def report(tip_blue):
+            samples = [(str(i), tip_blue - i, 200, 6 - i) for i in range(7)]
+            return r.initial_recovery_window(plan, samples, parent_carriage=True)
+        self.assertEqual(report(93)['selectedIntervalsFromRecoveryToFourthBinding'], 5)
+        self.assertEqual(report(93)['freshCustodySuffixes']['withFourRegistrationBlocks'], 1)
+        self.assertTrue(report(94)['freshCustodyUnreachableFromTip'])
+        self.assertFalse(r.initial_recovery_window(plan, [('t', 94, 200, 6)])['freshCustodyUnreachableFromTip'])
+
     def test_four_binding_blocks_must_all_precede_first_exchange(self):
         plan = proposal()
         for schedule in plan['rounds'].values():

@@ -633,3 +633,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - PANEL close送信直前に、複数親テンプレートのPALW状態rootを審査済み選択tipのcommitmentと照合する。異なるrootを拒否する回帰ケースを追加。実行確認と公開Finalは未実施。
 - G14照会に --require-original を追加。同一ClaimのOriginal receiptから受付blockを特定し、ヘッダーのhashと期限を照合して受付DAAを取得する。--final-marker と併用する4台照合手順を記載。実Claimの証跡は未取得。
 - 初回TB1の収録後に旧席署名を実収録時のDAA・blueで再検証し、署名済み計画と後継4鍵を台帳receiptに照合するCLIを追加。4ノードで照合し、鍵登録に使うdutyAssignmentを取得できる。実署名・収録の確認は未実施。
+- 初回TB1のオンライン日程審査で、通常CLIが親状態から復旧役務を読めるまでの1選択区間を計上。復旧収録から4席目まで最短5区間。既存193ヘッダーの188窓ではblue差5〜6、DAA差2〜3、291.517〜525.095秒。VSS通信時間・実収録の証跡は別途必要。

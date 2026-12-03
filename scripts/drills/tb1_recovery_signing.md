@@ -59,7 +59,9 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-recovery \
 
 各後継者が自分の端末で `misaka mining prepare-tb1-keys --custody "$CUSTODY"` を実行し、標準出力の公開鍵JSONを初回計画の対応する席に渡す。鍵とstorage.keyは指定した既存ディレクトリ内に保存される。再実行では同じ公開鍵を返す。
 
-初回計画が台帳に受理された後、各席が最新sinkを指定し、自分のBond所有鍵と共通役務用の手数料UTXOを使って次の取引を作成する。FUNDINGはpoint、output、accepting_daa、payer_seed、fee_capを持つ既存の有償carrier用JSON。各席の費用には別々の使用可能な入力を用意する。SmolLM2認可5取引の予算は別用途である。
+初回計画を収録したブロックの次の選択ブロックで、CLIが参照する親状態に初めて役務が現れる。4席の鍵登録を各1ブロックで収録する場合、復旧収録から4席目の収録まで最短5選択区間を要する。署名前のオンライン日程審査はこの1区間を含める。
+
+役務が見えた後、各席が最新sinkを指定し、自分のBond所有鍵と共通役務用の手数料UTXOを使って次の取引を作成する。FUNDINGはpoint、output、accepting_daa、payer_seed、fee_capを持つ既存の有償carrier用JSON。各席の費用には別々の使用可能な入力を用意する。SmolLM2認可5取引の予算は別用途である。
 
 ```bash
 misaka --network testnet-12 --rpc "$WRPC" mining bind-tb1-keys \
