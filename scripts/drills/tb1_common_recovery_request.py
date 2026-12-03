@@ -25,6 +25,9 @@ from tb1_recovery_request import (
 )
 
 
+ADOPTED_STAGE_POLICY_ID = 'c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830'
+
+
 def hash_bytes(domain, data):
     return hashlib.sha3_512(domain.encode('ascii') + data).digest()
 
@@ -1404,6 +1407,8 @@ def main():
         reviewed_policy = None
         if args.stage_policy:
             reviewed_policy = reviewed_stage_policy(json.loads(args.stage_policy.read_bytes()), proposal['ruleset']['stagePolicyId'])
+            if (args.body_out or args.review_out or args.carrier_out) and reviewed_policy['stagePolicyId'] != ADOPTED_STAGE_POLICY_ID:
+                raise ValueError('new testnet-12 recovery artifacts require the adopted stage capacity table')
             check_public_carriers(reviewed_policy['profile'], proposal)
             reviewed_policy['externalBlockMass'] = external_mass_review(reviewed_policy['profile'], args.protected_block_mass)
             reviewed_policy['singleAssignmentCapacity'] = single_assignment_capacity(reviewed_policy['profile'], proposal)

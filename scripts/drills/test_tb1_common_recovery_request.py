@@ -190,7 +190,7 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(open_cases['minimumOpenAssignments'], 3)
 
         replay_profile = json.loads(policy_path.with_name('testnet12-tb1-stage-policy-ready-replay-candidate.json').read_text())
-        r.reviewed_stage_policy(replay_profile, 'c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830')
+        r.reviewed_stage_policy(replay_profile, r.ADOPTED_STAGE_POLICY_ID)
         r.check_public_carriers(replay_profile, initial)
         report = r.joint_ready_replay_bounds(initial['rounds'], r.public_capacity_review(initial['rounds'], signature_bytes=r.COMMON_SIGNATURE_BYTES))
         self.assertEqual(report['roleReadyReplay'], dict(selectedBodies=104, projectedReadBytes=104*(242178+80)+8,
@@ -316,6 +316,14 @@ class CommonRecoveryTest(unittest.TestCase):
                               for p,k,h in zip(('EXEC','PANEL','ROLE'),keys[1:],hashes[1:])])))
             packet = root / 'packet'
             args += ['--stage-policy', save('policy', profile), '--review-out', str(packet), '--successor-public-keys', *keyfiles]
+            errors = StringIO()
+            with patch('sys.argv', args + ['--protected-block-mass', '1', '1']), redirect_stderr(errors), self.assertRaises(SystemExit):
+                r.main()
+            self.assertIn('adopted stage capacity table', errors.getvalue())
+            self.assertFalse(packet.exists())
+            policy_patch = patch.object(r, 'ADOPTED_STAGE_POLICY_ID', plan['ruleset']['stagePolicyId'])
+            policy_patch.start()
+            self.addCleanup(policy_patch.stop)
             errors = StringIO()
             with patch('sys.argv', args + ['--protected-block-mass', '2', '2']), redirect_stderr(errors), self.assertRaises(SystemExit):
                 r.main()
