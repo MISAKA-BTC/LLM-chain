@@ -500,6 +500,14 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 conflict accounting unavailable"))
     }
 
+    /// Resolve one PQ binding on the named branch. Missing branch data is an
+    /// error; an absent or unbound owner returns None.
+    fn pq_evm_spend_context(
+        &self, _tip: BlockHash, _daa: u64, _owner: BlockHash, _address: [u8; 20],
+    ) -> std::io::Result<Option<crate::pq_accounts::SpendContext>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "PQ branch registry unavailable"))
+    }
+
     fn palw_exec_credit_state(&self, _tip: BlockHash, _work: BlockHash)
         -> std::io::Result<(u64, Option<crate::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1>)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "EXEC credit state unavailable"))

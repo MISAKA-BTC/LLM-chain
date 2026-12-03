@@ -264,6 +264,13 @@ impl MiningManager {
         sender_state: Option<(u64, u128)>,
     ) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
         let info = kaspa_evm::tx::admit_tx_info(&raw).map_err(crate::evm_mempool::EvmMempoolError::Inadmissible)?;
+        self.insert_evm(raw, info, sender_state)
+    }
+
+    #[cfg(feature = "evm")]
+    fn insert_evm(
+        &self, raw: Vec<u8>, info: kaspa_evm::tx::AdmittedEvmTx, sender_state: Option<(u64, u128)>,
+    ) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
         // Local policy only: payload consensus keeps its existing fixed-floor
         // rule, while new RPC and peer-relayed txs cannot enter the pool only
         // to hit CallGasCostMoreThanGasLimit and retry forever as class-2 skips.
@@ -1712,6 +1719,16 @@ impl MiningManagerProxy {
     /// mempool (sync + cheap: decode + k256 recovery + pool insert).
     pub fn submit_evm_transaction(&self, raw: Vec<u8>) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
         self.inner.submit_evm_transaction(raw)
+    }
+
+    /// Verify bytes using the branch policy obtained by the consensus session.
+    #[cfg(feature = "evm")]
+    pub fn submit_pq_evm_transaction(
+        &self, raw: Vec<u8>, context: kaspa_consensus_core::pq_accounts::SpendContext, sender_state: Option<(u64,u128)>,
+    ) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
+        let info = kaspa_evm::tx::admit_pq_tx_info(&raw, |_, _| Some(context))
+            .map_err(|e| crate::evm_mempool::EvmMempoolError::Inadmissible(e.to_string()))?;
+        self.inner.insert_evm(raw, info, sender_state)
     }
 
     /// ADR-0115: every pending EVM tx hash (see [`MiningManager::evm_pending_hashes`]).

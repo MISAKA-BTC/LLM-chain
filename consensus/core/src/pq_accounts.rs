@@ -6,6 +6,8 @@ use kaspa_hashes::blake2b_512_keyed;
 use misaka_pq_auth::account::AccountPolicy;
 use std::io::{Error, ErrorKind, Result};
 
+pub use misaka_pq_auth::evm::{SpendContext, claimed_binding};
+
 const TABLE: u8 = 212;
 pub(crate) const FREEZE: &[u8] = b"PQ/emergency-freeze/mldsa87/v1";
 pub(crate) const PREFIX: &[u8] = b"PQ/account/v1/";

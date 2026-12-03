@@ -1446,6 +1446,7 @@ impl Params {
             evm_bridge_ledger_activation_daa_score: _,
             evm_f003_mldsa_verify_activation_daa_score: _,
             evm_typed_receipt_root_activation_daa_score: _,
+            evm_pq_auth_from_daa: _,
         } = self;
         vec![
             ("palw_bootstrap_activation", *palw_bootstrap_activation),
@@ -3537,6 +3538,7 @@ impl Params {
             evm_bridge_ledger_activation_daa_score,
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
+            evm_pq_auth_from_daa,
         } = self;
 
         fork(crescendo_activation, visit);
@@ -3558,6 +3560,7 @@ impl Params {
         }
         visit(evm_f003_mldsa_verify_activation_daa_score);
         visit(evm_typed_receipt_root_activation_daa_score);
+        if let Some(daa) = evm_pq_auth_from_daa { visit(daa); }
 
         // Some-only fences, so a network that installs neither still hashes as it did before the
         // fields existed. A sentinel stands in for `None` so absence cannot alias a present value.
@@ -5258,6 +5261,7 @@ impl Params {
             evm_bridge_ledger_activation_daa_score,
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
+            evm_pq_auth_from_daa,
         } = self;
 
         let mut h = ConsensusParamsId::new();
@@ -5326,6 +5330,10 @@ impl Params {
         h.write(evm_f002_withdraw_cap_activation_daa_score.to_le_bytes());
         h.write(evm_f003_mldsa_verify_activation_daa_score.to_le_bytes());
         h.write(evm_typed_receipt_root_activation_daa_score.to_le_bytes());
+        if let Some(daa) = evm_pq_auth_from_daa {
+            h.write(b"evm-pq-auth/v1");
+            h.write(daa.to_le_bytes());
+        }
 
         // ADR-0033 (B14): the credit fence changes coinbase validity, so an ACTIVE fence is
         // part of the fingerprint — but written Some-only, at the tail: a dormant fence

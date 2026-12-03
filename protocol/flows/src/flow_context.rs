@@ -2433,6 +2433,28 @@ impl FlowContext {
         self.evm_transactions_spread.write().await.broadcast_evm_transactions(tx_hashes).await
     }
 
+    #[cfg(feature = "evm")]
+    pub(crate) async fn pq_context_for_ingress(
+        &self, raw: &[u8],
+    ) -> Result<Option<kaspa_consensus_core::pq_accounts::SpendContext>, EvmMempoolError> {
+        let Some(cut) = self.config.params.evm_pq_auth_from_daa else { return Ok(None) };
+        if raw.len() > kaspa_consensus_core::evm::MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK {
+            return Err(EvmMempoolError::Inadmissible("EVM payload exceeds the block limit".into()));
+        }
+        let binding = kaspa_consensus_core::pq_accounts::claimed_binding(raw);
+        let session = self.consensus().session().await;
+        session.spawn_blocking(move |c| {
+            let tip = c.get_sink();
+            let daa = c.get_virtual_daa_score();
+            if daa < cut { return Ok(None) }
+            let (owner, sender) = binding.ok_or_else(|| EvmMempoolError::Inadmissible("PQ envelope required".into()))?;
+            c.pq_evm_spend_context(tip, daa, owner, sender)
+                .map_err(|e| EvmMempoolError::StateUnavailable(e.to_string()))?
+                .ok_or_else(|| EvmMempoolError::StateUnavailable("no selected-branch owner binding".into()))
+                .map(Some)
+        }).await
+    }
+
     /// Adds the rpc-submitted EVM transaction to the EVM mempool (class-1
     /// admission inside) and, on success, queues it for P2P relay (§14.2).
     ///
@@ -2454,14 +2476,18 @@ impl FlowContext {
         use kaspa_consensus_core::evm::FlatHeadAccount;
         // Recover the class-1-admitted sender locally (same rule the stateful submit
         // below re-applies, so the two never disagree on admissibility).
-        let sender = self.mining_manager().evm_recover_sender(&raw)?;
+        let pq = self.pq_context_for_ingress(&raw).await?;
+        let sender = match &pq {
+            Some(context) => kaspa_consensus_core::evm::EvmAddress::from_bytes(context.sender),
+            None => self.mining_manager().evm_recover_sender(&raw)?,
+        };
         // **ADR-0152 §8.2 (P2-12 review finding 2): a testnet-12 drill signs with drill-only EVM
         // accounts.** The EVM lane is the one the salt does not separate — one `EVM_CHAIN_ID` on
         // every network and no genesis in the signature — so a transaction from an account that
         // holds value on public testnet-12, admitted here, would be valid there at the same nonce
         // and could be lifted out of a drill block by anyone who reaches the drill's P2P port. A
         // public node (no salt) never enters this branch.
-        if let Some(why) =
+        if pq.is_none() && let Some(why) =
             kaspa_evm::tx::palw_drill_evm_sender_refusal_v1(self.config.palw_drill_genesis_salt.as_ref(), &sender.as_bytes())
         {
             return Err(EvmMempoolError::Inadmissible(why));
@@ -2497,7 +2523,11 @@ impl FlowContext {
                 "no committed EVM state snapshot at the sink (early / pre-activation) — retry".to_string(),
             ));
         };
-        let hash = match self.mining_manager().clone().submit_evm_transaction_with_state(raw, Some(st)) {
+        let submitted = match pq {
+            Some(context) => self.mining_manager().submit_pq_evm_transaction(raw, context, Some(st)),
+            None => self.mining_manager().clone().submit_evm_transaction_with_state(raw, Some(st)),
+        };
+        let hash = match submitted {
             Ok(hash) => hash,
             // ADR-0115: a client sending a pending transaction again is asking for it to travel. The
             // first announcement went out once, to whoever was connected then — a producer that was

@@ -4338,6 +4338,8 @@ pub struct Params {
     /// f002-withdraw-cap / f003 precedents and frozen at activation. Receipt logs
     /// and the aggregate `logs_bloom` are unaffected; only the root ENCODING changes.
     pub evm_typed_receipt_root_activation_daa_score: u64,
+    /// PQ EVM authorization cut. None preserves historical ECDSA execution.
+    pub evm_pq_auth_from_daa: Option<u64>,
 }
 
 /// **ADR-0062 SA-6: what the data-availability court adds to a claim's lattice.**
@@ -7139,6 +7141,7 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score: self.evm_f003_mldsa_verify_activation_daa_score,
             // §12 Phase-7: consensus-fixed (the receipts-root encoding is consensus), never overridable.
             evm_typed_receipt_root_activation_daa_score: self.evm_typed_receipt_root_activation_daa_score,
+            evm_pq_auth_from_daa: self.evm_pq_auth_from_daa,
         }
     }
 }
@@ -8368,6 +8371,7 @@ pub const MAINNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    evm_pq_auth_from_daa: None,
 };
 
 pub const TESTNET_PARAMS: Params = Params {
@@ -8808,6 +8812,7 @@ pub const TESTNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    evm_pq_auth_from_daa: None,
 };
 
 pub const SIMNET_PARAMS: Params = Params {
@@ -9166,6 +9171,7 @@ pub const SIMNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    evm_pq_auth_from_daa: None,
 };
 
 /// MISAKA PALW staging net (`testnet-11`): the public-testnet SHAPE — the same 120 s
@@ -14540,6 +14546,7 @@ pub const DEVNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    evm_pq_auth_from_daa: None,
     // kaspa-pq: devnet now uses the same MISAKA DNS seeders as mainnet/testnet for automatic
     // peer discovery (devnet default P2P port is 26611, matching the live mesh — see
     // NetworkId::default_p2p_port). Nodes launched WITHOUT `--nodnsseed` resolve these to find

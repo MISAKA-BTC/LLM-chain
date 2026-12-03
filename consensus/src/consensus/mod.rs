@@ -1591,6 +1591,21 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn pq_evm_spend_context(
+        &self, tip: BlockHash, daa: u64, owner: BlockHash, sender: [u8; 20],
+    ) -> std::io::Result<Option<kaspa_consensus_core::pq_accounts::SpendContext>> {
+        self.read_holder_state(tip, |state, _| {
+            state.last_point().filter(|p| p.block == tip && p.daa_score <= daa)
+                .ok_or_else(|| std::io::Error::other("missing PQ state at selected parent"))?;
+            let registry = state.kernel_route().ok_or_else(|| std::io::Error::other("missing PQ registry"))?;
+            let normal_active = registry.pq_normal_active(daa)?;
+            Ok(registry.pq_account(owner, sender)?.map(|policy| kaspa_consensus_core::pq_accounts::SpendContext {
+                genesis: self.config.params.genesis.hash,
+                chain_id: kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, sender, policy, normal_active,
+            }))
+        })
+    }
+
     fn palw_exec_credit_state(&self, tip: BlockHash, work: BlockHash)
         -> std::io::Result<(u64, Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1>)> {
         self.read_holder_state(tip, |state, _| {

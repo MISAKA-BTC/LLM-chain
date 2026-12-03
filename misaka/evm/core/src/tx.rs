@@ -48,6 +48,23 @@ pub fn decode_pq_tx_to_env(
     })
 }
 
+/// Admission metadata for PQ mempool and payload consumers. Execution and
+/// admission use the same envelope, registry lookup, gas limits and expiry.
+pub fn admit_pq_tx_info(
+    raw: &[u8], lookup: impl FnOnce(kaspa_hashes::Hash64, [u8; 20]) -> Option<misaka_pq_auth::evm::SpendContext>,
+) -> Result<AdmittedEvmTx, TxDecodeError> {
+    let tx = decode_pq_tx_to_env(raw, lookup)?;
+    let intrinsic_gas = revm::interpreter::gas::validate_initial_tx_gas(
+        revm::primitives::SpecId::SHANGHAI, &tx.data, tx.transact_to.is_create(), &[], 0,
+    );
+    Ok(AdmittedEvmTx {
+        hash: tx_hash(raw), sender: kaspa_consensus_core::evm::EvmAddress::from_bytes(tx.caller.into_array()),
+        nonce: tx.nonce.expect("PQ decoder sets nonce"), gas_limit: tx.gas_limit, intrinsic_gas,
+        max_fee_per_gas: tx.gas_price.to::<u128>(),
+        max_priority_fee_per_gas: tx.gas_priority_fee.expect("PQ decoder sets priority fee").to::<u128>(),
+    })
+}
+
 /// audit EVM-02: decode exactly ONE EIP-2718 typed-transaction envelope and require
 /// the input to be its CANONICAL encoding — the WHOLE buffer consumed AND
 /// `encoded_2718() == raw`. `tx_hash` is keccak256 over the raw bytes and keys the
