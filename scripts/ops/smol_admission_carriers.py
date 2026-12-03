@@ -476,10 +476,14 @@ def verify_enrollment(args, rpc, *, settled=False):
                 version=authority['version'], rosterMarker=authority['rosterMarker'])
 
 
-def verify_candidate_opening(args, proposal, authority, opening):
-    candidate_bytes = args.candidate.read_bytes()
+def pinned_candidate(path):
+    candidate_bytes = path.read_bytes()
     require(hashlib.sha256(candidate_bytes).hexdigest() == CANDIDATE, 'different approved SmolLM2 candidate')
-    candidate = json.loads(candidate_bytes)
+    return json.loads(candidate_bytes)
+
+
+def verify_candidate_opening(args, proposal, authority, opening):
+    candidate = pinned_candidate(args.candidate)
     require(isinstance(opening, dict) and candidate['descriptor'] == opening.get('descriptor') == proposal['descriptor']
             and opening.get('artifactRoot') == INVENTORY and opening.get('generation') == proposal['generation'],
             'selected opening differs from the pinned SmolLM2 candidate')

@@ -14,6 +14,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 from check_moe3_award import check_trade, read_committed_state
 from misaka_wrpc_json import WsRpc
@@ -23,7 +24,15 @@ from protected_claim_observation import block_read, hash64, require
 from protected_registration_workflow import write_new
 from t12_paid_final import collect as collect_final
 
-SMOL = 'f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370'
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'scripts/ops'))
+from smol_admission_carriers import CLASS as SMOL, pinned_candidate
+
+
+def check_smol_winner(winner):
+    candidate = pinned_candidate(REPO / 'docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json')
+    for field, key in (('model', 'classId'), ('descriptor', 'descriptor'), ('inventoryRoot', 'inventoryRoot'), ('tokenizerId', 'tokenizerId')):
+        require(winner.get(field) == candidate[key], f'Final {field} differs from reviewed SmolLM2 registration')
 
 
 def selected_orders(rpc, final, end, txids, maximum):
@@ -246,7 +255,7 @@ def collect(args, peers):
     args.output.mkdir(parents=True, exist_ok=False)
     final = collect_final(peers,args.final_child,args.claim,args.marker,args.attempt,args.fixture,args.output/'final')
     claim = final['final']
-    require(claim['winner']['model'] == SMOL, 'Final is for another model')
+    check_smol_winner(claim['winner'])
     first = observe(peers,args.end)
     checkpoint = first['checkpoint']
     require(checkpoint['genesis'] == final['fleet']['checkpoint']['genesis'], 'award is on another network')

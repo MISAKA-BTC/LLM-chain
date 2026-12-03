@@ -12,10 +12,22 @@ from t12_smol_order_series import order_cash_flow, order_delta, selected_orders,
 
 
 class SelectedOrdersTests(unittest.TestCase):
+    def smol_winner(self):
+        import t12_smol_order_series as series
+        candidate = series.pinned_candidate(series.REPO / 'docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json')
+        return dict(model=candidate['classId'], **{k:candidate[k] for k in ('descriptor', 'inventoryRoot', 'tokenizerId')})
+
+    def test_registered_model_requires_the_pinned_descriptor_inventory_and_tokenizer(self):
+        import t12_smol_order_series as series
+        winner = self.smol_winner()
+        for key in winner:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                series.check_smol_winner(dict(winner, **{key:'00'*64}))
+
     def test_distribution_before_any_market_orders(self):
         import t12_smol_order_series as series
         final, source, award, child = 'final', 'source', 'award', 'child'
-        claim = dict(claim='claim', attempt='attempt', winner=dict(model=series.SMOL), finalBlock=final,
+        claim = dict(claim='claim', attempt='attempt', winner=self.smol_winner(), finalBlock=final,
                      payout='payer', minerBond=dict(transactionId='bond', index=3), close='close', slot=1, reservation='res')
         fleet = dict(checkpoint=dict(genesis='network', parent=award, parentStateRoot='root', palwCommitment='commit'),
                      nodes=[dict(peer=str(i), importEpoch=2) for i in range(4)])

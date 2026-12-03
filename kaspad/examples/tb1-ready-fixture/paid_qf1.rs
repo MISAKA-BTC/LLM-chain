@@ -716,6 +716,7 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
             let quote = reg.quote.ok_or("missing Original payment quote")?;
             let parsed: misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody = borsh::from_slice(body.body)?;
             report["winner"] = serde_json::json!({"accepted":accepted,"descriptor":descriptor,"model":quote.model,
+                "inventoryRoot":reg.model_root,"tokenizerId":reg.tokenizer,
                 "registration":hex(&reg.key),"closeDaa":close_daa,"difficultySnapshot":reg.difficulty,"target":hex(&reg.target),"ticket":hex(&parsed.ticket),"counts":parsed.counts,
                 "roots":parsed.roots,"originalDaa":orig.header.daa_score});
         }
