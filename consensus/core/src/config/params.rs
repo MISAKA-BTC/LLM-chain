@@ -5324,6 +5324,9 @@ impl Params {
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("common TB1 roles require testnet-12"));
         }
+        if self.is_palw_testnet12_genesis() && self.palw_current_protocol_cut() != self.palw_tb1_common_roles_cut() {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("testnet-12 current protocol and common TB1 roles require the same activation DAA"));
+        }
         if self.palw_tb1_common_roles_cut().is_some() {
             let Some((_, policy)) = self.palw_tb1_common_capacity else {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("common TB1 roles require an adopted capacity profile"));

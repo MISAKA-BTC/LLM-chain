@@ -15,6 +15,9 @@ fn current_protocol_cut_preserves_history_and_identifies_the_new_rules() {
     candidate.palw_current_protocol_v1 = Some(ForkActivation::new(full));
     assert!(candidate.validate_palw_current_protocol_v1().is_err());
     candidate.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
+    assert!(candidate.validate_palw_current_protocol_v1().is_err());
+    candidate.palw_tb1_common_roles_v1 = candidate.palw_current_protocol_v1;
+    candidate.palw_t12_initial_recovery_v1 = candidate.palw_current_protocol_v1;
     candidate.validate_palw_current_protocol_v1().unwrap();
     assert_eq!(candidate.consensus_identity_id(), shipped.consensus_identity_id());
     assert_ne!(candidate.consensus_params_id(), shipped.consensus_params_id());
@@ -129,6 +132,7 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     scheduled.palw_tb1_common_roles_v1 = Some(ForkActivation::new(cut + 1));
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     scheduled.palw_tb1_common_roles_v1 = Some(ForkActivation::new(cut));
+    scheduled.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
     assert!(!scheduled.palw_tb1_common_roles_active_at(cut - 1));
     assert!(scheduled.palw_tb1_common_roles_active_at(cut));
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
@@ -181,6 +185,11 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     assert_ne!(other.consensus_params_id(), scheduled.consensus_params_id());
     assert_ne!(crate::palw_tb1::common_rebootstrap::authorized_ruleset(&other),
                crate::palw_tb1::common_rebootstrap::authorized_ruleset(&scheduled));
+    for mismatch in [None, Some(ForkActivation::never()), Some(ForkActivation::new(cut + 1))] {
+        scheduled.palw_current_protocol_v1 = mismatch;
+        assert!(scheduled.validate_palw_current_protocol_v1().is_err());
+    }
+    scheduled.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
     assert!(scheduled.validate_palw_current_protocol_v1().is_ok());
     assert!(!scheduled.palw_t12_initial_recovery_active_at(cut - 1));
     assert!(scheduled.palw_t12_initial_recovery_active_at(cut));

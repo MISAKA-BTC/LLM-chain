@@ -76,7 +76,7 @@ def recovery_boundary(report):
     highest = max(scores)
     cut = highest + RECOVERY_LEAD_DAA
     require(cut < 2**64 - 1, "activation exceeds the usable DAA range")
-    return dict(maxVirtualDaa=highest, leadDaa=RECOVERY_LEAD_DAA, commonRolesActivationDaa=cut, initialRecoveryActivationDaa=cut)
+    return dict(maxVirtualDaa=highest, leadDaa=RECOVERY_LEAD_DAA, currentProtocolActivationDaa=cut, commonRolesActivationDaa=cut, initialRecoveryActivationDaa=cut)
 
 
 def main():

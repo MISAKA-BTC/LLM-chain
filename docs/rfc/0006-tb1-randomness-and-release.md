@@ -414,4 +414,4 @@ TB1HCR01では、各用途の私信交換、苦情、訂正、整合確認、Rea
 
 testnet-12のTB1HCR01では[採択済み段階表](../evidence/palw/testnet12-tb1-stage-policy-ready-replay-candidate.json)を使用する。stagePolicyId は `c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830`。開いた割当は最大3件。partition は compute Mass 100,000、transient Mass 260,000、検証作業16,384、論理I/O 128 MiB、搬送4 MiB、保持9 MiBとする。既存Courtを含む予約を保持し、新規割当が上限に収まらなければ受付を待つ。有効化DAA・対象anchor・後継計画の認可は別途確定する。
 
-初回testnet-12の共通役務と初回復旧には同じ発効DAAを使う。実装統合・ビルド許可時に4台から観測した最大virtual DAA＋512を固定し、試験・配備が間に合わない場合は境界を再審査する。具体値と公開有効化は未確定。
+初回testnet-12の共通役務、初回復旧、現行プロトコル（`palw_current_protocol_v1`）には同じ発効DAAを使う。MAD2・MOE3市場移行、旧DNS投票終了、Finalの公開資料検査、旧POSITION償還、新規受賞原資照合がこの切替に従う。既発行原資には元契約が適用される。実装統合・ビルド許可時に4台から観測した最大virtual DAA＋512を固定し、試験・配備が間に合わない場合は境界を再審査する。具体値と公開有効化は未確定。
