@@ -664,7 +664,7 @@ impl VirtualStateProcessor {
                     kaspa_consensus_core::palw_bmr1_consent::candidate_inputs(state, &block);
             }
             extras.private_moe2_exec_close = exec_close;
-            extras.pq_freeze_carriers.clone_from(&ctx.pq_freeze_carriers);
+            extras.pq_authority_carriers.clone_from(&ctx.pq_authority_carriers);
             extras.private_moe3_orders.clone_from(&ctx.private_moe3_orders);
             extras.private_model_burns.clone_from(&ctx.private_model_burns);
             if kaspa_consensus_core::palw_state_v2::included_replay::protected_bound_panel_present_v1(state) {
@@ -978,7 +978,7 @@ impl VirtualStateProcessor {
             // Rehearsal owns no persistent delta. Only the successful
             // authoritative fold below may publish state and UTXO effects.
         }
-        if transition_extras.pq_freeze_carriers != ctx.pq_freeze_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
+        if transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
             return Err(NativeCoverageV1::unsupported::<Self>("model burn", "UTXO replay changed accepted governance charges").into());
         }
         let moe3 = if projecting { None } else {

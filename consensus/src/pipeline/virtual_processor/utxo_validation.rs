@@ -252,7 +252,7 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// preset it is empty and costs one `is_some_and`.
     pub palw_v2_accepted_tx_fees: std::collections::HashMap<TransactionId, u64>,
     /// Accepted control receipts whose burns were withheld in this UTXO pass.
-    pub pq_freeze_carriers: Vec<Vec<u8>>,
+    pub pq_authority_carriers: Vec<Vec<u8>>,
     pub private_moe3_orders: Vec<kaspa_consensus_core::palw_state_v2::moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<kaspa_consensus_core::palw_model_pause_v1::carrier::FundedControl>,
     /// Actual accepted carrier fee remaining after mandatory released-bond burn.
@@ -544,7 +544,7 @@ impl<'a> UtxoProcessingContext<'a> {
         self.validator_quality_subpool = 0;
         self.reserve_balance_after = 0;
         self.private_model_burns.clear();
-        self.pq_freeze_carriers.clear();
+        self.pq_authority_carriers.clear();
         self.private_moe3_orders.clear();
         self.palw_v2_accepted_tx_fees.clear();
         self.palw_v2_rent_available_fees.clear();
@@ -592,7 +592,7 @@ impl<'a> UtxoProcessingContext<'a> {
             palw_v2_unentitled_blues: BlockHashSet::default(),
             palw_v2_receipt_v4_payouts: BlockHashMap::default(),
             palw_v2_bond_burns: Default::default(),
-            pq_freeze_carriers: Vec::new(),
+            pq_authority_carriers: Vec::new(),
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             palw_v2_accepted_tx_fees: Default::default(),
@@ -1829,9 +1829,9 @@ impl VirtualStateProcessor {
                 if self.evm_pq_launch.is_some_and(|rules| pov_daa_score >= rules.activation_daa)
                     && validated_tx.tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
                     && !validated_tx.tx.inputs.is_empty()
-                    && validated_tx.tx.payload.starts_with(b"LMCFRZ01")
+                    && kaspa_consensus_core::pq_accounts::is_authority_carrier(&validated_tx.tx.payload)
                 {
-                    ctx.pq_freeze_carriers.push(validated_tx.tx.payload.clone());
+                    ctx.pq_authority_carriers.push(validated_tx.tx.payload.clone());
                 }
                 ctx.accepted_tx_ids.push(validated_tx.id());
 

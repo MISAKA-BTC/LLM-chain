@@ -35,6 +35,13 @@ pub struct SimulationState {
     pub genesis: Hash64,
 }
 
+const FREEZE_MAGIC: &[u8; 8] = b"LMCFRZ01";
+
+/// Accepted-order native lifecycle carriers recognized by the launch profile.
+pub fn is_authority_carrier(payload: &[u8]) -> bool {
+    payload.starts_with(FREEZE_MAGIC) || payload.starts_with(misaka_pq_auth::account::COMMAND_MAGIC)
+}
+
 const TABLE: u8 = 212;
 pub(crate) const FREEZE: &[u8] = b"PQ/emergency-freeze/mldsa87/v1";
 pub(crate) const PREFIX: &[u8] = b"PQ/account/v1/";
@@ -64,6 +71,18 @@ pub fn internal_address(network: Hash64, owner: Hash64) -> [u8; 20] {
     let mut address = [0; 20];
     address.copy_from_slice(&digest.as_byte_slice()[..20]);
     address
+}
+
+/// The launch EVM uses Shanghai. Its nine standard precompiles, the MISAKA
+/// protocol handlers and model facade namespace are never user accounts.
+pub fn protocol_address(bytes: [u8; 20]) -> bool {
+    use crate::evm::{EvmAddress, MISAKA_MLDSA_VERIFY_PRECOMPILE, MISAKA_WITHDRAW_PRECOMPILE,
+        model_market::{MISAKA_MODEL_REGISTRY_PRECOMPILE, MISAKA_MODEL_AMM_PRECOMPILE,
+            MISAKA_MODEL_POSITION_PRECOMPILE, MISAKA_MODEL_WRITER, is_facade_shaped}};
+    let address = EvmAddress::from_bytes(bytes);
+    bytes[..19] == [0; 19] && bytes[19] <= 9 || is_facade_shaped(&address)
+        || [MISAKA_WITHDRAW_PRECOMPILE, MISAKA_MLDSA_VERIFY_PRECOMPILE, MISAKA_MODEL_REGISTRY_PRECOMPILE,
+            MISAKA_MODEL_AMM_PRECOMPILE, MISAKA_MODEL_POSITION_PRECOMPILE, MISAKA_MODEL_WRITER].contains(&address)
 }
 
 fn key(address: [u8; 20]) -> Vec<u8> {
@@ -131,12 +150,28 @@ impl PalwKernelRouteStateV1 {
         }
     }
 
+    pub(crate) fn pq_authority_change(
+        &self, profile: &LaunchRules, parent: Hash64, daa: u64, payload: &[u8],
+        vacant: impl FnOnce([u8; 20]) -> Result<bool>,
+    ) -> Result<PalwDeltaEntryV2> {
+        if daa < profile.activation_daa {
+            return Err(invalid("PQ authority profile is inactive"));
+        }
+        if payload.starts_with(FREEZE_MAGIC) {
+            return self.pq_freeze_certificate(profile, parent, daa, payload);
+        }
+        self.pq_account_command(daa, payload, |address| {
+            if profile.contracts.iter().any(|pin| pin.address == address) { return Ok(false); }
+            vacant(address)
+        })
+    }
+
     /// Compact certificate carried by an accepted lifecycle transaction.
     /// Signatures have their FIPS 205 size; no wire length is used to allocate.
     pub fn pq_freeze_certificate(
         &self, profile: &LaunchRules, parent: Hash64, daa: u64, payload: &[u8],
     ) -> Result<PalwDeltaEntryV2> {
-        let (boundary, signatures) = payload.strip_prefix(b"LMCFRZ01")
+        let (boundary, signatures) = payload.strip_prefix(FREEZE_MAGIC)
             .and_then(|bytes| bytes.split_first_chunk::<8>())
             .ok_or_else(|| invalid("missing PQ freeze boundary"))?;
         let rows = signatures.chunks_exact(1 + 29_792);
@@ -274,7 +309,8 @@ impl PalwKernelRouteStateV1 {
         let network = Hash64::from_bytes(self.header.policy.network_domain);
         let address = internal_address(network, owner);
         let key = key(address);
-        if self.aux.contains_key(&(TABLE, key.clone())) || !vacant(address)? {
+        if protocol_address(address) || address == crate::evm::WMISAKA_ADDRESS.as_bytes()
+            || self.aux.contains_key(&(TABLE, key.clone())) || !vacant(address)? {
             return Err(invalid("PQ internal address already occupied or reserved"));
         }
         let policy = AccountPolicy::enroll(network, owner, None, keys, signatures, require_both)

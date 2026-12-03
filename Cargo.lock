@@ -3965,6 +3965,7 @@ dependencies = [
  "cfg-if 1.0.0",
  "criterion",
  "faster-hex 0.10.1",
+ "fips205",
  "futures-util",
  "getrandom 0.2.15",
  "itertools 0.13.0",

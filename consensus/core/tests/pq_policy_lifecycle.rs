@@ -1,0 +1,93 @@
+//! Native account carriers use real dual signatures, including after row-stream restoration.
+use fips205::{
+    slh_dsa_shake_256s::KG,
+    traits::{KeyGen, SerDes, Signer},
+};
+use kaspa_consensus_core::{
+    Hash64,
+    palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+    palw_state_v2::PalwDeltaEntryV2,
+    pq_accounts::{internal_address, is_authority_carrier, protocol_address},
+};
+use kaspa_hashes::blake2b_512_address_payload;
+use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
+use misaka_pq_auth::account::{AccountPolicy, COMMAND_MAGIC, POSSESSION, REGISTER, ROTATE};
+use rand::{SeedableRng, rngs::StdRng};
+
+#[test]
+fn registration_and_rotation_follow_selected_owner_and_generation() {
+    let network = Hash64::from_u64_word(29);
+    let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(network, network), None, Default::default());
+    let domain = Hash64::from_bytes(route.header.policy.network_domain);
+    let old_ml = generate_key_pair([1; 32]);
+    let (old_pk, old_sk) = KG::keygen_from_seed(&[2; 32], &[3; 32], &[4; 32]);
+    let new_ml = generate_key_pair([5; 32]);
+    let (new_pk, new_sk) = KG::keygen_from_seed(&[6; 32], &[7; 32], &[8; 32]);
+    let old_keys = [old_ml.verification_key.as_slice(), &old_pk.into_bytes()].concat();
+    let new_keys = [new_ml.verification_key.as_slice(), &new_pk.into_bytes()].concat();
+    let owner = blake2b_512_address_payload(old_ml.verification_key.as_slice());
+    let addr = internal_address(domain, owner);
+    assert!(!protocol_address(addr));
+    let mut rng = StdRng::from_seed([11; 32]);
+    let (prior, opening) = AccountPolicy::prepare(domain, owner, None, &old_keys, false).unwrap();
+    let sign_old = |digest: Hash64, ctx, rng: &mut StdRng| {
+        let ml = sign(&old_ml.signing_key, digest.as_byte_slice(), ctx, [12; 32]).unwrap();
+        let slh = old_sk.try_sign_with_rng(rng, digest.as_byte_slice(), ctx, false).unwrap();
+        [ml.as_slice(), &slh].concat()
+    };
+    let register =
+        [COMMAND_MAGIC.as_slice(), &[0], owner.as_byte_slice(), &[0], &old_keys, &sign_old(opening, REGISTER, &mut rng)].concat();
+    assert!(is_authority_carrier(&register));
+    assert!(route.pq_account_command(42, &register, |_| Ok(false)).is_err());
+    let entry = route.pq_account_command(42, &register, |a| Ok(a == addr)).unwrap();
+    let PalwDeltaEntryV2::KernelRouteRow { table, key, old: None, new: Some(value) } = entry else { panic!("expected insertion") };
+    route.aux.insert((table, key.clone()), value.clone());
+
+    let (next, digest) = AccountPolicy::prepare(domain, owner, Some(&prior), &new_keys, true).unwrap();
+    let successor_ml = sign(&new_ml.signing_key, digest.as_byte_slice(), POSSESSION, [13; 32]).unwrap();
+    let successor_slh = new_sk.try_sign_with_rng(&mut rng, digest.as_byte_slice(), POSSESSION, false).unwrap();
+    let rotate = [
+        COMMAND_MAGIC.as_slice(),
+        &[1],
+        owner.as_byte_slice(),
+        &[1],
+        &old_keys,
+        &sign_old(digest, ROTATE, &mut rng),
+        &new_keys,
+        successor_ml.as_slice(),
+        &successor_slh,
+    ]
+    .concat();
+    let entry = route.pq_account_command(43, &rotate, |_| panic!("rotation must use existing owner")).unwrap();
+    let PalwDeltaEntryV2::KernelRouteRow { table: t, key: k, old: Some(prev), new: Some(v) } = entry else {
+        panic!("expected update")
+    };
+    assert_eq!((t, &k, prev), (table, &key, value));
+    route.aux.insert((t, k), v);
+    let restored = PalwKernelRouteStateV1::from_served_rows_v1(
+        &borsh::to_vec(&route.header).unwrap(),
+        route.rows.iter().chain(&route.aux).map(|((t, k), v)| (*t, k.clone(), v.clone())),
+        &route.ledger_root(),
+        &route.aux_root(),
+    )
+    .unwrap();
+    assert_eq!(restored.pq_account(owner, addr).unwrap(), Some(next));
+    assert!(restored.pq_account_command(44, &rotate, |_| panic!("rotation must use existing owner")).is_err());
+}
+
+#[test]
+fn reserved_launch_addresses_include_all_protocol_handlers() {
+    use kaspa_consensus_core::evm::{
+        MISAKA_MLDSA_VERIFY_PRECOMPILE,
+        model_market::{MISAKA_MODEL_AMM_PRECOMPILE, facade_address_v1},
+    };
+    for last in 0..=9 {
+        let mut address = [0; 20];
+        address[19] = last;
+        assert!(protocol_address(address));
+    }
+    assert!(protocol_address(MISAKA_MLDSA_VERIFY_PRECOMPILE.as_bytes()));
+    assert!(protocol_address(MISAKA_MODEL_AMM_PRECOMPILE.as_bytes()));
+    assert!(protocol_address(facade_address_v1(&Hash64::from_u64_word(4)).as_bytes()));
+    assert!(!protocol_address([12; 20]));
+}

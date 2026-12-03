@@ -89,6 +89,7 @@ workflow-serializer.workspace = true
 workflow-wasm.workspace = true
 
 [dev-dependencies]
+fips205 = { version = "=0.5.0", default-features = false, features = ["slh-dsa-shake-256s"] }
 # Court receipt/recovery tests use the real private book, never a runtime dependency.
 misaka-palw-positive-accounting.workspace = true
 criterion.workspace = true

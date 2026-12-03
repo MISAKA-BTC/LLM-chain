@@ -38,7 +38,7 @@ pub fn reviewed_contracts(pins: &[kaspa_consensus_core::pq_accounts::ContractPin
         if hash == B256::ZERO
             || hash == KECCAK_EMPTY
             || delegates.len() != pin.delegates.len()
-            || native_door(address)
+            || kaspa_consensus_core::pq_accounts::protocol_address(pin.address)
             || contracts.insert(address, FixedContract { code_hash: hash, delegates }).is_some()
         {
             return None;
@@ -91,7 +91,8 @@ pub(crate) fn register<DB: Database, EXT: AssetContext>(
         let nonce = ctx.evm.load_account(inputs.caller)?.info.nonce;
         let address = inputs.created_address(nonce);
         let occupied = auth.fixed_contracts.contains_key(&address)
-            || native_door(address)
+            || kaspa_consensus_core::pq_accounts::protocol_address(address.into_array())
+            || address.into_array() == kaspa_consensus_core::evm::WMISAKA_ADDRESS.as_bytes()
             || auth.registry.pq_address_bound(address.into_array()).map_err(|e| EVMError::Custom(e.to_string()))?
             || !ctx.evm.load_account(address)?.info.balance.is_zero();
         if occupied || !inputs.value.is_zero() {
