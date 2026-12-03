@@ -279,7 +279,7 @@ pub fn producer_consent_message(chain: &[u8; 64], registration: &[u8; 64], slot:
         .chain_update(registration).chain_update(slot.to_be_bytes()).finalize().into()
 }
 
-const PRODUCER_TAG: &[u8; 8] = b"FOW1PR01";
+pub(super) const PRODUCER_TAG: &[u8; 8] = b"FOW1PR01";
 
 /// Optional lifecycle payload in the admitted Original's own block.
 pub fn producer_consent_payload(bond: &crate::palw_state_v2::PalwBondKeyV2, signature: &MLDSA87Signature) -> Vec<u8> {

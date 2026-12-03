@@ -439,6 +439,32 @@ fn check_signed_result(
     verify_original_owner(original, reference, registration)
 }
 
+/// Read the claim and its signed expiry for an operator-local block template.
+/// Branch membership, funding and admission are checked by the native template builder.
+pub fn winner_packet_terms(chain: &[u8; 64], txs: &[crate::tx::Transaction]) -> Result<(Hash64, u64), &'static str> {
+    if !(3..=4).contains(&txs.len()) || txs.iter().any(|tx| tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE)
+        || !txs[2].payload.starts_with(super::exec_registration::PRODUCER_TAG)
+        || txs.get(3).is_some_and(|tx| !tx.payload.starts_with(super::material_supplier::FUNDED_TAG)) {
+        return Err("winner packet requires Original, job reference, producer consent and optional funded supplier");
+    }
+    let source = Moe2AwardSource::from_transactions(&txs[1..2]).map_err(|e| e.reason())?;
+    let context = source.registration_context().ok_or("missing signed EXEC context")?;
+    let registration = ExecRegistration::decode(context, registration_key(context)).map_err(|_| "invalid EXEC registration")?;
+    let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile else {
+        return Err("winner packet requires a registered HEX64 descriptor");
+    };
+    let original = Qf1OriginalCarrier::decode(&txs[0].payload).map_err(|_| "malformed signed Original")?;
+    let reference = source.reference;
+    if !registration.ticket_qualified_panel
+        || signing_id(chain, &registration.key, reference.slot, &reference.attempt, original.body) != reference.claim {
+        return Err("winner packet differs from its registered claim");
+    }
+    original.check_ticket(reference.attempt, Some(descriptor))?;
+    check_original_target(&original, &registration)?;
+    verify_original_owner(&original, reference, &registration)?;
+    Ok((reference.claim, registration.deadline_exclusive_daa))
+}
+
 /// Review a signed mining group against a selected branch before paying to relay it.
 /// The coinbase marker and actual inclusion scores are checked when a block is admitted.
 pub fn check_original_submission(

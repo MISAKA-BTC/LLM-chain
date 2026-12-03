@@ -9,7 +9,7 @@ use sha3::{Digest, Sha3_512};
 
 use crate::tx::{Transaction, TransactionOutpoint, UtxoEntry};
 
-const FUNDED_TAG: &[u8;8] = b"G14SUP02";
+pub(super) const FUNDED_TAG: &[u8;8] = b"G14SUP02";
 pub const FUNDED_DOMAIN: &[u8] = b"MISAKA/G14/Original/funded-material-supplier/v2";
 const TAG: &[u8;8] = b"G14SUP01";
 pub const DOMAIN: &[u8] = b"MISAKA/G14/Original/indexed-material-supplier/v1";
