@@ -948,7 +948,7 @@ def main():
     p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with 192 selected testnet-12 intervals')
     p.add_argument('--successor-public-keys', type=Path, nargs=4, help='four public custody JSON files in signed seat order')
     p.add_argument('--protected-block-mass', type=int, nargs=2, metavar=('COMPUTE', 'TRANSIENT'),
-                   help='check independently established combined Court and ordinary block Mass against the full TB1 partition')
+                   help='check guaranteed simultaneous Court and ordinary Mass alongside the full TB1 partition; this does not predict template inclusion time')
     p.add_argument('--stage-policy', type=Path, help='compare the reviewed capacity table with the signed stagePolicyId')
     p.add_argument('--role-continuation', type=Path, nargs=2, metavar=('TERMS_JSON', 'SCHEDULE_BORSH'),
                    help='open the first ordinary ROLE freeze policy and its successor rolling schedule')

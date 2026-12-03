@@ -368,3 +368,11 @@ DAA 23,220の標本でOriginalだった同一21 IDについて、IBMで `getPalw
 V11推定profileで、課金bytesが34,000以下の単一操作はmemoryが最大272,000 B。OneMoveのwork 5は専用枠5、Opening・DissectionMove・Closeのwork 13・1・11はsession枠13にそれぞれ収まる。完了chunkは過去chunkの再構成量もbytesに加算するため、wireサイズだけでこの条件を判定しない。標本の実取引48件の種別はどれも上記Court操作のworkを消費しない。個別の有償搬送に他の手数料入力が必要な場合は取引形状を再計算する。
 
 この数値で説明できる保護量は1ブロックのCourt搬送1件分まで。通常取引まで含む署名用 `--protected-block-mass` の採択値は未確定。過去の最大通常取引292,000 transientを同一ブロックに追加するには合計707,080が必要になるので、500,000のblock上限では同居できない。既存取引に許す待ち時間と選択枝の包含規則に沿って通常処理分を決める。
+
+### TB1の未使用予約と通常取引のtemplate
+
+後継計画の受付は将来のTB1割当の重なりを `calendar.fits(policy.partition)` で検査する。[段階別予約](../../../consensus/core/src/palw_tb1/stage_capacity.rs)。通常のmempool templateはcarrier laneが空ならblock上限の全量を使い、空でなければ実際に先取りしたcarrierのMassを引いて残りを選ぶ。この処理でTB1の未使用partitionを毎ブロック差し引く経路はない。[template選択](../../../mining/src/mempool/model/transactions_pool.rs)・[通常取引のMass](../../../mining/src/mempool/model/frontier/feerate_key.rs)。
+
+IBMの保存block hashと取引IDで標本48件の `mass` を再照合した。contextual値は0または1で、全件ともtransientがcomputeを上回る。この標本では通常selectorで使用する三列の最大値は各取引のtransientと一致する。
+
+最大292,000の既存取引には、他の選出取引などに使えるMassが208,000残る。前記165,972のCourt搬送も入れる場合は残り42,028。空いている別templateで前者・後者を個別に収容できる。707,080という同時収容の反例は毎ブロックでの通常受付停止を意味しない。標本は確定済み取引の掲載blockのみを含み、mempool到着時刻、競合手数料、再送は観測していない。したがって通常取引の待ち時間上限はこの標本から採択できない。署名前の `--protected-block-mass` は全partition使用時にも同時に確保する量を検査する。
