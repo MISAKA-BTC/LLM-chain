@@ -24,7 +24,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-pub(super) struct NativeHistory(pub Weak<Consensus>);
+pub(super) struct NativeHistory<'a>(pub Weak<Consensus>, pub Option<(Hash64, &'a Block)>);
 
 fn missing<T>(_: T) -> LookupError {
     LookupError::Local(Fault::HistoryUnavailable)
@@ -41,7 +41,7 @@ fn header_id(block: Hash64) -> [u8; 32] {
     Sha3_256::new().chain_update(b"MISAKA/PALW/common-carrier/header/v1").chain_update(block.as_byte_slice()).finalize().into()
 }
 
-impl NativeHistory {
+impl NativeHistory<'_> {
     fn native(&self) -> Result<Arc<Consensus>, LookupError> {
         self.0.upgrade().ok_or_else(|| missing(()))
     }
@@ -61,11 +61,15 @@ impl NativeHistory {
         Ok(state)
     }
 
-    fn body(c: &Consensus, hash: Hash64) -> Result<Block, LookupError> {
-        let body = match c.get_block(hash) {
-            Ok(b) => b,
-            Err(ConsensusError::BlockNotFound(_)) => return Err(missing(hash)),
-            Err(_) => return Err(LookupError::Local(Fault::StoreUnreadable)),
+    fn body(&self, c: &Consensus, hash: Hash64) -> Result<Block, LookupError> {
+        let body = if let Some((_, body)) = self.1.filter(|(_, b)| b.hash() == hash) {
+            body.clone()
+        } else {
+            match c.get_block(hash) {
+                Ok(b) => b,
+                Err(ConsensusError::BlockNotFound(_)) => return Err(missing(hash)),
+                Err(_) => return Err(LookupError::Local(Fault::StoreUnreadable)),
+            }
         };
         kaspa_consensus_core::palw_tb1::verify_accepted_body(&body, hash).map_err(|e| match e {
             NativeDecodeErrorV1::Decode(_) => LookupError::Local(Fault::StoreUnreadable),
@@ -131,7 +135,7 @@ impl NativeHistory {
     }
 }
 
-impl NativeCarrierAuthority for NativeHistory {
+impl NativeCarrierAuthority for NativeHistory<'_> {
     type Error = LookupError;
     fn template_window(&self, parent: Hash64, _: u64, policy: &SchedulePolicy) -> Result<InclusionWindow, Fault> {
         let c = self.0.upgrade().ok_or(Fault::HistoryUnavailable)?;
@@ -162,7 +166,7 @@ impl NativeCarrierAuthority for NativeHistory {
         policy: &SchedulePolicy,
     ) -> Result<(UnifiedCarrierV1, Vec<ReservationChange>), LookupError> {
         let c = self.native()?;
-        let body = Self::body(&c, hash)?;
+        let body = self.body(&c, hash)?;
         let parent = self.selected_parent(hash)?;
         let elapsed = c.virtual_processor.exec_rate_clock_ms(parent, policy)?;
         let kind = match body.header.pow_algo_id {
@@ -213,7 +217,7 @@ impl NativeCarrierAuthority for NativeHistory {
     }
 }
 
-impl ScheduleSlotAuthority for NativeHistory {
+impl ScheduleSlotAuthority for NativeHistory<'_> {
     fn permit_coordinates(&self, parent: Hash64, anchor: Hash64, round: u64) -> Result<(u64, u16), LookupError> {
         let c = self.native()?;
         if !c.services.reachability_service.try_is_chain_ancestor_of(anchor, parent).map_err(missing)? {
@@ -224,9 +228,30 @@ impl ScheduleSlotAuthority for NativeHistory {
     }
 }
 
-impl CarrierHistory for NativeHistory {
+impl CarrierHistory for NativeHistory<'_> {
+    fn candidate(
+        &self,
+        parent: Hash64,
+        anchor: Hash64,
+        block: &Block,
+        policy: &SchedulePolicy,
+    ) -> Result<kaspa_consensus_core::palw_state_v2::exec_carrier::AcceptedCarrier, LookupError> {
+        use kaspa_consensus_core::palw_state_v2::exec_carrier::{CarrierSource, ChainCarrierReader};
+        let scoped = ChainCarrierReader(NativeHistory(self.0.clone(), Some((anchor, block))));
+        if block.header.pow_algo_id == POW_ALGO_ID_PALW_ROUND_V1 {
+            scoped.merged(parent, block.hash(), policy)
+        } else {
+            if parent != anchor {
+                return Err(LookupError::Invalid("control carrier differs from accepting prefix"));
+            }
+            scoped.control_candidate(parent, block.hash(), policy)
+        }
+    }
     fn selected_parent(&self, hash: Hash64) -> Result<Hash64, LookupError> {
         use crate::model::stores::ghostdag::GhostdagStoreReader;
+        if let Some((parent, _)) = self.1.filter(|(_, body)| body.hash() == hash) {
+            return Ok(parent);
+        }
         self.native()?.storage.ghostdag_store.get_selected_parent(hash).map_err(missing)
     }
 
@@ -253,37 +278,9 @@ impl CarrierHistory for NativeHistory {
             if !v.eligible {
                 continue;
             }
-            let mut at = v.freeze_block;
-            for _ in 0..plan.limits().max_span {
-                if at == anchor {
-                    break;
-                }
-                at = crate::processes::reachability::inquirer::get_next_chain_ancestor(
-                    &*c.storage.reachability_store.read(),
-                    anchor,
-                    at,
-                )
-                .map_err(missing)?;
-                let blue = c.get_header(at).map_err(missing)?.blue_score;
-                if blue >= plan.timing().deadline_exclusive {
-                    break;
-                }
-                if blue <= plan.timing().release_from {
-                    continue;
-                }
-                if c.virtual_processor
-                    .with_carrier_history(&state, |view| view.palw_coinbase_commitment(at))
-                    .map_err(missing)?
-                    .is_none()
-                {
-                    continue;
-                }
-                match c.palw_schedule_publication(parent, anchor, v.freeze_block, at, r.generation, r.round) {
-                    Ok(p) => return Ok(p.assignment_at(slot).map(|_| (at, p))),
-                    Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
-                    Err(e) => return Err(packet_error(e)),
-                }
-            }
+            let Some(at) = state.schedule_certificate_block(r.generation, r.round).map_err(packet_error)? else { continue };
+            let p = c.palw_schedule_publication(parent, anchor, v.freeze_block, at, r.generation, r.round).map_err(packet_error)?;
+            return Ok(p.assignment_at(slot).map(|_| (at, p)));
         }
         Ok(None)
     }
@@ -295,7 +292,7 @@ impl CarrierHistory for NativeHistory {
         policy: &SchedulePolicy,
     ) -> Result<(PublishedSchedule, Hash64, ScheduledSpend), LookupError> {
         let c = self.native()?;
-        let body = Self::body(&c, hash)?;
+        let body = self.body(&c, hash)?;
         let anchor = self.selected_parent(hash)?;
         let (e, round, index) = Self::signed(&c, &body, anchor)?;
         let (certificate, p) =

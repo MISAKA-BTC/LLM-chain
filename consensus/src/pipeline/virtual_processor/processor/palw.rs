@@ -12966,9 +12966,27 @@ impl VirtualStateProcessor {
         }
     }
 
+    pub(crate) fn preflight_common_carrier(&self, tip:BlockHash, anchor:BlockHash, body:&kaspa_consensus_core::block::Block,
+        policy:&kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) -> std::io::Result<()> {
+        use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
+        let source = self.exec_carrier_source.get().ok_or(std::io::ErrorKind::NotFound)?;
+        let error = |e| match e {
+            LookupError::Invalid(why) => std::io::Error::new(std::io::ErrorKind::InvalidData,why),
+            LookupError::Local(f) => std::io::Error::other(f.to_string()),
+        };
+        let receipt = source.candidate(tip,anchor,body,policy).map_err(error)?;
+        if let Some(spend) = receipt.spend() {
+            let window = source.inclusion_window(tip,None,body.header.daa_score,policy).map_err(error)?;
+            if !window.admits_merged_slot(spend.slot,policy) {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"signed permit outside accepting slot window"));
+            }
+        }
+        Ok(())
+    }
+
     /// Compute the candidate clock from the parent named in this consensus
     /// instance, including a staging instance during IBD. Never substitute
-    /// the virtual tip's median when reading a historical permit.
+    /// the virtual tip's timestamp when reading a historical permit.
     pub(crate) fn exec_rate_clock_ms(
         &self, parent: BlockHash, policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
     ) -> Result<u64, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError> {

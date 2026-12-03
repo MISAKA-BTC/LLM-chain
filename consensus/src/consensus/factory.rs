@@ -427,7 +427,7 @@ impl Factory {
 
     fn attach_exec_carrier_reader(&self, consensus: &Arc<Consensus>) -> ConsensusCreationResult<()> {
         if self.config.params.palw_winner_schedule_policy().is_some() {
-            let native = super::exec_carrier::NativeHistory(Arc::downgrade(consensus));
+            let native = super::exec_carrier::NativeHistory(Arc::downgrade(consensus),None);
             consensus.install_exec_carrier_source(Arc::new(kaspa_consensus_core::palw_state_v2::exec_carrier::ChainCarrierReader(native)))
                 .map_err(|why| kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("native EXEC carrier reader", why))?;
         }

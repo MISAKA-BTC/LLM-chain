@@ -1700,6 +1700,20 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.read_schedule_publication(parent, anchor, freeze, certificate, generation, round)
     }
 
+    fn palw_preflight_common_carrier(&self, tip: BlockHash, body: &Block) -> std::io::Result<()> {
+        let Some(policy) = self.virtual_processor.exec_schedule_policy_at(self.get_virtual_daa_score()) else {return Ok(())};
+        if self.get_sink() != tip {return Err(std::io::ErrorKind::WouldBlock.into());}
+        let anchor = {
+            let _stable = self.pruning_lock.blocking_read();
+            let parents = body.header.direct_parents();
+            if parents.is_empty() || parents.iter().any(|p| self.ghostdag_store.get_blue_work(*p).is_err()) {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            self.services.ghostdag_manager.find_selected_parent(parents.iter().copied())
+        };
+        self.virtual_processor.preflight_common_carrier(tip,anchor,body,&policy)
+    }
+
     fn palw_schedule_signing_rounds(&self, tip: BlockHash) -> std::io::Result<Option<Vec<u64>>> {
         let Some(policy) = self.virtual_processor.exec_schedule_policy_at(self.get_virtual_daa_score()) else { return Ok(None) };
         let anchor = self.storage.ghostdag_store.get_selected_parent(tip).map_err(std::io::Error::other)?;

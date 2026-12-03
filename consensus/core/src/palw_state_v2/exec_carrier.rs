@@ -352,6 +352,10 @@ impl PlannedPermit {
 mod sealed { pub trait Reader {} }
 
 pub trait CarrierSource: sealed::Reader + Send + Sync {
+    /// Check an in-memory native body on the worker or candidate context,
+    /// before this header has a body-store key.
+    fn candidate(&self, parent: Hash64, anchor: Hash64, block: &crate::block::Block, policy: &SchedulePolicy)
+        -> Result<AcceptedCarrier, LookupError>;
     fn inclusion_window(&self, parent: Hash64, accepting: Option<Hash64>, daa: u64, policy: &SchedulePolicy)
         -> Result<InclusionWindow, LookupError>;
     /// Verify the branch publication and return only the assignment for this exact anchor and round.
@@ -366,6 +370,10 @@ pub trait CarrierSource: sealed::Reader + Send + Sync {
 /// Read immutable source data using the consensus instance's branch-local stores.
 /// Only the TB1 owner implements the certificate codec and assignment verifier.
 pub trait CarrierHistory: NativeCarrierAuthority<Error = LookupError> + ScheduleAuthority<Error = LookupError> + Send + Sync {
+    /// Check an in-memory native body on the worker or candidate context,
+    /// before this header has a body-store key.
+    fn candidate(&self, parent: Hash64, anchor: Hash64, block: &crate::block::Block, policy: &SchedulePolicy)
+        -> Result<AcceptedCarrier, LookupError>;
     fn selected_parent(&self, block: Hash64) -> Result<Hash64, LookupError>;
     fn published_spend(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy)
         -> Result<(Self::Publication, Hash64, ScheduledSpend), LookupError>;
@@ -378,6 +386,14 @@ pub struct ChainCarrierReader<H>(pub H);
 impl<H: CarrierHistory> sealed::Reader for ChainCarrierReader<H> {}
 
 impl<H: CarrierHistory> ChainCarrierReader<H> {
+    /// Return a checked physical control envelope without needing a future
+    /// subsidy or a selected child to have been persisted.
+    pub fn control_candidate(&self, parent: Hash64, hash: Hash64, policy: &SchedulePolicy) -> Result<AcceptedCarrier, LookupError> {
+        let carrier = self.read_native(parent,hash,policy)?;
+        if !carrier.is_schedule_control(policy) {return Err(LookupError::Invalid("expected native control carrier"));}
+        Ok(carrier)
+    }
+
     fn read_native(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy) -> Result<AcceptedCarrier, LookupError> {
         let accepted = AcceptedCarrier::from_native(&self.0, parent, block, policy)?;
         accepted.check_policy(policy).map_err(LookupError::Invalid)?;
@@ -411,6 +427,11 @@ impl<H: CarrierHistory> ChainCarrierReader<H> {
 }
 
 impl<H: CarrierHistory> CarrierSource for ChainCarrierReader<H> {
+    fn candidate(&self, parent: Hash64, anchor: Hash64, block: &crate::block::Block, policy: &SchedulePolicy)
+        -> Result<AcceptedCarrier, LookupError> {
+        self.0.candidate(parent,anchor,block,policy)
+    }
+
     fn inclusion_window(&self, parent: Hash64, accepting: Option<Hash64>, daa: u64, policy: &SchedulePolicy)
         -> Result<InclusionWindow, LookupError> {
         let Some(block) = accepting else {

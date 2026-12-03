@@ -574,6 +574,16 @@ impl VirtualStateProcessor {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
             if let Some(policy) = extras.exec_schedule_policy {
                 use kaspa_consensus_core::palw_state_v2::exec_carrier::control::is_control;
+                use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
+                let native = self.exec_carrier_source.get().ok_or(PalwLocalTransitionFaultV1::Context(
+                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+                extras.exec_carrier = Some((|| {
+                    let receipt = native.resolve(&point,&policy)?;
+                    if receipt.inclusion_window().rate_clock_ms != self.exec_rate_clock_ms(selected_parent,&policy)? {
+                        return Err(LookupError::Invalid("carrier clock differs from selected candidate parent"));
+                    }
+                    Ok(receipt)
+                })());
                 if let Some(Ok(carrier)) = extras.exec_carrier.as_mut() {
                     let funding = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
                     let mut remaining = policy.max_plan_entries;

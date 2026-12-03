@@ -301,6 +301,9 @@ impl PalwRoundProducerService {
         let late = kaspa_core::time::unix_now().saturating_sub(header.timestamp) > PALW_EXEC_ROUND_MS;
         let block: kaspa_consensus_core::block::Block =
             adapted.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
+        if let Some(plan) = scheduled {
+            session.palw_preflight_common_carrier(plan.selected_parent,&block).map_err(|e| format!("signed SCHEDULE carrier: {e}"))?;
+        }
         let hash = block.hash();
         // T12-049: a submit past the exit signal waits on a stopped pipeline forever.
         crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))

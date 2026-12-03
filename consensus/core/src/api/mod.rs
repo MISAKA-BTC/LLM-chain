@@ -549,6 +549,10 @@ pub trait ConsensusApi: Send + Sync {
 
     /// Read elapsed profile milliseconds at a named parent in this instance.
     /// The prospective DAA selects the same profile as carrier validation.
+    fn palw_preflight_common_carrier(&self, _tip: BlockHash, _body: &Block) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"native common carrier reader unavailable"))
+    }
+
     /// Candidate common-profile rounds attached to this sink's physical
     /// signing anchor. None selects the pre-activation worker contract.
     fn palw_schedule_signing_rounds(&self, _tip: BlockHash) -> std::io::Result<Option<Vec<u64>>> { Ok(None) }
