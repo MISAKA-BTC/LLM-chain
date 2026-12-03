@@ -52,14 +52,47 @@ impl ScheduleFreeze {
 
 /// Independent TB1 round identity for the pending SCHEDULE suite. The suite
 /// and timing-plan IDs must be read from the authenticated pre-VSS plan.
-impl ScheduleFreeze {
-    pub fn tb1_round_ref(&self, suite: Hash64, timing_plan: Hash64) -> Hash64 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScheduleRound {
+    pub network: Hash64,
+    pub suite: Hash64,
+    pub generation: u64,
+    pub round: u64,
+    pub roster: Hash64,
+    pub timing_plan: Hash64,
+}
+
+impl ScheduleRound {
+    pub fn round_ref(&self) -> Hash64 {
         use sha3::{Digest, Sha3_512};
         Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/round/v1")
-            .chain_update(self.network.as_byte_slice()).chain_update(suite.as_byte_slice())
+            .chain_update(self.network.as_byte_slice()).chain_update(self.suite.as_byte_slice())
             .chain_update(self.generation.to_be_bytes()).chain_update(self.round.to_be_bytes())
-            .chain_update(self.roster.as_byte_slice()).chain_update(timing_plan.as_byte_slice())
+            .chain_update(self.roster.as_byte_slice()).chain_update(self.timing_plan.as_byte_slice())
             .finalize().into())
+    }
+
+    /// Resolve Ready records against the ordered keys and coordinates named
+    /// by this round, using only data available at the preparation cut.
+    pub fn prepare<'a>(
+        &self, roster: crate::palw_tb1::qualification::Tb1Roster<'a>,
+        resources: Hash64, dealers: &'a [usize],
+        cut: &crate::palw_tb1::qualification::Tb1PreparationCut<'a>,
+        max_ready: usize, max_message_bytes: usize,
+    ) -> Result<crate::palw_tb1::qualification::Tb1Qualification<'a>, crate::palw_tb1::Tb1PolynomialError> {
+        if roster.root()? != self.roster.as_bytes() || cut.round_ref != self.round_ref().as_byte_slice() {
+            return Err(crate::palw_tb1::Tb1PolynomialError::PreparationContext);
+        }
+        crate::palw_tb1::qualification::Tb1Qualification::resolve(
+            roster, cut.round_ref, resources.as_bytes(), dealers, cut, max_ready, max_message_bytes,
+        )
+    }
+}
+
+impl ScheduleFreeze {
+    fn tb1_round_ref(&self, suite: Hash64, timing_plan: Hash64) -> Hash64 {
+        ScheduleRound { network: self.network, suite, generation: self.generation, round: self.round,
+            roster: self.roster, timing_plan }.round_ref()
     }
 
     pub fn tb1_freeze_id(&self, round: Hash64, qualification: &[u8; 64], block: Hash64) -> Hash64 {
@@ -82,17 +115,22 @@ impl ScheduleSeed {
     /// The branch reader resolves qualification, timing and freeze before
     /// constructing the release set. This checks their consumer binding and
     /// verifies the certificate against that set's signed dealer shares.
-    pub fn verify<R: Ord + Copy>(
+    pub fn verify<'a, R: Ord + Copy>(
         freeze: &ScheduleFreeze, block: Hash64, suite: Hash64, timing_plan: Hash64,
-        set: &crate::palw_tb1::releases::Tb1ReleaseSet<'_, R>,
+        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'a>,
+        cut: &crate::palw_tb1::releases::Tb1ReleaseCut<'a>,
+        releases: &std::collections::BTreeMap<R, crate::palw_tb1::releases::Tb1SignedRelease<'a, '_>>,
+        max_records: usize, max_message_bytes: usize,
         certificate: &crate::palw_tb1::releases::Tb1BeaconCertificate<'_, R>,
     ) -> Result<Self, crate::palw_tb1::Tb1PolynomialError> {
         let round = freeze.tb1_round_ref(suite, timing_plan);
         let qualification = certificate.context.qual_root;
         let freeze_id = freeze.tb1_freeze_id(round, &qualification, block);
-        if certificate.context.round_ref != round.as_byte_slice() || certificate.context.freeze_id != freeze_id.as_bytes() {
+        if prepared.roster_root()? != freeze.roster.as_bytes() || certificate.context != cut.context
+            || cut.context.round_ref != round.as_byte_slice() || cut.context.freeze_id != freeze_id.as_bytes() {
             return Err(crate::palw_tb1::Tb1PolynomialError::ReleaseContext);
         }
+        let set = crate::palw_tb1::releases::Tb1ReleaseSet::new(cut, prepared, releases, max_records, max_message_bytes)?;
         let bytes = *set.verify_seed(certificate)?.as_bytes();
         Ok(Self { bytes, round, qualification, freeze_id })
     }
@@ -182,4 +220,19 @@ pub struct VerifiedScheduleSpend {
 pub enum ScheduleSpendError<E> {
     Publication(E),
     Binding,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedule_preparation_round_is_known_before_credit_freeze() {
+        let id = |byte| Hash64::from_bytes([byte; 64]);
+        let round = ScheduleRound {
+            network: id(1), suite: id(2), generation: 3, round: 4, roster: id(5), timing_plan: id(6),
+        };
+        assert_eq!(round.round_ref(), "86bb2004a2fe1a3b7502f647377c9451b9c341484e64aea9a61c16c14c9a9926d082391a7ee4a153d3526c4b08a1e42e30be8dfdfe6b0be88fc5fb8a8d3964fa".parse::<Hash64>().unwrap());
+        assert_ne!(ScheduleRound { timing_plan: id(7), ..round }.round_ref(), round.round_ref());
+    }
 }

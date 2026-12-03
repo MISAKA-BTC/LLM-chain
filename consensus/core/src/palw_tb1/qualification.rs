@@ -100,6 +100,11 @@ pub struct Tb1Qualification<'a> {
 }
 
 impl<'a> Tb1Qualification<'a> {
+    pub(crate) fn roster_root(&self) -> Result<[u8; 64], Tb1PolynomialError> {
+        self.roster.root()
+    }
+
+
     /// Compare the authenticated proposal with every dealer that reached q
     /// distinct holders for its exact VSS end. Resolve the entire cut or fail.
     pub fn resolve(
