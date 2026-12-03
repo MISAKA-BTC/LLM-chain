@@ -115,17 +115,20 @@ impl LocalInstance<'_> {
         }
         let pos = u32::from_le_bytes(header[5..9].try_into().unwrap());
         let layer = u16::from_le_bytes(header[10..12].try_into().unwrap());
+        let occurrences = self.space.occurrences();
         let occurrence = match header[9] {
             0 => 0,
-            1 => layer.checked_add(1).ok_or("layer overflow")?,
-            2 => u16::try_from(self.space.occurrences().len() - 1).map_err(|_| "post occurrence overflow")?,
+            1 => occurrences.iter().position(|(_, item)| *item == Some(layer)).ok_or("unknown TIR layer")?,
+            2 => occurrences.len().checked_sub(1).ok_or("missing post occurrence")?,
             _ => return Ok(None),
         };
+        let occurrence = u16::try_from(occurrence).map_err(|_| "TIR occurrence overflow")?;
         let node = u16::try_from(u32::from_le_bytes(header[12..16].try_into().unwrap())).map_err(|_| "TIR node overflow")?;
         let start = u32::from_le_bytes(header[16..20].try_into().unwrap());
         let c = Coordinate { context: DemandContext { pos, occurrence }, node, tile: start / 64 };
         let prefill = u32::try_from(roots[0].count()).map_err(|_| "input count overflow")?;
         let answer = u32::try_from(roots[1].count()).map_err(|_| "answer count overflow")?;
+        if prefill == 0 || answer == 0 { return Err("empty TIR job shape".into()); }
         let job = PalwTirJobShapeV1 { prefill, positions: prefill.checked_add(answer - 1).ok_or("position overflow")? };
         let tile = c.locate(&self.space, job).ok_or("unknown target tile")?;
         if tile.index != target.index { return Ok(None); }
@@ -146,7 +149,11 @@ impl LocalInstance<'_> {
         let request = DemandRequest { target: DemandTarget::Node { ctx: c.context, node }, elements: &elements };
         let (actual, _) = eval_demanded(&self.space.program, &self.space.info, &request, &mut source, &LIMITS)
             .map_err(|e| e.to_string())?;
-        if actual.as_slice() == [tile.dtype.decode_le(&claimed[lane * width..(lane + 1) * width])] { return Ok(None); }
+        let expected_value = tile.dtype.decode_le(&values[lane * width..(lane + 1) * width]);
+        if actual.as_slice() != [expected_value] {
+            return Err("TIR demanded lane differs from independent replay".into());
+        }
+        if expected_value == tile.dtype.decode_le(&claimed[lane * width..(lane + 1) * width]) { return Ok(None); }
         wire.extend(u16::try_from(source.nodes.len()).map_err(|_| "too many TIR operands")?.to_le_bytes());
         for (_, (coordinate, bytes)) in source.nodes { append_coordinate(&mut wire, coordinate); wire.extend(bytes); }
         wire.extend(u16::try_from(source.tokens.len()).map_err(|_| "too many TIR tokens")?.to_le_bytes());

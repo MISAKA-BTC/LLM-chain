@@ -637,7 +637,8 @@ impl<'a> ExecInputBatch<'a> {
         if native.get_sink() != point.block {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let (block, deadline) = state.qf1_original_receipt(original).ok_or(io::ErrorKind::NotFound)?;
+        let (block, _) = state.qf1_original_receipt(original).ok_or(io::ErrorKind::NotFound)?;
+        let deadline = state.qf1_filing_end(original).ok_or(io::ErrorKind::InvalidData)?;
         if point.daa_score >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }

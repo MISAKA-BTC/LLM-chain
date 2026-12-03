@@ -4719,7 +4719,10 @@ impl ConsensusApi for Consensus {
     }
 
     fn palw_coinbase_commitment(&self, block: BlockHash) -> ConsensusResult<Option<[u8; 64]>> {
-        let body = self.get_block(block)?;
+        let body = match self.get_block(block) {
+            Err(ConsensusError::BlockNotFound(_)) => self.palw_qf1_source_body(block)?,
+            result => result?,
+        };
         let coinbase = body.transactions.first().ok_or(ConsensusError::MissingData(block))?;
         self.services
             .coinbase_manager

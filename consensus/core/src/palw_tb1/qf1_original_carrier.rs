@@ -230,7 +230,7 @@ impl Qf1OriginalAdmission {
             policy.deadlines(block.header.daa_score, registration.deadline_exclusive_daa, registration.quote?.deadline)
         }).map(|window| window.ok_or("Original too late for signed Court horizons")).transpose()?;
         let supplier = match (registration.court_policy, clocks) {
-            (Some(policy), Some(ends)) => super::material_supplier::consent(parent, block, chain, &reference,
+            (Some(policy), Some(ends)) => super::material_supplier::consent(parent, &block.transactions, chain, &reference,
                 &registration.key, original.body, policy, ends.liability_until)?,
             _ => None,
         };
@@ -461,6 +461,17 @@ pub fn check_original_submission(
         return Err("signed Original differs from its claim or intake window");
     }
     Qf1OriginalAdmission::check_certified_slot_open(parent, reference.close, reference.slot, blue)?;
+    if let Some(policy) = registration.court_policy {
+        let funded_until = registration.quote.ok_or("missing Court funding quote")?.deadline;
+        let clocks = policy.deadlines(daa, registration.deadline_exclusive_daa, funded_until)
+            .ok_or("Original too late for signed Court horizons")?;
+        let supplier = super::material_supplier::consent(parent, txs, &chain, &reference, &registration.key,
+            original.body, policy, clocks.liability_until)?;
+        let attribution = params.palw_qf1_supplier_attribution.filter(|policy| close.header.daa_score >= policy.from_daa);
+        if supplier.and_then(|(_, funding)| funding).map(|f| f.attribution) != attribution {
+            return Err("supplier funding differs from active Court attribution policy");
+        }
+    }
     check_signed_result(parent, reference, &original, &registration)?;
     if registration.ticket_qualified_panel {
         let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = registration.profile else {

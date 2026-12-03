@@ -1,13 +1,13 @@
 //! A bonded participant may accept responsibility for the indexed openings of one
 //! winning Original. The signer and the node paying to publish a reply may differ.
 use super::{qf1_original_carrier::QF1_ORIGINAL_BODY_BYTES, winner_clock::Policy};
-use crate::{Hash64, block::Block, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+use crate::{Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     palw_state_v2::{PalwBondKeyV2, PalwChainStateV2}, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
-use crate::tx::{TransactionOutpoint, UtxoEntry};
+use crate::tx::{Transaction, TransactionOutpoint, UtxoEntry};
 
 const FUNDED_TAG: &[u8;8] = b"G14SUP02";
 pub const FUNDED_DOMAIN: &[u8] = b"MISAKA/G14/Original/funded-material-supplier/v2";
@@ -102,10 +102,10 @@ impl SupplierTerms {
     }
 }
 
-pub(super) fn consent(state: &PalwChainStateV2, block: &Block, chain: &[u8;64], reference: &Moe2AwardReference,
+pub(super) fn consent(state: &PalwChainStateV2, txs: &[Transaction], chain: &[u8;64], reference: &Moe2AwardReference,
     registration: &[u8;64], body: &[u8;QF1_ORIGINAL_BODY_BYTES], policy: Policy, liability_until: u64)
     -> Result<Option<(SupplierTerms, Option<SupplierFunding>)>, &'static str> {
-    let mut rows = block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+    let mut rows = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
         .filter_map(|tx| tx.payload.strip_prefix(TAG).map(|wire| (wire, false))
             .or_else(|| tx.payload.strip_prefix(FUNDED_TAG).map(|wire| (wire, true))));
     let Some((mut wire, funded)) = rows.next() else { return Ok(None) };

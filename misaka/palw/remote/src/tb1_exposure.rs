@@ -154,7 +154,10 @@ fn invalid(message: &'static str) -> Error {
 }
 
 fn read_accepted_block(native: &dyn ConsensusApi, hash: Hash64) -> io::Result<kaspa_consensus_core::block::Block> {
-    let block = native.get_block(hash).map_err(|e| match e {
+    let block = match native.get_block(hash) {
+        Err(ConsensusError::BlockNotFound(_)) => native.palw_qf1_source_body(hash),
+        result => result,
+    }.map_err(|e| match e {
         ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_) => io::Error::new(io::ErrorKind::WouldBlock, e),
         other => io::Error::other(other),
     })?;
