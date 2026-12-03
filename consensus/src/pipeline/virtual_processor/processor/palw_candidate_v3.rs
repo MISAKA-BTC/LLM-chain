@@ -572,7 +572,9 @@ impl VirtualStateProcessor {
         let mut bmr1_candidate_body = None;
         let transition_extras = prefix_dependencies.attach_v1(&fp_answers, {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
-            if let Some(policy) = extras.exec_schedule_policy {
+            if let Some(policy) = extras.exec_schedule_policy
+                && state.can_record_schedule_history(&policy).map_err(|_| PalwLocalTransitionFaultV1::Context(
+                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
                 use kaspa_consensus_core::palw_state_v2::exec_carrier::control::is_control;
                 use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
                 let native = self.exec_carrier_source.get().ok_or(PalwLocalTransitionFaultV1::Context(

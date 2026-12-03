@@ -212,7 +212,7 @@ fn check_reservation_opening(policy: crate::palw_unified_carrier_and_eligibility
     assert!(ReserveOpening::decode(&changed, &policy).is_err());
 }
 
-// Use the config fixture's native clock and history limits. No plan is signed,
+// Use a bounded ring covering the whole declared blue window. No plan is signed,
 // funded, or pinned by this candidate review.
 fn check_schedule_plan_window_and_stock(base: crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) {
     use crate::palw_native_carriage_v22::NativeCarriageMassParamsV22;
@@ -222,7 +222,7 @@ fn check_schedule_plan_window_and_stock(base: crate::palw_unified_carrier_and_el
     let mass = NativeCarriageMassParamsV22::from_consensus_params(&palw_t12_shipped_params());
     let mut phases = TESTNET12_INITIAL_POLICY.phases[0];
     phases[5] = phases[7]; // SCHEDULE carries three full freeze signatures in this phase.
-    let policy = SchedulePolicy { schedule_partition: Resources([80_000, 220_000, 16_384, 120 << 20, 3 << 20, 4 << 20]), ..base };
+    let policy = SchedulePolicy { history_blocks: 125, history_bytes_per_block: 21 * 1024, schedule_partition: Resources([80_000, 220_000, 16_384, 120 << 20, 3 << 20, 4 << 20]), ..base };
     let plan = SchedulePlanBody {
         network: id(1), carrier_network: base.carrier_network, policy_generation: base.generation,
         suite: id(2), generation: 1, round: 3, assignment: id(4), cohort_authority: id(5), roster: id(6),
@@ -232,6 +232,8 @@ fn check_schedule_plan_window_and_stock(base: crate::palw_unified_carrier_and_el
     };
     assert!(plan.check_candidate(&policy, 1, &mass).is_ok());
     assert!(plan.check_candidate(&policy, 10, &mass).is_err());
+    assert!(plan.check_candidate(&SchedulePolicy { history_blocks: 124, ..policy }, 1, &mass).is_err());
+    assert!(plan.check_candidate(&SchedulePolicy { history_bytes_per_block: 20_472 + 136 + 12, ..policy }, 1, &mass).is_err());
     let mut short = plan.clone();
     short.cuts[1] = short.cuts[0] + 1;
     assert!(short.check_candidate(&policy, 1, &mass).is_err());

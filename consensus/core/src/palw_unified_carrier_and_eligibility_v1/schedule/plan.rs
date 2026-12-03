@@ -214,7 +214,7 @@ impl SchedulePlan {
             || body.policy_generation != policy.generation
             || [body.network, body.roster, body.suite, body.assignment, body.cohort_authority, body.reservation_intent].contains(&Hash64::default())
             || anchor_blue >= exchange_through
-            || u64::from(policy.history_blocks) < body.limits.max_span.saturating_add(2)
+            || u64::from(policy.history_blocks) < deadline_exclusive - exchange_through
             || body.limits.max_span < deadline_exclusive - exchange_through
             || body.limits.max_entries < body.limits.max_ready
             || body.limits.max_entries < 96
@@ -232,15 +232,14 @@ impl SchedulePlan {
         Ok(Self { body, votes, round, timing, policy: *policy, anchor_blue })
     }
 
-    fn check_carriage(&self, native: &crate::palw_native_carriage_v22::NativeCarriageMassParamsV22) -> io::Result<()> {
-        use crate::palw_native_carriage_v22::NativeCarrierEnvelopeV22;
-        use crate::palw_tb1::{ready_carrier, winner_capacity::funded_control_envelope};
+    fn carriage_demands(&self) -> [(usize, u64, u64, u64); 7] {
+        use crate::palw_tb1::ready_carrier;
         let cuts = self.body.cuts;
         let ready = ready_carrier::READY_PACKET_BYTES as u64;
         let release = 8 + 4 + 4 * (4 + (4 + 3 * 64 + 8 + 4 * 70) + SIGNATURE_BYTES as u64);
         let freeze = super::SCHEDULE_FREEZE_TAG.len() as u64 + 64 + 3 * (1 + SIGNATURE_BYTES as u64);
         let broadcast = 8 + 2 * 64 + 8 + 1 + SIGNATURE_BYTES as u64;
-        for (phase, count, bytes, width) in [
+        [
             (1, 48u64, broadcast + 4 + 2 * 66, cuts[1] - cuts[0]),
             (2, 16, broadcast + 4 + 4 * 66, cuts[2] - cuts[1]),
             (3, 16, broadcast, cuts[3] - cuts[2]),
@@ -248,7 +247,12 @@ impl SchedulePlan {
             (5, 1, freeze, 1),
             (6, 1, release, 1),
             (7, 1, 8 + 2 * 64, 1),
-        ] {
+        ]
+    }
+
+    fn check_carriage(&self, native: &crate::palw_native_carriage_v22::NativeCarriageMassParamsV22) -> io::Result<()> {
+        use crate::{palw_native_carriage_v22::NativeCarrierEnvelopeV22, palw_tb1::winner_capacity::funded_control_envelope};
+        for (phase, count, bytes, width) in self.carriage_demands() {
             let mass = native
                 .non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: bytes, ..funded_control_envelope() })
                 .map_err(io::Error::other)?;
@@ -449,6 +453,8 @@ impl SchedulePlan {
 /// never release space merely because its original deadline passed.
 fn check_plan_calendar(plans: &[SchedulePlan], anchor_blue: u64, policy: &SchedulePolicy) -> io::Result<()> {
     let mut events = BTreeMap::<u64, [i128; 6]>::new();
+    use crate::palw_state_v2::exec_carrier::history::{FRAME_BYTES, ROW_BYTES};
+    let mut projected_bytes = BTreeMap::<u64, i128>::new();
     let mut stock = policy.history_stock_bytes().ok_or_else(|| invalid("invalid SCHEDULE history stock allocation"))?;
     for plan in plans {
         let body = &plan.body;
@@ -463,6 +469,14 @@ fn check_plan_calendar(plans: &[SchedulePlan], anchor_blue: u64, policy: &Schedu
                 events.entry(start).or_default()[dimension] += i128::from(value);
                 events.entry(end).or_default()[dimension] -= i128::from(value);
             }
+        }
+        for (phase, count, bytes, width) in plan.carriage_demands() {
+            // The coinbase marker in phase 7 is verified in its own native
+            // block. Phases 1–6 share the rolling acceptance projection.
+            if phase == 7 { continue; }
+            let required = i128::from(count.div_ceil(width) * (ROW_BYTES + bytes));
+            *projected_bytes.entry(bounds[phase]).or_default() += required;
+            *projected_bytes.entry(bounds[phase + 1]).or_default() -= required;
         }
         let keep = body.phases[8];
         if keep.0[..5] != [0; 5] {
@@ -486,6 +500,13 @@ fn check_plan_calendar(plans: &[SchedulePlan], anchor_blue: u64, policy: &Schedu
             return Err(invalid("SCHEDULE stock cannot retain its plan, VSS and frozen inventory"));
         }
         stock = stock.checked_add(keep.0[5]).ok_or_else(|| invalid("SCHEDULE stock overflow"))?;
+    }
+    let mut projected = i128::from(FRAME_BYTES);
+    for change in projected_bytes.into_values() {
+        projected += change;
+        if projected > i128::from(policy.history_bytes_per_block) {
+            return Err(invalid("SCHEDULE acceptance ring cannot retain complete concurrent funded phase records"));
+        }
     }
     let mut current = [0i128; 6];
     current[5] = i128::from(stock);

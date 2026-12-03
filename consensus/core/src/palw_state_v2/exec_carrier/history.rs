@@ -9,6 +9,10 @@ pub(crate) const NEXT: &[u8] = b"EXEC/acceptance-next/v1";
 
 pub(super) const PLAN: &[u8] = b"EXEC/approved-plan/v1/";
 
+pub(crate) const FRAME_BYTES: u32 = 13; // option, accepted count, vector count
+pub(crate) const ROW_BYTES: u64 = 136; // source, index, transaction id, payload length
+const PLAN_FRAME: u32 = 16; // tag and selected blue score
+
 pub type PayloadRow = (Hash64, u32, Hash64, Vec<u8>);
 
 /// The count includes every accepted transaction, also when the projection contains no packets.
@@ -22,13 +26,13 @@ pub struct ScheduleAcceptance {
 pub fn capture(
     accepted: &AcceptanceData, limit: u32, body: impl FnMut(Hash64) -> io::Result<BlockTransactionsV3>,
 ) -> io::Result<Vec<u8>> {
-    capture_filtered(accepted, limit, body, |_| true)
+    capture_filtered(accepted, limit, body, |payload| !payload.starts_with(b"TB1SPL01"))
 }
 
 pub fn capture_plan(
     accepted: &AcceptanceData, blue: u64, limit: u32, body: impl FnMut(Hash64) -> io::Result<BlockTransactionsV3>,
 ) -> io::Result<Vec<u8>> {
-    let usable = limit.checked_sub(16).ok_or_else(|| io::Error::other("insufficient SCHEDULE plan metadata stock"))?;
+    let usable = limit.checked_sub(PLAN_FRAME).ok_or_else(|| io::Error::other("insufficient SCHEDULE plan metadata stock"))?;
     let records = capture_filtered(accepted, usable, body, |payload| payload.starts_with(b"TB1SPL01"))?;
     Ok([b"TB1SAP01".as_slice(), &blue.to_be_bytes(), &records].concat())
 }
@@ -45,7 +49,7 @@ fn capture_filtered(
     accepted: &AcceptanceData, limit: u32, mut body: impl FnMut(Hash64) -> io::Result<BlockTransactionsV3>,
     include: impl Fn(&[u8]) -> bool,
 ) -> io::Result<Vec<u8>> {
-    let mut remaining = u64::from(limit).checked_sub(13).ok_or_else(|| io::Error::other("insufficient SCHEDULE history row"))?;
+    let mut remaining = u64::from(limit).checked_sub(u64::from(FRAME_BYTES)).ok_or_else(|| io::Error::other("insufficient SCHEDULE history row"))?;
     let mut projection = ScheduleAcceptance { entries: 0, rows: Vec::new() };
     for group in accepted {
         projection.entries = projection.entries.checked_add(group.accepted_transactions.len() as u64)
@@ -56,7 +60,7 @@ fn capture_filtered(
             let tx = txs.get(entry.index_within_block as usize).filter(|tx| tx.id() == entry.transaction_id)
                 .ok_or_else(|| io::Error::other("SCHEDULE native acceptance differs from source body"))?;
             if !is_packet(tx) || !include(&tx.payload) { continue; }
-            let Some(left) = remaining.checked_sub(136 + tx.payload.len() as u64) else { return Ok(vec![0]); };
+            let Some(left) = remaining.checked_sub(ROW_BYTES + tx.payload.len() as u64) else { return Ok(vec![0]); };
             remaining = left;
             projection.rows.push((group.block_hash, entry.index_within_block, tx.id(), tx.payload.clone()));
         }
@@ -78,18 +82,30 @@ impl SchedulePolicy {
     pub fn plan_history_limit(&self) -> Option<u32> {
         let overhead = (PLAN.len() + 64 + 1) as u64;
         let remaining = self.schedule_partition.0[5].checked_sub(self.history_stock_bytes()?)?.checked_sub(overhead)?;
-        Some(u32::try_from(remaining).unwrap_or(u32::MAX))
+        let limit = u32::try_from(remaining).unwrap_or(u32::MAX);
+        (limit >= PLAN_FRAME + FRAME_BYTES).then_some(limit)
     }
 
     /// Two lookup keys and the block reference per ring entry, plus its shared cursor.
     pub fn history_stock_bytes(&self) -> Option<u64> {
-        if self.history_blocks == 0 || self.history_bytes_per_block < 13 { return None; }
+        if self.history_blocks == 0 || self.history_bytes_per_block < FRAME_BYTES { return None; }
         let per_block = u64::from(self.history_bytes_per_block) + (POINT.len() + 64 + SLOT.len() + 4 + 64 + 2) as u64;
         per_block.checked_mul(self.history_blocks.into())?.checked_add((NEXT.len() + 1 + 4) as u64)
     }
 }
 
 impl PalwChainStateV2 {
+    /// Older reservations keep their full original stock. Allocate the
+    /// SCHEDULE partition only once they fit in the adopted remainder.
+    pub fn can_record_schedule_history(&self, policy: &SchedulePolicy) -> io::Result<bool> {
+        use crate::palw_tb1::stage_capacity;
+        if self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, NEXT.to_vec()))) { return Ok(true); }
+        if self.last_point().is_none() { return Ok(false); }
+        let Some(remaining) = stage_capacity::TESTNET12_INITIAL_POLICY.partition.subtract(policy.schedule_partition) else {
+            return Ok(false);
+        };
+        stage_capacity::existing_duties_fit(self, remaining)
+    }
     pub fn has_schedule_anchor(&self, anchor: Hash64) -> bool {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, key(PLAN, anchor))))
     }
@@ -113,6 +129,11 @@ impl PalwChainStateV2 {
 
 pub(super) fn retain(b: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, block: Hash64, policy: &SchedulePolicy) -> Result<(), PalwStateV2Error> {
     let invalid = PalwStateV2Error::DeltaMismatch("invalid SCHEDULE acceptance history ring");
+    if !parent.can_record_schedule_history(policy).map_err(|_| PalwStateV2Error::NativeContextUnavailable(
+        crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
+        return if b.extras.schedule_acceptance.is_none() && b.extras.schedule_plan_acceptance.is_none() && b.extras.schedule_checkpoints.is_empty()
+            { Ok(()) } else { Err(invalid) };
+    }
     let raw = b.extras.schedule_acceptance.as_ref().ok_or_else(|| PalwStateV2Error::NativeContextUnavailable(
         crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
     if policy.history_stock_bytes().is_none() || raw.len() > policy.history_bytes_per_block as usize { return Err(invalid); }
