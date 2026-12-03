@@ -324,6 +324,9 @@ pub fn review_final(
     if !params.palw_fow1_public_final_active_at(daa) {
         return Err("public FOW1 Final is inactive".into());
     }
+    if state.private_moe2_attempt_work(&source.reference.attempt).is_some() {
+        return Err("Final attempt already attributed to settled work".into());
+    }
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     let work = resolve_final_work(&network.as_bytes(), state, source, close, original, disclosure)
         .map_err(|why| format!("invalid HEX64 Final disclosure: {why:?}"))?;

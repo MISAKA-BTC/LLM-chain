@@ -478,7 +478,7 @@ pub async fn review_panel_intake(ctx: &Ctx, pinned: Hash64, close: Hash64) -> Cl
     Ok(())
 }
 
-pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64) -> CliResult {
+pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, final_marker: Option<Hash64>) -> CliResult {
     use kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome;
     let node = wallet::connect(ctx).await?;
     let (view, _) = selected_carriage(&node, pinned).await?;
@@ -497,13 +497,27 @@ pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64) -> CliRe
         Qf1CourtOutcome::Refuted => "refuted",
         Qf1CourtOutcome::ReplayVerified => "replayVerified",
     });
+    let final_receipt = if let Some(marker) = final_marker {
+        let receipt = view.state.fow1_public_final_receipt(&marker.as_bytes())
+            .ok_or_else(|| error("public Final marker has no receipt at the selected state parent"))?;
+        if receipt.claim != claim {
+            return Err(error("public Final receipt belongs to a different Claim"));
+        }
+        Some(serde_json::json!({
+            "marker": marker, "claim": receipt.claim, "finalDaa": receipt.final_daa,
+            "approvalBlock": receipt.approval, "actor": receipt.actor, "duty": Hash64::from_bytes(receipt.duty),
+            "minerBond": receipt.miner.0, "payout": receipt.payout,
+        }))
+    } else {
+        None
+    };
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during G14 Claim review"));
     }
     println!("{}", serde_json::json!({
         "pinnedBlock": pinned, "stateParent": view.parent, "claim": claim,
         "original": original.map(|(block, deadline)| serde_json::json!({"block": block, "deadlineDaa": deadline})),
-        "panel": panel, "approvalBlock": view.state.qf1_panel_approval_block(claim), "courtOutcome": court,
+        "panel": panel, "approvalBlock": view.state.qf1_panel_approval_block(claim), "courtOutcome": court, "publicFinalReceipt": final_receipt,
     }));
     Ok(())
 }

@@ -632,6 +632,9 @@ enum MiningCmd {
         pinned_block: kaspa_consensus_core::Hash64,
         #[arg(long)]
         claim: kaspa_consensus_core::Hash64,
+        /// Marker returned when preparing the public Final. Require its receipt for this Claim.
+        #[arg(long)]
+        final_marker: Option<kaspa_consensus_core::Hash64>,
     },
     /// Sign the complete selected G14 intake with the policy's material-provider key.
     #[cfg(unix)]
@@ -3863,8 +3866,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::review_panel_intake(ctx, pinned_block, exec_close).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ReviewG14Claim { pinned_block, claim }) => Box::pin(async move {
-            paid_submission::review_g14_claim(ctx, pinned_block, claim).await
+        Command::Mining(MiningCmd::ReviewG14Claim { pinned_block, claim, final_marker }) => Box::pin(async move {
+            paid_submission::review_g14_claim(ctx, pinned_block, claim, final_marker).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareTb1PanelAssignments { pinned_block, exec_close, materials, provider_seed, output }) => Box::pin(async move {

@@ -113,3 +113,5 @@ jq -en --slurpfile ref docs/evidence/palw/testnet12-22920-peer-history-reference
   $i.removedChainBlockHashes == [] and $i.addedChainBlockHashes == [$r.reference.block] and
   [$i.acceptedTransactionIds[] | select(.acceptingBlockHash == $r.reference.block)] == [$r.accepted]'
 ```
+
+公開Finalを照合する際は、Final準備結果の `result.marker` とClaim IDを保存する。同じ親状態をコミットするsinkを各ノードで指定し、通常CLIの `mining review-g14-claim --pinned-block SINK --claim CLAIM --final-marker MARKER` で `stateParent` と `publicFinalReceipt` を比較する。後者は台帳に収録されたFinalのDAA、G14承認block、担当者、duty、Miner bond、支払先を返す。Courtが再実行済みと判定した段階でも、指定markerのFinal receiptがなければこの照会は失敗する。

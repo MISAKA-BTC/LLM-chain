@@ -624,3 +624,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 初回TB1後継計画の署名依頼作成に任意の --preview-rpc-port を接続。出力前に同じ未署名packetをノードの選択tipで審査し、assignment・ruleset・DAA・tipを照合する。署名前の各席の再照合は維持。対象Python試験39件成功。公開計画の審査・署名・収録は未実施。
 - SmolLM2の3票集約前に、費用journalの提案・開示2取引と選択枝での一回受理を照合し、登録した委員会・投票期限・提案commitment・要求anchorが一致する場合のみ手数料の準備へ進む。verify-proposalで署名前にも照会可能。対象Python試験23件成功。公開投票・資金使用なし。
 - TB1容量採択用のVSS完了計測で、実転送後の選択tipのblue・DAAを当該用途の排他的期限と照合。枝の順序・import世代・完了tipを再確認した標本を区別する。構文と差分確認のみ。4席×3用途の公開実測値は未取得。
+- 通常CLIのFinal準備・提出前照合で、台帳適用が拒否する既精算attemptを検出する。review-g14-claim に --final-marker を指定すると、同一Claimの台帳上の公開Final receiptを要求し、Final DAA・承認block・duty・Miner・支払先を照合できる。Rust構文と差分確認のみ。公開Final未実証。
