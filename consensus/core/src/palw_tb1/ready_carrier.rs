@@ -9,6 +9,8 @@ use crate::{block::Block, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 const TAG: &[u8; 8] = b"TB1RDY01";
 pub const READY_MESSAGE_BYTES: usize = 4 + 64 + 2 * 4 + 2 * 64;
 
+pub const READY_PACKET_BYTES: usize = TAG.len() + READY_MESSAGE_BYTES + SIGNATURE_BYTES;
+
 pub fn encode_ready(row: &Tb1Ready<'_>) -> Option<Vec<u8>> {
     if row.round_ref.len() != 64 || row.signature.len() != SIGNATURE_BYTES {
         return None;
