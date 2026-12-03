@@ -1,0 +1,134 @@
+{
+  "network": "testnet-12",
+  "sink": "442fb51f5e66823ca89489afcb9fde3463c9872d62a7509d4be05d8bfb3dc0cd8ccdf6213c34ea2ad4c8385d3bc20bfecfdf6da8fe94b289eed475b8a67fdc53",
+  "virtualDaa": 23749,
+  "methods": [
+    "getPalwAcceptanceReads",
+    "getPalwBondDetail",
+    "getPalwFenceSchedule/bond-budget"
+  ],
+  "nodes": {
+    "host95": {
+      "p2pId": "c7dd6ae8-0971-47f6-985d-98654fb5fbec",
+      "observedAt": "2026-12-03T04:27:04.686010+00:00"
+    },
+    "ibm": {
+      "p2pId": "cc05bb38-123b-48fa-aa53-9465deb635f5",
+      "observedAt": "2026-12-03T04:27:04.555961+00:00"
+    },
+    "seat5": {
+      "p2pId": "a7b39096-23f5-461b-b808-2499b56ae436",
+      "observedAt": "2026-12-03T04:27:03.792213+00:00"
+    },
+    "seat7": {
+      "p2pId": "304458af-afa2-4d11-ae7f-6c5525ab3d81",
+      "observedAt": "2026-12-03T04:27:04.927802+00:00"
+    }
+  },
+  "genesisBonds": [
+    {
+      "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0",
+      "operator": "0f00d433a4007afacf897c5320cc47471567933babb0ab48194f1b526fb79bfd60731de49bef3c8d219803c957284c8c26c5fa0fdad2a14d6e23394805a1a98f",
+      "status": "active",
+      "collateralSompi": 93906221001040,
+      "utxoPresent": true,
+      "utxoSompi": 93906321001040,
+      "reservedExposureSompi": "2240592557",
+      "registrationExposureSompi": "40000",
+      "liveLockedSompi": "646302120948",
+      "openLiabilitySompi": "0",
+      "withdrawalHeld": true
+    },
+    {
+      "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1",
+      "operator": "470c7b174a933dc32a87b7440458a341816549e71617731af6602fdf43209528eda894c69f4bcfd7b45c95d64b3a86d6ae3b5b0a1cb2fcd4f6ce00c7d45590f0",
+      "status": "active",
+      "collateralSompi": 93906221001040,
+      "utxoPresent": true,
+      "utxoSompi": 93906321001040,
+      "reservedExposureSompi": "0",
+      "registrationExposureSompi": "0",
+      "liveLockedSompi": "1207675610201",
+      "openLiabilitySompi": "0",
+      "withdrawalHeld": true
+    },
+    {
+      "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:2",
+      "operator": "342136d622800dbce8f693e564bed02966a4086147921b3e84e099b81f85e5a8849528f872d835024b016b16b3be95de288c4ff0bd5c8652c3e3299258184bf7",
+      "status": "active",
+      "collateralSompi": 93906321001040,
+      "utxoPresent": true,
+      "utxoSompi": 93906321001040,
+      "reservedExposureSompi": "320084651",
+      "registrationExposureSompi": "0",
+      "liveLockedSompi": "898735337824",
+      "openLiabilitySompi": "0",
+      "withdrawalHeld": true
+    },
+    {
+      "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:3",
+      "operator": "fc2c4cda175cd3857dee2121542eb690b5f0c035f371f51f78f914e0b9cb12b51ce1c4ea4cf04ae25b7717743491ad7440b0cb6ccfea6d7dc81e4ca0228ff170",
+      "status": "active",
+      "collateralSompi": 93906321001040,
+      "utxoPresent": true,
+      "utxoSompi": 93906321001040,
+      "reservedExposureSompi": "640169302",
+      "registrationExposureSompi": "0",
+      "liveLockedSompi": "1011077255052",
+      "openLiabilitySompi": "0",
+      "withdrawalHeld": true
+    },
+    {
+      "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:4",
+      "operator": "66e01d4f03694c734fa3f6c3dc27cc5a97a5e9703a1ca224b196d783da0ab23b872abf13695924adb4341071add3207c9f8c2538670785b09abef5ad56675275",
+      "status": "active",
+      "collateralSompi": 93906321001040,
+      "utxoPresent": true,
+      "utxoSompi": 93906321001040,
+      "reservedExposureSompi": "0",
+      "registrationExposureSompi": "0",
+      "liveLockedSompi": "926820817131",
+      "openLiabilitySompi": "0",
+      "withdrawalHeld": true
+    },
+    {
+      "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+      "operator": "516ebdda19e09cf79a79472bd781918e80c8dbdf5c7d7dc2813af01633df1e0501242f0ab1f72571751dc996951dd710198341dfd6bac8d517b39f025088a8a3",
+      "status": "active",
+      "collateralSompi": 93906321001040,
+      "utxoPresent": true,
+      "utxoSompi": 93906321001040,
+      "reservedExposureSompi": "6721778490",
+      "registrationExposureSompi": "0",
+      "liveLockedSompi": "1067248213666",
+      "openLiabilitySompi": "819",
+      "withdrawalHeld": true
+    },
+    {
+      "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:6",
+      "operator": "a38bb2ef8ec4ba41a9a4ff17ca50cafd9d31608206ddc777058e70a379f07809b958483bd06a10101a00bafa88ac4062eab404a5560d122d10c8511103a21afb",
+      "status": "active",
+      "collateralSompi": 93906321001040,
+      "utxoPresent": true,
+      "utxoSompi": 93906321001040,
+      "reservedExposureSompi": "0",
+      "registrationExposureSompi": "0",
+      "liveLockedSompi": "1207675610201",
+      "openLiabilitySompi": "0",
+      "withdrawalHeld": true
+    },
+    {
+      "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:7",
+      "operator": "0735c5fb617f66e19e2c5715e005f95579dbd8a6918d89ab03fde43dd2cee96e10af6b88e0234e84ab39e22b4719f1b82466d3a2ea0fcfc9902c9b80b437cb93",
+      "status": "active",
+      "collateralSompi": 93906321001040,
+      "utxoPresent": true,
+      "utxoSompi": 93906321001040,
+      "reservedExposureSompi": "2560677208",
+      "registrationExposureSompi": "0",
+      "liveLockedSompi": "1067872393599",
+      "openLiabilitySompi": "0",
+      "withdrawalHeld": true
+    }
+  ]
+}
