@@ -206,20 +206,24 @@ fn prepare_at_clock(
         )?
     } else { None };
     let mut court_room = if ticket_qualified_panel {
-        // The public winner's evidence window starts at its signed Original
-        // deadline. A MOE3 market export cannot settle before that window ends.
-        let evidence_expiry = kaspa_consensus_core::palw_panel_var_v1::palw_panel_liability_expiry_v1(
-            request.deadline_exclusive, bundle.state.window_court(),
-        );
-        if quote.deadline < evidence_expiry {
-            return Err(format!("paid quote expires at DAA {}, before the earliest MOE3 market export at DAA {evidence_expiry}",
+        // Quote all Originals that can still meet the signed Court and funding clocks,
+        // including a reward-hold activation between EXEC close and acceptance.
+        let deadline_range = court_policy.map(|policy| {
+            policy.hard_deadline_window(close_daa, request.deadline_exclusive, quote.deadline)
+                .map(|range| (range, range.1 - policy.hard))
+                .ok_or("no funded adjudication window for the signed registration")
+        }).transpose()?;
+        let latest_acceptance = deadline_range.map_or(request.deadline_exclusive - 1, |(_, last)| last);
+        let market_floor = kaspa_consensus_core::palw_security_certification_v1::Fow1CertifiedPaymentV1::public_market_clock_floor(
+            &bundle.state, latest_acceptance, request.deadline_exclusive,
+        ).ok_or("public reward clocks exceed the representable funding horizon")?;
+        if quote.deadline < market_floor || quote.deadline == u64::MAX {
+            return Err(format!("paid quote deadline {} must cover the MOE3 market clock floor {market_floor} and have a representable expiry",
                 quote.deadline).into());
         }
-        let mut preview = serde_json::json!({"block":point.block, "evaluatedAtDaa":close_daa, "quoteDeadline":quote.deadline});
-        let room = if let Some(policy) = court_policy {
-            let (first_hard, last_hard) = policy
-                .hard_deadline_window(close_daa, request.deadline_exclusive, quote.deadline)
-                .ok_or("no funded adjudication window for the signed registration")?;
+        let mut preview = serde_json::json!({"block":point.block, "evaluatedAtDaa":close_daa, "quoteDeadline":quote.deadline,
+            "latestOriginalForQuoteDaa":latest_acceptance,"marketClockFloorDaa":market_floor});
+        let room = if let Some(((first_hard, last_hard), _)) = deadline_range {
             // This CLI emits a single signed slot. Reserve its service even if every registered slot wins.
             let room = kaspa_consensus_core::palw_state_v2::timed_winner_court_room(
                 state, &bundle.state, class, close_daa, first_hard, last_hard,

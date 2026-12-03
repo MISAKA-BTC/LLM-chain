@@ -320,3 +320,11 @@ python3 scripts/drills/t12_smol_order_series.py --distribution-only \
 G14に選出された1席が `paid-hex64` のReplayで全量再実行を終え、一致を確認して保存した承認パケットも同じ掲載先に渡せる。承認と元Claim参照の2取引を同時収録し、選択枝のdutyからNodeが検証した承認markerと、保存したmarkerを照合する。公開Court・Finalの追跡には同じClaim IDを使う。
 
 公開Courtの終端後、CLIのFinal操作で保存したパケットも同じ掲載先へ渡せる。Final要求、元Claimのjob reference、work disclosureを同一ブロックに収録する。期限は元のEXEC資金予約の失効DAAで、当該DAAには掲載できない。選択枝に記録されたFinal receiptとブロックを確認してから受賞・決済へ進む。
+
+### EXEC登録前の資金期限
+
+`courtBucketAtParent` の `quoteDeadline` は資金を使用できる最後のDAAである。`hardDeadlineRangeInclusive` はCourt裁定期限の範囲で、`latestOriginalForQuoteDaa` は署名したCourt期限と原資期限から求めた最も遅いOriginal受付DAAである。残りのTB1・受付条件でもこの範囲は狭くなり得る。
+
+公開Originalの登録期限を `E`、証拠期間を `W` とすると、通常の市場支払は早くても `E + W`。報酬拘束が適用されるOriginalはこのDAA当日も拘束され、最短は `E + W + 1` となる。CLIは受理可能期間中の報酬拘束の発効を含めて `marketClockFloorDaa` を求め、そこまで届かないquoteを署名前に拒否する。資金計画にはさらにFinalの収録、settled anchorの成熟、受賞原資ブロックとその決済ブロックの収録余裕を見込む。
+
+例としてSmolLM2の受付回帰fixture（hard 4,020、material 4,030、liability 4,040 DAA）と観測済みの `W = 3,000` を組み合わせると、Original受付を `A` として最短の登録期限は `E = A + 4,021`。原資は少なくとも `A + 7,021` まで、報酬拘束が適用されれば `A + 7,022` まで必要になる。これは包含余裕ゼロでの計算例であり、公開値は登録時のprofileと選択枝で照合する。[受付fixture](../../../consensus/core/tests/smollm2_court_admission.rs)・[Court期間の観測](../../evidence/palw/testnet12-legacy-court-clocks-23689.json)

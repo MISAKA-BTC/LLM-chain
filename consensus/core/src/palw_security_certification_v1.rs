@@ -389,6 +389,18 @@ pub struct Fow1CertifiedPaymentV1 {
 }
 
 impl Fow1CertifiedPaymentV1 {
+    /// Earliest DAA a public winner's market payment can pass its evidence and
+    /// reward clocks. Settled-anchor maturity and actual block inclusion are separate.
+    pub fn public_market_clock_floor(
+        params: &crate::palw_state_v2::PalwStateParamsV2, accepted_daa: u64, original_deadline: u64,
+    ) -> Option<u64> {
+        let expiry = crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(original_deadline, params.window_court());
+        let hold = crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(params, accepted_daa, original_deadline);
+        let earliest = hold.unwrap_or(0).max(expiry.saturating_sub(1)).checked_add(1)?;
+        // A funded slot encodes its inclusive quote deadline plus one.
+        (earliest < u64::MAX).then_some(earliest)
+    }
+
     pub fn minimum_liability_until(&self) -> u64 {
         self.evidence_expiry.saturating_sub(1)
     }
@@ -1180,5 +1192,34 @@ mod tests {
         assert!(at(1.0 / 3.0) < at(0.6), "monotone in f");
         assert!((at(1.0) - 1.0).abs() < 1e-9, "an all-adversary pool certifies anything: the residual assumption, stated");
         assert!(palw_certification_grief_f64(0.0, m, k, v) < 1e-12, "no adversary, no refusal");
+    }
+}
+
+#[cfg(test)]
+mod public_market_clock_tests {
+    use super::*;
+    use crate::palw_model_market_v1::moe2::settlement::Moe2WorkerRelease;
+
+    #[test]
+    fn public_quote_covers_the_last_held_daa_and_slot_expiry() {
+        let network = crate::config::params::palw_t12_shipped_params();
+        let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &network.palw_consensus_mode else { panic!() };
+        let params = bundle.state.clone().with_reward_liability_horizon_from_daa(Some(100));
+        let end = 200;
+        let expiry = end + params.window_court();
+        for (accepted, floor) in [(99, expiry), (100, expiry + 1)] {
+            let payment = Fow1CertifiedPaymentV1 {
+                miner: crate::palw_state_v2::PalwBondKeyV2(crate::tx::TransactionOutpoint::new(Hash64::from_bytes([1; 64]), 0)),
+                evidence_expiry: expiry, settled_at_final: None, workers_vest: true,
+                reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(&params, accepted, end),
+            };
+            let until = payment.minimum_liability_until();
+            let release = Moe2WorkerRelease { reward: 1, miner_now: 0, panel_now: 0, vest_until: None,
+                liability_until: until, signed_hard_deadline: floor, material_ttl_until: until, retire_not_before: until };
+            assert_eq!(Fow1CertifiedPaymentV1::public_market_clock_floor(&params, accepted, end), Some(floor));
+            assert!(payment.check_release(floor - 1, &release, true).is_err());
+            assert!(payment.check_release(floor, &release, true).is_ok());
+            assert_eq!(Fow1CertifiedPaymentV1::public_market_clock_floor(&params, accepted, u64::MAX), None);
+        }
     }
 }

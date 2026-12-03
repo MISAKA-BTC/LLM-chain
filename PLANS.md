@@ -1021,3 +1021,7 @@ SmolLM2の登録済みHEX64 descriptorを指定して、Mac上の既存workerで
 misaka-cli単独の対象試験で、Unixの通常Court資料readerが必要とするtir-execがoptionalのためリンク前に失敗することを確認し、Unix依存にnode機能を指定した。kaspad・misaka-cliの型検査終了0。既存TB1・MAD2・Court対象回帰110件成功、資源計測3件はignore。
 
 Macの非最適化test profileで、実SmolLM2を開き、登録済みクラス・descriptor・inventoryを照合して通常CLIのinferを1回実行した。固定attemptの四Root・件数・Ticket・出力は既存の独立workerの結果と一致。98位置のjournalと343,216,384 Bの役務用tileファイルを永続化し、先頭・末尾位置の全tileを読み戻して各rootを再構築した。inventory照合まで6.141秒、役務資料の同期・保存完了までを含む合計119.879秒。これは台帳外資料の実サイズである。公開Linux版の期限やNodeの合意予約値には転用しない。再現コマンドは `PALW_SMOL_ARTIFACT=/path/to/smollm2-1.7b-instruct.class.palwtir cargo test --locked --offline -p misaka-cli --lib shortest_registered_job_retains_authenticated_tiles -- --ignored --nocapture`。公開取引・署名は使用していない。
+
+### 公開受賞原資の期限
+
+有償登録CLIのquote期限照合を、MOE3市場支払時の証拠期間と報酬拘束の両方に合わせた。拘束終了DAA当日を含む契約では、資金を次のDAAまで使用できる必要がある。登録可能なOriginal受付期間内の発効を考慮し、署名前に不足を拒否する。受理後の契約・合意規則に変更はない。資金期限の算例はSmolLM2運用手順を参照。kaspad・misaka-cli型検査終了0。支払側の境界試験を含むTB1・MAD2・Court関連111件成功、手動計測3件ignore。
