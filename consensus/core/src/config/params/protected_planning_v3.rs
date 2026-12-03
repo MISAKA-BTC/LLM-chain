@@ -61,7 +61,7 @@ impl Params {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     // Schema-only input, never a calibrated profile or an admitted claim.
@@ -72,11 +72,10 @@ mod tests {
 
     /// Isolated configuration-shape exercise only. No daemon startup, resource
     /// calibration, source readiness or successful claim is asserted here.
-    fn native_params() -> Params {
+    pub(in crate::config::params) fn native_params_at(at: ForkActivation) -> Params {
         use super::super::{ManifestIngressFenceV3, TokenizerRegistrationFenceV1};
         let salt = crate::config::drill::PalwDrillSaltV1::from_hex(&"53".repeat(32)).unwrap();
         let mut params = super::super::palw_t12_drill_params_v1(&salt);
-        let at = ForkActivation::new(100);
         params.palw_staged_public_court_v1 = Some(at);
         params.palw_staged_tir_route_v1 = Some(at);
         params.palw_objective_offence = Some(at);
@@ -114,7 +113,7 @@ mod tests {
 
     #[test]
     fn native_carriers_require_their_effective_owners_not_reserved_object_176() {
-        let params = native_params();
+        let params = native_params_at(ForkActivation::new(100));
         assert!(params.palw_positive_court_v2.is_none());
         assert!(params.palw_court_family_supplier_v1.is_none());
         assert!(params.palw_settlement_once_v1.is_none());
@@ -140,7 +139,7 @@ mod tests {
     #[test]
     fn parameter_override_retains_protected_declarations_and_their_identities() {
         let empty_override = || serde_json::from_str::<super::super::OverrideParams>("{}").unwrap();
-        let declared = native_params();
+        let declared = native_params_at(ForkActivation::new(100));
         // Normalize the legacy gates that overrides deliberately clear before
         // checking that a subsequent no-op override preserves these inputs.
         let mut original = declared.clone().override_params(empty_override());
@@ -160,7 +159,7 @@ mod tests {
 
     #[test]
     fn each_native_dependency_and_its_effective_clock_remain_required() {
-        let original = native_params();
+        let original = native_params_at(ForkActivation::new(100));
         for missing in 0..9 {
             let mut params = original.clone();
             match missing {
@@ -183,7 +182,7 @@ mod tests {
 
     #[test]
     fn planning_does_not_accept_malformed_active_manifest_terms() {
-        let mut params = native_params();
+        let mut params = native_params_at(ForkActivation::new(100));
         params.palw_manifest_ingress_v3.as_mut().unwrap().replay_passes = 2;
         assert!(params.palw_manifest_ingress_v3_at(100).is_some());
         assert!(params.validate_palw_protected_planning_v3().is_err());

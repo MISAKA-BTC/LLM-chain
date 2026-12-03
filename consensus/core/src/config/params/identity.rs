@@ -702,6 +702,9 @@ impl Params {
         if self.palw_exec_schedule.is_some_and(|policy| policy.activation_daa == u64::MAX) {
             self.palw_exec_schedule = None;
         }
+        self.palw_post_final_policy = self.palw_post_final_policy.filter(|policy| policy.from_daa != u64::MAX);
+        self.palw_qf1_supplier_attribution = self.palw_qf1_supplier_attribution.filter(|policy| policy.from_daa != u64::MAX);
+        self.palw_bmr1_policy = self.palw_bmr1_policy.filter(|policy| policy.from_daa != u64::MAX);
         if self.palw_winner_court_clock.is_some_and(|clock| clock.from_daa == u64::MAX) {
             self.palw_winner_court_clock = None;
         }
@@ -1856,7 +1859,7 @@ impl Params {
             h.write(cap.transient_mass.to_le_bytes());
             h.write(cap.verification_units.to_le_bytes());
         }
-        if let Some(schedule) = self.palw_winner_schedule_policy() {
+        if let Some(schedule) = self.palw_exec_schedule.filter(|policy| policy.activation_daa != u64::MAX) {
             h.write(b"palw_winner_exec_schedule_v1");
             match schedule.rate_clock {
                 crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms } => {

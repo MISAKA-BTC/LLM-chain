@@ -14,6 +14,68 @@ fn court_clock(from_daa: u64) -> crate::palw_tb1::winner_clock::Policy {
     }
 }
 
+/// Small synthetic terms for startup and fork negotiation. No published preset uses these values.
+pub(crate) fn funded_court_fixture(cut: u64) -> super::CommonDutySettings {
+    use crate::palw_tb1::{exec_registration::PostFinalPolicy, material_supplier::AttributionPolicy,
+        winner_capacity::{LocalEvidencePolicy, SplitFilingPolicy}};
+    let target = crate::palw_qf1::private_paid::TARGET;
+    super::CommonDutySettings {
+        recovery_daa: cut, winner_registration_daa: cut, difficulty_snapshot: crate::Hash64::from_u64_word(17),
+        target_high: target[0], target_low: target[1..].try_into().unwrap(),
+        court_clock: crate::palw_tb1::winner_clock::Policy {
+            notice: 8, hard: 20, material: 21, liability: 22, daa_per_service_unit: 2, ..court_clock(cut)
+        },
+        bond_policy: crate::palw_bmr1_consent::Policy {
+            from_daa: cut, panel_principal: 4, registrant_principal: 1, miner_cap: 5,
+            max_review_daa: 2, unwind_units: 2, service_period_daa: 32,
+        },
+        post_final: Some(PostFinalPolicy { from_daa: cut, notice_width_daa: 7,
+            miner_liability_sompi: 5, panel_liability_sompi: 4, max_reward_sompi: 1 }),
+        service_capacity: Some(service_capacity()),
+        split_filing: Some(SplitFilingPolicy { from_daa: cut, cases_per_claim: 1, witness_bytes: 2,
+            chunk_bytes: 1, min_fee_per_part: 1 }),
+        local_evidence: Some(LocalEvidencePolicy { from_daa: cut, concurrent_cases: 1,
+            openings_per_case: 1, parameter_pieces_per_case: 1, parallel_openings: 1 }),
+        supplier_attribution: Some(AttributionPolicy { from_daa: cut, inclusion_delay_daa: 1,
+            protected_pair_mass: 1, relay_sompi_per_kg: 1 }),
+        model_governance: None,
+    }
+}
+
+#[test]
+fn funded_post_final_configuration_survives_operator_json_and_checks_both_bonds() {
+    let shipped = palw_t12_shipped_params();
+    let full = shipped.palw_full_protocol_v1_fence().unwrap().daa_score();
+    let cut = full + 10_000;
+    let mut duty = funded_court_fixture(cut);
+    duty.model_governance = Some(crate::palw_tb1::mad2_profile::test_profile(cut, full));
+    let configure = |settings| {
+        let mut overrides = super::OverrideParams::from(shipped.clone());
+        overrides.palw_common_duty = Some(settings);
+        let json = serde_json::to_vec(&overrides).unwrap();
+        shipped.clone().override_params(serde_json::from_slice(&json).unwrap())
+    };
+    let mut native_change = super::OverrideParams::from(shipped.clone());
+    native_change.palw_common_duty = Some(duty);
+    native_change.max_block_mass = Some(shipped.max_block_mass - 1);
+    assert!(shipped.clone().override_params(native_change).validate_palw_v2().is_err());
+    let candidate = configure(duty);
+    candidate.validate_palw_v2().unwrap();
+    assert_eq!(candidate.palw_post_final_policy_at(cut - 1), None);
+    assert_eq!(candidate.palw_post_final_policy_at(cut), duty.post_final);
+    assert_eq!(candidate.consensus_identity_id(), shipped.consensus_identity_id());
+    assert_eq!(fork_id_v1(&candidate, cut - 1).fired, fork_id_v1(&shipped, cut - 1).fired);
+    assert_ne!(fork_id_v1(&candidate, cut).fired, fork_id_v1(&shipped, cut).fired);
+    let saved = super::CommonDutySettings::from_params(&candidate).unwrap();
+    assert_eq!(configure(saved).consensus_schedule_id(), candidate.consensus_schedule_id());
+    for (miner_cap, panel_principal) in [(4, 4), (5, 3)] {
+        let mut invalid = duty;
+        invalid.bond_policy.miner_cap = miner_cap;
+        invalid.bond_policy.panel_principal = panel_principal;
+        assert!(configure(invalid).validate_palw_current_protocol_v1().is_err());
+    }
+}
+
 #[test]
 fn winner_stock_must_cover_both_sources_and_evidence_before_a_profile_can_start() {
     let clock = court_clock(10);

@@ -149,7 +149,7 @@ impl<T: Copy + Ord> ForkedParam<T> {
 /// Grouped together under a single struct because they are logically related and
 /// in order to easily support **future BPS acceleration hardforks** (by simply adding
 /// a forked instance of blockrate params to the main [`Params`]).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockrateParams {
     pub target_time_per_block: u64, // (milliseconds)
     pub ghostdag_k: KType,
@@ -366,6 +366,26 @@ pub struct OverrideParams {
 
     /// Crescendo activation DAA score
     pub crescendo_activation: Option<ForkActivation>,
+}
+
+impl OverrideParams {
+    fn matches_native_params(&self, base: &Params) -> bool {
+        macro_rules! unchanged {
+            ($($field:ident),+ $(,)?) => {
+                $(self.$field.as_ref().is_none_or(|value| value == &base.$field))&&+
+            };
+        }
+        unchanged!(
+            timestamp_deviation_tolerance, past_median_time_window_size, difficulty_window_size,
+            min_difficulty_window_size, coinbase_payload_script_public_key_max_len, max_coinbase_payload_len,
+            max_tx_inputs, max_tx_outputs, max_signature_script_len,
+            max_script_public_key_len, mass_per_tx_byte, mass_per_script_pub_key_byte,
+            mass_per_sig_op, max_block_mass, storage_mass_parameter,
+            deflationary_phase_daa_score, pre_deflationary_phase_base_subsidy, skip_proof_of_work,
+            max_block_level, pruning_proof_m, blockrate,
+            pre_crescendo_target_time_per_block, crescendo_activation,
+        )
+    }
 }
 
 impl From<Params> for OverrideParams {
@@ -4471,6 +4491,10 @@ mod identity;
 mod manifest_ingress_v3;
 pub use manifest_ingress_v3::ManifestIngressFenceV3;
 mod protected_planning_v3;
+#[cfg(test)]
+pub(crate) fn planning_probe_params(at: ForkActivation) -> Params {
+    protected_planning_v3::tests::native_params_at(at)
+}
 pub use protected_planning_v3::ProtectedPlanningFenceV3;
 mod tokenizer_registration_v1;
 pub use tokenizer_registration_v1::TokenizerRegistrationFenceV1;
@@ -6714,6 +6738,10 @@ impl Params {
     }
 
     pub fn override_params(self, overrides: OverrideParams) -> Self {
+        // A paid-duty overlay on the unchanged public genesis must retain the
+        // historical fences. Native parameter experiments keep their existing override rules.
+        let keep_public_fences = overrides.palw_common_duty.is_some()
+            && self.is_palw_testnet12_genesis() && overrides.matches_native_params(&self);
         Self {
             dns_seeders: self.dns_seeders,
             net: self.net,
@@ -6800,16 +6828,16 @@ impl Params {
             palw_verification_s2: self.palw_verification_s2,
             palw_readiness_v2: self.palw_readiness_v2,
             palw_anchor_clock: self.palw_anchor_clock,
-            palw_clock_cursor: None,
+            palw_clock_cursor: self.palw_clock_cursor.filter(|_| keep_public_fences),
             // Rides with the cursor it refines: an override that drops the cursor drops the floor,
             // or `validate_palw_v2` would refuse the result.
-            palw_clock_floor: None,
+            palw_clock_floor: self.palw_clock_floor.filter(|_| keep_public_fences),
             // The lead cap: CARRIED — it has no prerequisite an override could drop, and an
             // overridden testnet-12 keeps the bound its 1,620 s tolerance needs.
             palw_clock_lead_cap: self.palw_clock_lead_cap,
             // Rides with `palw_economic_safety`, which an override drops below: armed without it,
             // `validate_palw_v2` would refuse the result.
-            palw_offence_attribution: None,
+            palw_offence_attribution: self.palw_offence_attribution.filter(|_| keep_public_fences),
             // ADR-0152 R-core+ (S-SPEC §5): CARRIED, like the audit fence, never reset — an
             // overridden testnet-12 then fails `validate_palw_v2` on the prerequisites the override
             // dropped, instead of silently disarming R-core+.
@@ -6854,16 +6882,16 @@ impl Params {
             // Lane F2 (post-launch): CARRIED with the bundle whose mirror it matches, beside its one
             // prerequisite (R-core+), which is carried too.
             palw_floor_refusal_retry: self.palw_floor_refusal_retry,
-            palw_artifact_root_ownership: None,
-            palw_operator_id_unique: None,
+            palw_artifact_root_ownership: self.palw_artifact_root_ownership.filter(|_| keep_public_fences),
+            palw_operator_id_unique: self.palw_operator_id_unique.filter(|_| keep_public_fences),
             palw_objective_offence: self.palw_objective_offence,
             palw_seat_gate_possession: self.palw_seat_gate_possession,
             palw_class_receipt_window: self.palw_class_receipt_window,
             palw_execution_quanta: self.palw_execution_quanta,
-            palw_public_model_source_required: None,
-            palw_economic_safety: None,
-            palw_canonical_work: None,
-            palw_admission_independence: None,
+            palw_public_model_source_required: self.palw_public_model_source_required.filter(|_| keep_public_fences),
+            palw_economic_safety: self.palw_economic_safety.filter(|_| keep_public_fences),
+            palw_canonical_work: self.palw_canonical_work.filter(|_| keep_public_fences),
+            palw_admission_independence: self.palw_admission_independence.filter(|_| keep_public_fences),
             palw_context_ladder: self.palw_context_ladder,
             palw_panel_da: self.palw_panel_da,
             palw_certification_rent: self.palw_certification_rent,
@@ -7060,7 +7088,7 @@ impl Params {
             palw_admission_audit_period_daa: self.palw_admission_audit_period_daa,
             // Rides with `palw_economic_safety`, which an override drops below: stated without it,
             // `validate_palw_v2` would refuse the result.
-            palw_exec_quantum_maturity_daa: None,
+            palw_exec_quantum_maturity_daa: self.palw_exec_quantum_maturity_daa.filter(|_| keep_public_fences),
             palw_difficulty_priced_rows: self.palw_difficulty_priced_rows,
             palw_receipt_rows_unpriced: self.palw_receipt_rows_unpriced,
             palw_attempt_header_pins: self.palw_attempt_header_pins,
@@ -14912,7 +14940,7 @@ mod consensus_params_id_tests;
 mod model_panel_one_retention_config_tests;
 
 #[cfg(test)]
-mod current_protocol_config_tests;
+pub(crate) mod current_protocol_config_tests;
 
 #[cfg(test)]
 mod fingerprint_probe {

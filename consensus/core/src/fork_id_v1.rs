@@ -515,6 +515,13 @@ pub fn fork_id_refusal_height_v1(params: &Params, local_daa_score: u64, peer_fir
 }
 
 #[cfg(test)]
+#[path = "../tests/support/positive_assignment.rs"]
+mod assignment_probe;
+#[cfg(test)]
+#[path = "../tests/support/funding_relay.rs"]
+mod relay_probe;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::params::{
@@ -612,12 +619,48 @@ mod tests {
     /// added to `Params` and not to `palw_fences_v1` cannot reach here at all, and one added to
     /// both but not here fails the probe by name instead of passing silently.
     fn set_fence_for_probe(params: &mut Params, name: &str, at: ForkActivation) {
+        let court = || crate::config::params::current_protocol_config_tests::funded_court_fixture(at.daa_score());
         match name {
             // Independent later fences are probed separately; neither changes the production codec or policy.
             "palw_model_panel_one_v1" => params.palw_model_panel_one_v1 = Some(at),
             "palw_model_panel_one_retention_v1" => params.palw_model_panel_one_retention_v1 = Some(at),
             "palw_common_admission_v1" => params.palw_common_admission_v1 = Some(at),
             "palw_full_protocol_v1" => params.palw_full_protocol_v1 = Some(at),
+            "palw_batch_plain_output_v2" => {
+                params.palw_batch_plain_output_v2 = Some(crate::palw_batch_court_v1::plain_output_transport::BatchPlainOutputTransportV2 {
+                    activation: at, maximum_source_blocks: 1, maximum_source_controls: 1, maximum_work_per_pass: 1,
+                    maximum_io_per_pass: 1, maximum_workspace_per_carrier: 1, maximum_prefix_bytes: 1, maximum_prefix_work_per_byte: 1,
+                });
+            }
+            "palw_tokenizer_registration_v1" => params.palw_tokenizer_registration_v1 = crate::config::params::planning_probe_params(at).palw_tokenizer_registration_v1,
+            "palw_tokenizer_registration_open_cutoff_v1" => {
+                let fence = params.palw_tokenizer_registration_v1.get_or_insert_with(|| {
+                    crate::config::params::planning_probe_params(ForkActivation::new(1)).palw_tokenizer_registration_v1.unwrap()
+                });
+                fence.open_cutoff = Some(at);
+            }
+            "palw_manifest_ingress_v3" => params.palw_manifest_ingress_v3 = crate::config::params::planning_probe_params(at).palw_manifest_ingress_v3,
+            "palw_protected_planning_v3" => params.palw_protected_planning_v3 = crate::config::params::planning_probe_params(at).palw_protected_planning_v3,
+            "palw_positive_assignment_v2" => {
+                let court = crate::config::params::PositiveCourtFenceV2::unapproved_probe_at(at);
+                params.palw_positive_assignment_v2 = Some(crate::config::params::PositiveAssignmentFenceV2 {
+                    activation: at, policy: super::assignment_probe::policy(&court), native_preimages: None, service_capacity: None,
+                });
+            }
+            "palw_positive_funding_relay_v2" => params.palw_positive_funding_relay_v2 = Some(super::relay_probe::relay_fence(at.daa_score())),
+            "palw_verifier_watch_v1" => {
+                params.palw_verifier_watch_v1 = Some(crate::palw_verifier_watch_v1::PalwVerifierWatchFenceV1 {
+                    activation: at, policy: crate::palw_verifier_watch_v1::tests::policy(),
+                });
+                params.sync_palw_verifier_watch_v1();
+            }
+            "palw_court_family_supplier_v1" => params.palw_court_family_supplier_v1 = Some(at),
+            "palw_post_final_policy_v1" => params.palw_post_final_policy = court().post_final,
+            "palw_split_filing_policy_v1" => params.palw_split_filing_policy = court().split_filing,
+            "palw_local_evidence_policy_v1" => params.palw_local_evidence_policy = court().local_evidence,
+            "palw_qf1_supplier_attribution" => params.palw_qf1_supplier_attribution = court().supplier_attribution,
+            "palw_winner_court_clock" => params.palw_winner_court_clock = Some(court().court_clock),
+            "palw_bmr1_policy" => params.palw_bmr1_policy = Some(court().bond_policy),
             "palw_t12_model_governance" => params.palw_t12_model_governance = Some(
                 crate::palw_tb1::mad2_profile::test_profile(at.daa_score(), at.daa_score())
             ),

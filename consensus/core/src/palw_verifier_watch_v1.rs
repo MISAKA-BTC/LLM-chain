@@ -126,9 +126,9 @@ impl crate::config::params::Params {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn policy() -> PalwVerifierWatchPolicyV1 {
+    pub(crate) fn policy() -> PalwVerifierWatchPolicyV1 {
         PalwVerifierWatchPolicyV1 {
             epoch_length_daa: 100,
             check_probability_ppm: 500_000,
