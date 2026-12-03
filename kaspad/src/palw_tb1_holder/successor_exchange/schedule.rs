@@ -318,59 +318,115 @@ impl Worker {
         // when a branch returns to an earlier vote or loses its reservation.
         let previous = seat.packet.take();
         let dir = custody::custody(root, &round);
-        native.palw_tb1_read_schedule_state(tip, block, &mut |original| {
-            let prepared = plan.prepare_on_branch(native, block, original, roster, &bytes)?;
-            let qualification = prepared.qualification();
-            let freeze_id = freeze.tb1_freeze_id(id, &qualification.root(), block);
-            if blue < timing.release_from {
-                let vote = release::record_schedule_vote(
-                    &dir,
-                    native,
-                    tip,
-                    import,
-                    state,
-                    &round,
-                    &timing,
-                    &freeze,
-                    block,
-                    &prepared,
-                    local as u8,
-                    &signer,
-                )?;
-                seat.packet = previous.clone();
-                seat.expose(freeze_id, vote);
-                let rows = seat.rows(&dir, freeze_id)?;
-                if let Some(payload) = release::collect_schedule_votes(
-                    native,
-                    tip,
-                    import,
-                    state,
-                    &round,
-                    &timing,
-                    &freeze,
-                    block,
-                    &prepared,
-                    rows.each_ref().map(Option::as_deref),
-                )? {
-                    retain_once(&dir, &format!("quorum-{freeze_id}"), &borsh::to_vec(&rows)?)?;
-                    add(format!("schedule-freeze-{id}.packet"), payload);
+        let prepared = if tip == block {
+            plan.prepare_on_branch(native, block, state, roster, &bytes)?
+        } else {
+            let Some(prepared) = plan.retained_preparation(state, roster, &bytes)? else { return Ok(()) };
+            prepared
+        };
+        let qualification = prepared.qualification();
+        let freeze_id = freeze.tb1_freeze_id(id, &qualification.root(), block);
+        if blue < timing.release_from {
+            let vote = release::record_schedule_vote(
+                &dir,
+                native,
+                tip,
+                import,
+                state,
+                &round,
+                &timing,
+                &freeze,
+                block,
+                &prepared,
+                local as u8,
+                &signer,
+            )?;
+            seat.packet = previous.clone();
+            seat.expose(freeze_id, vote);
+            let rows = seat.rows(&dir, freeze_id)?;
+            if let Some(payload) = release::collect_schedule_votes(
+                native,
+                tip,
+                import,
+                state,
+                &round,
+                &timing,
+                &freeze,
+                block,
+                &prepared,
+                rows.each_ref().map(Option::as_deref),
+            )? {
+                retain_once(&dir, &format!("quorum-{freeze_id}"), &borsh::to_vec(&rows)?)?;
+                add(format!("schedule-freeze-{id}.packet"), payload);
+            }
+        } else {
+            let Some(stability) = round.find_stability(
+                native,
+                tip,
+                &prepared,
+                timing,
+                usize::try_from(limits.max_span).map_err(io::Error::other)?,
+                limits.max_entries as usize,
+                limits.max_entries as usize,
+            )?
+            else {
+                return Ok(());
+            };
+            let shares = custody::shares(root, &round, local, qualification.dealers(), &signer.verification_key, &storage)?;
+            let row = release::sign_schedule_release(
+                &dir,
+                native,
+                tip,
+                import,
+                state,
+                &round,
+                &timing,
+                &freeze,
+                block,
+                &stability,
+                &prepared,
+                local as u8,
+                &signer,
+                &shares,
+                limits.max_release_message as usize,
+            )?;
+            retain_once(&dir, &format!("released-{freeze_id}-{local}"), &row)?;
+            let token = Hash64::from_bytes(
+                *blake2b_simd::blake2b(&[b"schedule-row".as_slice(), freeze_id.as_byte_slice()].concat()).as_array(),
+            );
+            seat.packet = previous.clone();
+            seat.expose(token, row);
+            // Check every incoming row, even after our first paid batch has
+            // been fixed. A branch replay can still expose a second signed
+            // value for the identical freeze and holder.
+            use kaspa_consensus_core::palw_tb1::release_batch_carrier::{
+                common_conflict::compose_schedule_payload, schedule_release_row,
+            };
+            for (sender, packet) in seat.responses.iter().enumerate() {
+                let Some(packet) = packet.as_ref() else { continue };
+                if sender == local
+                    || schedule_release_row(qualification, freeze_id, sender, packet, limits.max_release_message as usize)
+                        .is_none()
+                {
+                    continue;
                 }
-            } else {
-                let Some(stability) = round.find_stability(
-                    native,
-                    tip,
-                    &prepared,
-                    timing,
-                    usize::try_from(limits.max_span).map_err(io::Error::other)?,
-                    limits.max_entries as usize,
-                    limits.max_entries as usize,
-                )?
-                else {
-                    return Ok(());
+                let name = format!("peer-release-{freeze_id}-{sender}");
+                let Some(prior) = super::funding::bounded_packet(&dir.join(&name), seat.max_row)? else {
+                    retain_once(&dir, &name, packet)?;
+                    continue;
                 };
-                let shares = custody::shares(root, &round, local, qualification.dealers(), &signer.verification_key, &storage)?;
-                let row = release::sign_schedule_release(
-                    &dir,
+                if prior == *packet {
+                    continue;
+                }
+                if let Some(evidence) = compose_schedule_payload(&prior, packet)
+                    && native.palw_tb1_check_conflict_packet(tip, &evidence)? == Some((plan.assignment(), sender as u8))
+                {
+                    retain_once(root, &format!("schedule-conflict-{}-{sender}.packet", plan.assignment()), &evidence)?;
+                }
+            }
+            let rows = seat.rows(&dir, token)?;
+            if rows.iter().flatten().count() >= 3 {
+                let payload = release::collect_schedule_releases(
                     native,
                     tip,
                     import,
@@ -381,67 +437,14 @@ impl Worker {
                     block,
                     &stability,
                     &prepared,
-                    local as u8,
-                    &signer,
-                    &shares,
-                    limits.max_release_message as usize,
+                    &rows.each_ref().map(Option::as_deref),
+                    limits.publication(),
                 )?;
-                retain_once(&dir, &format!("released-{freeze_id}-{local}"), &row)?;
-                let token = Hash64::from_bytes(
-                    *blake2b_simd::blake2b(&[b"schedule-row".as_slice(), freeze_id.as_byte_slice()].concat()).as_array(),
-                );
-                seat.packet = previous.clone();
-                seat.expose(token, row);
-                // Check every incoming row, even after our first paid batch has
-                // been fixed. A branch replay can still expose a second signed
-                // value for the identical freeze and holder.
-                use kaspa_consensus_core::palw_tb1::release_batch_carrier::{
-                    common_conflict::compose_schedule_payload, schedule_release_row,
-                };
-                for (sender, packet) in seat.responses.iter().enumerate() {
-                    let Some(packet) = packet.as_ref() else { continue };
-                    if sender == local
-                        || schedule_release_row(qualification, freeze_id, sender, packet, limits.max_release_message as usize)
-                            .is_none()
-                    {
-                        continue;
-                    }
-                    let name = format!("peer-release-{freeze_id}-{sender}");
-                    let Some(prior) = super::funding::bounded_packet(&dir.join(&name), seat.max_row)? else {
-                        retain_once(&dir, &name, packet)?;
-                        continue;
-                    };
-                    if prior == *packet {
-                        continue;
-                    }
-                    if let Some(evidence) = compose_schedule_payload(&prior, packet)
-                        && native.palw_tb1_check_conflict_packet(tip, &evidence)? == Some((plan.assignment(), sender as u8))
-                    {
-                        retain_once(root, &format!("schedule-conflict-{}-{sender}.packet", plan.assignment()), &evidence)?;
-                    }
-                }
-                let rows = seat.rows(&dir, token)?;
-                if rows.iter().flatten().count() >= 3 {
-                    let payload = release::collect_schedule_releases(
-                        native,
-                        tip,
-                        import,
-                        state,
-                        &round,
-                        &timing,
-                        &freeze,
-                        block,
-                        &stability,
-                        &prepared,
-                        &rows.each_ref().map(Option::as_deref),
-                        limits.publication(),
-                    )?;
-                    retain_once(&dir, &format!("quorum-{token}"), &borsh::to_vec(&rows)?)?;
-                    add(format!("schedule-batch-{id}.packet"), payload);
-                }
+                retain_once(&dir, &format!("quorum-{token}"), &borsh::to_vec(&rows)?)?;
+                add(format!("schedule-batch-{id}.packet"), payload);
             }
-            Ok(())
-        })
+        }
+        Ok(())
     }
 
     pub(super) fn receive(
