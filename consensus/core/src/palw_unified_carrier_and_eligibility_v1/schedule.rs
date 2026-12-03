@@ -155,35 +155,72 @@ pub struct ScheduleSeed {
     freeze_id: Hash64,
 }
 
-impl ScheduleSeed {
-    /// The caller resolves the plan's release window and authenticated stable
-    /// freeze. Read both the signed batch and its certificate at branch-pinned
-    /// coordinates. Release positions here are accepting-block blue scores.
-    pub fn from_selected_batch(
-        native: &dyn crate::api::ConsensusApi, parent: Hash64,
-        freeze: &ScheduleFreeze, freeze_block: Hash64, stable_block: Hash64,
-        suite: Hash64, timing_plan: Hash64,
-        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>,
-        release_from: u64, deadline_exclusive: u64, carrier: Hash64, batch_tx: Hash64,
-        accepting: Hash64, certificate_block: Hash64,
-        limits: crate::palw_tb1::publication::PublicationLimits,
-    ) -> std::io::Result<Self> {
+/// Coordinates resolved from the selected plan and its accepted release batch.
+pub struct ScheduleBatch<'a> {
+    pub freeze: &'a ScheduleFreeze,
+    pub freeze_block: Hash64,
+    pub stable_block: Hash64,
+    pub suite: Hash64,
+    pub timing_plan: Hash64,
+    pub release_from: u64,
+    pub deadline_exclusive: u64,
+    pub carrier: Hash64,
+    pub batch_tx: Hash64,
+    pub accepting: Hash64,
+}
+
+impl ScheduleBatch<'_> {
+    /// Build the marker against the selected parent of a candidate template.
+    /// The producer cannot obtain an authenticated ScheduleSeed from this API.
+    pub fn template_marker(
+        &self, native: &dyn crate::api::ConsensusApi, template_parent: Hash64, candidate_blue: u64,
+        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
+    ) -> std::io::Result<[u8; 64]> {
+        self.reconstruct(native, template_parent, candidate_blue, prepared, limits).map(|(marker, _)| marker)
+    }
+
+    /// Authenticate the actual certificate on the consumer's selected prefix.
+    pub fn published_seed(
+        &self, native: &dyn crate::api::ConsensusApi, parent: Hash64, certificate_block: Hash64,
+        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
+    ) -> std::io::Result<ScheduleSeed> {
+        use std::io::{Error, ErrorKind};
+        if certificate_block != parent && !native.is_chain_ancestor_of(certificate_block, parent).map_err(Error::other)? {
+            return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate outside reader prefix"));
+        }
+        let blue = native.get_header(certificate_block).map_err(Error::other)?.blue_score;
+        let predecessor = native.get_ghostdag_data(certificate_block).map_err(Error::other)?.selected_parent;
+        let (marker, seed) = self.reconstruct(native, predecessor, blue, prepared, limits)?;
+        if !native.palw_coinbase_commits_to(self.freeze.network.as_bytes(), certificate_block, &marker).map_err(Error::other)? {
+            return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate commitment missing"));
+        }
+        Ok(seed)
+    }
+
+    fn reconstruct(
+        &self, native: &dyn crate::api::ConsensusApi, template_parent: Hash64, certificate_at: u64,
+        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
+    ) -> std::io::Result<([u8; 64], ScheduleSeed)> {
+        let Self { freeze, freeze_block, stable_block, suite, timing_plan, release_from, deadline_exclusive, carrier, batch_tx, accepting } = *self;
         use crate::palw_tb1::{
             publication::certificate_commitment, release_batch_carrier::decode_release_batch,
             releases::{Tb1ReleaseContext, Tb1ReleaseCut, Tb1ReleaseSet, Tb1SignedRelease},
         };
         use std::io::{Error, ErrorKind};
         let invalid = |msg| Error::new(ErrorKind::InvalidData, msg);
-        let path = [freeze_block, stable_block, carrier, accepting, certificate_block];
+        let path = [freeze_block, stable_block, carrier, accepting];
         for blocks in path.windows(2) {
             if blocks[0] == blocks[1] || !native.is_chain_ancestor_of(blocks[0], blocks[1]).map_err(Error::other)? {
                 return Err(invalid("SCHEDULE release coordinates are outside the selected prefix"));
             }
         }
-        if certificate_block != parent && !native.is_chain_ancestor_of(certificate_block, parent).map_err(Error::other)? {
-            return Err(invalid("SCHEDULE certificate outside reader prefix"));
+        if accepting != template_parent && !native.is_chain_ancestor_of(accepting, template_parent).map_err(Error::other)? {
+            return Err(invalid("SCHEDULE batch outside certificate template prefix"));
         }
         let score = |block| native.get_header(block).map(|header| header.blue_score).map_err(Error::other);
+        if certificate_at <= score(template_parent)? || !(release_from..deadline_exclusive).contains(&certificate_at) {
+            return Err(invalid("SCHEDULE certificate outside its generation window"));
+        }
         let body = native.get_block(carrier).map_err(Error::other)?;
         let accepted = native.get_block_acceptance_data(accepting).map_err(Error::other)?;
         let mut entries = accepted.iter().filter(|group| group.block_hash == carrier)
@@ -204,7 +241,7 @@ impl ScheduleSeed {
         let round_bytes = round.as_bytes();
         let context = Tb1ReleaseContext { round_ref: &round_bytes, qual_root: qualification, freeze_id: freeze_id.as_bytes() };
         let cut = Tb1ReleaseCut { context, closed_at: score(freeze_block)?, stable_at: score(stable_block)?,
-            release_from, deadline_exclusive, certificate_at: score(certificate_block)? };
+            release_from, deadline_exclusive, certificate_at };
         let accepted_position = score(accepting)?;
         let records = decode_release_batch(&tx.payload, limits.records, limits.message_bytes)
             .map_err(|_| invalid("invalid SCHEDULE release batch encoding"))?;
@@ -216,13 +253,12 @@ impl ScheduleSeed {
             .map_err(|_| invalid("invalid SCHEDULE release cut"))?;
         let certificate = set.assemble(limits.matrix_cells).map_err(|_| invalid("incomplete SCHEDULE release quorum"))?;
         let marker = certificate_commitment(batch_tx, &certificate)?;
-        if !native.palw_coinbase_commits_to(freeze.network.as_bytes(), certificate_block, &marker).map_err(Error::other)? {
-            return Err(invalid("SCHEDULE certificate commitment missing"));
-        }
         let bytes = *set.verify_seed(&certificate).map_err(|_| invalid("invalid SCHEDULE certificate"))?.as_bytes();
-        Ok(Self { bytes, round, qualification, freeze_id })
+        Ok((marker, ScheduleSeed { bytes, round, qualification, freeze_id }))
     }
+}
 
+impl ScheduleSeed {
     pub fn for_freeze(&self, freeze: &ScheduleFreeze, block: Hash64) -> Option<&[u8; 32]> {
         (self.freeze_id == freeze.tb1_freeze_id(self.round, &self.qualification, block)).then_some(&self.bytes)
     }
