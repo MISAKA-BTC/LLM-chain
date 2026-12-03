@@ -260,11 +260,12 @@ class CommonRecoveryTest(unittest.TestCase):
                 r.main()
             self.assertIn('only 1 remain outside TB1', errors.getvalue())
             self.assertFalse(packet.exists())
+            errors = StringIO()
             expired = [('tip', 99, plan['deadlineExclusiveDaa'], 1000), ('parent', 98, 209, 0)]
             with patch('sys.argv', args + ['--timing-rpc-port', '1']), patch('misaka_wrpc_json.WsRpc'), \
                     patch.object(r, 'observe_timing', return_value=expired), redirect_stderr(errors), self.assertRaises(SystemExit):
                 r.main()
-            self.assertIn('four key registrations before fresh VSS preparation', errors.getvalue())
+            self.assertIn('parent-state visibility and four CLI key registrations', errors.getvalue())
             self.assertFalse(packet.exists())
             with patch('sys.argv', args), redirect_stderr(errors), self.assertRaises(SystemExit):
                 r.main()
