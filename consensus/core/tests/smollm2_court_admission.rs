@@ -61,6 +61,30 @@ fn shortest_smol_job_uses_local_court_reservations() {
     let admit =
         |clock, local, split| check_registered_winner(&params, &decoder, 1, &disclosure, &class.program, Some(clock), local, split);
     assert_eq!(admit(clock, Some(local), Some(split)), Ok((20_089_560, (49_837, 113_668))));
+    // Include the funded supplier's fourth Original transaction and both split
+    // filing transactions. The v3 preimage has 4,327 bytes with both policy tags
+    // and the fixed-width Moe3Atoms quote (including its funding outpoint).
+    let mut funded = params.clone();
+    funded.palw_qf1_supplier_attribution = Some(kaspa_consensus_core::palw_tb1::material_supplier::AttributionPolicy {
+        from_daa: 1,
+        inclusion_delay_daa: 1,
+        protected_pair_mass: funded.max_block_mass,
+        relay_sompi_per_kg: 1,
+    });
+    let rate = kaspa_consensus_core::palw_tb1::winner_capacity::winner_service_rate(
+        &funded,
+        4327,
+        1,
+        decoder.required_trace_capacity(1, true),
+        clock,
+        (49_837, 113_668),
+        Some(split),
+    )
+    .unwrap();
+    assert_eq!((rate.compute_mass, rate.transient_mass, rate.verification_units), (91_949, 200_460, 17_579_367_825_908));
+    let tb1 = kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.partition.0;
+    assert_eq!(funded.max_block_mass - tb1[0] - rate.compute_mass, 308_051);
+    assert_eq!(funded.max_block_mass - tb1[1] - rate.transient_mass, 39_540);
     for (insufficient, reason) in [
         (Policy { data: clock.data - 1, ..clock }, "local Court transport exceeds the adopted service clocks"),
         (Policy { filing: clock.filing - 1, ..clock }, "local Court transport exceeds the adopted service clocks"),

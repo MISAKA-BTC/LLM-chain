@@ -1025,3 +1025,9 @@ Macの非最適化test profileで、実SmolLM2を開き、登録済みクラス�
 ### 公開受賞原資の期限
 
 有償登録CLIのquote期限照合を、MOE3市場支払時の証拠期間と報酬拘束の両方に合わせた。拘束終了DAA当日を含む契約では、資金を次のDAAまで使用できる必要がある。登録可能なOriginal受付期間内の発効を考慮し、署名前に不足を拒否する。受理後の契約・合意規則に変更はない。資金期限の算例はSmolLM2運用手順を参照。kaspad・misaka-cli型検査終了0。支払側の境界試験を含むTB1・MAD2・Court関連111件成功、手動計測3件ignore。
+
+### 初回SmolLM2の搬送と旧Courtの同時収容
+
+有償供給を含むv3登録本文4,327 B（固定長15 hash、ML-DSA-87所有者鍵、両policyタグ、Moe3Atoms quote）、99葉、1 slotの既存受付fixtureで `winner_service_rate` を照合した。段階ピークはcompute 91,949／transient 200,460、fixtureの再実行率で検証17,579,367,825,908単位。両軸500,000から採択済みTB1 partition全量と同時に引くと、通常取引・既存Court・coinbase等に残るのは308,051／39,540。SmolLM2の直接反証だけのMassを使うとこの余裕を過大評価する。対象回帰1件成功。
+
+IBMの同一選択tip DAA 23,975で、既知の旧Claim 21件はreceipt_licensed 13、panel_bound 1、voided 7。全21件で進行中Court・DA sessionは各0。voided以外の14件は全てnotice期限前で、将来の要求・元の予約を保全する。既存193ブロックの非coinbase取引を同時に足す静的比較では、TB1全枠と新1件の併用で23ブロックが残余を超えた。観測96 DAAには各々少なくとも1つ残余内のブロックがあった。包含保証・旧義務の将来のピーク・公開上限の採択は未確認。[対象Claim・比較条件](docs/evidence/palw/testnet12-smol-winner-mass-23975.json)

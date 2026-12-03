@@ -1,0 +1,245 @@
+{
+  "scope": "Read-only IBM observation of the 21 previously identified legacy claims. Packing compares historical non-coinbase transaction Mass against the hypothetical one-slot residual. Coinbase, contextual storage Mass, future workload and actual admission are outside this comparison.",
+  "sink": "940f8b0f3df276c0b15655c6fcbe48a13e59f9027c37bb91b0c1baddf205f3db549e90ea675cbe2b59fb088da25ae91d379c12e08f89768fac84f7526881fb41",
+  "daa": 23975,
+  "legacyClaims": [
+    {
+      "id": "24a9f2da46bb75680c1ee1d0baaa4bb4547816a5fbe0002a43e12e9f453d78bed9cbdf9717ab2389e9476a36ecf8127c9b07fd6a2bb6281aeaee708cc2ec3635",
+      "phase": "receipt_licensed",
+      "noticeUntil": 25571,
+      "reservedUntil": 32451,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "2703c89d071d46c0bc0683cba11ff1b12cb17dcccbb1196dff73bab8f9fcb6124ea60f9589bfe0664fa1f7fc500c1ae0fe3541e5520d4dd240f592d498c28987",
+      "phase": "voided",
+      "noticeUntil": 25569,
+      "reservedUntil": 32449,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "293fbaf41a174e684921694bcaffd09f08d39c18159026ee5f7408f59f6dd876185a387d08cd53862d96b29d9ff31fec312dcdd4e3f216c1cd4f5f326c795d8c",
+      "phase": "receipt_licensed",
+      "noticeUntil": 25507,
+      "reservedUntil": 32387,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "3c4e21a0d879a432768405349d93b3eae05fbe6bee24a5e2efe45b61dafcdd07bdd82faf7c69443794747e035daab126cc641c4c175f8273a429368acebcdbaf",
+      "phase": "receipt_licensed",
+      "noticeUntil": 25503,
+      "reservedUntil": 32383,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "3c8614bb37d90378b0f7f1b8172052b604d6eb80d37cebd2dfd5a34dc165b8fb0fee8a4105b8641caca68adb5b0deb01d0593c3061539d7336e173067ba21582",
+      "phase": "voided",
+      "noticeUntil": 25507,
+      "reservedUntil": 32387,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "4d6d609f63ce20a1bba0502cb2b21f1d98d1077462400915aa184eb12630c23d73112f085e8a46b857e1a193484ddc9227520aebd8b285c64622730dbb19bf8a",
+      "phase": "receipt_licensed",
+      "noticeUntil": 25506,
+      "reservedUntil": 32386,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "54c20c02ec4b41c2f02bffae2c7d67953549686fc64f26dcb21d2fbf9c4e07cd8f85f1c2fed12fb49a1751b76266ec79da931576037fac4838aa38fafc2fa8f6",
+      "phase": "receipt_licensed",
+      "noticeUntil": 25502,
+      "reservedUntil": 32382,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "62187f8674009f1f0921f5c9439b08c3201489f2d7c49bc47cf82d313e9c4106532db0c537024cf0d1dbab9463223d3e871cbff649625a2e1a4fdf31c10e99e8",
+      "phase": "receipt_licensed",
+      "noticeUntil": 24737,
+      "reservedUntil": 31617,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "6d0668047668bc000a5f9c54c7b68a18bad4559f000dee39742ff7f30546f3e7634f7ac10ae6645be95f96d1ce689ef9210aade260eaa0955dce85d181c8eaff",
+      "phase": "receipt_licensed",
+      "noticeUntil": 25500,
+      "reservedUntil": 32380,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "7a02c087bf1719ed192ca4f609c163ca39b3bce50a53751de5335a3b22cf71a3909bf587a259bbcfd997e4fc2e50ccadffcb091f7f4d87b7cb3df38920323dfd",
+      "phase": "voided",
+      "noticeUntil": 25503,
+      "reservedUntil": 32383,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "902f01202240b67ac8a76a4d60c862566943c3e87bce37f8b2846f5e5f9fdb9a00442905335399d0f7296f3e3d624a10672b4111620e06dcbe28ee0a968c6528",
+      "phase": "receipt_licensed",
+      "noticeUntil": 24734,
+      "reservedUntil": 31614,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "91ab89b75d253ac2c9927a59a72e972fec0f9a41069e15be6bf6a169cd1f8e09afc5e35305493b9856765d68b0db17f4e35ddb7b099f02ea0c946a809b501acf",
+      "phase": "receipt_licensed",
+      "noticeUntil": 25505,
+      "reservedUntil": 32385,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "a61f0d2872bc5f5611dbd4df16e2c5b9e34bd58ab1a8d38948203ef9db63740b8072725e5d3d08eea79981cc6490df971226e77c7975aebd88edce7755b8e9cc",
+      "phase": "voided",
+      "noticeUntil": 25508,
+      "reservedUntil": 32388,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "b1da07d35c059f9e4940e8a505b3fab00f2bed0730b708db19b39cd499c444fa8c4e0cfdaade7966ee5668896d3caf82bbce15e8e48edbe508fb1c97480360a9",
+      "phase": "voided",
+      "noticeUntil": 25504,
+      "reservedUntil": 32384,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "bf26fb3f0f8c773bbae67d799ff083259c692e371ff25dc1235970968ad81843605407bcbbbaa75a864610c3ad9b8667ccd81451389f4b210e214460abf6ab34",
+      "phase": "voided",
+      "noticeUntil": 25570,
+      "reservedUntil": 32450,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "c85afecf9d9b6f2765820a3484aca89a24738fa887d7ae22a9e06f436812472788485c9c70376ca66c3bf36054d01cf505af4ce7733ad214347abcb2138bedcf",
+      "phase": "receipt_licensed",
+      "noticeUntil": 24733,
+      "reservedUntil": 31613,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "caff796e46a4f37d4ea22737e2ecd7560e65741ff909ee9792568e4ae51e68babdb0af53feb5165b91e0d296b04db4f3dafe170363eed955d4eff7d337a30f2b",
+      "phase": "receipt_licensed",
+      "noticeUntil": 25506,
+      "reservedUntil": 32386,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "d6d08df852326693205913f31f38b4a169479aaadaa41f3ab62520f49c9676df5e25f9804bb084eff18d0aad632a8824aac00824d9d0f09dc5d0c6088e70649c",
+      "phase": "panel_bound",
+      "noticeUntil": 26041,
+      "reservedUntil": 32921,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "e4700a295d5eaf097fee99dca0a4534bf5624b4c6871fcba2b965827f1b3199752ed938f78442a97fc77925ca3f32d2befcc3556063f4a689c9cee715beec64e",
+      "phase": "receipt_licensed",
+      "noticeUntil": 24736,
+      "reservedUntil": 31616,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "f00d464aaa10547c7ea76eb8bb9b59b840e8d6bd4280720f14c0124eea1d06221415ec76c34a6a1b5a318593bb08cdf5604a6421b9ac9aedd5491b199cabe30c",
+      "phase": "receipt_licensed",
+      "noticeUntil": 25502,
+      "reservedUntil": 32382,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    },
+    {
+      "id": "fea451420a63e9fbf26073abee9062513fc111c204fcc23ac123c059a9977823f74ea8e9f327e65af36e6736ccd76d89500f8350843a572949e3f258340a9c85",
+      "phase": "voided",
+      "noticeUntil": 25504,
+      "reservedUntil": 32384,
+      "courtSessions": 0,
+      "daSessions": 0,
+      "accusationPending": false,
+      "disputeHolds": false
+    }
+  ],
+  "historicalSample": {
+    "inputSha256": "107e1185660c2f39cdb9da937e1d1fd5cd79b96bedbc889677d4ca202a40818d",
+    "first": "b6c16134ba3e01278ecd6c1d3a2971425597ec82b77d4748053efe494a3706329b945ed76adfe10856d984accb8854d9033cc541e52c71c1f3eb09c473ee0d6a",
+    "last": "6491646d248e2f26dd22e0a445abc8a46efff1903197cd9c395acc6b540484e86379fd5557d1ddcf169d0e6e67627661521b2d2910f3752ca18b4c2378e625e8",
+    "blocks": 193,
+    "daaRange": [
+      23484,
+      23579
+    ],
+    "comparisons": {
+      "winnerOnly": {
+        "residualCompute": 408051,
+        "residualTransient": 299540,
+        "blocksExceeding": 21,
+        "longestConsecutiveBlocksExceeding": 2,
+        "distinctDaa": 96,
+        "daaWithoutAnyFittingObservedBlock": 0
+      },
+      "winnerAndFullTb1": {
+        "residualCompute": 308051,
+        "residualTransient": 39540,
+        "blocksExceeding": 23,
+        "longestConsecutiveBlocksExceeding": 2,
+        "distinctDaa": 96,
+        "daaWithoutAnyFittingObservedBlock": 0
+      }
+    }
+  }
+}
