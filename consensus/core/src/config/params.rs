@@ -277,6 +277,16 @@ pub struct CommonDutySettings {
     pub target_low: [u8; 32],
     pub court_clock: crate::palw_tb1::winner_clock::Policy,
     pub bond_policy: crate::palw_bmr1_consent::Policy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_capacity: Option<crate::palw_tb1::winner_capacity::ServiceVector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_evidence: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_filing: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier_attribution: Option<crate::palw_tb1::material_supplier::AttributionPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_governance: Option<crate::palw_tb1::mad2_profile::ModelGovernanceProfile>,
 }
 
 impl CommonDutySettings {
@@ -287,6 +297,11 @@ impl CommonDutySettings {
             winner_registration_daa: params.palw_ticket_qualified_panel_v1?.daa_score(),
             difficulty_snapshot, target_high, target_low,
             court_clock: params.palw_winner_court_clock?, bond_policy: params.palw_bmr1_policy?,
+            service_capacity: params.palw_winner_service_capacity,
+            local_evidence: params.palw_local_evidence_policy,
+            split_filing: params.palw_split_filing_policy,
+            supplier_attribution: params.palw_qf1_supplier_attribution,
+            model_governance: params.palw_t12_model_governance,
         })
     }
     fn difficulty(&self) -> (crate::Hash64, [u8; 33]) {
@@ -6863,13 +6878,13 @@ impl Params {
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.winner_registration_daa)).or(self.palw_ticket_qualified_panel_v1),
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
-            palw_qf1_supplier_attribution: self.palw_qf1_supplier_attribution,
-            palw_split_filing_policy: self.palw_split_filing_policy,
-            palw_local_evidence_policy: self.palw_local_evidence_policy,
-            palw_winner_service_capacity: self.palw_winner_service_capacity,
+            palw_qf1_supplier_attribution: overrides.palw_common_duty.and_then(|p| p.supplier_attribution).or(self.palw_qf1_supplier_attribution),
+            palw_split_filing_policy: overrides.palw_common_duty.and_then(|p| p.split_filing).or(self.palw_split_filing_policy),
+            palw_local_evidence_policy: overrides.palw_common_duty.and_then(|p| p.local_evidence).or(self.palw_local_evidence_policy),
+            palw_winner_service_capacity: overrides.palw_common_duty.and_then(|p| p.service_capacity).or(self.palw_winner_service_capacity),
             palw_winner_court_clock: overrides.palw_common_duty.map(|p| p.court_clock).or(self.palw_winner_court_clock),
             palw_bmr1_policy: overrides.palw_common_duty.map(|p| p.bond_policy).or(self.palw_bmr1_policy),
-            palw_t12_model_governance: self.palw_t12_model_governance,
+            palw_t12_model_governance: overrides.palw_common_duty.and_then(|p| p.model_governance).or(self.palw_t12_model_governance),
             palw_court_clock_v2: self.palw_court_clock_v2,
             palw_panel_da_disclosure_v1: self.palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1: self.palw_staged_float_constraint_v1,

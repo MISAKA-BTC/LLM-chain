@@ -300,3 +300,5 @@ ML-DSA-87のPXE2署名はslice statementと、そのcoinbaseを含むheaderを�
 署名前に同じslotの予約を永続化する。再起動後もファイルと兄弟の `.lock` を同じ状態で復元する。
 許可後の試験では、TXかSLICEの一方を予約した直後の停止、両producerの同時起動、
 PoW途中の枝変更、別のanchor・work・purposeのmarkerを確認する。
+
+統合版の `palw_common_duty` は `service_capacity`、`local_evidence`、`split_filing`、`supplier_attribution`、`model_governance` を同じ設定ファイルから読み込む。各欄は採択された値を指定する。省略時は対象ネットワークの既存設定を継承し、未設定の公開経路は閉じたままとする。

@@ -26,7 +26,7 @@ pub struct SupplierTerms {
 
 /// Native consensus policy selected for funded QF1 response turns. All
 /// quantities enter the network identity and the supplier's own signature.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize, serde::Deserialize)]
 pub struct AttributionPolicy {
     pub from_daa: u64,
     pub inclusion_delay_daa: u64,

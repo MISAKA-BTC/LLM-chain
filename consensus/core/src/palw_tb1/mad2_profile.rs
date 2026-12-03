@@ -4,7 +4,7 @@ use crate::{Hash64, config::params::Params, network::NetworkType, palw_model_pau
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::num::NonZeroU64;
 
-#[derive(Clone, Copy, Debug, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, BorshSerialize, BorshDeserialize, serde::Serialize, serde::Deserialize)]
 pub struct ModelGovernanceProfile {
     pub activation_daa: u64,
     pub full_protocol_daa: u64,

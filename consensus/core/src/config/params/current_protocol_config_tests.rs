@@ -208,6 +208,7 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     assert_eq!(params.palw_winner_schedule_policy(), Some(policy));
     let encoded = serde_json::to_vec(&super::OverrideParams::from(params.clone())).unwrap();
     let restored = palw_t12_shipped_params().override_params(serde_json::from_slice(&encoded).unwrap());
+    assert_eq!(restored.palw_winner_service_capacity, Some(service_capacity()));
     assert_eq!(restored.palw_winner_schedule_policy(), Some(policy));
     assert_eq!(restored.palw_tb1_common_roles_cut(), Some(cut));
     assert_eq!(restored.palw_winner_difficulty, params.palw_winner_difficulty);
