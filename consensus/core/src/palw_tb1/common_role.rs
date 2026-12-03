@@ -145,6 +145,11 @@ impl CommonRoleFreeze {
             return Err("ROLE freeze differs from authorized schedule or duty terms");
         }
 
+        if params.palw_tb1_stage_capacity_policy().is_some_and(|policy|
+            policy.authenticated_handover && !policy.reserves_public_evidence(terms.max_candidates)
+        ) {
+            return Err("ROLE candidate and assignment evidence exceeds reserved storage");
+        }
         let qual_root = qualification_root(ready)?;
         let candidates = funded_common_candidates(params, state, terms.exposure_sompi, terms.max_candidates, unspent)?;
         if candidates.len() < 4 { return Err("fewer than four distinct eligible common participants"); }
@@ -282,6 +287,8 @@ mod tests {
         };
         let seed = Tb1BeaconSeed::from_retained([6; 32]);
         let accepted = frozen.assignment(frozen.round, frozen.id(), &seed, id(22), id(21)).unwrap();
+        assert_eq!(borsh::to_vec(&frozen).unwrap().len(), 489 + 132 * frozen.candidates.len());
+        assert_eq!(borsh::to_vec(&accepted).unwrap().len(), 784);
         assert_eq!(accepted.seats.map(|s| s.operator).into_iter().collect::<BTreeSet<_>>().len(), 4);
         assert!(accepted.seats.iter().all(|s| frozen.candidates.contains(s)));
         assert!(frozen.assignment(id(99), frozen.id(), &seed, id(22), id(21)).is_err());

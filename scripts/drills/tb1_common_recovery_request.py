@@ -40,7 +40,7 @@ def fields(obj, names):
         raise ValueError(f'expected exactly these fields: {names}')
 
 
-def reviewed_stage_policy(profile, expected_id):
+def reviewed_stage_policy(profile, expected_id, max_candidates=4):
     """Encode the exact Rust stage_capacity::Policy fields in Borsh order."""
     short = isinstance(profile, dict) and 'publicationPolicy' in profile
     fields(profile, 'partition phases maxOpenAssignments' + (' publicationPolicy' if short else ''))
@@ -84,7 +84,7 @@ def reviewed_stage_policy(profile, expected_id):
         vss = sum(count * size for _, count, size in public_vss_shapes(COMMON_SIGNATURE_BYTES))
         common = vss + SHORT_FREEZE_BYTES + release_batch_bytes(4, 4, COMMON_SIGNATURE_BYTES) + 8 + 2 * 64
         filings = 4 * (3 * 64 + 4 + 8 + release_batch_bytes(2, 4, COMMON_SIGNATURE_BYTES))
-        extra = {'EXEC': 8 + 64, 'PANEL': 0, 'ROLE': filings + 236 + HANDOVER_BYTES + INITIAL_PROOF_STOCK}
+        extra = {'EXEC': 8 + 64, 'PANEL': 0, 'ROLE': filings + 236 + HANDOVER_BYTES + INITIAL_PROOF_STOCK + 489 + 132 * uint(max_candidates, 32) + 784}
         for purpose, stages in phases.items():
             minimum = common + extra[purpose]
             if stages[8][5] < minimum:
@@ -1313,8 +1313,11 @@ def main():
         continuation = None
         if args.role_continuation:
             terms_path, schedule_path = args.role_continuation
+            terms = json.loads(terms_path.read_bytes())
+            if key_bound:
+                reviewed_stage_policy(reviewed_policy['profile'], proposal['ruleset']['stagePolicyId'], terms['max_candidates'])
             continuation = review_role_continuation(
-                proposal, json.loads(terms_path.read_bytes()), schedule_path.read_bytes(),
+                proposal, terms, schedule_path.read_bytes(),
                 reviewed_policy['profile'] if reviewed_policy else None)
             if key_bound and reviewing and not continuation['paidOriginalWindow']['fitsEarliestOriginal']:
                 raise ValueError('successor rolling schedule cannot include a paid Original before PANEL close (minimum blue gap 8)')
