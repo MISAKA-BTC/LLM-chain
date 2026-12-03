@@ -1378,6 +1378,53 @@ mod tests {
     }
 
     #[test]
+    fn pq_pruned_receiver_restores_selected_keys_and_freeze_from_the_witnessed_branch() {
+        use kaspa_consensus_core::{
+            palw_direct_row_export_v1::write_direct_row_generation_v1,
+            palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+            palw_state_v2::{PalwChainStateV2, PalwStateParamsV2},
+            pq_accounts::internal_address,
+        };
+        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let (network, owner) = (h(2), h(3));
+        let address = internal_address(network, owner);
+        let branch = |generation: u64, commitment, freeze| {
+            let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(network, h(9)), None, Default::default());
+            let key = [b"PQ/account/v1/".as_slice(), &address].concat();
+            route.aux.insert((212, key), borsh::to_vec(&(owner, generation, commitment, true)).unwrap());
+            if freeze {
+                let record = borsh::to_vec(&(1u64, h(7), 120u64, h(8))).unwrap();
+                route.aux.insert((212, b"PQ/emergency-freeze/mldsa87/v1".to_vec()), record);
+            }
+            let mut carriage = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
+            carriage.kernel_route = Some(route);
+            carriage.into_state(&params, None).unwrap()
+        };
+        let rotated = branch(1, h(5), true);
+        let sibling = branch(0, h(4), false);
+        let import = |rows: &PalwChainStateV2, body: &PalwChainStateV2| {
+            let carriage = PalwStateCarriageV2::from_state(body);
+            let raw = borsh::to_vec(&SnapshotEnvelope { carriage: &carriage, declarations: &[] }).unwrap();
+            let mut wire = Vec::new();
+            let decoded = write_direct_row_generation_v1(rows, &raw, &mut wire).unwrap();
+            let profile = SnapshotCompressionV1 { codec: SNAPSHOT_CODEC_ROWS_V1, nonce: [53; 32], decoded };
+            let receiver = receive_compressed_raw(&Arc::new(Semaphore::new(1)), &wire, profile);
+            let witness = rotated.state_root();
+            let ((body, _), _lease, inventory) = receiver.decode_row_generation_with_native_lease(witness).ok()?;
+            let restored = body.into_state(&params, Some(witness)).ok()?;
+            inventory.matches_state(&restored).unwrap().then_some(restored)
+        };
+        let imported = import(&rotated, &rotated).unwrap();
+        let registry = imported.kernel_route().unwrap();
+        let policy = registry.pq_account(owner, address).unwrap().unwrap();
+        assert_eq!((policy.generation, policy.key_commitment, policy.require_both_for_spend), (1, h(5), true));
+        assert!(registry.pq_normal_active(119).unwrap());
+        assert!(!registry.pq_normal_active(120).unwrap());
+        assert!(import(&sibling, &rotated).is_none());
+        assert!(import(&rotated, &sibling).is_none());
+    }
+
+    #[test]
     fn rfc37_authenticated_generation_classifies_suffix_capacity_disk_and_encoding_failures() {
         use kaspa_consensus_core::{palw_native_resource_v1::NativeCoverageV1, palw_state_v2::PalwChainStateV2};
         let state = PalwChainStateV2::genesis();

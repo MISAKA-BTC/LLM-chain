@@ -6719,12 +6719,28 @@ impl VirtualStateProcessor {
         };
         require_target(self.pruning_point_store.read().pruning_point().map_err(|e| unavailable("pruning-point store", e))?)?;
         let new_pruning_point_header = self.headers_store.get_header(new_pruning_point).map_err(|e| unavailable("L1 header", e))?;
-        let parent_state = if self.evm_pq_launch.is_some_and(|p| new_pruning_point_header.daa_score >= p.activation_daa) {
+        let new_pruning_point_transactions =
+            self.block_transactions_store.get(new_pruning_point).map_err(|e| unavailable("block transactions", e))?;
+        if !new_pruning_point_transactions.first().is_some_and(|tx| tx.is_coinbase()) {
+            return Err(PruningImportError::NewPruningPointTxErrors);
+        }
+        // Coinbase has no spending authority to verify. A pruned coinbase-only point
+        // can be imported before any predecessor registry is available locally.
+        let needs_registry = new_pruning_point_transactions.len() > 1
+            && self.evm_pq_launch.is_some_and(|p| new_pruning_point_header.daa_score >= p.activation_daa);
+        let parent_state = if needs_registry {
             let parent = self.ghostdag_store.get_selected_parent(new_pruning_point).map_err(|e| unavailable("PQ selected parent", e))?;
             self.palw_v2_state_at(parent)
-        } else { None };
-        let registry = self.native_registry(new_pruning_point_header.daa_score, parent_state.as_ref().map(|(_, s)| &***s))
-            .map_err(|e| PruningImportError::PruningPointImportContextUnavailable(new_pruning_point, format!("PQ input registry: {e:?}")))?;
+        } else {
+            None
+        };
+        let registry = if needs_registry {
+            self.native_registry(new_pruning_point_header.daa_score, parent_state.as_ref().map(|(_, s)| &***s)).map_err(|e| {
+                PruningImportError::PruningPointImportContextUnavailable(new_pruning_point, format!("PQ input registry: {e:?}"))
+            })?
+        } else {
+            None
+        };
         let scheme = self.utxo_commitment_scheme_at(new_pruning_point_header.daa_score);
         if imported_utxo_multiset.scheme() != scheme {
             return Err(PruningImportError::PruningPointImportContextUnavailable(
@@ -6798,6 +6814,19 @@ impl VirtualStateProcessor {
         if staged_hash != new_pruning_point_header.utxo_commitment {
             return Err(PruningImportError::ImportedMultisetHashMismatch(new_pruning_point_header.utxo_commitment, staged_hash));
         }
+        // Validate against the exact staging table whose commitment was just
+        // checked. A failed spend must leave the old virtual UTXO view intact.
+        let validated_transactions = self.validate_transactions_in_parallel(
+            &new_pruning_point_transactions,
+            &pruning_meta_read.utxo_set,
+            new_pruning_point_header.daa_score,
+            registry,
+            TxValidationFlags::Full,
+        );
+        if validated_transactions.len() != new_pruning_point_transactions.len() - 1 {
+            return Err(PruningImportError::NewPruningPointTxErrors);
+        }
+
         {
             // Copy the pruning-point UTXO set into virtual's UTXO set.
             #[cfg(any(test, feature = "private-integration-config"))]
@@ -6818,21 +6847,6 @@ impl VirtualStateProcessor {
         }
 
         drop(pruning_meta_read);
-
-        // Validate transactions of the pruning point itself while its target stays pinned.
-        let new_pruning_point_transactions =
-            self.block_transactions_store.get(new_pruning_point).map_err(|e| unavailable("block transactions", e))?;
-        let validated_transactions = self.validate_transactions_in_parallel(
-            &new_pruning_point_transactions,
-            &virtual_write.utxo_set,
-            new_pruning_point_header.daa_score,
-            registry,
-            TxValidationFlags::Full,
-        );
-        if validated_transactions.len() < new_pruning_point_transactions.len() - 1 {
-            // Some non-coinbase transactions are invalid
-            return Err(PruningImportError::NewPruningPointTxErrors);
-        }
 
         {
             // Submit partial UTXO state for the pruning point.
