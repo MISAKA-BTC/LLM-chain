@@ -15,6 +15,8 @@ struct SignedStage {
     common_panel_close: Option<Hash64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     g14_approval: Option<kaspa_consensus_core::palw_tb1::panel_reply_carrier::G14PacketTerms>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_final: Option<kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms>,
     transactions: Vec<RpcTransaction>,
 }
 
@@ -42,7 +44,8 @@ pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_j
     let source_parent = serde_json::from_value(packet["point"].clone()).map_err(error)?;
     let common_panel_close = packet.get("commonPanelExecClose").cloned().map(serde_json::from_value).transpose().map_err(error)?;
     let g14_approval = result.get("g14Approval").cloned().map(serde_json::from_value).transpose().map_err(error)?;
-    let stage = SignedStage { genesis, pinned_block, source_parent, common_panel_close, g14_approval, transactions };
+    let public_final = result.get("publicFinal").cloned().map(serde_json::from_value).transpose().map_err(error)?;
+    let stage = SignedStage { genesis, pinned_block, source_parent, common_panel_close, g14_approval, public_final, transactions };
     write_new_json(path, &stage)
 }
 
@@ -1128,6 +1131,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
     }
     use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, work_disclosure};
+    if let Some(terms) = stage.public_final { terms.check_group(&native).map_err(error)?; }
     if let Some(marker) = native.iter().find(|tx| tx.payload.starts_with(FINAL_TAG)) {
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_tb1::candidate_carriage};
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
@@ -1143,8 +1147,14 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let disclosure = work_disclosure(&native).map_err(error)?;
         let close = qf1_source_body(&node, &live.state, source.reference.close).await?;
         let original = qf1_source_body(&node, &live.state, original).await?;
-        misaka_cli::paid_hex64::review_final(&node.params, &live.state, live.parent, daa, source, &close, &original, disclosure)
+        let reviewed_marker = misaka_cli::paid_hex64::review_final(&node.params, &live.state, live.parent, daa, source, &close, &original, disclosure)
             .map_err(error)?;
+        if let Some(terms) = stage.public_final {
+            let current = kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms::from_review(
+                &live.state, source.reference, daa, reviewed_marker,
+            ).map_err(error)?;
+            if current != terms { return Err(error("Final packet differs from the current Court decision or reservation")); }
+        }
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
             return Err(error("selected tip changed during Final review; retry the signed packet"));
         }

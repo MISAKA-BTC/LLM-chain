@@ -714,13 +714,14 @@ fn prepare_with_tip(
             disclosure.extend_from_slice(&token.to_le_bytes());
         }
         let marker = review_final(params, state, point.block, intake_daa, source, &close, &original, &disclosure[TAG.len()..])?;
+        let terms = kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms::from_review(state, source.reference, intake_daa, marker)?;
         let txs = [
             fund(&config, a, FINAL_TAG.to_vec())?,
             fund(&config, b, source.reference.encode().to_vec())?,
             fund(&config, c, disclosure)?,
         ];
         return Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
-            "attempt":hex(&attempt),"descriptor":descriptor,"reviewDaa":intake_daa,"result":{"claim":source.reference.claim,"marker":hex(&marker),"transactions":txs}}));
+            "attempt":hex(&attempt),"descriptor":descriptor,"reviewDaa":intake_daa,"result":{"claim":source.reference.claim,"marker":hex(&marker),"publicFinal":terms,"transactions":txs}}));
     }
     let open_execution = || -> Result<_, Box<dyn std::error::Error>> {
         let artifact_path = request.artifact.as_deref().ok_or("execution requires the registered artifact")?;

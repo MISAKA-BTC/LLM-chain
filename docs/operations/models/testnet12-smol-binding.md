@@ -310,3 +310,5 @@ python3 scripts/drills/t12_smol_order_series.py --distribution-only \
 同じ掲載先は、当選後に `paid-hex64 --output-packet` が保存したOriginalにも対応する。Original・元の登録を含むjob reference・producer同意の3取引を同梱し、署名済みの資料供給契約がある場合はその第4取引も含める。掲載先では登録本文から得た期限、四Rootから再計算したTicket、固定target、Claim ID、所有者署名を確認する。採掘後は、選択枝のOriginal receiptでClaim IDを照合してからPanel割当に進む。
 
 G14に選出された1席が `paid-hex64` のReplayで全量再実行を終え、一致を確認して保存した承認パケットも同じ掲載先に渡せる。承認と元Claim参照の2取引を同時収録し、選択枝のdutyからNodeが検証した承認markerと、保存したmarkerを照合する。公開Court・Finalの追跡には同じClaim IDを使う。
+
+公開Courtの終端後、CLIのFinal操作で保存したパケットも同じ掲載先へ渡せる。Final要求、元Claimのjob reference、work disclosureを同一ブロックに収録する。期限は元のEXEC資金予約の失効DAAで、当該DAAには掲載できない。選択枝に記録されたFinal receiptとブロックを確認してから受賞・決済へ進む。

@@ -61,6 +61,7 @@ struct PaidPacket {
     pinned_block: Hash64,
     source_parent: Hash64,
     g14_approval: Option<kaspa_consensus_core::palw_tb1::panel_reply_carrier::G14PacketTerms>,
+    public_final: Option<kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms>,
     transactions: Vec<kaspa_rpc_core::RpcTransaction>,
 }
 
@@ -81,7 +82,11 @@ impl PaidPacket {
             }
         }
         use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
-        let (commitment, deadline) = if let Some(terms) = self.g14_approval {
+        if self.public_final.is_some() && self.g14_approval.is_some() { return Err(io::Error::other("conflicting mining stages")); }
+        let (commitment, deadline) = if let Some(terms) = self.public_final {
+            terms.check_group(&transactions).map_err(io::Error::other)?;
+            (terms.marker, terms.deadline_exclusive)
+        } else if let Some(terms) = self.g14_approval {
             terms.check_group(&transactions)?;
             (terms.marker, terms.deadline_exclusive)
         } else if transactions[0].payload.starts_with(qf1_original_carrier::TAG) {
@@ -440,7 +445,7 @@ mod tests {
                 tx.finalize();
                 txs.push(kaspa_rpc_core::RpcTransaction::from(&tx));
             }
-            PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent, g14_approval: None,
+            PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent, g14_approval: None, public_final: None,
                 source_parent: Hash64::from_u64_word(1), transactions: txs }
         };
         let local = packet(1).into_local().unwrap();
@@ -465,6 +470,20 @@ mod tests {
         assert!(terms.check_group(&group[..1]).is_err());
         assert!(G14PacketTerms { claim: Hash64::default(), ..terms }.check_group(&group).is_err());
         assert!(terms.check_group(&[carrier(TAG), carrier(&job.encode())]).is_err());
+    }
+
+    #[test]
+    fn final_packet_requires_its_exact_claim_and_work_disclosure() {
+        use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_tb1::qf1_work_carrier::{FinalPacketTerms, FINAL_TAG, TAG}};
+        let job = Moe2AwardReference { claim: Hash64::from_u64_word(3), attempt: [4; 32],
+            close: Hash64::from_u64_word(5), slot: 1, reservation: Hash64::from_u64_word(6) };
+        let terms = FinalPacketTerms { claim: job.claim, marker: Hash64::from_u64_word(7), deadline_exclusive: 20 };
+        let group = [carrier(FINAL_TAG), carrier(&job.encode()), carrier(&[TAG.as_slice(), &[1]].concat())];
+        assert!(terms.check_group(&group).is_ok());
+        assert!(terms.check_group(&group[..2]).is_err());
+        assert!(FinalPacketTerms { claim: Hash64::default(), ..terms }.check_group(&group).is_err());
+        assert!(terms.check_group(&[carrier(FINAL_TAG), carrier(&job.encode()), carrier(TAG)]).is_err());
     }
 
     #[test]

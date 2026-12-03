@@ -24,6 +24,34 @@ pub const FINAL_TAG: &[u8; 8] = b"FOW1FN01";
 const MAX_DISCLOSURE_BYTES: usize =
     MAX_PROGRAM_DISCLOSURE_BYTES + 4 * CONTEXT as usize + crate::palw_qf1::tir_court::MAX_DISCLOSURE_BYTES;
 
+/// Reviewed terms saved alongside the three signed public Final carriers.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FinalPacketTerms {
+    pub claim: Hash64,
+    pub marker: Hash64,
+    pub deadline_exclusive: u64,
+}
+
+impl FinalPacketTerms {
+    pub fn from_review(state: &PalwChainStateV2, reference: Moe2AwardReference, daa: u64, marker: [u8; 64]) -> Result<Self, &'static str> {
+        let row = reference.parent_reservation(state, daa)?;
+        let deadline_exclusive = row.origin.moe2_exec_expiry().ok_or("missing Final reservation expiry")?;
+        Ok(Self { claim: reference.claim, marker: Hash64::from_bytes(marker), deadline_exclusive })
+    }
+
+    pub fn check_group(&self, transactions: &[Transaction]) -> Result<(), &'static str> {
+        let [request, source, disclosure] = transactions else { return Err("expected three Final carriers"); };
+        if transactions.iter().any(|tx| tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE)
+            || request.payload.as_slice() != FINAL_TAG
+            || Moe2AwardReference::decode(&source.payload).map_err(|err| err.reason())?.claim != self.claim
+            || self.deadline_exclusive == 0 || self.marker == Hash64::default() {
+            return Err("Final packet differs from its claim or reservation terms");
+        }
+        work_disclosure(std::slice::from_ref(disclosure)).map(|_| ())
+    }
+}
+
 /// Public program preimage available to EXEC registration before release.
 pub fn write_program_disclosure(
     bytes: &mut Vec<u8>,
