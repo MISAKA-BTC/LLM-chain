@@ -748,6 +748,42 @@ pub async fn fund_tb1_ready(
     Ok(())
 }
 
+fn schedule_body(path:&Path)->Result<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlanBody,CliError> {
+    borsh::from_slice(&misaka_cli::paid_hex64::read(path,16*1024).map_err(error)?).map_err(error)
+}
+
+pub async fn prove_schedule_channel(ctx:&Ctx,pinned:Hash64,path:&Path,seat:u8,custody:&Path,output:&Path)->CliResult {
+    use std::io::Write;
+    let body=schedule_body(path)?;
+    let node=wallet::connect(ctx).await?;
+    let (view,_)=selected_carriage(&node,pinned).await?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink!=pinned {return Err(error("SCHEDULE enrollment tip changed"));}
+    let proofs=misaka_palw_remote::tb1_exposure::common_keys::sign_schedule_enrollment(&node.params,&view.state,&body,seat,custody).map_err(error)?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink!=pinned {return Err(error("SCHEDULE enrollment tip changed"));}
+    persist_new(output,|file|file.write_all(&proofs).map_err(error))?;
+    println!("{}",serde_json::json!({"assignment":body.assignment,"seat":seat,"pinnedBlock":pinned,"output":output}));
+    Ok(())
+}
+
+pub async fn fund_schedule_plan(ctx:&Ctx,pinned:Hash64,path:&Path,proofs:&[std::path::PathBuf],funding:&Path,output:&Path)->CliResult {
+    use kaspa_consensus_core::{config::Config,palw_state_v2::PalwBondKeyV2};
+    use misaka_palw_remote::tb1_exposure::common_keys::{assemble_schedule_plan,SCHEDULE_ENROLLMENT_BYTES};
+    let node=wallet::connect(ctx).await?;
+    let (view,head)=selected_carriage(&node,pinned).await?;
+    let body=schedule_body(path)?;
+    let signatures:Vec<_>=proofs.iter().map(|path|misaka_cli::paid_hex64::read(path,SCHEDULE_ENROLLMENT_BYTES)).collect::<Result<_,_>>().map_err(error)?;
+    let rows:[&[u8];4]=signatures.iter().map(Vec::as_slice).collect::<Vec<_>>().try_into().map_err(|_|error("expected four SCHEDULE enrollment packets in seat order"))?;
+    let packet=assemble_schedule_plan(&node.params,&view.state,head.blue_score,&body,rows).map_err(error)?;
+    let input=spendable_fee_input(&node,funding).await?;
+    if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink!=pinned {
+        return Err(error("SCHEDULE fee input is bonded or the selected tip changed"));
+    }
+    let tx=misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()),input,packet).map_err(error)?;
+    save(output,pinned,node.params.genesis.hash,&serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
+    println!("{}",serde_json::json!({"assignment":body.assignment,"round":body.round,"pinnedBlock":pinned,"output":output}));
+    Ok(())
+}
+
 pub async fn prove_tb1_keys(
     ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, custody: &Path, output: &Path,
 ) -> CliResult {

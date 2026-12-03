@@ -5591,7 +5591,7 @@ impl VirtualStateProcessor {
     /// not the store tip. Walking is a no-op when they agree. testnet-11 2026-09-21 `df80394b`
     /// committed the store tip `a9a629…` while validators compared the selected-parent root
     /// `7d36f3…` and disqualified a UTXO-valid chain block on that mismatch alone.
-    pub(super) fn palw_v2_state_at(
+    pub(crate) fn palw_v2_state_at(
         &self,
         at: BlockHash,
     ) -> Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)> {

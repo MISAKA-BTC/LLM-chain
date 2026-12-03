@@ -170,3 +170,23 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
 初回ROLE freezeをこのworkerに搬送させる場合は、初回再始動の署名資料で確認済みの CommonRoleTerms をBorsh形式で `initial-role-terms.borsh` に配置する。後続世代では正規の前任freeze・handoverから導出する。
 
 初回認可の搬送では `approved-{assignment}/recovery-{approvalId}.packet` に旧席の署名を集約したTB1RCV03を置き、そのファイル名を `packet` に指定する。workerは署名済み本文、approval ID、全席の共通Bond、容量、選択枝のanchor、予定受付時計を再照合する。後継席の鍵登録では同じディレクトリに所有者と運用者が署名したTB1KEY02を `duty-key-{seat}.packet` として置く。鍵登録の資金指定は入力ごとに分ける。
+
+### SCHEDULE 候補profileの独立通信鍵と通常worker
+
+選出済み共通Bondのcustodyで、既存の3用途鍵を準備した後に
+`mining prepare-tb1-keys --schedule-channel --custody DIR` で第四通信鍵を登録する。
+`--existing-only` は鍵と永続commitmentを照合して公開情報を返す。4席のSCHEDULE通信鍵commitmentを
+`successor-peers.json` のendpointに登録する。各席は `mining prove-schedule-channel` に
+正規状態の `--pinned-block`、Borshの `--plan-body`、自席の `--seat`、
+`--custody` と `--output-proofs` を渡す。役務鍵による委任と独立通信鍵の所持署名は
+同じネットワーク・cohort authority・roster・席・通信鍵に結合する。
+`mining fund-schedule-plan` は同じbody、席順4本の `--proofs`、指定した `--funding` を
+確認し `--output-packet` に署名済み搬送候補を保存する。採択ブロックに基づくplan anchorと
+profileの選択は外部の手続きに従う。
+
+選択枝と稼働profileのplanが一致すると通常workerがphase期限に従って私設VSS交換、公開訂正、
+Ready、freeze投票、署名済みrelease rowを扱う。既存 `common-fees.json` の `assignment` に
+planのassignmentを入れる。公開候補の `packet` は
+`schedule-vss-ROUND-DEALER-SEAT-PHASE-INDEX.packet`、
+`schedule-ready-ROUND-DEALER-SEAT`、`schedule-freeze-ROUND.packet`、
+`schedule-batch-ROUND.packet`。ROUNDはScheduleRoundのround_ref。各行に独立した許可済み手数料UTXOを指定する。

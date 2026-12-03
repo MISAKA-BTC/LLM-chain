@@ -628,6 +628,14 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 handover authorization unavailable"))
     }
 
+    /// Inspect an exact selected PALW state in this consensus instance. Worker signatures
+    /// use the accepted freeze state and the current reservation on the same branch.
+    fn palw_tb1_read_schedule_state(&self, _tip: BlockHash, _block: BlockHash,
+        _read: &mut dyn FnMut(&crate::palw_state_v2::PalwChainStateV2) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_tb1_role_source(&self, tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::common_role::RoleSource>> {
         self.palw_tb1_initial_recovery(tip).map(|row| row.map(crate::palw_tb1::common_role::RoleSource::Legacy))
     }

@@ -2,6 +2,7 @@
 //! delivery again after restart; custody verifies the original private record.
 mod freeze_votes;
 mod funding;
+mod schedule;
 mod release_packets;
 mod handover_votes;
 
@@ -95,6 +96,7 @@ impl TransferHistory {
 pub(super) struct Exchange {
     settings: Settings,
     fees: Option<funding::Fees>,
+    schedule: schedule::Worker,
     root: PathBuf,
     listener: TcpListener,
     current_assignment: Option<AssignmentStart>,
@@ -164,6 +166,7 @@ impl Exchange {
         listener.set_nonblocking(true)?;
         Ok(Some(Self {
             settings,
+            schedule: schedule::Worker::new(params.palw_winner_schedule_policy()),
             fees: funding::Fees::open(root, params.genesis.hash)?,
             root: root.into(),
             listener,
@@ -306,6 +309,28 @@ impl Exchange {
             return Ok(());
         }
         let tip = native.get_sink();
+        let mut incoming = None;
+        if self.schedule.enabled() {
+            if let Err(e) = self.schedule.poll(native, tip, status.epoch, &self.root, &self.settings) {
+                if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                    kaspa_core::warn!("[palw-tb1] SCHEDULE round: {e}");
+                    self.last_warning = Some(Instant::now());
+                }
+            }
+            match self.listener.accept() {
+                Ok((socket, _)) => {
+                    let mut stream = TimedStream::new(socket, Duration::from_secs(2))?;
+                    let mut header = [0; 4];
+                    stream.read_exact(&mut header)?;
+                    if &header == schedule::TAG {
+                        return self.schedule.receive(native, tip, status.epoch, &self.root, &mut stream);
+                    }
+                    incoming = Some((stream, header));
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+                Err(e) => return Err(e),
+            }
+        }
         let common = self.common_journals.observe(native, &self.root);
         let previous_slot = match &self.settings {
             Settings::Pinned(p) => Some(p.slot),
@@ -404,7 +429,7 @@ impl Exchange {
         // First try all dealer routes, then the same directed pairs for each of four dealers.
         let total = self.done.len();
         let next = (0..total).map(|n| (self.cursor + n) % total).find(|&i| i % 4 > slot && !self.done[i] && eligible((i % 24) / 8));
-        let incoming = if self.accept_first || next.is_none() {
+        let socket = if incoming.is_none() && (self.accept_first || next.is_none()) {
             match self.listener.accept() {
                 Ok((s, _)) => Some(s),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
@@ -415,7 +440,9 @@ impl Exchange {
         };
         self.accept_first = !self.accept_first;
         let timeout = Duration::from_secs(2);
-        let (mut stream, header, index) = if let Some(socket) = incoming {
+        let (mut stream, header, index) = if let Some((stream,h)) = incoming {
+            (stream,h,None)
+        } else if let Some(socket) = socket {
             let mut stream = TimedStream::new(socket, timeout)?;
             let mut h = [0u8; 4];
             stream.read_exact(&mut h)?;

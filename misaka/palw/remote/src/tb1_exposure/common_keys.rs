@@ -229,9 +229,132 @@ pub fn existing_common_role_keys(custody: &Path) -> Result<serde_json::Value, Bo
             "publicKeyHex":public[i+1],"commitment":commitments[i+1].to_string()})).collect::<Vec<_>>() }))
 }
 
+/// Explicitly enroll or inspect the independent fourth channel. Existing three-purpose
+/// bindings keep their original serialization and commitments.
+pub fn schedule_channel_key(custody: &Path, existing_only: bool) -> Result<serde_json::Value, Box<dyn Error>> {
+    use std::{fs, io::{Read, Write}, os::unix::io::AsRawFd};
+    let keys = existing_common_role_keys(custody)?;
+    let directory = custody.join("common-87-keys");
+    let lock = fs::File::open(&directory)?;
+    // SAFETY: lock stays open until both the seed and its public commitment are durable.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {return Err(std::io::Error::last_os_error().into());}
+    let path = directory.join("common-channel-SCHEDULE-87.seed");
+    let marker = directory.join("schedule-channel.commitment");
+    if let Err(e) = fs::symlink_metadata(&path) {
+        if e.kind() != std::io::ErrorKind::NotFound || existing_only { return Err(e.into()); }
+        match fs::symlink_metadata(&marker) {
+            Ok(_) => return Err("enrolled SCHEDULE channel seed missing".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        let mut fresh = tempfile::NamedTempFile::new_in(&directory)?;
+        let mut seed = [0;32];
+        fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
+        fresh.write_all(&seed)?;
+        fresh.as_file().sync_all()?;
+        fresh.persist_noclobber(&path)?;
+        lock.sync_all()?;
+    }
+    let seed = read_key(&path)?;
+    let public = ml_dsa_87::generate_key_pair(seed).verification_key;
+    let commitment = channel_commitment(public.as_slice().try_into()?);
+    let hex = faster_hex::hex_string(public.as_slice());
+    if keys["signingKeyHex"].as_str() == Some(&hex)
+        || keys["channels"].as_array().unwrap().iter().any(|key| key["publicKeyHex"].as_str() == Some(&hex))
+        || seed == read_key(&directory.join("storage.key"))? {
+        return Err("SCHEDULE requires an independent communication key".into());
+    }
+    if existing_only {
+        let mut saved = [0;64];
+        let mut marker_file = fs::File::open(marker)?;
+        if marker_file.metadata()?.len()!=64 {return Err("invalid SCHEDULE channel commitment".into());}
+        marker_file.read_exact(&mut saved)?;
+        if saved!=commitment.as_bytes() {return Err("SCHEDULE channel differs from enrollment".into());}
+    } else {retain_once(&directory,"schedule-channel.commitment",commitment.as_byte_slice())?;}
+    Ok(serde_json::json!({"purpose":"SCHEDULE","algorithm":"ML-DSA-87","publicKeyHex":hex,"commitment":commitment.to_string()}))
+}
+
+use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::{SchedulePlanBody, SEAT_DOMAIN, CHANNEL_DOMAIN};
+
+pub const SCHEDULE_ENROLLMENT_BYTES: usize = 2 * kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
+
+fn schedule_roster(params: &Params, state: &PalwChainStateV2, body: &SchedulePlanBody)
+    -> Result<[ml_dsa_87::MLDSA87VerificationKey; 4], Box<dyn Error>> {
+    use kaspa_consensus_core::palw_tb1::{bootstrap::Tb1BootstrapPlan, common_role::RoleSource, qualification::Tb1Roster};
+    let Some(RoleSource::Common(epoch)) = RoleSource::for_schedule(state, body.assignment)? else {
+        return Err("missing selected SCHEDULE service cohort".into());
+    };
+    let point = state.last_point().ok_or("missing selected service point")?;
+    let duty = state.tb1_common_service_duty(body.assignment)?.ok_or("missing original service duty")?;
+    if !params.palw_tb1_common_roles_active_at(point.daa_score) || duty.service_until_exclusive<=point.daa_score
+        || duty.evidence_until_exclusive < body.evidence_until_exclusive_daa || duty.exposure_sompi==0
+        || epoch.authority_id!=Some(body.cohort_authority) || epoch.epoch_number!=body.generation
+        || epoch.plan.suite!=body.suite
+        || body.network!=palw_network_domain_v2_for(params.net.to_string().as_bytes(),Some(params.genesis.hash)) {
+        return Err("SCHEDULE enrollment differs from selected service".into());
+    }
+    let channels=body.channel_keys.each_ref().map(channel_commitment);
+    if channels.iter().enumerate().any(|(index,key)|channels[..index].contains(key))
+        || epoch.channels.iter().flatten().any(|key|channels.contains(key))
+        || epoch.keys.iter().any(|key|channels.contains(&channel_commitment(key))) {
+        return Err("SCHEDULE channels must be distinct from each other and the existing service keys".into());
+    }
+    let keys = epoch.keys.map(ml_dsa_87::MLDSA87VerificationKey::new);
+    let roster = Tb1Roster { coordinates: &Tb1BootstrapPlan::coordinates(), holder_keys: &keys, f: 1 };
+    if roster.root().map_err(|_| "invalid SCHEDULE roster")? != body.roster.as_bytes() {return Err("SCHEDULE roster mismatch".into());}
+    Ok(keys)
+}
+
+/// Enroll one independently provisioned channel under the selected operational key.
+pub fn sign_schedule_enrollment(params: &Params, state: &PalwChainStateV2, body: &SchedulePlanBody, seat: u8, custody: &Path)
+    -> Result<Vec<u8>, Box<dyn Error>> {
+    let keys = schedule_roster(params,state,body)?;
+    let statement = body.signing_statement(seat)?;
+    let _public = schedule_channel_key(custody,true)?;
+    let duty = ml_dsa_87::generate_key_pair(read_key(&custody.join("common-87-keys/common-signing-87.seed"))?);
+    let channel = ml_dsa_87::generate_key_pair(read_key(&custody.join("common-87-keys/common-channel-SCHEDULE-87.seed"))?);
+    if duty.verification_key.as_slice()!=keys[usize::from(seat)].as_slice()
+        || channel.verification_key.as_slice()!=body.channel_keys[usize::from(seat)].as_slice() {
+        return Err("SCHEDULE enrollment differs from custody".into());
+    }
+    retain_once(custody,&format!("schedule-channel-{}-{seat}",body.assignment),&statement)?;
+    let vote=ml_dsa_87::sign(&duty.signing_key,&statement,SEAT_DOMAIN,[0;32]).map_err(|_|"SCHEDULE delegation signing failed")?;
+    let proof=ml_dsa_87::sign(&channel.signing_key,&statement,CHANNEL_DOMAIN,[0;32]).map_err(|_|"SCHEDULE channel signing failed")?;
+    body.verify_enrollment(seat,&duty.verification_key,vote.as_slice(),proof.as_slice())?;
+    Ok([vote.as_slice(),proof.as_slice()].concat())
+}
+
+pub fn assemble_schedule_plan(params: &Params, state: &PalwChainStateV2, blue:u64, body:&SchedulePlanBody, proofs:[&[u8];4])
+    -> Result<Vec<u8>, Box<dyn Error>> {
+    let keys=schedule_roster(params,state,body)?;
+    let policy=params.palw_winner_schedule_policy().ok_or("missing SCHEDULE candidate profile")?;
+    body.check_candidate(&policy,blue,&kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(params))?;
+    if proofs.iter().any(|p|p.len()!=SCHEDULE_ENROLLMENT_BYTES){return Err("invalid SCHEDULE enrollment length".into());}
+    let halves=proofs.map(|p|p.split_at(SCHEDULE_ENROLLMENT_BYTES/2));
+    for (index,(vote,proof)) in halves.iter().enumerate(){
+        body.verify_enrollment(index as u8,&keys[index],vote,proof)?;
+    }
+    Ok(body.encode(halves.map(|pair|pair.0),halves.map(|pair|pair.1))?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn schedule_enrollment_does_not_replace_a_missing_seed() {
+        let dir=tempfile::tempdir().unwrap();
+        let ordinary=prepare_common_role_keys(dir.path()).unwrap();
+        assert!(schedule_channel_key(dir.path(),true).is_err());
+        let fourth=schedule_channel_key(dir.path(),false).unwrap();
+        assert_eq!(schedule_channel_key(dir.path(),true).unwrap(),fourth);
+        assert_eq!(existing_common_role_keys(dir.path()).unwrap(),ordinary);
+        assert!(ordinary["channels"].as_array().unwrap().iter().all(|key|key["commitment"]!=fourth["commitment"]));
+        let seed=dir.path().join("common-87-keys/common-channel-SCHEDULE-87.seed");
+        std::fs::remove_file(&seed).unwrap();
+        assert!(schedule_channel_key(dir.path(),false).is_err());
+        assert!(!seed.exists());
+    }
+
     #[test]
     fn operator_seed_accepts_deployed_hex_and_custody_stays_raw() {
         use std::{fs, os::unix::fs::{PermissionsExt, symlink}};

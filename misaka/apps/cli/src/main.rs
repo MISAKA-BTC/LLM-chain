@@ -715,6 +715,27 @@ enum MiningCmd {
         /// Export existing public material only. A missing or incomplete seat is an error.
         #[arg(long)]
         existing_only: bool,
+        /// Enroll or export the independent SCHEDULE communication key.
+        #[arg(long)]
+        schedule_channel: bool,
+    },
+    /// Sign one selected service seat's independent SCHEDULE channel delegation.
+    #[cfg(unix)]
+    ProveScheduleChannel {
+        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)] plan_body: std::path::PathBuf,
+        #[arg(long)] seat: u8,
+        #[arg(long)] custody: std::path::PathBuf,
+        #[arg(long)] output_proofs: std::path::PathBuf,
+    },
+    /// Assemble the four channel delegations into an signed funded transaction file for review.
+    #[cfg(unix)]
+    FundSchedulePlan {
+        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)] plan_body: std::path::PathBuf,
+        #[arg(long,num_args=4)] proofs: Vec<std::path::PathBuf>,
+        #[arg(long)] funding: std::path::PathBuf,
+        #[arg(long)] output_packet: std::path::PathBuf,
     },
     /// Sign the assigned seat's key possession statements on the custody host.
     #[cfg(unix)]
@@ -3947,12 +3968,20 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::fund_tb1_vss(ctx, pinned_block, &purpose, preceding_cut, &signed_vss, &funding, &output_packet).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::PrepareTb1Keys { custody, existing_only }) => Box::pin(async move {
+        Command::Mining(MiningCmd::PrepareTb1Keys { custody, existing_only, schedule_channel }) => Box::pin(async move {
             use misaka_palw_remote::tb1_exposure::common_keys::{existing_common_role_keys, prepare_common_role_keys};
-            let keys = if existing_only { existing_common_role_keys(&custody) } else { prepare_common_role_keys(&custody) }
+            let keys = if schedule_channel { misaka_palw_remote::tb1_exposure::common_keys::schedule_channel_key(&custody,existing_only) } else if existing_only { existing_common_role_keys(&custody) } else { prepare_common_role_keys(&custody) }
                 .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
             println!("{keys}");
             Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ProveScheduleChannel {pinned_block,plan_body,seat,custody,output_proofs}) => Box::pin(async move {
+            paid_submission::prove_schedule_channel(ctx,pinned_block,&plan_body,seat,&custody,&output_proofs).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundSchedulePlan {pinned_block,plan_body,proofs,funding,output_packet}) => Box::pin(async move {
+            paid_submission::fund_schedule_plan(ctx,pinned_block,&plan_body,&proofs,&funding,&output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ProveTb1Keys { pinned_block, assignment, seat, custody, output_proofs }) => Box::pin(async move {

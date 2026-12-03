@@ -288,6 +288,9 @@ impl Exchange {
                 };
                 if native.palw_tb1_check_conflict_packet(tip, &packet)? != Some((assignment, seat)) { continue; }
                 packet
+            } else if name.starts_with("schedule-") {
+                let Some(packet) = self.schedule.packet(tip, status.epoch, assignment, &name) else {continue};
+                packet
             } else if let Some(seat) = (0..4u8).find(|s| name == format!("duty-key-{s}.packet")) {
                 use kaspa_consensus_core::palw_tb1::common_keys::PAYLOAD_LEN;
                 let Some(packet) = submitted_packet(&self.root, assignment, &name, PAYLOAD_LEN)? else { continue };

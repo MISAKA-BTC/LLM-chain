@@ -137,10 +137,20 @@ pub fn transfer(
             return Err(invalid("common duty channel differs from authorized binding"));
         }
     }
+    transfer_bound(&directory(root,epoch),epoch.round_ref(purpose),cross_dealer,sender,recipient,local,keys,own,storage,stream)
+}
+
+fn transfer_bound(
+    dir: &Path, round: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
+    keys: [MLDSA87VerificationKey;2], own: &MLDSA87KeyPair, storage: &[u8;32], stream: &mut (impl Read + Write),
+) -> io::Result<()> {
+    let dealer = cross_dealer.unwrap_or(sender);
+    if dealer >= 4 || sender >= 4 || recipient >= 4 || sender == recipient || (local != sender && local != recipient) {
+        return Err(invalid("invalid private VSS route"));
+    }
     if own.verification_key.as_slice() != keys[usize::from(local == recipient)].as_slice() {
         return Err(invalid("local channel key differs from selected seat"));
     }
-    let round = epoch.round_ref(purpose);
     let cross = cross_dealer.is_some();
     let record = Record::new(
         round.as_bytes(),
@@ -151,7 +161,6 @@ pub fn transfer(
         0,
         1,
     )?;
-    let dir = directory(root, epoch);
     if local == sender {
         let mut body = Zeroizing::new(Vec::new());
         if cross {
@@ -188,6 +197,7 @@ fn inputs(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8
 }
 
 pub mod correction;
+pub mod schedule;
 pub fn retained_ready(
     native: &dyn ConsensusApi,
     tip: Hash64,

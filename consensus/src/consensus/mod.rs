@@ -1909,6 +1909,24 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_read_schedule_state(&self, tip: BlockHash, block: BlockHash,
+        read: &mut dyn FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        self.read_holder_state(tip, |state, _| {
+            if tip == block { return read(state); }
+            if !self.is_chain_ancestor_of(block, tip).map_err(std::io::Error::other)? {
+                return Err(std::io::Error::other("SCHEDULE freeze is outside the selected branch"));
+            }
+            let Some((at, original)) = self.virtual_processor.palw_v2_state_at(block) else {
+                return Err(std::io::Error::other("SCHEDULE original reservation state unavailable"));
+            };
+            if at != block || original.last_point().is_none_or(|point| point.block != block) {
+                return Err(std::io::Error::other("SCHEDULE reservation checkpoint differs from request"));
+            }
+            read(&original)
+        })
+    }
+
     fn palw_tb1_role_source(&self, tip: BlockHash) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::common_role::RoleSource>> {
         self.read_holder_state(tip, |state, _| kaspa_consensus_core::palw_tb1::common_role::RoleSource::selected(state))
     }

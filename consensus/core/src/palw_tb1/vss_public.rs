@@ -320,10 +320,17 @@ pub(super) fn schedule_transcripts(
     native: &dyn ConsensusApi, parent: Hash64, roster: Tb1Roster<'_>, round: &[u8; 64],
     scores: [u64; 4], max_span: u64, remaining: &mut usize,
 ) -> io::Result<([PublicTranscript; 4], [Hash64; 4])> {
+    schedule_phase_transcripts(native, parent, roster, round, scores, max_span, remaining, 3)
+}
+
+pub(super) fn schedule_phase_transcripts(
+    native: &dyn ConsensusApi, parent: Hash64, roster: Tb1Roster<'_>, round: &[u8; 64],
+    scores: [u64; 4], max_span: u64, remaining: &mut usize, through: usize,
+) -> io::Result<([PublicTranscript; 4], [Hash64; 4])> {
     if roster.f != 1 || roster.coordinates.len() != 4 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected SCHEDULE VSS roster"));
     }
-    let (cuts, blocks) = phase_history(native, parent, scores, max_span, 3)?;
+    let (cuts, blocks) = phase_history(native, parent, scores, max_span, through)?;
     let mut transcripts: [PublicTranscript; 4] = Default::default();
     let public = PublicRoster::Bootstrap(roster);
     for (hash, blue) in blocks.into_iter().rev() {
