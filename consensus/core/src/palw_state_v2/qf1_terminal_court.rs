@@ -167,7 +167,7 @@ const REFERENCE_PAYMENT: &[u8; 8] = b"G14RFee1";
 const MATERIAL_PAYMENT: &[u8; 8] = b"G14MPAY1";
 const SPLIT_FILING_CONTRACT: &[u8; 8] = crate::palw_tb1::exec_registration::SPLIT_FILING_TAG;
 const POST_FINAL_SUBJECT: &[u8; 8] = b"G14PFID1";
-const POST_FINAL_CONTRACT: &[u8; 8] = b"G14PFIN1";
+pub(super) const POST_FINAL_CONTRACT: &[u8; 8] = b"G14PFIN1";
 use crate::palw_tb1::exec_registration::PostFinalTerms;
 wire_struct!(PostFinalTerms; u64, u64, u64, u64);
 
@@ -332,6 +332,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
             || clock.accepted > terms.last_final_daa || hard > clock.hard_until
             || hard > clock.material_until || hard > clock.liability_until { return Err(corrupt()); }
     }
+    super::bmr1::qf1::check_suspensions(route)?;
     split_cases::validate_snapshot(route)?;
     shared_parameters::validate_snapshot(route)?;
     super::palw_court_capacity_fold_v1::validate_service_vector_snapshot(route).map_err(|_| corrupt())?;
@@ -358,6 +359,11 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
         }
     }
     Ok(())
+}
+
+pub(super) fn post_final_refutation(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64) -> Option<Hash64> {
+    if !route.aux.contains_key(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))) { return None; }
+    route.aux_row::<Qf1RefutationReceipt>(TABLE, &key(b'F', &claim.as_bytes())).map(|receipt| receipt.decision)
 }
 
 fn public_key(prefix: &[u8], id: Hash64) -> Vec<u8> {
@@ -2495,6 +2501,10 @@ impl PalwChainStateV2 {
 
     /// Court eligibility for a new economic effect; settled blocks and payments
     /// keep their existing receipts if a later challenge succeeds.
+    pub(super) fn qf1_has_post_final_contract(&self, claim: Hash64) -> bool {
+        self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))))
+    }
+
     pub(crate) fn qf1_post_final_subject(&self, claim: Hash64) -> Option<Hash64> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(POST_FINAL_SUBJECT, claim))
     }

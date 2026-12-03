@@ -358,6 +358,17 @@ fn winner_stock_and_sweep_wait_for_the_claims_held_lot() {
     assert_eq!(builder.state.winner_work_material_bytes(reservation), Some(1025));
     bmr1::duty_exposure(&mut builder, bmr1::Duty::PanelSeat, claim, h64(1), bond_key(1), 1, false).unwrap();
     assert_eq!(builder.state.winner_work_material_totals(hard + 1).unwrap(), (0, 0));
+    let post_final_key = [super::super::qf1_terminal_court::POST_FINAL_CONTRACT.as_slice(), claim.as_byte_slice()].concat();
+    let terms = crate::palw_tb1::exec_registration::PostFinalTerms {
+        last_final_daa: hard, notice_width_daa: 7, miner_liability_sompi: 1, panel_liability_sompi: 1,
+    };
+    builder.write_kernel_row_encoded_v1(super::super::qf1_terminal_court::TABLE, &post_final_key, Some(&(terms,h64(5)))).unwrap();
+    for duty in [bmr1::Duty::Qf1Miner, bmr1::Duty::Qf1Panel, bmr1::Duty::Qf1Supplier] {
+        bmr1::duty_exposure(&mut builder, duty, claim, h64(1), bond_key(1), 1, true).unwrap();
+        court::release_elapsed_winner_buckets(&mut builder, hard + 1).unwrap();
+        assert_eq!(builder.state.winner_work_material_bytes(reservation), Some(1025));
+        bmr1::duty_exposure(&mut builder, duty, claim, h64(1), bond_key(1), 1, false).unwrap();
+    }
     court::release_elapsed_winner_buckets(&mut builder, hard + 1).unwrap();
     assert_eq!(builder.state.winner_work_material_bytes(reservation), None);
 }

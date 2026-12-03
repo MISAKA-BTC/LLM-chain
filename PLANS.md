@@ -1055,3 +1055,5 @@ IBMの同一選択tip DAA 23,975で、既知の旧Claim 21件はreceipt_licensed
 事後Court実装 056626854・101aad1db。EXEC v4署名本文はFinal最終DAA、Final起点の申立幅、Miner・Panel責任額を拘束する。新規Originalの予約と期限を照合し、選択枝上の登録・責任lot・G14承認に基づくFinal、申立期限更新、受賞時の元Final照合を接続。資産exportの時計と責任拘束を分離し、既存の原資・export cap・成熟検査は維持。旧版受付は元の契約述語を使用する。v4の公開受付は閉じている。
 
 101aad1dbでkaspad・misaka-cli型検査終了0。TB1・MAD2・Court対象回帰は113成功・手動計測3件ignore。新規試験は署名契約、Final後の受賞可否と反証後のreceipt保全、責任期間中の支払と期限短縮拒否を含む。非最適化テストで既存の設定試験が既定stackを超過したため、同一テストバイナリを32 MiBのテストスレッドstackで再実行した。全経路の正規登録からの統合試験は未実施。未決事件の拘束・回収完了と解放、不正者の新規採掘資格、公開profileの認証とCLI、新規行のreorg・IBD、正規署名・有効化は後続工程。
+
+2026-12-04　v4計算反証の裁定時に、署名Minerおよび虚偽承認したPanelのoperator・Claim・役割・決定blockを選択枝に記録する。同じoperatorの別Bondを含む新規v4 Originalを拒否し、供給者不提出・旧契約は元の処理を維持する。snapshot検査は停止行と元の裁定・契約を双方向照合する。資料GCはv4のMiner・Panel・供給者の実lotも確認する。最終差分のkaspad・misaka-cli型検査終了0、TB1・MAD2・Court回帰114成功・計測3件ignore。未決事件に対する期限後の拘束と回収完了後の解放、実ノードのreorg/IBD、公開有効化は未実証。

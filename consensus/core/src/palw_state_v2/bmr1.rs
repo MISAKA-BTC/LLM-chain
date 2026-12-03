@@ -439,8 +439,11 @@ impl PalwChainStateV2 {
         let model = self.claim(&claim).map(|record| record.class_id)
             .or_else(|| self.moe3_award_receipt(claim).map(|record| record.model));
         if model.is_some_and(|id| review_hold::scheduled_case(self, id).is_some()) { return Ok(true); }
+        let post_final_duties: &[Duty] = if self.qf1_has_post_final_contract(claim) {
+            &[Duty::Qf1Miner, Duty::Qf1Panel, Duty::Qf1Supplier]
+        } else { &[] };
         for duty in [Duty::Executor, Duty::PanelSeat, Duty::GateCAttestor, Duty::Producer,
-            Duty::ReceiptRights, Duty::Escrow, Duty::CommonService] {
+            Duty::ReceiptRights, Duty::Escrow, Duty::CommonService].into_iter().chain(post_final_duties.iter().copied()) {
             let mut prefix = vec![b'K', duty.tag()];
             prefix.extend_from_slice(claim.as_byte_slice());
             for ((_, k), bytes) in route.aux.range((TABLE, prefix.clone())..)

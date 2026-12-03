@@ -25,6 +25,49 @@ const EXEC_RIGHT: u8 = 12;
 const FILED_BY: u8 = 13;
 const SUPPLIER: u8 = 14;
 const AWARD_SERVICE: u8 = 15;
+const MINING_SUSPENSION: u8 = 16;
+
+fn suspension_key(operator: Hash64, claim: Hash64, role: u8) -> Vec<u8> {
+    row(MINING_SUSPENSION, &[operator.as_byte_slice().as_slice(), claim.as_byte_slice(), &[role]].concat())
+}
+
+pub(super) fn mining_suspended(state: &PalwChainStateV2, operator: Hash64) -> bool {
+    let prefix = row(MINING_SUSPENSION, operator.as_byte_slice());
+    state.kernel_route.as_ref().is_some_and(|r| r.aux.range((TABLE, prefix.clone())..)
+        .next().is_some_and(|((table, key), _)| *table == TABLE && key.starts_with(&prefix)))
+}
+
+/// Every suspension has one objective verdict and an accepted role contract.
+/// A convicted Miner always has a contract. A Panel owes a suspension only if it approved.
+pub(in crate::palw_state_v2) fn check_suspensions(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+) -> std::io::Result<()> {
+    use super::super::qf1_terminal_court::{POST_FINAL_CONTRACT, post_final_refutation};
+    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "inconsistent post-Final Court mining suspension");
+    let prefix = row(MINING_SUSPENSION, &[]);
+    for ((_, key), raw) in route.aux.range((TABLE, prefix.clone())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&prefix)) {
+        let parts = key.strip_prefix(prefix.as_slice()).ok_or_else(bad)?;
+        if parts.len() != 129 || !matches!(parts[128], MINER | PANEL) { return Err(bad()); }
+        let claim = Hash64::from_bytes(parts[64..128].try_into().map_err(|_| bad())?);
+        let c: Contract = route.aux_row(TABLE, &row(parts[128], claim.as_byte_slice())).ok_or_else(bad)?;
+        let decision: Hash64 = borsh::from_slice(raw)?;
+        if c.operator.as_byte_slice() != &parts[..64] || post_final_refutation(route, claim) != Some(decision) { return Err(bad()); }
+    }
+    for ((_, key), _) in route.aux.range((TABLE, POST_FINAL_CONTRACT.to_vec())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(POST_FINAL_CONTRACT)) {
+        let claim = Hash64::from_bytes(key[POST_FINAL_CONTRACT.len()..].try_into().map_err(|_| bad())?);
+        if let Some(decision) = post_final_refutation(route, claim) {
+            for role in [MINER, PANEL] {
+                if let Some(c) = route.aux_row::<Contract>(TABLE, &row(role, claim.as_byte_slice())) {
+                    if route.aux_row(TABLE, &suspension_key(c.operator, claim, role)) != Some(decision) { return Err(bad()); }
+                } else if role == MINER { return Err(bad()); }
+            }
+        }
+    }
+    Ok(())
+}
+
 
 pub(in crate::palw_state_v2) fn registrant_amount(s: &PalwChainStateV2, model: Hash64) -> Result<Option<u64>, PalwStateV2Error> {
     read(s, row(REGISTRATION, model.as_byte_slice()))
@@ -77,6 +120,7 @@ wire_struct!(RecoveryReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKe
 pub(crate) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
     match k.strip_prefix(PREFIX).and_then(|s| s.split_first()) {
         Some((&(MINER | PANEL | SUPPLIER), id)) if id.len() == 64 => Contract::scan_native_wire_v1(frame),
+        Some((&MINING_SUSPENSION, id)) if id.len() == 129 && matches!(id[128], MINER | PANEL) => Hash64::scan_native_wire_v1(frame),
         Some((&BALANCE, id)) if id.len() == 68 => u64::scan_native_wire_v1(frame),
         Some((&EXPIRY, id)) if id.len() == 73 && matches!(id[72], MINER | PANEL | SUPPLIER) => bool::scan_native_wire_v1(frame),
         Some((&FILING, id)) if id.len() == 64 => <(Hash64, Hash64, u64)>::scan_native_wire_v1(frame),
@@ -231,6 +275,9 @@ pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &
             let index = b.state.bmr1_source(bond).map_or(0, |s| s.sequence).checked_add(1).ok_or(INVALID)?;
             let cap = u64::try_from(funding.liability_sompi.min(policy.miner_cap.into())).map_err(|_| INVALID)?;
             if let Some(terms) = o.post_final {
+                if mining_suspended(&b.state, owner) {
+                    return Err(PalwStateV2Error::DeltaMismatch("post-Final Court suspended the producer from new mining"));
+                }
                 if cap < terms.miner_liability_sompi || policy.panel_principal < terms.panel_liability_sompi {
                     return Err(INVALID);
                 }
@@ -267,6 +314,13 @@ pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &
 
 pub(in crate::palw_state_v2) fn settle(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, claim: Hash64, case: Hash64) -> Result<(), PalwStateV2Error> {
     let filing = read::<(Hash64,Hash64,u64)>(&b.state, row(FILING, claim.as_byte_slice()))?.ok_or(INVALID)?;
+    if b.state.qf1_has_post_final_contract(claim) {
+        for role in [MINER, PANEL] {
+            if let Some(c) = read::<Contract>(&b.state, row(role, claim.as_byte_slice()))? {
+                b.write_kernel_row_encoded_v1(TABLE, &suspension_key(c.operator, claim, role), Some(&p.block))?;
+            } else if role == MINER { return Err(INVALID); }
+        }
+    }
     collect_roles(b, p, claim, case, filing, &[MINER, PANEL])
 }
 
@@ -764,4 +818,47 @@ pub(super) fn exec_rights(state: &PalwChainStateV2, model: Hash64, limit: u32)
         rights.push((k.clone(), id));
     }
     Ok(rights)
+}
+
+#[cfg(test)]
+mod suspension_tests {
+    use super::*;
+    use crate::palw_state_v2::qf1_terminal_court::{POST_FINAL_CONTRACT, key};
+    use crate::palw_tb1::qf1_terminal_carrier::{Qf1FilingSource, Qf1RefutationReceipt};
+
+    #[test]
+    fn restored_suspension_requires_the_original_verdict_and_signed_role() {
+        let id = |n| Hash64::from_bytes([n; 64]);
+        let (claim, operator, decision) = (id(1), id(2), id(3));
+        let mut state = PalwChainStateV2::genesis();
+        let mut route = crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(
+            crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(id(7), id(8)), None, Default::default());
+        let terms = PostFinalTerms {last_final_daa: 10, notice_width_daa: 7, miner_liability_sompi: 1, panel_liability_sompi: 1};
+        let contract = Contract { block: id(4), execution: id(5), model: id(6), profile: id(7), actor: operator, operator,
+            payout_at_acceptance: id(8), bond: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(9), 0)), index: 1, cap: 1, deadline: 20 };
+        route.aux.insert((TABLE, [POST_FINAL_CONTRACT.as_slice(),claim.as_byte_slice()].concat()), borsh::to_vec(&(terms,id(10))).unwrap());
+        route.aux.insert((TABLE, row(MINER, claim.as_byte_slice())), borsh::to_vec(&contract).unwrap());
+        let mark = (TABLE, suspension_key(operator, claim, MINER));
+        let verdict = (TABLE, key(b'F', &claim.as_bytes()));
+        let receipt = Qf1RefutationReceipt { case: id(11), decision, verdict_marker: [12;64],
+            filing: Qf1FilingSource { transaction: id(13), funding: None } };
+        check_suspensions(&route).unwrap();
+        route.aux.insert(verdict.clone(), borsh::to_vec(&receipt).unwrap());
+        assert!(check_suspensions(&route).is_err());
+        route.aux.insert(mark.clone(), borsh::to_vec(&decision).unwrap());
+        check_suspensions(&route).unwrap();
+        let wrong_role = (TABLE, suspension_key(operator, claim, PANEL));
+        route.aux.insert(wrong_role.clone(), borsh::to_vec(&decision).unwrap());
+        assert!(check_suspensions(&route).is_err());
+        route.aux.remove(&wrong_role);
+        state.kernel_route = Some(route.clone());
+        assert!(mining_suspended(&state, operator));
+        assert!(!mining_suspended(&state, id(99)));
+        route.aux.remove(&verdict);
+        assert!(check_suspensions(&route).is_err());
+        route.aux.remove(&mark);
+        check_suspensions(&route).unwrap();
+        state.kernel_route = Some(route);
+        assert!(!mining_suspended(&state, operator));
+    }
 }
