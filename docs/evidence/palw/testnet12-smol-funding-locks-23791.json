@@ -1,0 +1,36 @@
+{
+  "approvedRoots": [
+    "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2",
+    "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1"
+  ],
+  "nodes": {
+    "misaka-ibm": {
+      "sink": "1be72c650d955d3437dbbfbde638c0af06a19bda9fec34a62c7ac512de3957a7069ef68ade4d2955fdef02e7a81489e9165616f4322d17219a31b41306becaa0",
+      "daa": 23791,
+      "includesRegistrant": true,
+      "count": 180,
+      "conflicts": []
+    },
+    "root@95.111.236.186": {
+      "sink": "1be72c650d955d3437dbbfbde638c0af06a19bda9fec34a62c7ac512de3957a7069ef68ade4d2955fdef02e7a81489e9165616f4322d17219a31b41306becaa0",
+      "daa": 23791,
+      "includesRegistrant": true,
+      "count": 25,
+      "conflicts": []
+    },
+    "root@5.104.81.23": {
+      "sink": "1be72c650d955d3437dbbfbde638c0af06a19bda9fec34a62c7ac512de3957a7069ef68ade4d2955fdef02e7a81489e9165616f4322d17219a31b41306becaa0",
+      "daa": 23791,
+      "includesRegistrant": true,
+      "count": 173,
+      "conflicts": []
+    },
+    "root@169.58.232.113": {
+      "sink": "1be72c650d955d3437dbbfbde638c0af06a19bda9fec34a62c7ac512de3957a7069ef68ade4d2955fdef02e7a81489e9165616f4322d17219a31b41306becaa0",
+      "daa": 23791,
+      "includesRegistrant": true,
+      "count": 166,
+      "conflicts": []
+    }
+  }
+}

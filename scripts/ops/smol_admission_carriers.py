@@ -138,6 +138,13 @@ def spendable(rpc, fees):
         for entry in group['sending'] + group['receiving']:
             require(all(point(i['previousOutpoint']) not in expected for i in entry['transaction']['inputs']),
                     'approved fee input already pending')
+    bond_txid, index = REGISTRANT_BOND.split(':')
+    facts = rpc.call('getPalwProducerFacts', dict(classId=CLASS, bondTransactionId=bond_txid,
+                                                  bondIndex=int(index), withBond=True))
+    locks = facts.get('lockedBondOutpoints')
+    require(facts.get('available') is True and facts.get('bondKnown') is True and facts.get('classId') == CLASS
+            and isinstance(locks, list) and REGISTRANT_BOND in locks, 'registrant PALW lock view unavailable')
+    require(expected.isdisjoint(locks), 'approved fee input locked or reserved by PALW')
     return {point(r['outpoint']):r['utxoEntry'] for r in coins if point(r['outpoint']) in expected}
 
 

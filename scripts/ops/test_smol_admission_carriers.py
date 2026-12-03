@@ -501,6 +501,23 @@ class FundingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'manifest'):
             check_migration(review, 'p', 'proposal', roster)
 
+    def test_fee_input_requires_registrant_lock_view_and_no_local_reservation(self):
+        source = next(iter(ROOTS))
+        txid, index = source.split(':')
+        outpoint = dict(transactionId=txid, index=int(index))
+        fees = [dict(point=outpoint)]
+        entry = dict(amount=ROOTS[source], scriptPublicKey=SCRIPT)
+        def check(locks):
+            rpc = Mock()
+            rpc.call.side_effect = [dict(entries=[dict(outpoint=outpoint, utxoEntry=entry)]), dict(entries=[]),
+                                    dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=locks)]
+            return spendable(rpc, fees)
+        self.assertEqual(check([REGISTRANT_BOND]), {source: entry})
+        with self.assertRaisesRegex(ValueError, 'reserved by PALW'):
+            check([REGISTRANT_BOND, source])
+        with self.assertRaisesRegex(ValueError, 'view unavailable'):
+            check([])
+
     def test_pending_conflicts_with_authorized_root(self):
         txid, index = next(iter(ROOTS)).split(':')
         point = {'transactionId':txid, 'index':int(index)}
