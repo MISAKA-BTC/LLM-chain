@@ -110,6 +110,49 @@ pub fn decode_release_batch(
     Ok(rows)
 }
 
+/// Assemble the four-seat SCHEDULE publication in seat order. Acceptance and
+/// certificate positions are determined later from the selected branch.
+pub fn assemble_schedule_releases(
+    prepared: &super::qualification::Tb1Qualification<'_>,
+    freeze_id: crate::Hash64,
+    packets: &[Option<&[u8]>; 4],
+    limits: super::publication::PublicationLimits,
+) -> Result<Vec<u8>, ReleaseBatchCarrierError> {
+    use ReleaseBatchCarrierError::{Encoding, Limit};
+    let roster = prepared.roster();
+    let count = packets.iter().flatten().count();
+    if roster.f != 1 || roster.holder_keys.len() != 4 || !(3..=4).contains(&count) || count > limits.records {
+        return Err(Limit);
+    }
+    let mut releases = Vec::with_capacity(count);
+    for (seat, packet) in packets.iter().enumerate() {
+        let Some(packet) = packet else { continue };
+        let length = packet.len().checked_sub(SIGNATURE_BYTES).ok_or(Encoding)?;
+        if length > limits.message_bytes || packet.len() > MAX_SUCCESSOR_PACKET_BYTES {
+            return Err(Limit);
+        }
+        let (message, sig) = packet.split_at(length);
+        let signature = MLDSA87Signature::new(sig.try_into().map_err(|_| Encoding)?);
+        let release = decode_release(message, signature)?;
+        let signed = release.view();
+        let key = &roster.holder_keys[seat];
+        if signed.row.holder_slot != seat || signed.row.context.freeze_id != freeze_id.as_bytes()
+            || prepared.holder_release_message(&signed.row, key, limits.message_bytes).map_err(|_| Encoding)? != message {
+            return Err(Encoding);
+        }
+        libcrux_ml_dsa::ml_dsa_87::verify(key, message, super::signatures::RELEASE_CONTEXT, signed.signature).map_err(|_| Encoding)?;
+        releases.push(release);
+    }
+    for column in 0..prepared.dealers().len() {
+        let points: Vec<_> = releases.iter().map(|row| super::Tb1DealerPoint {
+            holder_slot: row.holder_slot, value: row.shares[column].1,
+        }).collect();
+        super::reconstruction::reconstruct_dealer(roster.coordinates, roster.f, &points, limits.matrix_cells).map_err(|_| Encoding)?;
+    }
+    let rows: Vec<_> = releases.iter().map(RetainedRelease::view).collect();
+    encode_release_batch(&rows, limits.records, limits.message_bytes)
+}
+
 pub const COMMON_BATCH_TAG: &[u8; 8] = b"TB1REL03";
 fn batch_format(common: bool) -> (&'static [u8; 8], usize) {
     if common { (COMMON_BATCH_TAG, SIGNATURE_BYTES) } else { (SUCCESSOR_BATCH_TAG, 3309) }

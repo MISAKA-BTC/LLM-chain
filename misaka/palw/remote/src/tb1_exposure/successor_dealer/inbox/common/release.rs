@@ -116,6 +116,29 @@ pub fn sign_schedule_release(
     Ok(packet)
 }
 
+pub fn collect_schedule_releases(
+    native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
+    stability: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleStability,
+    prepared: &kaspa_consensus_core::palw_tb1::qualification::Tb1Qualification<'_>,
+    packets: &[Option<&[u8]>; 4], limits: kaspa_consensus_core::palw_tb1::publication::PublicationLimits,
+) -> io::Result<Vec<u8>> {
+    let check_view = || -> io::Result<()> {
+        if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch
+            || prepared.round_ref() != round.round_ref().as_byte_slice() {
+            return Err(invalid("SCHEDULE batch view or round changed"));
+        }
+        Ok(())
+    };
+    check_view()?;
+    let id = stability.release_id(native, tip, state, freeze, block, round.suite, timing, prepared)?;
+    let payload = kaspa_consensus_core::palw_tb1::release_batch_carrier::assemble_schedule_releases(prepared, id, packets, limits)
+        .map_err(|_| invalid("SCHEDULE release batch failed verification"))?;
+    check_view()?;
+    Ok(payload)
+}
+
 type CommonJournal = HolderJournal<Vec<u8>>;
 
 fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8], short: bool) -> [u8; 64] {
