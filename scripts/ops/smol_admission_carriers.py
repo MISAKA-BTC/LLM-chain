@@ -38,6 +38,18 @@ ROOTS = {
 }
 # Native lifecycle version (u16 LE), object discriminant 175, binding version (u16 LE), class and root.
 BINDING_PREFIX = bytes.fromhex('0100af0100' + CLASS + CONTAINER)
+BINDING_SHA256 = '7c340b64da102b5bf72c6068d093049b1aa519fe41bea83a0f8e086e3770961d'
+
+
+def matches_binding(payload):
+    # The selected ledger checks the signature. Match its entire signed binding
+    # to the reviewed PALWART3 opening, including all inventory sections.
+    body_end = 3 + 14740
+    return (len(payload) == body_end + 4 + 4627 and payload.startswith(BINDING_PREFIX)
+            and payload[body_end:body_end + 4] == struct.pack('<I', 4627)
+            and hashlib.sha256(payload[3:body_end]).hexdigest() == BINDING_SHA256)
+
+
 TAGS = {'binding': BINDING_PREFIX, 'enrollment': b'MAD2AU01', 'proposal': b'MAD2PR02', 'disclosure': b'MAD2HX01', 'vote': b'MAD2QC03'}
 COMMANDS = {'enrollment': '--t12-enroll-mad2', 'proposal': '--t12-propose-hex64', 'vote': '--t12-vote-hex64'}
 
@@ -88,7 +100,8 @@ def authorized_value(outpoint, rpc, history, db, depth=0):
     if saved:
         require(signed_fields(tx) == signed_fields(json.loads(saved[0])),
                 'change ancestor differs from its reserved signed transaction')
-    require(stage in TAGS and bytes.fromhex(tx['payload']).startswith(TAGS[stage]),
+    payload = bytes.fromhex(tx['payload'])
+    require(stage in TAGS and (matches_binding(payload) if stage == 'binding' else payload.startswith(TAGS[stage])),
             'change ancestor payload differs from its authorized stage')
     source, change = payment(tx)
     require(source == expected_source and 0 < fee <= LIMITS[stage], 'ancestor differs from reserved source or fee')
@@ -247,7 +260,7 @@ def verify_binding(args, rpc):
     body = block(rpc, args.carrier_block, True)
     matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
     require(body['header']['hash'] == args.carrier_block and len(matches) == 1
-            and bytes.fromhex(matches[0]['payload']).startswith(BINDING_PREFIX), 'reserved binding carrier differs')
+            and matches_binding(bytes.fromhex(matches[0]['payload'])), 'reserved binding carrier differs')
     source, change = payment(matches[0])
     require(source == reservation['outpoint'] and source in ROOTS and
             0 < ROOTS[source] - change == reservation['fee'] <= LIMITS['binding'], 'binding source or actual fee differs')

@@ -11,6 +11,13 @@ from smol_fee_budget import reserve
 
 
 class FundingTests(unittest.TestCase):
+    def binding_payload(self):
+        body = bytes.fromhex('0100' + CLASS + CONTAINER).ljust(14740, b'X')
+        digest = patch('smol_admission_carriers.BINDING_SHA256', hashlib.sha256(body).hexdigest())
+        digest.start()
+        self.addCleanup(digest.stop)
+        return (bytes.fromhex('0100af') + body + (4627).to_bytes(4, 'little') + bytes(4627)).hex()
+
     def test_combined_fees_follow_both_roots_and_mined_change(self):
         ids = [f'{i:0128x}' for i in range(5)]
         tip = 'f'*128
@@ -46,7 +53,7 @@ class FundingTests(unittest.TestCase):
         tip, parent, carrier, accepting, txid = [f'{i:0128x}' for i in range(1, 6)]
         source, value = next(iter(ROOTS.items()))
         prev, index = source.split(':')
-        tx = dict(verboseData=dict(transactionId=txid), payload='0100af0100'+CLASS+CONTAINER,
+        tx = dict(verboseData=dict(transactionId=txid), payload=self.binding_payload(),
                   inputs=[dict(previousOutpoint=dict(transactionId=prev, index=int(index)))],
                   outputs=[dict(value=value-10, scriptPublicKey=SCRIPT)], subnetworkId='4b'+'00'*19)
         accepted = dict(header=dict(hash=accepting, daaScore=15, palwStateRoot="before"), verboseData=dict(isChainBlock=True,
@@ -226,7 +233,7 @@ class FundingTests(unittest.TestCase):
         root, index = source.split(':')
         parent = {'transactionId': root, 'index': int(index)}
         tx = {'verboseData': {'transactionId':txid}, 'inputs':[{'previousOutpoint': parent}],
-              'payload':'0100af0100' + CLASS + CONTAINER + '0300',
+              'payload':self.binding_payload(),
               'outputs':[{'value':amount - 469687, 'scriptPublicKey':SCRIPT}], 'subnetworkId':'4b' + '00'*19}
         rpc = Mock()
         rpc.call.return_value = {'block':{'header':{'hash':block}, 'transactions':[tx]}}
@@ -237,7 +244,8 @@ class FundingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'source block'):
                 authorized_value(txid+':0',rpc,{txid:'ef'*64},db)
             binding = tx['payload']
-            for wrong in ['4d41443241553031', '0100af0100' + CLASS + '00' * 64]:
+            for wrong in ['4d41443241553031', '0100af0100' + CLASS + '00' * 64,
+                          binding[:1000] + '00' + binding[1002:], binding[:-2], binding + '00']:
                 tx['payload'] = wrong
                 with self.assertRaisesRegex(ValueError, 'authorized stage'):
                     authorized_value(txid+':0', rpc, {txid:block}, db)
