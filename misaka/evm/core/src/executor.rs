@@ -254,7 +254,6 @@ pub fn execute_block_evm_with_retained_market_v2(
 pub struct PqExecutionAuthority<'a> {
     pub registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
     pub genesis: kaspa_hashes::Hash64,
-    pub normal_active: bool,
 }
 
 pub fn execute_block_evm_pq(
@@ -289,13 +288,15 @@ fn execute_block_evm_inner_v2(
     // block was validated with, and a block that claims another cap does not reconstruct.
     let derived = env::EvmDerivedEnv { gas_limit: input.user_gas_cap.max(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK), ..derived };
 
+    let normal_active = pq.map(|auth| auth.registry.pq_normal_active(input.daa_score))
+        .transpose().map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?.unwrap_or(false);
     let decode_candidate = |raw: &[u8]| {
         let Some(auth) = pq else { return Ok(crate::tx::decode_tx_to_env(raw)) };
         let binding = match misaka_pq_auth::evm::claimed_binding(raw) {
             Some((owner, sender)) => auth.registry.pq_account(owner, sender)
                 .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?
                 .map(|policy| misaka_pq_auth::evm::SpendContext {
-                    genesis: auth.genesis, chain_id: derived.chain_id, daa: input.daa_score, sender, policy, normal_active: auth.normal_active,
+                    genesis: auth.genesis, chain_id: derived.chain_id, daa: input.daa_score, sender, policy, normal_active,
                 }),
             None => None,
         };

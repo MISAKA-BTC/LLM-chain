@@ -7,6 +7,7 @@ use misaka_pq_auth::account::AccountPolicy;
 use std::io::{Error, ErrorKind, Result};
 
 const TABLE: u8 = 212;
+const FREEZE: &[u8] = b"PQ/emergency-freeze/mldsa87/v1";
 const PREFIX: &[u8] = b"PQ/account/v1/";
 
 #[derive(BorshSerialize, BorshDeserialize)]
@@ -57,8 +58,25 @@ fn decode(network: Hash64, key: &[u8], raw: &[u8]) -> Result<AccountPolicy> {
     })
 }
 
+/// Retained for historical verification. The v1 emergency authority can
+/// only stop new uses of the normal scheme and has no unfreeze operation.
+#[derive(BorshSerialize, BorshDeserialize)]
+struct FreezeRecord {
+    roster_generation: u64,
+    signed_parent: Hash64,
+    boundary: u64,
+    decision: Hash64,
+}
+
 /// Validate a journal's forward transition, including while reverting it.
 pub(crate) fn check_delta(network: Hash64, table: u8, key: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Result<()> {
+    if table == TABLE && key == FREEZE {
+        if old.is_some() {
+            return Err(invalid("PQ emergency freeze must be an immutable insertion"));
+        }
+        borsh::from_slice::<FreezeRecord>(new.ok_or_else(|| invalid("missing PQ freeze record"))?)?;
+        return Ok(());
+    }
     if table != TABLE || !key.starts_with(PREFIX) {
         return Ok(());
     }
@@ -77,6 +95,39 @@ pub(crate) fn check_delta(network: Hash64, table: u8, key: &[u8], old: Option<&[
 }
 
 impl PalwKernelRouteStateV1 {
+    pub fn pq_normal_active(&self, daa: u64) -> Result<bool> {
+        match self.aux.get(&(TABLE, FREEZE.to_vec())) {
+            Some(raw) => Ok(daa < borsh::from_slice::<FreezeRecord>(raw)?.boundary),
+            None => Ok(true),
+        }
+    }
+
+    /// The supplied roster and generation must come from the authenticated
+    /// recovery authority at the selected parent, never from the carrier.
+    pub fn pq_freeze_delta(
+        &self,
+        authority: &misaka_pq_auth::freeze::FreezeContext<'_>,
+        selected_parent: Hash64,
+        daa: u64,
+        boundary: u64,
+        votes: &[(u8, &[u8])],
+    ) -> Result<PalwDeltaEntryV2> {
+        if self.aux.contains_key(&(TABLE, FREEZE.to_vec()))
+            || authority.network.as_bytes() != self.header.policy.network_domain
+            || authority.parent != selected_parent
+            || !authority.authorizes_mldsa_freeze(daa, boundary, votes)
+        {
+            return Err(invalid("invalid or repeated PQ emergency freeze"));
+        }
+        let record = FreezeRecord {
+            roster_generation: authority.generation,
+            signed_parent: selected_parent,
+            boundary,
+            decision: authority.message(boundary).ok_or_else(|| invalid("invalid recovery roster"))?,
+        };
+        Ok(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: FREEZE.to_vec(), old: None, new: Some(borsh::to_vec(&record)?) })
+    }
+
     /// A truncated-address collision never confers control over the occupant.
     pub fn pq_account(&self, owner: Hash64, address: [u8; 20]) -> Result<Option<AccountPolicy>> {
         let network = Hash64::from_bytes(self.header.policy.network_domain);
@@ -88,6 +139,7 @@ impl PalwKernelRouteStateV1 {
     }
 
     pub(crate) fn check_pq_accounts(&self) -> Result<()> {
+        self.pq_normal_active(0)?;
         let network = Hash64::from_bytes(self.header.policy.network_domain);
         for ((table, key), value) in self.aux.range((TABLE, PREFIX.to_vec())..) {
             if *table != TABLE || !key.starts_with(PREFIX) {
@@ -175,6 +227,24 @@ mod tests {
     use super::*;
     use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
     use misaka_palw_kernel::rows::LedgerScalarsV1;
+
+    #[test]
+    fn freeze_applies_at_boundary_and_rejects_replacement() {
+        let network = Hash64::from_u64_word(1);
+        let parent = Hash64::from_u64_word(2);
+        let policy = palw_kernel_route_policy_v1(network, parent);
+        let mut route = PalwKernelRouteStateV1::new(policy, None, LedgerScalarsV1::default());
+        let record = FreezeRecord { roster_generation: 1, signed_parent: parent, boundary: 42, decision: network };
+        let raw = borsh::to_vec(&record).unwrap();
+        assert!(route.pq_normal_active(42).unwrap());
+        assert!(check_delta(network, TABLE, FREEZE, None, Some(&raw)).is_ok());
+        assert!(check_delta(network, TABLE, FREEZE, Some(&raw), Some(&raw)).is_err());
+        route.aux.insert((TABLE, FREEZE.to_vec()), raw);
+        assert!(route.pq_normal_active(41).unwrap());
+        assert!(!route.pq_normal_active(42).unwrap());
+        let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
+        assert!(!restored.pq_normal_active(43).unwrap());
+    }
 
     #[test]
     fn selected_branch_binding_survives_restore_and_rejects_occupied_slots() {
