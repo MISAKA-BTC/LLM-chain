@@ -40,8 +40,9 @@ async fn selected_review_header(
     if dag.network.to_string() != "testnet-12"
         || status.genesis_hash != params.genesis.hash.to_string()
         || status.consensus_params_id != params.consensus_params_id().to_string()
+        || status.consensus_schedule_id != params.consensus_schedule_id().to_string()
     {
-        return Err("wrong review network".into());
+        return Err("recovery review network or consensus profile differs".into());
     }
     if !rpc.get_server_info().await?.is_synced {
         return Err("recovery review requires a synchronized node".into());
