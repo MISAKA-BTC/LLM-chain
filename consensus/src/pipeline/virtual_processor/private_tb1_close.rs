@@ -126,6 +126,51 @@ impl ConsensusApi for CloseHistory<'_> {
 }
 
 impl VirtualStateProcessor {
+    /// Certificate generation uses the same selected-prefix reconstruction as
+    /// share holders and spend validators. It can progress on a heartbeat
+    /// before there is any scheduled permit to spend.
+    pub(super) fn schedule_certificate_template_marker(
+        &self, parent: Hash64, blue: u64,
+        policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+    ) -> Result<Option<[u8; 64]>, RuleError> {
+        use kaspa_consensus_core::{
+            palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            palw_tb1::{bootstrap::Tb1BootstrapPlan, qualification::Tb1Roster},
+            palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan,
+        };
+        let history_error = |error: std::io::Error| {
+            match error.kind() {
+                std::io::ErrorKind::InvalidData => RuleError::BadPalwCommitmentShape(error.to_string()),
+                _ => RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable),
+            }
+        };
+        let parent_state = self.tb1_template_parent_state(parent)?;
+        let native = CloseHistory(self, Some(&parent_state));
+        for plan in SchedulePlan::read_all(&native, policy, parent).map_err(history_error)? {
+            let round = plan.round();
+            let timing = plan.timing();
+            if !(timing.release_from..timing.deadline_exclusive).contains(&blue) { continue; }
+            let Some((at, freeze)) = parent_state.pending_schedule_freeze(round.generation, round.round)
+                .map_err(history_error)? else { continue; };
+            let state = self.tb1_template_parent_state(at)?;
+            let keys = plan.roster_keys(&state).map_err(history_error)?;
+            let coordinates = Tb1BootstrapPlan::coordinates();
+            let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
+            let round_ref = round.round_ref().as_bytes();
+            let prepared = plan.prepare_on_branch(&native, at, &state, roster, &round_ref).map_err(history_error)?;
+            let limits = plan.limits();
+            let found = round.find_certificate_batch(&native, parent, blue, None, &prepared, timing,
+                limits.publication(), usize::try_from(limits.max_span).unwrap_or(usize::MAX),
+                limits.max_entries as usize, limits.max_entries as usize).map_err(history_error)?;
+            if let Some(found) = found {
+                let candidate = found.batch(&freeze, at, round.suite, timing)
+                    .template_marker(&native, parent, blue, &prepared, limits.publication()).map_err(history_error)?;
+                return Ok(candidate.for_candidate(parent, blue).copied());
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn set_tb1_heartbeat_marker(&self, template: &mut kaspa_consensus_core::block::BlockTemplate) -> Result<(), RuleError> {
         let daa = template.block.header.daa_score;
         let bootstrap_plan = self.palw_tb1_bootstrap_plan_at(daa);

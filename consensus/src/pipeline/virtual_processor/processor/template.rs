@@ -322,19 +322,8 @@ impl VirtualStateProcessor {
         if template.miner_data.extra_data.is_empty()
             && let Some(policy) = self.exec_schedule_policy_at(template.block.header.daa_score)
         {
-            use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
-            use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
-            let parent = template.selected_parent_hash;
-            let source = self.exec_carrier_source.get().ok_or(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
-            match source.certificate_template_marker(parent, blue_score, &policy) {
-                Ok(Some(candidate)) => {
-                    let marker = candidate.for_candidate(parent, blue_score)
-                        .ok_or_else(|| RuleError::BadPalwCommitmentShape("SCHEDULE marker differs from template".into()))?;
-                    template.miner_data.extra_data.extend_from_slice(marker);
-                }
-                Ok(None) => (),
-                Err(LookupError::Local(fault)) => return Err(RuleError::LocalNativeStateContextUnavailable(fault)),
-                Err(LookupError::Invalid(reason)) => return Err(RuleError::BadPalwCommitmentShape(reason.into())),
+            if let Some(marker) = self.schedule_certificate_template_marker(template.selected_parent_hash, blue_score, &policy)? {
+                template.miner_data.extra_data.extend_from_slice(&marker);
             }
         }
         template.reserve_current_coinbase_change_v2().map_err(RuleError::LocalNativeCapacityUnavailable)?;
