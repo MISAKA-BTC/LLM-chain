@@ -14,12 +14,18 @@ pub struct FreezeContext<'a> {
     pub recovery_keys: &'a [[u8; slh::PK_LEN]],
 }
 
+pub fn valid_roster(keys: &[[u8; slh::PK_LEN]]) -> bool {
+    (4..=64).contains(&keys.len())
+        && (keys.len() - 1) % 3 == 0
+        && keys.iter().collect::<BTreeSet<_>>().len() == keys.len()
+}
+
 impl FreezeContext<'_> {
     /// Only ML-DSA-87 can be halted by this version. The committed target byte
     /// cannot encode issuance, roster replacement, reactivation or asset transfer.
     pub fn message(&self, activation_daa: u64) -> Option<Hash64> {
         let seats = self.recovery_keys.len();
-        if !(4..=64).contains(&seats) || (seats - 1) % 3 != 0 || self.recovery_keys.iter().collect::<BTreeSet<_>>().len() != seats {
+        if !valid_roster(self.recovery_keys) {
             return None;
         }
         let mut bytes = vec![1]; // v1 target ID for ML-DSA-87
