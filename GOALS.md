@@ -36,3 +36,15 @@ PALW実装完成、Pruned Node対応、Testnet公開準備を進める。保存�
 登録slot全当選時の予約、当選者だけのG14、台帳外TRACEの取得、直接反証・有界搬送、客観的な未供給時の未成功終端、局所裁定・回収を同じ契約で検証する。SmolLM2最短jobの旧13.13 GiB・全座標の直列取得期限は履歴比較用とする。新しい公開設定の採択、ビルド、実動検証は別工程。
 
 分割反証の運用確認では、通常資料枠が満杯のClaimに直接反証を提出し、独立有償枠での初回受付、後続断片、決定論的裁定、実担保回収まで同一事件で照合する。未完成申立ての期限終端、専用枠自体の枯渇、reorg・restart・IBD後の支払・保持量を別ケースで確認する。実行証跡は未取得。
+
+### Court契約の実装・静的確認範囲
+
+| 検証対象 | 通常経路・参照先 | 境界条件 |
+|---|---|---|
+| 当選候補とG14 | [Original受付](consensus/core/src/palw_tb1/qf1_original_carrier.rs)、[Court](consensus/core/src/palw_state_v2/qf1_terminal_court.rs) | 登録と凍結targetを照合してから割当。成功には選出Panelの承認、元期限と公開Courtの終端を要する |
+| 台帳外TRACEと公開資料 | [監視worker](misaka/palw/remote/src/tb1_exposure/exec_input/registered_audit.rs)、[資料認証](consensus/core/src/palw_tb1/panel_material.rs)、[保存・復元](misaka/apps/cli/src/court_archive.rs) | 直接取得した資料は四Root・親recordと照合。cold復元は独立して控えた目録digestに結び付ける |
+| 直接反証、分割、責任 | [局所演算](consensus/core/src/palw_qf1/hex64_history.rs)、[分割受付](consensus/core/src/palw_tb1/split_filing.rs)、[BMR1決済](consensus/core/src/palw_state_v2/bmr1/qf1.rs) | 本体と参照の署名支払・各軸のMass・同一証拠を照合。未完成申立ては元のhardで終端 |
+| 全slotの受付・割当・解放 | [容量台帳](consensus/core/src/palw_court_capacity_fold_v1.rs)、[搬送・検証予約](consensus/core/src/palw_winner_service_vector_fold_v1.rs)、[状態遷移試験](consensus/core/src/palw_state_v2/tests/claim_court_admission_workspace_v2.rs) | 全当選・未割当失効、一回付替え、重複、他slotと重なるマーカー、責任中の保持 |
+| 新旧契約と復元 | [署名済み登録](consensus/core/src/palw_tb1/exec_registration.rs)、[事件と断片](consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases.rs)、[snapshot読込](consensus/core/src/palw_kernel_route_v1.rs) | 新契約は登録時に固定。復元は所有者・事件数・断片・両手数料を照合し、期限後の保持義務も再構成する |
+
+料金、容量、期限の採択候補とSmolLM2の算定根拠は [PLANS.md](PLANS.md) に記載。試験ソースの追加と静的確認までを記録した。ビルド・実機復元・公開testnetの結果は未取得。

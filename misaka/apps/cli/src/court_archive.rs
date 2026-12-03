@@ -27,6 +27,9 @@ pub struct Args {
     /// Separate operator-owned backup directory (may be a mounted archive).
     #[arg(long)]
     backup: PathBuf,
+    /// Pinned BLAKE2b-512 from save. Required to restore after loss of the original inventory.
+    #[arg(long)]
+    inventory_digest: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -189,7 +192,11 @@ impl Archive {
         Ok(file)
     }
 
-    fn save(&self) -> io::Result<()> {
+    fn cold_pin(&self) -> PathBuf {
+        self.cold.join(format!("archive-{}-{}.json", self.genesis, self.claim))
+    }
+
+    fn save(&self) -> io::Result<String> {
         let _guard = self.lock()?;
         let mut inv = Inventory { version: 1, genesis: self.genesis, claim: self.claim, entries: Vec::new() };
         for (index, name) in names(self.claim).into_iter().enumerate() {
@@ -216,11 +223,38 @@ impl Archive {
             Ok(_) => File::open(&self.dir)?.sync_all(),
             Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists && self.load()? == inv => Ok(()),
             Err(e) => Err(e.error),
-        }
+        }?;
+        let (_, digest) = copy_to(&self.pin, &self.cold_pin(), None)?;
+        Ok(digest)
     }
 
-    fn restore(&self) -> io::Result<()> {
+    fn restore(&self, expected: Option<&str>) -> io::Result<()> {
         let _guard = self.lock()?;
+        if let Some(digest) = expected {
+            if digest.len() != 128 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return Err(invalid("invalid archive inventory digest"));
+            }
+            match regular(&self.pin) {
+                Ok(mut file) => {
+                    if file.metadata()?.len() > 4096 || !hash_copy(&mut file, io::sink())?.1.eq_ignore_ascii_case(digest) {
+                        return Err(invalid("local inventory differs from supplied digest"));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let mut raw = Vec::new();
+                    regular(&self.cold_pin())?.take(4097).read_to_end(&mut raw)?;
+                    if raw.len() > 4096 || !blake2b_simd::blake2b(&raw).to_hex().as_str().eq_ignore_ascii_case(digest) {
+                        return Err(invalid("cold inventory differs from supplied digest"));
+                    }
+                    let mut tmp = NamedTempFile::new_in(&self.dir)?;
+                    tmp.write_all(&raw)?;
+                    tmp.as_file().sync_all()?;
+                    tmp.persist_noclobber(&self.pin).map_err(|e| e.error)?;
+                    File::open(&self.dir)?.sync_all()?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
         for e in &self.load()?.entries {
             let cold = self.cold.join(&e.name);
             let hot = self.dir.join(&e.name);
@@ -304,15 +338,16 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
             return Err(CliError::generic("finalized and current state do not both confirm archive release"));
         }
     }
-    tokio::task::spawn_blocking(move || match action {
-        Action::Save => archive.save(),
-        Action::Restore => archive.restore(),
-        Action::Gc => archive.gc(),
+    let expected = args.inventory_digest;
+    let saved_digest = tokio::task::spawn_blocking(move || match action {
+        Action::Save => archive.save().map(Some),
+        Action::Restore => archive.restore(expected.as_deref()).map(|_| None),
+        Action::Gc => archive.gc().map(|_| None),
     })
     .await
     .map_err(|e| CliError::generic(e.to_string()))?
     .map_err(|e| CliError::generic(e.to_string()))?;
-    println!("{}", serde_json::json!({"claim":args.claim,"genesis":args.genesis,"operation":format!("{action:?}")}));
+    println!("{}", serde_json::json!({"claim":args.claim,"genesis":args.genesis,"operation":format!("{action:?}"),"inventoryDigest":saved_digest}));
     Ok(())
 }
 
@@ -330,6 +365,7 @@ mod tests {
             genesis,
             directory: dirs[0].path().into(),
             backup: dirs[1].path().into(),
+            inventory_digest: None,
         })
         .unwrap();
         let [tiles, original, panel] = names(claim);
@@ -338,14 +374,19 @@ mod tests {
         fs::write(a.dir.join(&original), b"producer").unwrap();
         fs::write(a.dir.join(&duty), b"panel").unwrap();
         fs::hard_link(a.dir.join(&duty), a.dir.join(&panel)).unwrap();
-        a.save().unwrap();
+        let digest = a.save().unwrap();
         fs::write(a.cold.join(&panel), b"other").unwrap();
         assert!(a.gc().is_err());
         assert!(a.dir.join(&tiles).exists());
         fs::write(a.cold.join(&panel), b"panel").unwrap();
         a.gc().unwrap();
         assert!(!a.dir.join(&tiles).exists() && a.dir.join(&duty).exists());
-        a.restore().unwrap();
+        fs::remove_file(&a.pin).unwrap();
+        fs::remove_file(a.dir.join(&duty)).unwrap();
+        assert!(a.restore(None).is_err());
+        assert!(a.restore(Some(&"f".repeat(128))).is_err());
+        assert!(!a.pin.exists());
+        a.restore(Some(&digest)).unwrap();
         assert_eq!(fs::read(a.dir.join(tiles)).unwrap(), b"tiles");
         assert_eq!(a.dir.join(duty).metadata().unwrap().ino(), a.dir.join(panel).metadata().unwrap().ino());
     }

@@ -28,24 +28,30 @@ pub(super) fn acquire(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64,
         None => format!("{}-{}.opening", query.tree as u8, query.index),
     };
     let path = directory.join(claim.to_string()).join(name);
-    let bytes = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
-        Ok(file) => {
-            let cap = material_reply_max_bytes(MAX_TRACE_PATH_DEPTH) as u64;
-            if !file.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= cap) { return Ok(None); }
-            let mut bytes = Vec::new();
-            if file.take(cap + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > cap { return Ok(None); }
-            bytes
-        }
-        Err(_) if work.local_cache_until.is_some() => {
-            let Ok(bytes) = super::opening_journal::opening(directory, claim, work, query, None) else { return Ok(None) };
-            bytes
-        }
-        Err(_) => return Ok(None),
-    };
     let parent = if query.tile.is_some() {
         acquire(native, tip, claim, work, Some(directory), PublicOpening { tile: None, ..query })?
     } else { None };
-    Ok(authenticate_direct_opening(work, query, parent.as_ref().map(|p| p.0.as_slice()), &bytes))
+    let authenticate = |bytes: &[u8]| {
+        authenticate_direct_opening(work, query, parent.as_ref().map(|p| p.0.as_slice()), bytes)
+    };
+    let cap = material_reply_max_bytes(MAX_TRACE_PATH_DEPTH) as u64;
+    let export = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
+    if let Ok(file) = export
+        && file.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= cap)
+    {
+        let mut bytes = Vec::new();
+        if file.take(cap + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= cap
+            && let Some(opening) = authenticate(&bytes)
+        {
+            return Ok(Some(opening));
+        }
+    }
+    if work.local_cache_until.is_some()
+        && let Ok(bytes) = super::opening_journal::opening(directory, claim, work, query, None)
+    {
+        return Ok(authenticate(&bytes));
+    }
+    Ok(None)
 }
 
 struct Lane {

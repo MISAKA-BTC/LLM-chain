@@ -266,6 +266,17 @@ pub fn can_submit_pair(
         .is_some()
 }
 
+// A native block has separate ceilings on its three Mass axes. The Claim
+// additionally owns a particular compute/transient transport reservation.
+fn pair_fits(reserved: super::winner_capacity::ServiceVector, block_limit: u64, first: [u64; 3], second: [u64; 3]) -> bool {
+    let (Some(compute), Some(transient), Some(storage)) =
+        (first[0].checked_add(second[0]), first[1].checked_add(second[1]), first[2].checked_add(second[2]))
+    else {
+        return false;
+    };
+    reserved.includes_transport(compute, transient) && compute.max(transient).max(storage) <= block_limit
+}
+
 fn check_pair(
     params: &Params,
     chain: [u8; 64],
@@ -281,7 +292,8 @@ fn check_pair(
     mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
 ) -> Option<(Update, [u8; 64])> {
     let (m, index, part) = decode(&tx.payload)?;
-    if rtx.payload.as_slice() != r.encode().as_slice()
+    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+        || rtx.payload.as_slice() != r.encode().as_slice()
         || m.claim != r.claim
         || origin.hash() != m.original
         || close.hash() != r.close
@@ -302,13 +314,19 @@ fn check_pair(
         let (_, payer) = source.funding?;
         let populated = crate::tx::PopulatedTransaction::new(tx, vec![entry]);
         let contextual = mass.calc_contextual_masses(&populated)?.storage_mass;
-        let per_tx = mass.calc_non_contextual_masses(tx).max().max(contextual);
-        (fee > 0 && per_tx <= crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS).then_some((fee, payer, source, per_tx))
+        let native = mass.calc_non_contextual_masses(tx);
+        (fee > 0 && native.max().max(contextual) <= crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS)
+            .then_some((fee, payer, source, native, contextual))
     };
-    let (fee, payer, filing, first_mass) = pay(tx)?;
-    let (reference_fee, reference_payer, other, second_mass) = pay(rtx)?;
-    if first_mass.checked_add(second_mass)? > params.max_block_mass
-        || filing.funding?.0 == other.funding?.0
+    let (fee, payer, filing, first, first_storage) = pay(tx)?;
+    let (reference_fee, reference_payer, other, second, second_storage) = pay(rtx)?;
+    let reserved = state.qf1_winner_service_rate(m.claim).ok()??;
+    if !pair_fits(
+        reserved,
+        params.max_block_mass,
+        [first.compute_mass, first.transient_mass, first_storage],
+        [second.compute_mass, second.transient_mass, second_storage],
+    ) || filing.funding?.0 == other.funding?.0
         || payer != m.payer
         || reference_payer != payer
         || fee < m.min_fee
@@ -389,6 +407,16 @@ fn check_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_parts_use_only_their_claims_reserved_transport() {
+        let reserved = super::super::winner_capacity::ServiceVector { compute_mass: 70, transient_mass: 80, verification_units: 1 };
+        assert!(pair_fits(reserved, 100, [60, 10, 15], [10, 70, 85]));
+        assert!(!pair_fits(reserved, 100, [60, 10, 15], [11, 70, 85]));
+        assert!(!pair_fits(reserved, 100, [60, 10, 15], [10, 71, 85]));
+        assert!(!pair_fits(reserved, 100, [60, 10, 15], [10, 70, 86]));
+        assert!(!pair_fits(reserved, u64::MAX, [0, 0, u64::MAX], [0, 0, 1]));
+    }
 
     #[test]
     fn split_parts_bind_coordinates_owner_network_and_exact_last_length() {

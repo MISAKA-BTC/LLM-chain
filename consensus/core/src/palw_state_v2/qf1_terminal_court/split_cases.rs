@@ -294,7 +294,7 @@ pub(super) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>
     } else if k.starts_with(COUNTS) {
         k.len() == 72 && n == 8
     } else if k.starts_with(CHUNK) {
-        k.len() == 140 && n > PART_META as u64 && n <= (PART_META + crate::palw_qf1::hex64_history::MAX_LOCAL_FILING_BYTES) as u64
+        k.len() == 140 && n > PART_META as u64 && n <= (PART_META + crate::palw_qf1::hex64_history::PARAM_FRAGMENT_BYTES) as u64
     } else {
         return None;
     };

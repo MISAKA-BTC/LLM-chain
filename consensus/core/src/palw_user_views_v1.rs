@@ -453,10 +453,10 @@ pub fn winner_signed_clock_json(policy: crate::palw_tb1::winner_clock::Policy) -
 
 /// Scope is transport after ordinary opening/parameter contention. Other
 /// funded split cases compete for the finite dedicated quota.
-fn local_evidence_publication_readiness(protected: bool) -> Value {
+fn local_evidence_publication_readiness(protected: bool, can_start: bool) -> Value {
     json!({
         "scope": "localizedRefutationTransportUnderContention",
-        "ready": protected,
+        "ready": can_start,
         "singleNativePair": {
             "individualFiling": "checkedAtSubmission",
             "allAdmittedRelationsProvenToFit": false
@@ -466,13 +466,13 @@ fn local_evidence_publication_readiness(protected: bool) -> Value {
             "dedicatedPaidCaseQuota": protected,
             "otherPaidCasesCanConsumeDedicatedSlots": protected,
             "caseBoundProtectedReservation": protected,
-            "guaranteedAfterUnrelatedCapacityUse": protected
+            "guaranteedAfterUnrelatedCapacityUse": can_start
         },
         "exhaustionOutcome": "eligibleFundedOpeningMayHoldFinalWithoutAdjudicatingRefutation"
     })
 }
 
-fn winner_court_contract_json(state: &PalwChainStateV2, claim: Hash64) -> Option<Value> {
+fn winner_court_contract_json(state: &PalwChainStateV2, claim: Hash64, next_daa: u64) -> Option<Value> {
     let (original, end) = state.qf1_original_receipt(claim)?;
     let signed = state.qf1_signed_local_registration(claim);
     let (rate, rate_error) = match state.qf1_winner_service_rate(claim) {
@@ -499,16 +499,22 @@ fn winner_court_contract_json(state: &PalwChainStateV2, claim: Hash64) -> Option
     if local.is_some() {
         let split = state.qf1_split_filing_policy(claim);
         contract["paidSplitFilingPolicy"] = json!(split);
+        let mut can_start = false;
         if split.is_some() {
             contract["paidSplitFilingUsage"] = match state.qf1_split_usage(claim) {
-                Ok((used,open,remaining,bytes)) => json!({
+                Ok((used,open,remaining,bytes)) => {
+                    can_start = remaining > 0 && rate.is_some() && state.qf1_deadlines(claim).is_some_and(|clock| next_daa <= clock.notice_until)
+                        && state.qf1_court_outcome(claim) == Some(crate::palw_state_v2::Qf1CourtOutcome::Pending);
+                    json!({
+                    "evaluatedAtDaa": next_daa, "canStartNewPaidCase": can_start,
                     "lifetimeSlotsUsed":used, "openSlots":open, "remainingSlots":remaining,
                     "contractReservedBytes":bytes
-                }),
+                    })
+                },
                 Err(reason) => json!({"readError":reason})
             };
         }
-        contract["publicationReadiness"] = local_evidence_publication_readiness(split.is_some());
+        contract["publicationReadiness"] = local_evidence_publication_readiness(split.is_some(), can_start);
     }
     Some(contract)
 }
@@ -575,7 +581,7 @@ pub fn palw_court_state_json_with_planning_v3(
         .map(|(id, s)| palw_court_session_json_v1(id, s, now))
         .collect();
     let claim = state.claim(&claim_id);
-    let winner_contract = winner_court_contract_json(state, claim_id);
+    let winner_contract = winner_court_contract_json(state, claim_id, clock.next_daa);
     if claim.is_none() && sessions.is_empty() && winner_contract.is_none() {
         return None;
     }
@@ -1105,7 +1111,7 @@ pub fn palw_typed_missing_json_v1() -> Value {
         .collect();
     json!({
         "version": PALW_USER_VIEW_VERSION_V1, "kind": "palwTypedMissing", "values": rows,
-        "localEvidencePublicationReadiness": local_evidence_publication_readiness(false)
+        "localEvidencePublicationReadiness": local_evidence_publication_readiness(false, false)
     })
 }
 
@@ -1123,6 +1129,14 @@ mod tests {
         assert_eq!(status["singleNativePair"]["allAdmittedRelationsProvenToFit"], false);
         assert_eq!(status["splitWitness"]["guaranteedAfterUnrelatedCapacityUse"], false);
         assert_eq!(status["splitWitness"]["caseBoundProtectedReservation"], false);
+    }
+
+    #[test]
+    fn signed_split_contract_with_no_new_case_room_is_not_ready_for_a_late_filer() {
+        let status = local_evidence_publication_readiness(true, false);
+        assert_eq!(status["ready"], false);
+        assert_eq!(status["splitWitness"]["dedicatedPaidCaseQuota"], true);
+        assert_eq!(status["splitWitness"]["guaranteedAfterUnrelatedCapacityUse"], false);
     }
 
     #[test]

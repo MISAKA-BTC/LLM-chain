@@ -279,7 +279,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
         let policy: crate::palw_tb1::winner_capacity::SplitFilingPolicy = borsh::from_slice(raw)?;
         let (local, _) = local_evidence_contract(route, claim).ok_or_else(corrupt)?;
         let clock: Deadlines = route.aux_row(TABLE, &public_key(CLOCKS, claim)).ok_or_else(corrupt)?;
-        if !policy.valid() || policy.from_daa < local.from_daa || clock.accepted < policy.from_daa { return Err(corrupt()); }
+        if !policy.valid() || policy.from_daa != local.from_daa || clock.accepted < policy.from_daa { return Err(corrupt()); }
     }
     for prefix in [LOCAL_EVIDENCE_CONTRACT, LOCAL_SIGNED_REGISTRATION] {
         for ((_, key), _) in route.aux.range((TABLE, prefix.to_vec())..)
