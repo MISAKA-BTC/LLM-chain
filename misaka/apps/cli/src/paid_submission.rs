@@ -780,6 +780,19 @@ async fn lifecycle_template(node: &wallet::NodeView, tip: Hash64, tx: &Transacti
     Ok(block)
 }
 
+/// Read the next inclusion clock from the synchronized template. The DAA
+/// score may stay flat even when the candidate's blue score advances.
+async fn lifecycle_inclusion_clock(
+    node: &wallet::NodeView, tip: &kaspa_rpc_core::RpcHeader, tx: &Transaction,
+) -> Result<(u64, u64), CliError> {
+    let template = lifecycle_template(node, tip.hash, tx).await?;
+    let header = &template.header;
+    if header.blue_score <= tip.blue_score || header.daa_score < tip.daa_score {
+        return Err(error("lifecycle template clock does not follow the reviewed tip"));
+    }
+    Ok((header.blue_score, header.daa_score))
+}
+
 pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     let stage: SignedStage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
     let node = wallet::connect(ctx).await?;
@@ -942,12 +955,8 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let (live, header) = selected_carriage(&node, tip).await?;
         let close = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, reference.close).await.map_err(error)?;
-        let template = lifecycle_template(&node, tip, original_tx).await?;
-        if template.header.blue_score <= header.blue_score || template.header.daa_score < header.daa_score {
-            return Err(error("Original template clock does not follow the reviewed tip"));
-        }
-        qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native,
-            template.header.blue_score, template.header.daa_score)
+        let (blue, daa) = lifecycle_inclusion_clock(&node, &header, original_tx).await?;
+        qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native, blue, daa)
             .map_err(error)?;
         let tip_body = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, tip).await.map_err(error)?;
         let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
@@ -961,10 +970,10 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
     }
     use kaspa_consensus_core::palw_tb1::{panel_reply_carrier, panel_mismatch};
-    let approval = native.iter().any(|tx| tx.payload.starts_with(panel_reply_carrier::TAG));
-    let mismatch = native.iter().any(|tx| tx.payload.starts_with(panel_mismatch::TAG));
-    if approval || mismatch {
-        if approval && mismatch { return Err(error("conflicting G14 approval and mismatch notice")); }
+    let approval = native.iter().find(|tx| tx.payload.starts_with(panel_reply_carrier::TAG));
+    let mismatch = native.iter().find(|tx| tx.payload.starts_with(panel_mismatch::TAG));
+    if let Some(carrier) = approval.or(mismatch) {
+        if approval.is_some() && mismatch.is_some() { return Err(error("conflicting G14 approval and mismatch notice")); }
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_state_v2::Qf1CourtOutcome};
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
@@ -979,14 +988,15 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             || live.state.qf1_court_outcome(reference.claim) != Some(Qf1CourtOutcome::Pending) {
             return Err(error("G14 reply requires a pending selected Original without approval"));
         }
-        if mismatch {
-            let (relation, _) = panel_mismatch::PublishedPanelMismatch::check_notice_group(&draw, &native, header.daa_score)
+        let (_, daa) = lifecycle_inclusion_clock(&node, &header, carrier).await?;
+        if mismatch.is_some() {
+            let (relation, _) = panel_mismatch::PublishedPanelMismatch::check_notice_group(&draw, &native, daa)
                 .ok_or_else(|| error("invalid or expired G14 mismatch notice for the selected duty"))?;
             if live.state.qf1_panel_mismatch_pending(reference.claim, relation) {
                 return Err(error("G14 mismatch notice already pending"));
             }
         } else {
-            draw.check_reply_group(&native, header.daa_score).map_err(error)?;
+            draw.check_reply_group(&native, daa).map_err(error)?;
         }
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
             return Err(error("selected tip changed during G14 reply review; retry the signed packet"));
@@ -1006,13 +1016,14 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             .ok_or_else(|| error("material request was not pending at the signed stage"))?;
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let (live, header) = selected_carriage(&node, tip).await?;
-        let current = live.state.qf1_pending_material_case_at(reference.claim, actor, header.daa_score).map_err(error)?
+        let (_, daa) = lifecycle_inclusion_clock(&node, &header, reply).await?;
+        let current = live.state.qf1_pending_material_case_at(reference.claim, actor, daa).map_err(error)?
             .ok_or_else(|| error("material request is closed or its reply deadline has passed"))?;
         if current.request_block() != expected.request_block() || current.attempt() != reference.attempt
             || live.state.qf1_original_receipt(reference.claim) != view.state.qf1_original_receipt(reference.claim) {
             return Err(error("material reply differs from the selected request or Original"));
         }
-        if !live.state.qf1_check_material_reply_payload(reference.claim, actor, header.daa_score, &reply.payload).map_err(error)? {
+        if !live.state.qf1_check_material_reply_payload(reference.claim, actor, daa, &reply.payload).map_err(error)? {
             return Err(error("signed material opening differs from the selected Trace request"));
         }
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {

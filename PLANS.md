@@ -18,6 +18,8 @@
 
 - 第2工程進行中。既存193ブロックから、TB1下限を常時専有すると同じブロックに入らない取引を3件確認。最大超過は41,108 transient Mass。全48取引のwireを配備版と照合し、超過3件を含む42件は旧席準備、6件は旧licenceと確認。この標本にCourt搬送は含まれず、旧義務の操作上限と期限から別途保護量を求める。選択親でつながる193ブロックの54個の42 DAA窓では、TB1下限とCourt最大形状1件がtransient上同居できる機会は各72〜75件。DAA 23,689で21件の元時計を同一tipで取得。全件turn 42、進行中Court/DA sessionは0件、7件はvoided。両Mass列およびV11操作別予算を照合。単一Court搬送の保護量は仮定した形状で52,203 / 165,972。templateは実選出carrierのMassのみを控除し、未使用TB1予約は通常取引に利用可能。標本48件でselector Massを照合。通常処理を同時に保証する保護量の採択は未確定。[容量の採択資料](docs/evidence/palw/testnet12-tb1-capacity-adoption-review.md)。
 
+- MinerとOriginal受付は登録時の同じticket_qualifiesで判定し、target同値を拒否することをソース照合。G14承認・不一致notice・Court資料応答は送信時に直前tipのDAAを使っていたため、Originalと同じ同期済み候補テンプレートのDAAで元期限を再検査するよう修正。Rust構文と差分確認のみ。実送信・Finalは未確認。
+
 - SmolLM2初回bindingの署名前レビューが返したselectedTipを通常CLIの資金選択・previewに渡し、送信時は再審査したtipを実RPCで各broadcast直前にも比較する。tip変更時は予約を維持して再審査。CLIと運用例の構文・差分確認のみ。実送信・ビルドなし。
 
 - IBMの同期済みtestnet-12でvirtual DAA 23,704、照会前後のsink `7c579b35119f0341a282805b9241da5262e00271e43674e49d7a31eac6d696e758ebabc127468a56e88103c74484dc94d66cb7aab9556ca38c9294a2e08faca8` が一致。SmolLM2認可用の承認済み2 outpointは登録者script・額（6,081,608,351 / 243,264,334,061 sompi）が一致し、両方とも未消費、照会対象mempoolに競合なし。binding署名前レビューも開始・終了時のsinkを照合し、同じ親を持つ兄弟tipへの切替を検出する。Python認可・予算試験25件成功。署名・支出なし、市場移行とMAD2認可は未成立。
