@@ -1245,7 +1245,8 @@ impl PalwChainStateV2 {
     }
 
     fn material_duty_available(&self, draw: &PanelReplayDuty, actor: Hash64, daa: u64) -> bool {
-        daa < draw.deadline && draw.selected.contains(&actor) && !self.qf1_material_request_exists(draw.original, actor)
+        daa < draw.deadline && self.qf1_filing_end(draw.original).is_some_and(|end| daa < end)
+            && draw.selected.contains(&actor) && !self.qf1_material_request_exists(draw.original, actor)
             && !self.qf1_court_status(draw.original).refuted
     }
 

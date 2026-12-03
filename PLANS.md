@@ -886,3 +886,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 初回TB1復旧のノード設定検査と署名対象ruleset生成で、既配備params IDと採択済み段階表をともに照合する。旧params IDを取り違えた候補が別の署名対象を生成できた箇所を修正。固定値をDAA 23,770の4台の証跡・署名前の運用検査と照合。関連Python 60件成功。Rustは構文・差分確認のみ。発効DAA・署名・配備は未実施。
 - 公開Finalの4台照合で、元EXEC closeとG14 dutyの証明書に一致するEXEC・PANEL公開を同じFinal状態から取得。両certificateとPANEL closeの選択枝ヘッダーを保存し、EXEC closeからFinalの子まで8段階のblue score順を検査する。公開順逆転を含むオフラインPython対象2試験成功。Rust回帰を追加し構文のみ確認。公開Finalは未観測。
 - 当選Original受付でexecutor・producerのG14除外IDをその登録契約に基づき保存。PANEL抽選で当選Originalの除外行またはproducer IDが欠けると旧候補集合に戻れた分岐を閉じた。既存の旧契約の候補と重みを維持。両ID欠落・片方欠落・適格席のみの選出候補・旧履歴のRust回帰を追加。Rust構文と差分のみ確認、公開抽選・ビルドは未実施。
+- G14承認CLIが元duty期限だけを見てCourt hard期限後にも完全再実行・署名し得たため、選択台帳のhard終端（当日を含む）と元期限の早い方を再実行前・送信前に適用した。旧packetも実送信時に同じ終端を照合する。資料要求workerとG14不一致noticeも初回／継続の申立期限に合わせた。Rust構文と差分を確認。ビルド・公開実行は未実施。

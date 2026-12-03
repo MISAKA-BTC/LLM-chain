@@ -631,6 +631,9 @@ fn prepare_with_tip(
                 return Err("this relation requires direct Court disclosure".into());
             }
             let draw = state.qf1_bound_panel_draw(chain, reference.claim, point.block).ok_or("missing selected G14 duty")?;
+            if state.qf1_filing_end(reference.claim).is_none_or(|end| intake_daa >= end) {
+                return Err("G14 mismatch notice outside the selected Court filing window".into());
+            }
             let signer = ml_dsa_87::generate_key_pair(seed(&seed_path)?);
             let actor = actor_id(&signer.verification_key);
             if draw.original_block != block
@@ -879,6 +882,10 @@ fn prepare_with_tip(
                 return Err("G14 approval requires a pending Original in its Court window".into());
             }
             let draw = state.qf1_bound_panel_draw(chain, reference.claim, point.block).ok_or("missing G14 duty")?;
+            let approval_end = state.qf1_hard_end(reference.claim).ok_or("missing G14 approval horizon")?.min(draw.deadline);
+            if intake_daa >= approval_end {
+                return Err("G14 approval outside the selected Court adjudication window".into());
+            }
             let panel = ml_dsa_87::generate_key_pair(seed(&panel_seed)?);
             let actor = actor_id(&panel.verification_key);
             let producer_key = state.qf1_original_producer(reference.claim, original.hash()).ok_or("missing Original producer")?;
@@ -888,7 +895,6 @@ fn prepare_with_tip(
                 || draw.original_block != original.hash()
                 || draw.selected.as_slice() != [actor]
                 || panel.verification_key.as_slice() == registration.owner
-                || intake_daa >= draw.deadline
             {
                 return Err("G14 assignment, actor or window differs".into());
             }
@@ -936,7 +942,7 @@ fn prepare_with_tip(
             let sig = retained_panel_approval(&panel_seed, &draw.duty, &panel)?;
             let replies = [(&panel.verification_key, &sig)];
             let marker = Hash64::from_bytes(panel_reply_commitment(&draw.duty, &draw.selected, &replies)?);
-            let terms = G14PacketTerms { claim: reference.claim, marker, deadline_exclusive: draw.deadline };
+            let terms = G14PacketTerms { claim: reference.claim, marker, deadline_exclusive: approval_end };
             serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,"retainedReplay":retained,"jobTokenIds":ids,
                 "marker":marker,"g14Approval":terms,
                 "transactions":[fund(&config,reply_fee,encode_panel_replies(&replies))?,

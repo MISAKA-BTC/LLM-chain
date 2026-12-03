@@ -1087,6 +1087,9 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
         let (_, daa) = lifecycle_inclusion_clock(&node, &header, carrier).await?;
         if mismatch.is_some() {
+            if live.state.qf1_filing_end(reference.claim).is_none_or(|end| daa >= end) {
+                return Err(error("G14 mismatch notice outside the selected Court filing window"));
+            }
             let (relation, _) = panel_mismatch::PublishedPanelMismatch::check_notice_group(&draw, &native, daa)
                 .ok_or_else(|| error("invalid or expired G14 mismatch notice for the selected duty"))?;
             if live.state.qf1_panel_mismatch_pending(reference.claim, relation) {
@@ -1094,7 +1097,11 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             }
         } else {
             let marker = draw.check_reply_group(&native, daa).map_err(error)?;
-            if stage.g14_approval.is_some_and(|terms| terms.deadline_exclusive != draw.deadline || terms.marker.as_bytes() != marker) {
+            let end = live.state.qf1_hard_end(reference.claim).ok_or_else(|| error("missing G14 approval horizon"))?.min(draw.deadline);
+            if daa >= end { return Err(error("G14 approval outside the selected Court adjudication window")); }
+            // Older packets recorded the original duty deadline. The ledger's earlier hard end applies to both formats.
+            if stage.g14_approval.is_some_and(|terms| (terms.deadline_exclusive != end && terms.deadline_exclusive != draw.deadline)
+                || terms.marker.as_bytes() != marker) {
                 return Err(error("G14 packet marker or deadline differs from the selected duty"));
             }
         }
