@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- DAA 23,682 の対象4ノードで配備 schedule ID と264項目の一覧を照合。市場移行境界は応答に含まれず。seat7 の別サービスを区別する RPC ポートを [MAD2 運用手順](docs/devnet/palw-testnet-mad2.md) に記録。
+
 - SmolLM2 の公開登録 manifest に元の投票用 mad2TermsHex を含め、承認済み運用ツールから登録・投票準備に同じ資料を渡せるようにした。rollout 原本と正本の公開抜粋は各々の SHA256 を固定。運用回帰15件成功。公開台帳のコンテナ結合状態は未確認。
 
 - IBM DAA 23,681 で SmolLM2 のクラス・inventory 一致、MAD2 委員未登録、YES・モデル別配分行・市場なし。配備版の照会ではコンテナ結合を判定できなかった。mad2-admission の選択状態に TIR inventory と実際の PALWART3 結合 root・成立 DAA を追加し、同じクラスの結合前後を比較する回帰ケースを追記。Rust 試験・配備は未実施。

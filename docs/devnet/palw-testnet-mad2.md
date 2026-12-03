@@ -13,6 +13,18 @@
 | RFC-0015 §1 の DAG 権限 | `virtual_processor/{dns_bft,processor/dns}.rs`, `transaction_validator::check_dns_retirement` | 共通 cut から DNS 新規 bond・prevote・precommit を受け付けず、現行 sink の cut 判定で DNS による veto・優先 tip・新規 anchor 確定を終了する。既存 PALW の候補比較を使う。 |
 | 旧参加経路 | `kaspad/src/{args,daemon}.rs`, `misaka/pq/validator`, `misaka/apps/cli` | 能動 DNS signer、起動引数、旧 stake の作成・二重署名サブコマンド、セットアップの bond 発行・service 作成を除去。履歴照会と未解放の bond の正規 exit は維持する。 |
 
+## 公開4ノードでの市場移行の照合
+
+DAA 23,682 の照会では、対象4ノードの `consensusScheduleId` は
+`150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d`。
+全台の `fence-schedule`（264項目）でコンテナ結合の境界は18,400、common admissionは22,760、full protocolは22,850。
+市場移行に使う `palw_current_protocol_v1` の項目は返らなかった。
+登録前には対象バイナリと台帳の同一親から `migrationActivationDaa` とgenesis市場の移行条件を確認する。
+
+seat7 の運用ツールは `--rpc-port 26354` で `misaka-t12-seat7.service` に接続する。
+同じホストの26314は別サービスで、上記観測時に同じgenesisでDAA 19,224を返した。
+ポート変更後も対象unitの待受と他3台のschedule IDを照合する。
+
 ## 互換と検証境界
 
 - `palw_current_protocol_v1` の高さは候補の出荷設定では未設定。有限の高さを装着すると fingerprint・schedule・fork ID に反映される。ルール適用前の block と claim は元の受付世代に従う。旧 DNS 支払・未決の品質債務・アンボンド・元の期限内の証拠・reorg/IBD に必要な codec と状態遷移は、該当する履歴または債務を受け入れる間は保持する。
