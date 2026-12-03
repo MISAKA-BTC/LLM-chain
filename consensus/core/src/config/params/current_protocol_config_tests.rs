@@ -133,7 +133,7 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     };
     for purpose in 0..3 {
         let mut policy = TEST_POLICY;
-        let required = [504_957, 504_885, 606_539][purpose];
+        let required = [506_637, 504_885, 606_539][purpose];
         policy.phases[purpose][8].0[5] = required;
         assert!(policy.reserves_public_evidence(4));
         policy.phases[purpose][8].0[5] -= 1;

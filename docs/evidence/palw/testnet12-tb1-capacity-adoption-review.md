@@ -546,3 +546,5 @@ ROLE freezeの搬送本文236 Bに加え、選択台帳には候補集合と選�
 共同Readyの再検証1回について、署名前レビューの `jointReadySignatureChecksPerHistoryReplay` はEXECとPANELの署名対象blue幅からML-DSA-87検証回数の上界を返す。各用途の苦情・訂正・整合・Ready幅が50、18、18、18 blueの案では、1用途につき50×25＋18×24＋18×26＋18×25＝2,600回、共同Ready全体で5,200回。再読する各段階で、最大ブロックMassを該当payloadの最小transient Massで割った件数に基づく保守的な上界。成功する最小の共同Readyでは3 dealer×3席×2用途の18署名が必要。いずれも選択履歴の1回の再検証だけを数え、ヘッダー走査、field演算、別の呼出しの作業は別に計上する。128という予算と比較するには1単位が賄う作業を定める必要がある。
 
 同じ共同Readyの2回の用途別走査は、交換cutを除きReady cutを含む各選択blockの本文を読む。上記日程の上界は104本文／用途、計208本文。testnet-12のブロック当たりtransient Mass 500,000、非coinbase取引のMass算定サイズ1 B当たり4から、この部分は125,000 B／block、2用途で最大26,000,000 Bに相当する。署名前レビューの `jointReadyHistoryReadBounds` は署名する日程ごとにこの内訳を出す。coinbaseは同Massが0であり、ヘッダー・GHOSTDAGも別の読取であるため、この値を全I/Oの上限とすることはできない。共同Readyを含む1ブロックに全履歴の再読を課す実装について、現在の1 MiB／block案が十分である根拠は得られない。
+
+共同Readyを初めて受理したNodeは共通PREPARED行（3×64＝192 B）と共同Ready receiptを同じ遷移で保存する。receiptは3 hashと2用途分のcutからなり、各cutは2 hash、4個の任意のend（存在時はタグ1 Bと2 hash）、4席のmaskを含み、最大1,488 B。以前の504,957 BのEXEC公開資料下限には72 Bの搬送本文だけが含まれていた。実際の2台帳値をEXECに一度だけ加えた下限は506,637 B。共同Readyの初回判定前にはこのreceiptはまだ存在せず、初回の履歴再読予算は別途必要となる。

@@ -86,7 +86,10 @@ def reviewed_stage_policy(profile, expected_id, max_candidates=4):
         vss = sum(count * size for _, count, size in public_vss_shapes(COMMON_SIGNATURE_BYTES))
         common = vss + SHORT_FREEZE_BYTES + release_batch_bytes(4, 4, COMMON_SIGNATURE_BYTES) + 8 + 2 * 64
         filings = 4 * (3 * 64 + 4 + 8 + release_batch_bytes(2, 4, COMMON_SIGNATURE_BYTES))
-        extra = {'EXEC': 8 + 64, 'PANEL': 0, 'ROLE': 4 * (COMMON_KEY_BODY_BYTES + 64 + 8) + filings + 236 + HANDOVER_BYTES + INITIAL_PROOF_STOCK + 489 + 132 * uint(max_candidates, 32) + 784}
+        ready_cut = 2 * 64 + 4 * (1 + 2 * 64) + 4
+        joint_receipt = 3 * 64 + 2 * ready_cut
+        prepared_row = 3 * 64
+        extra = {'EXEC': 8 + 64 + joint_receipt + prepared_row, 'PANEL': 0, 'ROLE': 4 * (COMMON_KEY_BODY_BYTES + 64 + 8) + filings + 236 + HANDOVER_BYTES + INITIAL_PROOF_STOCK + 489 + 132 * uint(max_candidates, 32) + 784}
         for purpose, stages in phases.items():
             minimum = common + extra[purpose]
             if stages[8][5] < minimum:

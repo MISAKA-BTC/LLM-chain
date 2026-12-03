@@ -769,7 +769,7 @@ class CommonRecoveryTest(unittest.TestCase):
             r.reviewed_stage_policy(profile, expected())
         profile['partition'][2] = 100000
         for purpose in ('EXEC', 'PANEL', 'ROLE'):
-            minimum = {'EXEC': 504957, 'PANEL': 504885, 'ROLE': 606539}[purpose]
+            minimum = {'EXEC': 506637, 'PANEL': 504885, 'ROLE': 606539}[purpose]
             profile['phases'][purpose][8][5] = minimum - 1
             with self.subTest(purpose=purpose), self.assertRaisesRegex(ValueError, 'retention'):
                 r.reviewed_stage_policy(profile, expected())

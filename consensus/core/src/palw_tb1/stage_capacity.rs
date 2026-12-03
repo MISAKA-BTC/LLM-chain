@@ -44,6 +44,9 @@ const RELEASE_MESSAGE_BYTES: u64 = 4 + 3 * 64 + 4 + 4 + 4 * (4 + 66);
 const RELEASE_BATCH_BYTES: u64 = 8 + 4 + 4 * (4 + RELEASE_MESSAGE_BYTES + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64);
 const PUBLICATION_REFERENCE_BYTES: u64 = 8 + 2 * 64;
 const JOINT_READY_BYTES: u64 = 8 + 64;
+// Two retained cuts (round, cut, four optional ends and holder masks) and
+// the separate PREPARED row (assignment, ROLE round, marker).
+const JOINT_READY_STATE_BYTES: u64 = 3 * 64 + 2 * (2 * 64 + 4 * (1 + 2 * 64) + 4) + 3 * 64;
 const ROLE_FREEZE_BYTES: u64 = 8 + 64 + 2 * 64 + 4 * 8 + 4;
 
 impl Policy {
@@ -76,7 +79,7 @@ impl Policy {
         // All three evidence windows begin at assignment acceptance. Even one
         // assignment must fit its declared reservations in the shared partition.
         let mut remaining = self.partition.0[5];
-        for (stages, extra) in self.phases.iter().zip([JOINT_READY_BYTES, 0, role]) {
+        for (stages, extra) in self.phases.iter().zip([JOINT_READY_BYTES + JOINT_READY_STATE_BYTES, 0, role]) {
             let retained = stages[8].0[5];
             if retained < common + extra || retained > remaining {
                 return false;
@@ -483,5 +486,20 @@ mod tests {
         assert!(!calendar.add(&reservation, 40, 40, false));
         assert!(calendar.add(&reservation, 40, 40, true));
         assert_eq!(peak(calendar.daa), [3; DIMENSIONS]);
+    }
+}
+
+#[cfg(test)]
+mod joint_ready_storage_tests {
+    use super::*;
+    use crate::palw_tb1::vss_public::successor_ready::{JointReadyReceipt, RetainedReadyCut};
+
+    #[test]
+    fn reserve_both_encoded_rows_when_all_dealers_are_ready() {
+        let hash = Hash64::from_u64_word(1);
+        let cut = RetainedReadyCut { round: hash, cut: hash, ends: [Some((hash, hash)); 4], holder_masks: [15; 4] };
+        let receipt = JointReadyReceipt { block: hash, parent: hash, plan: hash, rounds: [cut.clone(), cut] };
+        let rows = borsh::to_vec(&receipt).unwrap().len() + borsh::to_vec(&[hash; 3]).unwrap().len();
+        assert_eq!(rows as u64, JOINT_READY_STATE_BYTES);
     }
 }
