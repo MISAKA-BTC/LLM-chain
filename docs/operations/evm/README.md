@@ -35,6 +35,16 @@ In the launch candidate, funded lifecycle payloads are processed in UTXO accepta
 
 The launch profile must also reserve legacy addresses with outstanding rights held in contract storage, including allowances and orders. Its sorted reservation list excludes both PQ enrollment and contract creation at those addresses. Before activation the migration inventory must be reconciled to the selected branch.
 
+For legacy Solidity balances and allowances, run the offline reconciliation against a canonical Borsh `EvmStateSnapshot` and the EVM state root independently read from the selected block's verified execution header:
+
+```sh
+cargo run --locked -p kaspa-evm --example pq_legacy_mapping_inventory -- snapshot.borsh "$EVM_STATE_ROOT" layouts.txt openings.txt
+```
+
+Each reviewed layout line contains the runtime code hash, a 32-byte base slot, and its reviewed type. Use `address` for an address-keyed balance, `allowance` for a nested owner/spender allowance, `uint256` for a fixed scalar without address rights, and `addressValue` for a fixed slot containing one right holder. Fixed slots take no opening keys. Verify those interpretations against the deployed code and storage layout. Each opening line contains the contract address, base slot and the address keys in outer-to-inner order. Supply full-width hexadecimal words and addresses. Historical events and source records can supply candidate keys. The tool derives their Solidity storage slots, checks every nonzero slot against the authenticated snapshot and prints the deduplicated addresses in order only after complete coverage. Preserve its exit status and the selected block hash with the result.
+
+Unknown layouts, including packed order records and proxy-specific layouts, need their own reviewed decoder. An unresolved slot causes failure. The output covers the supplied EVM storage and must be reconciled with EVM accounts, native POSITION, outstanding settlements and bridge locks for the same branch before preparing a public profile.
+
 ### Native UTXO signatures after enrollment
 
 Use `misaka wallet auth spend spend.json` to prepare a detached signature. The JSON contains `network_domain`, the stable `owner`, a `policy` object with the same fields as the rotation manifest's `prior`, the native `transaction`, the ordered UTXO `entries` and the zero-based `input_index`. Obtain the prior outputs and active policy from the same selected branch. The input must set `sig_op_count` to one for the ordinary policy or two for the dual policy. Check the outputs, fee and outpoints before signing the printed 64-byte digest with its exact context. Pass `--authorization FILE` to verify the detached signature and print the witness for that input. For dual policy the file contains ML-DSA-87 followed by SLH-DSA-SHAKE-256s.
