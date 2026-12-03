@@ -311,6 +311,11 @@ def prepare(args, rpc):
         stages, fees = ['vote'], [op['funding']]
     require(len(stages) == len(fees), 'wrong number of fee sources')
     daa, template_parent = snapshot(rpc, args.parent, args.header, include_sink=True)
+    if args.stage == 'vote':
+        opening = verify_proposal(args, rpc)
+        require(opening['selectedTip'] == template_parent and opening['proposalBlock'] == request['anchor']
+                and opening['commitment'] == request['expectedCommitment'],
+                'vote request differs from the selected funded proposal')
     coins = spendable(rpc, fees)
     for stage, fund in zip(stages, fees):
         key = point(fund['point'])
@@ -416,6 +421,35 @@ def verify_enrollment(args, rpc):
                 version=authority['version'], rosterMarker=authority['rosterMarker'])
 
 
+def verify_proposal(args, rpc):
+    packet = lookup_packet(args.db, 'proposal')
+    enrollment = lookup_packet(args.db, 'enrollment')
+    tip, report = selected_admission(rpc)
+    authority = report['authority']
+    require(all(authority.get(field) == enrollment[field] for field in ('rosterMarker', 'policy', 'version')),
+            'proposal committee differs from the funded enrollment')
+    model = report['model']
+    latest = model.get('latestProposal') or {}
+    require(model['model'] == CLASS and model.get('stopped') is False and latest.get('state') == 'VOTING'
+            and latest['generation'] == packet['generation']
+            and max(report['selectedDaa'], report['nowDaa']) < latest['deadlineExclusive'] == packet['deadlineExclusive'],
+            'funded SmolLM2 proposal is not open for voting')
+    ids, transactions = packet['transactionIds'], packet['transactions']
+    require(len(ids) == len(transactions) == 2 and all(
+        bytes.fromhex(tx['payload']).startswith(TAGS[stage])
+        for tx, stage in zip(transactions, ('proposal', 'disclosure'))), 'expected the signed proposal and disclosure')
+    terms = bytes.fromhex(transactions[0]['payload'])[len(TAGS['proposal']):]
+    commitment = hashlib.sha3_512(b'MISAKA/private/MAD2/MODEL_ADMISSION/proposal/v2'
+                                  + bytes.fromhex(authority['block'] + authority['rosterMarker']) + terms).hexdigest()
+    require(commitment == packet['commitment'], 'proposal commitment differs from the selected committee')
+    anchor = latest['anchor']
+    daa, child = verify_inclusion(rpc, anchor, packet, ids, transactions)
+    require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during proposal audit')
+    return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], proposalBlock=anchor, proposalDaa=daa,
+                proposalAcceptingBlock=child, proposalTransactionIds=ids, commitment=commitment,
+                generation=latest['generation'], deadlineExclusive=latest['deadlineExclusive'])
+
+
 def verify_vote(args, rpc):
     proposal, vote = (lookup_packet(args.db, stage) for stage in ('proposal', 'vote'))
     candidate_bytes = args.candidate.read_bytes()
@@ -514,7 +548,7 @@ def verify_budget(args, rpc):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['verify-budget', 'verify-binding', 'verify-enrollment', 'verify-vote', 'review-binding', *COMMANDS])
+    parser.add_argument('stage', choices=['verify-budget', 'verify-binding', 'verify-enrollment', 'verify-proposal', 'verify-vote', 'review-binding', *COMMANDS])
     for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
@@ -529,12 +563,12 @@ def main():
         parser.add_argument('--'+flag)
     parser.add_argument('--rpc-port', type=int, default=26314)
     args = parser.parse_args()
-    if args.stage in ('verify-vote', 'verify-enrollment'):
+    if args.stage in ('verify-enrollment', 'verify-proposal', 'verify-vote'):
         if not args.db:
             parser.error(f'{args.stage} requires the fee reservation database')
         rpc = WsRpc(port=args.rpc_port)
         try:
-            audit = verify_enrollment if args.stage == 'verify-enrollment' else verify_vote
+            audit = {'verify-enrollment': verify_enrollment, 'verify-proposal': verify_proposal, 'verify-vote': verify_vote}[args.stage]
             print(json.dumps(audit(args, rpc)))
         finally:
             rpc.close()

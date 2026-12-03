@@ -622,3 +622,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常CLIに mining review-g14-claim を追加。指定sinkがcommitする親状態から、同一ClaimのOriginal・選出席・certificate・承認block・Court判定を照会する。署名や資金を必要としない。Rust構文・差分確認のみ。正規receiptによる実行は未確認。
 - I17のfreeze受付で、署名slotより進んだRateClockからも最早公開時の先行期間を確保し、先行期間0でも公開carrier自身のslotへの割当を拒否する。RFC-0014と境界試験を更新。小範囲9,360組で式と可能な公開slotの全列挙が一致。Rust構文・差分確認のみ。実readerと公開証明は未接続。
 - 初回TB1後継計画の署名依頼作成に任意の --preview-rpc-port を接続。出力前に同じ未署名packetをノードの選択tipで審査し、assignment・ruleset・DAA・tipを照合する。署名前の各席の再照合は維持。対象Python試験39件成功。公開計画の審査・署名・収録は未実施。
+- SmolLM2の3票集約前に、費用journalの提案・開示2取引と選択枝での一回受理を照合し、登録した委員会・投票期限・提案commitment・要求anchorが一致する場合のみ手数料の準備へ進む。verify-proposalで署名前にも照会可能。対象Python試験23件成功。公開投票・資金使用なし。

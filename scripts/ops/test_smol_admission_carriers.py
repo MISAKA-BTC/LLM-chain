@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_budget, verify_binding, verify_enrollment, verify_vote
+from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_budget, verify_binding, verify_enrollment, verify_proposal, verify_vote
 from smol_fee_budget import reserve
 
 
@@ -153,6 +153,20 @@ class FundingTests(unittest.TestCase):
             return dict(block=blocks[params['hash']])
         accepted_proposal = [a,b]
         args = SimpleNamespace(db='unused', candidate=candidate)
+        latest = dict(anchor=anchor, state='VOTING', generation=1, deadlineExclusive=32)
+        with patch.dict(model, stopped=False, latestProposal=latest), patch.dict(report, nowDaa=31), patch(
+                'smol_admission_carriers.lookup_packet', side_effect=lambda db, stage: prop if stage == 'proposal' else authority):
+            rpc = Mock(call=call)
+            opening = verify_proposal(args, rpc)
+            self.assertEqual((opening['commitment'], opening['proposalAcceptingBlock']), (commitment, decision))
+            with patch.dict(report, nowDaa=32), self.assertRaisesRegex(ValueError, 'not open'):
+                verify_proposal(args, rpc)
+            with patch.dict(prop, commitment='ee'*64), self.assertRaisesRegex(ValueError, 'commitment'):
+                verify_proposal(args, rpc)
+            accepted_proposal = [a]
+            with self.assertRaisesRegex(ValueError, 'accepted exactly once'):
+                verify_proposal(args, rpc)
+            accepted_proposal = [a,b]
         with patch('smol_admission_carriers.lookup_packet', side_effect=lambda db, stage: prop if stage == 'proposal' else vote):
             rpc = Mock(call=call)
             result = verify_vote(args, rpc)
