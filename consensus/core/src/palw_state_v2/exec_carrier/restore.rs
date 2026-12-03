@@ -87,7 +87,7 @@ fn check_acceptance_ring(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     use super::history::{NEXT, PLAN, POINT, SLOT, ScheduleAcceptance, is_retained_payload};
     for (suffix, raw) in rows(route, PLAN) {
         id(suffix)?;
-        if let Some(view) = borsh::from_slice::<Option<ScheduleAcceptance>>(raw)? {
+        if let Some(view) = borsh::from_slice::<Option<ScheduleAcceptance>>(super::history::plan_record(raw)?.1)? {
             let mut positions = BTreeSet::new();
             if view.rows.len() as u64 > view.entries || view.rows.iter().any(|(source, index, _, payload)|
                 *index == 0 || !positions.insert((*source, *index)) || !payload.starts_with(b"TB1SPL01")
@@ -121,8 +121,41 @@ fn check_acceptance_ring(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     Ok(())
 }
 
+fn check_schedule_checkpoints(route: &PalwKernelRouteStateV1) -> io::Result<()> {
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::{CUT, Cut, PUBLICATION, Publication};
+    for (suffix, raw) in rows(route, CUT) {
+        let cut: Cut = borsh::from_slice(raw)?;
+        let key = [ROUND_FREEZE, &cut.generation.to_be_bytes(), &cut.round.to_be_bytes()].concat();
+        let (at, freeze, phase) = decode_seal(route.aux.get(&(TABLE, key)).ok_or_else(invalid)?)?;
+        if cut.round_ref != id(suffix)? || at != cut.freeze || !matches!(phase, RoundPublication::InventoryPending(_) | RoundPublication::InventoryPublished(..))
+            || !matches!(cut.dealers, 7 | 11 | 13 | 14 | 15) || cut.deadline > cut.freeze_blue
+            || cut.freeze_id != freeze.tb1_freeze_id(cut.round_ref, &cut.qual, at)
+            || !route.aux.contains_key(&(TABLE, [super::history::PLAN, cut.anchor.as_byte_slice()].concat()))
+            || cut.freeze_slot >= freeze.first_slot || cut.evidence_end == 0 { return Err(invalid()); }
+    }
+    for (suffix, raw) in rows(route, PUBLICATION) {
+        let p: Publication = borsh::from_slice(raw)?;
+        let cut: Cut = required(route, [CUT, p.round_ref.as_byte_slice()].concat())?;
+        let (g,r) = (p.generation, p.round);
+        if suffix != [g.to_be_bytes(),r.to_be_bytes()].concat() || (g,r) != (cut.generation,cut.round)
+            || p.blue <= cut.freeze_blue || p.publication_slot <= cut.freeze_slot || p.clock_slot < p.publication_slot
+            || p.block == cut.freeze || p.stable_at <= cut.freeze_blue || p.stable_at >= cut.release_from
+            || !(cut.release_from..cut.release_end).contains(&p.accepted_at) || !(cut.release_from..cut.release_end).contains(&p.blue)
+            || p.accepted_at >= p.blue || p.stable_packet.len() != 72 + 3 * (1 + 4627)
+            || !p.stable_packet.starts_with(b"TB1SFS01") || p.release_packet.len() > 20_472
+            || !p.release_packet.starts_with(b"TB1REL01") { return Err(invalid()); }
+        let key = [ROUND_FREEZE, &g.to_be_bytes(), &r.to_be_bytes()].concat();
+        let (_, freeze, phase) = decode_seal(route.aux.get(&(TABLE, key)).ok_or_else(invalid)?)?;
+        if let RoundPublication::InventoryPublished(seed, _, round_ref, id, _) = phase
+            && (seed != p.seed || round_ref != cut.round_ref || id != cut.freeze_id) { return Err(invalid()); }
+        p.verify_opening(route, &freeze, &cut)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     check_acceptance_ring(route)?;
+    check_schedule_checkpoints(route)?;
     // Missing issuance rows are valid for awards predating the profile. Every
     // present issuance must have its own work pointer and paid award.
     for (work, _) in rows(route, b"MOE3e") {
@@ -323,6 +356,37 @@ mod tests {
         assert!(check_snapshot(&route).is_ok());
         route.aux.remove(&index);
         assert!(check_snapshot(&route).is_err());
+    }
+
+    #[test]
+    fn cold_qualification_binds_the_original_seal_after_ring_rotation() {
+        use crate::palw_unified_carrier_and_eligibility_v1::schedule::{ScheduleLimits, checkpoint::{CUT, Cut}};
+        let id = Hash64::from_u64_word;
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(1), id(2)), None, Default::default());
+        let freeze = ScheduleFreeze { network: id(1), carrier_network: [7;32], policy_generation: 1, generation: 2, round: 3,
+            roster: id(2), purpose_domain: id(3), credit_set: id(4), reservation: id(5), allocation_policy: id(6),
+            first_slot: 20, end_slot_exclusive: 25 };
+        let original = id(8);
+        let round_ref = id(9);
+        let anchor = id(10);
+        let q = [11;64];
+        let cut = Cut { anchor, assignment: id(12), freeze: original, round_ref, qual: q, freeze_id: freeze.tb1_freeze_id(round_ref, &q, original),
+            dealers: 0b1011, generation: 2, round: 3, freeze_slot: 10, freeze_blue: 200, evidence_end: 9000, deadline: 196,
+            release_from: 210, release_end: 250, limits: ScheduleLimits { max_span: 100,max_entries: 128,max_ready: 16,
+                max_release_message: 484, max_matrix_cells: 64 } };
+        let seal = (TABLE, [ROUND_FREEZE, &2u64.to_be_bytes(), &3u64.to_be_bytes()].concat());
+        route.aux.insert(seal.clone(),borsh::to_vec(&(original, &freeze, 4u8, id(13))).unwrap());
+        route.aux.insert((TABLE, [super::super::history::PLAN, anchor.as_byte_slice()].concat()),vec![0]);
+        let key = (TABLE,[CUT,round_ref.as_byte_slice()].concat());
+        route.aux.insert(key.clone(),borsh::to_vec(&cut).unwrap());
+        check_schedule_checkpoints(&route).unwrap();
+        route.aux.insert(key.clone(),borsh::to_vec(&Cut { dealers: 3, ..cut }).unwrap());
+        assert!(check_schedule_checkpoints(&route).is_err());
+        route.aux.insert(key.clone(),borsh::to_vec(&Cut { qual: [13;64], ..cut }).unwrap());
+        assert!(check_schedule_checkpoints(&route).is_err());
+        route.aux.insert(key,borsh::to_vec(&cut).unwrap());
+        route.aux.remove(&seal);
+        assert!(check_schedule_checkpoints(&route).is_err());
     }
 
     #[test]

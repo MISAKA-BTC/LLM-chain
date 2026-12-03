@@ -602,6 +602,10 @@ impl VirtualStateProcessor {
                 ).map_err(|_| PalwLocalTransitionFaultV1::Context(
                     kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
                 extras.schedule_acceptance = Some(captured);
+                extras.schedule_checkpoints = self.capture_schedule_checkpoints(state, ctx.selected_parent(), current, header.blue_score,
+                    &policy, extras.exec_carrier.as_ref().and_then(|r| r.as_ref().ok()))
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
                 // The designated anchor may precede the first active carrier. Import its
                 // original acceptance coordinates only on descendants of that anchor.
                 if !state.has_schedule_anchor(policy.plan_anchor) {
@@ -617,7 +621,7 @@ impl VirtualStateProcessor {
                         };
                         let stock = policy.plan_history_limit().ok_or_else(unavailable)?;
                         extras.schedule_plan_acceptance = Some(kaspa_consensus_core::palw_state_v2::exec_carrier::history::capture_plan(
-                            accepted, stock, |hash| self.qf1_source_transactions(hash).map_err(std::io::Error::other),
+                            accepted, self.headers_store.get_blue_score(policy.plan_anchor).map_err(|_| unavailable())?, stock, |hash| self.qf1_source_transactions(hash).map_err(std::io::Error::other),
                         ).map_err(|_| unavailable())?);
                     }
                 }

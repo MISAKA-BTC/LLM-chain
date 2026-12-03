@@ -49,6 +49,10 @@ impl CloseHistory<'_> {
 }
 
 impl ConsensusApi for CloseHistory<'_> {
+    fn palw_schedule_plan_blue_at(&self, parent: Hash64, anchor: Hash64) -> std::io::Result<Option<u64>> {
+        match self.1 { Some(state) => state.schedule_plan_blue_at(parent, anchor), None => Ok(None) }
+    }
+
     fn palw_schedule_plan_acceptance(&self, anchor: Hash64)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
         match self.1 { Some(state) => state.retained_schedule_plans(anchor), None => Ok(None) }
@@ -152,52 +156,81 @@ impl VirtualStateProcessor {
         source.check(payload, |at| self.tb1_template_parent_state(at).map_err(std::io::Error::other))
     }
 
+    /// Materialize one immutable qualification and the first certified control
+    /// publication per frozen round before the native acceptance ring rotates.
+    pub(crate) fn capture_schedule_checkpoints(
+        &self, state: &PalwChainStateV2, parent: Hash64, current: Hash64, blue: u64,
+        policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+        admitted: Option<&kaspa_consensus_core::palw_state_v2::exec_carrier::AcceptedCarrier>,
+    ) -> std::io::Result<Vec<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::VerifiedCheckpoint>> {
+        use kaspa_consensus_core::{
+            palw_tb1::{bootstrap::Tb1BootstrapPlan, qualification::Tb1Roster},
+            palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan,
+        };
+        let mut result = Vec::new();
+        if !state.has_schedule_anchor(policy.plan_anchor) { return Ok(result); }
+        let native = CloseHistory(self, Some(state));
+        let plans = match SchedulePlan::read_all(&native, policy, parent) {
+            Ok(plans) => plans,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(result),
+            Err(e) => return Err(e),
+        };
+        for plan in plans {
+            let round = plan.round();
+            let Some((at, freeze)) = state.pending_schedule_freeze(round.generation, round.round)? else { continue };
+            if parent == at {
+                match plan.checked_cut(&native, state, at) {
+                    Ok(checked) => result.push(checked),
+                    // An unqualified round simply never publishes. The chain
+                    // can continue and its existing duties remain enforceable.
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => (),
+                    Err(e) => return Err(e),
+                }
+                continue;
+            }
+            let timing = plan.timing();
+            if !(timing.release_from..timing.deadline_exclusive).contains(&blue)
+                || state.schedule_certificate_block(round.generation, round.round)?.is_some() { continue; }
+            let Some(carrier) = admitted.filter(|c| c.block() == current && c.is_schedule_control(policy)) else { continue };
+            let Some(marker) = native.palw_coinbase_commitment(current).map_err(std::io::Error::other)? else { continue };
+            let keys = plan.retained_keys(state)?;
+            let coordinates = Tb1BootstrapPlan::coordinates();
+            let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
+            let raw = round.round_ref().as_bytes();
+            let Some(prepared) = plan.retained_preparation(state, roster, &raw)? else { continue };
+            let limits = plan.limits();
+            let found = match round.find_certificate_batch(&native, parent, blue, Some(&marker), &prepared, timing, limits.publication(),
+                usize::try_from(limits.max_span).unwrap_or(usize::MAX), limits.max_entries as usize, limits.max_entries as usize) {
+                Ok(found) => found,
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+                Err(e) => return Err(e),
+            };
+            if let Some(found) = found {
+                match found.batch(&freeze, at, round.suite, timing).checked_publication(&native, state, policy, &prepared, limits.publication(), carrier) {
+                    Ok(checked) => result.push(checked),
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => (),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(result)
+    }
+
     /// Reconstruct the published assignment from one branch of this native
     /// instance. Inputs are coordinates, never an asserted seed or allocation.
     pub(crate) fn read_schedule_publication(
         &self, parent: Hash64, anchor: Hash64, freeze_block: Hash64, certificate: Hash64,
         generation: u64, round_number: u64,
     ) -> std::io::Result<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::PublishedSchedule> {
-        use kaspa_consensus_core::{
-            palw_tb1::{bootstrap::Tb1BootstrapPlan, qualification::Tb1Roster},
-            palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan,
-        };
+        use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::PublishedSchedule;
         use std::io::{Error, ErrorKind};
         let invalid = |msg| Error::new(ErrorKind::InvalidData, msg);
         let parent_daa = self.headers_store.get_daa_score(parent).map_err(Error::other)?;
         let policy = self.exec_schedule_policy_at(parent_daa).ok_or_else(|| invalid("SCHEDULE profile inactive"))?;
         let parent_state = self.tb1_template_parent_state(parent).map_err(Error::other)?;
         let native = CloseHistory(self, Some(&parent_state));
-        if !native.is_chain_ancestor_of(freeze_block, certificate).map_err(Error::other)?
-            || !native.is_chain_ancestor_of(certificate, anchor).map_err(Error::other)?
-            || !native.is_chain_ancestor_of(anchor, parent).map_err(Error::other)? {
-            return Err(invalid("SCHEDULE lookup coordinates belong to different branches"));
-        }
-        let plan = SchedulePlan::read(&native, &policy, anchor, generation, round_number)?
-            .ok_or_else(|| invalid("SCHEDULE plan absent at signed anchor"))?;
-        let original = self.tb1_template_parent_state(freeze_block).map_err(Error::other)?;
-        let (sealed_at, freeze) = original.pending_schedule_freeze(generation, round_number)?
-            .ok_or_else(|| invalid("SCHEDULE inventory missing at original freeze"))?;
-        if sealed_at != freeze_block { return Err(invalid("SCHEDULE freeze block differs from original reservation")); }
-        let round = plan.round();
-        let coordinates = Tb1BootstrapPlan::coordinates();
-        let keys = plan.roster_keys(&original)?;
-        let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
-        let round_ref = round.round_ref().as_bytes();
-        let prepared = plan.prepare_on_branch(&native, freeze_block, &original, roster, &round_ref)?;
-        let predecessor = native.get_selected_parent_hash(certificate).map_err(Error::other)?;
-        let blue = native.get_header_blue_score(certificate).map_err(Error::other)?;
-        let marker = native.palw_coinbase_commitment(certificate).map_err(Error::other)?
-            .ok_or_else(|| invalid("SCHEDULE certificate has no control marker"))?;
-        let limits = plan.limits();
-        let found = round.find_certificate_batch(&native, predecessor, blue, Some(&marker), &prepared, plan.timing(),
-            limits.publication(), usize::try_from(limits.max_span).unwrap_or(usize::MAX),
-            limits.max_entries as usize, limits.max_entries as usize)?
-            .ok_or_else(|| invalid("SCHEDULE coinbase does not open an accepted release quorum"))?;
-        let admitted = self.tb1_template_parent_state(certificate).map_err(Error::other)?;
-        found.batch(&freeze, freeze_block, round.suite, plan.timing()).read_published_schedule(
-            &native, parent, anchor, certificate, &prepared, limits.publication(), &original, &policy, &admitted,
-        )
+        PublishedSchedule::from_selected_checkpoint(&native, &parent_state, &policy, parent, anchor, freeze_block, certificate,
+            generation, round_number)?.ok_or_else(|| invalid("certificate differs from canonical SCHEDULE publication on this prefix"))
     }
 
     /// Certificate generation uses the same selected-prefix reconstruction as
@@ -226,12 +259,12 @@ impl VirtualStateProcessor {
             if !(timing.release_from..timing.deadline_exclusive).contains(&blue) { continue; }
             let Some((at, freeze)) = parent_state.pending_schedule_freeze(round.generation, round.round)
                 .map_err(history_error)? else { continue; };
-            let state = self.tb1_template_parent_state(at)?;
-            let keys = plan.roster_keys(&state).map_err(history_error)?;
+            if parent_state.schedule_certificate_block(round.generation, round.round).map_err(history_error)?.is_some() { continue; }
+            let keys = plan.retained_keys(&parent_state).map_err(history_error)?;
             let coordinates = Tb1BootstrapPlan::coordinates();
             let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
             let round_ref = round.round_ref().as_bytes();
-            let prepared = plan.prepare_on_branch(&native, at, &state, roster, &round_ref).map_err(history_error)?;
+            let Some(prepared) = plan.retained_preparation(&parent_state, roster, &round_ref).map_err(history_error)? else { continue };
             let limits = plan.limits();
             let found = round.find_certificate_batch(&native, parent, blue, None, &prepared, timing,
                 limits.publication(), usize::try_from(limits.max_span).unwrap_or(usize::MAX),

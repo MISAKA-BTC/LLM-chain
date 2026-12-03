@@ -161,6 +161,7 @@ impl SchedulePlan {
     pub fn limits(&self) -> ScheduleLimits {
         self.body.limits
     }
+    pub(super) fn approved_anchor(&self) -> Hash64 { self.policy.plan_anchor }
     pub fn assignment(&self) -> Hash64 {
         self.body.assignment
     }
@@ -213,6 +214,7 @@ impl SchedulePlan {
             || body.policy_generation != policy.generation
             || [body.network, body.roster, body.suite, body.assignment, body.cohort_authority, body.reservation_intent].contains(&Hash64::default())
             || anchor_blue >= exchange_through
+            || u64::from(policy.history_blocks) < body.limits.max_span.saturating_add(2)
             || body.limits.max_span < deadline_exclusive - exchange_through
             || body.limits.max_entries < body.limits.max_ready
             || body.limits.max_entries < 96
@@ -263,13 +265,17 @@ impl SchedulePlan {
         if policy.plan_anchor == Hash64::default() {
             return Err(invalid("missing approved SCHEDULE plan anchor"));
         }
-        if parent != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, parent).map_err(io::Error::other)? {
-            return Ok(Vec::new());
-        }
-        let header = native.get_header(policy.plan_anchor).map_err(io::Error::other)?;
-        if crate::hashing::header::hash(&header) != policy.plan_anchor {
-            return Err(invalid("SCHEDULE plan anchor header differs"));
-        }
+        let anchor_blue = match native.palw_schedule_plan_blue_at(parent, policy.plan_anchor)? {
+            Some(blue) => blue,
+            None => {
+                if parent != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, parent).map_err(io::Error::other)? {
+                    return Ok(Vec::new());
+                }
+                let header = native.get_header(policy.plan_anchor).map_err(io::Error::other)?;
+                if crate::hashing::header::hash(&header) != policy.plan_anchor { return Err(invalid("SCHEDULE plan anchor header differs")); }
+                header.blue_score
+            }
+        };
         let mut remaining = policy.max_plan_entries as usize;
         let mut plans = BTreeMap::<(u64, u64), Self>::new();
         let mut material_bytes = 0u64;
@@ -279,7 +285,7 @@ impl SchedulePlan {
                     .checked_add(tx.payload.len() as u64)
                     .filter(|&bytes| bytes <= policy.schedule_partition.0[5])
                     .ok_or_else(|| invalid("SCHEDULE plan packets exceed reserved stock"))?;
-                let plan = Self::decode(&tx.payload, header.blue_score, policy)?;
+                let plan = Self::decode(&tx.payload, anchor_blue, policy)?;
                 match plans.entry((plan.body.generation, plan.body.round)) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
                         entry.insert(plan);
@@ -295,7 +301,7 @@ impl SchedulePlan {
             Ok(())
         })?;
         let plans: Vec<_> = plans.into_values().collect();
-        check_plan_calendar(&plans, header.blue_score, policy)?;
+        check_plan_calendar(&plans, anchor_blue, policy)?;
         let native_mass = native.palw_schedule_mass_parameters()?;
         for p in &plans {
             p.check_carriage(&native_mass)?;
@@ -462,7 +468,7 @@ fn check_plan_calendar(plans: &[SchedulePlan], anchor_blue: u64, policy: &Schedu
         if keep.0[..5] != [0; 5] {
             return Err(invalid("SCHEDULE retention row must contain standing stock only"));
         }
-        let inventory = u64::from(policy.max_reservation_changes) * 65;
+        let inventory = crate::palw_state_v2::exec_carrier::round_inventory_stock(policy.max_reservation_changes);
         let slot_bytes = policy.max_schedule_slots.checked_mul(8).ok_or_else(|| invalid("SCHEDULE slot inventory overflow"))?;
         // Retained coordinates (carrier, transaction and index) plus the permanent
         // anchor key/framing. A retransmission occupies its own retained record.
@@ -472,6 +478,7 @@ fn check_plan_calendar(plans: &[SchedulePlan], anchor_blue: u64, policy: &Schedu
             per_copy.checked_mul(copies).and_then(|n| n.checked_add(160)).ok_or_else(|| invalid("SCHEDULE plan stock overflow"))?;
         let minimum = inventory
             .checked_add(slot_bytes)
+            .and_then(|n| n.checked_add(super::checkpoint::CHECKPOINT_STOCK))
             .and_then(|n| n.checked_add(packets))
             .and_then(|n| n.checked_add(470_000 + 20_472 + 3 * (1 + SIGNATURE_BYTES as u64) + 72 + 8))
             .ok_or_else(|| invalid("SCHEDULE retained obligation overflow"))?;

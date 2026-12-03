@@ -100,6 +100,15 @@ pub struct Tb1Qualification<'a> {
 }
 
 impl<'a> Tb1Qualification<'a> {
+    pub(crate) fn from_schedule_checkpoint(roster: Tb1Roster<'a>, round_ref: &'a [u8;64],
+        cut: &crate::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::Cut) -> std::io::Result<Self> {
+        let dealers: &[usize] = match cut.dealers {
+            7 => &[0, 1, 2], 11 => &[0, 1, 3], 13 => &[0, 2, 3], 14 => &[1, 2, 3], 15 => &[0, 1, 2, 3],
+            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid retained qualified dealer set")),
+        };
+        Ok(Self { round_ref, qual_root: cut.qual, roster, preparation_deadline: cut.deadline, dealers })
+    }
+
     pub(crate) fn roster_root(&self) -> Result<[u8; 64], Tb1PolynomialError> {
         self.roster.root()
     }

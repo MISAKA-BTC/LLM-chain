@@ -65,6 +65,19 @@ pub struct FrozenInventory {
     pub eligible_slots: Vec<u64>,
 }
 
+/// Per-round standing rows at peak occupancy, including the permanent
+/// reservation lock and the largest (consumed) per-credit disposition.
+pub(crate) fn round_inventory_stock(credits: u32) -> u64 {
+    let freeze = 6 * 64 + 32 + 5 * 8;
+    let hold = freeze + 64 + 1;
+    let spend = 64 + 68 + 8 + 64 + 64 + 8 + 2 + 32 + 1;
+    let lock = 1 + LOCK.len() as u64 + 2 * 64 + 64 + 2 * 8 + 1;
+    let consumed = 1 + USED.len() as u64 + 64 + 4 * 64 + hold + spend;
+    let inventory = 1 + INVENTORY.len() as u64 + 16 + 8;
+    let seal = 1 + ROUND_FREEZE.len() as u64 + 16 + 64 + freeze + 1 + 32 + 4 * 64;
+    inventory + seal + u64::from(credits) * (65 + lock + consumed)
+}
+
 fn inventory_key(generation: u64, round: u64) -> Vec<u8> {
     [INVENTORY, &generation.to_be_bytes(), &round.to_be_bytes()].concat()
 }
@@ -451,7 +464,7 @@ impl AcceptedCarrier {
             .map_err(|_| "common carrier exceeds slot window or capacity")
     }
 
-    pub(crate) fn is_schedule_control(&self, policy: &SchedulePolicy) -> bool {
+    pub fn is_schedule_control(&self, policy: &SchedulePolicy) -> bool {
         self.carrier.carrier_kind != UnifiedCarrierKindV1::ExecCarrier && self.check_policy(policy).is_ok()
     }
 
@@ -621,10 +634,21 @@ impl PalwChainStateV2 {
             reservation: freeze.reservation, allocation_policy: freeze.allocation_policy, first_slot: freeze.first_slot,
             end_slot_exclusive: freeze.end_slot_exclusive, eligible: inventory.eligible_slots.binary_search(&slot).is_ok(),
             schedule_id: None, assignment: None };
-        if let RoundPublication::InventoryPublished(seed, root, round_ref, freeze_id, _) = stage {
+        let opened = match stage {
+            RoundPublication::InventoryPublished(seed, root, round, freeze_id, _) => Some((seed, Some(root), round, freeze_id)),
+            RoundPublication::InventoryPending(_) => {
+                if let Some(p) = self.schedule_publication(generation, round)? {
+                    let cut = self.schedule_cut(p.round_ref)?.ok_or_else(invalid)?;
+                    if cut.freeze != block || cut.anchor != policy.plan_anchor { return Err(invalid()); }
+                    Some((p.seed, None, cut.round_ref, cut.freeze_id))
+                } else { None }
+            }
+            _ => None,
+        };
+        if let Some((seed, expected, round_ref, freeze_id)) = opened {
             let (assignments, actual) = slots.allocate(round_ref, freeze_id, &seed, &inventory.credits).ok_or_else(invalid)?;
-            if actual != root { return Err(invalid()); }
-            view.schedule_id = Some(freeze.schedule_id(block, &seed, root));
+            if expected.is_some_and(|root| root != actual) { return Err(invalid()); }
+            view.schedule_id = Some(freeze.schedule_id(block, &seed, actual));
             view.assignment = assignments.get(&slot).copied();
         }
         Ok(Some(view))
@@ -796,7 +820,7 @@ pub(super) fn apply(builder: &mut TransitionBuilder<'_>, parent: &PalwChainState
         apply_one(builder, parent, ctx, policy, merged)?;
     }
     apply_one(builder, parent, ctx, policy, accepted)?;
-    history::retain(builder, ctx.block, &policy)
+    history::retain(builder, parent, ctx.block, &policy)
 }
 
 fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx: &PalwBlockContextV2,

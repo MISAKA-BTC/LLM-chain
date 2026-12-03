@@ -26,9 +26,19 @@ pub fn capture(
 }
 
 pub fn capture_plan(
-    accepted: &AcceptanceData, limit: u32, body: impl FnMut(Hash64) -> io::Result<BlockTransactionsV3>,
+    accepted: &AcceptanceData, blue: u64, limit: u32, body: impl FnMut(Hash64) -> io::Result<BlockTransactionsV3>,
 ) -> io::Result<Vec<u8>> {
-    capture_filtered(accepted, limit, body, |payload| payload.starts_with(b"TB1SPL01"))
+    let usable = limit.checked_sub(16).ok_or_else(|| io::Error::other("insufficient SCHEDULE plan metadata stock"))?;
+    let records = capture_filtered(accepted, usable, body, |payload| payload.starts_with(b"TB1SPL01"))?;
+    Ok([b"TB1SAP01".as_slice(), &blue.to_be_bytes(), &records].concat())
+}
+
+pub(super) fn plan_record(raw: &[u8]) -> io::Result<(Option<u64>, &[u8])> {
+    if let Some(data) = raw.strip_prefix(b"TB1SAP01") {
+        let (blue, payload) = data.split_at_checked(8).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "truncated plan score"))?;
+        return Ok((Some(u64::from_be_bytes(blue.try_into().unwrap())), payload));
+    }
+    Ok((None, raw))
 }
 
 fn capture_filtered(
@@ -85,16 +95,23 @@ impl PalwChainStateV2 {
     }
     pub fn retained_schedule_plans(&self, anchor: Hash64) -> io::Result<Option<ScheduleAcceptance>> {
         let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(PLAN, anchor)))) else { return Ok(None) };
-        borsh::from_slice(raw)
+        let projection: Option<ScheduleAcceptance> = borsh::from_slice(plan_record(raw)?.1)?;
+        projection.map(Some).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "approved SCHEDULE plans exceeded their reserved stock"))
+    }
+    pub fn schedule_plan_blue_at(&self, parent: Hash64, anchor: Hash64) -> io::Result<Option<u64>> {
+        if self.last_point().is_none_or(|p| p.block != parent) { return Ok(None) }
+        let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(PLAN, anchor)))) else { return Ok(None) };
+        Ok(plan_record(raw)?.0)
     }
     pub fn retained_schedule_acceptance(&self, block: Hash64) -> io::Result<Option<ScheduleAcceptance>> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         let Some(raw) = route.aux.get(&(TABLE, key(POINT, block))) else { return Ok(None) };
-        borsh::from_slice(raw)
+        let projection: Option<ScheduleAcceptance> = borsh::from_slice(raw)?;
+        projection.map(Some).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "SCHEDULE acceptance exceeded the reserved opening"))
     }
 }
 
-pub(super) fn retain(b: &mut TransitionBuilder<'_>, block: Hash64, policy: &SchedulePolicy) -> Result<(), PalwStateV2Error> {
+pub(super) fn retain(b: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, block: Hash64, policy: &SchedulePolicy) -> Result<(), PalwStateV2Error> {
     let invalid = PalwStateV2Error::DeltaMismatch("invalid SCHEDULE acceptance history ring");
     let raw = b.extras.schedule_acceptance.as_ref().ok_or_else(|| PalwStateV2Error::NativeContextUnavailable(
         crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
@@ -102,6 +119,13 @@ pub(super) fn retain(b: &mut TransitionBuilder<'_>, block: Hash64, policy: &Sche
     if let Some(plans) = b.extras.schedule_plan_acceptance.as_ref() {
         if policy.plan_history_limit().is_none_or(|n| plans.len() > n as usize) || b.state.has_schedule_anchor(policy.plan_anchor) { return Err(invalid); }
         b.write_kernel_row(TABLE, key(PLAN, policy.plan_anchor), Some(plans.clone()))?;
+    }
+    for verified in &b.extras.schedule_checkpoints {
+        let (key, value) = verified.record(parent.last_point().ok_or(invalid.clone())?.block, block).ok_or(invalid.clone())?;
+        if b.state.kernel_route.as_ref().is_none_or(|r| r.aux.contains_key(&(TABLE, key.to_vec()))) {
+            return Err(invalid.clone());
+        }
+        b.write_kernel_row(TABLE, key.to_vec(), Some(value.to_vec()))?;
     }
     let route = b.state.kernel_route.as_ref().ok_or(invalid.clone())?;
     let slot: u32 = route.aux.get(&(TABLE, NEXT.to_vec())).map(|v| borsh::from_slice(v)).transpose()

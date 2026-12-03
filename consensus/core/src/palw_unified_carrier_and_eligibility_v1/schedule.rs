@@ -1,6 +1,7 @@
 //! Consumer boundary for RFC-0006 §6.2 and RFC-0014 §3. These are native
 //! verification inputs. The TB1 suite owns the wire codec and publication gate.
 pub mod allocation;
+pub mod checkpoint;
 pub mod meter;
 mod plan;
 pub use plan::{CHANNEL_DOMAIN, SEAT_DOMAIN, SchedulePlan, SchedulePlanBody, ScheduleLimits};
@@ -672,8 +673,7 @@ impl ScheduleBatch<'_> {
         let timing_plan = timing.commitment()?;
         let ScheduleTimingPlan { release_from, deadline_exclusive, .. } = timing;
         use crate::palw_tb1::{
-            publication::certificate_commitment, release_batch_carrier::decode_release_batch,
-            releases::{Tb1ReleaseContext, Tb1ReleaseCut, Tb1ReleaseSet, Tb1SignedRelease},
+            releases::{Tb1ReleaseContext, Tb1ReleaseCut},
         };
         use std::io::{Error, ErrorKind};
         let invalid = |msg| Error::new(ErrorKind::InvalidData, msg);
@@ -710,19 +710,29 @@ impl ScheduleBatch<'_> {
         let cut = Tb1ReleaseCut { context, closed_at, stable_at,
             release_from, deadline_exclusive, certificate_at };
         let accepted_position = score(accepting)?;
-        let records = decode_release_batch(&payload, limits.records, limits.message_bytes)
-            .map_err(|_| invalid("invalid SCHEDULE release batch encoding"))?;
-        let releases = records.iter().enumerate().map(|(i, retained)| {
-            let signed = retained.view();
-            (i, Tb1SignedRelease { row: signed.row, accepted_position, signature: signed.signature.as_slice() })
-        }).collect();
-        let set = Tb1ReleaseSet::new(&cut, prepared, &releases, limits.records, limits.message_bytes)
-            .map_err(|_| invalid("invalid SCHEDULE release cut"))?;
-        let certificate = set.assemble(limits.matrix_cells).map_err(|_| invalid("incomplete SCHEDULE release quorum"))?;
-        let marker = certificate_commitment(batch_tx, &certificate)?;
-        let bytes = *set.verify_seed(&certificate).map_err(|_| invalid("invalid SCHEDULE certificate"))?.as_bytes();
+        let (marker, bytes) = reconstruct_release(&cut, prepared, &payload, batch_tx, accepted_position, limits)?;
         Ok((marker, ReconstructedSeed { bytes, round, qualification, freeze_id }))
     }
+}
+
+fn reconstruct_release(
+    cut: &crate::palw_tb1::releases::Tb1ReleaseCut<'_>, prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>,
+    payload: &[u8], batch_tx: Hash64, accepted_position: u64, limits: crate::palw_tb1::publication::PublicationLimits,
+) -> std::io::Result<([u8; 64], [u8;32])> {
+    use crate::palw_tb1::{publication::certificate_commitment, release_batch_carrier::decode_release_batch, releases::{Tb1ReleaseSet, Tb1SignedRelease}};
+    let invalid = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+    let records = decode_release_batch(payload, limits.records, limits.message_bytes)
+        .map_err(|_| invalid("invalid SCHEDULE release batch encoding"))?;
+    let releases = records.iter().enumerate().map(|(i, retained)| {
+        let signed = retained.view();
+        (i, Tb1SignedRelease { row: signed.row, accepted_position, signature: signed.signature.as_slice() })
+    }).collect();
+    let set = Tb1ReleaseSet::new(cut, prepared, &releases, limits.records, limits.message_bytes)
+        .map_err(|_| invalid("invalid SCHEDULE release cut"))?;
+    let certificate = set.assemble(limits.matrix_cells).map_err(|_| invalid("incomplete SCHEDULE release quorum"))?;
+    let marker = certificate_commitment(batch_tx, &certificate)?;
+    let bytes = *set.verify_seed(&certificate).map_err(|_| invalid("invalid SCHEDULE certificate"))?.as_bytes();
+    Ok((marker, bytes))
 }
 
 impl ScheduleSeed {

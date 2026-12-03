@@ -98,8 +98,25 @@ impl ScheduleBatch<'_> {
         if !timing.admits(freeze.first_slot, policy.publication_lead_slots) {
             return Err(invalid("publication is too late for the frozen future slots"));
         }
+        let seed = self.published_seed(native, parent, anchor, certificate_block, prepared, limits)?;
+        let inventory = freeze_state.frozen_exec_inventory(freeze, self.freeze_block)?
+            .ok_or_else(|| invalid("missing SCHEDULE frozen inventory"))?;
+        for (&work, &purpose) in &inventory.credits {
+            let hold = CreditHold { freeze: freeze.clone(), freeze_block: self.freeze_block, purpose };
+            if freeze_state.exec_credit_hold(work).as_ref() != Some(&hold) {
+                return Err(invalid("credit hold differs from the frozen SCHEDULE inventory"));
+            }
+        }
+        PublishedSchedule::from_inventory(freeze_state, policy, freeze.clone(), self.freeze_block, seed, timing)
+    }
+}
+
+impl PublishedSchedule {
+    pub(super) fn from_inventory(freeze_state: &PalwChainStateV2, policy: &SchedulePolicy, freeze: ScheduleFreeze,
+        freeze_block: Hash64, seed: ScheduleSeed, timing: PublicationTiming) -> io::Result<Self> {
+        let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
         let inventory = freeze_state
-            .frozen_exec_inventory(freeze, self.freeze_block)?
+            .frozen_exec_inventory(&freeze, freeze_block)?
             .ok_or_else(|| invalid("SCHEDULE reservation has no frozen calendar"))?;
         if inventory.credits.is_empty()
             || inventory.credits.len() > policy.max_reservation_changes as usize
@@ -110,17 +127,12 @@ impl ScheduleBatch<'_> {
         let slots =
             EligibleSlots::new(&inventory.eligible_slots, freeze.first_slot..freeze.end_slot_exclusive, policy.max_schedule_slots)
                 .ok_or_else(|| invalid("invalid fixed SCHEDULE slots"))?;
-        let seed = self.published_seed(native, parent, anchor, certificate_block, prepared, limits)?;
         let opened = &seed.reconstructed;
         let (assigned, allocation_root) = slots
             .allocate(opened.round, opened.freeze_id, &opened.bytes, &inventory.credits)
             .ok_or_else(|| invalid("SCHEDULE inventory exceeds eligible slots"))?;
         let mut assignments = BTreeMap::new();
         for (slot, (work, purpose)) in assigned {
-            let hold = CreditHold { freeze: freeze.clone(), freeze_block: self.freeze_block, purpose };
-            if freeze_state.exec_credit_hold(work).as_ref() != Some(&hold) {
-                return Err(invalid("credit hold differs from the frozen SCHEDULE inventory"));
-            }
             let (award, _, _) =
                 freeze_state.winner_exec_credit(work).ok_or_else(|| invalid("SCHEDULE credit lacks its original award"))?;
             assignments.insert(slot, (work, purpose, award.miner));
@@ -128,10 +140,10 @@ impl ScheduleBatch<'_> {
         Ok(PublishedSchedule {
             seed,
             freeze: freeze.clone(),
-            freeze_block: self.freeze_block,
+            freeze_block,
             timing,
             policy: *policy,
-            schedule_id: freeze.schedule_id(self.freeze_block, &opened.bytes, allocation_root),
+            schedule_id: freeze.schedule_id(freeze_block, &opened.bytes, allocation_root),
             allocation_root,
             assignments,
         })

@@ -29,7 +29,7 @@ const COMMON_KEY_POINT_PREFIX: &[u8] = b"TB1/common-role/key-point/v1/";
 fn common_key_point_row(assignment: Hash64, seat: u8) -> Vec<u8> {
     [COMMON_KEY_POINT_PREFIX, assignment.as_byte_slice(), &[seat]].concat()
 }
-fn common_keys_row(assignment: Hash64, seat: u8) -> Vec<u8> {
+pub(crate) fn common_keys_row(assignment: Hash64, seat: u8) -> Vec<u8> {
     [COMMON_DUTY_KEYS_PREFIX, assignment.as_byte_slice(), &[seat]].concat()
 }
 

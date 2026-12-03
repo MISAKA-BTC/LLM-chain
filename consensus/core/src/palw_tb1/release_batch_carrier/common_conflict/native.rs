@@ -44,6 +44,20 @@ impl NativeEvidence<'_> {
         {
             return Ok(None);
         }
+        let signed_round = Hash64::from_bytes(left.context.round_ref.try_into().expect("bounded signed RoundRef"));
+        if let Some(cut) = self.state.schedule_cut(signed_round)? {
+            let seat = left.holder_slot as u8;
+            let Some(duty) = self.state.tb1_common_service_duty(cut.assignment).map_err(io::Error::other)? else { return Ok(None) };
+            let Some(binding) = self.state.tb1_common_duty_keys(cut.assignment, seat)? else { return Ok(None) };
+            let Some((at, freeze)) = self.state.schedule_evidence_freeze(cut.generation, cut.round)? else { return Ok(None) };
+            if cut.anchor != policy.plan_anchor || cut.freeze != at || cut.qual != left.context.qual_root
+                || freeze.tb1_freeze_id(signed_round, &cut.qual, at) != cut.freeze_id || cut.freeze_id.as_bytes() != left.context.freeze_id
+                || self.daa >= cut.evidence_end || self.daa >= duty.evidence_until_exclusive
+                || duty.seats[left.holder_slot] != (binding.operator, binding.bond)
+                || self.state.tb1_common_release_conflict(cut.assignment, seat)?.is_some()
+                || !signed_rows_match(&rows, cut.dealers, &binding.signing_key, RELEASE_CONTEXT) { return Ok(None); }
+            return Ok(Some((cut.assignment, seat)));
+        }
         let plan = SchedulePlan::read_all(self.native, &policy, self.parent)?
             .into_iter()
             .find(|p| p.round().round_ref().as_byte_slice() == left.context.round_ref);
@@ -59,7 +73,9 @@ impl NativeEvidence<'_> {
             return Ok(None);
         }
         let Some((at, freeze)) = self.state.schedule_evidence_freeze(round.generation, round.round)? else { return Ok(None) };
-        if !self.native.is_chain_ancestor_of(at, self.parent).map_err(io::Error::other)? {
+        // The child of a qualified freeze records the cut even if no release
+        // follows. Later prefixes without it cannot acquire an archive-only case.
+        if at != self.parent {
             return Ok(None);
         }
         let round_ref = round.round_ref();

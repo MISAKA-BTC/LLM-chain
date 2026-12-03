@@ -1537,6 +1537,11 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_schedule_plan_blue_at(&self, parent: BlockHash, anchor: BlockHash) -> std::io::Result<Option<u64>> {
+        if self.get_sink() != parent { return Ok(None); }
+        self.read_holder_state(parent, |state, _| state.schedule_plan_blue_at(parent, anchor))
+    }
+
     fn palw_schedule_plan_acceptance(&self, anchor: BlockHash)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
         self.read_holder_state(self.get_sink(), |state, _| state.retained_schedule_plans(anchor))
