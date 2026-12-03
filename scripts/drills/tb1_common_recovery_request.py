@@ -110,13 +110,14 @@ def assignment_windows(profile, proposal, accepted_blue, accepted_daa):
     return blue, daa
 
 
-def calendar_capacity(profile, blue, daa, *, require_fit=True):
-    def peak(windows):
-        starts = {start for start, _, _ in windows}
-        return [max(sum(row[i] for lo, hi, row in windows if lo <= start < hi) for start in starts)
-                for i in range(6)]
+def axis_peak(windows):
+    starts = {start for start, _, _ in windows}
+    return [max(sum(row[i] for lo, hi, row in windows if lo <= start < hi) for start in starts)
+            for i in range(6)]
 
-    blue_peak, daa_peak = peak(blue), peak(daa)
+
+def calendar_capacity(profile, blue, daa, *, require_fit=True):
+    blue_peak, daa_peak = axis_peak(blue), axis_peak(daa)
     required = [b + d for b, d in zip(blue_peak, daa_peak)]
     for i, (need, limit) in enumerate(zip(required, profile['partition'])):
         if require_fit and need > limit:
@@ -196,7 +197,20 @@ def rolling_retention_floor(profile, rounds, evidence, daa_stride, blue_stride):
     for i, (need, limit) in enumerate(zip(required, profile['partition'])):
         if need > limit:
             raise ValueError(f'rolling evidence retention needs {need} in column {i}, partition allows {limit}')
-    return dict(minimumOpenAssignments=assignments, minimumPhase8Resources=required)
+    # All retained generations and both predecessor ROLE publication stages
+    # coexist at certification. Native Calendar::fits adds the incoming blue
+    # peak independently. All blue windows shift by the same generation stride.
+    first_cut = min(row['vssAndFreezeBlue'][0] for row in rounds.values())
+    incoming_blue, _ = assignment_windows(profile, dict(rounds=rounds, evidenceUntilExclusive=evidence),
+                                          first_cut - 1, min(row['releaseFromDaa'] for row in rounds.values()) - 1)
+    blue_peak = axis_peak(incoming_blue)
+    role = profile['phases']['ROLE']
+    combined = [held + role[6][i] + role[7][i] + blue_peak[i] for i, held in enumerate(required)]
+    for i, (need, limit) in enumerate(zip(combined, profile['partition'])):
+        if need > limit:
+            raise ValueError(f'rolling certification with retained generations needs {need} in column {i}, partition allows {limit}')
+    return dict(minimumOpenAssignments=assignments, minimumPhase8Resources=required,
+                incomingBluePeak=blue_peak, minimumCombinedResources=combined)
 
 
 def external_mass_review(profile, protected):

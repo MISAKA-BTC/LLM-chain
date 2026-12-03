@@ -152,13 +152,16 @@ class CommonRecoveryTest(unittest.TestCase):
     def test_rolling_retention_across_many_generations(self):
         rounds = proposal()['rounds']
         phases = {p: [[1]*6 for _ in range(9)] for p in rounds}
-        profile = dict(phases=phases, partition=[15]*6, maxOpenAssignments=5)
+        profile = dict(phases=phases, partition=[20]*6, maxOpenAssignments=5)
         # Latest certificate at 274. At exactly 574 the third older
         # generation has expired; one DAA later it is still mandatory.
         for expiry, count in [(574, 4), (575, 5)]:
             result = r.rolling_retention_floor(profile, rounds, expiry, 100, 200)
             self.assertEqual(result['minimumOpenAssignments'], count)
             self.assertEqual(result['minimumPhase8Resources'], [3 * count]*6)
+            self.assertEqual(result['minimumCombinedResources'], [3 * count + 2 + 3]*6)
+        with self.assertRaisesRegex(ValueError, 'certification with retained generations needs 20 in column 1'):
+            r.rolling_retention_floor(dict(profile, partition=[20, 19, 20, 20, 20, 20]), rounds, 575, 100, 200)
         with self.assertRaisesRegex(ValueError, '5 open assignments'):
             r.rolling_retention_floor(dict(profile, maxOpenAssignments=4), rounds, 575, 100, 200)
         with self.assertRaisesRegex(ValueError, '15 in column 5'):
