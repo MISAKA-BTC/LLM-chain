@@ -18,6 +18,8 @@
 
 - 第2工程進行中。既存193ブロックから、TB1下限を常時専有すると同じブロックに入らない取引を3件確認。最大超過は41,108 transient Mass。全48取引のwireを配備版と照合し、超過3件を含む42件は旧席準備、6件は旧licenceと確認。この標本にCourt搬送は含まれず、旧義務の操作上限と期限から別途保護量を求める。選択親でつながる193ブロックの54個の42 DAA窓では、TB1下限とCourt最大形状1件がtransient上同居できる機会は各72〜75件。DAA 23,689で21件の元時計を同一tipで取得。全件turn 42、進行中Court/DA sessionは0件、7件はvoided。両Mass列およびV11操作別予算を照合。単一Court搬送の保護量は仮定した形状で52,203 / 165,972。templateは実選出carrierのMassのみを控除し、未使用TB1予約は通常取引に利用可能。標本48件でselector Massを照合。通常処理を同時に保証する保護量の採択は未確定。[容量の採択資料](docs/evidence/palw/testnet12-tb1-capacity-adoption-review.md)。
 
+- 工程2・3のSCHEDULE期限を既存193ヘッダーで比較。release開始をfreeze＋7 blue、期限を開始＋5 blueとした最速モデルは共通183窓すべてに収まり、中央値795.673秒、600秒以内0窓。実収録とパラメータ採択は未実施。旧RFC-0055 §5（6eee79eda）もRateClockのorigin・認証規則をactivation recordに委ねており、現行I17へ移せる具体式の根拠にはならない。
+
 - RFC-0014 §3の公開先行期間0を明示設定した場合に、設定検証器だけがprofileを拒否する不整合を修正。公開と割当の署名slotは別々に検査し、正のpermit寿命を維持。設定fingerprintと境界の回帰ケースを追加。稼働presetは未変更。現行RFCはRateClockをparentとprofile更新則に結び付けるが、testnet-12向けのミリ秒への具体的な変換規則は今回の照合では特定できていない。
 
 - SCHEDULEの送信前集約で、変更前は1席の破損packetで他3席も破棄し、各dealerに総matrix予算を渡していた。席別認証と受理側と同じdealer別予算を使い、有効な3席が収まる場合はその組を搬送する。予算27/26と破損1席・2席の回帰ケース追加。構文・差分確認のみ。
