@@ -31,6 +31,28 @@ async fn connect_local(port: u16) -> Result<KaspaRpcClient> {
     Ok(rpc)
 }
 
+async fn selected_review_header(
+    rpc: &KaspaRpcClient,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<kaspa_rpc_core::RpcHeader> {
+    let dag = rpc.get_block_dag_info().await?;
+    let status = rpc.get_palw_node_status().await?;
+    if dag.network.to_string() != "testnet-12"
+        || status.genesis_hash != params.genesis.hash.to_string()
+        || status.consensus_params_id != params.consensus_params_id().to_string()
+    {
+        return Err("wrong review network".into());
+    }
+    if !rpc.get_server_info().await?.is_synced {
+        return Err("recovery review requires a synchronized node".into());
+    }
+    let head = rpc.get_block(dag.sink, false).await?.header;
+    if head.hash != dag.sink {
+        return Err("wrong review header".into());
+    }
+    Ok(head)
+}
+
 pub(super) async fn confirm_common(
     port: u16,
     packet: &[u8],
@@ -40,19 +62,8 @@ pub(super) async fn confirm_common(
 ) -> Result<Hash64> {
     let rpc = connect_local(port).await?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
-        let dag = rpc.get_block_dag_info().await?;
-        let status = rpc.get_palw_node_status().await?;
-        if dag.network.to_string() != "testnet-12"
-            || status.genesis_hash != params.genesis.hash.to_string()
-            || status.consensus_params_id != params.consensus_params_id().to_string()
-        {
-            return Err("wrong review network".into());
-        }
-        let tip = dag.sink;
-        let head = rpc.get_block(tip, false).await?.header;
-        if head.hash != tip {
-            return Err("wrong review header".into());
-        }
+        let head = selected_review_header(&rpc, params).await?;
+        let tip = head.hash;
         let response =
             view(&rpc, "tb1-common-recovery-preview", format!("{tip}/{}", faster_hex::hex_string(packet)), head.daa_score).await?;
         if response["point"] != tip.to_string()
@@ -83,22 +94,31 @@ pub async fn review_common_recovery_funding(
     amount: u64,
     accepting_daa: u64,
 ) -> Result<()> {
-    let packet = kaspa_consensus_core::palw_tb1::common_rebootstrap::signed_preview(
-        carrier,
-        params,
-        daa,
-        blue.checked_add(1).ok_or("no possible recovery child blue score")?,
-        approved,
-    )?;
-    let ruleset = kaspa_consensus_core::palw_tb1::common_rebootstrap::authorized_ruleset(params).ok_or("common recovery ruleset unavailable")?;
-    if confirm_common(port, &packet, approved, params, ruleset).await? != tip {
-        return Err("funding state no longer matches selected approval tip".into());
-    }
+    use kaspa_consensus_core::palw_tb1::common_rebootstrap;
     let address = kaspa_txscript::extract_script_pub_key_address(script, params.prefix())?;
     let rpc = connect_local(port).await?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
-        if rpc.get_block_dag_info().await?.sink != tip {
-            return Err("funding tip changed".into());
+        let head = selected_review_header(&rpc, params).await?;
+        if (head.hash, head.daa_score, head.blue_score) != (tip, daa, blue) {
+            return Err("funding tip or header clock changed".into());
+        }
+        let template = rpc.get_block_template(address.clone(), Vec::new()).await?;
+        let candidate = &template.block.header;
+        if !template.is_synced || !candidate.parents_by_level.first().is_some_and(|parents| parents.contains(&tip)) {
+            return Err("recovery funding requires a synchronized template extending the reviewed tip".into());
+        }
+        let candidate_daa = candidate.daa_score;
+        let candidate_blue = candidate.blue_score;
+        let packet = common_rebootstrap::signed_preview(carrier, params, candidate_daa, candidate_blue, approved)?;
+        let ruleset = common_rebootstrap::authorized_ruleset(params).ok_or("common recovery ruleset unavailable")?;
+        let key = format!("{tip}/{}/{candidate_daa}/{candidate_blue}", faster_hex::hex_string(&packet));
+        let response = view(&rpc, "tb1-common-recovery-preview", key, daa).await?;
+        if response["point"] != tip.to_string() || response["assignment"] != approved.to_string()
+            || response["commonRecoveryRuleset"] != ruleset.to_string()
+            || response["committedRoot"] != candidate.palw_state_root.to_string()
+            || response["candidateClock"] != serde_json::json!([candidate_daa, candidate_blue])
+        {
+            return Err("funding template differs from the authorized recovery preview".into());
         }
         let mut cursor = String::new();
         loop {

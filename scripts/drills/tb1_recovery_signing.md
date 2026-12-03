@@ -19,7 +19,7 @@ misaka --network testnet-12 mining authorize-tb1-recovery \
   --output-signature "$DETACHED_OUT"
 ```
 
-CLIはローカルノードのgenesis、合意パラメータ、選択sinkでの復旧previewを照合し、従来と同じ永続journalへ署名対象を固定する。生成物は当該1席のML-DSA-87署名。組立者は異なる旧席の署名を同じassignmentに対して照合し、公開用certificateを作る。署名依頼側に秘密鍵を渡す工程はない。
+CLIはローカルノードの同期状態、genesis、合意パラメータ、選択sinkでの復旧previewを照合し、従来と同じ永続journalへ署名対象を固定する。生成物は当該1席のML-DSA-87署名。組立者は異なる旧席の署名を同じassignmentに対して照合し、公開用certificateを作る。署名依頼側に秘密鍵を渡す工程はない。
 
 組立者は署名が届くたび、同じmanifest・proposal・stage policy・後継公開鍵4組・ROLE継続資料を指定した `tb1_common_recovery_request.py` に、`--check-signatures --approved-assignment "$APPROVED_ASSIGNMENT"` と、受領済みの各席の `--signature SEAT=FILE` を渡す。`signatureReview` は同じ本文・専用domainで検証できた旧席番号と、不足する席数を返す。3席以上揃ったら同じ入力で `--check-signatures` を `--carrier-out "$CERTIFICATE"` に替えて組み立てる。
 
@@ -29,7 +29,7 @@ CLIはローカルノードのgenesis、合意パラメータ、選択sinkでの
 
 ### 署名済み初回certificateの搬送
 
-組立済みの `TB1RCV03` と、TB1復旧用として支出が認められた手数料入力を使う。FUNDINGは鍵登録と同じJSON形式。ローカルJSON wRPCと通常CLIのwRPCは同じ選択sinkを参照する。最初のコマンドは既存の前任署名を検証して手数料入力を署名し、提出用packetを保存する。
+組立済みの `TB1RCV03` と、TB1復旧用として支出が認められた手数料入力を使う。FUNDINGは鍵登録と同じJSON形式。ローカルJSON wRPCと通常CLIのwRPCは同じ選択sinkを参照する。最初のコマンドは、同期済みテンプレートのDAA・blueで前任署名付き証明書を検証し、復旧previewのassignment・ruleset・親状態rootを照合する。指定の手数料UTXOが同じ選択tipで使用可能であれば、手数料入力を署名して提出用packetを保存する。
 
 ```bash
 misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-recovery \
