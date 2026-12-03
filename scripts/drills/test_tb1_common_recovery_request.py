@@ -392,6 +392,19 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertIsNone(r.original_intake_room(rows, 0, 9, 3, 5))
         self.assertIsNone(r.original_intake_room(rows, 0, 10, 3, 4))
 
+    def test_panel_publication_after_original_slot(self):
+        rows = [(None, i, i // 2, 1000 * i) for i in range(23)]
+        rounds = dict(EXEC=dict(vssAndFreezeBlue=[0, 0, 0, 0, 2, 4], releaseFromDaa=3, deadlineExclusiveDaa=8),
+                      PANEL=dict(vssAndFreezeBlue=[0, 0, 0, 0, 1, 16], releaseFromDaa=9, deadlineExclusiveDaa=12))
+        def review():
+            return r.joint_ready_projection(rounds, 0, 0, rows[::-1])['panelAfterIntakeSlot']
+        self.assertEqual(review()['publishedInWindow'], 1)
+        self.assertGreater(review()['insufficientSuffix'], 0)
+        rounds['PANEL']['deadlineExclusiveDaa'] = 11
+        self.assertGreater(review()['expired'], 0)
+        rounds['PANEL']['releaseFromDaa'] = 8
+        self.assertGreater(review()['closeReachedReleaseDaa'], 0)
+
     def test_joint_ready_reserves_its_entire_slice_until_exec_freeze(self):
         plan = proposal()
         plan.update(serviceUntilExclusive=420, evidenceUntilExclusive=430)

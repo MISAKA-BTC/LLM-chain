@@ -734,6 +734,8 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
     complete = missing = no_candidate = late = on_time = 0
     missing_close = late_close = timely_close = 0
     room_ms = []
+    late_panel = published_panel = incomplete_panel = expired_panel = 0
+    publication_ms = []
     panel_suffix = panel_missing = no_intake = 0
     panel_offset = panel['vssAndFreezeBlue'][5] - origin_blue
     minimum_leads = []
@@ -776,6 +778,20 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
                         no_intake += 1
                     else:
                         room_ms.append(room)
+                        panel_ix = bisect_right(blues, target) - 1
+                        release = base_daa + panel['releaseFromDaa'] - origin_daa
+                        expiry = base_daa + panel['deadlineExclusiveDaa'] - origin_daa
+                        if rows[panel_ix][2] >= release:
+                            late_panel += 1
+                        else:
+                            pub = earliest_publication(rows, panel_ix, release, expiry, len(rows))
+                            if pub is not None:
+                                published_panel += 1
+                                publication_ms.append(rows[pub][3] - rows[panel_ix][3])
+                            elif rows[-1][2] < expiry:
+                                incomplete_panel += 1
+                            else:
+                                expired_panel += 1
     return dict(available=True, complete=complete, insufficientSuffix=len(rows)-complete,
                 missingReadyCut=missing, noCandidateBeforeClose=no_candidate, reachedReleaseDaa=late,
                 originalIntake=dict(incompletePanelSuffix=panel_suffix, missingPanelCloseBlue=panel_missing,
@@ -783,6 +799,9 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
                                     minHeaderRoomMs=min(room_ms, default=None),
                                     assumption='Earliest certificate, batch and publication; excludes Panel DAA, '
                                                'funding, registration expiry, traffic and signature/network delay.'),
+                panelAfterIntakeSlot=dict(closeReachedReleaseDaa=late_panel, publishedInWindow=published_panel,
+                                          insufficientSuffix=incomplete_panel, expired=expired_panel,
+                                          maxCloseToPublicationHeaderMs=max(publication_ms, default=None)),
                 execCloseAfterTimelyReady=dict(missingCloseBlue=missing_close, reachedReleaseDaa=late_close,
                                               withinScoreWindow=timely_close),
                 candidateBeforeRelease=on_time, proposedReleaseDaaOffset=lead,
@@ -793,17 +812,20 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
 
 def original_intake_room(rows, close, panel, release, expiry):
     """Earliest possible EXEC publication to last eligible Original on an observed branch."""
-    # rows are oldest first; close and panel are exact selected-header indexes.
-    # The certificate checks depth at its parent and its own DAA window.
-    for cert in range(close + 4, panel):
+    publication = earliest_publication(rows, close, release, expiry, panel - 1)
+    if publication is None:
+        return None
+    return rows[panel - 1][3] - rows[publication][3]
+
+
+def earliest_publication(rows, close, release, expiry, end):
+    """First certificate, batch and publication on oldest-first rows, before end index."""
+    for cert in range(close + 4, end - 2):
         parent = rows[cert - 1]
         if parent[1] - rows[close][1] < 3 or parent[2] - rows[close][2] < 1 or rows[cert][2] < release:
             continue
-        publication = cert + 2  # batch, then its publication in a separate block
-        last_original = panel - 1
-        if publication >= last_original or rows[publication][2] >= expiry:
-            break
-        return rows[last_original][3] - rows[publication][3]
+        publication = cert + 2
+        return publication if rows[publication][2] < expiry else None
     return None
 
 
