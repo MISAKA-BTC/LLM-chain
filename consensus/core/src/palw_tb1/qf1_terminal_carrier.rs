@@ -217,6 +217,27 @@ impl HistoryWork {
     }
 }
 
+/// Decide whether a selected-branch parameter fragment still needs a paid carrier.
+fn needs_parameter_piece(selected: Option<&[u8]>, expected: &[u8]) -> Result<bool, &'static str> {
+    match selected {
+        None => Ok(true),
+        Some(prior) if prior == expected => Ok(false),
+        Some(_) => Err("conflicting authenticated parameter piece"),
+    }
+}
+
+#[cfg(test)]
+mod parameter_preflight_tests {
+    use super::needs_parameter_piece;
+
+    #[test]
+    fn selected_fragment_must_match_before_funding_an_opening() {
+        assert_eq!(needs_parameter_piece(None, b"piece"), Ok(true));
+        assert_eq!(needs_parameter_piece(Some(b"piece"), b"piece"), Ok(false));
+        assert!(needs_parameter_piece(Some(b"other"), b"piece").is_err());
+    }
+}
+
 impl<'a> Qf1TerminalCarrier<'a> {
     /// Preflight a public history filing using the same signed Original,
     /// certificate and arithmetic relation used at block inclusion.
@@ -236,14 +257,10 @@ impl<'a> Qf1TerminalCarrier<'a> {
             let mut bytes = 0u64;
             for ((index, data), field) in pieces.into_iter().zip(evidence[21..21 + count*4].chunks_exact(4)) {
                 if field != index.to_le_bytes() { return Err("history parameter references differ"); }
-                match state.qf1_parameter_piece(claim, index) {
-                    Some(existing) if existing == data => {}
-                    Some(_) => return Err("conflicting authenticated parameter piece"),
-                    None => {
-                        steps += 1;
-                        bytes += data.len() as u64;
-                        missing.get_or_insert(data);
-                    }
+                if needs_parameter_piece(state.qf1_parameter_piece(claim, index), data)? {
+                    steps += 1;
+                    bytes += data.len() as u64;
+                    missing.get_or_insert(data);
                 }
             }
             if let Some(data) = missing {
@@ -317,7 +334,7 @@ impl<'a> Qf1TerminalCarrier<'a> {
         if let Some(packet) = next {
             if filing.starts_with(b"PALWHCR2") {
                 for (leaf, data) in split_parameters(params, &work.descriptor.as_bytes()).map_err(|_| "invalid local parameters")? {
-                    if state.qf1_parameter_piece(claim, leaf).is_none() {
+                    if needs_parameter_piece(state.qf1_parameter_piece(claim, leaf), data)? {
                         needed += 1;
                         stock += data.len() as u64;
                     }
