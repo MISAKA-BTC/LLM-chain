@@ -85,6 +85,54 @@ fn shortest_smol_job_uses_local_court_reservations() {
     let tb1 = kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.partition.0;
     assert_eq!(funded.max_block_mass - tb1[0] - rate.compute_mass, 308_051);
     assert_eq!(funded.max_block_mass - tb1[1] - rate.transient_mass, 39_540);
+    // Evaluate the complete review candidate with the same decoder, disclosure
+    // and service projection as EXEC intake. Its activation is a fixture DAA.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Proposal {
+        clock: Policy,
+        local: LocalEvidencePolicy,
+        split: SplitFilingPolicy,
+        supplier: kaspa_consensus_core::palw_tb1::material_supplier::AttributionPolicy,
+        service_capacity: kaspa_consensus_core::palw_tb1::winner_capacity::ServiceVector,
+    }
+    let proposal: Proposal =
+        serde_json::from_str(include_str!("../../../docs/evidence/palw/testnet12-smol-court-profile-proposal.json")).unwrap();
+    let p = proposal.clock;
+    assert!(p.valid() && proposal.supplier.valid(funded.max_block_mass));
+    assert!(p.daa_per_service_unit > proposal.supplier.inclusion_delay_daa);
+    funded.palw_qf1_supplier_attribution = Some(proposal.supplier);
+    let (stock, direct) = check_registered_winner(
+        &funded,
+        &decoder,
+        1,
+        &disclosure,
+        &class.program,
+        Some(p),
+        Some(proposal.local),
+        Some(proposal.split),
+    )
+    .unwrap();
+    assert!(stock <= p.network_stock_bytes);
+    assert_eq!(
+        kaspa_consensus_core::palw_tb1::winner_capacity::winner_service_rate(
+            &funded,
+            4327,
+            1,
+            decoder.required_trace_capacity(1, true),
+            p,
+            direct,
+            Some(proposal.split)
+        )
+        .unwrap(),
+        proposal.service_capacity
+    );
+    let accepted = 100_000;
+    let end = accepted + p.hard + 1;
+    let funded_until = accepted + p.material.max(p.liability);
+    assert!(p.deadlines(accepted, end, funded_until).is_some());
+    assert!(p.deadlines(accepted, end - 1, funded_until).is_none());
+    assert!(p.deadlines(accepted, end, funded_until - 1).is_none());
     for (insufficient, reason) in [
         (Policy { data: clock.data - 1, ..clock }, "local Court transport exceeds the adopted service clocks"),
         (Policy { filing: clock.filing - 1, ..clock }, "local Court transport exceeds the adopted service clocks"),

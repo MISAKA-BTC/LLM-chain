@@ -1,0 +1,49 @@
+{
+  "status": "review-only; no activation DAA assigned",
+  "model": "SmolLM2-1.7B-Instruct",
+  "jobTokens": 1,
+  "activationPlaceholder": 1,
+  "clock": {
+    "from_daa": 1,
+    "notice": 3120,
+    "hard": 11560,
+    "material": 14562,
+    "liability": 14562,
+    "data": 6872,
+    "reexecution": 128,
+    "filing": 1144,
+    "adjudication": 8,
+    "inclusion": 32,
+    "daa_per_service_unit": 2,
+    "replay_units_per_daa": 137338765924,
+    "network_stock_bytes": 33554432,
+    "evidence_bytes": 9939228,
+    "source_body_bytes": 500000,
+    "max_position_tiles": 20800
+  },
+  "local": {
+    "from_daa": 1,
+    "concurrent_cases": 2,
+    "openings_per_case": 859,
+    "parameter_pieces_per_case": 16,
+    "parallel_openings": 16
+  },
+  "split": {
+    "from_daa": 1,
+    "cases_per_claim": 2,
+    "witness_bytes": 4394899,
+    "chunk_bytes": 16384,
+    "min_fee_per_part": 967200
+  },
+  "supplier": {
+    "from_daa": 1,
+    "inclusion_delay_daa": 1,
+    "protected_pair_mass": 100000,
+    "relay_sompi_per_kg": 10000
+  },
+  "serviceCapacity": {
+    "compute_mass": 91949,
+    "transient_mass": 200460,
+    "verification_units": 137344553588
+  }
+}
