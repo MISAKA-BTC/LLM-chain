@@ -282,6 +282,8 @@ pub struct CommonDutySettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_evidence: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_final: Option<crate::palw_tb1::exec_registration::PostFinalPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_filing: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplier_attribution: Option<crate::palw_tb1::material_supplier::AttributionPolicy>,
@@ -299,6 +301,7 @@ impl CommonDutySettings {
             court_clock: params.palw_winner_court_clock?, bond_policy: params.palw_bmr1_policy?,
             service_capacity: params.palw_winner_service_capacity,
             local_evidence: params.palw_local_evidence_policy,
+            post_final: params.palw_post_final_policy,
             split_filing: params.palw_split_filing_policy,
             supplier_attribution: params.palw_qf1_supplier_attribution,
             model_governance: params.palw_t12_model_governance,
@@ -2563,6 +2566,7 @@ pub struct Params {
     pub palw_qf1_supplier_attribution: Option<crate::palw_tb1::material_supplier::AttributionPolicy>,
     /// Net per-DAA winner service after ordinary traffic, legacy Court and TB1 reservations.
     /// The clocked EXEC registration owns this partition. None leaves timed admission closed.
+    pub palw_post_final_policy: Option<crate::palw_tb1::exec_registration::PostFinalPolicy>,
     pub palw_split_filing_policy: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>,
     pub palw_local_evidence_policy: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>,
     pub palw_winner_service_capacity: Option<crate::palw_tb1::winner_capacity::ServiceVector>,
@@ -5363,6 +5367,14 @@ impl Params {
                 || self.palw_bmr1_policy.is_none_or(|bmr| bmr.from_daa > policy.from_daa)) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid funded QF1 supplier attribution policy"));
         }
+        if let Some(policy) = self.palw_post_final_policy
+            && (policy.from_daa == u64::MAX || self.palw_split_filing_policy_at(policy.from_daa).is_none()
+                || self.palw_winner_court_clock.is_none_or(|clock| clock.from_daa > policy.from_daa
+                    || policy.terms(policy.from_daa, clock, policy.max_reward_sompi).is_err())
+                || self.palw_bmr1_policy.is_none_or(|bond| bond.from_daa > policy.from_daa
+                    || policy.miner_liability_sompi > bond.miner_cap || policy.panel_liability_sompi > bond.panel_principal)) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("post-Final policy exceeds funded Court or Bond terms"));
+        }
         if let Some(split) = self.palw_split_filing_policy
             && (!split.valid() || self.palw_local_evidence_policy_at(split.from_daa).is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("split Court transport requires active local evidence service"));
@@ -5557,6 +5569,10 @@ impl Params {
 
     pub fn palw_winner_material_stock_at(&self, daa: u64) -> Option<u64> {
         self.winner_stock_limit(daa).filter(|_| self.palw_ticket_qualified_panel_active_at(daa))
+    }
+
+    pub fn palw_post_final_policy_at(&self, daa: u64) -> Option<crate::palw_tb1::exec_registration::PostFinalPolicy> {
+        self.palw_post_final_policy.filter(|policy| daa >= policy.from_daa)
     }
 
     pub fn palw_split_filing_policy_at(&self, daa: u64) -> Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy> {
@@ -6886,6 +6902,7 @@ impl Params {
             palw_ticket_qualified_panel_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.winner_registration_daa)).or(self.palw_ticket_qualified_panel_v1),
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution: overrides.palw_common_duty.and_then(|p| p.supplier_attribution).or(self.palw_qf1_supplier_attribution),
+            palw_post_final_policy: overrides.palw_common_duty.and_then(|p| p.post_final).or(self.palw_post_final_policy),
             palw_split_filing_policy: overrides.palw_common_duty.and_then(|p| p.split_filing).or(self.palw_split_filing_policy),
             palw_local_evidence_policy: overrides.palw_common_duty.and_then(|p| p.local_evidence).or(self.palw_local_evidence_policy),
             palw_winner_service_capacity: overrides.palw_common_duty.and_then(|p| p.service_capacity).or(self.palw_winner_service_capacity),
@@ -8100,6 +8117,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
+    palw_post_final_policy: None,
     palw_split_filing_policy: None,
     palw_local_evidence_policy: None,
     palw_winner_service_capacity: None,
@@ -8506,6 +8524,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
+    palw_post_final_policy: None,
     palw_split_filing_policy: None,
     palw_local_evidence_policy: None,
     palw_winner_service_capacity: None,
@@ -8894,6 +8913,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
+    palw_post_final_policy: None,
     palw_split_filing_policy: None,
     palw_local_evidence_policy: None,
     palw_winner_service_capacity: None,
@@ -11891,6 +11911,7 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_ticket_qualified_panel_v1 = None;
     params.palw_moe3_market_burn_v2 = None;
     params.palw_qf1_supplier_attribution = None;
+    params.palw_post_final_policy = None;
     params.palw_split_filing_policy = None;
     params.palw_local_evidence_policy = None;
     params.palw_winner_service_capacity = None;
@@ -14673,6 +14694,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
+    palw_post_final_policy: None,
     palw_split_filing_policy: None,
     palw_local_evidence_policy: None,
     palw_winner_service_capacity: None,

@@ -5733,6 +5733,7 @@ impl ConsensusApi for Consensus {
                     "evaluatedAtDaa": daa, "winnerRegistrationActive": profile.palw_ticket_qualified_panel_active_at(daa),
                     "serviceCapacityPerDaa": profile.palw_winner_service_capacity_at(daa),
                     "networkStockBytes": profile.palw_winner_material_stock_at(daa),
+                    "postFinalPolicy": profile.palw_post_final_policy_at(daa),
                     "splitFilingPolicy": profile.palw_split_filing_policy_at(daa),
                 });
             }

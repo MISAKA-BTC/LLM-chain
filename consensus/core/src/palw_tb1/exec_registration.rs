@@ -17,8 +17,37 @@ pub const HEX64_PAID_CONTEXT_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64
 pub const HEX64_COURT_CONTEXT_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v3";
 pub const HEX64_POST_FINAL_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v4";
 
+/// Network-adopted bounds for new paid registrations. Existing work retains its signed terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostFinalPolicy {
+    pub from_daa: u64,
+    pub notice_width_daa: u64,
+    pub miner_liability_sompi: u64,
+    pub panel_liability_sompi: u64,
+    pub max_reward_sompi: u64,
+}
+
+impl PostFinalPolicy {
+    pub fn terms(self, open: u64, clock: super::winner_clock::Policy, reward: u64) -> Result<PostFinalTerms, &'static str> {
+        if open < self.from_daa || reward == 0 || reward > self.max_reward_sompi || self.notice_width_daa == 0
+            || self.miner_liability_sompi == 0 || self.panel_liability_sompi == 0 {
+            return Err("post-Final registration outside adopted funding or activation bounds");
+        }
+        // Even the earliest Original must reserve a full notice window for the latest Final.
+        let final_window = clock.notice.checked_sub(self.notice_width_daa).filter(|width| *width > 0)
+            .ok_or("no funded interval for G14 before the post-Final notice window")?;
+        Ok(PostFinalTerms {
+            last_final_daa: open.checked_add(final_window).ok_or("post-Final deadline overflow")?,
+            notice_width_daa: self.notice_width_daa,
+            miner_liability_sompi: self.miner_liability_sompi,
+            panel_liability_sompi: self.panel_liability_sompi,
+        })
+    }
+}
+
 /// Per-registration bounds authenticated by both the owner and the quote consent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct PostFinalTerms {
     pub last_final_daa: u64,
     pub notice_width_daa: u64,
@@ -132,11 +161,18 @@ pub fn exec_target_threshold(target: &[u8; 33]) -> Option<An1TargetThreshold257V
 
 impl<'a> ExecRegistration<'a> {
     /// Registration cutoff applies only to paid mining; other profiles have their own admission rules.
-    pub(super) fn accepts_mining_policy(&self, winner_only: bool) -> bool {
-        if self.post_final.is_some() { return false; } // No adopted activation profile yet.
+    pub(super) fn accepts_mining_policy(&self, winner_only: bool, post_final: Option<PostFinalPolicy>) -> bool {
         match self.profile {
             ExecRegistrationProfile::PrivatePaidQf1 { .. } => !winner_only,
-            ExecRegistrationProfile::RegisteredPaidHex64 { .. } => self.ticket_qualified_panel == winner_only,
+            ExecRegistrationProfile::RegisteredPaidHex64 { .. } => {
+                if self.ticket_qualified_panel != winner_only { return false; }
+                match post_final {
+                    None => self.post_final.is_none(),
+                    Some(policy) => winner_only && self.court_policy.zip(self.quote).is_some_and(|(clock, quote)| {
+                        policy.terms(self.open_daa, clock, quote.limits.max_reward).is_ok_and(|terms| self.post_final == Some(terms))
+                    }),
+                }
+            },
             _ => true,
         }
     }

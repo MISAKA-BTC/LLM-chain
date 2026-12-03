@@ -305,7 +305,7 @@ pub fn verify_exec_close_with_rules(
     let winner_only = config.palw_ticket_qualified_panel_active_at(point.daa_score);
     let close_bytes = winner_only.then(|| super::winner_clock::source_body_size(block)).flatten();
     for (slot, row) in rows {
-        if !row.accepts_mining_policy(winner_only) {
+        if !row.accepts_mining_policy(winner_only, config.palw_post_final_policy_at(point.daa_score)) {
             return Err(invalid("signed paid mining policy differs from its registration boundary"));
         }
         if row.policy.as_bytes() != closure.policy_root
@@ -318,6 +318,13 @@ pub fn verify_exec_close_with_rules(
             return Err(invalid("EXEC input outside its registration history or policy"));
         }
         let Some(quote) = row.quote else { continue };
+        if let Some(terms) = row.post_final {
+            let (_, ask) = quote.budget_ask_at(config, parent, point.daa_score).map_err(|_| invalid("post-Final funding unavailable"))?;
+            if point.daa_score > terms.last_final_daa || rounds.panel().release_from_daa > terms.last_final_daa
+                || ask.liability_sompi < u128::from(terms.miner_liability_sompi) {
+                return Err(invalid("post-Final registration lacks a timely PANEL or funded Miner liability"));
+            }
+        }
         if row.ticket_qualified_panel {
             let terms = super::winner_clock::registration_terms(config, point.daa_score, row.deadline_exclusive_daa, quote.deadline)
                 .map_err(invalid)?;

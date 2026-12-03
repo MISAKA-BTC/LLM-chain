@@ -205,6 +205,12 @@ fn prepare_at_clock(
             params, close_daa, request.deadline_exclusive, quote.deadline,
         )?
     } else { None };
+    let post_final = params.palw_post_final_policy_at(close_daa).map(|policy| {
+        policy.terms(close_daa, court_policy.ok_or("missing post-Final Court clock")?, quote.limits.max_reward)
+    }).transpose()?;
+    if post_final.is_some_and(|terms| rounds.panel().release_from_daa > terms.last_final_daa) {
+        return Err("PANEL release starts after the last funded Final".into());
+    }
     let mut court_room = if ticket_qualified_panel {
         // Quote all Originals that can still meet the signed Court and funding clocks,
         // including a reward-hold activation between EXEC close and acceptance.
@@ -331,7 +337,7 @@ fn prepare_at_clock(
             )?);
         }
         let source_digest = Hash64::from_bytes(*blake2b_simd::blake2b(&input).as_array());
-        let mode = Qf1Use::RegisteredHex64 { post_final: None, split_filing_policy: params.palw_split_filing_policy_at(close_daa), local_evidence_policy: params.palw_local_evidence_policy_at(close_daa), court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
+        let mode = Qf1Use::RegisteredHex64 { post_final, split_filing_policy: params.palw_split_filing_policy_at(close_daa), local_evidence_policy: params.palw_local_evidence_policy_at(close_daa), court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
         let program = [BALLOT_PROGRAM_TAG.as_slice(), descriptor.as_byte_slice(), wire.as_slice()].concat();
         (mode, ids.as_slice(), decoder.vocab, decoder.max_positions, policy, program)
     } else {
@@ -399,6 +405,7 @@ fn prepare_at_clock(
             let local = params.palw_local_evidence_policy_at(close_daa);
             let applied = decoder.winner_storage_policy(tokens, Some(policy), local)?
                 .ok_or("missing Court storage terms for signed registration")?;
+            if let Some(terms) = post_final { room["postFinalTerms"] = serde_json::json!(terms); }
             room["signedClock"] = kaspa_consensus_core::palw_user_views_v1::winner_signed_clock_json(policy);
             room["localEvidencePolicy"] = serde_json::json!(local);
             room["reservedEvidenceBytes"] = serde_json::json!(applied.evidence_bytes);
@@ -420,6 +427,9 @@ fn prepare_at_clock(
     let funding_preview = if ticket_qualified_panel {
         let (capital, ask) = quote.budget_ask_at(params, state, close_daa)
             .map_err(|reason| format!("paid registration funding terms refused: {reason:?}"))?;
+        if post_final.is_some_and(|terms| ask.liability_sompi < u128::from(terms.miner_liability_sompi)) {
+            return Err("funding quote does not cover the post-Final Miner liability".into());
+        }
         let mut budget = state.bond_budget().ok_or("missing native bond budget")?.clone();
         let policy = &bundle.state.bond_budget().ok_or("missing native budget policy")?.policy;
         let slot = Moe2ExecSlot { registration: key, slot: request.slot, close: close_parent, close_daa: close_daa, quote };

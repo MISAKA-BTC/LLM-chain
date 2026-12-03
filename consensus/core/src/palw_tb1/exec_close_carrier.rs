@@ -429,6 +429,25 @@ mod registered_hex64_policy_tests {
     };
 
     #[test]
+    fn post_final_profile_binds_both_network_ids_and_starts_only_at_its_cut() {
+        use crate::{config::params::palw_t12_shipped_params, palw_tb1::exec_registration::PostFinalPolicy};
+        let mut params = palw_t12_shipped_params();
+        assert!(params.palw_post_final_policy_at(u64::MAX).is_none());
+        let baseline = (params.consensus_params_id(), params.consensus_schedule_id());
+        let policy = PostFinalPolicy { from_daa: 10, notice_width_daa: 2,
+            miner_liability_sompi: 5, panel_liability_sompi: 4, max_reward_sompi: 1 };
+        params.palw_post_final_policy = Some(policy);
+        assert!(params.palw_post_final_policy_at(9).is_none());
+        assert_eq!(params.palw_post_final_policy_at(10), Some(policy));
+        let enabled = (params.consensus_params_id(), params.consensus_schedule_id());
+        assert_ne!(enabled.0, baseline.0);
+        assert_ne!(enabled.1, baseline.1);
+        params.palw_post_final_policy = Some(PostFinalPolicy { max_reward_sompi: 2, ..policy });
+        assert_ne!(params.consensus_params_id(), enabled.0);
+        assert_ne!(params.consensus_schedule_id(), enabled.1);
+    }
+
+    #[test]
     fn local_contract_is_part_of_registration_key_and_requires_exact_encoding() {
         use crate::palw_tb1::{exec_registration::{HEX64_COURT_CONTEXT_DOMAIN, LOCAL_EVIDENCE_TAG},
             winner_clock::Policy, winner_capacity::LocalEvidencePolicy};
@@ -478,11 +497,38 @@ mod registered_hex64_policy_tests {
         assert!(valid_context_size(&post));
         let decoded = ExecRegistration::decode(&post, registration_key(&post)).unwrap();
         assert_eq!(decoded.post_final, Some(terms));
-        assert!(!decoded.accepts_mining_policy(true));
+        assert!(!decoded.accepts_mining_policy(true, None));
         assert_ne!(decoded.key, parsed.key);
         assert_eq!(terms.notice_until(2), None);
         assert!(!terms.fits(1, 2, 15, clock));
         assert!(!PostFinalTerms { notice_width_daa: u64::MAX, ..terms }.fits(1, 2, 16, clock));
+        // Both sides derive the same Final cutoff and liabilities from the profile at close.
+        let adopted = super::super::exec_registration::PostFinalPolicy {
+            from_daa: 1, notice_width_daa: 10, miner_liability_sompi: 20, panel_liability_sompi: 15, max_reward_sompi: 5,
+        };
+        let reserved = Policy { notice: 14, hard: 19, material: 19, liability: 19, ..clock };
+        let signed = adopted.terms(1, reserved, 5).unwrap();
+        assert_eq!(signed.last_final_daa, 5);
+        let mut active = post.clone();
+        let clock_start = at - super::super::winner_clock::POLICY_BYTES;
+        active[clock_start-8..clock_start].copy_from_slice(&100u64.to_be_bytes());
+        active[clock_start..at].copy_from_slice(&borsh::to_vec(&reserved).unwrap());
+        active[quote_start..quote_start+PostFinalTerms::WIRE_BYTES].copy_from_slice(&borsh::to_vec(&signed).unwrap());
+        quote.deadline = 100;
+        quote.limits.max_reward = 5;
+        let quote_offset = active.len() - QUOTE_BYTES;
+        active[quote_offset..].copy_from_slice(&borsh::to_vec(&quote).unwrap());
+        let registered = ExecRegistration::decode(&active, registration_key(&active)).unwrap();
+        assert!(registered.accepts_mining_policy(true, Some(adopted)));
+        for policy in [
+            super::super::exec_registration::PostFinalPolicy { miner_liability_sompi: 21, ..adopted },
+            super::super::exec_registration::PostFinalPolicy { max_reward_sompi: 4, ..adopted },
+            super::super::exec_registration::PostFinalPolicy { from_daa: 2, ..adopted },
+        ] {
+            assert!(!registered.accepts_mining_policy(true, Some(policy)));
+        }
+        assert!(!parsed.accepts_mining_policy(true, Some(adopted)));
+        assert!(!registered.accepts_mining_policy(true, None));
         post[..HEX64_COURT_CONTEXT_DOMAIN.len()].copy_from_slice(HEX64_COURT_CONTEXT_DOMAIN);
         assert!(!valid_context_size(&post));
         assert!(ExecRegistration::decode(&post, registration_key(&post)).is_err());
@@ -513,8 +559,8 @@ mod registered_hex64_policy_tests {
             let key = registration_key(&context);
             let row = ExecRegistration::decode(&context, key).unwrap();
             assert_eq!(row.ticket_qualified_panel, early_check);
-            assert!(row.accepts_mining_policy(early_check));
-            assert!(!row.accepts_mining_policy(!early_check));
+            assert!(row.accepts_mining_policy(early_check, None));
+            assert!(!row.accepts_mining_policy(!early_check, None));
             assert!(row.ticket_qualifies(&[0; 32]).unwrap());
             assert!(!row.ticket_qualifies(target[1..].try_into().unwrap()).unwrap());
             assert!(!row.ticket_qualifies(&[255; 32]).unwrap());
