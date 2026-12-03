@@ -1826,6 +1826,7 @@ impl Params {
             h.write(schedule.credit_lifetime_daa.to_le_bytes());
             h.write(schedule.permit_lifetime_slots.to_le_bytes());
             h.write(schedule.publication_lead_slots.to_le_bytes());
+            h.write(schedule.exec_slot_mask.to_le_bytes());
             h.write(schedule.max_schedule_slots.to_le_bytes());
             h.write(schedule.max_reservation_changes.to_le_bytes());
             h.write(schedule.carrier_network);

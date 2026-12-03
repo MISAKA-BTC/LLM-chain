@@ -45,6 +45,8 @@ pub struct SchedulePolicy {
     pub credit_lifetime_daa: u64,
     pub permit_lifetime_slots: u64,
     pub publication_lead_slots: u64,
+    /// Repeat over 64 global slots. Clear bits reserve capacity for Court and control.
+    pub exec_slot_mask: u64,
     pub max_schedule_slots: u64,
     pub max_reservation_changes: u32,
     pub carrier_network: [u8; 32],

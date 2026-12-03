@@ -1713,6 +1713,24 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_schedule_reservation_preview(&self, tip: BlockHash, packet: &[u8]) -> std::io::Result<Option<(BlockHash, BlockHash)>> {
+        use kaspa_consensus_core::palw_state_v2::exec_carrier::control::{ReserveOpening, eligible_slots};
+        let Some(policy) = self.config.params.palw_winner_schedule_policy() else { return Ok(None) };
+        self.read_holder_state(tip, |state, _| {
+            let p = state.last_point().ok_or_else(|| std::io::Error::other("missing reservation parent"))?;
+            let blue = p.blue_score.checked_add(1).ok_or_else(|| std::io::Error::other("SCHEDULE blue score overflow"))?;
+            let opening = ReserveOpening::decode(packet, &policy)?;
+            let assignment = opening.validate(self, tip, blue, state, &policy)?;
+            if !self.palw_schedule_service_backed(tip, assignment)?
+                || eligible_slots(self, tip, state, &opening.freeze, &policy)?.len() < opening.credits.len()
+                || opening.credits.iter().any(|(work, _)| state.exec_credit_state(*work, p.daa_score) !=
+                    Some(kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1::Active)) {
+                return Ok(None);
+            }
+            Ok(Some((assignment, opening.commitment()?)))
+        })
+    }
+
     fn palw_retained_schedule_slot(&self, tip: BlockHash, generation: u64, round: u64, slot: u64)
         -> std::io::Result<(u64, Option<kaspa_consensus_core::palw_state_v2::exec_carrier::ScheduleSlotView>)> {
         self.read_holder_state(tip, |state, _| {

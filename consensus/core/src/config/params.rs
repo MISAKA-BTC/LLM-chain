@@ -5466,6 +5466,7 @@ impl Params {
         self.palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX && self.palw_ticket_qualified_panel_active_at(p.activation_daa)
             && p.plan_history_limit().is_some_and(|n| n >= 13) && p.purpose_domain != crate::Hash64::default()
             && p.carrier_network != [0; 32] && p.credit_lifetime_daa != 0 && p.permit_lifetime_slots != 0
+            && p.exec_slot_mask != 0 && p.exec_slot_mask != u64::MAX
             && p.plan_anchor != crate::Hash64::default() && p.max_plan_entries != 0
             && p.schedule_partition.0.iter().all(|&value| value > 0)
             && crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.partition.subtract(p.schedule_partition).is_some()

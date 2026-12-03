@@ -288,6 +288,13 @@ impl Exchange {
                 };
                 if native.palw_tb1_check_conflict_packet(tip, &packet)? != Some((assignment, seat)) { continue; }
                 packet
+            } else if let Some(intent) = name.strip_prefix("reservation-").and_then(|s| s.strip_suffix(".packet"))
+                .and_then(|s| s.parse::<Hash64>().ok()).filter(|h| name == format!("reservation-{h}.packet")) {
+                let Some(policy) = config.params.palw_winner_schedule_policy() else { continue };
+                let limit = usize::try_from(policy.flow_cap.wire_bytes).unwrap_or(usize::MAX);
+                let Some(packet) = submitted_packet(&self.root, assignment, &name, limit.min(config.params.max_block_mass as usize))? else { continue };
+                if native.palw_schedule_reservation_preview(tip, &packet)? != Some((assignment, intent)) { continue; }
+                packet
             } else if name.starts_with("schedule-") {
                 let Some(packet) = self.schedule.packet(tip, status.epoch, assignment, &name) else {continue};
                 packet

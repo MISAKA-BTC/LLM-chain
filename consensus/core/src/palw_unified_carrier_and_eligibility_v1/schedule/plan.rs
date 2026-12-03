@@ -67,6 +67,7 @@ pub struct SchedulePlanBody {
     pub assignment: Hash64,
     pub cohort_authority: Hash64,
     pub roster: Hash64,
+    pub reservation_intent: Hash64,
     pub channel_keys: [[u8; 2592]; 4],
     pub cuts: [u64; 7],
     pub evidence_until_exclusive_daa: u64,
@@ -166,6 +167,7 @@ impl SchedulePlan {
     pub fn channel_keys(&self) -> &[[u8; 2592]; 4] {
         &self.body.channel_keys
     }
+    pub fn reservation_intent(&self) -> Hash64 { self.body.reservation_intent }
     pub fn phase_resources(&self) -> &[Resources; 9] {
         &self.body.phases
     }
@@ -206,7 +208,7 @@ impl SchedulePlan {
         };
         if body.carrier_network != policy.carrier_network
             || body.policy_generation != policy.generation
-            || [body.network, body.roster, body.suite, body.assignment, body.cohort_authority].contains(&Hash64::default())
+            || [body.network, body.roster, body.suite, body.assignment, body.cohort_authority, body.reservation_intent].contains(&Hash64::default())
             || anchor_blue >= exchange_through
             || body.limits.max_span < deadline_exclusive - exchange_through
             || body.limits.max_entries < body.limits.max_ready

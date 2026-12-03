@@ -126,7 +126,7 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
         allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
         plan_anchor: crate::Hash64::from_u64_word(19), max_plan_entries: 8,
         schedule_partition: crate::palw_tb1::stage_capacity::Resources([1, 1, 1, 1, 1, 1_048_576]), credit_lifetime_daa: 10,
-        permit_lifetime_slots: 2, publication_lead_slots: 0, max_schedule_slots: 3,
+        permit_lifetime_slots: 2, publication_lead_slots: 0, exec_slot_mask: 0x5555_5555_5555_5555, max_schedule_slots: 3,
         max_reservation_changes: 1, carrier_network: [1; 32], flow_cap: Default::default(),
     };
     check_schedule_plan_window_and_stock(policy);
@@ -175,7 +175,7 @@ fn check_schedule_plan_window_and_stock(base: crate::palw_unified_carrier_and_el
     let plan = SchedulePlanBody {
         network: id(1), carrier_network: base.carrier_network, policy_generation: base.generation,
         suite: id(2), generation: 1, round: 3, assignment: id(4), cohort_authority: id(5), roster: id(6),
-        cuts: [10, 60, 80, 100, 120, 127, 135], channel_keys: std::array::from_fn(|i| [i as u8 + 1; 2592]),
+        reservation_intent: id(7), cuts: [10, 60, 80, 100, 120, 127, 135], channel_keys: std::array::from_fn(|i| [i as u8 + 1; 2592]),
         evidence_until_exclusive_daa: base.activation_daa + 100, phases,
         limits: ScheduleLimits { max_span: 140, max_entries: 512, max_ready: 16, max_release_message: 500, max_matrix_cells: 80 },
     };

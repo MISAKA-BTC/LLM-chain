@@ -2,6 +2,7 @@
 //! use the kernel row journal, the same delta and restore path as the paid award.
 mod native_heap;
 pub mod history;
+pub mod control;
 pub(crate) mod restore;
 
 use super::*;

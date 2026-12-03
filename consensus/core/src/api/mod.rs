@@ -562,6 +562,10 @@ pub trait ConsensusApi: Send + Sync {
         -> std::io::Result<Option<(crate::palw_tb1::common_role::CommonRoleFreeze, usize)>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "common ROLE freeze unavailable"))
     }
+    fn palw_schedule_reservation_preview(&self, _tip: BlockHash, _packet: &[u8]) -> std::io::Result<Option<(BlockHash, BlockHash)>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_retained_schedule_slot(&self, _tip: BlockHash, _generation: u64, _round: u64, _slot: u64)
         -> std::io::Result<(u64, Option<crate::palw_state_v2::exec_carrier::ScheduleSlotView>)> {
         Err(std::io::ErrorKind::Unsupported.into())

@@ -12,7 +12,7 @@ native_struct!(Cad1FlowVectorV1; deterministic_work, signature_checks, hash_byte
 native_enum!(NativeRateClockPolicy; SelectedParentMedianV1 { origin_ms });
 native_tuple_struct!(crate::palw_tb1::stage_capacity::Resources; axes);
 native_struct!(SchedulePolicy; rate_clock, history_blocks, history_bytes_per_block, activation_daa, generation, purpose_domain, allocation_policy, plan_anchor, max_plan_entries, schedule_partition, credit_lifetime_daa,
-    permit_lifetime_slots, publication_lead_slots, max_schedule_slots, max_reservation_changes, carrier_network, flow_cap);
+    permit_lifetime_slots, publication_lead_slots, exec_slot_mask, max_schedule_slots, max_reservation_changes, carrier_network, flow_cap);
 native_struct!(ScheduleFreeze; network, carrier_network, policy_generation, generation, round, roster, purpose_domain,
     credit_set, reservation, allocation_policy, first_slot, end_slot_exclusive);
 native_enum!(ExecPurpose; Transactions, Slice);
