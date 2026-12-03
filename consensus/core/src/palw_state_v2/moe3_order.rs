@@ -223,6 +223,14 @@ pub(super) fn drain_refunds(builder: &mut TransitionBuilder<'_>) -> Result<(), P
 }
 
 impl AcceptedOrder {
+    /// The validated transaction commits the complete deposit to either the
+    /// native market or its payer's funded refund.
+    pub fn buy_deposit(&self) -> Option<(crate::tx::TransactionOutpoint, u64, ScriptPublicKey)> {
+        let AuthenticatedAction::Trade { order, payer, txid } = self.0 else { return None };
+        let Side::Buy { gross, sink_index, .. } = order.side else { return None };
+        Some((crate::tx::TransactionOutpoint::new(txid, sink_index), gross, order.sink(payer)))
+    }
+
     pub fn legacy_redemption(&self) -> Option<(Hash64, Hash64)> {
         match self.0 {
             AuthenticatedAction::Legacy { owner, payer, .. } => Some((owner, payer)),

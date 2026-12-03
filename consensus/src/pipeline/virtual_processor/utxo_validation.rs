@@ -1625,11 +1625,6 @@ impl VirtualStateProcessor {
             let escrow_fence_active = self.palw_tir_public_conviction_v1.is_some_and(|f| f.is_active(pov_daa_score));
             let mut new_provisional_escrows: Vec<TransactionOutpoint> = Vec::new();
             for (validated_tx, original_index) in validated_transactions.iter() {
-                if self.palw_common_admission_active_at(pov_daa_score) && let Some(order) =
-                    kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_at(validated_tx, self.genesis.hash, self.palw_current_protocol_active_at(pov_daa_score))
-                {
-                    ctx.private_moe3_orders.push(order);
-                }
                 let accepted_ordinal = ctx.accepted_tx_ids.len();
                 if let Some(point) = ctx.palw_tfp1_history_accepting_point_v1 {
                     self.capture_tfp1_original_history_seed_v1(
@@ -1791,6 +1786,21 @@ impl VirtualStateProcessor {
                     }
                 }
                 ctx.mergeset_diff.add_transaction(validated_tx, pov_daa_score).unwrap();
+                if self.palw_common_admission_active_at(pov_daa_score)
+                    && let Some(order) = kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_at(
+                        validated_tx, self.genesis.hash, current_market,
+                    )
+                {
+                    if self.native_redemption_params_v33.moe3_market_burn_active(pov_daa_score)
+                        && let Some((outpoint, gross, script)) = order.buy_deposit()
+                    {
+                        let entry = UtxoEntry::new(gross, script, pov_daa_score, false);
+                        ctx.mergeset_diff.remove_utxo(&outpoint, &entry).map_err(|_|
+                            NativeCoverageV1::unsupported::<Self>("MOE3 buy deposit", "accepted deposit missing"))?;
+                        ctx.multiset_hash.remove_utxo(&outpoint, &entry);
+                    }
+                    ctx.private_moe3_orders.push(order);
+                }
                 ctx.accepted_tx_ids.push(validated_tx.id());
 
                 // **Audit C-08 part three: the miner does not collect what the chain destroyed.**

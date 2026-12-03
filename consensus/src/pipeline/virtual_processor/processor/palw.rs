@@ -9295,7 +9295,7 @@ impl VirtualStateProcessor {
         ghostdag_data: &GhostdagData,
         daa_score: u64,
     ) -> Result<Option<super::super::utxo_validation::PalwRoundVerdictsV1>, PalwLocalTransitionFaultV1> {
-        self.palw_round_verdicts_at_v1(state, ghostdag_data, daa_score, Default::default())
+        self.palw_round_verdicts_at_v1(state, ghostdag_data, daa_score, None)
     }
 
     pub(super) fn palw_round_fee_admission_at_v1(
@@ -9341,7 +9341,7 @@ impl VirtualStateProcessor {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         ghostdag_data: &GhostdagData,
         daa_score: u64,
-        accepting_block: BlockHash,
+        accepting_block: Option<BlockHash>,
     ) -> Result<Option<super::super::utxo_validation::PalwRoundVerdictsV1>, PalwLocalTransitionFaultV1> {
         use kaspa_consensus_core::palw_exec_v2::PalwExecV2Envelope;
         use kaspa_consensus_core::palw_execution_lane_v1::{
@@ -9356,7 +9356,7 @@ impl VirtualStateProcessor {
         let span_now = palw_execution_span_v1(daa_score, span_daa);
         let mut verdicts = super::super::utxo_validation::PalwRoundVerdictsV1 {
             round_blocks: self.palw_round_blocks_of(ghostdag_data),
-            fee_budget: self.palw_round_fee_admission_at_v1(state, ghostdag_data, daa_score, accepting_block)?,
+            fee_budget: self.palw_round_fee_admission_at_v1(state, ghostdag_data, daa_score, accepting_block.unwrap_or_default())?,
             ..Default::default()
         };
         // **RFC-0008 v2: the covered set is judged in the canonical order — `(round, permit index, hash)` — so two blocks of one permit,
@@ -9389,15 +9389,25 @@ impl VirtualStateProcessor {
         let mut authenticated = std::collections::BTreeMap::new();
         let mut scheduled_slots = std::collections::BTreeSet::new();
         let mut scheduled_work = std::collections::BTreeSet::new();
-        if let Some(policy) = schedule_policy {
+        if let Some(policy) = schedule_policy.filter(|_| !ordered.is_empty()) {
             let source = self.exec_carrier_source.get().ok_or(PalwLocalTransitionFaultV1::Context(
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+            let window = match source.inclusion_window(ghostdag_data.selected_parent, accepting_block, daa_score, &policy) {
+                Ok(window) => window,
+                // No merged fee or credit can be granted by an invalid outer
+                // carrier. The state fold rejects the accepting carrier itself.
+                Err(LookupError::Invalid(_)) => return Ok(Some(verdicts)),
+                Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
+            };
             for &block in &ordered {
                 let receipt = match source.merged(ghostdag_data.selected_parent, block, &policy) {
                     Ok(receipt) => receipt,
                     Err(LookupError::Invalid(_)) => continue,
                     Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
                 };
+                if !receipt.spend().is_some_and(|spend| window.admits_merged_slot(spend.slot, &policy)) {
+                    continue;
+                }
                 if let Some(lineage) = receipt.merged_lineage(state, ghostdag_data.selected_parent, block, &policy,
                     self.palw_network_domain_v2(), daa_score, self.native_redemption_params_v33.palw_current_protocol_cut()) {
                     authenticated.insert(block, (receipt, lineage));

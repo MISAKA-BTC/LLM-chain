@@ -146,7 +146,7 @@ impl VirtualStateProcessor {
             .map_err(|why| fault(&format!("{why:?}")))?
             .unwrap_or_default();
         ctx.palw_round_verdicts =
-            state.map(|s| self.palw_round_verdicts_at_v1(s, &ctx.ghostdag_data, daa, header.hash)).transpose()?.flatten();
+            state.map(|s| self.palw_round_verdicts_at_v1(s, &ctx.ghostdag_data, daa, Some(header.hash))).transpose()?.flatten();
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]

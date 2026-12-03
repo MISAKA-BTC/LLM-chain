@@ -84,11 +84,30 @@ fn verify_freeze_sets(changes: &[ReservationChange]) -> Result<(), PalwStateV2Er
     Ok(())
 }
 
+/// The accepting carrier occupies its own slot after all merged carriers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InclusionWindow {
+    pub accepting_slot: u64,
+    pub rate_clock_ms: u64,
+}
+
+impl InclusionWindow {
+    pub fn admits_merged_slot(self, slot: u64, policy: &SchedulePolicy) -> bool {
+        let current_slot = self.rate_clock_ms / UAI1_CARRIER_SLOT_MS_V1;
+        self.accepting_slot <= current_slot && slot < self.accepting_slot
+            && current_slot - slot <= policy.permit_lifetime_slots
+    }
+}
+
 /// Native header/transaction validator's receipt. Its producer checks the
 /// canonical RateClock, signature, payload binding, Mass and control authority.
 /// Freeze changes are accepted-prefix effects from before SCHEDULE release.
 pub trait NativeCarrierAuthority {
     type Error;
+    /// Read the prospective carrier clock and slot from the selected prefix under
+    /// the profile's template rules. An unresolved clock is a local failure.
+    fn template_window(&self, parent: Hash64, daa: u64, policy: &SchedulePolicy)
+        -> Result<InclusionWindow, crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1>;
     fn verify_carrier(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy)
         -> Result<(UnifiedCarrierV1, Vec<ReservationChange>), Self::Error>;
 }
@@ -156,6 +175,8 @@ impl PlannedPermit {
 mod sealed { pub trait Reader {} }
 
 pub trait CarrierSource: sealed::Reader + Send + Sync {
+    fn inclusion_window(&self, parent: Hash64, accepting: Option<Hash64>, daa: u64, policy: &SchedulePolicy)
+        -> Result<InclusionWindow, LookupError>;
     /// Verify the branch publication and return only the assignment for this exact anchor and round.
     fn planned(&self, parent: Hash64, anchor: Hash64, round: u64, policy: &SchedulePolicy)
         -> Result<Option<PlannedPermit>, LookupError>;
@@ -180,6 +201,18 @@ pub struct ChainCarrierReader<H>(pub H);
 impl<H: CarrierHistory> sealed::Reader for ChainCarrierReader<H> {}
 
 impl<H: CarrierHistory> CarrierSource for ChainCarrierReader<H> {
+    fn inclusion_window(&self, parent: Hash64, accepting: Option<Hash64>, daa: u64, policy: &SchedulePolicy)
+        -> Result<InclusionWindow, LookupError> {
+        let Some(block) = accepting else {
+            return self.0.template_window(parent, daa, policy).map_err(LookupError::Local);
+        };
+        if self.0.selected_parent(block)? != parent {
+            return Err(LookupError::Invalid("carrier does not extend the accepting prefix"));
+        }
+        let carrier = AcceptedCarrier::from_native(&self.0, parent, block, policy)?;
+        Ok(carrier.inclusion_window())
+    }
+
     fn planned(&self, parent: Hash64, anchor: Hash64, round: u64, policy: &SchedulePolicy)
         -> Result<Option<PlannedPermit>, LookupError> {
         let Some((block, publication)) = self.0.assignment_publication(parent, anchor, round, policy)? else { return Ok(None) };
@@ -220,6 +253,10 @@ fn schedule_error(error: crate::palw_unified_carrier_and_eligibility_v1::schedul
 }
 
 impl AcceptedCarrier {
+    fn inclusion_window(&self) -> InclusionWindow {
+        InclusionWindow { accepting_slot: self.carrier.global_slot, rate_clock_ms: self.carrier.rate_clock_ms }
+    }
+
     pub fn block(&self) -> Hash64 { self.block }
 
     pub fn spend(&self) -> Option<&ScheduledSpend> {
@@ -427,6 +464,9 @@ pub(super) fn apply(builder: &mut TransitionBuilder<'_>, parent: &PalwChainState
         }
         if merged.spend().is_some_and(|s| s.purpose == ExecPurpose::Slice) && !accepted_slices.contains(&merged.block) {
             continue;
+        }
+        if !accepted.inclusion_window().admits_merged_slot(merged.carrier.global_slot, &policy) {
+            return Err(bad("merged EXEC outside the accepting carrier window"));
         }
         apply_one(builder, parent, ctx, policy, merged)?;
     }
