@@ -976,6 +976,56 @@ mod suspension_tests {
     }
 
     #[test]
+    fn timely_post_final_filing_collects_both_retained_lots_once() {
+        use crate::palw_kernel_route_v1::{palw_kernel_route_policy_v1, PalwKernelRouteStateV1};
+        let id = Hash64::from_u64_word;
+        let claim = id(1);
+        let model = id(2);
+        let terms = PostFinalTerms {
+            last_final_daa: 4, notice_width_daa: 3, miner_liability_sompi: 101, panel_liability_sompi: 99,
+        };
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(3), id(4)), None, Default::default()));
+        let params = PalwStateParamsV2::new(100,10,10,20,500,1000,id(1),4,1000,100,1000,0).unwrap()
+            .with_rcore_plus_mirrors(Some(0), 100, Vec::new());
+        let extras = PalwTransitionExtrasV1::default();
+        let mut b = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        b.write_kernel_row_encoded_v1(TABLE, &[POST_FINAL_CONTRACT.as_slice(),claim.as_byte_slice()].concat(), Some(&(terms, id(5)))).unwrap();
+        let pending = key(b'O', &claim.as_bytes());
+        b.write_kernel_row_encoded_v1(TABLE, &pending, Some(&(1u32, false))).unwrap();
+        let mut duties = Vec::new();
+        for (role, cap) in [(MINER, 101), (PANEL, 99)] {
+            let owner = id(u64::from(role) + 100);
+            let bond = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(owner, 0));
+            b.write_bond(bond, Some(PalwBondStateV2 {
+                pubkey: vec![], operator_id: owner, collateral: 100_000, slashed: 0,
+                status: PalwBondStatusV2::Active, registered_daa: 0, payout_payload: owner, capable_classes: Default::default(),
+            })).unwrap();
+            let contract = Contract { block: id(6), execution: id(7), model, profile: id(8),
+                actor: owner, operator: owner, payout_at_acceptance: owner, bond, index: 1, cap, deadline: 20 };
+            reserve(&mut b, 2, claim, role, contract).unwrap();
+            duties.push((role, contract));
+        }
+        sweep(&mut b, 20).unwrap();
+        let point = PalwBlockContextV2 { block: id(9), daa_score: 21, blue_score: 21, subsidy: 0 };
+        let roles = [MINER, PANEL];
+        collect_roles(&mut b, &point, claim, id(10), (id(11), id(12), 20), &roles).unwrap();
+        assert_eq!(b.state.bmr1_supply_totals().unwrap().recovered, 0);
+        for _ in 0..2 {
+            collect_roles(&mut b, &point, claim, id(10), (id(11), id(12), 7), &roles).unwrap();
+        }
+        let totals = b.state.bmr1_supply_totals().unwrap();
+        assert_eq!((totals.recovered, totals.finder_reserved, totals.court_burn), (200, 98, 102));
+        for (role, c) in duties {
+            let receipt = b.state.qf1_bmr1_recovery(offence_id(claim, role, c)).unwrap();
+            assert_eq!((receipt.principal_debit, receipt.finder_reserve, receipt.filing_daa), (c.cap, 49, 7));
+            let bond = b.state.bond(&c.bond).unwrap();
+            assert_eq!((bond.collateral, bond.slashed), (100_000 - c.cap, c.cap));
+            assert_eq!(b.state.bmr1_lot(c.bond, c.index).unwrap().remaining, 0);
+        }
+    }
+
+    #[test]
     fn restored_suspension_requires_the_original_verdict_and_signed_role() {
         let id = |n| Hash64::from_bytes([n; 64]);
         let (claim, operator, decision) = (id(1), id(2), id(3));

@@ -1059,3 +1059,5 @@ IBMの同一選択tip DAA 23,975で、既知の旧Claim 21件はreceipt_licensed
 2026-12-04　v4計算反証の裁定時に、署名Minerおよび虚偽承認したPanelのoperator・Claim・役割・決定blockを選択枝に記録する。同じoperatorの別Bondを含む新規v4 Originalを拒否し、供給者不提出・旧契約は元の処理を維持する。snapshot検査は停止行と元の裁定・契約を双方向照合する。資料GCはv4のMiner・Panel・供給者の実lotも確認する。最終差分のkaspad・misaka-cli型検査終了0、TB1・MAD2・Court回帰114成功・計測3件ignore。未決事件に対する期限後の拘束と回収完了後の解放、実ノードのreorg/IBD、公開有効化は未実証。
 
 2026-12-04　事後Court契約のFinal収録時にMiner・承認Panelの解放予定を初回申立最終DAAの翌DAAに設定する。期限内noticeの継続権、未解決の資料・反証、廃止審理、計算違反の未回収がある場合は拘束を維持する。元の責任期限を越えて残る役務は選択枝の保留行に移し、毎ブロック順番に1件を再確認する。型検査（kaspad・misaka-cli）終了0、TB1・MAD2・Court対象回帰115成功・3件ignore。新規回帰は残額ゼロの2件で未決拘束、別件解放、事件解消後の解放を確認した。正額の担保での期限後回収、公開profile・実Claim、reorg／IBDは実動未確認。
+
+2026-12-04　事後Courtの正額担保を状態遷移で確認。Miner 101・Panel 99 sompiを個別Bondに予約し、未決事件により元期限20で保持した後、DAA 21で回収処理を実行した。元期限と同じDAAの申立では回収0、期限内DAA 7の申立では計200を回収し、立証者用留保98・burn 102。再処理後もBond・残額・回収receipt・累計は一回分だった。TB1・MAD2・Court対象は116成功・0失敗・計測用3件ignore。この試験は裁定から呼ばれる回収関数の境界であり、実取引による受付・署名検証・立証者出力作成・公開Finalは対象外。
