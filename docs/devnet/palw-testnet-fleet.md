@@ -12,6 +12,27 @@ python3 scripts/drills/palw_fleet_pin.py --block "$BLOCK" --ports 26314 26344 26
 
 結果には 4 種類の peer ID、それぞれの import epoch、genesis・params・schedule、選択親・PALW commitment・UTXO commitment が入る。getPalwStateCarriage はそのノードで選択親の状態を復元し、子ヘッダー commitment と一致することを確認してから stateRoot を返す。ヘッダーの PALW commitment と内部 stateRoot は表現が異なる場合があるので別々に比較する。全ノードからの読取り後、pin の選択状態と import 世代を再確認する。これは指定点の一致を測る。実支払の内訳、資産総量、現在の先端同士の差、過去のブロック全体の再検証には各々別の証跡が必要。
 
+## IBM配布候補の固定と照合
+
+実装の統合とビルド許可後、固定したclean checkoutで `PIN` に採択対象の40桁commitを設定する。IBMの検証済みtoolchain、target、既存feature、target-dirを使用する。通常ノード・運用CLI向けのCargo対象指定は以下のとおり。隔離試験専用のfeatureは公開配布条件と分ける。
+
+```bash
+set -euo pipefail
+[[ "$PIN" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$PIN" ]]
+[[ -z "$(git status --porcelain --untracked-files=normal)" ]]
+RUSTY_KASPA_EXPECTED_COMMIT="$PIN" cargo build --locked --release --timings -p kaspad --bin kaspad -p misaka-cli --bin misaka
+```
+
+`BIN_DIR` は当該target・profileの成果物ディレクトリ、`EVIDENCE` はcheckout外の今回の記録先とする。CLIの長形式バージョンと実行可能な鍵照合経路、ノードの埋め込みcommitを照合し、各成果物のdigestを個別に記録する。
+
+```bash
+set -euo pipefail
+[[ "$("$BIN_DIR/misaka" --version | awk '{print $NF}')" == "$PIN" ]]
+"$BIN_DIR/misaka" mining prepare-tb1-keys --help | grep -F -- '--existing-only'
+grep -aqF -- "$PIN" "$BIN_DIR/kaspad"
+(cd "$BIN_DIR" && sha256sum kaspad misaka) > "$EVIDENCE/SHA256SUMS"
+```
+
 ## 配備・restart
 
 1. 最終候補の commit・embedded commit・digest、4台の現行サービス、appdir、DBと設定、署名journal、モデルartifact、空き容量を記録する。旧バックアップのmanifestと整合点も確認する。テスト用コピーと DB を共有する稼働プロセスを作らない。

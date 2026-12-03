@@ -6131,6 +6131,7 @@ dependencies = [
  "kaspa-pq-validator-core",
  "kaspa-rpc-core",
  "kaspa-txscript",
+ "kaspa-utils",
  "kaspa-wrpc-client",
  "libc",
  "libcrux-ml-dsa",

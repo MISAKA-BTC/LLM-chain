@@ -28,6 +28,7 @@ kaspa-pq-validator-core.workspace = true
 misaka-endpoints.workspace = true
 kaspa-rpc-core.workspace = true
 kaspa-txscript.workspace = true
+kaspa-utils.workspace = true
 kaspa-wrpc-client.workspace = true
 
 faster-hex.workspace = true

@@ -27,6 +27,11 @@ pub fn short_hash_str() -> Option<&'static str> {
     (!SHORT_HASH.is_empty()).then_some(SHORT_HASH)
 }
 
+/// Full source revision for long-form operator version output.
+pub const fn version_with_commit() -> &'static str {
+    if FULL_HASH.is_empty() { VERSION } else { concat!(env!("CARGO_PKG_VERSION"), " ", env!("RUSTY_KASPA_GIT_FULL_COMMIT_HASH")) }
+}
+
 pub fn version() -> String {
     if let Some(short_hash) = short_hash_str() { format!("v{VERSION}-{short_hash}") } else { format!("v{VERSION}") }
 }

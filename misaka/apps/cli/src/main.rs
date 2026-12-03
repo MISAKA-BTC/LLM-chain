@@ -173,7 +173,7 @@ pub enum OutputFormat {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "misaka", version, about = "Unified MISAKA operator CLI (observability slice)")]
+#[command(name = "misaka", version, long_version = kaspa_utils::git::version_with_commit(), about = "Unified MISAKA operator CLI (observability slice)")]
 struct Cli {
     /// Output format.
     #[arg(long, global = true, value_enum, default_value = "human")]
