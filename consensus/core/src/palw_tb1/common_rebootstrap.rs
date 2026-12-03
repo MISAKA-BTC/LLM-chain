@@ -31,7 +31,7 @@ pub fn authorized_ruleset(params: &Params) -> Option<Hash> {
     if common != recovery || params.palw_current_protocol_cut() != Some(recovery) {
         return None;
     }
-    let (base, policy) = params.palw_tb1_initial_capacity_profile()?;
+    let (base, policy) = params.palw_tb1_recovery_signing_profile()?;
     Some(recovery_ruleset(base, recovery, common, policy.id()))
 }
 

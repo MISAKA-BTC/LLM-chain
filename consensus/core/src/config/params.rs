@@ -5328,17 +5328,14 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("testnet-12 current protocol and common TB1 roles require the same activation DAA"));
         }
         if self.palw_tb1_common_roles_cut().is_some() {
-            let Some((_, policy)) = self.palw_tb1_common_capacity else {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("common TB1 roles require an adopted capacity profile"));
+            let Some((_, policy)) = self.palw_tb1_recovery_signing_profile() else {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery requires the pinned predecessor params and adopted capacity table"));
             };
             if !policy.short_freeze || !policy.authenticated_handover || policy.max_open_assignments == 0
                 || !policy.reserves_verification_work() || !policy.reserves_public_evidence(4)
                 || policy.partition.0[..2].iter().any(|&mass| mass == 0 || mass >= self.max_block_mass)
             {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid authenticated TB1 capacity profile"));
-            }
-            if policy.id() != crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id() {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery requires the adopted testnet-12 capacity table"));
             }
         }
         if self.palw_t12_initial_recovery_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
@@ -5400,6 +5397,14 @@ impl Params {
     pub fn palw_tb1_initial_capacity_profile(&self) -> Option<(Hash, &'static crate::palw_tb1::stage_capacity::Policy)> {
         self.palw_tb1_common_roles_cut()?;
         self.palw_tb1_common_capacity
+    }
+
+    /// Only the deployed predecessor and the adopted stage table can identify the initial recovery.
+    /// The raw configuration remains visible to the consensus parameter and schedule fingerprints.
+    pub(crate) fn palw_tb1_recovery_signing_profile(&self) -> Option<(Hash, &'static crate::palw_tb1::stage_capacity::Policy)> {
+        self.palw_tb1_initial_capacity_profile().filter(|(base, policy)| {
+            *base == PALW_T12_PRE_RECOVERY_PARAMS_ID && policy.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
+        })
     }
 
     pub fn palw_tb1_stage_capacity_policy(&self) -> Option<&'static crate::palw_tb1::stage_capacity::Policy> {
@@ -11632,11 +11637,17 @@ pub fn palw_t12_shipped_params() -> Params {
     let mut params = palw_t12_public_params_over_v1(palw_t12_base_params());
     // Deployed pre-recovery fingerprint at DAA 23,770. Keep it stable when future fences are added.
     params.palw_tb1_common_capacity = Some((
-        "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e".parse().expect("testnet-12 pre-recovery params ID"),
+        PALW_T12_PRE_RECOVERY_PARAMS_ID,
         &crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY,
     ));
     params
 }
+
+// Pre-recovery fingerprint reported by all four deployed testnet-12 nodes at DAA 23,770.
+const PALW_T12_PRE_RECOVERY_PARAMS_ID: Hash = Hash::from_bytes([
+    0x4d, 0x2b, 0x4f, 0xaf, 0x3b, 0xa1, 0xbf, 0xd7, 0x40, 0xe3, 0x74, 0xc7, 0xd6, 0xf9, 0x62, 0x0b,
+    0xbd, 0x6a, 0x67, 0x2e, 0xd8, 0x7b, 0xaa, 0xd4, 0x70, 0x0a, 0xcb, 0x6d, 0x6f, 0xe1, 0x4d, 0x9e,
+]);
 
 /// All-model producer migration, separately scheduled after the kernel slice.
 /// This height does not reinterpret claims accepted under the DAA-18,400 rules.

@@ -177,28 +177,29 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
         policy.phases[1][4].0[2] = 0;
         policy
     };
-    scheduled.palw_tb1_common_capacity = Some((old.consensus_params_id(), &MISSING_READY_WORK));
+    scheduled.palw_tb1_common_capacity = Some((base, &MISSING_READY_WORK));
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     const FULL_BLOCK: Policy = Policy { partition: Resources([500_000; 6]), ..TEST_POLICY };
-    scheduled.palw_tb1_common_capacity = Some((old.consensus_params_id(), &FULL_BLOCK));
+    scheduled.palw_tb1_common_capacity = Some((base, &FULL_BLOCK));
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
-    scheduled.palw_tb1_common_capacity = Some((old.consensus_params_id(), &TEST_POLICY));
+    scheduled.palw_tb1_common_capacity = Some((base, &TEST_POLICY));
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     use crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY;
     assert_eq!(TESTNET12_INITIAL_POLICY.id().to_string(),
         "c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830");
-    scheduled.palw_tb1_common_capacity = Some((old.consensus_params_id(), &TESTNET12_INITIAL_POLICY));
+    scheduled.palw_tb1_common_capacity = Some((base, &TESTNET12_INITIAL_POLICY));
+    assert!(crate::palw_tb1::common_rebootstrap::authorized_ruleset(&scheduled).is_some());
     let mut other = scheduled.clone();
     other.palw_tb1_common_capacity = Some((kaspa_hashes::Hash::from_u64_word(7), &TESTNET12_INITIAL_POLICY));
     assert_ne!(other.consensus_params_id(), scheduled.consensus_params_id());
     assert_ne!(other.consensus_schedule_id(), scheduled.consensus_schedule_id());
-    assert_ne!(crate::palw_tb1::common_rebootstrap::authorized_ruleset(&other),
-               crate::palw_tb1::common_rebootstrap::authorized_ruleset(&scheduled));
+    assert!(other.validate_palw_current_protocol_v1().is_err());
+    assert!(crate::palw_tb1::common_rebootstrap::authorized_ruleset(&other).is_none());
     const OTHER_SLICES: Policy = Policy { phases: [[Resources([2; 6]); 9]; 3], ..TEST_POLICY };
-    other.palw_tb1_common_capacity = Some((old.consensus_params_id(), &OTHER_SLICES));
+    other.palw_tb1_common_capacity = Some((base, &OTHER_SLICES));
     assert_ne!(other.consensus_params_id(), scheduled.consensus_params_id());
-    assert_ne!(crate::palw_tb1::common_rebootstrap::authorized_ruleset(&other),
-               crate::palw_tb1::common_rebootstrap::authorized_ruleset(&scheduled));
+    assert!(other.validate_palw_current_protocol_v1().is_err());
+    assert!(crate::palw_tb1::common_rebootstrap::authorized_ruleset(&other).is_none());
     for mismatch in [None, Some(ForkActivation::never()), Some(ForkActivation::new(cut + 1))] {
         scheduled.palw_current_protocol_v1 = mismatch;
         assert!(crate::palw_tb1::common_rebootstrap::authorized_ruleset(&scheduled).is_none());
