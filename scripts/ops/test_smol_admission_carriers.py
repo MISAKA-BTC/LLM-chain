@@ -109,10 +109,12 @@ class FundingTests(unittest.TestCase):
                             acceptedTransactionIds=[dict(acceptingBlockHash=tip, acceptedTransactionIds=[txid])])
             return dict(block=mined)
         with patch('smol_admission_carriers.lookup_packet', return_value=packet):
-            def audit():
-                return verify_enrollment(SimpleNamespace(db='unused'), Mock(call=call))
+            def audit(**options):
+                return verify_enrollment(SimpleNamespace(db='unused'), Mock(call=call), **options)
             self.assertEqual(audit()['enrollmentDaa'], 30)
+            report['model'] = dict(effectiveAdmissionAuthority=dict(report['authority']))
             report['authority']['version'] = 2
+            self.assertEqual(audit(settled=True)['enrollmentBlock'], block)
             with self.assertRaisesRegex(ValueError, 'authority differs'):
                 audit()
             report['authority']['version'] = 1
@@ -166,6 +168,8 @@ class FundingTests(unittest.TestCase):
             rpc = Mock(call=call)
             opening = verify_proposal(args, rpc)
             self.assertEqual((opening['commitment'], opening['proposalAcceptingBlock']), (commitment, decision))
+            with patch.dict(model, pendingAdmissionAuthority=authority), patch.dict(report, authority=dict(authority, rosterMarker=anchor)):
+                self.assertEqual(verify_proposal(args, rpc)['commitment'], commitment)
             with patch.dict(model['pendingAdmissionOpening'], descriptor=kernel), self.assertRaisesRegex(ValueError, 'pinned SmolLM2'):
                 verify_proposal(args, rpc)
             with patch.dict(txs[1], payload=b'MAD2HX01'.hex()), self.assertRaisesRegex(ValueError, 'signed disclosure'):
@@ -181,6 +185,10 @@ class FundingTests(unittest.TestCase):
         with patch('smol_admission_carriers.lookup_packet', side_effect=lambda db, stage: prop if stage == 'proposal' else vote):
             rpc = Mock(call=call)
             result = verify_vote(args, rpc)
+            with patch.dict(model, effectiveAdmissionAuthority=authority), patch.dict(report, authority=dict(authority, rosterMarker=anchor)):
+                self.assertEqual(verify_vote(args, rpc)['decisionMarker'], marker)
+            with patch.dict(model, effectiveAdmissionAuthority=dict(authority, rosterMarker=anchor)), self.assertRaisesRegex(ValueError, 'signed MAD2 opening'):
+                verify_vote(args, rpc)
             self.assertEqual(result['registrationRef'], registration_ref)
             self.assertEqual(result['kernelContract'], kernel)
             with patch.dict(model['effectiveAdmissionOpening'], kernelContract=descriptor):

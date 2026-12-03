@@ -419,10 +419,11 @@ def selected_admission(rpc):
     return tip, report
 
 
-def verify_enrollment(args, rpc):
+def verify_enrollment(args, rpc, *, settled=False):
     packet = lookup_packet(args.db, 'enrollment')
     tip, report = selected_admission(rpc)
-    authority = report['authority']
+    frozen = (report.get('model') or {}).get('effectiveAdmissionAuthority') if settled else None
+    authority = report['authority'] if frozen is None else frozen
     require(authority.get('rosterMarker') == packet['rosterMarker'] and authority['policy'] == packet['policy']
             and authority['version'] == packet['version'],
             'selected admission authority differs from reviewed enrollment')
@@ -470,7 +471,8 @@ def verify_proposal(args, rpc):
     packet = lookup_packet(args.db, 'proposal')
     enrollment = lookup_packet(args.db, 'enrollment')
     tip, report = selected_admission(rpc)
-    authority = report['authority']
+    frozen = report['model'].get('pendingAdmissionAuthority')
+    authority = report['authority'] if frozen is None else frozen
     require(all(authority.get(field) == enrollment[field] for field in ('rosterMarker', 'policy', 'version')),
             'proposal committee differs from the funded enrollment')
     model = report['model']
@@ -505,7 +507,8 @@ def verify_vote(args, rpc):
             and vote['decisionMarker'] == model.get('effectiveAdmissionMarker')
             and vote['commitment'] == proposal['commitment'],
             'effective admission differs from reserved proposal or vote')
-    registration_ref, kernel = verify_candidate_opening(args, proposal, report['authority'], opening)
+    frozen = model.get('effectiveAdmissionAuthority')
+    registration_ref, kernel = verify_candidate_opening(args, proposal, report['authority'] if frozen is None else frozen, opening)
     anchor, decision = vote['anchor'], model['effectiveAdmissionBlock']
     opening_daa, proposal_child = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'])
     decision_daa, vote_child = verify_inclusion(rpc, decision, vote, [vote['transactionId']], [vote['transaction']])
@@ -523,7 +526,7 @@ def verify_vote(args, rpc):
 def verify_budget(args, rpc):
     """Reconcile all five accepted fees and the permitted change ancestry at one selected tip."""
     binding = verify_binding(args, rpc)
-    enrollment = verify_enrollment(args, rpc)
+    enrollment = verify_enrollment(args, rpc, settled=True)
     vote = verify_vote(args, rpc)
     tip = binding['selectedTip']
     require(tip == enrollment['selectedTip'] == vote['selectedTip'], 'different selected tips in fee audit')

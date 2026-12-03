@@ -872,6 +872,9 @@ pub fn palw_status_view_with_cut_v1(
         }
         PalwStatusViewV1::Mad2Admission(model) => {
             let authority = state.mad2_admission_authority();
+            let authority_json = |a: crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt| json!({
+                "block": a.block, "rosterMarker": Hash64::from_bytes(a.marker), "policy": a.policy, "version": a.version,
+            });
             let model_info = model.map(|m| {
                 let receipt = state.effective_admission_receipt_at_cut(m, now, cut);
                 let decision = receipt.map(|(_, decision)| decision);
@@ -910,6 +913,8 @@ pub fn palw_status_view_with_cut_v1(
                     "effectiveAdmissionAnchor": decision.map(|d| d.anchor),
                     "effectiveAdmissionBlock": receipt.map(|(block, _)| block),
                     "effectiveAdmissionMarker": decision.map(|d| Hash64::from_bytes(d.marker)),
+                    "effectiveAdmissionAuthority": decision.and_then(|d| state.frozen_admission_authority(d.anchor)).map(authority_json),
+                    "pendingAdmissionAuthority": latest.as_ref().and_then(|status| state.frozen_admission_authority(status.anchor)).filter(|_| pending.is_some()).map(authority_json),
                     "effectiveAdmissionOpening": decision.map(|d| opening(d.proposal)),
                     "pendingAdmissionOpening": pending.map(opening),
                     "latestProposal": latest.as_ref(),
@@ -923,12 +928,7 @@ pub fn palw_status_view_with_cut_v1(
                 "selectedBlock": state.last_point().map(|point| point.block),
                 "selectedDaa": state.last_point().map(|point| point.daa_score),
                 "authorityEnrolled": authority.is_some(),
-                "authority": authority.map(|a| json!({
-                    "block": a.block,
-                    "rosterMarker": Hash64::from_bytes(a.marker),
-                    "policy": a.policy,
-                    "version": a.version,
-                })),
+                "authority": authority.map(authority_json),
                 "model": model_info,
             }))
         }
