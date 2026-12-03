@@ -7151,12 +7151,15 @@ impl ConsensusApi for Consensus {
     }
 
     fn get_ghostdag_data(&self, hash: BlockHash) -> ConsensusResult<ExternalGhostdagData> {
-        match self.get_block_status(hash) {
+        match self.statuses_store.read().get(hash).optional()
+            .map_err(|e| ConsensusError::GeneralOwned(format!("reading block status {hash}: {e}")))? {
             None => return Err(ConsensusError::HeaderNotFound(hash)),
             Some(BlockStatus::StatusInvalid) => return Err(ConsensusError::InvalidBlock(hash)),
             _ => {}
         };
-        let ghostdag = self.ghostdag_store.get_data(hash).optional().unwrap().ok_or(ConsensusError::MissingData(hash))?;
+        let ghostdag = self.ghostdag_store.get_data(hash).optional()
+            .map_err(|e| ConsensusError::GeneralOwned(format!("reading GHOSTDAG data {hash}: {e}")))?
+            .ok_or(ConsensusError::MissingData(hash))?;
         Ok((&*ghostdag).into())
     }
 
@@ -7178,7 +7181,9 @@ impl ConsensusApi for Consensus {
     }
 
     fn get_block_acceptance_data(&self, hash: BlockHash) -> ConsensusResult<Arc<AcceptanceData>> {
-        self.acceptance_data_store.get(hash).optional().unwrap().ok_or(ConsensusError::MissingData(hash))
+        self.acceptance_data_store.get(hash).optional()
+            .map_err(|e| ConsensusError::GeneralOwned(format!("reading block acceptance {hash}: {e}")))?
+            .ok_or(ConsensusError::MissingData(hash))
     }
 
     fn get_blocks_acceptance_data(
@@ -7192,7 +7197,7 @@ impl ConsensusApi for Consensus {
             return hashes
                 .iter()
                 .copied()
-                .map(|hash| self.acceptance_data_store.get(hash).optional().unwrap().ok_or(ConsensusError::MissingData(hash)))
+                .map(|hash| self.get_block_acceptance_data(hash))
                 .collect::<ConsensusResult<Vec<_>>>();
         }
         let merged_blocks_limit = merged_blocks_limit.unwrap(); // we handle `is_none`, so may unwrap.
@@ -7202,7 +7207,7 @@ impl ConsensusApi for Consensus {
             .iter()
             .copied()
             .map_while(|hash| {
-                let entry = self.acceptance_data_store.get(hash).optional().unwrap().ok_or(ConsensusError::MissingData(hash));
+                let entry = self.get_block_acceptance_data(hash);
                 num_of_merged_blocks += entry.as_ref().map_or(0, |entry| entry.len());
                 if num_of_merged_blocks > merged_blocks_limit { None } else { Some(entry) }
             })
