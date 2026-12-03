@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- I10〜I13 の監視 worker、資料要求・供給、反証の分割搬送、Court 裁定と責任 lot の回収・保持を I16・I17 の当選受付・容量予約・ExecCredit と統合した（統合 48c451825、受領側補完 7ea4ac7ee・fbfff5057）。公開 profile は無効。ビルド・実働試験は未実施。同一 Claim の公開 Final・決済、restart・reorg・IBD は未確認。
+
 - Ready締切照会の履歴読取を修正。現在tipで取得した一回限りの認可が締切と同じ選択枝の交換開始以前にあることを検証する。現在tipの4席のlease・担保lot・未使用UTXOを照合し、該当用途の予約IDを締切時のReady票と分けて返す。実容量の予約・資料可用性は未確認で、PREPARED判定には含めていない。
 
 - custody CLIの fund-ready は指定した終端block・署名席・保管share・worker生成本文を照合し、round/dealer/席ごとの本文を永続予約して署名する。指定したtestnet手数料入力と上限で掲載用取引を作る。実鍵による作成、送信・包含は未実施。
