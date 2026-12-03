@@ -66,12 +66,19 @@ pub(crate) async fn selected_carriage(
 ) -> Result<(kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1, kaspa_rpc_core::RpcHeader), CliError> {
     let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
         .await.map_err(error)?;
+    let header = selected_carriage_header(node, pinned, view.parent, view.committed_root).await?;
+    Ok((view, header))
+}
+
+async fn selected_carriage_header(
+    node: &wallet::NodeView, pinned: Hash64, parent: Hash64, committed_root: Hash64,
+) -> Result<kaspa_rpc_core::RpcHeader, CliError> {
     let block = node.client.get_block(pinned, false).await.map_err(error)?;
-    if block.header.hash != pinned || block.header.palw_state_root != view.committed_root
-        || !block.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == pinned && v.selected_parent_hash == view.parent) {
+    if block.header.hash != pinned || block.header.palw_state_root != committed_root
+        || !block.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == pinned && v.selected_parent_hash == parent) {
         return Err(error("paid operation carriage differs from the pinned selected header"));
     }
-    Ok((view, block.header))
+    Ok(block.header)
 }
 
 pub(crate) async fn check_mad2_profile(node: &wallet::NodeView) -> CliResult {
@@ -511,11 +518,10 @@ pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, final_ma
     } else {
         None
     };
-    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error("selected tip changed during G14 Claim review"));
-    }
+    selected_carriage_header(&node, pinned, view.parent, view.committed_root).await?;
     println!("{}", serde_json::json!({
-        "pinnedBlock": pinned, "stateParent": view.parent, "claim": claim,
+        "pinnedBlock": pinned, "stateParent": view.parent, "stateParentDaa": view.parent_daa,
+        "palwCommitment": view.committed_root, "parentStateRoot": view.state_root, "claim": claim,
         "original": original.map(|(block, deadline)| serde_json::json!({"block": block, "deadlineDaa": deadline})),
         "panel": panel, "approvalBlock": view.state.qf1_panel_approval_block(claim), "courtOutcome": court, "publicFinalReceipt": final_receipt,
     }));
