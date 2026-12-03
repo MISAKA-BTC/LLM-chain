@@ -731,6 +731,8 @@ enum MiningCmd {
     /// Assemble the four channel delegations into an signed funded transaction file for review.
     #[cfg(unix)]
     FundSchedulePlan {
+        /// Candidate SchedulePolicy JSON used before the real plan acceptance block exists.
+        #[arg(long)] candidate_policy: Option<std::path::PathBuf>,
         #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
         #[arg(long)] plan_body: std::path::PathBuf,
         #[arg(long,num_args=4)] proofs: Vec<std::path::PathBuf>,
@@ -3980,8 +3982,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::prove_schedule_channel(ctx,pinned_block,&plan_body,seat,&custody,&output_proofs).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundSchedulePlan {pinned_block,plan_body,proofs,funding,output_packet}) => Box::pin(async move {
-            paid_submission::fund_schedule_plan(ctx,pinned_block,&plan_body,&proofs,&funding,&output_packet).await
+        Command::Mining(MiningCmd::FundSchedulePlan {pinned_block,plan_body,proofs,funding,output_packet,candidate_policy}) => Box::pin(async move {
+            paid_submission::fund_schedule_plan(ctx,pinned_block,&plan_body,&proofs,&funding,&output_packet,candidate_policy.as_deref()).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ProveTb1Keys { pinned_block, assignment, seat, custody, output_proofs }) => Box::pin(async move {

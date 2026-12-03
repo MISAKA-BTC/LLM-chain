@@ -525,12 +525,13 @@ impl HolderService {
             let prepared = session.clone().spawn_blocking(move |api| {
                 let mut holder = holder.lock().unwrap();
                 let Worker::Successor(exchange) = &mut holder.worker else { return Ok(None) };
+                if api.is_consensus_in_transitional_ibd_state() {return Ok(None);}
                 exchange.funded(api, &config, |point| flow.mining_manager().outpoint_is_spent_in_mempool(&point))
             }).await;
             match prepared {
                 Ok(Some((tip, epoch, tx))) => {
                     if session.with_consensus_api_v1(|api| {
-                        api.get_sink() == tip && api.pruning_import_status().is_ok_and(|(s, stable)|
+                        !api.is_consensus_in_transitional_ibd_state() && api.get_sink() == tip && api.pruning_import_status().is_ok_and(|(s, stable)|
                             stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch)
                     }) {
                         match tokio::time::timeout(Duration::from_secs(2), self.flow.submit_rpc_transaction(

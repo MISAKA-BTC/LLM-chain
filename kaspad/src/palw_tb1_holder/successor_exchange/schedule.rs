@@ -392,6 +392,34 @@ impl Worker {
                 );
                 seat.packet = previous.clone();
                 seat.expose(token, row);
+                // Check every incoming row, even after our first paid batch has
+                // been fixed. A branch replay can still expose a second signed
+                // value for the identical freeze and holder.
+                use kaspa_consensus_core::palw_tb1::release_batch_carrier::{
+                    common_conflict::compose_schedule_payload, schedule_release_row,
+                };
+                for (sender, packet) in seat.responses.iter().enumerate() {
+                    let Some(packet) = packet.as_ref() else { continue };
+                    if sender == local
+                        || schedule_release_row(qualification, freeze_id, sender, packet, limits.max_release_message as usize)
+                            .is_none()
+                    {
+                        continue;
+                    }
+                    let name = format!("peer-release-{freeze_id}-{sender}");
+                    let Some(prior) = super::funding::bounded_packet(&dir.join(&name), seat.max_row)? else {
+                        retain_once(&dir, &name, packet)?;
+                        continue;
+                    };
+                    if prior == *packet {
+                        continue;
+                    }
+                    if let Some(evidence) = compose_schedule_payload(&prior, packet)
+                        && native.palw_tb1_check_conflict_packet(tip, &evidence)? == Some((plan.assignment(), sender as u8))
+                    {
+                        retain_once(root, &format!("schedule-conflict-{}-{sender}.packet", plan.assignment()), &evidence)?;
+                    }
+                }
                 let rows = seat.rows(&dir, token)?;
                 if rows.iter().flatten().count() >= 3 {
                     let payload = release::collect_schedule_releases(

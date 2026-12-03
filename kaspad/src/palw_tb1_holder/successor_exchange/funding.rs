@@ -97,7 +97,7 @@ fn submitted_packet(root: &Path, assignment: Hash64, name: &str, limit: usize) -
     bounded_packet(&root.join(format!("approved-{assignment}")).join(name), limit)
 }
 
-fn bounded_packet(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+pub(super) fn bounded_packet(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -278,15 +278,17 @@ impl Exchange {
             let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };
             let packet = if let Some(seat) = (0..4u8).find(|s| name == format!("conflict-{s}.packet")) {
                 use kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::MAX_PAYLOAD;
-                let path = self.root.join(format!("common-tb1-{assignment}")).join(&name);
-                let packet = match bounded_packet(&path, MAX_PAYLOAD)? {
-                    Some(packet) => packet,
-                    None => {
-                        let Some(packet) = submitted_packet(&self.root, assignment, &name, MAX_PAYLOAD)? else { continue };
-                        packet
+                let mut selected = None;
+                for path in [self.root.join(format!("common-tb1-{assignment}")).join(&name),
+                    self.root.join(format!("schedule-conflict-{assignment}-{seat}.packet")),
+                    self.root.join(format!("approved-{assignment}")).join(&name)] {
+                    if let Some(packet)=bounded_packet(&path, MAX_PAYLOAD)?
+                        && native.palw_tb1_check_conflict_packet(tip,&packet)? == Some((assignment,seat)) {
+                        selected=Some(packet);
+                        break;
                     }
-                };
-                if native.palw_tb1_check_conflict_packet(tip, &packet)? != Some((assignment, seat)) { continue; }
+                }
+                let Some(packet)=selected else {continue};
                 packet
             } else if let Some(intent) = name.strip_prefix("reservation-").and_then(|s| s.strip_suffix(".packet"))
                 .and_then(|s| s.parse::<Hash64>().ok()).filter(|h| name == format!("reservation-{h}.packet")) {

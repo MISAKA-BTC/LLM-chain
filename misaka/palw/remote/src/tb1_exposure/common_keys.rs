@@ -324,11 +324,12 @@ pub fn sign_schedule_enrollment(params: &Params, state: &PalwChainStateV2, body:
     Ok([vote.as_slice(),proof.as_slice()].concat())
 }
 
-pub fn assemble_schedule_plan(params: &Params, state: &PalwChainStateV2, blue:u64, body:&SchedulePlanBody, proofs:[&[u8];4])
+pub fn assemble_schedule_plan(params: &Params, candidate: Option<&kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>, state: &PalwChainStateV2, blue:u64, body:&SchedulePlanBody, proofs:[&[u8];4])
     -> Result<Vec<u8>, Box<dyn Error>> {
     let keys=schedule_roster(params,state,body)?;
-    let policy=params.palw_winner_schedule_policy().ok_or("missing SCHEDULE candidate profile")?;
-    body.check_candidate(&policy,blue,&kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(params))?;
+    let policy=candidate.or(params.palw_exec_schedule.as_ref()).ok_or("missing SCHEDULE candidate profile")?;
+    if !params.palw_schedule_candidate_valid(policy) {return Err("invalid SCHEDULE candidate profile".into());}
+    body.check_candidate(policy,blue,&kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(params))?;
     if proofs.iter().any(|p|p.len()!=SCHEDULE_ENROLLMENT_BYTES){return Err("invalid SCHEDULE enrollment length".into());}
     let halves=proofs.map(|p|p.split_at(SCHEDULE_ENROLLMENT_BYTES/2));
     for (index,(vote,proof)) in halves.iter().enumerate(){

@@ -110,6 +110,27 @@ pub fn decode_release_batch(
     Ok(rows)
 }
 
+/// Authenticate a single SCHEDULE row before retaining it as evidence or
+/// combining it with the other selected seats.
+pub fn schedule_release_row<'a>(
+    prepared: &super::qualification::Tb1Qualification<'_>, freeze_id: crate::Hash64, seat: usize,
+    packet: &'a [u8], max_message_bytes: usize,
+) -> Option<RetainedRelease<'a>> {
+    let length = packet.len().checked_sub(SIGNATURE_BYTES)?;
+    if length > max_message_bytes || packet.len() > MAX_SUCCESSOR_PACKET_BYTES {return None;}
+    let (message, sig) = packet.split_at(length);
+    let signature = MLDSA87Signature::new(sig.try_into().ok()?);
+    let release = decode_release(message, signature).ok()?;
+    let signed = release.view();
+    let key = prepared.roster().holder_keys.get(seat)?;
+    if signed.row.holder_slot != seat || signed.row.context.freeze_id != freeze_id.as_bytes()
+        || prepared.holder_release_message(&signed.row,key,max_message_bytes).ok()?.as_slice() != message
+        || libcrux_ml_dsa::ml_dsa_87::verify(key,message,super::signatures::RELEASE_CONTEXT,signed.signature).is_err() {
+        return None;
+    }
+    Some(release)
+}
+
 /// Assemble the four-seat SCHEDULE publication in seat order. Acceptance and
 /// certificate positions are determined later from the selected branch.
 pub fn assemble_schedule_releases(
@@ -127,16 +148,7 @@ pub fn assemble_schedule_releases(
     let mut releases = Vec::with_capacity(4);
     for (seat, packet) in packets.iter().enumerate() {
         let Some(packet) = packet else { continue };
-        let Some(length) = packet.len().checked_sub(SIGNATURE_BYTES) else { continue };
-        if length > limits.message_bytes || packet.len() > MAX_SUCCESSOR_PACKET_BYTES { continue; }
-        let (message, sig) = packet.split_at(length);
-        let signature = MLDSA87Signature::new(sig.try_into().map_err(|_| Encoding)?);
-        let Ok(release) = decode_release(message, signature) else { continue };
-        let signed = release.view();
-        let key = &roster.holder_keys[seat];
-        if signed.row.holder_slot == seat && signed.row.context.freeze_id == freeze_id.as_bytes()
-            && prepared.holder_release_message(&signed.row, key, limits.message_bytes).is_ok_and(|bytes| bytes == message)
-            && libcrux_ml_dsa::ml_dsa_87::verify(key, message, super::signatures::RELEASE_CONTEXT, signed.signature).is_ok() {
+        if let Some(release)=schedule_release_row(prepared,freeze_id,seat,packet,limits.message_bytes) {
             releases.push(release);
         }
     }
