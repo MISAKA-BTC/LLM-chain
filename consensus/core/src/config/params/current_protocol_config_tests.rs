@@ -242,3 +242,47 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     assert!(!wrong_network.palw_t12_initial_recovery_active_at(cut));
     assert!(wrong_network.validate_palw_current_protocol_v1().is_err());
 }
+
+#[test]
+fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
+    use crate::{Hash, Hash64, palw_tb1::{mad2_profile::test_profile, paid_profile::PaidTb1Profile, panel_policy, stage_capacity}};
+    let cut = 100;
+    let governance = test_profile(cut, cut);
+    let mut params = super::MAINNET_PARAMS;
+    params.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
+    params.palw_full_protocol_v1 = params.palw_current_protocol_v1;
+    params.palw_common_admission_v1 = params.palw_current_protocol_v1;
+    assert!(params.install_mainnet_paid_tb1(&governance).is_err());
+    assert!(params.palw_tb1_bootstrap_plan_at(cut).is_none());
+    assert!(params.palw_paid_registration_target(cut).is_none());
+    let mut panel = panel_policy::testnet12_panel_policy().unwrap();
+    panel.max_originals = 2;
+    let mut stage = stage_capacity::TESTNET12_INITIAL_POLICY;
+    stage.max_open_assignments = 1;
+    let mut target = [0; 33];
+    target[1] = 127;
+    let card = PaidTb1Profile {
+        predecessor_plan: Hash64::from_u64_word(55), predecessor_params: Hash::from_u64_word(56), stage_capacity: stage,
+        activation_daa: cut, difficulty: Hash64::from_u64_word(33), target, court: court_clock(cut),
+        bmr1: crate::palw_bmr1_consent::Policy { from_daa: cut, panel_principal: 1, registrant_principal: 1, miner_cap: 1,
+            max_review_daa: governance.max_retirement_review_daa, unwind_units: 2, service_period_daa: 1 }, panel,
+    };
+    let mut payload = params.genesis.coinbase_payload.to_vec();
+    payload.extend(card.genesis_trailer().unwrap());
+    payload.extend(governance.genesis_trailer().unwrap());
+    params.genesis.coinbase_payload = Box::leak(payload.into_boxed_slice());
+    params.genesis.hash_merkle_root = crate::merkle::calc_hash_merkle_root(params.genesis.build_genesis_transactions().iter());
+    params.genesis.hash = crate::header::Header::from(&params.genesis).hash;
+    params.install_mainnet_paid_tb1(&governance).unwrap();
+    assert!(params.mainnet_paid_tb1_matches_genesis());
+    assert!(params.palw_paid_registration_target(cut - 1).is_none());
+    assert!(!params.palw_t12_initial_recovery_active_at(cut));
+    assert!(params.palw_common_recovery_active_at(cut));
+    assert_eq!(params.palw_tb1_bootstrap_plan_at(cut), Some(card.predecessor_plan));
+    assert_eq!(params.palw_tb1_stage_capacity_policy().unwrap().id(), card.stage_capacity.id());
+    assert_eq!(panel_policy::public_panel_policy(&params, cut).unwrap().id(), card.panel.id());
+    assert_eq!(params.palw_paid_registration_target(cut), Some((card.difficulty, target)));
+    params.palw_winner_difficulty = None;
+    assert!(params.palw_paid_registration_target(cut).is_none());
+    assert!(!params.mainnet_paid_tb1_matches_genesis());
+}

@@ -3869,11 +3869,13 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Mining(MiningCmd::AuthorizeTb1Recovery {
             local_rpc_port, custody, review_packet, approved_assignment, seat, output_signature,
         }) => Box::pin(async move {
-            if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
-                return Err(CliError::new(exit::CONFIG, "TB1 recovery authorization requires public testnet-12"));
+            if !matches!(ctx.network.as_str(), "mainnet" | "testnet-12") || ctx.palw_drill_genesis_salt.is_some() {
+                return Err(CliError::new(exit::CONFIG, "TB1 recovery authorization requires a public paid network"));
             }
-            misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery_file(
-                local_rpc_port, &custody, &review_packet, approved_assignment, seat, &output_signature,
+            let network = ctx.network.parse().map_err(|_| CliError::new(exit::CONFIG, "invalid public network"))?;
+            let (params, _) = wallet::chain_params(ctx, network)?;
+            misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery_file_for(
+                &params, local_rpc_port, &custody, &review_packet, approved_assignment, seat, &output_signature,
             ).await.map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
             println!("{}", serde_json::json!({"assignment":approved_assignment,"seat":seat,"signatureFile":output_signature}));
             Ok(())

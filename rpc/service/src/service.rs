@@ -4252,7 +4252,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let anchor = anchor.parse::<Hash64>().map_err(|_| RpcError::General("invalid recovery anchor".into()))?;
             let session = self.consensus_manager.consensus().unguarded_session();
             let daa = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score;
-            if !self.config.params.palw_t12_initial_recovery_active_at(daa) {
+            if !self.config.params.palw_common_recovery_active_at(daa) {
                 return Ok(GetPalwFenceScheduleResponse::default());
             }
             let (finality, stable) = session.spawn_blocking(move |api| api.palw_tb1_recovery_anchor(tip, anchor)).await

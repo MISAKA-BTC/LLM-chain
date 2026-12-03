@@ -280,6 +280,7 @@ impl CommonRoleJournals {
         seat: usize,
         key: &MLDSA87KeyPair,
         storage: &[u8; 32],
+        network: Hash64,
         short_freeze_policy: Option<Hash64>,
         authenticated_policy: Option<Hash64>,
         on_reserved_vote: impl FnOnce(Hash64, u64, kaspa_consensus_core::palw_tb1::short_freeze::ShortFreeze, Vec<u8>),
@@ -385,8 +386,8 @@ impl CommonRoleJournals {
         };
         let dir = directory(root, &epoch);
         if let Some(policy) = short {
-            use kaspa_consensus_core::{config::genesis::PALW_T12_GENESIS, palw_tb1::short_freeze::ShortFreeze};
-            let statement = ShortFreeze { network: PALW_T12_GENESIS.hash, ruleset: policy, assignment: expected,
+            use kaspa_consensus_core::palw_tb1::short_freeze::ShortFreeze;
+            let statement = ShortFreeze { network, ruleset: policy, assignment: expected,
                 purpose, round, close, freeze_id: Hash64::from_bytes(freeze.freeze_id) };
             statement.check_depth(native, tip)?;
             if !statement.cohort_is_stable(native, &epoch, head.pruning_point, authenticated_policy)? {

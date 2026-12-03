@@ -37,7 +37,7 @@ async fn selected_review_header(
 ) -> Result<kaspa_rpc_core::RpcHeader> {
     let dag = rpc.get_block_dag_info().await?;
     let status = rpc.get_palw_node_status().await?;
-    if dag.network.to_string() != "testnet-12"
+    if dag.network != params.net
         || status.genesis_hash != params.genesis.hash.to_string()
         || status.consensus_params_id != params.consensus_params_id().to_string()
         || status.consensus_schedule_id != params.consensus_schedule_id().to_string()

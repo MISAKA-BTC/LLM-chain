@@ -12956,7 +12956,7 @@ impl VirtualStateProcessor {
     pub(super) fn exec_schedule_policy_at(&self, daa: u64) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
         self.native_redemption_params_v33.palw_winner_schedule_policy().filter(|policy|
             daa >= policy.activation_daa && self.palw_common_admission_active_at(daa)
-            && self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(daa)
+            && self.native_redemption_params_v33.palw_common_recovery_active_at(daa)
             && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
             && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa))
     }

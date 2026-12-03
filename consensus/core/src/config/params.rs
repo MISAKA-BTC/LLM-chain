@@ -2489,6 +2489,8 @@ pub struct Params {
     pub palw_current_protocol_v1: Option<ForkActivation>,
     /// Frozen base fingerprint and adopted reservation table for the first common cohort.
     pub palw_tb1_common_capacity: Option<(Hash, &'static crate::palw_tb1::stage_capacity::Policy)>,
+    /// Decoded and validated against the mainnet genesis payload before consensus startup.
+    pub palw_mainnet_paid_tb1: Option<(crate::Hash64, std::sync::Arc<crate::palw_tb1::paid_profile::PaidTb1Profile>)>,
     /// Testnet-12 transition from dedicated TB1 enrollment to common bonded duties.
     pub palw_tb1_common_roles_v1: Option<ForkActivation>,
     /// Initial TB1 recovery and registered HEX64 boundary on testnet-12. Dormant unless adopted.
@@ -5330,10 +5332,15 @@ impl Params {
                 "palw_current_protocol_v1 must follow full protocol activation",
             ));
         }
-        if self.palw_tb1_common_roles_v1.is_some_and(|at| at != ForkActivation::never())
-            && !self.is_palw_testnet12_genesis()
+        if (self.palw_mainnet_paid_tb1.is_some() || self.mainnet_model_profile().is_some_and(|profile| profile.registered_hex64))
+            && !self.mainnet_paid_tb1_matches_genesis()
         {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("common TB1 roles require testnet-12"));
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("registered mainnet HEX64 needs a matching funded TB1 and winner profile"));
+        }
+        if self.palw_tb1_common_roles_v1.is_some_and(|at| at != ForkActivation::never())
+            && !self.is_palw_testnet12_genesis() && self.mainnet_paid_tb1_profile().is_none()
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("missing public common TB1 profile"));
         }
         if self.is_palw_testnet12_genesis() && self.palw_current_protocol_cut() != self.palw_tb1_common_roles_cut() {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("testnet-12 current protocol and common TB1 roles require the same activation DAA"));
@@ -5350,7 +5357,7 @@ impl Params {
             }
         }
         if self.palw_t12_initial_recovery_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
-            != self.palw_tb1_common_roles_cut()
+            != self.palw_tb1_common_roles_cut().filter(|_| self.is_palw_testnet12_genesis())
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery and common roles require the same activation DAA"));
         }
@@ -5360,10 +5367,10 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("ticket-qualified Panel requires a positive winner material stock"));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
-            && !self.is_palw_testnet12_genesis()
+            && !self.is_palw_testnet12_genesis() && self.mainnet_paid_tb1_profile().is_none()
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
-                "ticket-qualified Panel registration is supported only on testnet-12",
+                "ticket-qualified Panel registration requires a public winner profile",
             ));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never()) && self.palw_winner_court_clock.is_none() {
@@ -5398,27 +5405,34 @@ impl Params {
     /// Prospective testnet-12 boundary at the block accepting a new duty.
     /// Existing lease settlement and previously accepted rounds keep their original terms.
     pub fn palw_tb1_common_roles_cut(&self) -> Option<u64> {
-        if self.is_palw_testnet12_genesis() {
+        if self.is_palw_testnet12_genesis() || self.mainnet_paid_tb1_profile().is_some() {
             self.palw_tb1_common_roles_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
         } else { None }
     }
 
     /// Generation one's base params fingerprint is frozen with its adopted capacity
     /// profile so a later node upgrade can replay the original signed certificate.
-    pub fn palw_tb1_initial_capacity_profile(&self) -> Option<(Hash, &'static crate::palw_tb1::stage_capacity::Policy)> {
+    pub fn palw_tb1_initial_capacity_profile(&self) -> Option<(Hash, &crate::palw_tb1::stage_capacity::Policy)> {
         self.palw_tb1_common_roles_cut()?;
+        if self.net.network_type() == NetworkType::Mainnet {
+            return self.mainnet_paid_tb1_profile().map(|card| (card.predecessor_params, &card.stage_capacity));
+        }
         self.palw_tb1_common_capacity
     }
 
     /// Only the deployed predecessor and the adopted stage table can identify the initial recovery.
     /// The raw configuration remains visible to the consensus parameter and schedule fingerprints.
-    pub(crate) fn palw_tb1_recovery_signing_profile(&self) -> Option<(Hash, &'static crate::palw_tb1::stage_capacity::Policy)> {
+    pub(crate) fn palw_tb1_recovery_signing_profile(&self) -> Option<(Hash, &crate::palw_tb1::stage_capacity::Policy)> {
         self.palw_tb1_initial_capacity_profile().filter(|(base, policy)| {
-            *base == PALW_T12_PRE_RECOVERY_PARAMS_ID && policy.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
+            if self.is_palw_testnet12_genesis() {
+                *base == PALW_T12_PRE_RECOVERY_PARAMS_ID && policy.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
+            } else {
+                self.mainnet_paid_tb1_profile().is_some_and(|card| card.predecessor_params == *base && card.stage_capacity.id() == policy.id())
+            }
         })
     }
 
-    pub fn palw_tb1_stage_capacity_policy(&self) -> Option<&'static crate::palw_tb1::stage_capacity::Policy> {
+    pub fn palw_tb1_stage_capacity_policy(&self) -> Option<&crate::palw_tb1::stage_capacity::Policy> {
         self.palw_tb1_initial_capacity_profile().map(|(_, policy)| policy)
     }
 
@@ -5426,7 +5440,17 @@ impl Params {
         self.palw_tb1_common_roles_cut().is_some_and(|cut| daa >= cut)
     }
 
-    /// The one-time public recovery boundary is pending adoption.
+    /// Only a configured mainnet paid profile may use the key-bound common
+    /// bootstrap. Dedicated lease recovery remains a testnet-12 history contract.
+    pub fn palw_common_recovery_cut(&self) -> Option<u64> {
+        self.palw_t12_initial_recovery_cut().or_else(|| self.mainnet_paid_tb1_profile().map(|card| card.activation_daa))
+    }
+
+    pub fn palw_common_recovery_active_at(&self, daa: u64) -> bool {
+        self.palw_common_recovery_cut().is_some_and(|cut| daa >= cut)
+    }
+
+    /// The one-time testnet-12 recovery boundary is pending adoption.
     pub fn palw_t12_initial_recovery_cut(&self) -> Option<u64> {
         if self.is_palw_testnet12_genesis() {
             self.palw_t12_initial_recovery_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
@@ -5460,7 +5484,7 @@ impl Params {
     }
 
     fn winner_registration_inputs_valid(&self, daa: u64) -> bool {
-        self.is_palw_testnet12_genesis()
+        (self.is_palw_testnet12_genesis() || self.mainnet_paid_tb1_profile().is_some())
             && self.winner_stock_limit(daa).is_some()
             && self.palw_winner_difficulty.is_some_and(|(snapshot, target)| {
                 snapshot != crate::Hash64::default() && target != [0; 33]
@@ -5479,6 +5503,7 @@ impl Params {
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && at.is_active(close_daa)) {
             return self.palw_winner_difficulty.filter(|_| self.winner_registration_inputs_valid(close_daa));
         }
+        if self.net.network_type() == NetworkType::Mainnet { return None; }
         Some((self.genesis.hash, crate::palw_qf1::private_paid::TARGET))
     }
 
@@ -5488,6 +5513,9 @@ impl Params {
 
     // MAD2 enrollment stays bound to the original roster across TB1 recovery.
     fn initial_tb1_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        if self.net.network_type() == NetworkType::Mainnet {
+            return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.predecessor_plan);
+        }
         self.private_tb1_bootstrap_plan().or_else(|| {
             self.palw_full_protocol_v1_fence()
                 .filter(|f| f.is_active(daa_score))
@@ -5510,6 +5538,9 @@ impl Params {
     }
 
     pub fn palw_tb1_panel_policy_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        if self.net.network_type() == NetworkType::Mainnet {
+            return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.panel.id());
+        }
         self.private_tb1_panel_policy().or_else(|| {
             self.palw_full_protocol_v1_fence()
                 .filter(|f| f.is_active(daa_score))
@@ -6703,6 +6734,7 @@ impl Params {
             palw_full_protocol_v1: self.palw_full_protocol_v1,
             palw_current_protocol_v1: self.palw_current_protocol_v1,
             palw_tb1_common_capacity: self.palw_tb1_common_capacity,
+            palw_mainnet_paid_tb1: self.palw_mainnet_paid_tb1.clone(),
             palw_tb1_common_roles_v1: self.palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1: self.palw_t12_initial_recovery_v1,
             palw_winner_difficulty: self.palw_winner_difficulty,
@@ -7913,6 +7945,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
@@ -8315,6 +8348,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
@@ -8699,6 +8733,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
@@ -14471,6 +14506,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,

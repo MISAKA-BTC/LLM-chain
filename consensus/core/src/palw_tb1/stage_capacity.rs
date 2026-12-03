@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, io};
 // Ready, freeze, release, certificate/terminal, retained material and journal.
 const PHASES: usize = 9;
 const DIMENSIONS: usize = 6;
+pub(super) const POLICY_BYTES: usize = (1 + 3 * PHASES) * DIMENSIONS * 8 + 2;
 pub const RECORD: &[u8] = b"TB1/stage-capacity/v1/";
 pub const ACTIVE: &[u8] = b"TB1/stage-capacity-active/v1";
 pub const WIRE_BYTES: usize = 64 * 2 + 8 * 2 + 3 * PHASES * (16 + DIMENSIONS * 8);
@@ -19,7 +20,7 @@ pub const WIRE_BYTES: usize = 64 * 2 + 8 * 2 + 3 * PHASES * (16 + DIMENSIONS * 8
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Resources(pub [u64; DIMENSIONS]);
 
-#[derive(Clone, Debug, BorshSerialize)]
+#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub struct Policy {
     pub partition: Resources,
     pub phases: [[Resources; PHASES]; 3],

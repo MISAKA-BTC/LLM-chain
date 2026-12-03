@@ -286,8 +286,8 @@ pub async fn fund_tb1_recovery(
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2, palw_tb1::common_rebootstrap};
     use misaka_cli::paid_hex64;
-    if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
-        return Err(error("initial TB1 recovery funding requires public testnet-12"));
+    if !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") || ctx.palw_drill_genesis_salt.is_some() {
+        return Err(error("initial TB1 recovery funding requires a public paid network"));
     }
     let node = wallet::connect(ctx).await?;
     let (view, header) = selected_carriage(&node, pinned).await?;
@@ -720,7 +720,7 @@ pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, require_
 pub async fn prepare_panel_assignments(
     ctx: &Ctx, pinned: Hash64, close: Hash64, materials: &Path, provider_seed: &Path, output: &Path,
 ) -> CliResult {
-    use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, testnet12_panel_policy};
+    use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, public_panel_policy};
     use libcrux_ml_dsa::ml_dsa_87;
     use misaka_cli::paid_hex64::{randomness, read, seed};
     use std::io::Write;
@@ -733,7 +733,7 @@ pub async fn prepare_panel_assignments(
     let head = node.client.get_block(pinned, false).await.map_err(error)?.header;
     if head.hash != pinned { return Err(error("wrong PANEL signing header")); }
     let (policy_id, chain) = panel_policy_context(&node.params, head.daa_score)?;
-    let policy = testnet12_panel_policy().map_err(error)?;
+    let policy = public_panel_policy(&node.params, head.daa_score).map_err(error)?;
     if policy.id() != policy_id { return Err(error("unexpected common PANEL policy")); }
     let intake = selected_panel_intake(&node, &head, close, head.daa_score, None).await?.rows;
     let supplied: Vec<Material> = serde_json::from_slice(&read(materials, 64 << 10).map_err(error)?).map_err(error)?;

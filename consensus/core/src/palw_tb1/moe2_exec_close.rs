@@ -257,7 +257,8 @@ pub fn verify_exec_close_with_rules(
         let competing = rows.values().filter(|row| matches!(row.profile,
             ExecRegistrationProfile::RegisteredPaidHex64 { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. }
             | ExecRegistrationProfile::Qf1Local { .. })).count();
-        super::panel_policy::check_testnet12_registration_capacity(config.palw_tb1_panel_policy_at(point.daa_score), competing)?;
+        let policy = super::panel_policy::public_panel_policy(config, point.daa_score)?;
+        super::panel_policy::check_registration_capacity(&policy, config.palw_tb1_panel_policy_at(point.daa_score), competing)?;
     }
     let mut slots = Vec::new();
     let mut winner_slots = BTreeMap::new();

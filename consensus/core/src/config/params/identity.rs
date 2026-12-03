@@ -1244,6 +1244,7 @@ impl Params {
             palw_full_protocol_v1,
             palw_current_protocol_v1,
             palw_tb1_common_capacity: _,
+            palw_mainnet_paid_tb1: _,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
@@ -3254,6 +3255,7 @@ impl Params {
             palw_full_protocol_v1,
             palw_current_protocol_v1,
             palw_tb1_common_capacity: _,
+            palw_mainnet_paid_tb1: _,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
@@ -4969,6 +4971,7 @@ impl Params {
             palw_full_protocol_v1,
             palw_current_protocol_v1,
             palw_tb1_common_capacity,
+            palw_mainnet_paid_tb1,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
@@ -5789,6 +5792,10 @@ impl Params {
         if let Some(at) = palw_current_protocol_v1.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_current_protocol_v1");
             h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some((_, card)) = palw_mainnet_paid_tb1 {
+            h.write(b"palw_mainnet_paid_tb1_v1");
+            h.write(borsh::to_vec(card.as_ref()).expect("fixed paid TB1 profile"));
         }
         if let Some(at) = palw_tb1_common_roles_v1.filter(|f| *f != ForkActivation::never()) {
             if let Some((base, policy)) = palw_tb1_common_capacity {

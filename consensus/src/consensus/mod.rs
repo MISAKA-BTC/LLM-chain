@@ -1568,7 +1568,8 @@ impl ConsensusApi for Consensus {
             let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 params.net.to_string().as_bytes(), Some(params.genesis.hash),
             ).as_bytes();
-            let (_, target_blue, rows) = common_panel_intake(state, tip, chain, close, policy, point.blue_score, daa)?;
+            let preimage = kaspa_consensus_core::palw_tb1::panel_policy::public_panel_policy(params, daa)?;
+            let (_, target_blue, rows) = common_panel_intake(state, tip, chain, close, preimage, point.blue_score, daa)?;
             let assignments = if packet.is_empty() {
                 None
             } else {

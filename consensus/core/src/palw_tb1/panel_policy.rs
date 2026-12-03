@@ -28,7 +28,7 @@ const MAX_ORIGINALS: usize = 16;
 const ASSIGNMENT_BYTES: usize = 64 + SIGNATURE_BYTES;
 pub const MATERIAL_DOMAIN: &[u8] = b"MISAKA/private/TB1/PANEL/material-assignment/v1";
 
-#[derive(Clone, BorshDeserialize, BorshSerialize)]
+#[derive(Clone, Debug, BorshDeserialize, BorshSerialize)]
 pub struct Tb1PanelPolicy {
     pub candidates: [(Hash64, u64); 3],
     pub seats: u32,
@@ -59,6 +59,14 @@ impl RetainedPanelDraw {
 }
 
 impl Tb1PanelPolicy {
+    pub(crate) fn valid_winner_profile(&self) -> bool {
+        let provider = actor_id(&MLDSA87VerificationKey::new(self.material_provider));
+        self.seats == 1 && (1..=MAX_ORIGINALS).contains(&usize::from(self.max_originals))
+            && self.material_provider != [0; 2592] && self.candidates.windows(2).all(|pair| pair[0].0 < pair[1].0)
+            && self.candidates.iter().all(|(actor, weight)| *actor != Hash64::default() && *actor != provider
+                && (1..=PALW_DRAW_WEIGHT_MAX_MSK_V1).contains(weight))
+    }
+
     pub fn id(&self) -> Hash64 {
         Hash64::from_bytes(
             Sha3_512::new()
@@ -111,13 +119,23 @@ pub fn testnet12_panel_policy() -> io::Result<Tb1PanelPolicy> {
     Tb1PanelPolicy::try_from_slice(include_bytes!("testnet12-panel-policy.borsh"))
 }
 
+/// Resolve the published preimage from the same chain profile as its commitment.
+pub fn public_panel_policy(params: &crate::config::params::Params, daa: u64) -> io::Result<Tb1PanelPolicy> {
+    let id = params.palw_tb1_panel_policy_at(daa).ok_or_else(|| invalid("missing public PANEL commitment"))?;
+    let policy = if params.net.network_type() == crate::network::NetworkType::Mainnet {
+        params.mainnet_paid_tb1_profile().ok_or_else(|| invalid("missing mainnet paid profile"))?.panel.clone()
+    } else {
+        testnet12_panel_policy()?
+    };
+    if policy.id() != id { return Err(invalid("PANEL preimage differs from the active network commitment")); }
+    Ok(policy)
+}
+
 /// Check the published policy preimage before admitting a winner-only EXEC batch.
-/// Check the published policy preimage before admitting a winner-only EXEC batch.
-pub(super) fn check_testnet12_registration_capacity(policy_id: Option<Hash64>, originals: usize) -> io::Result<()> {
-    let policy = testnet12_panel_policy()?;
+pub(super) fn check_registration_capacity(policy: &Tb1PanelPolicy, policy_id: Option<Hash64>, originals: usize) -> io::Result<()> {
     let limit = usize::from(policy.max_originals);
     if Some(policy.id()) != policy_id || policy.seats != 1 || limit == 0 || limit > MAX_ORIGINALS {
-        return Err(invalid("missing matching testnet-12 one-seat PANEL capacity policy"));
+        return Err(invalid("missing matching one-seat PANEL capacity policy"));
     }
     if originals > limit {
         return Err(invalid("all registered Originals must fit the pinned PANEL policy"));
@@ -231,10 +249,8 @@ impl SelectedPanelIntake {
 /// Read the exact ordered intake for an operator preparing the common G14 close.
 pub fn common_panel_intake(
     state: &PalwChainStateV2, parent: Hash64, chain: [u8; 64], close: Hash64,
-    policy_id: Hash64, tip_blue: u64, daa: u64,
+    policy: Tb1PanelPolicy, tip_blue: u64, daa: u64,
 ) -> io::Result<(Tb1PanelPolicy, u64, Vec<(u64, Hash64, Qf1PanelOriginal)>)> {
-    let policy = testnet12_panel_policy()?;
-    if policy.id() != policy_id { return Err(invalid("selected PANEL policy differs from the testnet-12 policy")); }
     let target = common_panel_window(state, parent, chain, close, &policy, tip_blue, daa)?;
     let intake = state.qf1_panel_intake(close, parent).ok_or_else(|| invalid("missing selected PANEL intake"))?;
     let mut rows = Vec::new();
@@ -491,11 +507,11 @@ mod registration_capacity_tests {
     fn all_winners_fit_the_published_testnet12_panel() {
         let policy_id = crate::config::params::Params::palw_t12_public_panel_policy_id_v1();
         for slots in [0, 1, 16] {
-            check_testnet12_registration_capacity(Some(policy_id), slots).unwrap();
+            check_registration_capacity(&testnet12_panel_policy().unwrap(), Some(policy_id), slots).unwrap();
         }
-        assert!(check_testnet12_registration_capacity(Some(policy_id), 17).is_err());
-        assert!(check_testnet12_registration_capacity(None, 1).is_err());
-        assert!(check_testnet12_registration_capacity(Some(Hash64::default()), 1).is_err());
+        assert!(check_registration_capacity(&testnet12_panel_policy().unwrap(), Some(policy_id), 17).is_err());
+        assert!(check_registration_capacity(&testnet12_panel_policy().unwrap(), None, 1).is_err());
+        assert!(check_registration_capacity(&testnet12_panel_policy().unwrap(), Some(Hash64::default()), 1).is_err());
     }
 }
 
