@@ -38,6 +38,17 @@ ScheduleIdは対象集合、authority、seed、割当、未来slotを束縛す�
 
 予定表の公開先行期間、生成期間、包含猶予、closeを別に定める。 共通carrierではfreezeとその後の公開が別々のglobal slotを使う。予約する最初のslotは、freeze時のRateClockより未来で、かつ最早公開時計（freeze時のRateClock slotとfreeze署名slot＋1の大きい方）に公開先行期間を足した値以上とする。先行期間が0でも公開carrierと最初の割当は別の署名slotを使用する。公開時は実際の公開slotから先行期間を再確認する。validatorは到着した壁時計秒だけで有効性を決めず、署名slot・canonical authority・包含境界を検査する。
 
+### 3.1 testnet-12初回の割当policy候補（採択待ち）
+
+creditと未来slotをそれぞれ独立に順位付けし、同順位を組にする方式を提案する。旧quantum配分はFinal集合から仕事を発行するため、既発行ExecCreditの割当には使わない。
+
+- freeze前に、保護済みCourt・control容量および他の未終端予約を除いた利用可能slotの昇順リストを固定する。範囲・重複・件数上限を検査し、全creditを収容できなければfreezeを受理しない。slotリストのcommitmentを予約の認証対象に含める。署名前・受付時の両方で同じ枝の予約を照合する。
+- 以下で `H` はSHA3-512、domainの共通接頭辞はASCII `MISAKA/PALW/SCHEDULE/`、件数・slotはu64 little-endian、用途は既存credit集合と同じ1 byte。slot集合rootは `H(eligible-slots/v1 || 件数 || 昇順slot列)`。以下の各domainにも共通接頭辞を付ける。
+- `C = RoundRef(64 B) || FreezeId(64 B) || slot集合root(64 B) || 認証済みSCHEDULE seed(32 B)`。work順位は `H(work-rank/v1 || C || work ID || 用途)`、slot順位は `H(slot-rank/v1 || C || slot)` のバイト辞書順。衝突時はwork IDの辞書順またはslot番号の昇順で決める。公開後に取り消されたcreditのslotは空け、他のcreditを繰り上げない。
+- 割当rootは `H(allocation/v1 || 組数 || (slot || work ID || 用途)のslot昇順列)`。既存ScheduleIdにこのrootを渡す。EXEC_TX・EXEC_SLICEは元の用途を維持する。未使用slotからcreditを追加発行しない。
+
+符号化例：RoundRefは全byte `03`、FreezeIdは全byte `04`、seedは `00` から `1f`。work Aは64 byteの `01`（TX）、work Bは64 byteの `02`（SLICE）。利用可能slotは101・105・107。割当は 101→A, 105→B、割当rootは `a4bc49ff6ab58555629a77d4bb08bd91b27f939e477b3704a5608f2e58e10afcc26bfff1f48bc55dbd7031459dab79eb330a1246e88ac44513562ea8492bf77a`。この例は実testnetでの当選・署名・公開を表さない。
+
 ## 4. 共通carrierと1 BPS
 
 共通carrierの設計目標はslot幅1000ms、global slotあたり最大1本とする。EXEC、BASE/heartbeat、Court/controlを同じ搬送容量へ含め、model数やproducer数を掛けたBPSにしない。
