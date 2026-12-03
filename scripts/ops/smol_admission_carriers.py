@@ -653,7 +653,7 @@ def verify_vote(args, rpc):
                 proposalBlock=anchor, proposalDaa=opening_daa, proposalAcceptingBlock=proposal_child, proposalTransactionIds=proposal['transactionIds'],
                 decisionBlock=decision, decisionDaa=decision_daa, decisionAcceptingBlock=vote_child, voteTransactionId=vote['transactionId'],
                 decisionMarker=vote['decisionMarker'], yes=vote['yes'], miningAuthorized=model['miningAuthorized'],
-                marketExists=model.get('marketExists'), marketMigrationPending=model.get('marketMigrationPending'),
+                burnPaused=model.get('burnPaused'), marketExists=model.get('marketExists'), marketMigrationPending=model.get('marketMigrationPending'),
                 marketMigrationWaitingClaim=model.get('marketMigrationWaitingClaim'),
                 allocation=model['selectedEpochAllocation'], selectedAllocationEpoch=model.get('selectedAllocationEpoch'),
                 nextAllocationBoundaryDaa=model.get('nextAllocationBoundaryDaa'))
