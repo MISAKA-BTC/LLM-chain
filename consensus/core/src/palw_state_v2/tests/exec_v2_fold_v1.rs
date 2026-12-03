@@ -2916,6 +2916,7 @@ mod amendment_1 {
         assert!(common_tb1::bind(&mut b, &point, id, &roster, 140, 145, 1).is_err());
         for case in [fixture_id(522), fixture_id(523)] {
             common_tb1::evidence_case(&mut b, 144, id, 0, case, true).unwrap();
+            assert!(b.state.tb1_stage_has_open_case(id));
             assert!(b.state.tb1_common_court_lot(id, 0, case).unwrap().is_some());
             assert!(b.state.tb1_common_court_lot(id, 1, case).unwrap().is_none());
         }
@@ -2925,6 +2926,7 @@ mod amendment_1 {
         for &(_, bond) in &roster[1..] { assert_eq!(b.state.tb1_holder_balance(bond).unwrap(), 0); }
         for (case, expected) in [(fixture_id(522), 1), (fixture_id(523), 0)] {
             common_tb1::evidence_case(&mut b, 150, id, 0, case, false).unwrap();
+            assert_eq!(b.state.tb1_stage_has_open_case(id), expected != 0);
             common_tb1::sweep(&mut b, 150).unwrap();
             assert_eq!(b.state.tb1_holder_balance(roster[0].1).unwrap(), expected);
         }

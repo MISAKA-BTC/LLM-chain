@@ -2613,6 +2613,13 @@ pub(super) fn fold_terminal_court(
                 || builder.state.tb1_common_release_conflict(verified.assignment, verified.seat)
                     .map_err(|_| mismatch("invalid TB1 conflict record"))?.is_some()
             { return Err(mismatch("duplicate or stale TB1 conflict evidence")); }
+            // The receipt and the Court hold share the accepting block reference.
+            // Keep this seat's lot and its assignment's evidence until adjudication.
+            if builder.state.tb1_cohort_authority(verified.assignment).map_err(|_| mismatch("invalid TB1 cohort authority"))?.is_some() {
+                super::bmr1::common_tb1::evidence_case(builder, point.daa_score, verified.assignment, verified.seat, verified.block, true)?;
+                builder.state.tb1_common_court_lot(verified.assignment, verified.seat, verified.block)?
+                    .ok_or(mismatch("missing disputed TB1 common service lot"))?;
+            }
             let k = [b"TB1/common-release-conflict/v1/".as_slice(), verified.assignment.as_byte_slice(), &[verified.seat]].concat();
             return builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&verified.block));
         }

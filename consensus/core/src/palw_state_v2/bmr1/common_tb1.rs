@@ -55,12 +55,13 @@ impl PalwChainStateV2 {
         let Some(&(operator, bond)) = duty.seats.get(usize::from(seat)) else { return Ok(None) };
         let case_key = [OPEN_CASE, id.as_byte_slice(), &[seat], case.as_byte_slice()].concat();
         let route = self.kernel_route.as_ref().ok_or(INVALID)?;
-        if !route.aux.contains_key(&(TABLE, case_key)) {
-            return Ok(None);
+        let Some(raw) = route.aux.get(&(TABLE, case_key)) else { return Ok(None) };
+        if borsh::from_slice::<Hash64>(raw).map_err(|_| INVALID)? != case {
+            return Err(INVALID);
         }
         let (funding, index) = route.aux_row(TABLE, &Duty::CommonService.key(id, bond)).ok_or(INVALID)?;
         let lot = self.bmr1_lot(bond, index).ok_or(INVALID)?;
-        if funding != bond
+        if funding != bond || lot.funding != funding || lot.index != index
             || lot.owner != operator
             || lot.model != id
             || lot.purpose != Purpose::CommonService
