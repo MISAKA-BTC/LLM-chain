@@ -218,8 +218,7 @@ pub(in crate::palw_state_v2) fn advance(builder: &mut TransitionBuilder<'_>, par
     builder.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&claim))?;
     if point.daa_score <= last_attempt || !(pending.offer.valid_from..=receipt.deadline).contains(&point.daa_score)
         || !builder.state.market_retry_authorized(claim, &receipt, point.daa_score, builder.extras.current_protocol_cut)?
-        || builder.state.qf1_terminal_blocks_award(claim)
-        || builder.state.qf1_court_outcome_at(claim, point.daa_score) != Some(Qf1CourtOutcome::ReplayVerified) {
+        || !builder.state.qf1_award_court_ready(claim, point.daa_score) {
         return Ok(());
     }
     let live = builder.state.read_moe3_market(receipt.model)?.ok_or(bad("missing MOE3 retry market"))?;

@@ -15,6 +15,39 @@ pub const QF1_PRIVATE_PAID_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/QF1-Q3-
 pub const HEX64_PAID_CONTEXT_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v1";
 /// Signed EXEC registration policy for winner-only G14 intake.
 pub const HEX64_COURT_CONTEXT_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v3";
+pub const HEX64_POST_FINAL_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v4";
+
+/// Per-registration bounds authenticated by both the owner and the quote consent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct PostFinalTerms {
+    pub last_final_daa: u64,
+    pub notice_width_daa: u64,
+    pub miner_liability_sompi: u64,
+    pub panel_liability_sompi: u64,
+}
+
+impl PostFinalTerms {
+    pub const WIRE_BYTES: usize = 4 * 8;
+
+    pub fn notice_until(self, final_daa: u64) -> Option<u64> {
+        if final_daa > self.last_final_daa || self.notice_width_daa == 0 { return None; }
+        final_daa.checked_add(self.notice_width_daa)
+    }
+
+    pub fn latest_adjudication_daa(self, clock: super::winner_clock::Policy) -> Option<u64> {
+        let tail = clock.hard.checked_sub(clock.notice)?;
+        self.notice_until(self.last_final_daa)?.checked_add(tail)
+    }
+
+    pub fn fits(self, open: u64, end: u64, funded_until: u64, clock: super::winner_clock::Policy) -> bool {
+        if self.last_final_daa < open || self.last_final_daa >= end
+            || self.miner_liability_sompi == 0 || self.panel_liability_sompi == 0 { return false; }
+        // Reserve every promised service stage even for a notice filed on the last permitted DAA.
+        self.latest_adjudication_daa(clock)
+            .is_some_and(|hard| hard < u64::MAX && hard <= funded_until)
+    }
+}
+
 pub const HEX64_TICKET_QUALIFIED_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v2";
 pub const QF1_BALLOT_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/QF1-Q3-8B-A16-8K-v1/mining-intent/mad2/v1";
 pub const TIR_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/TIR-input/012-byte3/v2";
@@ -38,6 +71,7 @@ pub struct ExecRegistration<'a> {
     pub(super) context_bytes: usize,
     pub profile: ExecRegistrationProfile,
     pub ticket_qualified_panel: bool,
+    pub post_final: Option<PostFinalTerms>,
     pub split_filing_policy: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>,
     pub local_evidence_policy: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>,
     pub court_policy: Option<super::winner_clock::Policy>,
@@ -99,6 +133,7 @@ pub fn exec_target_threshold(target: &[u8; 33]) -> Option<An1TargetThreshold257V
 impl<'a> ExecRegistration<'a> {
     /// Registration cutoff applies only to paid mining; other profiles have their own admission rules.
     pub(super) fn accepts_mining_policy(&self, winner_only: bool) -> bool {
+        if self.post_final.is_some() { return false; } // No adopted activation profile yet.
         match self.profile {
             ExecRegistrationProfile::PrivatePaidQf1 { .. } => !winner_only,
             ExecRegistrationProfile::RegisteredPaidHex64 { .. } => self.ticket_qualified_panel == winner_only,
@@ -115,7 +150,8 @@ impl<'a> ExecRegistration<'a> {
     pub(super) fn decode(mut bytes: &'a [u8], key: [u8; 64]) -> Result<Self, ExecRegistrationError> {
         use ExecRegistrationError::{Encoding, Terms};
         let context_bytes = bytes.len();
-        let timed = bytes.starts_with(HEX64_COURT_CONTEXT_DOMAIN);
+        let post_final_domain = bytes.starts_with(HEX64_POST_FINAL_DOMAIN);
+        let timed = post_final_domain || bytes.starts_with(HEX64_COURT_CONTEXT_DOMAIN);
         let ticket_qualified_panel = timed || bytes.starts_with(HEX64_TICKET_QUALIFIED_DOMAIN);
         let profile = if let Some(rest) = bytes.strip_prefix(QF1_LOCAL_CONTEXT_DOMAIN) {
             bytes = rest;
@@ -130,7 +166,7 @@ impl<'a> ExecRegistration<'a> {
                 descriptor: Hash64::from_bytes(*take(&mut bytes)?),
                 source: Hash64::from_bytes(*take(&mut bytes)?),
             }
-        } else if let Some(rest) = bytes.strip_prefix(HEX64_PAID_CONTEXT_DOMAIN).or_else(|| bytes.strip_prefix(HEX64_TICKET_QUALIFIED_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_COURT_CONTEXT_DOMAIN)) {
+        } else if let Some(rest) = bytes.strip_prefix(HEX64_PAID_CONTEXT_DOMAIN).or_else(|| bytes.strip_prefix(HEX64_TICKET_QUALIFIED_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_COURT_CONTEXT_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_POST_FINAL_DOMAIN)) {
             bytes = rest;
             ExecRegistrationProfile::RegisteredPaidHex64 {
                 accepted: Hash64::from_bytes(*take(&mut bytes)?),
@@ -188,6 +224,10 @@ impl<'a> ExecRegistration<'a> {
             if !policy.valid() { return Err(Terms); }
             Some(policy)
         } else { None };
+        let post_final = if post_final_domain {
+            if split_filing_policy.is_none() { return Err(Terms); }
+            Some(borsh::from_slice::<PostFinalTerms>(take::<{PostFinalTerms::WIRE_BYTES}>(&mut bytes)?).map_err(|_| Encoding)?)
+        } else { None };
         let quote = if bytes.is_empty() {
             None
         } else {
@@ -204,6 +244,11 @@ impl<'a> ExecRegistration<'a> {
             }
             Some(quote)
         };
+        if let Some(terms) = post_final {
+            if !terms.fits(open_daa, deadline_exclusive_daa, quote.as_ref().ok_or(Terms)?.deadline, court_policy.ok_or(Terms)?) {
+                return Err(Terms);
+            }
+        }
         if exec_target_threshold(&target).is_none()
             || vocab < 259
             || max_positions == 0
@@ -236,6 +281,7 @@ impl<'a> ExecRegistration<'a> {
             context_bytes,
             profile,
             ticket_qualified_panel,
+            post_final,
             court_policy,
             local_evidence_policy,
             split_filing_policy,

@@ -813,9 +813,9 @@ impl PalwChainStateV2 {
         if !self.bond(&award.miner).is_some_and(|bond| matches!(bond.status, PalwBondStatusV2::Active)) {
             return Err(bad("EXEC credit producer bond is not active"));
         }
-        if self.exec_credit_terminal(work) || daa > expiry || self.qf1_terminal_blocks_award(claim)
+        if self.exec_credit_terminal(work) || daa > expiry
             || !self.model_mining_authorized_at_cut(award.model, daa, cut)
-            || self.qf1_court_outcome_at(claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
+            || !self.qf1_award_court_ready(claim, daa)
         {
             return Err(bad("EXEC credit expired, stopped, held or spent"));
         }

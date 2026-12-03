@@ -331,7 +331,7 @@ fn prepare_at_clock(
             )?);
         }
         let source_digest = Hash64::from_bytes(*blake2b_simd::blake2b(&input).as_array());
-        let mode = Qf1Use::RegisteredHex64 { split_filing_policy: params.palw_split_filing_policy_at(close_daa), local_evidence_policy: params.palw_local_evidence_policy_at(close_daa), court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
+        let mode = Qf1Use::RegisteredHex64 { post_final: None, split_filing_policy: params.palw_split_filing_policy_at(close_daa), local_evidence_policy: params.palw_local_evidence_policy_at(close_daa), court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
         let program = [BALLOT_PROGRAM_TAG.as_slice(), descriptor.as_byte_slice(), wire.as_slice()].concat();
         (mode, ids.as_slice(), decoder.vocab, decoder.max_positions, policy, program)
     } else {

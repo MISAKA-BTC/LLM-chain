@@ -39,9 +39,12 @@ const LOCAL_CONTEXT_BYTES: usize = TIMED_CONTEXT_BYTES + super::exec_registratio
 
 const SPLIT_CONTEXT_BYTES: usize = LOCAL_CONTEXT_BYTES + super::exec_registration::SPLIT_FILING_TAG.len() + super::winner_capacity::SplitFilingPolicy::WIRE_BYTES;
 
+const POST_FINAL_CONTEXT_BYTES: usize = SPLIT_CONTEXT_BYTES + super::exec_registration::PostFinalTerms::WIRE_BYTES;
+
 pub(crate) fn valid_context_size(context: &[u8]) -> bool {
     (1..=LEGACY_CONTEXT_LIMIT).contains(&context.len())
         || (matches!(context.len(), TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES) && context.starts_with(super::exec_registration::HEX64_COURT_CONTEXT_DOMAIN))
+        || (context.len() == POST_FINAL_CONTEXT_BYTES && context.starts_with(super::exec_registration::HEX64_POST_FINAL_DOMAIN))
         || (context.len() == HEX64_CONTEXT_BYTES && (context.starts_with(super::exec_registration::HEX64_PAID_CONTEXT_DOMAIN)
                 || context.starts_with(super::exec_registration::HEX64_TICKET_QUALIFIED_DOMAIN)))
         || (context.len() == PAID_CONTEXT_BYTES && context.starts_with(super::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN))
@@ -109,7 +112,7 @@ impl<'a> RecordBytes<'a> {
         let slot = u64::from_be_bytes(take(bytes)?);
         let funding_ref = take(bytes)?;
         let len = usize::from(u16::from_be_bytes(take(bytes)?));
-        if len == 0 || len > PAID_CONTEXT_BYTES.max(SPLIT_CONTEXT_BYTES) {
+        if len == 0 || len > PAID_CONTEXT_BYTES.max(POST_FINAL_CONTEXT_BYTES) {
             return Err(Limit);
         }
         let (context, tail) = bytes.split_at_checked(len).ok_or(Encoding)?;
@@ -324,7 +327,7 @@ impl<'a> ExecCloseCarrier<'a> {
         u16::try_from(rows.len()).map_err(|_| Limit)?;
         let header = EXEC_CLOSE_CARRIER_TAG.len() + borsh::object_length(closure).map_err(|_| Encoding)? + 64 + 64 + 2;
         rows.into_iter().try_fold(header, |size, (context, consent)| {
-            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !(matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES) && consent) {
+            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !(matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES | POST_FINAL_CONTEXT_BYTES) && consent) {
                 return Err(Limit);
             }
             let bytes = 8 + 64 + 2 + context + OWNER_SIGNATURE_BYTES + 1 + usize::from(consent) * FUNDER_SIGNATURE_BYTES;
@@ -461,6 +464,28 @@ mod registered_hex64_policy_tests {
         let parsed = ExecRegistration::decode(&with_split, registration_key(&with_split)).unwrap();
         assert_eq!(parsed.split_filing_policy, Some(split));
         assert!(ExecRegistration::decode(&new, registration_key(&new)).unwrap().split_filing_policy.is_none());
+        use super::super::exec_registration::{HEX64_POST_FINAL_DOMAIN, PostFinalTerms};
+        let terms = PostFinalTerms { last_final_daa: 1, notice_width_daa: 10,
+            miner_liability_sompi: 20, panel_liability_sompi: 15 };
+        let mut post = HEX64_POST_FINAL_DOMAIN.to_vec();
+        let quote_start = with_split.len() - QUOTE_BYTES - MOE2_QUOTE_DOMAIN.len();
+        post.extend_from_slice(&with_split[HEX64_COURT_CONTEXT_DOMAIN.len()..quote_start]);
+        post.extend(borsh::to_vec(&terms).unwrap());
+        post.extend_from_slice(MOE2_QUOTE_DOMAIN);
+        let mut quote = parsed.quote.unwrap();
+        quote.deadline = 16;
+        post.extend(borsh::to_vec(&quote).unwrap());
+        assert!(valid_context_size(&post));
+        let decoded = ExecRegistration::decode(&post, registration_key(&post)).unwrap();
+        assert_eq!(decoded.post_final, Some(terms));
+        assert!(!decoded.accepts_mining_policy(true));
+        assert_ne!(decoded.key, parsed.key);
+        assert_eq!(terms.notice_until(2), None);
+        assert!(!terms.fits(1, 2, 15, clock));
+        assert!(!PostFinalTerms { notice_width_daa: u64::MAX, ..terms }.fits(1, 2, 16, clock));
+        post[..HEX64_COURT_CONTEXT_DOMAIN.len()].copy_from_slice(HEX64_COURT_CONTEXT_DOMAIN);
+        assert!(!valid_context_size(&post));
+        assert!(ExecRegistration::decode(&post, registration_key(&post)).is_err());
         with_split.remove(after_local);
         assert!(ExecRegistration::decode(&with_split, registration_key(&with_split)).is_err());
         new[at] ^= 1;

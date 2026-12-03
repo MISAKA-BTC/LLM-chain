@@ -1,6 +1,7 @@
 //! Public QF1 responsibilities. All persistent writes use the selected branch's
 //! kernel journal, including the opportunity to release a hold on its original clock.
 use super::*;
+use crate::palw_tb1::exec_registration::PostFinalTerms;
 use borsh::{BorshDeserialize, BorshSerialize};
 use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1, wire::wire_struct};
 use crate::palw_bmr1_consent::Responsibility;
@@ -124,6 +125,25 @@ fn reserve(b: &mut TransitionBuilder<'_>, now: u64, claim: Hash64, role: u8, con
 }
 
 impl PalwChainStateV2 {
+    pub(in crate::palw_state_v2) fn post_final_lots_backed(
+        &self, claim: Hash64, miner: PalwBondKeyV2, panel: Hash64, terms: PostFinalTerms, hard: u64,
+    ) -> bool {
+        let Some(route) = self.kernel_route.as_ref() else { return false };
+        for (role, required, purpose) in [(MINER, terms.miner_liability_sompi, Duty::Qf1Miner),
+            (PANEL, terms.panel_liability_sompi, Duty::Qf1Panel)] {
+            let Some(c) = route.aux_row::<Contract>(TABLE, &row(role, claim.as_byte_slice())) else { return false };
+            if (role == MINER && c.bond != miner) || (role == PANEL && c.actor != panel)
+                || c.deadline <= hard || c.cap < required || required == 0
+                || route.aux_row(TABLE, &purpose.key(claim, c.bond)) != Some((c.bond, c.index)) {
+                return false;
+            }
+            let Some(lot) = self.bmr1_lot(c.bond, c.index) else { return false };
+            if !lot.held || lot.remaining < required || lot.model != c.model || lot.owner != c.operator || lot.funding != c.bond
+                || lot.index != c.index || lot.purpose != purpose.purpose() { return false; }
+        }
+        true
+    }
+
     /// The claim-specific service consent accepted together with the Original.
     /// This identity is disjoint from the mining and replay offences.
     pub fn qf1_supplier_liability(&self, claim: Hash64) -> Option<(Hash64, PalwBondKeyV2, u64)> {
@@ -210,6 +230,11 @@ pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &
             let (owner, payout_at_acceptance) = (backing.operator_id, backing.payout_payload);
             let index = b.state.bmr1_source(bond).map_or(0, |s| s.sequence).checked_add(1).ok_or(INVALID)?;
             let cap = u64::try_from(funding.liability_sompi.min(policy.miner_cap.into())).map_err(|_| INVALID)?;
+            if let Some(terms) = o.post_final {
+                if cap < terms.miner_liability_sompi || policy.panel_principal < terms.panel_liability_sompi {
+                    return Err(INVALID);
+                }
+            }
             let execution = b.extras.bmr1_execution.ok_or(INVALID)?;
             let miner = Contract { block: o.block, execution,
                 model: o.class, profile: policy.id(), actor: owner, operator: owner, payout_at_acceptance, bond, index, cap, deadline: o.clocks.map_or(o.deadline, |clock| clock.liability_until + 1) };

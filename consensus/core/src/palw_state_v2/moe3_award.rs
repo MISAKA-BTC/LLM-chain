@@ -265,8 +265,7 @@ impl PalwChainStateV2 {
                 None => (InvalidData, "missing MOE3 Court refutation receipt").into(),
             });
         }
-        if self.qf1_terminal_blocks_award(job.claim)
-            || self.qf1_court_outcome_at(job.claim, daa) != Some(Qf1CourtOutcome::ReplayVerified) {
+        if !self.qf1_award_court_ready(job.claim, daa) {
             return Err((WouldBlock, "MOE3 funding requires a released Court decision").into());
         }
         self.fow1_public_original(job.claim).ok_or(FundingError::Reservation(NotFound, "missing MOE3 registered Original"))
@@ -502,8 +501,7 @@ pub(super) fn retry_market(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
     let book = pending.checked_source(&receipt).map_err(bad)?;
     let mut quote = None;
     if (pending.offer.valid_from..=pending.offer.deadline).contains(&point.daa_score) && builder.state.market_retry_authorized(pending.claim, &receipt, point.daa_score, builder.extras.current_protocol_cut)?
-        && !builder.state.qf1_terminal_blocks_award(pending.claim)
-        && builder.state.qf1_court_outcome_at(pending.claim, point.daa_score) == Some(Qf1CourtOutcome::ReplayVerified)
+        && builder.state.qf1_award_court_ready(pending.claim, point.daa_score)
     {
         let reservation = book.get(receipt.source).ok_or(bad("MOE3 pending source absent"))?;
         let market = builder.state.moe3_market(receipt.model).ok_or(bad("MOE3 pending market absent"))?;
@@ -580,8 +578,7 @@ pub(super) fn apply(
     let slot = award.slot;
     if !builder.extras.private_common_admission || parent.last_point().map(|p| p.block) != Some(award.source)
         || !builder.state.paid_work_authorized(&subject, daa, builder.extras.current_protocol_cut)
-        || builder.state.qf1_court_outcome_at(reference.claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
-        || builder.state.qf1_terminal_blocks_award(reference.claim)
+        || !builder.state.qf1_award_court_ready(reference.claim, daa)
         || builder.state.private_moe2_exec_settlement(&reference.claim).is_some()
         || builder.state.private_moe2_attempt_work(&reference.attempt).is_some()
         || builder.state.private_moe2_work_claim(&work).is_some()

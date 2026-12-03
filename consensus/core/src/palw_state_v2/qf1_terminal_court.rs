@@ -166,6 +166,11 @@ wire_struct!(MaterialPayment; Hash64, crate::tx::TransactionOutpoint, Hash64, u6
 const REFERENCE_PAYMENT: &[u8; 8] = b"G14RFee1";
 const MATERIAL_PAYMENT: &[u8; 8] = b"G14MPAY1";
 const SPLIT_FILING_CONTRACT: &[u8; 8] = crate::palw_tb1::exec_registration::SPLIT_FILING_TAG;
+const POST_FINAL_SUBJECT: &[u8; 8] = b"G14PFID1";
+const POST_FINAL_CONTRACT: &[u8; 8] = b"G14PFIN1";
+use crate::palw_tb1::exec_registration::PostFinalTerms;
+wire_struct!(PostFinalTerms; u64, u64, u64, u64);
+
 const LOCAL_SIGNED_REGISTRATION: &[u8; 8] = b"G14LREG1";
 const LOCAL_EVIDENCE_CONTRACT: &[u8; 8] = crate::palw_tb1::exec_registration::LOCAL_EVIDENCE_TAG;
 
@@ -295,6 +300,38 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
                 || !route.aux.contains_key(&(TABLE, public_key(CLAIM_SERVICE_RATE, claim))) { return Err(corrupt()); }
         }
     }
+    for ((_, key), raw) in route.aux.range((TABLE, POST_FINAL_SUBJECT.to_vec())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(POST_FINAL_SUBJECT)) {
+        let claim = Hash64::from_bytes(key[8..].try_into().map_err(|_| corrupt())?);
+        let subject: Hash64 = borsh::from_slice(raw)?;
+        let receipt: PublicFinalReceipt = route.aux_row(TABLE, &public_key(PUBLIC_FINAL, subject)).ok_or_else(corrupt)?;
+        if receipt.claim != claim || !route.aux.contains_key(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))) {
+            return Err(corrupt());
+        }
+    }
+    for ((_, key), raw) in route.aux.range((TABLE, POST_FINAL_CONTRACT.to_vec())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(POST_FINAL_CONTRACT)) {
+        let claim = Hash64::from_bytes(key[8..].try_into().map_err(|_| corrupt())?);
+        let (terms, owner_registration): (PostFinalTerms, Hash64) = borsh::from_slice(raw)?;
+        let (signed_clock, registration): (crate::palw_tb1::winner_clock::Policy, Hash64) =
+            route.aux_row(TABLE, &public_key(LOCAL_SIGNED_REGISTRATION, claim)).ok_or_else(corrupt)?;
+        let clock: Deadlines = route.aux_row(TABLE, &public_key(CLOCKS, claim)).ok_or_else(corrupt)?;
+        let hard = terms.latest_adjudication_daa(signed_clock).ok_or_else(corrupt)?;
+        let subject_key = public_key(POST_FINAL_SUBJECT, claim);
+        let expected_notice = match route.aux.get(&(TABLE, subject_key)) {
+            Some(raw) => {
+                let subject: Hash64 = borsh::from_slice(raw)?;
+                let receipt: PublicFinalReceipt = route.aux_row(TABLE, &public_key(PUBLIC_FINAL, subject)).ok_or_else(corrupt)?;
+                if receipt.claim != claim || receipt.final_daa < clock.accepted { return Err(corrupt()); }
+                terms.notice_until(receipt.final_daa)
+            }
+            None => clock.accepted.checked_add(signed_clock.notice),
+        };
+        if expected_notice != Some(clock.notice_until) || registration != owner_registration || split_filing_policy(route, claim).is_none()
+            || terms.miner_liability_sompi == 0 || terms.panel_liability_sompi == 0
+            || clock.accepted > terms.last_final_daa || hard > clock.hard_until
+            || hard > clock.material_until || hard > clock.liability_until { return Err(corrupt()); }
+    }
     split_cases::validate_snapshot(route)?;
     shared_parameters::validate_snapshot(route)?;
     super::palw_court_capacity_fold_v1::validate_service_vector_snapshot(route).map_err(|_| corrupt())?;
@@ -384,6 +421,37 @@ mod supplier_batch_quote_tests {
     }
 }
 
+#[cfg(test)]
+mod post_final_tests {
+    use super::*;
+
+    #[test]
+    fn post_final_receipt_opens_award_and_later_refutation_preserves_receipt() {
+        let id = |n| Hash64::from_bytes([n; 64]);
+        let (claim, subject) = (id(1), id(2));
+        let terms = PostFinalTerms { last_final_daa: 12, notice_width_daa: 10,
+            miner_liability_sompi: 20, panel_liability_sompi: 15 };
+        let mut state = PalwChainStateV2::genesis();
+        let mut route = crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(
+            crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(id(7), id(8)), None, Default::default());
+        route.aux.insert((TABLE, public_key(POST_FINAL_CONTRACT, claim)), borsh::to_vec(&(terms, id(3))).unwrap());
+        state.kernel_route = Some(route);
+        assert!(!state.qf1_award_court_ready(claim, 12));
+        let receipt = PublicFinalReceipt { claim, approval: id(4), actor: id(5), duty: [6;64],
+            miner: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(7), 0)), payout: id(8), final_daa: 12 };
+        let rows = &mut state.kernel_route.as_mut().unwrap().aux;
+        rows.insert((TABLE, public_key(POST_FINAL_SUBJECT, claim)), borsh::to_vec(&subject).unwrap());
+        rows.insert((TABLE, public_key(PUBLIC_FINAL, subject)), borsh::to_vec(&receipt).unwrap());
+        assert!(!state.qf1_award_court_ready(claim, 11));
+        assert!(state.qf1_award_court_ready(claim, 12));
+        for status in [CourtStatus {pending: 1, refuted: false}, CourtStatus {pending: 0, refuted: true}] {
+            state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key(b'O', &claim.as_bytes())), borsh::to_vec(&status).unwrap());
+            assert!(!state.qf1_award_court_ready(claim, 13));
+            assert_eq!(state.fow1_public_final_receipt(&subject.as_bytes()).unwrap().final_daa, 12);
+        }
+    }
+}
+
 impl PalwChainStateV2 {
     /// Replay-key identities fixed by a current paid Original's signed EXEC registration and producer consent.
     pub(crate) fn g14_excluded_actors(&self, claim: Hash64) -> Option<(Hash64, Option<Hash64>)> {
@@ -421,15 +489,28 @@ impl PalwChainStateV2 {
         let (original, deadline) = self.qf1_original_receipt(claim)?;
         let draw = self.qf1_panel_draw(claim)?;
         let [actor] = draw.selected.as_slice() else { return None };
+        let miner = subject.producer()?;
+        let route = self.kernel_route.as_ref()?;
+        let ready = match route.aux.get(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))) {
+            Some(raw) => {
+                let (terms, owner_key): (PostFinalTerms, Hash64) = borsh::from_slice(raw).ok()?;
+                let (policy, registration) = self.qf1_signed_local_registration(claim)?;
+                registration == owner_key && daa <= terms.last_final_daa
+                    && !route.aux.contains_key(&(TABLE, public_key(POST_FINAL_SUBJECT, claim)))
+                    && self.qf1_deadlines(claim).is_some_and(|clock| clock.accepted <= daa)
+                    && !self.qf1_split_open(claim) && !self.qf1_terminal_blocks_award(claim)
+                    && self.post_final_lots_backed(claim, miner, *actor, terms, terms.latest_adjudication_daa(policy)?)
+            }
+            None => self.qf1_court_outcome_at(claim, daa) == Some(Qf1CourtOutcome::ReplayVerified),
+        };
         if self.fow1_public_original(claim) != Some(original)
             || (draw.original, draw.original_block, draw.deadline) != (claim, original, deadline)
             || !subject.matches_original_receipt(self)
-            || self.qf1_court_outcome_at(claim, daa) != Some(Qf1CourtOutcome::ReplayVerified)
+            || !ready
         {
             return None;
         }
         let approval = self.qf1_panel_approval_block(claim)?;
-        let miner = subject.producer()?;
         if self.qf1_original_producer(claim, original) != Some(miner) {
             return None;
         }
@@ -558,6 +639,10 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.len() == 72 && key.starts_with(MATERIAL_SERVICE) { return <(u64, u64)>::scan_native_wire_v1(frame); }
     if key.len() == 72 && key.starts_with(SPLIT_FILING_CONTRACT) { return crate::palw_tb1::winner_capacity::SplitFilingPolicy::scan_native_wire_v1(frame); }
+    if key.len() == 72 && key.starts_with(POST_FINAL_SUBJECT) { return Hash64::scan_native_wire_v1(frame); }
+    if key.len() == 72 && key.starts_with(POST_FINAL_CONTRACT) {
+        return <(PostFinalTerms, Hash64)>::scan_native_wire_v1(frame);
+    }
     if key.len() == 72 && key.starts_with(LOCAL_SIGNED_REGISTRATION) {
         // Fixed-size signed policy followed by the registration commitment.
         frame.skip((crate::palw_tb1::winner_clock::POLICY_BYTES + 64) as u64)?;
@@ -2408,6 +2493,20 @@ impl PalwChainStateV2 {
         Ok(now <= receipt.deadline || receipt.market_terminal.is_none())
     }
 
+    /// Court eligibility for a new economic effect; settled blocks and payments
+    /// keep their existing receipts if a later challenge succeeds.
+    pub(super) fn qf1_award_court_ready(&self, claim: Hash64, daa: u64) -> bool {
+        let Some(route) = self.kernel_route.as_ref() else { return false };
+        let Some(raw) = route.aux.get(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))) else {
+            return self.qf1_court_outcome_at(claim, daa) == Some(Qf1CourtOutcome::ReplayVerified)
+                && !self.qf1_terminal_blocks_award(claim);
+        };
+        let Ok((terms, _)) = borsh::from_slice::<(PostFinalTerms, Hash64)>(raw) else { return false };
+        let Some(subject) = route.aux_row::<Hash64>(TABLE, &public_key(POST_FINAL_SUBJECT, claim)) else { return false };
+        self.fow1_public_final_receipt(&subject.as_bytes()).is_some_and(|r| r.claim == claim && r.final_daa <= daa && r.final_daa <= terms.last_final_daa)
+            && !self.qf1_split_open(claim) && !self.qf1_terminal_blocks_award(claim)
+    }
+
     pub fn qf1_terminal_blocks_award(&self, original: Hash64) -> bool {
         let status = self.qf1_court_status(original);
         status.refuted || self.qf1_opening_exhaustion(original).is_some() || self.qf1_expired_hold(original).is_some() || self.qf1_court_holds_open(original, &status)
@@ -3184,6 +3283,9 @@ pub(super) fn fold_terminal_court(
                             builder.write_kernel_row_encoded_v1(TABLE, &public_key(SPLIT_FILING_CONTRACT, original.original), Some(&split))?;
                         }
                         let signed = original.signed_local_registration.ok_or(mismatch("missing signed local registration"))?;
+                        if let Some(terms) = original.post_final {
+                            builder.write_kernel_row_encoded_v1(TABLE, &public_key(POST_FINAL_CONTRACT, original.original), Some(&(terms, signed.1)))?;
+                        }
                         builder.write_kernel_row_encoded_v1(TABLE, &public_key(LOCAL_SIGNED_REGISTRATION, original.original), Some(&signed))?;
                         builder.write_kernel_row_encoded_v1(TABLE, &public_key(LOCAL_EVIDENCE_CONTRACT, original.original), Some(&contract))?;
                     }
@@ -3292,7 +3394,7 @@ pub(super) fn fold_terminal_court(
             }
             if builder.state.fow1_public_original(subject.source.claim).is_some() {
                 let receipt = builder.state.fow1_public_final_cut(subject, point.daa_score)
-                    .ok_or(mismatch("FOW1 Final lacks selected one-seat replay and closed public Court"))?;
+                    .ok_or(mismatch("FOW1 Final lacks selected one-seat replay or its registered Court conditions"))?;
                 let row = subject.source.parent_reservation(&builder.state, point.daa_score).map_err(mismatch)?;
                 if !row.model.is_some_and(|(model, _)| model == subject.class) || row.liability_sompi == 0
                     || !builder.state.paid_work_authorized(subject, point.daa_score, builder.extras.current_protocol_cut)
@@ -3300,7 +3402,17 @@ pub(super) fn fold_terminal_court(
                 {
                     return Err(mismatch("FOW1 Final lost its funding, admission or active producer"));
                 }
-                builder.write_kernel_row_encoded_v1(TABLE, &public_key(PUBLIC_FINAL, Hash64::from_bytes(*subject.id())), Some(&receipt))?;
+                let subject_id = Hash64::from_bytes(*subject.id());
+                if let Some(raw) = route.aux.get(&(TABLE, public_key(POST_FINAL_CONTRACT, receipt.claim))) {
+                    let (terms, _): (PostFinalTerms, Hash64) = borsh::from_slice(raw).map_err(|_| mismatch("invalid retained post-Final contract"))?;
+                    let mut clock = builder.state.qf1_deadlines(receipt.claim).ok_or(mismatch("missing post-Final Court clock"))?;
+                    let notice = terms.notice_until(point.daa_score).filter(|end| *end <= clock.notice_until)
+                        .ok_or(mismatch("post-Final notice exceeds reserved capacity"))?;
+                    clock.notice_until = notice;
+                    builder.write_kernel_row_encoded_v1(TABLE, &public_key(CLOCKS, receipt.claim), Some(&clock))?;
+                    builder.write_kernel_row_encoded_v1(TABLE, &public_key(POST_FINAL_SUBJECT, receipt.claim), Some(&subject_id))?;
+                }
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(PUBLIC_FINAL, subject_id), Some(&receipt))?;
             } else {
                 // Carried Gate C claims keep the original first-crossing rule.
                 if !subject.closes_replayed_original(&builder.state, finality.parent, point.daa_score) {

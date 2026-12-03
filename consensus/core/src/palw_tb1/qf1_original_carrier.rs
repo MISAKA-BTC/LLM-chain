@@ -95,6 +95,7 @@ pub struct Qf1OriginalAdmission {
     pub(crate) source_bodies: Option<[(Hash64, Vec<u8>); 2]>,
     pub(crate) supplier: Option<super::material_supplier::SupplierTerms>,
     pub(crate) supplier_funding: Option<super::material_supplier::SupplierFunding>,
+    pub(crate) post_final: Option<super::exec_registration::PostFinalTerms>,
     pub(crate) split_filing_policy: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>,
     pub(crate) signed_local_registration: Option<(super::winner_clock::Policy, Hash64)>,
     pub(crate) local_evidence: Option<(crate::palw_tb1::winner_capacity::LocalEvidencePolicy, Hash64)>,
@@ -165,7 +166,7 @@ impl Qf1OriginalAdmission {
             return Err("winner-only Original requires the certified EXEC registration");
         }
         Ok(Self {
-            source_bodies: None, supplier: None, supplier_funding: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None, public_final: false,
+            source_bodies: None, supplier: None, supplier_funding: None, post_final: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None, public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -237,6 +238,16 @@ impl Qf1OriginalAdmission {
             if super::winner_clock::source_body_size(block)? > policy.source_body_bytes { return None; }
             policy.deadlines(block.header.daa_score, registration.deadline_exclusive_daa, registration.quote?.deadline)
         }).map(|window| window.ok_or("Original too late for signed Court horizons")).transpose()?;
+        if let Some(terms) = registration.post_final {
+            let clock = clocks.ok_or("post-Final Original lacks Court funding")?;
+            let last = terms.latest_adjudication_daa(storage_policy.ok_or("missing post-Final Court policy")?)
+                .ok_or("post-Final adjudication deadline overflow")?;
+            if block.header.daa_score > terms.last_final_daa
+                || terms.notice_until(terms.last_final_daa).is_none_or(|end| end > clock.notice_until)
+                || clock.hard_until < last || clock.liability_until < last || clock.material_until < last {
+                return Err("post-Final responsibilities exceed the Original reservation");
+            }
+        }
         let supplier = match (registration.court_policy, clocks) {
             (Some(policy), Some(ends)) => super::material_supplier::consent(parent, &block.transactions, chain, &reference,
                 &registration.key, original.body, policy, ends.liability_until)?,
@@ -265,7 +276,7 @@ impl Qf1OriginalAdmission {
             Some([pack(block)?, pack(close)?])
         } else { None };
         Ok(Self {
-            source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), split_filing_policy: registration.split_filing_policy, signed_local_registration: registration.local_evidence_policy.and(registration.court_policy).map(|p| (p, Hash64::from_bytes(registration.key))), local_evidence: registration.local_evidence_policy.map(|policy| (policy, registration.model_root)), service_policy: storage_policy, clocks, public_final: false,
+            source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), post_final: registration.post_final, split_filing_policy: registration.split_filing_policy, signed_local_registration: registration.local_evidence_policy.and(registration.court_policy).map(|p| (p, Hash64::from_bytes(registration.key))), local_evidence: registration.local_evidence_policy.map(|policy| (policy, registration.model_root)), service_policy: storage_policy, clocks, public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -635,7 +646,7 @@ mod tests {
     fn public_original_policy_requires_a_checked_winner_reservation_after_the_cut() {
         let id = Hash64::from_u64_word;
         let mut admission = Qf1OriginalAdmission {
-            source_bodies: None, supplier: None, supplier_funding: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None,
+            source_bodies: None, supplier: None, supplier_funding: None, post_final: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None,
             public_final: false, class: id(1), original: id(2), block: id(3),
             deadline: 50, panel_intake: None, producer: None,
         };
