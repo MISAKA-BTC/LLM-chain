@@ -232,9 +232,9 @@ SCHEDULEの六次元partition、phaseごとの予約と履歴保持をその内�
 releaseの下限・上限を照合する。[採択済み容量表](../../docs/evidence/palw/testnet12-tb1-stage-policy-ready-replay-candidate.json)・[ADR-0006](../../docs/adr/0006-threshold-randomness-and-custody.md)
 
 公開profileで確定する項目にはactivation DAA、generation、purpose domain、carrier network、
-plan anchor、候補の割当policy ID、native RateClockの規則・起点、credit寿命、permit寿命、
+plan anchor、採択済みのtestnet-12割当policy ID、native RateClockの規則・起点、credit寿命、permit寿命、
 公開からslotまでのリード、未来slot・予約変更上限、flow cap、履歴ブロック数・バイト上限、
-SCHEDULEのpartitionと計画数審査の上限がある。現行の候補実装は
+SCHEDULEのpartitionと計画数審査の上限がある。割当と時計の設定はそれぞれ
 `rank_pair_policy_id()` と `SelectedParentTimestampV1 { origin_ms }` を検査する。RateClock は選択親ヘッダーの時刻と起点の差で、controlヘッダーは後継が利用できる次の保護slotを開く時刻条件を満たす必要がある。
 非mainnetの `--override-params-file` には、`palw_common_duty` で再始動・winner登録のDAA、
 difficulty snapshotと257-bit target、Court期間、Bond policyを指定できる。

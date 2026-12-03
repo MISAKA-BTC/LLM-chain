@@ -1,4 +1,4 @@
-//! RFC-0014 §3.1 candidate calculation. The caller authenticates the frozen
+//! RFC-0014 §3.1 testnet-12 allocation. The caller authenticates the frozen
 //! inventory, eligible slots, round, and independent SCHEDULE publication.
 use super::ExecPurpose;
 use crate::Hash64;
@@ -10,7 +10,7 @@ fn domain(label: &[u8]) -> Sha3_512 {
     Sha3_512::new().chain_update(b"MISAKA/PALW/SCHEDULE/").chain_update(label)
 }
 
-/// Identifier for the unactivated RFC-0014 §3.1 candidate. Other policy
+/// Identifier of the adopted testnet-12 allocation algorithm. Other policy
 /// identifiers must dispatch to their own implementation.
 pub fn rank_pair_policy_id() -> Hash64 {
     Hash64::from_bytes(domain(b"rank-pair-policy/v1").finalize().into())
