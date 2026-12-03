@@ -801,3 +801,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1HCR01初回共同Readyは判定後にreceiptとPREPAREDを保存する。この2行の最大1,680 BをEXEC予約に一度計上し、Nodeと署名前審査を統一した。実Borsh長のRust回帰を追加。Python回帰53件成功、Rust構文・差分確認。初回履歴走査の代替資料には使えない。
 - TB1共同Readyの履歴再読にcoinbaseの出力・payload上限を反映。208本文の日程では取引部分のMass用サイズが計43,027,296 B以下。ヘッダー・GHOSTDAGと独立した値。Python回帰53件成功。公開設定・署名・資金使用なし。
 - 管理4台で /root・/opt・/var/lib の深さ6まで（DB・target・Gitを除く）を読み取り確認。common-87-keys ディレクトリは検出されず、PATHのCLIから現行鍵準備コマンドも確認できなかった。別保管の有無は未確認。容量採択前に4席の公開資料とBondを署名依頼と同じ符号化で照合できるオフライン入口を追加。実鍵生成・署名・ビルドなし。
+- IBM testnet-12 DAA 23,748、照会前後のsink 440b8852781b9414bc461f9c12e6d7b530a173ab733263f4cdc0d69152409c28fdb849972aa4a4aa121f60e380dd709c5dd72e3d835fb75932b851eda2467e34。getPalwBondDetailでgenesisの0〜7すべてactive、異なる登録operator IDを確認。現行Hotfixはtb1-common-candidates照会未対応。8件ともgenesisの所有鍵とoperator鍵が別で、従来の候補抽出は全件を除外していた。未発効のTB1HCR01で登録原本のoutpoint・所有鍵・operator IDを照合するよう初回と通常ROLEの共通入口を修正。8件の正例・別outpoint・誤IDの拒否をRust回帰に追加。構文・差分のみ確認。役務鍵、実資金余力、4席選定・署名は未確認。

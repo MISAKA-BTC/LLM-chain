@@ -12,7 +12,7 @@ use crate::{
     mldsa87_primitives::MLDSA87_PUBKEY_LEN,
     palw_mode_v2::PalwConsensusMode,
     palw_state_v2::{
-        PalwBondKeyV2, PalwChainStateV2, PalwRcoreGateV1, palw_bond_may_take_work_v2, palw_operator_id_v2, palw_rcore_gate_room_v1,
+        PalwBondKeyV2, PalwChainStateV2, PalwConsensusObjectV2, PalwRcoreGateV1, palw_bond_may_take_work_v2, palw_operator_id_v2, palw_rcore_gate_room_v1,
     },
     tx::TransactionOutpoint,
 };
@@ -193,6 +193,19 @@ impl CommonRoleFreeze {
     }
 }
 
+/// A network's genesis registration can authenticate a separate operator key
+/// for this exact owner and collateral outpoint. Historical profiles keep the
+/// single-key identity rule.
+fn authenticated_bond_identity(
+    id: &PalwBondKeyV2, owner: &[u8], operator: Hash64, genesis: &[PalwConsensusObjectV2],
+) -> bool {
+    owner.len() == MLDSA87_PUBKEY_LEN && (operator == palw_operator_id_v2(owner) || genesis.iter().any(|row| {
+        matches!(row, PalwConsensusObjectV2::BondRegistered { bond, pubkey, operator_pubkey, .. }
+            if bond == id && pubkey.as_slice() == owner && operator_pubkey.len() == MLDSA87_PUBKEY_LEN
+                && palw_operator_id_v2(operator_pubkey) == operator)
+    }))
+}
+
 /// Derive the full common recipient set from one selected ledger point. Also used
 /// by the one-time cohort bootstrap before an independent ROLE seed exists.
 pub fn funded_common_candidates(
@@ -209,13 +222,17 @@ pub fn funded_common_candidates(
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         return Err("missing native common bond policy");
     };
+    let genesis = if params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.authenticated_handover) {
+        bundle.genesis_objects.as_slice()
+    } else {
+        &[]
+    };
     let mut seats = BTreeMap::new();
     for (id, bond) in state.bonds_iter() {
         if bond.registered_daa > point.daa_score
             || !palw_bond_may_take_work_v2(bond, bundle.state.min_collateral_sompi())
             || state.bond_freeze_of_v1(id).is_some()
-            || bond.pubkey.len() != MLDSA87_PUBKEY_LEN
-            || bond.operator_id != palw_operator_id_v2(&bond.pubkey)
+            || !authenticated_bond_identity(id, &bond.pubkey, bond.operator_id, genesis)
         {
             continue;
         }
@@ -424,5 +441,28 @@ impl RoleSource {
             Self::Legacy(r) => read_ready_cut(native, tip, cut, purpose, span, r),
             Self::Common(e) => resolve_common_ready_cut(native, tip, cut, purpose, span, e),
         }
+    }
+}
+
+#[cfg(test)]
+mod genesis_candidate_identity_tests {
+    use super::*;
+
+    #[test]
+    fn distinct_owner_and_operator_require_the_same_genesis_registration() {
+        let params = crate::config::params::palw_t12_shipped_params();
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("missing testnet genesis") };
+        let mut count = 0;
+        for object in &bundle.genesis_objects {
+            let PalwConsensusObjectV2::BondRegistered { bond, pubkey, operator_pubkey, .. } = object else { continue };
+            let operator = palw_operator_id_v2(operator_pubkey);
+            assert!(authenticated_bond_identity(bond, pubkey, operator, &bundle.genesis_objects));
+            assert!(!authenticated_bond_identity(bond, pubkey, operator, &[]));
+            let wrong_bond = PalwBondKeyV2(TransactionOutpoint::new(bond.0.transaction_id, u32::MAX));
+            assert!(!authenticated_bond_identity(&wrong_bond, pubkey, operator, &bundle.genesis_objects));
+            assert!(!authenticated_bond_identity(bond, pubkey, Hash64::default(), &bundle.genesis_objects));
+            count += 1;
+        }
+        assert_eq!(count, 8);
     }
 }
