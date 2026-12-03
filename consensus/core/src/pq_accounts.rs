@@ -7,8 +7,8 @@ use misaka_pq_auth::account::AccountPolicy;
 use std::io::{Error, ErrorKind, Result};
 
 const TABLE: u8 = 212;
-const FREEZE: &[u8] = b"PQ/emergency-freeze/mldsa87/v1";
-const PREFIX: &[u8] = b"PQ/account/v1/";
+pub(crate) const FREEZE: &[u8] = b"PQ/emergency-freeze/mldsa87/v1";
+pub(crate) const PREFIX: &[u8] = b"PQ/account/v1/";
 
 #[derive(BorshSerialize, BorshDeserialize)]
 struct Record {
@@ -126,6 +126,15 @@ impl PalwKernelRouteStateV1 {
             decision: authority.message(boundary).ok_or_else(|| invalid("invalid recovery roster"))?,
         };
         Ok(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: FREEZE.to_vec(), old: None, new: Some(borsh::to_vec(&record)?) })
+    }
+
+    /// Reverse lookup for a recipient of a protected asset. Decode verifies the
+    /// full owner against the internal address on the same branch.
+    pub fn pq_address_bound(&self, address: [u8; 20]) -> Result<bool> {
+        let k = (TABLE, key(address));
+        let Some(raw) = self.aux.get(&k) else { return Ok(false) };
+        decode(Hash64::from_bytes(self.header.policy.network_domain), &k.1, raw)?;
+        Ok(true)
     }
 
     /// A truncated-address collision never confers control over the occupant.
