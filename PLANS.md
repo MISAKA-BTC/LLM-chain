@@ -811,3 +811,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - Nodeの共同Ready・用途別Readyで、選択親だけが必要な走査をcompact GHOSTDAGの親リンク読取に接続した。テンプレート・受理ではmergeset全体の外部形式へのコピーを省き、同じcut・blue score・祖先の検査を適用する。Rust構文と差分確認。実測・ビルド・公開有効化なし。
 - 並列統合。旧4席とは別の後継候補のoperator順を :7/:0/:5/:6 として公開outpointと照合（候補JSON SHA256 6e164a2ac1346b706f76906655b2afc2714106c882ae06c0aeb1d5e19474e679、528 B符号化）。ユーザーが役務鍵の未作成を確認。候補資格と正式選定は未確定。SmolLM2の初回支出前に対象市場もYESと同じ関数で照合し、同じFinalの受賞CLIは専用補助金の選択tip本文を直接取得できる。モデル認可・予算Python回帰26件、受賞・POSITION照合33件成功。実署名・公開取引・配備は未実施。
 - 後継候補の鍵はユーザー確認で未作成。既設testnet CLIの同一digestの key pubkey を用い、秘密を各運営端末に保ったまま4役務鍵と独立storage.keyを現行形式で準備する手段を追加。既存keysetへの再生成を拒否。公開テストseedでIBM CLIとOpenSSLの2,592 B公開鍵digestが一致。ローカルfixtureでcommitment・権限・上書き拒否を確認。実席への保存配置は別途確認。
+- 署名済みMOE3受賞の送信時に、最初の手数料取引を送る前に3件のmarker・原資参照・実開示を再解析する。専用補助金、保存済みまたは認証済みのEXEC closeと同一ClaimのOriginalを使い、合意側と同じresolve_moe3_award_workで照合。Rust構文と差分確認。公開受賞・資金使用・Rustビルドなし。

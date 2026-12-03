@@ -1098,16 +1098,26 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
     }
     use kaspa_consensus_core::palw_state_v2::moe3_award;
-    if native.iter().any(|tx| tx.payload.starts_with(moe3_award::TAG)) {
+    if let Some(marker) = native.iter().find(|tx| tx.payload.starts_with(moe3_award::TAG)) {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
-        let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
-        let (original, _) = view.state.qf1_original_receipt(reference.claim).ok_or_else(|| error("missing MOE3 Original"))?;
-        let source = node.client.get_block(stage.pinned_block, true).await.map_err(error)?;
-        let source = kaspa_consensus_core::block::Block::try_from(source).map_err(error)?;
-        kaspa_consensus_core::palw_tb1::verify_accepted_body(&source, stage.pinned_block)
-            .map_err(|why| error(format!("cannot authenticate MOE3 source body: {why:?}")))?;
-        misaka_cli::paid_hex64::check_moe3_funding_source(&node.params, &view.state, &source, reference, original)
+        use kaspa_consensus_core::palw_tb1::qf1_work_carrier::resolve_moe3_award_work;
+        if native.len() != 3 || marker.payload.as_slice() != moe3_award::TAG {
+            return Err(error("expected the MOE3 award marker, job reference and work disclosure"));
+        }
+        let job = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?;
+        let disclosure = work_disclosure(&native).map_err(error)?;
+        let (original_hash, _) = view.state.qf1_original_receipt(job.reference.claim)
+            .ok_or_else(|| error("missing MOE3 Original"))?;
+        let source = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, stage.pinned_block).await.map_err(error)?;
+        misaka_cli::paid_hex64::check_moe3_funding_source(&node.params, &view.state, &source, job.reference, original_hash)
             .map_err(error)?;
+        let close = qf1_source_body(&node, &view.state, job.reference.close).await?;
+        let original = qf1_source_body(&node, &view.state, original_hash).await?;
+        let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+            node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
+        );
+        resolve_moe3_award_work(&chain.as_bytes(), &view.state, job, &close, &original, disclosure)
+            .map_err(|why| error(format!("MOE3 disclosure differs from the accepted work: {why:?}")))?;
         if node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
             return Err(error("MOE3 subsidy source is no longer the selected tip"));
         }
