@@ -1,6 +1,8 @@
 //! Consumer boundary for RFC-0006 §6.2 and RFC-0014 §3. These are native
 //! verification inputs. The TB1 suite owns the wire codec and publication gate.
 pub mod allocation;
+mod receipt;
+pub use receipt::{PublishedSchedule, ScheduleSlotAuthority};
 use crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1;
 use serde::{Deserialize, Serialize};
 use crate::{Hash64, palw_state_v2::PalwBondKeyV2};
@@ -556,6 +558,9 @@ impl ScheduleBatch<'_> {
         if certificate_block != parent && !native.is_chain_ancestor_of(certificate_block, parent).map_err(Error::other)? {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate outside reader prefix"));
         }
+        if signed_anchor != parent && !native.is_chain_ancestor_of(signed_anchor, parent).map_err(Error::other)? {
+            return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE signed anchor outside accepting prefix"));
+        }
         if signed_anchor != parent && signed_anchor != certificate_block
             && !native.is_chain_ancestor_of(certificate_block, signed_anchor).map_err(Error::other)? {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate outside signed anchor prefix"));
@@ -633,6 +638,10 @@ impl ScheduleBatch<'_> {
 }
 
 impl ScheduleSeed {
+    pub(crate) fn allocation_coordinates(&self) -> (Hash64, Hash64) {
+        (self.reconstructed.round, self.reconstructed.freeze_id)
+    }
+
     /// Coinbase commitment authenticated on the selected certificate block.
     pub fn certificate_id(&self) -> Hash64 {
         self.certificate_id

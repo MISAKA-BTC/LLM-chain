@@ -1,6 +1,6 @@
 //! Cross-index checks for cold checkpoints and typed pruning carriages.
 use super::{
-    CURSOR, ConsumedCredit, CreditHold, HELD, LOCK, ROUND_FREEZE, RoundPublication, ScheduleFreeze, TABLE, USED, VOID,
+    CURSOR, ConsumedCredit, CreditHold, FrozenInventory, HELD, INVENTORY, LOCK, ROUND_FREEZE, RoundPublication, ScheduleFreeze, TABLE, USED, VOID,
 };
 use crate::{
     Hash64,
@@ -45,6 +45,11 @@ pub(super) fn decode_seal(raw: &[u8]) -> io::Result<(Hash64, ScheduleFreeze, Rou
         [] => Ok((block, freeze, RoundPublication::Legacy)),
         [1] => Ok((block, freeze, RoundPublication::CreditSetOnly)),
         [2] => Ok((block, freeze, RoundPublication::Pending)),
+        [4, root @ ..] => Ok((block, freeze, RoundPublication::InventoryPending(id(root)?))),
+        [5, opening @ ..] => {
+            let (seed, root, round_ref, freeze_id, slots_root) = borsh::from_slice(opening)?;
+            Ok((block, freeze, RoundPublication::InventoryPublished(seed, root, round_ref, freeze_id, slots_root)))
+        }
         [3, opening @ ..] => {
             let (seed, root) = borsh::from_slice(opening)?;
             Ok((block, freeze, RoundPublication::Published(seed, root)))
@@ -136,7 +141,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
             if matches!(typed, RoundPublication::Legacy) || *anchor != block || freeze.reservation != reservation {
                 return Err(invalid());
             }
-            if matches!(typed, RoundPublication::Pending | RoundPublication::Published(..))
+            if matches!(typed, RoundPublication::Pending | RoundPublication::Published(..) | RoundPublication::InventoryPending(_) | RoundPublication::InventoryPublished(..))
                 && !freeze_blocks.insert(block)
             {
                 return Err(invalid());
@@ -150,9 +155,41 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
         return Err(invalid());
     }
 
+    // The versioned seal makes omission of an inventory detectable at restart
+    // or pruning import. Rebuild the same ranked allocation once per opened round.
+    let mut inventories = BTreeSet::new();
+    let mut assigned_slots = BTreeMap::new();
+    for (suffix, raw) in rows(route, INVENTORY) {
+        let (generation, round) = suffix.split_at_checked(8).ok_or_else(invalid)?;
+        let coords = (u64::from_be_bytes(generation.try_into().map_err(|_| invalid())?),
+            u64::from_be_bytes(round.try_into().map_err(|_| invalid())?));
+        let (_, freeze, phase) = rounds.get(&coords).ok_or_else(invalid)?;
+        let inventory: FrozenInventory = borsh::from_slice(raw)?;
+        if !matches!(phase, RoundPublication::InventoryPending(_) | RoundPublication::InventoryPublished(..))
+            || inventory.credits.is_empty() || inventory.credits.len() > inventory.eligible_slots.len()
+            || openings.get(&coords) != Some(&inventory.credits) {
+            return Err(invalid());
+        }
+        let slots = crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::EligibleSlots::new(
+            &inventory.eligible_slots, freeze.first_slot..freeze.end_slot_exclusive, freeze.end_slot_exclusive - freeze.first_slot
+        ).ok_or_else(invalid)?;
+        match phase {
+            RoundPublication::InventoryPending(root) | RoundPublication::InventoryPublished(_, _, _, _, root) if *root == slots.root() => (),
+            _ => return Err(invalid()),
+        }
+        if let RoundPublication::InventoryPublished(seed, root, round_ref, freeze_id, _) = phase {
+            let (assigned, computed_root) = slots.allocate(*round_ref, *freeze_id, seed, &inventory.credits).ok_or_else(invalid)?;
+            if *root != computed_root { return Err(invalid()); }
+            assigned_slots.insert(coords, assigned);
+        }
+        inventories.insert(coords);
+    }
     let mut published = BTreeSet::new();
     for (&coords, (block, freeze, typed)) in &rounds {
-        if matches!(typed, RoundPublication::Published(..)) { published.insert(coords); }
+        if matches!(typed, RoundPublication::Published(..) | RoundPublication::InventoryPublished(..)) { published.insert(coords); }
+        if matches!(typed, RoundPublication::InventoryPending(_) | RoundPublication::InventoryPublished(..)) != inventories.contains(&coords) {
+            return Err(invalid());
+        }
         match openings.get(&coords) {
             Some(members) if !legacy.contains(&(*block, freeze.reservation))
                 && super::credit_set_root(members) == freeze.credit_set => (),
@@ -180,8 +217,12 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
                 let coords = (hold.freeze.generation, hold.freeze.round);
                 let (_, _, seal) = rounds.get(&coords).ok_or_else(invalid)?;
                 match seal {
-                    RoundPublication::Pending => return Err(invalid()),
-                    RoundPublication::Published(seed, root) => {
+                    RoundPublication::Pending | RoundPublication::InventoryPending(_) => return Err(invalid()),
+                    RoundPublication::Published(seed, root) | RoundPublication::InventoryPublished(seed, root, ..) => {
+                        if matches!(seal, RoundPublication::InventoryPublished(..))
+                            && assigned_slots.get(&coords).and_then(|assigned| assigned.get(&used.spend.slot)) != Some(&(work, used.spend.purpose)) {
+                            return Err(invalid());
+                        }
                         if hold.freeze.schedule_id(hold.freeze_block, seed, *root) != used.spend.schedule_id {
                             return Err(invalid());
                         }
@@ -381,6 +422,36 @@ mod tests {
         assert!(check_snapshot(&published).is_err()); // consumed before publication
         published.aux.insert(sealed.clone(), borsh::to_vec(&(freeze_block, &typed_freeze, 3u8, seed, allocation)).unwrap());
         check_snapshot(&published).unwrap();
+        // The new seal retains the eligible slots as well as the credit set.
+        // Restore authenticates the allocation and checks the individual spend.
+        let mut ranked = published.clone();
+        let inventory_key = (TABLE, super::super::inventory_key(typed_freeze.generation, typed_freeze.round));
+        let inventory = FrozenInventory { credits: BTreeMap::from([(work, typed_lock.3)]), eligible_slots: vec![7, 8] };
+        let round_ref = id(36);
+        let freeze_id = id(37);
+        let slots = crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::EligibleSlots::new(
+            &inventory.eligible_slots, 7..9, 2
+        ).unwrap();
+        let (assignments, ranked_root) = slots.allocate(round_ref, freeze_id, &seed, &inventory.credits).unwrap();
+        let ranked_slot = *assignments.keys().next().unwrap();
+        let mut ranked_use = opened_use.clone();
+        ranked_use.spend.slot = ranked_slot;
+        ranked_use.spend.schedule_id = typed_freeze.schedule_id(freeze_block, &seed, ranked_root);
+        ranked.aux.insert(spent.clone(), borsh::to_vec(&ranked_use).unwrap());
+        let ranked_seal = (freeze_block, &typed_freeze, 5u8, seed, ranked_root, round_ref, freeze_id, slots.root());
+        ranked.aux.insert(sealed.clone(), borsh::to_vec(&ranked_seal).unwrap());
+        assert!(check_snapshot(&ranked).is_err());
+        ranked.aux.insert(inventory_key.clone(), borsh::to_vec(&inventory).unwrap());
+        check_snapshot(&ranked).unwrap();
+        ranked_use.spend.slot = if ranked_slot == 7 { 8 } else { 7 };
+        ranked.aux.insert(spent.clone(), borsh::to_vec(&ranked_use).unwrap());
+        assert!(check_snapshot(&ranked).is_err());
+        ranked.aux.remove(&spent);
+        ranked.aux.insert(sealed.clone(), borsh::to_vec(&(freeze_block, &typed_freeze, 4u8, slots.root())).unwrap());
+        check_snapshot(&ranked).unwrap();
+        ranked.aux.insert(inventory_key, borsh::to_vec(&FrozenInventory { eligible_slots: vec![8], ..inventory }).unwrap());
+        assert!(check_snapshot(&ranked).is_err());
+
         for circular_block in [freeze_block, opened_use.certificate_block] {
             for (carrier, accepting) in [(circular_block, opened_use.accepting), (opened_use.carrier, circular_block)] {
                 let circular = ConsumedCredit { carrier, accepting, ..opened_use.clone() };

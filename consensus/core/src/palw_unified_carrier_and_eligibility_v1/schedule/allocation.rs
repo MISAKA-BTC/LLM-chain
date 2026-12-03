@@ -10,11 +10,25 @@ fn domain(label: &[u8]) -> Sha3_512 {
     Sha3_512::new().chain_update(b"MISAKA/PALW/SCHEDULE/").chain_update(label)
 }
 
+/// Identifier for the unactivated RFC-0014 §3.1 candidate. Other policy
+/// identifiers must dispatch to their own implementation.
+pub fn rank_pair_policy_id() -> Hash64 {
+    Hash64::from_bytes(domain(b"rank-pair-policy/v1").finalize().into())
+}
+
 fn purpose_byte(purpose: ExecPurpose) -> u8 {
     match purpose {
         ExecPurpose::Transactions => 0,
         ExecPurpose::Slice => 1,
     }
+}
+
+pub(crate) fn eligible_slot_root(slots: &[u64]) -> Hash64 {
+    let mut hash = domain(b"eligible-slots/v1").chain_update((slots.len() as u64).to_le_bytes());
+    for slot in slots {
+        hash.update(slot.to_le_bytes());
+    }
+    Hash64::from_bytes(hash.finalize().into())
 }
 
 pub struct EligibleSlots<'a> {
@@ -32,11 +46,7 @@ impl<'a> EligibleSlots<'a> {
         {
             return None;
         }
-        let mut hash = domain(b"eligible-slots/v1").chain_update((slots.len() as u64).to_le_bytes());
-        for slot in slots {
-            hash.update(slot.to_le_bytes());
-        }
-        Some(Self { slots, root: Hash64::from_bytes(hash.finalize().into()) })
+        Some(Self { slots, root: eligible_slot_root(slots) })
     }
 
     pub fn root(&self) -> Hash64 {
