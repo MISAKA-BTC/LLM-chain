@@ -451,6 +451,26 @@ pub fn winner_signed_clock_json(policy: crate::palw_tb1::winner_clock::Policy) -
     })
 }
 
+/// Publication-readiness disclosure for local-evidence profiles. The current
+/// receipts contain neither an all-relations single-pair bound nor an
+/// authenticated case-specific entitlement to shared fragment capacity.
+fn local_evidence_publication_readiness() -> Value {
+    json!({
+        "scope": "localizedRefutationTransportUnderContention",
+        "ready": false,
+        "singleNativePair": {
+            "individualFiling": "checkedAtSubmission",
+            "allAdmittedRelationsProvenToFit": false
+        },
+        "splitWitness": {
+            "openingAndParameterCapacity": "sharedPerClaim",
+            "caseBoundProtectedReservation": false,
+            "guaranteedAfterUnrelatedCapacityUse": false
+        },
+        "exhaustionOutcome": "eligibleFundedOpeningMayHoldFinalWithoutAdjudicatingRefutation"
+    })
+}
+
 fn winner_court_contract_json(state: &PalwChainStateV2, claim: Hash64) -> Option<Value> {
     let (original, end) = state.qf1_original_receipt(claim)?;
     let signed = state.qf1_signed_local_registration(claim);
@@ -464,16 +484,21 @@ fn winner_court_contract_json(state: &PalwChainStateV2, claim: Hash64) -> Option
         "liabilityUntilInclusive": clock.liability_until, "reservedEvidenceBytes": clock.evidence_bytes,
         "sourceBodyBytes": clock.source_body_bytes, "maxPositionTiles": clock.max_position_tiles,
     }));
-    Some(json!({
+    let local = state.qf1_local_evidence_policy(claim);
+    let mut contract = json!({
         "version": 1, "originalBlock": original, "originalDeadlineExclusive": end,
         "closeBlock": state.qf1_source_close(claim),
         "registrationKey": signed.map(|(_, key)| key),
         "signedClock": signed.map(|(policy, _)| winner_signed_clock_json(policy)),
-        "localEvidencePolicy": state.qf1_local_evidence_policy(claim),
+        "localEvidencePolicy": local,
         "modelInventoryRoot": state.qf1_local_artifact_root(claim),
         "signedTraceDescriptor": state.qf1_winner_trace_descriptor(claim),
         "appliedClock": applied, "reservedServicePerDaa": rate, "serviceReadError": rate_error,
-    }))
+    });
+    if local.is_some() {
+        contract["publicationReadiness"] = local_evidence_publication_readiness();
+    }
+    Some(contract)
 }
 
 /// **`getPalwCourtState` (op 226): the court around one claim, or one session** — every open court session with its ladder turn and
@@ -1066,13 +1091,27 @@ pub fn palw_typed_missing_json_v1() -> Value {
             })
         })
         .collect();
-    json!({ "version": PALW_USER_VIEW_VERSION_V1, "kind": "palwTypedMissing", "values": rows })
+    json!({
+        "version": PALW_USER_VIEW_VERSION_V1, "kind": "palwTypedMissing", "values": rows,
+        "localEvidencePublicationReadiness": local_evidence_publication_readiness()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::params::palw_t12_shipped_params;
+
+    #[test]
+    fn shared_local_evidence_quota_cannot_certify_public_split_transport() {
+        let view = palw_typed_missing_json_v1();
+        let status = &view["localEvidencePublicationReadiness"];
+        assert_eq!(status["ready"], false);
+        assert_eq!(status["singleNativePair"]["individualFiling"], "checkedAtSubmission");
+        assert_eq!(status["singleNativePair"]["allAdmittedRelationsProvenToFit"], false);
+        assert_eq!(status["splitWitness"]["guaranteedAfterUnrelatedCapacityUse"], false);
+        assert_eq!(status["splitWitness"]["caseBoundProtectedReservation"], false);
+    }
 
     #[test]
     fn original_only_court_view_keeps_historical_terms_unset() {

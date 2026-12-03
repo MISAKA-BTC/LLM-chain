@@ -300,6 +300,7 @@ fn retained_job(dir: Option<&Path>, work: &HistoryWork) -> io::Result<Option<Vec
 fn direct_job(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, work: &HistoryWork, directory: &Path)
     -> io::Result<Option<Vec<u32>>> {
     if work.local_cache_until.is_none() { return Ok(None); }
+    if let Ok(tokens) = super::super::opening_journal::signed_job(directory, claim, work) { return Ok(Some(tokens)); }
     let first = work.decoder.job_input_offset(&work.frame).map_err(invalid)?;
     let end = first.checked_add(u64::from(work.job_tokens)).ok_or_else(|| invalid("input range overflow"))?;
     let mut tokens = Vec::new();

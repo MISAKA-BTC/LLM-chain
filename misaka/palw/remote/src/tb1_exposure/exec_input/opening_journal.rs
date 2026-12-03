@@ -40,10 +40,13 @@ fn row<T: serde::de::DeserializeOwned>(source: &mut impl BufRead, limit: u64) ->
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-pub fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: PublicOpening, model: Option<&Path>) -> io::Result<Vec<u8>> {
-    let open = |name: String| OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(directory.join(name));
-    let file = match open(format!("original-{claim}.jsonl")) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => open(format!("panel-{claim}.jsonl"))?,
+fn open(directory: &Path, name: String) -> io::Result<std::fs::File> {
+    OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(directory.join(name))
+}
+
+fn header(directory: &Path, claim: Hash64, work: &HistoryWork) -> io::Result<(Header, BufReader<std::fs::File>)> {
+    let file = match open(directory, format!("original-{claim}.jsonl")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => open(directory, format!("panel-{claim}.jsonl"))?,
         file => file?,
     };
     if !file.metadata()?.is_file() { return Err(invalid("expected regular HEX64 Original journal")); }
@@ -53,6 +56,25 @@ pub fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: Publi
         || header.decode_limit != work.limit || header.eos != work.eos || header.input_tokens.len() as u64 != work.counts[0] {
         return Err(invalid("journal header differs from certified work"));
     }
+    Ok((header, reader))
+}
+
+/// A supplier's journal contains the full rendered input. Authenticate the
+/// selected job once against the owner's frozen job commitment.
+pub(super) fn signed_job(directory: &Path, claim: Hash64, work: &HistoryWork) -> io::Result<Vec<u32>> {
+    use kaspa_consensus_core::palw_prompt_ids_v1::prompt_token_ids_root_v1;
+    let (header, _) = header(directory, claim, work)?;
+    let first = usize::try_from(work.decoder.job_input_offset(&work.frame).map_err(invalid)?).map_err(invalid)?;
+    let after = first.checked_add(work.job_tokens as usize).ok_or_else(|| invalid("job range overflow"))?;
+    let job = header.input_tokens.get(first..after).ok_or_else(|| invalid("job outside Original input"))?;
+    if job.iter().any(|id| *id >= work.decoder.vocab) || prompt_token_ids_root_v1(job).map_err(invalid)? != work.job {
+        return Err(invalid("archived job differs from signed registration"));
+    }
+    Ok(job.to_vec())
+}
+
+pub fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: PublicOpening, model: Option<&Path>) -> io::Result<Vec<u8>> {
+    let (header, mut reader) = header(directory, claim, work)?;
     if let Some(index) = query.tile {
         use misaka_palw_tir_exec::{NoSink, TirExecutor, node::{TirArtifactV1, decoder_spec::DecoderSpec, decoder_trace::DecoderPositionTrace}};
         if query.tree != TreeKind::Trace || query.index >= work.counts[3] - 1 { return Err(invalid("invalid nested opening")); }
@@ -68,7 +90,7 @@ pub fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: Publi
             };
             let count = u32::try_from(record.tiles).map_err(invalid)?;
             if count > work.maximum_position_tiles() || index >= count { return Err(invalid("tile outside signed archive bound")); }
-            let file = open(format!("original-{claim}.tiles"))?;
+            let file = open(directory, format!("original-{claim}.tiles"))?;
             if !file.metadata()?.is_file() { return Err(invalid("expected regular tile archive")); }
             let mut file = BufReader::new(file);
             file.seek(SeekFrom::Start(record.tile_offset.ok_or_else(|| invalid("missing tile offset"))?))?;
