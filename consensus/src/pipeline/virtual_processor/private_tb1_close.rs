@@ -48,6 +48,10 @@ impl ConsensusApi for CloseHistory<'_> {
         self.0.headers_store.get_header(block).map_err(|_| ConsensusError::HeaderNotFound(block))
     }
 
+    fn get_selected_parent_hash(&self, block: Hash64) -> ConsensusResult<Hash64> {
+        self.0.ghostdag_store.get_selected_parent(block).map_err(|_| ConsensusError::MissingData(block))
+    }
+
     fn get_ghostdag_data(&self, block: Hash64) -> ConsensusResult<ExternalGhostdagData> {
         self.0.ghostdag_store.get_data(block).map(|data| (&*data).into()).map_err(|_| ConsensusError::MissingData(block))
     }

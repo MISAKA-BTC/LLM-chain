@@ -202,7 +202,7 @@ pub fn selected_purpose_ready_cut(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 Ready history exceeds query limit"));
     }
     while header.blue_score > scores[4] {
-        let selected = native.get_ghostdag_data(header.hash).map_err(io::Error::other)?.selected_parent;
+        let selected = native.get_selected_parent_hash(header.hash).map_err(io::Error::other)?;
         let prior = native.get_header(selected).map_err(io::Error::other)?;
         if prior.hash != selected || prior.blue_score >= header.blue_score {
             return Err(io::Error::other("inconsistent selected TB1 history"));
@@ -255,7 +255,7 @@ fn read_epoch_cut(
         }
         blocks.try_reserve(1).map_err(io::Error::other)?;
         blocks.push((header.hash, header.blue_score));
-        let selected = native.get_ghostdag_data(header.hash).map_err(io::Error::other)?.selected_parent;
+        let selected = native.get_selected_parent_hash(header.hash).map_err(io::Error::other)?;
         let prior = native.get_header(selected).map_err(io::Error::other)?;
         if prior.hash != selected || prior.blue_score >= header.blue_score || prior.blue_score < scores[0] {
             return Err(invalid("missing selected successor exchange boundary"));
@@ -444,7 +444,7 @@ fn joint_epoch_ready(
         if header.blue_score <= deadlines[0].min(deadlines[1]) {
             break;
         }
-        let selected = native.get_ghostdag_data(header.hash).map_err(io::Error::other)?.selected_parent;
+        let selected = native.get_selected_parent_hash(header.hash).map_err(io::Error::other)?;
         let prior = native.get_header(selected).map_err(io::Error::other)?;
         if prior.hash != selected || prior.blue_score >= header.blue_score {
             return Err(io::Error::other("inconsistent selected Ready history"));

@@ -3759,6 +3759,11 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Selected-chain readers only need the parent link, including on pruned nodes.
+    fn get_selected_parent_hash(&self, hash: BlockHash) -> ConsensusResult<BlockHash> {
+        self.get_ghostdag_data(hash).map(|data| data.selected_parent)
+    }
+
     fn get_ghostdag_data(&self, hash: BlockHash) -> ConsensusResult<ExternalGhostdagData> {
         unimplemented!()
     }

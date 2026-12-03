@@ -808,3 +808,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - SCHEDULEの通常TX producerが参照するpermit一覧と署名直前の再照会に、同じ選択sinkのtemplate RateClockを接続。未来・期限超過slotは署名対象から外し、時計履歴が読めない場合はview取得失敗を返す。包含時には別途、受理carrierより前のslotを要求する。境界回帰を追加しRust構文・差分確認。具体的な公開CarrierHistory reader、公開FinalとPOSITION配布は未確認。ビルド・配備なし。
 - TB1署名前レビューは通常ROLEのcommitmentと突合したtermsから公開証拠の保持下限を表示する。候補上限25の例はEXEC 506,637 B、PANEL 504,885 B、ROLE 609,311 B。計1,620,833 B/割当。容量レビューのPython回帰54件成功。合意値の採択・公開署名・配備なし。
 - 初回TB1共同Readyの署名前容量レビューにBorsh取引一覧の論理読取上界を追加。208本文の日程は50,373,024 B以下で、ヘッダー・GHOSTDAGを含まない。容量レビューPython回帰54件成功。公開設定は未変更。
+- Nodeの共同Ready・用途別Readyで、選択親だけが必要な走査をcompact GHOSTDAGの親リンク読取に接続した。テンプレート・受理ではmergeset全体の外部形式へのコピーを省き、同じcut・blue score・祖先の検査を適用する。Rust構文と差分確認。実測・ビルド・公開有効化なし。
