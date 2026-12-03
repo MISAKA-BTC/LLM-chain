@@ -262,7 +262,7 @@ impl AcceptedCarrier {
             || receipt.selected_parent != self.parent || receipt.certificate_block != certificate_block
             || receipt.schedule_id != spend.schedule_id || receipt.spend != spend || spend.header != self.carrier.header_id || spend.slot != self.carrier.global_slot
             || receipt.schedule_id != receipt.freeze.schedule_id(receipt.freeze_block, &receipt.seed, receipt.allocation_root)
-            || receipt.freeze_block == certificate_block
+            || !distinct_schedule_blocks(receipt.freeze_block, certificate_block, self.block)
             || !receipt.timing.admits(receipt.freeze.first_slot, policy.publication_lead_slots)
             || !(receipt.freeze.first_slot..receipt.freeze.end_slot_exclusive).contains(&spend.slot)
         {
@@ -286,6 +286,11 @@ impl AcceptedCarrier {
 
 fn key(prefix: &[u8], id: Hash64) -> Vec<u8> {
     [prefix, id.as_byte_slice()].concat()
+}
+
+// The permit cannot authorize either the freeze or the publication that creates its own schedule.
+fn distinct_schedule_blocks(freeze: Hash64, publication: Hash64, carrier: Hash64) -> bool {
+    freeze != publication && carrier != freeze && carrier != publication
 }
 
 fn future_schedule(first_slot: u64, carrier: &UnifiedCarrierV1, publication_lead_slots: u64) -> bool {
@@ -494,7 +499,8 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
     if let Some(CertifiedUse { spend, hold, publication, certificate, seed, allocation_root }) = &accepted.spend {
         let work = &spend.work;
         let award = builder.state.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
-        if !matches_policy(&hold.freeze, &policy, network) || award.miner != spend.producer
+        if !distinct_schedule_blocks(hold.freeze_block, *publication, ctx.block)
+            || !matches_policy(&hold.freeze, &policy, network) || award.miner != spend.producer
             || parent.exec_credit_hold(*work).as_ref() != Some(hold)
             || builder.state.exec_credit_hold(*work).as_ref() != Some(hold) {
             return Err(bad("EXEC carrier does not own its pre-release reservation"));

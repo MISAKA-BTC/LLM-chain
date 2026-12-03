@@ -185,7 +185,8 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
                 let claim: Hash64 = required(route, row(b'w', work.as_byte_slice()))?;
                 let award: AwardReceipt = required(route, row(b'r', claim.as_byte_slice()))?;
                 if used.spend.work != work
-                    || used.certificate_block == hold.freeze_block
+                    || !super::distinct_schedule_blocks(hold.freeze_block, used.certificate_block, used.carrier)
+                    || !super::distinct_schedule_blocks(hold.freeze_block, used.certificate_block, used.accepting)
                     || used.spend.producer != award.miner
                     || (used.spend.purpose == super::ExecPurpose::Slice && used.accepting == used.carrier)
                     || used.spend.purpose != hold.purpose
@@ -356,6 +357,14 @@ mod tests {
         assert!(check_snapshot(&published).is_err()); // consumed before publication
         published.aux.insert(sealed.clone(), borsh::to_vec(&(freeze_block, &typed_freeze, 3u8, seed, allocation)).unwrap());
         check_snapshot(&published).unwrap();
+        for circular_block in [freeze_block, opened_use.certificate_block] {
+            for (carrier, accepting) in [(circular_block, opened_use.accepting), (opened_use.carrier, circular_block)] {
+                let circular = ConsumedCredit { carrier, accepting, ..opened_use.clone() };
+                published.aux.insert(spent.clone(), borsh::to_vec(&circular).unwrap());
+                assert!(check_snapshot(&published).is_err());
+            }
+        }
+        published.aux.insert(spent.clone(), borsh::to_vec(&opened_use).unwrap());
         published.aux.insert(sealed, borsh::to_vec(&(freeze_block, &typed_freeze, 3u8, seed, id(33))).unwrap());
         assert!(check_snapshot(&published).is_err()); // another allocation for the recorded spend
         published.aux.remove(&spent);
