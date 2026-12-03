@@ -26,6 +26,35 @@ pub struct Replay {
     last: u32,
     post_slot: u32,
     post_occurrence: u32,
+    local_openings: LocalPositionOpenings,
+}
+
+/// Only locally reproduced openings are reusable across tips. Remote evidence
+/// and pending requests are always read again from the selected branch.
+#[derive(Default)]
+struct LocalPositionOpenings {
+    position: Option<u32>,
+    tiles: std::collections::BTreeMap<u32, (Vec<u8>, Vec<Hash64>)>,
+}
+
+impl LocalPositionOpenings {
+    fn get_or_open(&mut self, position: u32, tile: u32, count: u32,
+        open: impl FnOnce() -> io::Result<(Vec<u8>, Vec<Hash64>)>) -> io::Result<&(Vec<u8>, Vec<Hash64>)> {
+        if count == 0 || tile >= count { return Err(invalid("tile outside local position")); }
+        if self.position != Some(position) {
+            self.tiles.clear();
+            self.position = Some(position);
+        }
+        if !self.tiles.contains_key(&tile) {
+            let opening = open()?;
+            // One leftmost probe and one new probe per level suffice on a
+            // single descent. Competing branches may visit other subtrees.
+            let limit = (1 + u32::BITS - (count - 1).leading_zeros()) as usize;
+            if self.tiles.len() >= limit { self.tiles.clear(); }
+            self.tiles.insert(tile, opening);
+        }
+        Ok(self.tiles.get(&tile).expect("local opening present"))
+    }
 }
 
 impl Replay {
@@ -92,10 +121,10 @@ fn replay_live_original(artifact: &TirArtifactV1, work: &HistoryWork, claim: Has
     tokens.extend_from_slice(&generated[..generated.len()-1]);
     let post = artifact.plan().program.schedule.layers.len() + 1;
     Ok(Replay { post_slot: artifact.plan().slot_bases[post], post_occurrence: u32::try_from(post).map_err(invalid)?,
-        claim, original_block: work.original_block, inputs: tokens, positions, matches, roots: result.roots, last: *generated.last().expect("nonempty answer") })
+        local_openings: LocalPositionOpenings::default(), claim, original_block: work.original_block, inputs: tokens, positions, matches, roots: result.roots, last: *generated.last().expect("nonempty answer") })
 }
 
-fn local_tile(model: &Path, work: &HistoryWork, replay: &Replay, pos: u32, index: u32)
+fn local_tile(model: &Path, work: &HistoryWork, inputs: &[u32], target: &Position, pos: u32, index: u32)
     -> io::Result<(Vec<u8>, Vec<Hash64>)> {
     let artifact = TirArtifactV1::open(model).map_err(invalid)?;
     let readout = DecoderReadout::resolve(artifact.plan()).map_err(invalid)?;
@@ -103,12 +132,11 @@ fn local_tile(model: &Path, work: &HistoryWork, replay: &Replay, pos: u32, index
     let input_len = usize::try_from(work.counts[0]).map_err(invalid)?;
     let mut row = Vec::new();
     for at in 0..=pos {
-        let token = replay.inputs[at as usize];
+        let token = inputs[at as usize];
         if at < pos {
             exec.step(token, &mut misaka_palw_tir_exec::NoSink).map_err(invalid)?;
             continue;
         }
-        let target = &replay.positions[pos as usize];
         let mut trace = DecoderPositionTrace::with_opening(pos, target.tiles, index).map_err(invalid)?;
         step(&artifact, &mut exec, &readout, input_len, token, &mut row, &mut trace)?;
         if trace.commitment(&work.descriptor.as_bytes()).map_err(invalid)?.1 != target.root {
@@ -302,7 +330,7 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
         let inputs = work.decoder.input_tokens(&work.frame, &work.attempt, &job).map_err(invalid)?;
         *cache = Some(replay_live_original(&TirArtifactV1::open(model).map_err(invalid)?, work, claim, inputs)?);
     }
-    let replay = cache.as_ref().expect("initialized replay");
+    let replay = cache.as_mut().expect("initialized replay");
     if replay.matches { return Ok(Finding::Matches); }
     if replay.roots[0] != work.roots[0] {
         let start = usize::try_from(work.decoder.job_input_offset(&work.frame).map_err(invalid)?).map_err(invalid)?;
@@ -349,8 +377,10 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
             let opening = PublicOpening { tile: Some(tile), ..outer };
             let Some((actual, siblings)) = native.palw_qf1_public_opening(tip, claim, opening)?
                 else { return Ok(Finding::Request(vec![opening])) };
-            let (bytes, local) = local_tile(model, work, replay, position, tile)?;
-            if bytes != actual {
+            let (bytes, local) = replay.local_openings.get_or_open(position, tile, expected.tiles, || {
+                local_tile(model, work, &replay.inputs, expected, position, tile)
+            })?;
+            if bytes.as_slice() != actual.as_slice() {
                 let header = 20 + usize::from(bytes[14]) * 4;
                 let layer = u16::from_le_bytes(bytes[9..11].try_into().unwrap());
                 let slot = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
@@ -368,7 +398,7 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
                     wire.extend(ticket_tile);
                     return filing(work, Qf1TerminalRelation::TraceGeometry, &wire);
                 }
-                let mut lane = changed_lane(position, &actual, &bytes)?;
+                let mut lane = changed_lane(position, &actual, bytes)?;
                 if post { lane.layer = kaspa_consensus_core::palw_qf1::hex64_history::POST_BLOCK; }
                 return Ok(Finding::Lane(lane));
             }
@@ -413,4 +443,23 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
     wire.extend(records);
     wire.extend(paths);
     filing(work, Qf1TerminalRelation::End, &wire)
+}
+
+#[cfg(test)]
+mod local_opening_tests {
+    use super::*;
+
+    #[test]
+    fn local_probes_are_reused_only_at_the_same_position_and_bounded_by_depth() {
+        let mut cache = LocalPositionOpenings::default();
+        let open = || Ok((vec![7], Vec::new()));
+        cache.get_or_open(1, 0, 4, open).unwrap();
+        cache.get_or_open(1, 0, 4, || panic!("replayed retained tile")).unwrap();
+        for tile in 1..4 { cache.get_or_open(1, tile, 4, open).unwrap(); }
+        assert!(cache.tiles.len() <= 3);
+        assert!(cache.get_or_open(2, 3, 4, || Err(invalid("replay failed"))).is_err());
+        assert!(cache.tiles.is_empty());
+        cache.get_or_open(2, 3, 4, open).unwrap();
+        assert!(cache.get_or_open(2, 4, 4, || panic!("out of bounds")).is_err());
+    }
 }
