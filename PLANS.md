@@ -838,3 +838,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 有償登録CLIとNodeのEXEC close受付でCourt契約の発効、BMR1責任の開始、署名期限・資金期限を同じ関数で判定する。Nodeが拒否する期限でCLIが役務鍵を読み、署名済み登録を作る食い違いを解消した。候補限定Panelを設定してCourt policyが欠落したprofileも設定検査で拒否する。境界の回帰ケースを追加し、Rust構文と差分を確認。公開preset・実行試験は未変更。
 - SCHEDULEのVSS・Ready・freeze・release取引の読取は通常のblock本文が枝刈り済みの場合に同じhashの保持本文を参照する。どちらの本文もヘッダーhash・取引Merkle root・選択枝の受付index/取引IDを照合する。保持本文の正常／欠損回帰を追加してRust構文・差分を確認。全必要本文の保持およびpruned IBDの実動は未確認。
 - 枝刈りはSCHEDULE検証に使う取引本文に加え、各ブロックのacceptance dataも削除する。現行Courtの台帳保持はOriginalとEXEC closeに限定され、SCHEDULEのVSS・Ready・releaseの受付履歴全体を復元する根拠にはできない。選択枝の状態・GHOSTDAG・受付データの読取でDB障害をpanicさせず、欠落とDBエラーを呼出側へ伝えるようにした。SCHEDULE専用の期限付き保存とpruned IBDの実証は残る。Rust構文・差分確認。
+- SCHEDULEのfreeze集合がそのcarrierの適用終了時にも拘束されるよう、同じworkのfreezeと解放・取消を同一carrierに含む組合せを状態書込み前に拒否する。逆順・3種類の終了操作・別workの独立操作を対象に回帰を追加。別blockでの正規再予約と履歴読取を維持。Rust構文・差分確認、実行未検証。

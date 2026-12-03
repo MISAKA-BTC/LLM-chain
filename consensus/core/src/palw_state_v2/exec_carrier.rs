@@ -79,6 +79,16 @@ fn verify_freeze_sets(changes: &[ReservationChange]) -> Result<(), PalwStateV2Er
         }
         members.insert(*work, hold.purpose);
     }
+    // A work item in the signed set must still be reserved at the end of
+    // this carrier. Also exclude releasing an older hold and refreezing it
+    // within the same carrier, independently of the order of its effects.
+    if changes.iter().any(|change| match change {
+        ReservationChange::Release { work, .. } | ReservationChange::Cancel { work, .. }
+        | ReservationChange::CancelIssued { work } => frozen_work.contains(work),
+        ReservationChange::Freeze { .. } => false,
+    }) {
+        return Err(PalwStateV2Error::DeltaMismatch("SCHEDULE freeze and release or cancellation of the same credit"));
+    }
     for (_, (freeze, members)) in rounds {
         if credit_set_root(&members) != freeze.credit_set {
             return Err(PalwStateV2Error::DeltaMismatch("SCHEDULE credit set differs from frozen reservations"));
@@ -618,6 +628,16 @@ mod schedule_binding_tests {
         let tx = change(1, ExecPurpose::Transactions);
         let slice = change(2, ExecPurpose::Slice);
         assert!(verify_freeze_sets(&[slice.clone(), tx.clone()]).is_ok());
+        let ReservationChange::Freeze { work, hold } = &tx else { unreachable!() };
+        for removal in [
+            ReservationChange::Release { work: *work, hold: hold.clone() },
+            ReservationChange::Cancel { work: *work, hold: hold.clone() },
+            ReservationChange::CancelIssued { work: *work },
+        ] {
+            assert!(verify_freeze_sets(&[removal.clone(), slice.clone(), tx.clone()]).is_err());
+            assert!(verify_freeze_sets(&[slice.clone(), tx.clone(), removal]).is_err());
+        }
+        assert!(verify_freeze_sets(&[tx.clone(), slice.clone(), ReservationChange::CancelIssued { work: id(40) }]).is_ok());
         assert!(verify_freeze_sets(std::slice::from_ref(&tx)).is_err());
         assert!(verify_freeze_sets(&[slice.clone(), tx.clone(), tx.clone()]).is_err());
         let mut other_round = [tx.clone(), slice.clone()];
