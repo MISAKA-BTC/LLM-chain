@@ -43,6 +43,12 @@ CLIはローカルノードの同期状態、genesis、合意パラメータ、�
 
 ### 署名済み初回certificateの搬送
 
+testnet-12の初回5取引は `pre@5064a2f35` の指定入力を使用する。復旧1件554,025 sompi、各席の鍵登録は各652,062 sompi、合計上限3,162,273 sompi。各役務端末で下記のコマンドに支払者鍵のローカルパスを渡し、今回の段階用のFUNDINGを生成する。鍵登録の場合は `recovery` を対象のBond番号（`bond-7`、`bond-0`、`bond-5`、`bond-6`）に置き換える。入力が競合・使用済み・拘束中の場合はその取引を止める。釣銭は全額を元の支払者に戻す。
+
+```sh
+python3 scripts/ops/tb1_initial_funding.py recovery --payer-seed "$PAYER_SEED" > "$FUNDING"
+```
+
 組立済みの `TB1RCV03` と、TB1復旧用として支出が認められた手数料入力を使う。FUNDINGは鍵登録と同じJSON形式。ローカルJSON wRPCと通常CLIのwRPCは同じ選択sinkを参照する。最初のコマンドは、同期済みテンプレートのDAA・blueで前任署名付き証明書を検証し、復旧previewのassignment・ruleset・親状態rootを照合する。指定の手数料UTXOが同じ選択tipで使用可能であれば、手数料入力を署名して提出用packetを保存する。
 
 ```bash

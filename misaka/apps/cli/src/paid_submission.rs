@@ -65,6 +65,12 @@ async fn spendable_fee_input(node: &wallet::NodeView, funding: &Path) -> Result<
         && u.entry.script_public_key == input.output.script_public_key && u.entry.block_daa_score == input.accepting_daa) {
         return Err(error("fee input differs from a spendable wallet output"));
     }
+    let pending = node.client.get_mempool_entries_by_addresses(vec![address], true, false).await.map_err(error)?;
+    let point = kaspa_rpc_core::RpcTransactionOutpoint::from(input.point);
+    if pending.iter().flat_map(|group| group.sending.iter().chain(&group.receiving))
+        .any(|entry| entry.transaction.inputs.iter().any(|tx_input| tx_input.previous_outpoint == point)) {
+        return Err(error("fee input already spent by a pending transaction"));
+    }
     Ok(input)
 }
 
