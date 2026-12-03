@@ -854,3 +854,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - SCHEDULEのVSS・Ready走査で、native受付履歴がindex 0の1件のみのgroupは、既存のbody検証規則上coinbaseのみと確定する。件数を走査予算に算入した後、当該bodyの保存・読出しを不要にした。他の取引を含むgroupは従来どおりbodyと受付座標を照合。枝刈り済みcoinbaseのみの成功と通常取引本文欠損の拒否を対象に回帰追加、Rust構文・差分確認のみ。受付履歴自体の保存とpruned IBDの実証は残る。
 - TB1のNode側close検証はcoinbase markerを通常・保持済み本文の双方から役務側と同じnative codecで読む。ヘッダー、本文、受付、GHOSTDAG、祖先照会で行欠落とDB障害を区別し、破損を枝刈り扱いする経路を除去。欠落・不整合の回帰ケースを追加。Rust構文・差分確認のみ。SCHEDULE受付履歴の期限付き保存・IBDは引き続き未実証。
 - TB1のテンプレートと検証で、通常DB・本文キャッシュに行がなければ、処理中の枝の状態に保持したQF1資料から本文を復元する。復元側は指定block hash・ヘッダー・取引Merkle rootを検査し、EXEC close・Ready・coinbase markerで同じ本文を使う。旧bootstrapは枝状態を渡さない。破損時は停止。Rust構文・差分確認のみ。復元可能な対象はQF1が実際に保持した本文であり、SCHEDULE受付履歴全体の保持は別途必要。
+- QF1本文を2件で共有し、1件の保持終了後にcarriageへ直列化し、native preflight・期待state rootを指定したcold復元・本文全bytes照合を行う回帰ケースを追加。最後の保持終了で削除する差分を巻き戻し、元rootと本文を復元してから再適用する。Rust構文・差分確認のみ。実行試験、公開網のrestart・IBDは未実施。

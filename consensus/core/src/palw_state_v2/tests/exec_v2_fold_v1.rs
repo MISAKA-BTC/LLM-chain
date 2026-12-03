@@ -2422,6 +2422,42 @@ mod amendment_1 {
     }
 
     #[test]
+    fn shared_qf1_source_survives_cold_restore_and_final_owner_gc_rollback() {
+        use crate::palw_state_v2::qf1_terminal_court::{release_source_body, retain_source_body};
+        let (p, parent, _) = opened();
+        let extras = xx();
+        let point = ctx(41, 111, 41);
+        let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+        palw_kernel_route_fold_v1::ensure_route_header(&mut b, &point).unwrap();
+        let source = crate::block::Block::from(&crate::config::genesis::PALW_T12_GENESIS);
+        let hash = source.hash();
+        let bytes = borsh::to_vec(&(source.header.as_ref(), source.transactions.as_slice())).unwrap();
+        let check_body = |state: &PalwChainStateV2| {
+            let body = state.qf1_retained_source_body(hash).unwrap().unwrap();
+            assert_eq!(borsh::to_vec(&(body.header.as_ref(), body.transactions.as_slice())).unwrap(), bytes);
+        };
+        retain_source_body(&mut b, hash, &bytes).unwrap();
+        retain_source_body(&mut b, hash, &bytes).unwrap();
+        release_source_body(&mut b, hash).unwrap();
+        check_body(&b.state);
+        let carriage = borsh::to_vec(&PalwStateCarriageV2::from_state(&b.state)).unwrap();
+        crate::palw_native_resource_v1::preflight_native_carriage_v1(&carriage[..], carriage.len() as u64).unwrap();
+        let snapshot = borsh::from_slice::<PalwStateCarriageV2>(&carriage).unwrap().into_state(&p, Some(b.state.state_root())).unwrap();
+        check_body(&snapshot);
+
+        let mut gc = TransitionBuilder::new(&snapshot, &p, false, false, false, false, &extras);
+        release_source_body(&mut gc, hash).unwrap();
+        assert!(gc.state.qf1_retained_source_body(hash).unwrap().is_none());
+        let delta = PalwStateDeltaV2 { point, entries: gc.entries };
+        let reverted = revert_delta_v2(&gc.state, &delta, &p).unwrap();
+        assert_eq!(reverted.state_root(), snapshot.state_root());
+        check_body(&reverted);
+        let swept = apply_delta_v2(&reverted, &delta, &p).unwrap();
+        assert_eq!(swept.state_root(), gc.state.state_root());
+        assert!(swept.qf1_retained_source_body(hash).unwrap().is_none());
+    }
+
+    #[test]
     fn pruned_qf1_source_distinguishes_absent_body_from_invalid_retention() {
         let (p, before, _) = opened();
         let extras = xx();

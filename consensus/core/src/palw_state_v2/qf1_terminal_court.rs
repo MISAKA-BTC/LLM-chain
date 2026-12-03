@@ -2196,7 +2196,7 @@ fn source_part_key(hash: Hash64, index: u64) -> Vec<u8> {
     [SOURCE_PART.as_slice(), hash.as_byte_slice(), &index.to_be_bytes()].concat()
 }
 
-fn retain_source_body(b: &mut TransitionBuilder<'_>, hash: Hash64, bytes: &[u8]) -> Result<(), PalwStateV2Error> {
+pub(super) fn retain_source_body(b: &mut TransitionBuilder<'_>, hash: Hash64, bytes: &[u8]) -> Result<(), PalwStateV2Error> {
     let bad = PalwStateV2Error::DeltaMismatch("inconsistent retained Court source body");
     let meta = public_key(SOURCE_META, hash);
     let prior = b.state.source_body_metadata(hash).map_err(|_| bad.clone())?;
@@ -2216,7 +2216,7 @@ fn retain_source_body(b: &mut TransitionBuilder<'_>, hash: Hash64, bytes: &[u8])
     b.write_kernel_row_encoded_v1(TABLE, &meta, Some(&(len, owners)))
 }
 
-fn release_source_body(b: &mut TransitionBuilder<'_>, hash: Hash64) -> Result<(), PalwStateV2Error> {
+pub(super) fn release_source_body(b: &mut TransitionBuilder<'_>, hash: Hash64) -> Result<(), PalwStateV2Error> {
     let meta = public_key(SOURCE_META, hash);
     let Some((len, owners)) = b.state.source_body_metadata(hash)
         .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid retained Court source metadata"))? else { return Ok(()) };
