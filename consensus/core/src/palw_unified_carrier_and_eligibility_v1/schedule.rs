@@ -56,6 +56,9 @@ impl ScheduleFreeze {
 pub struct ScheduleTimingPlan {
     pub governing_plan: Hash64,
     pub resources: Hash64,
+    pub exchange_through: u64,
+    pub complaints_through: u64,
+    pub reveals_through: u64,
     pub ready_after: u64,
     pub ready_through: u64,
     pub release_from: u64,
@@ -75,11 +78,12 @@ impl ScheduleTimingPlan {
 
     pub fn commitment(&self) -> std::io::Result<Hash64> {
         use sha3::{Digest, Sha3_512};
-        if !(self.ready_after < self.ready_through && self.ready_through.checked_add(3).is_some_and(|earliest_signing_tip| self.has_freeze_vote_room(earliest_signing_tip))
+        if !(self.exchange_through < self.complaints_through && self.complaints_through < self.reveals_through
+            && self.reveals_through < self.ready_after && self.ready_after < self.ready_through && self.ready_through.checked_add(3).is_some_and(|earliest_signing_tip| self.has_freeze_vote_room(earliest_signing_tip))
             && self.deadline_exclusive.saturating_sub(self.release_from) >= 4) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE timing cannot fit freeze confirmation and publication"));
         }
-        Ok(Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/timing/v1")
+        Ok(Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/timing/v2")
             .chain_update(borsh::to_vec(self)?).finalize().into()))
     }
 }
@@ -112,7 +116,7 @@ impl ScheduleRound {
     pub fn prepare_on_branch<'a>(
         &self, native: &dyn crate::api::ConsensusApi, parent: Hash64,
         roster: crate::palw_tb1::qualification::Tb1Roster<'a>, round_ref: &'a [u8; 64],
-        timing: &ScheduleTimingPlan, dealers: &'a [usize], dealer_ends: &[Option<crate::palw_tb1::qualification::Tb1DealerEnd>],
+        timing: &ScheduleTimingPlan, dealers: &'a [usize],
         max_span: u64, max_entries: usize, max_ready: usize,
     ) -> std::io::Result<crate::palw_tb1::qualification::Tb1Qualification<'a>> {
         use crate::palw_tb1::{qualification::{Tb1PreparationCut, Tb1Ready, Tb1Qualification}, ready_carrier};
@@ -121,35 +125,28 @@ impl ScheduleRound {
         let after = timing.ready_after;
         let deadline = timing.ready_through;
         if round_ref != &self.round_ref().as_bytes() || roster.root().map_err(|_| invalid("invalid SCHEDULE roster"))? != self.roster.as_bytes()
-            || self.timing_plan != timing.commitment()? || dealer_ends.iter().flatten().any(|end| end.position > after) {
+            || self.timing_plan != timing.commitment()? || roster.f != 1 || roster.coordinates.len() != 4 {
             return Err(invalid("inconsistent SCHEDULE preparation inputs"));
         }
         let mut header = native.get_header(parent).map_err(Error::other)?;
         let observed_through = header.blue_score;
-        if header.hash != parent || observed_through < deadline || observed_through - after > max_span {
+        if header.hash != parent || observed_through < deadline || observed_through - timing.exchange_through > max_span {
             return Err(invalid("selected prefix does not cover bounded SCHEDULE Ready window"));
         }
-        let mut records = Vec::new();
         let mut remaining = max_entries;
+        let dealer_ends = crate::palw_tb1::vss_public::schedule_dealer_ends(native, parent, roster, round_ref,
+            [timing.exchange_through, timing.complaints_through, timing.reveals_through, after], max_span, &mut remaining)?;
+        let mut records = Vec::new();
         while header.blue_score > after {
             if header.blue_score <= deadline {
-                let acceptance = native.get_block_acceptance_data(header.hash).map_err(Error::other)?;
-                for group in acceptance.iter().filter(|g| !g.accepted_transactions.is_empty()) {
-                    remaining = remaining.checked_sub(group.accepted_transactions.len())
-                        .ok_or_else(|| invalid("SCHEDULE Ready acceptance scan exceeds budget"))?;
-                    let body = verified_schedule_body(native, group.block_hash)?;
-                    for entry in &group.accepted_transactions {
-                        let tx = body.transactions.get(entry.index_within_block as usize)
-                            .filter(|tx| tx.id() == entry.transaction_id)
-                            .ok_or_else(|| invalid("SCHEDULE Ready acceptance differs from body"))?;
-                        if tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE || tx.inputs.is_empty() { continue; }
-                        if let Some(row) = ready_carrier::decode_ready(&tx.payload, header.blue_score)
-                            && row.round_ref == round_ref {
-                            if records.len() >= max_ready { return Err(invalid("SCHEDULE Ready rows exceed budget")); }
-                            records.push((row.dealer_slot, row.holder_slot, row.position, row.end, row.signature.to_vec()));
-                        }
+                visit_schedule_carriers(native, header.hash, &mut remaining, |tx| {
+                    if let Some(row) = ready_carrier::decode_ready(&tx.payload, header.blue_score)
+                        && row.round_ref == round_ref {
+                        if records.len() >= max_ready { return Err(invalid("SCHEDULE Ready rows exceed budget")); }
+                        records.push((row.dealer_slot, row.holder_slot, row.position, row.end, row.signature.to_vec()));
                     }
-                }
+                    Ok(())
+                })?;
             }
             let prev = native.get_ghostdag_data(header.hash).map_err(Error::other)?.selected_parent;
             let prior = native.get_header(prev).map_err(Error::other)?;
@@ -159,7 +156,7 @@ impl ScheduleRound {
         let ready: Vec<_> = records.iter().map(|(dealer, holder, position, end, signature)| Tb1Ready {
             round_ref, dealer_slot: *dealer, holder_slot: *holder, position: *position, end: *end, signature,
         }).collect();
-        let cut = Tb1PreparationCut { round_ref, deadline_position: deadline, observed_through, dealer_ends, ready: &ready };
+        let cut = Tb1PreparationCut { round_ref, deadline_position: deadline, observed_through, dealer_ends: &dealer_ends, ready: &ready };
         Tb1Qualification::resolve(roster, round_ref, timing.resources.as_bytes(), dealers, &cut, max_ready, ready_carrier::READY_MESSAGE_BYTES)
             .map_err(|_| invalid("invalid selected SCHEDULE qualification"))
     }
@@ -276,6 +273,29 @@ fn verified_schedule_body(native: &dyn crate::api::ConsensusApi, carrier: Hash64
         NativeDecodeErrorV1::Resource(reason) => Error::other(reason.to_string()),
     })?;
     Ok(body)
+}
+
+/// Visit funded lifecycle records in native acceptance order at this selected block.
+pub(crate) fn visit_schedule_carriers(
+    native: &dyn crate::api::ConsensusApi, accepting: Hash64, remaining: &mut usize,
+    mut visit: impl FnMut(&crate::tx::Transaction) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let acceptance = native.get_block_acceptance_data(accepting).map_err(Error::other)?;
+    for group in acceptance.iter().filter(|group| !group.accepted_transactions.is_empty()) {
+        *remaining = remaining.checked_sub(group.accepted_transactions.len())
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance scan exceeds budget"))?;
+        let body = verified_schedule_body(native, group.block_hash)?;
+        for entry in &group.accepted_transactions {
+            let tx = body.transactions.get(entry.index_within_block as usize)
+                .filter(|tx| tx.id() == entry.transaction_id)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance differs from body"))?;
+            if tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && !tx.inputs.is_empty() {
+                visit(tx)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Resolve the funded lifecycle transaction from native acceptance, then
@@ -579,6 +599,31 @@ mod tests {
     }
 
     #[test]
+    fn schedule_phase_scans_share_the_entry_budget_and_verify_acceptance_before_filtering() {
+        use crate::{acceptance_data::{AcceptanceData, AcceptedTxEntry, MergesetBlockAcceptanceData},
+            api::ConsensusApi, block::Block, config::genesis::PALW_T12_GENESIS, errors::consensus::ConsensusResult};
+        use std::sync::Arc;
+        struct History(Block, AcceptanceData);
+        impl ConsensusApi for History {
+            fn get_block(&self, _: Hash64) -> ConsensusResult<Block> { Ok(self.0.clone()) }
+            fn get_block_acceptance_data(&self, _: Hash64) -> ConsensusResult<Arc<AcceptanceData>> {
+                Ok(Arc::new(self.1.clone()))
+            }
+        }
+        let block = Block::from(&PALW_T12_GENESIS);
+        let hash = block.hash();
+        let entry = AcceptedTxEntry { transaction_id: block.transactions[0].id(), index_within_block: 0 };
+        let mut history = History(block, vec![MergesetBlockAcceptanceData { block_hash: hash, accepted_transactions: vec![entry] }]);
+        let mut remaining = 1;
+        visit_schedule_carriers(&history, hash, &mut remaining, |_| unreachable!("coinbase must never supply a SCHEDULE record")).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(visit_schedule_carriers(&history, hash, &mut remaining, |_| Ok(())).is_err());
+        history.1[0].accepted_transactions[0].index_within_block = u32::MAX;
+        remaining = 1;
+        assert!(visit_schedule_carriers(&history, hash, &mut remaining, |_| Ok(())).is_err());
+    }
+
+    #[test]
     fn freeze_quorum_skips_a_bad_peer_and_rejects_repeated_seats() {
         use libcrux_ml_dsa::ml_dsa_87;
         let freeze = Hash64::from_bytes([7; 64]);
@@ -604,13 +649,15 @@ mod tests {
     #[test]
     fn release_window_and_ready_capacity_are_committed_before_vss() {
         let plan = ScheduleTimingPlan { governing_plan: Hash64::from_bytes([1; 64]), resources: Hash64::from_bytes([2; 64]),
-            ready_after: 2, ready_through: 6, release_from: 14, deadline_exclusive: 19 };
+            exchange_through: 0, complaints_through: 1, reveals_through: 2, ready_after: 4, ready_through: 6, release_from: 14, deadline_exclusive: 19 };
         let commitment = plan.commitment().unwrap();
-        for changed in [ScheduleTimingPlan { ready_after: 1, ..plan }, ScheduleTimingPlan { ready_through: 7, ..plan },
+        for changed in [ScheduleTimingPlan { ready_after: 3, ..plan }, ScheduleTimingPlan { ready_through: 7, ..plan },
             ScheduleTimingPlan { release_from: 13, ..plan }, ScheduleTimingPlan { deadline_exclusive: 20, ..plan },
             ScheduleTimingPlan { resources: Hash64::default(), ..plan }, ScheduleTimingPlan { governing_plan: Hash64::default(), ..plan }] {
             assert_ne!(commitment, changed.commitment().unwrap());
         }
+        assert!(ScheduleTimingPlan { reveals_through: plan.ready_after, ..plan }.commitment().is_err());
+        assert_ne!(commitment, ScheduleTimingPlan { reveals_through: 3, ..plan }.commitment().unwrap());
         assert!(ScheduleTimingPlan { release_from: 11, ..plan }.commitment().is_err());
         assert!(ScheduleTimingPlan { release_from: 12, ..plan }.commitment().is_ok());
         assert!(plan.permits_freeze(6, 13));

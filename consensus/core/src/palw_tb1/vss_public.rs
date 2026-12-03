@@ -307,6 +307,33 @@ pub fn resolve_vss_end(
     Ok(transcript.dealer_end(roster, round, dealer, &cuts, window.consistent_end))
 }
 
+pub(crate) fn schedule_dealer_ends(
+    native: &dyn ConsensusApi, parent: Hash64, roster: Tb1Roster<'_>, round: &[u8; 64],
+    scores: [u64; 4], max_span: u64, remaining: &mut usize,
+) -> io::Result<[Option<Tb1DealerEnd>; 4]> {
+    if roster.f != 1 || roster.coordinates.len() != 4 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected SCHEDULE VSS roster"));
+    }
+    let (cuts, blocks) = phase_history(native, parent, scores, max_span, 3)?;
+    let mut transcripts: [PublicTranscript; 4] = Default::default();
+    let public = PublicRoster::Bootstrap(roster);
+    for (hash, blue) in blocks.into_iter().rev() {
+        let phase = scores[1..].partition_point(|&end| end < blue);
+        if phase != 0 && transcripts.iter().all(|t| !t.has_complaints()) { break; }
+        crate::palw_unified_carrier_and_eligibility_v1::schedule::visit_schedule_carriers(native, hash, remaining, |tx| {
+            for (dealer, transcript) in transcripts.iter_mut().enumerate() {
+                if phase != 0 && !transcript.has_complaints() { continue; }
+                if let Some(frame) = decode_frame(public, &tx.payload, round, dealer, phase as u8, cuts[phase]) {
+                    let _ = transcript.apply(phase as u8, dealer, public, frame);
+                    break;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(std::array::from_fn(|dealer| transcripts[dealer].dealer_end(roster, round, dealer, &cuts, scores[3])))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn read_vss_public(
     native: &dyn ConsensusApi,
@@ -617,10 +644,38 @@ fn read_public(
         None => native.get_header(window.exchange_end).map_err(io::Error::other)?.blue_score,
     };
     let boundaries = [start, window.complaints_end, window.reveals_end, window.consistent_end];
+    if dealer >= roster.dimensions().0 { return Err(invalid("invalid VSS dealer")); }
+    let (cuts, blocks) = phase_history(native, parent, boundaries, max_span, last_cut)?;
+    if scheduled_start.is_none() && cuts[0] != window.exchange_end {
+        return Err(invalid("VSS exchange cutoff differs from the selected branch"));
+    }
+    let mut transcript = PublicTranscript::default();
+    for (hash, blue) in blocks.into_iter().rev() {
+        let phase = boundaries[1..].partition_point(|&end| end < blue);
+        if phase != 0 && transcript.complaints.is_empty() {
+            break;
+        }
+        let block = native.get_block(hash).map_err(io::Error::other)?;
+        if block.hash() != hash {
+            return Err(invalid("VSS body differs from the selected header"));
+        }
+        for tx in block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
+            if let Some(frame) = decode_frame(roster, &tx.payload, round, dealer, phase as u8, cuts[phase]) {
+                let _ = transcript.apply(phase as u8, dealer, roster, frame);
+            }
+        }
+    }
+    Ok((transcript, cuts))
+}
+
+fn phase_history(
+    native: &dyn ConsensusApi, parent: Hash64, boundaries: [u64; 4], max_span: u64, last_cut: usize,
+) -> io::Result<([Hash64; 4], Vec<(Hash64, u64)>)> {
+    let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
+    let start = boundaries[0];
     let mut header = native.get_header(parent).map_err(io::Error::other)?;
     let last_score = boundaries[last_cut];
-    if dealer >= roster.dimensions().0
-        || !boundaries.windows(2).all(|scores| scores[0] < scores[1])
+    if !boundaries.windows(2).all(|scores| scores[0] < scores[1])
         || header.blue_score < last_score
         || header.blue_score - start > max_span
     {
@@ -645,24 +700,8 @@ fn read_public(
         }
         header = prior;
     }
-    if (scheduled_start.is_none() && cuts[0] != window.exchange_end) || cuts[..=last_cut].contains(&Hash64::default()) {
+    if cuts[..=last_cut].contains(&Hash64::default()) {
         return Err(invalid("VSS phase cuts absent from the selected branch"));
     }
-    let mut transcript = PublicTranscript::default();
-    for (hash, blue) in blocks.into_iter().rev() {
-        let phase = boundaries[1..].partition_point(|&end| end < blue);
-        if phase != 0 && transcript.complaints.is_empty() {
-            break;
-        }
-        let block = native.get_block(hash).map_err(io::Error::other)?;
-        if block.hash() != hash {
-            return Err(invalid("VSS body differs from the selected header"));
-        }
-        for tx in block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
-            if let Some(frame) = decode_frame(roster, &tx.payload, round, dealer, phase as u8, cuts[phase]) {
-                let _ = transcript.apply(phase as u8, dealer, roster, frame);
-            }
-        }
-    }
-    Ok((transcript, cuts))
+    Ok((cuts, blocks))
 }
