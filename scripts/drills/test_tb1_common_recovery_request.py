@@ -347,6 +347,21 @@ class CommonRecoveryTest(unittest.TestCase):
                 self.assertEqual([w['minimumWidthBlue'] for w in rows], widths)
                 self.assertFalse(any(w['fitsIndividually'] for w in rows))
 
+    def test_projection_distinguishes_missing_anchor_from_missing_transport_slot(self):
+        rounds = {p: dict(vssAndFreezeBlue=[1, 49, 65, 81, 97, 100]) for p in ('EXEC', 'PANEL', 'ROLE')}
+        phases = {p: [[0]*6 for _ in range(9)] for p in rounds}
+        for w in r.public_capacity_review(rounds, signature_bytes=4627)['publicVssStageEnvelopes']:
+            stage = ['complaint','correction','consistent','ready'].index(w['stage'])+1
+            size = w['payloadBytesPerRecord']
+            load = r.carrier_load(1, size)
+            phases[w['purpose']][stage] = [load['computeMass'], load['transientMass'], 0, 0, size, 0]
+        for omitted, counts in [(None,(1,1,1)), (1,(0,1,0)), (2,(1,0,0)), (49,(0,0,0))]:
+            samples = [(None, blue, 0, 0) for blue in range(97,-1,-1) if blue != omitted]
+            result = r.vss_inclusion_windows(rounds, 0, samples, phases)
+            self.assertEqual(result['complete'], 1)
+            self.assertEqual(tuple(result[k] for k in ('exactVssAnchors','fullStageTransportRoom','both')), counts)
+        self.assertEqual(r.vss_inclusion_windows(rounds, 0, samples[1:], phases)['complete'], 0)
+
     def test_joint_ready_reserves_its_entire_slice_until_exec_freeze(self):
         plan = proposal()
         plan.update(serviceUntilExclusive=420, evidenceUntilExclusive=430)

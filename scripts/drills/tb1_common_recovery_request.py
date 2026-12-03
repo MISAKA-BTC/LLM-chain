@@ -679,6 +679,44 @@ def registration_daa_range(samples, seats):
     return [min(increments), max(increments)]
 
 
+def vss_inclusion_windows(rounds, origin_blue, samples, phases):
+    """Translate the proposed cuts over actual selected scores, preserving skipped blue positions."""
+    from bisect import bisect_right
+    blues = [row[1] for row in reversed(samples)]
+    if not blues or any(a >= b for a, b in zip(blues, blues[1:])):
+        raise ValueError('VSS projection requires strictly increasing selected blue scores')
+    selected = set(blues)
+    stages = []
+    exact = set()
+    for w in public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES)['publicVssStageEnvelopes']:
+        p, name = w['purpose'], w['stage']
+        phase = ('complaint', 'correction', 'consistent', 'ready').index(name) + 1
+        start, end = w['afterBlue']-origin_blue, w['throughBlue']-origin_blue
+        if start < 0 or end <= start:
+            return dict(available=False, reason='preparation already started or cuts are unordered')
+        exact.add(start)  # exchange, complaint, reveal and consistency transcript anchors
+        load = carrier_load(1, w['payloadBytesPerRecord'])
+        row = phases[p][phase]
+        per_block = min(row[0] // load['computeMass'], row[1] // load['transientMass'], row[4] // w['payloadBytesPerRecord'])
+        stages.append((start, end, per_block, w['maxDistinctRecords']))
+    horizon = max(end for _, end, _, _ in stages)
+    complete = exact_count = room_count = both = 0
+    for base in blues:
+        if base + horizon > blues[-1]:
+            break
+        complete += 1
+        anchors = all(base + offset in selected for offset in exact)
+        room = all((bisect_right(blues, base+end) - bisect_right(blues, base+start)) * per_block >= count
+                   for start, end, per_block, count in stages)
+        exact_count += anchors
+        room_count += room
+        both += anchors and room
+    return dict(available=True, complete=complete, insufficientSuffix=len(blues)-complete,
+                exactVssAnchors=exact_count, fullStageTransportRoom=room_count, both=both,
+                horizonBlue=horizon, scope='Historical selected scores through Ready. Excludes DAA expiry, '
+                'traffic, freeze and actual delivery; maximum canonical VSS records per stage.')
+
+
 def initial_recovery_window(proposal, samples, private_round_bytes=None, *, parent_carriage=False):
     """Apply the native inclusive blue lead and exclusive DAA expiry to observed header increments."""
     tip, blue, daa, _ = samples[0]
@@ -1031,7 +1069,7 @@ def main():
     p.add_argument('--approved-assignment', help='assignment digest from independent review')
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
     p.add_argument('--preview-rpc-port', type=int, help='ask the testnet-12 node to preview this exact unsigned TB1RCV03 request before exporting it')
-    p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with 192 selected testnet-12 intervals')
+    p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with selected testnet-12 history (512 headers for authenticated handover, otherwise 193)')
     p.add_argument('--successor-public-keys', type=Path, nargs=4, help='four public custody JSON files in signed seat order')
     p.add_argument('--protected-block-mass', type=int, nargs=2, metavar=('COMPUTE', 'TRANSIENT'),
                    help='check guaranteed simultaneous Court and ordinary Mass alongside the full TB1 partition; this does not predict template inclusion time')
@@ -1096,11 +1134,13 @@ def main():
             from contextlib import closing
             from misaka_wrpc_json import WsRpc
             with closing(WsRpc(port=args.timing_rpc_port, timeout=10)) as rpc:
-                samples = observe_timing(rpc)
+                samples = observe_timing(rpc, headers=512) if key_bound else observe_timing(rpc)
                 if not key_bound:
                     depths = publication_depths(rpc, samples[0])
                 if key_bound:
-                    timing = dict(publicationPolicy=policy, closeDepth=short_freeze_timing(samples, authenticated_handover=True),
+                    timing = dict(publicationPolicy=policy, vssInclusionWindows=vss_inclusion_windows(
+                                      proposal['rounds'], samples[0][1], samples, reviewed_policy['profile']['phases']),
+                                  closeDepth=short_freeze_timing(samples, authenticated_handover=True),
                                   recoveryWindow=initial_recovery_window(proposal, samples, loads['privateExchange']['logicalBytesPerRound'], parent_carriage=True),
                                   cohortPreparation='owner key registration, handover inclusion and lead time must be verified')
                 elif short:

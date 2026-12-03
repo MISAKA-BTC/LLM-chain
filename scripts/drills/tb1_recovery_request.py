@@ -95,14 +95,14 @@ def public_plan(path, valid_from, deadline):
     return digest(config['suite'], 64) + roster + rows, bytes(opening), canonical_terms
 
 
-def observe_timing(rpc, anchor=None):
+def observe_timing(rpc, anchor=None, *, headers=193):
     """Read a pinned selected-parent window; every interval uses header DAA and blue."""
     dag = rpc.call('getBlockDagInfo')
     if dag['network'] != 'testnet-12':
         raise ValueError('expected the public testnet-12 RPC')
     tip = cursor = anchor or dag['sink']
     rows = []
-    for _ in range(193):
+    for _ in range(headers):
         block = rpc.call('getBlock', {'hash': cursor, 'includeTransactions': False})['block']
         h, v = block['header'], block['verboseData']
         if h['hash'] != cursor or v['hash'] != cursor or not v['isChainBlock']:
