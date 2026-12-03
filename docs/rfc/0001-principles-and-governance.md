@@ -96,7 +96,7 @@ native UTXO署名の基盤profileはML-DSA-87 P2PKHを用いる。public keyは2
 
 ### 9.2 保護範囲と強度の主張
 
-EVMへ預けたLMCのECDSAアカウント署名は、今回ユーザーが指定した耐量子要件の例外とする。この例外をnative UTXOの支出、MAD2の採用・停止・解除・廃止、Miner/Panel/Courtの署名検査へ広げない。EVMアカウントに属するPOSITION等の権利は同じEOA認可に従うため、native側と同じ耐量子認可を持つとは表示しない。
+2026-12-04の設計決定により、ローンチ用profileではEVM預入LMC・POSITIONを含むECDSA例外を撤回する。新規認可は本RFC §10および[RFC-0015 §9.1](0015-dag-blocks-and-settlement.md)に従う。旧規則で受理したブロックは元の規則で検証する。
 
 主要署名はML-DSA-87、TB1の秘密通信はRFC-0006のML-KEM-768・ML-DSA-87・AES-256-GCMを使用する。新規鍵生成は256-bitの元エントロピーを最低条件とし、量子探索による余裕を考慮する。一般P2P通信の秘匿はこの主張に含めない。
 
@@ -109,3 +109,26 @@ consensusのblock/transaction/Merkle identityは対象networkが固定したHash
 genesisのnative premine総額は各networkで10,000,000,000 BILIに固定し、複数のwallet・bootstrap用途・運用者への割当はその内訳とする。bond登録や市場virtual reserveを追加の通貨mintにしない。通貨表示の旧MSKラベルは別assetを意味せず、base unitと既存署名額を改名で変更しない。
 
 詳細な基盤encodingは[暗号仕様](../spec/pq/kaspa-pq-spec.md)と[PQ設計](../design/pq/kaspa-pq-design-mldsa87.md)へ型単位で結び付ける。これらの旧記述と競合する場合は本節の現行profileと明示的なnetwork migrationを優先し、同一台帳の意味を黙って変更しない。
+
+## 10. ローンチ用の共通耐量子認可（2026-12-04 設計採択、未発効）
+
+### 認証方式と鍵の世代
+
+nativeとEVMは同じ認証ポリシー台帳と方式検証器を参照する。署名、KEM、共通鍵暗号、UTXO commitment、署名対象hashは用途別に方式ID・版・domainを固定する。初期の通常署名はML-DSA-87、独立復旧署名はSLH-DSA-SHAKE-256s、TB1通信はML-KEM-768・AES-256-GCMと当該用途の署名を使用する。§9.1のnativeアドレス導出は方式切替の対象外とする。署名対象hashは版管理し、既存契約のpreimageを保存する。[FIPS 204](https://doi.org/10.6028/NIST.FIPS.204)・[FIPS 205](https://doi.org/10.6028/NIST.FIPS.205)
+
+| 操作 | 必要な認証 |
+|---|---|
+| 通常送金、Miner・Panelの日常役務 | 登録された通常鍵によるML-DSA-87。高保護UTXOはML-DSAとSLH-DSAの両署名 |
+| 通常の鍵・policy更新、方式移行 | 同一本文への両署名、新鍵の所持確認、世代の単調増加 |
+| 個別の緊急復旧 | 障害前に登録した独立復旧資格と、該当する緊急状態の専用遷移 |
+| モデルの重要決定、暗号方式の通常更新 | 各投票席が独立鍵で同一本文に両署名し、凍結rosterの定足数を満たす |
+
+AUTH_REGISTERは現所有者と新鍵の所持を検証して初期世代を一度だけ作る。旧UTXOの所有者は元scriptと完全長の鍵識別子で照合する。標準walletは初回利用時に独立した乱数で作った復旧鍵を登録する。AUTH_ROTATE、AUTH_UPGRADE、AUTH_POLICY_UPDATEは現在世代を条件に次世代へ移す。AUTH_FREEZEは規定した資格で対象の新規支出を保留し、AUTH_RECOVERは事前登録済みの復旧先へ権限を移す。登録後は旧鍵単独で元UTXOや代理経路を消費できない。復旧資格がないまま通常方式が破られた資産は保留し、事後に提示された鍵や委員判断で所有者を再割当しない。
+
+### 方式の発効と履歴
+
+REGISTERED、ACTIVE、DEPRECATED、MIGRATION、FROZEN、RETIREDごとに新規登録・通常支出・移行・履歴検証の許可を定める。非推奨は新規登録を閉じ、移行中は指定した旧新世代の移行資格を検査する。停止・廃止後は当該方式単独の新規認可を拒否する。共通BFTの署名・roster・journalを利用し、モデル認可と別の権限、domain、定足数証明を要求する。委員は独立した両鍵を事前登録する。片方の破綻時に健全な側で可能な緊急操作と定足数をgenesis規則に固定し、平常時の片署名への格下げを禁止する。投票で許可できるのは配布済み検証器と既定の状態遷移のみ。個人の鍵・残高を書き換える権限を与えない。
+
+署名本文にはnetwork/genesis、操作、方式・policy ID、世代、対象・額、nonceと適用境界を結合する。全入口で同じ選択枝の規則を検査する。署名本数・長さ・検証回数・bytesには既存Massと固定上限を適用する。過去の鍵と決定証明を再生できるsnapshotを保持し、reorgでpolicy・nonce・資産を一緒にundo/redoする。破綻後の旧署名だけでは正しい履歴を識別できない。破綻前に認証された状態commitmentとIBDの信頼起点、その更新と配布手順を確定するまで公開しない。
+
+実装前にwire形式、方式別の許可表、復旧の発動・解除条件、緊急定足数、保持期限と検証コストを確定する。公開前には鍵交換、旧署名拒否、片方式停止中の復旧、二重使用拒否、境界reorg、pruned／archival IBDの状態一致を試験する。ローンチ設計の採択は現用testnetの発効を意味しない。

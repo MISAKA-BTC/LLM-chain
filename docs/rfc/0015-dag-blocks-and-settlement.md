@@ -62,6 +62,16 @@ nativeは8小数、EVMの表示単位は18小数とするprofileでは`EVM_NATIV
 
 chain ID、gas schedule、payload limit、script bridge、receipt形式と発効はnetwork policyへ固定する。未採択の並列lane・別finality案を現行の受賞条件へ追加しない。EVMの存在はLLM計算の暗号学的証明を許可するものではない。
 
+### 9.1 旧Ethereumアドレス方式の廃止（ローンチ設計、未発効）
+
+発効後はsecp256k1公開鍵から導出したEOAを送信元・所有資格・新規入金先として受け付けない。EVMの20-byte値はアカウントとコントラクトを識別する内部番号として維持する。外部利用者の所有資格はRFC-0001 §10の完全長native所有者IDとpolicy世代で検証する。台帳上の対応表に一意制約を設け、既存EOA、既存・予約済みcontract、precompile、他所有者との重複を拒否する。単なる160-bit切詰め、一番乗り登録、旧ECDSAによる自己申告では所有権を得られない。CREATE／CREATE2にも同じ占有検査を適用する。
+
+新規取引は版付きPQ envelopeにchain ID、所有者・policy世代、内部送信元、宛先またはcreate、nonce、value、calldata、gas上限・手数料、期限を結合する。Nodeが共通検証器で認可した送信元だけをEVMに渡す。native入金、出金、EVM内LMC移転、POSITION・allowance、代理実行、bridge、バンドル・relayにも同じ境界を適用する。入出金は元の原資・reserve・一回消費を照合する。旧Ethereum署名取引はRPC・mempool・P2P・ブロック受理の全入口で拒否する。RPCの照会、ABI、Solidity、bytecode、通常のopcode・gasおよびERC-20/721のインターフェースは適用可能な範囲で維持する。署名・送信にはPQ対応wallet・SDKを要する。
+
+旧ECRECOVERの認可、ECDSA permit・meta-transaction、楕円曲線署名・pairingを用いる旧bridge等を保護資産の認可経路から除く。ローンチprofileは該当precompileを無効化または保護資産から隔離し、版付きML-DSA・SLH-DSA検証precompileの入出力、失敗時の挙動、gasと最大入力を固定する。任意bytecodeは旧検証を自前で実装できるため、precompile停止のみで全アプリの耐量子性を保証できない。LMC・正規POSITIONを動かせる契約、更新可能な実装、委任先を通した旧認可の排除方法を確定し、境界を実証できない経路は有効化しない。
+
+既存EOAの残高・未決入出金・allowance・注文は切替直前の選択枝で棚卸しする。事前に正規のPQ結合を立証できない資産は保全・凍結し、再割当や自動burnを禁止する。旧blockの再生には当時の規則を使用する。切替境界前後で所有者、供給量、reserve、nonce、commitmentの一致をreorg・restart・IBDで確認する。内部番号の割当、旧資産移行、PQ envelope、precompileの詳細と発効DAAは未確定である。
+
 ## 10. 係争と不可逆な支払い
 
 同じ選択親・受付世代で異議期間、同batchの申立・失効・依存取消を評価してから当選権利の使用、受賞支払い、safe・settled frontierの進行を判定する。反証が勝ったclaimの寄与を追跡し、不可逆な出力・外部確定が一度も発生していないことを履歴で検査する。
