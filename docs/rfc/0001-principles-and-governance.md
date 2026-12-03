@@ -1,6 +1,6 @@
 # RFC-0001 — 設計原則・責務・適用範囲
 
-- 文書日付：2026-11-26（Asia/Tokyo）
+- 文書日付：2026-12-03（Asia/Tokyo）
 - 文書区分：**DESIGN_SPECIFICATION**。採択済みの規則を統合する。提案に限る部分は該当節で明示する。
 - 判断理由：[ADR-0001](../adr/0001-principles-and-authority.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -85,6 +85,22 @@ MOE3の共通coinbase配分は50/20/20/5/5。Courtの個別slashは実回収額�
 MISAKAはupstream Kaspaと別networkとして、genesis、network ID、handshake、address prefix、既定port、seedを識別する。公開・testnet・devnetも別identity・データ領域・署名scopeを持つ。tokenの名称変更をaddress prefixやwire domainの変更へ読み替えない。
 
 native UTXO署名の基盤profileはML-DSA-87 P2PKHを用いる。public keyは2592 bytes、signatureは4627 bytes。署名contextは`kaspa-pq-v2/tx/mldsa87`、sighash domainは`kaspa-pq-v2/sighash/mldsa87`。address payloadは`kaspa-pq-v2/address/mldsa87`を鍵domainとするBLAKE2b-512の64 bytesで、支出側も同じ導出を使う。長さ・型・canonical push・script上界は重い署名検査の前に確認する。既存tagの値はこの文書改番で変更しない。
+
+### 9.1 耐量子性修正で固定するアドレスと鍵生成
+
+2026-12-03のユーザー指定により、既存の鍵・アドレス導出を固定する。`wallet/keys/src/kaspa_pq.rs` のseed導出、domain、network/account/change/indexの符号化、公開鍵から上記64-byte payloadへのhash、既存version/prefix/codecを変更しない。UTXO commitmentの新方式はアドレス・署名対象・財布の鍵導出には適用しない。
+
+新しいmnemonicの乱数生成はCSPRNGから32 bytesを得る24語だけとする。12語指定は生成・storageの変更より前に拒否する。既存12語のparse・import・復元とpassphrase処理は維持し、同じ入力から同じ鍵・アドレスを返す。既存12語をKDFで引き伸ばしても元エントロピーは増えないため、256-bitの元エントロピーへ移行する場合は独立した新規乱数と通常送金を用いる。復元APIは利用者提供のentropyの質を認定しない。
+
+### 9.2 保護範囲と強度の主張
+
+EVMへ預けたLMCのECDSAアカウント署名は、今回ユーザーが指定した耐量子要件の例外とする。この例外をnative UTXOの支出、MAD2の採用・停止・解除・廃止、Miner/Panel/Courtの署名検査へ広げない。EVMアカウントに属するPOSITION等の権利は同じEOA認可に従うため、native側と同じ耐量子認可を持つとは表示しない。
+
+主要署名はML-DSA-87、TB1の秘密通信はRFC-0006のML-KEM-768・ML-DSA-87・AES-256-GCMを使用する。新規鍵生成は256-bitの元エントロピーを最低条件とし、量子探索による余裕を考慮する。一般P2P通信の秘匿はこの主張に含めない。
+
+ML-DSA-87のNIST Security Category 5、ML-KEM-768のCategory 3、512-bit hashの出力幅は異なる尺度である。全部品へ同じ量子bit強度を付けない。UTXOはRFC-0018の要素写像・lane構成・最終hashを通した評価を要し、TB1の合成評価はRFC-0006 §11.2の未完条件を維持する。旧12語、旧UTXO方式を含む履歴、未発効presetまで「256-bit量子安全性確認済み」としない。
+
+### 9.3 その他の基盤identity
 
 consensusのblock/transaction/Merkle identityは対象networkが固定したHash64型で扱い、32-byteのEVM値、Ticket又は別suiteの値へ暗黙truncateしない。UTXO commitmentは専用の64-byte型で、RPC/SDKでも幅を保持する。基盤native署名profileを、TB1などが明示している別用途suiteへ自動置換しない。EVMの署名domainはRFC-0015で分離する。
 

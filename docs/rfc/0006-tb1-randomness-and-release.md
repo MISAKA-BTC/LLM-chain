@@ -1,6 +1,6 @@
 # RFC-0006 — TB1：用途別乱数・公開・復元
 
-- 文書日付：2026-11-26（Asia/Tokyo）
+- 文書日付：2026-12-03（Asia/Tokyo）
 - 文書区分：**ADOPTED_DESIGN_NOT_ACTIVATED**。TB1の用途別秘密・suite・freeze・公開規則を維持する。
 - 判断理由：[ADR-0006](../adr/0006-threshold-randomness-and-custody.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -88,12 +88,16 @@ FreezeRecord = {
 | 座標 | roster slotに対応する相異なる非0 field値。indexと鍵をnativeが固定 |
 | 秘密・係数 | 理想モデルでは独立一様。実装では適切なentropyでseedしたCSPRNGとrejection sampling |
 | VSS | Asharov–Lindell ECCC TR11-036 revision5 §5 Protocol5.6の完全手順 |
-| 認証 | ML-DSA-65。鍵登録・所有証明・context・正規符号化を検査 |
+| 認証 | ML-DSA-87（公開鍵2592 bytes、署名4627 bytes）。鍵登録・所有証明・context・正規符号化を検査 |
 | 私信 | ML-KEM-768、認証・鍵確認・用途別sessionを組み合わせたchannelとAES-256-GCM |
 | context/commitment hash | SHA3-512、64byte |
 | seed | SHAKE256、32byte |
 
 ML-KEM単独を認証channel、ML-DSA単独をVSSとして扱わない。KDF、認証handshake、鍵確認、AEAD nonce/counterの永続化と再起動、送受信方向・sequence、標準訂正、wire vectors、資源上限を固定し実装検証するまで有効化しない。rejection samplingは剰余偏りを除くが低entropyを高entropyへ変えない。
+
+認証の実suiteは `misaka/palw/tb1-channel` とnativeのML-DSA-87に一致させる。旧表の65表記は修正するが、実装で固定された87のwire長、署名context、message domain、鍵identityを変更しない。nativeの通常検証とTB1 holderの認証は同じportable検証backendを用い、署名者を別CPU/backendで認識し直す経路を作らない。
+
+private channelはrecordごと・再試行ごとに新しいephemeral KEM材料を生成し、送受信者、用途、round、record digestを認証transcriptへ束縛する。非canonical KEM公開鍵は署名済みでも拒否し、fresh encapsulationに対するreceiver confirmationが成立する前に秘密payloadを送らない。一つのderived AEAD keyで固定nonceを再利用するsession拡張や、過去confirmationによる継続を認めない。これらの実装検査を§11.2の合成評価の代わりにしない。
 
 TB1の64byte context digest、32byte seed、既存64byte native beaconは異なる型である。旧値の先頭32byteへの切詰め、暗黙padding、旧codecへの詰替えを禁止する。既存attempt IDの幅は当該実行profileに従い、新しいBeaconRefを含む正規codecとして版付けする。
 

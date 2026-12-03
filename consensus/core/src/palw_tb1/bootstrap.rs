@@ -18,7 +18,7 @@ const MAX_READY: usize = 32;
 #[derive(Clone, BorshSerialize, BorshDeserialize)]
 pub struct Tb1BootstrapPlan {
     pub isolation: Hash64,
-    pub holder_keys: [[u8; 2592]; 4],
+    pub holder_keys: [[u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN]; 4],
     pub exchange_blue: u64,
     pub complaint_blue: u64,
     pub reveal_blue: u64,

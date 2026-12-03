@@ -28,6 +28,9 @@ impl Params {
     /// The same shape applies to `TokenParams`: its fences cannot be armed without also freezing
     /// the emission constants that are `TBD` while it is inert, and those are not fences either.
     pub(super) fn normalize_values_a_scheduled_fence_drags_with_it(&mut self) {
+        if self.utxo_commitment_v2 == Some(ForkActivation::never()) {
+            self.utxo_commitment_v2 = None;
+        }
         // **The TIR frame cost model is a value its fences drag with them** (lane ACT2, 2026-10-27). It has no height of its own;
         // only `palw_tir_public_conviction_v1` and `palw_tir_bounded_door_v1` read it. Where neither is active at genesis, a build
         // that carries the value for a SCHEDULED fence must keep the identity of a build without it, or a release scheduling the
@@ -1391,6 +1394,7 @@ impl Params {
             pow_palw_ollama_activation: _,
             pq_enforcement: _,
             pq_activation_daa_score: _,
+            utxo_commitment_v2,
             evm_activation_daa_score: _,
             evm_gas_pool_v2_activation_daa_score: _,
             evm_f002_withdraw_cap_activation_daa_score: _,
@@ -1756,6 +1760,8 @@ impl Params {
             ("palw_share_growth_final", *palw_share_growth_final),
             // P0a: a top-level fence an un-upgraded peer does not implement.
             ("palw_gdn_key_heads", *palw_gdn_key_heads),
+            // Also advertised to the fork-id gate; absent on every shipped preset.
+            ("utxo_commitment_v2", *utxo_commitment_v2),
         ]
     }
 
@@ -1768,6 +1774,10 @@ impl Params {
         h.write(b"schedule");
         let mut scores = self.clone();
         scores.for_each_fence(&mut |score| h.write(score.to_le_bytes()));
+        if let Some(activation) = self.utxo_commitment_v2 {
+            h.write(b"utxo_commitment_v2");
+            h.write(activation.daa_score().to_le_bytes());
+        }
         // **ADR-0065 D1's window rides with its fence HERE, and only here.**
         //
         // `for_each_fence` must never see this duration — the identity visitor normalises every
@@ -3320,6 +3330,7 @@ impl Params {
             pow_palw_ollama_activation,
             pq_enforcement: _,
             pq_activation_daa_score,
+            utxo_commitment_v2,
             evm_activation_daa_score,
             evm_gas_pool_v2_activation_daa_score,
             evm_f002_withdraw_cap_activation_daa_score,
@@ -3333,6 +3344,9 @@ impl Params {
         fork(pow_palw_activation, visit);
         fork(pow_palw_ollama_activation, visit);
         visit(pq_activation_daa_score);
+        if let Some(activation) = utxo_commitment_v2 {
+            fork(activation, visit);
+        }
         visit(evm_activation_daa_score);
         visit(evm_gas_pool_v2_activation_daa_score);
         visit(evm_f002_withdraw_cap_activation_daa_score);
@@ -4982,6 +4996,7 @@ impl Params {
             pow_palw_ollama_activation,
             pq_enforcement,
             pq_activation_daa_score,
+            utxo_commitment_v2,
             evm_activation_daa_score,
             evm_gas_pool_v2_activation_daa_score,
             evm_f002_withdraw_cap_activation_daa_score,
@@ -5047,6 +5062,10 @@ impl Params {
         h.write(pow_palw_ollama_activation.daa_score().to_le_bytes());
         h.write([*pq_enforcement as u8]);
         h.write(pq_activation_daa_score.to_le_bytes());
+        if let Some(activation) = utxo_commitment_v2 {
+            h.write(b"utxo_commitment_v2");
+            h.write(activation.daa_score().to_le_bytes());
+        }
         h.write(evm_activation_daa_score.to_le_bytes());
         h.write(evm_gas_pool_v2_activation_daa_score.to_le_bytes());
         h.write(evm_f002_withdraw_cap_activation_daa_score.to_le_bytes());

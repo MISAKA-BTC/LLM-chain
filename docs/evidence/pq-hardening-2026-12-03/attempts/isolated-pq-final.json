@@ -1,0 +1,67 @@
+{
+  "name": "isolated-pq-final",
+  "cargo_args": [
+    "--config",
+    "profile.dev.package.kaspa-consensus-core.opt-level=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus-core.debug=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus.opt-level=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus.debug=0",
+    "test",
+    "--manifest-path",
+    "$WORKSPACE/review/pq-isolated-final/Cargo.toml",
+    "--offline",
+    "--locked",
+    "--tests",
+    "--",
+    "--test-threads=1"
+  ],
+  "build_jobs": "1",
+  "cflags": "-g0",
+  "cxxflags": "-g0",
+  "dev_debug": "0",
+  "dev_incremental": "false",
+  "dev_codegen_units": "256",
+  "rocksdb_native_cache": "build-deps/rocksdb/lib",
+  "exit_code": 101,
+  "elapsed_seconds": 10.36,
+  "rust_version": "1.93.0",
+  "log": "isolated-pq-final.log",
+  "test_summaries": [
+    {
+      "status": "ok",
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0
+    },
+    {
+      "status": "ok",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0
+    },
+    {
+      "status": "ok",
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0
+    },
+    {
+      "status": "ok",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0
+    }
+  ],
+  "evidence_role": "earlier_attempt_not_counted"
+}

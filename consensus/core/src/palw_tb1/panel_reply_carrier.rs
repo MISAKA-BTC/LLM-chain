@@ -19,8 +19,8 @@ use super::{
 };
 
 pub const TAG: &[u8; 8] = b"TB1RPL01";
-pub const PANEL_REPLY_KEY_BYTES: usize = 2592;
-pub const PANEL_REPLY_SIGNATURE_BYTES: usize = 4627;
+pub const PANEL_REPLY_KEY_BYTES: usize = crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN;
+pub const PANEL_REPLY_SIGNATURE_BYTES: usize = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 const REPLY_BYTES: usize = PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES;
 pub const REPLAY_SIGNATURE_DOMAIN: &[u8] = b"MISAKA/private/TB1/QF1/complete-replay/v1";
 
@@ -129,7 +129,7 @@ pub fn panel_reply_commitment(
         if !seats.any(|&seat| seat == actor) {
             return Err(invalid("PANEL replies outside draw order"));
         }
-        ml_dsa_87::verify(key, &replay_message(duty, actor), REPLAY_SIGNATURE_DOMAIN, signature)
+        ml_dsa_87::portable::verify(key, &replay_message(duty, actor), REPLAY_SIGNATURE_DOMAIN, signature)
             .map_err(|_| invalid("invalid local PANEL reply"))?;
         marker.update(actor.as_bytes());
         marker.update(signature.as_slice());

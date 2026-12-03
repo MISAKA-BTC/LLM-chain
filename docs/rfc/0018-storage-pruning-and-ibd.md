@@ -1,6 +1,6 @@
 # RFC-0018 — 状態保存・pruning・IBD
 
-- 文書日付：2026-11-26（Asia/Tokyo）
+- 文書日付：2026-12-03（Asia/Tokyo）
 - 文書区分：**DESIGN_SPECIFICATION**。root不変のrow streamと保持規則を統合する。新authenticated root形式は提案のまま分離する。
 - 判断理由：[ADR-0018](../adr/0018-bounded-storage-pruning-and-ibd.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -64,7 +64,46 @@ diskは論理サイズと物理使用量、1block/1claim当たり増分、compac
 
 ## 9. UTXO commitmentとPALW状態root
 
-基盤UTXO commitmentの`LtHash32_1024` profileは、1024本の32-bit lane、4096-byte状態を用いる。canonical UTXO要素はoutpoint、金額、script、受理DAA、coinbase属性を含め、規定のBLAKE3 XOFからlane値を導く。加減算はlaneごとの規定moduloで行い、最終commitmentは規定のBLAKE2b-512で64 bytesへ固定する。旧16-bit laneの仕様を新profileの計算へ混ぜない。
+### 9.1 canonical要素と二つの写像
+
+`LtHash32_1024`は1024本の32-bit lane、4096-byte状態を用い、加減算を各laneのmodulo `2^32`で行う。要素の正規byte列は既存の `consensus/core/src/muhash.rs::write_utxo` と同じ順序とする。
+
+```text
+E = txid[64] || LE32(output_index) || LE64(block_daa_score)
+    || LE64(amount) || U8(is_coinbase) || LE16(script_version)
+    || LE64(script_length) || script_bytes
+```
+
+boolは0/1、script lengthはbyte数である。作成DAAは要素の内容であり、写像の版を選ぶDAAではない。outpointは集合内で一意でなければならず、同一outpointの重複をmultisetの加算で正当化しない。
+
+| 項目 | `LegacyV1` | `Shake256V2` |
+| --- | --- | --- |
+| 要素展開 | keyed BLAKE2b-256(`MuHashElement`, E)をseedとする既存ChaCha20Rngの4096 bytes | SHAKE256(`LLMarket/UTXO/LtHash32/SHAKE256/v2\0` \|\| E)の先頭4096 bytes |
+| lane | 4 bytesずつlittle-endian u32へ分割 | 同左 |
+| 最終commitment | keyed BLAKE2b-512(`UtxoCommitment64`, lane bytes) | keyed BLAKE2b-512(`UtxoCommitment64/SHAKE256-LtHash32/v2`, lane bytes) |
+| persisted payload | 4096-byte lane列 | `0x02`に続く4096-byte lane列 |
+
+表のdomainはASCII byte列、V2要素domain末尾の `\0` は一つのNUL byteである。最終hashのkeyは公開domain分離子であり秘密鍵ではない。final outputは両方式とも64 bytes。V2は**E全体を直接SHAKE256へ吸収し**、先に32-byteのhashへ縮めない。以前の本節にあったBLAKE3 XOFの記載は、V1実装のbyte契約と一致していなかったため、この二方式へ明確化する。アドレスとwallet keygenのdomain・導出は変更しない。
+
+### 9.2 発効・全要素再計算・reorg
+
+`Params::utxo_commitment_v2 = Some(ForkActivation::new(H))` の有限Hについて、**受理するheaderのDAA**がH未満ならV1、H以上ならV2とする。`None`又は`never()`は常にV1。既存公開presetは未発効の `None` を維持する。未来Hはnetwork identityから正規化されるがparams/schedule/forkの識別へ含め、切替前の更新と切替後の不一致検出を区別する。新規networkでgenesisから有効にする場合は、その別networkのgenesis commitment/hashも明示的に固定する。
+
+selected-parentのstored accumulatorと受理側の方式が異なるとき、親の**完全なUTXO view**をstreamで再計算する。virtualの基底集合へ親までの正逆diffを合成し、削除・置換された基底行を除き、added行を加える。同じviewを元の方式でも計算し、stored commitmentとの一致を確認してから新方式を使用する。欠損、読み取り失敗、shutdown又は旧root不一致では状態を更新せずlocal原因を保持して停止する。既存laneへのtag付替え、新規出力だけのV2化、旧header commitmentの上書きを禁止する。
+
+通常受理、候補block、virtual更新、receipt template、再試行で受理側の同じDAA規則を用いる。reorgで境界を逆方向に跨ぐ場合も、対応する完全な親viewから再計算する。異なる方式の部分accumulatorは空状態でも結合しない。
+
+### 9.3 永続化・同期互換
+
+serde/bincodeの既存4096-byte byte-stringはV1としてそのまま読み書きする。V2 byte-stringは4097 bytesで先頭tagが2でなければ拒否する。未定義tag・他の長さを拒否する。旧raw/Borshはunframedの4096 bytesなのでV2のwriterとして使用しない。旧Borsh readerだけでは切詰めや後続fieldとの混同を識別できないため、V2入口はversioned codecを使い、headerから求めた期待方式とも照合する。
+
+管理DB v8→v9は**metadata versionだけの同期write**とし、既存のconsensus世代・UTXO行・current/staging pointer・propertyを削除・再作成しない。新形式の書込みを許す前にversion更新を耐久化する。未知の新しいDB版は停止し、削除やdowngradeへ誘導しない。v9へ進めたDBを古いbinaryで開かず、戻す場合は整合した事前backupを使う。
+
+pruning importはpruning point header自身のDAAで方式を選ぶ。stream中の計算だけで完了せず、lock後のstaging実表も同方式で全件再計算する。外部callerの方式不一致を拒否し、双方のrootをheaderへ照合してから昇格する。現在tip又は個々のUTXO作成DAAで方式を選ばない。
+
+### 9.4 安全性評価の限界
+
+V2はV1の要素入口にある256-bit圧縮を除く。4096-byteのXOF出力、1024 lane、64-byteの最終出力だけから構成全体の量子bit強度を導かない。SHAKE256、加算型LtHash32_1024、有効UTXOの集合条件、最終BLAKE2b-512の合成に対する量子攻撃評価を必要とする。自由な二入力の衝突と、固定された台帳状態に対する第二原像攻撃を区別する。旧方式の過去rootに新しい強度を遡及して付与しない。
 
 このUTXO multiset commitment、PALW table root、headerのPALW state root、§3の提案authenticated mapは別形式である。幅が同じでも互換とみなさず、schema・domain・root種別を検査する。pruned/archival/IBDで同じUTXO集合とPALW状態を復元し、それぞれの正規rootを照合する。
 

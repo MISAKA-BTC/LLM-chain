@@ -347,7 +347,7 @@ impl LocalOriginalBody {
     pub fn publication_payload(&self, signature: &MLDSA87Signature) -> Vec<u8> {
         let mut body = [0; QF1_ORIGINAL_BODY_BYTES];
         borsh::BorshSerialize::serialize(self, &mut body.as_mut_slice()).expect("fixed-size QF1 Original body");
-        Qf1OriginalCarrier { body: &body, signature: signature.as_slice().try_into().expect("fixed-size ML-DSA-65 signature") }
+        Qf1OriginalCarrier { body: &body, signature: signature.as_slice().try_into().expect("fixed-size ML-DSA-87 signature") }
             .encode()
     }
 
@@ -451,7 +451,7 @@ impl DerivedExecInput<'_> {
 
     pub(super) fn verify_original_signature(&self, body: &LocalOriginalBody, sig: &MLDSA87Signature) -> io::Result<Hash64> {
         let original = body.signing_id(self);
-        ml_dsa_87::verify(self.owner, original.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, sig)
+        ml_dsa_87::portable::verify(self.owner, original.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, sig)
             .map_err(|_| invalid("invalid local Original owner signature"))?;
         Ok(original)
     }

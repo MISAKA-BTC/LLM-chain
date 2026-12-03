@@ -1,0 +1,136 @@
+{
+  "repository": "$REPOSITORY",
+  "purpose": "Unchanged public-API integration tests against ordinary production libraries, excluding unrelated dev-dependency graphs.",
+  "package": {
+    "name": "pq-isolated-verification",
+    "version": "0.0.0"
+  },
+  "root_manifest_sha256": "5729ce0a73a1dba143ce7c1c6cac5cdd621eee1cc57550d03fd8acc9fe61f857",
+  "root_lockfile_sha256": "8bd861c0912bc05f9b9159ac54e9aaffc437a8af268e36631abeab31ab0136a4",
+  "generated_manifest_sha256": "759bde450ea4e4e9b7e7e2ab2fdaabfc1c7384f30b12b53d2460addbc5738fb9",
+  "consumer_manifest_sha256": {
+    "consensus/core/Cargo.toml": "b2f53d0a89ce44c6da8f7b2fa1c1719c13e5af3d6a634b77109b1e7327d06536",
+    "consensus/Cargo.toml": "f5cf3e956ecf51344dff742f160a823955dad00c64495f1a87536741c7d58e18",
+    "crypto/txscript/Cargo.toml": "5f83780ad2854ea65f0226210361fc60e1a90b9b7eae13bdc3c5b9eec4d17a89"
+  },
+  "test_sources": [
+    {
+      "target": "pq_utxo_policy",
+      "source": "consensus/core/tests/pq_utxo_policy.rs",
+      "sha256": "e8681a551d4f6337cf0f110f8800950a3c62a4729170dab8442e59436c6e7de3",
+      "test_count": 5
+    },
+    {
+      "target": "pq_mad2_auth",
+      "source": "consensus/core/tests/pq_mad2_auth.rs",
+      "sha256": "9853ad52043fc9a954ed31ef6f03031c2507e356a2aee6b62f079c38037d54fa",
+      "test_count": 2
+    },
+    {
+      "target": "pq_utxo_commitment_v2",
+      "source": "consensus/tests/pq_utxo_commitment_v2.rs",
+      "sha256": "9053ff2b6576f3cc5bd72d928d6319abd3aa1ea409f1ad94b05e51aa75af3459",
+      "test_count": 2
+    },
+    {
+      "target": "pq_db_compatibility",
+      "source": "consensus/tests/pq_db_compatibility.rs",
+      "sha256": "5a983fe4875a19c015c61738f7df3e27494143407f1b574526d96da13b2af6d2",
+      "test_count": 4
+    },
+    {
+      "target": "pq_policy",
+      "source": "crypto/txscript/tests/pq_policy.rs",
+      "sha256": "d75a39526a089172ff9f0b472004a7a383b952cc97846295b9d6019f919d68af",
+      "test_count": 4
+    }
+  ],
+  "dependencies_before_path_relocation": {
+    "kaspa-consensus-core": {
+      "version": "1.1.0",
+      "path": "consensus/core"
+    },
+    "kaspa-hashes": {
+      "version": "1.1.0",
+      "path": "crypto/hashes"
+    },
+    "kaspa-muhash": {
+      "version": "1.1.0",
+      "path": "crypto/muhash"
+    },
+    "libcrux-ml-dsa": {
+      "version": "=0.0.10"
+    },
+    "sha3": {
+      "version": "0.10.8"
+    },
+    "async-channel": {
+      "version": "2.0.0"
+    },
+    "kaspa-consensus": {
+      "version": "1.1.0",
+      "path": "consensus"
+    },
+    "kaspa-database": {
+      "version": "1.1.0",
+      "path": "database"
+    },
+    "rand": {
+      "version": "0.8.5",
+      "features": [
+        "small_rng"
+      ]
+    },
+    "tokio": {
+      "version": "1.42.1",
+      "features": [
+        "macros",
+        "rt",
+        "rt-multi-thread",
+        "sync"
+      ]
+    },
+    "bincode": {
+      "version": "1.3.3",
+      "default-features": false
+    },
+    "kaspa-consensus-notify": {
+      "version": "1.1.0",
+      "path": "consensus/notify"
+    },
+    "kaspa-utils": {
+      "version": "1.1.0",
+      "path": "utils"
+    },
+    "rocksdb": {
+      "version": "0.24.0"
+    },
+    "serde": {
+      "version": "1.0.190",
+      "features": [
+        "derive",
+        "rc"
+      ]
+    },
+    "kaspa-txscript": {
+      "version": "1.1.0",
+      "path": "crypto/txscript"
+    }
+  },
+  "root_patches_before_path_relocation": {
+    "crates-io": {
+      "tonic": {
+        "path": "vendor/tonic"
+      },
+      "libcrux-platform": {
+        "path": "vendor/libcrux-platform"
+      }
+    }
+  },
+  "cargo_invoked": false,
+  "limitations": [
+    "The complete core cfg(test) unit harness is not exercised.",
+    "No EVM or private integration feature is requested; verify the resolved features with the metadata check.",
+    "Native integration tests use real production APIs and the existing assertions; this is not a release profile change."
+  ]
+}

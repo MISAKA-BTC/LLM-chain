@@ -4438,6 +4438,7 @@ dependencies = [
 name = "kaspa-muhash"
 version = "1.1.0"
 dependencies = [
+ "bincode",
  "blake2b_simd",
  "borsh",
  "criterion",
@@ -4447,6 +4448,7 @@ dependencies = [
  "rand_chacha 0.3.1",
  "rayon",
  "serde",
+ "sha3",
 ]
 
 [[package]]
@@ -5637,8 +5639,6 @@ dependencies = [
 [[package]]
 name = "libcrux-platform"
 version = "0.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bf8bee8c35d34867a3762d6ee7b74e8523a882855c3cfce30484e9554342206"
 dependencies = [
  "libc",
 ]

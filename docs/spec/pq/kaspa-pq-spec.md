@@ -129,35 +129,38 @@ running code.
 
 ### 3.1 Signature
 
-- Algorithm: ML-DSA-65 (FIPS 204), pure mode, with a fixed `ctx` value
+- Algorithm: ML-DSA-87 (FIPS 204), pure mode, with a fixed `ctx` value
   (see §2 and [旧ADR-0002](../../rfc/0001-principles-and-governance.md)).
-- Library: `libcrux-ml-dsa = "=0.0.9"` (exact pin).
+- Library: `libcrux-ml-dsa = "=0.0.10"` (exact pin; consensus verification uses the portable backend).
 - Verify-time pre-checks: signature length and public-key length must be
   validated **before** calling into `verify`.
 - See [旧ADR-0002](../../rfc/0001-principles-and-governance.md).
 
 ### 3.2 UTXO accumulator
 
-- Algorithm: LtHash32_1024 (Meta).
+- Algorithm: versioned LtHash32_1024; canonical element bytes stay unchanged.
 - State: 1024 lanes × 32 bits = 4096 bytes.
-- Element serialization includes the spending outpoint to defeat the
-  2^16 duplication wrap-around.
-- See [旧ADR-0003](../../rfc/0018-storage-pruning-and-ibd.md).
+- Element serialization includes the outpoint; the UTXO set must reject duplicate
+  outpoints. Lane arithmetic is modulo 2^32, which is not by itself a security bound.
+- V1 preserves the historical BLAKE2b-256/ChaCha20 element map. V2 absorbs the
+  complete canonical element into domain-separated SHAKE256 without a 256-bit prehash.
+- The exact domains, encoding, activation, complete-set rehash, DB and IBD rules
+  are specified in [RFC-0018 §9](../../rfc/0018-storage-pruning-and-ibd.md#9-utxo-commitmentとpalw状態root).
 
 ### 3.3 UTXO commitment
 
-- Production: BLAKE2b-512 (or BLAKE3 XOF) of LtHash state → 64-byte
-  `UtxoCommitment64` type.
-- PoC: 32-byte commitment is permitted but must not be claimed as
-  the 200-bit-security finalization of LtHash.
-- See [旧ADR-0004](../../rfc/0001-principles-and-governance.md).
+- Both versions finalize to 64 bytes with the version-specific keyed BLAKE2b-512
+  domain in RFC-0018 §9. This is not an interchangeable BLAKE3/XOF choice.
+- The output width does not establish the quantum security of the composed
+  accumulator. V1 history retains its original interpretation; V2 does not
+  retroactively strengthen old roots. Existing public presets do not activate V2.
 
-### 3.4 Hashes that stay 32 bytes
+### 3.4 Hash widths and fixed identities
 
-- `txid`, block hash, merkle root, accepted-id merkle root, RPC `Hash`:
-  unchanged.
-- Only the UTXO commitment is widened, via a dedicated `UtxoCommitment64`
-  type. The general-purpose `kaspa_hashes::Hash` remains 32 bytes.
+- The existing native transaction/block/Merkle identities and PQ address payload
+  use their current 64-byte types. This change does not alter any of those widths.
+- Separate 32-byte values, including the fixed wallet keygen seed and EVM values,
+  keep their existing formats. The UTXO V2 map must not be applied to them.
 
 ## 4. Network identity
 
@@ -169,11 +172,15 @@ running code.
 
 ### 5.1 Address
 
-- New `Version::PubKeyHashMlDsa87 = 2`.
-- Payload: `BLAKE2b-256(public_key)` = 32 bytes.
-- The existing `PAYLOAD_VECTOR_SIZE = 36` SmallVec accommodates 32-byte
-  payloads without resizing.
-- The `payload` field of an address is **never** a raw ML-DSA-65 public key.
+- Existing `Version::PubKeyHashMlDsa87 = 2` is frozen.
+- Payload: keyed BLAKE2b-512 under `kaspa-pq-v2/address/mldsa87` of the
+  ML-DSA-87 public key, exactly 64 bytes. `PAYLOAD_VECTOR_SIZE = 64`.
+- Existing prefixes and address codec, and all wallet key derivation bytes,
+  are frozen by the 2026-12-03 user instruction. No address migration occurs.
+- The `payload` field is never a raw ML-DSA-87 public key.
+- New mnemonic generation requires 24 words / 256 bits of source entropy.
+  Existing 12-word restoration keeps the original seed and derived addresses;
+  recovery does not increase the original entropy. See RFC-0001 §9.1.
 
 ### 5.2 scriptPubKey (output)
 
@@ -246,19 +253,21 @@ allocation policy decision.
 
 ```
 keygen_seed =
-    XOF(
-        "kaspa-pq-wallet-v1/mldsa87/keygen" ||
-        network_id ||
-        account ||
-        change ||
-        index ||
-        master_seed
-    )[0..32]
+    keyed_BLAKE2b_256(
+        key = "kaspa-pq-wallet-v1/mldsa87/keygen",
+        input = LE32(len(network_id_bytes)) || network_id_bytes ||
+                LE32(account) || LE32(change) || LE32(index) ||
+                LE32(len(master_seed)) || master_seed
+    )
 keypair = MLDSA87.KeyGen(keygen_seed)
 ```
 
-The PoC PRF is BLAKE3 XOF; the spec admits BLAKE2b-512 as an
-alternative. Once chosen, the choice is normative.
+This records the existing `wallet/keys/src/kaspa_pq.rs::derive_keygen_seed`
+contract; it does not introduce a new derivation. The exact network bytes,
+length prefixes, BLAKE2b-256 parameters and ML-DSA key generation remain fixed.
+The UTXO SHAKE256 migration must not change this function or its address output.
+New random mnemonic generation is 24 words; legacy 12-word recovery uses the
+same BIP39 and keygen derivation as before.
 
 ## 9. Compatibility and migration
 

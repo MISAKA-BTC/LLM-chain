@@ -13,7 +13,7 @@ pub const TAG: &[u8; 8] = b"MAD2QC02";
 pub const LEGACY_TAG: &[u8; 8] = b"MAD2QC01";
 pub const SIGN_DOMAIN: &[u8] = b"MISAKA/private/MAD2/MODEL_ADMISSION/ballot/v1";
 pub const QUORUM_DOMAIN: &[u8] = b"MISAKA/private/MAD2/MODEL_ADMISSION/quorum/v1";
-const ROW: usize = 4 + 4627;
+const ROW: usize = 4 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 
 pub fn ballot(proposal: [u8; 64], anchor: Hash64, decision: u8) -> [u8; 64] {
     Sha3_512::new()
@@ -78,6 +78,20 @@ pub fn verify(
 }
 
 impl<'a> Witness<'a> {
+    /// Check the fixed roster and quorum widths at both decoding and signature
+    /// verification boundaries. A caller must not turn a partial row or a
+    /// sub-quorum into an authenticated marker by bypassing `ballot_rows`.
+    fn valid_row_shape(&self, sigs: &[u8]) -> bool {
+        let Some(n) = (self.f as usize).checked_mul(3).and_then(|v| v.checked_add(1)) else { return false };
+        let keys = self.keys.chunks_exact(PANEL_REPLY_KEY_BYTES);
+        let rows = sigs.chunks_exact(ROW);
+        self.f != 0
+            && keys.remainder().is_empty()
+            && keys.len() == n
+            && rows.remainder().is_empty()
+            && (n - self.f as usize..=n).contains(&rows.len())
+    }
+
     pub(super) fn ballot_rows(&self, network: [u8; 64], authority: AdmissionAuthorityReceipt) -> Option<(Hash64, u8, &'a [u8])> {
         let keys = self.keys.chunks_exact(PANEL_REPLY_KEY_BYTES);
         if roster_marker(network, self.epoch, self.f, keys.clone()) != authority.marker {
@@ -86,8 +100,7 @@ impl<'a> Witness<'a> {
         let (anchor, body) = self.quorum.split_first_chunk()?;
         let anchor = Hash64::from_bytes(*anchor);
         let (&decision, sigs) = body.split_first()?;
-        let rows = sigs.chunks_exact(ROW);
-        if decision > 1 || !rows.remainder().is_empty() || rows.len() < keys.len() - self.f as usize || rows.len() > keys.len() {
+        if decision > 1 || !self.valid_row_shape(sigs) {
             return None;
         }
         Some((anchor, decision, sigs))
@@ -101,6 +114,9 @@ pub(super) fn verify_rows(
     sign_domain: &[u8],
     quorum_domain: &[u8],
 ) -> Option<[u8; 64]> {
+    if !witness.valid_row_shape(sigs) {
+        return None;
+    }
     let mut hash = Sha3_512::new().chain_update(quorum_domain).chain_update(ballot);
     let mut prior = None;
     for row in sigs.chunks_exact(ROW) {
@@ -112,9 +128,68 @@ pub(super) fn verify_rows(
         let offset = (slot as usize).checked_mul(PANEL_REPLY_KEY_BYTES)?;
         let key = MLDSA87VerificationKey::new(*witness.keys.get(offset..)?.first_chunk()?);
         let sig = MLDSA87Signature::new(signature.try_into().ok()?);
-        ml_dsa_87::verify(&key, &ballot, sign_domain, &sig).ok()?;
+        // Match the canonical portable verifier used by native script and TB1
+        // release validation; consensus does not select a verifier by CPU.
+        ml_dsa_87::portable::verify(&key, &ballot, sign_domain, &sig).ok()?;
         hash.update(row);
         prior = Some(slot);
     }
     Some(hash.finalize().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quorum_verification_rejects_partial_rows_and_subquorums_at_its_own_boundary() {
+        let pairs: Vec<_> = (1u8..=4).map(|seed| ml_dsa_87::generate_key_pair([seed; 32])).collect();
+        let keys: Vec<_> = pairs.iter().flat_map(|pair| pair.verification_key.as_slice().iter().copied()).collect();
+        let message = ballot([7; 64], Hash64::from_bytes([8; 64]), 1);
+        let mut rows = Vec::new();
+        for (slot, pair) in pairs.iter().take(3).enumerate() {
+            let sig = ml_dsa_87::sign(&pair.signing_key, &message, SIGN_DOMAIN, [9; 32]).unwrap();
+            rows.extend_from_slice(&(slot as u32).to_be_bytes());
+            rows.extend_from_slice(sig.as_slice());
+        }
+        let witness = Witness { epoch: 1, f: 1, keys: &keys, quorum: &[] };
+        let check = |bytes: &[u8]| verify_rows(&witness, bytes, message, SIGN_DOMAIN, QUORUM_DOMAIN);
+        assert!(check(&rows).is_some(), "three distinct authenticated votes satisfy a four-seat quorum");
+        assert!(check(&[]).is_none());
+        assert!(check(&rows[..2 * ROW]).is_none());
+        assert!(check(&rows[..rows.len() - 1]).is_none());
+        let mut trailing = rows.clone();
+        trailing.push(0);
+        assert!(check(&trailing).is_none(), "chunks_exact must not silently discard trailing evidence");
+        let mut repeated = rows.clone();
+        repeated[ROW..2 * ROW].copy_from_slice(&rows[..ROW]);
+        assert!(check(&repeated).is_none());
+        let mut outside = rows.clone();
+        outside[2 * ROW..2 * ROW + 4].copy_from_slice(&4u32.to_be_bytes());
+        assert!(check(&outside).is_none());
+        let mut modified = rows.clone();
+        modified[4] ^= 1;
+        assert!(check(&modified).is_none());
+        assert!(verify_rows(&witness, &rows, message, b"MISAKA/private/MODEL_SAFETY/decision/v1", QUORUM_DOMAIN).is_none());
+        let malformed = Witness { epoch: 1, f: 1, keys: &keys[..keys.len() - 1], quorum: &[] };
+        assert!(verify_rows(&malformed, &rows, message, SIGN_DOMAIN, QUORUM_DOMAIN).is_none());
+        let zero_faults = Witness { epoch: 1, f: 0, keys: &keys[..PANEL_REPLY_KEY_BYTES], quorum: &[] };
+        assert!(verify_rows(&zero_faults, &rows[..ROW], message, SIGN_DOMAIN, QUORUM_DOMAIN).is_none());
+    }
+
+    #[test]
+    fn quorum_verification_preserves_the_general_three_f_plus_one_roster() {
+        let pairs: Vec<_> = (1u8..=7).map(|seed| ml_dsa_87::generate_key_pair([seed; 32])).collect();
+        let keys: Vec<_> = pairs.iter().flat_map(|pair| pair.verification_key.as_slice().iter().copied()).collect();
+        let message = ballot([10; 64], Hash64::from_bytes([11; 64]), 1);
+        let mut rows = Vec::new();
+        for (slot, pair) in pairs.iter().take(5).enumerate() {
+            let signature = ml_dsa_87::sign(&pair.signing_key, &message, SIGN_DOMAIN, [12; 32]).unwrap();
+            rows.extend_from_slice(&(slot as u32).to_be_bytes());
+            rows.extend_from_slice(signature.as_slice());
+        }
+        let witness = Witness { epoch: 2, f: 2, keys: &keys, quorum: &[] };
+        assert!(verify_rows(&witness, &rows, message, SIGN_DOMAIN, QUORUM_DOMAIN).is_some());
+        assert!(verify_rows(&witness, &rows[..4 * ROW], message, SIGN_DOMAIN, QUORUM_DOMAIN).is_none());
+    }
 }

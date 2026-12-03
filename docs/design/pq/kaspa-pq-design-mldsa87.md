@@ -140,9 +140,13 @@ Dust: upstream 148B 想定でなく ML-DSA P2PKH spend size（≈7.3KB）。`mas
 
 `utxo_commitment` を `kaspa_hashes::Hash64` に統一（header.rs / hashing/header.rs / utxo_commitment.rs / genesis / DB serialization / RPC・WASM DTO / fixtures）。header preimage writer は 64B。hard fork（新規 PQ network は genesis から）。
 
+2026-12-03の要素写像V2は、この既存64-byte幅やアドレス導出を変更しない。旧BLAKE2b-256＋ChaCha20を履歴V1として保存し、完全なUTXO要素をSHAKE256へ直接入力するV2を明示的な発効境界で選ぶ。全UTXOの再計算、元rootの照合、DB版とIBDの正本は [RFC-0018 §9](../../rfc/0018-storage-pruning-and-ibd.md#9-utxo-commitmentとpalw状態root)。公開presetは未発効であり、最終hashの幅だけから全体の量子強度を断定しない。
+
 ## 13. 設計 I: wallet/API の PQ-only 化
 
 `PqKeypair`（ML-DSA-87）に `to_address(network)` / `sign_transaction_input(...)`。PQ network で `Keypair::toAddress(ECDSA)` / `PrivateKey::toAddress(ECDSA)` / secp256k1 BIP32 由来 address を error。WASM は関数名を残し PQ prefix なら `Err("legacy secp256k1 address is disabled on kaspa-pq")`。change address は必ず `PubKeyHashMlDsa87`。tx generator は `pay_to_address_script_pq`（送金先・change 両方を check）。
+
+新規mnemonicの乱数生成は24語を必須とし、既存12語のparse/import/復元・passphrase・鍵/アドレス導出は保存する。生成条件の修正を、過去の鍵を別アドレスへ導く変更にしない。EVM預入LMCのECDSA例外と保証範囲は [RFC-0001 §9](../../rfc/0001-principles-and-governance.md#9-ネットワークと基盤identity) に従う。
 
 ## 14. 設計 J: dependency と build feature
 

@@ -1,0 +1,27 @@
+{
+  "status": "pass",
+  "errors": [],
+  "baseline_packages": 932,
+  "isolated_packages": 386,
+  "removed_workspace_packages": 547,
+  "new_packages_other_than_harness": [],
+  "new_dependency_edges": [],
+  "resolved_feature_check": "checked",
+  "selected_production_features": {
+    "kaspa-consensus": [
+      "default",
+      "pq-only"
+    ],
+    "kaspa-consensus-core": [
+      "default",
+      "pq-only"
+    ],
+    "kaspa-txscript": [
+      "default",
+      "pq-only"
+    ]
+  },
+  "lockfile_sha256": "cce699ed656481353c1d554d7511f68194cf7b21eb0317657e212cebb60bde02",
+  "test_sources_unchanged": true,
+  "cargo_invoked": false
+}

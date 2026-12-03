@@ -101,6 +101,9 @@ pub enum Error {
 
     #[error("Mnemonic word count is not supported ({0})")]
     WordCount(usize),
+
+    #[error("New wallets require 24 words (256-bit entropy); {0}-word mnemonics are supported only for import or recovery")]
+    MnemonicGenerationWordCount(usize),
 }
 
 impl From<ErrorImpl> for Error {

@@ -63,7 +63,7 @@ pub struct Tb1PublishedReadyWindow<'a> {
     pub dealer_ends: &'a [Option<Tb1DealerEnd>],
 }
 
-/// Coordinates and registered ML-DSA-65 keys in the frozen native roster's slot order.
+/// Coordinates and registered ML-DSA-87 keys in the frozen native roster's slot order.
 #[derive(Clone, Copy)]
 pub struct Tb1Roster<'a> {
     pub coordinates: &'a [Tb1Field],
@@ -312,7 +312,7 @@ struct RetainedRound {
     round: Tb1MiningRound,
     root: [u8; 64],
     coordinates: Vec<[u8; 66]>,
-    holder_keys: Vec<[u8; 2592]>,
+    holder_keys: Vec<[u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN]>,
     faults: u32,
     deadline_position: u64,
     dealers: Vec<u32>,
@@ -329,7 +329,7 @@ impl RetainedRound {
                 .roster
                 .holder_keys
                 .iter()
-                .map(|key| key.as_slice().try_into().expect("ML-DSA-65 verification key width"))
+                .map(|key| key.as_slice().try_into().expect("ML-DSA-87 verification key width"))
                 .collect(),
             faults: width(qualification.roster.f)?,
             deadline_position: qualification.preparation_deadline,
@@ -389,7 +389,7 @@ pub(crate) struct RetainedExecPanelPreparation {
 }
 
 use crate::palw_native_resource_v1::wire::wire_struct;
-wire_struct!(RetainedRound; Tb1MiningRound, [u8; 64], Vec<[u8; 66]>, Vec<[u8; 2592]>, u32, u64, Vec<u32>);
+wire_struct!(RetainedRound; Tb1MiningRound, [u8; 64], Vec<[u8; 66]>, Vec<[u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN]>, u32, u64, Vec<u32>);
 wire_struct!(RetainedExecPanelPreparation; RetainedRound, RetainedRound);
 
 impl RetainedExecPanelPreparation {

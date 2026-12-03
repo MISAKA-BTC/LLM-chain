@@ -97,7 +97,7 @@ pub(crate) fn authenticated_first_payer(tx: &impl crate::tx::VerifiableTransacti
     let hash = calc_mldsa87_signature_hash(tx, 0, SIG_HASH_ALL, &Mldsa87SigHashReusedValuesUnsync::new());
     let key = MLDSA87VerificationKey::new(*key);
     let signature = MLDSA87Signature::new(signature[..MLDSA87_SIGNATURE_LEN].try_into().ok()?);
-    ml_dsa_87::verify(&key, hash.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", &signature).ok()?;
+    ml_dsa_87::portable::verify(&key, hash.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", &signature).ok()?;
     Some(owner)
 }
 

@@ -1,0 +1,25 @@
+{
+  "name": "muhash-tests",
+  "cargo_args": [
+    "test",
+    "--locked",
+    "-p",
+    "kaspa-muhash",
+    "--lib"
+  ],
+  "exit_code": 0,
+  "rust_version": "1.93.0",
+  "log": "muhash-tests.log",
+  "note": "Repository test profile; invocation and completion were recorded before the common runner was introduced.",
+  "test_summaries": [
+    {
+      "status": "ok",
+      "passed": 18,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0
+    }
+  ],
+  "evidence_role": "final_success"
+}

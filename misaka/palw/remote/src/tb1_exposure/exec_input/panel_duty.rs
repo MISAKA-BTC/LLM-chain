@@ -104,7 +104,7 @@ impl LocalReplayPolicy {
         }
         Ok(Self { seats })
     }
-    /// Private evidence file, in draw order: one ML-DSA-65 public key and
+    /// Private evidence file, in draw order: one ML-DSA-87 public key and
     /// signature per seat. The native receipt authenticates the decoded rows.
     pub fn read_reply_evidence(self, mut input: impl io::Read) -> io::Result<Vec<(MLDSA87VerificationKey, MLDSA87Signature)>> {
         let mut rows = Vec::new();
@@ -462,7 +462,7 @@ impl LocalReplayDraw {
     }
     pub fn verify_reply(&self, native: &dyn ConsensusApi, key: &MLDSA87VerificationKey, sig: &MLDSA87Signature) -> io::Result<()> {
         let msg = self.message(key)?;
-        ml_dsa_87::verify(key, &msg, REPLAY_SIGNATURE_DOMAIN, sig).map_err(|_| invalid("invalid local PANEL reply"))?;
+        ml_dsa_87::portable::verify(key, &msg, REPLAY_SIGNATURE_DOMAIN, sig).map_err(|_| invalid("invalid local PANEL reply"))?;
         self.live(native)
     }
 }

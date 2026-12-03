@@ -22,7 +22,7 @@ use sha3::{Digest, Sha3_512};
 
 pub(super) const TAG: &[u8; 8] = b"TB1ORG01";
 pub const QF1_ORIGINAL_BODY_BYTES: usize = 4 * (8 + 64) + 32;
-const SIGNATURE_BYTES: usize = 4627;
+const SIGNATURE_BYTES: usize = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Qf1OriginalCarrierError {
@@ -305,7 +305,7 @@ fn verify_original<'a>(
     }
     let key = MLDSA87VerificationKey::new(*registration.owner);
     let signature = MLDSA87Signature::new(*original.signature);
-    ml_dsa_87::verify(&key, reference.claim.as_byte_slice(), b"MISAKA/private/QF1/local-original-signature/v1", &signature)
+    ml_dsa_87::portable::verify(&key, reference.claim.as_byte_slice(), b"MISAKA/private/QF1/local-original-signature/v1", &signature)
         .map_err(|_| "invalid native QF1 Original owner signature")?;
     Ok(original)
 }

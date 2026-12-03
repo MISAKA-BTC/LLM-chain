@@ -191,7 +191,7 @@ impl<'a> OpenStopCase<'a> {
             if prior.is_some_and(|s| s >= row.slot) {
                 return Err(invalid("duplicated or unordered MAS1 control slots"));
             }
-            ml_dsa_87::verify(key, &self.body, SIGN_DOMAIN, row.signature).map_err(|_| invalid("invalid MAS1 control signature"))?;
+            ml_dsa_87::portable::verify(key, &self.body, SIGN_DOMAIN, row.signature).map_err(|_| invalid("invalid MAS1 control signature"))?;
             h.update(row.slot.to_be_bytes());
             h.update(row.signature.as_slice());
             prior = Some(row.slot);

@@ -484,8 +484,9 @@ impl PruningProcessor {
     // utxo_commitment read below is a 64-byte Hash64 (the MuHash accumulator commitment).
     fn assert_utxo_commitment(&self, pruning_point: BlockHash) {
         info!("Verifying the new pruning point UTXO commitment (sanity test)");
-        let commitment = self.headers_store.get_header(pruning_point).unwrap().utxo_commitment;
-        let mut multiset = MuHash::new();
+        let header = self.headers_store.get_header(pruning_point).unwrap();
+        let commitment = header.utxo_commitment;
+        let mut multiset = MuHash::new_with_scheme(self.config.params.utxo_commitment_scheme_at(header.daa_score));
         let pruning_meta_read = self.pruning_meta_stores.read();
         for (outpoint, entry) in pruning_meta_read.utxo_set.iterator().map(|r| r.unwrap()) {
             multiset.add_utxo(&outpoint, &entry);

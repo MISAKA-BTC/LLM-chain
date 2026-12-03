@@ -287,7 +287,7 @@ impl<'a> OpenProposal<'a> {
             if prior.is_some_and(|slot| slot >= row.slot) {
                 return Err(invalid("duplicate or unordered MAD2 admission slot"));
             }
-            ml_dsa_87::verify(key, &ballot, self.sign_domain(), row.signature).map_err(|_| invalid("invalid MAD2 ballot signature"))?;
+            ml_dsa_87::portable::verify(key, &ballot, self.sign_domain(), row.signature).map_err(|_| invalid("invalid MAD2 ballot signature"))?;
             h.update(row.slot.to_be_bytes());
             h.update(row.signature.as_slice());
             prior = Some(row.slot);
@@ -393,7 +393,7 @@ fn sign_reserved(
     dir.sync_all()?;
     let sig =
         ml_dsa_87::sign(&key.signing_key, &ballot, domain, randomness).map_err(|_| invalid("MAD2 ballot signing failed"))?;
-    ml_dsa_87::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+    ml_dsa_87::portable::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
     let saved = record.metadata()?;
     let named = std::fs::symlink_metadata(path)?;
     if (saved.dev(), saved.ino()) != (named.dev(), named.ino()) {

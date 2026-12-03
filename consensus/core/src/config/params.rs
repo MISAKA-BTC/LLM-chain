@@ -4156,6 +4156,12 @@ pub struct Params {
     /// `0` on kaspa-pq nets (PQ-only from genesis).
     pub pq_activation_daa_score: u64,
 
+    /// Full-input SHAKE256 LtHash element mapping. None preserves every existing network.
+    /// A finite activation rehashes the complete selected-parent UTXO set at the boundary;
+    /// old UTXOs are not left under the legacy 256-bit element map. Public activation
+    /// requires a separately coordinated fork; this is not armed by the testnet sweep.
+    pub utxo_commitment_v2: Option<ForkActivation>,
+
     /// kaspa-pq Selected-Parent EVM Lane (ADR-0020): DAA score at/after which the
     /// EVM execution lane is active on this network. Past this score, a block
     /// header must be version `>= EVM_HEADER_VERSION` and may carry a non-empty
@@ -6637,6 +6643,7 @@ impl Params {
             // kaspa-pq: PQ enforcement is consensus-fixed, never runtime-overridable.
             pq_enforcement: self.pq_enforcement,
             pq_activation_daa_score: self.pq_activation_daa_score,
+            utxo_commitment_v2: self.utxo_commitment_v2,
             // kaspa-pq EVM lane activation is consensus-fixed, never runtime-overridable.
             evm_activation_daa_score: self.evm_activation_daa_score,
             evm_gas_pool_v2_activation_daa_score: self.evm_gas_pool_v2_activation_daa_score,
@@ -6685,6 +6692,24 @@ fn with_registered_models(mut params: Params) -> Params {
         dns.vlt.model_cost_table = crate::vlt::ModelCostTable::palw_metal_registered();
     }
     params
+}
+
+impl Params {
+    /// Resolve the UTXO element mapping at the accepting header's DAA, never at
+    /// an individual UTXO's creation DAA or the node's current virtual tip.
+    pub fn utxo_commitment_scheme_at(&self, daa_score: u64) -> kaspa_muhash::MuHashScheme {
+        utxo_commitment_scheme_at(self.utxo_commitment_v2, daa_score)
+    }
+}
+
+/// Resolve the mapping at the accepting header, including the explicit never sentinel.
+/// Kept shared with the virtual processor, which stores only this fence from Params.
+pub fn utxo_commitment_scheme_at(activation: Option<ForkActivation>, daa_score: u64) -> kaspa_muhash::MuHashScheme {
+    if activation.is_some_and(|fork| fork != ForkActivation::never() && fork.is_active(daa_score)) {
+        kaspa_muhash::MuHashScheme::Shake256V2
+    } else {
+        kaspa_muhash::MuHashScheme::LegacyV1
+    }
 }
 
 impl From<NetworkType> for Params {
@@ -7828,6 +7853,7 @@ pub const MAINNET_PARAMS: Params = Params {
     pow_palw_ollama_activation: ForkActivation::never(),
     pq_enforcement: PqEnforcementMode::Consensus,
     pq_activation_daa_score: 0,
+    utxo_commitment_v2: None,
     // ADR-0020: EVM lane inert in P1 (no executor yet); the testnet value flips to
     // a finite activation score when the revm executor lands (P2+). u64::MAX = never.
     evm_activation_daa_score: u64::MAX,
@@ -8237,6 +8263,7 @@ pub const TESTNET_PARAMS: Params = Params {
     pow_palw_ollama_activation: ForkActivation::never(),
     pq_enforcement: PqEnforcementMode::Consensus,
     pq_activation_daa_score: 0,
+    utxo_commitment_v2: None,
     // ADR-0020 (O13 activation): EVM lane GENESIS-ACTIVE on testnet — every
     // post-genesis header is v2 carrying the two EVM commitments, so the public
     // testnet exercises the full lane (relay / deposit-claim / withdraw bridge /
@@ -8588,6 +8615,7 @@ pub const SIMNET_PARAMS: Params = Params {
     pow_palw_ollama_activation: ForkActivation::never(),
     pq_enforcement: PqEnforcementMode::Consensus,
     pq_activation_daa_score: 0,
+    utxo_commitment_v2: None,
     // ADR-0020: EVM lane inert in P1 (no executor yet); the testnet value flips to
     // a finite activation score when the revm executor lands (P2+). u64::MAX = never.
     evm_activation_daa_score: u64::MAX,
@@ -13189,6 +13217,8 @@ pub fn palw_t12_base_params() -> Params {
 /// `evm_activation_daa_score` are already 0 and the five EVM feature fences are set BELOW by name.
 /// Restoring them explicitly means this function's effect on the EVM lane is a list one can read,
 /// not a side effect of a generic walk.
+/// `utxo_commitment_v2` is also saved and restored: its public activation is a separate,
+/// coordinated UTXO mapping fork and is not authorized by this PALW sweep.
 ///
 /// **Three PALW fences stay dormant, and none of them is an oversight:**
 ///
@@ -13434,7 +13464,7 @@ pub fn palw_t12_arm_every_rule_from_genesis(params: &mut Params) {
     params.palw_unavailable_abstains = Some(at);
 
     // ---- pass 2: every fence's height to 0, `never()` preserved ---------------------------------
-    // The Layer-0 / EVM activations are this walk's only exceptions, restored by name below.
+    // Layer-0 / EVM, bond maturity and the separate UTXO mapping fork are restored below.
     let layer0 = (
         params.crescendo_activation,
         params.pow_blake2b_sha3_activation,
@@ -13444,6 +13474,8 @@ pub fn palw_t12_arm_every_rule_from_genesis(params: &mut Params) {
         params.evm_activation_daa_score,
     );
     let bond_maturity = params.palw_bond_maturity;
+    // Public UTXO mapping activation is a separate fork, never part of this sweep.
+    let utxo_commitment_v2 = params.utxo_commitment_v2;
     params.for_each_fence(&mut |score| {
         if *score != u64::MAX {
             *score = 0;
@@ -13453,6 +13485,7 @@ pub fn palw_t12_arm_every_rule_from_genesis(params: &mut Params) {
     // ADR-0065 D1 note above). Restored rather than special-cased inside the visitor, because the
     // visitor's value is that it knows nothing about individual fences.
     params.palw_bond_maturity = bond_maturity;
+    params.utxo_commitment_v2 = utxo_commitment_v2;
     params.crescendo_activation = layer0.0;
     // **A `ConsensusV2` network activates no V1 PALW proof-of-work.** These are `never()` on the RC
     // base and the walk preserves `never()`, so restoring them is a belt-and-braces restatement of
@@ -13908,6 +13941,7 @@ pub const DEVNET_PARAMS: Params = Params {
     // kaspa-pq: PQ-only enforcement from genesis (ADR-0019).
     pq_enforcement: PqEnforcementMode::Consensus,
     pq_activation_daa_score: 0,
+    utxo_commitment_v2: None,
     // ADR-0020 activation prep (O13 sandbox stage): EVM lane GENESIS-ACTIVE on
     // devnet — every post-genesis header is v2 with the two EVM commitments,
     // so the live mesh exercises the full lane (relay e2e / C4 / C5 / Y10).
@@ -14335,6 +14369,9 @@ pub const DEVNET_PARAMS: Params = Params {
 
 #[cfg(test)]
 mod consensus_params_id_tests;
+
+#[cfg(test)]
+mod utxo_commitment_v2_tests;
 
 #[cfg(test)]
 mod model_panel_one_retention_config_tests;
