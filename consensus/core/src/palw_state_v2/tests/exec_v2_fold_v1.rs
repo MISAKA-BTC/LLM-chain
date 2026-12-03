@@ -2920,6 +2920,13 @@ mod amendment_1 {
             assert!(b.state.tb1_common_court_lot(id, 0, case).unwrap().is_some());
             assert!(b.state.tb1_common_court_lot(id, 1, case).unwrap().is_none());
         }
+        let tx = fixture_id(525);
+        let packet = crate::palw_tb1::release_batch_carrier::common_conflict::TAG.to_vec();
+        let filing = [crate::palw_state_v2::qf1_terminal_court::COMMON_CONFLICT_FILING, id.as_byte_slice(), &[0]].concat();
+        let conflict = [b"TB1/common-release-conflict/v1/".as_slice(), id.as_byte_slice(), &[0]].concat();
+        let table = crate::palw_state_v2::qf1_terminal_court::TABLE;
+        b.write_kernel_row_encoded_v1(table, &conflict, Some(&fixture_id(522))).unwrap();
+        b.write_kernel_row_encoded_v1(table, &filing, Some(&(tx, packet.clone()))).unwrap();
         assert!(common_tb1::evidence_case(&mut b, 145, id, 1, fixture_id(524), true).is_err());
         common_tb1::sweep(&mut b, 145).unwrap();
         assert_eq!(b.state.tb1_holder_balance(roster[0].1).unwrap(), 1);
@@ -2929,6 +2936,8 @@ mod amendment_1 {
             assert_eq!(b.state.tb1_stage_has_open_case(id), expected != 0);
             common_tb1::sweep(&mut b, 150).unwrap();
             assert_eq!(b.state.tb1_holder_balance(roster[0].1).unwrap(), expected);
+            let record = b.state.tb1_common_release_filing(id, 0).unwrap();
+            assert_eq!(record, Some((tx, if expected == 0 { vec![] } else { packet.clone() })));
         }
         assert_eq!(b.state.bmr1_source(roster[0].1).unwrap().reserved, prior);
         assert_eq!(b.state.tb1_common_service_duty(id).unwrap().unwrap().seats, roster);

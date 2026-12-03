@@ -168,6 +168,18 @@ pub(in crate::palw_state_v2) fn sweep(builder: &mut TransitionBuilder<'_>, daa: 
             return Err(INVALID);
         }
         let &(operator, bond) = duty.seats.get(usize::from(seat)).ok_or(INVALID)?;
+        let filing = [super::super::qf1_terminal_court::COMMON_CONFLICT_FILING, id.as_byte_slice(), &[seat]].concat();
+        if let Some(raw) = route.aux.get(&(TABLE, filing.clone())) {
+            let (tx, payload): (Hash64, Vec<u8>) = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            if !payload.starts_with(crate::palw_tb1::release_batch_carrier::common_conflict::TAG)
+                || payload.len() > crate::palw_tb1::release_batch_carrier::common_conflict::MAX_PAYLOAD
+                || builder.state.tb1_common_release_conflict(id, seat).map_err(|_| INVALID)?.is_none() {
+                return Err(INVALID);
+            }
+            // Keep the filing transaction reference after the seat's final case
+            // and evidence window close. The write participates in branch undo.
+            builder.write_kernel_row_encoded_v1(TABLE, &filing, Some(&(tx, Vec::<u8>::new())))?;
+        }
         release_service_seat(builder, id, operator, bond, duty.exposure_sompi)?;
         builder.write_kernel_row(TABLE, index_key, None)?;
     }

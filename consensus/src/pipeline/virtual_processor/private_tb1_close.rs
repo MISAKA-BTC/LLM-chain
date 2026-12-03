@@ -775,7 +775,7 @@ impl VirtualStateProcessor {
                 && tx.payload.starts_with(common_conflict::TAG)
                 && carriers.next().is_none()
             {
-                let checked = common_conflict::verify(state, candidate.hash(), parent, candidate.header.daa_score, &tx.payload)
+                let checked = common_conflict::verify(state, candidate.hash(), parent, candidate.header.daa_score, tx)
                     .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
                 return Ok(checked.map(Qf1TerminalUpdate::CommonReleaseConflict));
             }

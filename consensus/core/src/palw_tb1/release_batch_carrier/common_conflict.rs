@@ -14,6 +14,7 @@ use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portab
 use std::io;
 
 pub const TAG: &[u8; 8] = b"TB1CEV02";
+pub(crate) const MAX_PAYLOAD: usize = TAG.len() + MAX_BATCH;
 const MAX_BATCH: usize = 12 + 2 * (4 + 204 + 4 * 70 + 4627);
 
 /// The constructor is local to signature and selected-state verification.
@@ -23,6 +24,8 @@ pub struct VerifiedConflict {
     pub(crate) parent: Hash64,
     pub(crate) assignment: Hash64,
     pub(crate) seat: u8,
+    pub(crate) transaction: Hash64,
+    pub(crate) payload: Vec<u8>,
 }
 
 pub fn verify(
@@ -30,8 +33,17 @@ pub fn verify(
     block: Hash64,
     parent: Hash64,
     daa: u64,
-    payload: &[u8],
+    tx: &crate::tx::Transaction,
 ) -> io::Result<Option<VerifiedConflict>> {
+    if tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE {
+        return Ok(None);
+    }
+    let Some((assignment, seat)) = verify_payload(state, parent, daa, &tx.payload)? else { return Ok(None) };
+    Ok(Some(VerifiedConflict { block, parent, assignment, seat, transaction: tx.id(), payload: tx.payload.clone() }))
+}
+
+/// Validate the signed evidence before an operator funds its carrier.
+pub fn verify_payload(state: &PalwChainStateV2, parent: Hash64, daa: u64, payload: &[u8]) -> io::Result<Option<(Hash64, u8)>> {
     let Some(packet) = payload.strip_prefix(TAG) else { return Ok(None) };
     // Both a native block and the offline fee preview must use the selected
     // parent carrying the duty. A stale DAA must not reopen its evidence window.
@@ -73,7 +85,7 @@ pub fn verify(
     if !signed_rows_match(&rows, freeze.qualified_dealer_mask, &epoch.keys[left.holder_slot]) {
         return Ok(None);
     }
-    Ok(Some(VerifiedConflict { block, parent, assignment, seat }))
+    Ok(Some((assignment, seat)))
 }
 
 fn signed_rows_match(rows: &[super::RetainedRelease<'_, &[u8]>], mask: u8, public: &[u8; 2592]) -> bool {

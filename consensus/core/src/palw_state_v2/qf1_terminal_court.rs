@@ -42,6 +42,7 @@ const COMMON_ROLE_FREEZE: &[u8; 8] = b"TB1CRF01";
 const COMMON_ROLE_ASSIGNMENT: &[u8; 8] = b"TB1CRA01";
 const COMMON_PREPARED: &[u8] = b"TB1/common-prepared/v2/";
 const COMMON_JOINT_READY: &[u8] = b"TB1/common-joint-ready/v2/";
+pub(super) const COMMON_CONFLICT_FILING: &[u8] = b"TB1/common-release-filing/v1/";
 const TB1_JOINT_READY: &[u8] = b"TB1/testnet12/joint-ready/v1";
 const COHORT_CERTIFICATE: &[u8; 8] = b"TB1CCP01";
 const INITIAL_SUCCESSOR_KEYS: &[u8] = b"TB1/init-successor-keys/v3/";
@@ -560,6 +561,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(HOLDER_LEASE_PREFIX).is_some_and(|id| id.len() == 64) {
         return HolderLease::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(COMMON_CONFLICT_FILING).is_some_and(|rest| rest.len() == 65 && rest[64] < 4) {
+        return <(Hash64, Vec<u8>)>::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(b"TB1/common-release-conflict/v1/").is_some_and(|rest| rest.len() == 65 && rest[64] < 4) {
         return Hash64::scan_native_wire_v1(frame);
     }
@@ -952,6 +956,14 @@ impl PalwChainStateV2 {
     }
 
     /// Accepted evidence block for the first proven ROLE double release by this seat.
+    /// The accepted transaction and its evidence while retained. After adjudication
+    /// and expiry the transaction remains queryable with an empty payload.
+    pub fn tb1_common_release_filing(&self, assignment: Hash64, seat: u8) -> std::io::Result<Option<(Hash64, Vec<u8>)>> {
+        let key = [COMMON_CONFLICT_FILING, assignment.as_byte_slice(), &[seat]].concat();
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key)))
+            .map(|raw| borsh::from_slice(raw)).transpose()
+    }
+
     pub fn tb1_common_release_conflict(&self, assignment: Hash64, seat: u8) -> std::io::Result<Option<Hash64>> {
         let k = [b"TB1/common-release-conflict/v1/".as_slice(), assignment.as_byte_slice(), &[seat]].concat();
         self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, k))).map(|v| borsh::from_slice(v)).transpose()
@@ -2619,6 +2631,8 @@ pub(super) fn fold_terminal_court(
                 super::bmr1::common_tb1::evidence_case(builder, point.daa_score, verified.assignment, verified.seat, verified.block, true)?;
                 builder.state.tb1_common_court_lot(verified.assignment, verified.seat, verified.block)?
                     .ok_or(mismatch("missing disputed TB1 common service lot"))?;
+                let filing = [COMMON_CONFLICT_FILING, verified.assignment.as_byte_slice(), &[verified.seat]].concat();
+                builder.write_kernel_row_encoded_v1(TABLE, &filing, Some(&(verified.transaction, verified.payload)))?;
             }
             let k = [b"TB1/common-release-conflict/v1/".as_slice(), verified.assignment.as_byte_slice(), &[verified.seat]].concat();
             return builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&verified.block));

@@ -83,7 +83,8 @@ def reviewed_stage_policy(profile, expected_id):
             raise ValueError('ROLE certificate slice cannot carry TB1HCR01')
         vss = sum(count * size for _, count, size in public_vss_shapes(COMMON_SIGNATURE_BYTES))
         common = vss + SHORT_FREEZE_BYTES + release_batch_bytes(4, 4, COMMON_SIGNATURE_BYTES) + 8 + 2 * 64
-        extra = {'EXEC': 8 + 64, 'PANEL': 0, 'ROLE': 236 + HANDOVER_BYTES + INITIAL_PROOF_STOCK}
+        filings = 4 * (3 * 64 + 4 + 8 + release_batch_bytes(2, 4, COMMON_SIGNATURE_BYTES))
+        extra = {'EXEC': 8 + 64, 'PANEL': 0, 'ROLE': filings + 236 + HANDOVER_BYTES + INITIAL_PROOF_STOCK}
         for purpose, stages in phases.items():
             minimum = common + extra[purpose]
             if stages[8][5] < minimum:

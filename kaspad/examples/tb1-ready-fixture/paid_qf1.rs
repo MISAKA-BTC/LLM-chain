@@ -206,8 +206,8 @@ pub(super) fn fund_recovery_control(
     let funding = recovery_fee_input(state, fees)?;
     if payload.starts_with(kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::TAG) {
         if !params.palw_tb1_common_roles_active_at(point.daa_score)
-            || kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::verify(
-                state, Hash64::default(), point.block, point.daa_score, &payload,
+            || kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::verify_payload(
+                state, point.block, point.daa_score, &payload,
             )?.is_none()
         { return Err("inactive, stale or unverified common ROLE release evidence".into()); }
         let tx = fund(&Config::new(params.clone()), funding, payload)?;

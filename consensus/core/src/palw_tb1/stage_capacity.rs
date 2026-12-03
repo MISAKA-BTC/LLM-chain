@@ -61,7 +61,10 @@ impl Policy {
         let vss: u64 = PUBLIC_VSS.iter().map(|&(_, count, bytes)| count * bytes).sum();
         let proof = 8 + super::common_rebootstrap::KEY_BOUND_BODY_LEN + 10520 + 1 + 4 * 4628 + 4 + 4 * 64 + 64;
         let common = vss + super::short_freeze::CERTIFICATE_BYTES as u64 + RELEASE_BATCH_BYTES + PUBLICATION_REFERENCE_BYTES;
-        let role = ROLE_FREEZE_BYTES + super::common_role::handover::authorization::CERTIFICATE_BYTES as u64 + proof as u64;
+        // At most one contradictory ROLE filing per seat. Include the case
+        // reference, acceptance block, transaction ID and length-prefixed signed payload.
+        let filings = 4 * (3 * 64 + 4 + super::release_batch_carrier::common_conflict::MAX_PAYLOAD as u64);
+        let role = filings + ROLE_FREEZE_BYTES + super::common_role::handover::authorization::CERTIFICATE_BYTES as u64 + proof as u64;
         // All three evidence windows begin at assignment acceptance. Even one
         // assignment must fit its declared reservations in the shared partition.
         let mut remaining = self.partition.0[5];
