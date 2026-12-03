@@ -1,0 +1,90 @@
+{
+  "network": "testnet-12",
+  "source": "running systemd MainPID executable and loopback wRPC; prior rollback inventory is metadata only",
+  "nodes": [
+    {
+      "unit": "misaka-t12-node0.service",
+      "observedUtc": "2026-12-03T19:07:16.038625+00:00",
+      "appdir": "/root/bmr1-rollout-e4da2f2-20261202/active",
+      "rpcPort": 26314,
+      "executable": "/root/bmr1-rollout-e4da2f2-20261202/kaspad",
+      "runningSha256": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87",
+      "sink": "045d04ba5790478cd9cebba6c762d83dcb317a8cd6abb1bd228cf6f0ba8c06455080b901648540ee76aece5af81a37810b1b8f37f2af09ffee4dbcfbe592777b",
+      "virtualDaa": 24079,
+      "chainArchiveMarker": true,
+      "priorDataManifest": true,
+      "priorSystemdDirectory": true,
+      "priorHostLedgerDirectory": true,
+      "priorAppdir": "/root/.t12r-b0",
+      "host": "misaka-ibm",
+      "header": {
+        "utxoCommitment": "1ed0b8bd24472661125473ba60acd18f3a1b136e7da41a829b9e3f165fa3176e95b7966c053220123173f8e82a03472524e5f8d9185f31d7dc03e2c746d66c96",
+        "acceptedIdMerkleRoot": "735fc33afccae52fcbc3295ae3c9f7a775174069b146c2c679bfaf42dcf9aac1b88aef6e6527dc9587a872096b8fad9d0e1f6e88f2b856b28d8ba1f6b08aa85c",
+        "daaScore": 24079
+      }
+    },
+    {
+      "unit": "kaspad-t12.service",
+      "observedUtc": "2026-12-03T19:07:16.014934+00:00",
+      "appdir": "/root/bmr1-rollout-e4da2f2-20261202/active",
+      "rpcPort": 35354,
+      "executable": "/root/bmr1-rollout-e4da2f2-20261202/kaspad",
+      "runningSha256": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87",
+      "sink": "045d04ba5790478cd9cebba6c762d83dcb317a8cd6abb1bd228cf6f0ba8c06455080b901648540ee76aece5af81a37810b1b8f37f2af09ffee4dbcfbe592777b",
+      "virtualDaa": 24079,
+      "chainArchiveMarker": true,
+      "priorDataManifest": true,
+      "priorSystemdDirectory": true,
+      "priorHostLedgerDirectory": false,
+      "priorAppdir": "/root/.t12-recovery-fcba6618d",
+      "host": "root@95.111.236.186",
+      "header": {
+        "utxoCommitment": "1ed0b8bd24472661125473ba60acd18f3a1b136e7da41a829b9e3f165fa3176e95b7966c053220123173f8e82a03472524e5f8d9185f31d7dc03e2c746d66c96",
+        "acceptedIdMerkleRoot": "735fc33afccae52fcbc3295ae3c9f7a775174069b146c2c679bfaf42dcf9aac1b88aef6e6527dc9587a872096b8fad9d0e1f6e88f2b856b28d8ba1f6b08aa85c",
+        "daaScore": 24079
+      }
+    },
+    {
+      "unit": "misaka-t12-seat5.service",
+      "observedUtc": "2026-12-03T19:07:13.640690+00:00",
+      "appdir": "/root/bmr1-rollout-e4da2f2-20261202/active",
+      "rpcPort": 26344,
+      "executable": "/root/bmr1-rollout-e4da2f2-20261202/kaspad",
+      "runningSha256": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87",
+      "sink": "045d04ba5790478cd9cebba6c762d83dcb317a8cd6abb1bd228cf6f0ba8c06455080b901648540ee76aece5af81a37810b1b8f37f2af09ffee4dbcfbe592777b",
+      "virtualDaa": 24079,
+      "chainArchiveMarker": true,
+      "priorDataManifest": true,
+      "priorSystemdDirectory": true,
+      "priorHostLedgerDirectory": true,
+      "priorAppdir": "/root/.t12r-b5",
+      "host": "root@5.104.81.23",
+      "header": {
+        "utxoCommitment": "1ed0b8bd24472661125473ba60acd18f3a1b136e7da41a829b9e3f165fa3176e95b7966c053220123173f8e82a03472524e5f8d9185f31d7dc03e2c746d66c96",
+        "acceptedIdMerkleRoot": "735fc33afccae52fcbc3295ae3c9f7a775174069b146c2c679bfaf42dcf9aac1b88aef6e6527dc9587a872096b8fad9d0e1f6e88f2b856b28d8ba1f6b08aa85c",
+        "daaScore": 24079
+      }
+    },
+    {
+      "unit": "misaka-t12-seat7.service",
+      "observedUtc": "2026-12-03T19:07:15.872936+00:00",
+      "appdir": "/root/bmr1-rollout-e4da2f2-20261202/active",
+      "rpcPort": 26354,
+      "executable": "/root/bmr1-rollout-e4da2f2-20261202/kaspad",
+      "runningSha256": "c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87",
+      "sink": "045d04ba5790478cd9cebba6c762d83dcb317a8cd6abb1bd228cf6f0ba8c06455080b901648540ee76aece5af81a37810b1b8f37f2af09ffee4dbcfbe592777b",
+      "virtualDaa": 24079,
+      "chainArchiveMarker": true,
+      "priorDataManifest": true,
+      "priorSystemdDirectory": true,
+      "priorHostLedgerDirectory": true,
+      "priorAppdir": "/root/.t12r-b7",
+      "host": "root@169.58.232.113",
+      "header": {
+        "utxoCommitment": "1ed0b8bd24472661125473ba60acd18f3a1b136e7da41a829b9e3f165fa3176e95b7966c053220123173f8e82a03472524e5f8d9185f31d7dc03e2c746d66c96",
+        "acceptedIdMerkleRoot": "735fc33afccae52fcbc3295ae3c9f7a775174069b146c2c679bfaf42dcf9aac1b88aef6e6527dc9587a872096b8fad9d0e1f6e88f2b856b28d8ba1f6b08aa85c",
+        "daaScore": 24079
+      }
+    }
+  ]
+}
