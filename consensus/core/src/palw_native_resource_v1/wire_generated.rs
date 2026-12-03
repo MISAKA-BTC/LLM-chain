@@ -3582,6 +3582,7 @@ impl NativeWireScanV1 for crate::palw_offence_v1::PalwOffenceKindV1 {
             6 => Ok(NativeWireShapeV1::default()),
             7 => Ok(NativeWireShapeV1::default()),
             8 => Ok(NativeWireShapeV1::default()),
+            9 => Ok(NativeWireShapeV1::default()),
             _ => Err(crate::palw_native_resource_v1::wire::wire_bad("unknown Borsh enum variant")),
         }
     }

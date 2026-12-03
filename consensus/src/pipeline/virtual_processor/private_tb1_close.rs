@@ -718,8 +718,9 @@ impl VirtualStateProcessor {
         candidate: &Block,
         parent: Hash64,
         state: &PalwChainStateV2,
-        mut unspent: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<u64>,
+        mut lookup: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<kaspa_consensus_core::tx::UtxoEntry>,
     ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+        let mut unspent = |point: &kaspa_consensus_core::tx::TransactionOutpoint| lookup(point).map(|entry| entry.amount);
         use kaspa_consensus_core::palw_tb1::{
             rebootstrap::{RecoveryReceipt, certificate_from_block},
             vss_public::successor_ready::{JOINT_READY_TAG, joint_ready_at_parent},
@@ -828,7 +829,7 @@ impl VirtualStateProcessor {
                 && tx.payload.starts_with(common_conflict::TAG)
                 && carriers.next().is_none()
             {
-                let checked = common_conflict::verify(state, candidate.hash(), parent, candidate.header.daa_score, tx)
+                let checked = common_conflict::verify(state, candidate.hash(), parent, candidate.header.daa_score, tx, lookup)
                     .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
                 return Ok(checked.map(Qf1TerminalUpdate::CommonReleaseConflict));
             }

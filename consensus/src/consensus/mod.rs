@@ -1536,6 +1536,22 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_conflict_status(&self, tip: BlockHash, assignment: BlockHash, seat: u8)
+        -> std::io::Result<(u64, Option<kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::ConflictStatus>)> {
+        self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip).ok_or_else(|| std::io::Error::other("missing selected state"))?;
+            Ok((point.daa_score, state.tb1_conflict_status(assignment, seat)?))
+        })
+    }
+
+    fn palw_exec_credit_state(&self, tip: BlockHash, work: BlockHash)
+        -> std::io::Result<(u64, Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1>)> {
+        self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip).ok_or_else(|| std::io::Error::other("missing selected state"))?;
+            Ok((point.daa_score, state.exec_credit_state(work, point.daa_score)))
+        })
+    }
+
     fn palw_tb1_key_binding_preview(&self, tip: BlockHash, daa: u64, payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
         use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for,
             palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2, palw_tb1::common_keys::CommonDutyKeyBinding};

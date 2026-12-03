@@ -86,6 +86,8 @@ pub enum PalwOffenceKindV1 {
     /// RFC0040: an accepted, signed source export contradicts its source cache.
     /// Producer-only; old base-execution verifier signatures do not cover it.
     PrefixExportRefuted = 8,
+    /// A common service seat signed contradictory shares in the same qualified round.
+    Tb1ReleaseConflict = 9,
 }
 
 impl PalwOffenceKindV1 {
@@ -98,12 +100,13 @@ impl PalwOffenceKindV1 {
     /// verify function ([`PalwOffenceVerifyError::KindNotFileable`]) — and a stream that lands the
     /// fold's writer does not open a filing route by landing it.
     pub fn is_fold_recorded_only_v1(self) -> bool {
-        matches!(self, Self::DaDefault | Self::CourtConviction)
+        matches!(self, Self::DaDefault | Self::CourtConviction | Self::Tb1ReleaseConflict)
     }
 
     /// The refusal a filed [`Self::is_fold_recorded_only_v1`] kind is refused with, by name.
     pub fn not_fileable_reason_v1(self) -> &'static str {
         match self {
+            Self::Tb1ReleaseConflict => "TB1 release conflicts require a verified common-duty evidence carrier",
             Self::DaDefault => "DaDefault (kind 5) is a record the fold writes when a DA session defaults; it is never filed",
             Self::CourtConviction => "CourtConviction (kind 6) is a record the fold writes when a court voids; it is never filed",
             Self::ExecutorEquivocation
@@ -400,7 +403,7 @@ pub fn palw_ledger_evidence_id_v1(kind: PalwOffenceKindV1, evidence: &[u8], name
         | PalwOffenceKindV1::TirIdentityMismatch
         | PalwOffenceKindV1::PrefixExportRefuted => Err(PalwOffenceVerifyError::AttributionDormant),
         // Records the fold writes; never filed (the skeleton review's F1).
-        PalwOffenceKindV1::DaDefault | PalwOffenceKindV1::CourtConviction => {
+        PalwOffenceKindV1::DaDefault | PalwOffenceKindV1::CourtConviction | PalwOffenceKindV1::Tb1ReleaseConflict => {
             Err(PalwOffenceVerifyError::KindNotFileable(kind.not_fileable_reason_v1()))
         }
     }
@@ -728,7 +731,7 @@ where
         | PalwOffenceKindV1::TirIdentityMismatch
         | PalwOffenceKindV1::PrefixExportRefuted => Err(PalwOffenceVerifyError::AttributionDormant),
         // Records the fold writes; never filed (the skeleton review's F1).
-        PalwOffenceKindV1::DaDefault | PalwOffenceKindV1::CourtConviction => {
+        PalwOffenceKindV1::DaDefault | PalwOffenceKindV1::CourtConviction | PalwOffenceKindV1::Tb1ReleaseConflict => {
             Err(PalwOffenceVerifyError::KindNotFileable(kind.not_fileable_reason_v1()))
         }
     }
@@ -1434,6 +1437,7 @@ mod tests {
             // RFC-0002 Phase F: appended after the fold's two records.
             (7u8, PalwOffenceKindV1::TirIdentityMismatch),
             (8u8, PalwOffenceKindV1::PrefixExportRefuted),
+            (9u8, PalwOffenceKindV1::Tb1ReleaseConflict),
         ];
         let accused = TransactionOutpoint { transaction_id: crate::tx::TransactionId::from_bytes([7u8; 64]), index: 1 };
         for (tag, kind) in pinned {
@@ -1470,7 +1474,7 @@ mod tests {
                 "{kind:?}"
             );
         }
-        assert!(borsh::from_slice::<PalwOffenceKindV1>(&[9]).is_err(), "no tenth kind");
+        assert!(borsh::from_slice::<PalwOffenceKindV1>(&[10]).is_err(), "unknown offence kind");
     }
 
     /// **Contradictions 9–13 are appended at their fixed discriminants, round-trip, and every V1

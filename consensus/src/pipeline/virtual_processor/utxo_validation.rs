@@ -2741,7 +2741,7 @@ impl VirtualStateProcessor {
         if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(header.daa_score)
             && candidate.transactions.iter().any(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
                 && tx.payload.starts_with(kaspa_consensus_core::palw_tb1::vss_public::successor_ready::COMMON_JOINT_TAG)) {
-            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point).map(|entry| entry.amount));
+            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point));
         }
         if let Some(preparation) = self.resolve_private_tb1_preparation(&candidate, selected_parent)? {
             return Ok(Some(preparation));
@@ -2759,7 +2759,7 @@ impl VirtualStateProcessor {
             .and_then(|tx| coinbase_payload_extra_data(&tx.payload))
             .and_then(palw_coinbase_marker)
         else {
-            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point).map(|entry| entry.amount));
+            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point));
         };
         if let Some(profile) = self.native_redemption_params_v33.mainnet_model_profile_at(header.daa_score)
             && let Some(rotation) = kaspa_consensus_core::palw_tb1::mad2_rotation::verify(

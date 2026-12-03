@@ -61,7 +61,8 @@ struct Contract {
 }
 wire_struct!(Contract; Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKeyV2, u64, u64, u64);
 
-#[derive(Clone, Copy, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, BorshSerialize, BorshDeserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RecoveryReceipt {
     pub claim: Hash64, pub decision: Hash64, pub case: Hash64, pub evidence_case: Hash64, pub evidence: Hash64,
     pub funding: PalwBondKeyV2, pub lot: u64, pub opening_sequence: u64,
@@ -250,6 +251,69 @@ pub(in crate::palw_state_v2) fn settle_supplier(b: &mut TransitionBuilder<'_>, p
     collect_roles(b, point, claim, request, (evidence, request, accepted), &[SUPPLIER])
 }
 
+/// Adjudicate an authenticated pair of contradictory signatures. The evidence
+/// gate opens the case before calling this function in the same journal.
+pub(in crate::palw_state_v2) fn settle_release_conflict(
+    b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2,
+    verified: &crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict,
+) -> Result<(), PalwStateV2Error> {
+    use crate::palw_tb1::release_batch_carrier::common_conflict::offence_id;
+    let claim = verified.assignment;
+    let offence = offence_id(claim, verified.seat);
+    if b.state.consumed_offence(&offence).is_some() || b.state.qf1_bmr1_recovery(offence).is_some() {
+        return Err(INVALID);
+    }
+    let term = b.state.tb1_common_service_duty(claim)?.ok_or(INVALID)?;
+    let court = b.state.tb1_common_court_lot(claim, verified.seat, p.block)?.ok_or(INVALID)?;
+    let lot = b.state.bmr1_lot(court.bond, court.index).ok_or(INVALID)?;
+    let source = b.state.bmr1_source(court.bond).ok_or(INVALID)?;
+    let bond = b.state.bond(&court.bond).ok_or(INVALID)?;
+    let principal = bond.collateral.checked_add(bond.slashed).ok_or(INVALID)?;
+    let collateral = if verified.backing_value.is_some_and(|amount| amount >= principal) { bond.collateral } else { 0 };
+    let others = b.committed_at(&court.bond, p.daa_score)?.saturating_sub(u128::from(lot.remaining))
+        .checked_add(b.read().accuser_ledger_v1(&court.bond, p.daa_score)).ok_or(INVALID)?;
+    let free = u128::from(collateral).saturating_sub(others) as u64;
+    let debit = source.collectible(lot, collateral).map_err(|_| INVALID)?.min(court.maximum).min(free);
+    let evidence = crate::palw_offence_v1::palw_offence_evidence_digest_v1(&verified.payload);
+    let (reward, burn) = if debit == 0 {
+        (0, 0)
+    } else {
+        let (plan, opening) = b.state.bmr1_court_recovery_plan(offence, evidence, claim, claim, lot.owner,
+            lot.purpose, term.exposure_sompi, &[CourtLot { maximum: debit, ..court }]).map_err(|_| INVALID)?;
+        let (_, next_source, next_lot, split) = opening.collect(&plan, source, lot, lot.sequence, debit).map_err(|_| INVALID)?;
+        if b.slash_bond(court.bond, u128::from(debit))? != debit { return Err(INVALID); }
+        b.write_kernel_row_encoded_v1(TABLE, &lot_key(court.bond, court.index), Some(&next_lot))?;
+        b.write_kernel_row_encoded_v1(TABLE, &source_key(court.bond), Some(&next_source))?;
+        let held = b.state.tb1_holder_balance(court.bond)?.checked_sub(debit).ok_or(INVALID)?;
+        b.write_kernel_row_encoded_v1(TABLE, &holder_lease_balance_key(court.bond), (held != 0).then_some(&held))?;
+        (split.finder_reserve, split.burn)
+    };
+    b.write_consumed_offence(offence, Some(PalwConsumedOffenceV1 {
+        kind: PalwOffenceKindV1::Tb1ReleaseConflict, accused: court.bond.0, amount: term.exposure_sompi,
+        collected: debit, accepted_daa: p.daa_score, execution_root: Hash64::default(), claim_id: claim,
+    }))?;
+    let receipt = RecoveryReceipt { claim, decision: p.block, case: p.block, evidence_case: p.block, evidence,
+        funding: court.bond, lot: court.index, opening_sequence: lot.sequence, cap: term.exposure_sompi,
+        principal_debit: debit, finder_reserve: reward, initial_burn: burn, filing_daa: p.daa_score,
+        finder_output: None, awarded: 0, terminal_burn: 0 };
+    b.write_kernel_row_encoded_v1(TABLE, &row(COLLECTION, offence.as_byte_slice()), Some(&receipt))?;
+    update_totals(b, |s| {
+        s.recovered = s.recovered.checked_add(debit.into())?;
+        s.finder_reserved = s.finder_reserved.checked_add(reward.into())?;
+        s.court_burn = s.court_burn.checked_add(burn.into())?;
+        Some(())
+    })?;
+    if reward > 0 {
+        if !b.params.rcore_plus_active_at(p.daa_score) { return Err(INVALID); }
+        if let Some(payer) = verified.filing_payer {
+            b.write_kernel_row_encoded_v1(TABLE, &filing_key(claim, evidence, payer), Some(&true))?;
+        }
+        let reveal_until = p.daa_score.checked_add(b.params.window_receipt()).ok_or(INVALID)?;
+        b.write_reward_pending(offence, Some(PalwPendingRewardV1 { amount: reward, reveal_until, evidence_id: evidence, best: None }))?;
+    }
+    super::common_tb1::evidence_case(b, p.daa_score, claim, verified.seat, p.block, false)
+}
+
 fn collect_roles(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, claim: Hash64, case: Hash64,
     (evidence, evidence_case, filing_daa): (Hash64, Hash64, u64), roles: &[u8]) -> Result<(), PalwStateV2Error> {
     let mut cumulative = 0u128;
@@ -364,6 +428,12 @@ pub(in crate::palw_state_v2) fn sweep(b: &mut TransitionBuilder<'_>, now: u64) -
 pub(in crate::palw_state_v2) fn independent(state: &PalwChainStateV2, offence: Hash64, claim: Hash64, reporter: PalwBondKeyV2)
     -> Result<bool, PalwStateV2Error> {
     let Some(who) = state.bond(&reporter) else { return Ok(false) };
+    if let Some(conviction) = state.consumed_offence(&offence)
+        && conviction.kind == PalwOffenceKindV1::Tb1ReleaseConflict {
+        let Some(accused) = state.bond(&PalwBondKeyV2(conviction.accused)) else { return Ok(false) };
+        return Ok(conviction.claim_id == claim && conviction.accused != reporter.0
+            && accused.operator_id != who.operator_id && accused.pubkey != who.pubkey && accused.payout_payload != who.payout_payload);
+    }
     let mut known_offence = false;
     for role in [MINER, PANEL, SUPPLIER] {
         if let Some(c) = read::<Contract>(state, row(role, claim.as_byte_slice()))? {

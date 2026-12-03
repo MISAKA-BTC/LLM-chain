@@ -4141,6 +4141,32 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let (available, found, now_daa, view_json) = palw_user_view_answer(answer);
             return Ok(GetPalwFenceScheduleResponse { available, found, now_daa, view_json });
         }
+        if request.view == "tb1-conflict-status" {
+            let invalid = || RpcError::General("expected TIP/ASSIGNMENT/SEAT".into());
+            let mut parts = request.key.split('/');
+            let tip = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let assignment = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let seat: u8 = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            if seat >= 4 || parts.next().is_some() { return Err(invalid()); }
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, status) = session.spawn_blocking(move |api| api.palw_tb1_conflict_status(tip, assignment, seat))
+                .await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: status.is_some(), now_daa,
+                view_json: serde_json::json!({"point":tip,"assignment":assignment,"seat":seat,"status":status}).to_string() });
+        }
+        if request.view == "exec-credit-state" {
+            let invalid = || RpcError::General("expected TIP/WORK".into());
+            let (tip, work) = request.key.split_once('/').ok_or_else(invalid)?;
+            let tip = tip.parse().map_err(|_| invalid())?;
+            let work = work.parse().map_err(|_| invalid())?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, state) = session.spawn_blocking(move |api| api.palw_exec_credit_state(tip, work))
+                .await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: state.is_some(), now_daa,
+                view_json: serde_json::json!({"point":tip,"work":work,"state":state}).to_string() });
+        }
         if request.view == "tb1-common-candidates" {
             let invalid = || RpcError::General("expected TIP/EXPOSURE_SOMPI/CANDIDATE_LIMIT".into());
             let mut parts = request.key.split('/');

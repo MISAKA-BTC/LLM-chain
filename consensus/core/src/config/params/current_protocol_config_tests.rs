@@ -135,8 +135,15 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     params.palw_exec_schedule = Some(SchedulePolicy { publication_lead_slots: 1, ..policy });
     assert_ne!(params.consensus_schedule_id(), zero_lead_id);
     assert!(!slots.admits(12, 1));
-    params.palw_exec_schedule = Some(SchedulePolicy { permit_lifetime_slots: 0, ..policy });
-    assert!(params.validate_palw_current_protocol_v1().is_err());
+    for invalid in [
+        SchedulePolicy { permit_lifetime_slots: 0, ..policy },
+        SchedulePolicy { carrier_network: [0; 32], ..policy },
+        SchedulePolicy { purpose_domain: crate::Hash64::default(), ..policy },
+        SchedulePolicy { allocation_policy: crate::Hash64::default(), ..policy },
+    ] {
+        params.palw_exec_schedule = Some(invalid);
+        assert!(params.validate_palw_current_protocol_v1().is_err());
+    }
 }
 
 #[test]

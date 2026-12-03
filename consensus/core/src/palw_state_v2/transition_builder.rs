@@ -4731,7 +4731,7 @@ impl<'a> TransitionBuilder<'a> {
                 }
                 PalwOffenceKindV1::ExecutorEquivocation | PalwOffenceKindV1::CourtExecutorGuilty => {}
                 // Refused above; listed so a routing change that forgets them fails to compile.
-                PalwOffenceKindV1::DaDefault | PalwOffenceKindV1::CourtConviction | PalwOffenceKindV1::PrefixExportRefuted => {}
+                PalwOffenceKindV1::Tb1ReleaseConflict | PalwOffenceKindV1::DaDefault | PalwOffenceKindV1::CourtConviction | PalwOffenceKindV1::PrefixExportRefuted => {}
             }
         } else if matches!(
             kind,
@@ -4889,7 +4889,7 @@ impl<'a> TransitionBuilder<'a> {
             }
             // Refused at the top of this function on every network; an `Err` here too, never
             // `unreachable!`, for the reason the arm above gives.
-            PalwOffenceKindV1::DaDefault | PalwOffenceKindV1::CourtConviction => {
+            PalwOffenceKindV1::DaDefault | PalwOffenceKindV1::CourtConviction | PalwOffenceKindV1::Tb1ReleaseConflict => {
                 return Err(PalwStateV2Error::ObjectiveOffenceRefused(
                     offence_id,
                     crate::palw_offence_v1::PalwOffenceVerifyError::KindNotFileable(kind.not_fileable_reason_v1()).to_string(),

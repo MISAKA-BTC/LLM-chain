@@ -2649,6 +2649,9 @@ pub(super) fn fold_terminal_court(
                 super::bmr1::common_tb1::evidence_case(builder, point.daa_score, verified.assignment, verified.seat, verified.block, true)?;
                 builder.state.tb1_common_court_lot(verified.assignment, verified.seat, verified.block)?
                     .ok_or(mismatch("missing disputed TB1 common service lot"))?;
+                if builder.extras.bmr1_policy.is_some() {
+                    super::bmr1::qf1::settle_release_conflict(builder, point, &verified)?;
+                }
                 let filing = [COMMON_CONFLICT_FILING, verified.assignment.as_byte_slice(), &[verified.seat]].concat();
                 builder.write_kernel_row_encoded_v1(TABLE, &filing, Some(&(verified.transaction, verified.payload)))?;
             }

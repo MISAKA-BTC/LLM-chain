@@ -486,6 +486,16 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 common candidate view unavailable"))
     }
 
+    fn palw_tb1_conflict_status(&self, _tip: BlockHash, _assignment: BlockHash, _seat: u8)
+        -> std::io::Result<(u64, Option<crate::palw_tb1::release_batch_carrier::common_conflict::ConflictStatus>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 conflict accounting unavailable"))
+    }
+
+    fn palw_exec_credit_state(&self, _tip: BlockHash, _work: BlockHash)
+        -> std::io::Result<(u64, Option<crate::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "EXEC credit state unavailable"))
+    }
+
     fn palw_tb1_key_binding_preview(&self, _tip: BlockHash, _daa: u64, _payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 key registration preview unavailable"))
     }

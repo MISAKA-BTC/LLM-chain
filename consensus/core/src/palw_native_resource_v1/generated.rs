@@ -363,7 +363,7 @@ native_struct!(crate::palw_held_da_v1::PalwHeldDisclosureCarriageV1; version, cl
 native_struct!(crate::palw_execution_lane_v1::PalwExecEquivocationV1; version, span, round, permit_index, bond, first, second);
 native_struct!(crate::palw_panel_v2::PalwSeatReceiptV3; receipt, segments);
 native_struct!(crate::palw_artifact::PalwArtifactMultiproofV1; leaf_count, opened, siblings);
-native_enum!(crate::palw_offence_v1::PalwOffenceKindV1; ExecutorEquivocation, PanelFalseValid, CourtExecutorGuilty, PanelFalseValidV2, ExecutorRefuted, DaDefault, CourtConviction, TirIdentityMismatch, PrefixExportRefuted);
+native_enum!(crate::palw_offence_v1::PalwOffenceKindV1; ExecutorEquivocation, PanelFalseValid, CourtExecutorGuilty, PanelFalseValidV2, ExecutorRefuted, DaDefault, CourtConviction, TirIdentityMismatch, PrefixExportRefuted, Tb1ReleaseConflict);
 native_enum!(crate::palw_da_rcore_v1::PalwDaUnitV1; Event { row, tile }, Held(f0), TirStepLeaf { index }, TirStepNode { level, index }, TirRowNode { level, index }, PipelineStepLeaf { stage, index }, PipelineStepNode { stage, level, index }, TirStepRun { first, count }, LegacyHeldV2(f0));
 native_enum!(crate::palw_da_rcore_v1::PalwDaAnswerV1; Event(f0), Held(f0), TirEvent(f0), TirStepLeaf(f0), TirStepNode(f0), TirStepOutOfRange(f0), TirRowNode(f0), PipelineStepLeaf(f0), PipelineStepNode(f0), PipelineStepOutOfRange(f0), TirStepRun(f0));
 native_struct!(crate::palw_batch_licence_v1::PalwSeatWindowRootV1; seat_bond, from_daa, to_daa, root, count, signature, leaves);

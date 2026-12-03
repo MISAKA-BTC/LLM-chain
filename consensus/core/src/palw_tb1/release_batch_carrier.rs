@@ -263,6 +263,13 @@ pub(super) struct SelectedRelease {
 
 pub(super) fn selected_release(state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose,
     close: crate::Hash64) -> std::io::Result<SelectedRelease> {
+    resolve_release(state, purpose, close, true)
+}
+
+/// Evidence may arrive after publication or the release deadline. Resolve its
+/// original qualification while the service lot is still liable.
+fn resolve_release(state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose,
+    close: crate::Hash64, for_publication: bool) -> std::io::Result<SelectedRelease> {
     use super::{freeze::Tb1MiningPurpose, rebootstrap::RecoveryPurpose};
     use std::io;
     let bad = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
@@ -281,7 +288,7 @@ pub(super) fn selected_release(state: &crate::palw_state_v2::PalwChainStateV2, p
     let index = purpose.ordinal() as usize;
     let schedule = &source.plan().rounds[index];
     let round_ref = source.round_for(purpose);
-    if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&point.daa_score) {
+    if for_publication && !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&point.daa_score) {
         return Err(bad("successor release outside the published interval"));
     }
     let (qual_root, freeze_id, qualified) = if matches!(purpose, RecoveryPurpose::Role) {
@@ -296,11 +303,11 @@ pub(super) fn selected_release(state: &crate::palw_state_v2::PalwChainStateV2, p
         let joint = source.joint_ready(state)?.ok_or_else(|| bad("missing joint Ready"))?;
         let (exec_close, panel) = match purpose {
             RecoveryPurpose::Exec => {
-                if state.tb1_exec_certificate(close).is_some() { return Err(bad("EXEC already has a certificate")); }
+                if for_publication && state.tb1_exec_certificate(close).is_some() { return Err(bad("EXEC already has a certificate")); }
                 (close, None)
             }
             RecoveryPurpose::Panel => {
-                if state.tb1_panel_certificate(close).is_some() { return Err(bad("PANEL already has a certificate")); }
+                if for_publication && state.tb1_panel_certificate(close).is_some() { return Err(bad("PANEL already has a certificate")); }
                 let receipt = state.tb1_panel_close(close).ok_or_else(|| bad("missing selected PANEL close"))?;
                 if receipt.block != close { return Err(bad("wrong PANEL close")); }
                 (receipt.exec_close(), Some(receipt))
