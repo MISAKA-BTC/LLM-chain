@@ -81,14 +81,8 @@ fn validate_hold(
 pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     // Missing issuance rows are valid for awards predating the profile. Every
     // present issuance must have its own work pointer and paid award.
-    for (work, raw) in rows(route, b"MOE3e") {
-        let work = id(work)?;
-        let expiry: u64 = borsh::from_slice(raw)?;
-        let claim: Hash64 = required(route, row(b'w', work.as_byte_slice()))?;
-        let award: AwardReceipt = required(route, row(b'r', claim.as_byte_slice()))?;
-        if expiry == 0 || award.work != work {
-            return Err(invalid());
-        }
+    for (work, _) in rows(route, b"MOE3e") {
+        route.issued_exec_credit(id(work)?).ok_or_else(invalid)?;
     }
 
     let mut cursor = None;
@@ -251,6 +245,8 @@ mod tests {
             (TABLE, row(b'r', claim.as_byte_slice())),
             borsh::to_vec(&award).unwrap(),
         );
+        let source = (TABLE, row(b's', award.source.as_byte_slice()));
+        route.aux.insert(source.clone(), borsh::to_vec(&claim).unwrap());
         route.aux.insert(
             (TABLE, row(b'w', work.as_byte_slice())),
             borsh::to_vec(&claim).unwrap(),
@@ -261,6 +257,9 @@ mod tests {
             .aux
             .insert(issued.clone(), borsh::to_vec(&13u64).unwrap());
         check_snapshot(&route).unwrap();
+        route.aux.insert(source.clone(), borsh::to_vec(&id(12)).unwrap());
+        assert!(check_snapshot(&route).is_err());
+        route.aux.insert(source, borsh::to_vec(&claim).unwrap());
         let freeze = ScheduleFreeze {
             network: id(1),
             carrier_network: [1; 32],

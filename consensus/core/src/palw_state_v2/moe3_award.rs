@@ -371,11 +371,7 @@ impl PalwChainStateV2 {
     /// Work with an issued EXEC right. All identities are read from the same
     /// post-award journal, including after an imported native snapshot.
     pub fn winner_exec_credit(&self, work: Hash64) -> Option<(AwardReceipt, Hash64, u64)> {
-        let route = self.kernel_route.as_ref()?;
-        let claim = route.aux_row::<Hash64>(TABLE, &row(b'w', work.as_byte_slice()))?;
-        let receipt = self.moe3_award_receipt(claim)?;
-        let expiry = route.aux_row::<u64>(TABLE, &row(b'e', work.as_byte_slice()))?;
-        (receipt.work == work).then_some((receipt, claim, expiry))
+        self.kernel_route.as_ref()?.issued_exec_credit(work)
     }
 
     pub fn moe3_work_consumed(&self, work: Hash64) -> bool {
@@ -384,6 +380,20 @@ impl PalwChainStateV2 {
 
     pub fn moe3_attempt_consumed(&self, attempt: &[u8; 32]) -> bool {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, row(b'a', attempt))))
+    }
+}
+
+impl crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
+    pub(super) fn issued_exec_credit(&self, work: Hash64) -> Option<(AwardReceipt, Hash64, u64)> {
+        let expiry: u64 = self.aux_row(TABLE, &row(b'e', work.as_byte_slice()))?;
+        let claim: Hash64 = self.aux_row(TABLE, &row(b'w', work.as_byte_slice()))?;
+        let award: AwardReceipt = self.aux_row(TABLE, &row(b'r', claim.as_byte_slice()))?;
+        let source_claim: Hash64 = self.aux_row(TABLE, &row(b's', award.source.as_byte_slice()))?;
+        if expiry == 0 || award.work != work || source_claim != claim {
+            return None;
+        }
+        award.check_conservation().ok()?;
+        Some((award, claim, expiry))
     }
 }
 

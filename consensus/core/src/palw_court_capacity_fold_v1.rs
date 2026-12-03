@@ -432,12 +432,14 @@ pub(super) fn reserve_winner_court_bucket(
     super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
     let table = super::qf1_terminal_court::TABLE;
     let key = winner_court_slot(deadline, reservation);
-    if builder.state.winner_work_material_bytes(reservation).is_some()
-        || builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(table, key.clone()))) {
+    let material_key = public_material_key(reservation);
+    if builder.state.kernel_route.as_ref().is_some_and(|route|
+        route.aux.contains_key(&(table, key.clone())) || route.aux.contains_key(&(table, material_key.to_vec()))
+    ) {
         return Err(refused("duplicate winner Court reservation"));
     }
     if material_bytes == 0 { return Err(refused("empty winner material reservation")); }
-    builder.write_kernel_row_encoded_v1(table, &public_material_key(reservation), Some(&material_bytes))?;
+    builder.write_kernel_row_encoded_v1(table, &material_key, Some(&material_bytes))?;
     builder.write_kernel_row_encoded_v1(table, &key, Some(&Option::<Hash64>::None))
 }
 
@@ -549,6 +551,9 @@ impl PalwChainStateV2 {
     pub(crate) fn check_unassigned_winner_slot(&self, deadline: u64, reservation: Hash64) -> Result<(), &'static str> {
         if self.winner_court_owner(deadline, reservation)? != Some(None) {
             return Err("winner Court reservation missing or assigned");
+        }
+        if self.winner_work_material_bytes(reservation).unwrap_or(0) == 0 {
+            return Err("winner Court reservation has no material capacity");
         }
         Ok(())
     }

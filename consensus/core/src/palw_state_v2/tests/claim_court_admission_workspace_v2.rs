@@ -275,6 +275,11 @@ fn winning_original_transfers_its_bucket_entry_at_constant_occupancy() {
         assert_eq!((room.legacy_claims, room.winner_reservations, room.capacity), (1, i - 1, cap));
         assert_eq!(room.bucket, hard / room.width_daa);
         court::reserve_winner_court_bucket(&mut b, &point, h64(1), hard, h64(4000+i), 1024+i).unwrap();
+        if i == 1 {
+            assert!(court::reserve_winner_court_bucket(&mut b, &point, h64(1), hard + room.width_daa, h64(4001), 2048).is_err());
+            assert_eq!(b.state.winner_work_material_bytes(h64(4001)), Some(1025));
+            assert!(b.state.check_unassigned_winner_slot(hard + room.width_daa, h64(4001)).is_err());
+        }
     }
     let full = |b: &mut TransitionBuilder<'_>| {
         let preview = court::check_winner_court_room(&b.state, &p, h64(1), point.daa_score, hard);

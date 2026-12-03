@@ -193,7 +193,7 @@ impl PalwRoundProducerService {
                     continue;
                 };
                 last_round = round;
-                match self.produce(&session, key, bond, network_domain, round, permit.index, view.scheduled.as_ref()).await {
+                match self.produce(&session, key, bond, network_domain, round, permit, view.scheduled.as_ref()).await {
                     Ok(hash) => {
                         produced += 1;
                         trace!("[{PALW_ROUND_PRODUCER}] round {round} permit {} → {hash} (#{produced})", permit.index);
@@ -219,7 +219,7 @@ impl PalwRoundProducerService {
         bond: PalwBondKeyV2,
         network_domain: kaspa_hashes::Hash64,
         round: u64,
-        permit_index: u16,
+        permit: &kaspa_consensus_core::palw_execution_lane_v1::PalwExecPermitV1,
         scheduled: Option<&kaspa_consensus_core::palw_state_v2::exec_carrier::PlannedPermit>,
     ) -> Result<kaspa_consensus_core::BlockHash, String> {
         let payload =
@@ -250,11 +250,16 @@ impl PalwRoundProducerService {
         .ok_or_else(|| format!("no nonce in {NONCES_PER_ROUND_BLOCK} tries"))?;
         // ADR-0125 §7.3: the round is recorded BEFORE it is signed. A crash between the two costs this
         // round's permit; the other order could sign one permit twice across a restart.
+        let view = session.palw_round_view_v1(round).ok_or("permit view unavailable before signing")?;
+        if view.scheduled.as_ref() != scheduled || !view.permits.contains(permit) || view.used.contains(&permit.index) {
+            return Err("permit or schedule changed before signing".into());
+        }
+        let permit_index = permit.index;
+        let exec_v2 = self.config.exec_v2_fence.is_some_and(|fence| fence.is_active(adapted.block.header.daa_score));
         if let Some(plan) = scheduled {
-            let current = session.palw_round_view_v1(round).and_then(|view| view.scheduled);
-            if current.as_ref() != Some(plan) || adapted.selected_parent_hash != plan.template_anchor
-                || plan.producer != bond || plan.index != permit_index {
-                return Err("scheduled permit or template anchor changed before signing".into());
+            if !exec_v2 || adapted.selected_parent_hash != plan.template_anchor
+                || plan.producer != bond || plan.index != permit_index || plan.signed_round != round {
+                return Err("scheduled permit differs from the template signing context".into());
             }
             let mut slot_path = self.config.last_signed_round_path.as_os_str().to_owned();
             slot_path.push(".global-slot");
@@ -266,7 +271,6 @@ impl PalwRoundProducerService {
         let header = &mut adapted.block.header;
         header.nonce = nonce;
         let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
-        let exec_v2 = self.config.exec_v2_fence.is_some_and(|fence| fence.is_active(header.daa_score));
         header.palw_commitment = signed_round_commitment(
             key,
             network_domain,
