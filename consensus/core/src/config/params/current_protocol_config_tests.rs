@@ -40,6 +40,10 @@ fn current_protocol_cut_preserves_history_and_identifies_the_new_rules() {
     assert!(candidate.validate_palw_current_protocol_v1().is_err());
     candidate.palw_tb1_common_roles_v1 = candidate.palw_current_protocol_v1;
     candidate.palw_t12_initial_recovery_v1 = candidate.palw_current_protocol_v1;
+    assert!(candidate.validate_palw_current_protocol_v1().is_err());
+    candidate.palw_t12_model_governance = Some(crate::palw_tb1::mad2_profile::test_profile(cut + 1, full));
+    assert!(candidate.validate_palw_current_protocol_v1().is_err());
+    candidate.palw_t12_model_governance = Some(crate::palw_tb1::mad2_profile::test_profile(cut, full));
     candidate.validate_palw_current_protocol_v1().unwrap();
     assert_eq!(candidate.consensus_identity_id(), shipped.consensus_identity_id());
     assert_ne!(candidate.consensus_params_id(), shipped.consensus_params_id());
@@ -161,6 +165,9 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     scheduled.palw_tb1_common_roles_v1 = Some(ForkActivation::new(cut));
     scheduled.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
+    scheduled.palw_t12_model_governance = Some(crate::palw_tb1::mad2_profile::test_profile(
+        cut, scheduled.palw_full_protocol_v1_fence().unwrap().daa_score(),
+    ));
     assert!(!scheduled.palw_tb1_common_roles_active_at(cut - 1));
     assert!(scheduled.palw_tb1_common_roles_active_at(cut));
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());

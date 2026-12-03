@@ -83,6 +83,7 @@ SmolLM2の提案・開示を収録した後、3票を集める前に `python3 sc
 
 基点 `873b49727` の testnet-12 は初回委員会の plan を genesis に固定している。
 新しい担保付き世代には `Params::palw_t12_model_governance` を使う。出荷値は `None`。
+testnet-12 の新規 current protocol cut を設定する際は、このprofileを同じDAAで発効することを設定検査で要求する。未指定・不整合は公開起動を拒否する。
 採択対象は発効 DAA、適用中の full protocol 境界、元の plan、policy、停止・burn解除の別々の鍵割当、
 burn 額、初回役務の排他的終端、正の証拠期間、席ごとの担保、審理期間上限、用途別権限。
 設定全体が schedule ID と params ID に入る。mainnet では genesis の MAD2MP01 レコードを読む。

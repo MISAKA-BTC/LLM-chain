@@ -5281,6 +5281,11 @@ impl Params {
     }
 
     fn validate_palw_current_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if self.is_palw_testnet12_genesis() && self.palw_current_protocol_cut().is_some_and(|cut| self.public_model_profile_at(cut).is_none()) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "testnet-12 current protocol requires funded MAD2 governance terms at the same DAA",
+            ));
+        }
         if let Some(profile) = self.palw_t12_model_governance
             && (!self.is_palw_testnet12_genesis() || self.public_model_profile_at(profile.activation_daa).is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid testnet-12 funded model governance profile"));

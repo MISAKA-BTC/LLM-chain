@@ -98,7 +98,7 @@ impl Params {
         let profile = self.palw_t12_model_governance?;
         (self.is_palw_testnet12_genesis() && profile.valid_terms() && daa >= profile.activation_daa
             && self.palw_full_protocol_v1_fence()?.daa_score() == profile.full_protocol_daa
-            && self.palw_current_protocol_cut().is_some_and(|cut| cut <= profile.activation_daa)
+            && self.palw_current_protocol_cut() == Some(profile.activation_daa)
             && self.palw_common_admission_v1_fence()?.is_active(profile.activation_daa)
             && profile.admission_plan == Self::palw_t12_public_tb1_plan_id_v1()).then_some(profile)
     }
