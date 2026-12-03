@@ -2495,7 +2495,11 @@ impl PalwChainStateV2 {
 
     /// Court eligibility for a new economic effect; settled blocks and payments
     /// keep their existing receipts if a later challenge succeeds.
-    pub(super) fn qf1_award_court_ready(&self, claim: Hash64, daa: u64) -> bool {
+    pub(crate) fn qf1_post_final_subject(&self, claim: Hash64) -> Option<Hash64> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(POST_FINAL_SUBJECT, claim))
+    }
+
+    pub(crate) fn qf1_award_court_ready(&self, claim: Hash64, daa: u64) -> bool {
         let Some(route) = self.kernel_route.as_ref() else { return false };
         let Some(raw) = route.aux.get(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))) else {
             return self.qf1_court_outcome_at(claim, daa) == Some(Qf1CourtOutcome::ReplayVerified)

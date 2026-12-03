@@ -383,6 +383,7 @@ pub struct Fow1CertificationSubjectV1 {
 pub struct Fow1CertifiedPaymentV1 {
     pub miner: crate::palw_state_v2::PalwBondKeyV2,
     evidence_expiry: u64,
+    bonded_final_daa: Option<u64>,
     settled_at_final: Option<u64>,
     workers_vest: bool,
     reward_held_until: Option<u64>,
@@ -420,7 +421,7 @@ impl Fow1CertifiedPaymentV1 {
         }
         let escaped = state.palw_escaped_second_clock_depth_v1(Some(depth), now, window);
         if escaped.is_none() || crate::palw_vesting_v1::palw_vesting_lock_is_live_v1(
-            self.evidence_expiry, baseline, now, settled, escaped, window,
+            self.bonded_final_daa.unwrap_or(self.evidence_expiry), baseline, now, settled, escaped, window,
         ) {
             return Err("FOW1 export awaits settled-anchor maturity");
         }
@@ -439,13 +440,16 @@ impl Fow1CertifiedPaymentV1 {
         release: &crate::palw_model_market_v1::moe2::settlement::Moe2WorkerRelease,
         market_export: bool,
     ) -> Result<(), &'static str> {
+        if self.bonded_final_daa.is_some_and(|final_daa| now < final_daa) {
+            return Err("FOW1 payment precedes its bonded Final");
+        }
         if release.liability_until < self.minimum_liability_until() {
             return Err("FOW1 release shortens the Final evidence window");
         }
         if release.reward > 0 && self.reward_held_until.is_some_and(|until| now <= until) {
             return Err("FOW1 certified reward is still held");
         }
-        if self.exports_vested_value(release, market_export) && now <= release.liability_until {
+        if self.bonded_final_daa.is_none() && self.exports_vested_value(release, market_export) && now <= release.liability_until {
             return Err("FOW1 export before the end of claim liability");
         }
         Ok(())
@@ -537,6 +541,23 @@ impl Fow1CertificationSubjectV1 {
     ) -> Option<Fow1CertifiedPaymentV1> {
         let producer = self.producer?;
         let payout = state.bond(&producer)?.payout_payload;
+        if let Some(owner) = state.qf1_post_final_subject(self.source.claim) {
+            let receipt = state.fow1_public_final_receipt(self.id())?;
+            if owner.as_bytes() != *self.id() || receipt.claim != self.source.claim || receipt.miner != producer
+                || receipt.payout != payout || !self.matches_original_receipt(state)
+                || crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, payout) != self.beneficiary
+                || state.qf1_final_work_owner(self.work) != Some(owner)
+                || state.qf1_final_attempt_owner(&self.source.attempt) != Some(owner)
+                || !state.paid_work_authorized(self, now, None) || !state.qf1_award_court_ready(self.source.claim, now) {
+                return None;
+            }
+            // The separate source-liability fold checks export cap, available collateral,
+            // material retention and the original funding deadline on the actual award.
+            let evidence_expiry = state.qf1_deadlines(self.source.claim)?.liability_until.checked_add(1)?;
+            return Some(Fow1CertifiedPaymentV1 { miner: producer, evidence_expiry,
+                bonded_final_daa: Some(receipt.final_daa), settled_at_final: state.qf1_settled_at_final(self.work),
+                workers_vest: params.rcore_plus_active_at(receipt.final_daa), reward_held_until: None });
+        }
         let (final_daa, liability_start) = if state.fow1_public_original(self.source.claim).is_some() {
             let receipt = state.fow1_public_final_receipt(self.id())?;
             let mut current = state.fow1_public_final_cut(self, now)?;
@@ -563,6 +584,7 @@ impl Fow1CertificationSubjectV1 {
         Some(Fow1CertifiedPaymentV1 {
             miner: producer,
             settled_at_final: state.qf1_settled_at_final(self.work),
+            bonded_final_daa: None,
             evidence_expiry: crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(liability_start, params.window_court()),
             workers_vest: params.rcore_plus_active_at(final_daa),
             reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(params, self.accepted_daa, liability_start),
@@ -1201,6 +1223,21 @@ mod public_market_clock_tests {
     use crate::palw_model_market_v1::moe2::settlement::Moe2WorkerRelease;
 
     #[test]
+    fn bonded_final_allows_market_export_with_the_full_reserved_liability() {
+        let payment = Fow1CertifiedPaymentV1 {
+            miner: crate::palw_state_v2::PalwBondKeyV2(crate::tx::TransactionOutpoint::new(Hash64::from_bytes([1; 64]), 0)),
+            evidence_expiry: 101, bonded_final_daa: Some(12), settled_at_final: Some(5),
+            workers_vest: true, reward_held_until: None,
+        };
+        let mut release = Moe2WorkerRelease { reward: 20, miner_now: 0, panel_now: 1, vest_until: None,
+            liability_until: 100, signed_hard_deadline: 110, material_ttl_until: 100, retire_not_before: 100 };
+        assert!(payment.check_release(11, &release, true).is_err());
+        assert!(payment.check_release(12, &release, true).is_ok());
+        release.liability_until -= 1;
+        assert!(payment.check_release(12, &release, true).is_err());
+    }
+
+    #[test]
     fn public_quote_covers_the_last_held_daa_and_slot_expiry() {
         let network = crate::config::params::palw_t12_shipped_params();
         let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &network.palw_consensus_mode else { panic!() };
@@ -1210,7 +1247,7 @@ mod public_market_clock_tests {
         for (accepted, floor) in [(99, expiry), (100, expiry + 1)] {
             let payment = Fow1CertifiedPaymentV1 {
                 miner: crate::palw_state_v2::PalwBondKeyV2(crate::tx::TransactionOutpoint::new(Hash64::from_bytes([1; 64]), 0)),
-                evidence_expiry: expiry, settled_at_final: None, workers_vest: true,
+                evidence_expiry: expiry, bonded_final_daa: None, settled_at_final: None, workers_vest: true,
                 reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(&params, accepted, end),
             };
             let until = payment.minimum_liability_until();
