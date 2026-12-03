@@ -841,7 +841,7 @@ pub fn palw_status_view_with_cut_v1(
                 "coinbaseSompi": r.coinbase.to_string(), "purchaseSompi": r.purchase.to_string(),
                 "lpSompi": r.lp_cash.to_string(), "panelSompi": r.panel.to_string(),
                 "bftSompi": r.bft.to_string(), "bftAuthority": r.bft_authority,
-                "serviceDisposition": if r.bft == 0 { "noAllocation" } else if r.bft_paid { "paid" }
+                "serviceDisposition": if r.bft == 0 { "noAllocation" } else if r.bft_paid { "allocatedToPayout" }
                     else if state.last_point().is_some_and(|p| p.daa_score > r.deadline) { "closedHeldAtSource" }
                     else { "heldAtSource" },
                 "bftHeldSompi": if r.bft_paid { "0".to_owned() } else { r.bft.to_string() },

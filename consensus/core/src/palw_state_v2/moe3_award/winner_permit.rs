@@ -69,6 +69,44 @@ pub(crate) fn validate_winner_permits(route: &PalwKernelRouteStateV1, court_wind
     Ok(())
 }
 
+impl PalwChainStateV2 {
+    /// Funding-bound awards may predate winner registration. Their certified
+    /// Final still fixes the inclusive horizon used by material GC.
+    pub(crate) fn check_funded_permit_horizons(&self, window: u64) -> Result<(), &'static str> {
+        use crate::palw_security_certification_v1::{
+            certification_fow1_key_v1, PalwClaimCertificationRowV1, PALW_SECURITY_CERTIFICATION_TABLE_V1,
+        };
+        let Some(route) = self.kernel_route_state_v1() else { return Ok(()) };
+        for ((_, key), raw) in route.aux.range((TABLE, b"MOE3U".to_vec())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3U"))
+        {
+            let claim = Hash64::from_bytes(key[5..].try_into().map_err(|_| "invalid MOE3 funding claim")?);
+            let funding: IssuedFunding = borsh::from_slice(raw).map_err(|_| "invalid MOE3 funding")?;
+            let receipt = self.moe3_award_receipt(claim).ok_or("funded permit missing award")?;
+            let (owner, horizon) = permit(route, receipt.reservation)?.ok_or("funded award missing permit")?;
+            if owner != claim { return Err("funded permit owner differs from award"); }
+            let (original, deadline) = self.qf1_original_receipt(claim).ok_or("funded permit missing Original")?;
+            let start = if let Some(block) = self.fow1_public_original(claim) {
+                if block != original { return Err("public Original differs from funded award"); }
+                deadline
+            } else {
+                let subject = self.qf1_final_attempt_owner(&funding.attempt).ok_or("funded permit missing Final")?;
+                let certification: PalwClaimCertificationRowV1 = route.aux_row(PALW_SECURITY_CERTIFICATION_TABLE_V1,
+                    &certification_fow1_key_v1(&subject.as_bytes())).ok_or("funded permit missing certification")?;
+                if certification.claim != claim.as_bytes() || certification.final_daa < deadline
+                    || !certification.outcome.is_some_and(|(outcome, _)| outcome.certifies()) {
+                    return Err("funded permit certification differs from award");
+                }
+                certification.final_daa
+            };
+            if crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(start, window).saturating_sub(1) != horizon {
+                return Err("funded permit differs from certified liability horizon");
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

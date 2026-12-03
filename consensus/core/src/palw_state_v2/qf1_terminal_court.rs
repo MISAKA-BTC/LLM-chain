@@ -355,7 +355,7 @@ impl Qf1TerminalUpdate {
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
     use super::moe3_award::market_expiry as expiry;
-    if key == expiry::CURSOR { return Hash64::scan_native_wire_v1(frame); }
+    if key == expiry::CURSOR || key == expiry::SERVICE || key == expiry::AWARD_RESERVE || key == expiry::RETRY_RESERVE { return Hash64::scan_native_wire_v1(frame); }
     if key == expiry::TOTAL { return u128::scan_native_wire_v1(frame); }
     if key.strip_prefix(expiry::PENDING).is_some_and(|id| id.len() == 64) { return <(u64, super::moe3_award::PendingMarket)>::scan_native_wire_v1(frame); }
     if key.strip_prefix(expiry::DEADLINE).is_some_and(|id| id.len() == 72) {
