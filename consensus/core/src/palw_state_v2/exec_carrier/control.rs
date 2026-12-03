@@ -170,6 +170,11 @@ impl super::AcceptedCarrier {
         if !self.is_schedule_control(policy) || !is_control(tx) || available_fee == 0 || self.block != point.block {
             return Ok(());
         }
+        // An anchor may be a future block or belong to another branch.
+        // Its absence from the accepting state does not hold native progress.
+        if tx.payload.starts_with(RESERVE) && !state.has_schedule_anchor(policy.plan_anchor) {
+            return Ok(());
+        }
         let additions = match changes(native, self.parent, point, tx, state, policy, &mut unspent) {
             Ok(changes) => changes,
             Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidInput) => {

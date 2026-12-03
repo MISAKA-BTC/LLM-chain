@@ -268,6 +268,7 @@ impl CarrierHistory for NativeHistory<'_> {
             return Ok(None);
         }
         let state = Self::state(&c, anchor)?;
+        if !state.has_schedule_anchor(policy.plan_anchor) { return Ok(None); }
         let plans = c
             .virtual_processor
             .with_carrier_history(&state, |view| SchedulePlan::read_all(view, policy, anchor))
