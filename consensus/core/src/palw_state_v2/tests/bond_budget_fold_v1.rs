@@ -771,6 +771,12 @@ fn a_capital_assignment_is_refused_below_its_fence_and_by_d3_and_counts_once_sea
         assert!(apply_palw_transition_v2(&a1, &armed, &ctx(2, 101, 2), &[bad], None).is_err(), "{why}");
     }
     let (a2, d2) = apply(&a1, &armed, &ctx(2, 101, 2), std::slice::from_ref(&ok), None);
+    let assignment_view = |state: &PalwChainStateV2, daa| {
+        crate::palw_user_status_v1::palw_capital_assignment_json_v1(state, &armed, &bond_key(1), daa).unwrap()
+    };
+    assert!(assignment_view(&a1, 100)["pendingPromotionDaa"].is_null());
+    assert_eq!(assignment_view(&a2, 101)["pendingPromotionEpoch"], 2);
+    assert_eq!(assignment_view(&a2, 101)["pendingPromotionDaa"], 120);
     assert!(d2.entries.iter().any(is_budget_entry));
     assert_eq!(a2.bond_budget().unwrap().assignment_row(&bond_key(1)).unwrap().pending, Some(vec![(h64(1), 600)]));
     assert!(apply_palw_transition_v2(&a2, &armed, &ctx(3, 102, 3), std::slice::from_ref(&ok), None).is_err(), "a replayed sequence");
@@ -778,6 +784,7 @@ fn a_capital_assignment_is_refused_below_its_fence_and_by_d3_and_counts_once_sea
     let (a3, _) = apply(&a2, &armed, &ctx(3, 115, 3), &[], None);
     assert!(a3.bond_budget().unwrap().model_row(&h64(1)).is_none(), "an increase waits a full epoch");
     let (a4, _) = apply(&a3, &armed, &ctx(4, 121, 4), &[], None);
+    assert!(assignment_view(&a4, 121)["pendingPromotionDaa"].is_null());
     let row = a4.bond_budget().unwrap().model_row(&h64(1)).copied().expect("seasoned");
     assert_eq!((row.epoch, row.capital, row.weight), (2, 600, PalwAllocationWeightV1::from_u64(600)));
     // The realized carve accrues per chain block (a zero-subsidy fixture block accrues zero).

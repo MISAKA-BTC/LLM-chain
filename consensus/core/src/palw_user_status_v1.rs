@@ -632,6 +632,14 @@ pub fn palw_capital_assignment_json_v1(
 ) -> Option<Value> {
     state.bond(bond)?;
     let row = state.bond_budget().and_then(|b| b.assignment_row(bond));
+    let promotion = row.filter(|row| row.pending.is_some()).and_then(|row| {
+        let (from, policy) = params.bond_budget()?.allocation.as_ref()?;
+        if now < *from {
+            return None;
+        }
+        let epoch = policy.assignment_promotion_epoch(row.pending_since_epoch);
+        Some((epoch, epoch.checked_mul(policy.epoch_daa)?.checked_add(*from)?))
+    });
     let pairs =
         |v: &Vec<(Hash64, u64)>| v.iter().map(|(m, a)| json!({ "model": m.to_string(), "amountSompi": a })).collect::<Vec<_>>();
     Some(budget_doc(
@@ -645,6 +653,8 @@ pub fn palw_capital_assignment_json_v1(
             "effective": row.map(|r| pairs(&r.effective)),
             "pending": row.and_then(|r| r.pending.as_ref().map(pairs)),
             "pendingSinceEpoch": row.map(|r| r.pending_since_epoch),
+            "pendingPromotionEpoch": promotion.map(|(epoch, _)| epoch),
+            "pendingPromotionDaa": promotion.map(|(_, daa)| daa),
         }),
     ))
 }

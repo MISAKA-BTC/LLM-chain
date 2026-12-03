@@ -231,9 +231,7 @@ impl PalwBondBudgetStateV1 {
         let bonds: Vec<PalwBondKeyV2> = self.assignments.keys().copied().collect();
         for bond in bonds {
             let mut row = self.assignments.get(&bond).cloned().expect("listed above");
-            if row.pending.is_some()
-                && index >= row.pending_since_epoch.saturating_add(1).saturating_add(policy.seasoning_epochs as u64)
-            {
+            if row.pending.is_some() && index >= policy.assignment_promotion_epoch(row.pending_since_epoch) {
                 row.effective = row.pending.take().expect("checked");
             }
             let amounts: Vec<(Hash64, u64)> = match &row.pending {

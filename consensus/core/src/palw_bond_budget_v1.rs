@@ -759,6 +759,10 @@ impl BorshDeserialize for PalwModelAllocationPolicyV1 {
 }
 
 impl PalwModelAllocationPolicyV1 {
+    pub(crate) fn assignment_promotion_epoch(&self, submitted_epoch: u64) -> u64 {
+        submitted_epoch.saturating_add(1).saturating_add(u64::from(self.seasoning_epochs))
+    }
+
     /// **NOT A PROPOSAL** (as [`PalwBondBudgetPolicyV1::unapproved_probe_v1`]).
     pub fn unapproved_probe_v1() -> Self {
         Self {
@@ -3732,9 +3736,7 @@ impl PalwBondBudgetStateV1 {
         let mut s: BTreeMap<Hash64, u128> = BTreeMap::new();
         for bond in bonds {
             let mut row = self.assignments.get(&bond).cloned().expect("listed above");
-            if row.pending.is_some()
-                && index >= row.pending_since_epoch.saturating_add(1).saturating_add(policy.seasoning_epochs as u64)
-            {
+            if row.pending.is_some() && index >= policy.assignment_promotion_epoch(row.pending_since_epoch) {
                 row.effective = row.pending.take().expect("checked");
             }
             let (capital, active) = capital_of(&bond);
