@@ -15,7 +15,7 @@ class FundingTests(unittest.TestCase):
         tip = 'ab'*64
         args = SimpleNamespace(assignment_sompi=123)
         expected = [dict(model=CLASS, amountSompi=123)]
-        decision = dict(selectedTip=tip, allocation=None, selectedAllocationEpoch=9)
+        decision = dict(selectedTip=tip, yes=True, allocation=None, selectedAllocationEpoch=9)
         row = dict(tipBlock=tip, bond=REGISTRANT_BOND, bondActive=True, fence=dict(status='active'),
                    assigned=True, sequence=1, pending=expected, effective=[])
         dag = dict(sink=tip)
@@ -213,6 +213,15 @@ class FundingTests(unittest.TestCase):
         with patch('smol_admission_carriers.lookup_packet', side_effect=lambda db, stage: prop if stage == 'proposal' else vote):
             rpc = Mock(call=call)
             result = verify_vote(args, rpc)
+            rejected = dict(block=decision, anchor=anchor, yes=False, marker=marker,
+                            opening=model['effectiveAdmissionOpening'], authority=authority)
+            status = dict(anchor=anchor, state='REJECTED_BY_VOTE', decisionBlock=decision)
+            with patch.dict(vote, yes=False), patch.dict(model, effectiveAdmissionYes=None, latestProposal=status, latestDecision=rejected):
+                self.assertFalse(verify_vote(args, rpc)['yes'])
+                with self.assertRaisesRegex(ValueError, 'no first assignment'):
+                    verify_assignment(args, rpc)
+                with patch.dict(status, state='CONFLICT_HELD'), self.assertRaisesRegex(ValueError, 'negative decision'):
+                    verify_vote(args, rpc)
             with patch.dict(model, effectiveAdmissionAuthority=authority), patch.dict(report, authority=dict(authority, rosterMarker=anchor)):
                 self.assertEqual(verify_vote(args, rpc)['decisionMarker'], marker)
             with patch.dict(model, effectiveAdmissionAuthority=dict(authority, rosterMarker=anchor)), self.assertRaisesRegex(ValueError, 'signed MAD2 opening'):

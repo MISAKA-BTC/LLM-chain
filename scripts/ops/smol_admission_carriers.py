@@ -351,8 +351,8 @@ def prepare(args, rpc):
         stages, fees = ['proposal','disclosure'], request['fees']
     else:
         op = request['operation']
-        require(request['yes'] is True and op['action'] == 'assemble' and len(op['votes']) == 3,
-                'expected an authorized three-signature YES aggregate')
+        require(type(request['yes']) is bool and op['action'] == 'assemble' and len(op['votes']) == 3,
+                'expected an explicit decision and three committee signatures')
         stages, fees = ['vote'], [op['funding']]
     require(len(stages) == len(fees), 'wrong number of fee sources')
     daa, template_parent = snapshot(rpc, args.parent, args.header, include_sink=True)
@@ -389,6 +389,9 @@ def prepare(args, rpc):
                str(candidate if args.stage == 'proposal' else manifest), str(checked)]
         result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
     require(result['selectedParent'] == args.parent, 'builder used another parent')
+    if args.stage == 'vote':
+        require(result.get('yes') is request['yes'] and result['anchor'] == request['anchor']
+                and result['commitment'] == request['expectedCommitment'], 'aggregate differs from requested decision')
     if args.stage == 'proposal':
         ids, txs = result['transactionIds'], result['transactions']
     else:
@@ -549,16 +552,25 @@ def verify_vote(args, rpc):
     proposal, vote = (lookup_packet(args.db, stage) for stage in ('proposal', 'vote'))
     tip, report = selected_admission(rpc)
     model = report['model']
-    require(model['model'] == CLASS and model.get('effectiveAdmissionYes') is True,
-            'no effective SmolLM2 YES at the selected tip')
-    opening = model['effectiveAdmissionOpening']
-    require(vote['yes'] is True and vote['anchor'] == model['effectiveAdmissionAnchor']
-            and vote['decisionMarker'] == model.get('effectiveAdmissionMarker')
-            and vote['commitment'] == proposal['commitment'],
-            'effective admission differs from reserved proposal or vote')
-    frozen = model.get('effectiveAdmissionAuthority')
-    registration_ref, kernel = verify_candidate_opening(args, proposal, report['authority'] if frozen is None else frozen, opening)
-    anchor, decision = vote['anchor'], model['effectiveAdmissionBlock']
+    require(model['model'] == CLASS and type(vote['yes']) is bool, 'invalid reserved SmolLM2 decision')
+    anchor = vote['anchor']
+    if vote['yes']:
+        require(model.get('effectiveAdmissionYes') is True, 'no effective SmolLM2 YES at the selected tip')
+        require(anchor == model['effectiveAdmissionAnchor'] and vote['decisionMarker'] == model.get('effectiveAdmissionMarker'),
+                'effective admission differs from reserved proposal or vote')
+        opening, decision = model['effectiveAdmissionOpening'], model['effectiveAdmissionBlock']
+        frozen = model.get('effectiveAdmissionAuthority')
+        authority = report['authority'] if frozen is None else frozen
+    else:
+        latest = model.get('latestDecision') or {}
+        status = model.get('latestProposal') or {}
+        require(status.get('state') == 'REJECTED_BY_VOTE' and status.get('anchor') == anchor == latest.get('anchor')
+                and latest.get('yes') is False and status.get('decisionBlock') == latest.get('block')
+                and vote['decisionMarker'] == latest.get('marker') and isinstance(latest.get('authority'), dict),
+                'selected negative decision differs from reserved vote')
+        opening, decision, authority = latest['opening'], latest['block'], latest['authority']
+    require(vote['commitment'] == proposal['commitment'], 'vote differs from the reserved proposal commitment')
+    registration_ref, kernel = verify_candidate_opening(args, proposal, authority, opening)
     opening_daa, proposal_child = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'], allow_later_parent=True)
     binding = model.get('containerBinding')
     require(model.get('registeredTirInventoryRoot') == INVENTORY and isinstance(binding, dict)
@@ -573,7 +585,7 @@ def verify_vote(args, rpc):
                 registeredInventoryRoot=INVENTORY, containerBinding=binding,
                 proposalBlock=anchor, proposalDaa=opening_daa, proposalAcceptingBlock=proposal_child, proposalTransactionIds=proposal['transactionIds'],
                 decisionBlock=decision, decisionDaa=decision_daa, decisionAcceptingBlock=vote_child, voteTransactionId=vote['transactionId'],
-                decisionMarker=vote['decisionMarker'], miningAuthorized=model['miningAuthorized'],
+                decisionMarker=vote['decisionMarker'], yes=vote['yes'], miningAuthorized=model['miningAuthorized'],
                 marketExists=model.get('marketExists'), marketMigrationPending=model.get('marketMigrationPending'),
                 marketMigrationWaitingClaim=model.get('marketMigrationWaitingClaim'),
                 allocation=model['selectedEpochAllocation'], selectedAllocationEpoch=model.get('selectedAllocationEpoch'),
@@ -583,6 +595,7 @@ def verify_vote(args, rpc):
 def verify_assignment(args, rpc):
     """Join the first registrant assignment and actual model allocation to the audited YES."""
     decision = verify_vote(args, rpc)
+    require(decision['yes'] is True, 'a rejected proposal has no first assignment')
     tip = decision['selectedTip']
     response = rpc.call('getPalwFenceSchedule', dict(view='capital-assignment', key=REGISTRANT_BOND))
     require(response.get('available') is True and response.get('found') is True, 'capital assignment view unavailable')

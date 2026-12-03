@@ -938,6 +938,13 @@ pub fn palw_status_view_with_cut_v1(
                     "effectiveAdmissionOpening": decision.map(|d| opening(d.proposal)),
                     "pendingAdmissionOpening": pending.map(opening),
                     "latestProposal": latest.as_ref(),
+                    "latestDecision": latest.as_ref().and_then(|status| {
+                        let block = status.decision_block?;
+                        let vote = state.common_admission_decision(block)?;
+                        Some(json!({"block":block, "anchor":vote.anchor, "yes":vote.yes,
+                            "marker":Hash64::from_bytes(vote.marker), "opening":opening(vote.proposal),
+                            "authority":state.frozen_admission_authority(vote.anchor).map(authority_json)}))
+                    }),
                     "latestProposalConflictingQuorums": latest.as_ref().and_then(|p| p.opposing_quorums).map(|(yes, no)| json!({"yesBlock":yes,"noBlock":no})),
                 })
             });

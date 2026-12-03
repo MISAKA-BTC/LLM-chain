@@ -1079,6 +1079,14 @@ pub struct Funding {
     fee_cap: u64,
 }
 
+impl Funding {
+    /// Apply the separately approved operation ceiling as well as the payer's limit.
+    pub fn with_fee_ceiling(mut self, ceiling: u64) -> Self {
+        self.fee_cap = self.fee_cap.min(ceiling);
+        self
+    }
+}
+
 pub fn read(path: &std::path::Path, cap: usize) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut bytes = Vec::new();
     File::open(path)?.take(cap as u64 + 1).read_to_end(&mut bytes)?;

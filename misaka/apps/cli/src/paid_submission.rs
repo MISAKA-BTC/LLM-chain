@@ -1,4 +1,6 @@
 //! Persist the exact fee-paying signatures before the first RPC send.
+pub(crate) mod capital;
+
 use crate::{CliError, CliResult, node::Ctx, exit, wallet};
 use kaspa_consensus_core::{Hash64, hashing::tx::hash, tx::Transaction};
 use kaspa_rpc_core::{RpcTransaction, api::rpc::RpcApi};
@@ -897,6 +899,12 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     let native = stage.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
     if native.is_empty() || native.iter().any(|tx| tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
         return Err(error("stage has no funded lifecycle group"));
+    }
+    if native.iter().any(|tx| capital::is_assignment_payload(&tx.payload)) {
+        check_mad2_profile(&node).await?;
+        if native.len() != 1 || node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
+            return Err(error("capital assignment requires its reviewed sink and a single carrier"));
+        }
     }
     use kaspa_consensus_core::palw_tb1::{
         ready_carrier::{COMMON_READY_TAG, check_common_ready_packet_at},

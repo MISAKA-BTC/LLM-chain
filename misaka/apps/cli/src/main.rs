@@ -3189,6 +3189,24 @@ enum KeyCmd {
 /// ADR-0063 D2/D3: the operator's half of the PALW bond lifecycle.
 #[derive(Subcommand, Debug)]
 enum BondCmd {
+    /// Fund an already signed first assignment using the separately reviewed fee outpoint.
+    #[cfg(unix)]
+    FundCapitalAssignment {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        /// Funding and assignment terms approved by the operator.
+        #[arg(long)]
+        terms: std::path::PathBuf,
+        #[arg(long)]
+        descriptor: kaspa_consensus_core::Hash64,
+        /// Signed object exported by assign-capital.
+        #[arg(long)]
+        object: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Sign a bond's first model-capital assignment for a separate lifecycle carrier submission.
     AssignCapital {
         #[command(flatten)]
@@ -4916,6 +4934,10 @@ async fn run_cli() -> std::process::ExitCode {
                 let source = key.source_opt();
                 bond::status(ctx, source.as_ref(), class_id.as_deref(), bond.as_deref()).await
             }
+        }),
+        #[cfg(unix)]
+        Command::Bond(BondCmd::FundCapitalAssignment { pinned_block, terms, descriptor, object, funding, output_packet }) => Box::pin(async move {
+            paid_submission::capital::prepare(ctx, pinned_block, &terms, descriptor, &object, &funding, &output_packet).await
         }),
         Command::Bond(BondCmd::AssignCapital { key, bond, class_id, amount_sompi, out }) => Box::pin(async move {
             bond::assign_capital(ctx, &key.source(), &bond, &class_id, amount_sompi, &out).await
