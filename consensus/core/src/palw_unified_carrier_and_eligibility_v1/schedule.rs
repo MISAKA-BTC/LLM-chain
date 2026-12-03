@@ -183,6 +183,49 @@ pub struct ScheduleSeed {
 pub const SCHEDULE_FREEZE_DOMAIN: &[u8] = b"MISAKA/TB1/SCHEDULE/short-freeze/v1";
 pub const SCHEDULE_FREEZE_TAG: &[u8; 8] = b"TB1SFS01";
 
+type FreezeKeys = [libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey; 4];
+
+fn valid_schedule_vote(keys: &FreezeKeys, freeze: Hash64, seat: usize, vote: &[u8]) -> bool {
+    vote.len() == crate::palw_tb1::short_freeze::VOTE_BYTES && usize::from(vote[0]) == seat
+        && keys.get(seat).is_some_and(|key| crate::palw_tb1::signatures::verify(
+            key, &vote[1..], freeze.as_byte_slice(), SCHEDULE_FREEZE_DOMAIN))
+}
+
+/// Combine votes received for this prepared roster. Invalid peer input does
+/// not prevent three other seats from completing the same statement.
+pub fn schedule_freeze_packet(
+    keys: &FreezeKeys, freeze: Hash64, votes: [Option<&[u8]>; 4],
+) -> Option<Vec<u8>> {
+    let mut packet = SCHEDULE_FREEZE_TAG.to_vec();
+    packet.extend_from_slice(freeze.as_byte_slice());
+    let mut valid = 0;
+    for (seat, vote) in votes.into_iter().enumerate() {
+        if let Some(vote) = vote.filter(|v| valid_schedule_vote(keys, freeze, seat, v)) {
+            packet.extend_from_slice(vote);
+            valid += 1;
+            if valid == 3 { return Some(packet); }
+        }
+    }
+    None
+}
+
+fn verify_schedule_freeze_packet(keys: &FreezeKeys, freeze: Hash64, packet: &[u8]) -> std::io::Result<()> {
+    use crate::palw_tb1::short_freeze::VOTE_BYTES;
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid SCHEDULE freeze quorum");
+    let votes = packet.strip_prefix(SCHEDULE_FREEZE_TAG.as_slice())
+        .and_then(|bytes| bytes.strip_prefix(freeze.as_byte_slice()))
+        .filter(|bytes| bytes.len() == 3 * VOTE_BYTES).ok_or_else(invalid)?;
+    let mut previous = None;
+    for vote in votes.chunks_exact(VOTE_BYTES) {
+        let seat = usize::from(vote[0]);
+        if previous.is_some_and(|last| last >= seat) || !valid_schedule_vote(keys, freeze, seat, vote) {
+            return Err(invalid());
+        }
+        previous = Some(seat);
+    }
+    Ok(())
+}
+
 impl ScheduleRound {
     pub fn freeze_vote_id(
         &self, native: &dyn crate::api::ConsensusApi, tip: Hash64, state: &crate::palw_state_v2::PalwChainStateV2,
@@ -220,12 +263,13 @@ impl ScheduleStability {
         &self, native: &dyn crate::api::ConsensusApi, freeze_block: Hash64, freeze_id: Hash64,
         roster: crate::palw_tb1::qualification::Tb1Roster<'_>,
     ) -> std::io::Result<()> {
-        use crate::palw_tb1::{short_freeze, signatures};
+        use crate::palw_tb1::short_freeze;
         use std::io::{Error, ErrorKind};
         let invalid = |message| Error::new(ErrorKind::InvalidData, message);
         if roster.f != 1 || roster.holder_keys.len() != 4 {
             return Err(invalid("SCHEDULE v1 requires the fixed four-seat roster"));
         }
+        let prepared_keys = roster.holder_keys.try_into().map_err(|_| invalid("invalid SCHEDULE roster length"))?;
         let predecessor = native.get_ghostdag_data(self.carrier).map_err(Error::other)?.selected_parent;
         short_freeze::check_selected_depth(native, freeze_block, predecessor)?;
         if self.carrier == self.accepted_in || !native.is_chain_ancestor_of(self.carrier, self.accepted_in).map_err(Error::other)? {
@@ -240,21 +284,7 @@ impl ScheduleStability {
             .filter(|tx| tx.id() == self.transaction && tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE)
             .ok_or_else(|| invalid("SCHEDULE freeze certificate acceptance/body mismatch"))?;
         if body.hash() != self.carrier || entries.next().is_some() { return Err(invalid("ambiguous SCHEDULE freeze certificate")); }
-        let votes = tx.payload.strip_prefix(SCHEDULE_FREEZE_TAG.as_slice())
-            .and_then(|bytes| bytes.strip_prefix(freeze_id.as_byte_slice()))
-            .filter(|bytes| bytes.len() == 3 * short_freeze::VOTE_BYTES)
-            .ok_or_else(|| invalid("invalid SCHEDULE freeze statement or quorum"))?;
-        let mut previous = None;
-        for vote in votes.chunks_exact(short_freeze::VOTE_BYTES) {
-            let seat = usize::from(vote[0]);
-            let key = roster.holder_keys.get(seat).ok_or_else(|| invalid("invalid SCHEDULE freeze seat"))?;
-            if previous.is_some_and(|last| last >= seat)
-                || !signatures::verify(key, &vote[1..], freeze_id.as_byte_slice(), SCHEDULE_FREEZE_DOMAIN) {
-                return Err(invalid("invalid SCHEDULE freeze vote"));
-            }
-            previous = Some(seat);
-        }
-        Ok(())
+        verify_schedule_freeze_packet(prepared_keys, freeze_id, &tx.payload)
     }
 }
 
@@ -468,6 +498,29 @@ pub enum ScheduleSpendError<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freeze_quorum_skips_a_bad_peer_and_rejects_repeated_seats() {
+        use libcrux_ml_dsa::ml_dsa_87;
+        let freeze = Hash64::from_bytes([7; 64]);
+        let pairs = [1, 2, 3, 4].map(|seed| ml_dsa_87::generate_key_pair([seed; 32]));
+        let keys = pairs.each_ref().map(|pair| ml_dsa_87::MLDSA87VerificationKey::new(pair.verification_key.as_slice().try_into().unwrap()));
+        let votes: [Vec<u8>; 4] = std::array::from_fn(|seat| {
+            let signature = ml_dsa_87::sign(&pairs[seat].signing_key, freeze.as_byte_slice(), SCHEDULE_FREEZE_DOMAIN, [0; 32]).unwrap();
+            [[seat as u8].as_slice(), signature.as_slice()].concat()
+        });
+        let mut rows = votes.each_ref().map(|v| Some(v.as_slice()));
+        rows[0] = Some(&[]);
+        let packet = schedule_freeze_packet(&keys, freeze, rows).unwrap();
+        verify_schedule_freeze_packet(&keys, freeze, &packet).unwrap();
+        assert!(verify_schedule_freeze_packet(&keys, Hash64::default(), &packet).is_err());
+        rows[1] = None;
+        assert!(schedule_freeze_packet(&keys, freeze, rows).is_none());
+        let mut repeated = packet;
+        let start = SCHEDULE_FREEZE_TAG.len() + 64;
+        repeated[start..start + votes[2].len()].copy_from_slice(&votes[2]);
+        assert!(verify_schedule_freeze_packet(&keys, freeze, &repeated).is_err());
+    }
 
     #[test]
     fn release_window_and_ready_capacity_are_committed_before_vss() {

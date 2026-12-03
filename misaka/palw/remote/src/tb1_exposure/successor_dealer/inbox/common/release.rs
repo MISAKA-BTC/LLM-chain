@@ -49,6 +49,25 @@ pub fn record_schedule_vote(
     })
 }
 
+/// Assemble peer votes only for the locally pinned preparation and tip.
+pub fn collect_schedule_votes(
+    native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
+    prepared: &kaspa_consensus_core::palw_tb1::qualification::Tb1Qualification<'_>,
+    votes: [Option<&[u8]>; 4],
+) -> io::Result<Option<Vec<u8>>> {
+    let roster = prepared.roster();
+    if roster.f != 1 { return Err(invalid("unexpected SCHEDULE fault threshold")); }
+    let keys = roster.holder_keys.try_into().map_err(|_| invalid("unexpected SCHEDULE roster size"))?;
+    let id = round.freeze_vote_id(native, tip, state, freeze, block, timing, prepared)?;
+    let packet = kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::schedule_freeze_packet(keys, id, votes);
+    if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch {
+        return Err(invalid("SCHEDULE freeze assembly view changed"));
+    }
+    Ok(packet)
+}
+
 type CommonJournal = HolderJournal<Vec<u8>>;
 
 fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8], short: bool) -> [u8; 64] {
