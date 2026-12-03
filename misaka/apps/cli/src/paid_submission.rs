@@ -1,4 +1,5 @@
 //! Persist the exact fee-paying signatures before the first RPC send.
+pub(crate) mod binding;
 pub(crate) mod capital;
 
 use crate::{CliError, CliResult, node::Ctx, exit, wallet};

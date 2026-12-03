@@ -483,6 +483,22 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Sign a reviewed PALWART3 opening for an existing TIR registration at a pinned public tip.
+    #[cfg(unix)]
+    SignModelContainerBinding {
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        class: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        expected_container_root: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        opening: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Prepare the funded HEX64 descriptor proposal and disclosure for an enrolled MAD2 committee.
     #[cfg(unix)]
     PrepareMad2ModelProposal {
@@ -3847,6 +3863,10 @@ async fn run_cli() -> std::process::ExitCode {
             pinned_block, local_rpc_port, approved_assignment, certificate, funding, output_packet,
         }) => Box::pin(async move {
             paid_submission::fund_tb1_recovery(ctx, pinned_block, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::SignModelContainerBinding { key, pinned_block, class, expected_container_root, opening, out }) => Box::pin(async move {
+            paid_submission::binding::sign(ctx, &key.source(), pinned_block, class, expected_container_root, &opening, &out).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareMad2ModelProposal { pinned_block, candidate, request, output_packet }) => Box::pin(async move {
