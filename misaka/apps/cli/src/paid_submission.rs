@@ -931,30 +931,32 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
     }
     use kaspa_consensus_core::{palw_state_v2::Qf1TerminalUpdate, palw_tb1::mad2_admission};
-    let enrollment = native.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG));
-    let quorum = native.iter().any(|tx| tx.payload.starts_with(mad2_admission::QUORUM_TAG));
-    let proposal = native.iter().any(|tx| tx.payload.starts_with(mad2_admission::PROPOSAL_TAG));
-    if enrollment || proposal || quorum {
+    let enrollment = native.iter().find(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG));
+    let quorum = native.iter().find(|tx| tx.payload.starts_with(mad2_admission::QUORUM_TAG));
+    let proposal = native.iter().find(|tx| tx.payload.starts_with(mad2_admission::PROPOSAL_TAG));
+    if enrollment.or(proposal).or(quorum).is_some() {
         check_mad2_profile(&node).await?;
     }
-    if enrollment {
-        misaka_cli::mad2_enrollment::check_signed_enrollment(&node.params, &view.state, head.daa_score, &native)
+    if let Some(tx) = enrollment {
+        let (_, intake_daa) = lifecycle_inclusion_clock(&node, &head, tx).await?;
+        misaka_cli::mad2_enrollment::check_signed_enrollment(&node.params, &view.state, intake_daa, &native)
             .map_err(error)?;
         if node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
             return Err(error("committee enrollment requires its reviewed sink"));
         }
     }
-    if quorum || proposal {
+    if let Some(tx) = quorum.or(proposal) {
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let (live, header) = selected_carriage(&node, tip).await?;
         let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
         );
-        let (_, update) = live.state.common_admission_update(&native, network.as_bytes(), header.daa_score, &node.params, |_, _| false)
+        let (_, intake_daa) = lifecycle_inclusion_clock(&node, &header, tx).await?;
+        let (_, update) = live.state.common_admission_update(&native, network.as_bytes(), intake_daa, &node.params, |_, _| false)
             .ok_or_else(|| error("MAD2 packet no longer admissible"))?;
         match update {
-            Qf1TerminalUpdate::CommonOpening(..) if !quorum => (),
-            Qf1TerminalUpdate::CommonDecision(decision) if quorum && native.len() == 1 => {
+            Qf1TerminalUpdate::CommonOpening(..) if quorum.is_none() => (),
+            Qf1TerminalUpdate::CommonDecision(decision) if quorum.is_some() && native.len() == 1 => {
                 if decision.yes {
                     if live.state.common_model_stopped(decision.proposal.model) {
                         return Err(error("model stopped before quorum submission"));
