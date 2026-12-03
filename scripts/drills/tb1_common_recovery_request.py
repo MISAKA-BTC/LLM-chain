@@ -1310,7 +1310,7 @@ def review_packet(body, manifest, witness):
     return body + manifest + witness
 
 
-def review_selected_assignment(rpc, body, manifest, witness):
+def review_selected_assignment(rpc, body, manifest, witness, pay_address=None):
     packet = review_packet(body, manifest, witness)
     dag = rpc.call('getBlockDagInfo')
     if dag['network'] != 'testnet-12' or rpc.call('getPalwNodeStatus')['genesisHash'] != GENESIS:
@@ -1321,19 +1321,38 @@ def review_selected_assignment(rpc, body, manifest, witness):
     head = rpc.call('getBlock', {'hash': tip, 'includeTransactions': False})['block']['header']
     if head['hash'] != tip:
         raise ValueError('wrong common recovery preview header')
+    clock = None
+    template_root = None
+    key = f'{tip}/{packet.hex()}'
+    if pay_address is not None:
+        template = rpc.call('getBlockTemplate', dict(payAddress=pay_address, extraData=[]))
+        candidate = template['block']['header']
+        parents = candidate['parentsByLevel']
+        if (template.get('isSynced') is not True or not parents or tip not in parents[0]
+                or int(candidate['daaScore']) < int(head['daaScore'])
+                or int(candidate['blueScore']) <= int(head['blueScore'])):
+            raise ValueError('recovery template differs from the synchronized selected tip')
+        clock = [uint(int(candidate[name])) for name in ('daaScore', 'blueScore')]
+        template_root = candidate['palwStateRoot']
+        digest(template_root, 64)
+        key += f'/{clock[0]}/{clock[1]}'
     response = rpc.call('getPalwFenceSchedule', {
-        'view': 'tb1-common-recovery-preview', 'key': f'{tip}/{packet.hex()}',
+        'view': 'tb1-common-recovery-preview', 'key': key,
     })
     if response.get('available') is not True or response.get('found') is not True:
         raise ValueError('native common recovery preview unavailable')
     review = json.loads(response['viewJson'])
     assignment = hash_bytes(KEY_BOUND_RECOVERY_CONTEXT, body).hex()
     if (review['point'] != tip or int(response['nowDaa']) != int(head['daaScore'])
+            or (clock is not None and (review.get('candidateClock') != clock or review.get('committedRoot') != template_root))
             or review['assignment'] != assignment or review['commonRecoveryRuleset'] != body[64:96].hex()
             or rpc.call('getBlockDagInfo')['sink'] != tip):
         raise ValueError('native recovery preview differs from the proposal or selected tip')
-    return dict(point=tip, daa=int(head['daaScore']), assignment=assignment,
-                commonRecoveryRuleset=review['commonRecoveryRuleset'])
+    result = dict(point=tip, daa=int(head['daaScore']), assignment=assignment,
+                  commonRecoveryRuleset=review['commonRecoveryRuleset'])
+    if clock is not None:
+        result.update(candidateClock=clock, committedRoot=template_root)
+    return result
 
 
 def verified_votes(body, manifest, votes, witness, approved, openssl):
@@ -1375,6 +1394,7 @@ def main():
     p.add_argument('--approved-assignment', help='assignment digest from independent review')
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
     p.add_argument('--preview-rpc-port', type=int, help='ask the testnet-12 node to preview this exact unsigned TB1RCV03 request before exporting it')
+    p.add_argument('--preview-pay-address', help='also verify immediate inclusion against a synchronized template for this testnet payout address')
     p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with selected testnet-12 history (512 headers for authenticated handover, otherwise 193)')
     p.add_argument('--successor-public-keys', type=Path, nargs=4, help='four public custody JSON files in signed seat order')
     p.add_argument('--protected-block-mass', type=int, nargs=2, metavar=('COMPUTE', 'TRANSIENT'),
@@ -1385,6 +1405,8 @@ def main():
                    help='open the first ordinary ROLE freeze policy and its successor rolling schedule')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
+    if args.preview_pay_address and args.preview_rpc_port is None:
+        p.error('--preview-pay-address requires --preview-rpc-port')
     exporting = args.body_out or args.review_out or args.carrier_out
     reviewing = exporting or args.check_signatures
     if args.protected_block_mass is not None and not args.stage_policy:
@@ -1501,7 +1523,7 @@ def main():
             from contextlib import closing
             from misaka_wrpc_json import WsRpc
             with closing(WsRpc(port=args.preview_rpc_port, timeout=30)) as rpc:
-                native_preview = review_selected_assignment(rpc, body, manifest, witness)
+                native_preview = review_selected_assignment(rpc, body, manifest, witness, args.preview_pay_address)
         vote_review = None
         if args.carrier_out or args.check_signatures:
             if not args.approved_assignment:

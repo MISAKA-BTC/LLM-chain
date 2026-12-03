@@ -61,6 +61,32 @@ class CommonRecoveryTest(unittest.TestCase):
                 'view': 'tb1-common-recovery-preview', 'key': 'tip/' + (body + manifest).hex(),
             }))
 
+    def test_immediate_preview_checks_template_clock_and_parent_commitment(self):
+        from unittest.mock import Mock
+        body, manifest = bytes(1708), bytes(10520)
+        dag = dict(network='testnet-12', sink='tip')
+        root = 'ab' * 64
+        parent = dict(hash='tip', daaScore=12, blueScore=17)
+        candidate = dict(daaScore=12, blueScore=20, parentsByLevel=[['tip']], palwStateRoot=root)
+        review = dict(point='tip', assignment=r.hash_bytes(r.KEY_BOUND_RECOVERY_CONTEXT, body).hex(),
+                      commonRecoveryRuleset=body[64:96].hex(), candidateClock=[12, 20], committedRoot=root)
+        for template_change, reply_change in [
+                ({}, {}), ({'parentsByLevel': [['other']]}, {}),
+                ({'blueScore': 17}, {}), ({'daaScore': 11}, {}),
+                ({}, {'committedRoot': 'cd'*64}), ({}, {'candidateClock': [12, 18]})]:
+            with self.subTest(template=template_change, reply=reply_change):
+                rpc = Mock()
+                rpc.call.side_effect = [dag, {'genesisHash': r.GENESIS}, {'isSynced': True},
+                                        {'block': {'header': parent}},
+                                        {'isSynced': True, 'block': {'header': candidate | template_change}},
+                                        dict(available=True, found=True, nowDaa=12, viewJson=json.dumps(review | reply_change)), dag]
+                if template_change or reply_change:
+                    with self.assertRaisesRegex(ValueError, 'differs'):
+                        r.review_selected_assignment(rpc, body, manifest, b'', 'address')
+                else:
+                    self.assertEqual(r.review_selected_assignment(rpc, body, manifest, b'', 'address')['committedRoot'], root)
+                    self.assertTrue(rpc.call.call_args_list[5].args[1]['key'].endswith('/12/20'))
+
     def test_native_preview_rejects_wrong_genesis_and_unsynced_peer(self):
         from unittest.mock import Mock
         dag = dict(network='testnet-12', sink='tip')
