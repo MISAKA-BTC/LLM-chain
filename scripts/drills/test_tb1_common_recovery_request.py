@@ -267,7 +267,7 @@ class CommonRecoveryTest(unittest.TestCase):
                 row[4] = 21000
             for row in stages[1:6]:
                 row[1] = 51000
-            stages[8][5] = 501073
+            stages[8][5] = 550486
             schedule = plan['rounds'][purpose]
             schedule.update(vssAndFreezeBlue=[100, 180, 240, 300, 360, 380+8*i],
                             releaseFromDaa=250+5*i, deadlineExclusiveDaa=255+5*i)
@@ -733,7 +733,8 @@ class CommonRecoveryTest(unittest.TestCase):
             wire = b''.join(struct.pack('<6Q', *row) for row in rows) + struct.pack('<H', 2)
             return r.hash_bytes('MISAKA/TB1/stage-capacity-policy/authenticated-handover/v1', wire).hex()
         for stages in profile['phases'].values():
-            stages[8][5] = 501073
+            stages[8][5] = 550486
+        profile['partition'][5] = 3 * 550486
         r.reviewed_stage_policy(profile, expected())
         report = r.capacity_review(proposal(), short_freeze=True, authenticated_handover=True)
         self.assertEqual([w['purpose'] for w in report['daaWindows'] if w['stage']=='successorAuthorization'], ['ROLE'])
@@ -749,11 +750,18 @@ class CommonRecoveryTest(unittest.TestCase):
             r.reviewed_stage_policy(profile, expected())
         profile['partition'][2] = 100000
         for purpose in ('EXEC', 'PANEL', 'ROLE'):
-            minimum = 470000 + (r.INITIAL_PROOF_STOCK if purpose == 'ROLE' else 0)
+            minimum = {'EXEC': 504957, 'PANEL': 504885, 'ROLE': 550486}[purpose]
             profile['phases'][purpose][8][5] = minimum - 1
             with self.subTest(purpose=purpose), self.assertRaisesRegex(ValueError, 'retention'):
                 r.reviewed_stage_policy(profile, expected())
             profile['phases'][purpose][8][5] = minimum
+            r.reviewed_stage_policy(profile, expected())
+
+        total = sum(stages[8][5] for stages in profile['phases'].values())
+        profile['partition'][5] = total
+        r.reviewed_stage_policy(profile, expected())
+        profile['partition'][5] -= 1
+        with self.assertRaisesRegex(ValueError, 'retention partition'):
             r.reviewed_stage_policy(profile, expected())
 
     def test_wire(self):

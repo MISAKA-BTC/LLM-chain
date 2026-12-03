@@ -16,6 +16,8 @@
 
 6回は承認、採択と候補検証が順調な場合の作業配分。I17の新規接続と回帰修正を考慮した計画枠は8〜10回。長い工程は次回に継続する。稼働中Hotfixの配備digestは `c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87`。前回バックアップの使い回しを避け、次回更新直前の各台の状態から取得する。
 
+- TB1HCR01の証拠保存下限に短時間freeze・release・公開参照・用途別資料を算入。段階8の3予約を同時に収容できることを設定読込と署名前レビューで確認する。各下限と共有枠の1 B境界を追加。公開有効化・実署名は未実施。
+
 - SCHEDULEの受理側でcoinbaseと照合したcertificate commitment・blockをseedに結合し、生成予定とEXEC消費の両方で照合する。freeze・block・commitmentの個別不一致を扱う回帰ケースを追加。実reader全体と公開Finalは未検証。
 
 - 次回IBM候補のビルド対象をkaspad・misakaの同一Cargo実行にまとめた。運用CLIの長形式バージョンから完全commitを照合し、各SHA256と鍵照合コマンドの有無を確認する手順を追加。ビルドは未実施。

@@ -267,6 +267,11 @@ def public_vss_shapes(signature_bytes):
     )
 
 
+def release_batch_bytes(holders, dealers, signature_bytes):
+    message = 4 + 3 * 64 + 2 * 4 + dealers * (4 + VSS_FIELD_BYTES)
+    return 8 + 4 + holders * (4 + message + signature_bytes)
+
+
 def public_capacity_review(schedules, *, signature_bytes):
     """Count distinct public VSS records for the initial 4-holder, f=1 suite.
 
@@ -293,10 +298,6 @@ def public_capacity_review(schedules, *, signature_bytes):
             amount = sum(w['maxDistinctRecords'] * w['payloadBytesPerRecord'] for w in inside)
             peaks.append((amount, end - start, start, end, inside))
     amount, span, start, end, inside = max(peaks, key=lambda item: Fraction(item[0], item[1]))
-    # TB1REL02: tag/count, then length-prefixed release messages and signatures.
-    def batch_bytes(holders, dealers):
-        message = 4 + 64 + 64 + 64 + 4 + 4 + dealers * (4 + VSS_FIELD_BYTES)
-        return 8 + 4 + holders * (4 + message + signature_bytes)
     for window in windows:
         window['carrierLoadAtStageMinimum'] = carrier_load(9 if window['stage'] == 'ready' else 0, window['payloadBytesPerRecord'])
         window['carrierLoadAtStageMaximum'] = carrier_load(window['maxDistinctRecords'], window['payloadBytesPerRecord'])
@@ -304,11 +305,11 @@ def public_capacity_review(schedules, *, signature_bytes):
                 peakCombinedStageEnvelope=dict(afterBlue=start, throughBlue=end, payloadBytes=amount,
                     ceilBytesPerBlue=(amount + span - 1) // span,
                     stages=[(w['purpose'], w['stage']) for w in inside]),
-                execOrPanelReleaseBatchPayloadBytes=dict(threeHoldersThreeDealers=batch_bytes(3, 3),
-                                                        fourHoldersFourDealers=batch_bytes(4, 4)),
+                execOrPanelReleaseBatchPayloadBytes=dict(threeHoldersThreeDealers=release_batch_bytes(3, 3, signature_bytes),
+                                                        fourHoldersFourDealers=release_batch_bytes(4, 4, signature_bytes)),
                 minimumReadyCarrierLoadPerPurpose=carrier_load(3 * 3, stages[-1][2]),
-                releaseBatchCarrierLoad=dict(threeHoldersThreeDealers=carrier_load(1, batch_bytes(3, 3)),
-                                             fourHoldersFourDealers=carrier_load(1, batch_bytes(4, 4))),
+                releaseBatchCarrierLoad=dict(threeHoldersThreeDealers=carrier_load(1, release_batch_bytes(3, 3, signature_bytes)),
+                                             fourHoldersFourDealers=carrier_load(1, release_batch_bytes(4, 4, signature_bytes))),
                 certificateReferencePayloadBytes=8 + 64 + 64,
                 carrierLoadScope='one lifecycle payload per single-input single-change ML-DSA-87 transaction; '
                                  'stock testnet-12 compute and transient mass only; block counts are lower bounds, '

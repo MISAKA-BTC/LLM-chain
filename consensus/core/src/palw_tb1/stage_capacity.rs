@@ -39,6 +39,13 @@ const PUBLIC_VSS: [(usize, u64, u64); 4] = [
     (4, 16, 8 + super::ready_carrier::READY_MESSAGE_BYTES as u64 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64),
 ];
 
+// Four holder signatures over four dealer shares in one maximum release batch.
+const RELEASE_MESSAGE_BYTES: u64 = 4 + 3 * 64 + 4 + 4 + 4 * (4 + 66);
+const RELEASE_BATCH_BYTES: u64 = 8 + 4 + 4 * (4 + RELEASE_MESSAGE_BYTES + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64);
+const PUBLICATION_REFERENCE_BYTES: u64 = 8 + 2 * 64;
+const JOINT_READY_BYTES: u64 = 8 + 64;
+const ROLE_FREEZE_BYTES: u64 = 8 + 64 + 2 * 64 + 4 * 8 + 4;
+
 impl Policy {
     /// A signature or reconstruction cannot be covered by a zero-work reservation.
     /// The positive weights and per-block budgets still require profile calibration.
@@ -53,10 +60,19 @@ impl Policy {
     pub(crate) fn reserves_public_evidence(&self) -> bool {
         let vss: u64 = PUBLIC_VSS.iter().map(|&(_, count, bytes)| count * bytes).sum();
         let proof = 8 + super::common_rebootstrap::KEY_BOUND_BODY_LEN + 10520 + 1 + 4 * 4628 + 4 + 4 * 64 + 64;
-        self.phases.iter().enumerate().all(|(purpose, stages)| {
-            let extra = if purpose == super::rebootstrap::RecoveryPurpose::Role.ordinal() as usize { proof as u64 } else { 0 };
-            stages[8].0[5] >= vss + extra
-        })
+        let common = vss + super::short_freeze::CERTIFICATE_BYTES as u64 + RELEASE_BATCH_BYTES + PUBLICATION_REFERENCE_BYTES;
+        let role = ROLE_FREEZE_BYTES + super::common_role::handover::authorization::CERTIFICATE_BYTES as u64 + proof as u64;
+        // All three evidence windows begin at assignment acceptance. Even one
+        // assignment must fit its declared reservations in the shared partition.
+        let mut remaining = self.partition.0[5];
+        for (stages, extra) in self.phases.iter().zip([JOINT_READY_BYTES, 0, role]) {
+            let retained = stages[8].0[5];
+            if retained < common + extra || retained > remaining {
+                return false;
+            }
+            remaining -= retained;
+        }
+        true
     }
 
     pub fn id(&self) -> Hash64 {
@@ -123,12 +139,7 @@ impl Reservation {
             return false;
         }
         let envelope = super::winner_capacity::funded_control_envelope();
-        let release_message = 4 + 3 * 64 + 4 + 4 + 4 * (4 + 66);
-        let signature_bytes = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64;
-        let publication = [
-            (6, 1, 8 + 4 + 4 * (4 + release_message + signature_bytes)),
-            (7, 1, 8 + 2 * 64),
-        ];
+        let publication = [(6, 1, RELEASE_BATCH_BYTES), (7, 1, PUBLICATION_REFERENCE_BYTES)];
         for (phase, count, payload) in PUBLIC_VSS.into_iter().chain(publication) {
             let Ok(mass) = native.non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..envelope })
                 else { return false };
@@ -147,8 +158,8 @@ impl Reservation {
         // The joint Ready receipt occupies the EXEC freeze slice after both
         // Ready cuts. The independent ROLE freeze carries the roster terms.
         // Each transaction needs its entire Mass in one block of its own slice.
-        for (purpose, payload) in [(super::rebootstrap::RecoveryPurpose::Exec, 8 + 64),
-                                   (super::rebootstrap::RecoveryPurpose::Role, 8 + 64 + 2 * 64 + 4 * 8 + 4)] {
+        for (purpose, payload) in [(super::rebootstrap::RecoveryPurpose::Exec, JOINT_READY_BYTES),
+                                   (super::rebootstrap::RecoveryPurpose::Role, ROLE_FREEZE_BYTES)] {
             let Ok(mass) = native.non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..envelope })
                 else { return false };
             let slice = self.windows[purpose.ordinal() as usize][5].resources;

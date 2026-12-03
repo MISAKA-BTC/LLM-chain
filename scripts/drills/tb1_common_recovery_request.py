@@ -20,7 +20,7 @@ from pathlib import Path
 from tb1_public_carrier_capacity import check_public_carriers
 from tb1_recovery_request import (
     COMMON_RECOVERY_CONTEXT, KEY_BOUND_RECOVERY_CONTEXT, GENESIS, PREDECESSOR,
-    TESTNET12_BLOCK_MASS, carrier_load, digest, peak_interval_load, public_capacity_review, public_vss_shapes, verify_detached,
+    TESTNET12_BLOCK_MASS, carrier_load, digest, peak_interval_load, public_capacity_review, public_vss_shapes, release_batch_bytes, verify_detached,
     observe_timing, publication_depths, timing_review, timing_windows,
 )
 
@@ -82,10 +82,14 @@ def reviewed_stage_policy(profile, expected_id):
         if compute < load['computeMass'] or transient < load['transientMass'] or transport < HANDOVER_BYTES:
             raise ValueError('ROLE certificate slice cannot carry TB1HCR01')
         vss = sum(count * size for _, count, size in public_vss_shapes(COMMON_SIGNATURE_BYTES))
+        common = vss + SHORT_FREEZE_BYTES + release_batch_bytes(4, 4, COMMON_SIGNATURE_BYTES) + 8 + 2 * 64
+        extra = {'EXEC': 8 + 64, 'PANEL': 0, 'ROLE': 236 + HANDOVER_BYTES + INITIAL_PROOF_STOCK}
         for purpose, stages in phases.items():
-            minimum = vss + (INITIAL_PROOF_STOCK if purpose == 'ROLE' else 0)
+            minimum = common + extra[purpose]
             if stages[8][5] < minimum:
                 raise ValueError(f'{purpose} retention slice needs at least {minimum} bytes of public evidence')
+        if sum(stages[8][5] for stages in phases.values()) > profile['partition'][5]:
+            raise ValueError('TB1 retention partition cannot fit the three simultaneous purpose reservations')
     return dict(stagePolicyId=actual.hex(), encodedBytes=len(encoded), profile=profile)
 
 
