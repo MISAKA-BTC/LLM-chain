@@ -87,7 +87,7 @@ enum Operation {
         supplier: Option<SupplierOffer>,
         fees: [Funding; 3],
     },
-    Award { original_block: PathBuf, source_block: PathBuf, job_token_ids: Option<Vec<u32>>, fees: [Funding; 3] },
+    Award { original_block: PathBuf, source_block: Option<PathBuf>, job_token_ids: Option<Vec<u32>>, fees: [Funding; 3] },
     Final {
         original_block: PathBuf,
         job_token_ids: Option<Vec<u32>>,
@@ -395,7 +395,8 @@ pub async fn prepare_online(
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     use kaspa_rpc_core::api::rpc::RpcApi;
     let request = Request::load(path)?;
-    let tip_body = if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }) {
+    let tip_body = if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }
+        | Operation::Award { source_block: None, .. }) {
         Some(fetch_authenticated_body(client, header.hash).await?)
     } else {
         None
@@ -627,7 +628,8 @@ fn prepare_with_tip(
         use kaspa_consensus_core::palw_state_v2::moe3_award;
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{TAG, resolve_moe3_award_work};
         let original = accepted_body(&original_block, 64 << 20)?;
-        let source = accepted_body(&source_block, 64 << 20)?;
+        let file_body = source_block.as_deref().map(|path| accepted_body(path, 64 << 20)).transpose()?;
+        let source = file_body.as_ref().or(tip_body).ok_or("offline award preparation requires the source block body")?;
         if pinned_block.is_some_and(|pinned| pinned != source.hash()) {
             return Err("MOE3 subsidy source differs from the pinned selected block".into());
         }
@@ -636,7 +638,7 @@ fn prepare_with_tip(
         if slot.quote.plan != kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms {
             return Err("signed HEX64 slot is not a MOE3 award".into());
         }
-        check_moe3_funding_source(params, state, &source, job.reference, original.hash())?;
+        check_moe3_funding_source(params, state, source, job.reference, original.hash())?;
         let mut disclosure = TAG.to_vec();
         for token in &ids { disclosure.extend_from_slice(&token.to_le_bytes()); }
         let work = resolve_moe3_award_work(&chain, state, job, &close, &original, &disclosure[TAG.len()..])

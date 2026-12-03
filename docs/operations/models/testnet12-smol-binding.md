@@ -262,6 +262,27 @@ misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining moe3-source-t
 
 CLIは同期したテンプレートの補助金と支払scriptを照合してから、選択親と原資契約を含むJSONを一括で作成する。producerはその親で生成するときに台帳上の受賞資格を再確認する。生成前に親が変わった場合は旧依頼を退避し、受賞の有無を確認して現在の親で取り直す。依頼ファイルの作成だけでは受賞・決済は成立しない。
 
+### 同じFinalの受賞取引を提出する
+
+専用補助金を含む実ブロックが選択tipになったら、そのhashを `SOURCE_BLOCK` に固定する。`FINAL_REQUEST` は同じClaimで使用したFinalの要求JSON、`AWARD_FEES` は受賞用に承認を得た異なる3件の手数料入力のJSON配列とする。モデル認可5取引の費用枠はこの3件を含まない。以下は新しい作業ディレクトリで実行する。オンラインCLIは指定tipの完全なblockをRPCで取得し、header、取引Merkle root、Original参照、専用補助金を署名前に照合する。
+
+```bash
+set -euo pipefail
+umask 077
+jq -e --slurpfile fees "${AWARD_FEES:?}" '
+  select(.operation.stage == "final" and ($fees | length) == 1 and ($fees[0] | length) == 3)
+  | .operation.stage = "award" | .operation.fees = $fees[0]
+' "${FINAL_REQUEST:?}" > award-request.json
+misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining paid-hex64 \
+  --pinned-block "${SOURCE_BLOCK:?}" --request award-request.json --output-packet award-packet.json > award-review.json
+jq -e --arg c "${CLAIM:?}" --arg a "${ATTEMPT:?}" --arg src "$SOURCE_BLOCK" '
+  .result.claim == $c and .attempt == $a and .result.source == $src and (.result.transactionIds | unique | length) == 3
+' award-review.json >/dev/null
+misaka --network testnet-12 --rpc "$WRPC" --output json mining submit-paid-hex64 --packet award-packet.json
+```
+
+送信結果の3取引IDを保存し、原資blockの選択子で受賞受付を確認する。選択tipが先に動いた場合は、元packetの取引の収録・支出と同一Claimの既受賞を確認してから原資を再準備する。
+
 ### POSITION配布の確認
 
 市場約定を記録したブロックに選択子が付いた時点で、売買前に配布額を照合できる。4台のJSON RPCをローカルポートへ転送し、同じ公開profileを読むreaderを指定する。ENDは市場約定の状態を確約する選択子またはその子孫とする。
