@@ -4,7 +4,7 @@
 use super::*;
 
 crate::palw_native_resource_v1::native_struct!(Receipt; state, operation);
-crate::palw_native_resource_v1::native_struct!(FundedControl; predecessor, receipt, charge, collectible);
+crate::palw_native_resource_v1::native_struct!(FundedControl; predecessor, receipt, charge, collectible, quorum_evidence);
 use crate::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::ValidatedTransaction,
@@ -32,6 +32,24 @@ impl Control {
         borsh::to_writer(&mut payload, self).expect("fixed model pause control");
         payload.extend_from_slice(registrant_signature);
         payload
+    }
+
+    /// Resolve a prospective quorum resume against the same rooted control and
+    /// funded fee policy used by the acceptance path.
+    pub fn bft_resume_terms(&self, state: &PalwChainStateV2, params: &crate::config::params::Params)
+        -> Option<(crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt, Hash64)> {
+        let point = state.last_point()?;
+        let profile = state.model_governance_profile_at(params, point.daa_score)?;
+        let authority = state.mad2_admission_authority()?;
+        let expected_network = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        let previous = state.model_burn_receipt(self.intent.class)?;
+        if self.intent.action != ModelPauseActionV1::Resume || !previous.paused()
+            || self.network != expected_network || self.policy != authority.policy
+            || self.predecessor != previous.operation || self.intent.expected_generation != previous.generation()
+            || self.intent.artifact_root != state.class(&self.intent.class)?.artifact_root
+            || point.daa_score >= self.deadline_exclusive || self.deadline_exclusive > profile.service_until_exclusive
+            || self.burn != profile.resume_sompi || self.maximum_burn < self.burn { return None; }
+        Some((authority, profile.resume_assignment))
     }
 
     pub fn resume_message(&self) -> [u8; 64] {
@@ -79,12 +97,13 @@ pub fn control_class(tx: &crate::tx::Transaction) -> Option<Hash64> {
     Some(<Control as borsh::BorshDeserialize>::deserialize(&mut bytes).ok()?.intent.class)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FundedControl {
     pub(crate) predecessor: Option<Receipt>,
     pub receipt: Receipt,
     pub charge: u64,
     pub collectible: u64,
+    pub(crate) quorum_evidence: Option<(Hash64, Vec<u8>)>,
 }
 
 fn verify(key: &[u8], signature: &[u8], message: &[u8], context: &[u8]) -> Option<()> {
@@ -152,11 +171,27 @@ pub fn preflight(
     if tx.entries.len() != tx.tx.inputs.len() || crate::mldsa87_primitives::authenticated_first_payer(tx).is_none() {
         return Err("missing control payer signature");
     }
+    let mut quorum_evidence = None;
     match plan.authorization {
         ModelPauseAuthorizationV1::AnyPayer if bytes.is_empty() => (),
         ModelPauseAuthorizationV1::Registrant(owner) => {
             let key = &state.bond(&owner).ok_or("missing registrant bond")?.pubkey;
             verify(key, bytes, &body.resume_message(), RESUME_DOMAIN).ok_or("invalid registrant signature")?;
+        }
+        ModelPauseAuthorizationV1::RegistrantOrQuorum(owner, assignment) => {
+            if bytes.len() == 4627 {
+                let key = &state.bond(&owner.ok_or("model has no registrant")?).ok_or("missing registrant bond")?.pubkey;
+                verify(key, bytes, &body.resume_message(), RESUME_DOMAIN).ok_or("invalid registrant signature")?;
+            } else {
+                if policy.resume_assignment.is_none_or(|(_, until)| body.deadline_exclusive > until) {
+                    return Err("quorum resume exceeds funded service term");
+                }
+                let authority = state.mad2_admission_authority().ok_or("missing governance enrollment")?;
+                crate::palw_tb1::mad2_quorum::verify_burn_resume(
+                    bytes, network.as_bytes(), authority, assignment, body.predecessor, body.resume_message(),
+                ).ok_or("invalid MODEL_BURN_RESUME quorum")?;
+                quorum_evidence = Some((authority.block, tx.tx.payload.clone()));
+            }
         }
         _ => return Err("surplus control signature"),
     }
@@ -170,5 +205,5 @@ pub fn preflight(
             .finalize()
             .into(),
     );
-    Ok(FundedControl { predecessor: previous.copied(), receipt: Receipt { state: plan.next, operation }, charge: body.burn, collectible })
+    Ok(FundedControl { predecessor: previous.copied(), receipt: Receipt { state: plan.next, operation }, charge: body.burn, collectible, quorum_evidence })
 }

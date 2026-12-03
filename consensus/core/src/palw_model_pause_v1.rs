@@ -54,6 +54,7 @@ pub(crate) struct ModelPauseStateV1 {
 pub struct ModelPauseBurnPolicyV1 {
     pause: NonZeroU64,
     resume: NonZeroU64,
+    pub(crate) resume_assignment: Option<(Hash64, u64)>,
 }
 
 impl ModelPauseBurnPolicyV1 {
@@ -61,7 +62,7 @@ impl ModelPauseBurnPolicyV1 {
         if pause.get() > MAX_SOMPI || resume.get() > MAX_SOMPI {
             return Err(ModelPauseRefusalV1::BurnExceedsMoneyBound);
         }
-        Ok(Self { pause, resume })
+        Ok(Self { pause, resume, resume_assignment: None })
     }
 }
 
@@ -84,6 +85,7 @@ pub enum ModelPauseRefusalV1 {
 pub(crate) enum ModelPauseAuthorizationV1 {
     AnyPayer,
     Registrant(PalwBondKeyV2),
+    RegistrantOrQuorum(Option<PalwBondKeyV2>, Hash64),
 }
 
 /// An unsigned candidate with explicit requirements. The accepting path must
@@ -188,7 +190,22 @@ pub(crate) fn plan_model_pause_v1(
 ) -> Result<UnsignedModelPausePlanV1, ModelPauseRefusalV1> {
     use ModelPauseAuthorizationV1::{AnyPayer, Registrant};
     use ModelPauseModeV1::{Active, Paused};
-    let (artifact_root, registrant) = registered_model_v1(state, params, intent.class, daa)?;
+    let (artifact_root, resume_authority) = if let Some((root, until)) = policy.resume_assignment {
+        let class = state.class(&intent.class).ok_or(ModelPauseRefusalV1::UnknownClass)?;
+        if class.registered_daa > daa {
+            return Err(ModelPauseRefusalV1::ClassNotYetRegistered);
+        }
+        let authority = match (intent.action, daa < until, class.registrant_bond) {
+            (ModelPauseActionV1::Pause, _, _) => AnyPayer,
+            (_, true, owner) => ModelPauseAuthorizationV1::RegistrantOrQuorum(owner, root),
+            (_, false, Some(owner)) => Registrant(owner),
+            _ => return Err(ModelPauseRefusalV1::MissingRegistrant),
+        };
+        (class.artifact_root, authority)
+    } else {
+        let (artifact, owner) = registered_model_v1(state, params, intent.class, daa)?;
+        (artifact, Registrant(owner))
+    };
     if intent.artifact_root != artifact_root {
         return Err(ModelPauseRefusalV1::WrongArtifactRoot);
     }
@@ -198,7 +215,7 @@ pub(crate) fn plan_model_pause_v1(
     }
     let (next_mode, authorization, required_burn) = match intent.action {
         ModelPauseActionV1::Pause => (Paused, AnyPayer, policy.pause),
-        ModelPauseActionV1::Resume => (Active, Registrant(registrant), policy.resume),
+        ModelPauseActionV1::Resume => (Active, resume_authority, policy.resume),
     };
     if mode == next_mode {
         return Err(ModelPauseRefusalV1::AlreadyInRequestedMode);

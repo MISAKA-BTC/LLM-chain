@@ -777,14 +777,14 @@ pub trait RpcApi: Sync + Send + AnySync {
     async fn get_precommit_duty(&self, request: GetPrecommitDutyRequest) -> RpcResult<GetPrecommitDutyResponse> {
         self.get_precommit_duty_call(None, request).await
     }
-    /// Default returns `available: false`; the node's core service overrides it.
+    /// Reserved historical operation. Current nodes do not issue DNS voting duties.
     async fn get_precommit_duty_call(
         &self,
         connection: Option<&DynRpcConnection>,
         request: GetPrecommitDutyRequest,
     ) -> RpcResult<GetPrecommitDutyResponse> {
         let _ = (connection, request);
-        Ok(GetPrecommitDutyResponse::default())
+        Err(RpcError::NotImplemented)
     }
 
     /// The context each registered PALW class runs at, and the free-prompt lane's token limits.
@@ -1593,7 +1593,7 @@ pub trait RpcApi: Sync + Send + AnySync {
         request: GetValidatorAttestationTargetRequest,
     ) -> RpcResult<GetValidatorAttestationTargetResponse> {
         let _ = (connection, request);
-        Ok(GetValidatorAttestationTargetResponse::default())
+        Err(RpcError::NotImplemented)
     }
 
     /// kaspa-pq DNS v3 (batch): every ready attestation target for a bond from `from_epoch`
@@ -1613,7 +1613,7 @@ pub trait RpcApi: Sync + Send + AnySync {
         request: GetValidatorAttestationTargetsRequest,
     ) -> RpcResult<GetValidatorAttestationTargetsResponse> {
         let _ = (connection, request);
-        Ok(GetValidatorAttestationTargetsResponse::default())
+        Err(RpcError::NotImplemented)
     }
 
     /// kaspa-pq Phase 12 (ADR-0011): a stake bond's status at the node's sink, for the

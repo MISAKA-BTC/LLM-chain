@@ -542,14 +542,19 @@ impl PalwChainStateV2 {
 
 pub(in crate::palw_state_v2) fn fold_service(b: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, point: &PalwBlockContextV2,
     update: &Qf1TerminalUpdate) -> Result<bool, PalwStateV2Error> {
-    let (Some(policy), Qf1TerminalUpdate::Moe3ServicePlan { authority, plan }) = (b.extras.bmr1_policy, update)
+    let (Some(policy), Qf1TerminalUpdate::Moe3ServicePlan(authorization)) = (b.extras.bmr1_policy, update)
         else { return Ok(false) };
+    let plan = &authorization.plan;
+    let authority = authorization.authority.block;
     if parent.last_point().map(|p| p.block) != Some(plan.parent)
         || policy.period(point.daa_score).and_then(|n| n.checked_add(1)) != Some(plan.period)
-        || b.state.mad2_admission_authority().map(|a| a.block) != Some(*authority)
+        || b.state.mad2_admission_authority() != Some(authorization.authority)
         || b.state.read_bmr1_service_plan(Some(policy), plan.period)?.is_some()
     { return Err(INVALID); }
-    b.write_kernel_row_encoded_v1(TABLE, &service_key(policy.id(), plan.period), Some(&(*authority, plan)))?;
+    if b.extras.model_review_limit_daa.is_some() {
+        b.write_kernel_row_encoded_v1(TABLE, &[crate::palw_state_v2::common_admission::DECISION_WITNESS, point.block.as_byte_slice()].concat(), Some(&authorization.witness))?;
+    }
+    b.write_kernel_row_encoded_v1(TABLE, &service_key(policy.id(), plan.period), Some(&(authority, plan)))?;
     Ok(true)
 }
 

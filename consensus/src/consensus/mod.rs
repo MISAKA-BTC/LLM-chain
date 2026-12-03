@@ -1222,6 +1222,7 @@ impl Consensus {
     ///
     /// The VSC is the audit-#4 fixed zero (P-1D: ADR-0017 retired the committee; kept for domain
     /// separation), the only value the acceptance gate admits.
+    #[cfg(test)]
     fn build_attestation_target(
         &self,
         anchor: &CanonicalLaggedEpochAnchor,
@@ -2155,7 +2156,11 @@ impl ConsensusApi for Consensus {
             let daa = state.last_point().ok_or_else(|| Error::other("missing selected point"))?.daa_score;
             if params.palw_common_admission_active_at(daa) {
                 let Some(proposal) = state.common_admission_pending(anchor, daa) else { return Ok(None) };
-                let authority = state.mad2_admission_authority().ok_or_else(|| Error::other("missing admission authority"))?;
+                let authority = if params.mainnet_model_profile_at(daa).is_some() {
+                    state.frozen_admission_authority(anchor)
+                } else {
+                    state.mad2_admission_authority()
+                }.ok_or_else(|| Error::other("missing opening authority"))?;
                 return Ok(Some(proposal.commitment(authority)));
             }
             if !params.private_mad2_ballot_ledger() { return Err(ErrorKind::Unsupported.into()); }
@@ -4185,6 +4190,7 @@ impl ConsensusApi for Consensus {
         deficits
     }
 
+    #[cfg(test)]
     fn get_validator_attestation_target(&self, bond_outpoint: TransactionOutpoint) -> Option<ValidatorAttestationTarget> {
         // kaspa-pq DNS v3: sign under-certified ready canonical anchors before already-certified
         // history so recovering validators improve future StakeScore quickly. If the ready window
@@ -4193,6 +4199,7 @@ impl ConsensusApi for Consensus {
         self.get_validator_attestation_targets(bond_outpoint, 0, 1).into_iter().next()
     }
 
+    #[cfg(test)]
     fn get_validator_attestation_targets(
         &self,
         bond_outpoint: TransactionOutpoint,
@@ -4285,17 +4292,6 @@ impl ConsensusApi for Consensus {
         } else {
             fallback.into_iter().rev().take(limit).collect()
         }
-    }
-
-    fn get_precommit_duty(
-        &self,
-        validator_id: kaspa_consensus_core::Hash64,
-        bond_outpoint: TransactionOutpoint,
-    ) -> Option<kaspa_consensus_core::dns_finality::PrecommitDuty> {
-        // ADR-0128 Decision 6: read from the chain at the sink — `round_active` is the BFT gate's
-        // fence there, the lock is the one the chain shows, and the due epochs are the StakeScore
-        // window's that reached round one and that this bond has not precommitted.
-        self.virtual_processor.dns_bft_precommit_duty(self.get_sink(), validator_id, bond_outpoint)
     }
 
     fn get_sink_daa_score_timestamp(&self) -> DaaScoreTimestamp {

@@ -1,6 +1,6 @@
 //! Service-period preimage for a public BMR1 network. The period length and
 //! the roster that may approve the payees come from the selected network.
-use crate::{Hash64, palw_bmr1_consent::Policy, palw_tb1::{mad2_admission::service::{Plan, TAG},
+use crate::{Hash64, palw_bmr1_consent::Policy, palw_tb1::{mad2_admission::service::{AuthorizedPlan, Plan, TAG},
     mad2_authority::{AdmissionAuthorityReceipt, roster_marker}, mad2_quorum::Witness, panel_reply_carrier::PANEL_REPLY_KEY_BYTES},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
 use borsh::BorshDeserialize;
@@ -15,6 +15,11 @@ pub fn message(network: [u8;64], policy: Policy, authority: AdmissionAuthorityRe
 
 pub fn verify(txs: &[Transaction], network: [u8;64], authority: AdmissionAuthorityReceipt, parent: Hash64,
     daa: u64, policy: Policy) -> Option<(Plan,[u8;64])> {
+    verify_authorized(txs, network, authority, parent, daa, policy).map(|(authorized, marker)| (authorized.plan, marker))
+}
+
+pub(crate) fn verify_authorized(txs: &[Transaction], network: [u8;64], authority: AdmissionAuthorityReceipt, parent: Hash64,
+    daa: u64, policy: Policy) -> Option<(AuthorizedPlan,[u8;64])> {
     let mut rows = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
         .filter_map(|tx| tx.payload.strip_prefix(TAG));
     let mut bytes = rows.next()?;
@@ -49,5 +54,5 @@ pub fn verify(txs: &[Transaction], network: [u8;64], authority: AdmissionAuthori
         marker.update(row);
         previous = Some(index);
     }
-    Some((plan, marker.finalize().into()))
+    Some((AuthorizedPlan { plan, authority, witness: bytes.to_vec() }, marker.finalize().into()))
 }

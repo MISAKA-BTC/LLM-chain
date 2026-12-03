@@ -78,7 +78,6 @@ fn inventory() -> BTreeMap<&'static str, Why> {
         // ConsensusApi reads: `None` / empty past the retirement.
         ("get_dns_confirmation", Gated),
         ("get_attestation_quality_deficits", Gated),
-        ("get_precommit_duty", Delegates(&["dns_bft_precommit_duty"])),
     ])
 }
 

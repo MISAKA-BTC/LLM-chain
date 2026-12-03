@@ -5,7 +5,7 @@ use kaspa_consensus_core::{block::Block, palw_tb1::qf1_work_carrier::CertifiedQf
 
 use kaspa_consensus_core::palw_tb1::mad2_proposal::TAG as PROPOSAL;
 use kaspa_consensus_core::palw_tb1::mad2_quorum::{self, LEGACY_TAG as QUORUM};
-const SIGNATURE_BYTES: usize = 4627; // ML-DSA-65
+const SIGNATURE_BYTES: usize = 4627; // ML-DSA-87
 const ROW_BYTES: usize = 4 + SIGNATURE_BYTES;
 
 fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
@@ -22,6 +22,38 @@ fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
 }
 
 impl AdmissionRoster<'_> {
+    pub fn sign_roster_transition(&self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        terms: &kaspa_consensus_core::palw_tb1::mad2_rotation::Terms, successor_keys: &[u8],
+        directory: &std::path::Path, slot: u32, key: &MLDSA87KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA87Signature> {
+        use kaspa_consensus_core::palw_tb1::mad2_rotation;
+        let (epoch, _, _, until) = state.mad2_generation(terms.previous.block).ok_or_else(|| invalid("missing outgoing generation"))?;
+        if state.mad2_admission_authority() != Some(terms.previous) || self.commitment(self.keys.len())? != terms.previous.marker
+            || self.epoch != epoch || epoch.checked_add(1) != Some(terms.generation)
+            || terms.boundary_daa >= until || !terms.valid_successor(self.network(), successor_keys)
+            || state.last_point().is_none_or(|point| point.daa_score >= until)
+            || self.keys.get(slot as usize).map(|k| k.as_slice()) != Some(key.verification_key.as_slice()) {
+            return Err(invalid("rotation is outside the outgoing committee mandate"));
+        }
+        let lock = Sha3_512::new().chain_update(mad2_rotation::DOMAIN).chain_update(self.network())
+            .chain_update(terms.previous.marker).chain_update(terms.generation.to_be_bytes()).finalize().into();
+        sign_reserved(directory, lock, slot, key, terms.message(self.network(), successor_keys), mad2_rotation::DOMAIN, randomness)
+    }
+
+    pub fn roster_transition_payload(&self, terms: &kaspa_consensus_core::palw_tb1::mad2_rotation::Terms,
+        successor_keys: &[u8], rows: &[AdmissionSignature<'_>]) -> io::Result<Vec<u8>> {
+        use kaspa_consensus_core::palw_tb1::mad2_rotation;
+        if self.commitment(self.keys.len())? != terms.previous.marker || !terms.valid_successor(self.network(), successor_keys) {
+            return Err(invalid("wrong outgoing committee or successor roster"));
+        }
+        mad2_quorum::verify_ordered_signatures(self.keys.len(), |slot| self.keys.get(slot)?.as_slice().try_into().ok(),
+            rows.iter().map(|row| (row.slot, &row.signature.as_slice()[..])), terms.message(self.network(), successor_keys),
+            mad2_rotation::DOMAIN, mad2_rotation::QUORUM_DOMAIN).ok_or_else(|| invalid("invalid transition signatures"))?;
+        let mut witness = Vec::new();
+        self.append_yes_witness(&mut witness, terms.previous.block, rows);
+        terms.payload(successor_keys, &witness)
+    }
+
     fn retirement_cut(
         &self, native: &dyn ConsensusApi, enrollment: &AdmissionEnrollment, case_id: Hash64, parent: Hash64,
     ) -> io::Result<(mad2_admission::retirement::Ballot, kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt, u64)> {
@@ -29,7 +61,6 @@ impl AdmissionRoster<'_> {
         let authority = review.opening.authority;
         if review.parent != parent || authority.block != enrollment.accepting_block || authority.marker != enrollment.authorized_marker
             || authority.marker != self.commitment(enrollment.max_roster)?
-            || native.palw_mad2_admission_authority(parent).map_err(io::Error::other)? != Some(authority)
         {
             return Err(invalid("retirement differs from the active case or roster"));
         }
@@ -98,6 +129,69 @@ impl AdmissionRoster<'_> {
             payload.extend_from_slice(&row.slot.to_be_bytes());
             payload.extend_from_slice(row.signature.as_slice());
         }
+    }
+
+    /// Sign a scoped stop or release on an authenticated native state carriage.
+    pub fn sign_model_safety_at_cut(&self, params: &kaspa_consensus_core::config::params::Params,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, control: &mad2_admission::control::Control,
+        directory: &std::path::Path, slot: u32, key: &MLDSA87KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA87Signature> {
+        let scope = state.model_safety_signing_scope(control, params).ok_or_else(|| invalid("stale model safety scope"))?;
+        let authority = state.mad2_admission_authority().ok_or_else(|| invalid("missing model governance enrollment"))?;
+        let profile = state.model_governance_profile_at(params, state.last_point().ok_or_else(|| invalid("missing selected point"))?.daa_score).ok_or_else(|| invalid("missing model governance profile"))?;
+        self.check_governance_slot(params, profile.safety_assignment, slot, key)?;
+        let vote_key = Sha3_512::new().chain_update(mad2_admission::control::SCOPED_VOTE_KEY).chain_update(self.network())
+            .chain_update(control.model.as_bytes()).chain_update(control.sequence.to_be_bytes()).finalize().into();
+        sign_reserved(directory, vote_key, slot, key, control.scoped_message(self.network(), authority, profile.safety_assignment, scope),
+            control.scoped_domain(), randomness)
+    }
+
+    fn check_governance_slot(&self, params: &kaspa_consensus_core::config::params::Params, assignment: Hash64,
+        slot: u32, key: &MLDSA87KeyPair) -> io::Result<()> {
+        if params.genesis.hash != self.genesis || params.net.to_string() != self.chain_id
+            || self.keys.get(slot as usize).map(|key| key.as_slice()) != Some(key.verification_key.as_slice())
+            || mad2_admission::control::assignment(self.epoch, self.fault_budget, self.keys.iter().map(|key| key.as_slice())) != Some(assignment)
+        { return Err(invalid("signer outside model governance role or network")); }
+        Ok(())
+    }
+
+    pub fn model_safety_payload(&self, params: &kaspa_consensus_core::config::params::Params,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, control: &mad2_admission::control::Control,
+        rows: &[AdmissionSignature<'_>],
+    ) -> io::Result<Vec<u8>> {
+        let scope = state.model_safety_signing_scope(control, params).ok_or_else(|| invalid("stale model safety scope"))?;
+        let mut bytes = mad2_admission::control::SCOPED_TAG.to_vec();
+        borsh::to_writer(&mut bytes, control)?;
+        borsh::to_writer(&mut bytes, &scope)?;
+        self.append_yes_witness(&mut bytes, control.parent, rows);
+        let tx = kaspa_consensus_core::tx::Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, bytes);
+        state.common_admission_update(std::slice::from_ref(&tx), self.network(), state.last_point().unwrap().daa_score,
+            params, |_, _| false).ok_or_else(|| invalid("invalid scoped model safety certificate"))?;
+        Ok(tx.payload)
+    }
+
+    pub fn sign_burn_resume_at_cut(&self, params: &kaspa_consensus_core::config::params::Params,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, control: &kaspa_consensus_core::palw_model_pause_v1::carrier::Control,
+        directory: &std::path::Path, slot: u32, key: &MLDSA87KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA87Signature> {
+        let (authority, assignment) = control.bft_resume_terms(state, params).ok_or_else(|| invalid("stale BurnResume terms"))?;
+        self.check_governance_slot(params, assignment, slot, key)?;
+        let vote_key = Sha3_512::new().chain_update(mad2_quorum::BURN_RESUME_DOMAIN).chain_update(self.network())
+            .chain_update(control.intent.class.as_bytes()).chain_update(control.intent.expected_generation.to_be_bytes()).finalize().into();
+        sign_reserved(directory, vote_key, slot, key, mad2_quorum::burn_resume_message(authority, assignment, control.resume_message()),
+            mad2_quorum::BURN_RESUME_DOMAIN, randomness)
+    }
+
+    pub fn burn_resume_payload(&self, params: &kaspa_consensus_core::config::params::Params,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, control: &kaspa_consensus_core::palw_model_pause_v1::carrier::Control,
+        rows: &[AdmissionSignature<'_>],
+    ) -> io::Result<Vec<u8>> {
+        let (authority, assignment) = control.bft_resume_terms(state, params).ok_or_else(|| invalid("invalid BurnResume terms"))?;
+        let mut witness = Vec::new();
+        self.append_yes_witness(&mut witness, control.predecessor, rows);
+        mad2_quorum::verify_burn_resume(&witness, self.network(), authority, assignment, control.predecessor, control.resume_message())
+            .ok_or_else(|| invalid("invalid BurnResume certificate"))?;
+        Ok(control.payload(&witness))
     }
 
     /// Persist the period vote before exposing a BFT service signature. The
@@ -183,8 +277,12 @@ impl AdmissionRoster<'_> {
     ) -> io::Result<MLDSA87Signature> {
         let epoch = stable_import_epoch(native)?;
         let parent = native.get_sink();
-        let authority = native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?
-            .ok_or_else(|| invalid("missing retirement review authority"))?;
+        let authority = match terms.action {
+            mad2_admission::review::Action::Open => native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?
+                .ok_or_else(|| invalid("missing review authority"))?,
+            mad2_admission::review::Action::Reject { .. } => native.palw_bmr1_review_collateral(parent, terms.case_id)?
+                .ok_or_else(|| invalid("missing frozen review authority"))?.opening.authority,
+        };
         if terms.parent != parent || terms.deadline <= native.get_header(parent).map_err(io::Error::other)?.daa_score
             || authority.block != enrollment.accepting_block || authority.marker != enrollment.authorized_marker
             || authority.marker != self.commitment(enrollment.max_roster)?
@@ -210,8 +308,12 @@ impl AdmissionRoster<'_> {
     ) -> io::Result<Vec<u8>> {
         let epoch = stable_import_epoch(native)?;
         let parent = native.get_sink();
-        let authority = native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?
-            .ok_or_else(|| invalid("missing BMR1 review authority"))?;
+        let authority = match terms.action {
+            mad2_admission::review::Action::Open => native.palw_mad2_admission_authority(parent).map_err(io::Error::other)?
+                .ok_or_else(|| invalid("missing review authority"))?,
+            mad2_admission::review::Action::Reject { .. } => native.palw_bmr1_review_collateral(parent, terms.case_id)?
+                .ok_or_else(|| invalid("missing frozen review authority"))?.opening.authority,
+        };
         if terms.parent != parent || authority.block != enrollment.accepting_block
             || authority.marker != enrollment.authorized_marker || authority.marker != self.commitment(enrollment.max_roster)?
         {
@@ -240,6 +342,18 @@ impl AdmissionRoster<'_> {
 }
 
 impl OpenProposal<'_> {
+    pub fn member_vote_payload(&self, vote: Vote, row: AdmissionSignature<'_>) -> io::Result<Vec<u8>> {
+        if !self.common { return Err(invalid("public member notice needs a common opening")); }
+        let key = self.roster.keys.get(row.slot as usize).ok_or_else(|| invalid("unknown member slot"))?;
+        ml_dsa_87::verify(key, &self.ballot(vote), self.sign_domain(), row.signature).map_err(|_| invalid("invalid member vote"))?;
+        let mut bytes = mad2_admission::MEMBER_TAG.to_vec();
+        bytes.extend_from_slice(&self.roster.epoch.to_be_bytes());
+        bytes.extend_from_slice(&self.roster.fault_budget.to_be_bytes());
+        for key in self.roster.keys { bytes.extend_from_slice(key.as_slice()); }
+        self.write_quorum_rows(&mut bytes, vote, std::slice::from_ref(&row));
+        Ok(bytes)
+    }
+
     pub fn assigned_quorum_payload(&self, vote: Vote, rows: &[AdmissionSignature<'_>]) -> io::Result<Vec<u8>> {
         self.quorum_marker(vote, rows)?;
         let mut payload = if self.common { mad2_admission::QUORUM_TAG } else { mad2_quorum::TAG }.to_vec();

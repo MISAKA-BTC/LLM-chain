@@ -85,12 +85,12 @@ impl<'a> OpenProposal<'a> {
     pub fn read_common(native: &dyn ConsensusApi, roster: &'a AdmissionRoster<'a>, enrollment: &AdmissionEnrollment, proposal: &AdmissionProposal, anchor: Hash64) -> io::Result<Self> {
         let epoch = stable_import_epoch(native)?;
         let tip = native.get_sink();
-        let authority = native.palw_mad2_admission_authority(tip).map_err(io::Error::other)?
-            .ok_or_else(|| invalid("missing common admission authority"))?;
-        if authority.block != enrollment.accepting_block || authority.marker != enrollment.authorized_marker
-            || authority.marker != roster.commitment(enrollment.max_roster)? || authority.policy != proposal.policy || authority.version != proposal.policy_version {
-            return Err(invalid("common proposal outside its assigned authority"));
-        }
+        let authority = kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt {
+            block: enrollment.accepting_block, marker: enrollment.authorized_marker, policy: proposal.policy, version: proposal.policy_version,
+        };
+        if authority.marker != roster.commitment(enrollment.max_roster)? { return Err(invalid("wrong opening roster")); }
+        // The pending marker authenticates this exact receipt at the opening,
+        // even when signing continues after a committee handover.
         let marker = proposal.commitment(authority);
         if native.palw_mad2_pending_marker(tip, roster.network(), anchor)? != Some(marker) {
             return Err(invalid("no matching pending common proposal"));
@@ -103,8 +103,7 @@ impl<'a> OpenProposal<'a> {
         proposal: &AdmissionProposal, anchor: Hash64) -> Self {
         let marker = proposal.commitment(authority);
         // Replacing a proposal or anchor on a fork cannot create another signing slot.
-        let vote_key = Sha3_512::new().chain_update(b"MISAKA/private/MAD2/vote-key/v2").chain_update(authority.marker)
-            .chain_update(proposal.model.as_bytes()).chain_update(proposal.generation.to_be_bytes()).finalize().into();
+        let vote_key = proposal.vote_key(authority);
         Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, ballot_ledger: true, common: true, registered: None }
     }
 
@@ -112,7 +111,8 @@ impl<'a> OpenProposal<'a> {
     pub fn read_common_carriage(roster: &'a AdmissionRoster<'a>, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         anchor: Hash64) -> io::Result<Self> {
         let point = state.last_point().ok_or_else(|| invalid("empty common admission carriage"))?;
-        let authority = state.mad2_admission_authority().ok_or_else(|| invalid("missing admission authority"))?;
+        let authority = state.frozen_admission_authority(anchor).or_else(|| state.mad2_admission_authority())
+            .ok_or_else(|| invalid("missing admission authority"))?;
         let proposal = state.common_admission_pending(anchor, point.daa_score).ok_or_else(|| invalid("missing active common proposal"))?;
         if authority.marker != roster.commitment(roster.keys.len())? || authority.policy != proposal.policy || authority.version != proposal.policy_version {
             return Err(invalid("common carriage differs from assigned authority"));
@@ -274,25 +274,15 @@ impl<'a> OpenProposal<'a> {
     }
 
     pub fn quorum_marker(&self, vote: Vote, rows: &[AdmissionSignature<'_>]) -> io::Result<[u8; 64]> {
-        let n = self.roster.keys.len();
-        if rows.len() < n - self.roster.fault_budget as usize || rows.len() > n {
-            return Err(invalid("MAD2 admission quorum"));
-        }
-        let ballot = self.ballot(vote);
-        let domain = if self.common { mad2_admission::QUORUM_DOMAIN } else { kaspa_consensus_core::palw_tb1::mad2_quorum::QUORUM_DOMAIN };
-        let mut h = Sha3_512::new().chain_update(domain).chain_update(ballot);
-        let mut prior = None;
-        for row in rows {
-            let key = self.roster.keys.get(row.slot as usize).ok_or_else(|| invalid("unknown MAD2 admission slot"))?;
-            if prior.is_some_and(|slot| slot >= row.slot) {
-                return Err(invalid("duplicate or unordered MAD2 admission slot"));
-            }
-            ml_dsa_87::verify(key, &ballot, self.sign_domain(), row.signature).map_err(|_| invalid("invalid MAD2 ballot signature"))?;
-            h.update(row.slot.to_be_bytes());
-            h.update(row.signature.as_slice());
-            prior = Some(row.slot);
-        }
-        Ok(h.finalize().into())
+        let quorum_domain = if self.common { mad2_admission::QUORUM_DOMAIN } else {
+            kaspa_consensus_core::palw_tb1::mad2_quorum::QUORUM_DOMAIN
+        };
+        kaspa_consensus_core::palw_tb1::mad2_quorum::verify_ordered_signatures(
+            self.roster.keys.len(),
+            |slot| self.roster.keys.get(slot)?.as_slice().try_into().ok(),
+            rows.iter().map(|row| (row.slot, &row.signature.as_slice()[..])),
+            self.ballot(vote), self.sign_domain(), quorum_domain,
+        ).ok_or_else(|| invalid("invalid MAD2 quorum or signer rows"))
     }
 
     /// Match an included admission vote to the exact registered instance of a
@@ -391,8 +381,33 @@ fn sign_reserved(
     }
     record.sync_all()?;
     dir.sync_all()?;
-    let sig =
-        ml_dsa_87::sign(&key.signing_key, &ballot, domain, randomness).map_err(|_| invalid("MAD2 ballot signing failed"))?;
+    // Older journals contain only the immutable digest reservation. Materialize
+    // the signed vote before returning it, including for a pre-upgrade reservation.
+    let signature_path = path.with_extension("sig");
+    let sig = match super::options().open(&signature_path) {
+        Ok(mut file) => {
+            let mut bytes = [0; kaspa_consensus_core::palw_tb1::panel_reply_carrier::PANEL_REPLY_SIGNATURE_BYTES];
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.len() != bytes.len() as u64 {
+                return Err(invalid("invalid saved MAD2 signature file"));
+            }
+            file.read_exact(&mut bytes)?;
+            MLDSA87Signature::new(bytes)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let sig = ml_dsa_87::sign(&key.signing_key, &ballot, domain, randomness)
+                .map_err(|_| invalid("MAD2 ballot signing failed"))?;
+            ml_dsa_87::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+            let staging = path.with_extension("sig.pending");
+            let mut output = super::options().create(true).truncate(true).open(&staging)?;
+            output.write_all(sig.as_slice())?;
+            output.sync_all()?;
+            std::fs::rename(staging, &signature_path)?;
+            sig
+        }
+        Err(error) => return Err(error),
+    };
+    dir.sync_all()?;
     ml_dsa_87::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
     let saved = record.metadata()?;
     let named = std::fs::symlink_metadata(path)?;
