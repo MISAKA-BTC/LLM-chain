@@ -5445,7 +5445,7 @@ impl Params {
 
     pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
         self.palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX && self.palw_ticket_qualified_panel_active_at(p.activation_daa)
-            && p.credit_lifetime_daa != 0 && p.permit_lifetime_slots != 0 && p.publication_lead_slots != 0
+            && p.credit_lifetime_daa != 0 && p.permit_lifetime_slots != 0
             && p.max_schedule_slots != 0 && p.max_reservation_changes != 0)
     }
 

@@ -81,6 +81,34 @@ fn ticket_qualified_registration_has_its_own_advertised_boundary() {
 }
 
 #[test]
+fn zero_schedule_lead_preserves_separate_signed_slots() {
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::{PublicationTiming, SchedulePolicy};
+    let mut params = palw_t12_shipped_params();
+    let cut = 99_876;
+    params.palw_ticket_qualified_panel_v1 = Some(ForkActivation::new(cut));
+    params.palw_winner_material_stock_bytes = Some(1234);
+    params.palw_winner_difficulty = Some((crate::Hash64::from_u64_word(17), crate::palw_qf1::private_paid::TARGET));
+    let policy = SchedulePolicy {
+        activation_daa: cut, generation: 1, purpose_domain: crate::Hash64::from_u64_word(18),
+        allocation_policy: crate::Hash64::from_u64_word(19), credit_lifetime_daa: 10,
+        permit_lifetime_slots: 2, publication_lead_slots: 0, max_schedule_slots: 3,
+        max_reservation_changes: 1, carrier_network: [1; 32], flow_cap: Default::default(),
+    };
+    params.palw_exec_schedule = Some(policy);
+    assert_eq!(params.palw_winner_schedule_policy(), Some(policy));
+    params.validate_palw_current_protocol_v1().unwrap();
+    let zero_lead_id = params.consensus_schedule_id();
+    let slots = PublicationTiming { freeze_signed_slot: 10, publication_signed_slot: 11, publication_clock_slot: 12 };
+    assert!(!slots.admits(11, policy.publication_lead_slots));
+    assert!(slots.admits(12, policy.publication_lead_slots));
+    params.palw_exec_schedule = Some(SchedulePolicy { publication_lead_slots: 1, ..policy });
+    assert_ne!(params.consensus_schedule_id(), zero_lead_id);
+    assert!(!slots.admits(12, 1));
+    params.palw_exec_schedule = Some(SchedulePolicy { permit_lifetime_slots: 0, ..policy });
+    assert!(params.validate_palw_current_protocol_v1().is_err());
+}
+
+#[test]
 fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     let old = palw_t12_shipped_params();
     let mut scheduled = old.clone();
