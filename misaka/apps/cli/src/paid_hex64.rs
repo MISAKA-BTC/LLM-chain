@@ -491,10 +491,7 @@ fn prepare_with_tip(
     params: &Params, state: &PalwChainStateV2, path: &Path, request: Request, pinned_block: Option<Hash64>,
     clock: Option<InclusionClock>, tip_body: Option<&kaspa_consensus_core::block::Block>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let point = state.last_point().ok_or("missing selected testnet-12 point")?;
-    if !params.palw_t12_initial_recovery_active_at(point.daa_score) {
-        return Err("testnet-12 recovery is inactive".into());
-    }
+    let point = state.last_point().ok_or("missing selected chain point")?;
     let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
     let fees: &[Funding] = match &request.operation {
         Operation::MaterialRequestStatus { .. } => &[],
@@ -1022,11 +1019,11 @@ pub fn prepare_proposal_at(
     let request: ProposalRequest = serde_json::from_slice(&read(request_path, 64 << 10)?)?;
     check_fee_inputs(state, &request.fees)?;
     let [opening_fee, disclosure_fee] = request.fees;
-    if candidate.network != "testnet-12" || request.deadline_exclusive <= intake_daa {
-        return Err("expected testnet-12 candidate and a future deadline".into());
+    if candidate.network != params.net.to_string() || request.deadline_exclusive <= intake_daa {
+        return Err("expected a candidate for the selected network and a future deadline".into());
     }
     if !registration::registered_hex64_active(params, intake_daa) {
-        return Err("registered HEX64 requires both the initial recovery and current protocol activation boundaries".into());
+        return Err("registered HEX64 admission is inactive on the selected network".into());
     }
     let authority = state.mad2_admission_authority().ok_or("MAD2 authority is not enrolled")?;
     let bound = palw_tir_bound_container_v1(state, candidate.class_id).ok_or("class has no bound container")?;

@@ -1,4 +1,4 @@
-//! Candidate-branch validation of the dual-signed allocations in a private EXEC close.
+//! Candidate-branch validation of the dual-signed allocations in an EXEC close.
 use super::{
     exec_close_carrier::ExecCloseCarrier, exec_registration::ExecRegistrationProfile, freeze::Tb1MiningClosure,
     qualification::QualifiedExecPanel,
@@ -39,7 +39,7 @@ fn exec_disclosure_count(config: &Params, daa: u64, profiles: impl Iterator<Item
     let mut intent_count = 0;
     for profile in profiles {
         let allowed = match profile {
-            ExecRegistrationProfile::RegisteredPaidHex64 { .. } => config.palw_t12_initial_recovery_active_at(daa),
+            ExecRegistrationProfile::RegisteredPaidHex64 { .. } => super::mad2_admission::registration::registered_hex64_active(config, daa),
             ExecRegistrationProfile::Qf1BallotIntent { .. } => config.private_mad2_exec_intent(),
             ExecRegistrationProfile::PrivatePaidQf1 { .. } => config.private_mad2_exec_intent()
                 || (config.palw_current_protocol_active_at(daa) && config.palw_paid_qf1_active_at(daa)),
@@ -415,13 +415,10 @@ pub fn verify_exec_close_with_rules(
                                 || !decoder.accepts_exec(row.vocab, row.max_positions, row.job_tokens, row.decode_tokens)
                             { return Err(invalid("paid HEX64 disclosure differs from active registered decision")); }
                             if row.ticket_qualified_panel {
-                                super::winner_capacity::check_direct_disclosures(config, &decoder, row.job_tokens, program, row.court_policy.is_some())
-                                    .map_err(invalid)?;
-                                if let Some(policy) = row.court_policy {
-                                    let class = state.tir_class_v1(&row.class_id).ok_or_else(|| invalid("missing winner TIR program"))?;
-                                    super::winner_capacity::check_evidence_stock(policy, &decoder, row.job_tokens, &class.program, program.len()).map_err(invalid)?;
-                                }
-                                material_bytes = Some(decoder.winner_reserved_bytes(row.job_tokens, row.court_policy).map_err(invalid)?);
+                                let class = state.tir_class_v1(&row.class_id).ok_or_else(|| invalid("missing winner TIR program"))?;
+                                material_bytes = Some(super::winner_capacity::check_registered_winner(
+                                    config, &decoder, row.job_tokens, program, &class.program, row.court_policy,
+                                ).map_err(invalid)?);
                             }
                             hex64_decisions.insert(accepted, descriptor);
                             continue;
@@ -530,6 +527,22 @@ pub fn check_registered_quote(quote: &Moe2PreDrawQuote, artifact: Hash64, regist
 mod disclosure_tests {
     use super::*;
     use crate::config::params::{ForkActivation, palw_t12_shipped_params};
+
+    #[test]
+    fn registered_disclosure_requires_both_public_activation_boundaries() {
+        let mut params = palw_t12_shipped_params();
+        let cut = params.palw_full_protocol_v1_fence().unwrap().daa_score() + 10_000;
+        let h = Hash64::from_bytes([7; 64]);
+        let profile = ExecRegistrationProfile::RegisteredPaidHex64 { accepted: h, descriptor: h, source: h };
+        params.palw_t12_initial_recovery_v1 = Some(ForkActivation::new(cut));
+        params.palw_current_protocol_v1 = None;
+        assert!(exec_disclosure_count(&params, cut, [profile].into_iter()).is_err());
+        params.palw_current_protocol_v1 = Some(ForkActivation::new(cut + 1));
+        assert!(exec_disclosure_count(&params, cut, [profile].into_iter()).is_err());
+        assert_eq!(exec_disclosure_count(&params, cut + 1, [profile].into_iter()).unwrap(), 1);
+        params.palw_t12_initial_recovery_v1 = None;
+        assert!(exec_disclosure_count(&params, cut + 1, [profile].into_iter()).is_err());
+    }
 
     #[test]
     fn public_paid_disclosure_respects_cut_and_excludes_ballot_intent() {
