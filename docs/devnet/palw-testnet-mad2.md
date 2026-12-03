@@ -110,6 +110,8 @@ testnet-12 の新規 current protocol cut を設定する際は、このprofile�
 | 担保同意 MAD2BD01 | 39,524 | 47,015 | 57,725 | 188,060 | 721,562 |
 | 同一ブロックの合計 | 60,504 | 75,486 | 96,906 | 301,944 | 1,211,324 |
 
+初回登録の2取引は同じブロックに入れる。表の形状では、各軸500,000のブロック上限から2取引を引いた残りはcompute 403,094、transient 198,056。実際のcoinbaseと他の取引もこの残りに収める。TB1がtransient予約260,000を全て使うブロックに同梱すると561,944となり、上限を61,944超える。署名・送信時は同じ選択枝のtemplateで収容余地を確認し、TB1やCourtの期限付き義務を侵す場合は別ブロックで2取引を一緒に搬送する。この差引はstorage Massや包含の保証を含まない。
+
 [Mass算定](../../consensus/core/src/mass/mod.rs)では、上記形状のサイズは本文＋7,491、computeはサイズ＋10,710、transientはサイズ×4。[通常の資金手当て](../../misaka/pq/validator-core/src/palw_carrier.rs)での価格は compute×10 にその4分の1の切捨てを加える。担保同意の721,562 sompiは承認済み5取引の外数。[専用入力と上限](../evidence/palw/testnet12-mad2-consent-fee-candidate.json)を別途承認済み。実行前に別の手数料入力・釣銭・役務担保への所有者同意と、同一templateで他の義務・実際のstorage Massを含めた余裕を確認する。固定済み公開manifestには役務席の追加項目がなく、署名準備には元の投票順に対応する4件のBondと計8個の役務公開鍵を要する。
 
 - 担保付き世代を初回登録する場合は公開委員会 manifest に `serviceSeats` を追加する。各席は元の登録順で `bond`（transactionId, index）、`stopKeyHex`、`resumeKeyHex` を指定する。`mining review-mad2-service-bonds` は `--manifest` と `--pinned-block` に対し、各 bond、署名する message、拘束額、期限を表示する。
@@ -125,3 +127,6 @@ SmolLM2 専用の `smol_admission_carriers.py enrollment` は `--manifest` の�
 [初回4席の未署名manifest](../evidence/palw/testnet12-mad2-service-seats-public.json) は登録順に IBM・5.104・169.58・95.111、Bond index は0・5・7・6。各ホストの停止・解除用の役務鍵は /root/testnet12-mad2-service/seat-N/ に保管する（N は0始まり）。元の投票鍵と新規役務鍵計12個の重複なし。停止用 assignment は `453ebc66d3fcefeffcba58f2faf9c778359f2cc5a019e826d9d96a83cfc5695e8c75e74848cd900df958f559e812e82092f1cf42b66076bc3d1992aef2810c07`、解除用は `fb59319d77b7ff6b91c86356358cfee9ee4e1b3245f66ea547c1db14d8858346ff3885b1e2afcae1d341541c2e8c976181e647cad06b90904b2f3d97efedd93d`。各Bond所有者の拘束同意と公開有効化は未実施。
 
 初回役務は1席20,165,333,013 sompi、発効DAA＋4,096まで、証拠期間64 DAAを採択した。未決事件がなければ発効DAA＋4,160から解放可能となる。公開境界確定後、通常CLIの `mining review-mad2-service-bonds` 出力を [署名前照合](../../scripts/ops/review_smol_committee_terms.py) に `--activation-daa A --manifest PUBLIC_JSON --review CLI_JSON` で渡す。4席の元Bond、投票・停止・解除鍵、額、役務終端、証拠期間から同意digestを独立計算する。照合したdigestに対する実署名は所有者同意後に行う。
+
+
+発効境界を固定した後は、同じ署名前照合ツールの `--activation-daa A --manifest PUBLIC_JSON --profile-service-grant granted`（役務支払計画の権限を留保する場合は `withheld`）で初回の `ModelGovernanceProfile` 候補JSONを生成する。引数は採択された権限に合わせる。旧 full protocol 境界22,850、固定manifestのpolicyと用途別鍵割当、両廃止権限、審理上限64、担保と役務終端を含む。これは設定のオフライン照合用で、公開presetへの適用や席の同意とは別の工程である。

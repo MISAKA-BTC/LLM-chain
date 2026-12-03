@@ -987,3 +987,7 @@ MAD2証拠期間64 DAA、SmolLM2初回資本割当20,165,333,013 sompiと指定�
 新規公開profileのモデル停止・解除はBFTに限定する。停止・解除のburn取引をモデル制御に取り込まず、署名・受付とも操作ごとの鍵割当とdomainを照合する。初回4席には廃止審理開始・恒久廃止決定の両権限を付与し、開始時に固定する審理期限の上限を64 DAAとする。開始と最終決定は別々の定足数証明を要する。採択値はRFC-0017 §10とMAD2運用手順に記録した。個別Claimは元のG14・Court・期限に従う。
 
 kaspad・misaka-cli の型検査は終了0。TB1・MAD2・Court等の対象回帰は110件成功、失敗0、手動資源計測3件はignore。公開presetの発効DAAは未設定。公開配備、実署名、資産操作、公開ClaimのFinalは未実施。
+
+### 初回MAD2設定の配備前照合
+
+固定serviceSeats manifestから初回ModelGovernanceProfileを出力できる。仮の境界100,000でRust型の全16項目・型、停止/解除の割当、4件の既存同意digestとの一致を確認した。旧full protocolと同時の発効、担保解放DAAのオーバーフロー、manifestの変更を拒否。初回委員会と担保同意の2取引を同時収録する際の残りMassを運用手順に記録した。境界と公開presetは未変更。
