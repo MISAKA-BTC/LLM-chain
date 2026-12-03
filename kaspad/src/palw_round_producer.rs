@@ -266,11 +266,15 @@ impl PalwRoundProducerService {
                 || plan.producer != bond || plan.index != permit_index || plan.signed_round != round {
                 return Err("scheduled permit differs from the template signing context".into());
             }
-            let mut slot_path = self.config.last_signed_round_path.as_os_str().to_owned();
-            slot_path.push(".global-slot");
-            record_signed_round(std::path::Path::new(&slot_path), plan.slot)?;
+            reserve_global_slot(&self.config.last_signed_round_path,plan.slot)?;
         }
         record_signed_round(&self.config.last_signed_round_path, round)?;
+        if let Some(plan)=scheduled {
+            let current=session.with_consensus_api_v1(|api|self.consensus_manager.is_current_consensus_v1(api)
+                && !api.is_consensus_in_transitional_ibd_state() && api.get_sink()==plan.selected_parent
+                && api.palw_round_view_v1(round).is_some_and(|v|v.scheduled.as_ref()==Some(plan)));
+            if !current {return Err("SCHEDULE changed while reserving the transaction slot".into());}
+        }
         // The anchor a v2 envelope signs is the chain block the round block hangs from: the template's own selected parent.
         let anchor = adapted.selected_parent_hash;
         let header = &mut adapted.block.header;
@@ -399,7 +403,30 @@ fn last_signed_round(path: &std::path::Path) -> std::io::Result<u64> {
 
 /// Serialize reservations against a stable sibling inode. Re-read under the lock so
 /// that two producers sharing the journal cannot sign competing payloads for one round.
+fn global_slot_path(path:&std::path::Path)->std::path::PathBuf {
+    let mut slot_path=path.as_os_str().to_owned();
+    slot_path.push(".global-slot");
+    slot_path.into()
+}
+
+pub(super) fn last_global_slot(path:&std::path::Path)->Result<Option<u64>,String> {
+    match std::fs::read_to_string(global_slot_path(path)) {
+        Ok(value)=>value.trim().parse::<u64>().map(Some).map_err(|err|format!("invalid signed global slot: {err}")),
+        Err(err) if err.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+        Err(err)=>Err(format!("cannot read signed global slot: {err}")),
+    }
+}
+
+pub(super) fn reserve_global_slot(path: &std::path::Path, slot: u64) -> Result<(), String> {
+    reserve_counter(&global_slot_path(path),slot)
+}
+
 fn record_signed_round(path: &std::path::Path, round: u64) -> Result<(), String> {
+    if round==0 {return Err("permit round zero cannot be signed".into());}
+    reserve_counter(path,round)
+}
+
+fn reserve_counter(path: &std::path::Path, round: u64) -> Result<(), String> {
     use crate::palw_retention::{RetainedPublication, publish_retained_file};
     let reserve = || -> std::io::Result<()> {
         let parent = path.parent().ok_or_else(|| std::io::Error::other("missing journal directory"))?;
@@ -413,12 +440,22 @@ fn record_signed_round(path: &std::path::Path, round: u64) -> Result<(), String>
             use std::os::windows::fs::OpenOptionsExt;
             options.share_mode(0);
         }
-        let lock = options.open(lock_path)?;
+        let (lock, fresh) = match options.create_new(true).open(&lock_path) {
+            Ok(lock) => (lock,true),
+            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists =>
+                (options.create_new(false).create(false).open(lock_path)?,false),
+            Err(e) => return Err(e),
+        };
         #[cfg(not(windows))]
         let _guard = crate::palw_host_ledger::PalwHostFlockV1::acquire(lock)?;
         #[cfg(windows)]
         let _guard = lock;
-        if round <= last_signed_round(path)? {
+        let prior = match std::fs::read_to_string(path) {
+            Ok(text) => Some(text.trim().parse::<u64>().map_err(std::io::Error::other)?),
+            Err(e) if fresh && e.kind()==std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if prior.is_some_and(|n|round<=n) {
             return Err(std::io::Error::other("permit round already reserved"));
         }
         publish_retained_file(path, round.to_string().as_bytes(), RetainedPublication::DurableReplace)?;
@@ -472,6 +509,20 @@ mod tests {
     /// always did; from it, a `PXE2` `EXEC_TX` envelope — the permit, the anchor, the header's own transaction root as the payload,
     /// the bond — that the header stage's stateless check accepts, and the `PXR1` decoder does not. A producer that kept signing
     /// `PXR1` past the fence would stop the permit lane.
+    #[test]
+    fn transaction_and_slice_share_the_persistent_global_slot_lock() {
+        let root=tempfile::tempdir().unwrap();
+        let path=root.path().join("palw-round-last-signed");
+        assert_eq!(last_global_slot(&path).unwrap(),None);
+        reserve_global_slot(&path,0).unwrap();
+        assert!(reserve_global_slot(&path,0).is_err());
+        reserve_global_slot(&path,11).unwrap();
+        assert_eq!(last_global_slot(&path).unwrap(),Some(11));
+        assert!(reserve_global_slot(&path,10).is_err());
+        std::fs::remove_file(global_slot_path(&path)).unwrap();
+        assert!(reserve_global_slot(&path,12).is_err());
+    }
+
     #[test]
     fn the_round_commitment_is_pxr1_below_the_fence_and_a_valid_pxe2_exec_tx_from_it() {
         use kaspa_consensus_core::palw_exec_v2::{PalwExecSubtypeV2, PalwExecV2Envelope};

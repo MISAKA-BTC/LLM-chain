@@ -285,3 +285,16 @@ CLIはwork順に正規化してcredit_setを導出する。freezeに `credit_set
 取消時に予約が存在する場合はそのIDを指定し、予約が存在しない場合は `--reservation` を省略する。
 GにはSCHEDULE policyのgenerationを指定する。台帳は受理時に正規枝の予約状態、slot窓終了、
 または失効・無効化の原因を照合する。両コマンドともRPC接続・鍵・署名を要しない。
+
+### SCHEDULE割当を使うPXE2 producer
+
+役務Bondの通常nodeは、TX候補とSLICE候補について同じnative readerから署名できるroundを読む。
+SLICE producerは従来どおり `exec-slices` のintentからroot・index・kernel claimの台帳statementを得る。
+SCHEDULEでは用途が `Slice` で、そのBondが対象slotを割り当てられた場合に、
+ScheduleId、creditのwork、Bond、slot、anchor、round、index 0を
+`MISAKA/PALW/SCHEDULE/exec-slice-permit/v1` で結合し、coinbaseに収録する。
+ML-DSA-87のPXE2署名はslice statementと、そのcoinbaseを含むheaderを認証する。
+適用済みprofileのTXとSLICEは `palw-round-last-signed.global-slot` を共有し、
+署名前に同じslotの予約を永続化する。再起動後もファイルと兄弟の `.lock` を同じ状態で復元する。
+許可後の試験では、TXかSLICEの一方を予約した直後の停止、両producerの同時起動、
+PoW途中の枝変更、別のanchor・work・purposeのmarkerを確認する。

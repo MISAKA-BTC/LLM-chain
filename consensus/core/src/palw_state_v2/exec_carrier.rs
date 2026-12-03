@@ -297,31 +297,42 @@ pub struct TxPermitBinding {
 }
 
 impl TxPermitBinding {
-    pub fn marker(&self) -> [u8; 64] {
+    fn domain_marker(&self, domain: &[u8]) -> [u8; 64] {
         use sha3::{Digest, Sha3_512};
-        Sha3_512::new()
-            .chain_update(b"MISAKA/PALW/SCHEDULE/exec-tx-permit/v1")
-            .chain_update(borsh::to_vec(self).expect("fixed-width transaction permit"))
-            .finalize()
-            .into()
+        Sha3_512::new().chain_update(domain)
+            .chain_update(borsh::to_vec(self).expect("fixed-width execution permit")).finalize().into()
+    }
+    pub fn marker(&self) -> [u8; 64] {
+        self.domain_marker(b"MISAKA/PALW/SCHEDULE/exec-tx-permit/v1")
+    }
+    fn slice_marker(&self) -> [u8; 64] {
+        self.domain_marker(b"MISAKA/PALW/SCHEDULE/exec-slice-permit/v1")
     }
 }
 
 impl ScheduledSpend {
+    fn binding(&self) -> TxPermitBinding {
+        TxPermitBinding {schedule:self.schedule_id,work:self.work,producer:self.producer,slot:self.slot,
+            anchor:self.signed_anchor,round:self.signed_round,index:self.permit_index}
+    }
     pub fn tx_binding(&self) -> Option<TxPermitBinding> {
-        (self.purpose == ExecPurpose::Transactions).then(|| TxPermitBinding {
-            schedule: self.schedule_id, work: self.work, producer: self.producer, slot: self.slot,
-            anchor: self.signed_anchor, round: self.signed_round, index: self.permit_index,
-        })
+        (self.purpose==ExecPurpose::Transactions).then(||self.binding())
+    }
+    pub fn slice_marker(&self) -> Option<[u8;64]> {
+        (self.purpose==ExecPurpose::Slice && self.permit_index==0).then(||self.binding().slice_marker())
     }
 }
 
 impl PlannedPermit {
+    fn binding(&self) -> TxPermitBinding {
+        TxPermitBinding {schedule:self.schedule_id,work:self.work,producer:self.producer,slot:self.slot,
+            anchor:self.template_anchor,round:self.signed_round,index:self.index}
+    }
     pub fn tx_binding(&self) -> Option<TxPermitBinding> {
-        (self.hold.purpose == ExecPurpose::Transactions).then(|| TxPermitBinding {
-            schedule: self.schedule_id, work: self.work, producer: self.producer, slot: self.slot,
-            anchor: self.template_anchor, round: self.signed_round, index: self.index,
-        })
+        (self.hold.purpose==ExecPurpose::Transactions).then(||self.binding())
+    }
+    pub fn slice_marker(&self) -> Option<[u8;64]> {
+        (self.hold.purpose==ExecPurpose::Slice && self.index==0).then(||self.binding().slice_marker())
     }
 
     fn matches_receipt(&self, receipt: &crate::palw_unified_carrier_and_eligibility_v1::schedule::VerifiedScheduleSpend) -> bool {
@@ -731,12 +742,18 @@ impl PalwChainStateV2 {
 
     pub fn planned_exec_permit(&self, plan: &PlannedPermit, policy: &SchedulePolicy, network: Hash64,
         daa: u64, cut: Option<u64>) -> Option<crate::palw_execution_lane_v1::PalwExecPermitV1> {
+        if plan.hold.purpose != ExecPurpose::Transactions {return None;}
+        self.planned_lane_permit(plan,policy,network,daa,cut)
+    }
+
+    pub fn planned_lane_permit(&self, plan: &PlannedPermit, policy: &SchedulePolicy, network: Hash64,
+        daa: u64, cut: Option<u64>) -> Option<crate::palw_execution_lane_v1::PalwExecPermitV1> {
         let award = self.active_work(plan.work, daa, cut).ok()?;
         let bond = self.bond(&plan.producer)?;
         let seed = plan.seed.for_publication(plan.selected_parent, plan.template_anchor, &plan.hold.freeze, plan.hold.freeze_block, plan.certificate_block, plan.certificate_id)?;
         let (round_ref, freeze_id) = plan.seed.allocation_coordinates();
         if !plan.hold.admits_assignment(self, plan.work, plan.slot, round_ref, freeze_id, seed, plan.allocation_root, policy) { return None; }
-        if self.last_point()?.block != plan.selected_parent || plan.hold.purpose != ExecPurpose::Transactions
+        if self.last_point()?.block != plan.selected_parent || (plan.hold.purpose == ExecPurpose::Slice && plan.index != 0)
             || plan.schedule_id != plan.hold.freeze.schedule_id(plan.hold.freeze_block, seed, plan.allocation_root)
             || plan.hold.freeze_block == plan.certificate_block
             || !plan.timing.admits(plan.hold.freeze.first_slot, policy.publication_lead_slots)
@@ -1105,6 +1122,20 @@ mod schedule_binding_tests {
         assert!(!PlannedPermit { index: 3, ..plan.clone() }.matches_receipt(&receipt));
         assert!(!PlannedPermit { certificate_block: id(99), ..plan.clone() }.matches_receipt(&receipt));
         assert!(!PlannedPermit { selected_parent: spend.signed_anchor, ..plan.clone() }.matches_receipt(&receipt));
+        let mut slice_plan=plan.clone();
+        let mut slice_spend=spend.clone();
+        slice_plan.index=0;
+        slice_spend.permit_index=0;
+        let tx_at_zero=slice_plan.tx_binding().unwrap().marker();
+        slice_plan.hold.purpose=ExecPurpose::Slice;
+        slice_spend.purpose=ExecPurpose::Slice;
+        assert!(slice_plan.tx_binding().is_none() && slice_spend.tx_binding().is_none());
+        assert_eq!(slice_plan.slice_marker(),slice_spend.slice_marker());
+        assert_ne!(slice_plan.slice_marker().unwrap(),tx_at_zero);
+        slice_spend.signed_anchor=id(64);
+        assert_ne!(slice_plan.slice_marker(),slice_spend.slice_marker());
+        slice_spend.permit_index=1;
+        assert!(slice_spend.slice_marker().is_none());
         let mut other = plan;
         other.hold.freeze.credit_set = id(99);
         assert!(!other.matches_receipt(&receipt));

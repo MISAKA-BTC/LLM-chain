@@ -13029,10 +13029,11 @@ impl VirtualStateProcessor {
             };
             planned.filter(|p| p.selected_parent == sink && p.template_anchor == anchor && p.signed_round == round)
                 .and_then(|p| {
-                    let permit = state.planned_exec_permit(&p, &policy, self.palw_network_domain_v2(), virtual_state.daa_score,
+                    let permit = state.planned_lane_permit(&p, &policy, self.palw_network_domain_v2(), virtual_state.daa_score,
                         self.native_redemption_params_v33.palw_current_protocol_cut())?;
+                    let tx = p.hold.purpose == kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Transactions;
                     scheduled = Some(p);
-                    Some(permit)
+                    tx.then_some(permit)
                 }).into_iter().collect()
         } else {
             state
