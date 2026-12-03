@@ -356,7 +356,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return moe3_award::queue(&state, committed, rest);
     }
     if matches!(command, "--read-moe3-service" | "--read-t12-service") {
-        return moe3_award::service(&state, committed, rest);
+        return moe3_award::service(&state, &params, committed, rest);
     }
     if command == "--read-t12-sell-payout" {
         return moe3_award::sell_payout(&state, &params, committed, rest);

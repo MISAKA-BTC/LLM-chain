@@ -331,7 +331,7 @@ pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
-pub(super) fn service(state: &PalwChainStateV2, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn service(state: &PalwChainStateV2, params: &Params, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         palw_state_v2::PalwBondKeyV2,
         palw_tb1::{mad2_admission::service::PERIOD_DAA, panel_payee},
@@ -352,18 +352,25 @@ pub(super) fn service(state: &PalwChainStateV2, committed: Hash64, args: &[Strin
     let panel =
         panel_payee::moe3_service_outputs(state, claim.parse()?, miner, close.parse()?, &close_body.try_into()?, panel.parse()?)
             .map_err(|why| format!("cannot open signed Panel payment directions: {why:?}"))?;
-    let period = state.last_point().ok_or("missing source point")?.daa_score / PERIOD_DAA;
+    let source_daa = state.last_point().ok_or("missing source point")?.daa_score;
+    let policy = params.palw_bmr1_policy.filter(|policy| source_daa >= policy.from_daa);
+    let period = match policy {
+        Some(policy) => policy.period(source_daa).ok_or("invalid BMR1 service period")?,
+        None => source_daa / PERIOD_DAA,
+    };
     let authority = authority.parse::<Hash64>()?;
+    if state.mad2_admission_authority().is_none_or(|a| a.block != authority) {
+        return Err("source BFT authority differs from award".into());
+    }
     let bft = bft.parse::<u64>()?;
-    let plan = state.read_service_plan(period).map_err(|e| format!("invalid BFT service ledger: {e:?}"))?;
+    let plan = state.read_bmr1_service_plan(policy, period).map_err(|e| format!("invalid BFT service ledger: {e:?}"))?;
     let bft_paid = plan.is_some();
     let bft_rows = match plan {
         Some((owner, plan)) if owner == authority && plan.period == period && !plan.payees.is_empty() => {
             plan.payments(bft).collect()
         }
         Some(_) => return Err("source BFT plan differs from award".into()),
-        None if state.mad2_admission_authority().is_some_and(|a| a.block == authority) => Vec::new(),
-        None => return Err("source BFT authority differs from award".into()),
+        None => Vec::new(),
     };
     let entries = |rows: Vec<(Hash64, u64)>| {
         rows.into_iter()
@@ -375,7 +382,7 @@ pub(super) fn service(state: &PalwChainStateV2, committed: Hash64, args: &[Strin
     };
     println!(
         "{}",
-        json!({"committedRoot":committed,"panel":entries(panel),"bft":entries(bft_rows),"bftPaid":bft_paid,"period":period})
+        json!({"committedRoot":committed,"panel":entries(panel),"bft":entries(bft_rows),"bftPaid":bft_paid,"period":period,"sourceDaa":source_daa,"servicePolicy":policy.map(|p| p.id())})
     );
     Ok(())
 }
