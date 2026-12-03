@@ -1031,3 +1031,9 @@ Macの非最適化test profileで、実SmolLM2を開き、登録済みクラス�
 有償供給を含むv3登録本文4,327 B（固定長15 hash、ML-DSA-87所有者鍵、両policyタグ、Moe3Atoms quote）、99葉、1 slotの既存受付fixtureで `winner_service_rate` を照合した。段階ピークはcompute 91,949／transient 200,460、fixtureの再実行率で検証17,579,367,825,908単位。両軸500,000から採択済みTB1 partition全量と同時に引くと、通常取引・既存Court・coinbase等に残るのは308,051／39,540。SmolLM2の直接反証だけのMassを使うとこの余裕を過大評価する。対象回帰1件成功。
 
 IBMの同一選択tip DAA 23,975で、既知の旧Claim 21件はreceipt_licensed 13、panel_bound 1、voided 7。全21件で進行中Court・DA sessionは各0。voided以外の14件は全てnotice期限前で、将来の要求・元の予約を保全する。既存193ブロックの非coinbase取引を同時に足す静的比較では、TB1全枠と新1件の併用で23ブロックが残余を超えた。観測96 DAAには各々少なくとも1つ残余内のブロックがあった。包含保証・旧義務の将来のピーク・公開上限の採択は未確認。[対象Claim・比較条件](docs/evidence/palw/testnet12-smol-winner-mass-23975.json)
+
+### 新Claimと旧Courtを別ブロックで搬送する場合
+
+当選1 slotと標準送金1件は110,947／230,772 Mass、旧Courtの34,002 B搬送1手と標準送金2件は90,199／226,596 Mass。各ブロックに必要な保護量を両形状の列ごとの最大にすると110,947／230,772。採択済みTB1容量digestを署名前レビューで照合し、全TB1 partitionを引いた後も289,053／9,228 Massが残ることを確認した。初回の外部保護量として採択を照会中。
+
+既存193選択ブロックの両端のDAAを除き、各42 DAA窓で元取引を残し、TB1全枠を保護した。各DAAで新Claim用に1ブロックを選び、そこを旧Courtの候補から外して数えた。53窓すべてで新Claim用42枠を確保でき、旧Court用は別に30〜33ブロック。これは観測列で各旧Claimが1手を要すると仮定した収容例。将来のブロック生成、手数料、複数手の順序、実際のUTXOのstorage Mass、期限内包含を保証しない。候補や署名本文の出力・公開有効化は未実施。[形状・原票digest・窓別集計](docs/evidence/palw/testnet12-smol-winner-mass-23975.json)

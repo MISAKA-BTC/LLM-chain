@@ -241,5 +241,46 @@
         "daaWithoutAnyFittingObservedBlock": 0
       }
     }
+  },
+  "disjointTurns": {
+    "scope": "Historical whole blocks only. Each DAA reserves one eligible block for a new winner plus one ordinary payment. Legacy turns use distinct blocks, with room for one legacy move and two ordinary payments. Existing non-coinbase traffic stays in place. Coinbase has zero compute/transient Mass. No future inclusion or per-case service guarantee.",
+    "winnerMass": [
+      91949,
+      200460
+    ],
+    "legacyOneMoveMass": [
+      52203,
+      165972
+    ],
+    "ordinaryPaymentMass": [
+      18998,
+      30312
+    ],
+    "tb1PartitionMass": [
+      100000,
+      260000
+    ],
+    "externalEnvelope": [
+      110947,
+      230772
+    ],
+    "headroomAfterPartitionAndEnvelope": [
+      289053,
+      9228
+    ],
+    "fullWindows": 53,
+    "windowDaa": 42,
+    "firstStartDaa": 23485,
+    "lastStartDaa": 23537,
+    "legacyBlocksAfterWinnerByWindowFrequency": {
+      "30": 4,
+      "31": 8,
+      "32": 8,
+      "33": 33
+    },
+    "tb1PolicyId": "c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830",
+    "ordinaryPaymentShape": "one ML-DSA-87 P2PKH input, payment plus change, no payload",
+    "legacyMoveShape": "one legacy 34002-byte payload, one ML-DSA-87 input and one change output",
+    "reviewScope": "Unsigned capacity proposal. No change to original case deadlines, profile activation or service guarantees."
   }
 }
