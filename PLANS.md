@@ -881,3 +881,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - I17の選択枝readerで、搬送枠を報酬検査へ渡す前にnetwork・世代・RateClock・容量を台帳適用と同じ関数で検査。templateでも将来・期限切れの受付slotを拒否する。native履歴の具体readerと公開有効化は未接続。
 - RFC-0014 §3.1候補のslot集合commitment、work・slot順位、割当rootの計算を実装。101→TX、105→SLICEの例とrootをPythonで独立再計算。Rustの構文確認のみ。割当policyは採択待ちで、公開readerへの接続・公開設定は未実施。
 - SmolLM2の正規YESを照合した同一選択tipで、登録者Bondの初回資本割当のclass・金額・sequence、保留／反映、実epochのモデル別配分を照会する verify-assignment を追加。異なる枝・epoch・割当の拒否を含むPython関連29件成功。公開網の割当・署名・支出は未実施。
+- testnet-12 DAA 23,820で初回復旧・4鍵登録の承認済み5入力を4ノードで照会。各照会前後のsink、4台のsinkとヘッダーPALW state rootが一致。5入力とも所有者script・額・確認DAA・非coinbaseが一致し、mempool/orphan競合・PALW拘束・stake登録は観測されず。使用時は再照合する。署名・送信なし。証跡 docs/evidence/palw/testnet12-tb1-initial-inputs-23820.json。

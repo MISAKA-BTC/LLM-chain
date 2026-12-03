@@ -1,0 +1,155 @@
+{
+  "network": "testnet-12",
+  "observedUtc": "2026-12-03T07:36:03.239449+00:00",
+  "fundingEvidence": "testnet12-tb1-initial-fee-candidates.json",
+  "nodes": {
+    "misaka-ibm": {
+      "sink": "8a7ee0bc8ab7dab6296451e043115ef1724c6b2a59f15c88b1c16e3e8915c89e2a7910179ad0cb3868806afc29b6aadd5be752cbabacbf4b33df6d2d5f2bc3f3",
+      "daa": 23820,
+      "headerPalwStateRoot": "2bd182a6570c2b7e954af2daf4be2d248440ac47f781e59d008be7cbb7077932d7ba1b0129099de0db91cf1a9bf9dec2a062f12d69aba46d21b7c6fcf7afe64e",
+      "inputs": {
+        "bond-7": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "recovery": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-0": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-5": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-6": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        }
+      }
+    },
+    "root@95.111.236.186": {
+      "sink": "8a7ee0bc8ab7dab6296451e043115ef1724c6b2a59f15c88b1c16e3e8915c89e2a7910179ad0cb3868806afc29b6aadd5be752cbabacbf4b33df6d2d5f2bc3f3",
+      "daa": 23820,
+      "headerPalwStateRoot": "2bd182a6570c2b7e954af2daf4be2d248440ac47f781e59d008be7cbb7077932d7ba1b0129099de0db91cf1a9bf9dec2a062f12d69aba46d21b7c6fcf7afe64e",
+      "inputs": {
+        "bond-7": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "recovery": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-0": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-5": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-6": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        }
+      }
+    },
+    "root@5.104.81.23": {
+      "sink": "8a7ee0bc8ab7dab6296451e043115ef1724c6b2a59f15c88b1c16e3e8915c89e2a7910179ad0cb3868806afc29b6aadd5be752cbabacbf4b33df6d2d5f2bc3f3",
+      "daa": 23820,
+      "headerPalwStateRoot": "2bd182a6570c2b7e954af2daf4be2d248440ac47f781e59d008be7cbb7077932d7ba1b0129099de0db91cf1a9bf9dec2a062f12d69aba46d21b7c6fcf7afe64e",
+      "inputs": {
+        "bond-7": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "recovery": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-0": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-5": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-6": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        }
+      }
+    },
+    "root@169.58.232.113": {
+      "sink": "8a7ee0bc8ab7dab6296451e043115ef1724c6b2a59f15c88b1c16e3e8915c89e2a7910179ad0cb3868806afc29b6aadd5be752cbabacbf4b33df6d2d5f2bc3f3",
+      "daa": 23820,
+      "headerPalwStateRoot": "2bd182a6570c2b7e954af2daf4be2d248440ac47f781e59d008be7cbb7077932d7ba1b0129099de0db91cf1a9bf9dec2a062f12d69aba46d21b7c6fcf7afe64e",
+      "inputs": {
+        "bond-7": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "recovery": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-0": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-5": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        },
+        "bond-6": {
+          "unspentMatches": true,
+          "pending": false,
+          "palwLocked": false,
+          "stakeAvailable": false
+        }
+      }
+    }
+  }
+}
