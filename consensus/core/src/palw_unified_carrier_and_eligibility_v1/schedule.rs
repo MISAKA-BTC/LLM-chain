@@ -3,6 +3,7 @@
 pub mod allocation;
 mod receipt;
 pub use receipt::{PublishedSchedule, ScheduleSlotAuthority};
+pub mod history;
 use crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1;
 use serde::{Deserialize, Serialize};
 use crate::{Hash64, palw_state_v2::PalwBondKeyV2};
@@ -388,6 +389,13 @@ pub(crate) fn visit_schedule_carriers(
     native: &dyn crate::api::ConsensusApi, accepting: Hash64, remaining: &mut usize,
     mut visit: impl FnMut(&crate::tx::Transaction) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    visit_schedule_carriers_at(native, accepting, remaining, |_, tx| visit(tx))
+}
+
+fn visit_schedule_carriers_at(
+    native: &dyn crate::api::ConsensusApi, accepting: Hash64, remaining: &mut usize,
+    mut visit: impl FnMut(Hash64, &crate::tx::Transaction) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
     let acceptance = match native.get_block_acceptance_data(accepting) {
         Err(crate::errors::consensus::ConsensusError::MissingData(hash)) if hash == accepting => {
@@ -395,7 +403,7 @@ pub(crate) fn visit_schedule_carriers(
             *remaining -= count;
             for tx in body.transactions.iter().take(count).skip(1) {
                 if tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && !tx.inputs.is_empty() {
-                    visit(tx)?;
+                    visit(body.hash(), tx)?;
                 }
             }
             return Ok(());
@@ -417,7 +425,7 @@ pub(crate) fn visit_schedule_carriers(
                 .filter(|tx| tx.id() == entry.transaction_id)
                 .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance differs from body"))?;
             if tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && !tx.inputs.is_empty() {
-                visit(tx)?;
+                visit(body.hash(), tx)?;
             }
         }
     }
