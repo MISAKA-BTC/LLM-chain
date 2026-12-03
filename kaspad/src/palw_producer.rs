@@ -2329,10 +2329,17 @@ impl PalwProducerService {
         rider: Option<(Hash64, u32, u64)>,
         mut riders_out: Option<&mut crate::palw_rider_outbox::RiderBatchV2>,
     ) -> Result<Option<(kaspa_consensus_core::BlockHash, Hash64)>, String> {
-        let public_path = (rider.is_none() && self.config.network_id == "testnet-12"
-            && self.config.genesis_hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
-            && self.consensus_config.params.palw_common_admission_active_at(session.get_virtual_daa_score()))
-            .then(|| std::env::var_os("MISAKA_T12_MOE3_SOURCE_REQUEST")).flatten().map(std::path::PathBuf::from);
+        let params = &self.consensus_config.params;
+        let public_path = if rider.is_none()
+            && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(params, session.get_virtual_daa_score())
+        {
+            std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").or_else(|| {
+                // Preserve the deployed testnet-12 operator setting in its original network scope.
+                (self.config.network_id == "testnet-12"
+                    && self.config.genesis_hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash)
+                    .then(|| std::env::var_os("MISAKA_T12_MOE3_SOURCE_REQUEST")).flatten()
+            }).map(std::path::PathBuf::from)
+        } else { None };
         let read_public = || -> Result<_, String> {
             let Some(path) = &public_path else { return Ok(None) };
             match source_request::read(path, self.config.genesis_hash, facts.chain_point) {

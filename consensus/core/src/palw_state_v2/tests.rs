@@ -7070,6 +7070,21 @@ fn palw_v2_a_voided_claim_pays_nothing() {
     assert!(s4.pending_payouts_iter().next().is_none(), "and never will");
 }
 
+#[test]
+fn registered_market_waits_for_a_legacy_escrow_even_before_the_first_market_write() {
+    let p = params().with_worker_carve_permille(620).unwrap();
+    let (state, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &register_class_and_bond(), None);
+    let env = attempt(40, 1);
+    let (pending, _) = apply(&state, &p, &PalwBlockContextV2 { subsidy: 1_000, ..ctx(2, 101, 2) }, &[], Some(&env));
+    let claim = pending.claim(&attempt_id_v2(&env.attempt)).unwrap();
+    assert!(pending.model_market(&claim.class_id).is_none());
+    assert_eq!(claim.escrowed_reward, 620);
+    assert!(pending.registered_market_requires_migration(claim.class_id));
+    assert!(!pending.registered_market_requires_migration(h64(777)));
+    let (expired, _) = apply(&pending, &p, &ctx(3, 112, 3), &[], None);
+    assert!(!expired.registered_market_requires_migration(claim.class_id));
+}
+
 /// **The bound the earlier implementation broke.** Two claims maturing in one block must not
 /// mint two carves of one subsidy.
 ///

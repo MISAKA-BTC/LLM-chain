@@ -604,11 +604,12 @@ pub(super) fn record_decision(
     if vote.yes && !builder.state.retired_artifact(vote.proposal.artifact_root) && !builder.state.common_model_stopped(vote.proposal.model) {
         let registered = builder.state.class(&model).is_some_and(|r| r.artifact_root == vote.proposal.artifact_root)
             && builder.state.tir_class_v1(&model).is_some();
-        if current && hex64_opening && registered && builder.state.moe3_market(model).is_none() {
-            if builder.state.model_market(&model).is_some() {
-                if !builder.state.moe3_legacy_market_pending(model) {
-                    super::moe3_migration::begin_whole_market(builder, point, model, vote.proposal.artifact_root)?;
-                }
+        if current && hex64_opening && registered && builder.state.moe3_market(model).is_none()
+            && !builder.state.moe3_legacy_market_pending(model)
+        {
+            builder.state.check_registered_hex64_market(model)?;
+            if builder.state.registered_market_requires_migration(model) {
+                super::moe3_migration::begin_whole_market(builder, point, model, vote.proposal.artifact_root)?;
             } else {
                 super::moe3_migration::close_unused_whole_market(builder, point, model)?;
                 builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&MarketAmounts::at_registration()))?;

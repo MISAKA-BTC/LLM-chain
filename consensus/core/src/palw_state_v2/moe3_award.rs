@@ -1,4 +1,4 @@
-//! Private RFC-0016 award tied to a signed EXEC slot and its own selected-parent
+//! RFC-0016 award tied to a signed EXEC slot and its own selected-parent
 //! subsidy. Entries share the normal native kernel journal and rollback delta.
 use super::*;
 use super::qf1_terminal_court::{TABLE, key};
@@ -90,6 +90,13 @@ pub const SOURCE_REQUEST: &[u8; 8] = b"MOE3SRC1";
 
 pub const SOURCE_REQUEST_V2: &[u8; 8] = b"MOE3SRC2";
 
+/// Public source templates use the network admission schedule. Mainnet additionally
+/// requires the governance manifest bound to its genesis.
+pub fn public_source_active(params: &crate::config::params::Params, daa: u64) -> bool {
+    params.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(daa))
+        && params.palw_common_admission_active_at(daa)
+}
+
 pub fn source_template_request(genesis: Hash64, reference: Moe2AwardReference) -> Vec<u8> {
     source_template_request_at(genesis, reference, false)
 }
@@ -107,7 +114,7 @@ pub fn source_template_reference(genesis: Hash64, request: &[u8]) -> Result<Moe2
     if hex.len() != 2 * wire.len() || faster_hex::hex_decode(hex, &mut wire).is_err() {
         return Err("invalid MOE3 source request encoding");
     }
-    let encoded = wire.strip_prefix(genesis.as_byte_slice()).ok_or("MOE3 source request differs from the drill genesis")?;
+    let encoded = wire.strip_prefix(genesis.as_byte_slice()).ok_or("MOE3 source request differs from the network genesis")?;
     Moe2AwardReference::decode(encoded).map_err(|e| e.reason())
 }
 
@@ -730,6 +737,22 @@ pub(super) fn apply(
 #[cfg(test)]
 mod funding_tests {
     use super::*;
+
+    #[test]
+    fn public_source_requires_the_candidate_admission_profile() {
+        use crate::config::params::{ForkActivation, Params};
+        use crate::network::{NetworkId, NetworkType};
+        let mut testnet = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        testnet.palw_common_admission_v1 = Some(ForkActivation::new(101));
+        assert!(!public_source_active(&testnet, 100));
+        assert!(public_source_active(&testnet, 101));
+        testnet.palw_common_admission_v1 = None;
+        assert!(!public_source_active(&testnet, u64::MAX));
+
+        let mut mainnet = Params::from(NetworkId::new(NetworkType::Mainnet));
+        mainnet.palw_common_admission_v1 = Some(ForkActivation::new(101));
+        assert!(!public_source_active(&mainnet, 101));
+    }
 
     #[test]
     fn ordinary_pq_template_destination_is_bound_to_one_network_and_job() {

@@ -1099,12 +1099,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         if request.extra_data.starts_with(b"MOE3SRC") && !expiry_burn && !legacy_source {
             return Err(moe3_invalid_request(None, "unknown MOE3 source contract".into()));
         }
-        let funding_requested = (expiry_burn || legacy_source)
-            && (self.config.params.private_fow1_public_final() && self.palw_drill_pay_payloads.is_some()
-                || self.palw_drill_pay_payloads.is_none()
-                    && self.config.params.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(session.get_virtual_daa_score())));
-        if (expiry_burn || legacy_source) && !funding_requested { return Err(RpcError::UnsupportedFeature); }
-        let (script_public_key, miner_extra, funding_job) = if funding_requested {
+        let (script_public_key, miner_extra, funding_job) = if expiry_burn || legacy_source {
             // The request dedicates this template's worker destination to a
             // single job. The selected-parent and candidate-DAA checks below
             // verify the Original and its reserved slot before returning it.
@@ -1120,6 +1115,11 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
 
         if let Some(job) = funding_job {
             let parent = block_template.selected_parent_hash;
+            let daa = block_template.block.header.daa_score;
+            let private_request = self.config.params.private_fow1_public_final() && self.palw_drill_pay_payloads.is_some();
+            if !moe3_award::public_source_active(&self.config.params, daa) && !private_request {
+                return Err(RpcError::UnsupportedFeature);
+            }
             let tx = &block_template.block.transactions[COINBASE_TRANSACTION_INDEX];
             // A template with no declared subsidy cannot fund a MOE3 source.
             if !tx.is_coinbase() || !tx.payload.get(8..16).and_then(|b| <[u8; 8]>::try_from(b).ok())
@@ -1131,7 +1131,6 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 diagnostic.parent = Some(parent);
                 return Err(RpcError::Diagnostic(Box::new(diagnostic)));
             }
-            let daa = block_template.block.header.daa_score;
             if self.config.params.moe3_market_burn_active(daa) != expiry_burn {
                 return Err(moe3_invalid_request(Some(parent), "MOE3 source request differs from activation at source DAA".into()));
             }
