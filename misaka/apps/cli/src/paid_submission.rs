@@ -845,6 +845,21 @@ pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64, output_requ
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CourtFilingKind {
+    SuppliedOpening,
+    Parameter,
+    VerdictEvidence,
+}
+
+fn court_filing_kind(payload: &[u8]) -> Option<CourtFilingKind> {
+    use kaspa_consensus_core::palw_tb1::{panel_material::PUBLIC_END_REQUEST_TAG, qf1_terminal_carrier::{PARAMETER_TAG, TAG}};
+    if payload.starts_with(PARAMETER_TAG) { return Some(CourtFilingKind::Parameter); }
+    if payload.starts_with(TAG) { return Some(CourtFilingKind::VerdictEvidence); }
+    payload.strip_prefix(PUBLIC_END_REQUEST_TAG).filter(|body| body.get(64) == Some(&0x83))
+        .map(|_| CourtFilingKind::SuppliedOpening)
+}
+
 async fn lifecycle_template(node: &wallet::NodeView, tip: Hash64, tx: &Transaction)
     -> Result<kaspa_consensus_core::block::Block, CliError> {
     let change = tx.outputs.first().ok_or_else(|| error("missing funded carrier change output"))?;
@@ -1109,28 +1124,57 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("selected tip changed during G14 reply review; retry the signed packet"));
         }
     }
-    use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{self, Qf1TerminalCarrier};
-    if let Some(filing) = native.iter().find(|tx| tx.payload.starts_with(qf1_terminal_carrier::TAG)) {
+    use kaspa_consensus_core::palw_tb1::{
+        panel_material::{OriginalMaterial, PublicMaterialTerms},
+        qf1_terminal_carrier::{ParameterPiece, Qf1TerminalCarrier},
+    };
+    if let Some((carrier, kind)) = native.iter().find_map(|tx| court_filing_kind(&tx.payload).map(|kind| (tx, kind))) {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
-        if view.state.qf1_deadlines(reference.claim).is_some() {
+        if kind != CourtFilingKind::VerdictEvidence || view.state.qf1_deadlines(reference.claim).is_some() {
+            let pair: &[Transaction; 2] = native.as_slice().try_into().map_err(|_| error("expected funded Court carrier and reference"))?;
+            if kind != CourtFilingKind::VerdictEvidence
+                && (pair[0].id() != carrier.id() || pair[1].payload.as_slice() != reference.encode().as_slice()) {
+                return Err(error("signed Court group differs from its carrier and Original reference"));
+            }
             let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
             let (live, header) = selected_carriage(&node, tip).await?;
-            let (_, daa) = lifecycle_inclusion_clock(&node, &header, filing).await?;
-            let (origin, _) = live.state.qf1_original_receipt(reference.claim).ok_or_else(|| error("missing selected Court Original"))?;
-            if native.len() != 2 || live.state.qf1_deadlines(reference.claim) != view.state.qf1_deadlines(reference.claim)
+            let (_, daa) = lifecycle_inclusion_clock(&node, &header, carrier).await?;
+            let receipt = live.state.qf1_original_receipt(reference.claim).ok_or_else(|| error("missing selected Court Original"))?;
+            let clock = live.state.qf1_deadlines(reference.claim);
+            if clock != view.state.qf1_deadlines(reference.claim)
+                || Some(receipt) != view.state.qf1_original_receipt(reference.claim)
+                || (kind != CourtFilingKind::VerdictEvidence && !node.params.palw_final_material_validation_at(daa))
+                || node.params.palw_tb1_panel_policy_at(daa).is_none()
                 || live.state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted) {
                 return Err(error("signed filing differs from the live Court contract"));
             }
-            let original = qf1_source_body(&node, &live.state, origin).await?;
-            let close = qf1_source_body(&node, &live.state, reference.close).await?;
-            let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-                node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash));
-            let expected = Qf1TerminalCarrier::checked_history_filing(chain.as_bytes(), &live.state, reference.claim,
-                &original, &close, &filing.payload, daa).map_err(error)?.ok_or_else(|| error("no eligible public Court filing"))?;
-            if !expected.iter().all(|payload| native.iter().any(|tx| tx.payload.as_slice() == payload.as_slice()))
-                || node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
-                return Err(error("signed Court packet or selected branch changed during review"));
+            let original = qf1_source_body(&node, &live.state, receipt.0).await?;
+            let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash)).as_bytes();
+            let eligible = match kind {
+                CourtFilingKind::SuppliedOpening => {
+                    let terms = PublicMaterialTerms::selected(&live.state, domain, reference.claim)
+                        .ok_or_else(|| error("missing selected public material terms"))?;
+                    let material = OriginalMaterial::from_accepted(&original, receipt.0)
+                        .map_err(|_| error("invalid selected Original body"))?.ok_or_else(|| error("missing Original commitments"))?;
+                    material.supplied_opening_pair_eligible(&live.state, &terms, daa, pair)
+                }
+                CourtFilingKind::Parameter => {
+                    let close = qf1_source_body(&node, &live.state, reference.close).await?;
+                    ParameterPiece::can_submit(domain, &live.state, reference, live.parent, daa, &original, &close, &carrier.payload)
+                }
+                CourtFilingKind::VerdictEvidence => {
+                    let close = qf1_source_body(&node, &live.state, reference.close).await?;
+                    Qf1TerminalCarrier::checked_history_filing(domain, &live.state, reference.claim,
+                        &original, &close, &carrier.payload, daa).map_err(error)?.is_some_and(|expected|
+                            expected.iter().all(|bytes| pair.iter().any(|tx| tx.payload.as_slice() == bytes.as_slice())))
+                }
+            };
+            if !eligible { return Err(error("Court stage is no longer eligible on the selected branch")); }
+            let dag = node.client.get_block_dag_info().await.map_err(error)?;
+            if dag.sink != tip || dag.virtual_daa_score != daa {
+                return Err(error("Court branch or inclusion clock changed during review; retry the signed stage"));
             }
         }
     }
@@ -1239,6 +1283,20 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_supplied_openings_use_the_split_witness_review() {
+        use kaspa_consensus_core::palw_tb1::{panel_material::PUBLIC_END_REQUEST_TAG, qf1_terminal_carrier::{PARAMETER_TAG, TAG}};
+        let mut request = [PUBLIC_END_REQUEST_TAG.as_slice(), &[0; 64]].concat();
+        assert_eq!(court_filing_kind(&request), None);
+        for mode in [0x82, 0x83, 0x84] {
+            request.push(mode);
+            assert_eq!(court_filing_kind(&request), (mode == 0x83).then_some(CourtFilingKind::SuppliedOpening));
+            request.pop();
+        }
+        assert_eq!(court_filing_kind(PARAMETER_TAG), Some(CourtFilingKind::Parameter));
+        assert_eq!(court_filing_kind(TAG), Some(CourtFilingKind::VerdictEvidence));
+    }
 
     #[test]
     fn panel_close_submission_retains_its_exec_close_without_changing_old_packets() {

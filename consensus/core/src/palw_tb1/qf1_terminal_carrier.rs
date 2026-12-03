@@ -154,27 +154,46 @@ impl ParameterPiece {
         [PARAMETER_TAG.as_slice(), piece].concat()
     }
 
+    /// Recheck the signed fragment payload against the selected state before submission.
+    pub fn can_submit(chain: [u8; 64], state: &PalwChainStateV2, reference: Moe2AwardReference, parent: Hash64,
+        candidate_daa: u64, origin: &Block, close: &Block, payload: &[u8]) -> bool {
+        Self::validated_fragment(&chain, state, Moe2AwardSource::archived(reference), parent, candidate_daa, origin, close, payload).is_some()
+    }
+
+    fn validated_fragment<'a>(chain: &[u8; 64], state: &PalwChainStateV2, source: Moe2AwardSource<'_>, parent: Hash64,
+        candidate_daa: u64, origin: &Block, close: &Block, payload: &'a [u8]) -> Option<(Hash64, u32, &'a [u8])> {
+        let bytes = payload.strip_prefix(PARAMETER_TAG)?;
+        if bytes.len() < 4 || bytes.len() > crate::palw_qf1::hex64_history::PARAM_FRAGMENT_BYTES { return None; }
+        let reference = source.reference;
+        let (block, _) = state.qf1_original_receipt(reference.claim)?;
+        if state.last_point()?.block != parent || block != origin.hash()
+            || !state.qf1_parameter_window_open(reference.claim, candidate_daa)
+            || state.qf1_court_outcome(reference.claim) == Some(crate::palw_state_v2::Qf1CourtOutcome::Refuted)
+            || Moe2AwardReference::from_transactions(origin.transactions.iter()).ok()? != reference { return None; }
+        let (_, registration, _, _) = authenticate_certified_original(chain, state, source, close, origin).ok()?;
+        if !registration.ticket_qualified_panel { return None; }
+        let descriptor = certified_hex64_descriptor(state, close.hash(), &registration).ok()??;
+        let class = state.tir_class_v1(&registration.class_id)?;
+        let index = crate::palw_qf1::hex64_history::verify_parameter_piece(&class.program, registration.model_root, bytes).ok()?;
+        if state.qf1_parameter_piece(reference.claim, index).is_some()
+            || !state.qf1_has_fragment_room(reference.claim, reference.reservation, bytes.len() as u64) { return None; }
+        Some((descriptor, index, bytes))
+    }
+
     pub fn prepare(chain: [u8; 64], state: &PalwChainStateV2, parent: Hash64, candidate: &Block,
         origin: &Block, close: &Block, lookup: impl FnOnce(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>)
         -> Option<(Self, [u8; 64])> {
         use sha3::{Digest, Sha3_512};
         let source = Moe2AwardSource::from_transactions(candidate.transactions.iter()).ok()?;
         let reference = source.reference;
-        let (block, _) = state.qf1_original_receipt(reference.claim)?;
-        if !state.qf1_parameter_window_open(reference.claim, candidate.header.daa_score) { return None; }
-        if block != origin.hash() || state.last_point()?.block != parent || !candidate.header.direct_parents().contains(&parent)
-            || Moe2AwardReference::from_transactions(origin.transactions.iter()).ok()? != reference
-            || state.qf1_court_outcome(reference.claim) == Some(crate::palw_state_v2::Qf1CourtOutcome::Refuted) { return None; }
+        if !candidate.header.direct_parents().contains(&parent) { return None; }
         let tx = Self::transaction(candidate)?;
-        let bytes = tx.payload.strip_prefix(PARAMETER_TAG)?;
-        if bytes.len() > crate::palw_qf1::hex64_history::PARAM_FRAGMENT_BYTES || Qf1FilingSource::from_transaction(tx, lookup).funding.is_none() { return None; }
-        let (_, registration, _, _) = authenticate_certified_original(&chain, state, source, close, origin).ok()?;
-        if !registration.ticket_qualified_panel { return None; }
-        let descriptor = certified_hex64_descriptor(state, close.hash(), &registration).ok()??;
-        let class = state.tir_class_v1(&registration.class_id)?;
-        let index = crate::palw_qf1::hex64_history::verify_parameter_piece(&class.program, registration.model_root, bytes).ok()?;
+        if tx.payload.len() > PARAMETER_TAG.len() + crate::palw_qf1::hex64_history::PARAM_FRAGMENT_BYTES { return None; }
+        if Qf1FilingSource::from_transaction(tx, lookup).funding.is_none() { return None; }
+        let (descriptor, index, bytes) = Self::validated_fragment(&chain, state, source, parent, candidate.header.daa_score,
+            origin, close, &tx.payload)?;
+        let block = origin.hash();
         let piece = Self { original: reference.claim, reservation: reference.reservation, bytes: bytes.to_vec(), index, block: candidate.hash(), parent };
-        state.qf1_parameter_charge_after(&piece)?;
         let marker = Sha3_512::new().chain_update(b"MISAKA/PALW/HEX64/parameter-part/v1").chain_update(chain)
             .chain_update(reference.claim.as_bytes()).chain_update(block.as_bytes()).chain_update(descriptor.as_bytes())
             .chain_update(tx.id().as_bytes()).finalize().into();
