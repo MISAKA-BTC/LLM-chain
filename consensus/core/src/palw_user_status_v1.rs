@@ -783,6 +783,7 @@ pub fn palw_status_view_with_cut_v1(
                         "reserveSompi": debit.reserve_sompi.to_string(),
                         "sourceTransactionId": debit.outpoint.transaction_id, "sourceIndex": debit.outpoint.index,
                         "marketFillBlock": receipt.market_terminal,
+                        "applied": state.last_point().zip(receipt.market_terminal).map(|(point, fill)| point.block != fill),
                         "remainder": debit.remainder_output().map(|(out, value)| json!({
                             "transactionId": out.transaction_id, "index": out.index, "sompi": value.to_string()
                         })),
@@ -790,6 +791,7 @@ pub fn palw_status_view_with_cut_v1(
             "serviceFunding": service.filter(|debit| debit.service_sompi > 0).map(|debit| json!({
                 "amountSompi": debit.service_sompi.to_string(),
                 "awardBlock": receipt.as_ref().map(|r| r.block),
+                "applied": state.last_point().zip(receipt.as_ref()).map(|(point, award)| point.block != award.block),
                 "sourceTransactionId": debit.outpoint.transaction_id, "sourceIndex": debit.outpoint.index,
                 "remainder": debit.market_input().map(|(out, amount)| json!({
                     "transactionId": out.transaction_id, "index": out.index, "sompi": amount.to_string()
