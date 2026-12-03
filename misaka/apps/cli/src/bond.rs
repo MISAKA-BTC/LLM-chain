@@ -1232,6 +1232,7 @@ mod retirement_domain_tests {
             evm_rpc: String::new(),
             timeout_secs: 3,
             quiet: true,
+            override_params_file: None,
             palw_drill_genesis_salt: salt.map(str::to_owned),
         };
         let t12 = palw_drill_network_v1();

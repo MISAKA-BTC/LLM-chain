@@ -49,6 +49,24 @@ impl CloseHistory<'_> {
 }
 
 impl ConsensusApi for CloseHistory<'_> {
+    fn palw_schedule_plan_blue_at(&self, parent: Hash64, anchor: Hash64) -> std::io::Result<Option<u64>> {
+        match self.1 { Some(state) => state.schedule_plan_blue_at(parent, anchor), None => Ok(None) }
+    }
+
+    fn palw_schedule_plan_acceptance(&self, anchor: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
+        match self.1 { Some(state) => state.retained_schedule_plans(anchor), None => Ok(None) }
+    }
+
+    fn palw_schedule_acceptance(&self, block: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
+        match self.1 { Some(state) => state.retained_schedule_acceptance(block), None => Ok(None) }
+    }
+
+    fn palw_schedule_mass_parameters(&self) -> std::io::Result<kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
+        Ok(kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(&self.0.native_redemption_params_v33))
+    }
+
     fn get_block(&self, block: Hash64) -> ConsensusResult<Block> {
         let local = self.0.headers_store.get_header(block).and_then(|header| {
             self.0.qf1_source_transactions(block).map(|txs| Block::from_arcs(header, txs))
@@ -58,6 +76,10 @@ impl ConsensusApi for CloseHistory<'_> {
             Err(kaspa_database::prelude::StoreError::KeyNotFound(_)) => self.retained_body(block),
             Err(error) => Err(ConsensusError::GeneralOwned(format!("reading TB1 block {block}: {error}"))),
         }
+    }
+
+    fn palw_schedule_rate_clock_ms(&self, parent: Hash64, daa: u64) -> Result<Option<u64>, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError> {
+        self.0.exec_schedule_policy_at(daa).map(|policy| self.0.exec_rate_clock_ms(parent, &policy)).transpose()
     }
 
     fn get_block_acceptance_data(&self, block: Hash64) -> ConsensusResult<Arc<kaspa_consensus_core::acceptance_data::AcceptanceData>> {
@@ -121,6 +143,141 @@ impl ConsensusApi for CloseHistory<'_> {
 }
 
 impl VirtualStateProcessor {
+    pub(crate) fn with_carrier_history<T>(&self, state: &PalwChainStateV2, read: impl FnOnce(&dyn ConsensusApi) -> T) -> T {
+        read(&CloseHistory(self, Some(state)))
+    }
+
+    pub(crate) fn check_tb1_conflict_at(
+        &self, state: &PalwChainStateV2, parent: Hash64, daa: u64, payload: &[u8],
+    ) -> std::io::Result<Option<(Hash64, u8)>> {
+        use kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::NativeEvidence;
+        let native = CloseHistory(self, Some(state));
+        let source = NativeEvidence { state, parent, daa, native: &native, policy: self.exec_schedule_policy_at(daa) };
+        source.check(payload, |at| self.tb1_template_parent_state(at).map_err(std::io::Error::other))
+    }
+
+    /// Materialize one immutable qualification and the first certified control
+    /// publication per frozen round before the native acceptance ring rotates.
+    pub(crate) fn capture_schedule_checkpoints(
+        &self, state: &PalwChainStateV2, parent: Hash64, current: Hash64, blue: u64,
+        policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+        admitted: Option<&kaspa_consensus_core::palw_state_v2::exec_carrier::AcceptedCarrier>,
+    ) -> std::io::Result<Vec<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::VerifiedCheckpoint>> {
+        use kaspa_consensus_core::{
+            palw_tb1::{bootstrap::Tb1BootstrapPlan, qualification::Tb1Roster},
+            palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan,
+        };
+        let mut result = Vec::new();
+        if !state.has_schedule_anchor(policy.plan_anchor) { return Ok(result); }
+        let native = CloseHistory(self, Some(state));
+        let plans = match SchedulePlan::read_all(&native, policy, parent) {
+            Ok(plans) => plans,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(result),
+            Err(e) => return Err(e),
+        };
+        for plan in plans {
+            let round = plan.round();
+            let Some((at, freeze)) = state.pending_schedule_freeze(round.generation, round.round)? else { continue };
+            if parent == at {
+                match plan.checked_cut(&native, state, at) {
+                    Ok(checked) => result.push(checked),
+                    // An unqualified round simply never publishes. The chain
+                    // can continue and its existing duties remain enforceable.
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => (),
+                    Err(e) => return Err(e),
+                }
+                continue;
+            }
+            let timing = plan.timing();
+            if !(timing.release_from..timing.deadline_exclusive).contains(&blue)
+                || state.schedule_certificate_block(round.generation, round.round)?.is_some() { continue; }
+            let Some(carrier) = admitted.filter(|c| c.block() == current && c.is_schedule_control(policy)) else { continue };
+            let Some(marker) = native.palw_coinbase_commitment(current).map_err(std::io::Error::other)? else { continue };
+            let keys = plan.retained_keys(state)?;
+            let coordinates = Tb1BootstrapPlan::coordinates();
+            let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
+            let raw = round.round_ref().as_bytes();
+            let Some(prepared) = plan.retained_preparation(state, roster, &raw)? else { continue };
+            let limits = plan.limits();
+            let found = match round.find_certificate_batch(&native, parent, blue, Some(&marker), &prepared, timing, limits.publication(),
+                usize::try_from(limits.max_span).unwrap_or(usize::MAX), limits.max_entries as usize, limits.max_entries as usize) {
+                Ok(found) => found,
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+                Err(e) => return Err(e),
+            };
+            if let Some(found) = found {
+                match found.batch(&freeze, at, round.suite, timing).checked_publication(&native, state, policy, &prepared, limits.publication(), carrier) {
+                    Ok(checked) => result.push(checked),
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => (),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Reconstruct the published assignment from one branch of this native
+    /// instance. Inputs are coordinates, never an asserted seed or allocation.
+    pub(crate) fn read_schedule_publication(
+        &self, parent: Hash64, anchor: Hash64, freeze_block: Hash64, certificate: Hash64,
+        generation: u64, round_number: u64,
+    ) -> std::io::Result<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::PublishedSchedule> {
+        use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::PublishedSchedule;
+        use std::io::{Error, ErrorKind};
+        let invalid = |msg| Error::new(ErrorKind::InvalidData, msg);
+        let parent_daa = self.headers_store.get_daa_score(parent).map_err(Error::other)?;
+        let policy = self.exec_schedule_policy_at(parent_daa).ok_or_else(|| invalid("SCHEDULE profile inactive"))?;
+        let parent_state = self.tb1_template_parent_state(parent).map_err(Error::other)?;
+        let native = CloseHistory(self, Some(&parent_state));
+        PublishedSchedule::from_selected_checkpoint(&native, &parent_state, &policy, parent, anchor, freeze_block, certificate,
+            generation, round_number)?.ok_or_else(|| invalid("certificate differs from canonical SCHEDULE publication on this prefix"))
+    }
+
+    /// Certificate generation uses the same selected-prefix reconstruction as
+    /// share holders and spend validators. It can progress on a heartbeat
+    /// before there is any scheduled permit to spend.
+    pub(super) fn schedule_certificate_template_marker(
+        &self, parent: Hash64, blue: u64,
+        policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+    ) -> Result<Option<[u8; 64]>, RuleError> {
+        use kaspa_consensus_core::{
+            palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            palw_tb1::{bootstrap::Tb1BootstrapPlan, qualification::Tb1Roster},
+            palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan,
+        };
+        let history_error = |error: std::io::Error| {
+            match error.kind() {
+                std::io::ErrorKind::InvalidData => RuleError::BadPalwCommitmentShape(error.to_string()),
+                _ => RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable),
+            }
+        };
+        let parent_state = self.tb1_template_parent_state(parent)?;
+        let native = CloseHistory(self, Some(&parent_state));
+        for plan in SchedulePlan::read_all(&native, policy, parent).map_err(history_error)? {
+            let round = plan.round();
+            let timing = plan.timing();
+            if !(timing.release_from..timing.deadline_exclusive).contains(&blue) { continue; }
+            let Some((at, freeze)) = parent_state.pending_schedule_freeze(round.generation, round.round)
+                .map_err(history_error)? else { continue; };
+            if parent_state.schedule_certificate_block(round.generation, round.round).map_err(history_error)?.is_some() { continue; }
+            let keys = plan.retained_keys(&parent_state).map_err(history_error)?;
+            let coordinates = Tb1BootstrapPlan::coordinates();
+            let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
+            let round_ref = round.round_ref().as_bytes();
+            let Some(prepared) = plan.retained_preparation(&parent_state, roster, &round_ref).map_err(history_error)? else { continue };
+            let limits = plan.limits();
+            let found = round.find_certificate_batch(&native, parent, blue, None, &prepared, timing,
+                limits.publication(), usize::try_from(limits.max_span).unwrap_or(usize::MAX),
+                limits.max_entries as usize, limits.max_entries as usize).map_err(history_error)?;
+            if let Some(found) = found {
+                let candidate = found.batch(&freeze, at, round.suite, timing)
+                    .template_marker(&native, parent, blue, &prepared, limits.publication()).map_err(history_error)?;
+                return Ok(candidate.for_candidate(parent, blue).copied());
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn set_tb1_heartbeat_marker(&self, template: &mut kaspa_consensus_core::block::BlockTemplate) -> Result<(), RuleError> {
         let daa = template.block.header.daa_score;
         let bootstrap_plan = self.palw_tb1_bootstrap_plan_at(daa);
@@ -747,8 +904,9 @@ impl VirtualStateProcessor {
         candidate: &Block,
         parent: Hash64,
         state: &PalwChainStateV2,
-        mut unspent: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<u64>,
+        mut lookup: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<kaspa_consensus_core::tx::UtxoEntry>,
     ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+        let mut unspent = |point: &kaspa_consensus_core::tx::TransactionOutpoint| lookup(point).map(|entry| entry.amount);
         use kaspa_consensus_core::palw_tb1::{
             rebootstrap::{RecoveryReceipt, certificate_from_block},
             vss_public::successor_ready::{JOINT_READY_TAG, joint_ready_at_parent},
@@ -804,7 +962,13 @@ impl VirtualStateProcessor {
             if let Some(tx) = packets.find(|tx| tx.payload.starts_with(TAG)) {
                 if candidate.transactions.iter().filter(|row| row.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1 { return Ok(None); }
                 let binding = CommonDutyKeyBinding::verify_payload(&tx.payload, state, self.palw_network_domain_v2(), candidate.header.daa_score);
-                return Ok(binding.ok().map(|binding| Qf1TerminalUpdate::CommonDutyKeys(Box::new(binding))));
+                let Ok(binding) = binding else { return Ok(None) };
+                let keys = binding.binding();
+                if !state.tb1_mining_duty_backed(keys.assignment, usize::from(keys.seat), candidate.header.daa_score, &mut unspent)
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))? {
+                    return Ok(None);
+                }
+                return Ok(Some(Qf1TerminalUpdate::CommonDutyKeys(Box::new(binding))));
             }
             use kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict;
             use kaspa_consensus_core::palw_tb1::common_role::handover;
@@ -857,9 +1021,17 @@ impl VirtualStateProcessor {
                 && tx.payload.starts_with(common_conflict::TAG)
                 && carriers.next().is_none()
             {
-                let checked = common_conflict::verify(state, candidate.hash(), parent, candidate.header.daa_score, tx)
-                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
-                return Ok(checked.map(Qf1TerminalUpdate::CommonReleaseConflict));
+                let daa = candidate.header.daa_score;
+                if !common_conflict::is_schedule_evidence(&tx.payload) {
+                    let checked = common_conflict::verify(state, candidate.hash(), parent, daa, tx, lookup)
+                        .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+                    return Ok(checked.map(Qf1TerminalUpdate::CommonReleaseConflict));
+                }
+                let native = CloseHistory(self, Some(state));
+                let source = common_conflict::NativeEvidence { state, parent, daa, native: &native, policy: self.exec_schedule_policy_at(daa) };
+                let checked = source.transaction(candidate.hash(), tx,
+                    |at| self.tb1_template_parent_state(at).map_err(std::io::Error::other), lookup);
+                return Ok(private_tb1_evidence_result(checked)?.flatten().map(Qf1TerminalUpdate::CommonReleaseConflict));
             }
         }
         use kaspa_consensus_core::{palw_tb1::rebootstrap::registration_from_payload, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};

@@ -880,6 +880,7 @@ mod tests {
             evm_rpc: String::new(),
             timeout_secs: 5,
             quiet: true,
+            override_params_file: None,
             palw_drill_genesis_salt: None,
         }
     }

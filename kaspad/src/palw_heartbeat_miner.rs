@@ -788,8 +788,12 @@ impl PalwHeartbeatMinerService {
             template.block.header.timestamp,
             cursor_governs.then_some(earliest),
         );
+        let carrier_parent = template.selected_parent_hash;
         let block: kaspa_consensus_core::block::Block =
             template.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
+        if self.flow_context.config.params.palw_winner_schedule_policy().is_some_and(|p| block.header.daa_score >= p.activation_daa) {
+            session.async_palw_preflight_common_carrier(carrier_parent,&block).await.map_err(|e| format!("native heartbeat preflight: {e}"))?;
+        }
         let hash = block.hash();
         // Counted only where H-1 binds (R-core+, genesis-armed), so the line never claims an
         // obligation a network does not have.

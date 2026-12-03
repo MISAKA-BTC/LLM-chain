@@ -685,6 +685,7 @@ pub(crate) fn create_core_with_runtime_inner(
             // Available only to the library's feature-gated private constructor.
             // Args validation above remains the production validation. A private
             // profile has already validated its complete Params before opening DB.
+            if args.override_params_file.is_some() { config.params = params; }
             args.apply_to_config(&mut config);
             config
         }
@@ -1839,6 +1840,9 @@ Do you confirm? (y/n)";
                     bond: bond.clone(),
                     network_id: config.params.net,
                     genesis_hash: config.params.genesis.hash,
+                    genesis_timestamp_ms: config.params.genesis.timestamp,
+                    schedule_configured: config.params.palw_winner_schedule_policy().is_some(),
+                    last_signed_round_path: palw_panel_state_dir(&app_dir,network).join("palw-round-last-signed"),
                     exec_v2_fence,
                     intents_dir: palw_panel_state_dir(&app_dir, network).join("exec-slices"),
                 },

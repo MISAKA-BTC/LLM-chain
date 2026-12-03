@@ -33,7 +33,7 @@ pub struct CommonDutyKeyBinding {
 pub struct VerifiedCommonDutyKeys(CommonDutyKeyBinding);
 
 impl VerifiedCommonDutyKeys {
-    pub(crate) fn binding(&self) -> &CommonDutyKeyBinding {
+    pub fn binding(&self) -> &CommonDutyKeyBinding {
         &self.0
     }
 }

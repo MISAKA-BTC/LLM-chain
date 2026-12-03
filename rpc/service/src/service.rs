@@ -4141,6 +4141,79 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let (available, found, now_daa, view_json) = palw_user_view_answer(answer);
             return Ok(GetPalwFenceScheduleResponse { available, found, now_daa, view_json });
         }
+        if request.view == "schedule-conflict-preview" {
+            use kaspa_consensus_core::palw_tb1::release_batch_carrier::{MAX_SUCCESSOR_PACKET_BYTES, common_conflict};
+            let invalid = || RpcError::General("expected TIP/FIRST_SIGNED_RELEASE_HEX/SECOND_SIGNED_RELEASE_HEX".into());
+            let mut parts = request.key.split('/');
+            let tip = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let decode = |raw: &str| -> RpcResult<Vec<u8>> {
+                if raw.len() % 2 != 0 || raw.len() > 2 * MAX_SUCCESSOR_PACKET_BYTES { return Err(invalid()); }
+                let mut packet = vec![0; raw.len() / 2];
+                faster_hex::hex_decode(raw.as_bytes(), &mut packet).map_err(|_| invalid())?;
+                Ok(packet)
+            };
+            let first = decode(parts.next().ok_or_else(invalid)?)?;
+            let second = decode(parts.next().ok_or_else(invalid)?)?;
+            if parts.next().is_some() { return Err(invalid()); }
+            let evidence = common_conflict::compose_schedule_payload(&first, &second)
+                .ok_or_else(|| RpcError::General("SCHEDULE releases do not form a contradictory pair".into()))?;
+            static EVIDENCE_READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let _permit = EVIDENCE_READ.try_acquire().map_err(|_| RpcError::General("SCHEDULE evidence reader busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, status, payload) = session.spawn_blocking(move |api| {
+                let checked = api.palw_tb1_check_conflict_packet(tip, &evidence)?;
+                let encoded = checked.map(|_| faster_hex::hex_string(&evidence));
+                Ok::<_, std::io::Error>((api.get_virtual_daa_score(), checked, encoded))
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: status.is_some(), now_daa,
+                view_json: serde_json::json!({"point":tip,"assignment":status.map(|s| s.0),"seat":status.map(|s| s.1),"payloadHex":payload}).to_string() });
+        }
+        if request.view == "tb1-conflict-status" {
+            let invalid = || RpcError::General("expected TIP/ASSIGNMENT/SEAT".into());
+            let mut parts = request.key.split('/');
+            let tip = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let assignment = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let seat: u8 = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            if seat >= 4 || parts.next().is_some() { return Err(invalid()); }
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, status) = session.spawn_blocking(move |api| api.palw_tb1_conflict_status(tip, assignment, seat))
+                .await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: status.is_some(), now_daa,
+                view_json: serde_json::json!({"point":tip,"assignment":assignment,"seat":seat,"status":status}).to_string() });
+        }
+        if request.view == "schedule-retained-slot" {
+            let invalid = || RpcError::General("expected TIP/GENERATION/ROUND/SLOT".into());
+            let mut parts = request.key.split('/');
+            let tip = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let generation = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let round = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let slot = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            if parts.next().is_some() { return Err(invalid()); }
+            static SLOT_READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = SLOT_READ.try_acquire().map_err(|_| RpcError::General("SCHEDULE slot reader busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, state) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_retained_schedule_slot(tip, generation, round, slot)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: state.is_some(), now_daa,
+                view_json: serde_json::json!({"point":tip,"generation":generation,"round":round,"slot":slot,"state":state}).to_string() });
+        }
+        if request.view == "exec-credit-state" {
+            let invalid = || RpcError::General("expected TIP/WORK".into());
+            let (tip, work) = request.key.split_once('/').ok_or_else(invalid)?;
+            let tip = tip.parse().map_err(|_| invalid())?;
+            let work = work.parse().map_err(|_| invalid())?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, state) = session.spawn_blocking(move |api| api.palw_exec_credit_state(tip, work))
+                .await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: state.is_some(), now_daa,
+                view_json: serde_json::json!({"point":tip,"work":work,"state":state}).to_string() });
+        }
         if request.view == "tb1-common-candidates" {
             let invalid = || RpcError::General("expected TIP/EXPOSURE_SOMPI/CANDIDATE_LIMIT".into());
             let mut parts = request.key.split('/');
@@ -4282,6 +4355,51 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
                 view_json: serde_json::json!({"point":tip,"dutyFromDaa":from,"dutyUntilExclusiveDaa":until,
                     "fundedLeaseIds":leases,"nextAfter":next}).to_string() });
+        }
+        if request.view == "schedule-publication" {
+            use kaspa_consensus_core::Hash64;
+            let mut parts = request.key.split('/');
+            let bad = || RpcError::General("expected TIP/ANCHOR/FREEZE/CERTIFICATE/GENERATION/ROUND/SLOT".into());
+            let tip: Hash64 = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let anchor = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let freeze = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let certificate = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let generation = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let round = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let slot = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            if parts.next().is_some() { return Err(bad()); }
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (daa, id, assignment) = session.spawn_blocking(move |api| {
+                if api.get_sink() != tip { return Err(RpcError::General("SCHEDULE tip changed".into())); }
+                let daa = api.get_header(tip).map_err(|e| RpcError::General(e.to_string()))?.daa_score;
+                let receipt = api.palw_schedule_publication(tip, anchor, freeze, certificate, generation, round)
+                    .map_err(|e| RpcError::General(e.to_string()))?;
+                if api.get_sink() != tip { return Err(RpcError::General("SCHEDULE tip changed".into())); }
+                Ok((daa, receipt.schedule_id(), receipt.assignment_at(slot)))
+            }).await?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
+                view_json: serde_json::json!({"point":tip,"signedAnchor":anchor,"freezeBlock":freeze,
+                    "certificateBlock":certificate,"scheduleId":id,"slot":slot.to_string(),
+                    "assignment":assignment.map(|(work,purpose,bond)| serde_json::json!({"work":work,"purpose":purpose,"producer":bond}))}).to_string() });
+        }
+        if request.view == "schedule-rate-clock" {
+            let parent = request.key.parse::<kaspa_consensus_core::Hash64>()
+                .map_err(|_| RpcError::General("expected SCHEDULE parent hash".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (daa, elapsed) = session.spawn_blocking(move |api| {
+                let daa = api.get_header(parent).map_err(|err| RpcError::General(err.to_string()))?.daa_score;
+                let elapsed = api.palw_schedule_rate_clock_ms(parent, daa)
+                    .map_err(|err| RpcError::General(format!("reading SCHEDULE clock at {parent}: {err:?}")))?;
+                Ok::<_, RpcError>((daa, elapsed))
+            }).await?;
+            let Some(ms) = elapsed else { return Ok(GetPalwFenceScheduleResponse::default()); };
+            let width = kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1;
+            return Ok(GetPalwFenceScheduleResponse {
+                available: true, found: true, now_daa: daa,
+                view_json: serde_json::json!({"parent":parent,"rateClockMs":ms.to_string(),"globalSlot":(ms/width).to_string()}).to_string(),
+            });
         }
         if request.view == "tb1-holder-lease" {
             use kaspa_consensus_core::Hash64;

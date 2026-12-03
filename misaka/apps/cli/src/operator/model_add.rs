@@ -321,6 +321,7 @@ impl Walk<'_> {
             evm_rpc: self.ctx.evm_rpc.clone(),
             timeout_secs: self.ctx.timeout_secs,
             quiet: true,
+            override_params_file: self.ctx.override_params_file.clone(),
             palw_drill_genesis_salt: self.ctx.palw_drill_genesis_salt.clone(),
         }
     }

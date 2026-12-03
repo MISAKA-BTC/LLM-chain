@@ -100,6 +100,15 @@ pub struct Tb1Qualification<'a> {
 }
 
 impl<'a> Tb1Qualification<'a> {
+    pub(crate) fn from_schedule_checkpoint(roster: Tb1Roster<'a>, round_ref: &'a [u8;64],
+        cut: &crate::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::Cut) -> std::io::Result<Self> {
+        let dealers: &[usize] = match cut.dealers {
+            7 => &[0, 1, 2], 11 => &[0, 1, 3], 13 => &[0, 2, 3], 14 => &[1, 2, 3], 15 => &[0, 1, 2, 3],
+            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid retained qualified dealer set")),
+        };
+        Ok(Self { round_ref, qual_root: cut.qual, roster, preparation_deadline: cut.deadline, dealers })
+    }
+
     pub(crate) fn roster_root(&self) -> Result<[u8; 64], Tb1PolynomialError> {
         self.roster.root()
     }
@@ -116,13 +125,23 @@ impl<'a> Tb1Qualification<'a> {
         max_ready_records: usize,
         max_message_bytes: usize,
     ) -> Result<Self, Tb1PolynomialError> {
+        Self::resolve_set(roster, round_ref, resources_ref, Some(dealers), cut, max_ready_records, max_message_bytes)
+    }
+
+    /// For a four-seat SCHEDULE cut, derive every qualified dealer in a single
+    /// verification pass. Other callers may require an exact proposed set.
+    pub(crate) fn resolve_set(
+        roster: Tb1Roster<'a>, round_ref: &'a [u8], resources_ref: [u8; 64], proposed: Option<&'a [usize]>,
+        cut: &Tb1PreparationCut<'_>, max_ready_records: usize, max_message_bytes: usize,
+    ) -> Result<Self, Tb1PolynomialError> {
         use Tb1PolynomialError::*;
         if cut.ready.len() > max_ready_records {
             return Err(PreparationBudget);
         }
         let Tb1Roster { coordinates, holder_keys, f } = roster;
         let roster_root = roster.root()?;
-        check_qualified(coordinates, f, dealers)?;
+        if let Some(dealers) = proposed { check_qualified(coordinates, f, dealers)?; }
+        else if f != 1 || coordinates.len() != 4 { return Err(QualifiedSet) }
         if round_ref.is_empty()
             || cut.round_ref != round_ref
             || cut.observed_through < cut.deadline_position
@@ -150,9 +169,20 @@ impl<'a> Tb1Qualification<'a> {
         }
         let q = coordinates.len() - f;
         let complete = counts.iter().enumerate().filter_map(|(i, &count)| (count >= q).then_some(i));
-        if !complete.eq(dealers.iter().copied()) {
-            return Err(QualifiedSet);
-        }
+        let dealers = if let Some(dealers) = proposed {
+            if !complete.eq(dealers.iter().copied()) { return Err(QualifiedSet); }
+            dealers
+        } else {
+            let selected: &[usize] = match complete.fold(0u8, |mask, seat| mask | (1 << seat)) {
+                0b0111 => &[0, 1, 2],
+                0b1011 => &[0, 1, 3],
+                0b1101 => &[0, 2, 3],
+                0b1110 => &[1, 2, 3],
+                0b1111 => &[0, 1, 2, 3],
+                _ => return Err(QualifiedSet),
+            };
+            selected
+        };
         // Hash the semantic preparation records in native slot order. Retransmissions
         // and ML-DSA signing randomness do not give the sender another beacon.
         let width = |n: usize| u32::try_from(n).map(u32::to_be_bytes).map_err(|_| PreparationBudget);

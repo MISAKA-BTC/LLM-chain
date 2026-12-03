@@ -1,5 +1,6 @@
 pub mod cache_policy_builder;
 pub mod ctl;
+mod exec_carrier;
 pub mod factory;
 pub mod services;
 pub mod storage;
@@ -1566,11 +1567,43 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_schedule_plan_blue_at(&self, parent: BlockHash, anchor: BlockHash) -> std::io::Result<Option<u64>> {
+        if self.get_sink() != parent { return Ok(None); }
+        self.read_holder_state(parent, |state, _| state.schedule_plan_blue_at(parent, anchor))
+    }
+
+    fn palw_schedule_plan_acceptance(&self, anchor: BlockHash)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
+        self.read_holder_state(self.get_sink(), |state, _| state.retained_schedule_plans(anchor))
+    }
+
+    fn palw_schedule_acceptance(&self, block: BlockHash)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
+        if self.config.params.palw_winner_schedule_policy().is_none() { return Ok(None); }
+        self.read_holder_state(self.get_sink(), |state, _| state.retained_schedule_acceptance(block))
+    }
+
+    fn palw_tb1_conflict_status(&self, tip: BlockHash, assignment: BlockHash, seat: u8)
+        -> std::io::Result<(u64, Option<kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::ConflictStatus>)> {
+        self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip).ok_or_else(|| std::io::Error::other("missing selected state"))?;
+            Ok((point.daa_score, state.tb1_conflict_status(assignment, seat)?))
+        })
+    }
+
+    fn palw_exec_credit_state(&self, tip: BlockHash, work: BlockHash)
+        -> std::io::Result<(u64, Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1>)> {
+        self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip).ok_or_else(|| std::io::Error::other("missing selected state"))?;
+            Ok((point.daa_score, state.exec_credit_state(work, point.daa_score)))
+        })
+    }
+
     fn palw_tb1_key_binding_preview(&self, tip: BlockHash, daa: u64, payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
         use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for,
             palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2, palw_tb1::common_keys::CommonDutyKeyBinding};
         use std::io::{Error, ErrorKind};
-        self.read_holder_state(tip, |state, _| {
+        self.read_funded_tb1_state(tip, |state, unspent| {
             let point = state.last_point().filter(|p| p.block == tip && p.daa_score <= daa)
                 .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "key registration review differs from selected tip"))?;
             let params = &self.config.params;
@@ -1578,8 +1611,12 @@ impl ConsensusApi for Consensus {
                 return Err(Error::new(ErrorKind::InvalidInput, "inactive common TB1 roles"));
             }
             let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-            CommonDutyKeyBinding::verify_payload(payload, state, network, daa)
+            let verified = CommonDutyKeyBinding::verify_payload(payload, state, network, daa)
                 .map_err(|why| Error::new(ErrorKind::InvalidInput, why))?;
+            let binding = verified.binding();
+            if !state.tb1_mining_duty_backed(binding.assignment, usize::from(binding.seat), daa, unspent).map_err(Error::other)? {
+                return Err(Error::new(ErrorKind::InvalidInput, "selected duty has no funded service lot"));
+            }
             let opening = PalwCommittedOpeningV2::of(state, params)
                 .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing TB1 key registration parent opening"))?;
             Ok((point.daa_score, opening.committed_root()))
@@ -1691,6 +1728,44 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_schedule_publication(
+        &self, parent: Hash64, anchor: Hash64, freeze: Hash64, certificate: Hash64, generation: u64, round: u64,
+    ) -> std::io::Result<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::PublishedSchedule> {
+        self.virtual_processor.read_schedule_publication(parent, anchor, freeze, certificate, generation, round)
+    }
+
+    fn palw_preflight_common_carrier(&self, tip: BlockHash, body: &Block) -> std::io::Result<()> {
+        let Some(policy) = self.virtual_processor.exec_schedule_policy_at(self.get_virtual_daa_score()) else {return Ok(())};
+        if self.get_sink() != tip {return Err(std::io::ErrorKind::WouldBlock.into());}
+        let anchor = {
+            let _stable = self.pruning_lock.blocking_read();
+            let parents = body.header.direct_parents();
+            if parents.is_empty() || parents.iter().any(|p| self.ghostdag_store.get_blue_work(*p).is_err()) {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            self.services.ghostdag_manager.find_selected_parent(parents.iter().copied())
+        };
+        self.virtual_processor.preflight_common_carrier(tip,anchor,body,&policy)
+    }
+
+    fn palw_schedule_signing_rounds(&self, tip: BlockHash) -> std::io::Result<Option<Vec<u64>>> {
+        let Some(policy) = self.virtual_processor.exec_schedule_policy_at(self.get_virtual_daa_score()) else { return Ok(None) };
+        let anchor = self.storage.ghostdag_store.get_selected_parent(tip).map_err(std::io::Error::other)?;
+        let clock = |hash| self.virtual_processor.exec_rate_clock_ms(hash,&policy)
+            .map_err(|error| std::io::Error::other(format!("reading SCHEDULE signing clock: {error:?}")));
+        let physical = clock(anchor)?;
+        let accepting = clock(tip)?;
+        self.read_holder_state(tip, |state,_| Ok(Some(policy.signing_rounds(self.config.params.genesis.timestamp,
+            physical,accepting,state.exec_slot_cursor()).unwrap_or_default())))
+    }
+
+    fn palw_schedule_rate_clock_ms(&self, parent: BlockHash, daa: u64)
+        -> Result<Option<u64>, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError>
+    {
+        self.virtual_processor.exec_schedule_policy_at(daa)
+            .map(|policy| self.virtual_processor.exec_rate_clock_ms(parent, &policy)).transpose()
+    }
+
     fn palw_tb1_short_freeze(&self, tip: BlockHash, round: BlockHash) -> std::io::Result<Option<[BlockHash; 3]>> {
         self.read_holder_state(tip, |state, _| state.tb1_short_freeze(round))
     }
@@ -1700,6 +1775,144 @@ impl ConsensusApi for Consensus {
         self.read_holder_state(tip, |state, limit| {
             if state.tb1_common_role_assignment(round)?.is_some() { return Ok(None); }
             Ok(state.tb1_common_role_freeze(round)?.map(|freeze| (freeze, limit)))
+        })
+    }
+
+    fn palw_schedule_reservation_preview(&self, tip: BlockHash, packet: &[u8]) -> std::io::Result<Option<(BlockHash, BlockHash)>> {
+        use kaspa_consensus_core::palw_state_v2::exec_carrier::control::{ReserveOpening, eligible_slots};
+        let Some(policy) = self.config.params.palw_winner_schedule_policy() else { return Ok(None) };
+        self.read_holder_state(tip, |state, _| {
+            let p = state.last_point().ok_or_else(|| std::io::Error::other("missing reservation parent"))?;
+            let blue = p.blue_score.checked_add(1).ok_or_else(|| std::io::Error::other("SCHEDULE blue score overflow"))?;
+            let opening = ReserveOpening::decode(packet, &policy)?;
+            let assignment = opening.validate(self, tip, blue, state, &policy)?;
+            if !self.palw_schedule_service_backed(tip, assignment)?
+                || eligible_slots(self, tip, state, &opening.freeze, &policy)?.len() < opening.credits.len()
+                || opening.credits.iter().any(|(work, _)| state.exec_credit_state(*work, p.daa_score) !=
+                    Some(kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1::Active)) {
+                return Ok(None);
+            }
+            Ok(Some((assignment, opening.commitment()?)))
+        })
+    }
+
+    fn palw_retained_schedule_slot(&self, tip: BlockHash, generation: u64, round: u64, slot: u64)
+        -> std::io::Result<(u64, Option<kaspa_consensus_core::palw_state_v2::exec_carrier::ScheduleSlotView>)> {
+        self.read_holder_state(tip, |state, _| {
+            let daa = state.last_point().filter(|p| p.block == tip).ok_or_else(|| std::io::Error::other("missing selected state"))?.daa_score;
+            let Some(policy) = self.config.params.palw_winner_schedule_policy().filter(|p| daa >= p.activation_daa)
+                else { return Ok((daa, None)) };
+            Ok((daa, state.retained_schedule_slot(generation, round, slot, &policy)?))
+        })
+    }
+
+    fn palw_tb1_check_conflict_packet(&self, tip: BlockHash, packet: &[u8]) -> std::io::Result<Option<(BlockHash, u8)>> {
+        let daa = self.get_virtual_daa_score();
+        self.read_holder_state(tip, |state, _| {
+            self.virtual_processor.check_tb1_conflict_at(state, tip, daa, packet)
+        })
+    }
+
+    fn palw_tb1_check_duty_key_packet(&self, tip: BlockHash, assignment: BlockHash, seat: u8, packet: &[u8]) -> std::io::Result<bool> {
+        use kaspa_consensus_core::palw_tb1::common_keys::CommonDutyKeyBinding;
+        let params = &self.config.params;
+        let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        let daa = self.get_virtual_daa_score();
+        self.read_funded_tb1_state(tip, |state,unspent| {
+            if seat >= 4 || !params.palw_tb1_common_roles_active_at(daa)
+                || state.tb1_common_duty_keys(assignment,seat)?.is_some()
+                || !state.tb1_mining_duty_backed(assignment,usize::from(seat),daa,unspent).map_err(std::io::Error::other)? {
+                return Ok(false);
+            }
+            let keys = CommonDutyKeyBinding::verify_payload(packet,state,network,daa).map_err(std::io::Error::other)?;
+            Ok(keys.binding().assignment == assignment && keys.binding().seat == seat)
+        })
+    }
+
+    fn palw_tb1_role_freeze_payload(&self, tip: BlockHash, assignment: BlockHash,
+        initial_terms: Option<&kaspa_consensus_core::palw_tb1::common_role::CommonRoleTerms>) -> std::io::Result<Option<Vec<u8>>> {
+        use kaspa_consensus_core::palw_tb1::{common_role::{CommonRoleFreeze, RoleSource}, vss_public::successor_ready::selected_role_ready_cut};
+        let Some(RoleSource::Common(epoch)) = self.palw_tb1_role_source(tip)? else { return Ok(None) };
+        if epoch.assignment != assignment { return Ok(None); }
+        let source = RoleSource::Common(epoch);
+        let schedule = source.schedule();
+        let blue = self.get_header_blue_score(tip).map_err(std::io::Error::other)?;
+        if blue < schedule.vss_and_freeze_blue[4] || blue >= schedule.vss_and_freeze_blue[5] {return Ok(None);}
+        let Some(ready) = selected_role_ready_cut(self, tip, blue.saturating_sub(schedule.vss_and_freeze_blue[0]))? else {return Ok(None)};
+        let daa = self.get_virtual_daa_score();
+        self.read_funded_tb1_state(tip, |state,unspent| {
+            let round = source.round();
+            if state.tb1_common_role_freeze(round)?.is_some() || state.tb1_common_role_assignment(round)?.is_some() {
+                return Ok(None);
+            }
+            let terms = if let Some(handover) = state.tb1_common_handover(round)? {
+                let predecessor = state.tb1_common_role_freeze(handover.source_round)?.ok_or_else(|| std::io::Error::other("missing predecessor ROLE freeze"))?;
+                if handover.assignment != assignment || handover.round() != round || predecessor.id() != handover.assignment {
+                    return Err(std::io::Error::other("ROLE predecessor differs from the selected handover"));
+                }
+                handover.opening.successor(&predecessor.terms).ok_or_else(|| std::io::Error::other("invalid successor terms"))?.1
+            } else {
+                let Some(terms) = initial_terms else {return Ok(None)};
+                terms.clone()
+            };
+            let frozen = CommonRoleFreeze::from_parent(&self.config.params, state, &source, &ready, terms,
+                BlockHash::default(), schedule.vss_and_freeze_blue[5], daa, unspent).map_err(std::io::Error::other)?;
+            let mut bytes = b"TB1CRF01".to_vec();
+            bytes.extend_from_slice(ready.cut.as_byte_slice());
+            borsh::to_writer(&mut bytes, &frozen.terms)?;
+            Ok(Some(bytes))
+        })
+    }
+
+    fn palw_tb1_epoch_start_payload(&self, tip: BlockHash, assignment: BlockHash) -> std::io::Result<Option<Vec<u8>>> {
+        use kaspa_consensus_core::palw_tb1::{common_role::handover::{Handover, TAG, authorization::Statement}, stage_capacity::Allocation};
+        self.read_holder_state(tip, |state,_| {
+            let Some(point) = state.last_point() else {return Ok(None)};
+            let Some(parent_authority) = state.tb1_cohort_authority(assignment)? else {return Ok(None)};
+            let Some([successor,authority,_]) = state.tb1_cohort_successor(parent_authority)? else {return Ok(None)};
+            let (statement,opening) = Statement::certified_opening(&self.config.params,state,authority)?;
+            if statement.parent_assignment != assignment || statement.freeze != successor {return Ok(None);}
+            let mut bytes = TAG.to_vec();
+            bytes.extend_from_slice(statement.role_round.as_byte_slice());
+            borsh::to_writer(&mut bytes,&opening)?;
+            let blue = point.blue_score.checked_add(1).ok_or_else(|| std::io::Error::other("TB1 epoch-start blue overflow"))?;
+            let daa = self.get_virtual_daa_score();
+            let Some(receipt) = Handover::open(state,BlockHash::default(),tip,blue,daa,&bytes)? else {return Ok(None)};
+            let Some(duty) = state.tb1_common_service_duty(successor).map_err(std::io::Error::other)? else {return Ok(None)};
+            if receipt.assignment != successor || receipt.epoch_number != statement.generation
+                || Allocation::check(&self.config.params,state,successor,&receipt.plan,blue,daa,duty.evidence_until_exclusive)?.is_none() {
+                return Ok(None);
+            }
+            Ok(Some(bytes))
+        })
+    }
+
+    fn palw_tb1_verify_common_share(&self, tip: BlockHash, assignment: BlockHash, purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, seat: usize, packet: &[u8]) -> std::io::Result<()> {
+        self.read_holder_state(tip, |state, _| kaspa_consensus_core::palw_tb1::release_batch_carrier::verify_common_share(
+            &self.config.params, state, assignment, purpose, close, seat, packet))
+    }
+
+    fn palw_tb1_assemble_release_batch(&self, tip: BlockHash, purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, packets: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
+        self.read_holder_state(tip, |state, _| kaspa_consensus_core::palw_tb1::release_batch_carrier::assemble_successor_batch(
+            &self.config.params, state, purpose, close, packets))
+    }
+
+
+    fn palw_schedule_mass_parameters(&self) -> std::io::Result<kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
+        Ok(kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(&self.config.params))
+    }
+
+    fn palw_schedule_service_backed(&self, tip: BlockHash, assignment: BlockHash) -> std::io::Result<bool> {
+        self.read_funded_tb1_state(tip, |state, unspent| {
+            let point = state.last_point().ok_or_else(|| std::io::Error::other("missing selected SCHEDULE duty point"))?;
+            for seat in 0..4 {
+                if !state.tb1_mining_duty_backed(assignment, seat, point.daa_score, &mut *unspent).map_err(std::io::Error::other)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         })
     }
 
@@ -1776,6 +1989,24 @@ impl ConsensusApi for Consensus {
                 || !statement.successor_ready(&self.config.params, state, &opening, point.blue_score, point.daa_score, unspent)?
             { return Ok(None); }
             Ok(Some((statement, opening)))
+        })
+    }
+
+    fn palw_tb1_read_schedule_state(&self, tip: BlockHash, block: BlockHash,
+        read: &mut dyn FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        self.read_holder_state(tip, |state, _| {
+            if tip == block { return read(state); }
+            if !self.is_chain_ancestor_of(block, tip).map_err(std::io::Error::other)? {
+                return Err(std::io::Error::other("SCHEDULE freeze is outside the selected branch"));
+            }
+            let Some((at, original)) = self.virtual_processor.palw_v2_state_at(block) else {
+                return Err(std::io::Error::other("SCHEDULE original reservation state unavailable"));
+            };
+            if at != block || original.last_point().is_none_or(|point| point.block != block) {
+                return Err(std::io::Error::other("SCHEDULE reservation checkpoint differs from request"));
+            }
+            read(&original)
         })
     }
 

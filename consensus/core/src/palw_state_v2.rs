@@ -2531,7 +2531,7 @@ pub fn palw_claim_safe_contribution_v3(
 /// A bond identity — its registration outpoint — with the total order `TransactionOutpoint`
 /// itself does not carry. The order is `(transaction_id, index)`, both fixed-width, so map
 /// iteration (and therefore every root) is identical on every ISA.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize)]
 pub struct PalwBondKeyV2(pub TransactionOutpoint);
 
 impl PartialOrd for PalwBondKeyV2 {
@@ -21879,6 +21879,9 @@ pub struct PalwTransitionExtrasV1 {
     pub winner_material_stock_bytes: Option<u64>,
     pub exec_schedule_policy: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
     pub exec_carrier: Option<Result<exec_carrier::AcceptedCarrier, exec_carrier::LookupError>>,
+    pub schedule_acceptance: Option<Vec<u8>>,
+    pub schedule_plan_acceptance: Option<Vec<u8>>,
+    pub schedule_checkpoints: Vec<crate::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::VerifiedCheckpoint>,
     pub merged_exec_carriers: Vec<exec_carrier::AcceptedCarrier>,
     /// Complete, authenticated EXEC set resolved by the owner for this block.
     pub private_moe2_exec_close: Option<Moe2ExecCloseV1>,

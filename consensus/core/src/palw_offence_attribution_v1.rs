@@ -2722,7 +2722,7 @@ pub fn palw_filed_offence_commit_key_v1(
                 borsh::from_slice::<crate::palw_claim_local_v1::prefix_v1::PalwPrefixExportIdentityV1>(evidence.get(1..209)?).ok()?;
             Some(crate::palw_claim_local_v1::prefix_v1::prefix_export_offence_id_v1(accused, &identity))
         }
-        K::PanelFalseValid | K::CourtExecutorGuilty | K::DaDefault | K::CourtConviction => None,
+        K::PanelFalseValid | K::CourtExecutorGuilty | K::DaDefault | K::CourtConviction | K::Tb1ReleaseConflict => None,
     }
 }
 

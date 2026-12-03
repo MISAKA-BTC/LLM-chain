@@ -265,8 +265,46 @@ impl BlockrateParams {
     }
 }
 
+/// Externally adopted testnet-12 settings for common duties and paid award issuance.
+/// The predecessor fingerprint and the six-dimensional capacity table stay pinned by Params.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommonDutySettings {
+    pub recovery_daa: u64,
+    pub winner_registration_daa: u64,
+    pub difficulty_snapshot: crate::Hash64,
+    pub target_high: u8,
+    pub target_low: [u8; 32],
+    pub court_clock: crate::palw_tb1::winner_clock::Policy,
+    pub bond_policy: crate::palw_bmr1_consent::Policy,
+}
+
+impl CommonDutySettings {
+    fn from_params(params: &Params) -> Option<Self> {
+        let (difficulty_snapshot, [target_high, target_low @ ..]) = params.palw_winner_difficulty?;
+        Some(Self {
+            recovery_daa: params.palw_tb1_common_roles_cut()?,
+            winner_registration_daa: params.palw_ticket_qualified_panel_v1?.daa_score(),
+            difficulty_snapshot, target_high, target_low,
+            court_clock: params.palw_winner_court_clock?, bond_policy: params.palw_bmr1_policy?,
+        })
+    }
+    fn difficulty(&self) -> (crate::Hash64, [u8; 33]) {
+        let mut target = [self.target_high; 33];
+        target[1..].copy_from_slice(&self.target_low);
+        (self.difficulty_snapshot, target)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OverrideParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_common_duty: Option<CommonDutySettings>,
+
+    /// Optional complete private-network SCHEDULE profile. Its fields enter network identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_exec_schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
+
     /// Timestamp deviation tolerance (in seconds)
     pub timestamp_deviation_tolerance: Option<u64>,
 
@@ -315,6 +353,8 @@ pub struct OverrideParams {
 impl From<Params> for OverrideParams {
     fn from(p: Params) -> Self {
         Self {
+            palw_common_duty: CommonDutySettings::from_params(&p),
+            palw_exec_schedule: p.palw_exec_schedule,
             timestamp_deviation_tolerance: Some(p.timestamp_deviation_tolerance),
             pre_crescendo_target_time_per_block: Some(p.pre_crescendo_target_time_per_block),
             difficulty_window_size: Some(p.difficulty_window_size),
@@ -5481,7 +5521,13 @@ impl Params {
     /// selected TB1 and funded Court calendars. All other axes stay partitioned.
     pub fn palw_shared_winner_mass_at(&self, daa: u64) -> Option<[u64; 2]> {
         self.palw_local_evidence_policy_at(daa)?;
-        let budget = self.palw_tb1_stage_capacity_policy()?.partition.0;
+        let mut partition = self.palw_tb1_stage_capacity_policy()?.partition;
+        // Reservations can span the scheduled activation. Protect that slice
+        // before lending any spare TB1 Mass to a new Court obligation.
+        if let Some(schedule) = self.palw_winner_schedule_policy() {
+            partition = partition.subtract(schedule.schedule_partition)?;
+        }
+        let budget = partition.0;
         Some([budget[0], budget[1]])
     }
 
@@ -5515,9 +5561,27 @@ impl Params {
     }
 
     pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
-        self.palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX && self.palw_ticket_qualified_panel_active_at(p.activation_daa)
-            && p.credit_lifetime_daa != 0 && p.permit_lifetime_slots != 0
-            && p.max_schedule_slots != 0 && p.max_reservation_changes != 0)
+        self.palw_exec_schedule.filter(|p| p.plan_anchor != crate::Hash64::default() && self.palw_schedule_candidate_valid(p)
+            && self.palw_tb1_common_roles_active_at(p.activation_daa)
+            && self.palw_t12_initial_recovery_active_at(p.activation_daa)
+            && self.palw_bmr1_policy.is_some_and(|bond| bond.from_daa <= p.activation_daa)
+            && self.palw_winner_court_clock.is_some_and(|court| court.from_daa <= p.activation_daa && court.valid()))
+    }
+
+    /// The eventual acceptance block is unknown when a plan transaction is funded.
+    /// All profile checks except the later selection of that exact anchor apply.
+    pub fn palw_schedule_candidate_valid(&self, p: &crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) -> bool {
+        p.activation_daa != u64::MAX && self.palw_ticket_qualified_panel_active_at(p.activation_daa)
+            && p.plan_history_limit().is_some() && p.purpose_domain != crate::Hash64::default()
+            && p.carrier_network != [0; 32] && p.credit_lifetime_daa != 0 && p.permit_lifetime_slots != 0 && p.carrier_meter.valid(p.flow_cap)
+            && p.exec_slot_mask != 0 && p.exec_slot_mask != u64::MAX
+            && p.rate_clock.elapsed_ms(self.genesis.timestamp).and_then(|ms| p.control_slot(ms)).is_some()
+            && p.calendar_can_progress()
+            && p.max_plan_entries != 0
+            && p.schedule_partition.0.iter().all(|&value| value > 0)
+            && crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.partition.subtract(p.schedule_partition).is_some()
+            && p.allocation_policy == crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id()
+            && p.max_schedule_slots != 0 && p.max_reservation_changes != 0
     }
 
     pub fn palw_paid_registration_target(&self, close_daa: u64) -> Option<(crate::Hash64, [u8; 33])> {
@@ -6744,21 +6808,21 @@ impl Params {
             palw_model_panel_one_retention_v1: self.palw_model_panel_one_retention_v1,
             palw_common_admission_v1: self.palw_common_admission_v1,
             palw_full_protocol_v1: self.palw_full_protocol_v1,
-            palw_current_protocol_v1: self.palw_current_protocol_v1,
+            palw_current_protocol_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_current_protocol_v1),
             palw_tb1_common_capacity: self.palw_tb1_common_capacity,
-            palw_tb1_common_roles_v1: self.palw_tb1_common_roles_v1,
-            palw_t12_initial_recovery_v1: self.palw_t12_initial_recovery_v1,
-            palw_winner_difficulty: self.palw_winner_difficulty,
-            palw_exec_schedule: self.palw_exec_schedule,
+            palw_tb1_common_roles_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_tb1_common_roles_v1),
+            palw_t12_initial_recovery_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1),
+            palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
+            palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
-            palw_ticket_qualified_panel_v1: self.palw_ticket_qualified_panel_v1,
+            palw_ticket_qualified_panel_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.winner_registration_daa)).or(self.palw_ticket_qualified_panel_v1),
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution: self.palw_qf1_supplier_attribution,
             palw_split_filing_policy: self.palw_split_filing_policy,
             palw_local_evidence_policy: self.palw_local_evidence_policy,
             palw_winner_service_capacity: self.palw_winner_service_capacity,
-            palw_winner_court_clock: self.palw_winner_court_clock,
-            palw_bmr1_policy: self.palw_bmr1_policy,
+            palw_winner_court_clock: overrides.palw_common_duty.map(|p| p.court_clock).or(self.palw_winner_court_clock),
+            palw_bmr1_policy: overrides.palw_common_duty.map(|p| p.bond_policy).or(self.palw_bmr1_policy),
             palw_court_clock_v2: self.palw_court_clock_v2,
             palw_panel_da_disclosure_v1: self.palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1: self.palw_staged_float_constraint_v1,

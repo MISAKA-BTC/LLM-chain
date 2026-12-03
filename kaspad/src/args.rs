@@ -3384,7 +3384,9 @@ pub fn cli() -> Command {
                 .help("Monitor QF1 Originals and serve public openings using this directory’s pinned genesis and dedicated fee inputs."),
         )
         .arg(
-            Arg::new("palw-tb1-holder-dir").long("palw-tb1-holder-dir").require_equals(true).value_parser(clap::value_parser!(String)).help("Run the configured TB1 release or QF1 material holder with its pinned plan and custody directory."),
+            Arg::new("palw-tb1-holder-dir").long("palw-tb1-custody-dir").visible_alias("palw-tb1-holder-dir")
+                .require_equals(true).value_parser(clap::value_parser!(String))
+                .help("Serve selected common Bond duties using the local custody and peer directory. Existing bootstrap and QF1 custody directories retain their original duties."),
         )
         .arg(
             Arg::new("palw-kernel-export-dir")

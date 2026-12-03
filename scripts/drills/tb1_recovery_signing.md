@@ -160,3 +160,143 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
 4席のbatchには4席分すべてを指定する。CLIはbatch親の状態と現在のcarriageから同じ署名済みbatchを組み立て、当該blockのbodyとcoinbase commitmentを照合する。生成したpacketを提出後、元のcloseに対するcertificateと公開blockを台帳で確認する。ROLEは独立した後継選出手順を使用する。
 
 初回の `mining fund-tb1-role-freeze` には署名前に照合した継続計画の `--terms` を指定する。通常交代後は同じコマンドで `--terms` を省略できる。CLIは固定した選択枝のhandoverと前世代のfreezeを照合し、その世代の候補上限、役務期間、証拠期限を導出する。termsを明示した場合も、資金署名前にROLE保存枠と計画のfreeze commitmentを検査する。
+
+### 通常ノードによる共通役務の手数料搬送
+
+`--palw-tb1-custody-dir=DIR` の共通役務workerは、従来の `successor-peers.json` と共通Bondの席鍵を使う。手数料搬送を委任する運営者は同じディレクトリに `ready-fee.seed` と `common-fees.json` を用意する。設定の `genesis` は対象genesis hash、`maximum_fee_sompi` は1取引の上限。配列 `entries` の各行に `assignment`、`packet`、`outpoint`（txid:index）を指定する。1つの出力を複数の役務に割り当てると設定読込が失敗する。workerが手数料鍵を使う前に実UTXO、担保、成熟、費用上限を検査し、署名対象のpayloadを入力ごとに永続拘束する。
+
+対象のpacket名は共通役務workerの生成名に一致させる。Readyは `ready-packet-{round}-{dealer}-{seat}`、VSSは `vss-{round}-{dealer}-{seat}-{phase}-{index}.packet`、短時間freezeは `freeze-certificate-{round}.packet`、release batchは `release-batch-{round}.packet`、その採択blockの証明参照は `certificate-reference-{round}.packet`、EXEC・PANELの共同資格記録は `joint-ready.packet`、ROLE候補freezeは `role-freeze.packet`、前任による後継認証は `{parent_authority}.packet`、認証済み後継の開始は `epoch-start.packet`。有効な選択親とimport世代を照合したworkerが正規mempoolへ提出する。公開には運営者による資金の指定が必要である。
+
+初回ROLE freezeをこのworkerに搬送させる場合は、初回再始動の署名資料で確認済みの CommonRoleTerms をBorsh形式で `initial-role-terms.borsh` に配置する。後続世代では正規の前任freeze・handoverから導出する。
+
+初回認可の搬送では `approved-{assignment}/recovery-{approvalId}.packet` に旧席の署名を集約したTB1RCV03を置き、そのファイル名を `packet` に指定する。workerは署名済み本文、approval ID、全席の共通Bond、容量、選択枝のanchor、予定受付時計を再照合する。後継席の鍵登録では同じディレクトリに所有者と運用者が署名したTB1KEY02を `duty-key-{seat}.packet` として置く。鍵登録の資金指定は入力ごとに分ける。
+
+### SCHEDULE 候補profileの独立通信鍵と通常worker
+
+選出済み共通Bondのcustodyで、既存の3用途鍵を準備した後に
+`mining prepare-tb1-keys --schedule-channel --custody DIR` で第四通信鍵を登録する。
+`--existing-only` は鍵と永続commitmentを照合して公開情報を返す。4席のSCHEDULE通信鍵commitmentを
+`successor-peers.json` のendpointに登録する。各席は `mining prove-schedule-channel` に
+正規状態の `--pinned-block`、Borshの `--plan-body`、自席の `--seat`、
+`--custody` と `--output-proofs` を渡す。役務鍵による委任と独立通信鍵の所持署名は
+同じネットワーク・cohort authority・roster・席・通信鍵に結合する。
+`mining fund-schedule-plan` は同じbody、席順4本の `--proofs`、指定した `--funding` を
+確認し `--output-packet` に署名済み搬送候補を保存する。採択ブロックに基づくplan anchorと
+profileの選択は外部の手続きに従う。
+
+選択枝と稼働profileのplanが一致すると通常workerがphase期限に従って私設VSS交換、公開訂正、
+Ready、freeze投票、署名済みrelease rowを扱う。既存 `common-fees.json` の `assignment` に
+planのassignmentを入れる。公開候補の `packet` は
+`schedule-vss-ROUND-DEALER-SEAT-PHASE-INDEX.packet`、
+`schedule-ready-ROUND-DEALER-SEAT`、`schedule-freeze-ROUND.packet`、
+`schedule-batch-ROUND.packet`。ROUNDはScheduleRoundのround_ref。各行に独立した許可済み手数料UTXOを指定する。
+
+### 運用引継ぎと公開API
+
+| 確認事項 | 入口と照合する値 |
+| --- | --- |
+| 初回後継候補 | `getPalwFenceSchedule` の view `tb1-common-candidates`、key `TIP/EXPOSURE_SOMPI/CANDIDATE_LIMIT`。選択枝のMiner・Panel・Validator、Bond outpoint、役務適格性、未拘束額を照合する。 |
+| 署名前の鍵と認可 | 同じRPCの `tb1-key-binding-preview`、`tb1-common-recovery-preview`、`tb1-handover-preview`。署名者が確認した選択tip、assignment、rosterと認可対象の本文を保存する。 |
+| 公開済み割当 | view `schedule-publication`、key `TIP/ANCHOR/FREEZE/CERTIFICATE/GENERATION/ROUND/SLOT`。native readerが検証したScheduleIdと当該slotの割当を読む。受理後の状態は `schedule-retained-slot`、key `TIP/GENERATION/ROUND/SLOT` で照合する。 |
+| 時計 | view `schedule-rate-clock` に選択親のhashを渡し、`rateClockMs` と `globalSlot` を読む。 |
+| 矛盾releaseの検証 | view `schedule-conflict-preview` のkeyに `TIP/FIRST_SIGNED_RELEASE_HEX/SECOND_SIGNED_RELEASE_HEX` を指定する。元の役務への帰属を確認できたときに搬送用payloadが返る。 |
+| Creditと責任lot | view `exec-credit-state`、key `TIP/WORK` と、view `tb1-conflict-status`、key `TIP/ASSIGNMENT/SEAT`。対象workの権利状態、違反席の責任と事件の進行を別々に確認する。 |
+
+公開前に `ReserveOpening::commitment()` で対象credit、各purpose、予約条件を確定し、planの
+`reservation_intent` に結合する。許可した `ReserveOpening::payload()` を
+`approved-{assignment}/reservation-{intent}.packet` に置き、同名と手数料outpointを
+`common-fees.json` に登録する。freezeはcredit集合、予約ID、割当policy、未来slot範囲を
+同一の選択枝に固定する。候補計画の資金付きファイルを先に作るときは
+`fund-schedule-plan --candidate-policy POLICY.json` で審査条件を渡せる。
+確定した受理ブロックを `plan_anchor` として選択する工程はその後に行う。
+
+| 署名者 | 必ず照合する本文 |
+| --- | --- |
+| 共通Bond所有者と後継席 | `TB1KEY02` のassignment、席、operator、Bond、役務鍵と用途別通信鍵。所有者認可・運用鍵所持・各通信鍵所持に固有のdomainを使う。 |
+| 元4席のうち3席 | `TB1RCV03` の旧計画、network/genesis、発効条件、後継計画、期間、容量、順序付き後継4席の鍵資料commitment。署名前に同一のapproval IDを確認する。 |
+| 当該roundの選出席 | 用途別RoundRef・dealer・送信席・選択枝のphase cut・complaint/訂正/整合確認。Readyは終端・dealer・holderを、短時間freezeは選択枝のcloseと資格を、releaseはRoundRef・QualRoot・FreezeId・担当席とdealer順のshareを固定する。 |
+| ROLEの前任定足数 | ROLEの選出結果、前任authority、次世代4席と鍵の開示、次計画を含む同一の後継認可本文。初回の再始動認可と後続の認可は別の署名対象になる。 |
+| SCHEDULEの選出席 | `SchedulePlanBody::signing_statement(seat)` に役務鍵の委任署名と第四通信鍵の所持署名を添える。凍結投票はSCHEDULE専用FreezeId、releaseは独立したSCHEDULE RoundRefに結合する。公開batchとcoinbase certificateは実署名と実際の受理座標から再計算する。 |
+
+EXECは採掘のLLM入力を決め、PANELは検証席、ROLEは後継選出を決める。
+SCHEDULEは成功Final等から発行したExecCreditを未来slotに割り当てる。
+通常workerは同一custodyサービスから、各用途の準備、署名、peer交換、選択枝での検証を行う。
+指定した手数料UTXOが使用可能な場合に、署名済み搬送を通常mempoolへ渡す。
+ブロック生成とDAG選択は既存のconsensus処理が担当する。[RFC-0006](../../docs/rfc/0006-tb1-randomness-and-release.md)・[RFC-0014](../../docs/rfc/0014-exec-schedule-and-capacity.md)
+
+### 設定の採否と保持
+
+testnet-12の `TESTNET12_INITIAL_POLICY` はcompute Mass 100,000、transient Mass 260,000、
+検証作業16,384、論理I/O 134,217,728 B、搬送4,194,304 B、同時保持9,437,184 B（9 MiB）。
+既存の役務・Court・証拠の予約と、EXEC・PANEL・ROLEのphase別表を照合する。
+SCHEDULEの六次元partition、phaseごとの予約と履歴保持をその内数として審査する。
+短時間公開ではfunded duty、署名前に確定したfreeze、選択枝に受理された実定足数、
+releaseの下限・上限を照合する。[採択済み容量表](../../docs/evidence/palw/testnet12-tb1-stage-policy-ready-replay-candidate.json)・[ADR-0006](../../docs/adr/0006-threshold-randomness-and-custody.md)
+
+公開profileで確定する項目にはactivation DAA、generation、purpose domain、carrier network、
+plan anchor、採択済みのtestnet-12割当policy ID、native RateClockの規則・起点、credit寿命、permit寿命、
+公開からslotまでのリード、未来slot・予約変更上限、flow cap、履歴ブロック数・バイト上限、
+SCHEDULEのpartitionと計画数審査の上限がある。割当と時計の設定はそれぞれ
+`rank_pair_policy_id()` と `SelectedParentTimestampV1 { origin_ms }` を検査する。RateClock は選択親ヘッダーの時刻と起点の差で、controlヘッダーは後継が利用できる次の保護slotを開く時刻条件を満たす必要がある。
+非mainnetの `--override-params-file` には、`palw_common_duty` で再始動・winner登録のDAA、
+difficulty snapshotと257-bit target、Court期間、Bond policyを指定できる。
+`palw_exec_schedule` では `exec_slot_mask` の64 slot周期でEXEC利用可能な位置を固定する。
+`carrier_meter` の5行は基本料金、byte、compute Mass、transient Mass、lifecycle取引数を
+それぞれ10軸の論理資源に換算する。各値・上限はnetwork fingerprintに入る。署名・資金準備のCLIにも同じ `--override-params-file` を渡し、Nodeのparamsとscheduleのfingerprintを照合する。
+実署名、Bond所有者の認可、手数料outpoint、費用上限、公開採択・配備の判断は個別に用意する。
+[ADR-0014](../../docs/adr/0014-exec-capacity-and-consensus-clock.md)・[ADR-0020](../../docs/adr/0020-devnet-activation-and-document-governance.md)
+
+旧Holder lease、専用Bond、元期限の報酬・証拠、旧署名とbootstrapの記録は、
+有効化前の契約を清算しundo/redo・IBDで検証する際に使う。現行席の確認には
+`tb1-common-candidates` と選択枝の共通役務receiptを使う。現行workerは役務鍵、
+storage key、公開済みshare、vote/exposure lock、手数料outpointの署名対象を永続化する。
+custodyを復元するときは、秘密と対応するjournal・公表済み記録を同じ世代で復元する。
+すでにprovisionしたroundで鍵・lock・暗号化secretが欠けている場合は署名を保留する。
+矛盾する2通の署名は同一round・資格・freeze・席・dealerに結び付けて提出し、
+元の責任lotと期限を検査する。個別Courtの報酬は実回収額Sの
+`floor(490*S/1000)` を適格立証者へ配分し、残額をburnする。[ADR-0012](../../docs/adr/0012-role-bonds-budgets-and-slashing.md)
+
+### 許可後の追加試験ケース
+
+| 場面 | 検証する結果 |
+| --- | --- |
+| 初回登録・再始動 | 実Bond4本と4席の所持証明が一致し、異なる旧席3署名で1回だけ成立。2署名、重複席、違う鍵、再適用を拒否する。 |
+| 通常workerの4用途 | 同じnodeで独立した4組のVSSを実行し、正常・complaint・訂正・Ready・freezeを追跡する。別用途の通信鍵、誤ったphase cut、未確定のreservationを拒否する。 |
+| 短時間公開と再送 | release下限の前後と期限端で署名を確認する。3席組合せの変更、順序変更、重複受信、再送でseed・ScheduleId・割当が同一になる。 |
+| restart・rollback | Ready保存直後、freeze lock確保直後、share公表直後、搬送署名後に再開し、同じ署名対象・公表済み値を復元する。枝から消えた定足数や別のfreezeには署名しない。 |
+| 役務交代・Court | ROLE選出と前任3席による後継鍵認証を通す。真正な矛盾releaseを提出し、席・責任lot・元期限、実回収と49/51配分を追う。別の用途・席、単なる再送は証拠として拒否する。 |
+| 資金付き搬送 | 指定outpoint・費用上限の候補だけを通常mempoolへ提出し、同じ元本の重複使用、Bondの手数料流用、上限超過を拒否する。 |
+| Creditと時計 | 成功Final、予約、未来slot割当、1回の消費、解放・取消・期限を元枝・reorg後の枝で照合する。slot欠落、別branch receipt、未発効設定、他workへの流用を拒否する。slot 0と通常slotでTX・SLICEを同時に準備し、再起動・再送をまたいで一方にだけ署名できることを確認する。 |
+| active/staging・IBD | archival/pruned双方で同一freeze、認証済みcertificate、allocation root、creditとPALW rootを照合する。import中・staging切替時の署名を保留し、保持不足時は読取りエラーを返す。 |
+
+### 予約・端末payloadのオフライン準備
+
+`misaka mining prepare-schedule-reservation --request REQUEST.json --candidate-policy POLICY.json --output-dir DIR`
+は、既存ディレクトリに未資金の `reservation-{intent}.packet` を新規作成し、標準出力のJSONに
+`reservationIntent`、`reservation`、`creditSet`、件数とパスを返す。
+REQUEST.jsonは `freeze` と `credits` を持つ。freezeには `network`、`carrier_network`（32個のbyte）、
+`policy_generation`、`generation`、`round`、`roster`、`purpose_domain`、
+`reservation`、`allocation_policy`、`first_slot`、`end_slot_exclusive` を指定する。
+各Hash64は128桁のhex表記。creditsには `{"work":"…","purpose":"Transactions"}` または
+`{"work":"…","purpose":"Slice"}` を並べる。workは重複できない。
+CLIはwork順に正規化してcredit_setを導出する。freezeに `credit_set` を指定した場合は
+導出値と照合する。出力のintentを計画の `reservation_intent` に結合し、承認・資金指定の手順に進む。
+
+`misaka mining prepare-exec-credit-terminal --action release --network-domain NETWORK --policy-generation G --work WORK --reservation RESERVATION --output-packet FILE`
+は個別予約を解放する未資金のpayloadを書き出す。`--action cancel` は個別取消用。
+取消時に予約が存在する場合はそのIDを指定し、予約が存在しない場合は `--reservation` を省略する。
+GにはSCHEDULE policyのgenerationを指定する。台帳は受理時に正規枝の予約状態、slot窓終了、
+または失効・無効化の原因を照合する。両コマンドともRPC接続・鍵・署名を要しない。
+
+### SCHEDULE割当を使うPXE2 producer
+
+役務Bondの通常nodeは、TX候補とSLICE候補について同じnative readerから署名できるroundを読む。
+SLICE producerは従来どおり `exec-slices` のintentからroot・index・kernel claimの台帳statementを得る。
+SCHEDULEでは用途が `Slice` で、そのBondが対象slotを割り当てられた場合に、
+ScheduleId、creditのwork、Bond、slot、anchor、round、index 0を
+`MISAKA/PALW/SCHEDULE/exec-slice-permit/v1` で結合し、coinbaseに収録する。
+ML-DSA-87のPXE2署名はslice statementと、そのcoinbaseを含むheaderを認証する。
+適用済みprofileのTXとSLICEは `palw-round-last-signed.global-slot` を共有し、
+署名前に同じslotの予約を永続化する。再起動後もファイルと兄弟の `.lock` を同じ状態で復元する。
+許可後の試験では、TXかSLICEの一方を予約した直後の停止、両producerの同時起動、
+PoW途中の枝変更、別のanchor・work・purposeのmarkerを確認する。

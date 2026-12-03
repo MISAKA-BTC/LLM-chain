@@ -45,7 +45,7 @@ pub use service_rate::{ServiceVector, winner_service_rate};
 pub(super) use service_rate::covered_filing_fits;
 
 /// One funded lifecycle transaction, one ML-DSA-87 input and one change output.
-pub(super) fn funded_control_envelope() -> NativeCarrierEnvelopeV22 {
+pub(crate) fn funded_control_envelope() -> NativeCarrierEnvelopeV22 {
     let signature = MLDSA87_SIGNATURE_LEN as u64;
     let key = MLDSA87_PUBKEY_LEN as u64;
     NativeCarrierEnvelopeV22 {

@@ -1840,16 +1840,32 @@ impl Params {
         }
         if let Some(schedule) = self.palw_winner_schedule_policy() {
             h.write(b"palw_winner_exec_schedule_v1");
+            match schedule.rate_clock {
+                crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms } => {
+                    h.write(b"rate_clock_selected_parent_timestamp_v1");
+                    h.write(origin_ms.to_le_bytes());
+                }
+            }
+            h.write(schedule.history_blocks.to_le_bytes());
+            h.write(schedule.history_bytes_per_block.to_le_bytes());
             h.write(schedule.activation_daa.to_le_bytes());
             h.write(schedule.generation.to_le_bytes());
             h.write(schedule.purpose_domain.as_byte_slice());
             h.write(schedule.allocation_policy.as_byte_slice());
+            h.write(schedule.plan_anchor.as_byte_slice());
+            h.write(schedule.max_plan_entries.to_le_bytes());
+            for value in schedule.schedule_partition.0 { h.write(value.to_le_bytes()); }
             h.write(schedule.credit_lifetime_daa.to_le_bytes());
             h.write(schedule.permit_lifetime_slots.to_le_bytes());
             h.write(schedule.publication_lead_slots.to_le_bytes());
+            h.write(schedule.exec_slot_mask.to_le_bytes());
             h.write(schedule.max_schedule_slots.to_le_bytes());
             h.write(schedule.max_reservation_changes.to_le_bytes());
             h.write(schedule.carrier_network);
+            h.write(b"native_carrier_borsh_mass_meter_v1");
+            for row in schedule.carrier_meter.rows() {
+                for dimension in row.as_array() { h.write(dimension.to_le_bytes()); }
+            }
             for dimension in schedule.flow_cap.as_array() { h.write(dimension.to_le_bytes()); }
         }
     }

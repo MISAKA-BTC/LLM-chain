@@ -171,24 +171,133 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     params.palw_winner_court_clock = Some(court_clock(cut));
     params.palw_winner_service_capacity = Some(service_capacity());
     params.palw_winner_difficulty = Some((crate::Hash64::from_u64_word(17), crate::palw_qf1::private_paid::TARGET));
+    params.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
+    params.palw_t12_initial_recovery_v1 = params.palw_current_protocol_v1;
+    params.palw_tb1_common_roles_v1 = params.palw_current_protocol_v1;
+    params.palw_bmr1_policy = Some(crate::palw_bmr1_consent::Policy {
+        from_daa: cut, panel_principal: 1, registrant_principal: 1, miner_cap: 1,
+        max_review_daa: 1, unwind_units: 2, service_period_daa: 1,
+    });
     let policy = SchedulePolicy {
+        history_blocks: 2, history_bytes_per_block: 8192,
+            rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: 0 },
         activation_daa: cut, generation: 1, purpose_domain: crate::Hash64::from_u64_word(18),
-        allocation_policy: crate::Hash64::from_u64_word(19), credit_lifetime_daa: 10,
-        permit_lifetime_slots: 2, publication_lead_slots: 0, max_schedule_slots: 3,
-        max_reservation_changes: 1, carrier_network: [1; 32], flow_cap: Default::default(),
+        allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
+        plan_anchor: crate::Hash64::from_u64_word(19), max_plan_entries: 8,
+        schedule_partition: crate::palw_tb1::stage_capacity::Resources([1, 1, 1, 1, 1, 1_048_576]), credit_lifetime_daa: 10,
+        permit_lifetime_slots: 2, publication_lead_slots: 0, exec_slot_mask: 0x5555_5555_5555_5555, max_schedule_slots: 3,
+        max_reservation_changes: 1, carrier_network: [1; 32], flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000; 10]),
+            carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
     };
+    // Native parent clock 20 exposes protected slot 19. Its next child
+    // opens both protected 21 and EXEC 22, allowing the previous anchor's
+    // slot 20 to be signed and merged while Court/control keeps progressing.
+    assert_eq!(policy.control_slot(20_000), Some(19));
+    assert_eq!(policy.next_control_timestamp(19), Some(22_000));
+    assert_eq!(policy.signing_rounds(0,20_000,22_000,Some(19)), Some(vec![20]));
+    assert_eq!(policy.signing_rounds(0,20_000,22_000,Some(20)), Some(vec![]));
+    assert_eq!(policy.signing_rounds(0,20_000,24_000,Some(19)), Some(vec![]));
+    assert!(!SchedulePolicy {permit_lifetime_slots:1,..policy}.calendar_can_progress());
+    check_schedule_plan_window_and_stock(policy);
+    check_reservation_opening(policy);
     params.palw_exec_schedule = Some(policy);
     assert_eq!(params.palw_winner_schedule_policy(), Some(policy));
+    let encoded = serde_json::to_vec(&super::OverrideParams::from(params.clone())).unwrap();
+    let restored = palw_t12_shipped_params().override_params(serde_json::from_slice(&encoded).unwrap());
+    assert_eq!(restored.palw_winner_schedule_policy(), Some(policy));
+    assert_eq!(restored.palw_tb1_common_roles_cut(), Some(cut));
+    assert_eq!(restored.palw_winner_difficulty, params.palw_winner_difficulty);
+    let mut missing = params.clone();
+    missing.palw_bmr1_policy = None;
+    assert!(missing.palw_winner_schedule_policy().is_none());
     params.validate_palw_current_protocol_v1().unwrap();
     let zero_lead_id = params.consensus_schedule_id();
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
+    let shifted = NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: 1 };
+    assert_eq!(shifted.elapsed_ms(0), None);
+    assert_eq!(shifted.elapsed_ms(1), Some(0));
+    assert_eq!(shifted.elapsed_ms(1001), Some(1000));
+    params.palw_exec_schedule = Some(SchedulePolicy { rate_clock: shifted, ..policy });
+    assert_ne!(params.consensus_schedule_id(), zero_lead_id);
+    params.palw_exec_schedule = Some(SchedulePolicy { allocation_policy: crate::Hash64::from_u64_word(19), ..policy });
+    assert!(params.validate_palw_current_protocol_v1().is_err());
+    params.palw_exec_schedule = Some(policy);
     let slots = PublicationTiming { freeze_signed_slot: 10, publication_signed_slot: 11, publication_clock_slot: 12 };
     assert!(!slots.admits(11, policy.publication_lead_slots));
     assert!(slots.admits(12, policy.publication_lead_slots));
     params.palw_exec_schedule = Some(SchedulePolicy { publication_lead_slots: 1, ..policy });
     assert_ne!(params.consensus_schedule_id(), zero_lead_id);
     assert!(!slots.admits(12, 1));
-    params.palw_exec_schedule = Some(SchedulePolicy { permit_lifetime_slots: 0, ..policy });
-    assert!(params.validate_palw_current_protocol_v1().is_err());
+    for invalid in [
+        SchedulePolicy { exec_slot_mask: 0, ..policy },
+        SchedulePolicy { exec_slot_mask: u64::MAX, ..policy },
+        SchedulePolicy { history_blocks: 0, ..policy },
+        SchedulePolicy { permit_lifetime_slots: 0, ..policy },
+        SchedulePolicy { carrier_network: [0; 32], ..policy },
+        SchedulePolicy { purpose_domain: crate::Hash64::default(), ..policy },
+        SchedulePolicy { allocation_policy: crate::Hash64::default(), ..policy },
+    ] {
+        params.palw_exec_schedule = Some(invalid);
+        assert!(params.validate_palw_current_protocol_v1().is_err());
+    }
+}
+
+fn check_reservation_opening(policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) {
+    use crate::palw_state_v2::exec_carrier::control::ReserveOpening;
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::{ExecPurpose, ScheduleFreeze};
+    let id = crate::Hash64::from_u64_word;
+    let freeze = ScheduleFreeze { network: id(51), carrier_network: policy.carrier_network, policy_generation: policy.generation,
+        generation: 1, round: 2, roster: id(52), purpose_domain: policy.purpose_domain, credit_set: id(0), reservation: id(53),
+        allocation_policy: policy.allocation_policy, first_slot: 101, end_slot_exclusive: 103 };
+    let opening = ReserveOpening::new(freeze.clone(), [(id(54), ExecPurpose::Slice)].into_iter().collect());
+    let packet = opening.payload().unwrap();
+    assert_eq!(ReserveOpening::decode(&packet, &policy).unwrap(), opening);
+    let mut unrelated = opening.clone();
+    unrelated.freeze.first_slot -= 1;
+    assert_ne!(unrelated.commitment().unwrap(), opening.commitment().unwrap());
+    let wrong_type = ReserveOpening::new(freeze, [(id(54), ExecPurpose::Transactions)].into_iter().collect());
+    assert_ne!(wrong_type.commitment().unwrap(), opening.commitment().unwrap());
+    let mut changed = packet;
+    *changed.last_mut().unwrap() = 0;
+    assert!(ReserveOpening::decode(&changed, &policy).is_err());
+    changed.push(0);
+    assert!(ReserveOpening::decode(&changed, &policy).is_err());
+}
+
+// Use a bounded ring covering the whole declared blue window. No plan is signed,
+// funded, or pinned by this candidate review.
+fn check_schedule_plan_window_and_stock(base: crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) {
+    use crate::palw_native_carriage_v22::NativeCarriageMassParamsV22;
+    use crate::palw_tb1::stage_capacity::{Resources, TESTNET12_INITIAL_POLICY};
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::{ScheduleLimits, SchedulePlanBody, SchedulePolicy};
+    let id = crate::Hash64::from_u64_word;
+    let mass = NativeCarriageMassParamsV22::from_consensus_params(&palw_t12_shipped_params());
+    let mut phases = TESTNET12_INITIAL_POLICY.phases[0];
+    phases[5] = phases[7]; // SCHEDULE carries three full freeze signatures in this phase.
+    let policy = SchedulePolicy { history_blocks: 125, history_bytes_per_block: 21 * 1024, schedule_partition: Resources([80_000, 220_000, 16_384, 120 << 20, 3 << 20, 4 << 20]), ..base };
+    let plan = SchedulePlanBody {
+        network: id(1), carrier_network: base.carrier_network, policy_generation: base.generation,
+        suite: id(2), generation: 1, round: 3, assignment: id(4), cohort_authority: id(5), roster: id(6),
+        reservation_intent: id(7), cuts: [10, 60, 80, 100, 120, 127, 135], channel_keys: std::array::from_fn(|i| [i as u8 + 1; 2592]),
+        evidence_until_exclusive_daa: base.activation_daa + 100, phases,
+        limits: ScheduleLimits { max_span: 140, max_entries: 512, max_ready: 16, max_release_message: 500, max_matrix_cells: 80 },
+    };
+    assert!(plan.check_candidate(&policy, 1, &mass).is_ok());
+    assert!(plan.check_candidate(&policy, 10, &mass).is_err());
+    assert!(plan.check_candidate(&SchedulePolicy { history_blocks: 124, ..policy }, 1, &mass).is_err());
+    assert!(plan.check_candidate(&SchedulePolicy { history_bytes_per_block: 20_472 + 136 + 12, ..policy }, 1, &mass).is_err());
+    let mut short = plan.clone();
+    short.cuts[1] = short.cuts[0] + 1;
+    assert!(short.check_candidate(&policy, 1, &mass).is_err());
+    let mut missing = plan.clone();
+    missing.phases[8].0[5] = 470_000;
+    assert!(missing.check_candidate(&policy, 1, &mass).is_err());
+    let mut next_round = plan.clone();
+    next_round.round += 1;
+    assert_eq!(next_round.signing_statement(0).unwrap(), plan.signing_statement(0).unwrap());
+    next_round.channel_keys[0][0] ^= 1;
+    assert_ne!(next_round.signing_statement(0).unwrap(), plan.signing_statement(0).unwrap());
+    assert!(plan.signing_statement(4).is_err());
 }
 
 #[test]

@@ -486,6 +486,25 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 common candidate view unavailable"))
     }
 
+    /// Branch-owned projection of accepted SCHEDULE transactions, when retained.
+    fn palw_schedule_plan_blue_at(&self, _parent: BlockHash, _anchor: BlockHash) -> std::io::Result<Option<u64>> { Ok(None) }
+
+    fn palw_schedule_plan_acceptance(&self, _anchor: BlockHash)
+        -> std::io::Result<Option<crate::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> { Ok(None) }
+
+    fn palw_schedule_acceptance(&self, _block: BlockHash)
+        -> std::io::Result<Option<crate::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> { Ok(None) }
+
+    fn palw_tb1_conflict_status(&self, _tip: BlockHash, _assignment: BlockHash, _seat: u8)
+        -> std::io::Result<(u64, Option<crate::palw_tb1::release_batch_carrier::common_conflict::ConflictStatus>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 conflict accounting unavailable"))
+    }
+
+    fn palw_exec_credit_state(&self, _tip: BlockHash, _work: BlockHash)
+        -> std::io::Result<(u64, Option<crate::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "EXEC credit state unavailable"))
+    }
+
     fn palw_tb1_key_binding_preview(&self, _tip: BlockHash, _daa: u64, _payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 key registration preview unavailable"))
     }
@@ -520,6 +539,30 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"TB1 selected ledger unavailable"))
     }
 
+    /// Verify a published SCHEDULE receipt at the requested signed and
+    /// accepting coordinates in this consensus instance.
+    fn palw_schedule_publication(
+        &self, _parent: Hash64, _anchor: Hash64, _freeze: Hash64, _certificate: Hash64, _generation: u64, _round: u64,
+    ) -> std::io::Result<crate::palw_unified_carrier_and_eligibility_v1::schedule::PublishedSchedule> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native SCHEDULE receipt reader unavailable"))
+    }
+
+    /// Read elapsed profile milliseconds at a named parent in this instance.
+    /// The prospective DAA selects the same profile as carrier validation.
+    fn palw_preflight_common_carrier(&self, _tip: BlockHash, _body: &Block) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"native common carrier reader unavailable"))
+    }
+
+    /// Candidate common-profile rounds attached to this sink's physical
+    /// signing anchor. None selects the pre-activation worker contract.
+    fn palw_schedule_signing_rounds(&self, _tip: BlockHash) -> std::io::Result<Option<Vec<u64>>> { Ok(None) }
+
+    fn palw_schedule_rate_clock_ms(&self, _parent: BlockHash, _daa: u64) -> Result<Option<u64>, crate::palw_state_v2::exec_carrier::LookupError> {
+        Err(crate::palw_state_v2::exec_carrier::LookupError::Local(
+            crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+        ))
+    }
+
     /// Accepted short-freeze certificate block, close and FreezeId at the pinned selected tip.
     fn palw_tb1_short_freeze(&self, _tip: BlockHash, _round: BlockHash) -> std::io::Result<Option<[BlockHash; 3]>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected TB1 short certificate unavailable"))
@@ -529,6 +572,53 @@ pub trait ConsensusApi: Send + Sync {
         -> std::io::Result<Option<(crate::palw_tb1::common_role::CommonRoleFreeze, usize)>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "common ROLE freeze unavailable"))
     }
+    fn palw_schedule_reservation_preview(&self, _tip: BlockHash, _packet: &[u8]) -> std::io::Result<Option<(BlockHash, BlockHash)>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_retained_schedule_slot(&self, _tip: BlockHash, _generation: u64, _round: u64, _slot: u64)
+        -> std::io::Result<(u64, Option<crate::palw_state_v2::exec_carrier::ScheduleSlotView>)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_tb1_check_conflict_packet(&self, _tip: BlockHash, _packet: &[u8]) -> std::io::Result<Option<(BlockHash, u8)>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_tb1_check_duty_key_packet(&self, _tip: BlockHash, _assignment: BlockHash, _seat: u8, _packet: &[u8]) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Preflight local fee carriage using the committed terms and selected Ready evidence.
+    fn palw_tb1_role_freeze_payload(&self, _tip: BlockHash, _assignment: BlockHash,
+        _initial_terms: Option<&crate::palw_tb1::common_role::CommonRoleTerms>) -> std::io::Result<Option<Vec<u8>>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_tb1_epoch_start_payload(&self, _tip: BlockHash, _assignment: BlockHash) -> std::io::Result<Option<Vec<u8>>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_tb1_verify_common_share(&self, tip: BlockHash, assignment: BlockHash, purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, seat: usize, packet: &[u8]) -> std::io::Result<()> {
+        let _ = (tip, assignment, purpose, close, seat, packet);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_tb1_assemble_release_batch(&self, tip: BlockHash, purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, packets: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
+        let _ = (tip, purpose, close, packets);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_schedule_mass_parameters(&self) -> std::io::Result<crate::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native SCHEDULE mass parameters unavailable"))
+    }
+
+    /// Four still-backed common service lots in a single selected parent and UTXO view.
+    fn palw_schedule_service_backed(&self, _tip: BlockHash, _assignment: BlockHash) -> std::io::Result<bool> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected SCHEDULE funding view unavailable"))
+    }
+
     /// Resolve the still-funded original common mining obligation at this selected tip.
     fn palw_tb1_funded_mining_duty(&self, _tip: BlockHash, _assignment: BlockHash, _seat: usize, _close: BlockHash,
         _purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose)
@@ -550,6 +640,14 @@ pub trait ConsensusApi: Send + Sync {
         &self, _tip: BlockHash, _assignment: BlockHash, _seat: usize, _initial_opening: Option<&[u8]>,
     ) -> std::io::Result<Option<(crate::palw_tb1::common_role::handover::authorization::Statement, crate::palw_tb1::common_role::handover::ScheduleOpening)>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 handover authorization unavailable"))
+    }
+
+    /// Inspect an exact selected PALW state in this consensus instance. Worker signatures
+    /// use the accepted freeze state and the current reservation on the same branch.
+    fn palw_tb1_read_schedule_state(&self, _tip: BlockHash, _block: BlockHash,
+        _read: &mut dyn FnMut(&crate::palw_state_v2::PalwChainStateV2) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 
     fn palw_tb1_role_source(&self, tip: BlockHash) -> std::io::Result<Option<crate::palw_tb1::common_role::RoleSource>> {

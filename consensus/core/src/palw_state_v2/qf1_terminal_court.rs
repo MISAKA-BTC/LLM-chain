@@ -34,7 +34,7 @@ const COMMON_KEY_POINT_PREFIX: &[u8] = b"TB1/common-role/key-point/v1/";
 fn common_key_point_row(assignment: Hash64, seat: u8) -> Vec<u8> {
     [COMMON_KEY_POINT_PREFIX, assignment.as_byte_slice(), &[seat]].concat()
 }
-fn common_keys_row(assignment: Hash64, seat: u8) -> Vec<u8> {
+pub(crate) fn common_keys_row(assignment: Hash64, seat: u8) -> Vec<u8> {
     [COMMON_DUTY_KEYS_PREFIX, assignment.as_byte_slice(), &[seat]].concat()
 }
 
@@ -500,12 +500,24 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         return <(Hash64, expiry::MarketBurn)>::scan_native_wire_v1(frame);
     }
 
-    use super::exec_carrier::{CURSOR, HELD, USED, VOID, LOCK, ROUND_FREEZE};
+    use super::exec_carrier::history;
+    if key == history::NEXT { return u32::scan_native_wire_v1(frame); }
+    if key.strip_prefix(history::SLOT).is_some_and(|k| k.len() == 4) { return Hash64::scan_native_wire_v1(frame); }
+    if key.strip_prefix(history::POINT).is_some_and(|k| k.len() == 64) {
+        return <Option<(u64, Vec<(Hash64,u32,Hash64,Vec<u8>)>)>>::scan_native_wire_v1(frame);
+    }
+    use super::exec_carrier::{CURSOR, HELD, USED, VOID, LOCK, ROUND_FREEZE, INVENTORY};
+    if key.strip_prefix(INVENTORY).is_some_and(|coords| coords.len() == 16) {
+        return <(std::collections::BTreeMap<Hash64, ExecPurpose>, Vec<u64>)>::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(ROUND_FREEZE).is_some_and(|coords| coords.len() == 16) {
         let shape = <(Hash64, ScheduleFreeze)>::scan_native_wire_v1(frame)?;
         return match frame.remaining() {
             0 => Ok(shape),
             1 => shape.merge(u8::scan_native_wire_v1(frame)?),
+            65 => shape.merge(<(u8, Hash64)>::scan_native_wire_v1(frame)?),
+            289 => shape.merge(<(u8, [u8; 32], Hash64)>::scan_native_wire_v1(frame)?)?
+                .merge(<(Hash64, Hash64, Hash64)>::scan_native_wire_v1(frame)?),
             97 => shape.merge(<(u8, [u8; 32], Hash64)>::scan_native_wire_v1(frame)?),
             _ => Err(std::io::ErrorKind::InvalidData.into()),
         };
@@ -3046,6 +3058,9 @@ pub(super) fn fold_terminal_court(
                 super::bmr1::common_tb1::evidence_case(builder, point.daa_score, verified.assignment, verified.seat, verified.block, true)?;
                 builder.state.tb1_common_court_lot(verified.assignment, verified.seat, verified.block)?
                     .ok_or(mismatch("missing disputed TB1 common service lot"))?;
+                if builder.extras.bmr1_policy.is_some() {
+                    super::bmr1::qf1::settle_release_conflict(builder, point, &verified)?;
+                }
                 let filing = [COMMON_CONFLICT_FILING, verified.assignment.as_byte_slice(), &[verified.seat]].concat();
                 builder.write_kernel_row_encoded_v1(TABLE, &filing, Some(&(verified.transaction, verified.payload)))?;
             }

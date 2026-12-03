@@ -184,6 +184,9 @@ pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
         Tb1ExposureJournal,
         vss_link::{BootstrapVssLink, Phase},
     };
+    if params.palw_tb1_common_roles_cut().is_some() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "common TB1 duty uses the selected common Bond roster"));
+    }
     let plan: Tb1BootstrapPlan = read_configuration(&root.join("plan.borsh"))?;
     if holder_plan_at(params, u64::MAX) != Some(plan.id()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder plan differs from node genesis"));
@@ -311,15 +314,18 @@ impl ConfiguredHolder {
     }
 
     pub(super) fn open(params: &Params, root: &Path) -> io::Result<Self> {
-        if holder_plan_at(params, u64::MAX).is_none() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires a configured bootstrap plan"));
-        }
         let mut fees = ReadyFees::open(root)?;
         if let Some(exchange) = successor_exchange::Exchange::open(root, params)? {
             if fees.is_some() {
                 return Err(io::Error::other("successor exchange requires a separate holder directory"));
             }
-            return Ok(Self { service_name: "palw-tb1-holder", worker: Worker::Successor(Box::new(exchange)), _material_lease: None });
+            return Ok(Self { service_name: "palw-tb1-common-duty", worker: Worker::Successor(Box::new(exchange)), _material_lease: None });
+        }
+        if params.palw_tb1_common_roles_cut().is_some() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "configured common TB1 duty requires successor-peers.json"));
+        }
+        if holder_plan_at(params, u64::MAX).is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires a configured bootstrap plan"));
         }
         let lease = if fees.as_ref().is_some_and(|f| !f.material_tasks().is_empty()) {
             let file = std::fs::File::open(root)?;
@@ -377,15 +383,16 @@ impl AsyncService for HolderService {
                                     .map(|_| fees.material_tasks()).unwrap_or_default();
                                 return (false, false, tasks);
                             }
-                            _ if holder_plan_at(&config.params, head.daa_score).is_none() => return (false, false, Vec::new()),
                             Worker::Successor(exchange) => {
                                 if config.params.palw_t12_initial_recovery_active_at(head.daa_score)
                                     || config.params.palw_tb1_common_roles_active_at(head.daa_score)
                                 {
                                     exchange.poll(api);
+                                    return (false, exchange.has_funding(), Vec::new());
                                 }
                                 return (false, false, Vec::new());
                             }
+                            _ if holder_plan_at(&config.params, head.daa_score).is_none() => return (false, false, Vec::new()),
                             Worker::Bootstrap(holder) => holder,
                         };
                         holder.poll(api);
@@ -509,6 +516,37 @@ impl HolderService {
                 *last_warning = Some(Instant::now());
             }
         };
+        if matches!(&self.holder.lock().unwrap().worker, Worker::Successor(_)) {
+            let instance = self.manager.consensus();
+            let session = instance.session().await;
+            let holder = self.holder.clone();
+            let config = self.config.clone();
+            let flow = self.flow.clone();
+            let prepared = session.clone().spawn_blocking(move |api| {
+                let mut holder = holder.lock().unwrap();
+                let Worker::Successor(exchange) = &mut holder.worker else { return Ok(None) };
+                if api.is_consensus_in_transitional_ibd_state() {return Ok(None);}
+                exchange.funded(api, &config, |point| flow.mining_manager().outpoint_is_spent_in_mempool(&point))
+            }).await;
+            match prepared {
+                Ok(Some((tip, epoch, tx))) => {
+                    if session.with_consensus_api_v1(|api| {
+                        !api.is_consensus_in_transitional_ibd_state() && api.get_sink() == tip && api.pruning_import_status().is_ok_and(|(s, stable)|
+                            stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch)
+                    }) {
+                        match tokio::time::timeout(Duration::from_secs(2), self.flow.submit_rpc_transaction(
+                            &session, tx, kaspa_mining::mempool::tx::Orphan::Forbidden)).await {
+                            Ok(Ok(())) => (),
+                            Ok(Err(e)) => warn_pending(format_args!("funded common duty relay: {e}")),
+                            Err(_) => warn_pending(format_args!("funded common duty relay timed out")),
+                        }
+                    }
+                }
+                Ok(None) => (),
+                Err(e) => warn_pending(format_args!("common duty fee preparation: {e}")),
+            }
+            return;
+        }
         #[derive(Clone, Copy)]
         enum Duty {
             Ready(usize, usize),

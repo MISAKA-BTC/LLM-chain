@@ -1,7 +1,7 @@
 use super::utxo_set_override::{set_genesis_utxo_commitment_from_config, set_initial_utxo_set};
 use super::{Consensus, ctl::Ctl};
 use crate::{model::stores::U64Key, pipeline::ProcessingCounters};
-use kaspa_consensus_core::{api::ConsensusApi, config::Config, mining_rules::MiningRules};
+use kaspa_consensus_core::{config::Config, mining_rules::MiningRules};
 use kaspa_consensus_notify::root::ConsensusNotificationRoot;
 use kaspa_consensusmanager::{ConsensusCreationResult, ConsensusFactory, ConsensusInstance, DynConsensusCtl, SessionLock};
 use kaspa_core::{debug, time::unix_now, warn};
@@ -322,13 +322,7 @@ fn orphan_consensus_dirs(root: &std::path::Path, store: &MultiConsensusManagemen
     Ok(orphans)
 }
 
-/// Bind the reader to this exact database. Active and staging generations may
-/// coexist at different selected prefixes during pruning-point import.
-pub type ExecCarrierReaderFactory = dyn Fn(&Arc<DB>) -> ConsensusCreationResult<
-    Arc<dyn kaspa_consensus_core::palw_state_v2::exec_carrier::CarrierSource>> + Send + Sync;
-
 pub struct Factory {
-    carrier_reader: Option<Arc<ExecCarrierReaderFactory>>,
     management_store: Arc<RwLock<MultiConsensusManagementStore>>,
     config: Config,
     db_root_dir: PathBuf,
@@ -411,7 +405,6 @@ impl Factory {
         let management_store = Arc::new(RwLock::new(MultiConsensusManagementStore::new(management_db)));
         management_store.write().set_is_archival_node(config.is_archival);
         let factory = Self {
-            carrier_reader: None,
             management_store,
             config,
             db_root_dir,
@@ -432,15 +425,11 @@ impl Factory {
         factory
     }
 
-    pub fn with_exec_carrier_reader(mut self, reader: Arc<ExecCarrierReaderFactory>) -> Self {
-        self.carrier_reader = Some(reader);
-        self
-    }
-
-    fn attach_exec_carrier_reader(&self, consensus: &Consensus, db: &Arc<DB>) -> ConsensusCreationResult<()> {
-        if let Some(reader) = &self.carrier_reader {
-            consensus.install_exec_carrier_source(reader(db)?)
-                .map_err(|why| kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("EXEC carrier reader", why))?;
+    fn attach_exec_carrier_reader(&self, consensus: &Arc<Consensus>) -> ConsensusCreationResult<()> {
+        if self.config.params.palw_winner_schedule_policy().is_some() {
+            let native = super::exec_carrier::NativeHistory(Arc::downgrade(consensus),None);
+            consensus.install_exec_carrier_source(Arc::new(kaspa_consensus_core::palw_state_v2::exec_carrier::ChainCarrierReader(native)))
+                .map_err(|why| kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("native EXEC carrier reader", why))?;
         }
         Ok(())
     }
@@ -630,7 +619,7 @@ impl ConsensusFactory for Factory {
             self.mining_rules.clone(),
         )?);
 
-        self.attach_exec_carrier_reader(&consensus, &db)?;
+        self.attach_exec_carrier_reader(&consensus)?;
 
         // We write the new active entry only once the instance was created successfully.
         // This way we can safely avoid processing genesis in future process runs
@@ -729,10 +718,11 @@ impl ConsensusFactory for Factory {
             entry.creation_timestamp,
             self.mining_rules.clone(),
         ).and_then(|consensus| {
-            self.attach_exec_carrier_reader(&consensus, &db)?;
+            let consensus = Arc::new(consensus);
+            self.attach_exec_carrier_reader(&consensus)?;
             Ok(consensus)
         }) {
-            Ok(consensus) => Arc::new(consensus),
+            Ok(consensus) => consensus,
             Err(unavailable) => {
                 // No staging instance or worker was published. Release its DB
                 // handle before the existing cancellation path removes precisely

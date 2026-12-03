@@ -2995,6 +2995,45 @@ mod amendment_1 {
     }
 
     #[test]
+    fn common_service_court_collects_only_backed_principal_once() {
+        use crate::palw_state_v2::bmr1::{common_tb1, qf1};
+        use crate::palw_tb1::release_batch_carrier::common_conflict::{VerifiedConflict, offence_id};
+        let (p, parent, _, slices, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);
+        let mut extras = xx_slices(slices.iter().map(|k| k.covered.clone()).collect());
+        extras.private_common_admission = true;
+        let (state, _) = step_with(&parent, &p, 50, 120, &[], &extras).unwrap();
+        let point = ctx(51, 121, 51);
+        let roster = [20, 21, 5, 6].map(|n| {
+            let key = bond_key(n);
+            (state.bond(&key).unwrap().operator_id, key)
+        });
+        let bond = roster[0].1;
+        let backing = state.bond(&bond).unwrap();
+        let prior = state.bmr1_source(bond).unwrap().reserved;
+        let assignment = Hash64::from_u64_word(521);
+        for (value, debit) in [(None, 0), (Some(backing.collateral + backing.slashed), 100)] {
+            let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &extras);
+            common_tb1::bind(&mut b, &point, assignment, &roster, 140, 145, 100).unwrap();
+            common_tb1::evidence_case(&mut b, point.daa_score, assignment, 0, point.block, true).unwrap();
+            // Exercise the ledger boundary after signature verification; the test never publishes this fixture.
+            let verified = VerifiedConflict { block: point.block, parent: state.last_point().unwrap().block,
+                assignment, seat: 0, transaction: Hash64::from_u64_word(526), payload: vec![],
+                filing_payer: None, backing_value: value };
+            qf1::settle_release_conflict(&mut b, &point, &verified).unwrap();
+            assert!(qf1::settle_release_conflict(&mut b, &point, &verified).is_err());
+            let offence = offence_id(assignment, 0);
+            let receipt = b.state.qf1_bmr1_recovery(offence).unwrap();
+            assert_eq!((receipt.principal_debit, receipt.finder_reserve, receipt.initial_burn), (debit, debit * 49 / 100, debit - debit * 49 / 100));
+            assert_eq!(b.state.bond(&bond).unwrap().collateral, backing.collateral - debit);
+            assert_eq!(b.state.tb1_holder_balance(bond).unwrap(), 100 - debit);
+            assert!(!b.state.tb1_stage_has_open_case(assignment));
+            common_tb1::sweep(&mut b, 145).unwrap();
+            assert_eq!(b.state.bmr1_source(bond).unwrap().reserved, prior);
+            assert_eq!(b.state.tb1_holder_balance(bond).unwrap(), 0);
+        }
+    }
+
+    #[test]
     fn bmr1_executor_and_panel_duties_use_distinct_lots_of_one_bond() {
         use crate::palw_bmr1::Purpose;
         let (p, parent, claim, slices, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);

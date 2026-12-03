@@ -180,7 +180,9 @@ pub(in crate::palw_state_v2) fn sweep(builder: &mut TransitionBuilder<'_>, daa: 
             // and evidence window close. The write participates in branch undo.
             builder.write_kernel_row_encoded_v1(TABLE, &filing, Some(&(tx, Vec::<u8>::new())))?;
         }
-        release_service_seat(builder, id, operator, bond, duty.exposure_sompi)?;
+        let offence = crate::palw_tb1::release_batch_carrier::common_conflict::offence_id(id, seat);
+        let debit = builder.state.qf1_bmr1_recovery(offence).map_or(0, |receipt| receipt.principal_debit);
+        release_service_seat(builder, id, operator, bond, duty.exposure_sompi.checked_sub(debit).ok_or(INVALID)?)?;
         builder.write_kernel_row(TABLE, index_key, None)?;
     }
     Ok(())

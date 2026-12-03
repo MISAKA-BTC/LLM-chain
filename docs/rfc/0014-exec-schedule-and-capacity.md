@@ -48,9 +48,9 @@ accepted ID rootはソート済みID列を用いるため、単独では搬送�
 
 予定表の公開先行期間、生成期間、包含猶予、closeを別に定める。 共通carrierではfreezeとその後の公開が別々のglobal slotを使う。予約する最初のslotは、freeze時のRateClockより未来で、かつ最早公開時計（freeze時のRateClock slotとfreeze署名slot＋1の大きい方）に公開先行期間を足した値以上とする。先行期間が0でも公開carrierと最初の割当は別の署名slotを使用する。公開時は実際の公開slotから先行期間を再確認する。validatorは到着した壁時計秒だけで有効性を決めず、署名slot・canonical authority・包含境界を検査する。
 
-### 3.1 testnet-12初回の割当policy候補（採択待ち）
+### 3.1 testnet-12初回の割当policy（2026-12-03 採択）
 
-creditと未来slotをそれぞれ独立に順位付けし、同順位を組にする方式を提案する。旧quantum配分はFinal集合から仕事を発行するため、既発行ExecCreditの割当には使わない。
+testnet-12では、事前固定したcreditと空きslotをそれぞれ独立に順位付けし、同順位を組にする。割当policy IDは `3c7f04fa23f781019845761a03ffafa8c9456ad8e5113eb774d64b10b84cf3c4d514dc91373a3372011501144988a7e861aa5104a18a42cb8ed99877c609740f`。容量、寿命、発効DAAは公開profileで別に固定する。旧quantum配分はFinal集合から仕事を発行するため、既発行ExecCreditの割当には使わない。
 
 - freeze前に、保護済みCourt・control容量および他の未終端予約を除いた利用可能slotの昇順リストを固定する。範囲・重複・件数上限を検査し、全creditを収容できなければfreezeを受理しない。slotリストのcommitmentを予約の認証対象に含める。署名前・受付時の両方で同じ枝の予約を照合する。
 - 以下で `H` はSHA3-512、domainの共通接頭辞はASCII `MISAKA/PALW/SCHEDULE/`、件数・slotはu64 little-endian、用途は既存credit集合と同じ1 byte。slot集合rootは `H(eligible-slots/v1 || 件数 || 昇順slot列)`。以下の各domainにも共通接頭辞を付ける。

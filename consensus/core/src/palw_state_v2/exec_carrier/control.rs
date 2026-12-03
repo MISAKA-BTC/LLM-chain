@@ -1,0 +1,305 @@
+//! Candidate funded lifecycle openings for the pre-authorized SCHEDULE profile.
+use super::{
+    CreditHold, ExecPurpose, Hash64, PalwChainStateV2, ReservationChange, ScheduleFreeze, SchedulePolicy, TABLE, credit_set_root,
+    inventory_key, matches_carrier_policy,
+};
+use crate::{
+    api::ConsensusApi,
+    palw_unified_carrier_and_eligibility_v1::{ExecCreditLifecycleStateV1, schedule::SchedulePlan},
+    tx::Transaction,
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use sha3::{Digest, Sha3_512};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
+
+pub const RESERVE: &[u8; 8] = b"EXCRSV01";
+pub const RELEASE: &[u8; 8] = b"EXCREL01";
+pub const CANCEL: &[u8; 8] = b"EXCCAN01";
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+/// Opening committed in the plan before VSS. It contains neither the containing
+/// block hash nor a future seed, certificate, signature or ScheduleId.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct ReserveOpening {
+    pub freeze: ScheduleFreeze,
+    pub credits: Vec<(Hash64, ExecPurpose)>,
+}
+
+impl ReserveOpening {
+    pub fn new(mut freeze: ScheduleFreeze, credits: BTreeMap<Hash64, ExecPurpose>) -> Self {
+        freeze.credit_set = credit_set_root(&credits);
+        Self { freeze, credits: credits.into_iter().collect() }
+    }
+
+    pub fn commitment(&self) -> io::Result<Hash64> {
+        Ok(Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/PALW/SCHEDULE/reserve-opening/v1")
+                .chain_update(borsh::to_vec(self)?)
+                .finalize()
+                .into(),
+        ))
+    }
+
+    pub fn payload(&self) -> io::Result<Vec<u8>> {
+        let mut bytes = RESERVE.to_vec();
+        self.serialize(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn decode(payload: &[u8], policy: &SchedulePolicy) -> io::Result<Self> {
+        let mut rest = payload.strip_prefix(RESERVE).ok_or_else(|| invalid("invalid reservation tag"))?;
+        let freeze = ScheduleFreeze::deserialize(&mut rest)?;
+        let count = u32::deserialize(&mut rest)?;
+        if count == 0 || count > policy.max_reservation_changes || u64::from(count) * 65 != rest.len() as u64 {
+            return Err(invalid("invalid SCHEDULE reservation count"));
+        }
+        let mut credits = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let pair = <(Hash64, ExecPurpose)>::deserialize(&mut rest)?;
+            if credits.last().is_some_and(|&(prior, _)| prior >= pair.0) {
+                return Err(invalid("unordered SCHEDULE work set"));
+            }
+            credits.push(pair);
+        }
+        if !matches_carrier_policy(&freeze, policy)
+            || freeze.reservation == Hash64::default()
+            || credit_set_root(&credits.iter().copied().collect()) != freeze.credit_set
+        {
+            return Err(invalid("reservation differs from the configured or committed work set"));
+        }
+        Ok(Self { freeze, credits })
+    }
+
+    pub fn validate(
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        blue: u64,
+        state: &PalwChainStateV2,
+        policy: &SchedulePolicy,
+    ) -> io::Result<Hash64> {
+        let f = &self.freeze;
+        let plan = SchedulePlan::read(native, policy, parent, f.generation, f.round)?
+            .ok_or_else(|| invalid("reservation lacks approved SCHEDULE round"))?;
+        let timing = plan.timing();
+        if state.last_point().is_none_or(|p| p.block != parent)
+            || plan.round().network != f.network
+            || plan.round().roster != f.roster
+            || self.commitment()? != plan.reservation_intent()
+            || blue < timing.ready_through
+            || timing.release_from.saturating_sub(blue) < 6
+        {
+            return Err(invalid("reservation differs from the approved plan or short-publication window"));
+        }
+        plan.check_anchor(native, state)?;
+        plan.roster_keys(state)?;
+        Ok(plan.assignment())
+    }
+}
+
+/// The approved 64-slot mask withholds Court/control slots. Earlier freezes on
+/// this branch keep their calendar even when one assigned permit is cancelled.
+pub fn eligible_slots(
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    state: &PalwChainStateV2,
+    freeze: &ScheduleFreeze,
+    policy: &SchedulePolicy,
+) -> io::Result<Vec<u64>> {
+    if !matches_carrier_policy(freeze, policy)
+        || policy.exec_slot_mask == 0
+        || policy.exec_slot_mask == u64::MAX
+        || state.last_point().is_none_or(|point| point.block != parent)
+        || freeze.end_slot_exclusive - freeze.first_slot > policy.schedule_partition.0[5] / 8
+    {
+        return Err(invalid("invalid protected SCHEDULE slot range"));
+    }
+    let route = state.kernel_route.as_ref().ok_or_else(|| invalid("missing selected SCHEDULE state"))?;
+    let mut occupied = BTreeSet::new();
+    for plan in SchedulePlan::read_all(native, policy, parent)? {
+        let round = plan.round();
+        if let Some(raw) = route.aux.get(&(TABLE, inventory_key(round.generation, round.round))) {
+            let prior: super::FrozenInventory = borsh::from_slice(raw)?;
+            occupied.extend(prior.eligible_slots.into_iter().filter(|s| (freeze.first_slot..freeze.end_slot_exclusive).contains(s)));
+        }
+    }
+    Ok((freeze.first_slot..freeze.end_slot_exclusive)
+        .filter(|s| policy.exec_slot_mask & (1u64 << (s % 64)) != 0 && !occupied.contains(s))
+        .collect())
+}
+
+pub fn terminal_payload(
+    cancel: bool,
+    network: Hash64,
+    generation: u64,
+    work: Hash64,
+    reservation: Option<Hash64>,
+) -> io::Result<Vec<u8>> {
+    let mut bytes = if cancel { CANCEL } else { RELEASE }.to_vec();
+    (network, generation, work, reservation).serialize(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub fn is_control(tx: &Transaction) -> bool {
+    tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+        && [RESERVE, RELEASE, CANCEL].iter().any(|tag| tx.payload.starts_with(tag.as_slice()))
+}
+
+impl super::AcceptedCarrier {
+    /// Apply only the accepting candidate's paid UTXO entries, in native order.
+    /// A stale or overlapping instruction pays its native fee and changes no reservation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_paid_control(
+        &mut self,
+        native: &dyn ConsensusApi,
+        point: &crate::palw_state_v2::PalwBlockContextV2,
+        state: &PalwChainStateV2,
+        policy: &SchedulePolicy,
+        tx: &Transaction,
+        available_fee: u64,
+        cut: Option<u64>,
+        mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+    ) -> io::Result<()> {
+        if !self.is_schedule_control(policy) || !is_control(tx) || available_fee == 0 || self.block != point.block {
+            return Ok(());
+        }
+        // An anchor may be a future block or belong to another branch.
+        // Its absence from the accepting state does not hold native progress.
+        if tx.payload.starts_with(RESERVE) && !state.has_schedule_anchor(policy.plan_anchor) {
+            return Ok(());
+        }
+        let additions = match changes(native, self.parent, point, tx, state, policy, &mut unspent) {
+            Ok(changes) => changes,
+            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidInput) => {
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        for change in &additions {
+            if let super::ReservationChange::Freeze { work, hold } = change {
+                let Some(route) = state.kernel_route.as_ref() else { return Ok(()) };
+                let lock = [super::LOCK, work.as_byte_slice(), hold.freeze.reservation.as_byte_slice()].concat();
+                if state.active_work(*work, point.daa_score, cut).is_err()
+                    || state.exec_credit_hold(*work).is_some()
+                    || !super::future_schedule(hold.freeze.first_slot, &self.carrier, policy.publication_lead_slots)
+                    || route.aux.contains_key(&(TABLE, hold.round_key()))
+                    || route.aux.contains_key(&(TABLE, lock))
+                {
+                    return Ok(());
+                }
+            }
+        }
+        let work_of = |change: &ReservationChange| match change {
+            ReservationChange::Freeze { work, .. }
+            | ReservationChange::Release { work, .. }
+            | ReservationChange::Cancel { work, .. }
+            | ReservationChange::CancelIssued { work } => Some(*work),
+            ReservationChange::EligibleSlots { .. } => None,
+        };
+        let seen: BTreeSet<_> = self.changes.iter().filter_map(work_of).collect();
+        if additions.iter().filter_map(work_of).any(|work| seen.contains(&work)) {
+            return Ok(());
+        }
+        let current = self.changes.len();
+        self.changes.extend(additions);
+        if !super::within_change_limit(&self.changes, policy)
+            || super::verify_freeze_sets(&self.changes).is_err()
+            || super::frozen_inventories(&self.changes, policy.max_schedule_slots).is_err()
+        {
+            self.changes.truncate(current);
+        }
+        Ok(())
+    }
+}
+
+fn changes(
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    point: &crate::palw_state_v2::PalwBlockContextV2,
+    tx: &Transaction,
+    state: &PalwChainStateV2,
+    policy: &SchedulePolicy,
+    unspent: &mut impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+) -> io::Result<Vec<ReservationChange>> {
+    let mut out = Vec::new();
+    let mut works = BTreeSet::new();
+    {
+        let packet = &tx.payload;
+        let reserve = packet.starts_with(RESERVE);
+        let cancel = packet.starts_with(CANCEL);
+        if !reserve && !cancel && !packet.starts_with(RELEASE) {
+            return Ok(out);
+        }
+        if tx.inputs.is_empty() || state.last_point().is_none_or(|point| point.block != parent) {
+            return Err(invalid("missing funded SCHEDULE control or parent state"));
+        }
+        if reserve {
+            let opening = ReserveOpening::decode(packet, policy)?;
+            if works.len().saturating_add(opening.credits.len()) > policy.max_reservation_changes as usize {
+                return Err(invalid("duplicate or excessive SCHEDULE reservations"));
+            }
+            opening.validate(native, parent, point.blue_score, state, policy)?;
+            let plan = SchedulePlan::read(native, policy, parent, opening.freeze.generation, opening.freeze.round)?
+                .ok_or_else(|| invalid("missing approved reservation plan"))?;
+            if !plan.check_backing(state, unspent)? {
+                return Err(invalid("unfunded SCHEDULE common duty"));
+            }
+            let f = opening.freeze;
+            let slots = eligible_slots(native, parent, state, &f, policy)?;
+            if slots.len() < opening.credits.len() {
+                return Err(invalid("too few eligible SCHEDULE slots"));
+            }
+            out.push(ReservationChange::EligibleSlots { generation: f.generation, round: f.round, reservation: f.reservation, slots });
+            for (work, purpose) in opening.credits {
+                if !works.insert(work) {
+                    return Err(invalid("duplicate SCHEDULE credit change"));
+                }
+                out.push(ReservationChange::Freeze {
+                    work,
+                    hold: CreditHold { freeze: f.clone(), freeze_block: point.block, purpose },
+                });
+            }
+        } else {
+            let (network, generation, work, reservation): (Hash64, u64, Hash64, Option<Hash64>) = borsh::from_slice(&packet[8..])?;
+            let route = state.kernel_route.as_ref().ok_or_else(|| invalid("missing EXEC ledger"))?;
+            if generation != policy.generation
+                || route.header.policy.network_domain != network.as_bytes()
+                || works.len() >= policy.max_reservation_changes as usize
+                || !works.insert(work)
+            {
+                return Err(invalid("invalid EXEC terminal control coordinates"));
+            }
+            let hold = state.exec_credit_hold(work);
+            if reservation != hold.as_ref().map(|h| h.freeze.reservation) {
+                return Err(invalid("EXEC terminal reservation changed"));
+            }
+            if cancel {
+                if !matches!(
+                    state.exec_credit_state(work, point.daa_score),
+                    Some(ExecCreditLifecycleStateV1::Expired | ExecCreditLifecycleStateV1::Invalidated)
+                ) || state.exec_credit_terminal(work)
+                {
+                    return Err(invalid("credit lacks a terminal cancellation cause"));
+                }
+                out.push(match hold {
+                    Some(hold) => ReservationChange::Cancel { work, hold },
+                    None => ReservationChange::CancelIssued { work },
+                });
+            } else {
+                let hold = hold.ok_or_else(|| invalid("EXEC release has no reservation"))?;
+                if state.exec_slot_cursor().is_none_or(|slot| slot < hold.freeze.end_slot_exclusive) {
+                    return Err(invalid("reserved EXEC slots still pending"));
+                }
+                out.push(ReservationChange::Release { work, hold });
+            }
+        }
+    }
+    Ok(out)
+}

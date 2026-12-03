@@ -38,6 +38,8 @@ mod operator;
 mod pack_gate;
 #[cfg(unix)]
 mod paid_submission;
+#[cfg(unix)]
+mod schedule_control;
 mod palw_activation_pool;
 mod palw_batch;
 mod palw_capacity_shadow;
@@ -212,6 +214,10 @@ struct Cli {
     /// Suppress non-essential human output (errors still print to stderr).
     #[arg(long, global = true)]
     quiet: bool,
+
+    /// Local non-mainnet consensus settings for node-backed signing and funding.
+    #[arg(long, global = true, value_name = "FILE")]
+    override_params_file: Option<std::path::PathBuf>,
 
     /// **A testnet-12 DRILL's genesis salt** (64 hex, the one its nodes run with; ADR-0152 §8.2).
     /// Every PALW object this CLI signs is made under the network domain of the node's GENESIS, and
@@ -436,6 +442,10 @@ impl SetupCliArgs {
         })
     }
 }
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CreditTerminalAction { Release, Cancel }
 
 #[derive(Subcommand, Debug)]
 enum MiningCmd {
@@ -717,6 +727,50 @@ enum MiningCmd {
         /// Export existing public material only. A missing or incomplete seat is an error.
         #[arg(long)]
         existing_only: bool,
+        /// Enroll or export the independent SCHEDULE communication key.
+        #[arg(long)]
+        schedule_channel: bool,
+    },
+    /// Compute a SCHEDULE reservation intent and write its unfunded lifecycle payload.
+    #[cfg(unix)]
+    PrepareScheduleReservation {
+        /// JSON freeze and ordered or unordered work/purpose list.
+        #[arg(long)] request: std::path::PathBuf,
+        /// Selected or proposed SchedulePolicy JSON for static policy validation.
+        #[arg(long)] candidate_policy: std::path::PathBuf,
+        /// Existing output directory. The payload is named reservation-INTENT.packet.
+        #[arg(long)] output_dir: std::path::PathBuf,
+    },
+    /// Write the unfunded release or cancellation payload for one ExecCredit.
+    #[cfg(unix)]
+    PrepareExecCreditTerminal {
+        #[arg(long, value_enum)] action: CreditTerminalAction,
+        #[arg(long)] network_domain: kaspa_consensus_core::Hash64,
+        #[arg(long)] policy_generation: u64,
+        #[arg(long)] work: kaspa_consensus_core::Hash64,
+        /// Original reservation ID. Required for release and for cancellation of a reserved credit.
+        #[arg(long)] reservation: Option<kaspa_consensus_core::Hash64>,
+        #[arg(long)] output_packet: std::path::PathBuf,
+    },
+    /// Sign one selected service seat's independent SCHEDULE channel delegation.
+    #[cfg(unix)]
+    ProveScheduleChannel {
+        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)] plan_body: std::path::PathBuf,
+        #[arg(long)] seat: u8,
+        #[arg(long)] custody: std::path::PathBuf,
+        #[arg(long)] output_proofs: std::path::PathBuf,
+    },
+    /// Assemble the four channel delegations into an signed funded transaction file for review.
+    #[cfg(unix)]
+    FundSchedulePlan {
+        /// Candidate SchedulePolicy JSON used before the real plan acceptance block exists.
+        #[arg(long)] candidate_policy: Option<std::path::PathBuf>,
+        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)] plan_body: std::path::PathBuf,
+        #[arg(long,num_args=4)] proofs: Vec<std::path::PathBuf>,
+        #[arg(long)] funding: std::path::PathBuf,
+        #[arg(long)] output_packet: std::path::PathBuf,
     },
     /// Sign the assigned seat's key possession statements on the custody host.
     #[cfg(unix)]
@@ -3791,6 +3845,7 @@ async fn run_cli() -> std::process::ExitCode {
         evm_rpc: cli.evm_rpc.clone().or_else(|| cfg.evm.rpc_url.clone()).unwrap_or_else(|| "http://127.0.0.1:8545".to_string()),
         timeout_secs: cli.timeout,
         quiet: cli.quiet,
+        override_params_file: cli.override_params_file.clone(),
         palw_drill_genesis_salt: cli.palw_drill_genesis_salt.clone(),
     };
 
@@ -3952,12 +4007,28 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::fund_tb1_vss(ctx, pinned_block, &purpose, preceding_cut, &signed_vss, &funding, &output_packet).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::PrepareTb1Keys { custody, existing_only }) => Box::pin(async move {
+        Command::Mining(MiningCmd::PrepareTb1Keys { custody, existing_only, schedule_channel }) => Box::pin(async move {
             use misaka_palw_remote::tb1_exposure::common_keys::{existing_common_role_keys, prepare_common_role_keys};
-            let keys = if existing_only { existing_common_role_keys(&custody) } else { prepare_common_role_keys(&custody) }
+            let keys = if schedule_channel { misaka_palw_remote::tb1_exposure::common_keys::schedule_channel_key(&custody,existing_only) } else if existing_only { existing_common_role_keys(&custody) } else { prepare_common_role_keys(&custody) }
                 .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
             println!("{keys}");
             Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::PrepareScheduleReservation {request,candidate_policy,output_dir}) => Box::pin(async move {
+            schedule_control::reserve(&request,&candidate_policy,&output_dir)
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::PrepareExecCreditTerminal {action,network_domain,policy_generation,work,reservation,output_packet}) => Box::pin(async move {
+            schedule_control::terminal(action,network_domain,policy_generation,work,reservation,&output_packet)
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ProveScheduleChannel {pinned_block,plan_body,seat,custody,output_proofs}) => Box::pin(async move {
+            paid_submission::prove_schedule_channel(ctx,pinned_block,&plan_body,seat,&custody,&output_proofs).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundSchedulePlan {pinned_block,plan_body,proofs,funding,output_packet,candidate_policy}) => Box::pin(async move {
+            paid_submission::fund_schedule_plan(ctx,pinned_block,&plan_body,&proofs,&funding,&output_packet,candidate_policy.as_deref()).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ProveTb1Keys { pinned_block, assignment, seat, custody, output_proofs }) => Box::pin(async move {

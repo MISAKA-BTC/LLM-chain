@@ -110,6 +110,27 @@ pub fn decode_release_batch(
     Ok(rows)
 }
 
+/// Authenticate a single SCHEDULE row before retaining it as evidence or
+/// combining it with the other selected seats.
+pub fn schedule_release_row<'a>(
+    prepared: &super::qualification::Tb1Qualification<'_>, freeze_id: crate::Hash64, seat: usize,
+    packet: &'a [u8], max_message_bytes: usize,
+) -> Option<RetainedRelease<'a>> {
+    let length = packet.len().checked_sub(SIGNATURE_BYTES)?;
+    if length > max_message_bytes || packet.len() > MAX_SUCCESSOR_PACKET_BYTES {return None;}
+    let (message, sig) = packet.split_at(length);
+    let signature = MLDSA87Signature::new(sig.try_into().ok()?);
+    let release = decode_release(message, signature).ok()?;
+    let signed = release.view();
+    let key = prepared.roster().holder_keys.get(seat)?;
+    if signed.row.holder_slot != seat || signed.row.context.freeze_id != freeze_id.as_bytes()
+        || prepared.holder_release_message(&signed.row,key,max_message_bytes).ok()?.as_slice() != message
+        || libcrux_ml_dsa::ml_dsa_87::verify(key,message,super::signatures::RELEASE_CONTEXT,signed.signature).is_err() {
+        return None;
+    }
+    Some(release)
+}
+
 /// Assemble the four-seat SCHEDULE publication in seat order. Acceptance and
 /// certificate positions are determined later from the selected branch.
 pub fn assemble_schedule_releases(
@@ -127,16 +148,7 @@ pub fn assemble_schedule_releases(
     let mut releases = Vec::with_capacity(4);
     for (seat, packet) in packets.iter().enumerate() {
         let Some(packet) = packet else { continue };
-        let Some(length) = packet.len().checked_sub(SIGNATURE_BYTES) else { continue };
-        if length > limits.message_bytes || packet.len() > MAX_SUCCESSOR_PACKET_BYTES { continue; }
-        let (message, sig) = packet.split_at(length);
-        let signature = MLDSA87Signature::new(sig.try_into().map_err(|_| Encoding)?);
-        let Ok(release) = decode_release(message, signature) else { continue };
-        let signed = release.view();
-        let key = &roster.holder_keys[seat];
-        if signed.row.holder_slot == seat && signed.row.context.freeze_id == freeze_id.as_bytes()
-            && prepared.holder_release_message(&signed.row, key, limits.message_bytes).is_ok_and(|bytes| bytes == message)
-            && libcrux_ml_dsa::ml_dsa_87::verify(key, message, super::signatures::RELEASE_CONTEXT, signed.signature).is_ok() {
+        if let Some(release)=schedule_release_row(prepared,freeze_id,seat,packet,limits.message_bytes) {
             releases.push(release);
         }
     }
@@ -263,6 +275,13 @@ pub(super) struct SelectedRelease {
 
 pub(super) fn selected_release(state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose,
     close: crate::Hash64) -> std::io::Result<SelectedRelease> {
+    resolve_release(state, purpose, close, true)
+}
+
+/// Evidence may arrive after publication or the release deadline. Resolve its
+/// original qualification while the service lot is still liable.
+fn resolve_release(state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose,
+    close: crate::Hash64, for_publication: bool) -> std::io::Result<SelectedRelease> {
     use super::{freeze::Tb1MiningPurpose, rebootstrap::RecoveryPurpose};
     use std::io;
     let bad = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
@@ -281,7 +300,7 @@ pub(super) fn selected_release(state: &crate::palw_state_v2::PalwChainStateV2, p
     let index = purpose.ordinal() as usize;
     let schedule = &source.plan().rounds[index];
     let round_ref = source.round_for(purpose);
-    if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&point.daa_score) {
+    if for_publication && !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&point.daa_score) {
         return Err(bad("successor release outside the published interval"));
     }
     let (qual_root, freeze_id, qualified) = if matches!(purpose, RecoveryPurpose::Role) {
@@ -296,11 +315,11 @@ pub(super) fn selected_release(state: &crate::palw_state_v2::PalwChainStateV2, p
         let joint = source.joint_ready(state)?.ok_or_else(|| bad("missing joint Ready"))?;
         let (exec_close, panel) = match purpose {
             RecoveryPurpose::Exec => {
-                if state.tb1_exec_certificate(close).is_some() { return Err(bad("EXEC already has a certificate")); }
+                if for_publication && state.tb1_exec_certificate(close).is_some() { return Err(bad("EXEC already has a certificate")); }
                 (close, None)
             }
             RecoveryPurpose::Panel => {
-                if state.tb1_panel_certificate(close).is_some() { return Err(bad("PANEL already has a certificate")); }
+                if for_publication && state.tb1_panel_certificate(close).is_some() { return Err(bad("PANEL already has a certificate")); }
                 let receipt = state.tb1_panel_close(close).ok_or_else(|| bad("missing selected PANEL close"))?;
                 if receipt.block != close { return Err(bad("wrong PANEL close")); }
                 (receipt.exec_close(), Some(receipt))
@@ -342,12 +361,43 @@ pub(super) fn selected_release(state: &crate::palw_state_v2::PalwChainStateV2, p
     Ok(SelectedRelease { source, round_ref, qual_root, freeze_id, qualified })
 }
 
+fn checked_successor_row(source: &super::common_role::RoleSource, context: Tb1ReleaseContext<'_>,
+    qualified: &[usize], packet: &[u8]) -> std::io::Result<(usize, usize, Vec<(usize, Tb1Field)>)> {
+    let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+    let common = source.common_suite();
+    let (_, signature_bytes) = batch_format(common);
+    let msg_len = packet.len().checked_sub(signature_bytes).ok_or_else(|| bad("short successor signature"))?;
+    if msg_len > 4 + 64 + FIXED_RELEASE_FIELDS + 4 * SHARE_BYTES { return Err(bad("oversized holder packet")); }
+    let (message, signature) = packet.split_at(msg_len);
+    let decoded = decode_release(message, signature).map_err(|_| bad("invalid release message"))?;
+    let row = Tb1HolderRelease { context: decoded.context, holder_slot: decoded.holder_slot, shares: &decoded.shares };
+    if !super::releases::roster_signature_matches(source.release_key(row.holder_slot), common, context, qualified, row, signature, msg_len) {
+        return Err(bad("incorrect successor holder release"));
+    }
+    Ok((decoded.holder_slot, msg_len, decoded.shares))
+}
+
+/// Verify a peer's individual common-duty share against the same closed state as batch assembly.
+pub fn verify_common_share(params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
+    assignment: crate::Hash64, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
+    seat: usize, packet: &[u8]) -> std::io::Result<()> {
+    let SelectedRelease { source, round_ref, qual_root, freeze_id, qualified } = selected_release(state, purpose, close)?;
+    if !source.common_suite() || source.plan_id() != assignment {
+        return Err(std::io::Error::other("common release assignment differs"));
+    }
+    super::short_freeze::ReleaseAuthority::at_close(params, state, &source, purpose, close, crate::Hash64::from_bytes(freeze_id))?;
+    let ctx = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root, freeze_id };
+    if checked_successor_row(&source, ctx, &qualified, packet)?.0 != seat {
+        return Err(std::io::Error::other("common release seat differs"));
+    }
+    Ok(())
+}
+
 /// Assemble previously released message/signature pairs for a selected close.
 pub fn assemble_successor_batch(
     params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
     packets: &[Vec<u8>],
 ) -> std::io::Result<Vec<u8>> {
-    use super::releases::roster_signature_matches;
     let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
     if !(3..=4).contains(&packets.len()) {
         return Err(bad("expected three or four distinct holder packets"));
@@ -355,19 +405,13 @@ pub fn assemble_successor_batch(
     let SelectedRelease { source, round_ref, qual_root, freeze_id, qualified } = selected_release(state, purpose, close)?;
     super::short_freeze::ReleaseAuthority::at_close(params, state, &source, purpose, close, crate::Hash64::from_bytes(freeze_id))?;
     let common = source.common_suite();
-    let (tag, signature_bytes) = batch_format(common);
+    let (tag, _) = batch_format(common);
     let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root, freeze_id };
     let mut holders = std::collections::BTreeMap::new();
     for packet in packets {
-        let msg_len = packet.len().checked_sub(signature_bytes).ok_or_else(|| bad("short successor signature"))?;
-        if msg_len > 4 + 64 + FIXED_RELEASE_FIELDS + 4 * SHARE_BYTES { return Err(bad("oversized holder packet")); }
-        let (message, signature) = packet.split_at(msg_len);
-        let decoded = decode_release(message, signature).map_err(|_| bad("invalid release message"))?;
-        let row = Tb1HolderRelease { context: decoded.context, holder_slot: decoded.holder_slot, shares: &decoded.shares };
-        if !roster_signature_matches(source.release_key(row.holder_slot), common, context, &qualified, row, signature, msg_len)
-            || holders.insert(decoded.holder_slot, (msg_len, packet, decoded.shares)).is_some()
-        {
-            return Err(bad("incorrect or duplicate successor holder release"));
+        let (seat, length, shares) = checked_successor_row(&source, context, &qualified, packet)?;
+        if holders.insert(seat, (length, packet, shares)).is_some() {
+            return Err(bad("duplicate successor holder release"));
         }
     }
     let coordinates = super::bootstrap::Tb1BootstrapPlan::coordinates();
@@ -415,6 +459,20 @@ pub fn matches_common_batch(block: &Block, expected_hash: crate::Hash64, canonic
     marker == Some(successor_marker(canonical_payload))
 }
 
+/// Open the canonical individual packets in a mined common-duty batch for
+/// authentication against the original round, independently of the local quorum.
+pub fn common_batch_packets(payload: &[u8]) -> std::io::Result<Vec<Vec<u8>>> {
+    let rows = decode_successor_rows(payload, 4, 12 + 4 * (4 + MAX_SUCCESSOR_PACKET_BYTES), true)?;
+    if rows.len() < 3 { return Err(std::io::Error::other("common batch lacks a quorum")); }
+    rows.into_iter().map(|row| {
+        let body = Tb1HolderRelease { context: row.context, holder_slot: row.holder_slot, shares: &row.shares };
+        let mut packet = release_message(&body, MAX_SUCCESSOR_PACKET_BYTES)
+            .ok_or_else(|| std::io::Error::other("invalid common release message"))?;
+        packet.extend_from_slice(row.signature);
+        Ok(packet)
+    }).collect()
+}
+
 pub fn successor_batch_template_marker(transactions: &[crate::tx::Transaction], max_bytes: usize, common_active: bool) -> Option<[u8; 64]> {
     let common = common_active && transactions.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(COMMON_BATCH_TAG));
     let payload = successor_payload(transactions, common)?;
@@ -424,8 +482,13 @@ pub fn successor_batch_template_marker(transactions: &[crate::tx::Transaction], 
 
 fn decode_successor_rows(payload: &[u8], max_records: usize, max_bytes: usize, common: bool)
     -> std::io::Result<Vec<RetainedRelease<'_, &[u8]>>> {
-    let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
     let (tag, signature_bytes) = batch_format(common);
+    decode_bounded_rows(payload, max_records, max_bytes, tag, signature_bytes)
+}
+
+fn decode_bounded_rows<'a>(payload: &'a [u8], max_records: usize, max_bytes: usize, tag: &[u8; 8], signature_bytes: usize)
+    -> std::io::Result<Vec<RetainedRelease<'a, &'a [u8]>>> {
+    let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
     let mut bytes = payload.strip_prefix(tag).ok_or_else(|| bad("wrong release suite"))?;
     let encoding = |_| bad("invalid successor release encoding");
     let count = take_count(&mut bytes).map_err(encoding)?;

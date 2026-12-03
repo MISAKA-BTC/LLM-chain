@@ -80,7 +80,7 @@ pub fn palw_h1_carrier_object_v1(object: &PalwConsensusObjectV2) -> bool {
             PalwOffenceKindV1::PanelFalseValid
             | PalwOffenceKindV1::CourtExecutorGuilty
             | PalwOffenceKindV1::DaDefault
-            | PalwOffenceKindV1::CourtConviction => false,
+            | PalwOffenceKindV1::CourtConviction | PalwOffenceKindV1::Tb1ReleaseConflict => false,
         },
         O::DefaultAccused { .. } | O::DefaultAccusedHeld { .. } | O::MaterialDisclosedV2 { .. } => true,
         // The second IR fence: the IR step demand is a DA accusation like the two above.

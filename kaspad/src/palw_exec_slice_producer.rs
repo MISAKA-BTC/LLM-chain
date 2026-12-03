@@ -57,6 +57,10 @@ pub struct PalwExecSliceProducerConfig {
     pub network_id: NetworkId,
     /// The chain this producer signs for — bound into the network domain.
     pub genesis_hash: Hash64,
+    pub genesis_timestamp_ms: u64,
+    pub schedule_configured: bool,
+    /// Shared with the transaction-lane producer for the same node's bond.
+    pub last_signed_round_path: std::path::PathBuf,
     /// `Params::palw_exec_payload_v2_fence`: below it nothing is published.
     pub exec_v2_fence: kaspa_consensus_core::config::params::ForkActivation,
     /// The directory the operator's intents are read from.
@@ -129,6 +133,13 @@ pub struct PalwExecSliceProducerService {
     shutdown: kaspa_utils::triggers::SingleTrigger,
 }
 
+#[derive(PartialEq, Eq)]
+enum SliceAuthority {
+    Historical,
+    Idle,
+    Scheduled(kaspa_consensus_core::palw_state_v2::exec_carrier::PlannedPermit, u64),
+}
+
 impl PalwExecSliceProducerService {
     pub fn new(
         config: PalwExecSliceProducerConfig,
@@ -199,7 +210,8 @@ impl PalwExecSliceProducerService {
         let mut in_flight: BTreeMap<(Hash64, u32), (BlockHash, u64)> = BTreeMap::new();
         let mut published = 0u64;
         loop {
-            if !self.tick(std::time::Duration::from_millis(POLL_MS)).await {
+            let poll_ms = if self.config.schedule_configured { 200 } else { POLL_MS };
+            if !self.tick(std::time::Duration::from_millis(poll_ms)).await {
                 break;
             }
             let session = self.consensus_manager.consensus().unguarded_session();
@@ -235,7 +247,8 @@ impl PalwExecSliceProducerService {
                     PalwExecSliceStepV1::Publish { republish } => {
                         let Ok(slice) = statement else { continue };
                         match self.produce(&session, key, bond, network_domain, slice).await {
-                            Ok(hash) => {
+                            Ok(None) => continue,
+                            Ok(Some(hash)) => {
                                 published += 1;
                                 in_flight.insert((root, intent.index), (hash, now_daa));
                                 if republish {
@@ -256,6 +269,61 @@ impl PalwExecSliceProducerService {
         info!("[{PALW_EXEC_SLICE_PRODUCER}] stopping ({published} work-slice carriers this run)");
     }
 
+    async fn scheduled(
+        &self,
+        session: &kaspa_consensusmanager::ConsensusProxy,
+        bond: PalwBondKeyV2,
+        expected_round: Option<u64>,
+    ) -> Result<SliceAuthority, String> {
+        if !self.config.schedule_configured {
+            return Ok(SliceAuthority::Historical);
+        }
+        let manager = self.consensus_manager.clone();
+        let journal = self.config.last_signed_round_path.clone();
+        session.clone().spawn_blocking(move |native| {
+            if !manager.is_current_consensus_v1(native) {
+                return Ok(SliceAuthority::Idle);
+            }
+            let tip = native.get_sink();
+            let Some(rounds) = native.palw_schedule_signing_rounds(tip).map_err(|err| err.to_string())? else {
+                return Ok(SliceAuthority::Historical);
+            };
+            let (status, stable) = native.pruning_import_status().map_err(|err| err.to_string())?;
+            if !stable
+                || status.active.is_some()
+                || status.utxos_started
+                || status.utxos_imported
+                || native.is_consensus_in_transitional_ibd_state()
+            {
+                return Ok(SliceAuthority::Idle);
+            }
+            let prior = if expected_round.is_none() {
+                crate::palw_round_producer::last_global_slot(&journal)?
+            } else {
+                None
+            };
+            for round in rounds {
+                if expected_round.is_some_and(|r| r != round) {
+                    continue;
+                }
+                let plan = native.palw_round_view_v1(round).and_then(|view| view.scheduled).filter(|plan| {
+                    plan.signed_round == round
+                        && plan.selected_parent == tip
+                        && plan.producer == bond
+                        && plan.slice_marker().is_some()
+                        && prior.is_none_or(|used| used < plan.slot)
+                });
+                if let Some(plan) = plan {
+                    if native.get_sink() != tip || !manager.is_current_consensus_v1(native) {
+                        return Ok(SliceAuthority::Idle);
+                    }
+                    return Ok(SliceAuthority::Scheduled(plan, status.epoch));
+                }
+            }
+            Ok(SliceAuthority::Idle)
+        }).await
+    }
+
     /// One `EXEC_SLICE` block: template, adapt, solve, sign, submit.
     async fn produce(
         &self,
@@ -264,18 +332,57 @@ impl PalwExecSliceProducerService {
         bond: PalwBondKeyV2,
         network_domain: Hash64,
         slice: PalwWorkSliceV1,
-    ) -> Result<BlockHash, String> {
+    ) -> Result<Option<BlockHash>, String> {
         let payload =
             session.palw_bond_payout_payload_v2(bond).ok_or_else(|| "the bond is not registered on this node's chain".to_string())?;
         let payout = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
-        let template = self
+        let authority = self.scheduled(session, bond, None).await?;
+        let plan = match &authority {
+            SliceAuthority::Historical => None,
+            SliceAuthority::Idle => return Ok(None),
+            SliceAuthority::Scheduled(plan, _) => Some(plan),
+        };
+        let marker = plan.and_then(|p| p.slice_marker());
+        let mut template = self
             .mining_manager
             .clone()
-            .get_block_template(session, MinerData::new(payout.clone(), Vec::new()))
+            .get_block_template(session, MinerData::new(payout.clone(), marker.map(|value| value.to_vec()).unwrap_or_default()))
             .await
             .map_err(|e| format!("no block template: {e}"))?;
+        if let Some(plan) = plan {
+            // The slice adapter clamps this time to the lane's median. Check
+            // its actual signed round after adaptation, before solving.
+            template.block.header.timestamp = self
+                .config
+                .genesis_timestamp_ms
+                .checked_add(
+                    plan.signed_round
+                        .checked_mul(kaspa_consensus_core::palw_execution_lane_v1::PALW_EXEC_ROUND_MS)
+                        .ok_or("slice round overflow")?,
+                )
+                .ok_or("slice timestamp overflow")?;
+        }
         let mut adapted =
             session.exec_v2_slice_adapt_block_template(template, payout).map_err(|e| format!("the lane refused the template: {e}"))?;
+        if let Some(plan) = plan {
+            let carried = adapted
+                .block
+                .transactions
+                .first()
+                .and_then(|tx| kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&tx.payload))
+                .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker);
+            let round = kaspa_consensus_core::palw_execution_lane_v1::palw_execution_round_v1(
+                adapted.block.header.timestamp,
+                self.config.genesis_timestamp_ms,
+            );
+            if carried != marker
+                || round != plan.signed_round
+                || adapted.selected_parent_hash != plan.template_anchor
+                || slice.executor_bond != bond
+            {
+                return Err("adapted slice template differs from its authorized SCHEDULE coordinates".into());
+            }
+        }
         let header0 = adapted.block.header.clone();
         let network_id = self.config.network_id;
         let nonce = tokio::task::spawn_blocking(move || {
@@ -289,16 +396,34 @@ impl PalwExecSliceProducerService {
         let header = &mut adapted.block.header;
         header.nonce = nonce;
         let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
+        if self.scheduled(session, bond, plan.map(|p| p.signed_round)).await? != authority {
+            return Err("SCHEDULE changed before slice signing".into());
+        }
+        if let Some(plan) = plan {
+            crate::palw_round_producer::reserve_global_slot(&self.config.last_signed_round_path, plan.slot)?;
+            if self.scheduled(session, bond, Some(plan.signed_round)).await? != authority {
+                return Err("SCHEDULE changed while reserving the slice slot".into());
+            }
+        }
         header.palw_commitment = signed_slice_commitment(key, network_domain, bond, slice, anchor, pre_pow, header.timestamp, nonce);
         header.finalize();
         let block: kaspa_consensus_core::block::Block =
             adapted.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
         let hash = block.hash();
+        if let Some(plan) = plan {
+            session
+                .async_palw_preflight_common_carrier(plan.selected_parent, &block)
+                .await
+                .map_err(|error| format!("signed SCHEDULE slice failed native preflight: {error}"))?;
+        }
+        if plan.is_some() && self.scheduled(session, bond, plan.map(|p| p.signed_round)).await? != authority {
+            return Err("scheduled slice is no longer on the active branch".into());
+        }
         crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
             .await
             .ok_or_else(|| format!("{}: slice block {hash} was not submitted", crate::palw_producer::PALW_PRODUCER_EXITING))?
             .map_err(|e| format!("the chain refused a slice block: {e}"))?;
-        Ok(hash)
+        Ok(Some(hash))
     }
 }
 

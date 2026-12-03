@@ -5591,7 +5591,7 @@ impl VirtualStateProcessor {
     /// not the store tip. Walking is a no-op when they agree. testnet-11 2026-09-21 `df80394b`
     /// committed the store tip `a9a629…` while validators compared the selected-parent root
     /// `7d36f3…` and disqualified a UTXO-valid chain block on that mismatch alone.
-    pub(super) fn palw_v2_state_at(
+    pub(crate) fn palw_v2_state_at(
         &self,
         at: BlockHash,
     ) -> Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)> {
@@ -9393,7 +9393,11 @@ impl VirtualStateProcessor {
             let source = self.exec_carrier_source.get().ok_or(PalwLocalTransitionFaultV1::Context(
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
             let window = match source.inclusion_window(ghostdag_data.selected_parent, accepting_block, daa_score, &policy) {
-                Ok(window) => window,
+                Ok(window) => match self.exec_rate_clock_ms(ghostdag_data.selected_parent, &policy) {
+                    Ok(ms) if window.rate_clock_ms == ms => window,
+                    Ok(_) | Err(LookupError::Invalid(_)) => return Ok(Some(verdicts)),
+                    Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
+                },
                 // No merged fee or credit can be granted by an invalid outer
                 // carrier. The state fold rejects the accepting carrier itself.
                 Err(LookupError::Invalid(_)) => return Ok(Some(verdicts)),
@@ -9415,6 +9419,11 @@ impl VirtualStateProcessor {
                     Err(LookupError::Invalid(_)) => continue,
                     Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
                 };
+                match self.exec_rate_clock_ms(anchor, &policy) {
+                    Ok(ms) if receipt.inclusion_window().rate_clock_ms == ms => (),
+                    Ok(_) | Err(LookupError::Invalid(_)) => continue,
+                    Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
+                }
                 let Some(spend) = receipt.spend() else { continue };
                 if !window.admits_merged_slot(spend.slot, &policy) || envelope.anchor != spend.signed_anchor
                     || envelope.executor_bond != spend.producer
@@ -9532,6 +9541,13 @@ impl VirtualStateProcessor {
                     .coinbase_manager
                     .deserialize_coinbase_payload(&transactions.first().ok_or(Refusal::PayoutMismatch)?.payload)
                     .map_err(|_| Refusal::PayoutMismatch)?;
+                if let Some((receipt, _)) = verified {
+                    let binding = receipt.spend().and_then(|spend| spend.tx_binding()).ok_or(Refusal::PermitNotGranted)?;
+                    if kaspa_consensus_core::coinbase::palw_coinbase_marker(coinbase.miner_data.extra_data.as_ref())
+                        != Some(binding.marker()) {
+                        return Err(Refusal::PermitNotGranted);
+                    }
+                }
                 if coinbase.miner_data.script_public_key
                     != kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&bond.payout_payload.as_bytes())
                 {
@@ -12950,7 +12966,37 @@ impl VirtualStateProcessor {
         }
     }
 
-    pub(super) fn exec_schedule_policy_at(&self, daa: u64) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
+    pub(crate) fn preflight_common_carrier(&self, tip:BlockHash, anchor:BlockHash, body:&kaspa_consensus_core::block::Block,
+        policy:&kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) -> std::io::Result<()> {
+        use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
+        let source = self.exec_carrier_source.get().ok_or(std::io::ErrorKind::NotFound)?;
+        let error = |e| match e {
+            LookupError::Invalid(why) => std::io::Error::new(std::io::ErrorKind::InvalidData,why),
+            LookupError::Local(f) => std::io::Error::other(f.to_string()),
+        };
+        let receipt = source.candidate(tip,anchor,body,policy).map_err(error)?;
+        if let Some(spend) = receipt.spend() {
+            let window = source.inclusion_window(tip,None,body.header.daa_score,policy).map_err(error)?;
+            if !window.admits_merged_slot(spend.slot,policy) {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"signed permit outside accepting slot window"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Compute the candidate clock from the parent named in this consensus
+    /// instance, including a staging instance during IBD. Never substitute
+    /// the virtual tip's timestamp when reading a historical permit.
+    pub(crate) fn exec_rate_clock_ms(
+        &self, parent: BlockHash, policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+    ) -> Result<u64, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError> {
+        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
+        use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
+        let stamp = self.headers_store.get_timestamp(parent).map_err(|_| LookupError::Local(HistoryUnavailable))?;
+        policy.rate_clock.elapsed_ms(stamp).ok_or(LookupError::Invalid("SCHEDULE parent clock precedes profile origin"))
+    }
+
+    pub(crate) fn exec_schedule_policy_at(&self, daa: u64) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
         self.native_redemption_params_v33.palw_winner_schedule_policy().filter(|policy|
             daa >= policy.activation_daa && self.palw_common_admission_active_at(daa)
             && self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(daa)
@@ -12994,16 +13040,18 @@ impl VirtualStateProcessor {
             let planned = match planned {
                 Some(plan) => {
                     let window = source.inclusion_window(sink, None, virtual_state.daa_score, &policy).ok()?;
-                    window.permits_signing_slot(plan.slot, policy.permit_lifetime_slots).then_some(plan)
+                    let clock = self.exec_rate_clock_ms(sink, &policy).ok()?;
+                    (window.rate_clock_ms == clock && window.permits_signing_slot(plan.slot, policy.permit_lifetime_slots)).then_some(plan)
                 }
                 None => None,
             };
             planned.filter(|p| p.selected_parent == sink && p.template_anchor == anchor && p.signed_round == round)
                 .and_then(|p| {
-                    let permit = state.planned_exec_permit(&p, &policy, self.palw_network_domain_v2(), virtual_state.daa_score,
+                    let permit = state.planned_lane_permit(&p, &policy, self.palw_network_domain_v2(), virtual_state.daa_score,
                         self.native_redemption_params_v33.palw_current_protocol_cut())?;
+                    let tx = p.hold.purpose == kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Transactions;
                     scheduled = Some(p);
-                    Some(permit)
+                    tx.then_some(permit)
                 }).into_iter().collect()
         } else {
             state

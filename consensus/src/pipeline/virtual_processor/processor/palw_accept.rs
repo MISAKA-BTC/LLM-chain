@@ -4214,9 +4214,13 @@ impl VirtualStateProcessor {
         let mut extras = kaspa_consensus_core::palw_state_v2::PalwTransitionExtrasV1 {
             testnet_common_tb1,
             winner_material_stock_bytes: self.native_redemption_params_v33.palw_winner_material_stock_at(daa_score),
+            schedule_acceptance: None,
+            schedule_plan_acceptance: None,
+            schedule_checkpoints: Vec::new(),
             merged_exec_carriers: Vec::new(),
-            exec_carrier: exec_schedule_policy.as_ref()
-                .and_then(|policy| self.exec_carrier_source.get().map(|source| source.resolve(point, policy))),
+            // Object and fee rehearsals have no finalized native block identity.
+            // The UTXO candidate owner attaches this once, alongside its accepted order.
+            exec_carrier: None,
             exec_schedule_policy,
             testnet_winner_contracts: testnet_common_tb1
                 && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa_score),

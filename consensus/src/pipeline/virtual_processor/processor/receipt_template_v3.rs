@@ -16,6 +16,11 @@ impl VirtualStateProcessor {
         sign: &mut dyn FnMut(&mut Header),
     ) -> Result<BlockTemplate, RuleError> {
         let daa = template.block.header.daa_score;
+        // The legacy receipt-spend lane has no common-carrier right. In
+        // particular it cannot spend an old receipt as a scheduled EXEC_TX.
+        if self.exec_schedule_policy_at(daa).is_some() {
+            return Err(RuleError::UnknownPowAlgoId(kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_RECEIPT_V3));
+        }
         let Some(policy) = self.palw_manifest_ingress_v3.filter(|p| p.active_at(daa)) else {
             sign(&mut template.block.header);
             template.block.header.finalize();

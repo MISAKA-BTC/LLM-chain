@@ -132,6 +132,10 @@ impl<'a> VssHolder<'a> {
         self.require_complete_exchange()?;
         let (transcript, cuts) =
             read_vss_public(native, parent, self.roster, &self.round, self.dealer as usize, window, max_span, false)?;
+        self.consistent_from_transcript(&transcript, cuts[2])
+    }
+
+    fn consistent_from_transcript(&self, transcript: &PublicTranscript, cut: Hash64) -> io::Result<Option<Vec<u8>>> {
         if !transcript.has_complaints()
             || !transcript.resolved_joint_complaints()
             || !self.complaints_are_recorded(&transcript)
@@ -147,7 +151,7 @@ impl<'a> VssHolder<'a> {
                 return Ok(None);
             }
         }
-        Ok(Some(vss_broadcast_message(&self.round, self.dealer, self.holder, cuts[2], VssBroadcast::Consistent)))
+        Ok(Some(vss_broadcast_message(&self.round, self.dealer, self.holder, cut, VssBroadcast::Consistent)))
     }
 
     /// Obtain the local share and unsigned Ready only after the selected
@@ -163,6 +167,38 @@ impl<'a> VssHolder<'a> {
         let dealer = self.dealer as usize;
         let (transcript, cuts) = read_vss_public(native, parent, self.roster, &self.round, dealer, window, max_span, true)?;
         Ok(self.ready_from_transcript(&transcript, &cuts, window.consistent_end))
+    }
+
+    /// Produce only the public messages required by the selected SCHEDULE phase.
+    pub fn schedule_messages(
+        &self, native: &dyn ConsensusApi, parent: Hash64, timing: &crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleTimingPlan,
+        max_span: u64, mut max_entries: usize, local_coefficients: Option<[Tb1Field; 4]>,
+    ) -> io::Result<Vec<Vec<u8>>> {
+        let scores = [timing.exchange_through, timing.complaints_through, timing.reveals_through, timing.ready_after];
+        let blue = native.get_header_blue_score(parent).map_err(io::Error::other)?;
+        let Some(phase) = scores.windows(2).position(|w| (w[0]..w[1]).contains(&blue)) else { return Ok(Vec::new()) };
+        let (transcripts, cuts) = super::vss_public::schedule_phase_transcripts(native, parent, self.roster, &self.round, scores,
+            max_span, &mut max_entries, phase)?;
+        let transcript = &transcripts[self.dealer as usize];
+        if phase == 0 { return self.complaint_messages(cuts[0]); }
+        if phase == 2 {
+            self.require_complete_exchange()?;
+            return Ok(self.consistent_from_transcript(transcript,cuts[2])?.into_iter().collect());
+        }
+        if self.dealer != self.holder { return Ok(Vec::new()); }
+        let coeff = local_coefficients.ok_or_else(|| invalid("missing SCHEDULE dealer polynomial"))?;
+        let mut accused = None;
+        for (&(holder, peer), values) in &transcript.complaints {
+            let (row,column) = bootstrap_dealer_pair(coeff,self.roster.coordinates[holder]);
+            let actual = cross_check_values(&row,&column,self.roster.coordinates[peer]);
+            if actual == *values {continue;}
+            if accused.is_some_and(|prior| prior != holder) {return Err(invalid("SCHEDULE dealer correction exceeds disclosure budget"));}
+            accused = Some(holder);
+        }
+        Ok(accused.map(|holder| {
+            let (row,column) = bootstrap_dealer_pair(coeff,self.roster.coordinates[holder]);
+            vss_broadcast_message(&self.round,self.dealer,self.holder,cuts[1],VssBroadcast::Reveal {holder:holder as u32,row:&row,column:&column})
+        }).into_iter().collect())
     }
 
     pub fn schedule_ready(

@@ -19,7 +19,7 @@ pub struct Tb1RecoveredDealer {
     pub support: Vec<Tb1DealerPoint>,
 }
 
-pub(super) fn matrix_cells(f: usize, errors: usize, releases: usize) -> Result<usize, Tb1PolynomialError> {
+pub(crate) fn matrix_cells(f: usize, errors: usize, releases: usize) -> Result<usize, Tb1PolynomialError> {
     errors
         .checked_mul(2)
         .and_then(|twice| f.checked_add(twice))

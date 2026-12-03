@@ -13,6 +13,8 @@ claim数、外側carrier、EXEC、Court、乱数controlを別々に増やすと�
 
 EXECは認証済み仕事に由来する有限の権利とし、事前scheduleと全kind共通の搬送容量に従わせる。新規受付より既受理Court・controlの必要容量を保護する。難易度、時計、発行、失効、優先処理はRFCを正本とする。
 
+2026-12-03、testnet-12の初回割当は、保護容量を除いて固定した空きslotと既発行creditを独立に順位付けし、同順位を対応させる方式を採択した。取消し後の空きslotへの繰上げは行わない。[RFC-0014 §3.1](../rfc/0014-exec-schedule-and-capacity.md)
+
 ## 判断理由
 
 - 合意に必要な仕事が増えた場合にも、Nodeの処理上界を維持するため。

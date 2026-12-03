@@ -1628,7 +1628,7 @@ impl VirtualStateProcessor {
             // walks this loop exactly as it did before the field existed.
             // ADR-0088 Decision 11: the registry's three rent-priced objects burn their rent the
             // same way, behind their own fence; the map is collected when either fence is armed.
-            let collect_carrier_fees = self.palw_certification_rent_at(pov_daa_score)
+            let collect_carrier_fees = self.exec_schedule_policy_at(pov_daa_score).is_some() || self.palw_certification_rent_at(pov_daa_score)
                 || self.palw_model_lines_active_at(pov_daa_score)
                 || self.palw_tir_public_conviction_v1.is_some_and(|f| f.is_active(pov_daa_score));
             let mut block_fee = 0u64;
@@ -2742,7 +2742,7 @@ impl VirtualStateProcessor {
         if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(header.daa_score)
             && candidate.transactions.iter().any(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
                 && tx.payload.starts_with(kaspa_consensus_core::palw_tb1::vss_public::successor_ready::COMMON_JOINT_TAG)) {
-            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point).map(|entry| entry.amount));
+            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point));
         }
         if let Some(preparation) = self.resolve_private_tb1_preparation(&candidate, selected_parent)? {
             return Ok(Some(preparation));
@@ -2760,7 +2760,7 @@ impl VirtualStateProcessor {
             .and_then(|tx| coinbase_payload_extra_data(&tx.payload))
             .and_then(palw_coinbase_marker)
         else {
-            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point).map(|entry| entry.amount));
+            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point));
         };
         if let Some(profile) = self.native_redemption_params_v33.mainnet_model_profile_at(header.daa_score)
             && let Some(rotation) = kaspa_consensus_core::palw_tb1::mad2_rotation::verify(

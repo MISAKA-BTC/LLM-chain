@@ -1,7 +1,8 @@
 //! Registered HEX64 Court terms. All offsets are DAA from the accepted Original.
 use borsh::{BorshDeserialize, BorshSerialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub from_daa: u64,
     pub notice: u64,

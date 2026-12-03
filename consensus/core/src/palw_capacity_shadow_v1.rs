@@ -707,7 +707,7 @@ pub fn palw_capacity_route_of_record_v1(
             PalwCapacityRouteV1::Refuted
         }
         PalwOffenceKindV1::PanelFalseValidV2 => PalwCapacityRouteV1::SeatFinding,
-        PalwOffenceKindV1::ExecutorEquivocation | PalwOffenceKindV1::PanelFalseValid | PalwOffenceKindV1::CourtExecutorGuilty => {
+        PalwOffenceKindV1::ExecutorEquivocation | PalwOffenceKindV1::PanelFalseValid | PalwOffenceKindV1::CourtExecutorGuilty | PalwOffenceKindV1::Tb1ReleaseConflict => {
             PalwCapacityRouteV1::Other
         }
     }
