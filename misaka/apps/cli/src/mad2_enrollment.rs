@@ -37,6 +37,7 @@ fn genesis_market_review(
                     genesis_rows.push(serde_json::json!({
                         "model":class_id, "artifact":artifact_root, "wholeMarket":state.model_market(class_id),
                         "migrationPending":state.moe3_legacy_market_pending(*class_id),
+                        "migrationWaitingClaim":state.moe3_migration_waiting_claim(*class_id),
                         "migrationCompleted":state.moe3_legacy_market_migrated(*class_id),
                         "moe3Exists":state.moe3_market(*class_id).is_some(),
                         "marketEligibleUnderMigrationRules":state.check_admission_genesis_market(*class_id, *artifact_root, true).is_ok(),

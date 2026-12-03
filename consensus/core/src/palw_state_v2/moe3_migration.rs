@@ -67,6 +67,14 @@ impl PalwChainStateV2 {
         Ok(())
     }
 
+    /// First outstanding claim the migration worker will reach in its next bounded claim page.
+    pub fn moe3_migration_waiting_claim(&self, model: Hash64) -> Option<Hash64> {
+        let progress = self.migration_progress(model)?;
+        if !progress.holders_done { return None; }
+        self.claims.range((progress.after.map(Excluded).unwrap_or(Unbounded), Unbounded)).take(PAGE)
+            .find_map(|(id, claim)| claim.can_change_legacy_reserve(model).then_some(*id))
+    }
+
     fn migration_progress(&self, model: Hash64) -> Option<Progress> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &row(PENDING, model))
     }
@@ -360,6 +368,9 @@ mod tests {
         assert_eq!(b.state.moe3_legacy_market_history(qwen).as_ref(), state.model_market(&qwen));
         assert!(b.state.model_market(&qwen).is_none());
         assert!(b.state.moe3_legacy_market_pending(base));
+        assert!(b.state.moe3_migration_waiting_claim(qwen).is_none());
+        let waiting = b.state.moe3_migration_waiting_claim(base).expect("migration must preserve the old claim entitlement");
+        assert!(b.state.claims[&waiting].can_change_legacy_reserve(base));
         assert!(b.state.moe3_market(base).is_none());
         assert_eq!(b.state.model_market(&base), state.model_market(&base));
         assert_eq!(b.state.model_positions, state.model_positions);

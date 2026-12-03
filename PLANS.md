@@ -828,3 +828,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1共通役務・初回復旧の発効DAA算定方針を採択。実装統合・ビルド許可時の4台の最大virtual DAA＋512を共用。4台観測CLI、Node設定、署名依頼の出力に反映。数値固定・ビルド・公開有効化は未実施。
 - TB1署名本文・依頼・証明書の出力時に、ビルド許可時の4台観測を再読し、最大virtual DAA＋512と計画の両境界・旧paramsを照合。別の境界で出力を拒否する回帰を含むPython対象59件成功。境界の具体値と署名は未確定。
 - 有償Miner・G14・Court・Final・受賞CLIのEXEC close／Original入力にblock hash指定を追加。選択枝の保持本文、未保持なら同hashで認証したRPC本文を使う。Original送信時の再照合も保持済みcloseに対応。既存のファイル入力を保全。Rust構文確認のみ。
+- MAD2の登録前レビューと採択後の監査で、旧市場の移行workerが次の有限ページで待つ実Claim IDを照会できるようにした。SmolLM2のYES票・市場生成・移行中・モデル別配分を同じ選択tipで別々に確認できる。承認・予算Python26件成功。Rust構文のみ確認。

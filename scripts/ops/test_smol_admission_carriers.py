@@ -210,6 +210,11 @@ class FundingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'signed disclosure'):
                     verify_vote(args, rpc)
             self.assertIs(result['miningAuthorized'], False)
+            self.assertIsNone(result['marketMigrationPending'])
+            with patch.dict(model, marketExists=False, marketMigrationPending=True, marketMigrationWaitingClaim=anchor):
+                pending = verify_vote(args, rpc)
+                self.assertEqual((pending['marketExists'], pending['marketMigrationPending'], pending['marketMigrationWaitingClaim']),
+                                 (False, True, anchor))
             self.assertIsNone(result['nextAllocationBoundaryDaa'])  # older nodes
             model.update(selectedAllocationEpoch=2, nextAllocationBoundaryDaa=40)
             boundary = verify_vote(args, rpc)
