@@ -717,6 +717,13 @@ class CommonRecoveryTest(unittest.TestCase):
         seats = proposal()['seats']
         expected = r.bound_successor_keys(seats, materials)
         self.assertEqual(len(expected), 256)
+        bindings = r.successor_key_bindings(seats, materials)
+        self.assertEqual(b''.join(bytes.fromhex(row['keyCommitment']) for row in bindings), expected)
+        self.assertEqual([row['seat'] for row in bindings], list(range(4)))
+        with self.assertRaisesRegex(ValueError, 'noncanonical'):
+            r.successor_key_bindings(seats[::-1], materials)
+        with self.assertRaisesRegex(ValueError, 'repeated bond'):
+            r.successor_key_bindings([*seats[:3], dict(seats[3], index=seats[0]['index'])], materials)
         self.assertNotEqual(expected, r.bound_successor_keys(seats[::-1], materials))
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             r.bound_successor_keys(seats, [materials[0]]*4)

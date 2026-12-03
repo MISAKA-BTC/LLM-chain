@@ -6,6 +6,16 @@
 
 現行の初回署名資料は `tb1_common_recovery_request.py` の TB1HCR01 経路で作成する。後継4席の公開鍵を固定し、旧4席のうち3席以上が同一計画を認証する。[初回復旧手順](../../docs/rfc/0006-tb1-randomness-and-release.md)
 
+### 容量採択前の後継公開鍵照合
+
+各候補席が `misaka mining prepare-tb1-keys --existing-only --custody "$CUSTODY"` で公開資料を取り出し、集約者は operator 順の4席（各行に `operator`、`transactionId`、`index` を持つJSON配列）と同順の公開資料を照合する。
+
+```bash
+python3 scripts/drills/tb1_successor_key_review.py "$SEATS" "$KEY0" "$KEY1" "$KEY2" "$KEY3"
+```
+
+出力の `successorKeyBindings` は、後の署名依頼で同じ4席と鍵を使ったときの値と照合できる。Bondの適格性と鍵の所持は後継計画の台帳審査・鍵登録で確認する。このコマンドは計画や署名を作成しない。
+
 ### 現行CLIでの前任3席の認可
 
 採択済みprofileを持つノードで署名依頼を準備するときは、`tb1_common_recovery_request.py` の `--review-out` と一緒に `--preview-rpc-port PORT` を指定できる。ファイル出力前に同一の公開packetを選択tipで審査し、成功時には `nativePreview` にそのtip・DAA・assignment・rulesetを記録する。各席は署名直前にも現在の選択枝で審査する。

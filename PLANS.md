@@ -800,3 +800,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - TB1署名前審査に共同Readyの論理読取上界を追加。50/18/18/18 blue案は208本文、非coinbaseのMass算定サイズだけで上界26,000,000 B。coinbase・ヘッダー等を含まない。公開容量の1 MiB案は全履歴を再読する現実装に対して未裏付け。Python回帰53件合格。VPS再計測・公開profile変更なし。
 - TB1HCR01初回共同Readyは判定後にreceiptとPREPAREDを保存する。この2行の最大1,680 BをEXEC予約に一度計上し、Nodeと署名前審査を統一した。実Borsh長のRust回帰を追加。Python回帰53件成功、Rust構文・差分確認。初回履歴走査の代替資料には使えない。
 - TB1共同Readyの履歴再読にcoinbaseの出力・payload上限を反映。208本文の日程では取引部分のMass用サイズが計43,027,296 B以下。ヘッダー・GHOSTDAGと独立した値。Python回帰53件成功。公開設定・署名・資金使用なし。
+- 管理4台で /root・/opt・/var/lib の深さ6まで（DB・target・Gitを除く）を読み取り確認。common-87-keys ディレクトリは検出されず、PATHのCLIから現行鍵準備コマンドも確認できなかった。別保管の有無は未確認。容量採択前に4席の公開資料とBondを署名依頼と同じ符号化で照合できるオフライン入口を追加。実鍵生成・署名・ビルドなし。

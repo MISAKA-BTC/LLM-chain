@@ -333,6 +333,23 @@ def recovery_ruleset(config):
     ).digest()
 
 
+def encode_common_seats(seats):
+    if not isinstance(seats, list) or len(seats) != 4:
+        raise ValueError('expected four ordered common seats')
+    operators, bonds = [], []
+    encoded = bytearray()
+    for seat in seats:
+        fields(seat, 'operator transactionId index')
+        operator = digest(seat['operator'], 64)
+        bond = digest(seat['transactionId'], 64) + struct.pack('<I', uint(seat['index'], 32))
+        operators.append(operator)
+        bonds.append(bond)
+        encoded.extend(operator + bond)
+    if operators != sorted(set(operators)) or len(set(bonds)) != 4:
+        raise ValueError('noncanonical operator order or repeated bond')
+    return encoded
+
+
 def body_for(proposal, old_exec_release):
     fields(proposal, 'ruleset stableAnchor validFromDaa deadlineExclusiveDaa suite seats rounds serviceFromDaa '
            'serviceUntilExclusive evidenceUntilExclusive exposureSompi maxCandidates')
@@ -349,19 +366,7 @@ def body_for(proposal, old_exec_release):
     if start < config['initialRecoveryActivationDaa']:
         raise ValueError('recovery window starts before an activation boundary')
     seats = proposal['seats']
-    if not isinstance(seats, list) or len(seats) != 4:
-        raise ValueError('expected four ordered common seats')
-    operators, bonds = [], []
-    encoded = bytearray()
-    for seat in seats:
-        fields(seat, 'operator transactionId index')
-        operator = digest(seat['operator'], 64)
-        bond = digest(seat['transactionId'], 64) + struct.pack('<I', uint(seat['index'], 32))
-        operators.append(operator)
-        bonds.append(bond)
-        encoded.extend(operator + bond)
-    if operators != sorted(set(operators)) or len(set(bonds)) != 4:
-        raise ValueError('noncanonical operator order or repeated bond')
+    encoded = encode_common_seats(seats)
     roster = hash_bytes('MISAKA/TB1/common-duty/first-cohort/v2', encoded)
     suite = digest(proposal['suite'], 64)
     plan = bytearray(suite + roster)
@@ -1192,6 +1197,13 @@ def bound_successor_keys(seats, materials):
     return bytes(commitments)
 
 
+def successor_key_bindings(seats, materials):
+    encode_common_seats(seats)
+    roots = bound_successor_keys(seats, materials)
+    return [dict(seat=i, **seat, keyCommitment=roots[64*i:64*(i+1)].hex())
+            for i, seat in enumerate(seats)]
+
+
 def review_packet(body, manifest, witness):
     if witness:
         raise ValueError("all-bond recovery requires an empty roster witness")
@@ -1312,10 +1324,8 @@ def main():
         context = KEY_BOUND_RECOVERY_CONTEXT if key_bound else COMMON_RECOVERY_CONTEXT
         seat_bindings = []
         if key_bound:
-            key_roots = bound_successor_keys(proposal['seats'], [json.loads(path.read_bytes()) for path in args.successor_public_keys])
-            body += key_roots
-            seat_bindings = [dict(seat=i, **seat, keyCommitment=key_roots[64*i:64*(i+1)].hex())
-                             for i, seat in enumerate(proposal['seats'])]
+            seat_bindings = successor_key_bindings(proposal['seats'], [json.loads(path.read_bytes()) for path in args.successor_public_keys])
+            body += b''.join(bytes.fromhex(seat['keyCommitment']) for seat in seat_bindings)
         assignment = hash_bytes(context, body).hex()
         loads = capacity_review(proposal, short_freeze=short, authenticated_handover=key_bound,
                                 protected_mass=args.protected_block_mass)
