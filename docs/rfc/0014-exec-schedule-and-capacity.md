@@ -26,7 +26,7 @@ ScheduleIdは対象集合、authority、seed、割当、未来slotを束縛す�
 
 未発効の共通carrier実装のScheduleId v1は、ASCII domain `MISAKA/PALW/SCHEDULE/id/v1`、固定長Borshの `ScheduleFreeze`、freeze block（64 B）、独立SCHEDULE seed（32 B）、割当結果のcommitment（64 B）を順に連結してSHA3-512で求める。freezeにはネットワーク、世代、round、roster、対象credit集合、予約、割当policy、未来slot範囲が入る。同じfreeze・seed・割当を認証する署名者の組合せでIDは変わらない。公開証明とその包含先は別途照合する。割当commitmentは当該policyに従って認証済み集合からreaderが再計算する必要がある。
 
-未発効の共通carrier v1では、同じ世代・roundの予約を一つのfreeze blockで固定する。`credit_set` は ASCII domain `MISAKA/PALW/SCHEDULE/credit-set/v1`、予約件数（u64 little-endian）、次にwork ID（64 B）のバイト辞書順で各work IDと用途1 B（EXEC_TX=0、EXEC_SLICE=1）を連結したSHA3-512とする。Nodeは実際の予約行から再計算し、同じworkの重複、同じround内のfreeze内容の不一致、集合commitmentの不一致を拒否する。集合を固定する時点ではslotを割り当てない。
+未発効の共通carrier v1では、同じ世代・roundの予約を一つのfreeze blockで固定する。`credit_set` は ASCII domain `MISAKA/PALW/SCHEDULE/credit-set/v1`、予約件数（u64 little-endian）、次にwork ID（64 B）のバイト辞書順で各work IDと用途1 B（EXEC_TX=0、EXEC_SLICE=1）を連結したSHA3-512とする。Nodeは実際の予約行から再計算し、同じworkの重複、同じround内のfreeze内容の不一致、集合commitmentの不一致を拒否する。集合を固定する時点ではslotを割り当てない。同一freeze blockでは同じworkを別roundへ重複予約できない。現行形式のcold復元・pruned IBDでも、解放後に残るlockからこの条件を検査する。別blockで正規に解放済みcreditを再予約する場合は、その時点の受付条件に従う。
 
 未発効の新形式では、同じroundで最初のpermitを消費したブロックが、認証済みseed（32 B）と割当commitment（64 B）をそのroundのfreeze行に保存する。同じroundの後続消費はこの組と一致することを要する。cold復元・pruned IBDでは、この組とfreezeから各消費行のScheduleIdを再計算し、消費記録と対応しない組も拒否する。旧形式の行は従来の符号化で読み取る。
 
