@@ -253,6 +253,20 @@ def peak_interval_load(windows):
             for bound in ('minimum', 'maximum')}
 
 
+VSS_FIELD_BYTES = 66
+
+
+def public_vss_shapes(signature_bytes):
+    n = 4
+    envelope = 8 + 64 + 64 + 4 + 4 + 1 + signature_bytes
+    return (
+        ('complaint', n * n * (n - 1), envelope + 4 + 2 * VSS_FIELD_BYTES),
+        ('correction', n * n, envelope + 4 + 4 * VSS_FIELD_BYTES),
+        ('consistent', n * n, envelope),
+        ('ready', n * n, 8 + 4 + 64 + 4 + 4 + 64 + 64 + signature_bytes),
+    )
+
+
 def public_capacity_review(schedules, *, signature_bytes):
     """Count distinct public VSS records for the initial 4-holder, f=1 suite.
 
@@ -260,14 +274,7 @@ def public_capacity_review(schedules, *, signature_bytes):
     seat cannot also attest consistency for the same dealer. These are bounds
     on canonical payloads, not transport retries or reserved block capacity.
     """
-    n, field = 4, 66
-    envelope = 8 + 64 + 64 + 4 + 4 + 1 + signature_bytes
-    stages = (
-        ('complaint', n * n * (n - 1), envelope + 4 + 2 * field),
-        ('correction', n * n, envelope + 4 + 4 * field),
-        ('consistent', n * n, envelope),
-        ('ready', n * n, 8 + 4 + 64 + 4 + 4 + 64 + 64 + signature_bytes),
-    )
+    stages = public_vss_shapes(signature_bytes)
     windows = []
     for purpose, schedule in schedules.items():
         cuts = schedule['vssAndFreezeBlue']
@@ -288,7 +295,7 @@ def public_capacity_review(schedules, *, signature_bytes):
     amount, span, start, end, inside = max(peaks, key=lambda item: Fraction(item[0], item[1]))
     # TB1REL02: tag/count, then length-prefixed release messages and signatures.
     def batch_bytes(holders, dealers):
-        message = 4 + 64 + 64 + 64 + 4 + 4 + dealers * (4 + field)
+        message = 4 + 64 + 64 + 64 + 4 + 4 + dealers * (4 + VSS_FIELD_BYTES)
         return 8 + 4 + holders * (4 + message + signature_bytes)
     for window in windows:
         window['carrierLoadAtStageMinimum'] = carrier_load(9 if window['stage'] == 'ready' else 0, window['payloadBytesPerRecord'])

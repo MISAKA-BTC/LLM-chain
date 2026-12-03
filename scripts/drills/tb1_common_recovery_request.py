@@ -20,7 +20,7 @@ from pathlib import Path
 from tb1_public_carrier_capacity import check_public_carriers
 from tb1_recovery_request import (
     COMMON_RECOVERY_CONTEXT, KEY_BOUND_RECOVERY_CONTEXT, GENESIS, PREDECESSOR,
-    TESTNET12_BLOCK_MASS, carrier_load, digest, peak_interval_load, public_capacity_review, verify_detached,
+    TESTNET12_BLOCK_MASS, carrier_load, digest, peak_interval_load, public_capacity_review, public_vss_shapes, verify_detached,
     observe_timing, publication_depths, timing_review, timing_windows,
 )
 
@@ -81,8 +81,11 @@ def reviewed_stage_policy(profile, expected_id):
         compute, transient, _, _, transport, _ = phases['ROLE'][7]
         if compute < load['computeMass'] or transient < load['transientMass'] or transport < HANDOVER_BYTES:
             raise ValueError('ROLE certificate slice cannot carry TB1HCR01')
-        if phases['ROLE'][8][5] < INITIAL_PROOF_STOCK:
-            raise ValueError('ROLE retention slice cannot store the initial authority and proof')
+        vss = sum(count * size for _, count, size in public_vss_shapes(COMMON_SIGNATURE_BYTES))
+        for purpose, stages in phases.items():
+            minimum = vss + (INITIAL_PROOF_STOCK if purpose == 'ROLE' else 0)
+            if stages[8][5] < minimum:
+                raise ValueError(f'{purpose} retention slice needs at least {minimum} bytes of public evidence')
     return dict(stagePolicyId=actual.hex(), encodedBytes=len(encoded), profile=profile)
 
 

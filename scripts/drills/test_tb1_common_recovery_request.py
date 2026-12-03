@@ -259,7 +259,7 @@ class CommonRecoveryTest(unittest.TestCase):
         manifest = bytes(10520)
         predecessor = r.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', manifest).hex()
         plan = proposal()
-        rows = [[499999]*6] + [[1]*6 for _ in range(27)]
+        rows = [[499999]*5 + [9<<20]] + [[1]*6 for _ in range(27)]
         for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
             stages = rows[1+9*i:10+9*i]
             for row in stages[1:8]:
@@ -267,7 +267,7 @@ class CommonRecoveryTest(unittest.TestCase):
                 row[4] = 21000
             for row in stages[1:6]:
                 row[1] = 51000
-            stages[8][5] = 40000
+            stages[8][5] = 501073
             schedule = plan['rounds'][purpose]
             schedule.update(vssAndFreezeBlue=[100, 180, 240, 300, 360, 380+8*i],
                             releaseFromDaa=250+5*i, deadlineExclusiveDaa=255+5*i)
@@ -732,6 +732,8 @@ class CommonRecoveryTest(unittest.TestCase):
             rows = [profile['partition']] + sum(profile['phases'].values(), [])
             wire = b''.join(struct.pack('<6Q', *row) for row in rows) + struct.pack('<H', 2)
             return r.hash_bytes('MISAKA/TB1/stage-capacity-policy/authenticated-handover/v1', wire).hex()
+        for stages in profile['phases'].values():
+            stages[8][5] = 501073
         r.reviewed_stage_policy(profile, expected())
         report = r.capacity_review(proposal(), short_freeze=True, authenticated_handover=True)
         self.assertEqual([w['purpose'] for w in report['daaWindows'] if w['stage']=='successorAuthorization'], ['ROLE'])
@@ -746,8 +748,12 @@ class CommonRecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'verifier work'):
             r.reviewed_stage_policy(profile, expected())
         profile['partition'][2] = 100000
-        profile['phases']['ROLE'][8][5] = r.INITIAL_PROOF_STOCK - 1
-        with self.assertRaisesRegex(ValueError, 'retention'):
+        for purpose in ('EXEC', 'PANEL', 'ROLE'):
+            minimum = 470000 + (r.INITIAL_PROOF_STOCK if purpose == 'ROLE' else 0)
+            profile['phases'][purpose][8][5] = minimum - 1
+            with self.subTest(purpose=purpose), self.assertRaisesRegex(ValueError, 'retention'):
+                r.reviewed_stage_policy(profile, expected())
+            profile['phases'][purpose][8][5] = minimum
             r.reviewed_stage_policy(profile, expected())
 
     def test_wire(self):

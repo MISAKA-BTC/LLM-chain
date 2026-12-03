@@ -31,12 +31,31 @@ pub struct Policy {
     pub authenticated_handover: bool,
 }
 
+const VSS_ENVELOPE: u64 = 8 + 64 + 64 + 4 + 4 + 1 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64;
+const PUBLIC_VSS: [(usize, u64, u64); 4] = [
+    (1, 48, VSS_ENVELOPE + 4 + 2 * 66),
+    (2, 16, VSS_ENVELOPE + 4 + 4 * 66),
+    (3, 16, VSS_ENVELOPE),
+    (4, 16, 8 + super::ready_carrier::READY_MESSAGE_BYTES as u64 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64),
+];
+
 impl Policy {
     /// A signature or reconstruction cannot be covered by a zero-work reservation.
     /// The positive weights and per-block budgets still require profile calibration.
     pub(crate) fn reserves_verification_work(&self) -> bool {
         self.partition.0[2] > 0 && self.phases.iter().all(|phases| {
             [0, 1, 2, 3, 4, 6, 7].into_iter().all(|phase| phases[phase].0[2] > 0)
+        })
+    }
+
+    /// Each purpose retains its distinct canonical public VSS records through its evidence window.
+    /// ROLE also owns the initial certificate, four key commitments and authority ID.
+    pub(crate) fn reserves_public_evidence(&self) -> bool {
+        let vss: u64 = PUBLIC_VSS.iter().map(|&(_, count, bytes)| count * bytes).sum();
+        let proof = 8 + super::common_rebootstrap::KEY_BOUND_BODY_LEN + 10520 + 1 + 4 * 4628 + 4 + 4 * 64 + 64;
+        self.phases.iter().enumerate().all(|(purpose, stages)| {
+            let extra = if purpose == super::rebootstrap::RecoveryPurpose::Role.ordinal() as usize { proof as u64 } else { 0 };
+            stages[8].0[5] >= vss + extra
         })
     }
 
@@ -104,18 +123,13 @@ impl Reservation {
             return false;
         }
         let envelope = super::winner_capacity::funded_control_envelope();
-        let signature_bytes = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64;
-        let frame = 8 + 64 + 64 + 4 + 4 + 1 + signature_bytes;
         let release_message = 4 + 3 * 64 + 4 + 4 + 4 * (4 + 66);
-        let stages = [
-            (1, 48u64, frame + 4 + 2 * 66),
-            (2, 16, frame + 4 + 4 * 66),
-            (3, 16, frame),
-            (4, 16, 8 + super::ready_carrier::READY_MESSAGE_BYTES as u64 + signature_bytes),
+        let signature_bytes = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64;
+        let publication = [
             (6, 1, 8 + 4 + 4 * (4 + release_message + signature_bytes)),
             (7, 1, 8 + 2 * 64),
         ];
-        for (phase, count, payload) in stages {
+        for (phase, count, payload) in PUBLIC_VSS.into_iter().chain(publication) {
             let Ok(mass) = native.non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..envelope })
                 else { return false };
             for purpose in &self.windows {
@@ -170,11 +184,7 @@ impl Reservation {
         let Ok(mass) = NativeCarriageMassParamsV22::from_consensus_params(params).non_contextual_envelope(&envelope) else {
             return false;
         };
-        // A new cohort retains either an initial 4-vote certificate and key roots, or its
-        // handover statement and certificate. The initial record is the larger bound.
-        let initial = 8 + super::common_rebootstrap::KEY_BOUND_BODY_LEN + 10520 + 1 + 4 * 4628;
         mass.compute_mass <= slice[0] && mass.transient_mass <= slice[1] && payload <= slice[4]
-            && role[8].resources.0[5] >= (initial + 4 + 4 * 64 + 64) as u64
     }
 
     fn make(policy: &Policy, assignment: Hash64, plan: &RecoveryPlan, blue: u64, daa: u64, evidence_end: u64) -> Option<Self> {
@@ -287,7 +297,7 @@ impl Allocation {
         evidence_end: u64,
     ) -> io::Result<Option<Self>> {
         let Some(policy) = params.palw_tb1_stage_capacity_policy() else { return Ok(None) };
-        if (policy.authenticated_handover && (!policy.short_freeze || !policy.reserves_verification_work())) || state.tb1_stage_reservation(assignment)?.is_some() {
+        if (policy.authenticated_handover && (!policy.short_freeze || !policy.reserves_verification_work() || !policy.reserves_public_evidence())) || state.tb1_stage_reservation(assignment)?.is_some() {
             return Ok(None);
         }
         let Some(reservation) = Reservation::make(policy, assignment, plan, blue, daa, evidence_end) else { return Ok(None) };
