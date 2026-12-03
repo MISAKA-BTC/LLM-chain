@@ -1,0 +1,114 @@
+{
+  "observedUtc": "2026-12-03T18:30:23.796154+00:00",
+  "network": "testnet-12",
+  "agreeingNodes": [
+    "misaka-ibm",
+    "root@95.111.236.186",
+    "root@5.104.81.23",
+    "root@169.58.232.113"
+  ],
+  "modelId": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+  "registrantBond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1",
+  "commonObservation": {
+    "viewDaa": 24066,
+    "sink": "490db52b241c0637f3ba86feec4b8c464991e1fb72e5d12b1f0331901364b23c13707f5c7449db5fca5220204143fbc2db7c8e7c09cd4b2eba7ab29bc2dbe748",
+    "virtualDaa": 24065,
+    "authorityEnrolled": false,
+    "model": {
+      "effectiveAdmissionYes": null,
+      "authorized": false,
+      "stopped": false
+    },
+    "assigned": false,
+    "epoch": {
+      "accruedSompi": 401066066550240,
+      "index": 7,
+      "startDaa": 23440,
+      "sumA": "154618351126956"
+    },
+    "selectedModelAllocation": null,
+    "bonds": {
+      "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0": {
+        "chainPoint": "490db52b241c0637f3ba86feec4b8c464991e1fb72e5d12b1f0331901364b23c13707f5c7449db5fca5220204143fbc2db7c8e7c09cd4b2eba7ab29bc2dbe748",
+        "bondCollateral": 93906221001040,
+        "bondCommitted": "682557204430",
+        "bondExposureCeiling": "46953110500520",
+        "bondReservedExposure": "2240592557",
+        "bondProducerFloorShortfall": 0
+      },
+      "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1": {
+        "chainPoint": "490db52b241c0637f3ba86feec4b8c464991e1fb72e5d12b1f0331901364b23c13707f5c7449db5fca5220204143fbc2db7c8e7c09cd4b2eba7ab29bc2dbe748",
+        "bondCollateral": 93906221001040,
+        "bondCommitted": "1207675610201",
+        "bondExposureCeiling": "46953110500520",
+        "bondReservedExposure": "0",
+        "bondProducerFloorShortfall": 0
+      },
+      "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:2": {
+        "chainPoint": "490db52b241c0637f3ba86feec4b8c464991e1fb72e5d12b1f0331901364b23c13707f5c7449db5fca5220204143fbc2db7c8e7c09cd4b2eba7ab29bc2dbe748",
+        "bondCollateral": 93906321001040,
+        "bondCommitted": "899055422475",
+        "bondExposureCeiling": "46953160500520",
+        "bondReservedExposure": "320084651",
+        "bondProducerFloorShortfall": 0
+      },
+      "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:3": {
+        "chainPoint": "490db52b241c0637f3ba86feec4b8c464991e1fb72e5d12b1f0331901364b23c13707f5c7449db5fca5220204143fbc2db7c8e7c09cd4b2eba7ab29bc2dbe748",
+        "bondCollateral": 93906321001040,
+        "bondCommitted": "1011717424354",
+        "bondExposureCeiling": "46953160500520",
+        "bondReservedExposure": "640169302",
+        "bondProducerFloorShortfall": 0
+      },
+      "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:4": {
+        "chainPoint": "490db52b241c0637f3ba86feec4b8c464991e1fb72e5d12b1f0331901364b23c13707f5c7449db5fca5220204143fbc2db7c8e7c09cd4b2eba7ab29bc2dbe748",
+        "bondCollateral": 93906321001040,
+        "bondCommitted": "926820817131",
+        "bondExposureCeiling": "46953160500520",
+        "bondReservedExposure": "0",
+        "bondProducerFloorShortfall": 0
+      },
+      "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5": {
+        "chainPoint": "490db52b241c0637f3ba86feec4b8c464991e1fb72e5d12b1f0331901364b23c13707f5c7449db5fca5220204143fbc2db7c8e7c09cd4b2eba7ab29bc2dbe748",
+        "bondCollateral": 93906321001040,
+        "bondCommitted": "1116908176921",
+        "bondExposureCeiling": "46953160500520",
+        "bondReservedExposure": "6721778490",
+        "bondProducerFloorShortfall": 0
+      },
+      "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:6": {
+        "chainPoint": "490db52b241c0637f3ba86feec4b8c464991e1fb72e5d12b1f0331901364b23c13707f5c7449db5fca5220204143fbc2db7c8e7c09cd4b2eba7ab29bc2dbe748",
+        "bondCollateral": 93906321001040,
+        "bondCommitted": "1207675610201",
+        "bondExposureCeiling": "46953160500520",
+        "bondReservedExposure": "0",
+        "bondProducerFloorShortfall": 0
+      },
+      "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:7": {
+        "chainPoint": "490db52b241c0637f3ba86feec4b8c464991e1fb72e5d12b1f0331901364b23c13707f5c7449db5fca5220204143fbc2db7c8e7c09cd4b2eba7ab29bc2dbe748",
+        "bondCollateral": 93906321001040,
+        "bondCommitted": "1121574781797",
+        "bondExposureCeiling": "46953160500520",
+        "bondReservedExposure": "2560677208",
+        "bondProducerFloorShortfall": 0
+      }
+    }
+  },
+  "illustrativeQuoteSompi": 444562014000,
+  "illustrativeMinerReservationSompi": 1778248056000,
+  "conditionalFirstAllocation": {
+    "source": "testnet12-smol-assignment-sizing-23790.json",
+    "assumptions": "Full illustrated assignment promoted; unchanged other model weight; no clipping, other new weight or existing reward reservation for SmolLM2. Apply to the effective epoch only.",
+    "expectedModelWeight": "154618351126956",
+    "otherModelWeight": "154618351126956",
+    "minimumAccruedSompiForFullQuote": 889124028000,
+    "previousSompiProduces": 444562013999,
+    "minimumSompiProduces": 444562014000
+  },
+  "displayedBondRoom": {
+    "metric": "bondExposureCeiling minus bondCommitted; does not authenticate eligibility, gate_room, consent, lot, or available UTXO",
+    "minSompi": 45745434890319,
+    "maxSompi": 46270553296090,
+    "countAboveIllustrativeReservation": 8
+  }
+}
