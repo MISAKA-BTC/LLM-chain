@@ -93,6 +93,13 @@ fn allocation_view_reports_only_models_and_their_remaining_block_units() {
     state.bond_budget.as_mut().unwrap().reserve_model_blocks_v1(&model, (boundary - 100) * PALW_BUDGET_BLOCK_UNIT_V1, &mut Vec::new());
     assert_eq!(check_lead(&state, boundary - 1), Err(PalwBudgetRefusalV1::ModelBlockOpportunity));
     assert_eq!(check_lead(&state, boundary), Ok(()));
+    let quote = |daa| crate::palw_user_status_v1::palw_model_allocation_json_v1(&state, &params, Some(&model), daa).unwrap();
+    let last = quote(boundary - 1);
+    assert_eq!(last["allocationRollPending"], false);
+    assert_eq!(last["models"][0]["availableBlockUnits"], 0);
+    let next = quote(boundary);
+    assert_eq!(next["allocationRollPending"], true);
+    assert!(next["models"][0]["availableBlockUnits"].is_null());
 }
 
 #[test]

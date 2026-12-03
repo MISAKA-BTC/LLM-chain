@@ -557,6 +557,8 @@ pub fn palw_model_allocation_with_network_v1(
         })
     });
     let epoch = engine.and_then(|b| b.header.allocation);
+    let candidate_epoch = params.bond_budget().and_then(|mirror| mirror.allocation_epoch_at(now));
+    let roll_pending = candidate_epoch.is_some() && candidate_epoch != epoch.map(|e| e.index);
     // The row's weight was frozen when this epoch rolled. A prospective DAA
     // may already be across the fence while the selected parent still holds the prior roll.
     let uniform_epoch = epoch.filter(|e| {
@@ -576,7 +578,7 @@ pub fn palw_model_allocation_with_network_v1(
             "weight": row.weight.to_string(),
             "reservedSompi": row.reserved_sompi,
             "availableSompi": engine.map(|b| b.model_available(id)),
-            "availableBlockUnits": engine.zip(policy).and_then(|(b, p)| b.model_block_room_v1(p, id, now)),
+            "availableBlockUnits": engine.zip(policy).filter(|_| !roll_pending).and_then(|(b, p)| b.model_block_room_v1(p, id, now)),
             "tier": tier.name(),
             "historicalTierCPermille": raw_coefficient,
             "cPermille": if uniform { crate::palw_model_tier_v1::PALW_MODEL_TIER_APPROVED_PERMILLE_V1 } else { raw_coefficient },
@@ -614,6 +616,7 @@ pub fn palw_model_allocation_with_network_v1(
             "baseAttemptHasBlockRoom": base_attempt_has_block_room,
             "baseAttemptBudgetModel": base_model.map(|id| id.to_string()),
             "blockUnitsPerBlock": crate::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1,
+            "allocationRollPending": roll_pending,
             "nextAllocationEpochDaa": epoch.zip(policy).and_then(|(e, p)| e.start_daa.checked_add(p.epoch_daa)),
             "modelCount": total,
             "truncated": total > rows.len(),
