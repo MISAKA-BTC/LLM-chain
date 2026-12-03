@@ -774,7 +774,11 @@ fn a_capital_assignment_is_refused_below_its_fence_and_by_d3_and_counts_once_sea
     let assignment_view = |state: &PalwChainStateV2, daa| {
         crate::palw_user_status_v1::palw_capital_assignment_json_v1(state, &armed, &bond_key(1), daa).unwrap()
     };
-    assert!(assignment_view(&a1, 100)["pendingPromotionDaa"].is_null());
+    let initial = assignment_view(&a1, 100);
+    assert_eq!(initial["tipBlock"], a1.last_point().unwrap().block.to_string());
+    assert_eq!(initial["bondActive"], true);
+    assert_eq!(initial["assigned"], false);
+    assert!(initial["pendingPromotionDaa"].is_null());
     assert_eq!(assignment_view(&a2, 101)["pendingPromotionEpoch"], 2);
     assert_eq!(assignment_view(&a2, 101)["pendingPromotionDaa"], 120);
     assert!(d2.entries.iter().any(is_budget_entry));

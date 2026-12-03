@@ -630,7 +630,7 @@ pub fn palw_capital_assignment_json_v1(
     bond: &PalwBondKeyV2,
     now: u64,
 ) -> Option<Value> {
-    state.bond(bond)?;
+    let registered = state.bond(bond)?;
     let row = state.bond_budget().and_then(|b| b.assignment_row(bond));
     let promotion = row.filter(|row| row.pending.is_some()).and_then(|row| {
         let (from, policy) = params.bond_budget()?.allocation.as_ref()?;
@@ -648,6 +648,8 @@ pub fn palw_capital_assignment_json_v1(
         now,
         json!({
             "bond": palw_bond_key_text_v1(bond),
+            "tipBlock": state.last_point().map(|point| point.block.to_string()),
+            "bondActive": matches!(registered.status, crate::palw_state_v2::PalwBondStatusV2::Active),
             "assigned": row.is_some(),
             "sequence": row.map(|r| r.sequence),
             "effective": row.map(|r| pairs(&r.effective)),

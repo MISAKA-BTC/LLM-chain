@@ -712,6 +712,61 @@ pub(crate) fn capability_carrier(
     Ok((tx, fee, funding.outpoint))
 }
 
+/// Export sequence one only. A later assignment replaces the entire allocation vector.
+pub async fn assign_capital(
+    ctx: &Ctx,
+    ks: &KeySource,
+    bond: &str,
+    class: &str,
+    amount: u64,
+    out: &std::path::Path,
+) -> CliResult {
+    use kaspa_consensus_core::palw_bond_budget_v1::{PALW_CAPITAL_ASSIGNMENT_MLDSA87_CONTEXT_V1, palw_capital_assignment_message_v1};
+    use std::io::Write;
+    let error = |reason: String| CliError::generic(reason);
+    let point = parse_outpoint(bond)?;
+    let bond = PalwBondKeyV2(point);
+    let bond_text = kaspa_consensus_core::palw_user_views_v1::palw_bond_key_text_v1(&bond);
+    let class = kaspa_consensus_core::Hash64::from_str(class).map_err(|e| error(e.to_string()))?;
+    let node = connect(ctx).await?;
+    let facts = node.client.get_palw_producer_facts(class.to_string(), point.transaction_id.to_string(), point.index, true)
+        .await.map_err(|e| error(e.to_string()))?;
+    if !facts.available || !facts.bond_known || facts.class_id != class.to_string() || amount == 0 || amount > facts.bond_collateral {
+        return Err(CliError::generic("expected a registered class, known bond and a positive amount covered by the bond"));
+    }
+    let result = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+        view: "capital-assignment".into(), key: bond_text.clone(),
+    }).await.map_err(|e| error(e.to_string()))?;
+    if !result.available || !result.found {
+        return Err(CliError::generic("missing capital assignment view"));
+    }
+    let row: serde_json::Value = serde_json::from_str(&result.view_json).map_err(|e| error(e.to_string()))?;
+    let sink = node.client.get_sink().await.map_err(|e| error(e.to_string()))?.sink;
+    if facts.chain_point != sink.to_string() || row["tipBlock"].as_str() != Some(facts.chain_point.as_str())
+        || row["bond"].as_str() != Some(bond_text.as_str()) || row["bondActive"] != true
+        || row["assigned"] != false || row["fence"]["status"] != "active" {
+        return Err(CliError::generic("first assignment requires a stable tip, active allocation policy and active unassigned bond"));
+    }
+    let key = ks.load_key()?;
+    if !facts.bond_registered_pubkey.eq_ignore_ascii_case(&faster_hex::hex_string(key.public_key())) {
+        return Err(CliError::generic("the signing key does not own the selected bond"));
+    }
+    let assignments = vec![(class, amount)];
+    let message = palw_capital_assignment_message_v1(network_domain(&node), &bond, &assignments, 1);
+    let signature = key.sign_with_context(message.as_byte_slice(), PALW_CAPITAL_ASSIGNMENT_MLDSA87_CONTEXT_V1).to_vec();
+    let object = PalwConsensusObjectV2::BondCapitalAssignedV1 { bond, assignments, sequence: 1, signature };
+    let bytes = borsh::to_vec(&object).map_err(|e| error(e.to_string()))?;
+    crate::paid_submission::persist_new(out, |file| file.write_all(&bytes).map_err(|e| error(e.to_string())))?;
+    match ctx.output {
+        OutputFormat::Json => println!("{}", serde_json::json!({
+            "bond": bond_text, "class": class.to_string(), "amountSompi": amount, "sequence": 1,
+            "reviewedTip": sink.to_string(), "object": out, "submitted": false
+        })),
+        OutputFormat::Human => println!("Signed first assignment of {amount} sompi to {class} at {sink}. Object: {}", out.display()),
+    }
+    Ok(())
+}
+
 /// Which bond a command acts on: named explicitly, or inferred when this key holds exactly one —
 /// never guessed when it holds several. Shared by `retire` and `capability` so the two cannot come
 /// to different conclusions about "the" bond.

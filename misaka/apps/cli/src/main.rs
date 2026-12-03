@@ -3189,6 +3189,20 @@ enum KeyCmd {
 /// ADR-0063 D2/D3: the operator's half of the PALW bond lifecycle.
 #[derive(Subcommand, Debug)]
 enum BondCmd {
+    /// Sign a bond's first model-capital assignment for a separate lifecycle carrier submission.
+    AssignCapital {
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long, value_name = "TXID:INDEX")]
+        bond: String,
+        #[arg(long, value_name = "HEX")]
+        class_id: String,
+        #[arg(long)]
+        amount_sompi: u64,
+        /// Create the signed Borsh object at this new path.
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// RFC-0009 A0, node-less bond registration, step 1 (NO key): the unsigned `BondRegistered` and its carrier, quoted from ≥ 2 nodes
     /// running this build's ruleset — the floor is this build's, the funding and the DAA are the nodes' word (UNVERIFIED_REMOTE).
     RegisterExport {
@@ -4907,6 +4921,9 @@ async fn run_cli() -> std::process::ExitCode {
                 let source = key.source_opt();
                 bond::status(ctx, source.as_ref(), class_id.as_deref(), bond.as_deref()).await
             }
+        }),
+        Command::Bond(BondCmd::AssignCapital { key, bond, class_id, amount_sompi, out }) => Box::pin(async move {
+            bond::assign_capital(ctx, &key.source(), &bond, &class_id, amount_sompi, &out).await
         }),
         Command::Bond(BondCmd::Capability { key, bond, class_id, declare, dry_run, yes }) => Box::pin(async move {
             bond::capability(ctx, &key.source(), bond.as_deref(), class_id.as_deref(), &declare, dry_run, yes).await

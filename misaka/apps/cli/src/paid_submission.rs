@@ -47,7 +47,7 @@ fn write_new_json(path: &Path, value: &impl Serialize) -> CliResult {
     persist_new(path, |file| serde_json::to_writer(file, value).map_err(error))
 }
 
-fn persist_new(path: &Path, write: impl FnOnce(&mut File) -> CliResult) -> CliResult {
+pub(crate) fn persist_new(path: &Path, write: impl FnOnce(&mut File) -> CliResult) -> CliResult {
     let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut pending = tempfile::NamedTempFile::new_in(directory).map_err(error)?;
     write(pending.as_file_mut())?;
