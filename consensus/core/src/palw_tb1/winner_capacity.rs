@@ -174,7 +174,7 @@ pub(super) fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf
 /// Protect enough stock even if different requesters select disjoint coordinates.
 pub(super) fn check_evidence_stock(policy: super::winner_clock::Policy, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
     job: u32, program: &[u8], descriptor_bytes: usize) -> Result<(), &'static str> {
-    use crate::palw_qf1::{hex64_history::PARAM_FRAGMENT_BYTES, hex64_tiles::greedy::DecisionLogits};
+    use crate::palw_qf1::hex64_tiles::greedy::DecisionLogits;
     let p = misaka_palw_tir::TirProgramV1::decode_canonical(program).map_err(|_| "invalid Court program")?;
     let info = misaka_palw_tir::validate::validate(&p).map_err(|_| "invalid Court program layout")?;
     let positions = decoder.required_trace_capacity(job, true).checked_sub(1).ok_or("empty decoder execution")?;
@@ -194,7 +194,7 @@ pub(super) fn check_evidence_stock(policy: super::winner_clock::Policy, decoder:
         if depth > super::panel_material::MAX_TRACE_PATH_DEPTH { return Err("winner tree exceeds opening depth"); }
         Ok(u128::from(count) * super::panel_material::material_reply_max_bytes(depth) as u128)
     };
-    let mut bytes = u128::from(inventory.leaf_count()) * PARAM_FRAGMENT_BYTES as u128
+    let mut bytes = inventory.parameter_fragment_stock_bytes()
         + u128::from(positions) * charge(u64::from(policy.max_position_tiles))?;
     let mut records = u128::from(positions) * u128::from(policy.max_position_tiles);
     for count in trees {

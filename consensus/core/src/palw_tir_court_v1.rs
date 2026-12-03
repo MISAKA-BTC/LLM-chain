@@ -535,6 +535,22 @@ impl PalwTirInventoryIndexV1 {
         self.leaf_count
     }
 
+    /// Total canonical QF1 parameter fragment bytes when every distinct leaf is filed.
+    pub(crate) fn parameter_fragment_stock_bytes(&self) -> u128 {
+        let tensor_bytes: u128 = self.params.iter().map(|p| u128::from(p.tensor_bytes) * p.layers.len() as u128).sum();
+        let leaves = u64::from(self.leaf_count);
+        let mut width = leaves;
+        let mut span = 1u64;
+        let mut siblings = 0u64;
+        while width > 1 {
+            // An unpaired last node is promoted. Only leaves below paired nodes carry a sibling.
+            siblings += if width % 2 == 0 { leaves } else { (width - 1) * span };
+            width = width.div_ceil(2);
+            span *= 2;
+        }
+        tensor_bytes + u128::from(leaves) * 4 + u128::from(siblings) * 64
+    }
+
     /// The leaves of every param before `param`: where its own begin, and — at `param` = the
     /// program's param count — the whole inventory. `None` past that.
     pub fn leaves_before(&self, param: u16) -> Option<u32> {
@@ -5153,6 +5169,13 @@ mod inventory_material_tests {
         let verifier = TirInventoryOpeningVerifierV1::new(&program, x.binding.artifact_root).unwrap();
         let BindingOutcome::Verified(v) = check_binding(&x.binding).unwrap() else { panic!("honest fixture") };
         let inventory = PalwTirInventoryIndexV1::new(&program).unwrap();
+        let fragment_bytes: u128 = (0..inventory.leaf_count())
+            .map(|leaf| {
+                let opening = x.param_opening(leaf).unwrap();
+                4 + opening.operand.bytes.len() as u128 + 64 * opening.path.len() as u128
+            })
+            .sum();
+        assert_eq!(inventory.parameter_fragment_stock_bytes(), fragment_bytes);
         let retained_index_bytes = inventory.params.capacity() * std::mem::size_of::<ParamIndexV1>()
             + inventory.params.iter().map(|p| p.layers.capacity() * std::mem::size_of::<Option<u16>>()).sum::<usize>();
         assert!(TirInventoryOpeningVerifierV1::index_requests(&program).unwrap() >= retained_index_bytes as u64);
