@@ -1688,6 +1688,12 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_schedule_publication(
+        &self, parent: Hash64, anchor: Hash64, freeze: Hash64, certificate: Hash64, generation: u64, round: u64,
+    ) -> std::io::Result<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::PublishedSchedule> {
+        self.virtual_processor.read_schedule_publication(parent, anchor, freeze, certificate, generation, round)
+    }
+
     fn palw_schedule_rate_clock_ms(&self, parent: BlockHash, daa: u64)
         -> Result<Option<u64>, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError>
     {

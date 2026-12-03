@@ -74,6 +74,10 @@ impl ConsensusApi for CloseHistory<'_> {
         }
     }
 
+    fn palw_schedule_rate_clock_ms(&self, parent: Hash64, daa: u64) -> Result<Option<u64>, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError> {
+        self.0.exec_schedule_policy_at(daa).map(|policy| self.0.exec_rate_clock_ms(parent, &policy)).transpose()
+    }
+
     fn get_block_acceptance_data(&self, block: Hash64) -> ConsensusResult<Arc<kaspa_consensus_core::acceptance_data::AcceptanceData>> {
         self.0.acceptance_data_store.get(block).map_err(|e| history_store_error(block, e, ConsensusError::MissingData(block)))
     }
@@ -135,6 +139,54 @@ impl ConsensusApi for CloseHistory<'_> {
 }
 
 impl VirtualStateProcessor {
+    /// Reconstruct the published assignment from one branch of this native
+    /// instance. Inputs are coordinates, never an asserted seed or allocation.
+    pub(crate) fn read_schedule_publication(
+        &self, parent: Hash64, anchor: Hash64, freeze_block: Hash64, certificate: Hash64,
+        generation: u64, round_number: u64,
+    ) -> std::io::Result<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::PublishedSchedule> {
+        use kaspa_consensus_core::{
+            palw_tb1::{bootstrap::Tb1BootstrapPlan, qualification::Tb1Roster},
+            palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan,
+        };
+        use std::io::{Error, ErrorKind};
+        let invalid = |msg| Error::new(ErrorKind::InvalidData, msg);
+        let parent_daa = self.headers_store.get_daa_score(parent).map_err(Error::other)?;
+        let policy = self.exec_schedule_policy_at(parent_daa).ok_or_else(|| invalid("SCHEDULE profile inactive"))?;
+        let parent_state = self.tb1_template_parent_state(parent).map_err(Error::other)?;
+        let native = CloseHistory(self, Some(&parent_state));
+        if !native.is_chain_ancestor_of(freeze_block, certificate).map_err(Error::other)?
+            || !native.is_chain_ancestor_of(certificate, anchor).map_err(Error::other)?
+            || !native.is_chain_ancestor_of(anchor, parent).map_err(Error::other)? {
+            return Err(invalid("SCHEDULE lookup coordinates belong to different branches"));
+        }
+        let plan = SchedulePlan::read(&native, &policy, anchor, generation, round_number)?
+            .ok_or_else(|| invalid("SCHEDULE plan absent at signed anchor"))?;
+        let original = self.tb1_template_parent_state(freeze_block).map_err(Error::other)?;
+        let (sealed_at, freeze) = original.pending_schedule_freeze(generation, round_number)?
+            .ok_or_else(|| invalid("SCHEDULE inventory missing at original freeze"))?;
+        if sealed_at != freeze_block { return Err(invalid("SCHEDULE freeze block differs from original reservation")); }
+        let round = plan.round();
+        let coordinates = Tb1BootstrapPlan::coordinates();
+        let keys = plan.roster_keys(&original)?;
+        let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
+        let round_ref = round.round_ref().as_bytes();
+        let prepared = plan.prepare_on_branch(&native, freeze_block, &original, roster, &round_ref)?;
+        let predecessor = native.get_selected_parent_hash(certificate).map_err(Error::other)?;
+        let blue = native.get_header_blue_score(certificate).map_err(Error::other)?;
+        let marker = native.palw_coinbase_commitment(certificate).map_err(Error::other)?
+            .ok_or_else(|| invalid("SCHEDULE certificate has no control marker"))?;
+        let limits = plan.limits();
+        let found = round.find_certificate_batch(&native, predecessor, blue, Some(&marker), &prepared, plan.timing(),
+            limits.publication(), usize::try_from(limits.max_span).unwrap_or(usize::MAX),
+            limits.max_entries as usize, limits.max_entries as usize)?
+            .ok_or_else(|| invalid("SCHEDULE coinbase does not open an accepted release quorum"))?;
+        let admitted = self.tb1_template_parent_state(certificate).map_err(Error::other)?;
+        found.batch(&freeze, freeze_block, round.suite, plan.timing()).read_published_schedule(
+            &native, parent, anchor, certificate, &prepared, limits.publication(), &original, &policy, &admitted,
+        )
+    }
+
     /// Certificate generation uses the same selected-prefix reconstruction as
     /// share holders and spend validators. It can progress on a heartbeat
     /// before there is any scheduled permit to spend.

@@ -537,6 +537,14 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"TB1 selected ledger unavailable"))
     }
 
+    /// Verify a published SCHEDULE receipt at the requested signed and
+    /// accepting coordinates in this consensus instance.
+    fn palw_schedule_publication(
+        &self, _parent: Hash64, _anchor: Hash64, _freeze: Hash64, _certificate: Hash64, _generation: u64, _round: u64,
+    ) -> std::io::Result<crate::palw_unified_carrier_and_eligibility_v1::schedule::PublishedSchedule> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native SCHEDULE receipt reader unavailable"))
+    }
+
     /// Read elapsed profile milliseconds at a named parent in this instance.
     /// The prospective DAA selects the same profile as carrier validation.
     fn palw_schedule_rate_clock_ms(&self, _parent: BlockHash, _daa: u64) -> Result<Option<u64>, crate::palw_state_v2::exec_carrier::LookupError> {

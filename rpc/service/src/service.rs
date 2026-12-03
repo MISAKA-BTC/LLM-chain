@@ -4328,6 +4328,33 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 view_json: serde_json::json!({"point":tip,"dutyFromDaa":from,"dutyUntilExclusiveDaa":until,
                     "fundedLeaseIds":leases,"nextAfter":next}).to_string() });
         }
+        if request.view == "schedule-publication" {
+            use kaspa_consensus_core::Hash64;
+            let mut parts = request.key.split('/');
+            let bad = || RpcError::General("expected TIP/ANCHOR/FREEZE/CERTIFICATE/GENERATION/ROUND/SLOT".into());
+            let tip: Hash64 = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let anchor = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let freeze = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let certificate = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let generation = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let round = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let slot = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            if parts.next().is_some() { return Err(bad()); }
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (daa, id, assignment) = session.spawn_blocking(move |api| {
+                if api.get_sink() != tip { return Err(RpcError::General("SCHEDULE tip changed".into())); }
+                let daa = api.get_header(tip).map_err(|e| RpcError::General(e.to_string()))?.daa_score;
+                let receipt = api.palw_schedule_publication(tip, anchor, freeze, certificate, generation, round)
+                    .map_err(|e| RpcError::General(e.to_string()))?;
+                if api.get_sink() != tip { return Err(RpcError::General("SCHEDULE tip changed".into())); }
+                Ok((daa, receipt.schedule_id(), receipt.assignment_at(slot)))
+            }).await?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
+                view_json: serde_json::json!({"point":tip,"signedAnchor":anchor,"freezeBlock":freeze,
+                    "certificateBlock":certificate,"scheduleId":id,"slot":slot.to_string(),
+                    "assignment":assignment.map(|(work,purpose,bond)| serde_json::json!({"work":work,"purpose":purpose,"producer":bond}))}).to_string() });
+        }
         if request.view == "schedule-rate-clock" {
             let parent = request.key.parse::<kaspa_consensus_core::Hash64>()
                 .map_err(|_| RpcError::General("expected SCHEDULE parent hash".into()))?;
