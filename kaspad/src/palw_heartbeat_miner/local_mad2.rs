@@ -60,6 +60,7 @@ struct PaidPacket {
     genesis: Hash64,
     pinned_block: Hash64,
     source_parent: Hash64,
+    g14_approval: Option<kaspa_consensus_core::palw_tb1::panel_reply_carrier::G14PacketTerms>,
     transactions: Vec<kaspa_rpc_core::RpcTransaction>,
 }
 
@@ -80,7 +81,10 @@ impl PaidPacket {
             }
         }
         use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
-        let (commitment, deadline) = if transactions[0].payload.starts_with(qf1_original_carrier::TAG) {
+        let (commitment, deadline) = if let Some(terms) = self.g14_approval {
+            terms.check_group(&transactions)?;
+            (terms.marker, terms.deadline_exclusive)
+        } else if transactions[0].payload.starts_with(qf1_original_carrier::TAG) {
             let network = kaspa_consensus_core::network::NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12);
             let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(network.to_string().as_bytes(), Some(self.genesis));
             qf1_original_carrier::winner_packet_terms(&chain.as_bytes(), &transactions).map_err(io::Error::other)?
@@ -436,7 +440,7 @@ mod tests {
                 tx.finalize();
                 txs.push(kaspa_rpc_core::RpcTransaction::from(&tx));
             }
-            PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent,
+            PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent, g14_approval: None,
                 source_parent: Hash64::from_u64_word(1), transactions: txs }
         };
         let local = packet(1).into_local().unwrap();
@@ -444,6 +448,23 @@ mod tests {
         assert!(!local.matches_admission(parent, 20, Some(closure.commitment(parent)), &local.transactions));
         assert!(!local.matches_admission(parent, 19, Some(closure.commitment(parent)), &local.transactions[..1]));
         assert!(packet(0).into_local().is_err());
+    }
+
+    #[test]
+    fn g14_packet_binds_the_one_seat_reply_to_its_claim() {
+        use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_tb1::panel_reply_carrier::{G14PacketTerms, PANEL_REPLY_KEY_BYTES, PANEL_REPLY_SIGNATURE_BYTES, TAG}};
+        let job = Moe2AwardReference { claim: Hash64::from_u64_word(5), attempt: [7; 32],
+            close: Hash64::from_u64_word(8), slot: 0, reservation: Hash64::from_u64_word(9) };
+        let terms = G14PacketTerms { claim: job.claim, marker: Hash64::from_u64_word(11), deadline_exclusive: 20 };
+        let mut reply = TAG.to_vec();
+        reply.resize(TAG.len() + PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES, 0);
+        // Envelope checks only. The selected duty verifies the signature before producing its native marker.
+        let group = [carrier(&reply), carrier(&job.encode())];
+        assert!(terms.check_group(&group).is_ok());
+        assert!(terms.check_group(&group[..1]).is_err());
+        assert!(G14PacketTerms { claim: Hash64::default(), ..terms }.check_group(&group).is_err());
+        assert!(terms.check_group(&[carrier(TAG), carrier(&job.encode())]).is_err());
     }
 
     #[test]

@@ -873,3 +873,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常heartbeat minerは空のextra dataでtemplateを取得し、EXEC closeを完全検証してから選択親に結合したfreezeをcoinbaseに格納する。templateとNode受付で、blue・公開DAA・round期限に対する同じ位置検査を準備履歴復元前に実施。Nodeはcoinbaseのfreeze不一致も履歴読取り前に棄却する。Rust構文・差分確認のみ。公開網の同梱・受理は未実証。
 - 有償EXEC登録のcloseとprogramは同一ブロックが必要だが、CLIの通常送信は取引単位。testnet-12の既存heartbeatパケット読取りを拡張し、register-paid-hex64の出力を直接指定してclose・program・最大3件のPanel支払指示を一括掲載できるようにした。選択親・元署名bytes・異なる費用入力・Mass・Nodeが生成したfreezeを照合する。専用の回帰ケースを追加。Rust構文・差分確認のみ。公開採掘・実行試験は未実施。
 - 通常heartbeatのローカル掲載経路を当選Originalにも接続。CLIが保存した3取引（資料供給ありは4取引）から署名済み登録期限とClaim IDを取得し、四RootのTicket・固定target・所有者署名を照合。選択親に対する完全なNode受付検査とcoinbaseのClaim markerを経て、全取引が一致した候補だけを採掘する。Rust構文・差分確認のみ。実LLMの当選、公開Original受付とFinalは未実証。
+- G14の完全再実行で一致した場合に限り、CLIの保存パケットにClaim・duty期限・承認markerを含める。通常heartbeatは1席の承認とClaim参照を同時収録し、Nodeが選択枝のdutyと署名から生成したmarkerを確認する。通常RPC送信でも新形式の期限・markerを照合し、旧形式は既存検査を維持。形状・Claim取り違えの回帰ケースを追加。Rust構文・差分のみ確認。公開G14・Finalは未実証。

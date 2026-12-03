@@ -24,6 +24,30 @@ pub const PANEL_REPLY_SIGNATURE_BYTES: usize = 4627;
 const REPLY_BYTES: usize = PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES;
 pub const REPLAY_SIGNATURE_DOMAIN: &[u8] = b"MISAKA/private/TB1/QF1/complete-replay/v1";
 
+/// Operator-local terms from a completed one-seat replay. Native template
+/// admission derives the marker independently from the selected duty and reply.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct G14PacketTerms {
+    pub claim: Hash64,
+    pub marker: Hash64,
+    pub deadline_exclusive: u64,
+}
+
+impl G14PacketTerms {
+    pub fn check_group(&self, txs: &[crate::tx::Transaction]) -> io::Result<()> {
+        let [reply, reference] = txs else { return Err(invalid("expected a G14 reply and its job reference")); };
+        if reply.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || reference.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+            || decode_panel_replies(&reply.payload, 1).is_err()
+            || !crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::decode(&reference.payload)
+                .is_ok_and(|job| job.claim == self.claim)
+            || self.deadline_exclusive == 0 || self.marker == Hash64::default() {
+            return Err(invalid("G14 packet differs from the replay or claim"));
+        }
+        Ok(())
+    }
+}
+
 pub fn actor_id(key: &MLDSA87VerificationKey) -> Hash64 {
     Hash64::from_bytes(
         Sha3_512::new().chain_update(b"MISAKA/private/TB1/PANEL/actor/v1").chain_update(key.as_slice()).finalize().into(),

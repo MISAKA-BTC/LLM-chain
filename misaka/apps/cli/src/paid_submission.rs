@@ -13,6 +13,8 @@ struct SignedStage {
     source_parent: Hash64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     common_panel_close: Option<Hash64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    g14_approval: Option<kaspa_consensus_core::palw_tb1::panel_reply_carrier::G14PacketTerms>,
     transactions: Vec<RpcTransaction>,
 }
 
@@ -39,7 +41,8 @@ pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_j
     }
     let source_parent = serde_json::from_value(packet["point"].clone()).map_err(error)?;
     let common_panel_close = packet.get("commonPanelExecClose").cloned().map(serde_json::from_value).transpose().map_err(error)?;
-    let stage = SignedStage { genesis, pinned_block, source_parent, common_panel_close, transactions };
+    let g14_approval = result.get("g14Approval").cloned().map(serde_json::from_value).transpose().map_err(error)?;
+    let stage = SignedStage { genesis, pinned_block, source_parent, common_panel_close, g14_approval, transactions };
     write_new_json(path, &stage)
 }
 
@@ -1060,6 +1063,9 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     use kaspa_consensus_core::palw_tb1::{panel_reply_carrier, panel_mismatch};
     let approval = native.iter().find(|tx| tx.payload.starts_with(panel_reply_carrier::TAG));
     let mismatch = native.iter().find(|tx| tx.payload.starts_with(panel_mismatch::TAG));
+    if let Some(terms) = stage.g14_approval {
+        terms.check_group(&native).map_err(error)?;
+    }
     if let Some(carrier) = approval.or(mismatch) {
         if approval.is_some() && mismatch.is_some() { return Err(error("conflicting G14 approval and mismatch notice")); }
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_state_v2::Qf1CourtOutcome};
@@ -1084,7 +1090,10 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
                 return Err(error("G14 mismatch notice already pending"));
             }
         } else {
-            draw.check_reply_group(&native, daa).map_err(error)?;
+            let marker = draw.check_reply_group(&native, daa).map_err(error)?;
+            if stage.g14_approval.is_some_and(|terms| terms.deadline_exclusive != draw.deadline || terms.marker.as_bytes() != marker) {
+                return Err(error("G14 packet marker or deadline differs from the selected duty"));
+            }
         }
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
             return Err(error("selected tip changed during G14 reply review; retry the signed packet"));

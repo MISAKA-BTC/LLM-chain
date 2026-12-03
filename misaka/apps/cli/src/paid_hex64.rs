@@ -930,8 +930,10 @@ fn prepare_with_tip(
             let retained = retain_record(pending, directory, &format!("g14-{}.jsonl", hex(&draw.duty)))?;
             let sig = retained_panel_approval(&panel_seed, &draw.duty, &panel)?;
             let replies = [(&panel.verification_key, &sig)];
+            let marker = Hash64::from_bytes(panel_reply_commitment(&draw.duty, &draw.selected, &replies)?);
+            let terms = G14PacketTerms { claim: reference.claim, marker, deadline_exclusive: draw.deadline };
             serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,"retainedReplay":retained,"jobTokenIds":ids,
-                "marker":Hash64::from_bytes(panel_reply_commitment(&draw.duty,&draw.selected,&replies)?),
+                "marker":marker,"g14Approval":terms,
                 "transactions":[fund(&config,reply_fee,encode_panel_replies(&replies))?,
                     fund(&config,reference_fee,reference.encode().to_vec())?]})
         }
