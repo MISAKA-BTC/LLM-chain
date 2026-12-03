@@ -2328,6 +2328,10 @@ async fn exercise_prepared_exec_certificate(
         assert!(reverted.qf1_panel_intake(close.hash(), parent).unwrap().next().is_none());
         assert!(reverted.qf1_original_receipt(original).is_none());
 
+        let tip_intake = state.qf1_panel_intake(close.hash(), at).unwrap()
+            .collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(tip_intake.iter().any(|(index, claim, row)|
+            *index == slot.slot && *claim == original && row.original_block == original_block));
         let carrying_tip = node.api().get_block(original_block).unwrap();
         assert!(Qf1OriginalAdmission::tip_carries_slot(&chain, &reverted, close, slot.slot, &carrying_tip));
         assert!(!Qf1OriginalAdmission::tip_carries_slot(&chain, &reverted, close, slot.slot + 1, &carrying_tip));

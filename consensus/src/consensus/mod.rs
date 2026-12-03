@@ -1535,6 +1535,32 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_common_panel_intake(&self, tip: BlockHash, close: BlockHash, daa: u64, packet: &[u8])
+        -> std::io::Result<kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake> {
+        use kaspa_consensus_core::palw_tb1::panel_policy::{SelectedPanelIntake, common_panel_intake, review_common_panel_close};
+        use std::io::{Error, ErrorKind};
+        self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip && p.daa_score <= daa)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "PANEL review differs from selected tip"))?;
+            let params = &self.config.params;
+            let policy = params.palw_tb1_panel_policy_at(daa).ok_or_else(|| Error::new(ErrorKind::InvalidInput, "inactive PANEL policy"))?;
+            let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                params.net.to_string().as_bytes(), Some(params.genesis.hash),
+            ).as_bytes();
+            let (_, target_blue, rows) = common_panel_intake(state, tip, chain, close, policy, point.blue_score, daa)?;
+            let assignments = if packet.is_empty() {
+                None
+            } else {
+                let (signed_close, _, materials) = review_common_panel_close(state, tip, chain, policy, packet, point.blue_score, daa)?;
+                if signed_close != close {
+                    return Err(Error::new(ErrorKind::InvalidInput, "signed PANEL packet names a different EXEC close"));
+                }
+                Some(materials)
+            };
+            Ok(SelectedPanelIntake { tip, tip_daa: point.daa_score, review_daa: daa, close, policy, target_blue, rows, assignments })
+        })
+    }
+
     fn palw_tb1_common_recovery_preview(&self, tip: BlockHash, packet: &[u8]) -> std::io::Result<(u64, BlockHash)> {
         use kaspa_consensus_core::palw_tb1::common_rebootstrap::preview_request;
         use std::io::{Error, ErrorKind};

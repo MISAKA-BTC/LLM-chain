@@ -188,6 +188,18 @@ pub fn review_common_panel_close(
     Ok((close, target, materials))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SelectedPanelIntake {
+    pub tip: Hash64,
+    pub tip_daa: u64,
+    pub review_daa: u64,
+    pub close: Hash64,
+    pub policy: Hash64,
+    pub target_blue: u64,
+    pub assignments: Option<Vec<(Hash64, Hash64)>>,
+    pub rows: Vec<(u64, Hash64, Qf1PanelOriginal)>,
+}
+
 /// Read the exact ordered intake for an operator preparing the common G14 close.
 pub fn common_panel_intake(
     state: &PalwChainStateV2, parent: Hash64, chain: [u8; 64], close: Hash64,

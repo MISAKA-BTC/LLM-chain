@@ -4226,6 +4226,27 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available: true, found: authority.is_some(), now_daa,
                 view_json: serde_json::json!({"point":tip, "successorAuthority":authority}).to_string() });
         }
+        if request.view == "tb1-common-panel-intake" {
+            let bad = || RpcError::General("expected TIP/CLOSE/DAA[/signed PANEL packet]".into());
+            let mut parts = request.key.split('/');
+            let tip = parse_hash64(parts.next().ok_or_else(bad)?, "tip")?;
+            let close = parse_hash64(parts.next().ok_or_else(bad)?, "close")?;
+            let daa: u64 = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+            let mut packet = Vec::new();
+            if let Some(encoded) = parts.next() {
+                if encoded.is_empty() || encoded.len() > 2 * (128 << 10) || encoded.len() % 2 != 0 || parts.next().is_some() {
+                    return Err(bad());
+                }
+                packet.resize(encoded.len() / 2, 0);
+                faster_hex::hex_decode(encoded.as_bytes(), &mut packet).map_err(|_| bad())?;
+            }
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let review = session.spawn_blocking(move |api| api.palw_tb1_common_panel_intake(tip, close, daa, &packet))
+                .await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: review.tip_daa,
+                view_json: serde_json::to_string(&review).map_err(|e| RpcError::General(e.to_string()))? });
+        }
         if request.view == "tb1-common-recovery-preview" {
             use kaspa_consensus_core::Hash64;
             let invalid = || RpcError::General("expected TIP/even-length hex recovery request (maximum 65536 bytes)".into());

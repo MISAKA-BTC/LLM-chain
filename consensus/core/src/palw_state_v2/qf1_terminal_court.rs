@@ -59,7 +59,7 @@ struct CourtStatus {
 
 /// The registration and receipt coordinates of an admitted Original. These
 /// are intake facts for a PANEL cut; eligibility and draw policy are separate.
-#[derive(Debug, PartialEq, Eq, borsh::BorshDeserialize, borsh::BorshSerialize)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, borsh::BorshDeserialize, borsh::BorshSerialize)]
 pub struct Qf1PanelOriginal {
     pub original_block: Hash64,
     pub deadline: u64,
