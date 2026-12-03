@@ -3841,7 +3841,7 @@ async fn run_cli() -> std::process::ExitCode {
         timeout_secs: cli.timeout,
         quiet: cli.quiet,
         override_params_file: cli.override_params_file.clone(),
-            palw_drill_genesis_salt: cli.palw_drill_genesis_salt.clone(),
+        palw_drill_genesis_salt: cli.palw_drill_genesis_salt.clone(),
     };
 
     // ADR-0122: a mining command takes the network the operator NAMED (the flag, the env, the
