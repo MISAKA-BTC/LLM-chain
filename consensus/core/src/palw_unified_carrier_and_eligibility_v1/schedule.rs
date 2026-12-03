@@ -326,6 +326,12 @@ pub(crate) fn visit_schedule_carriers(
     for group in acceptance.iter().filter(|group| !group.accepted_transactions.is_empty()) {
         *remaining = remaining.checked_sub(group.accepted_transactions.len())
             .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance scan exceeds budget"))?;
+        // The native acceptance writer records index zero for the selected parent's
+        // validated coinbase. A coinbase-only group cannot contain a funded lifecycle
+        // record, even when its original block body has already been pruned.
+        if matches!(group.accepted_transactions.as_slice(), [entry] if entry.index_within_block == 0) {
+            continue;
+        }
         let body = verified_schedule_body(native, group.block_hash)?;
         for entry in &group.accepted_transactions {
             let tx = body.transactions.get(entry.index_within_block as usize)
@@ -694,6 +700,39 @@ mod tests {
         history.1[0].accepted_transactions[0].index_within_block = u32::MAX;
         remaining = 1;
         assert!(visit_schedule_carriers(&history, hash, &mut remaining, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn schedule_phase_scans_charge_coinbase_and_require_the_body_for_other_entries() {
+        use crate::{acceptance_data::{AcceptanceData, AcceptedTxEntry, MergesetBlockAcceptanceData},
+            api::ConsensusApi, block::Block, config::genesis::PALW_T12_GENESIS, errors::consensus::ConsensusResult};
+        use std::sync::Arc;
+        struct History(AcceptanceData, std::sync::atomic::AtomicUsize);
+        impl ConsensusApi for History {
+            fn get_block(&self, hash: Hash64) -> ConsensusResult<Block> {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err(crate::errors::consensus::ConsensusError::BlockNotFound(hash))
+            }
+            fn palw_qf1_source_body(&self, hash: Hash64) -> ConsensusResult<Block> {
+                Err(crate::errors::consensus::ConsensusError::BlockNotFound(hash))
+            }
+            fn get_block_acceptance_data(&self, _: Hash64) -> ConsensusResult<Arc<AcceptanceData>> {
+                Ok(Arc::new(self.0.clone()))
+            }
+        }
+        let block = Block::from(&PALW_T12_GENESIS);
+        let hash = block.hash();
+        let entry = AcceptedTxEntry { transaction_id: block.transactions[0].id(), index_within_block: 0 };
+        let mut history = History(vec![MergesetBlockAcceptanceData { block_hash: hash, accepted_transactions: vec![entry] }], 0.into());
+        let mut remaining = 1;
+        visit_schedule_carriers(&history, hash, &mut remaining, |_| unreachable!("coinbase must never supply a SCHEDULE record")).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(visit_schedule_carriers(&history, hash, &mut remaining, |_| Ok(())).is_err());
+        assert_eq!(history.1.load(std::sync::atomic::Ordering::Relaxed), 0);
+        history.0[0].accepted_transactions[0].index_within_block = u32::MAX;
+        remaining = 1;
+        assert!(visit_schedule_carriers(&history, hash, &mut remaining, |_| Ok(())).is_err());
+        assert_eq!(history.1.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[test]
