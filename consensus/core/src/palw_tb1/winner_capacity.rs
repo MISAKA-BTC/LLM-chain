@@ -126,7 +126,7 @@ pub fn direct_history_fits(params: &Params, disclosure_bytes: usize) -> bool {
             LENGTH as u64], true).is_ok()
 }
 
-pub(super) fn check_supplier_original_mass(params: &Params, context_bytes: usize, close_daa: u64) -> Result<(), &'static str> {
+pub fn check_supplier_original_mass(params: &Params, context_bytes: usize, close_daa: u64) -> Result<(), &'static str> {
     let funded = params.palw_qf1_supplier_attribution.is_some_and(|policy| close_daa >= policy.from_daa);
     supplier_original_stage(params, context_bytes, funded).map(|_| ())
 }
@@ -188,6 +188,20 @@ pub fn winner_contract_stage_masses(
         stage("historyParameter", &[super::qf1_terminal_carrier::PARAMETER_TAG.len() as u64 + PARAM_FRAGMENT_BYTES as u64, reference])?,
         stage("historyFiling", &[super::qf1_terminal_carrier::TAG.len() as u64 + 65 + PARAM_FRAGMENT_BYTES as u64, reference])?,
     ])
+}
+
+/// Use the signed disclosure, registered TIR program and job length at both
+/// wallet preparation and native EXEC intake to price the same Court service.
+pub fn check_registered_winner(
+    params: &Params, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder, job: u32,
+    disclosure: &[u8], program: &[u8], policy: Option<super::winner_clock::Policy>,
+    local: Option<LocalEvidencePolicy>, split: Option<SplitFilingPolicy>,
+) -> Result<(u64, (u64, u64)), &'static str> {
+    let direct = check_direct_disclosures(params, decoder, job, disclosure, policy.is_some())?;
+    if let Some(clock) = policy {
+        check_evidence_stock(clock, decoder, job, program, disclosure.len(), local, split)?;
+    }
+    Ok((decoder.winner_reserved_bytes(job, policy, local, split)?, direct))
 }
 
 /// Bound the direct refutations whose descriptor or Merkle depth depends on the signed

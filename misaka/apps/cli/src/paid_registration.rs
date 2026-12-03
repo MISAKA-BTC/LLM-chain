@@ -162,8 +162,10 @@ fn prepare_at_clock(
         return Err("new paid mining registration requires an authorized HEX64 descriptor".into());
     }
     let (class, inventory, descriptor, tokenizer, current) = if request.hex64.is_some() {
-        if !params.palw_t12_initial_recovery_active_at(close_daa) || request.parent != close_parent {
-            return Err("registered HEX64 requires the active testnet-12 recovery and selected close parent".into());
+        if !kaspa_consensus_core::palw_tb1::mad2_admission::registration::registered_hex64_active(params, close_daa)
+            || request.parent != close_parent
+        {
+            return Err("registered HEX64 requires active admission on the selected network and the pinned close parent".into());
         }
         let class = decision.proposal.model;
         let registered = state.tir_class_v1(&class).ok_or("missing registered TIR class")?;
@@ -242,6 +244,7 @@ fn prepare_at_clock(
     #[cfg(feature = "private-paid-fixture")]
     let prompt;
     let (decoder, frame, ids);
+    let mut winner_material = None;
     let (mode, job_tokens, vocab, max_positions, policy, program) = if let Some(opening) = request.hex64 {
         use kaspa_consensus_core::palw_tb1::{mad2_admission::registration::*, moe2_exec_close::BALLOT_PROGRAM_TAG};
         let prepared_epoch = state.tb1_common_prepared_epoch(preparation)?;
@@ -316,6 +319,13 @@ fn prepare_at_clock(
             || artifact.class()?.class_id(&inventory) != class { return Err("artifact differs from the registered model".into()); }
         artifact.check_weights_unmodified()?;
         ids = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer_bytes)?.encode_without_specials(std::str::from_utf8(&input)?)?;
+        if ticket_qualified_panel {
+            let registered = state.tir_class_v1(&class).ok_or("missing registered winner program")?;
+            winner_material = Some(kaspa_consensus_core::palw_tb1::winner_capacity::check_registered_winner(
+                params, &decoder, u32::try_from(ids.len())?, &wire, &registered.program, court_policy,
+                params.palw_local_evidence_policy_at(close_daa), params.palw_split_filing_policy_at(close_daa),
+            )?);
+        }
         let source_digest = Hash64::from_bytes(*blake2b_simd::blake2b(&input).as_array());
         let mode = Qf1Use::RegisteredHex64 { split_filing_policy: params.palw_split_filing_policy_at(close_daa), local_evidence_policy: params.palw_local_evidence_policy_at(close_daa), court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
         let program = [BALLOT_PROGRAM_TAG.as_slice(), descriptor.as_byte_slice(), wire.as_slice()].concat();
@@ -335,11 +345,6 @@ fn prepare_at_clock(
         let program = kaspa_consensus_core::palw_tb1::moe2_exec_close::ballot_program_payload(descriptor, &borsh::from_slice(&layout)?, &metadata)?;
         (Qf1Use::PrivatePaid { prompt: &prompt, accepted: request.accepted }, prompt.job_tokens(), qf1::VOCAB, qf1::CONTEXT, quote.policy.as_bytes(), program)
         }
-    };
-    let work_material_bytes = match mode {
-        Qf1Use::RegisteredHex64 { ticket_qualified_panel: true, decoder, court_policy, .. } =>
-            Some(decoder.winner_reserved_bytes(u32::try_from(job_tokens.len())?, court_policy, params.palw_local_evidence_policy_at(close_daa), params.palw_split_filing_policy_at(close_daa))?),
-        _ => None,
     };
     let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
     let terms = ExecInputTerms {
@@ -365,17 +370,15 @@ fn prepare_at_clock(
         deadline_exclusive_daa: request.deadline_exclusive,
     };
     let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, max_positions as usize)?;
-    let winner_stage_masses = if let Some(bytes) = work_material_bytes {
+    let winner_stage_masses = if let Some((bytes, direct)) = winner_material {
         use kaspa_consensus_core::palw_tb1::winner_capacity::winner_contract_stage_masses;
         let clocked = matches!(terms.qf1, Some(Qf1Use::RegisteredHex64 { court_policy: Some(_), .. }));
+        if clocked {
+            kaspa_consensus_core::palw_tb1::winner_capacity::check_supplier_original_mass(params, context.len(), close_daa)?;
+        }
         let tokens = u32::try_from(job_tokens.len())?;
         let stages = winner_contract_stage_masses(params, context.len(), tokens, request.max_leaves, clocked)?;
         if let Some(Qf1Use::RegisteredHex64 { decoder, court_policy: Some(policy), .. }) = terms.qf1 {
-            let header = kaspa_consensus_core::palw_tb1::moe2_exec_close::BALLOT_PROGRAM_TAG.len() + 64;
-            let wire = program.get(header..).ok_or("incomplete HEX64 program disclosure")?;
-            let tir = state.tir_class_v1(&class).ok_or("missing registered winner Court program")?;
-            kaspa_consensus_core::palw_tb1::winner_capacity::check_evidence_stock(policy, decoder, tokens, &tir.program, wire.len(), params.palw_local_evidence_policy_at(close_daa), params.palw_split_filing_policy_at(close_daa))?;
-            let direct = kaspa_consensus_core::palw_tb1::winner_capacity::check_direct_disclosures(params, decoder, tokens, wire, true)?;
             let demand = kaspa_consensus_core::palw_tb1::winner_capacity::winner_service_rate(
                 params, context.len(), tokens, request.max_leaves, policy, direct, params.palw_split_filing_policy_at(close_daa),
             )?;
@@ -464,7 +467,7 @@ fn prepare_at_clock(
     result["ticketQualifiedPanel"] = serde_json::json!(ticket_qualified_panel);
     if let Some(preview) = funding_preview { result["fundingAtParent"] = preview; }
     if let Some(room) = court_room { result["courtBucketAtParent"] = room; }
-    if let Some(bytes) = work_material_bytes {
+    if let Some((bytes, _)) = winner_material {
         let (unassigned, assigned) = state.winner_work_material_totals(close_daa)?;
         result["nonContextualMassByStage"] = serde_json::json!(winner_stage_masses.unwrap().map(|(stage, compute, transient)| {
             serde_json::json!({"stage":stage,"computeMass":compute,"transientMass":transient})

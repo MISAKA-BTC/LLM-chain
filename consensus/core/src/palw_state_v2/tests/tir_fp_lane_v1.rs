@@ -1161,6 +1161,12 @@ fn tir_catalog_tier_reaches_a_class_through_its_bound_container_root_only() {
     };
     let before = admission(&l.state);
     assert_eq!(before["model"]["registeredTirInventoryRoot"], serde_json::json!(inventory.hash()));
+    let producer = bond_key(PRODUCER);
+    assert_eq!(before["model"]["activeContainerRegistrantBond"], crate::palw_user_views_v1::palw_bond_key_text_v1(&producer));
+    assert_eq!(before["model"]["burnPaused"], false);
+    let mut retiring = l.state.clone();
+    retiring.bonds.get_mut(&producer).unwrap().status = PalwBondStatusV2::Retiring { since_daa: AT_DAA, settled_at_since: 0 };
+    assert_eq!(admission(&retiring)["model"].get("activeContainerRegistrantBond"), Some(&serde_json::Value::Null));
     assert_eq!(before["model"].get("containerBinding"), Some(&serde_json::Value::Null));
     let after = admission(&bound_state);
     assert_eq!(after["model"]["registeredTirInventoryRoot"], serde_json::json!(inventory.hash()));

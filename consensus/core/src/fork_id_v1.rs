@@ -618,6 +618,9 @@ mod tests {
             "palw_model_panel_one_retention_v1" => params.palw_model_panel_one_retention_v1 = Some(at),
             "palw_common_admission_v1" => params.palw_common_admission_v1 = Some(at),
             "palw_full_protocol_v1" => params.palw_full_protocol_v1 = Some(at),
+            "palw_t12_model_governance" => params.palw_t12_model_governance = Some(
+                crate::palw_tb1::mad2_profile::test_profile(at.daa_score(), at.daa_score())
+            ),
             "palw_current_protocol_v1" => params.palw_current_protocol_v1 = Some(at),
             "palw_tb1_common_roles_v1" => params.palw_tb1_common_roles_v1 = Some(at),
             "palw_t12_initial_recovery_v1" => params.palw_t12_initial_recovery_v1 = Some(at),

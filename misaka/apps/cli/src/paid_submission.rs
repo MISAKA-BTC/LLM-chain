@@ -1,4 +1,7 @@
 //! Persist the exact fee-paying signatures before the first RPC send.
+pub(crate) mod binding;
+pub(crate) mod capital;
+
 use crate::{CliError, CliResult, node::Ctx, exit, wallet};
 use kaspa_consensus_core::{Hash64, hashing::tx::hash, tx::Transaction};
 use kaspa_rpc_core::{RpcTransaction, api::rpc::RpcApi};
@@ -126,13 +129,68 @@ pub(crate) async fn mad2_intake_carriage(
     Ok(carriage)
 }
 
+/// Resolve each signed service bond at the same sink as the selected carriage.
+async fn check_enrollment_at_sink(
+    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    sink: Hash64, daa: u64, transactions: &[Transaction],
+) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::mad2_authority;
+    let mut values = std::collections::HashMap::new();
+    if node.params.public_model_profile_at(daa).is_some() {
+        let payload = transactions.iter().find(|tx| tx.payload.starts_with(mad2_authority::BOND_CONSENT_TAG))
+            .ok_or_else(|| error("missing signed committee bond consents"))?;
+        let points = mad2_authority::consent_outpoints(&payload.payload).ok_or_else(|| error("malformed committee bond consents"))?;
+        for batch in points.chunks(64) {
+            let outpoints: Vec<_> = batch.iter().map(|point| format!("{}:{}", point.transaction_id, point.index)).collect();
+            let read = node.client.get_palw_acceptance_reads(kaspa_rpc_core::GetPalwAcceptanceReadsRequest {
+                reserve_blocks: Vec::new(), outpoints: outpoints.clone(),
+            }).await.map_err(error)?;
+            if !read.available || read.sink != sink.to_string() || read.outpoints.len() != outpoints.len() {
+                return Err(error("unavailable committee bond view at selected sink"));
+            }
+            for ((point, expected), entry) in batch.iter().zip(outpoints).zip(read.outpoints) {
+                if entry.outpoint != expected || !entry.present || values.insert(*point, entry.amount).is_some() {
+                    return Err(error("missing or duplicate committee bond UTXO"));
+                }
+            }
+        }
+    }
+    misaka_cli::mad2_enrollment::check_signed_enrollment(&node.params, state, daa, transactions, |point| values.get(point).copied())
+        .map_err(error)
+}
+
+pub async fn fund_mad2_service_bonds(ctx: &Ctx, pinned: Hash64, manifest: &Path, signatures: &Path,
+    funding: &Path, output: &Path) -> CliResult {
+    use kaspa_consensus_core::{config::Config, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+    let node = wallet::connect(ctx).await?;
+    let (view, head) = mad2_intake_carriage(&node, pinned).await?;
+    let (enrollment, payload) = misaka_cli::mad2_enrollment::service::payload(
+        &node.params, &view.state, head.daa_score, manifest, signatures,
+    ).map_err(error)?;
+    let input = spendable_fee_input(&node, funding).await?;
+    misaka_cli::paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
+    let amount = input.output.value;
+    let transaction = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
+    let native = Transaction::try_from(transaction.clone()).map_err(error)?;
+    // The enrollment body here identifies the roster for validation. Only the real registrant-funded
+    // transaction will be included in the enrollment packet.
+    let enrollment = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, enrollment);
+    check_enrollment_at_sink(&node, &view.state, pinned, head.daa_score, &[enrollment, native.clone()]).await?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("committee tip changed")); }
+    let fee = amount.checked_sub(native.outputs.first().ok_or_else(|| error("missing change"))?.value)
+        .ok_or_else(|| error("invalid service bond carrier change"))?;
+    write_new_json(output, &transaction)?;
+    println!("{}", serde_json::json!({"transactionId":native.id(),"feeSompi":fee,"outputTransaction":output}));
+    Ok(())
+}
+
 pub async fn fund_mad2_enrollment(
     ctx: &Ctx, pinned: Hash64, manifest: &Path, class: Hash64, expected_container_root: Hash64, funding: &Path, output: &Path,
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_tir_container_v1::palw_tir_container_registrant_v1};
     use misaka_cli::{mad2_enrollment, paid_hex64};
-    if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
-        return Err(error("MAD2 enrollment funding requires public testnet-12"));
+    if ctx.palw_drill_genesis_salt.is_some() || !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") {
+        return Err(error("MAD2 enrollment requires a public network profile"));
     }
     let node = wallet::connect(ctx).await?;
     let (view, head) = mad2_intake_carriage(&node, pinned).await?;
@@ -163,8 +221,16 @@ pub async fn fund_mad2_enrollment(
     let change = tx.outputs.first().ok_or_else(|| error("missing enrollment change"))?.value;
     let fee = amount.checked_sub(change).ok_or_else(|| error("invalid enrollment change"))?;
     let id = Transaction::try_from(tx.clone()).map_err(error)?.id();
-    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
-    println!("{}", serde_json::json!({"transactionId":id,"feeSompi":fee,"payer":address.to_string(),"class":class,"containerRoot":expected_container_root,"pinnedBlock":pinned,"packet":output}));
+    let mut transactions = vec![tx];
+    transactions.extend(review.bond_consent);
+    let native = transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+    check_enrollment_at_sink(&node, &view.state, pinned, head.daa_score, &native).await?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("selected tip changed during committee enrollment review"));
+    }
+    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":transactions}))?;
+    println!("{}", serde_json::json!({"transactionId":id,"committeeConsentTransactionId":native.get(1).map(Transaction::id),
+        "feeSompi":fee,"payer":address.to_string(),"class":class,"containerRoot":expected_container_root,"pinnedBlock":pinned,"packet":output}));
     Ok(())
 }
 
@@ -221,8 +287,8 @@ pub async fn fund_tb1_recovery(
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2, palw_tb1::common_rebootstrap};
     use misaka_cli::paid_hex64;
-    if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
-        return Err(error("initial TB1 recovery funding requires public testnet-12"));
+    if !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") || ctx.palw_drill_genesis_salt.is_some() {
+        return Err(error("initial TB1 recovery funding requires a public paid network"));
     }
     let node = wallet::connect(ctx).await?;
     let (view, header) = selected_carriage(&node, pinned).await?;
@@ -655,7 +721,7 @@ pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, require_
 pub async fn prepare_panel_assignments(
     ctx: &Ctx, pinned: Hash64, close: Hash64, materials: &Path, provider_seed: &Path, output: &Path,
 ) -> CliResult {
-    use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, testnet12_panel_policy};
+    use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, public_panel_policy};
     use libcrux_ml_dsa::ml_dsa_87;
     use misaka_cli::paid_hex64::{randomness, read, seed};
     use std::io::Write;
@@ -668,7 +734,7 @@ pub async fn prepare_panel_assignments(
     let head = node.client.get_block(pinned, false).await.map_err(error)?.header;
     if head.hash != pinned { return Err(error("wrong PANEL signing header")); }
     let (policy_id, chain) = panel_policy_context(&node.params, head.daa_score)?;
-    let policy = testnet12_panel_policy().map_err(error)?;
+    let policy = public_panel_policy(&node.params, head.daa_score).map_err(error)?;
     if policy.id() != policy_id { return Err(error("unexpected common PANEL policy")); }
     let intake = selected_panel_intake(&node, &head, close, head.daa_score, None).await?.rows;
     let supplied: Vec<Material> = serde_json::from_slice(&read(materials, 64 << 10).map_err(error)?).map_err(error)?;
@@ -955,6 +1021,12 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     if native.is_empty() || native.iter().any(|tx| tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
         return Err(error("stage has no funded lifecycle group"));
     }
+    if native.iter().any(|tx| capital::is_assignment_payload(&tx.payload)) {
+        check_mad2_profile(&node).await?;
+        if native.len() != 1 || node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
+            return Err(error("capital assignment requires its reviewed sink and a single carrier"));
+        }
+    }
     use kaspa_consensus_core::palw_tb1::{
         ready_carrier::{COMMON_READY_TAG, check_common_ready_packet_at},
         rebootstrap::RecoveryPurpose,
@@ -1068,8 +1140,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     }
     if let Some(tx) = enrollment {
         let (_, intake_daa) = lifecycle_inclusion_clock(&node, &head, tx).await?;
-        misaka_cli::mad2_enrollment::check_signed_enrollment(&node.params, &view.state, intake_daa, &native)
-            .map_err(error)?;
+        check_enrollment_at_sink(&node, &view.state, stage.pinned_block, intake_daa, &native).await?;
         if node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
             return Err(error("committee enrollment requires its reviewed sink"));
         }

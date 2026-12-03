@@ -35,6 +35,12 @@ impl ModelGovernanceProfile {
         Self::try_from_slice(bytes.get(bytes.len().checked_sub(Self::SIZE)?..)?).ok()
     }
 
+    /// The chain card may precede the governance record with other typed records.
+    pub fn genesis_prefix(payload: &[u8]) -> Option<&[u8]> {
+        Self::from_genesis_payload(payload)?;
+        payload.get(..payload.len().checked_sub(Self::SIZE + Self::TAG.len())?)
+    }
+
     pub fn genesis_trailer(self) -> std::io::Result<Vec<u8>> {
         let mut bytes = borsh::to_vec(&self)?;
         bytes.extend_from_slice(Self::TAG);
@@ -68,6 +74,7 @@ impl Params {
         self.palw_current_protocol_v1 = at;
         self.palw_common_admission_v1 = at;
         self.mainnet_model_profile().ok_or(PalwModeV2Error::Invalid("invalid mainnet governance terms"))?;
+        if profile.registered_hex64 { self.install_mainnet_paid_tb1(&profile)?; }
         self.validate_palw_v2()?;
         Ok(self)
     }
@@ -75,21 +82,96 @@ impl Params {
     pub fn mainnet_model_profile(&self) -> Option<ModelGovernanceProfile> {
         if self.net.network_type() != NetworkType::Mainnet { return None; }
         let p = ModelGovernanceProfile::from_genesis_payload(self.genesis.coinbase_payload)?;
-        if p.activation_daa == u64::MAX || p.max_retirement_review_daa == 0
-            || self.palw_full_protocol_v1_fence()?.daa_score() != p.full_protocol_daa
-            || p.policy_id == Hash64::default() || p.admission_plan == Hash64::default() || p.activation_daa >= p.service_until_exclusive
-            || p.evidence_window_daa == 0 || p.service_until_exclusive.checked_add(p.evidence_window_daa).is_none()
-            || p.service_bond_sompi == 0 || p.service_bond_sompi > crate::constants::MAX_SOMPI
-            || p.safety_assignment == Hash64::default()
-            || p.resume_assignment == Hash64::default() || p.resume_assignment == p.safety_assignment
-            || p.burn_policy().is_none()
+        if !p.valid_terms() || self.palw_full_protocol_v1_fence()?.daa_score() != p.full_protocol_daa
             || self.palw_current_protocol_cut() != Some(p.activation_daa)
             || self.palw_common_admission_v1_fence()?.daa_score() != p.activation_daa
         { return None; }
         Some(p)
     }
 
+    /// Testnet upgrades bind the full prospective profile in both schedule fingerprints.
+    /// The original testnet assignment and genesis remain the authority for enrollment.
+    pub fn public_model_profile_at(&self, daa: u64) -> Option<ModelGovernanceProfile> {
+        if self.net.network_type() == NetworkType::Mainnet {
+            return self.mainnet_model_profile_at(daa);
+        }
+        let profile = self.palw_t12_model_governance?;
+        (self.is_palw_testnet12_genesis() && profile.valid_terms() && daa >= profile.activation_daa
+            && self.palw_full_protocol_v1_fence()?.daa_score() == profile.full_protocol_daa
+            && self.palw_current_protocol_cut() == Some(profile.activation_daa)
+            && self.palw_common_admission_v1_fence()?.is_active(profile.activation_daa)
+            && profile.admission_plan == Self::palw_t12_public_tb1_plan_id_v1()).then_some(profile)
+    }
+
     pub fn mainnet_model_profile_at(&self, daa: u64) -> Option<ModelGovernanceProfile> {
         self.mainnet_model_profile().filter(|profile| daa >= profile.activation_daa)
+    }
+}
+
+
+impl ModelGovernanceProfile {
+    fn valid_terms(self) -> bool {
+        self.activation_daa != u64::MAX && self.full_protocol_daa <= self.activation_daa
+            && self.max_retirement_review_daa > 0
+            && self.policy_id != Hash64::default() && self.admission_plan != Hash64::default()
+            && self.activation_daa < self.service_until_exclusive
+            && self.evidence_window_daa > 0 && self.service_until_exclusive.checked_add(self.evidence_window_daa).is_some()
+            && self.service_bond_sompi > 0 && self.service_bond_sompi <= crate::constants::MAX_SOMPI
+            && self.safety_assignment != Hash64::default() && self.resume_assignment != Hash64::default()
+            && self.safety_assignment != self.resume_assignment && self.burn_policy().is_some()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_profile(activation_daa: u64, full_protocol_daa: u64) -> ModelGovernanceProfile {
+    ModelGovernanceProfile {
+        activation_daa, full_protocol_daa, admission_plan: Params::palw_t12_public_tb1_plan_id_v1(),
+        policy_id: Hash64::from_u64_word(2), safety_assignment: Hash64::from_u64_word(3),
+        resume_assignment: Hash64::from_u64_word(4), pause_sompi: 7, resume_sompi: 9,
+        service_until_exclusive: activation_daa + 90, evidence_window_daa: 21, service_bond_sompi: 13,
+        max_retirement_review_daa: 8, registered_hex64: true, service_grant: true,
+        retirement_review_grant: false, retirement_grant: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::params::{palw_t12_shipped_params, ForkActivation};
+
+    #[test]
+    fn funded_testnet_terms_commit_the_window_grants_and_service_end() {
+        let mut params = palw_t12_shipped_params();
+        let full = params.palw_full_protocol_v1_fence().unwrap().daa_score();
+        let cut = full + 300;
+        params.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
+        let old_identity = params.consensus_identity_id();
+        let old_rules = params.consensus_params_id();
+        let old_schedule = params.consensus_schedule_id();
+        assert!(params.public_model_profile_at(cut).is_none());
+        let terms = test_profile(cut, full);
+        params.palw_t12_model_governance = Some(terms);
+        assert!(params.public_model_profile_at(cut - 1).is_none());
+        assert!(params.public_model_profile_at(cut).is_some());
+        assert_eq!(old_identity, params.consensus_identity_id());
+        assert_ne!(old_rules, params.consensus_params_id());
+        assert_ne!(old_schedule, params.consensus_schedule_id());
+        let schedule = params.consensus_schedule_id();
+        for bad in [
+            ModelGovernanceProfile { evidence_window_daa: 0, ..terms },
+            ModelGovernanceProfile { service_until_exclusive: cut, ..terms },
+            ModelGovernanceProfile { service_until_exclusive: u64::MAX, ..terms },
+            ModelGovernanceProfile { resume_assignment: terms.safety_assignment, ..terms },
+            ModelGovernanceProfile { admission_plan: Hash64::default(), ..terms },
+        ] {
+            params.palw_t12_model_governance = Some(bad);
+            assert!(params.public_model_profile_at(cut).is_none());
+            assert_ne!(params.consensus_schedule_id(), schedule);
+        }
+        let mut payload = vec![0xfa, 0x13];
+        payload.extend(terms.genesis_trailer().unwrap());
+        assert_eq!(ModelGovernanceProfile::genesis_prefix(&payload), Some([0xfa, 0x13].as_slice()));
+        payload.pop();
+        assert!(ModelGovernanceProfile::genesis_prefix(&payload).is_none());
     }
 }

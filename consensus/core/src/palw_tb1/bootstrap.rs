@@ -55,7 +55,8 @@ pub fn holder_public_end_request_at(params: &crate::config::params::Params, daa:
 
 fn public_holder_network(params: &crate::config::params::Params) -> bool {
     use crate::network::{NetworkId, NetworkType};
-    params.net == NetworkId::with_suffix(NetworkType::Testnet, 12) && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
+    params.net.network_type() == NetworkType::Mainnet
+        || (params.net == NetworkId::with_suffix(NetworkType::Testnet, 12) && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash)
 }
 
 impl Tb1BootstrapPlan {

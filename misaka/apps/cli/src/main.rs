@@ -495,6 +495,22 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Sign a reviewed PALWART3 opening for an existing TIR registration at a pinned public tip.
+    #[cfg(unix)]
+    SignModelContainerBinding {
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        class: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        expected_container_root: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        opening: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Prepare the funded HEX64 descriptor proposal and disclosure for an enrolled MAD2 committee.
     #[cfg(unix)]
     PrepareMad2ModelProposal {
@@ -541,7 +557,31 @@ enum MiningCmd {
         #[arg(long)]
         directory: std::path::PathBuf,
     },
-    /// Inspect the testnet-12 committee, genesis markets and optional model binding at the selected tip.
+    /// Review the bond owner messages and exposures for a funded MAD2 committee.
+    #[cfg(unix)]
+    ReviewMad2ServiceBonds {
+        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)] manifest: std::path::PathBuf,
+    },
+    /// Sign the exact reviewed service bond message for the owner's seat.
+    #[cfg(unix)]
+    SignMad2ServiceBond {
+        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)] manifest: std::path::PathBuf,
+        #[arg(long)] slot: u32,
+        #[arg(long)] approved_message: kaspa_consensus_core::Hash64,
+        #[arg(long)] owner_seed: std::path::PathBuf,
+    },
+    /// Fund a separately approved committee consent carrier from collected owner signatures.
+    #[cfg(unix)]
+    FundMad2ServiceBonds {
+        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)] manifest: std::path::PathBuf,
+        #[arg(long)] signatures: std::path::PathBuf,
+        #[arg(long)] funding: std::path::PathBuf,
+        #[arg(long)] output_transaction: std::path::PathBuf,
+    },
+    /// Inspect the public committee, genesis markets and optional model binding at the selected tip.
     #[cfg(unix)]
     ReviewMad2Enrollment {
         #[arg(long)]
@@ -3248,6 +3288,24 @@ enum KeyCmd {
 /// ADR-0063 D2/D3: the operator's half of the PALW bond lifecycle.
 #[derive(Subcommand, Debug)]
 enum BondCmd {
+    /// Fund an already signed first assignment using the separately reviewed fee outpoint.
+    #[cfg(unix)]
+    FundCapitalAssignment {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        /// Funding and assignment terms approved by the operator.
+        #[arg(long)]
+        terms: std::path::PathBuf,
+        #[arg(long)]
+        descriptor: kaspa_consensus_core::Hash64,
+        /// Signed object exported by assign-capital.
+        #[arg(long)]
+        object: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Sign a bond's first model-capital assignment for a separate lifecycle carrier submission.
     AssignCapital {
         #[command(flatten)]
@@ -3871,11 +3929,13 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Mining(MiningCmd::AuthorizeTb1Recovery {
             local_rpc_port, custody, review_packet, approved_assignment, seat, output_signature,
         }) => Box::pin(async move {
-            if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
-                return Err(CliError::new(exit::CONFIG, "TB1 recovery authorization requires public testnet-12"));
+            if !matches!(ctx.network.as_str(), "mainnet" | "testnet-12") || ctx.palw_drill_genesis_salt.is_some() {
+                return Err(CliError::new(exit::CONFIG, "TB1 recovery authorization requires a public paid network"));
             }
-            misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery_file(
-                local_rpc_port, &custody, &review_packet, approved_assignment, seat, &output_signature,
+            let network = ctx.network.parse().map_err(|_| CliError::new(exit::CONFIG, "invalid public network"))?;
+            let (params, _) = wallet::chain_params(ctx, network)?;
+            misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery_file_for(
+                &params, local_rpc_port, &custody, &review_packet, approved_assignment, seat, &output_signature,
             ).await.map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
             println!("{}", serde_json::json!({"assignment":approved_assignment,"seat":seat,"signatureFile":output_signature}));
             Ok(())
@@ -3889,6 +3949,10 @@ async fn run_cli() -> std::process::ExitCode {
             pinned_block, local_rpc_port, approved_assignment, certificate, funding, output_packet,
         }) => Box::pin(async move {
             paid_submission::fund_tb1_recovery(ctx, pinned_block, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::SignModelContainerBinding { key, pinned_block, class, expected_container_root, opening, out }) => Box::pin(async move {
+            paid_submission::binding::sign(ctx, &key.source(), pinned_block, class, expected_container_root, &opening, &out).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareMad2ModelProposal { pinned_block, candidate, request, output_packet }) => Box::pin(async move {
@@ -3916,8 +3980,8 @@ async fn run_cli() -> std::process::ExitCode {
         }) => Box::pin(async move {
             use kaspa_rpc_core::api::rpc::RpcApi;
             let fail = |why: String| CliError::new(exit::GENERIC, why);
-            if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
-                return Err(fail("model vote requires public testnet-12".into()));
+            if ctx.palw_drill_genesis_salt.is_some() || !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") {
+                return Err(fail("model vote requires a public network profile".into()));
             }
             let node = wallet::connect(ctx).await?;
             paid_submission::check_mad2_profile(&node).await?;
@@ -3941,11 +4005,33 @@ async fn run_cli() -> std::process::ExitCode {
             Ok(())
         }),
         #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewMad2ServiceBonds { pinned_block, manifest }) => Box::pin(async move {
+            let node = wallet::connect(ctx).await?;
+            let (view, head) = paid_submission::mad2_intake_carriage(&node, pinned_block).await?;
+            let review = misaka_cli::mad2_enrollment::service::review(&node.params, &view.state, head.daa_score, &manifest)
+                .map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
+            println!("{review}");
+            Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::SignMad2ServiceBond { pinned_block, manifest, slot, approved_message, owner_seed }) => Box::pin(async move {
+            let node = wallet::connect(ctx).await?;
+            let (view, head) = paid_submission::mad2_intake_carriage(&node, pinned_block).await?;
+            let consent = misaka_cli::mad2_enrollment::service::sign(&node.params, &view.state, head.daa_score, &manifest,
+                slot, approved_message, &owner_seed).map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
+            println!("{}", serde_json::json!(consent));
+            Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundMad2ServiceBonds { pinned_block, manifest, signatures, funding, output_transaction }) => Box::pin(async move {
+            paid_submission::fund_mad2_service_bonds(ctx, pinned_block, &manifest, &signatures, &funding, &output_transaction).await
+        }),
+        #[cfg(unix)]
         Command::Mining(MiningCmd::ReviewMad2Enrollment { pinned_block, manifest, class }) => Box::pin(async move {
             use kaspa_rpc_core::api::rpc::RpcApi;
             let fail = |why: String| CliError::new(exit::GENERIC, why);
-            if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
-                return Err(fail("committee review requires public testnet-12".into()));
+            if ctx.palw_drill_genesis_salt.is_some() || !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") {
+                return Err(fail("committee review requires a public network profile".into()));
             }
             let node = wallet::connect(ctx).await?;
             paid_submission::check_mad2_profile(&node).await?;
@@ -4994,6 +5080,10 @@ async fn run_cli() -> std::process::ExitCode {
                 let source = key.source_opt();
                 bond::status(ctx, source.as_ref(), class_id.as_deref(), bond.as_deref()).await
             }
+        }),
+        #[cfg(unix)]
+        Command::Bond(BondCmd::FundCapitalAssignment { pinned_block, terms, descriptor, object, funding, output_packet }) => Box::pin(async move {
+            paid_submission::capital::prepare(ctx, pinned_block, &terms, descriptor, &object, &funding, &output_packet).await
         }),
         Command::Bond(BondCmd::AssignCapital { key, bond, class_id, amount_sompi, out }) => Box::pin(async move {
             bond::assign_capital(ctx, &key.source(), &bond, &class_id, amount_sompi, &out).await

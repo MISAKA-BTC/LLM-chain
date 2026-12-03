@@ -48,6 +48,9 @@ pub(super) fn enroll_mad2(
         println!("{report}");
         return Ok(());
     };
+    if review.bond_consent.is_some() {
+        return Err("funded committee registration requires mining fund-mad2-enrollment with its selected UTXO view".into());
+    }
     if !review.enrollment_ready {
         return Err(format!("MAD2 enrollment unavailable: {report}").into());
     }

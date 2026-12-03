@@ -108,6 +108,7 @@ pub(super) struct Exchange {
     vote_exchange: handover_votes::Exchange,
     freeze_exchange: freeze_votes::Exchange,
     release_exchange: release_packets::Exchange,
+    network: Hash64,
     short_freeze_policy: Option<Hash64>,
     authenticated_policy: Option<Hash64>,
     written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
@@ -148,13 +149,14 @@ impl Exchange {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        if !file.metadata()?.is_file() || file.metadata()?.len() > 65536 || params.genesis.hash != PALW_T12_GENESIS.hash {
-            return Err(io::Error::other("invalid testnet-12 successor configuration"));
+        let mainnet = params.mainnet_paid_tb1_profile().is_some();
+        if !file.metadata()?.is_file() || file.metadata()?.len() > 65536 || (!mainnet && params.genesis.hash != PALW_T12_GENESIS.hash) {
+            return Err(io::Error::other("invalid public TB1 successor configuration"));
         }
         let settings: Settings = serde_json::from_reader(file.take(65537))?;
         let listen = match &settings {
-            Settings::Pinned(p) if p.slot < 4 => { check_peers(&p.peers)?; p.peers[p.slot] }
-            Settings::Follow(p) if p.listen.port() != 0 && p.legacy_journal_slot.is_none_or(|s| s < 4) => {
+            Settings::Pinned(p) if !mainnet && p.slot < 4 => { check_peers(&p.peers)?; p.peers[p.slot] }
+            Settings::Follow(p) if p.listen.port() != 0 && p.legacy_journal_slot.is_none_or(|s| !mainnet && s < 4) => {
                 if p.legacy_journal_slot.is_none() && root.join("testnet12-successor-custody").try_exists()? {
                     return Err(io::Error::other("existing successor custody needs its original legacy_journal_slot"));
                 }
@@ -179,6 +181,7 @@ impl Exchange {
             vote_exchange: Default::default(),
             freeze_exchange: Default::default(),
             release_exchange: Default::default(),
+            network: params.genesis.hash,
             authenticated_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze && p.authenticated_handover).map(|p| p.id()),
             short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
             written_mining: Default::default(),
@@ -260,7 +263,7 @@ impl Exchange {
                 let key = super::common_mining_signer(&self.root, &directory)?;
                 let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 let Some((signed_round, signed_close, packet)) = self.common_journals.release(
-                    native, &self.root, assignment, purpose, close, seat, &key, &storage, self.short_freeze_policy, self.authenticated_policy,
+                    native, &self.root, assignment, purpose, close, seat, &key, &storage, self.network, self.short_freeze_policy, self.authenticated_policy,
                     |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
                     else { return Ok(None) };
                 if (signed_round, signed_close) != (round, close) {
@@ -404,7 +407,7 @@ impl Exchange {
             && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
             && self.released[index] != Some(freeze.block)
             && let Some((round, close, packet)) = self.common_journals.release(
-                native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.short_freeze_policy, self.authenticated_policy,
+                native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.network, self.short_freeze_policy, self.authenticated_policy,
             |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
         {
             let name = release_packets::name(round, close, slot);

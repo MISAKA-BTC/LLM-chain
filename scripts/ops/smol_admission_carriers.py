@@ -341,6 +341,51 @@ def binding_preflight(args, rpc):
                 bindingReview=review['bindingReview'])
 
 
+def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory):
+    require(args.cli and args.borsh_port and args.bond_consent_transaction,
+            'funded enrollment requires --cli, --borsh-port and separately signed --bond-consent-transaction')
+    base = json.loads(manifest.read_bytes())  # freeze_file already verified the complete approved bytes.
+    require('bondConsentTransaction' not in base, 'approved base manifest unexpectedly includes a consent carrier')
+    support = json.loads(args.bond_consent_transaction.read_bytes())
+    require(len(support['inputs']) == len(support['outputs']) == 1
+            and support['subnetworkId'] == '4b' + '00' * 19
+            and bytes.fromhex(support['payload']).startswith(b'MAD2BD01')
+            and support['inputs'][0]['signatureScript'], 'expected signed committee service carrier')
+    source = point(support['inputs'][0]['previousOutpoint'])
+    require(source not in ROOTS and source != point(json.loads(funding.read_bytes())['point']),
+            'committee carrier consumes a SmolLM2 input')
+    reply = rpc.call('getPalwAcceptanceReads', dict(reserveBlocks=[], outpoints=[source]))
+    require(reply.get('available') is True and reply['sink'] == tip and len(reply['outpoints']) == 1,
+            'separate committee fee input unavailable at the reviewed tip')
+    coin = reply['outpoints'][0]
+    change = support['outputs'][0]
+    require(coin['outpoint'] == source and coin['present'] is True and type(coin['amount']) is int
+            and type(change['value']) is int and 0 < change['value'] < coin['amount']
+            and change['scriptPublicKey'] == format(coin['scriptVersion'], '04x') + coin['scriptHex'],
+            'separate committee carrier has invalid funding or change')
+    combined = directory / 'funded-committee.json'
+    combined.write_text(json.dumps({**base, 'bondConsentTransaction': support}))
+    output = directory / 'enrollment-packet.json'
+    cmd = [str(args.cli.resolve()), '--network', 'testnet-12', '--rpc', f'127.0.0.1:{args.borsh_port}',
+           'mining', 'fund-mad2-enrollment', '--pinned-block', tip, '--manifest', str(combined), '--class', CLASS,
+           '--expected-container-root', CONTAINER, '--funding', str(funding), '--output-packet', str(output)]
+    receipt = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
+    envelope = json.loads(output.read_bytes())
+    signed = envelope['transactions']
+    require(receipt['pinnedBlock'] == envelope['pinned_block'] == tip
+            and envelope['source_parent'] == args.parent and envelope['genesis'] == TESTNET12_GENESIS
+            and len(signed) == 2 and signed_fields(signed[1]) == signed_fields(support)
+            and signed[0]['payload'] == base['mad2EnrollmentPayloadHex'],
+            'funded enrollment differs from pinned manifest, separate consent or selected branch')
+    txid, companion = receipt['transactionId'], receipt['committeeConsentTransactionId']
+    require(TXID.fullmatch(txid) and TXID.fullmatch(companion) and txid != companion,
+            'native enrollment and consent IDs missing or duplicated')
+    return dict(selectedParent=args.parent, transactionId=txid, transaction=signed[0], signedStage=envelope,
+                rosterMarker=reviewed['rosterMarker'], policy=reviewed['policy'], version=reviewed['version'],
+                committeeConsent=dict(transactionId=companion, feeInput=source, inputSompi=coin['amount'],
+                                      feeSompi=coin['amount'] - change['value']))
+
+
 def prepare(args, rpc):
     request = json.loads(args.request.read_text())
     history = json.loads(args.history.read_text()) if args.history else {}
@@ -351,8 +396,8 @@ def prepare(args, rpc):
         stages, fees = ['proposal','disclosure'], request['fees']
     else:
         op = request['operation']
-        require(request['yes'] is True and op['action'] == 'assemble' and len(op['votes']) == 3,
-                'expected an authorized three-signature YES aggregate')
+        require(type(request['yes']) is bool and op['action'] == 'assemble' and len(op['votes']) == 3,
+                'expected an explicit decision and three committee signatures')
         stages, fees = ['vote'], [op['funding']]
     require(len(stages) == len(fees), 'wrong number of fee sources')
     daa, template_parent = snapshot(rpc, args.parent, args.header, include_sink=True)
@@ -385,10 +430,17 @@ def prepare(args, rpc):
         reviewed = review_admission(args, manifest, args.stage, rpc, daa, proposal_authority)
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
-        cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *native_context(args),
-               str(candidate if args.stage == 'proposal' else manifest), str(checked)]
-        result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
+        if args.stage == 'enrollment':
+            require(reviewed.get('fundedGovernanceActive') is True, 'funded MAD2 governance is required at the public cut')
+            result = funded_enrollment(args, rpc, template_parent, manifest, checked, reviewed, directory)
+        else:
+            cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *native_context(args),
+                   str(candidate if args.stage == 'proposal' else manifest), str(checked)]
+            result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
     require(result['selectedParent'] == args.parent, 'builder used another parent')
+    if args.stage == 'vote':
+        require(result.get('yes') is request['yes'] and result['anchor'] == request['anchor']
+                and result['commitment'] == request['expectedCommitment'], 'aggregate differs from requested decision')
     if args.stage == 'proposal':
         ids, txs = result['transactionIds'], result['transactions']
     else:
@@ -463,20 +515,38 @@ def selected_admission(rpc):
     return tip, report
 
 
-def verify_enrollment(args, rpc, *, settled=False):
+def verify_enrollment(args, rpc, *, decision_yes=None):
     packet = lookup_packet(args.db, 'enrollment')
     tip, report = selected_admission(rpc)
-    frozen = (report.get('model') or {}).get('effectiveAdmissionAuthority') if settled else None
-    authority = report['authority'] if frozen is None else frozen
+    authority = report['authority']
+    model = report.get('model') or {}
+    if decision_yes is True:
+        authority = model.get('effectiveAdmissionAuthority')
+    elif decision_yes is False:
+        authority = (model.get('latestDecision') or {}).get('authority')
+    require(isinstance(authority, dict), 'missing frozen decision authority')
     require(authority.get('rosterMarker') == packet['rosterMarker'] and authority['policy'] == packet['policy']
             and authority['version'] == packet['version'],
             'selected admission authority differs from reviewed enrollment')
     digest = authority['block']
-    daa, accepting = verify_inclusion(rpc, digest, packet, [packet['transactionId']], [packet['transaction']])
+    ids, transactions = [packet['transactionId']], [packet['transaction']]
+    support = packet.get('committeeConsent')
+    if support is not None:
+        envelope = packet['signedStage']
+        ids.append(support['transactionId'])
+        transactions = envelope['transactions']
+        require(envelope['pinned_block'] == packet['templateParent'] and envelope['source_parent'] == packet['selectedParent']
+                and envelope['genesis'] == TESTNET12_GENESIS and len(transactions) == 2
+                and transactions[0] == packet['transaction']
+                and bytes.fromhex(transactions[1]['payload']).startswith(b'MAD2BD01')
+                and support['feeInput'] == point(transactions[1]['inputs'][0]['previousOutpoint'])
+                and 0 < support['feeSompi'] == support['inputSompi'] - transactions[1]['outputs'][0]['value'],
+                'separate committee carrier differs from the reserved enrollment')
+    daa, accepting = verify_inclusion(rpc, digest, packet, ids, transactions)
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during enrollment audit')
     return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], enrollmentBlock=digest,
                 enrollmentDaa=daa, enrollmentAcceptingBlock=accepting, transactionId=packet['transactionId'], policy=authority['policy'],
-                version=authority['version'], rosterMarker=authority['rosterMarker'])
+                version=authority['version'], rosterMarker=authority['rosterMarker'], separateCommitteeConsent=support)
 
 
 def pinned_candidate(path):
@@ -519,8 +589,8 @@ def verify_proposal(args, rpc):
     packet = lookup_packet(args.db, 'proposal')
     enrollment = lookup_packet(args.db, 'enrollment')
     tip, report = selected_admission(rpc)
-    frozen = report['model'].get('pendingAdmissionAuthority')
-    authority = report['authority'] if frozen is None else frozen
+    authority = report['model'].get('pendingAdmissionAuthority')
+    require(isinstance(authority, dict), 'missing frozen proposal authority')
     require(all(authority.get(field) == enrollment[field] for field in ('rosterMarker', 'policy', 'version')),
             'proposal committee differs from the funded enrollment')
     model = report['model']
@@ -549,16 +619,25 @@ def verify_vote(args, rpc):
     proposal, vote = (lookup_packet(args.db, stage) for stage in ('proposal', 'vote'))
     tip, report = selected_admission(rpc)
     model = report['model']
-    require(model['model'] == CLASS and model.get('effectiveAdmissionYes') is True,
-            'no effective SmolLM2 YES at the selected tip')
-    opening = model['effectiveAdmissionOpening']
-    require(vote['yes'] is True and vote['anchor'] == model['effectiveAdmissionAnchor']
-            and vote['decisionMarker'] == model.get('effectiveAdmissionMarker')
-            and vote['commitment'] == proposal['commitment'],
-            'effective admission differs from reserved proposal or vote')
-    frozen = model.get('effectiveAdmissionAuthority')
-    registration_ref, kernel = verify_candidate_opening(args, proposal, report['authority'] if frozen is None else frozen, opening)
-    anchor, decision = vote['anchor'], model['effectiveAdmissionBlock']
+    require(model['model'] == CLASS and type(vote['yes']) is bool, 'invalid reserved SmolLM2 decision')
+    anchor = vote['anchor']
+    if vote['yes']:
+        require(model.get('effectiveAdmissionYes') is True, 'no effective SmolLM2 YES at the selected tip')
+        require(anchor == model['effectiveAdmissionAnchor'] and vote['decisionMarker'] == model.get('effectiveAdmissionMarker'),
+                'effective admission differs from reserved proposal or vote')
+        opening, decision = model['effectiveAdmissionOpening'], model['effectiveAdmissionBlock']
+        authority = model.get('effectiveAdmissionAuthority')
+        require(isinstance(authority, dict), 'missing frozen decision authority')
+    else:
+        latest = model.get('latestDecision') or {}
+        status = model.get('latestProposal') or {}
+        require(status.get('state') == 'REJECTED_BY_VOTE' and status.get('anchor') == anchor == latest.get('anchor')
+                and latest.get('yes') is False and status.get('decisionBlock') == latest.get('block')
+                and vote['decisionMarker'] == latest.get('marker') and isinstance(latest.get('authority'), dict),
+                'selected negative decision differs from reserved vote')
+        opening, decision, authority = latest['opening'], latest['block'], latest['authority']
+    require(vote['commitment'] == proposal['commitment'], 'vote differs from the reserved proposal commitment')
+    registration_ref, kernel = verify_candidate_opening(args, proposal, authority, opening)
     opening_daa, proposal_child = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'], allow_later_parent=True)
     binding = model.get('containerBinding')
     require(model.get('registeredTirInventoryRoot') == INVENTORY and isinstance(binding, dict)
@@ -573,8 +652,8 @@ def verify_vote(args, rpc):
                 registeredInventoryRoot=INVENTORY, containerBinding=binding,
                 proposalBlock=anchor, proposalDaa=opening_daa, proposalAcceptingBlock=proposal_child, proposalTransactionIds=proposal['transactionIds'],
                 decisionBlock=decision, decisionDaa=decision_daa, decisionAcceptingBlock=vote_child, voteTransactionId=vote['transactionId'],
-                decisionMarker=vote['decisionMarker'], miningAuthorized=model['miningAuthorized'],
-                marketExists=model.get('marketExists'), marketMigrationPending=model.get('marketMigrationPending'),
+                decisionMarker=vote['decisionMarker'], yes=vote['yes'], miningAuthorized=model['miningAuthorized'],
+                burnPaused=model.get('burnPaused'), marketExists=model.get('marketExists'), marketMigrationPending=model.get('marketMigrationPending'),
                 marketMigrationWaitingClaim=model.get('marketMigrationWaitingClaim'),
                 allocation=model['selectedEpochAllocation'], selectedAllocationEpoch=model.get('selectedAllocationEpoch'),
                 nextAllocationBoundaryDaa=model.get('nextAllocationBoundaryDaa'))
@@ -583,6 +662,7 @@ def verify_vote(args, rpc):
 def verify_assignment(args, rpc):
     """Join the first registrant assignment and actual model allocation to the audited YES."""
     decision = verify_vote(args, rpc)
+    require(decision['yes'] is True, 'a rejected proposal has no first assignment')
     tip = decision['selectedTip']
     response = rpc.call('getPalwFenceSchedule', dict(view='capital-assignment', key=REGISTRANT_BOND))
     require(response.get('available') is True and response.get('found') is True, 'capital assignment view unavailable')
@@ -611,8 +691,8 @@ def verify_assignment(args, rpc):
 def verify_budget(args, rpc):
     """Reconcile all five accepted fees and the permitted change ancestry at one selected tip."""
     binding = verify_binding(args, rpc)
-    enrollment = verify_enrollment(args, rpc, settled=True)
     vote = verify_vote(args, rpc)
+    enrollment = verify_enrollment(args, rpc, decision_yes=vote['yes'])
     tip = binding['selectedTip']
     require(tip == enrollment['selectedTip'] == vote['selectedTip'], 'different selected tips in fee audit')
     ids = [binding['transactionId'], enrollment['transactionId'], *vote['proposalTransactionIds'], vote['voteTransactionId']]
@@ -648,7 +728,7 @@ def verify_budget(args, rpc):
     require(total == sum(ROOTS.values()) - sum(available.values()) and total <= TOTAL, 'combined admission fee mismatch')
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during combined fee audit')
     return dict(selectedTip=tip, transactions=rows, totalFeeSompi=total, authorizedCapSompi=TOTAL,
-                remainingBudgetSompi=TOTAL-total)
+                remainingBudgetSompi=TOTAL-total, separateCommitteeConsent=enrollment.get('separateCommitteeConsent'))
 
 
 def main():
@@ -657,6 +737,9 @@ def main():
     for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
+    parser.add_argument('--cli', type=Path, help='regular misaka CLI for funded public enrollment')
+    parser.add_argument('--borsh-port', type=int, help='loopback wRPC Borsh port for the same node')
+    parser.add_argument('--bond-consent-transaction', type=Path, help='separately authorized, already signed committee carrier')
     parser.add_argument('--db', type=Path)
     parser.add_argument('--assignment-sompi', type=int)
     parser.add_argument('--fee-outpoint')

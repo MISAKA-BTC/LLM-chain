@@ -91,7 +91,7 @@ pub fn assigned_payload(payload: &[u8], plan_id: Hash64, network: [u8; 64]) -> O
     decode_terms(terms, network)
 }
 
-fn enrolled_terms(payload: &[u8], plan_id: Hash64) -> Option<&[u8]> {
+pub fn enrolled_terms(payload: &[u8], plan_id: Hash64) -> Option<&[u8]> {
     let mut terms = payload.strip_prefix(TAG)?;
     let plan: Tb1BootstrapPlan = borsh::BorshDeserialize::deserialize(&mut terms).ok()?;
     if plan.id() != plan_id || plan.isolation != assignment_digest(terms) {
@@ -146,6 +146,21 @@ pub fn bond_consent_message(
             .chain_update(borsh::to_vec(bond).ok()?).chain_update(profile.service_bond_sompi.to_be_bytes())
             .chain_update(profile.service_until_exclusive.to_be_bytes()).chain_update(profile.evidence_window_daa.to_be_bytes())
             .finalize().into())
+}
+
+/// Outpoints that must be read from the candidate's funding view. Framing only;
+/// funded_roster separately authenticates the slot, owner signatures and ordered role keys.
+pub fn consent_outpoints(payload: &[u8]) -> Option<Vec<crate::tx::TransactionOutpoint>> {
+    use borsh::BorshDeserialize;
+    use crate::palw_state_v2::PalwBondKeyV2;
+    use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
+    let mut bytes = payload.strip_prefix(BOND_CONSENT_TAG)?;
+    let mut bonds = Vec::new();
+    while !bytes.is_empty() {
+        bonds.push(PalwBondKeyV2::deserialize(&mut bytes).ok()?.0);
+        bytes = bytes.get(2 * KEY_BYTES + MLDSA87Signature::len()..)?;
+    }
+    (!bonds.is_empty()).then_some(bonds)
 }
 
 pub fn funded_roster(

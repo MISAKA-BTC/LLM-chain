@@ -48,7 +48,7 @@ impl PalwChainStateV2 {
 
     pub fn model_governance_profile_at(&self, params: &crate::config::params::Params, daa: u64)
         -> Option<crate::palw_tb1::mad2_profile::ModelGovernanceProfile> {
-        let mut profile = params.mainnet_model_profile_at(daa)?;
+        let mut profile = params.public_model_profile_at(daa)?;
         if let Some(current) = self.mad2_admission_authority() {
             let (_, safety, resume, until) = self.mad2_generation(current.block)?;
             profile.safety_assignment = safety;

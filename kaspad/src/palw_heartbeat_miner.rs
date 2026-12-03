@@ -356,8 +356,10 @@ impl PalwHeartbeatMinerService {
         };
         let public_testnet_12 = config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12)
             && flow_context.config.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash;
-        let local_mad2_path = if public_testnet_12 {
-            std::env::var_os("MISAKA_T12_HEARTBEAT_MAD2_PACKET").map(std::path::PathBuf::from)
+        let local_mad2_path = if public_testnet_12 || flow_context.config.params.mainnet_model_profile().is_some() {
+            std::env::var_os("MISAKA_HEARTBEAT_MAD2_PACKET")
+                .or_else(|| public_testnet_12.then(|| std::env::var_os("MISAKA_T12_HEARTBEAT_MAD2_PACKET")).flatten())
+                .map(std::path::PathBuf::from)
         } else {
             None
         };
@@ -773,7 +775,7 @@ impl PalwHeartbeatMinerService {
         template.block.header.finalize();
         if local_packet {
             let path = self.local_mad2_path.as_deref().expect("operator packet path");
-            if !local_mad2::LocalMad2::read(path).map_err(|e| e.to_string())?.is_some_and(|packet| packet.matches(&template))
+            if !local_mad2::LocalMad2::read(path, &self.flow_context.config.params, template.block.header.daa_score).map_err(|e| e.to_string())?.is_some_and(|packet| packet.matches(&template))
                 || session.async_get_sink().await != template.selected_parent_hash
                 || session.get_virtual_parents() != template.block.header.direct_parents().iter().copied().collect::<kaspa_consensus_core::BlockHashSet>()
             {

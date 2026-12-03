@@ -52,11 +52,20 @@ impl PalwChainStateV2 {
             return Ok(());
         }
         if let Some(class) = self.class(&model)
-            && class.registrant_bond.is_some() && self.model_market(&model).is_some()
+            && class.registrant_bond.is_some()
+            && (self.model_market(&model).is_some() || self.moe3_legacy_market_pending(model))
             && !self.moe3_legacy_market_migrated(model) {
             return Ok(());
         }
         self.check_unused_whole_market(model)
+    }
+
+    /// A Final can create the first stored whole-market row from a virtual pair.
+    /// Larger claim books use the existing paged migration instead of an unbounded vote-time scan.
+    pub(super) fn registered_market_requires_migration(&self, model: Hash64) -> bool {
+        self.model_market(&model).is_some()
+            || self.claims.len() > PAGE
+            || self.claims.values().any(|claim| claim.can_change_legacy_reserve(model))
     }
 
     fn check_unused_whole_market(&self, model: Hash64) -> Result<(), PalwStateV2Error> {

@@ -1635,7 +1635,8 @@ impl ConsensusApi for Consensus {
             let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 params.net.to_string().as_bytes(), Some(params.genesis.hash),
             ).as_bytes();
-            let (_, target_blue, rows) = common_panel_intake(state, tip, chain, close, policy, point.blue_score, daa)?;
+            let preimage = kaspa_consensus_core::palw_tb1::panel_policy::public_panel_policy(params, daa)?;
+            let (_, target_blue, rows) = common_panel_intake(state, tip, chain, close, preimage, point.blue_score, daa)?;
             let assignments = if packet.is_empty() {
                 None
             } else {
@@ -2448,7 +2449,7 @@ impl ConsensusApi for Consensus {
             let daa = state.last_point().ok_or_else(|| Error::other("missing selected point"))?.daa_score;
             if params.palw_common_admission_active_at(daa) {
                 let Some(proposal) = state.common_admission_pending(anchor, daa) else { return Ok(None) };
-                let authority = if params.mainnet_model_profile_at(daa).is_some() {
+                let authority = if params.public_model_profile_at(daa).is_some() {
                     state.frozen_admission_authority(anchor)
                 } else {
                     state.mad2_admission_authority()

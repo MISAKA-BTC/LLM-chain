@@ -923,12 +923,15 @@ pub fn palw_status_view_with_cut_v1(
                     "marketMigrationPending": state.moe3_legacy_market_pending(m),
                     "marketMigrationWaitingClaim": state.moe3_migration_waiting_claim(m),
                     "registeredTirInventoryRoot": crate::palw_artifact_identity_v1::palw_registered_inventory_root_v1(state, &m).map(|root| root.hash()),
+                    "activeContainerRegistrantBond": crate::palw_tir_container_v1::palw_tir_container_registrant_v1(state, &m)
+                        .ok().flatten().map(|(bond, _)| palw_bond_key_text_v1(bond)),
                     "containerBinding": crate::palw_tir_container_v1::palw_tir_bound_container_v1(state, m)
                         .map(|row| json!({"containerRoot": row.container_root, "boundDaa": row.bound_daa})),
                     "selectedEpochAllocation": allocation,
                     "selectedAllocationEpoch": selected_epoch,
                     "nextAllocationBoundaryDaa": next_boundary,
                     "stopped": state.common_model_stopped(m),
+                    "burnPaused": state.model_burn_receipt(m).is_some_and(|receipt| receipt.paused()),
                     "effectiveAdmissionYes": decision.map(|d| d.yes),
                     "effectiveAdmissionAnchor": decision.map(|d| d.anchor),
                     "effectiveAdmissionBlock": receipt.map(|(block, _)| block),
@@ -938,6 +941,14 @@ pub fn palw_status_view_with_cut_v1(
                     "effectiveAdmissionOpening": decision.map(|d| opening(d.proposal)),
                     "pendingAdmissionOpening": pending.map(opening),
                     "latestProposal": latest.as_ref(),
+                    "latestDecision": latest.as_ref().and_then(|status| {
+                        let block = status.decision_block?;
+                        let vote = state.common_admission_decision(block)?;
+                        Some(json!({"block":block, "anchor":vote.anchor, "yes":vote.yes,
+                            "marker":Hash64::from_bytes(vote.marker), "opening":opening(vote.proposal),
+                            "authority":state.frozen_admission_authority(vote.anchor).map(authority_json)}))
+                    }),
+                    "latestEvidenceUntilExclusive": latest.as_ref().and_then(|status| state.model_evidence_deadline(status.anchor)),
                     "latestProposalConflictingQuorums": latest.as_ref().and_then(|p| p.opposing_quorums).map(|(yes, no)| json!({"yesBlock":yes,"noBlock":no})),
                 })
             });

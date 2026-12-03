@@ -29,13 +29,13 @@ seat7 の運用ツールは `--rpc-port 26354` で `misaka-t12-seat7.service` �
 
 - `palw_current_protocol_v1` の高さは候補の出荷設定では未設定。有限の高さを装着すると fingerprint・schedule・fork ID に反映される。ルール適用前の block と claim は元の受付世代に従う。旧 DNS 支払・未決の品質債務・アンボンド・元の期限内の証拠・reorg/IBD に必要な codec と状態遷移は、該当する履歴または債務を受け入れる間は保持する。
 - 旧 `palw_dns_retirement` は Rule E、旧 92%/8% carve、native/EVM settlement policy と組み合わさる別の合意規則。共通 cut でそれらすべてを暗黙に発効させない。旧品質債務の支払い、MOE3 の新規原資、EVM frontier は候補の同一台帳で個別に照合する。
-- 共通 cut 以降に最初の採否が確定した提案は、元の投票期限内に同じ提案・anchor・凍結 roster の相反する有効 quorum を提出すると、YES/NO 両方の block を記録し、その提案による新規権限を保留する。既存 claim の精算と別提案の承認を保つ。決定順・期限・cut 前の決定は opposing_decisions_hold_only_the_signed_generation_inside_its_deadline で検査する。元の投票期限後の evidence window、roster 更新と復帰条件は未実装。
+- 共通 cut 以降に最初の採否が確定した提案は、元の投票期限内に同じ提案・anchor・凍結 roster の相反する有効 quorum を提出すると、YES/NO 両方の block を記録し、その提案による新規権限を保留する。既存 claim の精算と別提案の承認を保つ。決定順・期限・cut 前の決定は opposing_decisions_hold_only_the_signed_generation_inside_its_deadline で検査する。この旧契約の期限を維持する。担保付き世代の証拠期限と交代は後述の RFC-0007 §16 に従う。
 - 追加の境界回帰は `current_protocol_cut_preserves_history_and_identifies_the_new_rules` と `a_legacy_active_class_requires_explicit_admission_for_new_work_at_the_cut`。BMR1 審理の固有 domain と原期限には `bmr1_case_open_and_reject_need_separate_quorums_and_keep_the_original_deadline` がある。これらの実行結果、再起動、実台帳 replay、全ノードの一致は統合側の証跡によって判定する。
 
 
 ### 証拠期限、委員の復帰、継続役務
 
-RFC-0007 §§5–9 は提案前の roster 固定、投票期限による未決終了、矛盾した quorum の保留、署名 journal の永続化を規定する。現行20件のRFCと対応ADRには、投票後に別途証拠提出を認める日数、委員を交替・復帰させる署名者や必要票数を定めたMAD2手続きがない。旧DNSの14日とvertexの1,200 DAAは各々の別契約に属する。
+RFC-0007 §§5–9 は提案前の roster 固定、投票期限による未決終了、矛盾した quorum の保留、署名 journal の永続化を規定する。§16 は投票後の証拠期間と、現世代の 2f+1 席の署名による交代・復帰を定める。証拠期間の具体値はネットワークの採択事項である。旧DNSの14日とvertexの1,200 DAAは各々の別契約に属する。
 
 RFC-0012 §1 と RFC-0016・0017 は役務bondの区分、正規期間の前に認証した有限planへのBFT 5%の支払い、元の予約と期限を定める。各委員に対する新しい稼働率の数値や自動復帰を定義していない。候補では元期間、凍結 roster の署名、所定の席数、事前選択された支払先を検証する。
 
@@ -52,3 +52,50 @@ mad2-admission の latestProposal は採否、期限未決、矛盾保留を sel
 SmolLM2の提案・開示を収録した後、3票を集める前に `python3 scripts/ops/smol_admission_carriers.py verify-proposal --db FEES_DB --rpc-port PORT` で選択枝を照会できる。登録時の委員会と同じこと、投票期限内であること、予約済みの署名済み2取引が同じ提案blockに入り、その選択子で両方とも受理されたことを確認する。出力の `proposalBlock` と `commitment` が署名対象となる。投票集約取引の準備時にも同じ照合を行う。
 
 投票前照会では `pendingAdmissionOpening` のdescriptor・inventory・登録参照・kernelを使用し、固定候補から復元した提案本文とprogram開示を、収録済み2取引に照合する。投票者は出力の `descriptor`、`registrationRef`、`kernelContract`、`commitment` を確認できる。保留提案のopeningを返さない旧ノードでは、この投票前照合は完了しない。
+
+## SmolLM2 の公開取引と初回資本割当の採択資料
+
+基点は `pre@873b49727`。対象は既登録の HuggingFaceTB/SmolLM2-1.7B-Instruct。登録済み class・inventory・tokenizer・descriptor・program disclosure の正確な値は[候補原票](../evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json)、登録者・署名対象・PALWART3 の値は[登録者照合記録](../evidence/palw/testnet12-smol-registrant-signing-review-23763.json)を使う。ローカル再実行の観測範囲は[実測記録](../evidence/palw/t12-smollm2-instruct-local-replay-2026-12-02.json)に記載されている。
+
+| 順序 | 生成・署名対象 | 前提と手数料上限（sompi） |
+| --- | --- | --- |
+| 1 | `mining sign-model-container-binding` で登録者が[保存済み opening](../evidence/palw/testnet12-smollm2-initial-binding.borsh)を選択状態に照合して署名し、`palw submit-object` で tag 175 を搬送 | 未結合の既登録 class、active 登録者 bond、同じ opening。469,687 |
+| 2 | `mining review-mad2-enrollment` と `mining fund-mad2-enrollment` で公開 plan の roster を登録 | 選択親の binding、共通認可と市場移行の発効、未登録の委員会、genesis 市場の移行可能性。489,762 |
+| 3・4 | `mining prepare-mad2-model-proposal` で提案と HEX64 技術開示を作り、同じ block に収録 | 固定した委員会・policy・世代・期限、class の inventory と結合済み container、active kernel。別々の入力で 263,950 と 250,000 |
+| 5 | `mining sign-mad2-model-vote` で委員が開始 anchor・commitment・YES/NO を選んで署名し、`mining prepare-mad2-model-quorum` で集約 | 提案時の固定4席中、同じ決定への異なる3席の実署名。531,837 |
+
+上限の合計は **2,005,236 sompi**。承認対象は[登録者の2入力](../evidence/palw/testnet12-smol-admission-inputs-23815.json)とその確定釣銭。SmolLM2 向けの `smol_fee_budget.py` と `smol_admission_carriers.py` は同じ予約 DB を参照する。既に確定した binding と委員会を再発行しない。提案・技術開示の両方の受付を確認してから投票する。NO はその提案を終端し、初回資本割当を生成する根拠にならない。
+
+**市場移行の発効条件。** testnet-12 の当該 rollout は、公開 chain card の `migrationActivationDaa`、`commonRolesActivationDaa`、`initialRecoveryActivationDaa` の一致、選択親の DAA 到達、共通認可と市場の適格性を使う。登録者付き SmolLM2 の既存市場は、正規の採用決定を契機に当該モデルの旧 POSITION・reserve・未決責任を処理する。移行中の市場は `marketMigrationPending`、妨げている claim は `marketMigrationWaitingClaim` で追う。genesis の別モデルに残る claim はその元契約で処理する。
+
+**別件の採択・支出判断。** [資本割当の資金候補](../evidence/palw/testnet12-smol-assignment-funding-23792.json)で、登録者 bond の `:1` に **20,165,333,013 sompi** を割り当てる案を特定した。bond 自体は登録済み担保として保ち、sequence 1 の配分指示に署名する。手数料には同資料の `input`（2,776,218,151 sompi、index 0）を使い、`changeAddress` へ釣銭を戻す。上限は **287,337 sompi**、上限適用時の釣銭は 2,775,930,814 sompi。資本割当の採択とこの入力の支出承認はともに未取得。
+
+採択時に使用する通常経路は以下のとおり。
+
+1. `smol_admission_carriers.py verify-vote` で選択枝に含まれた YES、descriptor、登録参照、inventory、container を照合する。独立した停止、競合保留、burn-pause、廃止審理、未完了の市場移行を確認する。
+2. `bond assign-capital` が登録者 bond 所有鍵で network domain・bond・順序付き全配分・sequence に署名し、object を出力する。
+3. `bond fund-capital-assignment --pinned-block HASH --terms TERMS_JSON --descriptor HASH --object OBJECT --funding FUNDING_JSON --output-packet NEW_FILE` が同じ object の署名、未割当の bond、認可と市場、別入力・額・受取先を照合する。`--terms` は上記の資金候補 JSON と同形式。`--funding` は指定入力の `point`、`output`、`accepting_daa`、支払鍵のファイル `payer_seed`、`fee_cap` を含む。適用上限は両ファイルの上限の小さい方。提出時は `mining submit-paid-hex64 --packet NEW_FILE` が保存した取引と照合済みの tip を使用する。
+4. 受付後は `verify-assignment --assignment-sompi 20165333013` で pending と effective、seasoning 完了の epoch/DAA、選択 epoch の実配分を照合する。履歴平均・他モデルの重み・既予約額で枠は変わる。[初回額の計算前提](../evidence/palw/testnet12-smol-assignment-sizing-23790.json)と[4台の過去の観測](../evidence/palw/testnet12-smol-allocation-review-23804.json)を参照。
+
+**有償 FOW1 と決済。** 新規 EXEC は選択済み MAD2 の実行契約、TB1 の事前確定集合、当該モデルの実配分・予約、Court の資料量と期限に従う。MOE3 原資は正規の受賞 coinbase と同じ claim・attempt・close・slot・reservation に結合する。市場購入と LP、Panel、BFT の各 leg はその原資の一回分割で計上し、取引 fee を配分対象から除く。POSITION は8桁 atoms を使用する。購入・売却は通常 CLI の `palw position-buy`・`palw position-sell`、残高照会は `palw-moe3-position read` を使う。既発行 MOE3PAY1 の未使用分・元 outpoint・未決役務を保持する。新規原資の期限後処理は発行時 DAA の `palw_moe3_market_burn_v2` と元契約で決まる。[RFC-0016 §§4–10](../rfc/0016-position-market-and-rewards.md)
+
+## 担保付き委員会と証拠期間の公開設定（RFC-0007 §16）
+
+基点 `873b49727` の testnet-12 は初回委員会の plan を genesis に固定している。
+新しい担保付き世代には `Params::palw_t12_model_governance` を使う。出荷値は `None`。
+testnet-12 の新規 current protocol cut を設定する際は、このprofileを同じDAAで発効することを設定検査で要求する。未指定・不整合は公開起動を拒否する。
+採択対象は発効 DAA、適用中の full protocol 境界、元の plan、policy、停止・burn解除の別々の鍵割当、
+burn 額、初回役務の排他的終端、正の証拠期間、席ごとの担保、審理期間上限、用途別権限。
+設定全体が schedule ID と params ID に入る。mainnet では genesis の MAD2MP01 レコードを読む。登録済み HEX64 を有償受付する設定では、その直前に FOW1TB01 カードが必要となる。先行 plan・params、stage capacity、target、Court、BMR1、PANEL と発効 DAA を同じ genesis に結合する。
+有限の役務期間と証拠期間を加算でき、停止・解除の割当が別で、登録時の各所有者の同意と選択枝の現存 UTXO が揃うことを要求する。
+
+- 現行 SmolLM2 の準備資料にある五件は、既存の binding、初期委員会登録、提案、開示、採決の取引で、承認済み費用は計 2,005,236 sompi。新profileの担保同意には別の所有者・手数料負担者の承認が要る。
+- 担保付き世代を初回登録する場合は公開委員会 manifest に `serviceSeats` を追加する。各席は元の登録順で `bond`（transactionId, index）、`stopKeyHex`、`resumeKeyHex` を指定する。`mining review-mad2-service-bonds` は `--manifest` と `--pinned-block` に対し、各 bond、署名する message、拘束額、期限を表示する。
+- 各所有者は `mining sign-mad2-service-bond` にレビュー済みの `--approved-message` と `--slot`、`--owner-seed` を指定する。同じ manifest と pinned block を使う。役務同意は投票と独立している。
+- 各所有者の出力を配列にまとめ、`mining fund-mad2-service-bonds` に `--signatures`、別途承認した `--funding`、`--manifest`、`--pinned-block`、`--output-transaction` を渡す。生成した公開取引を manifest の `bondConsentTransaction` に入れ、通常の `mining fund-mad2-enrollment` で初期登録と組み合わせる。両取引の同一候補 block 収録、各席の別役務鍵、元の bond 所有者署名、支出していない担保 UTXO、役務余力を template・台帳で照合する。役務余力は台帳 fold が確定する。
+- 交代は元の登録・固定 roster からの専用 2f+1 署名と後継全席の新規担保同意を必要とする。初期登録済みの旧無担保委員会に新しい担保・権限を遡及付与する手続きは定義していない。この状態で異なる契約へ切り替えるには別の明示的な移行決定が必要になる。
+- 通常票は元の投票期限まで。期限後の証拠は、開始時に固定した証拠期限、元の roster、元期間内の署名bytes又はそのcommitmentで検査する。決定と役務予約の行は選択枝の通常のdeltaに載せる。ローカル相反署名防止journalは枝を戻しても保持する。
+
+この変更の確認はソースと差分に限定した。公開設定の採択、委員会登録、投票、支出、restart・reorg・IBD は今回の実績に含めない。
+
+SmolLM2 専用の `smol_admission_carriers.py enrollment` は `--manifest` の元ファイルを SHA256 で固定する。別途承認済みの `fund-mad2-service-bonds` 出力だけを `--bond-consent-transaction` に指定する。追加引数 `--cli` と `--borsh-port` で通常 CLI と同一ノードの Borsh 口を選ぶ。署名前に登録者の費用を元の上限で固定し、補助取引を同封した公開登録を準備する。手数料 journal には補助取引の入力・額・お釣りから求めた独立費用と署名済み原文を保管する。 `heartbeat-packet enrollment` は再起動後も同じ SignedStage を返し、`verify-enrollment` は両取引の同一blockでの収録と次の選択子の受理を照合する。`verify-budget` は登録者五件の計と追加費用を個別に報告する。

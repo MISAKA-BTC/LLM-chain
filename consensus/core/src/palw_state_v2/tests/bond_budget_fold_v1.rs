@@ -799,20 +799,18 @@ fn a_capital_assignment_is_refused_below_its_fence_and_by_d3_and_counts_once_sea
     assert_eq!(a2.bond_budget().unwrap().assignment_row(&bond_key(1)).unwrap().pending, Some(vec![(h64(1), 600)]));
     assert!(apply_palw_transition_v2(&a2, &armed, &ctx(3, 102, 3), std::slice::from_ref(&ok), None).is_err(), "a replayed sequence");
     // Epoch 0 = [100, 110). Accepted in epoch 0, seasoned through epoch 1: counted from epoch 2 (DAA 120).
-    let (a3, _) = apply(&a2, &armed, &ctx(3, 115, 3), &[], None);
+    let (a3, d3) = apply(&a2, &armed, &ctx(3, 115, 3), &[], None);
     assert!(a3.bond_budget().unwrap().model_row(&h64(1)).is_none(), "an increase waits a full epoch");
-    let (a4, _) = apply(&a3, &armed, &ctx(4, 121, 4), &[], None);
+    let (a4, d4) = apply(&a3, &armed, &ctx(4, 121, 4), &[], None);
     assert!(assignment_view(&a4, 121)["pendingPromotionDaa"].is_null());
     let row = a4.bond_budget().unwrap().model_row(&h64(1)).copied().expect("seasoned");
     assert_eq!((row.epoch, row.capital, row.weight), (2, 600, PalwAllocationWeightV1::from_u64(600)));
     // The realized carve accrues per chain block (a zero-subsidy fixture block accrues zero).
-    let (a5, _) = apply(&a4, &armed, &PalwBlockContextV2 { subsidy: 1_000, ..ctx(5, 122, 5) }, &[], None);
+    let (a5, d5) = apply(&a4, &armed, &PalwBlockContextV2 { subsidy: 1_000, ..ctx(5, 122, 5) }, &[], None);
     assert_eq!(a5.bond_budget().unwrap().header.allocation.unwrap().accrued_sompi, 620);
     assert_eq!(a5.bond_budget().unwrap().model_available(&h64(1)), 620, "the only model holds the whole share");
-    // Every step reverts to its parent.
-    {
-        let (parent, (child, delta)) = (&a4, apply(&a4, &armed, &PalwBlockContextV2 { subsidy: 1_000, ..ctx(5, 122, 5) }, &[], None));
-        assert_eq!(&revert_delta_v2(&child, &delta, &armed).unwrap(), parent);
+    for (parent, child, delta) in [(&a1, &a2, &d2), (&a2, &a3, &d3), (&a3, &a4, &d4), (&a4, &a5, &d5)] {
+        assert_replayable(&armed, parent, child, delta);
     }
 }
 

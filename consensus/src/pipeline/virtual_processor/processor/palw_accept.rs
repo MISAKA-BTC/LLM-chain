@@ -4207,10 +4207,10 @@ impl VirtualStateProcessor {
         };
         let common_admission = self.palw_common_admission_active_at(daa_score);
         let testnet_common_tb1 = common_admission
-            && self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(daa_score)
+            && self.native_redemption_params_v33.palw_common_recovery_active_at(daa_score)
             && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa_score);
         let exec_schedule_policy = self.exec_schedule_policy_at(daa_score);
-        let governance = self.native_redemption_params_v33.mainnet_model_profile_at(daa_score);
+        let governance = self.native_redemption_params_v33.public_model_profile_at(daa_score);
         let mut extras = kaspa_consensus_core::palw_state_v2::PalwTransitionExtrasV1 {
             testnet_common_tb1,
             winner_material_stock_bytes: self.native_redemption_params_v33.palw_winner_material_stock_at(daa_score),

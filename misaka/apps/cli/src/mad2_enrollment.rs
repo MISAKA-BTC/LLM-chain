@@ -1,4 +1,5 @@
 //! Review the selected model committee and genesis markets before preparing an admission carrier.
+pub mod service;
 use crate::paid_hex64::read;
 use kaspa_consensus_core::{Hash64, config::params::Params, palw_state_v2::PalwChainStateV2};
 use serde::Deserialize;
@@ -8,6 +9,7 @@ pub struct EnrollmentReview {
     pub report: serde_json::Value,
     pub payload: Vec<u8>,
     pub enrollment_ready: bool,
+    pub bond_consent: Option<kaspa_rpc_core::RpcTransaction>,
 }
 
 pub fn review(
@@ -55,16 +57,29 @@ fn genesis_market_review(
 /// Reopen the signed enrollment against the same chain rules used before funding.
 pub fn check_signed_enrollment(
     params: &Params, state: &PalwChainStateV2, daa: u64, transactions: &[kaspa_consensus_core::tx::Transaction],
+    unspent: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<u64>,
 ) -> Result<(), Box<dyn Error>> {
     let plan = params.palw_mad2_plan_at(daa).ok_or("MAD2 plan is inactive")?;
     let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
         params.net.to_string().as_bytes(), Some(params.genesis.hash),
     );
-    if transactions.len() != 1 || !genesis_market_review(params, state, daa)?.0 {
+    let profile = params.public_model_profile_at(daa);
+    if transactions.len() != 1 + usize::from(profile.is_some()) || !genesis_market_review(params, state, daa)?.0 {
         return Err("committee enrollment requires eligible genesis markets and an unregistered authority".into());
     }
-    kaspa_consensus_core::palw_tb1::mad2_authority::assigned_enrollment(transactions, plan, network.as_bytes())
+    use kaspa_consensus_core::palw_tb1::mad2_authority;
+    let mut spent = std::collections::HashSet::new();
+    if transactions.iter().flat_map(|tx| &tx.inputs).any(|input| !spent.insert(input.previous_outpoint)) {
+        return Err("committee carrier fee inputs overlap".into());
+    }
+    let (marker, policy, version) = mad2_authority::assigned_enrollment(transactions, plan, network.as_bytes())
         .ok_or("signed MAD2 enrollment differs from the selected plan")?;
+    if let Some(profile) = profile {
+        // The accepting block ID is assigned by the fold. It is not a bond owner's signing input.
+        let receipt = mad2_authority::AdmissionAuthorityReceipt { block: Hash64::default(), policy, version, marker };
+        mad2_authority::funded_roster(transactions, profile, network.as_bytes(), receipt, state, daa, unspent)
+            .ok_or("invalid committee bond consents, selected collateral or role assignments")?;
+    }
     Ok(())
 }
 
@@ -78,6 +93,7 @@ pub fn review_at(
         network: String,
         plan_id: Hash64,
         mad2_enrollment_payload_hex: String,
+        bond_consent_transaction: Option<kaspa_rpc_core::RpcTransaction>,
     }
 
     let point = state.last_point().ok_or("missing selected parent")?;
@@ -88,8 +104,8 @@ pub fn review_at(
     let migrate = params.palw_current_protocol_active_at(intake_daa);
     let (ready, genesis_rows) = genesis_market_review(params, state, intake_daa)?;
     let manifest: PublicCommittee = serde_json::from_slice(&read(manifest, 256 << 10)?)?;
-    if manifest.network != "testnet-12" || manifest.plan_id != plan {
-        return Err("public committee manifest differs from selected testnet-12 plan".into());
+    if manifest.network != params.net.to_string() || manifest.plan_id != plan {
+        return Err("public committee manifest differs from the selected network or plan".into());
     }
     let encoded = manifest.mad2_enrollment_payload_hex.as_bytes();
     if !encoded.len().is_multiple_of(2) { return Err("invalid enrollment hex length".into()); }
@@ -98,6 +114,17 @@ pub fn review_at(
     let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     let (marker, policy, version) = mad2_authority::assigned_payload(&payload, plan, domain.as_bytes())
         .ok_or("MAD2 assignment differs from the committed plan")?;
+    let profile = params.public_model_profile_at(intake_daa);
+    let consent = manifest.bond_consent_transaction;
+    if consent.is_some() && profile.is_none() { return Err("committee bond consents outside the funded profile".into()); }
+    if let Some(tx) = &consent {
+        let native = kaspa_consensus_core::tx::Transaction::try_from(tx.clone())?;
+        if native.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            || native.inputs.is_empty() || mad2_authority::consent_outpoints(&native.payload).is_none() {
+            return Err("invalid committee bond consent transaction".into());
+        }
+    }
+    let ready = ready && profile.is_none_or(|p| p.policy_id == policy && intake_daa < p.service_until_exclusive && consent.is_some());
     let binding = review_class.map(|id| -> Result<_, &'static str> {
         let registered = state.class(&id).ok_or("requested binding class is not registered")?;
         state.tir_class_v1(&id).ok_or("requested binding class has no TIR record")?;
@@ -122,7 +149,9 @@ pub fn review_at(
         "consensusParamsId":params.consensus_params_id().to_string(), "consensusScheduleId":params.consensus_schedule_id().to_string(),
         "genesisHash":params.genesis.hash, "bindingReview":binding, "marketAndAuthorityPreflightPassed":ready, "migrationActivationDaa":params.palw_current_protocol_cut(),
         "commonRolesActivationDaa":params.palw_tb1_common_roles_cut(), "initialRecoveryActivationDaa":params.palw_t12_initial_recovery_cut(),
+        "fundedGovernanceActive":profile.is_some(), "committeeConsentTransactionPresent":consent.is_some(),
+        "serviceUntilExclusive":profile.map(|p| p.service_until_exclusive), "evidenceWindowDaa":profile.map(|p| p.evidence_window_daa),
         "commonAdmissionActive":common_active, "marketMigrationActive":migrate,
         "coinbaseSpendMaturityDaa":params.coinbase_spend_maturity(), "genesisMarkets":genesis_rows, "payloadBytes":payload.len()});
-    Ok(EnrollmentReview { report, payload, enrollment_ready: ready })
+    Ok(EnrollmentReview { report, payload, enrollment_ready: ready, bond_consent: consent })
 }

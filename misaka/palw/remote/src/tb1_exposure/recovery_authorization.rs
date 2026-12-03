@@ -2,7 +2,7 @@
 use super::{holder_key, successor_dealer::common::retain_once};
 use kaspa_consensus_core::{
     Hash64,
-    config::params::palw_t12_shipped_params,
+    config::params::{Params, palw_t12_shipped_params},
 };
 use libcrux_ml_dsa::ml_dsa_87;
 use std::{error::Error, path::Path};
@@ -16,6 +16,12 @@ pub async fn sign_common_recovery(
     approved_assignment: Hash64,
     slot: usize,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
+    sign_common_recovery_for(&palw_t12_shipped_params(), port, root, packet, approved_assignment, slot).await
+}
+
+async fn sign_common_recovery_for(
+    params: &Params, port: u16, root: &Path, packet: &[u8], approved_assignment: Hash64, slot: usize,
+) -> Result<Vec<u8>, Box<dyn Error>> {
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::Tb1BootstrapPlan,
         common_rebootstrap::{BODY_LEN, CommonRecovery, MAX_PREVIEW_BYTES, authorized_ruleset, review_body, approval_id},
@@ -23,8 +29,7 @@ pub async fn sign_common_recovery(
     if packet.len() > MAX_PREVIEW_BYTES {
         return Err("oversize common recovery preview".into());
     }
-    let params = palw_t12_shipped_params();
-    let (domain, size) = review_body(packet, &params)?;
+    let (domain, size) = review_body(packet, params)?;
     if domain != kaspa_consensus_core::palw_tb1::common_rebootstrap::KEY_BOUND_DOMAIN {
         return Err("initial authorization requires the successor public key commitments".into());
     }
@@ -32,23 +37,27 @@ pub async fn sign_common_recovery(
     let original: Tb1BootstrapPlan = borsh::from_slice(manifest)?;
     let approval: CommonRecovery = borsh::from_slice(&body[..BODY_LEN])?;
     if approved_assignment != approval_id(domain, body)
-        || Some(approval.ruleset) != authorized_ruleset(&params)
+        || Some(approval.ruleset) != authorized_ruleset(params)
         || approval.genesis != params.genesis.hash
         || approval.predecessor != original.id()
-        || approval.predecessor != kaspa_consensus_core::config::params::Params::palw_t12_public_tb1_plan_id_v1()
+        || Some(approval.predecessor) != params.palw_tb1_bootstrap_plan_at(approval.valid_from_daa)
         || approval.generation != 1
     {
-        return Err("proposal differs from approved assignment or original testnet-12 generation".into());
+        return Err("proposal differs from approved assignment or original public TB1 generation".into());
     }
     if slot >= original.holder_keys.len() {
         return Err("invalid original authority seat".into());
     }
     let payout_script = crate::bundle::funding_spk_of_pubkey_v1(&original.holder_keys[slot]);
-    super::recovery_review::confirm_common(port, packet, approved_assignment, &params, approval.ruleset,
+    super::recovery_review::confirm_common(port, packet, approved_assignment, params, approval.ruleset,
         &payout_script, approval.valid_from_daa).await?;
     let key = holder_key::load_signing_seat(root, &original.holder_keys, slot)?;
     // A v1 authorization occupies exactly this same persistent generation slot.
-    retain_once(root, ORIGINAL_AUTHORITY_JOURNAL, body)?;
+    if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet {
+        retain_once(root, &format!("mainnet-{}-rebootstrap-generation-1", params.genesis.hash), body)?;
+    } else {
+        retain_once(root, ORIGINAL_AUTHORITY_JOURNAL, body)?;
+    }
     let sig = ml_dsa_87::sign(&key.signing_key, body, domain, [0; 32]).map_err(|_| "common recovery signing failed")?;
     ml_dsa_87::verify(&key.verification_key, body, domain, &sig).map_err(|_| "common recovery verification failed")?;
     Ok(sig.as_slice().to_vec())
@@ -57,6 +66,12 @@ pub async fn sign_common_recovery(
 /// Write only a verified detached vote, keeping any previously published file intact.
 pub async fn sign_common_recovery_file(
     port: u16, custody: &Path, packet: &Path, approved_assignment: Hash64, seat: usize, output: &Path,
+) -> Result<(), Box<dyn Error>> {
+    sign_common_recovery_file_for(&palw_t12_shipped_params(), port, custody, packet, approved_assignment, seat, output).await
+}
+
+pub async fn sign_common_recovery_file_for(
+    params: &Params, port: u16, custody: &Path, packet: &Path, approved_assignment: Hash64, seat: usize, output: &Path,
 ) -> Result<(), Box<dyn Error>> {
     use std::{fs::File, io::{Read, Write}};
     let limit = kaspa_consensus_core::palw_tb1::common_rebootstrap::MAX_PREVIEW_BYTES;
@@ -72,7 +87,7 @@ pub async fn sign_common_recovery_file(
         Err(e) => return Err(e.into()),
     }
     let mut pending = tempfile::NamedTempFile::new_in(directory)?;
-    let signature = sign_common_recovery(port, custody, &request, approved_assignment, seat).await?;
+    let signature = sign_common_recovery_for(params, port, custody, &request, approved_assignment, seat).await?;
     pending.write_all(&signature)?;
     pending.as_file().sync_all()?;
     pending.persist_noclobber(output)?;

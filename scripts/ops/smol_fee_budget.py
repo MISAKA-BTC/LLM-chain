@@ -50,6 +50,10 @@ def reserve(db, entries, *, signed_transactions=None, packet=None):
                 or bodies != [signed_transactions.get(txid) for txid in ids]
                 or not TXID.fullmatch(packet.get("selectedParent", ""))):
             raise ValueError("admission packet differs from reviewed transactions or parent")
+        if packet.get("signedStage") is not None or packet.get("committeeConsent") is not None:
+            if stages != {"enrollment"}:
+                raise ValueError("committee companion requires an enrollment")
+            check_funded_enrollment(packet)
         packet_stage = stage
         encoded_packet = json.dumps(packet, sort_keys=True, separators=(',', ':'), allow_nan=False)
     with closing(sqlite3.connect(db, timeout=10)) as connection, connection:
@@ -62,6 +66,23 @@ def reserve(db, entries, *, signed_transactions=None, packet=None):
                 raise ValueError("signed transaction set differs from fee reservations")
             connection.execute("""CREATE TABLE IF NOT EXISTS signed_carriers (
                 txid TEXT PRIMARY KEY, transaction_json TEXT NOT NULL)""")
+        if packet is not None and packet.get("committeeConsent") is not None:
+            support = packet["committeeConsent"]
+            connection.execute("""CREATE TABLE IF NOT EXISTS committee_companion (
+                stage TEXT PRIMARY KEY, txid TEXT UNIQUE NOT NULL, outpoint TEXT UNIQUE NOT NULL)""")
+            connection.execute("INSERT OR IGNORE INTO committee_companion VALUES ('enrollment', ?, ?)",
+                               (support["transactionId"], support["feeInput"]))
+            if connection.execute("SELECT txid, outpoint FROM committee_companion WHERE stage='enrollment'").fetchone() != (
+                    support["transactionId"], support["feeInput"]):
+                raise ValueError("committee companion differs from the reserved enrollment")
+        companion_table = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='committee_companion'").fetchone()
+        if companion_table:
+            companion_id, companion_input = connection.execute("SELECT txid, outpoint FROM committee_companion WHERE stage='enrollment'").fetchone()
+            reserved = list(connection.execute("SELECT txid, outpoint FROM reservations"))
+            for txid, source in reserved + [(r[1], r[2]) for r in entries]:
+                if (txid == companion_id or source == companion_input or source.startswith(companion_id + ':')
+                        or companion_input.startswith(txid + ':')):
+                    raise ValueError("committee companion overlaps a SmolLM2 reservation")
         for stage, txid, point, fee in entries:
             row = connection.execute("SELECT txid, outpoint, fee FROM reservations WHERE stage=?", (stage,)).fetchone()
             if row is None:
@@ -113,12 +134,43 @@ def lookup_packet(db, stage):
         return json.loads(saved[0])
 
 
+def check_funded_enrollment(packet):
+    envelope = packet.get("signedStage")
+    companion = packet.get("committeeConsent")
+    if not isinstance(envelope, dict) or not isinstance(companion, dict):
+        raise ValueError("missing separate committee enrollment carrier")
+    txs = envelope.get("transactions")
+    txid = companion.get("transactionId")
+    if (not isinstance(txs, list) or len(txs) != 2 or txs[0] != packet.get("transaction")
+            or not isinstance(txid, str) or not TXID.fullmatch(txid) or txid == packet.get("transactionId")
+            or not OUTPOINT.fullmatch(companion.get("feeInput", ""))
+            or not txs[1].get("payload", "").startswith(b"MAD2BD01".hex())
+            or type(companion.get("inputSompi")) is not int or type(companion.get("feeSompi")) is not int
+            or not 0 < companion["feeSompi"] < companion["inputSompi"]
+            or envelope.get("source_parent") != packet.get("selectedParent")
+            or not TXID.fullmatch(envelope.get("genesis", ""))
+            or envelope.get("pinned_block") != packet.get("templateParent")):
+        raise ValueError("invalid funded committee enrollment packet")
+    support = txs[1]
+    inputs, outputs = support.get("inputs"), support.get("outputs")
+    if not isinstance(inputs, list) or len(inputs) != 1 or not isinstance(outputs, list) or len(outputs) != 1:
+        raise ValueError("committee companion requires one separately funded input and change")
+    point = inputs[0].get("previousOutpoint", {})
+    if (companion["feeInput"] != f"{point.get('transactionId')}:{point.get('index')}"
+            or type(companion.get("inputSompi")) is not int
+            or companion["inputSompi"] - outputs[0].get("value", -1) != companion["feeSompi"]):
+        raise ValueError("committee fee reservation differs from signed transaction")
+    return envelope
+
+
 def heartbeat_packet(db, stage):
     """Recover an exact, previously reserved submission for the local heartbeat miner."""
     packet = lookup_packet(db, stage)
     parent = packet.get("templateParent")
     if not isinstance(parent, str) or not TXID.fullmatch(parent) or parent == packet["selectedParent"]:
         raise ValueError("saved packet has no reviewed template parent")
+    if stage == "enrollment" and ("signedStage" in packet or "committeeConsent" in packet):
+        return check_funded_enrollment(packet)
     if stage == "proposal":
         return packet
     marker = packet.get({"enrollment": "rosterMarker", "vote": "decisionMarker"}[stage])

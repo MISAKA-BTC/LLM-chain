@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     Hash, Hash64,
-    config::{genesis::PALW_T12_GENESIS, params::Params},
+    config::params::Params,
     palw_state_v2::PalwChainStateV2,
     tx::TransactionOutpoint,
 };
@@ -26,7 +26,7 @@ pub const BODY_LEN: usize = 248 + 512 + 164 + 4 * 132;
 /// Signature identity for the common recovery generation. Unscheduled profiles
 /// cannot produce a value suitable for preview, signer approval or acceptance.
 pub fn authorized_ruleset(params: &Params) -> Option<Hash> {
-    let recovery = params.palw_t12_initial_recovery_cut()?;
+    let recovery = params.palw_common_recovery_cut()?;
     let common = params.palw_tb1_common_roles_cut()?;
     if common != recovery || params.palw_current_protocol_cut() != Some(recovery) {
         return None;
@@ -92,12 +92,16 @@ impl CommonRecovery {
     fn check_terms(&self, original: &Tb1BootstrapPlan, params: &Params, daa: u64, blue: u64) -> Result<(), &'static str> {
         let ruleset = authorized_ruleset(params).ok_or("missing authorized common recovery schedule or capacity policy")?;
         self.plan.commitments()?;
-        if !params.palw_t12_initial_recovery_active_at(self.valid_from_daa)
+        if params.net.network_type() == crate::network::NetworkType::Mainnet {
+            let chain = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+            original.rounds(chain.as_bytes()).map_err(|_| "invalid committed predecessor plan or roster")?;
+        }
+        if !params.palw_common_recovery_active_at(self.valid_from_daa)
             || !params.palw_tb1_common_roles_active_at(self.valid_from_daa)
-            || self.genesis != PALW_T12_GENESIS.hash
+            || self.genesis != params.genesis.hash
             || self.ruleset != ruleset
             || self.generation != 1
-            || self.predecessor != Params::palw_t12_public_tb1_plan_id_v1()
+            || Some(self.predecessor) != params.palw_tb1_bootstrap_plan_at(daa)
             || original.id() != self.predecessor
             || self.stable_anchor == Hash64::default()
             || !(self.valid_from_daa..self.deadline_exclusive_daa).contains(&daa)
@@ -165,7 +169,7 @@ pub fn approval_id(domain: &[u8], body: &[u8]) -> Hash64 { digest(domain, body) 
 
 fn read_key_bound(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Result<(CommonRecovery, KeyBoundRecovery), &'static str> {
     if !params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.short_freeze && p.authenticated_handover)
-        || !params.palw_t12_initial_recovery_active_at(daa) || !params.palw_tb1_common_roles_active_at(daa) {
+        || !params.palw_common_recovery_active_at(daa) || !params.palw_tb1_common_roles_active_at(daa) {
         return Err("key-bound recovery inactive");
     }
     let (packet, rest) = payload.strip_prefix(KEY_BOUND_TAG).and_then(|p| p.split_at_checked(KEY_BOUND_BODY_LEN + 10520))
@@ -207,7 +211,7 @@ pub fn preview_request(
     let (daa, blue) = (point.daa_score, point.blue_score);
     if packet.len() > MAX_PREVIEW_BYTES
         || !params.palw_tb1_common_roles_active_at(daa)
-        || !params.palw_t12_initial_recovery_active_at(daa)
+        || !params.palw_common_recovery_active_at(daa)
     {
         return Err("common-duty recovery preview unavailable");
     }
@@ -253,7 +257,7 @@ pub fn verify_certificate(
     blue: u64,
     unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
 ) -> Result<CommonRecovery, &'static str> {
-    if !params.palw_tb1_common_roles_active_at(daa) || !params.palw_t12_initial_recovery_active_at(daa) {
+    if !params.palw_tb1_common_roles_active_at(daa) || !params.palw_common_recovery_active_at(daa) {
         return Err("common-duty recovery inactive");
     }
     let terms = read_signed(payload, params, daa, blue)?;
