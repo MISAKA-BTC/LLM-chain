@@ -38,6 +38,8 @@ mod operator;
 mod pack_gate;
 #[cfg(unix)]
 mod paid_submission;
+#[cfg(unix)]
+mod schedule_control;
 mod palw_activation_pool;
 mod palw_batch;
 mod palw_capacity_shadow;
@@ -435,6 +437,10 @@ impl SetupCliArgs {
     }
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CreditTerminalAction { Release, Cancel }
+
 #[derive(Subcommand, Debug)]
 enum MiningCmd {
     /// Authorize the reviewed testnet-12 generation-one recovery with one predecessor seat.
@@ -718,6 +724,27 @@ enum MiningCmd {
         /// Enroll or export the independent SCHEDULE communication key.
         #[arg(long)]
         schedule_channel: bool,
+    },
+    /// Compute a SCHEDULE reservation intent and write its unfunded lifecycle payload.
+    #[cfg(unix)]
+    PrepareScheduleReservation {
+        /// JSON freeze and ordered or unordered work/purpose list.
+        #[arg(long)] request: std::path::PathBuf,
+        /// Selected or proposed SchedulePolicy JSON for static policy validation.
+        #[arg(long)] candidate_policy: std::path::PathBuf,
+        /// Existing output directory. The payload is named reservation-INTENT.packet.
+        #[arg(long)] output_dir: std::path::PathBuf,
+    },
+    /// Write the unfunded release or cancellation payload for one ExecCredit.
+    #[cfg(unix)]
+    PrepareExecCreditTerminal {
+        #[arg(long, value_enum)] action: CreditTerminalAction,
+        #[arg(long)] network_domain: kaspa_consensus_core::Hash64,
+        #[arg(long)] policy_generation: u64,
+        #[arg(long)] work: kaspa_consensus_core::Hash64,
+        /// Original reservation ID. Required for release and for cancellation of a reserved credit.
+        #[arg(long)] reservation: Option<kaspa_consensus_core::Hash64>,
+        #[arg(long)] output_packet: std::path::PathBuf,
     },
     /// Sign one selected service seat's independent SCHEDULE channel delegation.
     #[cfg(unix)]
@@ -3976,6 +4003,14 @@ async fn run_cli() -> std::process::ExitCode {
                 .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
             println!("{keys}");
             Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::PrepareScheduleReservation {request,candidate_policy,output_dir}) => Box::pin(async move {
+            schedule_control::reserve(&request,&candidate_policy,&output_dir)
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::PrepareExecCreditTerminal {action,network_domain,policy_generation,work,reservation,output_packet}) => Box::pin(async move {
+            schedule_control::terminal(action,network_domain,policy_generation,work,reservation,&output_packet)
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ProveScheduleChannel {pinned_block,plan_body,seat,custody,output_proofs}) => Box::pin(async move {

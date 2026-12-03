@@ -56,7 +56,8 @@ pub struct SchedulePolicy {
 }
 
 /// The canonical freeze, completed before publication of the independent secret.
-#[derive(Clone, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScheduleFreeze {
     pub network: Hash64,
     pub carrier_network: [u8; 32],

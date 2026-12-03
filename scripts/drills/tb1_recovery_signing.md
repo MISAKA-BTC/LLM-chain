@@ -266,3 +266,22 @@ custodyを復元するときは、秘密と対応するjournal・公表済み記
 | 資金付き搬送 | 指定outpoint・費用上限の候補だけを通常mempoolへ提出し、同じ元本の重複使用、Bondの手数料流用、上限超過を拒否する。 |
 | Creditと時計 | 成功Final、予約、未来slot割当、1回の消費、解放・取消・期限を元枝・reorg後の枝で照合する。slot欠落、別branch receipt、未発効設定、他workへの流用を拒否する。 |
 | active/staging・IBD | archival/pruned双方で同一freeze、認証済みcertificate、allocation root、creditとPALW rootを照合する。import中・staging切替時の署名を保留し、保持不足時は読取りエラーを返す。 |
+
+### 予約・端末payloadのオフライン準備
+
+`misaka mining prepare-schedule-reservation --request REQUEST.json --candidate-policy POLICY.json --output-dir DIR`
+は、既存ディレクトリに未資金の `reservation-{intent}.packet` を新規作成し、標準出力のJSONに
+`reservationIntent`、`reservation`、`creditSet`、件数とパスを返す。
+REQUEST.jsonは `freeze` と `credits` を持つ。freezeには `network`、`carrier_network`（32個のbyte）、
+`policy_generation`、`generation`、`round`、`roster`、`purpose_domain`、
+`reservation`、`allocation_policy`、`first_slot`、`end_slot_exclusive` を指定する。
+各Hash64は128桁のhex表記。creditsには `{"work":"…","purpose":"Transactions"}` または
+`{"work":"…","purpose":"Slice"}` を並べる。workは重複できない。
+CLIはwork順に正規化してcredit_setを導出する。freezeに `credit_set` を指定した場合は
+導出値と照合する。出力のintentを計画の `reservation_intent` に結合し、承認・資金指定の手順に進む。
+
+`misaka mining prepare-exec-credit-terminal --action release --network-domain NETWORK --policy-generation G --work WORK --reservation RESERVATION --output-packet FILE`
+は個別予約を解放する未資金のpayloadを書き出す。`--action cancel` は個別取消用。
+取消時に予約が存在する場合はそのIDを指定し、予約が存在しない場合は `--reservation` を省略する。
+GにはSCHEDULE policyのgenerationを指定する。台帳は受理時に正規枝の予約状態、slot窓終了、
+または失効・無効化の原因を照合する。両コマンドともRPC接続・鍵・署名を要しない。
