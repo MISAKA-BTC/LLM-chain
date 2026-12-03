@@ -145,6 +145,41 @@ pub async fn fund_mad2_enrollment(
     Ok(())
 }
 
+pub async fn review_tb1_recovery(ctx: &Ctx, pinned: Hash64, approved: Hash64) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::common_rebootstrap;
+    let node = wallet::connect(ctx).await?;
+    let (view, _) = selected_carriage(&node, pinned).await?;
+    let receipt = view.state.tb1_common_initial_recovery().map_err(error)?
+        .ok_or_else(|| error("missing initial common recovery receipt"))?;
+    let duty = receipt.terms.assignment();
+    let keys = view.state.tb1_initial_successor_keys(duty).map_err(error)?
+        .ok_or_else(|| error("missing initial successor key commitments"))?;
+    let body = borsh::to_vec(&(&receipt.terms, keys)).map_err(error)?;
+    if common_rebootstrap::approval_id(common_rebootstrap::KEY_BOUND_DOMAIN, &body) != approved
+        || view.state.tb1_cohort_authority(duty).map_err(error)? != Some(approved) {
+        return Err(error("selected recovery terms and seat keys differ from the approved assignment"));
+    }
+    let certificate = view.state.tb1_cohort_certificate(duty).map_err(error)?
+        .ok_or_else(|| error("missing initial recovery certificate"))?;
+    let block = node.client.get_block(receipt.block, false).await.map_err(error)?;
+    let header = kaspa_consensus_core::header::Header::try_from(&block.header).map_err(error)?;
+    if kaspa_consensus_core::hashing::header::hash(&header) != receipt.block
+        || !header.direct_parents().contains(&receipt.parent) {
+        return Err(error("recovery receipt differs from the inclusion header"));
+    }
+    let (authority, _) = common_rebootstrap::key_bound_signed_preview(
+        &certificate, &node.params, header.daa_score, header.blue_score,
+    ).map_err(error)?;
+    if authority != approved { return Err(error("stored predecessor quorum signed a different recovery")); }
+    selected_carriage_header(&node, pinned, view.parent, view.committed_root).await?;
+    println!("{}", serde_json::json!({
+        "approvedAssignment":approved, "dutyAssignment":duty, "successorKeyCommitments":keys,
+        "recoveryBlock":receipt.block, "recoveryDaa":header.daa_score, "recoveryBlue":header.blue_score,
+        "pinnedBlock":pinned, "stateParent":view.parent, "palwCommitment":view.committed_root,
+    }));
+    Ok(())
+}
+
 pub async fn fund_tb1_recovery(
     ctx: &Ctx, pinned: Hash64, port: u16, approved: Hash64, certificate: &Path, funding: &Path, output: &Path,
 ) -> CliResult {

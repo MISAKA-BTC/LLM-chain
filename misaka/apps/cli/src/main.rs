@@ -455,6 +455,14 @@ enum MiningCmd {
         #[arg(long)]
         output_signature: std::path::PathBuf,
     },
+    /// Resolve an approved initial recovery to its committed duty assignment and four seat keys.
+    #[cfg(unix)]
+    ReviewTb1Recovery {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        approved_assignment: kaspa_consensus_core::Hash64,
+    },
     /// Verify a quorum-authorized TB1 recovery and prepare its funded packet at the selected sink.
     #[cfg(unix)]
     FundTb1Recovery {
@@ -3765,6 +3773,10 @@ async fn run_cli() -> std::process::ExitCode {
             ).await.map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
             println!("{}", serde_json::json!({"assignment":approved_assignment,"seat":seat,"signatureFile":output_signature}));
             Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewTb1Recovery { pinned_block, approved_assignment }) => Box::pin(async move {
+            paid_submission::review_tb1_recovery(ctx, pinned_block, approved_assignment).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1Recovery {

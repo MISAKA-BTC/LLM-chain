@@ -632,3 +632,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 共通PANELの一覧・提供者署名・資金付け・送信を、指定sink自身まで適用したノードの台帳readerへ接続。親状態に未反映の最終Originalも対象とし、署名済みpacketは同じ選択点の全受付行と通常の検証器で照合する。送信時はtemplateのDAA・正確なclose blueを確認。旧形式の提出packetを維持。Rust構文・差分確認のみ。実PANEL close・公開Finalは未確認。
 - PANEL close送信直前に、複数親テンプレートのPALW状態rootを審査済み選択tipのcommitmentと照合する。異なるrootを拒否する回帰ケースを追加。実行確認と公開Finalは未実施。
 - G14照会に --require-original を追加。同一ClaimのOriginal receiptから受付blockを特定し、ヘッダーのhashと期限を照合して受付DAAを取得する。--final-marker と併用する4台照合手順を記載。実Claimの証跡は未取得。
+- 初回TB1の収録後に旧席署名を実収録時のDAA・blueで再検証し、署名済み計画と後継4鍵を台帳receiptに照合するCLIを追加。4ノードで照合し、鍵登録に使うdutyAssignmentを取得できる。実署名・収録の確認は未実施。
