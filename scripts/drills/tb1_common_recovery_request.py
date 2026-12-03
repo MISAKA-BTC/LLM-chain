@@ -191,7 +191,8 @@ def rolling_retention_floor(profile, rounds, evidence, daa_stride, blue_stride):
     shifts = min((limit - evidence) // daa_stride, (limit - last_cut) // blue_stride)
     older = min(older, shifts - 1)
     assignments = 2 + older  # certifying predecessor and incoming assignment
-    required = [assignments * sum(stages[8][i] for stages in profile['phases'].values()) for i in range(6)]
+    retention = [sum(stages[8][i] for stages in profile['phases'].values()) for i in range(6)]
+    required = [assignments * amount for amount in retention]
     if assignments > profile['maxOpenAssignments']:
         raise ValueError(f'rolling evidence retention needs {assignments} open assignments')
     for i, (need, limit) in enumerate(zip(required, profile['partition'])):
@@ -209,7 +210,17 @@ def rolling_retention_floor(profile, rounds, evidence, daa_stride, blue_stride):
     for i, (need, limit) in enumerate(zip(combined, profile['partition'])):
         if need > limit:
             raise ValueError(f'rolling certification with retained generations needs {need} in column {i}, partition allows {limit}')
+    # Each distinct expired assignment with an open case keeps its three original
+    # phase-8 slices and one index slot, regardless of how many cases it has.
+    limits = {'openAssignments': profile['maxOpenAssignments'] - assignments}
+    for i, name in enumerate(('computeMass', 'transientMass', 'verifierWork', 'ioBytes', 'transportBytes', 'retainedBytes')):
+        if retention[i]:
+            limits[name] = (profile['partition'][i] - combined[i]) // retention[i]
+    extra = min(limits.values())
     return dict(minimumOpenAssignments=assignments, minimumPhase8Resources=required,
+                expiredAssignmentsWithOpenCases=dict(perAssignmentResources=retention,
+                    upperBoundAdditionalAssignments=extra, limiting=[name for name, count in limits.items() if count == extra],
+                    assumption='Same signed phase table, expired on both axes. Other live work can reduce this upper bound.'),
                 incomingBluePeak=blue_peak, minimumCombinedResources=combined)
 
 

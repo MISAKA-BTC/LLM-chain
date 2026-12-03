@@ -167,6 +167,22 @@ class CommonRecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '15 in column 5'):
             r.rolling_retention_floor(dict(profile, partition=[15]*5 + [14]), rounds, 575, 100, 200)
 
+    def test_old_case_headroom_counts_assignments_and_all_retained_columns(self):
+        rounds = proposal()['rounds']
+        stages = [[[1]*6 for _ in range(8)] + [[0, 0, 0, 2, 0, 3]] for _ in rounds]
+        profile = dict(phases=dict(zip(rounds, stages)), partition=[100]*6, maxOpenAssignments=9)
+        # Five ordinary generations; combined IO=35 and stock=50.
+        profile['partition'][3] = 47
+        profile['partition'][5] = 70
+        report = r.rolling_retention_floor(profile, rounds, 575, 100, 200)['expiredAssignmentsWithOpenCases']
+        self.assertEqual(report['perAssignmentResources'], [0, 0, 0, 6, 0, 9])
+        self.assertEqual(report['upperBoundAdditionalAssignments'], 2)
+        self.assertEqual(report['limiting'], ['ioBytes', 'retainedBytes'])
+        profile['maxOpenAssignments'] = 5
+        report = r.rolling_retention_floor(profile, rounds, 575, 100, 200)['expiredAssignmentsWithOpenCases']
+        self.assertEqual(report['upperBoundAdditionalAssignments'], 0)
+        self.assertEqual(report['limiting'], ['openAssignments'])
+
     def test_handover_certificate_needs_simultaneous_retention(self):
         old = proposal()
         new = proposal()
