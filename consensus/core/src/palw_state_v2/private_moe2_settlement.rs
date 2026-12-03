@@ -30,7 +30,8 @@ pub struct Moe2ExecCloseV1 {
     pub daa_score: u64,
     pub private_from: u64,
     pub slots: Vec<Moe2ExecSlot>,
-    pub winner_stock_only: bool,
+    pub timed_winner_contracts: bool,
+    pub winner_service_windows: std::collections::BTreeMap<u64, (u64, u64)>,
     pub winner_slots: std::collections::BTreeMap<u64, u64>,
 }
 
@@ -56,6 +57,8 @@ pub(super) fn fold_exec_close_v1(
         || (point.block, point.blue_score, point.daa_score) != (close.block, close.blue_score, close.daa_score)
         || parent.last_point().map(|p| p.block) != Some(close.selected_parent)
         || parent.state_root() != close.parent_state_root
+        || (close.timed_winner_contracts && !close.winner_service_windows.keys().eq(close.winner_slots.keys()))
+        || (!close.timed_winner_contracts && !close.winner_service_windows.is_empty())
         || close.winner_slots.keys().any(|slot| close.slots.binary_search_by_key(slot, |s| s.slot).is_err())
         || close.slots.windows(2).any(|pair| pair[0].slot >= pair[1].slot)
         || close.slots.iter().any(|slot| (slot.close, slot.close_daa) != (close.block, close.daa_score))
@@ -64,7 +67,7 @@ pub(super) fn fold_exec_close_v1(
     }
     let policy = &builder.params.bond_budget().ok_or(PalwStateV2Error::DeltaMismatch("MOE2 EXEC has no budget policy"))?.policy;
     if !close.winner_slots.is_empty() {
-        let stock = if close.winner_stock_only {
+        let stock = if close.timed_winner_contracts {
             builder.extras.winner_material_stock
         } else {
             builder.extras.winner_material_stock_bytes
@@ -83,8 +86,11 @@ pub(super) fn fold_exec_close_v1(
             {
                 return Err(PalwStateV2Error::DeltaMismatch("winner model decision changed before reserving funds"));
             }
-            if close.winner_stock_only {
-                super::palw_court_capacity_fold_v1::reserve_winner_stock(builder, point, slot.quote.deadline, slot.reservation_key(), material_bytes)?;
+            if close.timed_winner_contracts {
+                let (first_hard, last_hard) = close.winner_service_windows[&slot.slot];
+                super::palw_court_capacity_fold_v1::reserve_winner_stock(
+                    builder, point, slot.quote.model, slot.quote.deadline, slot.reservation_key(), material_bytes, first_hard, last_hard,
+                )?;
             } else {
                 super::palw_court_capacity_fold_v1::reserve_winner_court_bucket(builder, point, slot.quote.model, slot.quote.deadline, slot.reservation_key(), material_bytes)?;
             }

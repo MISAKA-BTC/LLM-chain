@@ -819,6 +819,7 @@ impl PalwKernelRouteStateV1 {
         selected: Option<(&BTreeMap<Hash64, crate::palw_state_v2::PalwPayoutV2>, Option<Hash64>)>,
     ) -> std::io::Result<()> {
         crate::palw_state_v2::exec_carrier::restore::check_snapshot(self)?;
+        crate::palw_state_v2::qf1_terminal_court::check_winner_stock_snapshot(self)?;
         crate::palw_state_v2::moe3_award::validate_winner_permits(self, None)
             .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why))?;
         crate::palw_state_v2::moe3_order::check_refund_snapshot(self, selected.map(|(payouts, _)| payouts))?;

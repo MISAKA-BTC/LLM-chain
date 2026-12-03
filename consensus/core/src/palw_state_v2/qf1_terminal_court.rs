@@ -220,6 +220,38 @@ const OPENING_BYTES: &[u8; 8] = b"G14WOPB1";
 const PUBLIC_ORIGINAL: &[u8; 8] = b"FOW1G14A";
 const PUBLIC_FINAL: &[u8; 8] = b"FOW1G14F";
 
+/// Each new EXEC service window owns its reservation until assignment. Old
+/// fixed-bucket reservations can predate the separate material quantity row.
+pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> std::io::Result<()> {
+    use super::palw_court_capacity_fold_v1::{WINNER_COURT_SLOT, WINNER_MATERIAL_BYTES, WINNER_SERVICE_WINDOW, WINNER_STOCK_SLOT};
+    let corrupt = || std::io::Error::new(std::io::ErrorKind::InvalidData, "inconsistent winner Court reservation");
+    let mut owners = std::collections::BTreeSet::new();
+    for prefix in [WINNER_COURT_SLOT, WINNER_STOCK_SLOT, WINNER_SERVICE_WINDOW] {
+        for ((_, key), raw) in route.aux.range((TABLE, prefix.to_vec())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(prefix))
+        {
+            let key: &[u8; 80] = key.as_slice().try_into().map_err(|_| corrupt())?;
+            let reservation = Hash64::from_bytes(key[16..].try_into().map_err(|_| corrupt())?);
+            if !owners.insert(reservation) { return Err(corrupt()); }
+            if prefix == WINNER_SERVICE_WINDOW {
+                super::palw_court_capacity_fold_v1::decode_service_window(key, raw).map_err(|_| corrupt())?;
+            } else {
+                let _owner = borsh::from_slice::<Option<Hash64>>(raw)?;
+            }
+            if prefix != WINNER_COURT_SLOT && !route.aux.contains_key(&(TABLE, public_key(WINNER_MATERIAL_BYTES, reservation))) {
+                return Err(corrupt());
+            }
+        }
+    }
+    for ((_, key), raw) in route.aux.range((TABLE, WINNER_MATERIAL_BYTES.to_vec())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(WINNER_MATERIAL_BYTES))
+    {
+        let reservation = Hash64::from_bytes(key[8..].try_into().map_err(|_| corrupt())?);
+        if !owners.contains(&reservation) || borsh::from_slice::<u64>(raw)? == 0 { return Err(corrupt()); }
+    }
+    Ok(())
+}
+
 fn public_key(prefix: &[u8], id: Hash64) -> Vec<u8> {
     [prefix, id.as_byte_slice()].concat()
 }
@@ -476,6 +508,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.len() == 72 && key.starts_with(OPENING_REPLY) { return Hash64::scan_native_wire_v1(frame); }
     if key.len() == 72 && (key.starts_with(OPENING_BYTES) || key.starts_with(MATERIAL_PENDING) || key.starts_with(MATERIAL_RESERVED_UNTIL)) { return u64::scan_native_wire_v1(frame); }
+    if key.len() == 80 && key.starts_with(super::palw_court_capacity_fold_v1::WINNER_SERVICE_WINDOW) {
+        return <(u64, u64)>::scan_native_wire_v1(frame);
+    }
     if key.len() == 8 + 64 && key.starts_with(super::palw_court_capacity_fold_v1::WINNER_MATERIAL_BYTES) {
         return u64::scan_native_wire_v1(frame);
     }
@@ -2837,8 +2872,9 @@ pub(super) fn fold_terminal_court(
                         .into_iter().try_fold(0u64, u64::checked_add).ok_or(mismatch("winner response tail overflow"))?;
                     builder.write_kernel_row_encoded_v1(TABLE, &public_key(MATERIAL_SERVICE, original.original),
                         Some(&(policy.daa_per_service_unit, tail)))?;
-                    super::palw_court_capacity_fold_v1::check_winner_service_room(builder, point.daa_score, original.class, clock.hard_until)?;
-                    super::palw_court_capacity_fold_v1::assign_winner_stock(builder, deadline, reference.reservation, original.original)?;
+                    super::palw_court_capacity_fold_v1::assign_winner_stock(
+                        builder, point.daa_score, original.class, deadline, reference.reservation, original.original, clock.hard_until,
+                    )?;
                     let due = [HARD_DUE.as_slice(), &clock.hard_until.to_be_bytes(), original.original.as_byte_slice()].concat();
                     builder.write_kernel_row_encoded_v1(TABLE, &due, Some(&true))?;
                     builder.write_kernel_row_encoded_v1(TABLE, &public_key(MATERIAL_PENDING, original.original), Some(&0u64))?;
@@ -3288,4 +3324,42 @@ fn fold_panel_draw(
         return Err(mismatch("QF1 Original already has a PANEL draw"));
     }
     builder.write_kernel_row(TABLE, key, Some(borsh::to_vec(&draw).expect("fixed PANEL draw encoding")))
+}
+
+#[cfg(test)]
+mod service_window_restore_tests {
+    use super::*;
+    use super::super::palw_court_capacity_fold_v1::{WINNER_MATERIAL_BYTES, WINNER_SERVICE_WINDOW, WINNER_STOCK_SLOT};
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+
+    #[test]
+    fn import_preserves_one_owner_and_one_positive_quantity() {
+        let id = Hash64::from_u64_word;
+        let reservation = id(1);
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(2), id(3)), None, Default::default());
+        let slot = |prefix: &[u8], deadline: u64| (TABLE, [prefix, &deadline.to_be_bytes(), reservation.as_byte_slice()].concat());
+        let material = (TABLE, public_key(WINNER_MATERIAL_BYTES, reservation));
+        let window = slot(WINNER_SERVICE_WINDOW, 20);
+        let assigned = slot(WINNER_STOCK_SLOT, 20);
+        route.aux.insert(material.clone(), borsh::to_vec(&128u64).unwrap());
+        assert!(check_winner_stock_snapshot(&route).is_err());
+        for invalid in [(12u64, 11u64), (11, 21)] {
+            route.aux.insert(window.clone(), borsh::to_vec(&invalid).unwrap());
+            assert!(check_winner_stock_snapshot(&route).is_err());
+        }
+        route.aux.insert(window.clone(), borsh::to_vec(&(12u64, 18u64)).unwrap());
+        check_winner_stock_snapshot(&route).unwrap();
+        let alias = slot(WINNER_SERVICE_WINDOW, 21);
+        route.aux.insert(alias.clone(), borsh::to_vec(&(12u64, 18u64)).unwrap());
+        assert!(check_winner_stock_snapshot(&route).is_err());
+        route.aux.remove(&alias);
+        route.aux.insert(assigned.clone(), borsh::to_vec(&Some(id(4))).unwrap());
+        assert!(check_winner_stock_snapshot(&route).is_err());
+        route.aux.remove(&window);
+        check_winner_stock_snapshot(&route).unwrap();
+        route.aux.insert(assigned, borsh::to_vec(&Option::<Hash64>::None).unwrap());
+        check_winner_stock_snapshot(&route).unwrap();
+        route.aux.remove(&material);
+        assert!(check_winner_stock_snapshot(&route).is_err());
+    }
 }

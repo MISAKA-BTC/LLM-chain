@@ -65,6 +65,17 @@ impl Policy {
             && costs.into_iter().try_fold(self.notice, u64::checked_add).is_some_and(|end| end <= self.hard)
     }
 
+    /// Inclusive hard deadlines of Originals which can meet the signed clock after close.
+    /// A later acceptance moves every relative deadline by the same DAA offset.
+    pub fn hard_deadline_window(self, close_daa: u64, signed_end_exclusive: u64, funded_until: u64) -> Option<(u64, u64)> {
+        let first = self.deadlines(close_daa, signed_end_exclusive, funded_until)?.hard_until;
+        let last_signed = signed_end_exclusive.checked_sub(1)?.checked_sub(self.hard)?;
+        // deadlines() reserves u64::MAX and requires both retention obligations to fit.
+        let last_funded = funded_until.min(u64::MAX - 1).checked_sub(self.material.max(self.liability))?;
+        let last = last_signed.min(last_funded).checked_add(self.hard)?;
+        Some((first, last))
+    }
+
     pub fn deadlines(self, accepted: u64, signed_end_exclusive: u64, funded_until: u64) -> Option<Deadlines> {
         if !self.valid() { return None; }
         let clocks = Deadlines {
@@ -96,4 +107,45 @@ pub fn registration_terms(
     policy.deadlines(close_daa, signed_end_exclusive, funded_until)
         .ok_or("winner Court deadlines exceed the registered or funded horizon")?;
     Ok(Some(policy))
+}
+
+#[cfg(test)]
+mod hard_deadline_window_tests {
+    use super::Policy;
+
+    fn policy() -> Policy {
+        Policy {
+            from_daa: 0, notice: 1, hard: 6, material: 10, liability: 8,
+            data: 1, reexecution: 1, filing: 1, adjudication: 1, inclusion: 1,
+            daa_per_service_unit: 1, replay_units_per_daa: 1, network_stock_bytes: 1 << 30,
+            evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1,
+        }
+    }
+
+    #[test]
+    fn signed_and_funded_bounds_match_actual_acceptance() {
+        for (material, liability) in [(10, 8), (8, 10), (6, 6)] {
+            let policy = Policy { material, liability, ..policy() };
+            for signed_end in 15..25 {
+                for funded_until in 15..32 {
+                    let actual: Vec<_> = (12..32).filter_map(|daa| {
+                        policy.deadlines(daa, signed_end, funded_until).map(|clock| clock.hard_until)
+                    }).collect();
+                    let range = policy.hard_deadline_window(12, signed_end, funded_until);
+                    assert_eq!(range, actual.first().copied().zip(actual.last().copied()));
+                    if let Some((first, last)) = range {
+                        assert_eq!(actual, (first..=last).collect::<Vec<_>>());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn final_daa_is_excluded_even_with_unbounded_funding() {
+        let close = u64::MAX - 20;
+        assert_eq!(policy().hard_deadline_window(close, u64::MAX - 1, u64::MAX), Some((close + 6, u64::MAX - 5)));
+        assert_eq!(policy().hard_deadline_window(close, u64::MAX, u64::MAX), None);
+        assert_eq!(policy().hard_deadline_window(u64::MAX - 6, u64::MAX - 1, u64::MAX), None);
+    }
 }

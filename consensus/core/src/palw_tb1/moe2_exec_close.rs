@@ -261,6 +261,7 @@ pub fn verify_exec_close_with_rules(
     }
     let mut slots = Vec::new();
     let mut winner_slots = BTreeMap::new();
+    let mut winner_service_windows = BTreeMap::new();
     let mut mining_eligibility = Ok(());
     let intent_count = exec_disclosure_count(config, point.daa_score, rows.values().map(|row| row.profile))?;
     let programs = if intent_count > 0 {
@@ -434,7 +435,10 @@ pub fn verify_exec_close_with_rules(
                     material_bytes
                 };
                 if let Some(bytes) = material_bytes {
-                    if row.court_policy.is_some() {
+                    if let Some(policy) = row.court_policy {
+                        let window = policy.hard_deadline_window(point.daa_score, row.deadline_exclusive_daa, quote.deadline)
+                            .ok_or_else(|| invalid("winner Court service window exceeds the signed horizons"))?;
+                        winner_service_windows.insert(slot, window);
                         super::winner_capacity::check_supplier_original_mass(config, row.context_bytes, point.daa_score).map_err(invalid)?;
                     }
                     super::winner_capacity::winner_contract_stage_masses(config, row.context_bytes, row.job_tokens, row.max_leaves, row.court_policy.is_some())
@@ -463,7 +467,8 @@ pub fn verify_exec_close_with_rules(
             blue_score: point.blue_score,
             daa_score: point.daa_score,
             private_from,
-            winner_stock_only: config.palw_winner_court_clock.is_some_and(|policy| point.daa_score >= policy.from_daa),
+            timed_winner_contracts: config.palw_winner_court_clock.is_some_and(|policy| point.daa_score >= policy.from_daa),
+            winner_service_windows,
             winner_slots,
             slots,
         },

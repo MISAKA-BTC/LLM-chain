@@ -213,8 +213,22 @@ fn prepare_at_clock(
             return Err(format!("paid quote expires at DAA {}, before the earliest MOE3 market export at DAA {evidence_expiry}",
                 quote.deadline).into());
         }
-        let room = kaspa_consensus_core::palw_state_v2::winner_court_bucket_room(state, &bundle.state, class, close_daa, quote.deadline)?;
-        Some(serde_json::json!({"block":point.block, "evaluatedAtDaa":close_daa, "quoteDeadline":quote.deadline, "roomBeforeRegistration":room}))
+        let mut preview = serde_json::json!({"block":point.block, "evaluatedAtDaa":close_daa, "quoteDeadline":quote.deadline});
+        let room = if let Some(policy) = court_policy {
+            let (first_hard, last_hard) = policy
+                .hard_deadline_window(close_daa, request.deadline_exclusive, quote.deadline)
+                .ok_or("no funded adjudication window for the signed registration")?;
+            // This CLI emits a single signed slot. Reserve its service even if every registered slot wins.
+            let room = kaspa_consensus_core::palw_state_v2::timed_winner_court_room(
+                state, &bundle.state, class, close_daa, first_hard, last_hard,
+            )?;
+            preview["hardDeadlineRangeInclusive"] = serde_json::json!([first_hard, last_hard]);
+            room
+        } else {
+            kaspa_consensus_core::palw_state_v2::winner_court_bucket_room(state, &bundle.state, class, close_daa, quote.deadline)?
+        };
+        preview["roomBeforeRegistration"] = serde_json::json!(room);
+        Some(preview)
     } else { None };
     let funder = ml_dsa_87::generate_key_pair(seed(&request.funder_seed)?);
     let bond = state.bond(&quote.funding_bond).ok_or("missing funding bond")?;

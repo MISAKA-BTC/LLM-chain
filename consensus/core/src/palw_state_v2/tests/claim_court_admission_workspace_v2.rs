@@ -425,23 +425,47 @@ fn clocked_stock_transfers_once_and_unclaimed_slots_expire_after_the_inclusive_d
         ..Default::default()
     };
     let point = ctx(3, 80, 3);
-    let deadline = point.daa_score + 10;
+    let policy = params.court_capacity_at_v1(point.daa_score).unwrap();
+    let width = policy.admission_bucket_daa(params.turn_deadline_daa(), params.window_court());
+    let legacy_hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
+        &params, &state.claims[&existing], palw_da_disclose_window_daa_v1(&params),
+    );
+    let first = ((point.daa_score.max(legacy_hard) / width) + 1) * width;
+    let last = first + width;
+    let deadline = last + 1;
+    let class = h64(1);
     let slots = [(h64(4001), h64(5001), 11u64), (h64(4002), h64(5002), 17u64)];
     for winners in 0..=slots.len() {
         let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
         for &(slot, _, bytes) in &slots {
-            court::reserve_winner_stock(&mut builder, &point, deadline, slot, bytes).unwrap();
-            assert!(court::reserve_winner_stock(&mut builder, &point, deadline + 1, slot, bytes).is_err());
+            court::reserve_winner_stock(&mut builder, &point, class, deadline, slot, bytes, first, last).unwrap();
+            assert!(court::reserve_winner_stock(&mut builder, &point, class, deadline + 1, slot, bytes, first, last).is_err());
         }
+        let service_count = |b: &TransitionBuilder<'_>, now| {
+            match court::winner_court_bucket_room(&b.state, &params, class, now, last) {
+                Ok(room) => room.winner_reservations,
+                Err(PalwStateV2Error::CourtClaimAdmissionFull { bucket, admitted, .. }) if bucket == last / width => admitted,
+                other => panic!("unexpected service room: {other:?}"),
+            }
+        };
+        assert_eq!(service_count(&builder, point.daa_score), 2);
         let mut assigned = 0u128;
         for &(slot, claim, bytes) in &slots[..winners] {
             builder.state.check_unassigned_winner_slot(deadline, slot).unwrap();
-            court::assign_winner_stock(&mut builder, deadline, slot, claim).unwrap();
+            for outside in [first - 1, last + 1] {
+                assert!(court::assign_winner_stock(&mut builder, point.daa_score, class, deadline, slot, claim, outside).is_err());
+            }
+            court::assign_winner_stock(&mut builder, point.daa_score, class, deadline, slot, claim, last).unwrap();
+            // The Original writer installs its exact deadline in the same transition as the transfer.
+            let due = [qf1_terminal_court::HARD_DUE.as_slice(), &last.to_be_bytes(), claim.as_byte_slice()].concat();
+            builder.write_kernel_row_encoded_v1(qf1_terminal_court::TABLE, &due, Some(&true)).unwrap();
+            assert_eq!(service_count(&builder, point.daa_score), 2);
             assert!(builder.state.check_unassigned_winner_slot(deadline, slot).is_err());
-            assert!(court::assign_winner_stock(&mut builder, deadline, slot, claim).is_err());
-            assert!(court::assign_winner_stock(&mut builder, deadline, slot, h64(6001)).is_err());
+            assert!(court::assign_winner_stock(&mut builder, point.daa_score, class, deadline, slot, claim, last).is_err());
+            assert!(court::assign_winner_stock(&mut builder, point.daa_score, class, deadline, slot, h64(6001), last).is_err());
             assigned += u128::from(bytes);
         }
+        assert_eq!(service_count(&builder, last), 2);
         court::release_elapsed_winner_buckets(&mut builder, deadline).unwrap();
         assert_eq!(builder.state.winner_work_material_totals(deadline).unwrap(), (28 - assigned, assigned));
         assert!(builder.state.check_winner_material_stock(deadline, [1].into_iter(), Some(28)).is_err());
@@ -449,10 +473,56 @@ fn clocked_stock_transfers_once_and_unclaimed_slots_expire_after_the_inclusive_d
             court::release_elapsed_winner_buckets(&mut builder, deadline + 1).unwrap();
             for &(slot, claim, _) in &slots {
                 assert_eq!(builder.state.winner_work_material_bytes(slot), None);
-                assert!(court::assign_winner_stock(&mut builder, deadline, slot, claim).is_err());
+                assert!(court::assign_winner_stock(&mut builder, point.daa_score, class, deadline, slot, claim, last).is_err());
             }
             assert!(builder.state.check_winner_material_stock(deadline + 1, [28].into_iter(), Some(28)).is_ok());
             assert!(court::palw_funded_court_reserve_claims_v1(&builder.state).contains(&existing));
         }
     }
+}
+
+#[test]
+fn pre_exec_service_cover_checks_an_interior_full_bucket_before_writing() {
+    let (state, params, existing) = source();
+    let extras = PalwTransitionExtrasV1 {
+        kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let point = ctx(3, 80, 3);
+    let class = h64(1);
+    let policy = params.court_capacity_at_v1(point.daa_score).unwrap();
+    let width = policy.admission_bucket_daa(params.turn_deadline_daa(), params.window_court());
+    let legacy_hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
+        &params, &state.claims[&existing], palw_da_disclose_window_daa_v1(&params),
+    );
+    // Use a bucket after the old claim so it does not change the measured occupancy.
+    let middle = ((legacy_hard.max(point.daa_score) / width) + 2) * width;
+    let first = middle - 1;
+    let last = middle + width;
+    let deadline = last + 1;
+    let cap = policy.admission_claims_per_bucket(params.turn_deadline_daa());
+    let mut b = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+    for i in 0..cap {
+        let room = court::timed_winner_court_room(&b.state, &params, class, point.daa_score, middle, middle).unwrap();
+        assert_eq!(room.winner_reservations, i);
+        court::reserve_winner_stock(&mut b, &point, class, deadline, h64(7000+i), 1, middle, middle).unwrap();
+    }
+    let delta = PalwStateDeltaV2 { point, entries: b.entries.clone() };
+    let replay = apply_delta_v2(&state, &delta, &params).unwrap();
+    assert_eq!(replay.kernel_route, b.state.kernel_route);
+    let reverted = revert_delta_v2(&replay, &delta, &params).unwrap();
+    assert_eq!(reverted.kernel_route, state.kernel_route);
+    let rejected = h64(8000);
+    let preview = court::timed_winner_court_room(&b.state, &params, class, point.daa_score, first, last);
+    assert_eq!(preview, court::timed_winner_court_room(&replay, &params, class, point.daa_score, first, last));
+    assert!(matches!(preview, Err(PalwStateV2Error::CourtClaimAdmissionFull { bucket, admitted, .. })
+        if bucket == middle / width && admitted == cap));
+    assert!(court::reserve_winner_stock(&mut b, &point, class, deadline, rejected, 1, first, last).is_err());
+    assert_eq!(b.state.winner_work_material_bytes(rejected), None);
+    // Earlier hard deadlines cease to compete with the next bucket, even though stock is still funded.
+    let later = court::timed_winner_court_room(&b.state, &params, class, middle + 1, last, last).unwrap();
+    assert_eq!(later.winner_reservations, 0);
+    assert_eq!(b.state.winner_work_material_totals(middle + 1).unwrap(), (u128::from(cap), 0));
 }

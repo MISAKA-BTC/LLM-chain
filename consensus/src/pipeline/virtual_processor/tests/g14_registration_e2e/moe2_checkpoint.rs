@@ -315,7 +315,8 @@ pub(super) async fn check_exec_settlement_rewind(
         daa_score: close_delta.point.daa_score,
         private_from: config.private_moe2_registration_from().unwrap(),
         slots: vec![slot, alias_slot],
-        winner_stock_only: false,
+        timed_winner_contracts: false,
+        winner_service_windows: Default::default(),
         winner_slots: Default::default(),
     };
     let fold_close = |input, enabled| {
