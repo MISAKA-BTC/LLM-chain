@@ -150,7 +150,7 @@ def single_assignment_capacity(profile, proposal):
     return calendar_capacity(profile, *assignment_windows(profile, proposal, 0, proposal['validFromDaa']))
 
 
-def certificate_overlap_capacity(profile, predecessor, successor, *, initial=None):
+def certificate_overlap_capacity(profile, predecessor, successor, *, initial=None, require_fit=True):
     """Necessary capacity at ordinary certification, before the old ROLE window ends."""
     role = predecessor['rounds']['ROLE']
     end = min(role['deadlineExclusiveDaa'], predecessor['serviceUntilExclusive'])
@@ -179,7 +179,7 @@ def certificate_overlap_capacity(profile, predecessor, successor, *, initial=Non
             daa_windows += retained_daa
     if assignments > profile['maxOpenAssignments']:
         raise ValueError(f'handover certification needs {assignments} open assignments including initial recovery')
-    result = calendar_capacity(profile, blue_windows, daa_windows)
+    result = calendar_capacity(profile, blue_windows, daa_windows, require_fit=require_fit)
     result['minimumOpenAssignments'] = assignments
     # An unresolved case extends every phase-8 slice belonging to that assignment.
     horizon = max(hi for _, hi, _ in daa_windows)
@@ -495,6 +495,74 @@ def public_transport_calendar(rounds, floors, protected):
     return result
 
 
+def joint_ready_replay_bounds(rounds, report):
+    # One read_epoch_cut per purpose. A matching transaction can reach one
+    # ML-DSA verification. Payload bytes alone cost at least 4 transient Mass each.
+    joint_checks = {purpose: 0 for purpose in ('EXEC', 'PANEL')}
+    for stage in report['publicVssStageEnvelopes']:
+        if stage['purpose'] in joint_checks:
+            width = stage['throughBlue'] - stage['afterBlue']
+            per_block = TESTNET12_BLOCK_MASS // (4 * stage['payloadBytesPerRecord'])
+            joint_checks[stage['purpose']] += width * per_block
+    # read_epoch_cut loads each selected body in (exchange_cut, ready_cut].
+    # EXEC and PANEL are separate scans even when their windows overlap.
+    body_reads = {}
+    for purpose in joint_checks:
+        cuts = rounds[purpose]['vssAndFreezeBlue']
+        body_reads[purpose] = cuts[4] - cuts[0]
+    total_body_reads = sum(body_reads.values())
+    # The joint marker precedes the EXEC freeze cut and its parent strictly
+    # precedes the marker. Each ancestry step projects one parent and one score.
+    earliest_ready = min(rounds[p]['vssAndFreezeBlue'][4] for p in body_reads)
+    latest_parent = rounds['EXEC']['vssAndFreezeBlue'][5] - 2
+    parent_reads = max(0, latest_parent - earliest_ready) + total_body_reads
+    score_reads = parent_reads + 3 + total_body_reads  # joint parent, two Ready cuts and body score checks
+    # Consensus charges four transient Mass per estimated non-coinbase byte.
+    # Coinbase, headers and GHOSTDAG reads are outside this bound.
+    non_coinbase_bytes_per_block = TESTNET12_BLOCK_MASS // 4
+    # Public t12 (180 mergeset limit), conservatively including every declared
+    # payout fan-out. Coinbase has no inputs and is exempt from transient Mass.
+    mergeset = 180
+    extra_payouts = 8 + 1 + 16 + 16 + 16
+    coinbase_outputs = mergeset + 1 + extra_payouts + 64 + mergeset
+    coinbase_payload = 204 + (1 + 1 + 4 + 64 + 8 * 64 + 2 + 4)
+    # Same size convention as transaction_estimated_serialized_size in mass/mod.rs.
+    fixed_tx = 2 + 5 * 8 + 20 + 32
+    coinbase_bytes = fixed_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 8 + 150)
+
+    # Logical encoding of Vec<Transaction> in Borsh. Transaction includes
+    # mass and the cached 64-byte id. Each input costs three bytes less than
+    # the Mass estimate, and each output costs four bytes less.
+    fixed_borsh_tx = 2 + 3 * 4 + 8 + 20 + 8 + 8 + 64
+    max_non_coinbase_count = non_coinbase_bytes_per_block // fixed_tx
+    non_coinbase_borsh = non_coinbase_bytes_per_block + max_non_coinbase_count * (fixed_borsh_tx - fixed_tx)
+    coinbase_borsh = fixed_borsh_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 4 + 150)
+    tx_vector_borsh = 4 + non_coinbase_borsh + coinbase_borsh
+
+    return dict(jointReadyHistoryReadBounds=dict(selectedBodiesByPurpose=body_reads, totalSelectedBodies=total_body_reads,
+                                                maxParentLinks=parent_reads, maxBlueScores=score_reads,
+                                                ancestryProjectedBytes=64 * parent_reads + 8 * score_reads,
+                                                nonCoinbaseMassAccountedBytesPerBody=non_coinbase_bytes_per_block,
+                                                totalNonCoinbaseMassAccountedBytes=total_body_reads * non_coinbase_bytes_per_block,
+                                                coinbaseOutputLimit=coinbase_outputs, coinbasePayloadLimit=coinbase_payload,
+                                                coinbaseEstimatedBytesPerBody=coinbase_bytes,
+                                                totalTransactionEstimatedBytes=total_body_reads * (non_coinbase_bytes_per_block + coinbase_bytes),
+                                                transactionVectorBorshBytesPerBody=tx_vector_borsh,
+                                                totalTransactionVectorBorshBytes=total_body_reads * tx_vector_borsh),
+                jointReadySignatureChecksPerHistoryReplay=dict(byPurpose=joint_checks, upperBound=sum(joint_checks.values())))
+
+
+def joint_ready_reservation(profile, replay):
+    """Coverage of the transaction and compact ancestry projections for a single replay."""
+    history = replay['jointReadyHistoryReadBounds']
+    projected = history['totalTransactionVectorBorshBytes'] + history['ancestryProjectedBytes']
+    work, reserved = profile['phases']['EXEC'][5][2:4]
+    return dict(projectedReadBytes=projected, reservedReadBytes=reserved,
+                additionalBytesForProjectedBound=max(0, projected - reserved),
+                signatureChecksUpperBound=replay['jointReadySignatureChecksPerHistoryReplay']['upperBound'],
+                reservedWorkUnits=work)
+
+
 def capacity_review(proposal, *, short_freeze=False, authenticated_handover=False, protected_mass=None):
     rounds = proposal['rounds']
     report = public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES)
@@ -605,65 +673,12 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
             floors[purpose]['successorAuthorization'] = carrier_load(1, HANDOVER_BYTES)
         floors[purpose]['releaseBatch'] = batch['fourHoldersFourDealers']
         floors[purpose]['certificateOrAssignment'] = carrier_load(1, report['certificateReferencePayloadBytes'])
-    # One read_epoch_cut per purpose. A matching transaction can reach one
-    # ML-DSA verification. Payload bytes alone cost at least 4 transient Mass each.
-    joint_checks = {purpose: 0 for purpose in ('EXEC', 'PANEL')}
-    for stage in report['publicVssStageEnvelopes']:
-        if stage['purpose'] in joint_checks:
-            width = stage['throughBlue'] - stage['afterBlue']
-            per_block = TESTNET12_BLOCK_MASS // (4 * stage['payloadBytesPerRecord'])
-            joint_checks[stage['purpose']] += width * per_block
-    # read_epoch_cut loads each selected body in (exchange_cut, ready_cut].
-    # EXEC and PANEL are separate scans even when their windows overlap.
-    body_reads = {}
-    for purpose in joint_checks:
-        cuts = rounds[purpose]['vssAndFreezeBlue']
-        body_reads[purpose] = cuts[4] - cuts[0]
-    total_body_reads = sum(body_reads.values())
-    # The joint marker precedes the EXEC freeze cut and its parent strictly
-    # precedes the marker. Each ancestry step projects one parent and one score.
-    earliest_ready = min(rounds[p]['vssAndFreezeBlue'][4] for p in body_reads)
-    latest_parent = rounds['EXEC']['vssAndFreezeBlue'][5] - 2
-    parent_reads = max(0, latest_parent - earliest_ready) + total_body_reads
-    score_reads = parent_reads + 3 + total_body_reads  # joint parent, two Ready cuts and body score checks
-    # Consensus charges four transient Mass per estimated non-coinbase byte.
-    # Coinbase, headers and GHOSTDAG reads are outside this bound.
-    non_coinbase_bytes_per_block = TESTNET12_BLOCK_MASS // 4
-    # Public t12 (180 mergeset limit), conservatively including every declared
-    # payout fan-out. Coinbase has no inputs and is exempt from transient Mass.
-    mergeset = 180
-    extra_payouts = 8 + 1 + 16 + 16 + 16
-    coinbase_outputs = mergeset + 1 + extra_payouts + 64 + mergeset
-    coinbase_payload = 204 + (1 + 1 + 4 + 64 + 8 * 64 + 2 + 4)
-    # Same size convention as transaction_estimated_serialized_size in mass/mod.rs.
-    fixed_tx = 2 + 5 * 8 + 20 + 32
-    coinbase_bytes = fixed_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 8 + 150)
-
-    # Logical encoding of Vec<Transaction> in Borsh. Transaction includes
-    # mass and the cached 64-byte id. Each input costs three bytes less than
-    # the Mass estimate, and each output costs four bytes less.
-    fixed_borsh_tx = 2 + 3 * 4 + 8 + 20 + 8 + 8 + 64
-    max_non_coinbase_count = non_coinbase_bytes_per_block // fixed_tx
-    non_coinbase_borsh = non_coinbase_bytes_per_block + max_non_coinbase_count * (fixed_borsh_tx - fixed_tx)
-    coinbase_borsh = fixed_borsh_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 4 + 150)
-    tx_vector_borsh = 4 + non_coinbase_borsh + coinbase_borsh
-
     floors['EXEC']['jointReady'] = joint
     floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
     return dict(**(dict(publicPreparationRoom=public_preparation_room(report, protected_mass),
                         publicTransportCalendar=public_transport_calendar(rounds, floors, protected_mass))
                    if authenticated_handover and protected_mass is not None else {}),
-                jointReadyHistoryReadBounds=dict(selectedBodiesByPurpose=body_reads, totalSelectedBodies=total_body_reads,
-                                                maxParentLinks=parent_reads, maxBlueScores=score_reads,
-                                                ancestryProjectedBytes=64 * parent_reads + 8 * score_reads,
-                                                nonCoinbaseMassAccountedBytesPerBody=non_coinbase_bytes_per_block,
-                                                totalNonCoinbaseMassAccountedBytes=total_body_reads * non_coinbase_bytes_per_block,
-                                                coinbaseOutputLimit=coinbase_outputs, coinbasePayloadLimit=coinbase_payload,
-                                                coinbaseEstimatedBytesPerBody=coinbase_bytes,
-                                                totalTransactionEstimatedBytes=total_body_reads * (non_coinbase_bytes_per_block + coinbase_bytes),
-                                                transactionVectorBorshBytesPerBody=tx_vector_borsh,
-                                                totalTransactionVectorBorshBytes=total_body_reads * tx_vector_borsh),
-                jointReadySignatureChecksPerHistoryReplay=dict(byPurpose=joint_checks, upperBound=sum(joint_checks.values())),
+                **joint_ready_replay_bounds(rounds, report),
                 paidOriginalWindow=paid_original_window(rounds, short_freeze),
                 signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
@@ -1177,6 +1192,8 @@ def review_role_continuation(proposal, terms, opening, profile=None):
                 if gap < minimum_gap:
                     raise ValueError(f'{transition} ROLE handover needs at least {minimum_gap} blue positions '
                                      f'from ROLE freeze to successor preparation; got {gap}')
+            replay = joint_ready_replay_bounds(rounds, public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES))
+            review['jointReadyReservation'] = joint_ready_reservation(profile, replay)
             review['roleHandoverBlueGaps'] = dict(**gaps, minimum=minimum_gap)
             review['certificateOverlapLowerBound'] = certificate_overlap_capacity(profile, proposal, successor)
             # The first ordinary generation may have different release windows
@@ -1190,6 +1207,25 @@ def review_role_continuation(proposal, terms, opening, profile=None):
             }
             rolling = dict(rounds=next_rounds, evidenceUntilExclusive=evidence + daa_stride)
             review['rollingCertificateOverlapLowerBound'] = certificate_overlap_capacity(profile, successor, rolling, initial=proposal)
+            # Both schedules commit to the same stage profile. Size its one EXEC
+            # reservation for the larger replay, then check overlap on both axes.
+            initial_replay = joint_ready_replay_bounds(old, public_capacity_review(old, signature_bytes=COMMON_SIGNATURE_BYTES))
+            needed = max(review['jointReadyReservation']['projectedReadBytes'],
+                         joint_ready_reservation(profile, initial_replay)['projectedReadBytes'],
+                         profile['phases']['EXEC'][5][3])
+            stages = list(profile['phases']['EXEC'])
+            stages[5] = list(stages[5])
+            stages[5][3] = needed
+            modeled = dict(profile, phases=dict(profile['phases'], EXEC=stages))
+            peak = max(calendar_capacity(modeled, *assignment_windows(modeled, p, 0, p['validFromDaa']),
+                                         require_fit=False)['required'][3] for p in (proposal, successor))
+            for previous, following, oldest in ((proposal, successor, None), (successor, rolling, proposal)):
+                overlap = certificate_overlap_capacity(modeled, previous, following, initial=oldest, require_fit=False)
+                peak = max(peak, overlap['required'][3], overlap['withPredecessorCaseStillOpen']['required'][3])
+                if oldest is not None:
+                    peak = max(peak, overlap['withInitialAndPredecessorCasesStillOpen']['required'][3])
+            review['projectedIoCalendar'] = dict(execPhase5Bytes=needed, peakReservedReadBytes=peak,
+                                                additionalPartitionBytes=max(0, peak - profile['partition'][3]))
             review['rollingRetentionFloor'] = rolling_retention_floor(profile, rounds, evidence, daa_stride, blue_stride)
     return review
 
@@ -1354,6 +1390,8 @@ def main():
         assignment = hash_bytes(context, body).hex()
         loads = capacity_review(proposal, short_freeze=short, authenticated_handover=key_bound,
                                 protected_mass=args.protected_block_mass)
+        if key_bound:
+            reviewed_policy['jointReadyReservation'] = joint_ready_reservation(reviewed_policy['profile'], loads)
         if key_bound and reviewing:
             packing = loads['initialCarrierPacking']
             label = 'fourSignatures' if len(args.signature) == 4 else 'threeSignatures'

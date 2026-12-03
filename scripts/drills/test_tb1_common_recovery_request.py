@@ -98,7 +98,7 @@ class CommonRecoveryTest(unittest.TestCase):
         from unittest.mock import patch
         profile = dict(publicationPolicy='TB1HCR01', maxOpenAssignments=4, partition=[100]*6,
                        phases={p: [[1]*6 for _ in range(9)] for p in proposal()['rounds']})
-        with patch.object(r, 'check_public_carriers'), patch.object(r, 'single_assignment_capacity'), patch.object(r, 'certificate_overlap_capacity'):
+        with patch.object(r, 'check_public_carriers'):
             for initial, rolling in ((13, 14), (14, 13), (14, 14)):
                 plan = proposal()
                 plan['rounds']['ROLE']['vssAndFreezeBlue'][5] = 600 - initial
@@ -342,6 +342,18 @@ class CommonRecoveryTest(unittest.TestCase):
             with patch('sys.argv', args), redirect_stdout(out):
                 r.main()
             report = json.loads(out.getvalue())
+            initial = report['reviewedStagePolicy']['jointReadyReservation']
+            rolling = report['roleContinuation']['jointReadyReservation']
+            for bound in (initial, rolling):
+                self.assertEqual(bound['reservedReadBytes'], profile['phases']['EXEC'][5][3])
+                self.assertEqual(bound['additionalBytesForProjectedBound'], bound['projectedReadBytes'] - bound['reservedReadBytes'])
+                self.assertEqual(bound['reservedWorkUnits'], profile['phases']['EXEC'][5][2])
+            calendar = report['roleContinuation']['projectedIoCalendar']
+            self.assertEqual(calendar['execPhase5Bytes'], initial['projectedReadBytes'])
+            self.assertGreater(calendar['peakReservedReadBytes'], calendar['execPhase5Bytes'])
+            self.assertEqual(calendar['additionalPartitionBytes'], calendar['peakReservedReadBytes'] - profile['partition'][3])
+            self.assertGreater(initial['projectedReadBytes'], rolling['projectedReadBytes'])
+            self.assertGreater(initial['signatureChecksUpperBound'], rolling['signatureChecksUpperBound'])
             self.assertIn('required', report['roleContinuation']['singleAssignmentCapacity'])
             self.assertIn('required', report['roleContinuation']['certificateOverlapLowerBound'])
             narrow_plan = json.loads(json.dumps(plan))
