@@ -948,6 +948,7 @@ pub fn palw_status_view_with_cut_v1(
                             "marker":Hash64::from_bytes(vote.marker), "opening":opening(vote.proposal),
                             "authority":state.frozen_admission_authority(vote.anchor).map(authority_json)}))
                     }),
+                    "latestEvidenceUntilExclusive": latest.as_ref().and_then(|status| state.model_evidence_deadline(status.anchor)),
                     "latestProposalConflictingQuorums": latest.as_ref().and_then(|p| p.opposing_quorums).map(|(yes, no)| json!({"yesBlock":yes,"noBlock":no})),
                 })
             });
