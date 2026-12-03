@@ -831,3 +831,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - MAD2の登録前レビューと採択後の監査で、旧市場の移行workerが次の有限ページで待つ実Claim IDを照会できるようにした。SmolLM2のYES票・市場生成・移行中・モデル別配分を同じ選択tipで別々に確認できる。承認・予算Python26件成功。Rust構文のみ確認。
 - SmolLM2の署名済みMAD2提案・YES票について、レビュー後に選択枝が伸びてから収録された場合の照合を通常提出経路に合わせた。元tipから実収録親への同一枝上の連続、正確な署名済み取引、子による一回受理を検査。委員登録の親固定は維持。Python対象27件成功。
 - I17のSCHEDULE準備は、freezeブロック適用後の選択状態から世代・roundの予約行を読んで全freezeを保持する。freeze署名・share公開・certificate再構成で同じ内容を照合し、同一ブロックの別予約への準備結果の流用を拒否する。Rust構文と差分のみ確認。公開profileと実reader接続は未完了。
+- I17の時計選定で、Nodeの仮想先端のPMTと指定ブロックのPMTを区別した。既存の `calc_past_median_time_for_known_hash` は指定枝の候補値を与えるが、親PMTだけを全carrierの時刻にすると、同じ親で中央値が進まず、cursorがそのslotを消費済みの間は次のheartbeatも作れない場合がある。公開profileの時計規則を決める際は、同一親からの次slot生成、許容timestamp上限、分岐・IBDでの同値を一緒に検証する。TB1の＋512境界はこの時計選定に依存しない。
