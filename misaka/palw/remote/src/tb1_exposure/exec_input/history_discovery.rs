@@ -17,8 +17,9 @@ struct Position {
 }
 
 pub struct Replay {
-    claim: Hash64,
-    original_block: Hash64,
+    pub(super) claim: Hash64,
+    pub(super) original_block: Hash64,
+    pub(super) pending_operand: Option<PendingOperand>,
     inputs: Vec<u32>,
     positions: Vec<Position>,
     matches: bool,
@@ -121,7 +122,7 @@ fn replay_live_original(artifact: &TirArtifactV1, work: &HistoryWork, claim: Has
     tokens.extend_from_slice(&generated[..generated.len()-1]);
     let post = artifact.plan().program.schedule.layers.len() + 1;
     Ok(Replay { post_slot: artifact.plan().slot_bases[post], post_occurrence: u32::try_from(post).map_err(invalid)?,
-        local_openings: LocalPositionOpenings::default(), claim, original_block: work.original_block, inputs: tokens, positions, matches, roots: result.roots, last: *generated.last().expect("nonempty answer") })
+        local_openings: LocalPositionOpenings::default(), pending_operand: None, claim, original_block: work.original_block, inputs: tokens, positions, matches, roots: result.roots, last: *generated.last().expect("nonempty answer") })
 }
 
 fn local_tile(model: &Path, work: &HistoryWork, inputs: &[u32], target: &Position, pos: u32, index: u32)

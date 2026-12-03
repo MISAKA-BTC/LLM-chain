@@ -207,7 +207,7 @@ pub(super) fn check_evidence_stock(policy: super::winner_clock::Policy, decoder:
     let inventory = crate::palw_tir_court_v1::PalwTirInventoryIndexV1::new(&p).ok_or("missing weight inventory")?;
     let headers = 8usize.checked_add(3 * 4 + 1).and_then(|n| n.checked_add(descriptor_bytes))
         .and_then(|n| n.checked_add(program.len())).ok_or("Court header size overflows")?;
-    let per_position = crate::palw_qf1::hex64_history_bounds::check(&p, &info, last, inventory.leaf_count(), headers)?;
+    let full_replay = crate::palw_qf1::hex64_history_bounds::check(&p, &info, last, inventory.leaf_count(), headers)?;
     let answers = u64::from(decoder.spec.max_new_tokens);
     let trees = [positions + 1 - answers, answers, answers * u64::from(decoder.spec.width.div_ceil(64)), positions + 1];
     let mut bytes = inventory.parameter_fragment_stock_bytes() + trace_opening_stock(positions, policy.max_position_tiles)?;
@@ -220,7 +220,7 @@ pub(super) fn check_evidence_stock(policy: super::winner_clock::Policy, decoder:
     let delay = u128::from(policy.daa_per_service_unit);
     let data_turns = records.checked_mul(2).and_then(|n| n.checked_mul(delay)).ok_or("winner service time overflow")?;
     // The independent worker may replay to a requested tile after each acquisition.
-    let replay = per_position.checked_mul(u128::from(positions)).and_then(|n| n.checked_mul(records + 1))
+    let replay = full_replay.checked_mul(records + 1)
         .ok_or("winner replay time overflow")?;
     if data_turns > u128::from(policy.data)
         || replay > u128::from(policy.reexecution) * u128::from(policy.replay_units_per_daa)

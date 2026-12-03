@@ -23,18 +23,52 @@ struct Lane {
 pub fn audit_live_original(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path, directory: Option<&Path>, cache: &mut Option<Replay>)
     -> io::Result<Option<[Vec<u8>; 2]>> {
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
-    let result = next_pair(native, tip, claim, model, directory, cache)?;
+    let result = next_pair(native, tip, epoch, claim, model, directory, cache)?;
     super::check_audit_view(native, tip, epoch)?;
     Ok(result)
 }
 
-fn next_pair(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path, directory: Option<&Path>, cache: &mut Option<Replay>)
+/// A hint about the first unavailable input of a localized arithmetic filing.
+#[derive(Clone, Copy)]
+struct PendingOperand {
+    tip: Hash64,
+    epoch: u64,
+    opening: PublicOpening,
+}
+
+impl PendingOperand {
+    fn applies(&self, tip: Hash64, epoch: u64, ancestor: impl FnOnce(Hash64, Hash64) -> io::Result<bool>) -> io::Result<bool> {
+        if self.epoch != epoch { return Ok(false); }
+        if self.tip == tip { return Ok(true); }
+        ancestor(self.tip, tip)
+    }
+}
+
+fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, model: &Path, directory: Option<&Path>, cache: &mut Option<Replay>)
     -> io::Result<Option<[Vec<u8>; 2]>> {
     if matches!(native.palw_qf1_selected_verdict(tip, claim)?,
         Some((kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted, _))) {
         return Ok(None);
     }
     let Some(work) = native.palw_qf1_history_work(tip, claim)? else { return Ok(None) };
+    if let Some(replay) = cache.as_mut() {
+        if let Some(wait) = replay.pending_operand.take()
+            && replay.claim == claim && replay.original_block == work.original_block
+            && wait.applies(tip, epoch, |prior, current| {
+                use kaspa_consensus_core::errors::consensus::ConsensusError;
+                match native.is_chain_ancestor_of(prior, current) {
+                    Ok(value) => Ok(value),
+                    Err(ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_)) => Ok(false),
+                    Err(error) => Err(io::Error::other(error)),
+                }
+            })?
+            && native.palw_qf1_public_opening(tip, claim, wait.opening)?.is_none() {
+            // Re-quote on each view: a nested coordinate may first need its
+            // parent, and available funding, stock and service windows can move.
+            replay.pending_operand = Some(PendingOperand { tip, ..wait });
+            return native.palw_qf1_public_opening_request(tip, claim, &[wait.opening]);
+        }
+    }
     let lane = match discovery::discover(native, tip, claim, model, &work, directory, cache)? {
         discovery::Finding::Filing(wire) => return native.palw_qf1_checked_history_filing(tip, claim, &wire),
         discovery::Finding::Lane(lane) => lane,
@@ -73,9 +107,28 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path
             Ok(filing.map(|wire| (params, wire)))
         });
     if let Some(error) = read_error { return Err(error); }
-    if let Some(opening) = missing { return native.palw_qf1_public_opening_request(tip, claim, &[opening]); }
+    if let Some(opening) = missing {
+        if let Some(replay) = cache.as_mut() { replay.pending_operand = Some(PendingOperand { tip, epoch, opening }); }
+        return native.palw_qf1_public_opening_request(tip, claim, &[opening]);
+    }
     match result.map_err(invalid)? {
         Some((params, filing)) => native.palw_qf1_next_history_step(tip, claim, &params, &filing),
         None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod pending_operand_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_same_import_and_selected_descendants_keep_the_wait() {
+        let id = Hash64::from_u64_word;
+        let wait = PendingOperand { tip: id(1), epoch: 4, opening: PublicOpening { tree: TreeKind::Input, index: 3, tile: None } };
+        assert!(wait.applies(id(1), 4, |_, _| panic!("same tip")).unwrap());
+        assert!(!wait.applies(id(1), 6, |_, _| panic!("new import")).unwrap());
+        assert!(wait.applies(id(2), 4, |a, b| Ok((a, b) == (id(1), id(2)))).unwrap());
+        assert!(!wait.applies(id(3), 4, |_, _| Ok(false)).unwrap());
+        assert!(wait.applies(id(3), 4, |_, _| Err(io::ErrorKind::InvalidData.into())).is_err());
     }
 }

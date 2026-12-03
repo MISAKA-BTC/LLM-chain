@@ -157,7 +157,21 @@ fn dimensions(p: &TirProgramV1, b: &Block, input: Ref, h: usize) -> Vec<usize> {
     }
 }
 
-/// Applies after structural validation; all indices and arities below are typed.
+/// Charge every execution position. A history axis grows from 1 up to the
+/// block window, then stays there. Other axes and the per-lane cost may still
+/// be conservatively priced at their final extent.
+fn scheduled_lanes(lanes_at_last: u128, shape: &[Dim], positions: u64, final_history: usize) -> Option<u128> {
+    let positions = u128::from(positions);
+    let h = final_history as u128;
+    if h == 0 || h > positions { return None; }
+    if !shape.contains(&Dim::H) { return lanes_at_last.checked_mul(positions); }
+    // For H^k, replacing k-1 axes by their final extent gives an upper bound.
+    let summed_history = h.checked_mul(h + 1)?.checked_div(2)?.checked_add((positions - h).checked_mul(h)?)?;
+    (lanes_at_last / h).checked_mul(summed_history)
+}
+
+/// Applies after structural validation. Returns the full scheduled replay cost
+/// across positions 0 through last; all indices and arities below are typed.
 pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: u32, headers: usize)
     -> Result<u128, &'static str> {
     let mut work = Vec::with_capacity(p.blocks.len());
@@ -197,7 +211,8 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
             // Charge the elements and all potential operand reads. TopK also orders its input.
             let order = if matches!(n.prim, Prim::TopK { .. }) { u64::from(u64::BITS - fan.leading_zeros()) + 1 } else { 1 };
             let per_lane = 1 + u128::from(fan) * (n.inputs.len() as u128 + 1) * u128::from(order);
-            block_work = block_work.checked_add(lanes.checked_mul(per_lane).ok_or("replay cost overflow")?)
+            let all_lanes = scheduled_lanes(lanes, &n.out.shape, u64::from(last) + 1, h).ok_or("replay extent overflow")?;
+            block_work = block_work.checked_add(all_lanes.checked_mul(per_lane).ok_or("replay cost overflow")?)
                 .ok_or("replay cost overflow")?;
             let mut cost = Cost { elements: 1, terms, ..Cost::default() };
             if matches!(n.prim, Prim::HistAppend { .. }) { cost.add(historical_leaf, 1); }
@@ -271,6 +286,21 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_prices_the_history_ramp_and_every_position_after_the_window_fills() {
+        assert_eq!(scheduled_lanes(12, &[Dim::Fixed(4), Dim::H], 5, 3), Some(4 * (1 + 2 + 3 + 3 + 3)));
+        assert_eq!(scheduled_lanes(4, &[Dim::Fixed(4)], 5, 3), Some(20));
+        for positions in 1..=12u64 {
+            for h in 1..=positions {
+                let actual: u128 = (1..=positions).map(|p| u128::from(p.min(h)).pow(2)).sum();
+                let peak = u128::from(h).pow(2);
+                let upper = scheduled_lanes(peak, &[Dim::H, Dim::H], positions, h as usize).unwrap();
+                assert!(actual <= upper && upper <= peak * u128::from(positions));
+            }
+        }
+        assert_eq!(scheduled_lanes(u128::MAX, &[], 2, 1), None);
+    }
 
     #[test]
     fn historical_rows_use_group_bound_only_for_matching_aligned_layouts() {
