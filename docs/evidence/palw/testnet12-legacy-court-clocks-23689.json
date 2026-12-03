@@ -1,0 +1,574 @@
+{
+  "sink": "1661053b6491797045b6876470f5d337d7403ac2d93db1b0ec6839c1e1af728b6a66f2b3259bb618da3ad8b5da4d2912f5e2beb6c843a29634317e65f1e9d5b2",
+  "daa": 23689,
+  "rpc": "getPalwClaimDetail",
+  "rows": [
+    {
+      "claim": "24a9f2da46bb75680c1ee1d0baaa4bb4547816a5fbe0002a43e12e9f453d78bed9cbdf9717ab2389e9476a36ecf8127c9b07fd6a2bb6281aeaee708cc2ec3635",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 22451,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32451,
+        "hardDeadlineDaa": 25571,
+        "noticeUntilDaa": 25571,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32451,
+        "traceRetentionDaa": 117508567,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "2703c89d071d46c0bc0683cba11ff1b12cb17dcccbb1196dff73bab8f9fcb6124ea60f9589bfe0664fa1f7fc500c1ae0fe3541e5520d4dd240f592d498c28987",
+      "phase": "voided",
+      "phaseDeadline": 26522,
+      "courtClocks": {
+        "acceptedDaa": 22449,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32449,
+        "hardDeadlineDaa": 25569,
+        "noticeUntilDaa": 25569,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32449,
+        "traceRetentionDaa": 117508565,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "293fbaf41a174e684921694bcaffd09f08d39c18159026ee5f7408f59f6dd876185a387d08cd53862d96b29d9ff31fec312dcdd4e3f216c1cd4f5f326c795d8c",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 22387,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32387,
+        "hardDeadlineDaa": 25507,
+        "noticeUntilDaa": 25507,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32387,
+        "traceRetentionDaa": 117508503,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "3c4e21a0d879a432768405349d93b3eae05fbe6bee24a5e2efe45b61dafcdd07bdd82faf7c69443794747e035daab126cc641c4c175f8273a429368acebcdbaf",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 22383,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32383,
+        "hardDeadlineDaa": 25503,
+        "noticeUntilDaa": 25503,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32383,
+        "traceRetentionDaa": 117508499,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "3c8614bb37d90378b0f7f1b8172052b604d6eb80d37cebd2dfd5a34dc165b8fb0fee8a4105b8641caca68adb5b0deb01d0593c3061539d7336e173067ba21582",
+      "phase": "voided",
+      "phaseDeadline": 26050,
+      "courtClocks": {
+        "acceptedDaa": 22387,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32387,
+        "hardDeadlineDaa": 25507,
+        "noticeUntilDaa": 25507,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32387,
+        "traceRetentionDaa": 117508503,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "4d6d609f63ce20a1bba0502cb2b21f1d98d1077462400915aa184eb12630c23d73112f085e8a46b857e1a193484ddc9227520aebd8b285c64622730dbb19bf8a",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 22386,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32386,
+        "hardDeadlineDaa": 25506,
+        "noticeUntilDaa": 25506,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32386,
+        "traceRetentionDaa": 117508502,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "54c20c02ec4b41c2f02bffae2c7d67953549686fc64f26dcb21d2fbf9c4e07cd8f85f1c2fed12fb49a1751b76266ec79da931576037fac4838aa38fafc2fa8f6",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 22382,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32382,
+        "hardDeadlineDaa": 25502,
+        "noticeUntilDaa": 25502,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32382,
+        "traceRetentionDaa": 117508498,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "62187f8674009f1f0921f5c9439b08c3201489f2d7c49bc47cf82d313e9c4106532db0c537024cf0d1dbab9463223d3e871cbff649625a2e1a4fdf31c10e99e8",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 21617,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 31617,
+        "hardDeadlineDaa": 24737,
+        "noticeUntilDaa": 24737,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 31617,
+        "traceRetentionDaa": 117507733,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "6d0668047668bc000a5f9c54c7b68a18bad4559f000dee39742ff7f30546f3e7634f7ac10ae6645be95f96d1ce689ef9210aade260eaa0955dce85d181c8eaff",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 22380,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32380,
+        "hardDeadlineDaa": 25500,
+        "noticeUntilDaa": 25500,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32380,
+        "traceRetentionDaa": 117508496,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "7a02c087bf1719ed192ca4f609c163ca39b3bce50a53751de5335a3b22cf71a3909bf587a259bbcfd997e4fc2e50ccadffcb091f7f4d87b7cb3df38920323dfd",
+      "phase": "voided",
+      "phaseDeadline": 26050,
+      "courtClocks": {
+        "acceptedDaa": 22383,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32383,
+        "hardDeadlineDaa": 25503,
+        "noticeUntilDaa": 25503,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32383,
+        "traceRetentionDaa": 117508499,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "902f01202240b67ac8a76a4d60c862566943c3e87bce37f8b2846f5e5f9fdb9a00442905335399d0f7296f3e3d624a10672b4111620e06dcbe28ee0a968c6528",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 21614,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 31614,
+        "hardDeadlineDaa": 24734,
+        "noticeUntilDaa": 24734,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 31614,
+        "traceRetentionDaa": 117507730,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "91ab89b75d253ac2c9927a59a72e972fec0f9a41069e15be6bf6a169cd1f8e09afc5e35305493b9856765d68b0db17f4e35ddb7b099f02ea0c946a809b501acf",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 22385,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32385,
+        "hardDeadlineDaa": 25505,
+        "noticeUntilDaa": 25505,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32385,
+        "traceRetentionDaa": 117508501,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "a61f0d2872bc5f5611dbd4df16e2c5b9e34bd58ab1a8d38948203ef9db63740b8072725e5d3d08eea79981cc6490df971226e77c7975aebd88edce7755b8e9cc",
+      "phase": "voided",
+      "phaseDeadline": 26522,
+      "courtClocks": {
+        "acceptedDaa": 22388,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32388,
+        "hardDeadlineDaa": 25508,
+        "noticeUntilDaa": 25508,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32388,
+        "traceRetentionDaa": 117508504,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "b1da07d35c059f9e4940e8a505b3fab00f2bed0730b708db19b39cd499c444fa8c4e0cfdaade7966ee5668896d3caf82bbce15e8e48edbe508fb1c97480360a9",
+      "phase": "voided",
+      "phaseDeadline": 26050,
+      "courtClocks": {
+        "acceptedDaa": 22384,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32384,
+        "hardDeadlineDaa": 25504,
+        "noticeUntilDaa": 25504,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32384,
+        "traceRetentionDaa": 117508500,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "bf26fb3f0f8c773bbae67d799ff083259c692e371ff25dc1235970968ad81843605407bcbbbaa75a864610c3ad9b8667ccd81451389f4b210e214460abf6ab34",
+      "phase": "voided",
+      "phaseDeadline": 26522,
+      "courtClocks": {
+        "acceptedDaa": 22450,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32450,
+        "hardDeadlineDaa": 25570,
+        "noticeUntilDaa": 25570,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32450,
+        "traceRetentionDaa": 117508566,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "c85afecf9d9b6f2765820a3484aca89a24738fa887d7ae22a9e06f436812472788485c9c70376ca66c3bf36054d01cf505af4ce7733ad214347abcb2138bedcf",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 21613,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 31613,
+        "hardDeadlineDaa": 24733,
+        "noticeUntilDaa": 24733,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 31613,
+        "traceRetentionDaa": 117507729,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "caff796e46a4f37d4ea22737e2ecd7560e65741ff909ee9792568e4ae51e68babdb0af53feb5165b91e0d296b04db4f3dafe170363eed955d4eff7d337a30f2b",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 22386,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32386,
+        "hardDeadlineDaa": 25506,
+        "noticeUntilDaa": 25506,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32386,
+        "traceRetentionDaa": 117508502,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "d6d08df852326693205913f31f38b4a169479aaadaa41f3ab62520f49c9676df5e25f9804bb084eff18d0aad632a8824aac00824d9d0f09dc5d0c6088e70649c",
+      "phase": "panel_bound",
+      "phaseDeadline": 24122,
+      "courtClocks": {
+        "acceptedDaa": 22921,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32921,
+        "hardDeadlineDaa": 26041,
+        "noticeUntilDaa": 26041,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32921,
+        "traceRetentionDaa": 117509037,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "e4700a295d5eaf097fee99dca0a4534bf5624b4c6871fcba2b965827f1b3199752ed938f78442a97fc77925ca3f32d2befcc3556063f4a689c9cee715beec64e",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 21616,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 31616,
+        "hardDeadlineDaa": 24736,
+        "noticeUntilDaa": 24736,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 31616,
+        "traceRetentionDaa": 117507732,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "f00d464aaa10547c7ea76eb8bb9b59b840e8d6bd4280720f14c0124eea1d06221415ec76c34a6a1b5a318593bb08cdf5604a6421b9ac9aedd5491b199cabe30c",
+      "phase": "receipt_licensed",
+      "phaseDeadline": null,
+      "courtClocks": {
+        "acceptedDaa": 22382,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32382,
+        "hardDeadlineDaa": 25502,
+        "noticeUntilDaa": 25502,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32382,
+        "traceRetentionDaa": 117508498,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    },
+    {
+      "claim": "fea451420a63e9fbf26073abee9062513fc111c204fcc23ac123c059a9977823f74ea8e9f327e65af36e6736ccd76d89500f8350843a572949e3f258340a9c85",
+      "phase": "voided",
+      "phaseDeadline": 26050,
+      "courtClocks": {
+        "acceptedDaa": 22384,
+        "clockV2Governs": true,
+        "disputeWindowDaa": 10000,
+        "extended": false,
+        "extendedHardDeadlineDaa": 32384,
+        "hardDeadlineDaa": 25504,
+        "noticeUntilDaa": 25504,
+        "noticeWindowDaa": 3120,
+        "reserveHardDeadlineDaa": 32384,
+        "traceRetentionDaa": 117508500,
+        "turnDeadlineDaa": 42,
+        "wDisclose": 1200,
+        "windowCourt": 3000
+      },
+      "courtSessions": 0,
+      "daSessions": 0,
+      "dispute": {
+        "holds": false,
+        "record": false
+      },
+      "accusationPending": false
+    }
+  ]
+}
