@@ -7,7 +7,7 @@ use super::*;
 use super::qf1_terminal_court::TABLE;
 use crate::palw_unified_carrier_and_eligibility_v1::{
     GlobalPermitBookV1, UAI1_CARRIER_SLOT_MS_V1, UnifiedCarrierKindV1, UnifiedCarrierV1,
-    schedule::{ExecPurpose, PublicationTiming, ScheduleAuthority, ScheduleFreeze, SchedulePolicy, ScheduleSeed, ScheduledSpend},
+    schedule::{ExecPurpose, PublicationTiming, ScheduleAuthority, ScheduleFreeze, SchedulePolicy, ScheduleSeed, ScheduleTemplateMarker, ScheduledSpend},
 };
 
 pub(super) const CURSOR: &[u8] = b"EXEC/common-slot/v1";
@@ -178,6 +178,8 @@ impl PlannedPermit {
 mod sealed { pub trait Reader {} }
 
 pub trait CarrierSource: sealed::Reader + Send + Sync {
+    fn certificate_template_marker(&self, parent: Hash64, blue: u64, policy: &SchedulePolicy)
+        -> Result<Option<ScheduleTemplateMarker>, LookupError>;
     fn inclusion_window(&self, parent: Hash64, accepting: Option<Hash64>, daa: u64, policy: &SchedulePolicy)
         -> Result<InclusionWindow, LookupError>;
     /// Verify the branch publication and return only the assignment for this exact anchor and round.
@@ -192,6 +194,8 @@ pub trait CarrierSource: sealed::Reader + Send + Sync {
 /// Read immutable source data using the consensus instance's branch-local stores.
 /// Only the TB1 owner implements the certificate codec and assignment verifier.
 pub trait CarrierHistory: NativeCarrierAuthority<Error = LookupError> + ScheduleAuthority<Error = LookupError> + Send + Sync {
+    fn certificate_template_marker(&self, parent: Hash64, blue: u64, policy: &SchedulePolicy)
+        -> Result<Option<ScheduleTemplateMarker>, LookupError>;
     fn selected_parent(&self, block: Hash64) -> Result<Hash64, LookupError>;
     fn published_spend(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy)
         -> Result<(Self::Publication, Hash64, ScheduledSpend), LookupError>;
@@ -204,6 +208,11 @@ pub struct ChainCarrierReader<H>(pub H);
 impl<H: CarrierHistory> sealed::Reader for ChainCarrierReader<H> {}
 
 impl<H: CarrierHistory> CarrierSource for ChainCarrierReader<H> {
+    fn certificate_template_marker(&self, parent: Hash64, blue: u64, policy: &SchedulePolicy)
+        -> Result<Option<ScheduleTemplateMarker>, LookupError> {
+        self.0.certificate_template_marker(parent, blue, policy)
+    }
+
     fn inclusion_window(&self, parent: Hash64, accepting: Option<Hash64>, daa: u64, policy: &SchedulePolicy)
         -> Result<InclusionWindow, LookupError> {
         let Some(block) = accepting else {

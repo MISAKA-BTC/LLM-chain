@@ -5,7 +5,7 @@ use crate::{
     errors::RuleError,
     model::{
         services::reachability::ReachabilityService,
-        stores::{block_transactions::BlockTransactionsStoreReader, ghostdag::GhostdagStoreReader, headers::HeaderStoreReader},
+        stores::{acceptance_data::AcceptanceDataStoreReader, block_transactions::BlockTransactionsStoreReader, ghostdag::GhostdagStoreReader, headers::HeaderStoreReader},
     },
 };
 use kaspa_consensus_core::{
@@ -38,6 +38,10 @@ impl ConsensusApi for CloseHistory<'_> {
         let header = self.get_header(block)?;
         let txs = self.0.qf1_source_transactions(block).map_err(|_| ConsensusError::BlockNotFound(block))?;
         Ok(Block::from_arcs(header, txs))
+    }
+
+    fn get_block_acceptance_data(&self, block: Hash64) -> ConsensusResult<Arc<kaspa_consensus_core::acceptance_data::AcceptanceData>> {
+        self.0.acceptance_data_store.get(block).map_err(|_| ConsensusError::MissingData(block))
     }
 
     fn get_header(&self, block: Hash64) -> ConsensusResult<Arc<Header>> {

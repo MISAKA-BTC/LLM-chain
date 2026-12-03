@@ -169,14 +169,28 @@ pub struct ScheduleBatch<'a> {
     pub accepting: Hash64,
 }
 
+/// Reconstructed certificate marker scoped to the template that requested it.
+pub struct ScheduleTemplateMarker {
+    parent: Hash64,
+    blue_score: u64,
+    marker: [u8; 64],
+}
+
+impl ScheduleTemplateMarker {
+    pub fn for_candidate(&self, parent: Hash64, blue_score: u64) -> Option<&[u8; 64]> {
+        (self.parent == parent && self.blue_score == blue_score).then_some(&self.marker)
+    }
+}
+
 impl ScheduleBatch<'_> {
     /// Build the marker against the selected parent of a candidate template.
     /// The producer cannot obtain an authenticated ScheduleSeed from this API.
     pub fn template_marker(
         &self, native: &dyn crate::api::ConsensusApi, template_parent: Hash64, candidate_blue: u64,
         prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
-    ) -> std::io::Result<[u8; 64]> {
-        self.reconstruct(native, template_parent, candidate_blue, prepared, limits).map(|(marker, _)| marker)
+    ) -> std::io::Result<ScheduleTemplateMarker> {
+        let (marker, _) = self.reconstruct(native, template_parent, candidate_blue, prepared, limits)?;
+        Ok(ScheduleTemplateMarker { parent: template_parent, blue_score: candidate_blue, marker })
     }
 
     /// Authenticate the actual certificate on the consumer's selected prefix.
@@ -349,6 +363,15 @@ pub enum ScheduleSpendError<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_marker_is_scoped_to_the_selected_parent_and_candidate_score() {
+        let parent = Hash64::from_bytes([1; 64]);
+        let candidate = ScheduleTemplateMarker { parent, blue_score: 10, marker: [2; 64] };
+        assert_eq!(candidate.for_candidate(parent, 10), Some(&[2; 64]));
+        assert!(candidate.for_candidate(Hash64::default(), 10).is_none());
+        assert!(candidate.for_candidate(parent, 11).is_none());
+    }
 
     #[test]
     fn schedule_preparation_round_is_known_before_credit_freeze() {
