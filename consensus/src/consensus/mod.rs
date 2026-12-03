@@ -1702,6 +1702,16 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_retained_schedule_slot(&self, tip: BlockHash, generation: u64, round: u64, slot: u64)
+        -> std::io::Result<(u64, Option<kaspa_consensus_core::palw_state_v2::exec_carrier::ScheduleSlotView>)> {
+        self.read_holder_state(tip, |state, _| {
+            let daa = state.last_point().filter(|p| p.block == tip).ok_or_else(|| std::io::Error::other("missing selected state"))?.daa_score;
+            let Some(policy) = self.config.params.palw_winner_schedule_policy().filter(|p| daa >= p.activation_daa)
+                else { return Ok((daa, None)) };
+            Ok((daa, state.retained_schedule_slot(generation, round, slot, &policy)?))
+        })
+    }
+
     fn palw_tb1_check_conflict_packet(&self, tip: BlockHash, packet: &[u8]) -> std::io::Result<Option<(BlockHash, u8)>> {
         let daa = self.get_virtual_daa_score();
         self.read_holder_state(tip, |state, _| {

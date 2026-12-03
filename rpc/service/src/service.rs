@@ -4155,6 +4155,25 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available: true, found: status.is_some(), now_daa,
                 view_json: serde_json::json!({"point":tip,"assignment":assignment,"seat":seat,"status":status}).to_string() });
         }
+        if request.view == "schedule-retained-slot" {
+            let invalid = || RpcError::General("expected TIP/GENERATION/ROUND/SLOT".into());
+            let mut parts = request.key.split('/');
+            let tip = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let generation = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let round = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let slot = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            if parts.next().is_some() { return Err(invalid()); }
+            static SLOT_READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = SLOT_READ.try_acquire().map_err(|_| RpcError::General("SCHEDULE slot reader busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, state) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_retained_schedule_slot(tip, generation, round, slot)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: state.is_some(), now_daa,
+                view_json: serde_json::json!({"point":tip,"generation":generation,"round":round,"slot":slot,"state":state}).to_string() });
+        }
         if request.view == "exec-credit-state" {
             let invalid = || RpcError::General("expected TIP/WORK".into());
             let (tip, work) = request.key.split_once('/').ok_or_else(invalid)?;

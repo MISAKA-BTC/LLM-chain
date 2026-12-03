@@ -559,7 +559,47 @@ impl CreditHold {
     }
 }
 
+/// Selected ledger view of a frozen round and one requested slot.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleSlotView {
+    pub freeze_block: Hash64,
+    pub credit_set: Hash64,
+    pub reservation: Hash64,
+    pub allocation_policy: Hash64,
+    pub first_slot: u64,
+    pub end_slot_exclusive: u64,
+    pub eligible: bool,
+    pub schedule_id: Option<Hash64>,
+    pub assignment: Option<(Hash64, ExecPurpose)>,
+}
+
 impl PalwChainStateV2 {
+    pub fn retained_schedule_slot(&self, generation: u64, round: u64, slot: u64, policy: &SchedulePolicy)
+        -> std::io::Result<Option<ScheduleSlotView>> {
+        use crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::EligibleSlots;
+        let key = [ROUND_FREEZE, &generation.to_be_bytes(), &round.to_be_bytes()].concat();
+        let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key))) else { return Ok(None) };
+        let (block, freeze, stage) = restore::decode_seal(raw)?;
+        let Some(inventory) = self.frozen_exec_inventory(&freeze, block)? else { return Ok(None) };
+        let invalid = || std::io::Error::other("invalid retained SCHEDULE allocation");
+        if (generation, round) != (freeze.generation, freeze.round) || !matches_carrier_policy(&freeze, policy) ||
+            inventory.credits.len() > policy.max_reservation_changes as usize { return Err(invalid()); }
+        let slots = EligibleSlots::new(&inventory.eligible_slots, freeze.first_slot..freeze.end_slot_exclusive, policy.max_schedule_slots)
+            .ok_or_else(invalid)?;
+        let mut view = ScheduleSlotView { freeze_block: block, credit_set: freeze.credit_set,
+            reservation: freeze.reservation, allocation_policy: freeze.allocation_policy, first_slot: freeze.first_slot,
+            end_slot_exclusive: freeze.end_slot_exclusive, eligible: inventory.eligible_slots.binary_search(&slot).is_ok(),
+            schedule_id: None, assignment: None };
+        if let RoundPublication::InventoryPublished(seed, root, round_ref, freeze_id, _) = stage {
+            let (assignments, actual) = slots.allocate(round_ref, freeze_id, &seed, &inventory.credits).ok_or_else(invalid)?;
+            if actual != root { return Err(invalid()); }
+            view.schedule_id = Some(freeze.schedule_id(block, &seed, root));
+            view.assignment = assignments.get(&slot).copied();
+        }
+        Ok(Some(view))
+    }
+
     /// SCHEDULE voters compare the entire retained round seal at the pinned
     /// selected tip before reserving a vote in their local custody journal.
     pub fn has_pending_schedule_freeze(&self, freeze: &ScheduleFreeze, block: Hash64) -> bool {
