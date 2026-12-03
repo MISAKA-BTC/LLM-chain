@@ -451,11 +451,10 @@ impl VirtualStateProcessor {
         let candidate = preview.into_immutable_v3().map_err(RuleError::LocalNativeCapacityUnavailable)?;
         // Reject a malformed or mistimed EXEC carrier before restoring native state.
         let exec_marker = if tag == kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG {
-            let Ok(closure) = ExecCloseCarrier::closure_from_block(&candidate, rules.max_block_mass as usize) else { return Ok(()) };
-            if candidate.header.blue_score != closure.round.close_blue_score {
+            let Ok((_, marker)) = ExecCloseCarrier::candidate_freeze(&candidate, parent, rules.max_block_mass as usize) else {
                 return Ok(());
-            }
-            Some(closure.commitment(parent))
+            };
+            Some(marker)
         } else {
             None
         };
@@ -1136,9 +1135,12 @@ impl VirtualStateProcessor {
         marker: Option<[u8; 64]>,
     ) -> Result<Option<VerifiedMoe2ExecClose>, PalwLocalTransitionFaultV1> {
         let missing = || PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
-        let Ok(preparation) = ExecCloseCarrier::preparation_from_block(candidate, rules.max_block_mass as usize) else {
+        let Ok((preparation, expected_marker)) = ExecCloseCarrier::candidate_freeze(candidate, selected_parent, rules.max_block_mass as usize) else {
             return Ok(None);
         };
+        if marker != Some(expected_marker) {
+            return Ok(None);
+        }
         let Some(rounds) = state.tb1_prepared_mining_pair(preparation, selected_parent).map_err(|_| missing())? else {
             return Ok(None);
         };

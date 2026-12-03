@@ -136,6 +136,18 @@ impl<'a> ExecCloseCarrier<'a> {
         Ok(Self::header_from_block(block, max_bytes)?.preparation)
     }
 
+    /// Inspect the bounded carrier prefix before loading preparation history.
+    /// The full close, including its registrations, still requires verification.
+    pub fn candidate_freeze(
+        block: &'a Block, selected_parent: Hash64, max_bytes: usize,
+    ) -> Result<(Hash64, [u8; 64]), ExecCloseCarrierError> {
+        let carrier = Self::header_from_block(block, max_bytes)?;
+        if !carrier.closure.round.accepts_exec_close_at(block.header.blue_score, block.header.daa_score) {
+            return Err(ExecCloseCarrierError::Position);
+        }
+        Ok((carrier.preparation, carrier.closure.commitment(selected_parent)))
+    }
+
     fn header_from_block(block: &'a Block, max_bytes: usize) -> Result<Self, ExecCloseCarrierError> {
         let payload = carrier_payload(&block.transactions)?;
         if payload.len() > max_bytes {
