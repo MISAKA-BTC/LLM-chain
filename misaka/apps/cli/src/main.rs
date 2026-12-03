@@ -213,6 +213,10 @@ struct Cli {
     #[arg(long, global = true)]
     quiet: bool,
 
+    /// Local non-mainnet consensus settings for node-backed signing and funding.
+    #[arg(long, global = true, value_name = "FILE")]
+    override_params_file: Option<std::path::PathBuf>,
+
     /// **A testnet-12 DRILL's genesis salt** (64 hex, the one its nodes run with; ADR-0152 §8.2).
     /// Every PALW object this CLI signs is made under the network domain of the node's GENESIS, and
     /// a drill answers to `testnet-12` on another genesis: without the salt this CLI would sign
@@ -3836,7 +3840,8 @@ async fn run_cli() -> std::process::ExitCode {
         evm_rpc: cli.evm_rpc.clone().or_else(|| cfg.evm.rpc_url.clone()).unwrap_or_else(|| "http://127.0.0.1:8545".to_string()),
         timeout_secs: cli.timeout,
         quiet: cli.quiet,
-        palw_drill_genesis_salt: cli.palw_drill_genesis_salt.clone(),
+        override_params_file: cli.override_params_file.clone(),
+            palw_drill_genesis_salt: cli.palw_drill_genesis_salt.clone(),
     };
 
     // ADR-0122: a mining command takes the network the operator NAMED (the flag, the env, the

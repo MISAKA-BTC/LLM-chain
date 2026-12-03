@@ -685,6 +685,7 @@ pub(crate) fn create_core_with_runtime_inner(
             // Available only to the library's feature-gated private constructor.
             // Args validation above remains the production validation. A private
             // profile has already validated its complete Params before opening DB.
+            if args.override_params_file.is_some() { config.params = params; }
             args.apply_to_config(&mut config);
             config
         }

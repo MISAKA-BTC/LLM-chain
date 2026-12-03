@@ -122,6 +122,12 @@ pub(crate) async fn connect(ctx: &Ctx) -> Result<NodeView, CliError> {
     // params of the chain the salt names, and refuse before any signing if the node runs another.
     let (params, salt) = chain_params(ctx, server.network_id)?;
     check_node_genesis(&client, &params, salt.as_ref()).await?;
+    if ctx.override_params_file.is_some() {
+        let status = client.get_palw_node_status().await.map_err(|e| CliError::new(exit::CONNECTION, e.to_string()))?;
+        if status.consensus_params_id != params.consensus_params_id().to_string() || status.consensus_schedule_id != params.consensus_schedule_id().to_string() {
+            return Err(CliError::new(exit::NETWORK_MISMATCH, "node and local consensus override fingerprints differ".to_string()));
+        }
+    }
     Ok(NodeView::from_parts(client, &server, params))
 }
 
@@ -142,6 +148,16 @@ pub(crate) fn chain_params(
         .map_err(|e| CliError::new(exit::CONFIG, format!("--palw-drill-genesis-salt: {e}")))?;
     let params = kaspa_consensus_core::config::drill::palw_chain_params_v1(network, salt.as_ref())
         .map_err(|e| CliError::new(exit::CONFIG, format!("--palw-drill-genesis-salt: {e}")))?;
+    let params = if let Some(path) = &ctx.override_params_file {
+        if network.is_mainnet() {
+            return Err(CliError::new(exit::CONFIG, "mainnet does not support --override-params-file".to_string()));
+        }
+        let file = std::fs::File::open(path).map_err(|e| CliError::new(exit::CONFIG, format!("opening {}: {e}", path.display())))?;
+        let overrides = serde_json::from_reader(file).map_err(|e| CliError::new(exit::CONFIG, format!("reading {}: {e}", path.display())))?;
+        let configured = params.override_params(overrides);
+        configured.validate_palw_v2().map_err(|e| CliError::new(exit::CONFIG, e.to_string()))?;
+        configured
+    } else { params };
     Ok((params, salt))
 }
 
