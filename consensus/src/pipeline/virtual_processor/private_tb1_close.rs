@@ -896,7 +896,13 @@ impl VirtualStateProcessor {
             if let Some(tx) = packets.find(|tx| tx.payload.starts_with(TAG)) {
                 if candidate.transactions.iter().filter(|row| row.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1 { return Ok(None); }
                 let binding = CommonDutyKeyBinding::verify_payload(&tx.payload, state, self.palw_network_domain_v2(), candidate.header.daa_score);
-                return Ok(binding.ok().map(|binding| Qf1TerminalUpdate::CommonDutyKeys(Box::new(binding))));
+                let Ok(binding) = binding else { return Ok(None) };
+                let keys = binding.binding();
+                if !state.tb1_mining_duty_backed(keys.assignment, usize::from(keys.seat), candidate.header.daa_score, &mut unspent)
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))? {
+                    return Ok(None);
+                }
+                return Ok(Some(Qf1TerminalUpdate::CommonDutyKeys(Box::new(binding))));
             }
             use kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict;
             use kaspa_consensus_core::palw_tb1::common_role::handover;
