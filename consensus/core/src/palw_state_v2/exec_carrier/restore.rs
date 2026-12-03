@@ -123,6 +123,7 @@ fn check_acceptance_ring(route: &PalwKernelRouteStateV1) -> io::Result<()> {
 
 fn check_schedule_checkpoints(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::{CUT, Cut, PUBLICATION, Publication};
+    let mut origins = BTreeMap::<Hash64, BTreeMap<Hash64, (Cut, Hash64, Hash64, u8)>>::new();
     for (suffix, raw) in rows(route, CUT) {
         let cut: Cut = borsh::from_slice(raw)?;
         let key = [ROUND_FREEZE, &cut.generation.to_be_bytes(), &cut.round.to_be_bytes()].concat();
@@ -132,6 +133,44 @@ fn check_schedule_checkpoints(route: &PalwKernelRouteStateV1) -> io::Result<()> 
             || cut.freeze_id != freeze.tb1_freeze_id(cut.round_ref, &cut.qual, at)
             || !route.aux.contains_key(&(TABLE, [super::history::PLAN, cut.anchor.as_byte_slice()].concat()))
             || cut.freeze_slot >= freeze.first_slot || cut.evidence_end == 0 { return Err(invalid()); }
+        let inventory: FrozenInventory = required(route, super::inventory_key(cut.generation, cut.round))?;
+        let roster = freeze.roster;
+        let opening = super::control::ReserveOpening::new(freeze, inventory.credits).commitment()?;
+        origins.entry(cut.anchor).or_default().insert(cut.round_ref, (cut, opening, roster, 0));
+    }
+    for (anchor, mut wanted) in origins {
+        let raw = route.aux.get(&(TABLE, [super::history::PLAN, anchor.as_byte_slice()].concat())).ok_or_else(invalid)?;
+        let projection = borsh::from_slice::<Option<super::history::ScheduleAcceptance>>(super::history::plan_record(raw)?.1)?
+            .ok_or_else(invalid)?;
+        // The RoundRef binds the whole plan body. Funding retransmissions
+        // have the same identity even with distinct enrollment signatures.
+        for (_, _, _, payload) in projection.rows {
+            let (body, votes) = crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlanBody::decode_funded(&payload)?;
+            let (round, timing) = body.round_opening()?;
+            let Some((cut, intent, roster, enrolled)) = wanted.get_mut(&round.round_ref()) else { continue };
+            if body.assignment != cut.assignment || body.reservation_intent != *intent || body.roster != *roster
+                || (round.generation, round.round) != (cut.generation, cut.round) || body.limits != cut.limits
+                || timing.ready_through != cut.deadline || timing.release_from != cut.release_from
+                || timing.deadline_exclusive != cut.release_end || body.evidence_until_exclusive_daa != cut.evidence_end {
+                return Err(invalid());
+            }
+            use crate::{palw_tb1::{bootstrap::Tb1BootstrapPlan,common_keys::CommonDutyKeyBinding,qualification::Tb1Roster},
+                palw_state_v2::qf1_terminal_court::common_keys_row};
+            let mut keys = Vec::with_capacity(4);
+            for seat in 0..4 {
+                let binding: CommonDutyKeyBinding = required(route,common_keys_row(cut.assignment,seat as u8))?;
+                if binding.seat as usize != seat || binding.assignment != cut.assignment || binding.network != body.network { return Err(invalid()); }
+                let key = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(binding.signing_key);
+                if *enrolled & (1 << seat) == 0 && body.has_enrollment(seat, &key, votes) { *enrolled |= 1 << seat; }
+                keys.push(key);
+            }
+            let coordinates = Tb1BootstrapPlan::coordinates();
+            if (Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 }).root().map_err(|_| invalid())? != roster.as_bytes() {
+                return Err(invalid());
+            }
+            if *enrolled == 15 { wanted.remove(&round.round_ref()); }
+        }
+        if !wanted.is_empty() { return Err(invalid()); }
     }
     for (suffix, raw) in rows(route, PUBLICATION) {
         let p: Publication = borsh::from_slice(raw)?;
@@ -367,20 +406,57 @@ mod tests {
             roster: id(2), purpose_domain: id(3), credit_set: id(4), reservation: id(5), allocation_policy: id(6),
             first_slot: 20, end_slot_exclusive: 25 };
         let original = id(8);
-        let round_ref = id(9);
         let anchor = id(10);
+        let credits = [(id(14), ExecPurpose::Slice)].into_iter().collect();
+        use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
+        let seats = [1,2,3,4].map(|s| generate_key_pair([s;32]));
+        let channels = [5,6,7,8].map(|s| generate_key_pair([s;32]));
+        let coordinates = crate::palw_tb1::bootstrap::Tb1BootstrapPlan::coordinates();
+        let keys = seats.each_ref().map(|s| libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(s.verification_key.as_slice().try_into().unwrap()));
+        let roster = crate::palw_tb1::qualification::Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 }.root().unwrap();
+        let freeze = ScheduleFreeze { roster: Hash64::from_bytes(roster), ..freeze };
+        for (i,key) in keys.iter().enumerate() {
+            let binding = crate::palw_tb1::common_keys::CommonDutyKeyBinding { network: freeze.network,
+                assignment: id(12), operator: id(30 + i as u64), bond: PalwBondKeyV2(TransactionOutpoint::new(id(40 + i as u64),0)),
+                seat: i as u8, signing_key: key.as_slice().try_into().unwrap(), channels: [id(50);3] };
+            route.aux.insert((TABLE,crate::palw_state_v2::qf1_terminal_court::common_keys_row(id(12),i as u8)),borsh::to_vec(&binding).unwrap());
+        }
+        let intent = super::super::control::ReserveOpening::new(freeze, credits);
+        let freeze = intent.freeze.clone();
+        let inventory = FrozenInventory { credits: intent.credits.iter().copied().collect(), eligible_slots: vec![20] };
+        route.aux.insert((TABLE,super::super::inventory_key(2,3)),borsh::to_vec(&inventory).unwrap());
+        let limits = ScheduleLimits { max_span: 100,max_entries: 128,max_ready: 16,max_release_message: 484,max_matrix_cells: 64 };
+        use crate::palw_unified_carrier_and_eligibility_v1::schedule::{SchedulePlanBody, CHANNEL_DOMAIN, SEAT_DOMAIN};
+        let plan = SchedulePlanBody { network: freeze.network, carrier_network: freeze.carrier_network, policy_generation: 1,
+            suite: id(17), generation: 2, round: 3, assignment: id(12), cohort_authority: id(19), roster: freeze.roster,
+            channel_keys: channels.each_ref().map(|k| k.verification_key.as_slice().try_into().unwrap()), cuts: [150,160,170,180,196,210,250],
+            evidence_until_exclusive_daa: 9000, phases: crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.phases[0],
+            reservation_intent: intent.commitment().unwrap(), limits };
+        let seats: [_;4] = std::array::from_fn(|i| sign(&seats[i].signing_key, &plan.signing_statement(i as u8).unwrap(), SEAT_DOMAIN,[0;32]).unwrap());
+        let channels: [_;4] = std::array::from_fn(|i| sign(&channels[i].signing_key, &plan.signing_statement(i as u8).unwrap(), CHANNEL_DOMAIN,[0;32]).unwrap());
+        let packet = plan.encode(seats.each_ref().map(|s| s.as_slice() as &[u8]), channels.each_ref().map(|s| s.as_slice() as &[u8])).unwrap();
+        let round_ref = plan.round_opening().unwrap().0.round_ref();
         let q = [11;64];
         let cut = Cut { anchor, assignment: id(12), freeze: original, round_ref, qual: q, freeze_id: freeze.tb1_freeze_id(round_ref, &q, original),
             dealers: 0b1011, generation: 2, round: 3, freeze_slot: 10, freeze_blue: 200, evidence_end: 9000, deadline: 196,
-            release_from: 210, release_end: 250, limits: ScheduleLimits { max_span: 100,max_entries: 128,max_ready: 16,
-                max_release_message: 484, max_matrix_cells: 64 } };
+            release_from: 210, release_end: 250, limits };
         let seal = (TABLE, [ROUND_FREEZE, &2u64.to_be_bytes(), &3u64.to_be_bytes()].concat());
         route.aux.insert(seal.clone(),borsh::to_vec(&(original, &freeze, 4u8, id(13))).unwrap());
-        route.aux.insert((TABLE, [super::super::history::PLAN, anchor.as_byte_slice()].concat()),vec![0]);
+        let projection = super::super::history::ScheduleAcceptance { entries: 1, rows: vec![(id(21),1,id(22),packet)] };
+        let plan_key = (TABLE,[super::super::history::PLAN,anchor.as_byte_slice()].concat());
+        let original_plan = borsh::to_vec(&Some(projection)).unwrap();
+        route.aux.insert(plan_key.clone(), original_plan.clone());
         let key = (TABLE,[CUT,round_ref.as_byte_slice()].concat());
         route.aux.insert(key.clone(),borsh::to_vec(&cut).unwrap());
         check_schedule_checkpoints(&route).unwrap();
+        // A changed channel signature preserves the plan body but loses one
+        // of the original four enrollments needed to authenticate the cut.
+        *route.aux.get_mut(&plan_key).unwrap().last_mut().unwrap() ^= 1;
+        assert!(check_schedule_checkpoints(&route).is_err());
+        route.aux.insert(plan_key,original_plan);
         route.aux.insert(key.clone(),borsh::to_vec(&Cut { dealers: 3, ..cut }).unwrap());
+        assert!(check_schedule_checkpoints(&route).is_err());
+        route.aux.insert(key.clone(),borsh::to_vec(&Cut { assignment: id(27), ..cut }).unwrap());
         assert!(check_schedule_checkpoints(&route).is_err());
         route.aux.insert(key.clone(),borsh::to_vec(&Cut { qual: [13;64], ..cut }).unwrap());
         assert!(check_schedule_checkpoints(&route).is_err());

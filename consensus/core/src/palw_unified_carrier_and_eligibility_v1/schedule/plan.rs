@@ -97,6 +97,43 @@ impl SchedulePlanBody {
         Ok(digest(b"MISAKA/TB1/SCHEDULE/plan/v1", &borsh::to_vec(self)?))
     }
 
+    pub(crate) fn round_opening(&self) -> io::Result<(ScheduleRound, ScheduleTimingPlan)> {
+        let id = self.id()?;
+        let [exchange_through, complaints_through, reveals_through, ready_after, ready_through, release_from, deadline_exclusive] =
+            self.cuts;
+        let resources = digest(
+            b"MISAKA/TB1/SCHEDULE/resources/v1",
+            &borsh::to_vec(&(self.assignment, self.cuts, self.evidence_until_exclusive_daa, self.phases, self.limits))?,
+        );
+        let timing = ScheduleTimingPlan {
+            governing_plan: id,
+            resources,
+            exchange_through,
+            complaints_through,
+            reveals_through,
+            ready_after,
+            ready_through,
+            release_from,
+            deadline_exclusive,
+        };
+        let round = ScheduleRound {
+            network: self.network,
+            suite: self.suite,
+            generation: self.generation,
+            round: self.round,
+            roster: self.roster,
+            timing_plan: timing.commitment()?,
+        };
+        Ok((round, timing))
+    }
+
+    pub(crate) fn decode_funded(payload: &[u8]) -> io::Result<(Self, &[u8])> {
+        let raw = payload.strip_prefix(TAG).ok_or_else(|| invalid("invalid SCHEDULE plan tag"))?;
+        let split = raw.len().checked_sub(8 * SIGNATURE_BYTES).ok_or_else(|| invalid("incomplete SCHEDULE plan"))?;
+        let (body, votes) = raw.split_at(split);
+        Ok((borsh::from_slice(body)?, votes))
+    }
+
     pub fn check_candidate(
         &self,
         policy: &SchedulePolicy,
@@ -123,6 +160,14 @@ impl SchedulePlanBody {
             return Err(invalid("SCHEDULE seat delegation or independent channel possession failed"));
         }
         Ok(())
+    }
+
+    pub(crate) fn has_enrollment(&self, seat: usize, key: &MLDSA87VerificationKey, packets: &[u8]) -> bool {
+        let start = seat * 2 * SIGNATURE_BYTES;
+        packets.chunks_exact(8 * SIGNATURE_BYTES).any(|batch| {
+            let (seat_vote, channel_vote) = batch[start..start + 2 * SIGNATURE_BYTES].split_at(SIGNATURE_BYTES);
+            self.verify_enrollment(seat as u8, key, seat_vote, channel_vote).is_ok()
+        })
     }
 
     pub fn encode(&self, seat_signatures: [&[u8]; 4], channel_signatures: [&[u8]; 4]) -> io::Result<Vec<u8>> {
@@ -177,39 +222,14 @@ impl SchedulePlan {
     }
 
     fn decode(payload: &[u8], anchor_blue: u64, policy: &SchedulePolicy) -> io::Result<Self> {
-        let raw = payload.strip_prefix(TAG).ok_or_else(|| invalid("invalid SCHEDULE plan tag"))?;
-        let split = raw.len().checked_sub(8 * SIGNATURE_BYTES).ok_or_else(|| invalid("incomplete SCHEDULE plan"))?;
-        let (raw_body, votes) = raw.split_at(split);
-        Self::from_body(borsh::from_slice(raw_body)?, votes.to_vec(), anchor_blue, policy)
+        let (body, votes) = SchedulePlanBody::decode_funded(payload)?;
+        Self::from_body(body, votes.to_vec(), anchor_blue, policy)
     }
 
     fn from_body(body: SchedulePlanBody, votes: Vec<u8>, anchor_blue: u64, policy: &SchedulePolicy) -> io::Result<Self> {
-        let id = body.id()?;
-        let [exchange_through, complaints_through, reveals_through, ready_after, ready_through, release_from, deadline_exclusive] =
-            body.cuts;
-        let resources = digest(
-            b"MISAKA/TB1/SCHEDULE/resources/v1",
-            &borsh::to_vec(&(body.assignment, body.cuts, body.evidence_until_exclusive_daa, body.phases, body.limits))?,
-        );
-        let timing = ScheduleTimingPlan {
-            governing_plan: id,
-            resources,
-            exchange_through,
-            complaints_through,
-            reveals_through,
-            ready_after,
-            ready_through,
-            release_from,
-            deadline_exclusive,
-        };
-        let round = ScheduleRound {
-            network: body.network,
-            suite: body.suite,
-            generation: body.generation,
-            round: body.round,
-            roster: body.roster,
-            timing_plan: timing.commitment()?,
-        };
+        let (round, timing) = body.round_opening()?;
+        let exchange_through = timing.exchange_through;
+        let deadline_exclusive = timing.deadline_exclusive;
         if body.carrier_network != policy.carrier_network
             || body.policy_generation != policy.generation
             || [body.network, body.roster, body.suite, body.assignment, body.cohort_authority, body.reservation_intent].contains(&Hash64::default())
@@ -397,11 +417,7 @@ impl SchedulePlan {
                 return Err(invalid("SCHEDULE channel is not independent of the selected duty keys"));
             }
             let signing = MLDSA87VerificationKey::new(epoch.keys[seat]);
-            let start = seat * 2 * SIGNATURE_BYTES;
-            if !self.votes.chunks_exact(8 * SIGNATURE_BYTES).any(|batch| {
-                let (seat_vote, channel_vote) = batch[start..start + 2 * SIGNATURE_BYTES].split_at(SIGNATURE_BYTES);
-                self.body.verify_enrollment(seat as u8, &signing, seat_vote, channel_vote).is_ok()
-            }) {
+            if !self.body.has_enrollment(seat, &signing, &self.votes) {
                 return Err(invalid("missing valid SCHEDULE channel enrollment"));
             }
             keys.push(signing);
