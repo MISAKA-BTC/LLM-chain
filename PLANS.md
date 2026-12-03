@@ -18,6 +18,8 @@
 
 - 第2工程進行中。既存193ブロックから、TB1下限を常時専有すると同じブロックに入らない取引を3件確認。最大超過は41,108 transient Mass。全48取引のwireを配備版と照合し、超過3件を含む42件は旧席準備、6件は旧licenceと確認。この標本にCourt搬送は含まれず、旧義務の操作上限と期限から別途保護量を求める。選択親でつながる193ブロックの54個の42 DAA窓では、TB1下限とCourt最大形状1件がtransient上同居できる機会は各72〜75件。DAA 23,689で21件の元時計を同一tipで取得。全件turn 42、進行中Court/DA sessionは0件、7件はvoided。両Mass列およびV11操作別予算を照合。単一Court搬送の保護量は仮定した形状で52,203 / 165,972。templateは実選出carrierのMassのみを控除し、未使用TB1予約は通常取引に利用可能。標本48件でselector Massを照合。通常処理を同時に保証する保護量の採択は未確定。[容量の採択資料](docs/evidence/palw/testnet12-tb1-capacity-adoption-review.md)。
 
+- 第3工程のI17。1つのfreeze blockで同一workを異なるroundのcredit集合へ重複登録する入力を、各集合のcommitmentが正しくても拒否。回帰ケース追加、実行未確認。SCHEDULE公開元と実履歴readerは引き続き未接続。
+
 - SmolLM2 の初回 PALWART3 結合先としてユーザーが root `2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be` を採択。未署名bindingを正本へ保存し、運用試験に使用。市場移行の発効、登録者署名、公開台帳での受理は未実施。
 
 - IBM の同期済み testnet-12、DAA 23,684（前後同一 sink `feb6f19dad4fdb1d0ca5dad468fd55155aac2552b5a37b64931e710e7ed94651bf86a9d93acafeb619b7183d6b74895e775ed96c39309c755573e0ee397cc6dc`）で再照合。配備版 getPalwProducerFacts が SmolLM2 に TIR_CLASS_CONTAINER_UNBOUND を返した。attempt の判定は登録クラスの選択状態に PALWART3 結合行が存在しないときのもので、未結合を確認。旧 BASE executor :5 の全 claim（truncated=false）を23,593の非終端一覧と比較し、同一21 ID・同一段階、openCourts 合計0。内訳は provisional 3、panel_bound 3、receipt_licensed 15。将来の Court 保護 Mass はこれだけでは決定できない。

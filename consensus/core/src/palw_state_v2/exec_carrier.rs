@@ -68,14 +68,16 @@ fn credit_set_root(members: &std::collections::BTreeMap<Hash64, ExecPurpose>) ->
 fn verify_freeze_sets(changes: &[ReservationChange]) -> Result<(), PalwStateV2Error> {
     use std::collections::BTreeMap;
     let mut rounds = BTreeMap::new();
+    let mut frozen_work = BTreeSet::new();
     for change in changes {
         let ReservationChange::Freeze { work, hold } = change else { continue };
         let freeze = &hold.freeze;
         let (expected, members) = rounds.entry((freeze.generation, freeze.round))
             .or_insert_with(|| (freeze, BTreeMap::new()));
-        if *expected != freeze || members.insert(*work, hold.purpose).is_some() {
+        if *expected != freeze || !frozen_work.insert(*work) {
             return Err(PalwStateV2Error::DeltaMismatch("inconsistent SCHEDULE freeze or duplicate credit"));
         }
+        members.insert(*work, hold.purpose);
     }
     for (_, (freeze, members)) in rounds {
         if credit_set_root(&members) != freeze.credit_set {
@@ -585,6 +587,20 @@ mod schedule_binding_tests {
         assert!(verify_freeze_sets(&[slice.clone(), tx.clone()]).is_ok());
         assert!(verify_freeze_sets(std::slice::from_ref(&tx)).is_err());
         assert!(verify_freeze_sets(&[slice.clone(), tx.clone(), tx.clone()]).is_err());
+        let mut other_round = [tx.clone(), slice.clone()];
+        for change in &mut other_round {
+            let ReservationChange::Freeze { hold, .. } = change else { unreachable!() };
+            hold.freeze.round += 1;
+            hold.freeze.reservation = id(19);
+        }
+        assert!(verify_freeze_sets(&other_round).is_ok());
+        let mut combined = vec![tx.clone(), slice];
+        for change in combined.clone() {
+            let ReservationChange::Freeze { work, hold } = change else { unreachable!() };
+            combined.push(ReservationChange::Release { work, hold });
+        }
+        combined.extend(other_round);
+        assert!(verify_freeze_sets(&combined).is_err());
         assert!(verify_freeze_sets(&[tx, change(2, ExecPurpose::Transactions)]).is_err());
     }
 
