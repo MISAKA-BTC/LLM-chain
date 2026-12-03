@@ -211,3 +211,5 @@ v2 原資では、受賞時に確定した Panel 配分と事前認証済み pla
 各控除は元入力の残額だけを同じ拘束スクリプトの出力へ引き継ぐ。残額がゼロなら出力を作らない。残額の outpoint は用途別ドメイン（役務 `MISAKA/MOE3/service-remainder/v2`、市場成立 `MISAKA/MOE3/reserve-remainder/v2`、期限後 burn `MISAKA/MOE3/expiry-remainder/v2`）、直前の入力 txid、4-byte big-endian index、Claim ID の順に連結した SHA3-512 を txid とし、index を 0 とする。原資に含まれる手数料、支払条件が成立していない役務分には元の拘束が継続する。
 
 同じ適用境界以降に受理する通常 Buy では、署名者・genesis・取引内容から導く入金先と、指定 outpoint の額を照合する。受理した入金出力全額を UTXO 差分と MuHash から同時に除き、注文の成立時には市場配分、未成立時には同一支払人への返金債務として一度だけ使用する。既に受理済みの旧注文には適用しない。
+
+RFC-0009の事後Court契約による正規Final・受賞は通常のMOE3決済を開始できる。後日の成立反証は元責任lotから回収する。過去の正規決済や第三者のPOSITION取引の逆仕訳を発生させない。旧契約の支払条件は元の受付版で検査する。

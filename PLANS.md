@@ -1049,3 +1049,5 @@ IBMの同一選択tip DAA 23,975で、既知の旧Claim 21件はreceipt_licensed
 - 最短jobのRust受付式、局所／分割予約、供給者との間隔、段階別サービス需要、元期限・原資の等号と1 DAA不足を対象試験1件で照合した。公開網の有効化、署名、Linux公開候補での全体検証は未実施。
 
 初回Court案で異議がない場合も、`qf1_court_outcome_at` は `qf1_hard_end = hard_until + 1` まで Pending を返す。初回申立期限（Original＋3,120）の通過だけではFinalを作成できない。最短のDAA下限はOriginal＋11,561で、選択枝上の期限処理による `HARD_CLOSED`、G14承認、未解決義務なし、原資とproducer資格の継続も必要。約21日は過去の速度でこの下限に達するまでの外挿であり、Final取引の包含予定ではない。根拠は `consensus/core/src/palw_state_v2/qf1_terminal_court.rs` の `fow1_public_final_cut`、`qf1_court_outcome_at`、`HARD_DUE` 処理。公開設定の採択前に静的確認した。
+
+2026-12-04　新規契約の事後Courtを採択。従前の11,560 DAA案は正常Finalの公開設定から外す。RFC-0009とADR-0009に状態遷移、旧契約、DAA窓、経済・合意リスクを記録。実装では登録版を署名時に固定し、公共Finalの認証、MOE3受賞／精算、ExecCreditが共用する `qf1_court_outcome_at` の呼出しを用途別に点検する。受賞後の市場支払い・既決済を後発Court状態で無効化しない。公開値、実装・回帰・公開実証は未完。
