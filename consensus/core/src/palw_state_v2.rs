@@ -16898,6 +16898,19 @@ fn apply_palw_transition_v7_inner(
             builder.write_kernel_row_encoded_v1(crate::palw_positive_contract_v2::PUBLIC_REPLAY_APPROVAL_TABLE_V1, &key, Some(row))?;
         }
     }
+    if let Some(profile) = &extras.pq_freeze_profile
+        && let Some(point) = parent.last_point()
+    {
+        for payload in &extras.pq_freeze_carriers {
+            let registry = builder.state.kernel_route().ok_or(PalwStateV2Error::DeltaMismatch("PQ registry unavailable"))?;
+            if let Ok(PalwDeltaEntryV2::KernelRouteRow { table, key, new, .. }) =
+                registry.pq_freeze_certificate(profile, point.block, ctx.daa_score, payload)
+            {
+                builder.write_kernel_row(table, key, new)?;
+                break;
+            }
+        }
+    }
     exec_carrier::apply(&mut builder, parent, ctx, &scheduled_slices)?;
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
@@ -21885,6 +21898,8 @@ pub struct PalwTransitionExtrasV1 {
     pub merged_exec_carriers: Vec<exec_carrier::AcceptedCarrier>,
     /// Complete, authenticated EXEC set resolved by the owner for this block.
     pub private_moe2_exec_close: Option<Moe2ExecCloseV1>,
+    pub pq_freeze_profile: Option<crate::pq_accounts::LaunchRules>,
+    pub pq_freeze_carriers: Vec<Vec<u8>>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<crate::palw_model_pause_v1::carrier::FundedControl>,
     /// Node-owned planning declaration selected at this block's inclusion DAA.

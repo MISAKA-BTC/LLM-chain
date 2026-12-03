@@ -137,7 +137,7 @@ impl BlockBodyProcessor {
 
             max_block_mass: params.max_block_mass,
             genesis: params.genesis.clone(),
-            evm_pq_auth_from_daa: params.evm_pq_auth_from_daa,
+            evm_pq_auth_from_daa: params.evm_pq_launch.map(|p| p.activation_daa),
             _ghostdag_k: params.ghostdag_k(),
             palw_heartbeat_lane: params.palw_heartbeat_lane_fence(),
             palw_round_lane: params.palw_execution_lane_fence().map(|lane| lane.activation),

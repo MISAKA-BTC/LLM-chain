@@ -8,6 +8,25 @@ use std::io::{Error, ErrorKind, Result};
 
 pub use misaka_pq_auth::evm::{SpendContext, claimed_binding};
 
+/// Compiled network rules. The fixed runtime code embeds its approved admin;
+/// every permissible delegate has its own reviewed address and runtime hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContractPin {
+    pub address: [u8; 20],
+    pub runtime_hash: [u8; 32],
+    pub delegates: &'static [[u8; 20]],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaunchRules {
+    pub activation_daa: u64,
+    pub slh_verify_gas: std::num::NonZeroU64,
+    pub contracts: &'static [ContractPin],
+    /// Ordered, independently pre-enrolled SLH recovery keys committed by the network profile.
+    pub recovery_roster: &'static [[u8; 64]],
+    pub recovery_generation: u64,
+}
+
 const TABLE: u8 = 212;
 pub(crate) const FREEZE: &[u8] = b"PQ/emergency-freeze/mldsa87/v1";
 pub(crate) const PREFIX: &[u8] = b"PQ/account/v1/";
@@ -104,19 +123,40 @@ impl PalwKernelRouteStateV1 {
         }
     }
 
-    /// The supplied roster and generation must come from the authenticated
-    /// recovery authority at the selected parent, never from the carrier.
+    /// Compact certificate carried by an accepted lifecycle transaction.
+    /// Signatures have their FIPS 205 size; no wire length is used to allocate.
+    pub fn pq_freeze_certificate(
+        &self, profile: &LaunchRules, parent: Hash64, daa: u64, payload: &[u8],
+    ) -> Result<PalwDeltaEntryV2> {
+        let (boundary, signatures) = payload.strip_prefix(b"LMCFRZ01")
+            .and_then(|bytes| bytes.split_first_chunk::<8>())
+            .ok_or_else(|| invalid("missing PQ freeze boundary"))?;
+        let rows = signatures.chunks_exact(1 + 29_792);
+        if !rows.remainder().is_empty() || rows.len() > profile.recovery_roster.len() || rows.len() > 64 {
+            return Err(invalid("invalid PQ freeze certificate size"));
+        }
+        let votes: Vec<_> = rows.map(|row| (row[0], &row[1..])).collect();
+        self.pq_freeze_delta(profile, parent, daa, u64::from_be_bytes(*boundary), &votes)
+    }
+
+    /// The fixed roster comes exclusively from the consensus profile. The
+    /// certificate carries seat indices and signatures, never authority keys.
     pub fn pq_freeze_delta(
         &self,
-        authority: &misaka_pq_auth::freeze::FreezeContext<'_>,
+        profile: &LaunchRules,
         selected_parent: Hash64,
         daa: u64,
         boundary: u64,
         votes: &[(u8, &[u8])],
     ) -> Result<PalwDeltaEntryV2> {
-        if self.aux.contains_key(&(TABLE, FREEZE.to_vec()))
-            || authority.network.as_bytes() != self.header.policy.network_domain
-            || authority.parent != selected_parent
+        let authority = misaka_pq_auth::freeze::FreezeContext {
+            network: Hash64::from_bytes(self.header.policy.network_domain),
+            parent: selected_parent,
+            generation: profile.recovery_generation,
+            recovery_keys: profile.recovery_roster,
+        };
+        if daa < profile.activation_daa
+            || self.aux.contains_key(&(TABLE, FREEZE.to_vec()))
             || !authority.authorizes_mldsa_freeze(daa, boundary, votes)
         {
             return Err(invalid("invalid or repeated PQ emergency freeze"));

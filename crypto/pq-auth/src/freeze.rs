@@ -63,6 +63,36 @@ impl FreezeContext<'_> {
 mod tests {
     use super::*;
     #[test]
+    fn three_enrolled_recovery_seats_can_only_halt_the_signed_branch_and_boundary() {
+        use fips205::traits::{KeyGen, SerDes, Signer};
+        use rand_core::SeedableRng;
+
+        let seats = [1u8, 2, 3, 4].map(|seat| {
+            slh::KG::keygen_from_seed(&[seat; 32], &[seat + 4; 32], &[seat + 8; 32])
+        });
+        let keys = seats.each_ref().map(|(key, _)| key.clone().into_bytes());
+        let authority = FreezeContext {
+            network: Hash64::from_u64_word(11),
+            parent: Hash64::from_u64_word(12),
+            generation: 1,
+            recovery_keys: &keys,
+        };
+        let message = authority.message(21).unwrap();
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([19; 32]);
+        let signatures = [0usize, 1, 3].map(|seat| {
+            seats[seat].1.try_sign_with_rng(&mut rng, message.as_byte_slice(), DOMAIN, false).unwrap()
+        });
+        let votes = [(0, signatures[0].as_slice()), (1, signatures[1].as_slice()), (3, signatures[2].as_slice())];
+        assert!(authority.authorizes_mldsa_freeze(20, 21, &votes));
+        assert!(!authority.authorizes_mldsa_freeze(21, 21, &votes));
+        assert!(!authority.authorizes_mldsa_freeze(20, 22, &votes));
+        assert!(!authority.authorizes_mldsa_freeze(20, 21, &votes[..2]));
+        assert!(!authority.authorizes_mldsa_freeze(20, 21, &[votes[0], votes[0], votes[2]]));
+        let sibling = FreezeContext { parent: Hash64::from_u64_word(13), ..authority };
+        assert!(!sibling.authorizes_mldsa_freeze(20, 21, &votes));
+    }
+
+    #[test]
     fn freeze_binds_the_roster_chain_generation_and_boundary() {
         let keys = [[1; 64], [2; 64], [3; 64], [4; 64]];
         let ctx = FreezeContext {

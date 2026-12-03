@@ -121,6 +121,7 @@ async fn evm_market_production_retained_owner_capacity_and_exact_parent() {
         u64::MAX,
         kaspa_consensus_core::evm::evm_user_gas_cap_v1(None),
         kaspa_evm::EvmMarketInput {
+            pq: None,
             palw_view: None,
             palw_view_owned_v2: Some(projected.view.clone()),
             fences: vp.palw_evm_market_fences_at(daa),

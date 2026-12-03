@@ -2437,7 +2437,7 @@ impl FlowContext {
     pub(crate) async fn pq_context_for_ingress(
         &self, raw: &[u8],
     ) -> Result<Option<kaspa_consensus_core::pq_accounts::SpendContext>, EvmMempoolError> {
-        let Some(cut) = self.config.params.evm_pq_auth_from_daa else { return Ok(None) };
+        let Some(cut) = self.config.params.evm_pq_launch.map(|p| p.activation_daa) else { return Ok(None) };
         if raw.len() > kaspa_consensus_core::evm::MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK {
             return Err(EvmMempoolError::Inadmissible("EVM payload exceeds the block limit".into()));
         }

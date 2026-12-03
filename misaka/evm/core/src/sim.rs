@@ -157,6 +157,7 @@ pub fn simulate_call_with_authority(
     txenv.chain_id = Some(env.chain_id);
 
     let mut evm = Evm::builder()
+        .with_external_context(pq)
         .with_db(&mut db)
         .with_spec_id(EVM_SPEC_ID)
         .modify_cfg_env(|c| c.chain_id = env.chain_id)
@@ -176,8 +177,8 @@ pub fn simulate_call_with_authority(
             let f003_active = env.f003_active;
             Box::new(move |h| {
                 crate::precompiles::register_for_profile(h, f003_active, market.clone(), pq.map(|p| p.slh_verify_gas));
-                if let Some(auth) = pq {
-                    crate::pq_assets::register(h, auth.registry.clone(), auth.fixed_contracts.clone(), market.clone());
+                if pq.is_some() {
+                    crate::pq_assets::register(h, market.clone());
                 }
             })
         })

@@ -134,6 +134,7 @@ pub struct EvmBlockInput<'a> {
 /// **ADR-0089 Decisions 2, 6 and 9, as the executor is told them by consensus.**
 #[derive(Clone)]
 pub struct EvmMarketInput<'a> {
+    pub pq: Option<PqExecutionAuthority<'a>>,
     /// The fold's rows at the block's selected parent (`PalwChainStateV2::evm_view_v1`). `None`
     /// ⇒ the market's doors are not registered whatever the fences say.
     pub palw_view: Option<std::sync::Arc<PalwEvmViewV1>>,
@@ -152,6 +153,7 @@ pub struct EvmMarketInput<'a> {
 impl Default for EvmMarketInput<'_> {
     fn default() -> Self {
         Self {
+            pq: None,
             palw_view: None,
             palw_view_owned_v2: None,
             fences: PalwEvmMarketFencesV1::default(),
@@ -234,7 +236,7 @@ pub fn execute_block_evm(
     if input.market.palw_view.is_some() && input.market.palw_view_owned_v2.is_some() {
         return Err(EvmExecError::InvariantViolation("both legacy and retained market views supplied".into()));
     }
-    execute_block_evm_inner_v2(state_db, input, input.market.palw_view_owned_v2.clone(), None)
+    execute_block_evm_inner_v2(state_db, input, input.market.palw_view_owned_v2.clone(), input.market.pq.as_ref())
 }
 
 /// Replay-only retained market input; consensus keeps the original entry point.
@@ -247,27 +249,17 @@ pub fn execute_block_evm_with_retained_market_v2(
     if input.market.palw_view.is_some() || input.market.palw_view_owned_v2.is_some() {
         return Err(EvmExecError::InvariantViolation("both legacy and retained replay market views supplied".into()));
     }
-    execute_block_evm_inner_v2(state_db, input, Some(view), None)
+    execute_block_evm_inner_v2(state_db, input, Some(view), input.market.pq.as_ref())
 }
 
 /// Values resolved from the selected parent when executing the PQ ruleset.
-pub struct PqExecutionAuthority {
-    pub registry: std::sync::Arc<kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
+#[derive(Clone)]
+pub struct PqExecutionAuthority<'a> {
+    pub registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
     pub fixed_contracts: std::sync::Arc<crate::pq_assets::FixedContracts>,
     /// Fixed by the launch network profile before activation.
     pub slh_verify_gas: std::num::NonZeroU64,
     pub genesis: kaspa_hashes::Hash64,
-}
-
-pub fn execute_block_evm_pq(
-    state_db: CacheDB<EmptyDB>,
-    input: &EvmBlockInput,
-    authority: &PqExecutionAuthority,
-) -> Result<(EvmExecutionResult, CacheDB<EmptyDB>), EvmExecError> {
-    if input.market.palw_view.is_some() && input.market.palw_view_owned_v2.is_some() {
-        return Err(EvmExecError::InvariantViolation("both legacy and retained market views supplied".into()));
-    }
-    execute_block_evm_inner_v2(state_db, input, input.market.palw_view_owned_v2.clone(), Some(authority))
 }
 
 fn execute_block_evm_inner_v2(
@@ -534,8 +526,9 @@ fn execute_block_evm_inner_v2(
     // and re-borrowing the CacheDB.
     let basefee = derived.base_fee_per_gas;
     let slh_gas = pq.map(|p| p.slh_verify_gas);
-    let pq_contracts = pq.map(|p| (p.registry.clone(), p.fixed_contracts.clone()));
+    let pq_active = pq.is_some();
     let mut evm = Evm::builder()
+        .with_external_context(pq)
         .with_db(&mut state_db)
         .with_spec_id(crate::EVM_SPEC_ID)
         .modify_cfg_env(|c| c.chain_id = derived.chain_id)
@@ -556,8 +549,8 @@ fn execute_block_evm_inner_v2(
         // register through this one fn so they can never diverge (parity).
         .append_handler_register_box(Box::new(move |h| {
             crate::precompiles::register_for_profile(h, f003_active, market_for_seam.clone(), slh_gas);
-            if let Some((registry, contracts)) = &pq_contracts {
-                crate::pq_assets::register(h, registry.clone(), contracts.clone(), market_for_seam.clone());
+            if pq_active {
+                crate::pq_assets::register(h, market_for_seam.clone());
             }
         }))
         .build();
@@ -1986,6 +1979,7 @@ mod tests {
         expected: &'a [PalwEvmSettlementV1],
     ) -> EvmMarketInput<'a> {
         EvmMarketInput {
+            pq: None,
             palw_view: Some(view.clone()),
             palw_view_owned_v2: None,
             fences: PalwEvmMarketFencesV1 {

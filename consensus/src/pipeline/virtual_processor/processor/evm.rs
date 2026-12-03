@@ -58,6 +58,7 @@ impl VirtualStateProcessor {
         // deposit-lock availability and the final round gas limit.
         crate::processes::evm::validate_evm_market_settlements(&payload, settlements)?;
         let market = kaspa_evm::EvmMarketInput {
+            pq: self.pq_execution_authority(Some(palw_state), parent, header.daa_score)?,
             palw_view: None,
             palw_view_owned_v2: market_context.as_ref().map(|c| c.view.clone()),
             fences,
@@ -238,6 +239,7 @@ impl VirtualStateProcessor {
         let expected_settlements = market_context.as_ref().map(|c| c.settlements.as_slice()).unwrap_or(&[]);
         crate::processes::evm::validate_evm_market_settlements(&own_payload, expected_settlements)?;
         let market = kaspa_evm::EvmMarketInput {
+            pq: self.pq_execution_authority(palw_state, selected_parent, header.daa_score)?,
             palw_view: None,
             palw_view_owned_v2: market_context.as_ref().map(|c| c.view.clone()),
             fences: market_fences,
@@ -265,7 +267,7 @@ impl VirtualStateProcessor {
         // ADR-0089: the pipeline pre-executed without the window; past the fence its result is
         // consumed and discarded, and the block is executed inline with the market inputs.
         let pipelined = pipeline.and_then(|p| p.recv(current)).filter(|result| {
-            !market_fences.evm_active
+            market.pq.is_none() && !market_fences.evm_active
                 && match result {
                     Ok(staged) => staged.result.header.gas_limit == user_gas_cap,
                     // An error carries no executed gas-limit identity: the worker
@@ -491,6 +493,7 @@ impl VirtualStateProcessor {
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
         let expected_settlements = market_context.as_ref().map(|c| c.settlements.as_slice()).unwrap_or(&[]);
         let market = kaspa_evm::EvmMarketInput {
+            pq: self.pq_execution_authority(template_palw_state.as_ref(), template_selected_parent, header.daa_score).map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?,
             palw_view: None,
             palw_view_owned_v2: market_context.as_ref().map(|c| c.view.clone()),
             fences: market_fences,
@@ -511,7 +514,7 @@ impl VirtualStateProcessor {
                 if 4 + raw.len() > budget {
                     continue;
                 }
-                let pq = self.evm_pq_auth_from_daa.filter(|cut| header.daa_score >= *cut).map(|_| (self.genesis.hash, header.daa_score));
+                let pq = self.evm_pq_launch.map(|p| p.activation_daa).filter(|cut| header.daa_score >= *cut).map(|_| (self.genesis.hash, header.daa_score));
                 match crate::processes::evm::admit_evm_payload_txs(&EvmExecutionPayload {
                     transactions: vec![raw.clone()],
                     ..Default::default()

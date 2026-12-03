@@ -28,6 +28,25 @@ pub struct FixedContract {
 
 pub type FixedContracts = BTreeMap<Address, FixedContract>;
 
+/// Reject ambiguous manifests before exposing any asset-capable call frame.
+pub fn reviewed_contracts(pins: &[kaspa_consensus_core::pq_accounts::ContractPin]) -> Option<FixedContracts> {
+    let mut contracts = FixedContracts::new();
+    for pin in pins {
+        let address = Address::from(pin.address);
+        let hash = B256::from(pin.runtime_hash);
+        let delegates: BTreeSet<_> = pin.delegates.iter().copied().map(Address::from).collect();
+        if hash == B256::ZERO
+            || hash == KECCAK_EMPTY
+            || delegates.len() != pin.delegates.len()
+            || native_door(address)
+            || contracts.insert(address, FixedContract { code_hash: hash, delegates }).is_some()
+        {
+            return None;
+        }
+    }
+    contracts.values().all(|c| c.delegates.iter().all(|d| contracts.contains_key(d))).then_some(contracts)
+}
+
 fn refused(gas_limit: u64) -> InterpreterResult {
     InterpreterResult { result: InstructionResult::Revert, output: Bytes::new(), gas: Gas::new(gas_limit) }
 }
@@ -49,10 +68,8 @@ pub(crate) fn eligible(
     Ok(code_hash != B256::ZERO && contracts.get(&address).is_some_and(|pin| pin.code_hash == code_hash))
 }
 
-pub(crate) fn register<EXT, DB: Database>(
-    handler: &mut EvmHandler<'_, EXT, DB>,
-    registry: Arc<PalwKernelRouteStateV1>,
-    contracts: Arc<FixedContracts>,
+pub(crate) fn register<DB: Database>(
+    handler: &mut EvmHandler<'_, Option<&crate::executor::PqExecutionAuthority<'_>>, DB>,
     market: Option<crate::model_market::MarketHandlers>,
 ) {
     // Shanghai SELFDESTRUCT transfers value outside the CALL hook and can
@@ -60,15 +77,14 @@ pub(crate) fn register<EXT, DB: Database>(
     handler.instruction_table.insert(opcode::SELFDESTRUCT, |interp, _| {
         interp.instruction_result = InstructionResult::OpcodeNotFound;
     });
-    let create_registry = registry.clone();
-    let create_contracts = contracts.clone();
     let prev_create = handler.execution.create.clone();
     handler.execution.create = Arc::new(move |ctx, inputs| {
+        let auth = ctx.external.ok_or_else(|| EVMError::Custom("missing PQ frame authority".into()))?;
         let nonce = ctx.evm.load_account(inputs.caller)?.info.nonce;
         let address = inputs.created_address(nonce);
-        let occupied = create_contracts.contains_key(&address)
+        let occupied = auth.fixed_contracts.contains_key(&address)
             || native_door(address)
-            || create_registry.pq_address_bound(address.into_array()).map_err(|e| EVMError::Custom(e.to_string()))?
+            || auth.registry.pq_address_bound(address.into_array()).map_err(|e| EVMError::Custom(e.to_string()))?
             || !ctx.evm.load_account(address)?.info.balance.is_zero();
         if occupied || !inputs.value.is_zero() {
             return Ok(FrameOrResult::Result(FrameResult::Create(CreateOutcome::new(refused(inputs.gas_limit), None))));
@@ -77,6 +93,9 @@ pub(crate) fn register<EXT, DB: Database>(
     });
     let prev_call = handler.execution.call.clone();
     handler.execution.call = Arc::new(move |ctx, inputs| {
+        let auth = ctx.external.ok_or_else(|| EVMError::Custom("missing PQ frame authority".into()))?;
+        let contracts = &auth.fixed_contracts;
+        let registry = auth.registry;
         let sender = inputs.caller;
         let target = inputs.target_address;
         let code = inputs.bytecode_address;
@@ -106,7 +125,7 @@ pub(crate) fn register<EXT, DB: Database>(
         if inputs.transfers_value() || (door && !inputs.is_static) {
             let mut check_account = |address: Address| -> Result<bool, EVMError<DB::Error>> {
                 let hash = ctx.evm.load_account(address)?.info.code_hash;
-                eligible(&registry, &contracts, address, hash).map_err(|e| EVMError::Custom(e.to_string()))
+                eligible(registry, contracts, address, hash).map_err(|e| EVMError::Custom(e.to_string()))
             };
             permitted &= check_account(sender)?;
             if inputs.transfers_value() && !door {
@@ -168,7 +187,7 @@ mod tests {
         });
         snapshot.accounts.sort_by_key(|row| row.address.as_bytes());
         let mut auth = PqExecutionAuthority {
-            registry: Arc::new(registry),
+            registry: &registry,
             genesis,
             slh_verify_gas: std::num::NonZeroU64::new(500_000).unwrap(),
             fixed_contracts: Arc::new(BTreeMap::new()),

@@ -274,6 +274,7 @@ pub fn trace_accepted_tx_with_market_owned_v2(
     let input_prefix = EvmBlockInput {
         market: match market_context {
             Some(context) => crate::EvmMarketInput {
+                pq: None,
                 palw_view: None,
                 palw_view_owned_v2: None,
                 fences: context.fences,
