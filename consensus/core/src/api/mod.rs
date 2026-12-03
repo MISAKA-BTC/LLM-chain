@@ -486,6 +486,10 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 common candidate view unavailable"))
     }
 
+    /// Branch-owned projection of accepted SCHEDULE transactions, when retained.
+    fn palw_schedule_acceptance(&self, _block: BlockHash)
+        -> std::io::Result<Option<crate::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> { Ok(None) }
+
     fn palw_tb1_conflict_status(&self, _tip: BlockHash, _assignment: BlockHash, _seat: u8)
         -> std::io::Result<(u64, Option<crate::palw_tb1::release_batch_carrier::common_conflict::ConflictStatus>)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 conflict accounting unavailable"))

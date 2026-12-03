@@ -366,6 +366,12 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         return <(Hash64, expiry::MarketBurn)>::scan_native_wire_v1(frame);
     }
 
+    use super::exec_carrier::history;
+    if key == history::NEXT { return u32::scan_native_wire_v1(frame); }
+    if key.strip_prefix(history::SLOT).is_some_and(|k| k.len() == 4) { return Hash64::scan_native_wire_v1(frame); }
+    if key.strip_prefix(history::POINT).is_some_and(|k| k.len() == 64) {
+        return <Option<(u64, Vec<(Hash64,u32,Hash64,Vec<u8>)>)>>::scan_native_wire_v1(frame);
+    }
     use super::exec_carrier::{CURSOR, HELD, USED, VOID, LOCK, ROUND_FREEZE, INVENTORY};
     if key.strip_prefix(INVENTORY).is_some_and(|coords| coords.len() == 16) {
         return <(std::collections::BTreeMap<Hash64, ExecPurpose>, Vec<u64>)>::scan_native_wire_v1(frame);

@@ -1,0 +1,115 @@
+//! Selected acceptance coordinates retained in the PALW delta and pruning checkpoint.
+use super::*;
+use crate::{acceptance_data::AcceptanceData, block::BlockTransactionsV3, tx::Transaction};
+use std::io;
+
+pub(crate) const POINT: &[u8] = b"EXEC/acceptance/v1/";
+pub(crate) const SLOT: &[u8] = b"EXEC/acceptance-slot/v1/";
+pub(crate) const NEXT: &[u8] = b"EXEC/acceptance-next/v1";
+
+pub type PayloadRow = (Hash64, u32, Hash64, Vec<u8>);
+
+/// The count includes every accepted transaction, also when the projection contains no packets.
+#[derive(borsh::BorshDeserialize, borsh::BorshSerialize)]
+pub struct ScheduleAcceptance {
+    pub entries: u64,
+    pub rows: Vec<PayloadRow>,
+}
+
+/// An oversized interval has no retained opening. It can still carry regular transactions and Court remedies.
+pub fn capture(
+    accepted: &AcceptanceData, limit: u32, mut body: impl FnMut(Hash64) -> io::Result<BlockTransactionsV3>,
+) -> io::Result<Vec<u8>> {
+    let mut remaining = u64::from(limit).checked_sub(13).ok_or_else(|| io::Error::other("insufficient SCHEDULE history row"))?;
+    let mut projection = ScheduleAcceptance { entries: 0, rows: Vec::new() };
+    for group in accepted {
+        projection.entries = projection.entries.checked_add(group.accepted_transactions.len() as u64)
+            .ok_or_else(|| io::Error::other("SCHEDULE acceptance count overflow"))?;
+        if group.accepted_transactions.iter().all(|entry| entry.index_within_block == 0) { continue; }
+        let txs = body(group.block_hash)?;
+        for entry in &group.accepted_transactions {
+            let tx = txs.get(entry.index_within_block as usize).filter(|tx| tx.id() == entry.transaction_id)
+                .ok_or_else(|| io::Error::other("SCHEDULE native acceptance differs from source body"))?;
+            if !is_packet(tx) { continue; }
+            let Some(left) = remaining.checked_sub(136 + tx.payload.len() as u64) else { return Ok(vec![0]); };
+            remaining = left;
+            projection.rows.push((group.block_hash, entry.index_within_block, tx.id(), tx.payload.clone()));
+        }
+    }
+    borsh::to_vec(&Some(projection))
+}
+
+fn is_packet(tx: &Transaction) -> bool {
+    tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && !tx.inputs.is_empty()
+        && [b"TB1SPL01", b"TB1VSP01", b"TB1RDY01", b"TB1SFS01", b"TB1REL01"].iter()
+            .any(|tag| tx.payload.starts_with(tag.as_slice()))
+}
+
+impl SchedulePolicy {
+    /// Two lookup keys and the block reference per ring entry, plus its shared cursor.
+    pub fn history_stock_bytes(&self) -> Option<u64> {
+        if self.history_blocks == 0 || self.history_bytes_per_block < 13 { return None; }
+        let per_block = u64::from(self.history_bytes_per_block) + (POINT.len() + 64 + SLOT.len() + 4 + 64 + 2) as u64;
+        per_block.checked_mul(self.history_blocks.into())?.checked_add((NEXT.len() + 1 + 4) as u64)
+    }
+}
+
+impl PalwChainStateV2 {
+    pub fn retained_schedule_acceptance(&self, block: Hash64) -> io::Result<Option<ScheduleAcceptance>> {
+        let Some(route) = &self.kernel_route else { return Ok(None) };
+        let Some(raw) = route.aux.get(&(TABLE, key(POINT, block))) else { return Ok(None) };
+        borsh::from_slice(raw)
+    }
+}
+
+pub(super) fn retain(b: &mut TransitionBuilder<'_>, block: Hash64, policy: &SchedulePolicy) -> Result<(), PalwStateV2Error> {
+    let invalid = PalwStateV2Error::DeltaMismatch("invalid SCHEDULE acceptance history ring");
+    let raw = b.extras.schedule_acceptance.as_ref().ok_or_else(|| PalwStateV2Error::NativeContextUnavailable(
+        crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+    if policy.history_stock_bytes().is_none() || raw.len() > policy.history_bytes_per_block as usize { return Err(invalid); }
+    let route = b.state.kernel_route.as_ref().ok_or(invalid.clone())?;
+    let slot: u32 = route.aux.get(&(TABLE, NEXT.to_vec())).map(|v| borsh::from_slice(v)).transpose()
+        .map_err(|_| invalid.clone())?.unwrap_or(0);
+    if slot >= policy.history_blocks { return Err(invalid); }
+    let index = [SLOT, &slot.to_be_bytes()].concat();
+    if let Some(raw) = route.aux.get(&(TABLE, index.clone())) {
+        let previous = borsh::from_slice(raw).map_err(|_| invalid.clone())?;
+        if !route.aux.contains_key(&(TABLE, key(POINT, previous))) { return Err(invalid); }
+        b.write_kernel_row(TABLE, key(POINT, previous), None)?;
+    }
+    b.write_kernel_row(TABLE, key(POINT, block), Some(raw.clone()))?;
+    b.write_kernel_row_encoded_v1(TABLE, &index, Some(&block))?;
+    b.write_kernel_row_encoded_v1(TABLE, NEXT, Some(&((slot + 1) % policy.history_blocks)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData};
+    use crate::tx::{TransactionInput, TransactionOutpoint};
+
+    #[test]
+    fn projection_preserves_native_positions_and_ignores_unaccepted_body_entries() {
+        let block = Hash64::from_u64_word(1);
+        let mut tx = Transaction::default();
+        tx.subnetwork_id = crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
+        tx.inputs.push(TransactionInput::new(TransactionOutpoint::new(block, 0), vec![], 0, 0));
+        tx.payload = b"TB1VSP01".to_vec();
+        tx.finalize();
+        let mut sibling = tx.clone();
+        sibling.payload = b"TB1RDY01".to_vec();
+        sibling.finalize();
+        let txs: BlockTransactionsV3 = vec![Transaction::default(), sibling, tx.clone()].into();
+        let mut accepted = vec![MergesetBlockAcceptanceData { block_hash: block,
+            accepted_transactions: vec![AcceptedTxEntry { index_within_block: 2, transaction_id: tx.id() }] }];
+        let capture_at = |accepted: &AcceptanceData, limit| capture(accepted, limit, |_| Ok(txs.clone()));
+        let exact = 13 + 136 + tx.payload.len() as u32;
+        let bytes = capture_at(&accepted, exact).unwrap();
+        let view = borsh::from_slice::<Option<ScheduleAcceptance>>(&bytes).unwrap().unwrap();
+        assert_eq!(view.entries, 1);
+        assert_eq!(view.rows, vec![(block, 2, tx.id(), tx.payload.clone())]);
+        assert_eq!(capture_at(&accepted, exact - 1).unwrap(), vec![0]);
+        accepted[0].accepted_transactions[0].index_within_block = 1;
+        assert!(capture_at(&accepted, exact).is_err());
+    }
+}

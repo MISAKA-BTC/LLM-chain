@@ -572,6 +572,14 @@ impl VirtualStateProcessor {
         let mut bmr1_candidate_body = None;
         let transition_extras = prefix_dependencies.attach_v1(&fp_answers, {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
+            if let Some(policy) = extras.exec_schedule_policy {
+                let captured = kaspa_consensus_core::palw_state_v2::exec_carrier::history::capture(
+                    &ctx.mergeset_acceptance_data, policy.history_bytes_per_block,
+                    |hash| self.block_transactions_store.get(hash).map_err(std::io::Error::other),
+                ).map_err(|_| PalwLocalTransitionFaultV1::Context(
+                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+                extras.schedule_acceptance = Some(captured);
+            }
             if extras.bmr1_policy.is_some() && !projecting {
                 let transactions = self.block_transactions_store.get(header.hash)
                     .map_err(|_| PalwLocalTransitionFaultV1::Context(kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;

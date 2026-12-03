@@ -10,7 +10,7 @@ use crate::palw_unified_carrier_and_eligibility_v1::{
 native_struct!(Cad1FlowVectorV1; deterministic_work, signature_checks, hash_bytes, parse_and_expand_bytes,
     wire_bytes, io_read_bytes, io_write_bytes, io_operations, control_operations, carrier_space);
 native_enum!(NativeRateClockPolicy; SelectedParentMedianV1 { origin_ms });
-native_struct!(SchedulePolicy; rate_clock, activation_daa, generation, purpose_domain, allocation_policy, credit_lifetime_daa,
+native_struct!(SchedulePolicy; rate_clock, history_blocks, history_bytes_per_block, activation_daa, generation, purpose_domain, allocation_policy, credit_lifetime_daa,
     permit_lifetime_slots, publication_lead_slots, max_schedule_slots, max_reservation_changes, carrier_network, flow_cap);
 native_struct!(ScheduleFreeze; network, carrier_network, policy_generation, generation, round, roster, purpose_domain,
     credit_set, reservation, allocation_policy, first_slot, end_slot_exclusive);

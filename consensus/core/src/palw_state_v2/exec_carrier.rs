@@ -1,6 +1,7 @@
 //! Selected-prefix effects for the common carrier profile. Branch-local records
 //! use the kernel row journal, the same delta and restore path as the paid award.
 mod native_heap;
+pub mod history;
 pub(crate) mod restore;
 
 use super::*;
@@ -710,7 +711,8 @@ pub(super) fn apply(builder: &mut TransitionBuilder<'_>, parent: &PalwChainState
         }
         apply_one(builder, parent, ctx, policy, merged)?;
     }
-    apply_one(builder, parent, ctx, policy, accepted)
+    apply_one(builder, parent, ctx, policy, accepted)?;
+    history::retain(builder, ctx.block, &policy)
 }
 
 fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx: &PalwBlockContextV2,

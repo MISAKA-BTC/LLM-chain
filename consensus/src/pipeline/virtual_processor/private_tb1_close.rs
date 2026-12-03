@@ -49,6 +49,11 @@ impl CloseHistory<'_> {
 }
 
 impl ConsensusApi for CloseHistory<'_> {
+    fn palw_schedule_acceptance(&self, block: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
+        match self.1 { Some(state) => state.retained_schedule_acceptance(block), None => Ok(None) }
+    }
+
     fn get_block(&self, block: Hash64) -> ConsensusResult<Block> {
         let local = self.0.headers_store.get_header(block).and_then(|header| {
             self.0.qf1_source_transactions(block).map(|txs| Block::from_arcs(header, txs))

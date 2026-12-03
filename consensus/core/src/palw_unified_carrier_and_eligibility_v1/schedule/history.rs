@@ -71,7 +71,7 @@ impl ScheduleRound {
 
     fn stability_from_record(
         &self, native: &dyn ConsensusApi, prepared: &SchedulePreparation<'_>, freeze_id: Hash64,
-        accepted_in: Hash64, carrier: Hash64, tx: &crate::tx::Transaction, candidate_checks: &mut usize,
+        accepted_in: Hash64, carrier: Hash64, tx: SchedulePayload<'_>, candidate_checks: &mut usize,
     ) -> io::Result<Option<ScheduleStability>> {
         if !tx.payload.strip_prefix(SCHEDULE_FREEZE_TAG.as_slice()).is_some_and(|suffix| suffix.starts_with(freeze_id.as_byte_slice())) {
             return Ok(None);

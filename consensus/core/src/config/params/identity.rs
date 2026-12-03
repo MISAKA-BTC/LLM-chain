@@ -1814,6 +1814,8 @@ impl Params {
                     h.write(origin_ms.to_le_bytes());
                 }
             }
+            h.write(schedule.history_blocks.to_le_bytes());
+            h.write(schedule.history_bytes_per_block.to_le_bytes());
             h.write(schedule.activation_daa.to_le_bytes());
             h.write(schedule.generation.to_le_bytes());
             h.write(schedule.purpose_domain.as_byte_slice());
