@@ -1001,3 +1001,11 @@ kaspad・misaka-cliの型検査は終了0。heartbeatの対象試験7件、SmolL
 ### 初回TB1共通役務の通信先準備
 
 4ホストの後継鍵の保管ディレクトリをファイル名で照合した。IBMはBond :0、5.104は :5、169.58.232は :7、95.111は :6。各VPSの自ホストIP割当、候補TCP 26217のlistenが空であること、各指定先に既存のtestnet12-successor-custodyがないことを確認した。公開鍵と候補bindingsに結合した4設定をMac上で準備し、各自のlistenと4つの到達先（自席を除く12方向）をオフライン照合した。VPSへの設置・ポート開放・VSS実通信は未実施。共通復旧レビューの対象試験54件成功・1件skip。ROLE交代後に新しい役務鍵が選ばれた場合は当該鍵の配送先を照合する。
+
+### SmolLM2最短jobのRust受付式での再現
+
+登録クラスのBorshメタデータ13,938 BをローカルのSmolLM2-1.7B-Instruct PALWTIR1から抽出し、既存候補JSONのdescriptor・class ID・inventory・program・tokenizerを `DecoderSpec::open_registered` で再照合した。1 job token、固定frame 96、2申立枠で通常CLIとEXEC受付が共用する `check_registered_winner` を試験した。全資料を要求する旧契約は同じclockを拒否し、新しい局所契約は通過した。
+
+区間1 DAA、各source上限500,000 Bという試験条件で、合計予約20,089,560 B（通常・分割証拠19,064,078 B、仕事資料25,482 B、source 2件）。直接反証搬送のピークはcompute 49,837・transient 113,668。資料取得3,436 DAA、提出572 DAA、通常証拠9,939,228 Bの各下限を1だけ下回ると受付を拒否した。再実行予算の積は17,579,362,038,244単位で、1単位不足も拒否した。これは決定的な仕事量で、1 DAAで実行可能という計測ではない。公開clockには別途、実装で賄える再実行期間、通知・包含余裕、資料保持・責任を満たす原資期限が必要。
+
+`cargo test --offline --locked -p kaspa-consensus-core --test smollm2_court_admission` は1件成功。候補の公開設定と稼働ノードには変更なし。
