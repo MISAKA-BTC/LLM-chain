@@ -422,13 +422,28 @@ pub async fn fetch_authenticated_body(
     Ok(block)
 }
 
+pub(crate) async fn candidate_clock(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, header: &kaspa_rpc_core::RpcHeader, fee: &Funding,
+) -> Result<(u64, u64), Box<dyn std::error::Error>> {
+    use kaspa_rpc_core::api::rpc::RpcApi;
+    let address = kaspa_txscript::extract_script_pub_key_address(&fee.output.script_public_key, params.prefix())?;
+    let template = client.get_block_template(address, Vec::new()).await?;
+    let block = kaspa_consensus_core::block::Block::try_from(template.block)?;
+    if !template.is_synced || !block.header.direct_parents().contains(&header.hash)
+        || block.header.blue_score <= header.blue_score || block.header.daa_score < header.daa_score
+        || client.get_block_dag_info().await?.sink != header.hash
+    {
+        return Err("paid HEX64 preparation requires a synchronized candidate following the selected tip".into());
+    }
+    Ok((block.header.blue_score, block.header.daa_score))
+}
+
 /// The selected header commits its parent's state, so its own Original may not
 /// yet be visible in the authenticated slot index.
 pub async fn prepare_online(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
     path: &Path, header: &kaspa_rpc_core::RpcHeader,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    use kaspa_rpc_core::api::rpc::RpcApi;
     let mut request = Request::load(path)?;
     request.close_block.resolve_online(client, state).await?;
     match &mut request.operation {
@@ -450,16 +465,8 @@ pub async fn prepare_online(
         _ => None,
     };
     let clock = if let Some(fee) = template_fee {
-        let address = kaspa_txscript::extract_script_pub_key_address(&fee.output.script_public_key, params.prefix())?;
-        let template = client.get_block_template(address, Vec::new()).await?;
-        let block = kaspa_consensus_core::block::Block::try_from(template.block)?;
-        if !template.is_synced || !block.header.direct_parents().contains(&header.hash)
-            || block.header.blue_score <= header.blue_score || block.header.daa_score < header.daa_score
-            || client.get_block_dag_info().await?.sink != header.hash
-        {
-            return Err("paid HEX64 preparation requires a synchronized candidate following the selected tip".into());
-        }
-        InclusionClock { earliest_blue: Some(block.header.blue_score), daa: block.header.daa_score }
+        let (blue, daa) = candidate_clock(client, params, header, fee).await?;
+        InclusionClock { earliest_blue: Some(blue), daa }
     } else {
         InclusionClock::after(header.blue_score, header.daa_score)
     };

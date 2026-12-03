@@ -42,6 +42,11 @@ impl Tb1MiningRound {
         blue_score < self.close_blue_score && daa_score < self.release_from_daa
     }
 
+    pub fn accepts_exec_close_at(&self, blue_score: u64, daa_score: u64) -> bool {
+        blue_score == self.close_blue_score && daa_score < self.release_from_daa
+            && self.release_from_daa < self.deadline_exclusive_daa
+    }
+
     pub fn id(&self) -> [u8; 64] {
         let purpose = match self.purpose {
             Tb1MiningPurpose::Exec => b"EXEC".as_slice(),
@@ -103,6 +108,11 @@ mod tests {
             close_blue_score: 90, release_from_daa: 12, deadline_exclusive_daa: 20,
         };
         assert!(round.registration_open_at(89, 11));
+        assert!(!round.accepts_exec_close_at(89, 11));
+        assert!(round.accepts_exec_close_at(90, 11));
+        assert!(!round.accepts_exec_close_at(91, 11));
+        assert!(!round.accepts_exec_close_at(90, 12));
+        assert!(!Tb1MiningRound { deadline_exclusive_daa: 12, ..round }.accepts_exec_close_at(90, 11));
         assert!(!round.registration_open_at(90, 11));
         assert!(!round.registration_open_at(89, 12));
         assert!(!round.registration_open_at(91, 13));

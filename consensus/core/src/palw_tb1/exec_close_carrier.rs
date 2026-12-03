@@ -375,10 +375,7 @@ impl<'a> ExecCloseCarrier<'a> {
     ) -> Result<BTreeMap<u64, ExecRegistration<'_>>, ExecCloseCarrierError> {
         use ExecCloseCarrierError::*;
         let round = &self.closure.round;
-        if blue_score != round.close_blue_score
-            || daa_score >= round.release_from_daa
-            || round.release_from_daa >= round.deadline_exclusive_daa
-        {
+        if !round.accepts_exec_close_at(blue_score, daa_score) {
             return Err(Position);
         }
         if self.closure.commitment(parent) != freeze_marker {
