@@ -110,8 +110,13 @@ def authorized_value(outpoint, rpc, history, db, depth=0):
     return change
 
 
+def synced_dag_info(rpc):
+    require(rpc.call('getServerInfo').get('isSynced') is True, 'SmolLM2 admission requires a synchronized node')
+    return rpc.call('getBlockDagInfo')
+
+
 def snapshot(rpc, parent, header, *, include_sink=False):
-    info = rpc.call('getBlockDagInfo')
+    info = synced_dag_info(rpc)
     require(info['network'] == 'testnet-12', 'expected testnet-12')
     sink = info['sink']
     child = block(rpc, sink)
@@ -408,7 +413,7 @@ def verify_inclusion(rpc, digest, packet, ids, transactions):
 
 
 def selected_admission(rpc):
-    info = rpc.call('getBlockDagInfo')
+    info = synced_dag_info(rpc)
     tip = info['sink']
     require(info['network'] == 'testnet-12' and rpc.call('getPalwNodeStatus')['genesisHash'] == TESTNET12_GENESIS,
             'expected public testnet-12')

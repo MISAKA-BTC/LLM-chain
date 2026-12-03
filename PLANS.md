@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- seat7 の getServerInfo で 26314 は未同期（DAA 19,224）、26354 は同期済み（23,683）。SmolLM2 の資金準備・受理照合と MAD2 CLI の profile 確認で同期状態を検査。Python の対象16試験成功、Rust は未ビルド。
+
 - DAA 23,682 の対象4ノードで配備 schedule ID と264項目の一覧を照合。市場移行境界は応答に含まれず。seat7 の別サービスを区別する RPC ポートを [MAD2 運用手順](docs/devnet/palw-testnet-mad2.md) に記録。
 
 - SmolLM2 の公開登録 manifest に元の投票用 mad2TermsHex を含め、承認済み運用ツールから登録・投票準備に同じ資料を渡せるようにした。rollout 原本と正本の公開抜粋は各々の SHA256 を固定。運用回帰15件成功。公開台帳のコンテナ結合状態は未確認。

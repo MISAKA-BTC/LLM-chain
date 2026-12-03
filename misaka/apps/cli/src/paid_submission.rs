@@ -82,6 +82,9 @@ async fn selected_carriage_header(
 }
 
 pub(crate) async fn check_mad2_profile(node: &wallet::NodeView) -> CliResult {
+    if !node.client.get_server_info().await.map_err(error)?.is_synced {
+        return Err(error("MAD2 operation requires a synchronized node"));
+    }
     let status = node.client.get_palw_node_status().await.map_err(error)?;
     if status.genesis_hash != node.params.genesis.hash.to_string()
         || status.consensus_params_id != node.params.consensus_params_id().to_string()

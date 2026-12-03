@@ -100,6 +100,7 @@ class FundingTests(unittest.TestCase):
                      verboseData=dict(isChainBlock=True, selectedParentHash=parent),
                      transactions=[dict(tx, verboseData=dict(transactionId=txid))])
         def call(method, params=None):
+            if method == 'getServerInfo': return dict(isSynced=True)
             if method == 'getBlockDagInfo': return dict(network='testnet-12', sink=tip)
             if method == 'getPalwNodeStatus': return dict(genesisHash=TESTNET12_GENESIS)
             if method == 'getPalwFenceSchedule': return dict(available=True, found=True, viewJson=json.dumps(report))
@@ -152,6 +153,7 @@ class FundingTests(unittest.TestCase):
                         transactions=[dict(tx, verboseData=dict(transactionId=i)) for i,tx in zip(ids,group)])
         blocks = {anchor:body(anchor,parent,28,[a,b],txs[:2]), decision:body(decision,anchor,30,[c],txs[2:])}
         def call(method, params=None):
+            if method == 'getServerInfo': return dict(isSynced=True)
             if method == 'getBlockDagInfo': return dict(network='testnet-12', sink=tip)
             if method == 'getPalwNodeStatus': return dict(genesisHash=TESTNET12_GENESIS)
             if method == 'getPalwFenceSchedule': return dict(available=True,found=True,viewJson=json.dumps(report))
@@ -222,20 +224,31 @@ class FundingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'effective admission differs'):
                 verify_vote(args, rpc)
 
+    def test_unsynchronized_rpc_cannot_authorize_funding_or_confirm_admission(self):
+        from smol_admission_carriers import selected_admission
+        for response in ({'isSynced': False}, {}, {'isSynced': 'true'}):
+            for read in (lambda rpc: snapshot(rpc, 'parent', 'root'), selected_admission):
+                with self.subTest(response=response, read=read):
+                    rpc = Mock()
+                    rpc.call.return_value = response
+                    with self.assertRaisesRegex(ValueError, 'synchronized node'):
+                        read(rpc)
+                    rpc.call.assert_called_once_with('getServerInfo')
+
     def test_sink_header_commits_its_selected_parents_post_state(self):
         sink, parent, root, older = (b * 64 for b in ('11', '22', '33', '44'))
         rpc = Mock()
         child = dict(header=dict(hash=sink, palwStateRoot=root), verboseData=dict(selectedParentHash=parent))
         info = dict(network='testnet-12', sink=sink, virtualDaaScore=102)
         ancestry = dict(header=dict(hash=parent, palwStateRoot=older, daaScore=100))
-        rpc.call.side_effect = [info, dict(block=child), dict(block=ancestry)]
+        rpc.call.side_effect = [dict(isSynced=True), info, dict(block=child), dict(block=ancestry)]
         self.assertEqual(snapshot(rpc, parent, root), 100)
-        rpc.call.side_effect = [info, dict(block=child), dict(block=ancestry)]
+        rpc.call.side_effect = [dict(isSynced=True), info, dict(block=child), dict(block=ancestry)]
         self.assertEqual(snapshot(rpc, parent, root, include_sink=True), (100, sink))
-        rpc.call.side_effect = [info, dict(block=child)]
+        rpc.call.side_effect = [dict(isSynced=True), info, dict(block=child)]
         with self.assertRaisesRegex(ValueError, 'commitment differs'):
             snapshot(rpc, parent, older)
-        rpc.call.side_effect = [info, dict(block=child)]
+        rpc.call.side_effect = [dict(isSynced=True), info, dict(block=child)]
         with self.assertRaisesRegex(ValueError, 'does not select'):
             snapshot(rpc, sink, root)
 
