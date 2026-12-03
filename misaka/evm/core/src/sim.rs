@@ -129,6 +129,13 @@ pub(crate) fn market_handlers_for_env_v2(env: &EthCallEnv) -> Result<Option<crat
 // lint here to unblock the clippy gate.
 #[allow(clippy::field_reassign_with_default)]
 pub fn simulate_call(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall) -> Result<EthCallOutcome, EvmExecError> {
+    simulate_call_with_authority(snapshot, env, call, None)
+}
+
+/// Use the same fixed-contract and call-frame rules as a PQ block at this head.
+pub fn simulate_call_with_authority(
+    snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall, pq: Option<&crate::executor::PqExecutionAuthority>,
+) -> Result<EthCallOutcome, EvmExecError> {
     let market = market_handlers_for_env_v2(env)?;
     let mut db = seed_cachedb(snapshot)?;
     let gas_limit = effective_gas(call.gas_limit, env.gas_limit);
@@ -167,7 +174,12 @@ pub fn simulate_call(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCa
         // uses (parity): F002 always, F003 iff active at this head.
         .append_handler_register_box({
             let f003_active = env.f003_active;
-            Box::new(move |h| crate::precompiles::register_all_misaka_precompiles(h, f003_active, market.clone()))
+            Box::new(move |h| {
+                crate::precompiles::register_all_misaka_precompiles(h, f003_active, market.clone());
+                if let Some(auth) = pq {
+                    crate::pq_assets::register(h, auth.registry.clone(), auth.fixed_contracts.clone(), market.clone());
+                }
+            })
         })
         .build();
     evm.context.evm.env.tx = txenv;

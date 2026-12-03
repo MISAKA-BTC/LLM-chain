@@ -251,15 +251,16 @@ pub fn execute_block_evm_with_retained_market_v2(
 }
 
 /// Values resolved from the selected parent when executing the PQ ruleset.
-pub struct PqExecutionAuthority<'a> {
-    pub registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
+pub struct PqExecutionAuthority {
+    pub registry: std::sync::Arc<kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
+    pub fixed_contracts: std::sync::Arc<crate::pq_assets::FixedContracts>,
     pub genesis: kaspa_hashes::Hash64,
 }
 
 pub fn execute_block_evm_pq(
     state_db: CacheDB<EmptyDB>,
     input: &EvmBlockInput,
-    authority: &PqExecutionAuthority<'_>,
+    authority: &PqExecutionAuthority,
 ) -> Result<(EvmExecutionResult, CacheDB<EmptyDB>), EvmExecError> {
     if input.market.palw_view.is_some() && input.market.palw_view_owned_v2.is_some() {
         return Err(EvmExecError::InvariantViolation("both legacy and retained market views supplied".into()));
@@ -271,7 +272,7 @@ fn execute_block_evm_inner_v2(
     mut state_db: CacheDB<EmptyDB>,
     input: &EvmBlockInput,
     retained_view: Option<kaspa_consensus_core::evm::view_owned_v2::NativeEvmViewOwnedV2>,
-    pq: Option<&PqExecutionAuthority<'_>>,
+    pq: Option<&PqExecutionAuthority>,
 ) -> Result<(EvmExecutionResult, CacheDB<EmptyDB>), EvmExecError> {
     let parent_state_root = input.parent.map(|p| p.state_root).unwrap_or(EVM_GENESIS_STATE_ROOT);
     let coinbase = to_revm_address(&input.payload.evm_coinbase);
@@ -314,6 +315,17 @@ fn execute_block_evm_inner_v2(
     let mut market_credited_wei: u128 = 0;
     let writer = to_revm_address(&MISAKA_MODEL_WRITER);
 
+    let check_recipient = |db: &mut CacheDB<EmptyDB>, address: Address| -> Result<(), EvmExecError> {
+        if let Some(auth) = pq {
+            let hash = db.load_account(address).map_err(|e| EvmExecError::InvalidTx(format!("protected recipient: {e:?}")))?.info.code_hash;
+            if !crate::pq_assets::eligible(&auth.registry, &auth.fixed_contracts, address, hash)
+                .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))? {
+                return Err(EvmExecError::InvalidTx(format!("unbound or unreviewed protected recipient {address}")));
+            }
+        }
+        Ok(())
+    };
+
     // 1. Bounded deposit claims, applied before user txs (design §3.2): credit
     //    `(amount − claim_tip) × EVM_NATIVE_SCALE` wei to the deposit address
     //    and `claim_tip × SCALE` to the ACCEPTING block's coinbase (the AH-1
@@ -326,8 +338,12 @@ fn execute_block_evm_inner_v2(
                 let tip_sompi = claim.claim_tip_sompi.min(claim.amount_sompi);
                 let credit_wei = U256::from((claim.amount_sompi - tip_sompi) as u128 * EVM_NATIVE_SCALE as u128);
                 let tip_wei = U256::from(tip_sompi as u128 * EVM_NATIVE_SCALE as u128);
+                if !credit_wei.is_zero() {
+                    check_recipient(&mut state_db, to_revm_address(&claim.evm_address))?;
+                }
                 credit_balance(&mut state_db, to_revm_address(&claim.evm_address), credit_wei)?;
                 if !tip_wei.is_zero() {
+                    check_recipient(&mut state_db, coinbase)?;
                     credit_balance(&mut state_db, coinbase, tip_wei)?;
                 }
                 gas_used = gas_used.saturating_add(SYSTEM_DEPOSIT_GAS_PER_CLAIM);
@@ -515,6 +531,7 @@ fn execute_block_evm_inner_v2(
     // (tip reroute / F002 burn) go through `evm.db_mut()` instead of dropping
     // and re-borrowing the CacheDB.
     let basefee = derived.base_fee_per_gas;
+    let pq_contracts = pq.map(|p| (p.registry.clone(), p.fixed_contracts.clone()));
     let mut evm = Evm::builder()
         .with_db(&mut state_db)
         .with_spec_id(crate::EVM_SPEC_ID)
@@ -535,7 +552,10 @@ fn execute_block_evm_inner_v2(
         // F003 iff its fence is active. Both executor and the eth_call simulator
         // register through this one fn so they can never diverge (parity).
         .append_handler_register_box(Box::new(move |h| {
-            crate::precompiles::register_all_misaka_precompiles(h, f003_active, market_for_seam.clone())
+            crate::precompiles::register_all_misaka_precompiles(h, f003_active, market_for_seam.clone());
+            if let Some((registry, contracts)) = &pq_contracts {
+                crate::pq_assets::register(h, registry.clone(), contracts.clone(), market_for_seam.clone());
+            }
         }))
         .build();
     if !gas_pool_v2 {

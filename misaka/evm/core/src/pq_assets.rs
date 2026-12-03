@@ -1,0 +1,189 @@
+//! Launch-only authorization at the EVM call-frame boundary.
+use kaspa_consensus_core::{
+    evm::{
+        EvmAddress, MISAKA_WITHDRAW_PRECOMPILE,
+        model_market::{MISAKA_MODEL_WRITER, is_facade_shaped},
+    },
+    palw_kernel_route_v1::PalwKernelRouteStateV1,
+};
+use revm::{
+    Database, FrameOrResult, FrameResult,
+    handler::register::EvmHandler,
+    interpreter::{CallOutcome, CreateOutcome, Gas, InstructionResult, InterpreterResult, opcode},
+    primitives::{Address, B256, Bytes, EVMError, KECCAK_EMPTY},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+/// Review covers the runtime code, including immutable admin and implementation
+/// literals. A mutable administrator or mutable implementation is ineligible.
+/// Each delegate is reviewed separately and its code hash is checked at call time.
+#[derive(Debug)]
+pub struct FixedContract {
+    pub code_hash: B256,
+    pub delegates: BTreeSet<Address>,
+}
+
+pub type FixedContracts = BTreeMap<Address, FixedContract>;
+
+fn refused(gas_limit: u64) -> InterpreterResult {
+    InterpreterResult { result: InstructionResult::Revert, output: Bytes::new(), gas: Gas::new(gas_limit) }
+}
+
+fn native_door(address: Address) -> bool {
+    let address = EvmAddress::from_bytes(address.into_array());
+    address == MISAKA_WITHDRAW_PRECOMPILE || address == MISAKA_MODEL_WRITER || is_facade_shaped(&address)
+}
+
+pub(crate) fn eligible(
+    registry: &PalwKernelRouteStateV1,
+    contracts: &FixedContracts,
+    address: Address,
+    code_hash: B256,
+) -> std::io::Result<bool> {
+    if code_hash == KECCAK_EMPTY {
+        return Ok(!contracts.contains_key(&address) && registry.pq_address_bound(address.into_array())?);
+    }
+    Ok(code_hash != B256::ZERO && contracts.get(&address).is_some_and(|pin| pin.code_hash == code_hash))
+}
+
+pub(crate) fn register<EXT, DB: Database>(
+    handler: &mut EvmHandler<'_, EXT, DB>,
+    registry: Arc<PalwKernelRouteStateV1>,
+    contracts: Arc<FixedContracts>,
+    market: Option<crate::model_market::MarketHandlers>,
+) {
+    // Shanghai SELFDESTRUCT transfers value outside the CALL hook and can
+    // destroy reviewed code. The launch ruleset disables it in all frames.
+    handler.instruction_table.insert(opcode::SELFDESTRUCT, |interp, _| {
+        interp.instruction_result = InstructionResult::OpcodeNotFound;
+    });
+    let create_registry = registry.clone();
+    let create_contracts = contracts.clone();
+    let prev_create = handler.execution.create.clone();
+    handler.execution.create = Arc::new(move |ctx, inputs| {
+        let nonce = ctx.evm.load_account(inputs.caller)?.info.nonce;
+        let address = inputs.created_address(nonce);
+        let occupied = create_contracts.contains_key(&address)
+            || native_door(address)
+            || create_registry.pq_address_bound(address.into_array()).map_err(|e| EVMError::Custom(e.to_string()))?
+            || !ctx.evm.load_account(address)?.info.balance.is_zero();
+        if occupied || !inputs.value.is_zero() {
+            return Ok(FrameOrResult::Result(FrameResult::Create(CreateOutcome::new(refused(inputs.gas_limit), None))));
+        }
+        prev_create(ctx, inputs)
+    });
+    let prev_call = handler.execution.call.clone();
+    handler.execution.call = Arc::new(move |ctx, inputs| {
+        let sender = inputs.caller;
+        let target = inputs.target_address;
+        let code = inputs.bytecode_address;
+        let delegate = target != code;
+        let door = native_door(code);
+        let mut permitted = true;
+        // EC signature recovery and alt_bn128 operations are unavailable even via
+        // delegatecall, whose code address differs from its storage context.
+        if matches!(code.as_slice(), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 | 6 | 7 | 8]) {
+            permitted = false;
+        }
+        if door && inputs.transfers_value() && code.into_array() != MISAKA_WITHDRAW_PRECOMPILE.as_bytes() {
+            permitted &= market.as_ref().is_some_and(|m| {
+                m.fences().evm_active && (code.into_array() == MISAKA_MODEL_WRITER.as_bytes() || m.facade_v2(&code).is_some())
+            });
+        }
+        if delegate && (contracts.contains_key(&target) || door) {
+            permitted &= !door && contracts.get(&target).is_some_and(|c| c.delegates.contains(&code)) && contracts.contains_key(&code);
+        }
+        for address in [target, code] {
+            if let Some(pin) = contracts.get(&address) {
+                permitted &= pin.code_hash != KECCAK_EMPTY
+                    && pin.code_hash != B256::ZERO
+                    && ctx.evm.load_account(address)?.info.code_hash == pin.code_hash;
+            }
+        }
+        if inputs.transfers_value() || (door && !inputs.is_static) {
+            let mut check_account = |address: Address| -> Result<bool, EVMError<DB::Error>> {
+                let hash = ctx.evm.load_account(address)?.info.code_hash;
+                eligible(&registry, &contracts, address, hash).map_err(|e| EVMError::Custom(e.to_string()))
+            };
+            permitted &= check_account(sender)?;
+            if inputs.transfers_value() && !door {
+                permitted &= check_account(target)?;
+            }
+        }
+        if !permitted {
+            return Ok(FrameOrResult::Result(FrameResult::Call(CallOutcome::new(
+                refused(inputs.gas_limit),
+                inputs.return_memory_offset.clone(),
+            ))));
+        }
+        prev_call(ctx, inputs)
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        executor::PqExecutionAuthority,
+        sim::{EthCall, EthCallEnv, simulate_call_with_authority},
+    };
+    use kaspa_consensus_core::{
+        evm::{EvmAccountSnapshot, EvmStateSnapshot, EvmU256},
+        palw_kernel_route_v1::palw_kernel_route_policy_v1,
+    };
+    use kaspa_hashes::{EvmH256, Hash64};
+
+    #[test]
+    fn protected_calls_use_runtime_hash_and_pq_asset_rules() {
+        let genesis = Hash64::from_u64_word(1);
+        let mut registry = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(genesis, genesis), None, Default::default());
+        let owner = Hash64::from_u64_word(7);
+        let sender = kaspa_consensus_core::pq_accounts::internal_address(genesis, owner);
+        let key = [b"PQ/account/v1/".as_slice(), sender.as_slice()].concat();
+        registry.aux.insert((212, key), borsh::to_vec(&(owner, 0u64, genesis, false)).unwrap());
+        let address = Address::with_last_byte(0x31);
+        let code = vec![opcode::STOP];
+        let hash = revm::primitives::keccak256(&code);
+        let target = EvmAddress::from_bytes(address.into_array());
+        let mut snapshot = EvmStateSnapshot {
+            accounts: vec![EvmAccountSnapshot {
+                address: target,
+                nonce: 1,
+                balance: EvmU256::default(),
+                code_hash: EvmH256::from_bytes(hash.0),
+                code,
+                storage: vec![],
+            }],
+        };
+        snapshot.accounts.push(EvmAccountSnapshot {
+            address: EvmAddress::from_bytes(sender),
+            nonce: 1,
+            balance: EvmU256::from_u128(100),
+            code_hash: EvmH256::from_bytes(KECCAK_EMPTY.0),
+            code: vec![],
+            storage: vec![],
+        });
+        snapshot.accounts.sort_by_key(|row| row.address.as_bytes());
+        let mut auth = PqExecutionAuthority { registry: Arc::new(registry), genesis, fixed_contracts: Arc::new(BTreeMap::new()) };
+        let env = EthCallEnv::default();
+        let call = EthCall { to: Some(target), ..Default::default() };
+        let run = |auth: &PqExecutionAuthority, call: &EthCall| {
+            simulate_call_with_authority(&snapshot, &env, call, Some(auth)).unwrap().success
+        };
+        assert!(run(&auth, &call));
+        let payment = EthCall { from: EvmAddress::from_bytes(sender), value: EvmU256::from_u128(1), ..call.clone() };
+        assert!(!run(&auth, &payment));
+        let mut pins = BTreeMap::new();
+        pins.insert(address, FixedContract { code_hash: B256::ZERO, delegates: Default::default() });
+        auth.fixed_contracts = Arc::new(pins);
+        assert!(!run(&auth, &call));
+        Arc::get_mut(&mut auth.fixed_contracts).unwrap().get_mut(&address).unwrap().code_hash = hash;
+        assert!(run(&auth, &call));
+        assert!(run(&auth, &payment));
+        let classical = EthCall { to: Some(EvmAddress::from_bytes(Address::with_last_byte(1).into_array())), ..call };
+        assert!(!run(&auth, &classical));
+    }
+}

@@ -115,7 +115,7 @@ impl MarketHandlers {
             retained: Some(retained),
         })
     }
-    pub(super) fn facade_v2(&self, address: &Address) -> Option<&Hash64> {
+    pub(crate) fn facade_v2(&self, address: &Address) -> Option<&Hash64> {
         match &self.retained {
             Some(setup) => setup.facade(address),
             None => self.facades.as_ref().and_then(|f| f.get(address)),
