@@ -347,6 +347,11 @@ pub fn review_final(
     if !params.palw_fow1_public_final_active_at(daa) {
         return Err("public FOW1 Final is inactive".into());
     }
+    let (_, deadline) = state.qf1_original_receipt(source.reference.claim).ok_or("missing Final Original")?;
+    if daa < deadline || state.tb1_exec_certificate(source.reference.close).is_none() {
+        return Err("Final requires the EXEC certificate and a closed Court window".into());
+    }
+    source.reference.check_parent_reservation(state, daa)?;
     if state.private_moe2_attempt_work(&source.reference.attempt).is_some() {
         return Err("Final attempt already attributed to settled work".into());
     }
@@ -399,7 +404,21 @@ pub async fn prepare_online(
     } else {
         None
     };
-    prepare_with_tip(params, state, path, request, Some(header.hash), Some((header.blue_score, header.daa_score)), tip_body.as_ref())
+    let scores = if let Operation::Final { fees, .. } = &request.operation {
+        let address = kaspa_txscript::extract_script_pub_key_address(&fees[0].output.script_public_key, params.prefix())?;
+        let template = client.get_block_template(address, Vec::new()).await?;
+        let block = kaspa_consensus_core::block::Block::try_from(template.block)?;
+        if !template.is_synced || !block.header.direct_parents().contains(&header.hash)
+            || block.header.blue_score <= header.blue_score || block.header.daa_score < header.daa_score
+            || client.get_block_dag_info().await?.sink != header.hash
+        {
+            return Err("Final preparation requires a synchronized candidate following the selected tip".into());
+        }
+        (block.header.blue_score, block.header.daa_score)
+    } else {
+        (header.blue_score, header.daa_score)
+    };
+    prepare_with_tip(params, state, path, request, Some(header.hash), Some(scores), tip_body.as_ref())
 }
 
 fn prepare_with_tip(

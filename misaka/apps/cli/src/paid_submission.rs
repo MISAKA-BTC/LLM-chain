@@ -1052,11 +1052,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("signed group is not an active public Final request"));
         }
         let source = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?;
-        let (original, deadline) = live.state.qf1_original_receipt(source.reference.claim).ok_or_else(|| error("missing Final Original"))?;
-        if daa < deadline || live.state.tb1_exec_certificate(source.reference.close).is_none() {
-            return Err(error("Final requires the EXEC certificate and a closed Court window"));
-        }
-        source.reference.check_parent_reservation(&live.state, daa).map_err(error)?;
+        let (original, _) = live.state.qf1_original_receipt(source.reference.claim).ok_or_else(|| error("missing Final Original"))?;
         let disclosure = work_disclosure(&native).map_err(error)?;
         let close = final_source_body(&node, &live.state, source.reference.close).await?;
         let original = final_source_body(&node, &live.state, original).await?;
