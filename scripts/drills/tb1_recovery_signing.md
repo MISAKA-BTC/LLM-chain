@@ -165,4 +165,8 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
 
 `--palw-tb1-custody-dir=DIR` の共通役務workerは、従来の `successor-peers.json` と共通Bondの席鍵を使う。手数料搬送を委任する運営者は同じディレクトリに `ready-fee.seed` と `common-fees.json` を用意する。設定の `genesis` は対象genesis hash、`maximum_fee_sompi` は1取引の上限。配列 `entries` の各行に `assignment`、`packet`、`outpoint`（txid:index）を指定する。1つの出力を複数の役務に割り当てると設定読込が失敗する。workerが手数料鍵を使う前に実UTXO、担保、成熟、費用上限を検査し、署名対象のpayloadを入力ごとに永続拘束する。
 
-対象のpacket名は共通役務workerの生成名に一致させる。Readyは `ready-packet-{round}-{dealer}-{seat}`、VSSは `vss-{round}-{dealer}-{seat}-{phase}-{index}.packet`、短時間freezeは `freeze-certificate-{round}.packet`、release batchは `release-batch-{round}.packet`、前任による後継認証は `{parent_authority}.packet`。有効な選択親とimport世代を照合したworkerが正規mempoolへ提出する。公開には運営者による資金の指定が必要である。
+対象のpacket名は共通役務workerの生成名に一致させる。Readyは `ready-packet-{round}-{dealer}-{seat}`、VSSは `vss-{round}-{dealer}-{seat}-{phase}-{index}.packet`、短時間freezeは `freeze-certificate-{round}.packet`、release batchは `release-batch-{round}.packet`、その採択blockの証明参照は `certificate-reference-{round}.packet`、EXEC・PANELの共同資格記録は `joint-ready.packet`、ROLE候補freezeは `role-freeze.packet`、前任による後継認証は `{parent_authority}.packet`、認証済み後継の開始は `epoch-start.packet`。有効な選択親とimport世代を照合したworkerが正規mempoolへ提出する。公開には運営者による資金の指定が必要である。
+
+初回ROLE freezeをこのworkerに搬送させる場合は、初回再始動の署名資料で確認済みの CommonRoleTerms をBorsh形式で `initial-role-terms.borsh` に配置する。後続世代では正規の前任freeze・handoverから導出する。
+
+初回認可の搬送では `approved-{assignment}/recovery-{approvalId}.packet` に旧席の署名を集約したTB1RCV03を置き、そのファイル名を `packet` に指定する。workerは署名済み本文、approval ID、全席の共通Bond、容量、選択枝のanchor、予定受付時計を再照合する。後継席の鍵登録では同じディレクトリに所有者と運用者が署名したTB1KEY02を `duty-key-{seat}.packet` として置く。鍵登録の資金指定は入力ごとに分ける。

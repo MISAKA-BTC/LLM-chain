@@ -547,6 +547,20 @@ pub trait ConsensusApi: Send + Sync {
         -> std::io::Result<Option<(crate::palw_tb1::common_role::CommonRoleFreeze, usize)>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "common ROLE freeze unavailable"))
     }
+    fn palw_tb1_check_duty_key_packet(&self, _tip: BlockHash, _assignment: BlockHash, _seat: u8, _packet: &[u8]) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Preflight local fee carriage using the committed terms and selected Ready evidence.
+    fn palw_tb1_role_freeze_payload(&self, _tip: BlockHash, _assignment: BlockHash,
+        _initial_terms: Option<&crate::palw_tb1::common_role::CommonRoleTerms>) -> std::io::Result<Option<Vec<u8>>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_tb1_epoch_start_payload(&self, _tip: BlockHash, _assignment: BlockHash) -> std::io::Result<Option<Vec<u8>>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_tb1_verify_common_share(&self, tip: BlockHash, assignment: BlockHash, purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose,
         close: BlockHash, seat: usize, packet: &[u8]) -> std::io::Result<()> {
         let _ = (tip, assignment, purpose, close, seat, packet);

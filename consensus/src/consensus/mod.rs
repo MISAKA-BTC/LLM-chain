@@ -1696,6 +1696,80 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_check_duty_key_packet(&self, tip: BlockHash, assignment: BlockHash, seat: u8, packet: &[u8]) -> std::io::Result<bool> {
+        use kaspa_consensus_core::palw_tb1::common_keys::CommonDutyKeyBinding;
+        let params = &self.config.params;
+        let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        let daa = self.get_virtual_daa_score();
+        self.read_funded_tb1_state(tip, |state,unspent| {
+            if seat >= 4 || !params.palw_tb1_common_roles_active_at(daa)
+                || state.tb1_common_duty_keys(assignment,seat)?.is_some()
+                || !state.tb1_mining_duty_backed(assignment,usize::from(seat),daa,unspent).map_err(std::io::Error::other)? {
+                return Ok(false);
+            }
+            let keys = CommonDutyKeyBinding::verify_payload(packet,state,network,daa).map_err(std::io::Error::other)?;
+            Ok(keys.binding().assignment == assignment && keys.binding().seat == seat)
+        })
+    }
+
+    fn palw_tb1_role_freeze_payload(&self, tip: BlockHash, assignment: BlockHash,
+        initial_terms: Option<&kaspa_consensus_core::palw_tb1::common_role::CommonRoleTerms>) -> std::io::Result<Option<Vec<u8>>> {
+        use kaspa_consensus_core::palw_tb1::{common_role::{CommonRoleFreeze, RoleSource}, vss_public::successor_ready::selected_role_ready_cut};
+        let Some(RoleSource::Common(epoch)) = self.palw_tb1_role_source(tip)? else { return Ok(None) };
+        if epoch.assignment != assignment { return Ok(None); }
+        let source = RoleSource::Common(epoch);
+        let schedule = source.schedule();
+        let blue = self.get_header_blue_score(tip).map_err(std::io::Error::other)?;
+        if blue < schedule.vss_and_freeze_blue[4] || blue >= schedule.vss_and_freeze_blue[5] {return Ok(None);}
+        let Some(ready) = selected_role_ready_cut(self, tip, blue.saturating_sub(schedule.vss_and_freeze_blue[0]))? else {return Ok(None)};
+        let daa = self.get_virtual_daa_score();
+        self.read_funded_tb1_state(tip, |state,unspent| {
+            let round = source.round();
+            if state.tb1_common_role_freeze(round)?.is_some() || state.tb1_common_role_assignment(round)?.is_some() {
+                return Ok(None);
+            }
+            let terms = if let Some(handover) = state.tb1_common_handover(round)? {
+                let predecessor = state.tb1_common_role_freeze(handover.source_round)?.ok_or_else(|| std::io::Error::other("missing predecessor ROLE freeze"))?;
+                if handover.assignment != assignment || handover.round() != round || predecessor.id() != handover.assignment {
+                    return Err(std::io::Error::other("ROLE predecessor differs from the selected handover"));
+                }
+                handover.opening.successor(&predecessor.terms).ok_or_else(|| std::io::Error::other("invalid successor terms"))?.1
+            } else {
+                let Some(terms) = initial_terms else {return Ok(None)};
+                terms.clone()
+            };
+            let frozen = CommonRoleFreeze::from_parent(&self.config.params, state, &source, &ready, terms,
+                BlockHash::default(), schedule.vss_and_freeze_blue[5], daa, unspent).map_err(std::io::Error::other)?;
+            let mut bytes = b"TB1CRF01".to_vec();
+            bytes.extend_from_slice(ready.cut.as_byte_slice());
+            borsh::to_writer(&mut bytes, &frozen.terms)?;
+            Ok(Some(bytes))
+        })
+    }
+
+    fn palw_tb1_epoch_start_payload(&self, tip: BlockHash, assignment: BlockHash) -> std::io::Result<Option<Vec<u8>>> {
+        use kaspa_consensus_core::palw_tb1::{common_role::handover::{Handover, TAG, authorization::Statement}, stage_capacity::Allocation};
+        self.read_holder_state(tip, |state,_| {
+            let Some(point) = state.last_point() else {return Ok(None)};
+            let Some(parent_authority) = state.tb1_cohort_authority(assignment)? else {return Ok(None)};
+            let Some([successor,authority,_]) = state.tb1_cohort_successor(parent_authority)? else {return Ok(None)};
+            let (statement,opening) = Statement::certified_opening(&self.config.params,state,authority)?;
+            if statement.parent_assignment != assignment || statement.freeze != successor {return Ok(None);}
+            let mut bytes = TAG.to_vec();
+            bytes.extend_from_slice(statement.role_round.as_byte_slice());
+            borsh::to_writer(&mut bytes,&opening)?;
+            let blue = point.blue_score.checked_add(1).ok_or_else(|| std::io::Error::other("TB1 epoch-start blue overflow"))?;
+            let daa = self.get_virtual_daa_score();
+            let Some(receipt) = Handover::open(state,BlockHash::default(),tip,blue,daa,&bytes)? else {return Ok(None)};
+            let Some(duty) = state.tb1_common_service_duty(successor).map_err(std::io::Error::other)? else {return Ok(None)};
+            if receipt.assignment != successor || receipt.epoch_number != statement.generation
+                || Allocation::check(&self.config.params,state,successor,&receipt.plan,blue,daa,duty.evidence_until_exclusive)?.is_none() {
+                return Ok(None);
+            }
+            Ok(Some(bytes))
+        })
+    }
+
     fn palw_tb1_verify_common_share(&self, tip: BlockHash, assignment: BlockHash, purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
         close: BlockHash, seat: usize, packet: &[u8]) -> std::io::Result<()> {
         self.read_holder_state(tip, |state, _| kaspa_consensus_core::palw_tb1::release_batch_carrier::verify_common_share(

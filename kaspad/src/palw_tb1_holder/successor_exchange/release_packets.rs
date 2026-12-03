@@ -176,3 +176,86 @@ pub(super) fn batch(
     }
     Ok(None)
 }
+
+pub(super) fn reference(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    epoch: &CommonVssEpoch,
+    purpose: RecoveryPurpose,
+    cursor: &mut Option<Hash64>,
+) -> io::Result<Option<Vec<u8>>> {
+    use kaspa_consensus_core::{
+        palw_tb1::{
+            publication::{ExecCertificateReference, PanelCertificateReference},
+            release_batch_carrier::{COMMON_BATCH_TAG, common_batch_packets, matches_common_batch},
+        },
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    };
+    let round = epoch.round_ref(purpose);
+    let Some(close) = selected_close(native, tip, epoch, purpose)? else { return Ok(None) };
+    let mut at = match *cursor {
+        Some(block) if native.is_chain_ancestor_of(block, tip).map_err(io::Error::other)? => block,
+        _ => tip,
+    };
+    for _ in 0..64 {
+        if at == close {
+            *cursor = None;
+            return Ok(None);
+        }
+        let block = native.get_block(at).map_err(io::Error::other)?;
+        if block.hash() != at {
+            return Err(io::Error::other("missing selected release batch body"));
+        }
+        if block.header.daa_score < epoch.plan.rounds[purpose.ordinal() as usize].release_from_daa {
+            *cursor = None;
+            return Ok(None);
+        }
+        for tx in block.transactions.iter().filter(|tx| {
+            tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && !tx.inputs.is_empty() && tx.payload.starts_with(COMMON_BATCH_TAG)
+        }) {
+            let pre_batch = native.get_selected_parent_hash(at).map_err(io::Error::other)?;
+            let Some([certificate, accepted_close, _]) = native.palw_tb1_short_freeze(tip, round)? else { return Ok(None) };
+            if accepted_close != close
+                || (pre_batch != certificate && !native.is_chain_ancestor_of(certificate, pre_batch).map_err(io::Error::other)?)
+            {
+                continue;
+            }
+            if !matches_common_batch(&block, at, &tx.payload) {
+                continue;
+            }
+            let Ok(rows) = common_batch_packets(&tx.payload) else { continue };
+            // Each authenticated release starts with the 4-byte length and the round reference.
+            if rows.iter().any(|p| p.get(4..68) != Some(round.as_byte_slice().as_slice())) {
+                continue;
+            }
+            match native.palw_tb1_assemble_release_batch(tip, purpose, close, &rows) {
+                Ok(payload) if payload == tx.payload => (),
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
+                Err(e) => return Err(e),
+            }
+            if !misaka_palw_remote::tb1_exposure::worker::certificate::batch_was_paid(native, tip, at, tx.id())? {
+                continue;
+            }
+            *cursor = Some(at);
+            return Ok(Some(match purpose {
+                RecoveryPurpose::Exec => ExecCertificateReference { close, batch: at }.encode(),
+                RecoveryPurpose::Panel => PanelCertificateReference { close, batch: at }.encode(),
+                RecoveryPurpose::Role => {
+                    let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)? else { return Ok(None) };
+                    if freeze.block != close || freeze.round != round {
+                        return Err(io::Error::other("selected ROLE freeze differs"));
+                    }
+                    [b"TB1CRA01".as_slice(), freeze.ready_cut.as_byte_slice(), at.as_byte_slice()].concat()
+                }
+            }));
+        }
+        let prior = native.get_selected_parent_hash(at).map_err(io::Error::other)?;
+        if native.get_header_blue_score(prior).map_err(io::Error::other)? >= block.header.blue_score {
+            return Err(io::Error::other("release history stalled"));
+        }
+        at = prior;
+    }
+    *cursor = Some(at);
+    Ok(None)
+}

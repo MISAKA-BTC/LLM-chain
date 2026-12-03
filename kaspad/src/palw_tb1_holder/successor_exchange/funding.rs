@@ -93,11 +93,32 @@ impl Fees {
     }
 }
 
+fn submitted_packet(root: &Path, assignment: Hash64, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(root.join(format!("approved-{assignment}")).join(name))
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !file.metadata()?.is_file() || file.metadata()?.len() > limit as u64 {
+        return Err(invalid("invalid signed common TB1 packet"));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(invalid("oversized signed common TB1 packet"));
+    }
+    Ok(Some(bytes))
+}
+
 impl Exchange {
     /// Select only an artifact the worker authenticated on the current branch.
     /// The operator's packet token is never interpreted as a filesystem path.
     fn authorized_packet(
-        &self,
+        &mut self,
         native: &dyn ConsensusApi,
         tip: Hash64,
         import: u64,
@@ -113,9 +134,43 @@ impl Exchange {
                 None => Ok(false),
             }
         };
+        if name == "role-freeze.packet" {
+            let terms = if epoch.epoch_number == 1 {
+                Some(super::read_configuration(&self.root.join("initial-role-terms.borsh"))?)
+            } else {
+                None
+            };
+            return native.palw_tb1_role_freeze_payload(tip, epoch.assignment, terms.as_ref());
+        }
+        if name == "epoch-start.packet" {
+            return native.palw_tb1_epoch_start_payload(tip, epoch.assignment);
+        }
+        if name == "joint-ready.packet" {
+            use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::{COMMON_JOINT_TAG, selected_purpose_ready_cut};
+            let [exec, panel, _] = &epoch.plan.rounds;
+            if blue < exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4])
+                || blue.saturating_add(1) >= exec.vss_and_freeze_blue[5]
+                || native.get_virtual_daa_score() >= exec.release_from_daa
+                || native.palw_tb1_joint_ready(tip)?.is_some()
+            {
+                return Ok(None);
+            }
+            for purpose in [RecoveryPurpose::Exec, RecoveryPurpose::Panel] {
+                let start = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[0];
+                if selected_purpose_ready_cut(native, tip, purpose, blue.saturating_sub(start))?
+                    .is_none_or(|cut| cut.round != epoch.round_ref(purpose) || cut.qualified_dealers().count() < 3)
+                {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some([COMMON_JOINT_TAG.as_slice(), epoch.assignment.as_byte_slice()].concat()));
+        }
         for (i, purpose) in RecoveryPurpose::ORDERED.into_iter().enumerate() {
             let round = epoch.round_ref(purpose);
             let times = epoch.plan.rounds[i].vss_and_freeze_blue;
+            if name == format!("certificate-reference-{round}.packet") {
+                return super::release_packets::reference(native, tip, epoch, purpose, &mut self.batch_cursor[i]);
+            }
             if name == format!("release-batch-{round}.packet") {
                 return super::release_packets::batch(&self.root, native, (tip, import), epoch, purpose);
             }
@@ -202,11 +257,7 @@ impl Exchange {
         if !config.params.palw_tb1_common_roles_active_at(head.daa_score) {
             return Ok(None);
         }
-        let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None) };
-        if self.current_assignment.is_none_or(|s| s.assignment != epoch.assignment) {
-            return Ok(None);
-        }
-        let Some(seat) = self.selected_seat else { return Ok(None) };
+        let epoch = native.palw_tb1_role_source(tip)?;
         let next = fees.next;
         let count = fees.rows.len();
         for offset in 0..count {
@@ -214,14 +265,53 @@ impl Exchange {
             let fees = self.fees.as_mut().unwrap();
             fees.next = (index + 1) % count;
             let (assignment, name, point) = &fees.rows[index];
-            if *assignment != epoch.assignment || spent(*point) {
+            let assignment = *assignment;
+            let point = *point;
+            let name = name.clone();
+            if spent(point) {
                 continue;
             }
-            let point = *point;
             let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };
-            let name = name.clone();
-            let Some(packet) = self.authorized_packet(native, tip, status.epoch, head.blue_score, &epoch, &name, seat)? else {
-                continue;
+            let packet = if let Some(seat) = (0..4u8).find(|s| name == format!("duty-key-{s}.packet")) {
+                use kaspa_consensus_core::palw_tb1::common_keys::PAYLOAD_LEN;
+                let Some(packet) = submitted_packet(&self.root, assignment, &name, PAYLOAD_LEN)? else { continue };
+                if !native.palw_tb1_check_duty_key_packet(tip, assignment, seat, &packet)? {
+                    continue;
+                }
+                packet
+            } else if let Some(approval) = name
+                .strip_prefix("recovery-")
+                .and_then(|s| s.strip_suffix(".packet"))
+                .and_then(|s| s.parse::<Hash64>().ok())
+                .filter(|id| name == format!("recovery-{id}.packet"))
+            {
+                use kaspa_consensus_core::palw_tb1::common_rebootstrap::{
+                    BODY_LEN, CommonRecovery, MAX_FUNDING_CARRIER_BYTES, key_bound_signed_preview,
+                };
+                if native.palw_tb1_common_initial_recovery(tip)?.is_some() || native.palw_tb1_initial_recovery(tip)?.is_some() {
+                    continue;
+                }
+                let Some(packet) = submitted_packet(&self.root, assignment, &name, MAX_FUNDING_CARRIER_BYTES)? else { continue };
+                let daa = native.get_virtual_daa_score();
+                let blue = head.blue_score.checked_add(1).ok_or_else(|| invalid("TB1 recovery blue overflow"))?;
+                let (approved, preview) = key_bound_signed_preview(&packet, &config.params, daa, blue).map_err(io::Error::other)?;
+                if approved != approval
+                    || borsh::from_slice::<CommonRecovery>(&preview[..BODY_LEN])?.assignment() != assignment
+                    || native.palw_tb1_common_recovery_preview(tip, preview, Some((daa, blue)))?.1 != approval
+                {
+                    return Err(invalid("initial common recovery differs from the approved fee plan"));
+                }
+                packet
+            } else {
+                let Some(RoleSource::Common(epoch)) = &epoch else { continue };
+                if epoch.assignment != assignment || self.current_assignment.is_none_or(|s| s.assignment != assignment) {
+                    continue;
+                }
+                let Some(seat) = self.selected_seat else { continue };
+                let Some(packet) = self.authorized_packet(native, tip, status.epoch, head.blue_score, epoch, &name, seat)? else {
+                    continue;
+                };
+                packet
             };
             if native.palw_bond_payout_payload_v2(PalwBondKeyV2(point)).is_some()
                 || (entry.is_coinbase
@@ -241,6 +331,11 @@ impl Exchange {
             let tx = kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(config, &fees.payer, point, &entry, packet, fees.cap)
                 .map_err(io::Error::other)?;
             handover_votes::current(native, tip, status.epoch)?;
+            if (name == "joint-ready.packet" || (name.starts_with("certificate-reference-") && !tx.payload.starts_with(b"TB1CRA01")))
+                && !misaka_palw_remote::tb1_exposure::worker::certificate::common_control_ready(native, tip, &tx)?
+            {
+                continue;
+            }
             return Ok(Some((tip, status.epoch, tx)));
         }
         Ok(None)

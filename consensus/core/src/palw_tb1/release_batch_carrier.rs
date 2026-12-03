@@ -447,6 +447,20 @@ pub fn matches_common_batch(block: &Block, expected_hash: crate::Hash64, canonic
     marker == Some(successor_marker(canonical_payload))
 }
 
+/// Open the canonical individual packets in a mined common-duty batch for
+/// authentication against the original round, independently of the local quorum.
+pub fn common_batch_packets(payload: &[u8]) -> std::io::Result<Vec<Vec<u8>>> {
+    let rows = decode_successor_rows(payload, 4, 12 + 4 * (4 + MAX_SUCCESSOR_PACKET_BYTES), true)?;
+    if rows.len() < 3 { return Err(std::io::Error::other("common batch lacks a quorum")); }
+    rows.into_iter().map(|row| {
+        let body = Tb1HolderRelease { context: row.context, holder_slot: row.holder_slot, shares: &row.shares };
+        let mut packet = release_message(&body, MAX_SUCCESSOR_PACKET_BYTES)
+            .ok_or_else(|| std::io::Error::other("invalid common release message"))?;
+        packet.extend_from_slice(row.signature);
+        Ok(packet)
+    }).collect()
+}
+
 pub fn successor_batch_template_marker(transactions: &[crate::tx::Transaction], max_bytes: usize, common_active: bool) -> Option<[u8; 64]> {
     let common = common_active && transactions.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(COMMON_BATCH_TAG));
     let payload = successor_payload(transactions, common)?;

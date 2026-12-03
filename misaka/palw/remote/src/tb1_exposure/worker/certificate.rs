@@ -56,7 +56,7 @@ impl BootstrapReleaseDuty {
     }
 }
 
-fn batch_was_paid(native: &dyn ConsensusApi, tip: Hash64, block: Hash64, txid: TransactionId) -> io::Result<bool> {
+pub fn batch_was_paid(native: &dyn ConsensusApi, tip: Hash64, block: Hash64, txid: TransactionId) -> io::Result<bool> {
     if block == tip {
         // The selected child does not exist yet. The funded batch's change
         // is visible only if this transaction has been accepted by virtual.
@@ -86,6 +86,16 @@ impl TemplateTransactionSelector for PublicationSelector {
 pub fn certificate_ready(native: &dyn ConsensusApi, tip: Hash64, tx: &Transaction) -> io::Result<bool> {
     use kaspa_consensus_core::palw_tb1::publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG};
     if !(tx.payload.starts_with(EXEC_CERTIFICATE_TAG) || tx.payload.starts_with(PANEL_CERTIFICATE_TAG)) {
+        return Ok(false);
+    }
+    marked_publication_ready(native, tip, tx)
+}
+
+/// Ask the ordinary miner to validate the marker for these fee-funded common control transactions.
+pub fn common_control_ready(native: &dyn ConsensusApi, tip: Hash64, tx: &Transaction) -> io::Result<bool> {
+    use kaspa_consensus_core::palw_tb1::{publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
+        vss_public::successor_ready::COMMON_JOINT_TAG};
+    if ![EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG, COMMON_JOINT_TAG].iter().any(|tag| tx.payload.starts_with(*tag)) {
         return Ok(false);
     }
     marked_publication_ready(native, tip, tx)

@@ -99,6 +99,7 @@ pub(super) struct Exchange {
     listener: TcpListener,
     current_assignment: Option<AssignmentStart>,
     selected_seat: Option<usize>,
+    batch_cursor: [Option<Hash64>; 3],
     mining_cursor: Option<Hash64>,
     last_ballot_tip: Option<(Hash64, u64)>,
     ballot: Option<handover_votes::Ballot>,
@@ -168,6 +169,7 @@ impl Exchange {
             listener,
             current_assignment: None,
             selected_seat: None,
+            batch_cursor: [None; 3],
             mining_cursor: None,
             last_ballot_tip: None,
             ballot: None,
@@ -200,6 +202,7 @@ impl Exchange {
         self.transfer_history = Default::default();
         self.ready_cuts = [[None; 4]; 3];
         self.released = [None; 3];
+        self.batch_cursor = [None; 3];
         self.common_public_cuts = Default::default();
     }
 
