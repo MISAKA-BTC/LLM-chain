@@ -292,10 +292,10 @@ impl Exchange {
                 None => return Ok(()),
             },
         };
-        self.begin_assignment(epoch.assignment, tip, status.epoch);
         if key.verification_key.as_slice() != epoch.keys[slot].as_slice() {
             return Err(io::Error::other("operational key differs from selected common duty"));
         }
+        self.begin_assignment(epoch.assignment, tip, status.epoch);
         let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common;
         common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
@@ -419,9 +419,24 @@ impl Exchange {
             if completed == 30 && let Some(start) = self.current_assignment {
                 let elapsed_ms = start.observed.elapsed().as_millis();
                 let completion_tip = native.get_sink();
+                let Ok(completion) = native.get_header(completion_tip) else {
+                    kaspa_core::warn!("[palw-tb1-holder] VSS completion header unavailable assignment={} seat={slot} purpose={} completion_tip={completion_tip}", start.assignment, purpose.name());
+                    return result;
+                };
+                let schedule = &epoch.plan.rounds[p];
+                let on_branch = matches!(native.is_chain_ancestor_of(start.tip, tip), Ok(true))
+                    && matches!(native.is_chain_ancestor_of(tip, completion_tip), Ok(true));
+                // Sample validity is local telemetry. A late observation never
+                // rolls back an acknowledged and persisted private transfer.
+                let same_view = start.import_epoch == status.epoch
+                    && handover_votes::current(native, completion_tip, status.epoch).is_ok();
+                let within_window = completion.blue_score < schedule.vss_and_freeze_blue[0]
+                    && completion.daa_score < schedule.release_from_daa;
+                let sample_usable = same_view && on_branch && within_window;
                 kaspa_core::info!(
-                    "[palw-tb1-holder] VSS exchange complete assignment={} seat={slot} purpose={} exchange_tip={tip} exchange_blue={} exchange_daa={} elapsed_ms={elapsed_ms} start_tip={} start_import_epoch={} exchange_import_epoch={} completion_tip={completion_tip}",
-                    start.assignment, purpose.name(), head.blue_score, head.daa_score, start.tip, start.import_epoch, status.epoch
+                    "[palw-tb1-holder] VSS exchange complete assignment={} seat={slot} purpose={} exchange_tip={tip} exchange_blue={} exchange_daa={} elapsed_ms={elapsed_ms} start_tip={} start_import_epoch={} exchange_import_epoch={} completion_tip={completion_tip} completion_blue={} completion_daa={} exchange_cut_blue={} release_from_daa={} sample_usable={sample_usable}",
+                    start.assignment, purpose.name(), head.blue_score, head.daa_score, start.tip, start.import_epoch, status.epoch,
+                    completion.blue_score, completion.daa_score, schedule.vss_and_freeze_blue[0], schedule.release_from_daa
                 );
             }
         }
