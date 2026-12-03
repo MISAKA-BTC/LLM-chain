@@ -28,7 +28,8 @@ CLASS = 'f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854
 INVENTORY = 'd1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81'
 CONTAINER = '2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be'
 ROLLOUT_MANIFEST = 'dc13a3c372ca5553f83ea5f891589bc0fa0b9a34eac0bcc92da92926c6b11405'
-MANIFEST_DIGESTS = (ROLLOUT_MANIFEST, '9c52ed50f8e91a00900770a48008693c7d85ff4b4e3b4845888ebe9d1d43ee87')
+SERVICE_MANIFEST = 'd87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434'
+MANIFEST_DIGESTS = (ROLLOUT_MANIFEST, SERVICE_MANIFEST, '9c52ed50f8e91a00900770a48008693c7d85ff4b4e3b4845888ebe9d1d43ee87')
 CANDIDATE = '651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a'
 ADDRESS = 'misakatest:qf86yr8pd2tddtmxcgv2ka669jl4892th6eze9nswk734ucdmhm7klmfjr2g2xjccdys40zslud2erdzfmyngfxsw2f2k3upc5f2my0hnll0wcyk'
 REGISTRANT_BOND = '5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1'
@@ -37,6 +38,10 @@ ROOTS = {
     '0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2': 6081608351,
     '0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1': 243264334061,
 }
+CONSENT_FEE_INPUT = '001f1b7c467795292bcd846d5bfd48ca60fe4b4a2ac66ffa9185783866963915871771427de8985539804bdc144c9f56f0f99ab15a3997c2d9a990e715e8d705:1'
+CONSENT_INPUT_SOMPI = 6_081_608_351
+CONSENT_FEE_CAP = 721_562
+
 # Native lifecycle version (u16 LE), object discriminant 175, binding version (u16 LE), class and root.
 BINDING_PREFIX = bytes.fromhex('0100af0100' + CLASS + CONTAINER)
 BINDING_SHA256 = '7c340b64da102b5bf72c6068d093049b1aa519fe41bea83a0f8e086e3770961d'
@@ -352,6 +357,7 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory):
             and bytes.fromhex(support['payload']).startswith(b'MAD2BD01')
             and support['inputs'][0]['signatureScript'], 'expected signed committee service carrier')
     source = point(support['inputs'][0]['previousOutpoint'])
+    require(source == CONSENT_FEE_INPUT, 'committee consent requires its approved fee input')
     require(source not in ROOTS and source != point(json.loads(funding.read_bytes())['point']),
             'committee carrier consumes a SmolLM2 input')
     reply = rpc.call('getPalwAcceptanceReads', dict(reserveBlocks=[], outpoints=[source]))
@@ -363,6 +369,8 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory):
             and type(change['value']) is int and 0 < change['value'] < coin['amount']
             and change['scriptPublicKey'] == format(coin['scriptVersion'], '04x') + coin['scriptHex'],
             'separate committee carrier has invalid funding or change')
+    require(coin['amount'] == CONSENT_INPUT_SOMPI and change['scriptPublicKey'] == SCRIPT
+            and coin['amount'] - change['value'] <= CONSENT_FEE_CAP, 'committee consent exceeds approved funding terms')
     combined = directory / 'funded-committee.json'
     combined.write_text(json.dumps({**base, 'bondConsentTransaction': support}))
     output = directory / 'enrollment-packet.json'

@@ -973,3 +973,7 @@ kaspad と misaka-cli の型検査は終了0。TB1・MAD2・Court の拡張対�
 ### MAD2証拠窓と資本割当入力の再照合
 
 DAA 23,389〜23,485 の既存193ヘッダーから、32 DAA と64 DAAの経過時間を算出し、採択照会用の比較を docs/devnet/palw-testnet-mad2.md に記録。公開4台を読み取り専用で照会し、全台同期、virtual DAA 23,932、同一sink 3a41189a11b0b4a3c2ae9f23f64cd9f5b24634c40ecb4c7697844a90b77595b7a46b9d2c54e5de81bcf9d2f32da46615b6660e58e628afc8f5c8b8a444b880e5 を確認した。SmolLM2の委員会登録と有償認可は全台とも未成立。testnet12-smol-assignment-funding-23792.json の指定手数料入力には2,776,218,151 sompiが残り、4台ともPALW拘束・stake・mempool消費は検出されなかった。登録者Bondは既知かつ拘束中。送信直前に再照合する。
+
+### testnet-12 初回委員会の役務鍵と資金
+
+MAD2証拠期間64 DAA、SmolLM2初回資本割当20,165,333,013 sompiと指定入力の手数料上限287,337 sompiを採択。別取引 MAD2BD01 の指定入力と手数料上限721,562 sompiも承認済み。4台のDAA 23,934の照合結果を専用入力原票に記録した。IBMと169.58では既存 serviceSeats JSONを確認できず、指定順で4台に各2個のML-DSA-87役務鍵を生成。CLI digestと既知の公開鍵導出ベクトルを照合し、公開部分のみ集約した。未署名manifestと用途別assignmentはMAD2手順書を参照。担保額、役務終端、所有者の同意、公開有効化は別工程。登録搬送20件・手数料予算10件の対象回帰成功。

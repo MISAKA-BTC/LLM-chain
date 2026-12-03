@@ -44,7 +44,7 @@ testnet-12 の証拠期間候補を[選択枝の193ヘッダー](../evidence/pal
 | 32 DAA | 130 | 81.72・84.57・87.81 |
 | 64 DAA | 66 | 168.08・170.53・172.98 |
 
-64 DAA案は、期限内に記録された票またはcommitmentについて、監視者が期限後に矛盾を発見して提出する時間を多く取る。退任席の担保拘束もその分長くなる。標本は重複窓で、署名収集・搬送・ブロック包含の成功を測定していない。将来の実時間はチェーン速度に依存する。両案とも合意判定には投票の排他的期限に加算したDAAを使用する。
+testnet-12では64 DAAを採択した。これにより、期限内に記録された票またはcommitmentについて、監視者が期限後に矛盾を発見して提出する時間を多く取る。退任席の担保拘束もその分長くなる。標本は重複窓で、署名収集・搬送・ブロック包含の成功を測定していない。将来の実時間はチェーン速度に依存する。両案とも合意判定には投票の排他的期限に加算したDAAを使用する。
 
 RFC-0012 §1 と RFC-0016・0017 は役務bondの区分、正規期間の前に認証した有限planへのBFT 5%の支払い、元の予約と期限を定める。各委員に対する新しい稼働率の数値や自動復帰を定義していない。候補では元期間、凍結 roster の署名、所定の席数、事前選択された支払先を検証する。
 
@@ -77,7 +77,7 @@ SmolLM2の提案・開示を収録した後、3票を集める前に `python3 sc
 
 **市場移行の発効条件。** testnet-12 の当該 rollout は、公開 chain card の `migrationActivationDaa`、`commonRolesActivationDaa`、`initialRecoveryActivationDaa` の一致、選択親の DAA 到達、共通認可と市場の適格性を使う。登録者付き SmolLM2 の既存市場は、正規の採用決定を契機に当該モデルの旧 POSITION・reserve・未決責任を処理する。移行中の市場は `marketMigrationPending`、妨げている claim は `marketMigrationWaitingClaim` で追う。genesis の別モデルに残る claim はその元契約で処理する。
 
-**別件の採択・支出判断。** [資本割当の資金候補](../evidence/palw/testnet12-smol-assignment-funding-23792.json)で、登録者 bond の `:1` に **20,165,333,013 sompi** を割り当てる案を特定した。bond 自体は登録済み担保として保ち、sequence 1 の配分指示に署名する。手数料には同資料の `input`（2,776,218,151 sompi、index 0）を使い、`changeAddress` へ釣銭を戻す。上限は **287,337 sompi**、上限適用時の釣銭は 2,775,930,814 sompi。資本割当の採択とこの入力の支出承認はともに未取得。
+**承認済みの初回資本割当。** [資本割当の資金候補](../evidence/palw/testnet12-smol-assignment-funding-23792.json)で、登録者 bond の `:1` に **20,165,333,013 sompi** を割り当てる。bond 自体は登録済み担保として保ち、sequence 1 の配分指示に署名する。手数料には同資料の `input`（2,776,218,151 sompi、index 0）を使い、`changeAddress` へ釣銭を戻す。上限は **287,337 sompi**、上限適用時の釣銭は 2,775,930,814 sompi。有償認可・市場移行後に、指定入力が未使用・非拘束であることを再照合して実行する。この承認は当該割当1件とその手数料に限る。
 
 採択時に使用する通常経路は以下のとおり。
 
@@ -108,7 +108,7 @@ burn 額、初回役務の排他的終端、正の証拠期間、席ごとの担
 | 担保同意 MAD2BD01 | 39,524 | 47,015 | 57,725 | 188,060 | 721,562 |
 | 同一ブロックの合計 | 60,504 | 75,486 | 96,906 | 301,944 | 1,211,324 |
 
-[Mass算定](../../consensus/core/src/mass/mod.rs)では、上記形状のサイズは本文＋7,491、computeはサイズ＋10,710、transientはサイズ×4。[通常の資金手当て](../../misaka/pq/validator-core/src/palw_carrier.rs)での価格は compute×10 にその4分の1の切捨てを加える。担保同意の721,562 sompiは承認済み5取引の外数。実行前に別の手数料入力・釣銭・役務担保への所有者同意と、同一templateで他の義務・実際のstorage Massを含めた余裕を確認する。固定済み公開manifestには役務席の追加項目がなく、署名準備には元の投票順に対応する4件のBondと計8個の役務公開鍵を要する。
+[Mass算定](../../consensus/core/src/mass/mod.rs)では、上記形状のサイズは本文＋7,491、computeはサイズ＋10,710、transientはサイズ×4。[通常の資金手当て](../../misaka/pq/validator-core/src/palw_carrier.rs)での価格は compute×10 にその4分の1の切捨てを加える。担保同意の721,562 sompiは承認済み5取引の外数。[専用入力と上限](../evidence/palw/testnet12-mad2-consent-fee-candidate.json)を別途承認済み。実行前に別の手数料入力・釣銭・役務担保への所有者同意と、同一templateで他の義務・実際のstorage Massを含めた余裕を確認する。固定済み公開manifestには役務席の追加項目がなく、署名準備には元の投票順に対応する4件のBondと計8個の役務公開鍵を要する。
 
 - 担保付き世代を初回登録する場合は公開委員会 manifest に `serviceSeats` を追加する。各席は元の登録順で `bond`（transactionId, index）、`stopKeyHex`、`resumeKeyHex` を指定する。`mining review-mad2-service-bonds` は `--manifest` と `--pinned-block` に対し、各 bond、署名する message、拘束額、期限を表示する。
 - 各所有者は `mining sign-mad2-service-bond` にレビュー済みの `--approved-message` と `--slot`、`--owner-seed` を指定する。同じ manifest と pinned block を使う。役務同意は投票と独立している。
@@ -119,3 +119,5 @@ burn 額、初回役務の排他的終端、正の証拠期間、席ごとの担
 この変更の確認はソースと差分に限定した。公開設定の採択、委員会登録、投票、支出、restart・reorg・IBD は今回の実績に含めない。
 
 SmolLM2 専用の `smol_admission_carriers.py enrollment` は `--manifest` の元ファイルを SHA256 で固定する。別途承認済みの `fund-mad2-service-bonds` 出力だけを `--bond-consent-transaction` に指定する。追加引数 `--cli` と `--borsh-port` で通常 CLI と同一ノードの Borsh 口を選ぶ。署名前に登録者の費用を元の上限で固定し、補助取引を同封した公開登録を準備する。手数料 journal には補助取引の入力・額・お釣りから求めた独立費用と署名済み原文を保管する。 `heartbeat-packet enrollment` は再起動後も同じ SignedStage を返し、`verify-enrollment` は両取引の同一blockでの収録と次の選択子の受理を照合する。`verify-budget` は登録者五件の計と追加費用を個別に報告する。
+
+[初回4席の未署名manifest](../evidence/palw/testnet12-mad2-service-seats-public.json) は登録順に IBM・5.104・169.58・95.111、Bond index は0・5・7・6。各ホストの停止・解除用の役務鍵は /root/testnet12-mad2-service/seat-N/ に保管する（N は0始まり）。元の投票鍵と新規役務鍵計12個の重複なし。停止用 assignment は `453ebc66d3fcefeffcba58f2faf9c778359f2cc5a019e826d9d96a83cfc5695e8c75e74848cd900df958f559e812e82092f1cf42b66076bc3d1992aef2810c07`、解除用は `fb59319d77b7ff6b91c86356358cfee9ee4e1b3245f66ea547c1db14d8858346ff3885b1e2afcae1d341541c2e8c976181e647cad06b90904b2f3d97efedd93d`。各Bond所有者の拘束同意と公開有効化は未実施。

@@ -1,0 +1,18 @@
+{
+  "network": "testnet-12",
+  "purpose": "Unsigned separate MAD2BD01 fee input candidate",
+  "input": "001f1b7c467795292bcd846d5bfd48ca60fe4b4a2ac66ffa9185783866963915871771427de8985539804bdc144c9f56f0f99ab15a3997c2d9a990e715e8d705:1",
+  "inputSompi": 6081608351,
+  "confirmedDaa": 19852,
+  "sink": "ae4367083adc8d3a6c0c176250241b929caef4b73cf1ba5a0f75fb7ba4b57e7084c5f314a5d8076e7a4b2a06d41a6a55dbbf690d022732a7696e87f21fefa90a",
+  "virtualDaa": 23934,
+  "maxFeeSompi": 721562,
+  "changeAtCapSompi": 6080886789,
+  "changeAddress": "misakatest:qf86yr8pd2tddtmxcgv2ka669jl4892th6eze9nswk734ucdmhm7klmfjr2g2xjccdys40zslud2erdzfmyngfxsw2f2k3upc5f2my0hnll0wcyk",
+  "observedNodes": [
+    "misaka-ibm",
+    "root@5.104.81.23",
+    "root@95.111.236.186",
+    "root@169.58.232.113"
+  ]
+}
