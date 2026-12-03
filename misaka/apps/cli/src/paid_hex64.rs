@@ -28,7 +28,7 @@ use std::{fs::File, io::{BufWriter, Write}, path::{Path, PathBuf}};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
-    close_block: PathBuf,
+    close_block: SourceBody,
     slot: u64,
     artifact: Option<PathBuf>,
     tokenizer: Option<PathBuf>,
@@ -37,6 +37,41 @@ struct Request {
     base: Option<PathBuf>,
     frame: Option<PathBuf>,
     operation: Operation,
+}
+
+/// Existing requests name a JSON block file. A hash selects authenticated
+/// retained Court material, or the node's verified block body when online.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum SourceBody {
+    File(PathBuf),
+    Selected { block_hash: Hash64 },
+    #[serde(skip)]
+    Loaded(Box<kaspa_consensus_core::block::Block>),
+}
+
+impl SourceBody {
+    async fn resolve_online(
+        &mut self, client: &kaspa_wrpc_client::KaspaRpcClient, state: &PalwChainStateV2,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if let Self::Selected { block_hash } = self {
+            let block = match state.qf1_retained_source_body(*block_hash)? {
+                Some(block) => block,
+                None => fetch_authenticated_body(client, *block_hash).await?,
+            };
+            *self = Self::Loaded(Box::new(block));
+        }
+        Ok(())
+    }
+
+    fn open(self, state: &PalwChainStateV2) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
+        match self {
+            Self::File(path) => accepted_body(&path, 64 << 20),
+            Self::Loaded(block) => Ok(*block),
+            Self::Selected { block_hash } => state.qf1_retained_source_body(block_hash)?
+                .ok_or_else(|| format!("missing retained body {block_hash}; supply a block file for offline use").into()),
+        }
+    }
 }
 
 impl Request {
@@ -66,7 +101,7 @@ enum Operation {
     MaterialRequestStatus { claim: Hash64, actor: Hash64 },
     MaterialReply { claim: Hash64, actor: Hash64, request_block: Hash64, payload: PathBuf, fees: [Funding; 2] },
     Challenge {
-        original_block: PathBuf,
+        original_block: SourceBody,
         evidence: Challenge,
         /// If present, fund the selected seat's notice. The Court disclosure
         /// may then be submitted separately with its own fee inputs.
@@ -87,14 +122,14 @@ enum Operation {
         supplier: Option<SupplierOffer>,
         fees: [Funding; 3],
     },
-    Award { original_block: PathBuf, source_block: Option<PathBuf>, job_token_ids: Option<Vec<u32>>, fees: [Funding; 3] },
+    Award { original_block: SourceBody, source_block: Option<PathBuf>, job_token_ids: Option<Vec<u32>>, fees: [Funding; 3] },
     Final {
-        original_block: PathBuf,
+        original_block: SourceBody,
         job_token_ids: Option<Vec<u32>>,
         fees: [Funding; 3],
     },
     Replay {
-        original_block: PathBuf,
+        original_block: SourceBody,
         panel_seed: PathBuf,
         replay_directory: Option<PathBuf>,
         fees: [Funding; 2],
@@ -394,7 +429,15 @@ pub async fn prepare_online(
     path: &Path, header: &kaspa_rpc_core::RpcHeader,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     use kaspa_rpc_core::api::rpc::RpcApi;
-    let request = Request::load(path)?;
+    let mut request = Request::load(path)?;
+    request.close_block.resolve_online(client, state).await?;
+    match &mut request.operation {
+        Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
+        | Operation::Final { original_block, .. } | Operation::Award { original_block, .. } => {
+            original_block.resolve_online(client, state).await?;
+        }
+        _ => {}
+    }
     let tip_body = if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }
         | Operation::Award { source_block: None, .. }) {
         Some(fetch_authenticated_body(client, header.hash).await?)
@@ -451,7 +494,7 @@ fn prepare_with_tip(
         Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. } | Operation::Award { fees, .. } => fees,
     };
     check_fee_inputs(state, fees)?;
-    let close = accepted_body(&request.close_block, 64 << 20)?;
+    let close = request.close_block.open(state)?;
     let (receipt, cert) = state.tb1_certified_exec(point.block, close.hash()).ok_or("missing selected EXEC certificate")?;
     let (context, registration, _) =
         ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot).map_err(|_| "invalid certified EXEC slot")?;
@@ -529,7 +572,7 @@ fn prepare_with_tip(
             palw_qf1::{hex64_terminal, hex64_tiles},
             palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation},
         };
-        let original = accepted_body(&original_block, 64 << 20)?;
+        let original = original_block.open(state)?;
         let reference =
             Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
         reference.check_execution_slot(reference.claim, attempt, &slot)?;
@@ -627,7 +670,7 @@ fn prepare_with_tip(
     if let Operation::Award { original_block, source_block, fees: [a, b, c], .. } = request.operation {
         use kaspa_consensus_core::palw_state_v2::moe3_award;
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{TAG, resolve_moe3_award_work};
-        let original = accepted_body(&original_block, 64 << 20)?;
+        let original = original_block.open(state)?;
         let file_body = source_block.as_deref().map(|path| accepted_body(path, 64 << 20)).transpose()?;
         let source = file_body.as_ref().or(tip_body).ok_or("offline award preparation requires the source block body")?;
         if pinned_block.is_some_and(|pinned| pinned != source.hash()) {
@@ -656,7 +699,7 @@ fn prepare_with_tip(
     }
     if let Operation::Final { original_block, fees: [a, b, c], .. } = request.operation {
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG};
-        let original = accepted_body(&original_block, 64 << 20)?;
+        let original = original_block.open(state)?;
         let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
         source.reference.check_execution_slot(source.reference.claim, attempt, &slot)?;
         let mut disclosure = TAG.to_vec();
@@ -813,7 +856,7 @@ fn prepare_with_tip(
             packet
         }
         Operation::Replay { original_block, panel_seed, replay_directory, fees: [reply_fee, reference_fee] } => {
-            let original = accepted_body(&original_block, 64 << 20)?;
+            let original = original_block.open(state)?;
             let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
             let reference = source.reference;
             reference.check_execution_slot(reference.claim, attempt, &slot)?;
@@ -1159,6 +1202,16 @@ pub fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod approval_retry_tests {
     use super::*;
+
+    #[test]
+    fn source_body_accepts_existing_paths_and_explicit_block_hashes() {
+        let hash = Hash64::from_u64_word(19);
+        let parse = serde_json::from_value::<SourceBody>;
+        assert!(matches!(parse(serde_json::json!("close.json")), Ok(SourceBody::File(path)) if path == Path::new("close.json")));
+        assert!(matches!(parse(serde_json::json!({"block_hash":hash})), Ok(SourceBody::Selected { block_hash }) if block_hash == hash));
+        assert!(parse(serde_json::json!({"block_hash":"invalid"})).is_err());
+        assert!(parse(serde_json::json!({"block_hash":hash,"path":"other.json"})).is_err());
+    }
 
     #[test]
     fn retry_returns_the_same_signed_reply_and_rejects_another_duty() {

@@ -43,6 +43,10 @@ grep -aqF -- "$PIN" "$BIN_DIR/kaspad"
 2. 実ロールアウトは前段の回帰・隔離再生を通した同一バイナリを使う。各サービスの実パスと appdir を確認し、正常停止した定点コピーまたは一貫したsnapshotを取る。署名者を二重に起動しない。保存済みexposure・vote journalを同じ席のまま開く。監視プロセスとリレーの役割を保つ。
 3. 新PID・digest・P2Pの実ピアと同期を確認する。前後で同一の pin を上記スクリプトで比較し、既受理 claim の元期限・未決義務・責任lot、未消費/消費済みTicket、報酬UTXO・POSITION balancesを別途照合する。新しい実受賞があれば、その効果を含む選択子でも記録する。
 
+## 有償Original・G14・Finalの本文指定
+
+`mining paid-hex64` の要求JSONでは、`close_block` と各段階の `original_block` に既存のRPC block JSONのパス、または `{"block_hash":"<128桁hex>"}` を指定できる。後者は指定した選択枝の保持本文を照合し、未保持の場合はオンラインNodeから同じhashの本文を取得する。保持資料の破損はエラーとして扱う。G14には当該ClaimのOriginal収録blockと認証済みEXEC closeを指定する。
+
 ## 隔離 reorg と IBD
 
 - 同じ候補を使い、停止整合コピーを別 appdir、別P2P/RPC、公開ピアから隔離したネットワークで起動する。隔離では席・TB1・BFT署名鍵と本番journalを起動対象から外す。検証元は保存済みの実分岐ブロックと対応する共通祖先・採択済み新枝を持つアーカイブ。現行ネットに枝を送出しない。

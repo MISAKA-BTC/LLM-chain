@@ -1033,7 +1033,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let (live, header) = selected_carriage(&node, tip).await?;
-        let close = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, reference.close).await.map_err(error)?;
+        let close = qf1_source_body(&node, &live.state, reference.close).await?;
         let (blue, daa) = lifecycle_inclusion_clock(&node, &header, original_tx).await?;
         qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native, blue, daa)
             .map_err(error)?;
