@@ -101,6 +101,10 @@ impl CommonDutyKeyBinding {
         if !super::signatures::verify(&owner, owner_sig, body, OWNER_DOMAIN) {
             return Err("invalid TB1 operator authorization");
         }
+        self.verify_operational_possession(body, possession)
+    }
+
+    fn verify_operational_possession(&self, body: &[u8; BODY_LEN], possession: &[u8; 4627]) -> Result<(), &'static str> {
         ml_dsa_87::portable::verify(
             &ml_dsa_87::MLDSA87VerificationKey::new(self.signing_key),
             body,
@@ -124,6 +128,16 @@ impl CommonDutyKeyBinding {
                 .map_err(|_| "invalid TB1 channel possession")?;
         }
         Ok(())
+    }
+
+    /// Authenticate all four operational keys before the Bond owner signs this exact body.
+    pub fn verify_possessions(
+        body: &[u8; BODY_LEN], possession: &[u8; 4627], channels: &[u8],
+    ) -> Result<Self, &'static str> {
+        let binding: Self = borsh::from_slice(body).map_err(|_| "invalid TB1 duty key fields")?;
+        binding.verify_operational_possession(body, possession)?;
+        binding.verify_channels(body, channels)?;
+        Ok(binding)
     }
 
     /// Open a public channel from a previously accepted binding. The holder
@@ -210,6 +224,11 @@ mod tests {
             rows.extend(ml_dsa_87::sign(&key.signing_key, &body, context, [0; 32]).unwrap().as_slice());
         }
         assert!(binding.verify_channels(&body, &rows).is_ok());
+        let operational_proof = ml_dsa_87::sign(&operational.signing_key, &body, POSSESSION_DOMAIN, [0; 32]).unwrap();
+        let operational_proof = operational_proof.as_slice().try_into().unwrap();
+        assert_eq!(CommonDutyKeyBinding::verify_possessions(&body, operational_proof, &rows).unwrap(), binding);
+        assert!(CommonDutyKeyBinding::verify_possessions(&body, operational_proof, &rows[..rows.len() - 1]).is_err());
+        assert!(CommonDutyKeyBinding::verify_possessions(&body, &[0; 4627], &rows).is_err());
         let mut payload = [TAG.as_slice(), body.as_slice(), &[0; 4627 + 4627], rows.as_slice()].concat();
         assert_eq!(payload.len(), PAYLOAD_LEN);
         for purpose in super::super::rebootstrap::RecoveryPurpose::ORDERED {
