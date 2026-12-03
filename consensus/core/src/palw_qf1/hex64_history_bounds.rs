@@ -3,7 +3,7 @@
 //! operands, as the demand evaluator does. Saturation only increases a refusal.
 use std::collections::{BTreeMap, BTreeSet};
 use crate::palw_tir_artifact_v1::{PALW_TIR_ROW_PIECE_BYTES_V1, palw_tir_instance_leaves_v1, palw_tir_row_bytes_v1};
-use misaka_palw_tir::{Block, Prim, Ref, TirProgramV1, demand::history_length_v1, validate::ProgramInfo};
+use misaka_palw_tir::{Block, Dim, Node, Prim, Ref, TirProgramV1, demand::history_length_v1, validate::ProgramInfo};
 use super::hex64_history::{LIMITS, MAX_PIECES, MAX_TILES, PARAM_FRAGMENT_BYTES, MAX_COURT_BYTES};
 
 #[derive(Clone, Copy, Default)]
@@ -50,6 +50,32 @@ fn reachable_tiles(block: &Block, inputs: &[Ref], h: usize) -> Result<u64, &'sta
     Ok(tiles)
 }
 
+// A symbol identifies a single coordinate shared by every demand on that axis.
+type FixedAxes = [Option<(usize, usize)>; misaka_palw_tir::types::MAX_RANK];
+
+fn operand_axes(node: &Node, operand: usize, shape: &[Dim], axes: FixedAxes) -> FixedAxes {
+    let output = &node.out.shape;
+    let mut result = FixedAxes::default();
+    for (axis, dim) in shape.iter().enumerate() {
+        let mapped = match &node.prim {
+            Prim::Transpose { perm } => perm.iter().position(|&p| usize::from(p) == axis),
+            Prim::MatMul if shape.len() == output.len() && axis + 2 < shape.len() => Some(axis),
+            Prim::ReduceSum { axis: reduced } | Prim::ReduceMax { axis: reduced }
+                if axis != usize::from(*reduced) => Some(axis),
+            Prim::Add | Prim::Sub | Prim::Mul | Prim::Div { .. } | Prim::Compare { .. } | Prim::Select =>
+                output.len().checked_sub(shape.len()).map(|offset| offset + axis),
+            Prim::Reshape | Prim::Cast | Prim::Clamp { .. } | Prim::IntExp | Prim::IntRsqrt | Prim::IntLn | Prim::Log2Floor =>
+                output.len().checked_sub(shape.len() - axis).filter(|&k| output[k..] == shape[axis..]),
+            // With a one-dimensional lookup table, a non-batched axis-zero gather
+            // takes its index directly at the output coordinate.
+            Prim::Gather { axis: 0, batch_dims: 0 } if operand == 1 && shape == output.as_slice() => Some(axis),
+            _ => None,
+        };
+        if let Some(k) = mapped && output.get(k) == Some(dim) { result[axis] = axes[k]; }
+    }
+    result
+}
+
 /// Demand memoises each (context, node, element). Accumulate incoming reads
 /// before charging a shared ancestor, and stop at committed operand openings.
 /// Fixed-state lookups may enter other contexts; keep the existing bound there.
@@ -57,19 +83,41 @@ fn memoised_work(block: &Block, geometry: &[(u64, u64)]) -> Option<(u64, u64)> {
     let target = geometry.len().checked_sub(1)?;
     let mut requested = vec![0u64; geometry.len()];
     requested[target] = 1;
+    let mut axes = vec![FixedAxes::default(); geometry.len()];
     let mut elements = 0u64;
     let mut terms = 0u64;
     for j in (0..=target).rev() {
         let n = &block.nodes[j];
         let (extent, reduction) = geometry[j];
-        let count = requested[j].min(extent);
+        let mut partition = extent;
+        for (axis, dim) in n.out.shape.iter().enumerate() {
+            if let Dim::Fixed(width) = *dim && axes[j][axis].is_some() { partition /= u64::from(width); }
+        }
+        let count = requested[j].min(partition);
         if count == 0 || (j != target && n.commit) { continue; }
         elements = elements.saturating_add(count);
         terms = terms.saturating_add(count.saturating_mul(reduction));
         let reads = count.saturating_mul(reduction.max(1));
-        for input in &n.inputs {
+        let mut fixed = axes[j];
+        if count == 1 {
+            for (axis, dim) in n.out.shape.iter().enumerate() {
+                if matches!(dim, Dim::Fixed(width) if *width > 1) { fixed[axis].get_or_insert((j, axis)); }
+            }
+        }
+        for (operand, input) in n.inputs.iter().enumerate() {
             match *input {
-                Ref::Node(k) => requested[k as usize] = requested[k as usize].saturating_add(reads),
+                Ref::Node(k) => {
+                    let k = k as usize;
+                    let incoming = operand_axes(n, operand, &block.nodes[k].out.shape, fixed);
+                    if requested[k] == 0 {
+                        axes[k] = incoming;
+                    } else {
+                        for (prior, next) in axes[k].iter_mut().zip(incoming) {
+                            if *prior != next { *prior = None; }
+                        }
+                    }
+                    requested[k] = requested[k].saturating_add(reads);
+                }
                 Ref::State(_) => return None,
                 _ => {}
             }
@@ -202,6 +250,19 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matmul_preserves_batch_coordinate_and_transpose_moves_it() {
+        use misaka_palw_tir::{DType, TensorType};
+        let mut node = Node { prim: Prim::MatMul, inputs: vec![],
+            out: TensorType::fixed(DType::I32, &[32, 1, 98]), commit: false };
+        let fixed = [Some((19, 0)), None, Some((19, 2)), None];
+        let operand = TensorType::fixed(DType::I32, &[32, 64, 98]);
+        assert_eq!(operand_axes(&node, 1, &operand.shape, fixed), [fixed[0], None, None, None]);
+        node.prim = Prim::Transpose { perm: vec![1, 2, 0] };
+        let operand = TensorType::fixed(DType::I32, &[98, 32, 1]);
+        assert_eq!(operand_axes(&node, 0, &operand.shape, fixed), [fixed[2], fixed[0], None, None]);
+    }
 
     #[test]
     fn memoised_work_bounds_shared_inputs_and_preserves_state_fallback() {
