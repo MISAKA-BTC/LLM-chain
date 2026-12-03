@@ -146,6 +146,7 @@ pub fn prepare_for_parent(
     if request.max_leaves > court_limit {
         return Err(format!("requested {} trace leaves exceed the Court limit of {}", request.max_leaves, court_limit).into());
     }
+    let (difficulty, target) = params.palw_paid_registration_target(parent_daa).ok_or("no adopted paid EXEC target")?;
     let ticket_qualified_panel = params.palw_ticket_qualified_panel_active_at(parent_daa);
     if ticket_qualified_panel && request.hex64.is_none() {
         return Err("new paid mining registration requires an authorized HEX64 descriptor".into());
@@ -313,7 +314,6 @@ pub fn prepare_for_parent(
         _ => None,
     };
     let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
-    let (difficulty, target) = params.palw_paid_registration_target(parent_daa).ok_or("no adopted paid EXEC target")?;
     let terms = ExecInputTerms {
         qf1: Some(mode),
         registration_anchor: preparation,
@@ -396,6 +396,9 @@ pub fn prepare_for_parent(
     let mut result = serde_json::json!({"transactions":transactions,"freezeParent":request.parent,"freeze":Hash64::from_bytes(freeze),
         "panelPayees":payees.iter().map(|(actor, bond, payout)| serde_json::json!({"actor":actor,"bond":bond.0,"payout":payout})).collect::<Vec<_>>(),
         "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,"class":class,"descriptor":descriptor});
+    result["difficultySnapshot"] = serde_json::json!(difficulty);
+    result["targetHex"] = serde_json::json!(faster_hex::hex_string(&target));
+    result["ticketQualifiedPanel"] = serde_json::json!(ticket_qualified_panel);
     if let Some(preview) = funding_preview { result["fundingAtParent"] = preview; }
     if let Some(room) = court_room { result["courtBucketAtParent"] = room; }
     if let Some(bytes) = work_material_bytes {

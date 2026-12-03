@@ -47,6 +47,8 @@ grep -aqF -- "$PIN" "$BIN_DIR/kaspad"
 
 `mining paid-hex64` の要求JSONでは、`close_block` と各段階の `original_block` に既存のRPC block JSONのパス、または `{"block_hash":"<128桁hex>"}` を指定できる。後者は指定した選択枝の保持本文を照合し、未保持の場合はオンラインNodeから同じhashの本文を取得する。保持資料の破損はエラーとして扱う。G14には当該ClaimのOriginal収録blockと認証済みEXEC closeを指定する。
 
+有償登録の出力には `registrationKey`、`difficultySnapshot`、33 byteのbig-endian閾値 `targetHex`、`ticketQualifiedPanel` が含まれる。Miner・Panelの出力では、選択枝で受理された登録から同じ4項目を読み取る。同一slotの登録と実計算を照合し、Ticketの数値をこの閾値と厳密な小なりで比較する。落選結果の `transactions` は空になる。
+
 ## 隔離 reorg と IBD
 
 - 同じ候補を使い、停止整合コピーを別 appdir、別P2P/RPC、公開ピアから隔離したネットワークで起動する。隔離では席・TB1・BFT署名鍵と本番journalを起動対象から外す。検証元は保存済みの実分岐ブロックと対応する共通祖先・採択済み新枝を持つアーカイブ。現行ネットに枝を送出しない。

@@ -930,7 +930,9 @@ fn prepare_with_tip(
         }
     };
     Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
-        "attempt":hex(&attempt),"descriptor":descriptor,"result":packet}))
+        "attempt":hex(&attempt),"descriptor":descriptor,"registrationKey":Hash64::from_bytes(registration.key),
+        "difficultySnapshot":registration.difficulty,"targetHex":hex(&registration.target),
+        "ticketQualifiedPanel":registration.ticket_qualified_panel,"result":packet}))
 }
 
 /// Prepare both carriers for inclusion together under the enrolled public committee.
