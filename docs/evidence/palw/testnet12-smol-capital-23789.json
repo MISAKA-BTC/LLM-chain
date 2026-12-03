@@ -1,0 +1,242 @@
+{
+  "start": "67b83dc38abde81b945b18675c888a025b5dd710dec08f56d791bba9f13816a7d27860f7c4fdb8144ea5439d63e8a2162949456cc7683425e4fee1bb90e1cd7b",
+  "end": "67b83dc38abde81b945b18675c888a025b5dd710dec08f56d791bba9f13816a7d27860f7c4fdb8144ea5439d63e8a2162949456cc7683425e4fee1bb90e1cd7b",
+  "daa": 23789,
+  "network": "testnet-12",
+  "views": {
+    "model-allocation/f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+      "available": true,
+      "found": false,
+      "data": null
+    },
+    "mad2-admission/f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+      "available": true,
+      "found": true,
+      "data": {
+        "authority": null,
+        "authorityEnrolled": false,
+        "kind": "palwMad2Admission",
+        "model": {
+          "authorized": false,
+          "effectiveAdmissionAnchor": null,
+          "effectiveAdmissionYes": null,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "stopped": false
+        },
+        "nowDaa": 23789,
+        "version": 1
+      }
+    },
+    "model-allocation/": {
+      "available": true,
+      "found": true,
+      "data": {
+        "baseAttemptBudgetModel": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "baseAttemptHasBlockRoom": true,
+        "blockUnitsPerBlock": 1000000,
+        "engine": true,
+        "epoch": {
+          "accruedSompi": 224059255056000,
+          "index": 7,
+          "startDaa": 23440,
+          "sumA": "154618351126956"
+        },
+        "fence": {
+          "allocationEpoch": 7,
+          "allocationFromDaa": 18400,
+          "fromDaa": 18400,
+          "status": "active"
+        },
+        "kind": "palwModelAllocation",
+        "modelCount": 1,
+        "models": [
+          {
+            "availableBlockUnits": 347000000,
+            "availableSompi": 223099001105760,
+            "cPermille": 1000,
+            "capitalSompi": "2880761859",
+            "epoch": 7,
+            "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+            "reservedSompi": 960253950240,
+            "tier": "approved",
+            "weight": "154618351126956"
+          }
+        ],
+        "nextAllocationEpochDaa": 24160,
+        "nowDaa": 23789,
+        "tipBlock": "67b83dc38abde81b945b18675c888a025b5dd710dec08f56d791bba9f13816a7d27860f7c4fdb8144ea5439d63e8a2162949456cc7683425e4fee1bb90e1cd7b",
+        "truncated": false,
+        "version": 1
+      }
+    },
+    "capital-assignment/5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0": {
+      "available": true,
+      "found": true,
+      "data": {
+        "assigned": false,
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0",
+        "effective": null,
+        "fence": {
+          "allocationEpoch": 7,
+          "allocationFromDaa": 18400,
+          "fromDaa": 18400,
+          "status": "active"
+        },
+        "kind": "palwCapitalAssignment",
+        "nowDaa": 23789,
+        "pending": null,
+        "pendingSinceEpoch": null,
+        "sequence": null,
+        "version": 1
+      }
+    },
+    "capital-assignment/5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1": {
+      "available": true,
+      "found": true,
+      "data": {
+        "assigned": false,
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1",
+        "effective": null,
+        "fence": {
+          "allocationEpoch": 7,
+          "allocationFromDaa": 18400,
+          "fromDaa": 18400,
+          "status": "active"
+        },
+        "kind": "palwCapitalAssignment",
+        "nowDaa": 23789,
+        "pending": null,
+        "pendingSinceEpoch": null,
+        "sequence": null,
+        "version": 1
+      }
+    },
+    "capital-assignment/5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:2": {
+      "available": true,
+      "found": true,
+      "data": {
+        "assigned": false,
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:2",
+        "effective": null,
+        "fence": {
+          "allocationEpoch": 7,
+          "allocationFromDaa": 18400,
+          "fromDaa": 18400,
+          "status": "active"
+        },
+        "kind": "palwCapitalAssignment",
+        "nowDaa": 23789,
+        "pending": null,
+        "pendingSinceEpoch": null,
+        "sequence": null,
+        "version": 1
+      }
+    },
+    "capital-assignment/5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:3": {
+      "available": true,
+      "found": true,
+      "data": {
+        "assigned": false,
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:3",
+        "effective": null,
+        "fence": {
+          "allocationEpoch": 7,
+          "allocationFromDaa": 18400,
+          "fromDaa": 18400,
+          "status": "active"
+        },
+        "kind": "palwCapitalAssignment",
+        "nowDaa": 23789,
+        "pending": null,
+        "pendingSinceEpoch": null,
+        "sequence": null,
+        "version": 1
+      }
+    },
+    "capital-assignment/5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:4": {
+      "available": true,
+      "found": true,
+      "data": {
+        "assigned": false,
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:4",
+        "effective": null,
+        "fence": {
+          "allocationEpoch": 7,
+          "allocationFromDaa": 18400,
+          "fromDaa": 18400,
+          "status": "active"
+        },
+        "kind": "palwCapitalAssignment",
+        "nowDaa": 23789,
+        "pending": null,
+        "pendingSinceEpoch": null,
+        "sequence": null,
+        "version": 1
+      }
+    },
+    "capital-assignment/5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5": {
+      "available": true,
+      "found": true,
+      "data": {
+        "assigned": false,
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+        "effective": null,
+        "fence": {
+          "allocationEpoch": 7,
+          "allocationFromDaa": 18400,
+          "fromDaa": 18400,
+          "status": "active"
+        },
+        "kind": "palwCapitalAssignment",
+        "nowDaa": 23789,
+        "pending": null,
+        "pendingSinceEpoch": null,
+        "sequence": null,
+        "version": 1
+      }
+    },
+    "capital-assignment/5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:6": {
+      "available": true,
+      "found": true,
+      "data": {
+        "assigned": false,
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:6",
+        "effective": null,
+        "fence": {
+          "allocationEpoch": 7,
+          "allocationFromDaa": 18400,
+          "fromDaa": 18400,
+          "status": "active"
+        },
+        "kind": "palwCapitalAssignment",
+        "nowDaa": 23789,
+        "pending": null,
+        "pendingSinceEpoch": null,
+        "sequence": null,
+        "version": 1
+      }
+    },
+    "capital-assignment/5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:7": {
+      "available": true,
+      "found": true,
+      "data": {
+        "assigned": false,
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:7",
+        "effective": null,
+        "fence": {
+          "allocationEpoch": 7,
+          "allocationFromDaa": 18400,
+          "fromDaa": 18400,
+          "status": "active"
+        },
+        "kind": "palwCapitalAssignment",
+        "nowDaa": 23789,
+        "pending": null,
+        "pendingSinceEpoch": null,
+        "sequence": null,
+        "version": 1
+      }
+    }
+  },
+  "observer": "misaka-ibm"
+}

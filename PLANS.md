@@ -845,3 +845,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - SCHEDULEの既存割当はquantum発行経路であり、公開候補の受領readerが要求する凍結済みExecCreditの割当式は未確定。RFC-0014 §3.1に保護枠を除いたslot集合とcredit集合の独立順位付け案を記載し、PythonとNode.jsで同一の割当・rootを確認した。採択・実装・有効化は未実施。
 - 承認済みTB1初回5入力を4台のローカル予約込みPALW拘束一覧とstake bond全件に照合。各台が元のDAA 23,784を選択枝に保持し、同ブロックのPALW・UTXO commitmentが一致。IBM 180、seat5 173、seat7 166、Host95 25件の各PALW一覧と指定5入力の交差は0、stake bondは各台0件。観測時の非拘束を確認、署名前に再照合する。証跡は docs/evidence/palw/testnet12-tb1-initial-fee-lock-review.json。
 - SmolLM2有償登録のモデル別配分をソースで追跡。共通認可のepoch更新は当該枝で採掘認可を照合し、有効Bond割当などの適格資本の期間平均が整数で正となるモデルに行を書く。新規割当にはseasoningがある。MAD2採択だけでは行生成を保証しない。公開確認時は同一選択親で認可・割当の有効epoch・モデル行を照合し、有償登録CLIの fundingAtParent で指定額の予約可否を確認する。実台帳でのSmolLM2配分成立は未確認。
+- IBMのtestnet-12、DAA 23,789でRPC照会前後のsink一致。SmolLM2はMAD2未認可・委員会未登録、モデル別配分行なし。epoch 7の配分行はbaseの1件のみ。照会した同一取引のBond :0〜:7は全件effective・pendingとも空。該当8出力の外の割当は未調査。証跡 docs/evidence/palw/testnet12-smol-capital-23789.json。
