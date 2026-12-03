@@ -162,14 +162,42 @@ impl<'a> VssHolder<'a> {
         self.require_complete_exchange()?;
         let dealer = self.dealer as usize;
         let (transcript, cuts) = read_vss_public(native, parent, self.roster, &self.round, dealer, window, max_span, true)?;
-        let Some(end) = transcript.dealer_end(self.roster, &self.round, dealer, &cuts, window.consistent_end) else {
-            return Ok(None);
-        };
-        if !self.complaints_are_recorded(&transcript) {
-            return Ok(None);
+        Ok(self.ready_from_transcript(&transcript, &cuts, window.consistent_end))
+    }
+
+    pub fn schedule_ready(
+        &self, native: &dyn ConsensusApi, parent: Hash64,
+        round: &crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleRound,
+        timing: &crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleTimingPlan,
+        seat: u32, key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey,
+        max_span: u64, mut max_entries: usize,
+    ) -> io::Result<Option<(Tb1Field, Tb1Ready<'_>)>> {
+        self.require_complete_exchange()?;
+        if round.round_ref().as_bytes() != self.round || round.timing_plan != timing.commitment()?
+            || self.roster.root().map_err(|_| invalid("invalid SCHEDULE roster"))? != round.roster.as_bytes()
+            || self.holder != seat || self.roster.holder_keys[self.holder as usize].as_slice() != key.as_slice() {
+            return Err(invalid("private SCHEDULE exchange differs from enrollment"));
+        }
+        let tip = native.get_header(parent).map_err(io::Error::other)?;
+        if tip.hash != parent || !(timing.ready_after..timing.ready_through).contains(&tip.blue_score) {
+            return Err(invalid("SCHEDULE Ready signing outside preparation window"));
+        }
+        let scores = [timing.exchange_through, timing.complaints_through, timing.reveals_through, timing.ready_after];
+        let (transcripts, cuts) = super::vss_public::schedule_transcripts(native, parent, self.roster, &self.round,
+            scores, max_span, &mut max_entries)?;
+        Ok(self.ready_from_transcript(&transcripts[self.dealer as usize], &cuts, timing.ready_after))
+    }
+
+    fn ready_from_transcript(
+        &self, transcript: &PublicTranscript, cuts: &[Hash64; 4], end_score: u64,
+    ) -> Option<(Tb1Field, Tb1Ready<'_>)> {
+        let dealer = self.dealer as usize;
+        let end = transcript.dealer_end(self.roster, &self.round, dealer, cuts, end_score)?;
+        if !self.complaints_are_recorded(transcript) {
+            return None;
         }
         let share = transcript.reveals.get(&(self.holder as usize)).map_or(self.row[0], |fields| fields[0]);
-        Ok(Some((
+        Some((
             share,
             Tb1Ready {
                 round_ref: &self.round,
@@ -179,6 +207,32 @@ impl<'a> VssHolder<'a> {
                 position: 0,
                 end: end.end,
             },
-        )))
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_uses_the_resolved_dealer_end_and_holds_on_an_unresolved_complaint() {
+        let coords = super::super::bootstrap::Tb1BootstrapPlan::coordinates();
+        let keys = [0, 1, 2, 3].map(|seed| libcrux_ml_dsa::ml_dsa_87::generate_key_pair([seed; 32]).verification_key);
+        let roster = Tb1Roster { coordinates: &coords, holder_keys: &keys, f: 1 };
+        let row = [coords[0]; 2];
+        let mut holder = VssHolder::new(roster, [4; 64], 1, 0, &row, &row).unwrap();
+        assert!(holder.require_complete_exchange().is_err());
+        for peer in 1..4 {
+            holder.receive_cross_check(peer, holder.cross_check_to(peer).unwrap()).unwrap();
+        }
+        holder.require_complete_exchange().unwrap();
+        let cuts = [1, 2, 3, 4].map(Hash64::from_u64_word);
+        let mut transcript = PublicTranscript::default();
+        let (share, ready) = holder.ready_from_transcript(&transcript, &cuts, 4).unwrap();
+        assert_eq!(share, row[0]);
+        assert_eq!(ready.end, transcript.dealer_end(roster, &[4; 64], 1, &cuts, 4).unwrap().end);
+        transcript.complaints.insert((0, 1), holder.cross_check_to(1).unwrap());
+        assert!(holder.ready_from_transcript(&transcript, &cuts, 4).is_none());
     }
 }

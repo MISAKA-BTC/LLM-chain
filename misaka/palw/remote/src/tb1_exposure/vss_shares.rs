@@ -172,6 +172,42 @@ impl Tb1ExposureJournal {
         self.sign_resolved_release_packet(native, tip, epoch, close, &selected, &shares, key, randomness)
     }
 
+    /// Produce a SCHEDULE Ready packet only after a durable, authenticated local share exists.
+    pub fn sign_schedule_ready(
+        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, holder: &VssHolder<'_>,
+        round: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleRound,
+        timing: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleTimingPlan,
+        key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair, storage: &[u8; 32], max_span: u64, max_entries: usize,
+    ) -> io::Result<Option<Vec<u8>>> {
+        use kaspa_consensus_core::palw_tb1::{ready_carrier, signatures};
+        let check = || -> io::Result<()> {
+            if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
+                return Err(Tb1CustodyError::ViewChanged { tip }.into());
+            }
+            Ok(())
+        };
+        check()?;
+        self.observe_branch(native)?;
+        let id = round.round_ref().as_bytes();
+        if self.key.as_slice() != key.verification_key.as_slice() || self.id != binding(&id, &self.key)? {
+            return Err(invalid("SCHEDULE Ready differs from the enrolled journal"));
+        }
+        let result = holder.schedule_ready(native, tip, round, timing, self.slot, &self.key, max_span, max_entries)?;
+        check()?;
+        let Some((share, ready)) = result else { return Ok(None) };
+        self.retain_ready_share(share, &ready, storage)?;
+        check()?;
+        let message = signatures::ready_message(&ready, ready_carrier::READY_MESSAGE_BYTES).ok_or_else(|| invalid("invalid SCHEDULE Ready message"))?;
+        let sig = libcrux_ml_dsa::ml_dsa_87::sign(&key.signing_key, &message, signatures::READY_CONTEXT, [0; 32])
+            .map_err(|_| invalid("SCHEDULE Ready signing failed"))?;
+        let packet = ready_carrier::encode_ready(&Tb1Ready { signature: sig.as_slice(), ..ready })
+            .ok_or_else(|| invalid("invalid SCHEDULE Ready packet"))?;
+        ready_carrier::verify_ready_packet(&packet, &id, self.slot, holder.dealer_slot(), &self.key)
+            .ok_or_else(|| invalid("SCHEDULE Ready signature mismatch"))?;
+        check()?;
+        Ok(Some(packet))
+    }
+
     /// Return an unsigned Ready only after VSS verification and durable local
     /// retention of the exact (possibly dealer-corrected) share.
     pub fn retain_vss_ready<'a>(

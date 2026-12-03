@@ -311,6 +311,15 @@ pub(crate) fn schedule_dealer_ends(
     native: &dyn ConsensusApi, parent: Hash64, roster: Tb1Roster<'_>, round: &[u8; 64],
     scores: [u64; 4], max_span: u64, remaining: &mut usize,
 ) -> io::Result<[Option<Tb1DealerEnd>; 4]> {
+    let (transcripts, cuts) = schedule_transcripts(native, parent, roster, round, scores, max_span, remaining)?;
+    Ok(std::array::from_fn(|dealer| transcripts[dealer].dealer_end(roster, round, dealer, &cuts, scores[3])))
+}
+
+/// Fold all four dealers in the same acceptance order for Node qualification and private Ready.
+pub(super) fn schedule_transcripts(
+    native: &dyn ConsensusApi, parent: Hash64, roster: Tb1Roster<'_>, round: &[u8; 64],
+    scores: [u64; 4], max_span: u64, remaining: &mut usize,
+) -> io::Result<([PublicTranscript; 4], [Hash64; 4])> {
     if roster.f != 1 || roster.coordinates.len() != 4 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected SCHEDULE VSS roster"));
     }
@@ -331,7 +340,7 @@ pub(crate) fn schedule_dealer_ends(
             Ok(())
         })?;
     }
-    Ok(std::array::from_fn(|dealer| transcripts[dealer].dealer_end(roster, round, dealer, &cuts, scores[3])))
+    Ok((transcripts, cuts))
 }
 
 #[allow(clippy::too_many_arguments)]
