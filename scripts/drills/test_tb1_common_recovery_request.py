@@ -347,6 +347,28 @@ class CommonRecoveryTest(unittest.TestCase):
                 self.assertEqual([w['minimumWidthBlue'] for w in rows], widths)
                 self.assertFalse(any(w['fitsIndividually'] for w in rows))
 
+    def test_joint_ready_reserves_its_entire_slice_until_exec_freeze(self):
+        plan = proposal()
+        plan.update(serviceUntilExclusive=420, evidenceUntilExclusive=430)
+        rounds = plan['rounds']
+        for purpose, start, close, release in [('PANEL', 10, 212, 350), ('EXEC', 106, 204, 300), ('ROLE', 204, 302, 400)]:
+            rounds[purpose].update(vssAndFreezeBlue=[start+x for x in [0, 48, 64, 80, 96]]+[close],
+                                   releaseFromDaa=release, deadlineExclusiveDaa=release+10)
+        def review():
+            return r.capacity_review(plan, short_freeze=True, authenticated_handover=True,
+                                     protected_mass=(90199, 226596))['publicTransportCalendar']
+        result = review()
+        self.assertEqual(result['computeMass']['required'], 94407)
+        transient = result['transientMass']
+        self.assertEqual((transient['required'], transient['headroom']), (249108, 24296))
+        self.assertEqual(transient['daaPeak']['stages'], ['ROLE/releaseBatch', 'ROLE/certificate'])
+        # Keep the same EXEC/PANEL close and DAA order; exchange only preparation order.
+        exe, panel = (rounds[p]['vssAndFreezeBlue'] for p in ('EXEC', 'PANEL'))
+        exe[:5], panel[:5] = panel[:5], exe[:5]
+        transient = review()['transientMass']
+        self.assertEqual(transient['headroom'], -5956)
+        self.assertCountEqual(transient['bluePeak']['stages'], ['EXEC/jointReady', 'PANEL/correction'])
+
     def test_court_and_standard_payments_at_full_partition(self):
         profile = dict(publicationPolicy='TB1HCR01', partition=[94407, 249108, 1, 1, 1, 1])
         report = r.external_mass_review(profile, None)

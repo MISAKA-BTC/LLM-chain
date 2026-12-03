@@ -403,6 +403,37 @@ def public_preparation_room(report, protected):
                       'One selected block per blue unit at most. Not a signing policy or an inclusion guarantee.')
 
 
+def public_transport_calendar(rounds, floors, protected):
+    """Sum concurrent minimum public transport slices on each native clock."""
+    blue, daa = [], []
+    for purpose, schedule in rounds.items():
+        cuts = schedule['vssAndFreezeBlue']
+        rows = floors[purpose]
+        for phase, name in enumerate(('complaint', 'correction', 'consistent', 'ready')):
+            blue.append((cuts[phase]+1, cuts[phase+1]+1, purpose, name, rows[name]))
+        for name in ('jointReady', 'candidateFreeze'):
+            if name in rows:
+                blue.append((cuts[4]+1, cuts[5]+1, purpose, name, rows[name]))
+        # Phase 7 is one slice sized to its largest indivisible certificate.
+        # Phase 6 is a separate simultaneous reservation.
+        certificates = [rows[k] for k in ('certificateOrAssignment', 'shortFreezeCertificate', 'successorAuthorization') if k in rows]
+        for name, load in [('releaseBatch', rows['releaseBatch']),
+                           ('certificate', {col: max(row[col] for row in certificates) for col in ('computeMass', 'transientMass')})]:
+            daa.append((schedule['releaseFromDaa'], schedule['deadlineExclusiveDaa'], purpose, name, load))
+
+    def witness(windows, column):
+        at, total = max(((start, sum(row[column] for lo, hi, _, _, row in windows if lo <= start < hi))
+                         for start in sorted({lo for lo, *_ in windows})), key=lambda point: point[1])
+        return dict(at=at, mass=total, stages=[f'{purpose}/{name}' for lo, hi, purpose, name, _ in windows if lo <= at < hi])
+
+    result = {}
+    for column, outside in zip(('computeMass', 'transientMass'), protected):
+        b, d = witness(blue, column), witness(daa, column)
+        need = b['mass'] + d['mass']
+        result[column] = dict(bluePeak=b, daaPeak=d, required=need, headroom=TESTNET12_BLOCK_MASS-outside-need)
+    return result
+
+
 def capacity_review(proposal, *, short_freeze=False, authenticated_handover=False, protected_mass=None):
     rounds = proposal['rounds']
     report = public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES)
@@ -515,7 +546,8 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
         floors[purpose]['certificateOrAssignment'] = carrier_load(1, report['certificateReferencePayloadBytes'])
     floors['EXEC']['jointReady'] = joint
     floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
-    return dict(**(dict(publicPreparationRoom=public_preparation_room(report, protected_mass))
+    return dict(**(dict(publicPreparationRoom=public_preparation_room(report, protected_mass),
+                        publicTransportCalendar=public_transport_calendar(rounds, floors, protected_mass))
                    if authenticated_handover and protected_mass is not None else {}),
                 paidOriginalWindow=paid_original_window(rounds, short_freeze),
                 signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
