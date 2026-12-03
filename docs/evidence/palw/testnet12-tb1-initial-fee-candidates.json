@@ -1,0 +1,46 @@
+{
+  "network": "testnet-12",
+  "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+  "observer": "misaka-ibm",
+  "selectedParent": "a86a5675c0c24ccfc8b933b4507f9b5bf45e03569853b1f5842fac8a5af0e86e945edfd3206cd78c3983d7c2a03cc4d68652906af437bf634c3eca542b62f6a5",
+  "selectedParentDaa": 23784,
+  "transactions": [
+    {
+      "stage": "bond-7",
+      "feeCapSompi": 652062,
+      "outpoint": "a50bbb48715d65a2d56557b94733c10cf38568bf8b38985347c05897190c81f9e0c9ada5263cd3df49ef0b36a28fbeb3b0e63bacabe0736e91127d12009eea0d:0",
+      "amountSompi": 25580109328,
+      "confirmedDaa": 4075
+    },
+    {
+      "stage": "recovery",
+      "feeCapSompi": 554025,
+      "outpoint": "f59861813dc81304542b42d80a8e5be43e4677c4089aeacbfb08dd638e0fcf2fc729cb77cc43d8174f2f8e85e027c1871cdb3950214b27f056e0b40c80445b72:0",
+      "amountSompi": 2836071945,
+      "confirmedDaa": 19238
+    },
+    {
+      "stage": "bond-0",
+      "feeCapSompi": 652062,
+      "outpoint": "c7a3334541d3991b0967c9068c519e1551df1b3202d8e5955b21324d46e709862f027ffb06813be6d01aa75346ce4117af52fc1b6ced83a20823174af2884b74:0",
+      "amountSompi": 25595206785,
+      "confirmedDaa": 3865
+    },
+    {
+      "stage": "bond-5",
+      "feeCapSompi": 652062,
+      "outpoint": "4cf2207d3cde472cf8043841152665774b6b99b999dca5e8572e2f393f71d30902c1a936a7e8d96dd72403428889d41dd03496ba6b7b7eba96a50d55a7b9944b:0",
+      "amountSompi": 25593230448,
+      "confirmedDaa": 4017
+    },
+    {
+      "stage": "bond-6",
+      "feeCapSompi": 652062,
+      "outpoint": "7f9c1cf0ab75ab49d7f39a2dea2eaae1734697646a314e39ab53f9d8344f0c76535eea61c8e654aed697a0d83731ac88718daf2608b73dd82a2f4d6c131b21bb:0",
+      "amountSompi": 1509695868,
+      "confirmedDaa": 19223
+    }
+  ],
+  "totalFeeCapSompi": 3162273,
+  "scope": "Unsigned funding candidates. One input, one change output to the same owner per transaction. Recheck before spending."
+}
