@@ -89,6 +89,28 @@ class FeeBudgetTests(unittest.TestCase):
             del expected[key]
             self.assertEqual(heartbeat_packet(self.db, stage), expected)
 
+    def test_funded_enrollment_reserves_only_registrant_fee_and_pins_companion(self):
+        entry = self.rows["enrollment"]
+        tx = {"payload": b"MAD2AU01".hex()}
+        sponsor_id, source = "a1"*64, "b2"*64
+        companion = {"payload": b"MAD2BD01".hex(),
+                     "inputs": [{"previousOutpoint": {"transactionId": source, "index": 0}}],
+                     "outputs": [{"value": 17}]}
+        envelope = dict(genesis="21"*64, pinned_block="ab"*64, source_parent="bc"*64, transactions=[tx, companion])
+        sponsor = dict(transactionId=sponsor_id, feeInput=source+":0", inputSompi=19, feeSompi=2)
+        packet = dict(selectedParent=envelope["source_parent"], templateParent=envelope["pinned_block"],
+                      transactionId=entry[1], transaction=tx, committeeConsent=sponsor, signedStage=envelope)
+        reserve(self.db, [entry], signed_transactions={entry[1]:tx}, packet=packet)
+        self.assertEqual(heartbeat_packet(self.db, "enrollment"), envelope)
+        self.assertEqual(lookup(self.db, "enrollment")["fee"], entry[3])
+        with sqlite3.connect(self.db) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*), SUM(fee) FROM reservations").fetchone(), (1, entry[3]))
+        with self.assertRaisesRegex(ValueError, "overlaps"):
+            reserve(self.db, [("vote", self.rows["vote"][1], source+":0", 1)])
+        with self.assertRaisesRegex(ValueError, "fee reservation"):
+            reserve(self.db, [entry], signed_transactions={entry[1]:tx},
+                    packet=dict(packet, committeeConsent=dict(sponsor, feeSompi=3)))
+
     def test_heartbeat_rejects_vote_missing_original_deadline(self):
         entry = self.rows["vote"]
         packet = dict(selectedParent="ab"*64, templateParent="bc"*64, decisionMarker="cd"*64,

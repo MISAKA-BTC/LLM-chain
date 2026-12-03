@@ -97,3 +97,5 @@ burn 額、初回役務の排他的終端、正の証拠期間、席ごとの担
 - 通常票は元の投票期限まで。期限後の証拠は、開始時に固定した証拠期限、元の roster、元期間内の署名bytes又はそのcommitmentで検査する。決定と役務予約の行は選択枝の通常のdeltaに載せる。ローカル相反署名防止journalは枝を戻しても保持する。
 
 この変更の確認はソースと差分に限定した。公開設定の採択、委員会登録、投票、支出、restart・reorg・IBD は今回の実績に含めない。
+
+SmolLM2 専用の `smol_admission_carriers.py enrollment` は `--manifest` の元ファイルを SHA256 で固定する。別途承認済みの `fund-mad2-service-bonds` 出力だけを `--bond-consent-transaction` に指定する。追加引数 `--cli` と `--borsh-port` で通常 CLI と同一ノードの Borsh 口を選ぶ。署名前に登録者の費用を元の上限で固定し、補助取引を同封した公開登録を準備する。手数料 journal には補助取引の入力・額・お釣りから求めた独立費用と署名済み原文を保管する。 `heartbeat-packet enrollment` は再起動後も同じ SignedStage を返し、`verify-enrollment` は両取引の同一blockでの収録と次の選択子の受理を照合する。`verify-budget` は登録者五件の計と追加費用を個別に報告する。
