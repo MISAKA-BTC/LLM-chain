@@ -289,7 +289,7 @@ impl EthProvider for NodeEthProvider {
     }
 
     async fn eth_call(&self, req: EthCallRequest, block: BlockId) -> EthResult<Vec<u8>> {
-        let (snapshot, env, state) = self.snapshot_and_env_at(block).await?;
+        let (snapshot, env, state, _) = self.snapshot_and_env_at(block).await?;
         let call = to_sim_call(&req);
         // revm execution is CPU-bound → spawn_blocking.
         let outcome = tokio::task::spawn_blocking(move || {
@@ -308,7 +308,7 @@ impl EthProvider for NodeEthProvider {
     }
 
     async fn estimate_gas(&self, req: EthCallRequest, block: BlockId) -> EthResult<u64> {
-        let (snapshot, env, state) = self.snapshot_and_env_at(block).await?;
+        let (snapshot, env, state, _) = self.snapshot_and_env_at(block).await?;
         let call = to_sim_call(&req);
         tokio::task::spawn_blocking(move || {
             let pq = simulation_authority(state.as_ref())?;
@@ -451,7 +451,7 @@ impl EthProvider for NodeEthProvider {
             return Ok(None);
         };
         // Resolve authority before head reconstruction or candidate execution.
-        let (snapshot, env) = self.head_snapshot_and_env().await?;
+        let (snapshot, env, state, daa) = self.snapshot_and_env_at(BlockId::Tag("latest".into())).await?;
         // §11.5: cap concurrent replays; the permit is held across the blocking work.
         let permit = self
             .trace_semaphore
@@ -461,7 +461,8 @@ impl EthProvider for NodeEthProvider {
         session
             .spawn_blocking(move |_c| {
                 let _permit = permit;
-                let ct = kaspa_evm::trace::trace_candidate_tx(&snapshot, &env, &raw, kaspa_evm::trace::TraceLimits::default())
+                let pq = simulation_authority(state.as_ref()).map_err(|e| EthRpcError::server(e.to_string()))?;
+                let ct = kaspa_evm::trace::trace_candidate_with_authority(&snapshot, &env, &raw, kaspa_evm::trace::TraceLimits::default(), pq.as_ref(), daa)
                     .map_err(|e| EthRpcError::server(format!("{e}")))?;
                 Ok(Some(EthCandidateTrace {
                     executed: ct.executed,
@@ -775,7 +776,10 @@ impl NodeEthProvider {
                     // network Params, not assumed inert (testnet runs a finite gas-pool-v2 fence).
                     let (gas_pool_v2, f002_withdraw_cap, bridge_ledger, f003_mldsa_verify) = c.evm_activation_fences();
                     let traced = with_replay_market_owned_v2(c, accepting, &body, |market| {
-                        kaspa_evm::trace::trace_accepted_tx_with_market_owned_v2(
+                        let state = c.pq_evm_simulation_state(body.selected_parent, body.env.daa_score)
+                            .map_err(|e| EthRpcError::server(format!("PQ trace authority: {e}")))?;
+                        let pq = simulation_authority(state.as_ref()).map_err(|e| EthRpcError::server(e.to_string()))?;
+                        kaspa_evm::trace::trace_accepted_tx_with_authority(
                             &parent_snapshot,
                             parent_header.as_ref(),
                             &body,
@@ -788,6 +792,7 @@ impl NodeEthProvider {
                             capture_struct_logs,
                             kaspa_evm::trace::TraceLimits::default(),
                             market,
+                            pq.as_ref(),
                         )
                         .map_err(|e| EthRpcError::server(format!("{e}")))
                     })?;
@@ -799,12 +804,6 @@ impl NodeEthProvider {
             .await
     }
 
-    /// Fetch the canonical-head EVM state snapshot + the call env (one spawn_blocking).
-    async fn head_snapshot_and_env(&self) -> EthResult<(kaspa_consensus_core::evm::EvmStateSnapshot, kaspa_evm::sim::EthCallEnv)> {
-        let session = self.consensus_manager.consensus().session().await;
-        session.spawn_blocking(|c| canonical_head_snapshot_and_env_v2(c)).await
-    }
-
     /// The EVM state snapshot + call env at `block` (§12.5/§12.6). `latest`/`pending`
     /// resolve the latest executed head. Every selector builds
     /// the env from THAT block's header (number/timestamp/coinbase/gas limit/chain
@@ -814,10 +813,13 @@ impl NodeEthProvider {
     async fn snapshot_and_env_at(
         &self,
         block: BlockId,
-    ) -> EthResult<(kaspa_consensus_core::evm::EvmStateSnapshot, kaspa_evm::sim::EthCallEnv, Option<kaspa_consensus_core::pq_accounts::SimulationState>)> {
+    ) -> EthResult<SimulationInputs> {
         let session = self.consensus_manager.consensus().session().await;
         session
             .spawn_blocking(move |c| {
+                if matches!(&block, BlockId::Tag(t) if matches!(t.as_str(), "latest" | "pending")) {
+                    return canonical_head_snapshot_and_env_v2(c);
+                }
                 with_resolved_simulation_target(c, &block, |l1| {
                     // §12.6 env from the TARGET block's committed header.
                     let header = match c.get_evm_header_of(l1) {
@@ -859,9 +861,9 @@ impl NodeEthProvider {
                                 market_fences: market.as_ref().map(|(_, fences)| *fences).unwrap_or_default(),
                                 chain_id_for_holders: EVM_CHAIN_ID,
                             };
-                            let state = c.pq_evm_simulation_state(l1)
+                            let state = c.pq_evm_simulation_state(l1, target_daa)
                                 .map_err(|e| EthRpcError::server(format!("PQ simulation authority: {e}")))?;
-                            Ok((snapshot, env, state))
+                            Ok((snapshot, env, state, target_daa))
                         })
                     })
                 })
@@ -1058,11 +1060,18 @@ fn with_canonical_receipt_v2<T>(
     }
 }
 
+type SimulationInputs = (
+    kaspa_consensus_core::evm::EvmStateSnapshot,
+    kaspa_evm::sim::EthCallEnv,
+    Option<kaspa_consensus_core::pq_accounts::SimulationState>,
+    u64,
+);
+
 /// Build one coherent latest/pending environment from the canonical executed
 /// head identity. The selected PALW tip may be newer than this prefix head.
 fn canonical_head_snapshot_and_env_v2(
     c: &(impl kaspa_consensus_core::api::ConsensusApi + ?Sized),
-) -> EthResult<(kaspa_consensus_core::evm::EvmStateSnapshot, kaspa_evm::sim::EthCallEnv)> {
+) -> EthResult<SimulationInputs> {
     let heads = c
         .get_evm_canonical_heads()
         .map_err(|e| EthRpcError::server(format!("canonical EVM heads: {e}")))?
@@ -1091,7 +1100,9 @@ fn canonical_head_snapshot_and_env_v2(
                 market_fences: market.as_ref().map(|(_, fences)| *fences).unwrap_or_default(),
                 chain_id_for_holders: EVM_CHAIN_ID,
             };
-            Ok((snapshot, env))
+            let state = c.pq_evm_simulation_state(head, head_daa)
+                .map_err(|e| EthRpcError::server(format!("PQ simulation authority: {e}")))?;
+            Ok((snapshot, env, state, head_daa))
         })
     })
 }

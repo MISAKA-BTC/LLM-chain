@@ -20,7 +20,6 @@ use crate::env::derive_env;
 use crate::executor::{make_receipt, to_revm_address};
 use crate::sim::EthCallEnv;
 use crate::snapshot::seed_cachedb;
-use crate::tx::decode_tx_to_env;
 use crate::{AcceptedTxCandidate, EVM_SPEC_ID, EvmBlockInput, EvmExecError, execute_block_evm};
 use kaspa_consensus_core::evm::{
     EvmCandidateOutcome, EvmExecutionHeader, EvmExecutionPayload, EvmReceipt, EvmStateSnapshot, EvmTraceReplayBodyV1,
@@ -245,6 +244,27 @@ pub fn trace_accepted_tx_with_market_owned_v2(
     limits: TraceLimits,
     market_context: Option<&kaspa_consensus_core::evm::view_owned_v2::NativeEvmReplayMarketV2>,
 ) -> Result<TracedTx, TraceError> {
+    trace_accepted_tx_with_authority(parent_snapshot, parent_header, body, receipt_index, expected_receipt,
+        gas_pool_v2_activation_daa_score, f002_withdraw_cap_activation_daa_score, bridge_ledger_activation_daa_score,
+        f003_mldsa_verify_activation_daa_score, capture_struct_logs, limits, market_context, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn trace_accepted_tx_with_authority(
+    parent_snapshot: &EvmStateSnapshot,
+    parent_header: Option<&EvmExecutionHeader>,
+    body: &EvmTraceReplayBodyV1,
+    receipt_index: u32,
+    expected_receipt: &EvmReceipt,
+    gas_pool_v2_activation_daa_score: u64,
+    f002_withdraw_cap_activation_daa_score: u64,
+    bridge_ledger_activation_daa_score: u64,
+    f003_mldsa_verify_activation_daa_score: u64,
+    capture_struct_logs: bool,
+    limits: TraceLimits,
+    market_context: Option<&kaspa_consensus_core::evm::view_owned_v2::NativeEvmReplayMarketV2>,
+    pq: Option<&crate::executor::PqExecutionAuthority>,
+) -> Result<TracedTx, TraceError> {
     if let Some(context) = market_context
         && (context.selected_parent != body.selected_parent
             || context.accepting_daa != body.env.daa_score
@@ -274,14 +294,14 @@ pub fn trace_accepted_tx_with_market_owned_v2(
     let input_prefix = EvmBlockInput {
         market: match market_context {
             Some(context) => crate::EvmMarketInput {
-                pq: None,
+                pq: pq.cloned(),
                 palw_view: None,
                 palw_view_owned_v2: None,
                 fences: context.fences,
                 expected_settlements: &context.settlements,
                 chain_id: context.view.chain_id,
             },
-            None => Default::default(),
+            None => crate::EvmMarketInput { pq: pq.cloned(), ..Default::default() },
         },
         parent: parent_header,
         header_timestamp_ms: body.env.header_timestamp_ms,
@@ -352,10 +372,11 @@ pub fn trace_accepted_tx_with_market_owned_v2(
     };
 
     // 3. Decode the target tx and run it once with the call-frame inspector.
-    let txenv = decode_tx_to_env(&body.txs[target_idx].raw).map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
+    let txenv = crate::executor::decode_profile_candidate(&body.txs[target_idx].raw, pq, derived.chain_id, body.env.daa_score).map_err(TraceError::Exec)?.map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
     let target_gas_limit = txenv.gas_limit;
     let basefee = derived.base_fee_per_gas;
-    let mut tracer = CallTracer::new(limits, capture_struct_logs);
+    let slh_gas = pq.map(|auth| auth.slh_verify_gas);
+    let mut tracer = CallTracer::new(limits, capture_struct_logs, pq);
     let result = {
         let mut evm = Evm::builder()
             .with_db(&mut pre_state)
@@ -374,7 +395,10 @@ pub fn trace_accepted_tx_with_market_owned_v2(
             // Same precompile seam as the executor + the eth_call simulator (parity),
             // composed with the inspector handler (inspector_handle_register does not
             // override handlers — observation only).
-            .append_handler_register_box(Box::new(move |h| crate::precompiles::register_all_misaka_precompiles(h, f003_active, market.clone())))
+            .append_handler_register_box(Box::new(move |h| {
+                crate::precompiles::register_for_profile(h, f003_active, market.clone(), slh_gas);
+                if slh_gas.is_some() { crate::pq_assets::register(h, market.clone()); }
+            }))
             .append_handler_register(inspector_handle_register)
             .build();
         evm.context.evm.env.tx = txenv;
@@ -517,13 +541,21 @@ pub fn trace_candidate_tx(
     raw: &[u8],
     limits: TraceLimits,
 ) -> Result<CandidateTrace, TraceError> {
+    trace_candidate_with_authority(snapshot, env, raw, limits, None, 0)
+}
+
+pub fn trace_candidate_with_authority(
+    snapshot: &EvmStateSnapshot, env: &EthCallEnv, raw: &[u8], limits: TraceLimits,
+    pq: Option<&crate::executor::PqExecutionAuthority>, daa: u64,
+) -> Result<CandidateTrace, TraceError> {
     let market = crate::sim::market_handlers_for_env_v2(env).map_err(TraceError::Exec)?;
     let mut db = seed_cachedb(snapshot).map_err(TraceError::Exec)?;
-    let txenv = decode_tx_to_env(raw).map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
+    let txenv = crate::executor::decode_profile_candidate(raw, pq, env.chain_id, daa).map_err(TraceError::Exec)?.map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
     let target_gas_limit = txenv.gas_limit;
     let block_gas = if env.gas_limit == 0 { 30_000_000 } else { env.gas_limit };
     let f003_active = env.f003_active;
-    let mut tracer = CallTracer::new(limits, false);
+    let slh_gas = pq.map(|auth| auth.slh_verify_gas);
+    let mut tracer = CallTracer::new(limits, false, pq);
     let exec = {
         let mut evm = Evm::builder()
             .with_db(&mut db)
@@ -542,7 +574,8 @@ pub fn trace_candidate_tx(
                 b.prevrandao = Some(B256::ZERO);
             })
             .append_handler_register_box(Box::new(move |h| {
-                crate::precompiles::register_all_misaka_precompiles(h, f003_active, market.clone())
+                crate::precompiles::register_for_profile(h, f003_active, market.clone(), slh_gas);
+                if slh_gas.is_some() { crate::pq_assets::register(h, market.clone()); }
             }))
             .append_handler_register(inspector_handle_register)
             .build();
@@ -585,7 +618,8 @@ pub fn trace_candidate_tx(
 // The call-frame inspector.
 // ---------------------------------------------------------------------------
 
-struct CallTracer {
+struct CallTracer<'a> {
+    pq: Option<&'a crate::executor::PqExecutionAuthority<'a>>,
     root: Option<CallFrame>,
     stack: Vec<CallFrame>,
     steps: u64,
@@ -600,9 +634,14 @@ struct CallTracer {
     struct_logs: Vec<StructLog>,
 }
 
-impl CallTracer {
-    fn new(limits: TraceLimits, capture_struct_logs: bool) -> Self {
+impl crate::pq_assets::AssetContext for &mut CallTracer<'_> {
+    fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>> { self.pq }
+}
+
+impl<'a> CallTracer<'a> {
+    fn new(limits: TraceLimits, capture_struct_logs: bool, pq: Option<&'a crate::executor::PqExecutionAuthority<'a>>) -> Self {
         Self {
+            pq,
             root: None,
             stack: Vec::new(),
             steps: 0,
@@ -640,7 +679,7 @@ impl CallTracer {
     }
 }
 
-impl<DB: Database> Inspector<DB> for CallTracer {
+impl<DB: Database> Inspector<DB> for CallTracer<'_> {
     fn step(&mut self, interp: &mut revm::interpreter::Interpreter, _context: &mut EvmContext<DB>) {
         self.steps += 1;
         if self.steps > self.limits.max_steps && self.exceeded.is_none() {

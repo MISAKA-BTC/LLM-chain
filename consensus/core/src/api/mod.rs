@@ -500,7 +500,7 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 conflict accounting unavailable"))
     }
 
-    fn pq_evm_simulation_state(&self, _block: BlockHash) -> std::io::Result<Option<crate::pq_accounts::SimulationState>> {
+    fn pq_evm_simulation_state(&self, _block: BlockHash, _execution_daa: u64) -> std::io::Result<Option<crate::pq_accounts::SimulationState>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "historical PQ simulation authority unavailable"))
     }
 

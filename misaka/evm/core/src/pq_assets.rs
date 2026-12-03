@@ -68,8 +68,16 @@ pub(crate) fn eligible(
     Ok(code_hash != B256::ZERO && contracts.get(&address).is_some_and(|pin| pin.code_hash == code_hash))
 }
 
-pub(crate) fn register<DB: Database>(
-    handler: &mut EvmHandler<'_, Option<&crate::executor::PqExecutionAuthority<'_>>, DB>,
+pub(crate) trait AssetContext {
+    fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>>;
+}
+
+impl AssetContext for Option<&crate::executor::PqExecutionAuthority<'_>> {
+    fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>> { *self }
+}
+
+pub(crate) fn register<DB: Database, EXT: AssetContext>(
+    handler: &mut EvmHandler<'_, EXT, DB>,
     market: Option<crate::model_market::MarketHandlers>,
 ) {
     // Shanghai SELFDESTRUCT transfers value outside the CALL hook and can
@@ -79,7 +87,7 @@ pub(crate) fn register<DB: Database>(
     });
     let prev_create = handler.execution.create.clone();
     handler.execution.create = Arc::new(move |ctx, inputs| {
-        let auth = ctx.external.ok_or_else(|| EVMError::Custom("missing PQ frame authority".into()))?;
+        let auth = ctx.external.authority().ok_or_else(|| EVMError::Custom("missing PQ frame authority".into()))?;
         let nonce = ctx.evm.load_account(inputs.caller)?.info.nonce;
         let address = inputs.created_address(nonce);
         let occupied = auth.fixed_contracts.contains_key(&address)
@@ -93,7 +101,7 @@ pub(crate) fn register<DB: Database>(
     });
     let prev_call = handler.execution.call.clone();
     handler.execution.call = Arc::new(move |ctx, inputs| {
-        let auth = ctx.external.ok_or_else(|| EVMError::Custom("missing PQ frame authority".into()))?;
+        let auth = ctx.external.authority().ok_or_else(|| EVMError::Custom("missing PQ frame authority".into()))?;
         let contracts = &auth.fixed_contracts;
         let registry = auth.registry;
         let sender = inputs.caller;

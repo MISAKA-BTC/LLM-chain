@@ -273,6 +273,20 @@ impl<'a> PqExecutionAuthority<'a> {
     }
 }
 
+pub(crate) fn decode_profile_candidate(
+    raw: &[u8], pq: Option<&PqExecutionAuthority>, chain_id: u64, daa: u64,
+) -> Result<Result<revm::primitives::TxEnv, crate::tx::TxDecodeError>, EvmExecError> {
+    let Some(auth) = pq else { return Ok(crate::tx::decode_tx_to_env(raw)) };
+    let normal_active = auth.registry.pq_normal_active(daa).map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?;
+    let binding = match misaka_pq_auth::evm::claimed_binding(raw) {
+        Some((owner, sender)) => auth.registry.pq_account(owner, sender)
+            .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?
+            .map(|policy| misaka_pq_auth::evm::SpendContext { genesis: auth.genesis, chain_id, daa, sender, policy, normal_active }),
+        None => None,
+    };
+    Ok(crate::tx::decode_pq_tx_to_env(raw, |_, _| binding))
+}
+
 fn execute_block_evm_inner_v2(
     mut state_db: CacheDB<EmptyDB>,
     input: &EvmBlockInput,
@@ -294,20 +308,7 @@ fn execute_block_evm_inner_v2(
     // block was validated with, and a block that claims another cap does not reconstruct.
     let derived = env::EvmDerivedEnv { gas_limit: input.user_gas_cap.max(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK), ..derived };
 
-    let normal_active = pq.map(|auth| auth.registry.pq_normal_active(input.daa_score))
-        .transpose().map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?.unwrap_or(false);
-    let decode_candidate = |raw: &[u8]| {
-        let Some(auth) = pq else { return Ok(crate::tx::decode_tx_to_env(raw)) };
-        let binding = match misaka_pq_auth::evm::claimed_binding(raw) {
-            Some((owner, sender)) => auth.registry.pq_account(owner, sender)
-                .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?
-                .map(|policy| misaka_pq_auth::evm::SpendContext {
-                    genesis: auth.genesis, chain_id: derived.chain_id, daa: input.daa_score, sender, policy, normal_active,
-                }),
-            None => None,
-        };
-        Ok::<_, EvmExecError>(crate::tx::decode_pq_tx_to_env(raw, |_, _| binding))
-    };
+    let decode_candidate = |raw: &[u8]| decode_profile_candidate(raw, pq, derived.chain_id, input.daa_score);
 
     let mut gas_used: u64 = 0;
     let mut applied_claims: Vec<DepositClaim> = Vec::new();
