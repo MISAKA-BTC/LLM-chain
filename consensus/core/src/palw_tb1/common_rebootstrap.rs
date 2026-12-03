@@ -343,6 +343,7 @@ mod tests {
     fn recovery_schedule_binds_both_cuts_and_policy() {
         let base = Hash::from_bytes([0xcc; 32]);
         let policy = Hash64::from_bytes([0xab; 64]);
+        assert_eq!(recovery_ruleset(base, 150, 150, policy).to_string(), "65da830e0f47c860424dedd11534222c257cb82418141e087e49e271dd302b53");
         let digest = recovery_ruleset(base, 150, 123, policy);
         assert_eq!(digest.to_string(), "bec8fb0a4474dac9c9e3fdf707f39c5129fc2ec318e4f74224cf0f75ec72981d");
         assert_ne!(digest, base);

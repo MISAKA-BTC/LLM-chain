@@ -839,3 +839,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - SCHEDULEのVSS・Ready・freeze・release取引の読取は通常のblock本文が枝刈り済みの場合に同じhashの保持本文を参照する。どちらの本文もヘッダーhash・取引Merkle root・選択枝の受付index/取引IDを照合する。保持本文の正常／欠損回帰を追加してRust構文・差分を確認。全必要本文の保持およびpruned IBDの実動は未確認。
 - 枝刈りはSCHEDULE検証に使う取引本文に加え、各ブロックのacceptance dataも削除する。現行Courtの台帳保持はOriginalとEXEC closeに限定され、SCHEDULEのVSS・Ready・releaseの受付履歴全体を復元する根拠にはできない。選択枝の状態・GHOSTDAG・受付データの読取でDB障害をpanicさせず、欠落とDBエラーを呼出側へ伝えるようにした。SCHEDULE専用の期限付き保存とpruned IBDの実証は残る。Rust構文・差分確認。
 - SCHEDULEのfreeze集合がそのcarrierの適用終了時にも拘束されるよう、同じworkのfreezeと解放・取消を同一carrierに含む組合せを状態書込み前に拒否する。逆順・3種類の終了操作・別workの独立操作を対象に回帰を追加。別blockでの正規再予約と履歴読取を維持。Rust構文・差分確認、実行未検証。
+- 初回復旧のオフライン本文生成でも、共通役務が初回復旧より早い旧候補を署名前に拒否する。発効DAAの前後両方向と、3境界が一致しても4台観測からずれた計画を個別に試験。旧rulesetの符号化ベクトルを維持し、新しい同時発効の照合値をRust/Pythonに追加。関連Python 59件成功。1入力1釣銭の現在の見積式では正規3署名の復旧1件554,025 sompi、4席の鍵登録が各652,062 sompi、初回5件計3,162,273 sompi。SmolLM2の承認済み5件とは別で、支払元・実署名・送信は未確定。

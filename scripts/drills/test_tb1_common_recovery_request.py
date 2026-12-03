@@ -19,7 +19,7 @@ def proposal():
                                releaseFromDaa=250 + i, deadlineExclusiveDaa=275,
                                freezePolicy=policy if purpose == 'PANEL' else 'fe' * 64)
     return dict(ruleset=dict(baseConsensusParamsId='cc' * 32, initialRecoveryActivationDaa=150,
-                             commonRolesActivationDaa=123, stagePolicyId='ab' * 64), stableAnchor='aa' * 64, validFromDaa=200, deadlineExclusiveDaa=210,
+                             commonRolesActivationDaa=150, stagePolicyId='ab' * 64), stableAnchor='aa' * 64, validFromDaa=200, deadlineExclusiveDaa=210,
                 suite='dc' * 64, serviceFromDaa=220, serviceUntilExclusive=300, evidenceUntilExclusive=310,
                 exposureSompi=10, maxCandidates=8, rounds=rounds,
                 seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
@@ -337,6 +337,7 @@ class CommonRecoveryTest(unittest.TestCase):
             args += ['--fleet-boundary', save('fleet', fleet)]
             mismatch = json.loads(json.dumps(plan))
             mismatch['ruleset']['initialRecoveryActivationDaa'] += 1
+            mismatch['ruleset']['commonRolesActivationDaa'] += 1
             errors = StringIO()
             with patch('sys.argv', [*args[:2], save('other-plan', mismatch), *args[3:], '--protected-block-mass', '1', '1']), redirect_stderr(errors), self.assertRaises(SystemExit):
                 r.main()
@@ -873,12 +874,14 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(body[376:440], struct.pack('<8Q', 100, 104, 108, 112, 116, 120, 250, 275))
 
     def test_signed_ruleset_binds_both_cuts_and_stage_policy(self):
-        expected = 'bec8fb0a4474dac9c9e3fdf707f39c5129fc2ec318e4f74224cf0f75ec72981d'
+        legacy = dict(proposal()['ruleset'], commonRolesActivationDaa=123)
+        self.assertEqual(r.recovery_ruleset(legacy).hex(), 'bec8fb0a4474dac9c9e3fdf707f39c5129fc2ec318e4f74224cf0f75ec72981d')
+        expected = '65da830e0f47c860424dedd11534222c257cb82418141e087e49e271dd302b53'
         self.assertEqual(r.body_for(proposal(), 200)[64:96].hex(), expected)
-        for key, value in (('initialRecoveryActivationDaa', 151), ('commonRolesActivationDaa', 124),
-                           ('baseConsensusParamsId', 'cd' * 32), ('stagePolicyId', 'ab' * 63 + '01')):
+        for change in (dict(initialRecoveryActivationDaa=151, commonRolesActivationDaa=151),
+                       dict(baseConsensusParamsId='cd' * 32), dict(stagePolicyId='ab' * 63 + '01')):
             item = proposal()
-            item['ruleset'][key] = value
+            item['ruleset'].update(change)
             self.assertNotEqual(r.body_for(item, 200)[64:96].hex(), expected)
         for config in ('cc' * 32, dict(proposal()['ruleset'], initialRecoveryActivationDaa=201)):
             with self.assertRaises(ValueError):
@@ -889,9 +892,10 @@ class CommonRecoveryTest(unittest.TestCase):
         cut = plan['ruleset']['initialRecoveryActivationDaa']
         plan['ruleset']['commonRolesActivationDaa'] = cut
         r.body_for(plan, 200)
-        plan['ruleset']['commonRolesActivationDaa'] = cut + 1
-        with self.assertRaisesRegex(ValueError, 'common roles must be active'):
-            r.body_for(plan, 200)
+        for other_cut in (cut - 1, cut + 1):
+            plan['ruleset']['commonRolesActivationDaa'] = other_cut
+            with self.subTest(other_cut=other_cut), self.assertRaisesRegex(ValueError, 'same activation DAA'):
+                r.body_for(plan, 200)
 
     def test_initial_carriers_require_separate_blocks_and_available_mass(self):
         def bounds(compute, transient):
