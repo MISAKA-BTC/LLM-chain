@@ -475,7 +475,7 @@ impl VirtualStateProcessor {
             let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1();
             let origin = self.qf1_source_block_at(&state, origin).map_err(unavailable)?;
             let close = self.qf1_source_block_at(&state, reference.close).map_err(unavailable)?;
-            if let Some((_, marker)) = ParameterPiece::prepare(self.palw_network_domain_v2().as_bytes(), &state, parent,
+            if let Some((_, marker)) = ParameterPiece::prepare(&self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(), &state, parent,
                 &candidate, &origin, &close, |point| self.virtual_stores.read().utxo_set.get(point)) {
                 template.miner_data.extra_data.extend_from_slice(&marker);
             }
@@ -515,7 +515,7 @@ impl VirtualStateProcessor {
                 }
             }
             if let Some(marker) = Qf1TerminalRuling::public_refutation_marker(
-                self.palw_network_domain_v2().as_bytes(), &state, source, &close, &origin, &candidate,
+                &self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(), &state, source, &close, &origin, &candidate,
             ) {
                 template.miner_data.extra_data.extend_from_slice(&marker);
             }
@@ -535,7 +535,7 @@ impl VirtualStateProcessor {
             ) else { return Ok(()) };
             if state.qf1_deadlines(reference.claim).is_some() && matches!(tag, REQUEST_TAG | PUBLIC_END_REQUEST_TAG | REPLY_TAG) {
                 use kaspa_consensus_core::utxo::utxo_view::UtxoView;
-                if !kaspa_consensus_core::palw_tb1::panel_material::paid_material_carrier(&candidate, tag,
+                if !kaspa_consensus_core::palw_tb1::panel_material::paid_material_carrier(&self.native_redemption_params_v33, &state, &candidate, tag,
                     |point| self.virtual_stores.read().utxo_set.get(point)) { return Ok(()); }
             }
             let marker = if matches!(tag, PUBLIC_END_REQUEST_TAG | REQUEST_TAG) {

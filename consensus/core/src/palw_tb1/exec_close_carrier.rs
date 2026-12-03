@@ -35,9 +35,11 @@ const HEX64_CONTEXT_BYTES: usize = PAID_CONTEXT_BYTES - super::exec_registration
 
 const TIMED_CONTEXT_BYTES: usize = HEX64_CONTEXT_BYTES + super::winner_clock::POLICY_BYTES;
 
+const LOCAL_CONTEXT_BYTES: usize = TIMED_CONTEXT_BYTES + super::exec_registration::LOCAL_EVIDENCE_TAG.len() + 24;
+
 pub(crate) fn valid_context_size(context: &[u8]) -> bool {
     (1..=LEGACY_CONTEXT_LIMIT).contains(&context.len())
-        || (context.len() == TIMED_CONTEXT_BYTES && context.starts_with(super::exec_registration::HEX64_COURT_CONTEXT_DOMAIN))
+        || (matches!(context.len(), TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES) && context.starts_with(super::exec_registration::HEX64_COURT_CONTEXT_DOMAIN))
         || (context.len() == HEX64_CONTEXT_BYTES && (context.starts_with(super::exec_registration::HEX64_PAID_CONTEXT_DOMAIN)
                 || context.starts_with(super::exec_registration::HEX64_TICKET_QUALIFIED_DOMAIN)))
         || (context.len() == PAID_CONTEXT_BYTES && context.starts_with(super::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN))
@@ -105,7 +107,7 @@ impl<'a> RecordBytes<'a> {
         let slot = u64::from_be_bytes(take(bytes)?);
         let funding_ref = take(bytes)?;
         let len = usize::from(u16::from_be_bytes(take(bytes)?));
-        if len == 0 || len > PAID_CONTEXT_BYTES.max(TIMED_CONTEXT_BYTES) {
+        if len == 0 || len > PAID_CONTEXT_BYTES.max(LOCAL_CONTEXT_BYTES) {
             return Err(Limit);
         }
         let (context, tail) = bytes.split_at_checked(len).ok_or(Encoding)?;
@@ -320,7 +322,7 @@ impl<'a> ExecCloseCarrier<'a> {
         u16::try_from(rows.len()).map_err(|_| Limit)?;
         let header = EXEC_CLOSE_CARRIER_TAG.len() + borsh::object_length(closure).map_err(|_| Encoding)? + 64 + 64 + 2;
         rows.into_iter().try_fold(header, |size, (context, consent)| {
-            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !(matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES) && consent) {
+            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !(matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES) && consent) {
                 return Err(Limit);
             }
             let bytes = 8 + 64 + 2 + context + OWNER_SIGNATURE_BYTES + 1 + usize::from(consent) * FUNDER_SIGNATURE_BYTES;
@@ -420,6 +422,35 @@ mod registered_hex64_policy_tests {
     use crate::palw_tb1::exec_registration::{
         ExecRegistration, HEX64_PAID_CONTEXT_DOMAIN, HEX64_TICKET_QUALIFIED_DOMAIN, MOE2_QUOTE_DOMAIN, QF1_PRIVATE_PAID_CONTEXT_DOMAIN, registration_key,
     };
+
+    #[test]
+    fn local_contract_is_part_of_registration_key_and_requires_exact_encoding() {
+        use crate::palw_tb1::{exec_registration::{HEX64_COURT_CONTEXT_DOMAIN, LOCAL_EVIDENCE_TAG},
+            winner_clock::Policy, winner_capacity::LocalEvidencePolicy};
+        let mut old = HEX64_COURT_CONTEXT_DOMAIN.to_vec();
+        old.resize(old.len() + 15 * 64 + 2592 + 32, 0);
+        let mut target = [0; 33];
+        target[32] = 1;
+        old.extend(target);
+        for n in [1u32, 259, 130, 2] { old.extend(n.to_be_bytes()); }
+        for n in [1u64, 1, 2] { old.extend(n.to_be_bytes()); }
+        let clock = Policy { from_daa: 1, notice: 1, hard: 6, material: 6, liability: 6,
+            data: 1, reexecution: 1, filing: 1, adjudication: 1, inclusion: 1, daa_per_service_unit: 1,
+            replay_units_per_daa: 1, network_stock_bytes: 1_000_000, evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1 };
+        old.extend(borsh::to_vec(&clock).unwrap());
+        let at = old.len();
+        old.extend(MOE2_QUOTE_DOMAIN);
+        old.resize(old.len() + QUOTE_BYTES, 0);
+        let policy = LocalEvidencePolicy { from_daa: 1, concurrent_cases: 2, openings_per_case: 859, parameter_pieces_per_case: 16, parallel_openings: 4 };
+        let mut new = old.clone();
+        new.splice(at..at, LOCAL_EVIDENCE_TAG.iter().copied().chain(borsh::to_vec(&policy).unwrap()));
+        assert!(valid_context_size(&new));
+        assert_ne!(registration_key(&old), registration_key(&new));
+        assert!(ExecRegistration::decode(&old, registration_key(&old)).unwrap().local_evidence_policy.is_none());
+        assert_eq!(ExecRegistration::decode(&new, registration_key(&new)).unwrap().local_evidence_policy, Some(policy));
+        new[at] ^= 1;
+        assert!(ExecRegistration::decode(&new, registration_key(&new)).is_err());
+    }
 
     #[test]
     fn signed_registration_distinguishes_policy_at_identical_target() {

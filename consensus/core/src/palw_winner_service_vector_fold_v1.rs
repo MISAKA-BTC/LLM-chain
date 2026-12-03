@@ -1,0 +1,444 @@
+//! A covered winner slot holds one constant service rate over its inclusive
+//! close-to-hard interval. A later registration starts at the current DAA:
+//! every older overlapping interval is already active at that point.
+use super::*;
+use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
+use crate::palw_state_v2::qf1_terminal_court::{CLAIM_SERVICE_RATE, CLOCKS, HARD_DUE, TABLE};
+use crate::palw_tb1::{winner_capacity::ServiceVector, winner_clock::Deadlines};
+
+pub(in crate::palw_state_v2) const WINNER_SERVICE_VECTOR: &[u8; 8] = b"G14SVEC1";
+
+// Canonical fixed-width row scanned by the bounded snapshot reader. Keep the
+// order independent of the in-memory layout of ServiceVector.
+type WireRow = (u64, u64, u64, u64, u64);
+
+fn vector_key(deadline: u64, reservation: Hash64) -> Vec<u8> {
+    [WINNER_SERVICE_VECTOR.as_slice(), &deadline.to_be_bytes(), reservation.as_byte_slice()].concat()
+}
+
+pub(in crate::palw_state_v2) fn requires_service_vector(key: &[u8], raw: &[u8]) -> bool {
+    (key.starts_with(WINNER_SERVICE_WINDOW) && raw.len() == 17) || (key.starts_with(WINNER_STOCK_SLOT) && raw.len() == 66)
+}
+
+pub(super) fn untag_owner<'a>(key: &[u8], raw: &'a [u8]) -> Result<&'a [u8], &'static str> {
+    if !requires_service_vector(key, raw) {
+        return Ok(raw);
+    }
+    if raw.last() != Some(&1) || (key.starts_with(WINNER_STOCK_SLOT) && raw.first() != Some(&1)) {
+        return Err("invalid winner service ownership version");
+    }
+    Ok(&raw[..raw.len() - 1])
+}
+
+fn rows<'a>(route: &'a PalwKernelRouteStateV1, tag: &'static [u8; 8]) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
+    route
+        .aux
+        .range((TABLE, tag.to_vec())..)
+        .take_while(move |((table, key), _)| *table == TABLE && key.starts_with(tag))
+        .map(|((_, key), raw)| (key.as_slice(), raw.as_slice()))
+}
+
+fn identity(key: &[u8]) -> Result<(u64, Hash64), &'static str> {
+    let key: &[u8; 80] = key.try_into().map_err(|_| "invalid winner service vector key")?;
+    Ok((
+        u64::from_be_bytes(key[8..16].try_into().expect("fixed deadline")),
+        Hash64::from_bytes(key[16..].try_into().expect("fixed ID")),
+    ))
+}
+
+fn read_row(raw: &[u8], deadline: u64) -> Result<WireRow, &'static str> {
+    let row: WireRow = borsh::from_slice(raw).map_err(|_| "invalid winner service vector")?;
+    if row.0 > row.1 || row.1 > deadline || row.2 == 0 || row.3 == 0 || row.4 == 0 {
+        return Err("invalid winner service vector bounds");
+    }
+    Ok(row)
+}
+
+/// Returns the only owner and verifies its signed upper bound. For assigned
+/// stock the consuming Original stored the exact accepted and hard DAAs.
+fn checked_owner(
+    route: &PalwKernelRouteStateV1,
+    deadline: u64,
+    reservation: Hash64,
+    close: u64,
+    last_hard: u64,
+) -> Result<Option<Hash64>, &'static str> {
+    let window = service_window_key(deadline, reservation);
+    let stock = stock_slot(deadline, reservation);
+    match (route.aux.get(&(TABLE, window.clone())), route.aux.get(&(TABLE, stock.clone()))) {
+        (Some(raw), None) if requires_service_vector(&window, raw) => {
+            let (first, last) = decode_service_window(&window, raw)?;
+            if close > first || last != last_hard {
+                return Err("winner service vector differs from registered window");
+            }
+            Ok(None)
+        }
+        (None, Some(raw)) if requires_service_vector(&stock, raw) => {
+            let claim = decode_winner_slot_owner(&stock, raw)?.ok_or("assigned winner service vector missing Claim")?;
+            let clocks_key = [CLOCKS.as_slice(), claim.as_byte_slice()].concat();
+            let clock: Deadlines = route.aux_row(TABLE, &clocks_key).ok_or("assigned winner service vector missing clocks")?;
+            if clock.accepted < close || clock.accepted > last_hard || clock.hard_until != last_hard {
+                return Err("winner service vector differs from assigned Claim");
+            }
+            Ok(Some(claim))
+        }
+        _ => Err("missing or conflicting winner service vector owner"),
+    }
+}
+
+pub(in crate::palw_state_v2) fn validate_service_vector_snapshot(route: &PalwKernelRouteStateV1) -> Result<(), &'static str> {
+    for (key, raw) in rows(route, WINNER_SERVICE_VECTOR) {
+        let (deadline, reservation) = identity(key)?;
+        let (close, hard, compute_mass, transient_mass, verification_units) = read_row(raw, deadline)?;
+        if let Some(claim) = checked_owner(route, deadline, reservation, close, hard)? {
+            let rate_key = [CLAIM_SERVICE_RATE.as_slice(), claim.as_byte_slice()].concat();
+            let rate = ServiceVector { compute_mass, transient_mass, verification_units };
+            if route.aux_row::<ServiceVector>(TABLE, &rate_key) != Some(rate) {
+                return Err("assigned winner service vector differs from the Original");
+            }
+        }
+    }
+    for tag in [WINNER_SERVICE_WINDOW, WINNER_STOCK_SLOT] {
+        for (key, raw) in rows(route, tag) {
+            if requires_service_vector(key, raw) {
+                let (deadline, reservation) = identity(key)?;
+                if !route.aux.contains_key(&(TABLE, vector_key(deadline, reservation))) {
+                    return Err("versioned winner service reservation missing its capacity");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Allow only currently unreserved TB1 Mass under the original combined cap.
+/// No verification work, storage or room reserved for ordinary blocks is lent.
+fn shared_room(mut court: ServiceVector, partition: [u64; 2], used: [u64; 2]) -> Result<ServiceVector, &'static str> {
+    let free = |axis: usize| partition[axis].checked_sub(used[axis]).ok_or("TB1 windows exceed adopted partition");
+    court.compute_mass = court.compute_mass.checked_add(free(0)?).ok_or("shared compute Mass overflows")?;
+    court.transient_mass = court.transient_mass.checked_add(free(1)?).ok_or("shared transient Mass overflows")?;
+    Ok(court)
+}
+
+fn debit(room: &mut ServiceVector, compute: u64, transient: u64, verification: u64) -> Result<(), &'static str> {
+    let left = ServiceVector {
+        compute_mass: room.compute_mass.checked_sub(compute).ok_or("winner service compute Mass exhausted")?,
+        transient_mass: room.transient_mass.checked_sub(transient).ok_or("winner service transient Mass exhausted")?,
+        verification_units: room
+            .verification_units
+            .checked_sub(verification)
+            .ok_or("winner service verification capacity exhausted")?,
+    };
+    *room = left;
+    Ok(())
+}
+
+impl PalwChainStateV2 {
+    pub(in crate::palw_state_v2) fn registered_winner_service_rate(
+        &self,
+        deadline: u64,
+        reservation: Hash64,
+    ) -> Result<Option<ServiceVector>, &'static str> {
+        let route = self.kernel_route.as_ref().ok_or("missing winner registration route")?;
+        let window = service_window_key(deadline, reservation);
+        let value = route.aux.get(&(TABLE, window.clone()));
+        let stock = stock_slot(deadline, reservation);
+        let old_stock = route.aux.get(&(TABLE, stock.clone()));
+        if (value.is_some() && old_stock.is_some())
+            || (value.is_none()
+                && match old_stock {
+                    Some(raw) => decode_winner_slot_owner(&stock, raw)?.is_some(),
+                    None => true,
+                })
+        {
+            return Err("winner rate requires exactly one unassigned timed registration");
+        }
+        let tagged = if let Some(raw) = value {
+            decode_service_window(&window, raw)?;
+            requires_service_vector(&window, raw)
+        } else {
+            false
+        };
+        match (tagged, route.aux.get(&(TABLE, vector_key(deadline, reservation)))) {
+            (false, None) => Ok(None),
+            (true, Some(raw)) => {
+                let (close, hard, compute_mass, transient_mass, verification_units) = read_row(raw, deadline)?;
+                if checked_owner(route, deadline, reservation, close, hard)?.is_some() {
+                    return Err("winner service vector already assigned");
+                }
+                Ok(Some(ServiceVector { compute_mass, transient_mass, verification_units }))
+            }
+            _ => Err("missing or unexpected winner service vector"),
+        }
+    }
+
+    pub fn winner_service_room_at(&self, blue: u64, daa: u64, cap: ServiceVector, shared: Option<[u64; 2]>)
+        -> Result<ServiceVector, &'static str> {
+        let Some(partition) = shared else { return Ok(cap); };
+        let used = crate::palw_tb1::stage_capacity::future_mass_peak(self, blue, daa, None)
+            .map_err(|_| "invalid selected TB1 calendar")?;
+        shared_room(cap, partition, used)
+    }
+
+    pub(crate) fn tb1_mass_fits_winners(&self, daa: u64, cap: ServiceVector, partition: [u64; 2], used: [u64; 2])
+        -> Result<bool, &'static str> {
+        let room = shared_room(cap, partition, used)?;
+        // Untimed history keeps the dedicated Court baseline. A new covered
+        // reservation cannot coexist with unquantified historical service.
+        let Some(route) = &self.kernel_route else { return Ok(true); };
+        let unbounded = ServiceVector { compute_mass: u64::MAX, transient_mass: u64::MAX, verification_units: u64::MAX };
+        let remaining = self.remaining_winner_rates(route, daa, unbounded)?;
+        Ok(u64::MAX - remaining.compute_mass <= room.compute_mass
+            && u64::MAX - remaining.transient_mass <= room.transient_mass
+            && u64::MAX - remaining.verification_units <= room.verification_units)
+    }
+
+    /// Check the signed slot against the net capacity reserved for winner Court
+    /// service. Time moves monotonically on this branch. At the close of the
+    /// proposed slot all existing rows have started, and each one's demand can
+    /// only disappear or contract before the proposed last hard DAA. Checking
+    /// this peak includes both endpoints without materializing a DAA calendar.
+    pub fn check_winner_service_vector(
+        &self,
+        now: u64,
+        last_hard: u64,
+        demand: ServiceVector,
+        limit: ServiceVector,
+    ) -> Result<(), &'static str> {
+        self.check_service_vector_at_close(now, last_hard, demand, limit, None)
+    }
+
+    fn check_service_vector_at_close(
+        &self,
+        now: u64,
+        last_hard: u64,
+        demand: ServiceVector,
+        mut limit: ServiceVector,
+        installing: Option<&[u8]>,
+    ) -> Result<(), &'static str> {
+        if now > last_hard || demand.compute_mass == 0 || demand.transient_mass == 0 || demand.verification_units == 0 {
+            return Err("empty winner service vector or interval");
+        }
+        debit(&mut limit, demand.compute_mass, demand.transient_mass, demand.verification_units)?;
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(()) };
+        // Earlier timed contracts promised service without recording its rate.
+        // Keep those contracts whole until their last possible hard DAA or until
+        // the selected branch has retired an assigned service duty. Material
+        // retention by itself does not occupy this service pool.
+        for tag in [WINNER_SERVICE_WINDOW, WINNER_STOCK_SLOT] {
+            for (key, raw) in rows(route, tag) {
+                if requires_service_vector(key, raw) || Some(key) == installing {
+                    continue;
+                }
+                let (funded, _) = identity(key)?;
+                let live = if tag == WINNER_SERVICE_WINDOW {
+                    decode_service_window(key, raw)?.1 >= now
+                } else if let Some(claim) = decode_winner_slot_owner(key, raw)? {
+                    let clocks_key = [CLOCKS.as_slice(), claim.as_byte_slice()].concat();
+                    let clocks: Deadlines = route.aux_row(TABLE, &clocks_key).ok_or("historical winner missing its Court clock")?;
+                    let due = [HARD_DUE.as_slice(), &clocks.hard_until.to_be_bytes(), claim.as_byte_slice()].concat();
+                    self.qf1_material_obligation_open(claim) || (clocks.hard_until >= now && route.aux.contains_key(&(TABLE, due)))
+                } else {
+                    now <= funded
+                };
+                if live {
+                    return Err("historical winner still holds unquantified Court service");
+                }
+            }
+        }
+        self.remaining_winner_rates(route, now, limit).map(|_| ())
+    }
+
+    fn remaining_winner_rates(&self, route: &PalwKernelRouteStateV1, now: u64, mut limit: ServiceVector) -> Result<ServiceVector, &'static str> {
+        for (key, raw) in rows(route, WINNER_SERVICE_VECTOR) {
+            let (deadline, reservation) = identity(key)?;
+            let (close, hard, compute, transient, verification) = read_row(raw, deadline)?;
+            if close > now {
+                return Err("winner service vector starts after candidate DAA");
+            }
+            let owner = checked_owner(route, deadline, reservation, close, hard)?;
+            if now <= hard || owner.is_some_and(|claim| self.qf1_material_obligation_open(claim)) {
+                debit(&mut limit, compute, transient, verification)?;
+            }
+        }
+        Ok(limit)
+    }
+}
+
+pub(in crate::palw_state_v2) fn reserve_winner_service_vector(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    deadline: u64,
+    reservation: Hash64,
+    last_hard: u64,
+    demand: ServiceVector,
+    limit: ServiceVector,
+) -> Result<(), PalwStateV2Error> {
+    let limit = builder.state.winner_service_room_at(point.blue_score, point.daa_score, limit, builder.extras.winner_tb1_mass_partition).map_err(refused)?;
+    let window = service_window_key(deadline, reservation);
+    builder.state.check_service_vector_at_close(point.daa_score, last_hard, demand, limit, Some(&window)).map_err(refused)?;
+    let route = builder.state.kernel_route.as_ref().ok_or_else(|| refused("winner service vector has no registered slot"))?;
+    let key = vector_key(deadline, reservation);
+    let raw = route.aux.get(&(TABLE, window.clone())).ok_or_else(|| refused("winner service vector requires an unassigned window"))?;
+    let (first, last) = decode_service_window(&window, raw).map_err(refused)?;
+    if requires_service_vector(&window, raw)
+        || last != last_hard
+        || point.daa_score > first
+        || route.aux.contains_key(&(TABLE, key.clone()))
+    {
+        return Err(refused("winner service vector window mismatch or duplicate"));
+    }
+    let row: WireRow = (point.daa_score, last_hard, demand.compute_mass, demand.transient_mass, demand.verification_units);
+    builder.write_kernel_row_encoded_v1(TABLE, &window, Some(&(first, last, true)))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&row))
+}
+
+pub(super) fn assign(
+    builder: &mut TransitionBuilder<'_>,
+    deadline: u64,
+    reservation: Hash64,
+    now: u64,
+    last: u64,
+    hard: u64,
+    required: bool,
+) -> Result<(), PalwStateV2Error> {
+    let route = builder.state.kernel_route.as_ref().ok_or_else(|| refused("winner service vector route missing"))?;
+    let key = vector_key(deadline, reservation);
+    match (required, route.aux.get(&(TABLE, key.clone()))) {
+        (false, None) => Ok(()),
+        (true, Some(raw)) => {
+            let (close, funded_hard, compute, transient, verification) = read_row(raw, deadline).map_err(refused)?;
+            if close > now || hard < now || hard > last || funded_hard != last {
+                return Err(refused("winner service vector assignment exceeds registered interval"));
+            }
+            builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&(close, hard, compute, transient, verification)))
+        }
+        _ => Err(refused("winner service vector ownership version mismatch")),
+    }
+}
+
+pub(super) fn release(builder: &mut TransitionBuilder<'_>, deadline: u64, reservation: Hash64) -> Result<(), PalwStateV2Error> {
+    let key = vector_key(deadline, reservation);
+    if builder.state.kernel_route.as_ref().is_none_or(|route| !route.aux.contains_key(&(TABLE, key.clone()))) {
+        return Err(refused("winner service vector missing at release"));
+    }
+    builder.write_kernel_row(TABLE, key, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+
+    fn state_with_window(close: u64, first: u64, last: u64, deadline: u64) -> (PalwChainStateV2, Hash64) {
+        let id = Hash64::from_u64_word;
+        let reservation = id(5);
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(1), id(2)), None, Default::default());
+        route.aux.insert((TABLE, service_window_key(deadline, reservation)), borsh::to_vec(&(first, last, true)).unwrap());
+        let vector: WireRow = (close, last, 3, 5, 7);
+        route.aux.insert((TABLE, vector_key(deadline, reservation)), borsh::to_vec(&vector).unwrap());
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(route);
+        (state, reservation)
+    }
+
+    fn vector(compute_mass: u64, transient_mass: u64, verification_units: u64) -> ServiceVector {
+        ServiceVector { compute_mass, transient_mass, verification_units }
+    }
+
+    #[test]
+    fn paid_mass_reservation_and_subsequent_tb1_window_share_the_same_headroom() {
+        let (state, _) = state_with_window(3, 5, 9, 11);
+        let base = vector(2, 3, 7);
+        let partition = [8, 10];
+        assert_eq!(state.winner_service_room_at(6, 6, base, None), Ok(base));
+        assert_eq!(state.winner_service_room_at(6, 6, base, Some(partition)), Ok(vector(10, 13, 7)));
+        assert_eq!(state.tb1_mass_fits_winners(9, base, partition, [7, 8]), Ok(true));
+        assert_eq!(state.tb1_mass_fits_winners(9, base, partition, [8, 8]), Ok(false));
+        assert_eq!(state.tb1_mass_fits_winners(9, base, partition, [7, 9]), Ok(false));
+        assert_eq!(state.tb1_mass_fits_winners(10, base, partition, partition), Ok(true));
+        assert!(shared_room(base, partition, [9, 0]).is_err());
+        assert!(shared_room(vector(u64::MAX, 1, 1), partition, [7, 10]).is_err());
+    }
+
+    #[test]
+    fn rejects_overlap_on_any_axis_and_counts_the_inclusive_last_daa_once() {
+        let (state, _) = state_with_window(4, 7, 12, 18);
+        for now in [4, 8, 12] {
+            assert!(state.check_winner_service_vector(now, u64::MAX, vector(2, 3, 4), vector(5, 8, 11)).is_ok());
+            for limit in [vector(4, 8, 11), vector(5, 7, 11), vector(5, 8, 10)] {
+                assert!(state.check_winner_service_vector(now, u64::MAX, vector(2, 3, 4), limit).is_err());
+            }
+        }
+        assert!(state.check_winner_service_vector(3, 16, vector(1, 1, 1), vector(10, 10, 10)).is_err());
+        assert!(state.check_winner_service_vector(13, 14, vector(2, 3, 4), vector(2, 3, 4)).is_ok());
+    }
+
+    #[test]
+    fn owner_version_and_rate_row_must_survive_together() {
+        let (mut state, reservation) = state_with_window(4, 7, 12, 18);
+        let route = state.kernel_route.as_mut().unwrap();
+        validate_service_vector_snapshot(route).unwrap();
+        let key = (TABLE, vector_key(18, reservation));
+        let raw = route.aux.remove(&key).unwrap();
+        assert!(validate_service_vector_snapshot(route).is_err());
+        let owner = (TABLE, service_window_key(18, reservation));
+        route.aux.insert(owner.clone(), borsh::to_vec(&(7u64, 12u64)).unwrap());
+        validate_service_vector_snapshot(route).unwrap(); // historical window
+        route.aux.insert(key, raw);
+        assert!(validate_service_vector_snapshot(route).is_err());
+        route.aux.insert(owner, borsh::to_vec(&(7u64, 12u64, false)).unwrap());
+        assert!(validate_service_vector_snapshot(route).is_err());
+    }
+
+    #[test]
+    fn historical_stock_reserves_service_through_its_original_bound() {
+        let (mut state, slot) = state_with_window(4, 7, 12, 18);
+        assert_eq!(state.registered_winner_service_rate(18, slot), Ok(Some(vector(3, 5, 7))));
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.remove(&(TABLE, vector_key(18, slot)));
+        route.aux.insert((TABLE, service_window_key(18, slot)), borsh::to_vec(&(7u64, 12u64)).unwrap());
+        assert_eq!(state.registered_winner_service_rate(18, slot), Ok(None));
+        assert!(state.check_winner_service_vector(12, 22, vector(1, 1, 1), vector(100, 100, 100)).is_err());
+        assert!(state.check_winner_service_vector(13, 22, vector(1, 1, 1), vector(1, 1, 1)).is_ok());
+
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.remove(&(TABLE, service_window_key(18, slot)));
+        route.aux.insert((TABLE, stock_slot(18, slot)), borsh::to_vec(&Option::<Hash64>::None).unwrap());
+        assert_eq!(state.registered_winner_service_rate(18, slot), Ok(None));
+        assert!(state.check_winner_service_vector(18, 22, vector(1, 1, 1), vector(100, 100, 100)).is_err());
+        assert!(state.check_winner_service_vector(19, 22, vector(1, 1, 1), vector(1, 1, 1)).is_ok());
+    }
+
+    #[test]
+    fn assigned_service_keeps_its_rate_while_a_timely_duty_is_outstanding() {
+        let (mut state, reservation) = state_with_window(4, 7, 12, 18);
+        let claim = Hash64::from_u64_word(7);
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.remove(&(TABLE, service_window_key(18, reservation)));
+        route.aux.insert((TABLE, stock_slot(18, reservation)), borsh::to_vec(&(Some(claim), true)).unwrap());
+        let clocks = Deadlines {
+            accepted: 5,
+            notice_until: 6,
+            hard_until: 9,
+            material_until: 12,
+            liability_until: 16,
+            evidence_bytes: 1,
+            source_body_bytes: 1,
+            max_position_tiles: 1,
+        };
+        route.aux.insert((TABLE, [CLOCKS.as_slice(), claim.as_byte_slice()].concat()), borsh::to_vec(&clocks).unwrap());
+        assert!(validate_service_vector_snapshot(route).is_err()); // still quotes pre-transfer hard 12
+        let vector_row: WireRow = (4, 9, 3, 5, 7);
+        route.aux.insert((TABLE, vector_key(18, reservation)), borsh::to_vec(&vector_row).unwrap());
+        assert!(validate_service_vector_snapshot(route).is_err());
+        let rate_key = [CLAIM_SERVICE_RATE.as_slice(), claim.as_byte_slice()].concat();
+        route.aux.insert((TABLE, rate_key), borsh::to_vec(&vector(3, 5, 7)).unwrap());
+        let pending = (TABLE, [b"G14MPND1".as_slice(), claim.as_byte_slice()].concat());
+        route.aux.insert(pending.clone(), borsh::to_vec(&1u64).unwrap());
+        validate_service_vector_snapshot(route).unwrap();
+        assert!(state.check_winner_service_vector(19, 20, vector(1, 1, 1), vector(1, 1, 1)).is_err());
+        state.kernel_route.as_mut().unwrap().aux.insert(pending, borsh::to_vec(&0u64).unwrap());
+        assert!(state.check_winner_service_vector(19, 20, vector(1, 1, 1), vector(1, 1, 1)).is_ok());
+    }
+}

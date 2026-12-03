@@ -173,7 +173,7 @@ impl<'a> Moe2AwardSource<'a> {
         Self::from_transactions_with_carrier(txs).map(|(source, _)| source)
     }
 
-    pub(crate) fn from_transactions_with_carrier(txs: impl IntoIterator<Item = &'a Transaction>)
+    pub fn from_transactions_with_carrier(txs: impl IntoIterator<Item = &'a Transaction>)
         -> Result<(Self, &'a Transaction), Moe2AwardReferenceError> {
         use Moe2AwardReferenceError::*;
         let mut candidates = txs.into_iter().filter(|tx| {

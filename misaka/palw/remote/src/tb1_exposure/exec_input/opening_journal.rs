@@ -1,11 +1,12 @@
 //! Open a requested work leaf directly from a retained HEX64 Original journal.
-use super::*;
+use std::{fs::OpenOptions, io::{self, Read}, os::unix::fs::OpenOptionsExt, path::Path};
+fn invalid(why: impl std::fmt::Display) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, why.to_string()) }
 use kaspa_consensus_core::{
     Hash64, palw_artifact::PalwArtifactMultiproofStreamV1,
     palw_qf1::{TreeKind, hex64_terminal::hash},
     palw_tb1::{panel_material::PublicOpening, qf1_terminal_carrier::HistoryWork},
 };
-use misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody;
+use super::LocalOriginalBody;
 use std::io::{BufRead, BufReader};
 
 #[derive(serde::Deserialize)]
@@ -24,6 +25,7 @@ struct Position {
     position: u32,
     token: u32,
     tiles: u64,
+    tile_offset: Option<u64>,
     root: Hash64,
     readout_first_tile: Option<u64>,
     readout_hex: Option<String>,
@@ -38,9 +40,12 @@ fn row<T: serde::de::DeserializeOwned>(source: &mut impl BufRead, limit: u64) ->
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-pub(super) fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: PublicOpening, model: Option<&Path>) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(directory.join(format!("original-{claim}.jsonl")))?;
+pub fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: PublicOpening, model: Option<&Path>) -> io::Result<Vec<u8>> {
+    let open = |name: String| OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(directory.join(name));
+    let file = match open(format!("original-{claim}.jsonl")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => open(format!("panel-{claim}.jsonl"))?,
+        file => file?,
+    };
     if !file.metadata()?.is_file() { return Err(invalid("expected regular HEX64 Original journal")); }
     let mut reader = BufReader::new(file);
     let header: Header = row(&mut reader, 4096 + 11 * work.counts[0])?;
@@ -51,6 +56,46 @@ pub(super) fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query
     if let Some(index) = query.tile {
         use misaka_palw_tir_exec::{NoSink, TirExecutor, node::{TirArtifactV1, decoder_spec::DecoderSpec, decoder_trace::DecoderPositionTrace}};
         if query.tree != TreeKind::Trace || query.index >= work.counts[3] - 1 { return Err(invalid("invalid nested opening")); }
+        if work.local_cache_until.is_some() {
+            use std::io::{Seek, SeekFrom};
+            use kaspa_consensus_core::{palw_artifact::artifact_leaf_parts_v1, palw_qf1::hex64_tiles::{position_root, TILE_DOMAIN}};
+            let mut pos = 0;
+            let record = loop {
+                let r: Position = row(&mut reader, 4096 + 8 * u64::from(work.decoder.spec.width))?;
+                if u64::from(r.position) != pos { return Err(invalid("out-of-order archived position")); }
+                if pos == query.index { break r; }
+                pos += 1;
+            };
+            let count = u32::try_from(record.tiles).map_err(invalid)?;
+            if count > work.maximum_position_tiles() || index >= count { return Err(invalid("tile outside signed archive bound")); }
+            let file = open(format!("original-{claim}.tiles"))?;
+            if !file.metadata()?.is_file() { return Err(invalid("expected regular tile archive")); }
+            let mut file = BufReader::new(file);
+            file.seek(SeekFrom::Start(record.tile_offset.ok_or_else(|| invalid("missing tile offset"))?))?;
+            let mut stream = PalwArtifactMultiproofStreamV1::new(count, &[index]).ok_or_else(|| invalid("invalid tile index"))?;
+            let mut frontier = kaspa_consensus_core::palw_artifact::PalwArtifactMerkleFrontierV1::default();
+            let mut selected = None;
+            for at in 0..count {
+                let mut len = [0; 2];
+                file.read_exact(&mut len)?;
+                let n = usize::from(u16::from_be_bytes(len));
+                if n > kaspa_consensus_core::palw_tb1::panel_material::MAX_TRACE_RECORD_BYTES { return Err(invalid("oversized retained tile")); }
+                let mut bytes = vec![0; n];
+                file.read_exact(&mut bytes)?;
+                let leaf = artifact_leaf_parts_v1(TILE_DOMAIN, None, 0, &bytes);
+                frontier.push(leaf);
+                stream.push(leaf);
+                if at == index { selected = Some((leaf, bytes)); }
+            }
+            if frontier.root().map(|root| position_root(&work.descriptor.as_bytes(), record.position, record.tiles, root)) != Some(record.root) {
+                return Err(invalid("tile archive differs from retained position"));
+            }
+            let (leaf, bytes) = selected.ok_or_else(|| invalid("missing retained tile"))?;
+            let mut payload = (bytes.len() as u16).to_be_bytes().to_vec();
+            payload.extend(bytes);
+            for hash in stream.single_hash_path(index, leaf).ok_or_else(|| invalid("missing tile path"))? { payload.extend(hash.as_bytes()); }
+            return Ok(payload);
+        }
         let artifact = TirArtifactV1::open(model.ok_or(io::ErrorKind::NotFound)?).map_err(invalid)?;
         let spec = DecoderSpec::from_artifact(&artifact, work.limit, work.eos).map_err(invalid)?;
         DecoderSpec::from_hex64_preimages(&work.descriptor.as_bytes(), &spec.encode(), &work.frame).map_err(invalid)?;

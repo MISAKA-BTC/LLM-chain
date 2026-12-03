@@ -13,6 +13,41 @@ use crate::tb1_exposure::exec_input::material_request::audit_history_tile;
 mod discovery;
 pub use discovery::Replay;
 
+type AuthenticatedOpening = (Vec<u8>, Vec<[u8; 64]>);
+
+/// Direct supplier exports use the same bounded file format as the serving worker.
+/// Unavailable or invalid local bytes leave the public acquisition path available.
+pub(super) fn acquire(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64,
+    work: &kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork,
+    directory: Option<&Path>, query: PublicOpening) -> io::Result<Option<AuthenticatedOpening>> {
+    use kaspa_consensus_core::palw_tb1::panel_material::{authenticate_direct_opening, material_reply_max_bytes, MAX_TRACE_PATH_DEPTH};
+    if let Some(selected) = native.palw_qf1_public_opening(tip, claim, query)? { return Ok(Some(selected)); }
+    let Some(directory) = directory else { return Ok(None) };
+    let name = match query.tile {
+        Some(tile) => format!("trace-{}-{tile}.opening", query.index),
+        None => format!("{}-{}.opening", query.tree as u8, query.index),
+    };
+    let path = directory.join(claim.to_string()).join(name);
+    let bytes = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
+        Ok(file) => {
+            let cap = material_reply_max_bytes(MAX_TRACE_PATH_DEPTH) as u64;
+            if !file.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= cap) { return Ok(None); }
+            let mut bytes = Vec::new();
+            if file.take(cap + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > cap { return Ok(None); }
+            bytes
+        }
+        Err(_) if work.local_cache_until.is_some() => {
+            let Ok(bytes) = super::opening_journal::opening(directory, claim, work, query, None) else { return Ok(None) };
+            bytes
+        }
+        Err(_) => return Ok(None),
+    };
+    let parent = if query.tile.is_some() {
+        acquire(native, tip, claim, work, Some(directory), PublicOpening { tile: None, ..query })?
+    } else { None };
+    Ok(authenticate_direct_opening(work, query, parent.as_ref().map(|p| p.0.as_slice()), &bytes))
+}
+
 struct Lane {
     position: u32,
     layer: u16,
@@ -62,7 +97,7 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, 
                     Err(error) => Err(io::Error::other(error)),
                 }
             })?
-            && native.palw_qf1_public_opening(tip, claim, wait.opening)?.is_none() {
+            && acquire(native, tip, claim, &work, directory, wait.opening)?.is_none() {
             // Re-quote on each view: a nested coordinate may first need its
             // parent, and available funding, stock and service windows can move.
             replay.pending_operand = Some(PendingOperand { tip, ..wait });
@@ -88,10 +123,10 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, 
             PublicOpening { tree: TreeKind::Trace, index: u64::from(position), tile: Some(tile) }
         };
         let operand = if tile == TOKEN_OPERAND {
-            native.palw_qf1_public_opening(tip, claim, opening).and_then(|row| row.map(|(record, path)| {
+            acquire(native, tip, claim, &work, directory, opening).and_then(|row| row.map(|(record, path)| {
                 token_operand(&work.counts, &work.roots, &record, &path.concat()).map_err(invalid)
             }).transpose())
-        } else { audit_history_tile(native, tip, claim, &work, position, tile) };
+        } else { audit_history_tile(native, tip, claim, &work, position, tile, directory) };
         match operand {
             Ok(Some(data)) => Ok(data),
             Ok(None) => {
@@ -103,7 +138,9 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, 
     };
     let result = history::prepare(&model, work.limit, work.eos, &work.frame, &q, &mut load)
         .and_then(|params| {
-            let filing = kaspa_consensus_core::palw_qf1::hex64_history::retained_filing(&params, &q, &mut load)?;
+            use kaspa_consensus_core::palw_qf1::hex64_history::{local_filing, retained_filing};
+            let filing = if work.local_cache_until.is_some() { local_filing(&params, &q, &mut load)? }
+                else { retained_filing(&params, &q, &mut load)? };
             Ok(filing.map(|wire| (params, wire)))
         });
     if let Some(error) = read_error { return Err(error); }
@@ -112,6 +149,7 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, 
         return native.palw_qf1_public_opening_request(tip, claim, &[opening]);
     }
     match result.map_err(invalid)? {
+        Some((_, filing)) if work.local_cache_until.is_some() => native.palw_qf1_checked_history_filing(tip, claim, &filing),
         Some((params, filing)) => native.palw_qf1_next_history_step(tip, claim, &params, &filing),
         None => Ok(None),
     }

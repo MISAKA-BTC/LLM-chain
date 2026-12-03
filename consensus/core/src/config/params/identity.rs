@@ -699,6 +699,9 @@ impl Params {
         if self.palw_exec_schedule.is_some_and(|policy| policy.activation_daa == u64::MAX) {
             self.palw_exec_schedule = None;
         }
+        if self.palw_winner_court_clock.is_some_and(|clock| clock.from_daa == u64::MAX) {
+            self.palw_winner_court_clock = None;
+        }
         if self.palw_ticket_qualified_panel_v1 == Some(ForkActivation::never()) {
             self.palw_ticket_qualified_panel_v1 = None;
         }
@@ -1249,6 +1252,8 @@ impl Params {
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
+            palw_local_evidence_policy,
+            palw_winner_service_capacity: _,
             palw_winner_court_clock,
             palw_bmr1_policy,
             palw_court_clock_v2,
@@ -1742,6 +1747,7 @@ impl Params {
             ("palw_model_panel_one_retention_v1", palw_model_panel_one_retention_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_common_admission_v1", palw_common_admission_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_full_protocol_v1", palw_full_protocol_v1.filter(|f| *f != ForkActivation::never())),
+            ("palw_local_evidence_policy_v1", palw_local_evidence_policy.map(|p| ForkActivation::new(p.from_daa))),
             ("palw_qf1_supplier_attribution", palw_qf1_supplier_attribution.map(|p| ForkActivation::new(p.from_daa))),
             ("palw_winner_court_clock", palw_winner_court_clock.map(|p| ForkActivation::new(p.from_daa))),
             ("palw_bmr1_policy", palw_bmr1_policy.map(|p| ForkActivation::new(p.from_daa))),
@@ -1799,12 +1805,28 @@ impl Params {
     }
 
     fn hash_winner_terms(&self, h: &mut ConsensusParamsId) {
+        if let Some(policy) = self.palw_local_evidence_policy.filter(|policy| policy.from_daa != u64::MAX) {
+            h.write(b"palw_local_evidence_policy_v1");
+            h.write(policy.from_daa.to_le_bytes());
+            for value in [policy.concurrent_cases, policy.openings_per_case, policy.parameter_pieces_per_case, policy.parallel_openings] {
+                h.write(value.to_le_bytes());
+            }
+        }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
             && let Some((snapshot, target)) = self.palw_winner_difficulty
         {
             h.write(b"palw_ticket_qualified_winner_difficulty_v1");
             h.write(snapshot.as_byte_slice());
             h.write(target);
+        }
+        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
+            && self.palw_winner_court_clock.is_some_and(|clock| clock.from_daa != u64::MAX)
+            && let Some(cap) = self.palw_winner_service_capacity
+        {
+            h.write(b"palw_winner_service_capacity");
+            h.write(cap.compute_mass.to_le_bytes());
+            h.write(cap.transient_mass.to_le_bytes());
+            h.write(cap.verification_units.to_le_bytes());
         }
         if let Some(schedule) = self.palw_winner_schedule_policy() {
             h.write(b"palw_winner_exec_schedule_v1");
@@ -3253,6 +3275,8 @@ impl Params {
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
+            palw_local_evidence_policy,
+            palw_winner_service_capacity: _,
             palw_winner_court_clock,
             palw_bmr1_policy,
             palw_court_clock_v2,
@@ -4326,6 +4350,7 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(policy) = palw_local_evidence_policy.as_mut() { visit(&mut policy.from_daa); }
         if let Some(policy) = palw_qf1_supplier_attribution.as_mut() { visit(&mut policy.from_daa); }
         if let Some(policy) = palw_winner_court_clock.as_mut() { visit(&mut policy.from_daa); }
         if let Some(policy) = palw_bmr1_policy.as_mut() { visit(&mut policy.from_daa); }
@@ -4966,6 +4991,8 @@ impl Params {
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
+            palw_local_evidence_policy: _,
+            palw_winner_service_capacity: _,
             palw_winner_court_clock,
             palw_bmr1_policy,
             palw_court_clock_v2,

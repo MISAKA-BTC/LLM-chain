@@ -31,6 +31,8 @@ use std::{
 
 pub mod material_request;
 #[cfg(unix)]
+pub mod opening_journal;
+#[cfg(unix)]
 pub mod registered_audit;
 
 fn check_audit_view(native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result<()> {
@@ -167,6 +169,9 @@ impl ExecInputTerms<'_> {
     ) -> io::Result<Vec<u8>> {
         let n = u32::try_from(self.job_tokens.len()).map_err(|_| invalid("TB1 job too long"))?;
         use super::qf1::Qf1Use;
+        if matches!(self.qf1, Some(Qf1Use::RegisteredHex64 { local_evidence_policy: Some(_), court_policy: None, .. })) {
+            return Err(invalid("local evidence requires a signed Court clock"));
+        }
         let frame = match self.qf1 {
             Some(Qf1Use::RegisteredHex64 { .. }) => None,
             Some(super::qf1::Qf1Use::PrivateBallotIntent { prompt, .. }) => Some(prompt),
@@ -262,12 +267,17 @@ impl ExecInputTerms<'_> {
         for value in [self.max_leaves, self.open_daa, self.deadline_exclusive_daa] {
             c.extend_from_slice(&value.to_be_bytes());
         }
-        if let Some(Qf1Use::RegisteredHex64 { court_policy: Some(clock), ticket_qualified_panel, .. }) = self.qf1 {
+        if let Some(Qf1Use::RegisteredHex64 { court_policy: Some(clock), local_evidence_policy, ticket_qualified_panel, .. }) = self.qf1 {
             if !ticket_qualified_panel || clock.deadlines(self.open_daa, self.deadline_exclusive_daa,
                 self.moe2_quote.ok_or_else(|| invalid("missing winner funding"))?.deadline).is_none() {
                 return Err(invalid("insufficient signed HEX64 Court horizons"));
             }
             c.extend(borsh::to_vec(&clock)?);
+            if let Some(policy) = local_evidence_policy {
+                if !policy.valid() { return Err(invalid("invalid local evidence contract")); }
+                c.extend_from_slice(kaspa_consensus_core::palw_tb1::exec_registration::LOCAL_EVIDENCE_TAG);
+                c.extend(borsh::to_vec(&policy)?);
+            }
         }
         if let Some(quote) = self.moe2_quote {
             if quote.model != self.class_id

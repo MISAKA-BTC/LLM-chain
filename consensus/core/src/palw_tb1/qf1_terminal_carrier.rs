@@ -131,10 +131,14 @@ pub struct Qf1TerminalCarrier<'a> {
     pub disclosure: &'a [u8],
 }
 
+/// Worst additional key/value bytes for one retained local parameter piece:
+/// body key, metadata key with count/digest, and Claim-to-inventory reference.
+pub const SHARED_PARAMETER_OVERHEAD_BYTES: u64 = 76 + (76 + 8 + 64) + (76 + 64);
 pub const PARAMETER_TAG: &[u8; 8] = b"QF1HPAR1";
 
 #[derive(Clone)]
 pub struct ParameterPiece {
+    pub(crate) shared_reference: bool,
     pub(crate) original: Hash64,
     pub(crate) reservation: Hash64,
     pub(crate) index: u32,
@@ -160,7 +164,7 @@ impl ParameterPiece {
         Self::validated_fragment(&chain, state, Moe2AwardSource::archived(reference), parent, candidate_daa, origin, close, payload).is_some()
     }
 
-    fn validated_fragment<'a>(chain: &[u8; 64], state: &PalwChainStateV2, source: Moe2AwardSource<'_>, parent: Hash64,
+    fn validated_fragment<'a>(chain: &[u8; 64], state: &'a PalwChainStateV2, source: Moe2AwardSource<'_>, parent: Hash64,
         candidate_daa: u64, origin: &Block, close: &Block, payload: &'a [u8]) -> Option<(Hash64, u32, &'a [u8])> {
         let bytes = payload.strip_prefix(PARAMETER_TAG)?;
         if bytes.len() < 4 || bytes.len() > crate::palw_qf1::hex64_history::PARAM_FRAGMENT_BYTES { return None; }
@@ -174,26 +178,36 @@ impl ParameterPiece {
         if !registration.ticket_qualified_panel { return None; }
         let descriptor = certified_hex64_descriptor(state, close.hash(), &registration).ok()??;
         let class = state.tir_class_v1(&registration.class_id)?;
+        let local = state.qf1_local_evidence_policy(reference.claim).is_some();
+        if local && state.qf1_local_artifact_root(reference.claim) != Some(registration.model_root) { return None; }
+        // A four-byte index is a paid reference to a previously authenticated
+        // shared fragment. The new Claim rechecks it against its own program.
+        let bytes = if let Ok(index) = <[u8; 4]>::try_from(bytes) {
+            if !local { return None; }
+            state.qf1_shared_parameter_piece(reference.claim, u32::from_le_bytes(index))?
+        } else { bytes };
         let index = crate::palw_qf1::hex64_history::verify_parameter_piece(&class.program, registration.model_root, bytes).ok()?;
-        if state.qf1_parameter_piece(reference.claim, index).is_some()
-            || !state.qf1_has_fragment_room(reference.claim, reference.reservation, bytes.len() as u64) { return None; }
+        if state.qf1_parameter_piece(reference.claim, index).is_some() || !state.qf1_parameter_count_fits(reference.claim, 1)
+            || state.qf1_shared_parameter_piece(reference.claim, index).is_some_and(|prior| prior != bytes)
+            || !state.qf1_has_fragment_room(reference.claim, reference.reservation, state.qf1_parameter_bytes(reference.claim, bytes.len())?) { return None; }
         Some((descriptor, index, bytes))
     }
 
-    pub fn prepare(chain: [u8; 64], state: &PalwChainStateV2, parent: Hash64, candidate: &Block,
+    pub fn prepare(params: &crate::config::params::Params, chain: [u8; 64], state: &PalwChainStateV2, parent: Hash64, candidate: &Block,
         origin: &Block, close: &Block, lookup: impl FnOnce(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>)
         -> Option<(Self, [u8; 64])> {
         use sha3::{Digest, Sha3_512};
-        let source = Moe2AwardSource::from_transactions(candidate.transactions.iter()).ok()?;
+        let (source, reference_tx) = Moe2AwardSource::from_transactions_with_carrier(candidate.transactions.iter()).ok()?;
         let reference = source.reference;
         if !candidate.header.direct_parents().contains(&parent) { return None; }
         let tx = Self::transaction(candidate)?;
+        Qf1TerminalCarrier::check_signed_filing_capacity(params, state, reference.claim, tx, reference_tx).ok()?;
         if tx.payload.len() > PARAMETER_TAG.len() + crate::palw_qf1::hex64_history::PARAM_FRAGMENT_BYTES { return None; }
         if Qf1FilingSource::from_transaction(tx, lookup).funding.is_none() { return None; }
         let (descriptor, index, bytes) = Self::validated_fragment(&chain, state, source, parent, candidate.header.daa_score,
             origin, close, &tx.payload)?;
         let block = origin.hash();
-        let piece = Self { original: reference.claim, reservation: reference.reservation, bytes: bytes.to_vec(), index, block: candidate.hash(), parent };
+        let piece = Self { shared_reference: tx.payload.len() == PARAMETER_TAG.len() + 4, original: reference.claim, reservation: reference.reservation, bytes: bytes.to_vec(), index, block: candidate.hash(), parent };
         let marker = Sha3_512::new().chain_update(b"MISAKA/PALW/HEX64/parameter-part/v1").chain_update(chain)
             .chain_update(reference.claim.as_bytes()).chain_update(block.as_bytes()).chain_update(descriptor.as_bytes())
             .chain_update(tx.id().as_bytes()).finalize().into();
@@ -202,6 +216,7 @@ impl ParameterPiece {
 }
 
 pub struct HistoryWork {
+    pub local_cache_until: Option<u64>,
     pub original_block: Hash64,
     pub job: Hash64,
     pub job_tokens: u32,
@@ -218,6 +233,8 @@ pub struct HistoryWork {
 }
 
 impl HistoryWork {
+    pub fn maximum_position_tiles(&self) -> u32 { self.service_policy.map_or(0, |p| p.max_position_tiles) }
+
     pub fn from_original(chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, block: &Block, close: &Block)
         -> Result<Option<Self>, &'static str> {
         let (origin, _) = state.qf1_original_receipt(claim).ok_or("missing Original receipt")?;
@@ -230,7 +247,8 @@ impl HistoryWork {
         if !registration.ticket_qualified_panel { return Ok(None); }
         let descriptor = certified_hex64_descriptor(state, close.hash(), &registration)?.ok_or("missing HEX64 descriptor")?;
         let (decoder, frame) = crate::palw_qf1::hex64_input::certified_decoder(close, descriptor, &registration)?;
-        Ok(Some(Self { original_block: origin, descriptor, attempt: reference.attempt, ticket: *original.ticket(), limit: decoder.spec.max_new_tokens,
+        let local_cache_until = state.qf1_local_evidence_policy(claim).and_then(|_| state.qf1_hard_end(claim));
+        Ok(Some(Self { local_cache_until, original_block: origin, descriptor, attempt: reference.attempt, ticket: *original.ticket(), limit: decoder.spec.max_new_tokens,
             service_policy: registration.court_policy, eos: decoder.spec.eos, job: registration.job, job_tokens: registration.job_tokens,
             counts: original.counts_and_roots().0, roots: original.counts_and_roots().1, decoder, frame: frame.to_vec() }))
     }
@@ -258,10 +276,38 @@ mod parameter_preflight_tests {
 }
 
 impl<'a> Qf1TerminalCarrier<'a> {
+    pub fn check_filing_capacity(
+        params: &crate::config::params::Params, state: &PalwChainStateV2, claim: Hash64, disclosure_bytes: usize,
+    ) -> Result<(), &'static str> {
+        if let Some(rate) = state.qf1_winner_service_rate(claim)?
+            && !super::winner_capacity::covered_filing_fits(params, disclosure_bytes, rate)
+        {
+            return Err("Court filing exceeds its reserved transport rate");
+        }
+        Ok(())
+    }
+
+    /// The actual signed pair can contain extra fields beyond the canonical
+    /// funding envelope. Validate the pair used by the candidate or submitter.
+    pub fn check_signed_filing_capacity(
+        params: &crate::config::params::Params, state: &PalwChainStateV2, claim: Hash64,
+        filing: &crate::tx::Transaction, reference: &crate::tx::Transaction,
+    ) -> Result<(), &'static str> {
+        if let Some(rate) = state.qf1_winner_service_rate(claim)? {
+            let calc = crate::mass::MassCalculator::new_with_consensus_params(params);
+            let first = calc.calc_non_contextual_masses(filing);
+            let second = calc.calc_non_contextual_masses(reference);
+            let compute = first.compute_mass.checked_add(second.compute_mass).ok_or("Court filing Mass overflow")?;
+            let transient = first.transient_mass.checked_add(second.transient_mass).ok_or("Court filing Mass overflow")?;
+            if !rate.includes_transport(compute, transient) { return Err("signed filing exceeds Court transport reservation"); }
+        }
+        Ok(())
+    }
+
     /// Preflight a public history filing using the same signed Original,
     /// certificate and arithmetic relation used at block inclusion.
     pub fn next_history_step(chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, block: &Block, close: &Block,
-        params: &[u8], evidence: &[u8], candidate_daa: u64) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
+        params: &[u8], evidence: &[u8], network_params: &crate::config::params::Params, candidate_daa: u64) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
         if evidence.starts_with(b"PALWHCR2") {
             let Some(work) = HistoryWork::from_original(chain, state, claim, block, close)? else { return Ok(None) };
             let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|e| e.reason())?;
@@ -272,14 +318,21 @@ impl<'a> Qf1TerminalCarrier<'a> {
                 return Err("history manifest shape differs from parameter stream");
             }
             let mut missing = None;
+            let mut missing_pieces = 0;
             let mut steps = if work.service_policy.is_some() { 1u64 } else { 2 };
             let mut bytes = 0u64;
             for ((index, data), field) in pieces.into_iter().zip(evidence[21..21 + count*4].chunks_exact(4)) {
                 if field != index.to_le_bytes() { return Err("history parameter references differ"); }
                 if needs_parameter_piece(state.qf1_parameter_piece(claim, index), data)? {
                     steps += 1;
-                    bytes += data.len() as u64;
-                    missing.get_or_insert(data);
+                    missing_pieces += 1;
+                    bytes = bytes.checked_add(state.qf1_parameter_bytes(claim, data.len()).ok_or("parameter charge overflow")?)
+                        .ok_or("parameter charge overflow")?;
+                    match state.qf1_shared_parameter_piece(claim, index) {
+                        Some(prior) if prior != data => return Err("shared fragment differs from selected model"),
+                        Some(_) => { missing.get_or_insert(&data[..4]); }
+                        None => { missing.get_or_insert(data); }
+                    }
                 }
             }
             if let Some(data) = missing {
@@ -288,7 +341,8 @@ impl<'a> Qf1TerminalCarrier<'a> {
                 let delay = work.service_policy.map_or(1, |p| p.daa_per_service_unit);
                 let duration = steps.checked_mul(delay).ok_or("history service duration overflow")?;
                 let current = candidate_daa;
-                if !state.qf1_parameter_window_open(claim, current) || origin != block.hash() || current.checked_add(duration)
+                if !state.qf1_parameter_window_open(claim, current) || !state.qf1_parameter_count_fits(claim, missing_pieces)
+                    || origin != block.hash() || current.checked_add(duration)
                     .is_none_or(|last| last >= deadline) || !state.qf1_has_fragment_room(claim, reference.reservation, bytes) {
                     return Ok(None);
                 }
@@ -299,7 +353,7 @@ impl<'a> Qf1TerminalCarrier<'a> {
                 return Ok(Some([ParameterPiece::encode(data), reference.encode().to_vec()]));
             }
         }
-        Self::checked_history_filing(chain, state, claim, block, close, evidence, candidate_daa)
+        Self::checked_history_filing(chain, state, claim, block, close, evidence, network_params, candidate_daa)
     }
 
     /// Prepare the next paid transaction from a complete, locally held witness. Only
@@ -310,13 +364,19 @@ impl<'a> Qf1TerminalCarrier<'a> {
         let raw = if evidence.starts_with(TAG) {
             let header = TAG.len() + 65;
             if evidence.len() < header || evidence[TAG.len()] != Qf1TerminalRelation::TirLane.code() {
-                return Self::checked_history_filing(chain, state, claim, block, close, evidence, candidate_daa);
+                return Self::checked_history_filing(chain, state, claim, block, close, evidence, network_params, candidate_daa);
             }
             if &evidence[TAG.len()+1..header] != block.hash().as_byte_slice() { return Err("different public Original"); }
             &evidence[header..]
         } else { evidence };
-        if !raw.starts_with(b"PALWHCW1") || super::winner_capacity::direct_history_fits(network_params, raw.len()) || state.qf1_deadlines(claim).is_none() {
-            return Self::checked_history_filing(chain, state, claim, block, close, evidence, candidate_daa);
+        let rate = state.qf1_winner_service_rate(claim)?;
+        let direct = match rate {
+            Some(rate) => raw.len() <= crate::palw_qf1::hex64_history::MAX_FILING_BYTES
+                && super::winner_capacity::covered_filing_fits(network_params, raw.len(), rate),
+            None => super::winner_capacity::direct_history_fits(network_params, raw.len()),
+        };
+        if !raw.starts_with(b"PALWHCW1") || direct || state.qf1_deadlines(claim).is_none() {
+            return Self::checked_history_filing(chain, state, claim, block, close, evidence, network_params, candidate_daa);
         }
         let Some(work) = HistoryWork::from_original(chain, state, claim, block, close)? else { return Ok(None) };
         let policy = work.service_policy.ok_or("missing direct filing policy")?;
@@ -324,11 +384,18 @@ impl<'a> Qf1TerminalCarrier<'a> {
         let mut seen = std::collections::HashSet::new();
         let mut next = None;
         let mut needed = 0u64;
-        let mut stock = 0u64;
+        let mut stock = 0i128;
+        let mut peak = 0i128;
+        let local = state.qf1_local_evidence_policy(claim).is_some();
+        let mut nodes = std::collections::BTreeMap::new();
+        let mut position_counts = std::collections::BTreeMap::new();
         let result = unpack_direct_filing(&work, raw, |opening, record, path| {
+            if local && let Some((position, count, _)) = super::panel_material::opened_tile_root(opening, work.counts[3], record) {
+                position_counts.insert(position, count);
+            }
             if !seen.insert(opening) { return Ok(()); }
             if let Some((prior, siblings)) = state.qf1_retained_opening(claim, opening) {
-                if (prior, siblings) != (record, path) { return Err("different selected opening".into()); }
+                if (prior, siblings.as_ref()) != (record, path) { return Err("different selected opening".into()); }
                 return Ok(());
             }
             let actor = opening.key(claim);
@@ -336,7 +403,14 @@ impl<'a> Qf1TerminalCarrier<'a> {
             bytes.extend(record);
             bytes.extend(path);
             let pending = state.qf1_material_request_exists(claim, actor);
-            if !pending { stock += bytes.len() as u64; }
+            if local {
+                let count = if opening.tile.is_some() {
+                    let pos = u32::try_from(opening.index).map_err(|_| "invalid nested opening position")?;
+                    u64::from(*position_counts.get(&pos).ok_or("nested opening lacks authenticated position")?)
+                } else { work.counts[opening.tree as usize - 1] };
+                stock += state.qf1_quote_shared_opening_delta(claim, opening, count, &bytes, &mut nodes)?;
+            } else if !pending { stock += bytes.len() as i128; }
+            peak = peak.max(stock);
             needed += 1;
             if next.is_none() {
                 next = Some(if pending && state.qf1_pending_material_case_at(claim, actor, candidate_daa).map_err(|e| e.to_string())?.is_some() {
@@ -352,26 +426,31 @@ impl<'a> Qf1TerminalCarrier<'a> {
         let Some((params, filing)) = result else { return Ok(None) };
         if let Some(packet) = next {
             if filing.starts_with(b"PALWHCR2") {
+                let mut missing_pieces = 0;
                 for (leaf, data) in split_parameters(params, &work.descriptor.as_bytes()).map_err(|_| "invalid local parameters")? {
                     if needs_parameter_piece(state.qf1_parameter_piece(claim, leaf), data)? {
+                        missing_pieces += 1;
                         needed += 1;
-                        stock += data.len() as u64;
+                        stock = stock.checked_add(i128::from(state.qf1_parameter_bytes(claim, data.len()).ok_or("parameter charge overflow")?))
+                            .ok_or("parameter charge overflow")?;
                     }
                 }
+                if !state.qf1_parameter_count_fits(claim, missing_pieces) { return Ok(None); }
             }
             let now = candidate_daa;
             let hard = state.qf1_hard_end(claim).ok_or("missing Court deadline")?;
             if (packet.starts_with(super::panel_material::PUBLIC_END_REQUEST_TAG) && !state.qf1_service_tail_fits(claim, now, 0))
-                || !state.qf1_has_fragment_room(claim, reference.reservation, stock)
+                || !state.qf1_has_fragment_room(claim, reference.reservation, u64::try_from(peak.max(stock)).map_err(|_| "shared filing charge overflow")?)
                 || needed.checked_add(1).and_then(|steps| steps.checked_mul(policy.daa_per_service_unit))
                     .and_then(|duration| now.checked_add(duration)).is_none_or(|end| end >= hard) { return Ok(None); }
             return Ok(Some([packet, reference.encode().to_vec()]));
         }
-        Self::next_history_step(chain, state, claim, block, close, params, &filing, candidate_daa)
+        Self::next_history_step(chain, state, claim, block, close, params, &filing, network_params, candidate_daa)
     }
 
     pub fn checked_history_filing(
-        chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, block: &Block, close: &Block, evidence: &[u8], candidate_daa: u64,
+        chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, block: &Block, close: &Block, evidence: &[u8],
+        network_params: &crate::config::params::Params, candidate_daa: u64,
     ) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
         let point = state.last_point().ok_or("missing selected Court point")?;
         let (origin, _) = state.qf1_original_receipt(claim).ok_or("missing Original receipt")?;
@@ -395,6 +474,7 @@ impl<'a> Qf1TerminalCarrier<'a> {
         let spec = descriptor.as_bytes();
         let ticket = original.ticket();
         let disclosure = packet.disclosure;
+        Self::check_filing_capacity(network_params, state, claim, disclosure.len())?;
         let refuted = match packet.relation {
             Qf1TerminalRelation::TirLane => hex64_history::judge(&spec, &reference.attempt, ticket, &registration, class, selected, disclosure),
             Qf1TerminalRelation::TraceGeometry => hex64_tiles::judge_geometry(&spec, &reference.attempt, ticket, class, disclosure),
@@ -517,6 +597,7 @@ impl Qf1TerminalRuling {
     /// The Original and close bodies come from the selected chain. Require
     /// the admitted Original's own reference before opening its commitments.
     pub fn prepare_certified(
+        params: &crate::config::params::Params,
         chain: [u8; 64],
         parent: &PalwChainStateV2,
         source: Moe2AwardSource<'_>,
@@ -524,17 +605,18 @@ impl Qf1TerminalRuling {
         original_block: &Block,
         candidate: &Block,
     ) -> Result<Self, &'static str> {
-        let (ruling, marker) = Self::judge_certified::<true>(chain, parent, source, close, original_block, candidate)?;
+        let (ruling, marker) = Self::judge_certified::<true>(params, chain, parent, source, close, original_block, candidate)?;
         ruling.committed(candidate, marker)
     }
 
     /// The template may commit an independently verified refutation submitted by any actor.
     /// A matching opening cannot create an automatic hold on another producer's work.
     pub fn public_refutation_marker(
+        params: &crate::config::params::Params,
         chain: [u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>,
         close: &Block, original_block: &Block, candidate: &Block,
     ) -> Option<[u8; 64]> {
-        let (ruling, marker) = Self::judge_certified::<false>(chain, parent, source, close, original_block, candidate).ok()?;
+        let (ruling, marker) = Self::judge_certified::<false>(params, chain, parent, source, close, original_block, candidate).ok()?;
         ruling.refuted.then_some(marker)
     }
 
@@ -546,10 +628,18 @@ impl Qf1TerminalRuling {
     }
 
     fn judge_certified<const REQUIRE_COMMITMENT: bool>(
+        params: &crate::config::params::Params,
         chain: [u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>,
         close: &Block, original_block: &Block, candidate: &Block,
     ) -> Result<(Self, [u8; 64]), &'static str> {
         let reference = source.reference;
+        if parent.qf1_winner_service_rate(reference.claim)?.is_some() {
+            let (case, filing) = Qf1TerminalCarrier::filing_from_block(candidate).map_err(|_| "invalid native Court filing")?;
+            let (included, reference_tx) = Moe2AwardSource::from_transactions_with_carrier(candidate.transactions.iter()).map_err(|err| err.reason())?;
+            if included.reference != reference { return Err("Court filing uses a different reservation"); }
+            Qf1TerminalCarrier::check_filing_capacity(params, parent, reference.claim, case.disclosure.len())?;
+            Qf1TerminalCarrier::check_signed_filing_capacity(params, parent, reference.claim, filing, reference_tx)?;
+        }
         let (admitted_block, deadline) = parent.qf1_original_receipt(reference.claim).ok_or("missing QF1 Original receipt")?;
         if admitted_block != original_block.hash()
             || Moe2AwardReference::from_transactions(original_block.transactions.iter()).map_err(|error| error.reason())? != reference

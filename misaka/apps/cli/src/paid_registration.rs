@@ -125,7 +125,7 @@ pub fn prepare(
     if !rounds.exec().registration_open_at(point.blue_score, point.daa_score) {
         return Err("EXEC registration closed at selected parent".into());
     }
-    prepare_at_clock(params, state, preparation, rounds, close_parent, point.daa_score, request)
+    prepare_at_clock(params, state, preparation, rounds, close_parent, point.blue_score, point.daa_score, request)
 }
 
 pub async fn prepare_online(
@@ -138,12 +138,12 @@ pub async fn prepare_online(
         return Err(format!("candidate blue {blue}, DAA {daa} cannot carry EXEC close at blue {} before release DAA {}",
             rounds.exec().close_blue_score, rounds.exec().release_from_daa).into());
     }
-    prepare_at_clock(params, state, preparation, rounds, tip.hash, daa, request)
+    prepare_at_clock(params, state, preparation, rounds, tip.hash, blue, daa, request)
 }
 
 fn prepare_at_clock(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
-    close_parent: Hash64, close_daa: u64, request: RegistrationRequest,
+    close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let decision = state.common_admission_decision(request.accepted).ok_or("missing requested common decision")?;
     let point = state.last_point().ok_or("missing selected parent")?;
@@ -203,7 +203,7 @@ fn prepare_at_clock(
             params, close_daa, request.deadline_exclusive, quote.deadline,
         )?
     } else { None };
-    let court_room = if ticket_qualified_panel {
+    let mut court_room = if ticket_qualified_panel {
         // The public winner's evidence window starts at its signed Original
         // deadline. A MOE3 market export cannot settle before that window ends.
         let evidence_expiry = kaspa_consensus_core::palw_panel_var_v1::palw_panel_liability_expiry_v1(
@@ -317,7 +317,7 @@ fn prepare_at_clock(
         artifact.check_weights_unmodified()?;
         ids = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer_bytes)?.encode_without_specials(std::str::from_utf8(&input)?)?;
         let source_digest = Hash64::from_bytes(*blake2b_simd::blake2b(&input).as_array());
-        let mode = Qf1Use::RegisteredHex64 { court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
+        let mode = Qf1Use::RegisteredHex64 { local_evidence_policy: params.palw_local_evidence_policy_at(close_daa), court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
         let program = [BALLOT_PROGRAM_TAG.as_slice(), descriptor.as_byte_slice(), wire.as_slice()].concat();
         (mode, ids.as_slice(), decoder.vocab, decoder.max_positions, policy, program)
     } else {
@@ -338,7 +338,7 @@ fn prepare_at_clock(
     };
     let work_material_bytes = match mode {
         Qf1Use::RegisteredHex64 { ticket_qualified_panel: true, decoder, court_policy, .. } =>
-            Some(decoder.winner_reserved_bytes(u32::try_from(job_tokens.len())?, court_policy)?),
+            Some(decoder.winner_reserved_bytes(u32::try_from(job_tokens.len())?, court_policy, params.palw_local_evidence_policy_at(close_daa))?),
         _ => None,
     };
     let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
@@ -368,7 +368,33 @@ fn prepare_at_clock(
     let winner_stage_masses = if let Some(bytes) = work_material_bytes {
         use kaspa_consensus_core::palw_tb1::winner_capacity::winner_contract_stage_masses;
         let clocked = matches!(terms.qf1, Some(Qf1Use::RegisteredHex64 { court_policy: Some(_), .. }));
-        let stages = winner_contract_stage_masses(params, context.len(), u32::try_from(job_tokens.len())?, request.max_leaves, clocked)?;
+        let tokens = u32::try_from(job_tokens.len())?;
+        let stages = winner_contract_stage_masses(params, context.len(), tokens, request.max_leaves, clocked)?;
+        if let Some(Qf1Use::RegisteredHex64 { decoder, court_policy: Some(policy), .. }) = terms.qf1 {
+            let header = kaspa_consensus_core::palw_tb1::moe2_exec_close::BALLOT_PROGRAM_TAG.len() + 64;
+            let wire = program.get(header..).ok_or("incomplete HEX64 program disclosure")?;
+            let tir = state.tir_class_v1(&class).ok_or("missing registered winner Court program")?;
+            kaspa_consensus_core::palw_tb1::winner_capacity::check_evidence_stock(policy, decoder, tokens, &tir.program, wire.len(), params.palw_local_evidence_policy_at(close_daa))?;
+            let direct = kaspa_consensus_core::palw_tb1::winner_capacity::check_direct_disclosures(params, decoder, tokens, wire, true)?;
+            let demand = kaspa_consensus_core::palw_tb1::winner_capacity::winner_service_rate(
+                params, context.len(), tokens, request.max_leaves, policy, direct,
+            )?;
+            let capacity = params.palw_winner_service_capacity_at(close_daa).ok_or("no adopted Court service capacity")?;
+            let (_, last_hard) = policy.hard_deadline_window(close_daa, request.deadline_exclusive, quote.deadline)
+                .ok_or("no funded service window")?;
+            let capacity = state.winner_service_room_at(close_blue, close_daa, capacity, params.palw_shared_winner_mass_at(close_daa))?;
+            state.check_winner_service_vector(close_daa, last_hard, demand, capacity)?;
+            let room = court_room.as_mut().ok_or("missing winner Court capacity preview")?;
+            let local = params.palw_local_evidence_policy_at(close_daa);
+            let applied = decoder.winner_storage_policy(tokens, Some(policy), local)?
+                .ok_or("missing Court storage terms for signed registration")?;
+            room["signedClock"] = kaspa_consensus_core::palw_user_views_v1::winner_signed_clock_json(policy);
+            room["localEvidencePolicy"] = serde_json::json!(local);
+            room["reservedEvidenceBytes"] = serde_json::json!(applied.evidence_bytes);
+            room["modelInventoryRoot"] = serde_json::json!(inventory);
+            room["serviceDemandPerDaa"] = serde_json::json!(demand);
+            room["serviceCapacityPerDaa"] = serde_json::json!(capacity);
+        }
         state.check_winner_material_stock(close_daa, std::iter::once(bytes), params.palw_winner_material_stock_at(close_daa))?;
         Some(stages)
     } else { None };

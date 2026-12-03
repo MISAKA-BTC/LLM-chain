@@ -17,6 +17,7 @@ struct Position {
 }
 
 pub struct Replay {
+    pub local_cache_until: Option<u64>,
     pub(super) claim: Hash64,
     pub(super) original_block: Hash64,
     pub(super) pending_operand: Option<PendingOperand>,
@@ -121,7 +122,7 @@ fn replay_live_original(artifact: &TirArtifactV1, work: &HistoryWork, claim: Has
     let mut tokens = inputs;
     tokens.extend_from_slice(&generated[..generated.len()-1]);
     let post = artifact.plan().program.schedule.layers.len() + 1;
-    Ok(Replay { post_slot: artifact.plan().slot_bases[post], post_occurrence: u32::try_from(post).map_err(invalid)?,
+    Ok(Replay { local_cache_until: work.local_cache_until, post_slot: artifact.plan().slot_bases[post], post_occurrence: u32::try_from(post).map_err(invalid)?,
         local_openings: LocalPositionOpenings::default(), pending_operand: None, claim, original_block: work.original_block, inputs: tokens, positions, matches, roots: result.roots, last: *generated.last().expect("nonempty answer") })
 }
 
@@ -199,13 +200,13 @@ fn record_geometry(work: &HistoryWork, tree: TreeKind, index: u64, record: &[u8]
 }
 
 fn decision_material(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path, work: &HistoryWork,
-    replay: &Replay, position: u32, first_readout: u64) -> io::Result<Option<Finding>> {
+    replay: &Replay, position: u32, first_readout: u64, directory: Option<&Path>) -> io::Result<Option<Finding>> {
     let decision = u64::from(position) + 1 - work.counts[0];
     let indexed = |tree, index| PublicOpening { tree, index, tile: None };
     let nested = |tile| PublicOpening { tree: TreeKind::Trace, index: u64::from(position), tile: Some(tile) };
     if work.roots[1] != replay.roots[1] {
         let opening = indexed(TreeKind::Answer, decision);
-        let Some((record, path)) = native.palw_qf1_public_opening(tip, claim, opening)? else {
+        let Some((record, path)) = acquire(native, tip, claim, work, directory, opening)? else {
             return Ok(Some(Finding::Request(vec![opening])));
         };
         let chosen = record.as_slice().try_into().ok().map(u32::from_le_bytes);
@@ -232,7 +233,7 @@ fn decision_material(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mode
             for value in [position, chosen, expected] { wire.extend(value.to_le_bytes()); }
             for id in [chosen, expected] {
                 let index = logits.index(id).map_err(invalid)?;
-                let Some(data) = audit_history_tile(native, tip, claim, work, position, index)? else {
+                let Some(data) = audit_history_tile(native, tip, claim, work, position, index, directory)? else {
                     return Ok(Some(Finding::Request(vec![nested(index)])));
                 };
                 wire.extend((data.len() as u32).to_le_bytes());
@@ -247,7 +248,7 @@ fn decision_material(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mode
         for chunk in 0..chunks {
             let lane = chunk * 64;
             let opening = indexed(TreeKind::Readout, decision * u64::from(chunks) + u64::from(chunk));
-            let Some((record, path)) = native.palw_qf1_public_opening(tip, claim, opening)? else {
+            let Some((record, path)) = acquire(native, tip, claim, work, directory, opening)? else {
                 return Ok(Some(Finding::Request(vec![opening])));
             };
             if record.len() != 8 + 4 * (work.decoder.spec.width - lane).min(64) as usize
@@ -256,7 +257,7 @@ fn decision_material(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mode
                 return record_geometry(work, TreeKind::Readout, opening.index, &record, &path).map(Some);
             }
             let index = u32::try_from(first_readout + u64::from(chunk)).map_err(invalid)?;
-            let Some(data) = audit_history_tile(native, tip, claim, work, position, index)? else {
+            let Some(data) = audit_history_tile(native, tip, claim, work, position, index, directory)? else {
                 return Ok(Some(Finding::Request(vec![nested(index)])));
             };
             let mut row = b"PALWROW1".to_vec();
@@ -294,6 +295,34 @@ fn retained_job(dir: Option<&Path>, work: &HistoryWork) -> io::Result<Option<Vec
     Ok(Some(bytes.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect()))
 }
 
+/// Independent Input openings may be fetched together. Recheck the complete
+/// job commitment before using any off-chain input in a local replay.
+fn direct_job(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, work: &HistoryWork, directory: &Path)
+    -> io::Result<Option<Vec<u32>>> {
+    if work.local_cache_until.is_none() { return Ok(None); }
+    let first = work.decoder.job_input_offset(&work.frame).map_err(invalid)?;
+    let end = first.checked_add(u64::from(work.job_tokens)).ok_or_else(|| invalid("input range overflow"))?;
+    let mut tokens = Vec::new();
+    let mut index = first;
+    while index < end {
+        let after = end.min(index.saturating_add(PALW_CARRIAGE_MAX_OPENINGS_PER_CALL as u64));
+        let batch = std::thread::scope(|scope| {
+            let reads: Vec<_> = (index..after).map(|index| scope.spawn(move ||
+                acquire(native, tip, claim, work, Some(directory), PublicOpening { tree: TreeKind::Input, index, tile: None })
+            )).collect();
+            reads.into_iter().map(|read| read.join().map_err(|_| invalid("direct Input reader stopped"))?)
+                .collect::<io::Result<Vec<_>>>()
+        })?;
+        for opening in batch {
+            let Some((bytes, _)) = opening else { return Ok(None) };
+            let Some(id) = bytes.as_slice().try_into().ok().map(u32::from_le_bytes).filter(|id| *id < work.decoder.vocab) else { return Ok(None) };
+            tokens.push(id);
+        }
+        index = after;
+    }
+    Ok((prompt_token_ids_root_v1(&tokens).ok() == Some(work.job)).then_some(tokens))
+}
+
 pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path, work: &HistoryWork,
     directory: Option<&Path>, cache: &mut Option<Replay>) -> io::Result<Finding> {
     if cache.as_ref().is_none_or(|r| (r.claim, r.original_block) != (claim, work.original_block)) {
@@ -301,6 +330,10 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
         // commitment may replace the selected Input openings, including after restart.
         let local = retained_job(directory, work).ok().flatten()
             .filter(|ids| prompt_token_ids_root_v1(ids).ok() == Some(work.job));
+        let local = match (local, directory) {
+            (None, Some(dir)) => direct_job(native, tip, claim, work, dir)?,
+            (local, _) => local,
+        };
         let job = if let Some(job) = local {
             job
         } else {
@@ -343,7 +376,7 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
     for (position, expected) in replay.positions.iter().enumerate().take(work.counts[3].saturating_sub(1) as usize) {
         let position = u32::try_from(position).map_err(invalid)?;
         let outer = PublicOpening { tree: TreeKind::Trace, index: u64::from(position), tile: None };
-        let Some((frame, siblings)) = native.palw_qf1_public_opening(tip, claim, outer)? else {
+        let Some((frame, siblings)) = acquire(native, tip, claim, work, directory, outer)? else {
             // The Node filters already published and pending coordinates. Keep
             // the terminal record outside the range of position commitments.
             let positions = (replay.positions.len() as u64).min(work.counts[3].saturating_sub(1));
@@ -368,7 +401,7 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
         }
         if frame[13..77] == expected.root.as_bytes() {
             if let Some(first) = expected.first_readout
-                && let Some(finding) = decision_material(native, tip, claim, model, work, replay, position, first)? {
+                && let Some(finding) = decision_material(native, tip, claim, model, work, replay, position, first, directory)? {
                 return Ok(finding);
             }
             continue;
@@ -376,7 +409,7 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
         let mut tile = 0;
         loop {
             let opening = PublicOpening { tile: Some(tile), ..outer };
-            let Some((actual, siblings)) = native.palw_qf1_public_opening(tip, claim, opening)?
+            let Some((actual, siblings)) = acquire(native, tip, claim, work, directory, opening)?
                 else { return Ok(Finding::Request(vec![opening])) };
             let (bytes, local) = replay.local_openings.get_or_open(position, tile, expected.tiles, || {
                 local_tile(model, work, &replay.inputs, expected, position, tile)
@@ -388,7 +421,7 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
                 let post = layer == u16::MAX && slot >= replay.post_slot;
                 if bytes.len() != actual.len() || bytes.get(..header) != actual.get(..header) {
                     let occurrence = if post { replay.post_occurrence } else if layer == u16::MAX { 0 } else { u32::from(layer) + 1 };
-                    let Some(ticket_tile) = audit_history_tile(native, tip, claim, work, position, tile)? else {
+                    let Some(ticket_tile) = audit_history_tile(native, tip, claim, work, position, tile, directory)? else {
                         return Ok(Finding::Request(vec![opening]));
                     };
                     let mut wire = vec![0];
@@ -429,7 +462,7 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
     let mut paths = Vec::new();
     for (tree, count) in [(TreeKind::Answer, work.counts[1]), (TreeKind::Trace, work.counts[3])] {
         let opening = PublicOpening { tree, index: count - 1, tile: None };
-        let Some((record, path)) = native.palw_qf1_public_opening(tip, claim, opening)? else {
+        let Some((record, path)) = acquire(native, tip, claim, work, directory, opening)? else {
             return Ok(Finding::Request(vec![opening]));
         };
         if (tree == TreeKind::Answer && record.len() != 4) || (tree == TreeKind::Trace && record.len() != 210) {

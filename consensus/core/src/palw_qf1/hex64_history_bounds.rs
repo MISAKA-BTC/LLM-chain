@@ -170,10 +170,16 @@ fn scheduled_lanes(lanes_at_last: u128, shape: &[Dim], positions: u64, final_his
     (lanes_at_last / h).checked_mul(summed_history)
 }
 
+pub(crate) struct WitnessBounds {
+    pub full_replay: u128,
+    pub max_parameter_pieces: u64,
+}
+
 /// Applies after structural validation. Returns the full scheduled replay cost
 /// across positions 0 through last; all indices and arities below are typed.
 pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: u32, headers: usize)
-    -> Result<u128, &'static str> {
+    -> Result<WitnessBounds, &'static str> {
+    let mut max_parameter_pieces = 0;
     let mut work = Vec::with_capacity(p.blocks.len());
     let leaf = Cost { elements: 1, openings: 1, ..Cost::default() };
     // Recurrent operands must be directly openable at the previous position.
@@ -263,6 +269,7 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                     cost.historical_openings = cost.historical_openings.min(history);
                 }
                 let pieces = cost.pieces.min(u64::from(inventory));
+                max_parameter_pieces = max_parameter_pieces.max(pieces);
                 let mut openings = cost.openings.saturating_add(cost.historical_openings);
                 if openings > MAX_TILES as u64 && cost.historical_openings <= MAX_TILES as u64 {
                     openings = opening_count(cost, reachable_tiles(block, &n.inputs, h)?);
@@ -278,8 +285,9 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
         }
         work.push(block_work);
     }
-    std::iter::once(&p.schedule.pre).chain(&p.schedule.layers).chain(std::iter::once(&p.schedule.post))
-        .try_fold(0u128, |n, id| n.checked_add(work[*id as usize])).ok_or("scheduled replay cost overflow")
+    let full_replay = std::iter::once(&p.schedule.pre).chain(&p.schedule.layers).chain(std::iter::once(&p.schedule.post))
+        .try_fold(0u128, |n, id| n.checked_add(work[*id as usize])).ok_or("scheduled replay cost overflow")?;
+    Ok(WitnessBounds { full_replay, max_parameter_pieces })
 }
 
 

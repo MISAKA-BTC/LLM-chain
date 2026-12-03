@@ -423,6 +423,7 @@ pub fn palw_g14_panel_seed_view_v1(
 /// What `getPalwCourtState` (op 226) is asked about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PalwCourtTargetV1 {
+    ArchiveRelease { claim: Hash64 },
     Claim(Hash64),
     Session(Hash64),
     BatchResponse { claim: Hash64, ordinal: u64, target: MaterialTargetV1 },
@@ -433,6 +434,46 @@ pub enum PalwCourtTargetV1 {
     BatchVerifyPlainOutputV2 { claim: Hash64 },
     BatchTerminalPlainOutputV2 { claim: Hash64 },
     BatchPlainOutputFullIdsOpenV2 { claim: Hash64, notice: Hash64 },
+}
+
+/// Immutable clock from the signed EXEC registration. The evidence ceiling in
+/// this contract may exceed the number of bytes reserved for the actual job.
+pub fn winner_signed_clock_json(policy: crate::palw_tb1::winner_clock::Policy) -> Value {
+    json!({
+        "fromDaa": policy.from_daa,
+        "noticeDaa": policy.notice, "hardDaa": policy.hard,
+        "materialDaa": policy.material, "liabilityDaa": policy.liability,
+        "dataDaa": policy.data, "reexecutionDaa": policy.reexecution, "filingDaa": policy.filing,
+        "adjudicationDaa": policy.adjudication, "inclusionDaa": policy.inclusion,
+        "daaPerServiceUnit": policy.daa_per_service_unit, "replayUnitsPerDaa": policy.replay_units_per_daa,
+        "networkStockBytes": policy.network_stock_bytes, "evidenceCeilingBytes": policy.evidence_bytes,
+        "sourceBodyBytes": policy.source_body_bytes, "maxPositionTiles": policy.max_position_tiles,
+    })
+}
+
+fn winner_court_contract_json(state: &PalwChainStateV2, claim: Hash64) -> Option<Value> {
+    let (original, end) = state.qf1_original_receipt(claim)?;
+    let signed = state.qf1_signed_local_registration(claim);
+    let (rate, rate_error) = match state.qf1_winner_service_rate(claim) {
+        Ok(rate) => (rate, None),
+        Err(reason) => (None, Some(reason)),
+    };
+    let applied = state.qf1_deadlines(claim).map(|clock| json!({
+        "acceptedDaa": clock.accepted, "noticeUntilInclusive": clock.notice_until,
+        "hardUntilInclusive": clock.hard_until, "materialUntilInclusive": clock.material_until,
+        "liabilityUntilInclusive": clock.liability_until, "reservedEvidenceBytes": clock.evidence_bytes,
+        "sourceBodyBytes": clock.source_body_bytes, "maxPositionTiles": clock.max_position_tiles,
+    }));
+    Some(json!({
+        "version": 1, "originalBlock": original, "originalDeadlineExclusive": end,
+        "closeBlock": state.qf1_source_close(claim),
+        "registrationKey": signed.map(|(_, key)| key),
+        "signedClock": signed.map(|(policy, _)| winner_signed_clock_json(policy)),
+        "localEvidencePolicy": state.qf1_local_evidence_policy(claim),
+        "modelInventoryRoot": state.qf1_local_artifact_root(claim),
+        "signedTraceDescriptor": state.qf1_winner_trace_descriptor(claim),
+        "appliedClock": applied, "reservedServicePerDaa": rate, "serviceReadError": rate_error,
+    }))
 }
 
 /// **`getPalwCourtState` (op 226): the court around one claim, or one session** — every open court session with its ladder turn and
@@ -465,7 +506,7 @@ pub fn palw_court_state_json_with_planning_v3(
         PalwCourtTargetV1::BatchResponse { claim, ordinal, target } => {
             return batch_response_json_v1(state, claim, ordinal, target, now, schedule);
         }
-        PalwCourtTargetV1::BatchStop { .. }
+        PalwCourtTargetV1::ArchiveRelease { .. } | PalwCourtTargetV1::BatchStop { .. }
         | PalwCourtTargetV1::BatchVerifyNumerical { .. }
         | PalwCourtTargetV1::BatchVerifyPlainOutputV2 { .. }
         | PalwCourtTargetV1::BatchTerminalPlainOutputV2 { .. }
@@ -497,7 +538,8 @@ pub fn palw_court_state_json_with_planning_v3(
         .map(|(id, s)| palw_court_session_json_v1(id, s, now))
         .collect();
     let claim = state.claim(&claim_id);
-    if claim.is_none() && sessions.is_empty() {
+    let winner_contract = winner_court_contract_json(state, claim_id);
+    if claim.is_none() && sessions.is_empty() && winner_contract.is_none() {
         return None;
     }
     let mut view = json!({
@@ -514,6 +556,10 @@ pub fn palw_court_state_json_with_planning_v3(
         "dispute": dispute_json(state, &claim_id),
         "courtClocks": claim.map(|c| court_clocks_json(state, params, &claim_id, c)).unwrap_or(Value::Null),
     });
+    if let Some(contract) = winner_contract {
+        view["winnerCourtContract"] = contract;
+        view["selectedBlock"] = json!(state.last_point().map(|point| point.block));
+    }
     if let Some(finding) = batch_numerical_finding_json_v1(state, claim_id) {
         view["batchNumericalFinding"] = finding;
     }
@@ -1027,6 +1073,27 @@ pub fn palw_typed_missing_json_v1() -> Value {
 mod tests {
     use super::*;
     use crate::config::params::palw_t12_shipped_params;
+
+    #[test]
+    fn original_only_court_view_keeps_historical_terms_unset() {
+        let claim = Hash64::from_bytes([1; 64]);
+        let original = Hash64::from_bytes([2; 64]);
+        let preset = palw_t12_shipped_params();
+        let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &preset.palw_consensus_mode else {
+            panic!("missing PALW state parameters");
+        };
+        let policy = crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(claim, original);
+        let mut route = crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(policy, None, Default::default());
+        let key = [b"R".as_slice(), claim.as_byte_slice()].concat();
+        route.aux.insert((212, key), borsh::to_vec(&(original, 700u64)).unwrap());
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(route);
+        let doc = palw_court_state_json_v1(&state, &bundle.state, PalwCourtTargetV1::Claim(claim), &Default::default()).unwrap();
+        assert_eq!(doc["winnerCourtContract"]["originalDeadlineExclusive"], 700);
+        assert!(doc["winnerCourtContract"]["signedClock"].is_null());
+        assert!(doc["winnerCourtContract"]["reservedServicePerDaa"].is_null());
+        assert!(doc["winnerCourtContract"]["appliedClock"].is_null());
+    }
 
     #[test]
     fn fence_schedule_names_every_fence_and_marks_none_armed_on_dormant_preset() {

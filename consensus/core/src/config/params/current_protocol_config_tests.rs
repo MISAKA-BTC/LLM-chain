@@ -1,6 +1,11 @@
 use super::{ForkActivation, palw_t12_shipped_params};
 use crate::fork_id_v1::fork_id_v1;
 
+// Deliberately small test partition; the shipped network has no adopted winner service slice.
+fn service_capacity() -> crate::palw_tb1::winner_capacity::ServiceVector {
+    crate::palw_tb1::winner_capacity::ServiceVector { compute_mass: 2, transient_mass: 3, verification_units: 5 }
+}
+
 fn court_clock(from_daa: u64) -> crate::palw_tb1::winner_clock::Policy {
     crate::palw_tb1::winner_clock::Policy {
         from_daa, notice: 1, hard: 6, material: 7, liability: 8, data: 1, reexecution: 1,
@@ -80,6 +85,11 @@ fn ticket_qualified_registration_has_its_own_advertised_boundary() {
     scheduled.palw_winner_difficulty = Some((snapshot, target));
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     scheduled.palw_winner_court_clock = Some(court_clock(cut + 1));
+    assert!(scheduled.validate_palw_current_protocol_v1().is_err());
+    assert!(scheduled.palw_winner_service_capacity_at(cut + 1).is_none());
+    scheduled.palw_winner_service_capacity = Some(service_capacity());
+    assert_eq!(scheduled.palw_winner_service_capacity_at(cut), None);
+    assert_eq!(scheduled.palw_winner_service_capacity_at(cut + 1), Some(service_capacity()));
     use crate::palw_tb1::winner_clock::registration_terms;
     assert_eq!(registration_terms(&scheduled, cut, cut + 20, cut + 30), Ok(None));
     assert!(registration_terms(&scheduled, cut + 1, cut + 20, cut + 30).is_err());
@@ -111,6 +121,47 @@ fn ticket_qualified_registration_has_its_own_advertised_boundary() {
 }
 
 #[test]
+fn winner_service_axes_have_distinct_identities_and_preserve_tb1_headroom() {
+    use crate::palw_tb1::winner_capacity::ServiceVector;
+    let mut params = palw_t12_shipped_params();
+    assert!(params.palw_winner_service_capacity.is_none());
+    let cut = 99_876;
+    let gate = Some(ForkActivation::new(cut));
+    params.palw_current_protocol_v1 = gate;
+    params.palw_tb1_common_roles_v1 = gate;
+    params.palw_t12_initial_recovery_v1 = gate;
+    params.palw_ticket_qualified_panel_v1 = gate;
+    params.palw_winner_court_clock = Some(court_clock(cut));
+    params.palw_winner_difficulty = Some((crate::Hash64::from_u64_word(17), crate::palw_qf1::private_paid::TARGET));
+    let cap = service_capacity();
+    params.palw_winner_service_capacity = Some(cap);
+    params.validate_palw_current_protocol_v1().unwrap();
+    let schedule = params.consensus_schedule_id();
+    let fingerprint = params.consensus_params_id();
+    for changed in [
+        ServiceVector { compute_mass: cap.compute_mass + 1, ..cap },
+        ServiceVector { transient_mass: cap.transient_mass + 1, ..cap },
+        ServiceVector { verification_units: cap.verification_units + 1, ..cap },
+    ] {
+        params.palw_winner_service_capacity = Some(changed);
+        assert_ne!(params.consensus_schedule_id(), schedule);
+        assert_ne!(params.consensus_params_id(), fingerprint);
+    }
+    let partition = params.palw_tb1_stage_capacity_policy().unwrap().partition.0;
+    for invalid in [
+        ServiceVector { compute_mass: 0, ..cap },
+        ServiceVector { transient_mass: 0, ..cap },
+        ServiceVector { verification_units: 0, ..cap },
+        ServiceVector { compute_mass: params.max_block_mass - partition[0], ..cap },
+        ServiceVector { transient_mass: params.max_block_mass - partition[1], ..cap },
+    ] {
+        params.palw_winner_service_capacity = Some(invalid);
+        assert!(params.validate_palw_current_protocol_v1().is_err());
+        assert!(params.palw_winner_service_capacity_at(cut).is_none());
+    }
+}
+
+#[test]
 fn zero_schedule_lead_preserves_separate_signed_slots() {
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::{PublicationTiming, SchedulePolicy};
     let mut params = palw_t12_shipped_params();
@@ -118,6 +169,7 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     params.palw_ticket_qualified_panel_v1 = Some(ForkActivation::new(cut));
     params.palw_winner_material_stock_bytes = Some(1234);
     params.palw_winner_court_clock = Some(court_clock(cut));
+    params.palw_winner_service_capacity = Some(service_capacity());
     params.palw_winner_difficulty = Some((crate::Hash64::from_u64_word(17), crate::palw_qf1::private_paid::TARGET));
     let policy = SchedulePolicy {
         activation_daa: cut, generation: 1, purpose_domain: crate::Hash64::from_u64_word(18),

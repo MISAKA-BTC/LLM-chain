@@ -146,22 +146,30 @@ pub fn public_history_tile(
 
 /// The live auditor has already authenticated the Original and EXEC close on
 /// this tip and checks its import epoch after assembling the entire result.
+#[cfg(unix)]
 pub(super) fn audit_history_tile(
     native: &dyn ConsensusApi, tip: Hash64, claim: Hash64,
-    work: &kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork, position: u32, tile: u32,
+    work: &kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork, position: u32, tile: u32, directory: Option<&std::path::Path>,
 ) -> io::Result<Option<Vec<u8>>> {
     let body = LocalOriginalBody { counts: work.counts, roots: work.roots, ticket: work.ticket };
-    read_history_tile(native, tip, claim, work.descriptor, &work.attempt, &body, position, tile)
+    assemble_history_tile(work.descriptor, &work.attempt, &body, position, tile,
+        |query| super::registered_audit::acquire(native, tip, claim, work, directory, query))
 }
 
 fn read_history_tile(
     native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, descriptor: Hash64, attempt: &[u8; 32],
     body: &LocalOriginalBody, position: u32, tile: u32,
 ) -> io::Result<Option<Vec<u8>>> {
+    assemble_history_tile(descriptor, attempt, body, position, tile, |query| native.palw_qf1_public_opening(tip, claim, query))
+}
+
+fn assemble_history_tile(descriptor: Hash64, attempt: &[u8; 32], body: &LocalOriginalBody, position: u32, tile: u32,
+    mut read: impl FnMut(kaspa_consensus_core::palw_tb1::panel_material::PublicOpening) -> io::Result<Option<(Vec<u8>, Vec<[u8; 64]>)>>)
+    -> io::Result<Option<Vec<u8>>> {
     use kaspa_consensus_core::{palw_qf1::{TreeKind, hex64_tiles::authenticate_ticket_tile}, palw_tb1::panel_material::PublicOpening};
     let outer = PublicOpening { tree: TreeKind::Trace, index: u64::from(position), tile: None };
-    let Some((record, path)) = native.palw_qf1_public_opening(tip, claim, outer)? else { return Ok(None) };
-    let Some((bytes, siblings)) = native.palw_qf1_public_opening(tip, claim, PublicOpening { tile: Some(tile), ..outer })?
+    let Some((record, path)) = read(outer)? else { return Ok(None) };
+    let Some((bytes, siblings)) = read(PublicOpening { tile: Some(tile), ..outer })?
         else { return Ok(None) };
     if !matches!(record.len(), 78 | 86) || record[0] != 1 || record[1..5] != position.to_le_bytes() {
         return Err(invalid("invalid ticket position framing"));

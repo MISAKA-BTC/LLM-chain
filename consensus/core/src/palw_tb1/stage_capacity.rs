@@ -341,11 +341,37 @@ impl Calendar {
         live
     }
 
-    fn fits(self, partition: Resources) -> bool {
+    fn peaks(self) -> Delta {
         let blue = peak(self.blue);
         let daa = peak(self.daa);
-        (0..DIMENSIONS).all(|i| blue[i] + daa[i] <= i128::from(partition.0[i]))
+        std::array::from_fn(|i| blue[i] + daa[i])
     }
+
+    fn fits(self, partition: Resources) -> bool {
+        self.peaks().into_iter().zip(partition.0).all(|(used, cap)| used <= i128::from(cap))
+    }
+}
+
+/// Preserve all remaining blue-clock service, without estimating a blue/DAA
+/// conversion. Within each clock, half-open disjoint phases use different blocks.
+pub(crate) fn future_mass_peak(
+    state: &PalwChainStateV2, blue: u64, daa: u64, proposed: Option<&Reservation>,
+) -> io::Result<[u64; 2]> {
+    let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+    let ids = state.tb1_open_stage_assignments()?;
+    if ids.len() > usize::from(u16::MAX) || ids.windows(2).any(|ids| ids[0] >= ids[1]) {
+        return Err(io::Error::other("invalid active TB1 reservation index"));
+    }
+    for id in ids {
+        let row = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing active TB1 reservation"))?;
+        if row.assignment != id || proposed.is_some_and(|r| r.assignment == id) {
+            return Err(io::Error::other("invalid or duplicate TB1 calendar identity"));
+        }
+        calendar.add(&row, blue, daa, state.tb1_stage_has_open_case(id));
+    }
+    if let Some(row) = proposed { calendar.add(row, blue, daa, false); }
+    let peak = calendar.peaks();
+    Ok([peak[0].try_into().map_err(io::Error::other)?, peak[1].try_into().map_err(io::Error::other)?])
 }
 
 /// Only the native policy and the already checked public plan are inputs.
@@ -393,7 +419,14 @@ impl Allocation {
         let Err(insert) = next.binary_search(&assignment) else { return Ok(None) };
         next.insert(insert, assignment);
         calendar.add(&reservation, blue, daa, false);
-        Ok((next.len() <= usize::from(policy.max_open_assignments) && calendar.fits(policy.partition)).then_some(Self {
+        if let Some(partition) = params.palw_shared_winner_mass_at(daa) {
+            let peak = calendar.peaks();
+            let capacity = params.palw_winner_service_capacity_at(daa).ok_or_else(|| io::Error::other("missing shared Court capacity"))?;
+            let used = [peak[0].try_into().map_err(io::Error::other)?, peak[1].try_into().map_err(io::Error::other)?];
+            if !(0..DIMENSIONS).all(|i| peak[i] <= i128::from(policy.partition.0[i]))
+                || !state.tb1_mass_fits_winners(daa, capacity, partition, used).map_err(io::Error::other)? { return Ok(None); }
+        } else if !calendar.fits(policy.partition) { return Ok(None); }
+        Ok((next.len() <= usize::from(policy.max_open_assignments)).then_some(Self {
             reservation,
             prior,
             next,

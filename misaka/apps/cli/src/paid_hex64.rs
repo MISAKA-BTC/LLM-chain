@@ -246,6 +246,7 @@ fn infer(
     limit: u32,
     eos: Option<u32>,
     mut journal: Option<&mut dyn Write>,
+    mut archive: Option<(&mut File, u32)>,
 ) -> Result<(LocalOriginalBody, Vec<u32>), Box<dyn std::error::Error>> {
     let (&first, rest) = tokens.split_first().ok_or("empty HEX64 input")?;
     let source = DecoderReadout::resolve(artifact.plan())?;
@@ -256,10 +257,12 @@ fn infer(
     let mut token = first;
     let mut generated = Vec::new();
     let mut row = Vec::new();
+    let mut archive_offset = 0u64;
     loop {
         let pos = exec.pos();
         let next = remaining.next();
         let mut trace = DecoderPositionTrace::new(pos);
+        if let Some((_, limit)) = &archive { trace.retain_position(*limit); }
         if next.is_some() {
             exec.step(token, &mut trace)?;
         } else {
@@ -270,8 +273,15 @@ fn infer(
         let first_tile = trace.readout_first_tile();
         work.position(pos, tiles, root, first_tile.map(|index| (index, row.as_slice())))?;
         if let Some(out) = journal.as_deref_mut() {
-            write_replay_row(out, &serde_json::json!({"position":pos,"token":token,"tiles":tiles,"root":root,
-                "readoutFirstTile":first_tile,"readoutHex":first_tile.map(|_| hex(&row))}))?;
+            let mut entry = serde_json::json!({"position":pos,"token":token,"tiles":tiles,"root":root,
+                "readoutFirstTile":first_tile,"readoutHex":first_tile.map(|_| hex(&row))});
+            if let Some((file, _)) = archive.as_mut() {
+                let bytes = trace.take_position_archive().ok_or("missing captured position")?;
+                file.write_all(&bytes)?;
+                entry["tileOffset"] = archive_offset.into();
+                archive_offset = archive_offset.checked_add(bytes.len() as u64).ok_or("tile offset overflow")?;
+            }
+            write_replay_row(out, &entry)?;
         }
         if let Some(input) = next {
             token = input;
@@ -619,7 +629,7 @@ fn prepare_with_tip(
             } else {
                 let payload = Qf1TerminalCarrier { relation, original_block: block, disclosure: &disclosure }
                     .encode().map_err(|_| "invalid EXEC input disclosure")?;
-                Qf1TerminalCarrier::checked_history_filing(chain, state, reference.claim, &original, &close, &payload, intake_daa)?
+                Qf1TerminalCarrier::checked_history_filing(chain, state, reference.claim, &original, &close, &payload, params, intake_daa)?
             };
             let [payload, reference_payload] = packet.ok_or("no eligible Court filing step for this witness")?;
             let final_filing = payload.starts_with(kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG);
@@ -630,6 +640,7 @@ fn prepare_with_tip(
         let payload = Qf1TerminalCarrier { relation, original_block: block, disclosure: &disclosure }
             .encode()
             .map_err(|_| "challenge exceeds Court disclosure bound")?;
+        Qf1TerminalCarrier::check_filing_capacity(params, state, reference.claim, disclosure.len())?;
         let refuted = match relation {
             Qf1TerminalRelation::End => matches!(
                 hex64_terminal::check_ticket_end(&descriptor.as_bytes(), &attempt, ticket, &disclosure)?,
@@ -847,6 +858,7 @@ fn prepare_with_tip(
             };
             let (artifact, decoder, input) = open_execution()?;
             let directory = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let mut tiles = registration.local_evidence_policy.map(|_| tempfile::NamedTempFile::new_in(directory)).transpose()?;
             let mut pending = registration.ticket_qualified_panel.then(|| tempfile::NamedTempFile::new_in(directory)).transpose()?;
             let mut journal = pending.as_mut().map(|file| BufWriter::new(file.as_file_mut()));
             if let Some(out) = journal.as_mut() {
@@ -855,7 +867,8 @@ fn prepare_with_tip(
                     "inventory":registration.model_root,"inputTokens":input,"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos}))?;
             }
             let (body, answer) = infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos,
-                journal.as_mut().map(|out| out as &mut dyn Write))?;
+                journal.as_mut().map(|out| out as &mut dyn Write),
+                tiles.as_mut().zip(registration.court_policy).map(|(file, policy)| (file.as_file_mut(), policy.max_position_tiles)))?;
             decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts)?;
             if (mine || registration.ticket_qualified_panel) && !registration.ticket_qualifies(&body.ticket)? {
                 break 'candidate serde_json::json!({"outcome":"ticket_misses_target","ticket":hex(&body.ticket),
@@ -868,6 +881,7 @@ fn prepare_with_tip(
                 out.flush()?;
             }
             drop(journal);
+            if let Some(file) = tiles { retain_record(file, directory, &format!("original-{claim}.tiles"))?; }
             let retained = pending.map(|file| -> std::io::Result<_> {
                 let journal_bytes = file.as_file().metadata()?.len();
                 let path = retain_record(file, directory, &format!("original-{}.jsonl", hex(claim.as_byte_slice())))?;
@@ -935,6 +949,7 @@ fn prepare_with_tip(
             let (artifact, decoder, input) = open_execution()?;
             let directory = replay_directory.as_deref().unwrap_or_else(|| path.parent()
                 .filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")));
+            let mut tiles = registration.local_evidence_policy.map(|_| tempfile::NamedTempFile::new_in(directory)).transpose()?;
             let mut pending = tempfile::NamedTempFile::new_in(directory)?;
             let mut journal = BufWriter::new(pending.as_file_mut());
             write_replay_row(&mut journal, &serde_json::json!({"version":1,"chain":Hash64::from_bytes(chain),
@@ -943,6 +958,7 @@ fn prepare_with_tip(
                 "inventory":registration.model_root,"inputTokens":input,"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos}))?;
             let (body, answer) = infer(
                 &artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos, Some(&mut journal),
+                tiles.as_mut().zip(registration.court_policy).map(|(file, policy)| (file.as_file_mut(), policy.max_position_tiles)),
             )?;
             let counts = decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts);
             let outcome = if body != submitted || counts.is_err() {
@@ -954,6 +970,8 @@ fn prepare_with_tip(
             } else {
                 serde_json::json!({"body":body,"answer":answer})
             };
+            let mut outcome = outcome;
+            if tiles.is_some() { outcome["claim"] = serde_json::json!(reference.claim); }
             write_replay_row(&mut journal, &outcome)?;
             journal.flush()?;
             drop(journal);
@@ -969,6 +987,20 @@ fn prepare_with_tip(
                 return Err(format!("G14 replay cannot approve this Original; comparison retained at {}", retained.display()).into());
             }
             let retained = retain_record(pending, directory, &format!("g14-{}.jsonl", hex(&draw.duty)))?;
+            if let Some(file) = tiles {
+                retain_record(file, directory, &format!("original-{}.tiles", reference.claim))?;
+                let alias = directory.join(format!("panel-{}.jsonl", reference.claim));
+                match std::fs::hard_link(&retained, &alias) {
+                    Ok(()) => File::open(directory)?.sync_all()?,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        use std::os::unix::fs::MetadataExt;
+                        let a = retained.metadata()?;
+                        let b = alias.symlink_metadata()?;
+                        if (a.dev(), a.ino()) != (b.dev(), b.ino()) { return Err("conflicting Panel custody journal".into()); }
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
             let sig = retained_panel_approval(&panel_seed, &draw.duty, &panel)?;
             let replies = [(&panel.verification_key, &sig)];
             let marker = Hash64::from_bytes(panel_reply_commitment(&draw.duty, &draw.selected, &replies)?);

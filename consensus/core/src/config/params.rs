@@ -2504,6 +2504,10 @@ pub struct Params {
     /// Source-block DAA for new expiry-burn market funding contracts.
     pub palw_moe3_market_burn_v2: Option<ForkActivation>,
     pub palw_qf1_supplier_attribution: Option<crate::palw_tb1::material_supplier::AttributionPolicy>,
+    /// Net per-DAA winner service after ordinary traffic, legacy Court and TB1 reservations.
+    /// The clocked EXEC registration owns this partition. None leaves timed admission closed.
+    pub palw_local_evidence_policy: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>,
+    pub palw_winner_service_capacity: Option<crate::palw_tb1::winner_capacity::ServiceVector>,
     pub palw_winner_court_clock: Option<crate::palw_tb1::winner_clock::Policy>,
     pub palw_bmr1_policy: Option<crate::palw_bmr1_consent::Policy>,
     /// **G14 U06/U07 court clock v2 (DORMANT, lane g14p/court-clock; RFC-0026 §2-3, RFC-0014 2026-10-19 §B/§D, ADR-0198 A).** A claim
@@ -5290,6 +5294,15 @@ impl Params {
                 || self.palw_bmr1_policy.is_none_or(|bmr| bmr.from_daa > policy.from_daa)) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid funded QF1 supplier attribution policy"));
         }
+        if let Some(local) = self.palw_local_evidence_policy
+            && (!local.valid() || self.palw_qf1_supplier_attribution.is_none_or(|supplier| supplier.from_daa > local.from_daa)
+                || self.palw_winner_service_capacity_at(local.from_daa).is_none()) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("local evidence requires funded Court service at activation"));
+        }
+        if self.palw_winner_service_capacity.is_some()
+            && (self.palw_winner_court_clock.is_none() || self.valid_winner_service_capacity().is_none()) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid residual Court service capacity"));
+        }
         if self.palw_winner_court_clock.is_some_and(|policy| !policy.valid()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid HEX64 Court window or service budgets"));
         }
@@ -5355,8 +5368,12 @@ impl Params {
                 "ticket-qualified Panel registration is supported only on testnet-12",
             ));
         }
-        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never()) && self.palw_winner_court_clock.is_none() {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("winner registration requires a scheduled Court policy"));
+        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
+            && (self.palw_winner_court_clock.is_none() || self.valid_winner_service_capacity().is_none())
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "winner registration requires a scheduled Court policy and residual service capacity",
+            ));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && !self.winner_registration_inputs_valid(at.daa_score())) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("winner registration requires an adopted difficulty snapshot and target"));
@@ -5441,6 +5458,35 @@ impl Params {
         self.winner_stock_limit(daa).filter(|_| self.palw_ticket_qualified_panel_active_at(daa))
     }
 
+    pub fn palw_local_evidence_policy_at(&self, daa: u64) -> Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy> {
+        self.palw_local_evidence_policy.filter(|policy| daa >= policy.from_daa)
+    }
+
+    pub fn palw_winner_service_capacity_at(&self, daa: u64) -> Option<crate::palw_tb1::winner_capacity::ServiceVector> {
+        self.palw_winner_court_clock.filter(|clock| daa >= clock.from_daa && clock.valid())?;
+        self.palw_winner_service_capacity.filter(|_| self.palw_ticket_qualified_panel_active_at(daa))
+    }
+
+    /// Additional native Mass usable only after a reciprocal check of the
+    /// selected TB1 and funded Court calendars. All other axes stay partitioned.
+    pub fn palw_shared_winner_mass_at(&self, daa: u64) -> Option<[u64; 2]> {
+        self.palw_local_evidence_policy_at(daa)?;
+        let budget = self.palw_tb1_stage_capacity_policy()?.partition.0;
+        Some([budget[0], budget[1]])
+    }
+
+    fn valid_winner_service_capacity(&self) -> Option<crate::palw_tb1::winner_capacity::ServiceVector> {
+        let cap = self.palw_winner_service_capacity?;
+        // The TB1 partition is simultaneous even when its activation is later than the
+        // registration. Operators must size the winner slice after all standing
+        // obligations; a positive remainder is only the native packing bound.
+        let tb1 = self.palw_tb1_stage_capacity_policy();
+        let mass_room = |axis: usize| self.max_block_mass.checked_sub(tb1.map_or(0, |p| p.partition.0[axis]));
+        (cap.compute_mass > 0 && cap.compute_mass < mass_room(0)?
+            && cap.transient_mass > 0 && cap.transient_mass < mass_room(1)?
+            && cap.verification_units > 0).then_some(cap)
+    }
+
     fn winner_stock_limit(&self, daa: u64) -> Option<u64> {
         if let Some(clock) = self.palw_winner_court_clock.filter(|clock| daa >= clock.from_daa) {
             return clock.valid().then_some(clock.network_stock_bytes);
@@ -5451,6 +5497,7 @@ impl Params {
     fn winner_registration_inputs_valid(&self, daa: u64) -> bool {
         self.is_palw_testnet12_genesis()
             && self.winner_stock_limit(daa).is_some()
+            && self.palw_winner_court_clock.is_none_or(|clock| daa < clock.from_daa || self.valid_winner_service_capacity().is_some())
             && self.palw_winner_difficulty.is_some_and(|(snapshot, target)| {
                 snapshot != crate::Hash64::default() && target != [0; 33]
                     && crate::palw_tb1::exec_registration::exec_target_threshold(&target).is_some()
@@ -6697,6 +6744,8 @@ impl Params {
             palw_ticket_qualified_panel_v1: self.palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution: self.palw_qf1_supplier_attribution,
+            palw_local_evidence_policy: self.palw_local_evidence_policy,
+            palw_winner_service_capacity: self.palw_winner_service_capacity,
             palw_winner_court_clock: self.palw_winner_court_clock,
             palw_bmr1_policy: self.palw_bmr1_policy,
             palw_court_clock_v2: self.palw_court_clock_v2,
@@ -7906,6 +7955,8 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
+    palw_local_evidence_policy: None,
+    palw_winner_service_capacity: None,
     palw_winner_court_clock: None,
     palw_bmr1_policy: None,
     palw_court_clock_v2: None,
@@ -8307,6 +8358,8 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
+    palw_local_evidence_policy: None,
+    palw_winner_service_capacity: None,
     palw_winner_court_clock: None,
     palw_bmr1_policy: None,
     palw_court_clock_v2: None,
@@ -8690,6 +8743,8 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
+    palw_local_evidence_policy: None,
+    palw_winner_service_capacity: None,
     palw_winner_court_clock: None,
     palw_bmr1_policy: None,
     palw_court_clock_v2: None,
@@ -11683,6 +11738,8 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_ticket_qualified_panel_v1 = None;
     params.palw_moe3_market_burn_v2 = None;
     params.palw_qf1_supplier_attribution = None;
+    params.palw_local_evidence_policy = None;
+    params.palw_winner_service_capacity = None;
     params.palw_winner_court_clock = None;
     params.palw_bmr1_policy = None;
     params.sync_palw_g14_gates_v1();
@@ -14460,6 +14517,8 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
+    palw_local_evidence_policy: None,
+    palw_winner_service_capacity: None,
     palw_winner_court_clock: None,
     palw_bmr1_policy: None,
     palw_court_clock_v2: None,

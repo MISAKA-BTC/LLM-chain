@@ -31,7 +31,7 @@ pub struct Moe2ExecCloseV1 {
     pub private_from: u64,
     pub slots: Vec<Moe2ExecSlot>,
     pub timed_winner_contracts: bool,
-    pub winner_service_windows: std::collections::BTreeMap<u64, (u64, u64)>,
+    pub winner_service_windows: std::collections::BTreeMap<u64, (u64, u64, crate::palw_tb1::winner_capacity::ServiceVector)>,
     pub winner_slots: std::collections::BTreeMap<u64, u64>,
 }
 
@@ -87,9 +87,14 @@ pub(super) fn fold_exec_close_v1(
                 return Err(PalwStateV2Error::DeltaMismatch("winner model decision changed before reserving funds"));
             }
             if close.timed_winner_contracts {
-                let (first_hard, last_hard) = close.winner_service_windows[&slot.slot];
+                let (first_hard, last_hard, demand) = close.winner_service_windows[&slot.slot];
+                let capacity = builder.extras.winner_service_capacity
+                    .ok_or(PalwStateV2Error::DeltaMismatch("clocked EXEC has no adopted Court service capacity"))?;
                 super::palw_court_capacity_fold_v1::reserve_winner_stock(
                     builder, point, slot.quote.model, slot.quote.deadline, slot.reservation_key(), material_bytes, first_hard, last_hard,
+                )?;
+                super::palw_court_capacity_fold_v1::reserve_winner_service_vector(
+                    builder, point, slot.quote.deadline, slot.reservation_key(), last_hard, demand, capacity,
                 )?;
             } else {
                 super::palw_court_capacity_fold_v1::reserve_winner_court_bucket(builder, point, slot.quote.model, slot.quote.deadline, slot.reservation_key(), material_bytes)?;

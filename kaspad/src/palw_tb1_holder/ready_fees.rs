@@ -4,8 +4,7 @@ use super::*;
 #[path = "public_scan.rs"]
 mod public_scan;
 use misaka_palw_remote::tb1_exposure::exec_input::registered_audit;
-#[path = "opening_journal.rs"]
-mod opening_journal;
+use misaka_palw_remote::tb1_exposure::exec_input::opening_journal;
 use kaspa_consensus_core::{
     config::Config,
     palw_state_v2::PalwBondKeyV2,
@@ -273,6 +272,10 @@ struct MaterialScanView {
 struct PanelMaterial {
     matched: std::collections::VecDeque<(kaspa_consensus_core::Hash64, kaspa_consensus_core::Hash64)>,
     replay: Option<registered_audit::Replay>,
+    // Replaying another live Claim must not evict a localized descent.
+    // The signed retention horizon and the funded set bound this cache.
+    local_replays: std::collections::HashMap<(kaspa_consensus_core::Hash64, kaspa_consensus_core::Hash64), registered_audit::Replay>,
+    replay_tip: Option<kaspa_consensus_core::Hash64>,
     public_scan: Option<public_scan::PublicScan>,
     spec: PanelMaterialFunding,
     next_fee_pairs: Vec<[TransactionOutpoint; 2]>,
@@ -441,7 +444,7 @@ impl ReadyFees {
                 let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
                 let seat = if spec.public_request { None } else { Some(ml_dsa_87::generate_key_pair(read_key(&root.join("panel-material.seed"))?)) };
                 let public_scan = spec.public_request.then(|| public_scan::PublicScan::new(root));
-                Ok(PanelMaterial { matched: Default::default(), replay: None, public_scan, spec, points, next_fee_pairs, seat, retry_inputs: None, scan: None, deferred_draw: false })
+                Ok(PanelMaterial { matched: Default::default(), replay: None, local_replays: Default::default(), replay_tip: None, public_scan, spec, points, next_fee_pairs, seat, retry_inputs: None, scan: None, deferred_draw: false })
             })
             .transpose()?;
         let mut answers = Vec::new();
@@ -531,6 +534,8 @@ impl ReadyFees {
             if self.material_view.is_some() && let Some(scan) = &mut plan.public_scan { scan.invalidate(); }
             plan.matched.clear();
             plan.replay = None;
+            plan.local_replays.clear();
+            plan.replay_tip = None;
             plan.scan = None;
             plan.deferred_draw = false;
             plan.retry_inputs = None;
@@ -791,6 +796,13 @@ impl ReadyFees {
                 original: plan.spec.original, end_record: plan.spec.end_record };
             let daa = view.public_daa.expect("public request records virtual DAA");
             let (start, after, revisit) = scan.resume(scope, tip, daa, |prior, current| same_material_branch(native, prior, current))?;
+            if plan.replay_tip != Some(tip) {
+                if let Some(prev) = plan.replay_tip && !same_material_branch(native, prev, tip)? {
+                    plan.local_replays.clear();
+                }
+                plan.replay_tip = Some(tip);
+            }
+            plan.local_replays.retain(|_, r| r.local_cache_until.is_some_and(|end| daa < end));
             let (claims, next) = native.palw_qf1_live_original_page(tip, after)?;
             let mut request = None;
             for (claim, block) in claims {
@@ -826,12 +838,20 @@ impl ReadyFees {
                 }
                 if let Some(model) = &plan.spec.history_model {
                     if plan.matched.contains(&(claim, block)) { continue; }
-                    match registered_audit::audit_live_original(native, tip, claim, model, plan.spec.history_filing_directory.as_deref(), &mut plan.replay) {
+                    let mut replay = plan.local_replays.remove(&(claim, block)).or_else(|| plan.replay.take());
+                    let result = registered_audit::audit_live_original(native, tip, claim, model, plan.spec.history_filing_directory.as_deref(), &mut replay);
+                    let matches = replay.as_ref().is_some_and(|r| r.matches_original(claim, block));
+                    if let Some(r) = replay {
+                        if r.local_cache_until.is_some_and(|end| daa < end) {
+                            plan.local_replays.insert((claim, block), r);
+                        } else if !matches && r.local_cache_until.is_none() { plan.replay = Some(r); }
+                    }
+                    match result {
                         Ok(Some(pair)) => {
                             request = Some((block, pair));
                             break;
                         }
-                        Ok(None) if plan.replay.as_ref().is_some_and(|r| r.matches_original(claim, block)) => {
+                        Ok(None) if matches => {
                             // Only retain identities after all four roots, counts and the ticket match.
                             // Eviction costs another local replay and has no effect on consensus.
                             if plan.matched.len() == 1024 { plan.matched.pop_front(); }

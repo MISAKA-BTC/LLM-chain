@@ -138,7 +138,7 @@ pub fn with_parameters<T>(
 
 fn missing() -> TirError { TirError::new(TirErrorKind::Missing, "missing HEX64 history operand") }
 
-pub(super) const MAX_TILES: usize = 512;
+pub(crate) const MAX_TILES: usize = 512;
 /// No tree with a u32 tile count can contain this index.
 pub const TOKEN_OPERAND: u32 = u32::MAX;
 
@@ -171,7 +171,7 @@ fn verify_token(q: &Request, pos: u32, mut wire: &[u8]) -> Result<u32, String> {
     if !wire.is_empty() { return Err("trailing token path".into()); }
     Ok(u32::from_le_bytes(bytes))
 }
-pub(super) const LIMITS: DemandLimits = DemandLimits { max_elements: 131072, max_terms: 131072 };
+pub(crate) const LIMITS: DemandLimits = DemandLimits { max_elements: 131072, max_terms: 131072 };
 pub type LoadTile<'a> = dyn FnMut(u32, u32) -> Result<Vec<u8>, String> + 'a;
 
 /// Occurrence selectors above the validated TIR layer range.
@@ -341,6 +341,20 @@ fn committed_accesses(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Re
 
 /// Compact final transaction after the independently authenticated public replies.
 pub fn retained_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, String> {
+    assemble_filing(params, q, load, PARAM_FRAGMENT_BYTES)
+}
+
+/// Build a bounded self-contained witness from directly acquired material.
+/// Native submission authenticates it and selects the next admissible carrier.
+pub fn local_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, String> {
+    let wire = assemble_filing(params, q, load, MAX_LOCAL_FILING_BYTES)?;
+    if wire.as_ref().is_some_and(|bytes| !bytes.starts_with(b"PALWHCW1")) {
+        return Err("local arithmetic witness exceeds the profile limit".into());
+    }
+    Ok(wire)
+}
+
+fn assemble_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>, inline_limit: usize) -> Result<Option<Vec<u8>>, String> {
     let mut direct = b"PALWHCW1".to_vec();
     direct.extend(q.position.to_le_bytes());
     direct.extend(q.layer.to_le_bytes());
@@ -349,7 +363,7 @@ pub fn retained_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> R
     let mut inline = Some(direct);
     let mut append = |bytes: &[u8]| {
         if let Some(wire) = &mut inline {
-            if bytes.len().checked_add(wire.len() + 4).is_some_and(|n| n <= PARAM_FRAGMENT_BYTES) {
+            if bytes.len().checked_add(wire.len() + 4).is_some_and(|n| n <= inline_limit) {
                 wire.extend((bytes.len() as u32).to_le_bytes());
                 wire.extend(bytes);
             } else {
@@ -435,7 +449,7 @@ impl SelectedParts<'_> {
         if tile == TOKEN_OPERAND {
             let key = token_position(self.counts[0], pos);
             let (record, path) = self.state.qf1_retained_opening(self.claim, key).ok_or("missing committed work token")?;
-            return token_operand(&self.counts, &self.roots, record, path);
+            return token_operand(&self.counts, &self.roots, record, path.as_ref());
         }
         let outer = PublicOpening { tree: super::TreeKind::Trace, index: u64::from(pos), tile: None };
         let (frame, path) = self.state.qf1_retained_opening(self.claim, outer).ok_or("missing public position fragment")?;
@@ -452,10 +466,10 @@ impl SelectedParts<'_> {
         }
         wire.extend(n.to_le_bytes());
         wire.extend(&frame[13..]);
-        wire.extend(path);
+        wire.extend_from_slice(path.as_ref());
         wire.extend(u16::try_from(record.len()).map_err(|_| "oversized tile")?.to_le_bytes());
         wire.extend(record);
-        wire.extend(siblings);
+        wire.extend_from_slice(siblings.as_ref());
         Ok(wire)
     }
 }

@@ -64,9 +64,21 @@ impl RegisteredDecoder {
         u64::from(self.frame_tokens) + u64::from(job_tokens) + u64::from(answers)
     }
 
-    pub fn winner_reserved_bytes(&self, job_tokens: u32, service: Option<crate::palw_tb1::winner_clock::Policy>) -> Result<u64, &'static str> {
+    pub fn winner_storage_policy(&self, job_tokens: u32, service: Option<crate::palw_tb1::winner_clock::Policy>,
+        local: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>) -> Result<Option<crate::palw_tb1::winner_clock::Policy>, &'static str> {
+        let Some(local) = local else { return Ok(service); };
+        let mut policy = service.ok_or("local evidence requires a funded Court clock")?;
+        let input = u64::from(self.frame_tokens) + u64::from(job_tokens);
+        let answers = u64::from(self.spec.max_new_tokens);
+        let trees = [input, answers, answers * u64::from(self.spec.width.div_ceil(64)), input + answers];
+        policy.evidence_bytes = local.stock_bytes(policy, trees)?;
+        Ok(Some(policy))
+    }
+
+    pub fn winner_reserved_bytes(&self, job_tokens: u32, service: Option<crate::palw_tb1::winner_clock::Policy>,
+        local: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>) -> Result<u64, &'static str> {
         let base = self.maximum_work_material_bytes(job_tokens)?;
-        let Some(policy) = service else { return Ok(base); };
+        let Some(policy) = self.winner_storage_policy(job_tokens, service, local)? else { return Ok(base); };
         policy.reserved_bytes(base)
             .ok_or("winner data and evidence reservation overflows")
     }

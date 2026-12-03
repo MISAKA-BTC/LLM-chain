@@ -6760,6 +6760,9 @@ fn palw_batch_quote_target(
         return Err(invalid());
     }
     let claim = palw_user_view_hash64("claim", &request.claim_hex)?;
+    if request.batch_open == "archive-release" && request.batch_ordinal.is_empty() {
+        return Ok(PalwCourtTargetV1::ArchiveRelease { claim });
+    }
     if request.batch_open == "stop" {
         return request.batch_ordinal.is_empty().then_some(PalwCourtTargetV1::BatchStop { claim }).ok_or_else(invalid);
     }

@@ -1940,7 +1940,7 @@ impl ConsensusApi for Consensus {
             let packet = (if preparation.is_empty() {
                 Qf1TerminalCarrier::prepared_history_filing(network.as_bytes(), state, claim, &origin, &close, evidence, params, daa)
             } else {
-                Qf1TerminalCarrier::next_history_step(network.as_bytes(), state, claim, &origin, &close, preparation, evidence, daa)
+                Qf1TerminalCarrier::next_history_step(network.as_bytes(), state, claim, &origin, &close, preparation, evidence, params, daa)
             })
                 .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
             if self.get_virtual_daa_score() != daa { return Err(ErrorKind::WouldBlock.into()); }
@@ -5440,6 +5440,24 @@ impl ConsensusApi for Consensus {
         &self,
         target: kaspa_consensus_core::palw_user_views_v1::PalwCourtTargetV1,
     ) -> std::io::Result<Option<(u64, Option<String>)>> {
+        if let kaspa_consensus_core::palw_user_views_v1::PalwCourtTargetV1::ArchiveRelease { claim } = target {
+            let tip = self.get_sink();
+            let Some((anchor, finalized)) = self.palw_finalized_committed_archive_state(|_| Ok(())).map_err(std::io::Error::other)? else {
+                return Ok(None);
+            };
+            let settled = finalized.qf1_archive_release(claim).map_err(std::io::Error::other)?;
+            return self.read_holder_state(tip, |state, _| {
+                let current = state.qf1_archive_release(claim).map_err(std::io::Error::other)?;
+                let point = state.last_point().ok_or(std::io::ErrorKind::WouldBlock)?;
+                let approved = settled.is_some() && current == settled;
+                Ok(Some((point.daa_score, Some(serde_json::json!({
+                    "kind": "palwCourtArchiveRelease", "version": 1, "claimId": claim,
+                    "genesis": self.config.params.genesis.hash, "selectedBlock": tip,
+                    "finalizedAnchor": anchor, "release": approved,
+                    "originalBlock": settled.map(|(original, _)| original), "awardBlock": settled.map(|(_, award)| award),
+                }).to_string()))))
+            });
+        }
         if let kaspa_consensus_core::palw_user_views_v1::PalwCourtTargetV1::BatchStop { claim } = target {
             return self.virtual_processor.palw_batch_stop_quote_v1_impl(claim).map_err(std::io::Error::other);
         }
@@ -5457,8 +5475,21 @@ impl ConsensusApi for Consensus {
         }
         self.virtual_processor.palw_user_view_typed(|state, params, clock, _| {
             let declaration = self.config.params.palw_protected_planning_v3_at(clock.next_daa).map(|fence| fence.declaration);
-            kaspa_consensus_core::palw_user_views_v1::palw_court_state_json_with_planning_v3(state, params, target, clock, declaration)
-                .map(|doc| doc.to_string())
+            let mut doc = kaspa_consensus_core::palw_user_views_v1::palw_court_state_json_with_planning_v3(
+                state, params, target, clock, declaration,
+            )?;
+            if doc.get("winnerCourtContract").is_some() {
+                let profile = &self.config.params;
+                // These limits apply to new registrations at this point. An existing
+                // Claim continues to use its signed contract and its reserved rate.
+                let daa = clock.next_daa;
+                doc["newRegistrationCapacity"] = serde_json::json!({
+                    "evaluatedAtDaa": daa, "winnerRegistrationActive": profile.palw_ticket_qualified_panel_active_at(daa),
+                    "serviceCapacityPerDaa": profile.palw_winner_service_capacity_at(daa),
+                    "networkStockBytes": profile.palw_winner_material_stock_at(daa),
+                });
+            }
+            Some(doc.to_string())
         })
     }
 
@@ -7457,6 +7488,16 @@ impl Consensus {
         if self.config.params.palw_material_release_recovery_v2.is_none() {
             return Ok(None);
         }
+        self.palw_finalized_committed_archive_state(|state| {
+            let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode
+            else { return Err("terminal receipt requires ConsensusV2".into()); };
+            state.assert_material_release_recovery_consistency_v2(&bundle.state).map_err(|e| e.to_string())
+        })
+    }
+
+    fn palw_finalized_committed_archive_state(
+        &self, validate: impl FnOnce(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> Result<(), String>,
+    ) -> Result<Option<(BlockHash, kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1)>, String> {
         let before = self.lkg_virtual_state.load();
         let (generation, stable) = self.virtual_processor.pruning_import_status().map_err(|e| e.to_string())?;
         if !stable || generation.active.is_some() {
@@ -7487,11 +7528,7 @@ impl Consensus {
         if self.virtual_processor.palw_committed_root_v1(&state) != header.palw_state_root {
             return Err("terminal receipt reconstructed finalized state disagrees with header".into());
         }
-        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode
-        else {
-            return Err("terminal receipt requires ConsensusV2".into());
-        };
-        state.assert_material_release_recovery_consistency_v2(&bundle.state).map_err(|e| e.to_string())?;
+        validate(&state)?;
         let after = self.lkg_virtual_state.load();
         let (generation_after, stable_after) = self.virtual_processor.pruning_import_status().map_err(|e| e.to_string())?;
         if !stable_after

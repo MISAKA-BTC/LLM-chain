@@ -4222,6 +4222,8 @@ impl VirtualStateProcessor {
                 && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa_score),
             private_common_admission: common_admission && point.block != self.genesis.hash,
             current_protocol_cut: self.native_redemption_params_v33.palw_current_protocol_cut(),
+            winner_service_capacity: self.native_redemption_params_v33.palw_winner_service_capacity_at(daa_score),
+            winner_tb1_mass_partition: self.native_redemption_params_v33.palw_shared_winner_mass_at(daa_score),
             winner_material_stock: self.native_redemption_params_v33.palw_winner_court_clock
                 .filter(|policy| daa_score >= policy.from_daa)
                 .and_then(|_| self.native_redemption_params_v33.palw_winner_material_stock_at(daa_score)),

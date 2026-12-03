@@ -19,7 +19,7 @@ use sha3::{Digest, Sha3_512};
 pub const PUBLIC_END_REQUEST_TAG: &[u8; 8] = b"QF1PREQ1";
 pub const REQUEST_TAG: &[u8; 8] = b"TB1MREQ1";
 pub const REPLY_TAG: &[u8; 8] = b"TB1MREP1";
-pub(crate) const MAX_TRACE_RECORD_BYTES: usize = 4096;
+pub const MAX_TRACE_RECORD_BYTES: usize = 4096;
 pub const MAX_TRACE_PATH_DEPTH: usize = 63;
 
 /// Includes the outer tag, actor, record length, record and authentication path.
@@ -130,6 +130,9 @@ impl OriginalMaterial {
                 let count = if free == 0 { missing.len() } else { free };
                 let packet = PublicOpening::retained_batch(duty.original, &missing[..count])?;
                 return Some([packet, self.reference.encode().to_vec()]);
+            }
+            if state.qf1_opening_exhausted(&case, candidate_daa) {
+                return Some([PublicOpening::retained_batch(duty.original, &missing)?, self.reference.encode().to_vec()]);
             }
             // At most 16 coordinates. Keep the first bound case and trim
             // the matching suffix from its byte reservation and wire packet.
@@ -587,6 +590,12 @@ pub struct MaterialCaseOpened {
 }
 
 impl MaterialCaseOpened {
+    pub fn funded_capacity_notice(&self) -> bool {
+        matches!((self.payment, self.reference_payment), (Some(request), Some(reference))
+            if request.fee != 0 && reference.fee != 0 && request.input != reference.input
+            && request.transaction != reference.transaction)
+    }
+
     pub fn coordinates(&self) -> usize { self.additional.len() + 1 }
 
     pub fn unanswered_coordinates(&self) -> usize {
@@ -653,7 +662,7 @@ pub struct VerifiedMaterialPayment {
 
 /// The native UTXO signature covers the material payload. Derive the debit
 /// from that same input and change output before the source body can be pruned.
-pub fn material_payment(block: &Block, tag: &[u8; 8],
+pub fn material_payment(params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2, block: &Block, tag: &[u8; 8],
     mut lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>) -> Option<VerifiedMaterialPayment> {
     let mut carriers = block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
         && [REQUEST_TAG, PUBLIC_END_REQUEST_TAG, REPLY_TAG].iter().any(|tag| tx.payload.starts_with(tag.as_slice())));
@@ -668,7 +677,8 @@ pub fn material_payment(block: &Block, tag: &[u8; 8],
         Some(MaterialPayment { transaction: source.transaction, input, payer, fee })
     };
     let receipt = payment(tx)?;
-    let (_, reference_tx) = Moe2AwardSource::from_transactions_with_carrier(block.transactions.iter()).ok()?;
+    let (source, reference_tx) = Moe2AwardSource::from_transactions_with_carrier(block.transactions.iter()).ok()?;
+    super::qf1_terminal_carrier::Qf1TerminalCarrier::check_signed_filing_capacity(params, state, source.reference.claim, tx, reference_tx).ok()?;
     let reference = payment(reference_tx);
     Some(VerifiedMaterialPayment { block: block.hash(), tag: *tag, receipt, reference })
 }
@@ -692,9 +702,9 @@ impl MaterialCaseAnswered {
     }
 }
 
-pub fn paid_material_carrier(block: &Block, tag: &[u8; 8],
+pub fn paid_material_carrier(params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2, block: &Block, tag: &[u8; 8],
     lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>) -> bool {
-    material_payment(block, tag, lookup).is_some()
+    material_payment(params, state, block, tag, lookup).is_some()
 }
 
 pub fn material_reply_marker(original: Hash64, request: Hash64, payload: &[u8]) -> [u8; 64] {
@@ -741,7 +751,7 @@ pub(crate) fn checked_material_reply(
     Some((MaterialCaseAnswered { payment: None, reference_payment: None, opening_bytes: bytes[64..].to_vec(), position, block: candidate.hash(), parent, original, actor, request: case.request }, marker))
 }
 
-fn opened_tile_root(opening: PublicOpening, count: u64, record: &[u8]) -> Option<(u32, u32, Hash64)> {
+pub(super) fn opened_tile_root(opening: PublicOpening, count: u64, record: &[u8]) -> Option<(u32, u32, Hash64)> {
     if opening.tree != TreeKind::Trace || opening.tile.is_some()
         || opening.index >= count.checked_sub(1)? { return None; }
     let at = u32::try_from(opening.index).ok()?;
@@ -749,6 +759,34 @@ fn opened_tile_root(opening: PublicOpening, count: u64, record: &[u8]) -> Option
         || record[77] != u8::from(record.len() == 86) { return None; }
     let count = u32::try_from(u64::from_le_bytes(record[5..13].try_into().ok()?)).ok()?;
     (count != 0).then_some((at, count, Hash64::from_bytes(record[13..77].try_into().ok()?)))
+}
+
+/// Authenticate directly acquired bytes against the selected Original. A tile
+/// needs the already authenticated Trace position record as its parent.
+pub fn authenticate_direct_opening(work: &super::qf1_terminal_carrier::HistoryWork, query: PublicOpening,
+    parent_record: Option<&[u8]>, payload: &[u8]) -> Option<(Vec<u8>, Vec<[u8; 64]>)> {
+    if payload.len() > material_reply_max_bytes(MAX_TRACE_PATH_DEPTH) { return None; }
+    let (length, rest) = payload.split_first_chunk::<2>()?;
+    let (record, path) = rest.split_at_checked(usize::from(u16::from_be_bytes(*length)))?;
+    if record.len() > MAX_TRACE_RECORD_BYTES || path.len() % 64 != 0 || path.len() > MAX_TRACE_PATH_DEPTH * 64 { return None; }
+    let tree = query.tree as usize - 1;
+    if let Some(tile) = query.tile {
+        let (position, count, root) = opened_tile_root(PublicOpening { tile: None, ..query }, work.counts[tree], parent_record?)?;
+        use crate::palw_artifact::{PalwArtifactMultiproofV1, PalwArtifactOperandV1};
+        use crate::palw_qf1::hex64_tiles::{authenticate_tile, TILE_DOMAIN};
+        let proof = PalwArtifactMultiproofV1 {
+            leaf_count: count,
+            opened: vec![(tile, PalwArtifactOperandV1 { tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: record.to_vec() })],
+            siblings: path.chunks_exact(64).map(|s| Hash64::from_bytes(s.try_into().expect("hash width"))).collect(),
+        };
+        authenticate_tile(&work.descriptor.as_bytes(), position, tile, root, &proof).ok()?;
+    } else {
+        let mut remaining = path;
+        crate::palw_qf1::hex64_terminal::verify_work_leaf(&work.descriptor.as_bytes(), &work.attempt,
+            query.tree as u8, work.counts[tree], query.index, record, work.roots[tree], &mut remaining).ok()?;
+        if !remaining.is_empty() { return None; }
+    }
+    Some((record.to_vec(), path.chunks_exact(64).map(|s| s.try_into().expect("hash width")).collect()))
 }
 
 fn material_opening(bytes: &[u8]) -> Option<(Hash64, &[u8], &[u8])> {

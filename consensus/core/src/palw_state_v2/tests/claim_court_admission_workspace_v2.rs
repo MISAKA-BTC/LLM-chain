@@ -526,3 +526,91 @@ fn pre_exec_service_cover_checks_an_interior_full_bucket_before_writing() {
     assert_eq!(later.winner_reservations, 0);
     assert_eq!(b.state.winner_work_material_totals(middle + 1).unwrap(), (u128::from(cap), 0));
 }
+
+#[test]
+fn timed_slot_rates_follow_registration_assignment_and_release_deltas() {
+    use crate::palw_tb1::{winner_capacity::ServiceVector, winner_clock::Deadlines};
+    use qf1_terminal_court::{CLAIM_SERVICE_RATE, CLOCKS, HARD_DUE, TABLE};
+
+    let (state, params, legacy_claim) = source();
+    let extras = PalwTransitionExtrasV1 {
+        kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let close = ctx(3, 80, 3);
+    let policy = params.court_capacity_at_v1(close.daa_score).unwrap();
+    let width = policy.admission_bucket_daa(params.turn_deadline_daa(), params.window_court());
+    let old_deadline = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
+        &params, &state.claims[&legacy_claim], palw_da_disclose_window_daa_v1(&params),
+    );
+    let first = (old_deadline.max(close.daa_score + 3) / width + 1) * width;
+    let last = first + width;
+    let funded = last + 5;
+    let class = h64(1);
+    let slots = [h64(4100), h64(4101)];
+    let won = h64(5100);
+    let rate = ServiceVector { compute_mass: 3, transient_mass: 5, verification_units: 7 };
+    let cap = ServiceVector { compute_mass: 6, transient_mass: 10, verification_units: 14 };
+
+    let replay = |parent: &PalwChainStateV2, b: &TransitionBuilder<'_>, point| {
+        let delta = PalwStateDeltaV2 { point, entries: b.entries.clone() };
+        let child = apply_delta_v2(parent, &delta, &params).unwrap();
+        assert_eq!(child.kernel_route, b.state.kernel_route);
+        assert_eq!(revert_delta_v2(&child, &delta, &params).unwrap().kernel_route, parent.kernel_route);
+        qf1_terminal_court::check_winner_stock_snapshot(child.kernel_route.as_ref().unwrap()).unwrap();
+        child
+    };
+
+    let mut register = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+    for slot in slots {
+        court::reserve_winner_stock(&mut register, &close, class, funded, slot, 17, first, last).unwrap();
+        if slot == slots[1] {
+            // Both would fit the Mass budget. One missing verification unit refuses the second rate.
+            let tight = ServiceVector { verification_units: cap.verification_units - 1, ..cap };
+            let entries = register.entries.len();
+            assert!(matches!(
+                court::reserve_winner_service_vector(&mut register, &close, funded, slot, last, rate, tight),
+                Err(PalwStateV2Error::CourtCapacityRefused(ref why)) if why == "winner service verification capacity exhausted"
+            ));
+            assert_eq!(register.entries.len(), entries);
+        }
+        court::reserve_winner_service_vector(&mut register, &close, funded, slot, last, rate, cap).unwrap();
+        assert_eq!(register.state.registered_winner_service_rate(funded, slot), Ok(Some(rate)));
+    }
+    let registered = replay(&state, &register, close);
+
+    let intake = ctx(4, close.daa_score + 1, 4);
+    let mut assign = TransitionBuilder::new(&registered, &params, false, false, false, false, &extras);
+    let assigned_rate = assign.state.registered_winner_service_rate(funded, slots[0]).unwrap().unwrap();
+    let rate_key = [CLAIM_SERVICE_RATE.as_slice(), won.as_byte_slice()].concat();
+    assign.write_kernel_row_encoded_v1(TABLE, &rate_key, Some(&assigned_rate)).unwrap();
+    let terms_key = [b"G14MSRV2".as_slice(), won.as_byte_slice()].concat();
+    assign.write_kernel_row_encoded_v1(TABLE, &terms_key, Some(&(1u64, 1u64, 0u64))).unwrap();
+    court::assign_winner_stock(&mut assign, intake.daa_score, class, funded, slots[0], won, first).unwrap();
+    let due = [HARD_DUE.as_slice(), &first.to_be_bytes(), won.as_byte_slice()].concat();
+    assign.write_kernel_row_encoded_v1(TABLE, &due, Some(&true)).unwrap();
+    let clocks = Deadlines {
+        accepted: intake.daa_score, notice_until: intake.daa_score + 1, hard_until: first,
+        material_until: funded, liability_until: funded, evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1,
+    };
+    let clock_key = [CLOCKS.as_slice(), won.as_byte_slice()].concat();
+    assign.write_kernel_row_encoded_v1(TABLE, &clock_key, Some(&clocks)).unwrap();
+    let assigned = replay(&registered, &assign, intake);
+    assert!(assigned.registered_winner_service_rate(funded, slots[0]).is_err());
+    assert!(assigned.check_winner_service_vector(first, last, rate, cap).is_err());
+    assert!(assigned.check_winner_service_vector(first + 1, last, rate, cap).is_ok());
+    assert_eq!(assigned.winner_work_material_totals(funded), Ok((17, 17)));
+
+    let end = ctx(5, funded + 1, 5);
+    let mut release = TransitionBuilder::new(&assigned, &params, false, false, false, false, &extras);
+    court::release_elapsed_winner_buckets(&mut release, end.daa_score).unwrap();
+    let released = replay(&assigned, &release, end);
+    for slot in slots {
+        assert_eq!(released.winner_work_material_bytes(slot), None);
+    }
+    assert_eq!(released.check_winner_service_vector(end.daa_score, u64::MAX, cap, cap), Ok(()));
+    // The original still owns its accepted rate even after the service and unclaimed stock expire.
+    assert_eq!(released.kernel_route.as_ref().unwrap().aux_row::<ServiceVector>(TABLE, &rate_key), Some(rate));
+}

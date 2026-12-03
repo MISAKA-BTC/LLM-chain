@@ -21843,6 +21843,8 @@ pub fn palw_model_refund_payout_key_v1(carrier: &crate::tx::TransactionId) -> Ha
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PalwTransitionExtrasV1 {
     pub winner_material_stock: Option<u64>,
+    pub winner_service_capacity: Option<crate::palw_tb1::winner_capacity::ServiceVector>,
+    pub winner_tb1_mass_partition: Option<[u64; 2]>,
     pub bmr1_policy: Option<crate::palw_bmr1_consent::Policy>,
     /// Candidate body read by the strict native processor for a reserved material turn.
     pub qf1_empty_service_block: Option<Hash64>,

@@ -320,7 +320,7 @@ pub fn verify_exec_close_with_rules(
         if row.ticket_qualified_panel {
             let terms = super::winner_clock::registration_terms(config, point.daa_score, row.deadline_exclusive_daa, quote.deadline)
                 .map_err(invalid)?;
-            if row.court_policy != terms || terms.is_some_and(|policy| close_bytes.is_none_or(|size| size > policy.source_body_bytes)) {
+            if row.local_evidence_policy != config.palw_local_evidence_policy_at(point.daa_score) || row.court_policy != terms || terms.is_some_and(|policy| close_bytes.is_none_or(|size| size > policy.source_body_bytes)) {
                 return Err(invalid("winner contract differs from adopted Court terms or source body capacity"));
             }
         }
@@ -386,10 +386,10 @@ pub fn verify_exec_close_with_rules(
                 }
                 // Share validation only across identical signed model openings.
                 let terms = (accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves, hex64, row.vocab, row.max_positions, row.job_tokens, row.decode_tokens, row.ticket_qualified_panel);
-                let material_bytes = if let Some(bytes) = checked_paid_models.get(&terms) {
-                    *bytes
+                let material = if let Some(verified) = checked_paid_models.get(&terms) {
+                    *verified
                 } else {
-                    let mut material_bytes = None;
+                    let mut material = None;
                     let program = programs.get(&descriptor).ok_or_else(|| invalid("missing paid QF1 checker disclosure"))?;
                     let model = ReadoutRegistration::from_exec(&row).map_err(invalid)?;
                     for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
@@ -416,13 +416,13 @@ pub fn verify_exec_close_with_rules(
                                 || !decoder.accepts_exec(row.vocab, row.max_positions, row.job_tokens, row.decode_tokens)
                             { return Err(invalid("paid HEX64 disclosure differs from active registered decision")); }
                             if row.ticket_qualified_panel {
-                                super::winner_capacity::check_direct_disclosures(config, &decoder, row.job_tokens, program, row.court_policy.is_some())
+                                let direct = super::winner_capacity::check_direct_disclosures(config, &decoder, row.job_tokens, program, row.court_policy.is_some())
                                     .map_err(invalid)?;
                                 if let Some(policy) = row.court_policy {
                                     let class = state.tir_class_v1(&row.class_id).ok_or_else(|| invalid("missing winner TIR program"))?;
-                                    super::winner_capacity::check_evidence_stock(policy, &decoder, row.job_tokens, &class.program, program.len()).map_err(invalid)?;
+                                    super::winner_capacity::check_evidence_stock(policy, &decoder, row.job_tokens, &class.program, program.len(), row.local_evidence_policy).map_err(invalid)?;
                                 }
-                                material_bytes = Some(decoder.winner_reserved_bytes(row.job_tokens, row.court_policy).map_err(invalid)?);
+                                material = Some((decoder.winner_reserved_bytes(row.job_tokens, row.court_policy, row.local_evidence_policy).map_err(invalid)?, direct));
                             }
                             hex64_decisions.insert(accepted, descriptor);
                             continue;
@@ -431,18 +431,22 @@ pub fn verify_exec_close_with_rules(
                         let (_, _, tail) = model.open_program(record, program).map_err(invalid)?;
                         if !tail.is_empty() { return Err(invalid("trailing paid QF1 checker disclosure")); }
                     }
-                    checked_paid_models.insert(terms, material_bytes);
-                    material_bytes
+                    checked_paid_models.insert(terms, material);
+                    material
                 };
-                if let Some(bytes) = material_bytes {
+                if let Some((bytes, direct)) = material {
                     if let Some(policy) = row.court_policy {
                         let window = policy.hard_deadline_window(point.daa_score, row.deadline_exclusive_daa, quote.deadline)
                             .ok_or_else(|| invalid("winner Court service window exceeds the signed horizons"))?;
-                        winner_service_windows.insert(slot, window);
                         super::winner_capacity::check_supplier_original_mass(config, row.context_bytes, point.daa_score).map_err(invalid)?;
+                        let demand = super::winner_capacity::winner_service_rate(
+                            config, row.context_bytes, row.job_tokens, row.max_leaves, policy, direct,
+                        ).map_err(invalid)?;
+                        winner_service_windows.insert(slot, (window.0, window.1, demand));
+                    } else {
+                        super::winner_capacity::winner_contract_stage_masses(config, row.context_bytes, row.job_tokens, row.max_leaves, false)
+                            .map_err(invalid)?;
                     }
-                    super::winner_capacity::winner_contract_stage_masses(config, row.context_bytes, row.job_tokens, row.max_leaves, row.court_policy.is_some())
-                        .map_err(invalid)?;
                     winner_slots.insert(slot, bytes);
                 }
                 Ok(())

@@ -43,6 +43,8 @@ mod palw_batch;
 mod palw_capacity_shadow;
 mod palw_claim;
 mod palw_court;
+#[cfg(unix)]
+mod court_archive;
 mod palw_da;
 mod palw_derived;
 /// ADR-0127 Decision 3: `palw settlement` — settled, and how deep in settled PALW anchors.
@@ -1863,6 +1865,9 @@ enum PalwCmd {
         #[arg(value_name = "CODE")]
         code: Option<String>,
     },
+    /// Save, restore or explicitly retire one Claim's local Court archive.
+    #[cfg(unix)]
+    CourtArchive(court_archive::Args),
     /// **The court around a claim or one session** (`getPalwCourtState`, op 226): each session's ladder turn, per-turn deadline and
     /// backstop, the DA sessions, the dispute record and the claim's court clocks. Read-only.
     #[command(group(clap::ArgGroup::new("court_target").required(true).args(["claim", "session"])))]
@@ -4472,6 +4477,8 @@ async fn run_cli() -> std::process::ExitCode {
             palw_status::budget(ctx, target, json).await
         }),
         Command::Palw(PalwCmd::Explain { code }) => Box::pin(async move { palw_status::explain(code.as_deref()) }),
+        #[cfg(unix)]
+        Command::Palw(PalwCmd::CourtArchive(args)) => Box::pin(court_archive::run(ctx, args)),
         Command::Palw(PalwCmd::CourtState { claim, session, json }) => {
             Box::pin(async move { palw_user::court_state(ctx, claim.as_deref(), session.as_deref(), json).await })
         }

@@ -1152,6 +1152,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             let original = qf1_source_body(&node, &live.state, receipt.0).await?;
             let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash)).as_bytes();
+            Qf1TerminalCarrier::check_signed_filing_capacity(&node.params, &live.state, reference.claim, &pair[0], &pair[1]).map_err(error)?;
             let eligible = match kind {
                 CourtFilingKind::SuppliedOpening => {
                     let terms = PublicMaterialTerms::selected(&live.state, domain, reference.claim)
@@ -1167,7 +1168,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
                 CourtFilingKind::VerdictEvidence => {
                     let close = qf1_source_body(&node, &live.state, reference.close).await?;
                     Qf1TerminalCarrier::checked_history_filing(domain, &live.state, reference.claim,
-                        &original, &close, &carrier.payload, daa).map_err(error)?.is_some_and(|expected|
+                        &original, &close, &carrier.payload, &node.params, daa).map_err(error)?.is_some_and(|expected|
                             expected.iter().all(|bytes| pair.iter().any(|tx| tx.payload.as_slice() == bytes.as_slice())))
                 }
             };
@@ -1178,6 +1179,15 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             }
         }
     }
+    use kaspa_consensus_core::palw_tb1::panel_material::{REQUEST_TAG, PUBLIC_END_REQUEST_TAG};
+    if let Some(request) = native.iter().find(|tx| tx.payload.starts_with(REQUEST_TAG)
+        || tx.payload.starts_with(PUBLIC_END_REQUEST_TAG) && court_filing_kind(&tx.payload).is_none()) {
+        use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
+        let (source, reference_tx) = Moe2AwardSource::from_transactions_with_carrier(&native).map_err(|e| error(e.reason()))?;
+        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let (live, _) = selected_carriage(&node, tip).await?;
+        Qf1TerminalCarrier::check_signed_filing_capacity(&node.params, &live.state, source.reference.claim, request, reference_tx).map_err(error)?;
+    }
     use kaspa_consensus_core::palw_tb1::panel_material::REPLY_TAG;
     let mut replies = native.iter().filter(|tx| tx.payload.starts_with(REPLY_TAG));
     if let Some(reply) = replies.next() {
@@ -1187,11 +1197,13 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
         let (actor, _) = reply.payload[REPLY_TAG.len()..].split_first_chunk::<64>().ok_or_else(|| error("missing Court material actor"))?;
         let actor = Hash64::from_bytes(*actor);
-        let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
+        let (source, reference_tx) = Moe2AwardSource::from_transactions_with_carrier(&native).map_err(|e| error(e.reason()))?;
+        let reference = source.reference;
         let expected = view.state.qf1_pending_material_case_at(reference.claim, actor, head.daa_score).map_err(error)?
             .ok_or_else(|| error("material request was not pending at the signed stage"))?;
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let (live, header) = selected_carriage(&node, tip).await?;
+        Qf1TerminalCarrier::check_signed_filing_capacity(&node.params, &live.state, reference.claim, reply, reference_tx).map_err(error)?;
         let (_, daa) = lifecycle_inclusion_clock(&node, &header, reply).await?;
         let current = live.state.qf1_pending_material_case_at(reference.claim, actor, daa).map_err(error)?
             .ok_or_else(|| error("material request is closed or its reply deadline has passed"))?;

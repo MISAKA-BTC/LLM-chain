@@ -18,6 +18,7 @@ pub struct DecoderPositionTrace {
     tree: PalwArtifactMerkleFrontierV1,
     last_slot: Option<u32>,
     buffer: Vec<u8>,
+    archive: Option<(u32, Vec<u8>)>,
     openings: Vec<TileRequest>,
     requested: std::collections::BTreeMap<u32, usize>,
     opening_count: Option<u32>,
@@ -64,6 +65,7 @@ impl DecoderPositionTrace {
             tree: Default::default(),
             last_slot: None,
             buffer: Vec::new(),
+            archive: None,
             openings: Vec::new(),
             requested: Default::default(),
             opening_count: None,
@@ -71,6 +73,15 @@ impl DecoderPositionTrace {
             readout_slot: None,
             readout_first_tile: None,
         }
+    }
+
+    /// Retain the canonical tile frames once, in Merkle leaf order.
+    pub fn retain_position(&mut self, maximum_tiles: u32) {
+        self.archive = Some((maximum_tiles, Vec::new()));
+    }
+
+    pub fn take_position_archive(&mut self) -> Option<Vec<u8>> {
+        self.archive.take().map(|(_, bytes)| bytes)
     }
 
     pub fn observe_readout(&mut self, slot: u32) {
@@ -191,6 +202,12 @@ impl StepSink for DecoderPositionTrace {
                 }
                 v.dtype.encode_le(n, b);
             }
+            if let Some((maximum, bytes)) = &mut self.archive {
+                if self.tree.leaf_count() >= u64::from(*maximum) { return Err(invalid("position exceeds signed tile limit")); }
+                let size = u16::try_from(b.len()).map_err(|_| invalid("oversized archive record"))?;
+                bytes.extend(size.to_be_bytes());
+                bytes.extend_from_slice(b);
+            }
             let leaf = artifact_leaf_parts_v1(TILE_DOMAIN, None, 0, b);
             if let Some(stream) = &mut self.opening_stream {
                 if let Ok(index) = u32::try_from(self.tree.leaf_count())
@@ -212,6 +229,31 @@ mod tests {
     use super::*;
     use crate::Slice;
     use misaka_palw_tir::DType;
+
+    #[test]
+    fn archived_tiles_match_commitment_and_obey_position_limit() {
+        let data = vec![3i32; 130];
+        let value = NodeValue { block: 1, layer: Some(0), node: 3, slot: 4, commit: true,
+            dtype: DType::I32, shape: &[130], data: Slice::I32(&data) };
+        let mut trace = DecoderPositionTrace::new(7);
+        trace.retain_position(3);
+        trace.try_node(&value).unwrap();
+        let (count, root) = trace.commitment(&[9; 64]).unwrap();
+        let saved = trace.take_position_archive().unwrap();
+        let mut frames = saved.as_slice();
+        let mut frontier = PalwArtifactMerkleFrontierV1::default();
+        while !frames.is_empty() {
+            let (length, rest) = frames.split_first_chunk::<2>().unwrap();
+            let (record, rest) = rest.split_at(usize::from(u16::from_be_bytes(*length)));
+            frontier.push(artifact_leaf_parts_v1(TILE_DOMAIN, None, 0, record));
+            frames = rest;
+        }
+        assert_eq!(count, frontier.leaf_count());
+        assert_eq!(root, position_root(&[9; 64], 7, count, frontier.root().unwrap()));
+        let mut short = DecoderPositionTrace::new(7);
+        short.retain_position(2);
+        assert!(short.try_node(&value).is_err());
+    }
 
     #[test]
     fn shared_stream_keeps_individual_paths_and_request_order() {

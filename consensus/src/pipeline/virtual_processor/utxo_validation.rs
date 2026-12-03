@@ -2841,7 +2841,7 @@ impl VirtualStateProcessor {
             && kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::ParameterPiece::transaction(&candidate).is_some() {
             let Some((origin, _)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
             let fetch = |hash| self.qf1_source_block_at(state, hash).map_err(missing);
-            let receipt = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::ParameterPiece::prepare(chain, state, selected_parent,
+            let receipt = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::ParameterPiece::prepare(&self.native_redemption_params_v33, chain, state, selected_parent,
                 &candidate, &fetch(origin)?, &fetch(source.reference.close)?, |point| funding_view.get(point));
             return Ok(receipt.filter(|(_, expected)| *expected == marker).map(|(piece, _)| Qf1TerminalUpdate::ParameterPiece(piece)));
         }
@@ -2851,7 +2851,7 @@ impl VirtualStateProcessor {
             let timed = state.qf1_deadlines(original).is_some();
             if let Some(mut answer) = state.qf1_material_reply_for_candidate(original, selected_parent, &candidate) {
                 if timed {
-                    let Some(payment) = material_payment(&candidate, REPLY_TAG, |point| funding_view.get(point)) else { return Ok(None) };
+                    let Some(payment) = material_payment(&self.native_redemption_params_v33, state, &candidate, REPLY_TAG, |point| funding_view.get(point)) else { return Ok(None) };
                     let Some(bound) = answer.with_payment(payment) else { return Ok(None) };
                     answer = bound;
                 }
@@ -2860,8 +2860,9 @@ impl VirtualStateProcessor {
             if let Some((mut request, _)) = self.prepare_qf1_material_request(state, selected_parent, &candidate, source.reference, Some(marker))? {
                 if timed {
                     let tag = if request.request_charge().is_some() { PUBLIC_END_REQUEST_TAG } else { REQUEST_TAG };
-                    let Some(payment) = material_payment(&candidate, tag, |point| funding_view.get(point)) else { return Ok(None) };
+                    let Some(payment) = material_payment(&self.native_redemption_params_v33, state, &candidate, tag, |point| funding_view.get(point)) else { return Ok(None) };
                     let Some(bound) = request.with_payment(payment) else { return Ok(None) };
+                    if state.qf1_opening_exhausted(&bound, header.daa_score) && !bound.funded_capacity_notice() { return Ok(None); }
                     request = bound;
                 } else if !request.funding_valid(&candidate, |point| funding_view.get(point)) { return Ok(None); }
                 return Ok(Some(Qf1TerminalUpdate::MaterialOpened(request)));
@@ -2936,7 +2937,7 @@ impl VirtualStateProcessor {
         let responsibility = state.qf1_bmr1_requires_consent(source.reference.claim);
         let ruling = if recorded_close {
             let close = self.qf1_source_block_at(state, source.reference.close).map_err(missing)?;
-            Qf1TerminalRuling::prepare_certified(chain, state, source, &close, &original, &candidate)
+            Qf1TerminalRuling::prepare_certified(&self.native_redemption_params_v33, chain, state, source, &close, &original, &candidate)
         } else {
             let close = self.headers_store.get_header(source.reference.close).map_err(missing)?;
             if !source.open_registration(close.daa_score).is_ok_and(|preimage| preimage.is_some()) { return Ok(None); }
@@ -3076,8 +3077,9 @@ impl VirtualStateProcessor {
             Err(error) => return Err(read_fault("body", error)),
         };
         Ok(material.and_then(|material| request.bind_state_material(material, reference, |pos| state.qf1_opened_position(reference.claim, pos)))
-            .filter(|case| state.qf1_service_tail_fits(reference.claim, candidate.header.daa_score, case.unanswered_coordinates()))
-            .filter(|case| case.request_charge().is_none() || state.public_opening_charge_after(case, candidate.header.daa_score).is_some())
+            .filter(|case| state.qf1_opening_exhausted(case, candidate.header.daa_score)
+                || (state.qf1_service_tail_fits(reference.claim, candidate.header.daa_score, case.unanswered_coordinates())
+                    && (case.request_charge().is_none() || state.public_opening_charge_after(case, candidate.header.daa_score).is_some())))
             .map(|case| (case, marker)))
     }
 

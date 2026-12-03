@@ -2273,7 +2273,7 @@ async fn exercise_prepared_exec_certificate(
             let (_, template) = case_template(node, &wire);
             let candidate = template.to_immutable();
             let source = Moe2AwardSource::from_transactions(candidate.transactions.iter()).unwrap();
-            assert_eq!(Qf1TerminalRuling::prepare_certified(chain, &state, source, close, &origin, &candidate).err(), Some(failure));
+            assert_eq!(Qf1TerminalRuling::prepare_certified(&node.config.params, chain, &state, source, close, &origin, &candidate).err(), Some(failure));
         }
 
         for (disclosure, refuted) in fixture.cases {
@@ -2733,7 +2733,7 @@ async fn exercise_prepared_exec_certificate(
                 let source = api.get_block(source).unwrap();
                 let close = api.get_block(reference.reference.close).unwrap();
                 let check = |block: &Block| kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling::prepare_certified(
-                    chain, &approved_state, reference, &close, &source, block,
+                    &node.config.params, chain, &approved_state, reference, &close, &source, block,
                 );
                 assert!(check(&candidate).is_ok());
                 let mut wrong_miner = new_miner_data();
@@ -3474,7 +3474,7 @@ async fn exercise_prepared_exec_certificate(
             let origin = node.api().get_block(original_block).unwrap();
             assert_eq!(
                 kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling::prepare_certified(
-                    chain, &state, source, close, &origin, &rejected,
+                    &node.config.params, chain, &state, source, close, &origin, &rejected,
                 )
                 .err(),
                 Some("invalid native QF1 terminal disclosure")

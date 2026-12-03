@@ -9,6 +9,12 @@ use crate::{
     palw_tb1::qf1_original_carrier::QF1_ORIGINAL_BODY_BYTES,
 };
 
+mod local_evidence;
+pub use local_evidence::LocalEvidencePolicy;
+mod service_rate;
+pub use service_rate::{ServiceVector, winner_service_rate};
+pub(super) use service_rate::covered_filing_fits;
+
 /// One funded lifecycle transaction, one ML-DSA-87 input and one change output.
 pub(super) fn funded_control_envelope() -> NativeCarrierEnvelopeV22 {
     let signature = MLDSA87_SIGNATURE_LEN as u64;
@@ -78,13 +84,17 @@ pub fn direct_history_fits(params: &Params, disclosure_bytes: usize) -> bool {
 }
 
 pub(super) fn check_supplier_original_mass(params: &Params, context_bytes: usize, close_daa: u64) -> Result<(), &'static str> {
+    let funded = params.palw_qf1_supplier_attribution.is_some_and(|policy| close_daa >= policy.from_daa);
+    supplier_original_stage(params, context_bytes, funded).map(|_| ())
+}
+
+fn supplier_original_stage(params: &Params, context_bytes: usize, funded: bool) -> Result<(&'static str, u64, u64), &'static str> {
     let signature = MLDSA87_SIGNATURE_LEN as u64;
     let reference = (LENGTH as u64).checked_add(context_bytes as u64).ok_or("winner reference overflow")?;
-    carrier_stage(params, "supplierOriginal", &[8 + QF1_ORIGINAL_BODY_BYTES as u64 + signature,
-        reference, 8 + 64 + 4 + signature, if params.palw_qf1_supplier_attribution.is_some_and(|policy| close_daa >= policy.from_daa) {
-            super::material_supplier::FUNDED_PAYLOAD_BYTES as u64
-        } else { super::material_supplier::PAYLOAD_BYTES as u64 }], true)?;
-    Ok(())
+    let consent = if funded { super::material_supplier::FUNDED_PAYLOAD_BYTES } else { super::material_supplier::PAYLOAD_BYTES };
+    carrier_stage(params, "supplierOriginal", &[
+        8 + QF1_ORIGINAL_BODY_BYTES as u64 + signature, reference, 8 + 64 + 4 + signature, consent as u64,
+    ], true)
 }
 
 pub fn winner_stage_masses(
@@ -139,8 +149,8 @@ pub fn winner_contract_stage_masses(
 
 /// Bound the direct refutations whose descriptor or Merkle depth depends on the signed
 /// execution. The fee-paying filing and its award reference must fit the same block.
-pub(super) fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
-    job: u32, program: &[u8], clocked: bool) -> Result<(), &'static str> {
+pub fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
+    job: u32, program: &[u8], clocked: bool) -> Result<(u64, u64), &'static str> {
     use super::qf1_terminal_carrier::{Qf1TerminalRelation as Relation, TAG};
     use crate::palw_qf1::hex64_tiles::MAX_TICKET_TILE_BYTES;
     let (_, base, frame) = super::mad2_admission::registration::split_hex64_program(program).ok_or("missing decoder preimages")?;
@@ -157,6 +167,7 @@ pub(super) fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf
     let trace_path = path(trace)?;
     let tile = MAX_TICKET_TILE_BYTES as u64;
     let headers = 4 * (8 + 64);
+    let mut peak = (0u64, 0u64);
     for (relation, size) in [
         (Relation::End, 8 + headers + descriptor + 4 + 210 + answer_path + trace_path),
         (Relation::EarlyEos, 8 + headers + descriptor + 4 + 4 + answer_path),
@@ -166,9 +177,10 @@ pub(super) fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf
         (Relation::ExecInput, 4 * u64::from(job)),
     ] {
         if size > relation.max_disclosure_bytes() as u64 { return Err("direct Court relation exceeds its disclosure codec"); }
-        carrier_stage(params, "directCourt", &[TAG.len() as u64 + 65 + size, LENGTH as u64], clocked)?;
+        let (_, compute, transient) = carrier_stage(params, "directCourt", &[TAG.len() as u64 + 65 + size, LENGTH as u64], clocked)?;
+        peak = (peak.0.max(compute), peak.1.max(transient));
     }
-    Ok(())
+    Ok(peak)
 }
 
 fn opening_depth(count: u64) -> Result<usize, &'static str> {
@@ -194,8 +206,8 @@ fn trace_opening_stock(positions: u64, max_tiles: u32) -> Result<u128, &'static 
 }
 
 /// Protect enough stock even if different requesters select disjoint coordinates.
-pub(super) fn check_evidence_stock(policy: super::winner_clock::Policy, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
-    job: u32, program: &[u8], descriptor_bytes: usize) -> Result<(), &'static str> {
+pub fn check_evidence_stock(policy: super::winner_clock::Policy, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
+    job: u32, program: &[u8], descriptor_bytes: usize, local: Option<LocalEvidencePolicy>) -> Result<(), &'static str> {
     use crate::palw_qf1::hex64_tiles::greedy::DecisionLogits;
     let p = misaka_palw_tir::TirProgramV1::decode_canonical(program).map_err(|_| "invalid Court program")?;
     let info = misaka_palw_tir::validate::validate(&p).map_err(|_| "invalid Court program layout")?;
@@ -207,9 +219,13 @@ pub(super) fn check_evidence_stock(policy: super::winner_clock::Policy, decoder:
     let inventory = crate::palw_tir_court_v1::PalwTirInventoryIndexV1::new(&p).ok_or("missing weight inventory")?;
     let headers = 8usize.checked_add(3 * 4 + 1).and_then(|n| n.checked_add(descriptor_bytes))
         .and_then(|n| n.checked_add(program.len())).ok_or("Court header size overflows")?;
-    let full_replay = crate::palw_qf1::hex64_history_bounds::check(&p, &info, last, inventory.leaf_count(), headers)?;
+    let bounds = crate::palw_qf1::hex64_history_bounds::check(&p, &info, last, inventory.leaf_count(), headers)?;
     let answers = u64::from(decoder.spec.max_new_tokens);
     let trees = [positions + 1 - answers, answers, answers * u64::from(decoder.spec.width.div_ceil(64)), positions + 1];
+    if let Some(local) = local {
+        return local_evidence::check(policy, local, trees, bounds);
+    }
+    let full_replay = bounds.full_replay;
     let mut bytes = inventory.parameter_fragment_stock_bytes() + trace_opening_stock(positions, policy.max_position_tiles)?;
     let records = u128::from(positions) * u128::from(policy.max_position_tiles)
         + trees.iter().copied().map(u128::from).sum::<u128>();
