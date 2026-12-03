@@ -1,0 +1,534 @@
+{
+  "observedUtc": "2026-12-03T08:56:39.978903+00:00",
+  "classId": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+  "registrantBond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1",
+  "bindingSha256": "7c340b64da102b5bf72c6068d093049b1aa519fe41bea83a0f8e086e3770961d",
+  "bindingMessage": "e1d6260496d7c2b08a3231f1601071b82f8a51f9f721327806a672b41a966824cb1d5df812ce331397f041e92d648efea244a38b99e238431b0f136c0362fbc9",
+  "fees": {
+    "binding": 469687,
+    "enrollment": 489762,
+    "proposal": 263950,
+    "disclosure": 250000,
+    "vote": 531837
+  },
+  "designatedAdmissionInputs": [
+    "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2",
+    "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1"
+  ],
+  "candidateAssignmentInput": "5c2ac695261ea96ca42bf7e4bad56f80f02812207c4c4f1ce893e3a871b6ab07bcb3c7050c175d22d395333fa7faa37a47c56af15151df56fc07555a7b968b81:0",
+  "commonTip": true,
+  "nodes": {
+    "IBM": {
+      "sink": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+      "headerDaa": 23850,
+      "parent": "663462bf9bb1d57975abb006596e80bc0856fff1faccd76a020b6b90151df16d42bfcb74ac7921de10f7e5232bef179ce3b5b55a474dd5e2e9e010b04d3a45ff",
+      "root": "80f3c6c005c0d50ac18f36f49682b6c9ee7f8fc19a99e4688feef7511ec8e0ec9c99f152c893687d57eadb81a13b12d0e8bf9b6e3f67712db6f59a81be24370c",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+      "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+      "producerReadiness": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]",
+      "feeInputs": {
+        "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2": {
+          "expected": 6081608351,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        },
+        "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1": {
+          "expected": 243264334061,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        },
+        "5c2ac695261ea96ca42bf7e4bad56f80f02812207c4c4f1ce893e3a871b6ab07bcb3c7050c175d22d395333fa7faa37a47c56af15151df56fc07555a7b968b81:0": {
+          "expected": 2776218151,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        }
+      },
+      "views": {
+        "admission": {
+          "authority": null,
+          "authorityEnrolled": false,
+          "kind": "palwMad2Admission",
+          "model": {
+            "authorized": false,
+            "effectiveAdmissionAnchor": null,
+            "effectiveAdmissionYes": null,
+            "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+            "stopped": false
+          },
+          "nowDaa": 23851,
+          "version": 1
+        },
+        "market": {
+          "authorized": false,
+          "kind": "palwMoe3Market",
+          "market": null,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "nowDaa": 23851,
+          "stopped": false,
+          "version": 1
+        },
+        "assignment": {
+          "assigned": false,
+          "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1",
+          "effective": null,
+          "fence": {
+            "allocationEpoch": 7,
+            "allocationFromDaa": 18400,
+            "fromDaa": 18400,
+            "status": "active"
+          },
+          "kind": "palwCapitalAssignment",
+          "nowDaa": 23851,
+          "pending": null,
+          "pendingSinceEpoch": null,
+          "sequence": null,
+          "version": 1
+        },
+        "allocation": null,
+        "allocationSummary": {
+          "baseAttemptBudgetModel": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "baseAttemptHasBlockRoom": true,
+          "blockUnitsPerBlock": 1000000,
+          "engine": true,
+          "epoch": {
+            "accruedSompi": 263429667015840,
+            "index": 7,
+            "startDaa": 23440,
+            "sumA": "154618351126956"
+          },
+          "fence": {
+            "allocationEpoch": 7,
+            "allocationFromDaa": 18400,
+            "fromDaa": 18400,
+            "status": "active"
+          },
+          "kind": "palwModelAllocation",
+          "modelCount": 1,
+          "models": [
+            {
+              "availableBlockUnits": 409000000,
+              "availableSompi": 262469413065600,
+              "cPermille": 1000,
+              "capitalSompi": "2880761859",
+              "epoch": 7,
+              "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+              "reservedSompi": 960253950240,
+              "tier": "approved",
+              "weight": "154618351126956"
+            }
+          ],
+          "nextAllocationEpochDaa": 24160,
+          "nowDaa": 23851,
+          "tipBlock": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+          "truncated": false,
+          "version": 1
+        },
+        "fenceCount": 264,
+        "protocolFences": {
+          "palw_current_protocol_v1": null,
+          "palw_tir_container_identity_v1": {
+            "activationDaa": 18400,
+            "armed": true,
+            "lists": [
+              "fullActivation",
+              "g14At16600"
+            ],
+            "name": "palw_tir_container_identity_v1",
+            "scheduled": true
+          }
+        }
+      }
+    },
+    "Host95": {
+      "sink": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+      "headerDaa": 23850,
+      "parent": "663462bf9bb1d57975abb006596e80bc0856fff1faccd76a020b6b90151df16d42bfcb74ac7921de10f7e5232bef179ce3b5b55a474dd5e2e9e010b04d3a45ff",
+      "root": "80f3c6c005c0d50ac18f36f49682b6c9ee7f8fc19a99e4688feef7511ec8e0ec9c99f152c893687d57eadb81a13b12d0e8bf9b6e3f67712db6f59a81be24370c",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+      "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+      "producerReadiness": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]",
+      "feeInputs": {
+        "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2": {
+          "expected": 6081608351,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        },
+        "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1": {
+          "expected": 243264334061,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        },
+        "5c2ac695261ea96ca42bf7e4bad56f80f02812207c4c4f1ce893e3a871b6ab07bcb3c7050c175d22d395333fa7faa37a47c56af15151df56fc07555a7b968b81:0": {
+          "expected": 2776218151,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        }
+      },
+      "views": {
+        "admission": {
+          "authority": null,
+          "authorityEnrolled": false,
+          "kind": "palwMad2Admission",
+          "model": {
+            "authorized": false,
+            "effectiveAdmissionAnchor": null,
+            "effectiveAdmissionYes": null,
+            "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+            "stopped": false
+          },
+          "nowDaa": 23851,
+          "version": 1
+        },
+        "market": {
+          "authorized": false,
+          "kind": "palwMoe3Market",
+          "market": null,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "nowDaa": 23851,
+          "stopped": false,
+          "version": 1
+        },
+        "assignment": {
+          "assigned": false,
+          "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1",
+          "effective": null,
+          "fence": {
+            "allocationEpoch": 7,
+            "allocationFromDaa": 18400,
+            "fromDaa": 18400,
+            "status": "active"
+          },
+          "kind": "palwCapitalAssignment",
+          "nowDaa": 23851,
+          "pending": null,
+          "pendingSinceEpoch": null,
+          "sequence": null,
+          "version": 1
+        },
+        "allocation": null,
+        "allocationSummary": {
+          "baseAttemptBudgetModel": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "baseAttemptHasBlockRoom": true,
+          "blockUnitsPerBlock": 1000000,
+          "engine": true,
+          "epoch": {
+            "accruedSompi": 263429667015840,
+            "index": 7,
+            "startDaa": 23440,
+            "sumA": "154618351126956"
+          },
+          "fence": {
+            "allocationEpoch": 7,
+            "allocationFromDaa": 18400,
+            "fromDaa": 18400,
+            "status": "active"
+          },
+          "kind": "palwModelAllocation",
+          "modelCount": 1,
+          "models": [
+            {
+              "availableBlockUnits": 409000000,
+              "availableSompi": 262469413065600,
+              "cPermille": 1000,
+              "capitalSompi": "2880761859",
+              "epoch": 7,
+              "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+              "reservedSompi": 960253950240,
+              "tier": "approved",
+              "weight": "154618351126956"
+            }
+          ],
+          "nextAllocationEpochDaa": 24160,
+          "nowDaa": 23851,
+          "tipBlock": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+          "truncated": false,
+          "version": 1
+        },
+        "fenceCount": 264,
+        "protocolFences": {
+          "palw_current_protocol_v1": null,
+          "palw_tir_container_identity_v1": {
+            "activationDaa": 18400,
+            "armed": true,
+            "lists": [
+              "fullActivation",
+              "g14At16600"
+            ],
+            "name": "palw_tir_container_identity_v1",
+            "scheduled": true
+          }
+        }
+      }
+    },
+    "seat5": {
+      "sink": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+      "headerDaa": 23850,
+      "parent": "663462bf9bb1d57975abb006596e80bc0856fff1faccd76a020b6b90151df16d42bfcb74ac7921de10f7e5232bef179ce3b5b55a474dd5e2e9e010b04d3a45ff",
+      "root": "80f3c6c005c0d50ac18f36f49682b6c9ee7f8fc19a99e4688feef7511ec8e0ec9c99f152c893687d57eadb81a13b12d0e8bf9b6e3f67712db6f59a81be24370c",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+      "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+      "producerReadiness": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]",
+      "feeInputs": {
+        "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2": {
+          "expected": 6081608351,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        },
+        "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1": {
+          "expected": 243264334061,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        },
+        "5c2ac695261ea96ca42bf7e4bad56f80f02812207c4c4f1ce893e3a871b6ab07bcb3c7050c175d22d395333fa7faa37a47c56af15151df56fc07555a7b968b81:0": {
+          "expected": 2776218151,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        }
+      },
+      "views": {
+        "admission": {
+          "authority": null,
+          "authorityEnrolled": false,
+          "kind": "palwMad2Admission",
+          "model": {
+            "authorized": false,
+            "effectiveAdmissionAnchor": null,
+            "effectiveAdmissionYes": null,
+            "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+            "stopped": false
+          },
+          "nowDaa": 23851,
+          "version": 1
+        },
+        "market": {
+          "authorized": false,
+          "kind": "palwMoe3Market",
+          "market": null,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "nowDaa": 23851,
+          "stopped": false,
+          "version": 1
+        },
+        "assignment": {
+          "assigned": false,
+          "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1",
+          "effective": null,
+          "fence": {
+            "allocationEpoch": 7,
+            "allocationFromDaa": 18400,
+            "fromDaa": 18400,
+            "status": "active"
+          },
+          "kind": "palwCapitalAssignment",
+          "nowDaa": 23851,
+          "pending": null,
+          "pendingSinceEpoch": null,
+          "sequence": null,
+          "version": 1
+        },
+        "allocation": null,
+        "allocationSummary": {
+          "baseAttemptBudgetModel": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "baseAttemptHasBlockRoom": true,
+          "blockUnitsPerBlock": 1000000,
+          "engine": true,
+          "epoch": {
+            "accruedSompi": 263429667015840,
+            "index": 7,
+            "startDaa": 23440,
+            "sumA": "154618351126956"
+          },
+          "fence": {
+            "allocationEpoch": 7,
+            "allocationFromDaa": 18400,
+            "fromDaa": 18400,
+            "status": "active"
+          },
+          "kind": "palwModelAllocation",
+          "modelCount": 1,
+          "models": [
+            {
+              "availableBlockUnits": 409000000,
+              "availableSompi": 262469413065600,
+              "cPermille": 1000,
+              "capitalSompi": "2880761859",
+              "epoch": 7,
+              "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+              "reservedSompi": 960253950240,
+              "tier": "approved",
+              "weight": "154618351126956"
+            }
+          ],
+          "nextAllocationEpochDaa": 24160,
+          "nowDaa": 23851,
+          "tipBlock": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+          "truncated": false,
+          "version": 1
+        },
+        "fenceCount": 264,
+        "protocolFences": {
+          "palw_current_protocol_v1": null,
+          "palw_tir_container_identity_v1": {
+            "activationDaa": 18400,
+            "armed": true,
+            "lists": [
+              "fullActivation",
+              "g14At16600"
+            ],
+            "name": "palw_tir_container_identity_v1",
+            "scheduled": true
+          }
+        }
+      }
+    },
+    "seat7": {
+      "sink": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+      "headerDaa": 23850,
+      "parent": "663462bf9bb1d57975abb006596e80bc0856fff1faccd76a020b6b90151df16d42bfcb74ac7921de10f7e5232bef179ce3b5b55a474dd5e2e9e010b04d3a45ff",
+      "root": "80f3c6c005c0d50ac18f36f49682b6c9ee7f8fc19a99e4688feef7511ec8e0ec9c99f152c893687d57eadb81a13b12d0e8bf9b6e3f67712db6f59a81be24370c",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+      "schedule": "150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d",
+      "producerReadiness": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 earns no reward or consensus work weight: TIR_CLASS_CONTAINER_UNBOUND (past palw_tir_container_identity_v1 a TIR class's attempt needs the class bound to its PALWART3 container)]",
+      "feeInputs": {
+        "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2": {
+          "expected": 6081608351,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        },
+        "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1": {
+          "expected": 243264334061,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        },
+        "5c2ac695261ea96ca42bf7e4bad56f80f02812207c4c4f1ce893e3a871b6ab07bcb3c7050c175d22d395333fa7faa37a47c56af15151df56fc07555a7b968b81:0": {
+          "expected": 2776218151,
+          "utxoMatches": true,
+          "pending": false,
+          "palwLock": false,
+          "stakeBond": false
+        }
+      },
+      "views": {
+        "admission": {
+          "authority": null,
+          "authorityEnrolled": false,
+          "kind": "palwMad2Admission",
+          "model": {
+            "authorized": false,
+            "effectiveAdmissionAnchor": null,
+            "effectiveAdmissionYes": null,
+            "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+            "stopped": false
+          },
+          "nowDaa": 23851,
+          "version": 1
+        },
+        "market": {
+          "authorized": false,
+          "kind": "palwMoe3Market",
+          "market": null,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "nowDaa": 23851,
+          "stopped": false,
+          "version": 1
+        },
+        "assignment": {
+          "assigned": false,
+          "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1",
+          "effective": null,
+          "fence": {
+            "allocationEpoch": 7,
+            "allocationFromDaa": 18400,
+            "fromDaa": 18400,
+            "status": "active"
+          },
+          "kind": "palwCapitalAssignment",
+          "nowDaa": 23851,
+          "pending": null,
+          "pendingSinceEpoch": null,
+          "sequence": null,
+          "version": 1
+        },
+        "allocation": null,
+        "allocationSummary": {
+          "baseAttemptBudgetModel": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "baseAttemptHasBlockRoom": true,
+          "blockUnitsPerBlock": 1000000,
+          "engine": true,
+          "epoch": {
+            "accruedSompi": 263429667015840,
+            "index": 7,
+            "startDaa": 23440,
+            "sumA": "154618351126956"
+          },
+          "fence": {
+            "allocationEpoch": 7,
+            "allocationFromDaa": 18400,
+            "fromDaa": 18400,
+            "status": "active"
+          },
+          "kind": "palwModelAllocation",
+          "modelCount": 1,
+          "models": [
+            {
+              "availableBlockUnits": 409000000,
+              "availableSompi": 262469413065600,
+              "cPermille": 1000,
+              "capitalSompi": "2880761859",
+              "epoch": 7,
+              "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+              "reservedSompi": 960253950240,
+              "tier": "approved",
+              "weight": "154618351126956"
+            }
+          ],
+          "nextAllocationEpochDaa": 24160,
+          "nowDaa": 23851,
+          "tipBlock": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+          "truncated": false,
+          "version": 1
+        },
+        "fenceCount": 264,
+        "protocolFences": {
+          "palw_current_protocol_v1": null,
+          "palw_tir_container_identity_v1": {
+            "activationDaa": 18400,
+            "armed": true,
+            "lists": [
+              "fullActivation",
+              "g14At16600"
+            ],
+            "name": "palw_tir_container_identity_v1",
+            "scheduled": true
+          }
+        }
+      }
+    }
+  }
+}

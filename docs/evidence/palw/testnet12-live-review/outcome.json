@@ -1,0 +1,28 @@
+{
+  "network": "testnet-12",
+  "status": "awaiting_public_activation_and_authorization",
+  "observationUtc": "2026-12-03T08:49:59.230294+00:00",
+  "headerDaa": 23848,
+  "selectedTip": "e6d3e63ac01ee8f0610f2af88ce159d7aa93df53acaa6d004131c63cb16e7761eba07667f80aa8bc6b0921733664ebb29eb9d3d3e4685b9bf33d495338582f8f",
+  "checkedNodes": [
+    "IBM",
+    "Host95",
+    "seat5",
+    "seat7"
+  ],
+  "tb1FeeCapSompi": 3162273,
+  "tb1SpendFromDesignatedInputsSompi": 0,
+  "modelAdmissionFeeCapSompi": 2005236,
+  "modelAdmissionSpendFromDesignatedInputsSompi": 0,
+  "claimId": null,
+  "originalTicket": null,
+  "g14Approval": null,
+  "courtRecord": null,
+  "finalId": null,
+  "awardBlock": null,
+  "settlementId": null,
+  "positionDistribution": null,
+  "positionBuyId": null,
+  "positionSellId": null,
+  "realizedBalanceReconciliation": null
+}

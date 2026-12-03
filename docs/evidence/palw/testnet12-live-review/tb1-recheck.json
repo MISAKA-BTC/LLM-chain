@@ -1,0 +1,175 @@
+{
+  "observedUtc": "2026-12-03T08:56:38.948669+00:00",
+  "network": "testnet-12",
+  "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+  "sink": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+  "virtualDaa": 23850,
+  "nodes": [
+    "IBM",
+    "seat5",
+    "seat7",
+    "Host95"
+  ],
+  "rosterCommitment": "a54718dd49402edbbc231937d68bac262aa8f37ca3f74719c088cdccb2e94eba6895a9cbd1ca6288df9b08acdd26cb4ee989ea3e94be630bf6004dc6fcbd3407",
+  "candidates": [
+    {
+      "seat": 0,
+      "bondIndex": 7,
+      "bondTransactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669",
+      "ownerCustodian": "seat7",
+      "roleCustodian": "seat7",
+      "factsPoint": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+      "factsDaa": 23850,
+      "collateralSompi": 93906321001040,
+      "workCeilingSompi": 46953160500520,
+      "committedSompi": 1121574781797,
+      "accuserSompi": 0,
+      "workRoomLowerBoundSompi": 45831585718723,
+      "ownerKeySha256": "802c562829a92f9f34e19fceb15a31a2f563bd59b5d2d2048545323ed3ec763f",
+      "ownerAddressPayload": "cf0727ca2ee09af233052681dd591dc96fc296f7257ed5932d020d2dad295bc866b709675eabff34c1f44416b84449da7b68b126ae344a65c0010a3599769963",
+      "derivedAddress": "misakatest:qt8swf729msf4u3nq5ngrh2erhykls5k7ujha4vn95pq6tdd99duse4hp9n4a2llxnqlg3qkhpzynknmdzcjdt35ffjuqqg2xkvhdxtrr0e38qlp"
+    },
+    {
+      "seat": 1,
+      "bondIndex": 0,
+      "bondTransactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669",
+      "ownerCustodian": "IBM",
+      "roleCustodian": "IBM",
+      "factsPoint": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+      "factsDaa": 23850,
+      "collateralSompi": 93906221001040,
+      "workCeilingSompi": 46953110500520,
+      "committedSompi": 682557204430,
+      "accuserSompi": 0,
+      "workRoomLowerBoundSompi": 46270553296090,
+      "ownerKeySha256": "8120fbc52e3b6d0443eff9dbf1ebebe749967d162ef2630a1fe0d4fbd09c2b78",
+      "ownerAddressPayload": "7574d18f9ed50917b938c80839919f8f17e92cbf65dbcb309c3ef768f66b815468364aa98cb445fe78dbe3d12a01b14454764a566f5b4baa5f1373084ea07be8",
+      "derivedAddress": "misakatest:qf6hf5v0nm2sj9ae8ryqswv3n78306fvhajahjesnsl0w68kdwq4g6pkf25cedz9leudhc739gqmz3z5we99vm6mfw497ymnpp82q7lggq7cte2n"
+    },
+    {
+      "seat": 2,
+      "bondIndex": 5,
+      "bondTransactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669",
+      "ownerCustodian": "seat5",
+      "roleCustodian": "seat5",
+      "factsPoint": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+      "factsDaa": 23850,
+      "collateralSompi": 93906321001040,
+      "workCeilingSompi": 46953160500520,
+      "committedSompi": 1116908176921,
+      "accuserSompi": 0,
+      "workRoomLowerBoundSompi": 45836252323599,
+      "ownerKeySha256": "814e67e15df72af8245a4afb409b025285fbbe2ada433878255222d4d2db419f",
+      "ownerAddressPayload": "319168f2e62af7b1f30b07c12431a2c61be6dd667da33e2b612172fd5afb803fd9d41106cf795767e3c5bc7fda9820e47c6474c82b4e1c2ded38d79fb3c2934d",
+      "derivedAddress": "misakatest:qgcez68juc400v0npvruzfp35trphekave76x03tvysh9l26lwqrlkw5zyrv772hvl3ut0rlm2vzperuv36vs26wrsk76wxhn7eu9y6df8e2hktc"
+    },
+    {
+      "seat": 3,
+      "bondIndex": 6,
+      "bondTransactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669",
+      "ownerCustodian": "seat7",
+      "roleCustodian": "Host95",
+      "factsPoint": "25fbdb1f0959e5a4d1ef7d124858ac67d32070f3df9078ac83a5a78bfe7abd70e7fa23f33365781f6b49498bb436038fd3ce7bee18ef48442a4e90d0f847d878",
+      "factsDaa": 23850,
+      "collateralSompi": 93906321001040,
+      "workCeilingSompi": 46953160500520,
+      "committedSompi": 1207675610201,
+      "accuserSompi": 0,
+      "workRoomLowerBoundSompi": 45745484890319,
+      "ownerKeySha256": "ceb1546de97d9f7891ff86d4785f8d96bc916e9def807b70be074c56aa55c724",
+      "ownerAddressPayload": "df94b2fb09f42d552fe69d35adcdd5b95a86848e00b8dd2619a1b338595a0771cfc736910f9e3de9c5e7291b6a4c990f4736b79b2e8c3a3c43e1c7e2509af8b5",
+      "derivedAddress": "misakatest:qt0efvhmp86z64f0u6wnttwd6ku44p5y3cqt3hfxrxsmxwzetgrhrn78x6gsl83aa8z7w2gmdfxfjr68x6mekt5v8g7y8cw8ufgf4794w5w3jpm8"
+    }
+  ],
+  "scope": "Bond key reported by four synchronized nodes at the same stable sink; each indicated owner host locally derived the matching address. Does not establish free exposure, selection, owner signature or predecessor authorization.",
+  "operationalViews": {
+    "IBM": {
+      "service": {
+        "tb1-committee": {
+          "available": true,
+          "found": true,
+          "viewJson": "{\"committeeSize\":4,\"commonAdmissionActiveNow\":true,\"commonAdmissionFenceDaa\":22760,\"faultToleranceF\":1,\"fullProtocolFenceDaa\":22850,\"kind\":\"palwTb1Committee\",\"mad2PlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"nowDaa\":23850,\"qf1ActiveNow\":true,\"qf1ReviewHoldLifted\":true,\"scheduledPanelPolicyId\":\"45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759\",\"scheduledTb1PlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"signatureAlgorithm\":\"ML-DSA-87\",\"tb1BootstrapPlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"tb1PanelPolicyId\":\"45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759\",\"version\":1}"
+        },
+        "tb1-recovery-anchor": {
+          "unsupported": true
+        },
+        "tb1-common-recovery-preview": {
+          "unsupported": true
+        }
+      },
+      "cli": {
+        "authorize-tb1-recovery": false,
+        "fund-tb1-recovery": false,
+        "bind-tb1-keys": false,
+        "prove-tb1-keys": false,
+        "onPath": true
+      }
+    },
+    "seat5": {
+      "service": {
+        "tb1-committee": {
+          "available": true,
+          "found": true,
+          "viewJson": "{\"committeeSize\":4,\"commonAdmissionActiveNow\":true,\"commonAdmissionFenceDaa\":22760,\"faultToleranceF\":1,\"fullProtocolFenceDaa\":22850,\"kind\":\"palwTb1Committee\",\"mad2PlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"nowDaa\":23850,\"qf1ActiveNow\":true,\"qf1ReviewHoldLifted\":true,\"scheduledPanelPolicyId\":\"45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759\",\"scheduledTb1PlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"signatureAlgorithm\":\"ML-DSA-87\",\"tb1BootstrapPlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"tb1PanelPolicyId\":\"45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759\",\"version\":1}"
+        },
+        "tb1-recovery-anchor": {
+          "unsupported": true
+        },
+        "tb1-common-recovery-preview": {
+          "unsupported": true
+        }
+      },
+      "cli": {
+        "authorize-tb1-recovery": false,
+        "fund-tb1-recovery": false,
+        "bind-tb1-keys": false,
+        "prove-tb1-keys": false,
+        "onPath": true
+      }
+    },
+    "seat7": {
+      "service": {
+        "tb1-committee": {
+          "available": true,
+          "found": true,
+          "viewJson": "{\"committeeSize\":4,\"commonAdmissionActiveNow\":true,\"commonAdmissionFenceDaa\":22760,\"faultToleranceF\":1,\"fullProtocolFenceDaa\":22850,\"kind\":\"palwTb1Committee\",\"mad2PlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"nowDaa\":23850,\"qf1ActiveNow\":true,\"qf1ReviewHoldLifted\":true,\"scheduledPanelPolicyId\":\"45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759\",\"scheduledTb1PlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"signatureAlgorithm\":\"ML-DSA-87\",\"tb1BootstrapPlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"tb1PanelPolicyId\":\"45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759\",\"version\":1}"
+        },
+        "tb1-recovery-anchor": {
+          "unsupported": true
+        },
+        "tb1-common-recovery-preview": {
+          "unsupported": true
+        }
+      },
+      "cli": {
+        "authorize-tb1-recovery": false,
+        "fund-tb1-recovery": false,
+        "bind-tb1-keys": false,
+        "prove-tb1-keys": false,
+        "onPath": true
+      }
+    },
+    "Host95": {
+      "service": {
+        "tb1-committee": {
+          "available": true,
+          "found": true,
+          "viewJson": "{\"committeeSize\":4,\"commonAdmissionActiveNow\":true,\"commonAdmissionFenceDaa\":22760,\"faultToleranceF\":1,\"fullProtocolFenceDaa\":22850,\"kind\":\"palwTb1Committee\",\"mad2PlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"nowDaa\":23850,\"qf1ActiveNow\":true,\"qf1ReviewHoldLifted\":true,\"scheduledPanelPolicyId\":\"45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759\",\"scheduledTb1PlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"signatureAlgorithm\":\"ML-DSA-87\",\"tb1BootstrapPlanId\":\"d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f\",\"tb1PanelPolicyId\":\"45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759\",\"version\":1}"
+        },
+        "tb1-recovery-anchor": {
+          "unsupported": true
+        },
+        "tb1-common-recovery-preview": {
+          "unsupported": true
+        }
+      },
+      "cli": {
+        "authorize-tb1-recovery": false,
+        "fund-tb1-recovery": false,
+        "bind-tb1-keys": false,
+        "prove-tb1-keys": false,
+        "onPath": false
+      }
+    }
+  }
+}
