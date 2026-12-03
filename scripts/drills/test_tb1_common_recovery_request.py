@@ -330,6 +330,24 @@ class CommonRecoveryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'leaves no block Mass'):
                 r.external_mass_review(dict(partition=partition, publicationPolicy='TB1HCR01'), None)
 
+    def test_court_and_standard_payments_at_full_partition(self):
+        profile = dict(publicationPolicy='TB1HCR01', partition=[94407, 249108, 1, 1, 1, 1])
+        report = r.external_mass_review(profile, None)
+        self.assertIsNone(report['protectedRequirements'])
+        example = report['courtAndPaymentExample']
+        self.assertEqual(example['paymentMass'], dict(computeMass=18998, transientMass=30312))
+        self.assertEqual(example['courtMass'], dict(computeMass=52203, transientMass=165972))
+        self.assertTrue(example['fitsCourt'])
+        self.assertEqual(example['paymentsBesideCourt'], 2)
+        for column, threshold in ((0, 500000-52203-18998), (1, 500000-165972-30312)):
+            candidate = dict(profile, partition=list(profile['partition']))
+            candidate['partition'][column] = threshold
+            self.assertEqual(r.external_mass_review(candidate, None)['courtAndPaymentExample']['paymentsBesideCourt'], 1)
+            candidate['partition'][column] += 1
+            self.assertEqual(r.external_mass_review(candidate, None)['courtAndPaymentExample']['paymentsBesideCourt'], 0)
+        profile['partition'][1] = 500000-165972+1
+        self.assertFalse(r.external_mass_review(profile, None)['courtAndPaymentExample']['fitsCourt'])
+
     def test_single_assignment_reserves_overlapping_phases_and_retained_storage(self):
         plan = proposal()
         phases = {p:[[1]*6 for _ in range(9)] for p in plan['rounds']}

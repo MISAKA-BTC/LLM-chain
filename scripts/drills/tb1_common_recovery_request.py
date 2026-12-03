@@ -206,6 +206,22 @@ def external_mass_review(profile, protected):
         raise ValueError('authenticated TB1 partition leaves no block Mass for Court and ordinary processing')
     fields = ('computeMass', 'transientMass')
     report = dict(outsideTb1Partition=dict(zip(fields, remaining)), protectedRequirements=None)
+    if profile.get('publicationPolicy') == 'TB1HCR01':
+        # Conditional packing example for the existing testnet-12 transaction shapes.
+        court = carrier_load(1, 34_002)
+        base = carrier_load(1, 0)
+        script_bytes = 69  # P2PKH-ML-DSA-87
+        output_bytes = 8 + 2 + 8 + script_bytes
+        payment = [base['computeMass'] + output_bytes + 10 * (2 + script_bytes),
+                   base['transientMass'] + 4 * output_bytes]
+        after_court = [limit - court[name] for limit, name in zip(remaining, fields)]
+        report['courtAndPaymentExample'] = dict(
+            courtMass={name: court[name] for name in fields}, paymentMass=dict(zip(fields, payment)),
+            fitsCourt=min(after_court) >= 0,
+            paymentsBesideCourt=max(0, min(space // need for space, need in zip(after_court, payment))),
+            scope='One 34002-byte legacy Court payload with one input and change; standard one-input '
+                  'two-output ML-DSA-87 payments with empty payload. Non-contextual block packing only. '
+                  'Does not set protectedRequirements or establish a service deadline.')
     if protected is not None:
         needs = [uint(n) for n in protected]
         for field, need, limit in zip(fields, needs, remaining):
