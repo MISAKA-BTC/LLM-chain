@@ -232,8 +232,13 @@ impl Worker {
         if !native.palw_schedule_service_backed(tip, plan.assignment())? {
             return Err(io::Error::other("unfunded SCHEDULE service seats"));
         }
-        plan.check_anchor(native, state)?;
-        let keys = plan.roster_keys(state)?;
+        let freeze_at = state.pending_schedule_freeze(round.generation, round.round)?;
+        let keys = if freeze_at.as_ref().is_some_and(|(block, _)| *block != tip) {
+            plan.retained_keys(state)?
+        } else {
+            plan.check_anchor(native, state)?;
+            plan.roster_keys(state)?
+        };
         let signer = ml_dsa_87::generate_key_pair(read_key(&root.join("common-87-keys/common-signing-87.seed"))?);
         let Some(local) = keys.iter().position(|k| k.as_slice() == signer.verification_key.as_slice()) else { return Ok(()) };
         let channel = ml_dsa_87::generate_key_pair(read_key(&root.join("common-87-keys/common-channel-SCHEDULE-87.seed"))?);
@@ -310,7 +315,7 @@ impl Worker {
             }
             return Ok(());
         }
-        let Some((block, freeze)) = state.pending_schedule_freeze(round.generation, round.round)? else {
+        let Some((block, freeze)) = freeze_at else {
             seat.packet = None;
             return Ok(());
         };
