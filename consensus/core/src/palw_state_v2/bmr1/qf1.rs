@@ -26,6 +26,29 @@ const FILED_BY: u8 = 13;
 const SUPPLIER: u8 = 14;
 const AWARD_SERVICE: u8 = 15;
 const MINING_SUSPENSION: u8 = 16;
+const DEFERRED_RELEASE: u8 = 17;
+const RELEASE_CURSOR: u8 = 18;
+
+fn deferred_key(claim: Hash64, role: u8) -> Vec<u8> {
+    row(DEFERRED_RELEASE, &[claim.as_byte_slice().as_slice(), &[role]].concat())
+}
+
+pub(in crate::palw_state_v2) fn schedule_final_release(
+    b: &mut TransitionBuilder<'_>, claim: Hash64, notice_until: u64,
+) -> Result<(), PalwStateV2Error> {
+    let next = notice_until.checked_add(1).ok_or(INVALID)?;
+    for role in [MINER, PANEL] {
+        let c: Contract = read(&b.state, row(role, claim.as_byte_slice()))?.ok_or(INVALID)?;
+        let original = expiry(c.deadline, claim, role);
+        if next > c.deadline || read::<bool>(&b.state, original.clone())? != Some(true) { return Err(INVALID); }
+        if next < c.deadline {
+            b.write_kernel_row(TABLE, original, None)?;
+            b.write_kernel_row_encoded_v1(TABLE, &expiry(next, claim, role), Some(&true))?;
+        }
+    }
+    Ok(())
+}
+
 
 fn suspension_key(operator: Hash64, claim: Hash64, role: u8) -> Vec<u8> {
     row(MINING_SUSPENSION, &[operator.as_byte_slice().as_slice(), claim.as_byte_slice(), &[role]].concat())
@@ -44,6 +67,24 @@ pub(in crate::palw_state_v2) fn check_suspensions(
 ) -> std::io::Result<()> {
     use super::super::qf1_terminal_court::{POST_FINAL_CONTRACT, post_final_refutation};
     let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "inconsistent post-Final Court mining suspension");
+    if let Some(raw) = route.aux.get(&(TABLE, row(RELEASE_CURSOR, &[]))) {
+        let (_, role): (Hash64,u8) = borsh::from_slice(raw)?;
+        if !matches!(role, MINER | PANEL | SUPPLIER) { return Err(bad()); }
+    }
+    let deferred = row(DEFERRED_RELEASE, &[]);
+    for ((_, key), raw) in route.aux.range((TABLE, deferred.clone())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&deferred)) {
+        let id = &key[deferred.len()..];
+        if id.len() != 65 || !matches!(id[64], MINER | PANEL | SUPPLIER) { return Err(bad()); }
+        let claim = Hash64::from_bytes(id[..64].try_into().map_err(|_| bad())?);
+        let role = id[64];
+        let c: Contract = route.aux_row(TABLE, &row(role, claim.as_byte_slice())).ok_or_else(bad)?;
+        let due: u64 = borsh::from_slice(raw)?;
+        if due != c.deadline || route.aux.contains_key(&(TABLE, expiry(due,claim,role)))
+            || !route.aux.contains_key(&(TABLE, [POST_FINAL_CONTRACT.as_slice(), claim.as_byte_slice()].concat())) {
+            return Err(bad());
+        }
+    }
     let prefix = row(MINING_SUSPENSION, &[]);
     for ((_, key), raw) in route.aux.range((TABLE, prefix.clone())..)
         .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&prefix)) {
@@ -120,6 +161,8 @@ wire_struct!(RecoveryReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKe
 pub(crate) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
     match k.strip_prefix(PREFIX).and_then(|s| s.split_first()) {
         Some((&(MINER | PANEL | SUPPLIER), id)) if id.len() == 64 => Contract::scan_native_wire_v1(frame),
+        Some((&DEFERRED_RELEASE, id)) if id.len() == 65 && matches!(id[64], MINER | PANEL | SUPPLIER) => u64::scan_native_wire_v1(frame),
+        Some((&RELEASE_CURSOR, [])) => <(Hash64,u8)>::scan_native_wire_v1(frame),
         Some((&MINING_SUSPENSION, id)) if id.len() == 129 && matches!(id[128], MINER | PANEL) => Hash64::scan_native_wire_v1(frame),
         Some((&BALANCE, id)) if id.len() == 68 => u64::scan_native_wire_v1(frame),
         Some((&EXPIRY, id)) if id.len() == 73 && matches!(id[72], MINER | PANEL | SUPPLIER) => bool::scan_native_wire_v1(frame),
@@ -410,7 +453,8 @@ fn collect_roles(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, claim: H
             cumulative += u128::from(receipt.principal_debit);
             continue;
         }
-        if p.daa_score >= c.deadline { continue; }
+        if p.daa_score >= c.deadline && !(filing_daa < c.deadline
+            && read::<u64>(&b.state, deferred_key(claim, role))? == Some(c.deadline)) { continue; }
         let lot = b.state.bmr1_lot(c.bond, c.index).ok_or(INVALID)?;
         let source = b.state.bmr1_source(c.bond).ok_or(INVALID)?;
         let d = duty(role)?;
@@ -479,7 +523,64 @@ fn collect_roles(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, claim: H
     Ok(())
 }
 
+fn still_owed(state: &PalwChainStateV2, claim: Hash64, role: u8, c: Contract) -> bool {
+    state.qf1_unresolved_post_final_duty(claim) || review_hold::scheduled_case(state, c.model).is_some()
+        || (matches!(role, MINER | PANEL) && state.qf1_first_refutation(claim).is_some()
+            && state.qf1_bmr1_recovery(offence_id(claim, role, c)).is_none())
+}
+
+fn release(b: &mut TransitionBuilder<'_>, claim: Hash64, role: u8, c: Contract) -> Result<(), PalwStateV2Error> {
+    let d = duty(role)?;
+    if role == SUPPLIER {
+        crate::palw_state_v2::qf1_terminal_court::release_supplier_inputs(b, claim)?;
+    }
+    let lot = b.state.bmr1_lot(c.bond, c.index).ok_or(INVALID)?;
+    if lot.remaining != 0 {
+        move_hold(b, c.model, c.bond, d.purpose(), d.key(claim,c.bond), lot.remaining, false)?;
+        change_balance(b, c.bond, false, lot.remaining)?;
+    } else {
+        if lot.held {
+            let closed = Lot { held: false, sequence: lot.sequence.checked_add(1).ok_or(INVALID)?, ..lot };
+            b.write_kernel_row_encoded_v1(TABLE, &lot_key(c.bond, c.index), Some(&closed))?;
+        }
+        b.write_kernel_row(TABLE, d.key(claim,c.bond), None)?;
+    }
+    Ok(())
+}
+
+/// Revisit one retained duty per block in key order. A persistent case cannot
+/// starve a later release or force all old cases to be read on every block.
+fn revisit_deferred(b: &mut TransitionBuilder<'_>, now: u64) -> Result<(), PalwStateV2Error> {
+    use std::ops::Bound::{Included, Excluded};
+    let prefix = row(DEFERRED_RELEASE, &[]);
+    let cursor = row(RELEASE_CURSOR, &[]);
+    let after: Option<(Hash64,u8)> = read(&b.state, cursor.clone())?;
+    let Some(route) = &b.state.kernel_route else { return Ok(()) };
+    let first = Included((TABLE, prefix.clone()));
+    let end = Excluded((TABLE, cursor.clone()));
+    let from = after.map_or_else(|| first.clone(), |(claim,role)| Excluded((TABLE, deferred_key(claim,role))));
+    let next = route.aux.range((from,end.clone())).next().or_else(|| route.aux.range((first,end)).next());
+    let Some(((_, key), raw)) = next else {
+        if after.is_some() { b.write_kernel_row(TABLE, cursor, None)?; }
+        return Ok(());
+    };
+    let id = key.strip_prefix(prefix.as_slice()).ok_or(INVALID)?;
+    if id.len() != 65 { return Err(INVALID); }
+    let claim = Hash64::from_bytes(id[..64].try_into().map_err(|_| INVALID)?);
+    let role = id[64];
+    let c: Contract = read(&b.state, row(role, claim.as_byte_slice()))?.ok_or(INVALID)?;
+    if !b.state.qf1_has_post_final_contract(claim) || now < c.deadline
+        || borsh::from_slice::<u64>(raw).map_err(|_| INVALID)? != c.deadline { return Err(INVALID); }
+    if !still_owed(&b.state, claim, role, c) {
+        release(b, claim, role, c)?;
+        b.write_kernel_row(TABLE, deferred_key(claim,role), None)?;
+    }
+    if after != Some((claim,role)) { b.write_kernel_row_encoded_v1(TABLE, &cursor, Some(&(claim,role)))?; }
+    Ok(())
+}
+
 pub(in crate::palw_state_v2) fn sweep(b: &mut TransitionBuilder<'_>, now: u64) -> Result<(), PalwStateV2Error> {
+    revisit_deferred(b, now)?;
     let low = row(EXPIRY, &[]);
     let high = expiry(now, Hash64::from_bytes([255;64]), SUPPLIER);
     loop {
@@ -490,23 +591,28 @@ pub(in crate::palw_state_v2) fn sweep(b: &mut TransitionBuilder<'_>, now: u64) -
         if suffix.len() != 73 { return Err(INVALID); }
         let claim = Hash64::from_bytes(suffix[8..72].try_into().map_err(|_| INVALID)?);
         let role = suffix[72];
-        let d = duty(role)?;
         let c: Contract = read(&b.state, row(role, claim.as_byte_slice()))?.ok_or(INVALID)?;
-        if expiry(c.deadline, claim, role) != due { return Err(INVALID); }
-        if role == SUPPLIER {
-            crate::palw_state_v2::qf1_terminal_court::release_supplier_inputs(b, claim)?;
-        }
-        let lot = b.state.bmr1_lot(c.bond, c.index).ok_or(INVALID)?;
-        if lot.remaining != 0 {
-            move_hold(b, c.model, c.bond, d.purpose(), d.key(claim,c.bond), lot.remaining, false)?;
-            change_balance(b, c.bond, false, lot.remaining)?;
-        } else {
-            if lot.held {
-                let closed = Lot { held: false, sequence: lot.sequence.checked_add(1).ok_or(INVALID)?, ..lot };
-                b.write_kernel_row_encoded_v1(TABLE, &lot_key(c.bond, c.index), Some(&closed))?;
+        let at = u64::from_be_bytes(suffix[..8].try_into().map_err(|_| INVALID)?);
+        if b.state.qf1_has_post_final_contract(claim) {
+            if at != c.deadline && !(matches!(role, MINER | PANEL) && at < c.deadline
+                && b.state.qf1_post_final_subject(claim).is_some()
+                && b.state.qf1_deadlines(claim).and_then(|clock| clock.notice_until.checked_add(1)) == Some(at)) {
+                return Err(INVALID);
             }
-            b.write_kernel_row(TABLE, d.key(claim,c.bond), None)?;
-        }
+            // A timely notice also carries follow-up filing rights to the signed hard cutoff.
+            let followups = b.state.qf1_first_notice(claim).is_some()
+                && b.state.qf1_hard_end(claim).is_some_and(|end| now < end);
+            if followups || still_owed(&b.state, claim, role, c) {
+                b.write_kernel_row(TABLE, due, None)?;
+                if now < c.deadline {
+                    b.write_kernel_row_encoded_v1(TABLE, &expiry(c.deadline, claim, role), Some(&true))?;
+                } else {
+                    b.write_kernel_row_encoded_v1(TABLE, &deferred_key(claim, role), Some(&c.deadline))?;
+                }
+                continue;
+            }
+        } else if c.deadline != at { return Err(INVALID); }
+        release(b, claim, role, c)?;
         b.write_kernel_row(TABLE, due, None)?;
     }
 }
@@ -825,6 +931,49 @@ mod suspension_tests {
     use super::*;
     use crate::palw_state_v2::qf1_terminal_court::{POST_FINAL_CONTRACT, key};
     use crate::palw_tb1::qf1_terminal_carrier::{Qf1FilingSource, Qf1RefutationReceipt};
+
+    #[test]
+    fn contested_expiry_retains_the_lot_and_other_releases_continue() {
+        use crate::palw_kernel_route_v1::{palw_kernel_route_policy_v1, PalwKernelRouteStateV1};
+        let id = Hash64::from_u64_word;
+        let (pending, clean, owner) = (id(1), id(2), id(3));
+        let mut state = PalwChainStateV2::genesis();
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(4), id(5)), None, Default::default());
+        let terms = PostFinalTerms { last_final_daa: 4, notice_width_daa: 3, miner_liability_sompi: 1, panel_liability_sompi: 1 };
+        for (index,claim) in [(1,pending),(2,clean)] {
+            let bond = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(6),0));
+            let c = Contract { block: id(7), execution: id(8), model: id(9), profile: id(10), actor: owner,
+                operator: owner, payout_at_acceptance: id(11), bond, index, cap: 1, deadline: 20 };
+            let lot = Lot { funding: bond, owner, index, model: c.model, purpose: Purpose::Mining, remaining: 0,
+                liability_until: None, held: true, sequence: 1 };
+            route.aux.insert((TABLE,[POST_FINAL_CONTRACT.as_slice(),claim.as_byte_slice()].concat()),borsh::to_vec(&(terms,id(12))).unwrap());
+            route.aux.insert((TABLE,row(MINER,claim.as_byte_slice())),borsh::to_vec(&c).unwrap());
+            route.aux.insert((TABLE,lot_key(bond,index)),borsh::to_vec(&lot).unwrap());
+            route.aux.insert((TABLE,expiry(20,claim,MINER)),borsh::to_vec(&true).unwrap());
+        }
+        let status = key(b'O', &pending.as_bytes());
+        route.aux.insert((TABLE,status.clone()),borsh::to_vec(&(1u32,false)).unwrap());
+        state.kernel_route = Some(route);
+        let params = PalwStateParamsV2::new(100,10,10,20,500,1000,id(1),4,1000,100,1000,0).unwrap();
+        let extras = PalwTransitionExtrasV1::default();
+        let mut b = TransitionBuilder::new(&state,&params,false,false,false,false,&extras);
+        sweep(&mut b,19).unwrap();
+        let bond = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(6),0));
+        assert!(b.state.bmr1_lot(bond,2).unwrap().held);
+        sweep(&mut b,20).unwrap();
+        assert!(b.state.bmr1_lot(bond,1).unwrap().held);
+        assert!(!b.state.bmr1_lot(bond,2).unwrap().held);
+        assert_eq!(read::<u64>(&b.state,deferred_key(pending,MINER)).unwrap(),Some(20));
+        check_suspensions(b.state.kernel_route.as_ref().unwrap()).unwrap();
+        sweep(&mut b,21).unwrap();
+        assert!(b.state.bmr1_lot(bond,1).unwrap().held);
+        b.write_kernel_row(TABLE,status,None).unwrap();
+        sweep(&mut b,22).unwrap();
+        assert!(!b.state.bmr1_lot(bond,1).unwrap().held);
+        assert_eq!(read::<u64>(&b.state,deferred_key(pending,MINER)).unwrap(),None);
+        sweep(&mut b,23).unwrap();
+        assert_eq!(read::<(Hash64,u8)>(&b.state,row(RELEASE_CURSOR,&[])).unwrap(),None);
+    }
 
     #[test]
     fn restored_suspension_requires_the_original_verdict_and_signed_role() {

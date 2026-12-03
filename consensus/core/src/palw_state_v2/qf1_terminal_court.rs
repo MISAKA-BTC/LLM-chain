@@ -2501,6 +2501,11 @@ impl PalwChainStateV2 {
 
     /// Court eligibility for a new economic effect; settled blocks and payments
     /// keep their existing receipts if a later challenge succeeds.
+    pub(super) fn qf1_unresolved_post_final_duty(&self, claim: Hash64) -> bool {
+        self.qf1_material_obligation_open(claim) || self.qf1_split_open(claim)
+            || self.qf1_opening_exhaustion(claim).is_some()
+    }
+
     pub(super) fn qf1_has_post_final_contract(&self, claim: Hash64) -> bool {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))))
     }
@@ -3422,6 +3427,7 @@ pub(super) fn fold_terminal_court(
                     let mut clock = builder.state.qf1_deadlines(receipt.claim).ok_or(mismatch("missing post-Final Court clock"))?;
                     let notice = terms.notice_until(point.daa_score).filter(|end| *end <= clock.notice_until)
                         .ok_or(mismatch("post-Final notice exceeds reserved capacity"))?;
+                    super::bmr1::qf1::schedule_final_release(builder, receipt.claim, notice)?;
                     clock.notice_until = notice;
                     builder.write_kernel_row_encoded_v1(TABLE, &public_key(CLOCKS, receipt.claim), Some(&clock))?;
                     builder.write_kernel_row_encoded_v1(TABLE, &public_key(POST_FINAL_SUBJECT, receipt.claim), Some(&subject_id))?;

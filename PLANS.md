@@ -1057,3 +1057,5 @@ IBMの同一選択tip DAA 23,975で、既知の旧Claim 21件はreceipt_licensed
 101aad1dbでkaspad・misaka-cli型検査終了0。TB1・MAD2・Court対象回帰は113成功・手動計測3件ignore。新規試験は署名契約、Final後の受賞可否と反証後のreceipt保全、責任期間中の支払と期限短縮拒否を含む。非最適化テストで既存の設定試験が既定stackを超過したため、同一テストバイナリを32 MiBのテストスレッドstackで再実行した。全経路の正規登録からの統合試験は未実施。未決事件の拘束・回収完了と解放、不正者の新規採掘資格、公開profileの認証とCLI、新規行のreorg・IBD、正規署名・有効化は後続工程。
 
 2026-12-04　v4計算反証の裁定時に、署名Minerおよび虚偽承認したPanelのoperator・Claim・役割・決定blockを選択枝に記録する。同じoperatorの別Bondを含む新規v4 Originalを拒否し、供給者不提出・旧契約は元の処理を維持する。snapshot検査は停止行と元の裁定・契約を双方向照合する。資料GCはv4のMiner・Panel・供給者の実lotも確認する。最終差分のkaspad・misaka-cli型検査終了0、TB1・MAD2・Court回帰114成功・計測3件ignore。未決事件に対する期限後の拘束と回収完了後の解放、実ノードのreorg/IBD、公開有効化は未実証。
+
+2026-12-04　事後Court契約のFinal収録時にMiner・承認Panelの解放予定を初回申立最終DAAの翌DAAに設定する。期限内noticeの継続権、未解決の資料・反証、廃止審理、計算違反の未回収がある場合は拘束を維持する。元の責任期限を越えて残る役務は選択枝の保留行に移し、毎ブロック順番に1件を再確認する。型検査（kaspad・misaka-cli）終了0、TB1・MAD2・Court対象回帰115成功・3件ignore。新規回帰は残額ゼロの2件で未決拘束、別件解放、事件解消後の解放を確認した。正額の担保での期限後回収、公開profile・実Claim、reorg／IBDは実動未確認。
