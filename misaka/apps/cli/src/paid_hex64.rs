@@ -460,7 +460,8 @@ pub async fn prepare_online(
         None
     };
     let template_fee = match &request.operation {
-        Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. } => Some(&fees[0]),
+        Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. }
+        | Operation::Award { fees, .. } => Some(&fees[0]),
         Operation::Replay { fees, .. } => Some(&fees[0]),
         _ => None,
     };
@@ -688,7 +689,10 @@ fn prepare_with_tip(
         if slot.quote.plan != kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms {
             return Err("signed HEX64 slot is not a MOE3 award".into());
         }
-        check_moe3_funding_source(params, state, source, job.reference, original.hash())?;
+        // A saved source can be newer than the offline carriage. Its DAA is
+        // the lower bound when no synchronized candidate clock is available.
+        let award_daa = intake_daa.max(source.header.daa_score);
+        check_moe3_award_window(params, state, source, job.reference, original.hash(), award_daa)?;
         let mut disclosure = TAG.to_vec();
         for token in &ids { disclosure.extend_from_slice(&token.to_le_bytes()); }
         let work = resolve_moe3_award_work(&chain, state, job, &close, &original, &disclosure[TAG.len()..])
@@ -702,7 +706,7 @@ fn prepare_with_tip(
             .collect::<Result<Vec<_>, _>>()?.iter().map(|tx| tx.id()).collect::<Vec<_>>();
         return Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),
             "slot":request.slot,"attempt":hex(&attempt),"descriptor":descriptor,"result":{"source":source.hash(),
-            "sourceParent":point.block,"claim":job.reference.claim,"work":work,"transactionIds":txids,"transactions":txs}}));
+            "sourceParent":point.block,"reviewDaa":award_daa,"claim":job.reference.claim,"work":work,"transactionIds":txids,"transactions":txs}}));
     }
     if let Operation::Final { original_block, fees: [a, b, c], .. } = request.operation {
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG};
@@ -1190,6 +1194,21 @@ pub fn check_moe3_funding_source(
         return Err("MOE3 source, selected Original, signed plan or fee inputs differ".into());
     }
     check_source_subsidy(params, source, reference)
+}
+
+/// Re-evaluate the source reservation and Court decision at the proposed
+/// settlement DAA. The dedicated subsidy script is priced at its own block.
+pub fn check_moe3_award_window(
+    params: &Params, state: &PalwChainStateV2, source: &kaspa_consensus_core::block::Block,
+    job: Moe2AwardReference, original: Hash64, award_daa: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    check_moe3_funding_source(params, state, source, job, original)?;
+    if award_daa < source.header.daa_score
+        || (award_daa != source.header.daa_score
+            && state.moe3_template_original(job, award_daa, params.palw_current_protocol_cut())? != original) {
+        return Err("MOE3 settlement candidate differs from the funded Original or source clock".into());
+    }
+    Ok(())
 }
 
 pub fn check_source_subsidy(

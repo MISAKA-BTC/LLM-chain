@@ -1171,7 +1171,8 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let (original_hash, _) = view.state.qf1_original_receipt(job.reference.claim)
             .ok_or_else(|| error("missing MOE3 Original"))?;
         let source = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, stage.pinned_block).await.map_err(error)?;
-        misaka_cli::paid_hex64::check_moe3_funding_source(&node.params, &view.state, &source, job.reference, original_hash)
+        let (_, award_daa) = lifecycle_inclusion_clock(&node, &head, marker).await?;
+        misaka_cli::paid_hex64::check_moe3_award_window(&node.params, &view.state, &source, job.reference, original_hash, award_daa)
             .map_err(error)?;
         let close = qf1_source_body(&node, &view.state, job.reference.close).await?;
         let original = qf1_source_body(&node, &view.state, original_hash).await?;
