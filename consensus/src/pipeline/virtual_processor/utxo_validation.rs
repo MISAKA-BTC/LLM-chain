@@ -4868,7 +4868,7 @@ mod tests {
         let paid = make(1, trade);
         let foreign = make(2, Order { genesis: model, ..trade });
         for scheme in [kaspa_muhash::MuHashScheme::LegacyV1, kaspa_muhash::MuHashScheme::Shake256V2] {
-            let mut body = smallvec![
+            let mut body: SmallVec<[(ValidatedTransaction<'_>, u32); 2]> = smallvec![
                 (ValidatedTransaction { tx: &paid, entries: vec![entry.clone()], calculated_fee: 400_000 }, 1),
                 (ValidatedTransaction { tx: &foreign, entries: vec![entry.clone()], calculated_fee: 400_000 }, 2)
             ];
