@@ -1,7 +1,7 @@
 //! Conservative per-output-lane bounds for the public history codec. Count
 //! both alternatives of value-dependent operations, stopping at committed
 //! operands, as the demand evaluator does. Saturation only increases a refusal.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use crate::palw_tir_artifact_v1::{PALW_TIR_ROW_PIECE_BYTES_V1, palw_tir_instance_leaves_v1, palw_tir_row_bytes_v1};
 use misaka_palw_tir::{Block, Prim, Ref, TirProgramV1, demand::history_length_v1, validate::ProgramInfo};
 use super::hex64_history::{LIMITS, MAX_PIECES, MAX_TILES, PARAM_FRAGMENT_BYTES, MAX_COURT_BYTES};
@@ -22,6 +22,32 @@ impl Cost {
 // The reader keys a vector by (position, absolute tile) and a token by position.
 fn opening_count(cost: Cost, current_coordinates: u64) -> u64 {
     cost.openings.min(current_coordinates).saturating_add(cost.historical_openings)
+}
+
+/// Count only current-position inputs reachable before the next committed cut.
+fn reachable_tiles(block: &Block, inputs: &[Ref], h: usize) -> Result<u64, &'static str> {
+    let mut seen = BTreeSet::new();
+    let mut pending = inputs.to_vec();
+    let mut tiles = 0u64;
+    while let Some(input) = pending.pop() {
+        if !seen.insert(input) { continue; }
+        let shape = match input {
+            Ref::Node(j) => {
+                let source = &block.nodes[j as usize];
+                if !source.commit {
+                    pending.extend_from_slice(&source.inputs);
+                    continue;
+                }
+                &source.out.shape
+            }
+            Ref::CarryIn(k) => &block.carry_in[k as usize].shape,
+            Ref::Input(0) => { tiles += 1; continue; }
+            _ => continue,
+        };
+        let lanes = shape.iter().try_fold(1u64, |v, d| v.checked_mul(d.at(h) as u64)).ok_or("tile extent overflow")?;
+        tiles = tiles.checked_add(lanes.div_ceil(64).max(1)).ok_or("tile count overflow")?;
+    }
+    Ok(tiles)
 }
 
 fn dimensions(p: &TirProgramV1, b: &Block, input: Ref, h: usize) -> Vec<usize> {
@@ -49,14 +75,6 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
     }
     for (id, block) in p.blocks.iter().enumerate() {
         let h = history_length_v1(info, id as u8, last).ok_or("invalid maximum history height")?;
-        // Carry inputs refer to committed outputs of the preceding occurrence at this position.
-        // Count every carry tile plus the current token, even if this cone only reads a subset.
-        let mut current_coordinates = 1u64;
-        for carry in &block.carry_in {
-            let lanes = carry.shape.iter().try_fold(1u64, |v, d| v.checked_mul(d.at(h) as u64))
-                .ok_or("carry extent overflow")?;
-            current_coordinates = current_coordinates.saturating_add(lanes.div_ceil(64).max(1));
-        }
         let historical_leaf = Cost { elements: 1, historical_openings: 1, ..Cost::default() };
         let mut block_work = 0u128;
         let mut costs: Vec<Cost> = Vec::with_capacity(block.nodes.len());
@@ -126,13 +144,15 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
             }
             if n.commit {
                 let pieces = cost.pieces.min(u64::from(inventory));
-                if !n.out.dtype.committable() || pieces > MAX_PIECES as u64 || opening_count(cost, current_coordinates) > MAX_TILES as u64
+                let mut openings = cost.openings.saturating_add(cost.historical_openings);
+                if openings > MAX_TILES as u64 && cost.historical_openings <= MAX_TILES as u64 {
+                    openings = opening_count(cost, reachable_tiles(block, &n.inputs, h)?);
+                }
+                if !n.out.dtype.committable() || pieces > MAX_PIECES as u64 || openings > MAX_TILES as u64
                     || cost.terms > LIMITS.max_terms || cost.elements > LIMITS.max_elements
                     || (headers as u64).saturating_add(pieces.saturating_mul(PARAM_FRAGMENT_BYTES as u64)) > MAX_COURT_BYTES as u64 {
                     return Err("maximum local TIR relation exceeds the admitted Court codec");
                 }
-                // This output becomes an operand only for subsequent nodes.
-                current_coordinates = current_coordinates.saturating_add(u64::try_from(lanes).map_err(|_| "tile extent overflow")?.div_ceil(64).max(1));
                 piece_sources.push(Some(BTreeMap::new()));
                 costs.push(leaf);
             } else { piece_sources.push(sources); costs.push(cost); }
@@ -147,6 +167,20 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_bound_follows_both_branches_and_stops_at_commits() {
+        use misaka_palw_tir::{DType, Node, TensorType};
+        let vector = TensorType::fixed(DType::I32, &[65]);
+        let node = |inputs, commit| Node { prim: Prim::Add, inputs, out: vector.clone(), commit };
+        let block = Block {
+            name: String::new(), carry_in: vec![vector.clone()],
+            nodes: vec![node(vec![Ref::Input(0)], true), node(vec![Ref::Node(0), Ref::CarryIn(0)], false)],
+            carry_out: vec![],
+        };
+        assert_eq!(reachable_tiles(&block, &[Ref::Node(1), Ref::Node(0)], 1), Ok(4));
+        assert_eq!(reachable_tiles(&block, &[Ref::Node(1), Ref::Input(0)], 1), Ok(5));
+    }
 
     #[test]
     fn current_coordinate_bound_does_not_discount_earlier_positions() {
