@@ -383,6 +383,15 @@ impl CreditHold {
 }
 
 impl PalwChainStateV2 {
+    /// SCHEDULE voters compare the entire retained round seal at the pinned
+    /// selected tip before reserving a vote in their local custody journal.
+    pub fn has_pending_schedule_freeze(&self, freeze: &ScheduleFreeze, block: Hash64) -> bool {
+        let key = [ROUND_FREEZE, &freeze.generation.to_be_bytes(), &freeze.round.to_be_bytes()].concat();
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key)))
+            .and_then(|raw| restore::decode_seal(raw).ok())
+            .is_some_and(|(saved_block, saved, stage)| saved_block == block && saved == *freeze && matches!(stage, RoundPublication::Pending))
+    }
+
     pub fn exec_credit_hold(&self, work: Hash64) -> Option<CreditHold> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &key(HELD, work))
     }

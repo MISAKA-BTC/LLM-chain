@@ -183,6 +183,30 @@ pub struct ScheduleSeed {
 pub const SCHEDULE_FREEZE_DOMAIN: &[u8] = b"MISAKA/TB1/SCHEDULE/short-freeze/v1";
 pub const SCHEDULE_FREEZE_TAG: &[u8; 8] = b"TB1SFS01";
 
+impl ScheduleRound {
+    pub fn freeze_vote_id(
+        &self, native: &dyn crate::api::ConsensusApi, tip: Hash64, state: &crate::palw_state_v2::PalwChainStateV2,
+        freeze: &ScheduleFreeze, block: Hash64, timing: &ScheduleTimingPlan,
+        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>,
+    ) -> std::io::Result<Hash64> {
+        use std::io::{Error, ErrorKind};
+        let round = self.round_ref();
+        if timing.commitment()? != self.timing_plan || freeze.tb1_round_ref(self.suite, self.timing_plan) != round
+            || prepared.round_ref() != round.as_byte_slice()
+            || prepared.roster_root().map_err(|_| Error::new(ErrorKind::InvalidData, "invalid SCHEDULE signing roster"))? != self.roster.as_bytes()
+            || state.last_point().is_none_or(|point| point.block != tip)
+            || !state.has_pending_schedule_freeze(freeze, block) {
+            return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE vote differs from selected freeze or preparation"));
+        }
+        let header = native.get_header(tip).map_err(Error::other)?;
+        if header.blue_score >= timing.release_from {
+            return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE freeze approval outside preparation window"));
+        }
+        crate::palw_tb1::short_freeze::check_selected_depth(native, block, tip)?;
+        Ok(freeze.tb1_freeze_id(round, &prepared.root(), block))
+    }
+}
+
 /// Acceptance coordinates of a funded freeze certificate on the selected branch.
 #[derive(Clone, Copy)]
 pub struct ScheduleStability {

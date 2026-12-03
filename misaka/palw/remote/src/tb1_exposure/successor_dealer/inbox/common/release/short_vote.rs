@@ -52,10 +52,16 @@ pub(super) fn record(
     key: &MLDSA87KeyPair,
     check: impl Fn() -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
+    record_bound(dir, statement.round, seat, key, &statement.message(), DOMAIN, check)
+}
+
+pub(super) fn record_bound(
+    dir: &Path, round: Hash64, seat: u8, key: &MLDSA87KeyPair, message: &[u8], domain: &[u8],
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
     use libcrux_ml_dsa::ml_dsa_87;
-    let message = statement.message();
     check()?;
-    let name = format!("freeze-vote-{}-{seat}", statement.round);
+    let name = format!("freeze-vote-{round}-{seat}");
     match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(dir.join(&name)) {
         Ok(mut file) => {
             let metadata = file.metadata()?;
@@ -64,10 +70,10 @@ pub(super) fn record(
             }
             let mut vote = vec![0; VOTE_BYTES];
             file.read_exact(&mut vote)?;
-            check_reservation(dir, statement.round, &message, false)?;
+            check_reservation(dir, round, message, false)?;
             if vote[0] != seat { return Err(invalid("incorrect stored freeze ballot seat")); }
             let signature = ml_dsa_87::MLDSA87Signature::new(vote[1..].try_into().map_err(|_| invalid("incorrect signature width"))?);
-            ml_dsa_87::verify(&key.verification_key, &message, DOMAIN, &signature)
+            ml_dsa_87::verify(&key.verification_key, message, domain, &signature)
                 .map_err(|_| invalid("stored freeze ballot differs from original statement"))?;
             File::open(dir)?.sync_all()?;
             check()?;
@@ -76,11 +82,11 @@ pub(super) fn record(
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
-    reserve(dir, statement.round, &message)?;
+    reserve(dir, round, message)?;
     check()?;
     let signature =
-        ml_dsa_87::sign(&key.signing_key, &message, DOMAIN, [0; 32]).map_err(|_| invalid("short freeze signing failed"))?;
-    ml_dsa_87::verify(&key.verification_key, &message, DOMAIN, &signature).map_err(|_| invalid("short freeze signature mismatch"))?;
+        ml_dsa_87::sign(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("short freeze signing failed"))?;
+    ml_dsa_87::verify(&key.verification_key, message, domain, &signature).map_err(|_| invalid("short freeze signature mismatch"))?;
     let mut vote = Vec::with_capacity(1 + signature.as_slice().len());
     vote.push(seat);
     vote.extend_from_slice(signature.as_slice());

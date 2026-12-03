@@ -12,6 +12,43 @@ use std::collections::BTreeMap;
 
 mod short_vote;
 
+use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::{
+    SCHEDULE_FREEZE_DOMAIN, ScheduleFreeze, ScheduleRound, ScheduleTimingPlan,
+};
+
+// Keep this in the seat's persistent custody root. A branch, plan or key
+// change for the same network/generation/round must find the same lock.
+fn schedule_vote_lock(round: &ScheduleRound) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/vote-lock/v1")
+        .chain_update(round.network.as_bytes()).chain_update(round.generation.to_be_bytes())
+        .chain_update(round.round.to_be_bytes()).finalize().into())
+}
+
+pub fn provision_schedule_vote(root: &Path, round: &ScheduleRound) -> io::Result<()> {
+    short_vote::provision(root, schedule_vote_lock(round))
+}
+
+pub fn record_schedule_vote(
+    root: &Path, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
+    prepared: &kaspa_consensus_core::palw_tb1::qualification::Tb1Qualification<'_>,
+    seat: u8, key: &MLDSA87KeyPair,
+) -> io::Result<Vec<u8>> {
+    let roster = prepared.roster();
+    if roster.f != 1 || roster.holder_keys.len() != 4 ||
+        roster.holder_keys.get(usize::from(seat)).is_none_or(|k| k.as_slice() != key.verification_key.as_slice()) {
+        return Err(invalid("SCHEDULE signing key differs from the prepared seat"));
+    }
+    let id = round.freeze_vote_id(native, tip, state, freeze, block, timing, prepared)?;
+    short_vote::record_bound(root, schedule_vote_lock(round), seat, key, id.as_byte_slice(), SCHEDULE_FREEZE_DOMAIN, || {
+        if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch {
+            return Err(invalid("SCHEDULE signing view changed"));
+        }
+        Ok(())
+    })
+}
+
 type CommonJournal = HolderJournal<Vec<u8>>;
 
 fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8], short: bool) -> [u8; 64] {
