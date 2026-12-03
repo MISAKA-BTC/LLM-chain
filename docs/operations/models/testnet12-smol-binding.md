@@ -251,6 +251,17 @@ misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining prepare-mad2-
 
 5取引の収録後、上記の `verify-binding` と同じ引数で `verify-budget` を実行する。現在の選択先端に対応するcarriageと、初回bindingの搬送・受理ブロックを指定する。委員会登録・提案・開示・YES集約までの受理を同じ先端で確認し、各取引の入力、釣銭、手数料、5件合計を表示する。入力には承認済みの2原資とそこから生じた釣銭を使用する。
 
+### 受賞原資の準備
+
+成功Finalと元の予約が選択枝で確認できたら、原資を供給するtestnet-12 producerと同じホストで次を実行する。`ORIGINAL_BLOCK` は対象ClaimのOriginalを収録したブロック、`REQUEST_PATH` は稼働producerの `MISAKA_T12_MOE3_SOURCE_REQUEST` が指す未使用のパスを指定する。
+
+```bash
+misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining moe3-source-template \
+  --original-block "${ORIGINAL_BLOCK:?}" --output-request "${REQUEST_PATH:?}"
+```
+
+CLIは同期したテンプレートの補助金と支払scriptを照合してから、選択親と原資契約を含むJSONを一括で作成する。producerはその親で生成するときに台帳上の受賞資格を再確認する。生成前に親が変わった場合は旧依頼を退避し、受賞の有無を確認して現在の親で取り直す。依頼ファイルの作成だけでは受賞・決済は成立しない。
+
 ### POSITION配布の確認
 
 市場約定を記録したブロックに選択子が付いた時点で、売買前に配布額を照合できる。4台のJSON RPCをローカルポートへ転送し、同じ公開profileを読むreaderを指定する。ENDは市場約定の状態を確約する選択子またはその子孫とする。

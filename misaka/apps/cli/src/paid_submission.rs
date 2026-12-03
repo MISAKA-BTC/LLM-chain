@@ -40,9 +40,13 @@ pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_j
     let source_parent = serde_json::from_value(packet["point"].clone()).map_err(error)?;
     let common_panel_close = packet.get("commonPanelExecClose").cloned().map(serde_json::from_value).transpose().map_err(error)?;
     let stage = SignedStage { genesis, pinned_block, source_parent, common_panel_close, transactions };
+    write_new_json(path, &stage)
+}
+
+fn write_new_json(path: &Path, value: &impl Serialize) -> CliResult {
     let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut pending = tempfile::NamedTempFile::new_in(directory).map_err(error)?;
-    serde_json::to_writer(&mut pending, &stage).map_err(error)?;
+    serde_json::to_writer(&mut pending, value).map_err(error)?;
     pending.as_file().sync_all().map_err(error)?;
     pending.persist_noclobber(path).map_err(error)?;
     File::open(directory).and_then(|dir| dir.sync_all()).map_err(error)
@@ -747,7 +751,7 @@ pub async fn prepare_tb1_binding(
     Ok(())
 }
 
-pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64) -> CliResult {
+pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64, output_request: Option<&Path>) -> CliResult {
     use kaspa_consensus_core::{block::Block, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
         palw_state_v2::moe3_award};
     let node = wallet::connect(ctx).await?;
@@ -787,6 +791,9 @@ pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64) -> CliResul
         return Err(error("MOE3 template requires a synchronized node and a current source parent"));
     }
     misaka_cli::paid_hex64::check_source_subsidy(&node.params, &block, job).map_err(error)?;
+    if let Some(path) = output_request {
+        write_new_json(path, &producer_request)?;
+    }
     println!("{}", serde_json::json!({"claim":job.claim,"originalBlock":original_block,"sink":info.sink,"producerRequest":producer_request,"template":template}));
     Ok(())
 }

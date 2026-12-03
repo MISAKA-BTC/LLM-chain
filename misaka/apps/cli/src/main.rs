@@ -752,6 +752,9 @@ enum MiningCmd {
     Moe3SourceTemplate {
         #[arg(long)]
         original_block: kaspa_consensus_core::Hash64,
+        /// Atomically create the parent-bound request file read by the testnet-12 producer.
+        #[arg(long)]
+        output_request: Option<std::path::PathBuf>,
     },
     /// Prepare the signed carriers for a registered HEX64 mining or Court stage at a pinned header.
     #[cfg(unix)]
@@ -3940,8 +3943,8 @@ async fn run_cli() -> std::process::ExitCode {
             Ok(())
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::Moe3SourceTemplate { original_block }) => Box::pin(async move {
-            paid_submission::moe3_source_template(ctx, original_block).await
+        Command::Mining(MiningCmd::Moe3SourceTemplate { original_block, output_request }) => Box::pin(async move {
+            paid_submission::moe3_source_template(ctx, original_block, output_request.as_deref()).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PaidHex64 { pinned_block, request, output_packet }) => Box::pin(async move {

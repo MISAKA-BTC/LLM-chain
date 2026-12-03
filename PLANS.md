@@ -796,3 +796,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 公開Final準備。TB1HCR01のROLE保存予約に4席の鍵登録と受理位置12,468 Bを一度だけ計上。EXECの共同Readyが両用途の履歴を再検証する段階にも正の検証作業枠を要求し、Nodeと署名前審査を統一した。容量レビュー回帰53件成功。SmolLM2の承認済み5取引について、各段階で確定する入力・手数料上限・釣銭を運用手順に記録。公開profileの採択、後継計画の実署名、MAD2認可、実FinalとPOSITION配布は未実施。
 - 共同Readyの署名前審査で選択履歴の署名検証回数上界を日程から算出。各用途の4窓が50/18/18/18 blueの候補では1回の共同Ready読取で最大5,200回。容量単位の採択に使用できる値で、実行時間・全検証作業は別。Python回帰53件成功。
 - SCHEDULE証明書読取時に署名anchorと受理側の選択親の双方から証明書blockを照合し、検査した2点をseedに保持。通常のEXECテンプレートと消費検証に接続し、異なるanchor・選択親への流用を拒否する試験を追加。Rust構文・差分のみ確認。実readerの結線・正規publication・公開FinalとPOSITION配布は未確認。
+- Final後の原資準備は通常CLIの moe3-source-template から --output-request でtestnet-12 producerの選択親固定ファイルを直接作成できる。同期・補助金script照合後にatomic作成し、既存依頼を上書きしない。RFC-0014のExecCreditは成熟した仕事に由来し、その同じ仕事の初回報酬に対して将来のcredit消費を事前条件にしない。共通carrier有効時の包含検証と、MOE3の元EXEC予約・Final・成熟・市場決済の検証はそれぞれ必要。Rust構文と差分を確認。公開取引、配布、Rustビルドは未実施。
