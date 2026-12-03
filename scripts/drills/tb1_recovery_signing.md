@@ -138,3 +138,5 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
 ```
 
 4席のbatchには4席分すべてを指定する。CLIはbatch親の状態と現在のcarriageから同じ署名済みbatchを組み立て、当該blockのbodyとcoinbase commitmentを照合する。生成したpacketを提出後、元のcloseに対するcertificateと公開blockを台帳で確認する。ROLEは独立した後継選出手順を使用する。
+
+初回の `mining fund-tb1-role-freeze` には署名前に照合した継続計画の `--terms` を指定する。通常交代後は同じコマンドで `--terms` を省略できる。CLIは固定した選択枝のhandoverと前世代のfreezeを照合し、その世代の候補上限、役務期間、証拠期限を導出する。termsを明示した場合も、資金署名前にROLE保存枠と計画のfreeze commitmentを検査する。

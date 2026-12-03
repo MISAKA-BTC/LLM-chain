@@ -42,6 +42,15 @@ fn digest(domain: &[u8], bytes: &[u8]) -> Hash64 {
 }
 
 impl CommonRoleTerms {
+    pub fn check_candidate_storage(&self, params: &Params) -> Result<(), &'static str> {
+        if params.palw_tb1_stage_capacity_policy().is_some_and(|policy|
+            policy.authenticated_handover && !policy.reserves_public_evidence(self.max_candidates)
+        ) {
+            return Err("ROLE candidate and assignment evidence exceeds reserved storage");
+        }
+        Ok(())
+    }
+
     pub fn policy_root(&self) -> Hash64 {
         digest(b"MISAKA/TB1/common-role/terms/v1", &borsh::to_vec(self).expect("fixed terms"))
     }
@@ -145,11 +154,7 @@ impl CommonRoleFreeze {
             return Err("ROLE freeze differs from authorized schedule or duty terms");
         }
 
-        if params.palw_tb1_stage_capacity_policy().is_some_and(|policy|
-            policy.authenticated_handover && !policy.reserves_public_evidence(terms.max_candidates)
-        ) {
-            return Err("ROLE candidate and assignment evidence exceeds reserved storage");
-        }
+        terms.check_candidate_storage(params)?;
         let qual_root = qualification_root(ready)?;
         let candidates = funded_common_candidates(params, state, terms.exposure_sompi, terms.max_candidates, unspent)?;
         if candidates.len() < 4 { return Err("fewer than four distinct eligible common participants"); }

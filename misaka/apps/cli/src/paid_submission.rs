@@ -351,7 +351,7 @@ pub async fn fund_tb1_handover(
     save_tb1_control(&node, &view, pinned, review, packet, funding, output).await
 }
 
-pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: &Path, funding: &Path, output: &Path) -> CliResult {
+pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: Option<&Path>, funding: &Path, output: &Path) -> CliResult {
     use kaspa_consensus_core::palw_tb1::common_role::{CommonRoleTerms, RoleSource};
     let node = wallet::connect(ctx).await?;
     let (view, head) = selected_carriage(&node, pinned).await?;
@@ -364,8 +364,24 @@ pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: &Path, fundi
         || view.state.tb1_common_role_assignment(round).map_err(error)?.is_some() {
         return Err(error("selected ROLE round is outside the candidate freeze window or already closed"));
     }
-    let terms: CommonRoleTerms = serde_json::from_slice(&misaka_cli::paid_hex64::read(terms, node.params.max_block_mass as usize)
-        .map_err(error)?).map_err(error)?;
+    let terms: CommonRoleTerms = if let Some(path) = terms {
+        serde_json::from_slice(&misaka_cli::paid_hex64::read(path, node.params.max_block_mass as usize)
+            .map_err(error)?).map_err(error)?
+    } else {
+        let handover = view.state.tb1_common_handover(round).map_err(error)?
+            .ok_or_else(|| error("initial ROLE freeze requires the committed --terms JSON"))?;
+        if handover.round() != round || handover.assignment != source.plan_id() {
+            return Err(error("selected handover differs from the current ROLE source"));
+        }
+        let predecessor = view.state.tb1_common_role_freeze(handover.source_round).map_err(error)?
+            .ok_or_else(|| error("missing predecessor ROLE freeze"))?;
+        if predecessor.round != handover.source_round || predecessor.id() != handover.assignment {
+            return Err(error("predecessor freeze differs from the selected assignment"));
+        }
+        handover.opening.successor(&predecessor.terms)
+            .ok_or_else(|| error("invalid selected ROLE continuation"))?.1
+    };
+    terms.check_candidate_storage(&node.params).map_err(error)?;
     if terms.policy_root() != schedule.freeze_policy {
         return Err(error("ROLE terms differ from the selected freeze policy"));
     }

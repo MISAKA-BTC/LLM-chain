@@ -586,9 +586,9 @@ enum MiningCmd {
     FundTb1RoleFreeze {
         #[arg(long)]
         pinned_block: kaspa_consensus_core::Hash64,
-        /// JSON opening of the selected ROLE schedule's freeze policy.
+        /// ROLE terms JSON. Required for the first freeze. Later freezes can use the selected handover.
         #[arg(long)]
-        terms: std::path::PathBuf,
+        terms: Option<std::path::PathBuf>,
         #[arg(long)]
         funding: std::path::PathBuf,
         #[arg(long)]
@@ -3875,7 +3875,7 @@ async fn run_cli() -> std::process::ExitCode {
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1RoleFreeze { pinned_block, terms, funding, output_packet }) => Box::pin(async move {
-            paid_submission::fund_tb1_role_freeze(ctx, pinned_block, &terms, &funding, &output_packet).await
+            paid_submission::fund_tb1_role_freeze(ctx, pinned_block, terms.as_deref(), &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1Release { stage, pinned_block, purpose, close, batch_block, files, funding, output_packet }) => Box::pin(async move {
