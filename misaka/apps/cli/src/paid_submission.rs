@@ -752,6 +752,18 @@ pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64) -> CliResul
     Ok(())
 }
 
+async fn lifecycle_template(node: &wallet::NodeView, tip: Hash64, tx: &Transaction)
+    -> Result<kaspa_consensus_core::block::Block, CliError> {
+    let change = tx.outputs.first().ok_or_else(|| error("missing funded carrier change output"))?;
+    let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
+    let template = node.client.get_block_template(address, Vec::new()).await.map_err(error)?;
+    let block = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
+    if !template.is_synced || !block.header.direct_parents().contains(&tip) {
+        return Err(error("funded carrier requires a synchronized template containing the reviewed tip"));
+    }
+    Ok(block)
+}
+
 pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     let stage: SignedStage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
     let node = wallet::connect(ctx).await?;
@@ -778,13 +790,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("TB1 key registration requires one complete binding carrier"));
         }
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
-        let change = tx.outputs.first().ok_or_else(|| error("missing key registration change output"))?;
-        let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
-        let template = node.client.get_block_template(address, Vec::new()).await.map_err(error)?;
-        let block = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
-        if !template.is_synced || !block.header.direct_parents().contains(&tip) {
-            return Err(error("key registration requires a synchronized template on the reviewed tip"));
-        }
+        let block = lifecycle_template(&node, tip, tx).await?;
         let daa = block.header.daa_score;
         let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
             view: "tb1-key-binding-preview".into(), key: format!("{tip}/{daa}/{}", faster_hex::hex_string(&tx.payload)),
@@ -823,13 +829,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let header = node.client.get_block(tip, false).await.map_err(error)?.header;
         if header.hash != tip { return Err(error("wrong PANEL submission header")); }
-        let change = tx.outputs.first().ok_or_else(|| error("missing PANEL carrier change output"))?;
-        let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
-        let template = node.client.get_block_template(address, Vec::new()).await.map_err(error)?;
-        let candidate = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
-        if !template.is_synced {
-            return Err(error("PANEL close requires a synchronized template on the selected tip"));
-        }
+        let candidate = lifecycle_template(&node, tip, tx).await?;
         let review = selected_panel_intake(&node, &header, expected_close, candidate.header.daa_score, Some(&tx.payload)).await?;
         review.check_close_template(&candidate.header).map_err(error)?;
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
@@ -844,13 +844,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let header = node.client.get_block(tip, false).await.map_err(error)?.header;
         if header.hash != tip { return Err(error("recovery review header differs from the selected tip")); }
-        let change = tx.outputs.first().ok_or_else(|| error("missing recovery carrier change output"))?;
-        let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
-        let template = node.client.get_block_template(address, Vec::new()).await.map_err(error)?;
-        let block = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
-        if !template.is_synced || !block.header.direct_parents().contains(&tip) {
-            return Err(error("recovery requires a synchronized template on the reviewed tip"));
-        }
+        let block = lifecycle_template(&node, tip, tx).await?;
         let (daa, blue) = (block.header.daa_score, block.header.blue_score);
         let (assignment, packet) = common_rebootstrap::key_bound_signed_preview(
             &tx.payload, &node.params, daa, blue,
@@ -926,14 +920,18 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
     }
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
-    if native.iter().any(|tx| tx.payload.starts_with(qf1_original_carrier::TAG)) {
+    if let Some(original_tx) = native.iter().find(|tx| tx.payload.starts_with(qf1_original_carrier::TAG)) {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let (live, header) = selected_carriage(&node, tip).await?;
         let close = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, reference.close).await.map_err(error)?;
-        let earliest_blue = header.blue_score.checked_add(1).ok_or_else(|| error("no possible child blue score"))?;
-        qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native, earliest_blue, header.daa_score)
+        let template = lifecycle_template(&node, tip, original_tx).await?;
+        if template.header.blue_score <= header.blue_score || template.header.daa_score < header.daa_score {
+            return Err(error("Original template clock does not follow the reviewed tip"));
+        }
+        qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native,
+            template.header.blue_score, template.header.daa_score)
             .map_err(error)?;
         let tip_body = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, tip).await.map_err(error)?;
         let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
