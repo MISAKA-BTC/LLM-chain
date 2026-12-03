@@ -16,6 +16,8 @@
 
 6回は承認、採択と候補検証が順調な場合の作業配分。I17の新規接続と回帰修正を考慮した計画枠は8〜10回。長い工程は次回に継続する。稼働中Hotfixの配備digestは `c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87`。前回バックアップの使い回しを避け、次回更新直前の各台の状態から取得する。
 
+- 第2工程でEXEC closeの正確なblueと排他的な公開開始DAAを署名前レビューに接続。共通190開始点のうち共同Readyまで条件を満たす163窓すべてで＋220 blueのcloseは＋110 DAAより前に存在。実登録・freeze署名・公開は未確認。
+
 - SCHEDULE Readyを既存workerの永続outboxに保存し、再送には最初の署名bytesを使用。復元時は席・round・計画期限・選択枝上のVSS終端と暗号化shareを再照合。未保存、破損、別枝を区別する。workerでのround発見、資金付き搬送、再起動実走は未完了。
 
 - SCHEDULEのReady署名準備で、4席のVSS公開終端をNodeと同じ受理履歴から復元し、本人のcross-check・complaint・訂正shareを照合。roundと席に結合したjournalへの暗号化保存後にML-DSA-87で署名し、tip・import世代と生成packetを再確認する。通常workerからの呼出し・搬送と実行試験は未完了。

@@ -374,6 +374,17 @@ class CommonRecoveryTest(unittest.TestCase):
                                                        'reachedReleaseDaa','candidateBeforeRelease')), expected)
             self.assertEqual(result['minimumReleaseDaaOffsetCoveringEligibleSample'], delta+1 if omitted is None else None)
 
+    def test_exec_close_requires_exact_blue_strictly_before_release(self):
+        rounds = dict(EXEC=dict(vssAndFreezeBlue=[0, 0, 0, 0, 4, 6], releaseFromDaa=103),
+                      PANEL=dict(vssAndFreezeBlue=[0, 0, 0, 0, 2, 12]))
+        for close_delta, expected in [(None, (1, 0, 0)), (3, (0, 1, 0)), (2, (0, 0, 1))]:
+            samples = [(None, i, 50 + (3 if i == 7 else close_delta if i == 6 else 0), 0)
+                       for i in (7, 6, 5, 4, 2, 0) if i != 6 or close_delta is not None]
+            review = r.joint_ready_projection(rounds, 0, 100, samples)
+            self.assertEqual(review['candidateBeforeRelease'], 1)
+            close = review['execCloseAfterTimelyReady']
+            self.assertEqual(tuple(close[k] for k in ('missingCloseBlue', 'reachedReleaseDaa', 'withinScoreWindow')), expected)
+
     def test_joint_ready_reserves_its_entire_slice_until_exec_freeze(self):
         plan = proposal()
         plan.update(serviceUntilExclusive=420, evidenceUntilExclusive=430)

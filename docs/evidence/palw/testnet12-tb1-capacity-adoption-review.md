@@ -452,3 +452,7 @@ freezeとDAA窓を動かさずEXECとPANELの先頭5段階の順序だけを逆�
 共通190開始点のうち、先行するVSS終端と最大件数の搬送機会が確保できる166窓を評価した。EXEC freezeを＋220 blueに固定すると、2窓でReady終端が欠け、別の1窓では＋219 blueが欠けて共同Readyを運ぶ候補がなかった。残り163窓のうち、EXEC公開開始を起点＋108 DAAに置くと86窓で共同Readyの時刻条件を満たし、77窓は開始DAAに到達済みだった。＋110 DAAなら163窓すべてに機会があった。＋110はこの標本と日程に限った比較値で、後続のEXEC公開期限・署名・実LLM・PANEL・Final成立は別途検査する。
 
 署名前レビューの `jointReady` は候補のblueとDAAを同じ選択枝上で照合し、境界欠番、freeze前の候補なし、DAAの先着、観測末尾を分けて表示する。共同Readyの成立に必要な実票・資金・収録は未測定。
+
+### 共同Ready後のEXEC close
+
+同じ512ヘッダー、共通190開始点、各段階＋2案で、先行VSS条件と＋110 DAA案の共同Readyを通過した163窓について、＋220 blueのヘッダーを照合した。全163窓に正確なblueが存在し、closeの相対DAAは＋107が42窓、＋108が76窓、＋109が45窓だった。＋110案では163窓、＋108案では42窓が共同Readyとclose両方の時刻条件を通過する。署名前レビューの `jointReady.execCloseAfterTimelyReady` で、候補ごとに欠番と排他的なDAA上限を検査する。これはヘッダー上の機会数であり、登録料・市場認可・実収録・親へのfreeze commitment・公開証明の成立は別途確認する。[EXEC close検証](../../../consensus/core/src/palw_tb1/exec_close_carrier.rs)

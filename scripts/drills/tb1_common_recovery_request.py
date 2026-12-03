@@ -724,7 +724,7 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
     blues = [r[1] for r in rows]
     if not rows or any(a[1] >= b[1] or a[2] > b[2] for a,b in zip(rows, rows[1:])):
         raise ValueError('joint Ready projection requires ordered selected headers')
-    selected = set(blues)
+    daa_at_blue = {r[1]: r[2] for r in rows}
     ex, panel = rounds['EXEC'], rounds['PANEL']
     cuts = [r['vssAndFreezeBlue'][4] - origin_blue for r in (ex, panel)]
     close = ex['vssAndFreezeBlue'][5] - origin_blue
@@ -732,12 +732,13 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
         return dict(available=False, reason='a Ready cutoff precedes projection origin')
     lead = ex['releaseFromDaa'] - origin_daa
     complete = missing = no_candidate = late = on_time = 0
+    missing_close = late_close = timely_close = 0
     minimum_leads = []
     for _, base, base_daa, _ in rows:
         if base + close > blues[-1]:
             break
         complete += 1
-        if any(base + cut not in selected for cut in cuts):
+        if any(base + cut not in daa_at_blue for cut in cuts):
             missing += 1
             continue
         i = bisect_right(blues, base + max(cuts))
@@ -752,8 +753,17 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
             late += 1
         else:
             on_time += 1
+            close_daa = daa_at_blue.get(base + close)
+            if close_daa is None:
+                missing_close += 1
+            elif close_daa - base_daa >= lead:
+                late_close += 1
+            else:
+                timely_close += 1
     return dict(available=True, complete=complete, insufficientSuffix=len(rows)-complete,
                 missingReadyCut=missing, noCandidateBeforeClose=no_candidate, reachedReleaseDaa=late,
+                execCloseAfterTimelyReady=dict(missingCloseBlue=missing_close, reachedReleaseDaa=late_close,
+                                              withinScoreWindow=timely_close),
                 candidateBeforeRelease=on_time, proposedReleaseDaaOffset=lead,
                 minimumReleaseDaaOffsetCoveringEligibleSample=max(minimum_leads, default=None),
                 scope='Both Ready cutoff headers and a prospective joint receipt. Excludes votes, '
