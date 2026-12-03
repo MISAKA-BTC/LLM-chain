@@ -134,6 +134,8 @@ pub(super) struct UtxoProcessingContext<'a> {
     pub ghostdag_data: Refs<'a, GhostdagData>,
     pub multiset_hash: MuHash,
     pub mergeset_diff: UtxoDiff,
+    pub moe3_reserve_debits: Vec<kaspa_consensus_core::palw_state_v2::moe3_award::market_expiry::ReserveDebit>,
+    pub moe3_service_debit: Option<kaspa_consensus_core::palw_state_v2::moe3_award::market_expiry::ServiceDebit>,
     pub moe3_market_burn: Option<kaspa_consensus_core::palw_state_v2::moe3_award::market_expiry::MarketBurn>,
     /// Executed EVM result owned by this disposable UTXO acceptance. A native
     /// fee restart drops it together with its bridge effects; PALW and commit
@@ -578,6 +580,8 @@ impl<'a> UtxoProcessingContext<'a> {
             reserve_accrual: 0,
             reserve_balance_after: 0,
             palw_v2_payout_outputs: Default::default(),
+            moe3_reserve_debits: Vec::new(),
+            moe3_service_debit: None,
             moe3_market_burn: None,
             palw_v2_locked_bonds: Default::default(),
             palw_v2_escrow_withheld: 0,
@@ -1624,11 +1628,9 @@ impl VirtualStateProcessor {
             let escrow_fence_active = self.palw_tir_public_conviction_v1.is_some_and(|f| f.is_active(pov_daa_score));
             let mut new_provisional_escrows: Vec<TransactionOutpoint> = Vec::new();
             for (validated_tx, original_index) in validated_transactions.iter() {
-                if self.palw_common_admission_active_at(pov_daa_score) && let Some(order) =
-                    kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_at(validated_tx, self.genesis.hash, self.palw_current_protocol_active_at(pov_daa_score))
-                {
-                    ctx.private_moe3_orders.push(order);
-                }
+                let order = if self.palw_common_admission_active_at(pov_daa_score) {
+                    kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_at(validated_tx, self.genesis.hash, current_market)
+                } else { None };
                 let accepted_ordinal = ctx.accepted_tx_ids.len();
                 if let Some(point) = ctx.palw_tfp1_history_accepting_point_v1 {
                     self.capture_tfp1_original_history_seed_v1(
@@ -1790,6 +1792,17 @@ impl VirtualStateProcessor {
                     }
                 }
                 ctx.mergeset_diff.add_transaction(validated_tx, pov_daa_score).unwrap();
+                if let Some(order) = order {
+                    if self.native_redemption_params_v33.moe3_market_burn_active(pov_daa_score)
+                        && let Some((outpoint, gross, script)) = order.buy_deposit()
+                    {
+                        let entry = UtxoEntry::new(gross, script, pov_daa_score, false);
+                        ctx.mergeset_diff.remove_utxo(&outpoint, &entry).map_err(|_|
+                            NativeCoverageV1::unsupported::<Self>("MOE3 buy deposit", "accepted deposit missing"))?;
+                        ctx.multiset_hash.remove_utxo(&outpoint, &entry);
+                    }
+                    ctx.private_moe3_orders.push(order);
+                }
                 ctx.accepted_tx_ids.push(validated_tx.id());
 
                 // **Audit C-08 part three: the miner does not collect what the chain destroyed.**
@@ -1983,20 +1996,27 @@ impl VirtualStateProcessor {
         // from genesis everywhere (the 4-way reserve/victim split is the part
         // fenced behind `pos_v2_activation_daa_score` — see below).
         self.apply_slashing_side_effects(ctx, selected_parent_utxo_view, selected_parent_bond_view, pov_daa_score);
-        if let Some(effect) = ctx.moe3_market_burn {
-            let fail = |why: &str| NativeCoverageV1::unsupported::<Self>("MOE3 issued market funding", why);
+        // The selected parent's award coinbase enters this mergeset. Debit the
+        // service obligation before applying an expiry that may spend its remainder.
+        let service = ctx.moe3_service_debit.map(|d| (d.reference, d.source_daa, d.outpoint, d.input_sompi, d.service_sompi, d.market_input()));
+        let fail = |why: &str| NativeCoverageV1::unsupported::<Self>("MOE3 issued funding", why);
+        let market = ctx.moe3_market_burn.map(|b| {
+            if b.deadline >= pov_daa_score || b.claim != b.reference.claim { return Err(fail("invalid MOE3 expiry authority")); }
+            Ok((b.reference, b.source_daa, b.outpoint, b.input_sompi, b.burned_sompi, b.remainder_output()))
+        }).transpose()?;
+        let reserves = ctx.moe3_reserve_debits.iter().map(|r| (r.reference, r.source_daa, r.outpoint, r.input_sompi, r.reserve_sompi, r.remainder_output()));
+        for (reference, source_daa, input, input_sompi, debit, change) in service.into_iter().chain(reserves).chain(market) {
             let composed = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
-            let entry = composed.get(&effect.outpoint).ok_or_else(|| fail("reserved coinbase output missing"))?;
-            if !self.native_redemption_params_v33.moe3_market_burn_active(effect.source_daa)
-                || effect.claim != effect.reference.claim || !entry.is_coinbase || entry.amount != effect.input_sompi || effect.burned_sompi == 0
-                || effect.burned_sompi > entry.amount || effect.deadline >= pov_daa_score
-                || entry.script_public_key != kaspa_consensus_core::palw_state_v2::moe3_award::source_script(self.genesis.hash, effect.reference, true) {
-                return Err(fail("expired source differs from its bound coinbase output"));
+            let entry = composed.get(&input).ok_or_else(|| fail("reserved coinbase output missing"))?;
+            if !self.native_redemption_params_v33.moe3_market_burn_active(source_daa)
+                || !entry.is_coinbase || entry.amount != input_sompi || debit == 0 || debit > entry.amount
+                || entry.amount.checked_sub(debit) != Some(change.map_or(0, |(_, value)| value))
+                || entry.script_public_key != kaspa_consensus_core::palw_state_v2::moe3_award::source_script(self.genesis.hash, reference, true) {
+                return Err(fail("debit differs from its bound coinbase output"));
             }
-            let change = effect.remainder_output();
-            if change.is_some_and(|(out, _)| composed.get(&out).is_some()) { return Err(fail("duplicate MOE3 burn remainder")); }
-            ctx.mergeset_diff.remove_utxo(&effect.outpoint, &entry).map_err(|_| fail("MOE3 output debit failed"))?;
-            ctx.multiset_hash.remove_utxo(&effect.outpoint, &entry);
+            if change.is_some_and(|(out, _)| composed.get(&out).is_some()) { return Err(fail("duplicate MOE3 funding remainder")); }
+            ctx.mergeset_diff.remove_utxo(&input, &entry).map_err(|_| fail("MOE3 output debit failed"))?;
+            ctx.multiset_hash.remove_utxo(&input, &entry);
             if let Some((outpoint, amount)) = change {
                 let remainder = UtxoEntry { amount, ..entry };
                 ctx.mergeset_diff.add_utxo(outpoint, remainder.clone()).map_err(|_| fail("MOE3 remainder credit failed"))?;

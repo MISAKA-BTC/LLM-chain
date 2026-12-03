@@ -27300,9 +27300,6 @@ impl PalwStateCarriageV2 {
                 self.version, PALW_STATE_V2_VERSION
             )));
         }
-        if let Some(route) = &self.kernel_route {
-            route.check_moe3_snapshot(Some(&self.pending_payouts)).map_err(|error| PalwStateV2Error::CarriageInconsistent(error.to_string()))?;
-        }
         for (class_id, row) in &self.class_semantics {
             let Some(class) = self.classes.get(class_id) else {
                 return Err(PalwStateV2Error::CarriageInconsistent("class semantics names an unregistered class".into()));

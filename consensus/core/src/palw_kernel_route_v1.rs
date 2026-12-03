@@ -814,17 +814,32 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
 
 impl PalwKernelRouteStateV1 {
     /// Applied to serialized checkpoints and to typed pruning carriages before the import batch.
-    pub(crate) fn check_moe3_snapshot(&self, payouts: Option<&BTreeMap<Hash64, crate::palw_state_v2::PalwPayoutV2>>) -> std::io::Result<()> {
-        crate::palw_state_v2::moe3_order::check_refund_snapshot(self, payouts)?;
+    pub(crate) fn check_moe3_snapshot(
+        &self,
+        selected: Option<(&BTreeMap<Hash64, crate::palw_state_v2::PalwPayoutV2>, Option<Hash64>)>,
+    ) -> std::io::Result<()> {
+        crate::palw_state_v2::moe3_award::validate_winner_permits(self, None)
+            .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why))?;
+        crate::palw_state_v2::moe3_order::check_refund_snapshot(self, selected.map(|(payouts, _)| payouts))?;
         let aux = &self.aux;
         use crate::palw_state_v2::moe3_award::market_expiry as expiry;
         use crate::palw_state_v2::{moe3_award::{AwardReceipt, IssuedFunding, PendingMarket, RETRY, funding_owner_key}, qf1_terminal_court::TABLE};
         use std::io::{Error, ErrorKind};
         let corrupt = || Error::new(ErrorKind::InvalidData, "inconsistent MOE3 funding ownership");
+        let service_marker = aux.get(&(TABLE, expiry::SERVICE.to_vec()))
+            .map(|raw| borsh::from_slice::<Hash64>(raw)).transpose()?;
+        let mut matched_service_marker = false;
+        let mut reserve_markers = Vec::new();
+        for key in [expiry::AWARD_RESERVE, expiry::RETRY_RESERVE] {
+            let claim = aux.get(&(TABLE, key.to_vec())).map(|raw| borsh::from_slice::<Hash64>(raw)).transpose()?;
+            reserve_markers.push((key, claim, false));
+        }
+        let mut service_authorities = BTreeMap::new();
         for ((_, key), raw) in aux.range((TABLE, b"MOE3f".to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3f")) {
             let period = u64::from_be_bytes(key[5..].try_into().map_err(|_| corrupt())?);
-            crate::palw_state_v2::moe3_award::decode_service_plan(period, raw)?;
+            let (authority, _) = crate::palw_state_v2::moe3_award::decode_service_plan(period, raw)?;
+            service_authorities.insert(period, authority);
         }
         let pending_claim = if let Some(raw) = aux.get(&(TABLE, RETRY.to_vec())) {
             let pending: PendingMarket = borsh::from_slice(raw)?;
@@ -833,9 +848,20 @@ impl PalwKernelRouteStateV1 {
             pending.checked_source(&receipt).map_err(|reason| Error::new(ErrorKind::InvalidData, reason))?;
             Some(pending.claim())
         } else { None };
+        // Every issuance, including a pre-funding-binding award, consumes one attempt.
+        // An additional reverse pointer could make the same terminal receipt attest to two attempts.
+        let mut consumed_attempts = std::collections::BTreeSet::new();
+        for ((_, key), raw) in aux.range((TABLE, b"MOE3a".to_vec())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3a")) {
+            let owner: Hash64 = borsh::from_slice(raw)?;
+            if key.len() != 5 + 32 || !consumed_attempts.insert(owner) {
+                return Err(corrupt());
+            }
+        }
         for ((_, key), raw) in aux.range((TABLE, b"MOE3r".to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3r")) {
             let claim = Hash64::from_bytes(key[5..].try_into().map_err(|_| corrupt())?);
+            if !consumed_attempts.remove(&claim) { return Err(corrupt()); }
             let receipt: AwardReceipt = borsh::from_slice(raw)?;
             receipt.check_conservation().map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
             let retry_key = [expiry::PENDING, claim.as_byte_slice()].concat();
@@ -858,16 +884,61 @@ impl PalwKernelRouteStateV1 {
                 }
             }
         }
+        if !consumed_attempts.is_empty() { return Err(corrupt()); }
+        // Replay guards are consulted independently of the award query. An orphan
+        // or alias would permanently withhold a different source or work item.
+        for prefix in [b"MOE3s", b"MOE3w"] {
+            for ((_, key), raw) in aux.range((TABLE, prefix.to_vec())..)
+                .take_while(|((table, key), _)| *table == TABLE && key.starts_with(prefix)) {
+                let claim: Hash64 = borsh::from_slice(raw)?;
+                let receipt: AwardReceipt = self.aux_row(TABLE, &[b"MOE3r".as_slice(), claim.as_byte_slice()].concat())
+                    .ok_or_else(corrupt)?;
+                let committed = if prefix == b"MOE3s" { receipt.source } else { receipt.work };
+                if &key[prefix.len()..] != committed.as_byte_slice() { return Err(corrupt()); }
+            }
+        }
         for ((_, key), value) in aux.range((TABLE, b"MOE3U".to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3U")) {
             let claim: [u8; 64] = key[5..].try_into().map_err(|_| corrupt())?;
             let funding: IssuedFunding = borsh::from_slice(value)?;
             let receipt_key = [b"MOE3r".as_slice(), &claim].concat();
             let receipt: AwardReceipt = borsh::from_slice(aux.get(&(TABLE, receipt_key)).ok_or_else(corrupt)?)?;
+            // Plans are fixed before their period opens and remain in selected state.
+            let period = funding.source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
+            let service = service_authorities.get(&period);
+            if receipt.bft_paid != service.is_some() || service.is_some_and(|owner| *owner != receipt.bft_authority) {
+                return Err(Error::new(ErrorKind::InvalidData, "MOE3 service payment differs from its source-period plan"));
+            }
             let attempt_key = [b"MOE3a".as_slice(), &funding.attempt].concat();
             let use_key = [b"MOE3G".as_slice(), receipt.reservation.as_byte_slice()].concat();
             let (slot_owner, _): (Hash64, u64) = borsh::from_slice(aux.get(&(TABLE, use_key)).ok_or_else(corrupt)?)?;
             if slot_owner.as_bytes() != claim { return Err(corrupt()); }
+            if funding.expiry_close_slot.is_some() {
+                let debit = expiry::ServiceDebit::from_award(slot_owner, &receipt, &funding)
+                    .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
+                let marked = service_marker == Some(slot_owner);
+                if marked && debit.service_sompi == 0 { return Err(corrupt()); }
+                if let Some((_, tip)) = selected {
+                    let due = debit.service_sompi > 0 && tip == Some(receipt.block);
+                    if marked != due { return Err(corrupt()); }
+                }
+                matched_service_marker |= marked;
+                let filled = receipt.gross_atoms > 0 && receipt.market_terminal.is_some();
+                if filled {
+                    expiry::ReserveDebit::from_award(debit, &receipt)
+                        .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
+                }
+                for (key, marker, matched) in &mut reserve_markers {
+                    let marked = *marker == Some(slot_owner);
+                    let eligible = filled && (*key == expiry::AWARD_RESERVE) == (receipt.market_terminal == Some(receipt.block));
+                    if marked && !eligible { return Err(corrupt()); }
+                    if let Some((_, tip)) = selected {
+                        let due = eligible && tip == receipt.market_terminal;
+                        if marked != due { return Err(corrupt()); }
+                    }
+                    *matched |= marked;
+                }
+            }
             // Only a legacy source can use the single next-block retry. A v2
             // source moved here would lose its deadline-indexed burn obligation.
             if funding.expiry_close_slot.is_some() && pending_claim == Some(slot_owner) {
@@ -881,14 +952,8 @@ impl PalwKernelRouteStateV1 {
                 return Err(corrupt());
             }
         }
-        for ((_, key), value) in aux.range((TABLE, b"MOE3G".to_vec())..)
-            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3G")) {
-            let (claim, _): (Hash64, u64) = borsh::from_slice(value)?;
-            let receipt: AwardReceipt = self.aux_row(TABLE, &[b"MOE3r".as_slice(), claim.as_byte_slice()].concat()).ok_or_else(corrupt)?;
-            if key[5..] != receipt.reservation.as_bytes()[..] ||
-                !aux.contains_key(&(TABLE, [b"MOE3U".as_slice(), claim.as_byte_slice()].concat())) {
-                return Err(corrupt());
-            }
+        if service_marker.is_some() != matched_service_marker || reserve_markers.iter().any(|(_, marker, matched)| marker.is_some() != *matched) {
+            return Err(corrupt());
         }
         for ((_, key), value) in aux.range((TABLE, b"MOE3O".to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3O")) {
@@ -921,8 +986,9 @@ impl PalwKernelRouteStateV1 {
             let receipt: AwardReceipt = self.aux_row(TABLE, &[b"MOE3r".as_slice(), claim.as_byte_slice()].concat()).ok_or_else(corrupt)?;
             if k.strip_prefix(expiry::BURN) != Some(claim.as_byte_slice().as_slice()) || effect.burned_sompi == 0
                 || binding.expiry_close_slot != Some((effect.reference.close, effect.reference.slot)) || effect.reference.claim != claim
-                || effect.reference.reservation != receipt.reservation || effect.reference.attempt != binding.attempt || binding.outpoint != effect.outpoint
-                || binding.source_daa != effect.source_daa || binding.output_value != effect.input_sompi || receipt.deadline != effect.deadline
+                || effect.reference.reservation != receipt.reservation || effect.reference.attempt != binding.attempt || expiry::ServiceDebit::from_award(claim, &receipt, &binding)
+                    .map_err(|why| Error::new(ErrorKind::InvalidData, why))?.market_input() != Some((effect.outpoint, effect.input_sompi))
+                || binding.source_daa != effect.source_daa  || receipt.deadline != effect.deadline
                 || receipt.market_terminal != Some(block) || receipt.unallocated_cash != effect.burned_sompi {
                 return Err(corrupt());
             }
@@ -1787,6 +1853,7 @@ impl PalwKernelRouteStateV1 {
         }
         crate::palw_positive_rows_v2::restore::validate_positive_aux_restore_v2(&route.aux)
             .map_err(|error| format!("inconsistent Positive aux rows: {error:?}"))?;
+        route.check_moe3_snapshot(None).map_err(|e| e.to_string())?;
         Ok(route)
     }
 

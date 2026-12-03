@@ -63,6 +63,8 @@ impl FundingError {
 }
 
 pub mod market_expiry;
+mod winner_permit;
+pub(crate) use winner_permit::validate_winner_permits;
 
 pub const TAG: &[u8; 8] = b"MOE3PAY1";
 
@@ -248,14 +250,55 @@ impl PalwChainStateV2 {
 
     /// Check restored source contracts against the network's immutable issuance boundary.
     pub fn check_moe3_funding_policy(&self, params: &crate::config::params::Params) -> Result<(), PalwStateV2Error> {
+        self.check_moe3_funding_headers(params, |block| {
+            Ok(self.last_point().filter(|point| point.block == block).map(|point| point.daa_score))
+        })
+    }
+
+    /// A pruned reader may only have the root-authenticated rows for historical
+    /// blocks. When retained, the inclusion and selected-parent headers supply
+    /// the two distinct clocks used when the award was applied.
+    pub fn check_moe3_funding_headers(
+        &self,
+        params: &crate::config::params::Params,
+        mut header_daa: impl FnMut(Hash64) -> Result<Option<u64>, PalwStateV2Error>,
+    ) -> Result<(), PalwStateV2Error> {
         let Some(route) = &self.kernel_route else { return Ok(()) };
-        let prefix = row(b'U', &[]);
-        for (_, raw) in route.aux.range((TABLE, prefix.clone())..)
+        let invalid = |why: &str| PalwStateV2Error::CarriageInconsistent(why.into());
+        let pending_service = self.moe3_due_service_debit().map_err(invalid)?.map(|debit| debit.reference.claim);
+        let prefix = row(b'r', &[]);
+        for ((_, key), raw) in route.aux.range((TABLE, prefix.clone())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&prefix)) {
-            let funding: IssuedFunding = borsh::from_slice(raw)
-                .map_err(|e| PalwStateV2Error::CarriageInconsistent(e.to_string()))?;
-            if funding.expiry_close_slot.is_some() != params.moe3_market_burn_active(funding.source_daa) {
-                return Err(PalwStateV2Error::CarriageInconsistent("MOE3 source contract differs from network issuance boundary".into()));
+            let receipt: AwardReceipt = borsh::from_slice(raw).map_err(|e| invalid(&e.to_string()))?;
+            let funding = route.aux.get(&(TABLE, row(b'U', &key[prefix.len()..])))
+                .map(|bytes| borsh::from_slice::<IssuedFunding>(bytes)).transpose().map_err(|e| invalid(&e.to_string()))?;
+            let included = header_daa(receipt.block)?;
+            let source = header_daa(receipt.source)?;
+            let expected = match params.palw_current_protocol_cut() {
+                None => Some(false),
+                Some(cut) => included.map(|daa| daa >= cut).or_else(|| {
+                    if source.is_some_and(|daa| daa >= cut) { Some(true) }
+                    else if receipt.deadline < cut { Some(false) }
+                    else { None }
+                }),
+            };
+            if expected.is_some_and(|required| required != funding.is_some()) {
+                return Err(invalid("MOE3 funding binding differs from award inclusion boundary"));
+            }
+            if let Some(funding) = funding {
+                if funding.expiry_close_slot.is_some() && self.last_point().is_some_and(|p| p.block == receipt.block) {
+                    let claim = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| invalid("invalid MOE3 award key"))?);
+                    let debit = market_expiry::ServiceDebit::from_award(claim, &receipt, &funding).map_err(invalid)?;
+                    if (debit.service_sompi > 0) != (pending_service == Some(claim)) {
+                        return Err(invalid("missing or unexpected service debit at award tip"));
+                    }
+                }
+                if source.is_some_and(|daa| daa != funding.source_daa) {
+                    return Err(invalid("MOE3 funding source DAA differs from its header"));
+                }
+                if funding.expiry_close_slot.is_some() != params.moe3_market_burn_active(funding.source_daa) {
+                    return Err(invalid("MOE3 source contract differs from network issuance boundary"));
+                }
             }
         }
         Ok(())
@@ -263,10 +306,7 @@ impl PalwChainStateV2 {
 
     /// Compact consumption record for the signed EXEC reservation after its budget row retires.
     pub fn moe3_consumed_slot(&self, reservation: Hash64) -> Result<Option<(Hash64, u64)>, PalwStateV2Error> {
-        let Some(route) = &self.kernel_route else { return Ok(None) };
-        route.aux.get(&(TABLE, row(b'G', reservation.as_byte_slice())))
-            .map(|bytes| borsh::from_slice(bytes)).transpose()
-            .map_err(|_| PalwStateV2Error::DeltaMismatch("corrupt MOE3 consumed EXEC slot"))
+        self.moe3_consumed_winner_permit(reservation).map_err(PalwStateV2Error::DeltaMismatch)
     }
 
     pub fn moe3_issued_funding(&self, claim: Hash64) -> Option<IssuedFunding> {
@@ -483,6 +523,12 @@ pub(super) fn apply(
     if !super::private_moe2_settlement::same_exec_reservation(funds, live) || funds.model.map(|p| p.0) != Some(model) || funds.bond != slot.quote.funding_bond {
         return Err(bad("MOE3 slot funding changed"));
     }
+    // Original admission writes this descriptor only for a funded, ticket-qualified
+    // HEX64 registration. Its policy was fixed at the EXEC close.
+    let qualified = winner_permit::qualified(route, reference.claim);
+    if qualified && !builder.state.winner_court_owned_by(slot.quote.deadline, reference.reservation, reference.claim).map_err(bad)? {
+        return Err(bad("winner award requires ownership of its original signed slot"));
+    }
     let payment = subject.certified_payment(parent, builder.params, daa).ok_or(bad("missing MOE3 Final or Gate C"))?;
     if subject.certified_payment(&builder.state, builder.params, daa) != Some(payment) {
         return Err(bad("MOE3 certified payment changed"));
@@ -529,13 +575,16 @@ pub(super) fn apply(
     builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
         budget.consume_exec_slot_reward(&reference.reservation, c, journal)
     })?.ok_or(bad("missing MOE3 budget journal"))?.map_err(|_| bad("MOE3 slot debit refused"))?;
+    let mut queued_service = 0u64;
     for (bond, amount) in award.panel {
         let payload = builder.state.bond(&bond).ok_or(bad("MOE3 Panel payee missing"))?.payout_payload;
         if parent.bond(&bond).map(|row| row.payout_payload) != Some(payload) { return Err(bad("MOE3 Panel destination changed")); }
+        queued_service = queued_service.checked_add(amount).ok_or(bad("MOE3 Panel payout sum overflow"))?;
         builder.add_panel_payout(payload, amount)?;
     }
     if let Some((_, plan)) = service {
         for (payee, amount) in plan.payments(receipt.bft) {
+            queued_service = queued_service.checked_add(amount).ok_or(bad("MOE3 BFT payout sum overflow"))?;
             builder.add_panel_payout(payee, amount)?;
         }
     }
@@ -552,7 +601,13 @@ pub(super) fn apply(
         }
     }
     receipt.check_conservation().map_err(bad)?;
-    if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
+    if qualified || source_bound {
+        if builder.state.moe3_consumed_slot(reference.reservation)?.is_some() {
+            return Err(bad("MOE3 EXEC reservation already consumed"));
+        }
+        builder.write_kernel_row_encoded_v1(TABLE, &row(b'G', reference.reservation.as_byte_slice()), Some(&(reference.claim, horizon)))?;
+    }
+    if source_bound {
         // An output may contain fees as well as subsidy. Only the separately
         // authenticated coinbase leg belongs to the award.
         let key = row(b'U', reference.claim.as_byte_slice());
@@ -561,12 +616,19 @@ pub(super) fn apply(
             r.aux.contains_key(&(TABLE, owner_key.clone())) || r.aux.contains_key(&(TABLE, key.clone()))) {
             return Err(bad("MOE3 issued output already reserved"));
         }
-        if builder.state.moe3_consumed_slot(reference.reservation)?.is_some() {
-            return Err(bad("MOE3 EXEC reservation already consumed"));
-        }
-        builder.write_kernel_row_encoded_v1(TABLE, &row(b'G', reference.reservation.as_byte_slice()), Some(&(reference.claim, horizon)))?;
         builder.write_kernel_row_encoded_v1(TABLE, &owner_key, Some(&reference.claim))?;
         let funding = IssuedFunding { outpoint: award.funding, output_value: award.output_value, attempt: reference.attempt, source_daa, expiry_close_slot: award.expiry_burn.then_some((reference.close, reference.slot)) };
+        if award.expiry_burn {
+            let debit = market_expiry::ServiceDebit::from_award(reference.claim, &receipt, &funding).map_err(bad)?;
+            if debit.service_sompi != queued_service { return Err(bad("service payouts differ from source debit")); }
+            if receipt.gross_atoms > 0 {
+                market_expiry::ReserveDebit::from_award(debit, &receipt).map_err(bad)?;
+                builder.write_kernel_row_encoded_v1(TABLE, market_expiry::AWARD_RESERVE, Some(&reference.claim))?;
+            }
+            if queued_service > 0 {
+                builder.write_kernel_row_encoded_v1(TABLE, market_expiry::SERVICE, Some(&reference.claim))?;
+            }
+        }
         builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&funding))?;
     }
     builder.write_kernel_row_encoded_v1(TABLE, &claim, Some(&receipt))?;

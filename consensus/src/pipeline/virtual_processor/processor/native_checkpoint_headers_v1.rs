@@ -34,7 +34,15 @@ impl VirtualStateProcessor {
         state: &PalwChainStateV2,
         boundary_blue: u64,
     ) -> Result<(), PalwStateV2Error> {
-        state.check_moe3_funding_policy(&self.native_redemption_params_v33)?;
+        state.check_moe3_funding_headers(&self.native_redemption_params_v33, |block| {
+            match self.headers_store.get_header(block) {
+                Ok(header) => Ok(Some(header.daa_score)),
+                Err(kaspa_database::prelude::StoreError::KeyNotFound(_)) => Ok(None),
+                Err(error) => Err(PalwStateV2Error::NativeResource(
+                    NativeCoverageV1::unsupported::<PalwChainStateV2>("MOE3 funding header", &error.to_string()),
+                )),
+            }
+        })?;
         kaspa_consensus_core::palw_state_v2::validate_fact_archives_context_v1(state, &self.native_redemption_params_v33)?;
         let Some(row) = read_native39_settlement_checkpoint_v1(state)? else { return Ok(()) };
         let invalid = |why: &str| PalwStateV2Error::CarriageInconsistent(why.into());

@@ -217,6 +217,14 @@ pub(super) fn drain_refunds(builder: &mut TransitionBuilder<'_>) -> Result<(), P
 }
 
 impl AcceptedOrder {
+    /// The validated transaction commits the complete deposit to either the
+    /// native market or its payer's funded refund.
+    pub fn buy_deposit(&self) -> Option<(crate::tx::TransactionOutpoint, u64, ScriptPublicKey)> {
+        let AuthenticatedAction::Trade { order, payer, txid } = self.0 else { return None };
+        let Side::Buy { gross, sink_index, .. } = order.side else { return None };
+        Some((crate::tx::TransactionOutpoint::new(txid, sink_index), gross, order.sink(payer)))
+    }
+
     pub fn legacy_redemption(&self) -> Option<(Hash64, Hash64)> {
         match self.0 {
             AuthenticatedAction::Legacy { owner, payer, .. } => Some((owner, payer)),
@@ -296,6 +304,24 @@ impl PalwChainStateV2 {
         }
     }
 
+    /// RFC-0016 §2.3 requires registered fee recipients to be resolvable before a trade.
+    /// This also applies to small orders whose creator fee would round to zero.
+    pub(super) fn moe3_registered_payees_known(&self, model: Hash64) -> bool {
+        let Some(line) = self.model_line_or_founding(&model) else { return false };
+        if !line.owner.is_some_and(|key| self.bond(&key).is_some()) { return false; }
+        if line.contributor_permille_of_leg == 0 { return true; }
+        let Some(version) = self.model_version(&model, line.current) else { return false };
+        match version.adopted_from {
+            None => true,
+            Some(id) => self.model_proposals.get(&id).is_some_and(|proposal|
+                proposal.line_id == model && self.bond(&proposal.by).is_some()),
+        }
+    }
+
+    pub(crate) fn moe3_trade_payees_admitted(&self, model: Hash64, creator: Creator, daa: u64, cut: Option<u64>) -> bool {
+        creator == Creator::Genesis || !cut.is_some_and(|activation| daa >= activation) || self.moe3_registered_payees_known(model)
+    }
+
     fn order_quote(&self, order: Order, payer: Hash64, daa: u64, cut: Option<u64>)
         -> Result<Option<(Trade, u128, Vec<u8>)>, PalwStateV2Error>
     {
@@ -304,6 +330,7 @@ impl PalwChainStateV2 {
             || !self.model_mining_authorized_at_cut(order.model, daa, cut) { return Ok(None); }
         let Some(market) = self.read_moe3_market(order.model)? else { return Ok(None) };
         let Some(creator) = self.moe3_creator(order.model, daa, cut) else { return Ok(None) };
+        if !self.moe3_trade_payees_admitted(order.model, creator, daa, cut) { return Ok(None); }
         let Some(account) = self.position_source(order.model, payer, order.bond) else { return Ok(None) };
         let held: u128 = self.position_value(&account)?;
         let priced = match order.side {

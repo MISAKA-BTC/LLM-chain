@@ -44,6 +44,9 @@ fn number(row: &Value, field: &str) -> Result<u128, CliError> {
 }
 
 fn read_market(doc: &Value) -> Result<(MarketAmounts, Creator), CliError> {
+    if doc["tradeFeePayeesAdmitted"].as_bool() == Some(false) {
+        return Err(CliError::generic("selected market cannot resolve its registered fee recipients"));
+    }
     if doc["tradingAuthorized"].as_bool() != Some(true) || doc["market"].is_null() {
         return Err(CliError::generic("selected state has no authorized MOE3 market"));
     }

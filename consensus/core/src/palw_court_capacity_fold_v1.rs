@@ -369,9 +369,18 @@ impl PalwChainStateV2 {
     }
 
 
+    fn elapsed_winner_material_retained(&self, reservation: Hash64, owner: Option<Hash64>, now: u64) -> Result<bool, PalwStateV2Error> {
+        if let Some((claim, until)) = self.moe3_consumed_slot(reservation)? {
+            if owner != Some(claim) { return Err(PalwStateV2Error::DeltaMismatch("winner permit and capacity owners differ")); }
+            if now <= until { return Ok(true); }
+        }
+        let Some(claim) = owner else { return Ok(false) };
+        self.winner_material_retained(claim, now)
+    }
+
     /// Canonical work material on the selected state, split by whether the
     /// pre-EXEC slot has been assigned to a Claim. After the inclusive hard DAA,
-    /// an unresolved accepted Court obligation retains the assigned material.
+    /// a Court obligation, held or liable lot, or scheduled retirement review retains it.
     pub fn winner_work_material_totals(&self, now: u64) -> Result<(u128, u128), &'static str> {
         let Some(route) = &self.kernel_route else { return Ok((0, 0)) };
         let table = super::qf1_terminal_court::TABLE;
@@ -382,15 +391,13 @@ impl PalwChainStateV2 {
             let deadline = key.get(8..16).and_then(|bytes| bytes.try_into().ok()).map(u64::from_be_bytes)
                 .ok_or("invalid winner slot deadline")?;
             let owner = borsh::from_slice::<Option<Hash64>>(owner_bytes).map_err(|_| "invalid winner slot owner")?;
-            if deadline < now {
-                match owner {
-                    Some(claim) if self.winner_material_retained(claim, now)
-                        .map_err(|_| "invalid winner material retention state")? => {}
-                    _ => continue,
-                }
-            }
             let id = key.get(16..).and_then(|bytes| bytes.try_into().ok()).ok_or("invalid winner slot key")?;
-            let size = self.winner_work_material_bytes(Hash64::from_bytes(id)).ok_or("missing winner material quantity")?;
+            let reservation = Hash64::from_bytes(id);
+            if deadline < now && !self.elapsed_winner_material_retained(reservation, owner, now)
+                .map_err(|_| "invalid winner material retention state")? {
+                continue;
+            }
+            let size = self.winner_work_material_bytes(reservation).ok_or("missing winner material quantity")?;
             if size == 0 { return Err("empty winner material quantity"); }
             let total = if owner.is_some() { &mut assigned } else { &mut registered };
             *total = total.checked_add(u128::from(size)).ok_or("winner material total overflow")?;
@@ -412,14 +419,22 @@ impl PalwChainStateV2 {
         Ok(())
     }
 
+    pub(super) fn winner_court_owned_by(&self, deadline: u64, reservation: Hash64, claim: Hash64) -> Result<bool, &'static str> {
+        Ok(self.winner_court_owner(deadline, reservation)? == Some(claim))
+    }
+
+    fn winner_court_owner(&self, deadline: u64, reservation: Hash64) -> Result<Option<Hash64>, &'static str> {
+        let table = super::qf1_terminal_court::TABLE;
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(table, winner_court_slot(deadline, reservation))))
+            .map(|bytes| borsh::from_slice::<Option<Hash64>>(bytes).map_err(|_| "invalid winner Court reservation"))
+            .transpose().map(Option::flatten)
+    }
+
     /// An EXEC reservation remains the funding key after transfer. A selected
     /// winner's reservation can only be used under its admitted Claim ID.
     pub(crate) fn check_winner_court_owner(&self, deadline: u64, reservation: Hash64, claim: Hash64) -> Result<(), &'static str> {
-        let table = super::qf1_terminal_court::TABLE;
-        let key = winner_court_slot(deadline, reservation);
-        if let Some(bytes) = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(table, key))) {
-            let owner = borsh::from_slice::<Option<Hash64>>(bytes).map_err(|_| "invalid winner Court reservation")?;
-            if owner.is_some_and(|id| id != claim) { return Err("Court reservation belongs to another winner"); }
+        if self.winner_court_owner(deadline, reservation)?.is_some_and(|id| id != claim) {
+            return Err("Court reservation belongs to another winner");
         }
         Ok(())
     }
@@ -447,11 +462,10 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
             else { break };
         let owner = borsh::from_slice::<Option<Hash64>>(bytes).map_err(|_| refused("invalid winner Court reservation owner"))?;
         start = Excluded((table, key.clone()));
-        
         let key: [u8; 80] = key.as_slice().try_into().map_err(|_| refused("invalid winner Court reservation key"))?;
         let reservation = Hash64::from_bytes(key[16..].try_into().expect("fixed winner slot key"));
+        if builder.state.elapsed_winner_material_retained(reservation, owner, now)? { continue; }
         if let Some(claim) = owner {
-            if builder.state.winner_material_retained(claim, now)? { continue; }
             super::qf1_terminal_court::compact_closed_material(builder, claim, now)?;
         }
         if builder.state.winner_work_material_bytes(reservation).is_some() {
