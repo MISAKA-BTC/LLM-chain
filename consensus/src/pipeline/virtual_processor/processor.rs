@@ -3971,6 +3971,14 @@ impl VirtualStateProcessor {
         let virtual_bits = self.window_manager.calculate_difficulty_bits(&virtual_ghostdag_data, &virtual_daa_window);
         let virtual_past_median_time = self.window_manager.calc_past_median_time(&virtual_ghostdag_data)?.0;
 
+        ctx.moe3_reserve_debits = virtual_palw_state.as_ref().map(|s| s.moe3_due_reserve_debits()).transpose()
+            .map_err(|why| PalwLocalTransitionFaultV1::Resource(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 reserve parent", why))
+                .into_rule_error_v1())?.unwrap_or_default();
+        ctx.moe3_service_debit = virtual_palw_state.as_ref().map(|s| s.moe3_due_service_debit()).transpose()
+            .map_err(|why| PalwLocalTransitionFaultV1::Resource(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 service parent", why))
+                .into_rule_error_v1())?.flatten();
         ctx.moe3_market_burn = virtual_palw_state.as_ref().map(|s| s.moe3_due_market_burn(daa)).transpose()
             .map_err(|why| PalwLocalTransitionFaultV1::Resource(
                 kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 expiry parent", why))

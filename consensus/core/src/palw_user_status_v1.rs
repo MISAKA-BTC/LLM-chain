@@ -771,9 +771,31 @@ pub fn palw_status_view_with_cut_v1(
         })),
         PalwStatusViewV1::Moe3Award(claim) => {
             let burn = state.moe3_market_burn(claim);
+            let funding = state.moe3_issued_funding(claim);
+            let receipt = state.moe3_award_receipt(claim);
+            let service = funding.as_ref().zip(receipt.as_ref()).filter(|(f, _)| f.expiry_close_slot.is_some())
+                .and_then(|(f, r)| crate::palw_state_v2::moe3_award::market_expiry::ServiceDebit::from_award(claim, r, f).ok());
             Some(json!({
             "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Award", "root": state.state_root(),
-            "fundingOutput": state.moe3_issued_funding(claim).map(|funding| json!({
+            "marketReserveFunding": service.zip(receipt.as_ref()).and_then(|(service, receipt)|
+                crate::palw_state_v2::moe3_award::market_expiry::ReserveDebit::from_award(service, receipt).ok()
+                    .map(|debit| json!({
+                        "reserveSompi": debit.reserve_sompi.to_string(),
+                        "sourceTransactionId": debit.outpoint.transaction_id, "sourceIndex": debit.outpoint.index,
+                        "marketFillBlock": receipt.market_terminal,
+                        "remainder": debit.remainder_output().map(|(out, value)| json!({
+                            "transactionId": out.transaction_id, "index": out.index, "sompi": value.to_string()
+                        })),
+                    }))),
+            "serviceFunding": service.filter(|debit| debit.service_sompi > 0).map(|debit| json!({
+                "amountSompi": debit.service_sompi.to_string(),
+                "awardBlock": receipt.as_ref().map(|r| r.block),
+                "sourceTransactionId": debit.outpoint.transaction_id, "sourceIndex": debit.outpoint.index,
+                "remainder": debit.market_input().map(|(out, amount)| json!({
+                    "transactionId": out.transaction_id, "index": out.index, "sompi": amount.to_string()
+                })),
+            })),
+            "fundingOutput": funding.map(|funding| json!({
                 "transactionId": funding.outpoint.transaction_id, "index": funding.outpoint.index,
                 "outputSompi": funding.output_value.to_string(), "sourceDaa": funding.source_daa.to_string(),
                 "sourcePolicy": if funding.expiry_close_slot.is_some() { "market-expiry-burn-v2" } else { "original-v1" },
@@ -788,7 +810,7 @@ pub fn palw_status_view_with_cut_v1(
                     "transactionId": out.transaction_id, "index": out.index, "sompi": amount.to_string()
                 })),
             })),
-            "receipt": state.moe3_award_receipt(claim).map(|r| json!({
+            "receipt": receipt.map(|r| json!({
                 "source": r.source, "block": r.block, "model": r.model, "work": r.work,
                 "reservation": r.reservation, "miner": crate::palw_user_views_v1::palw_bond_key_text_v1(&r.miner),
                 "workConsumed": state.moe3_work_consumed(r.work),

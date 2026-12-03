@@ -10,6 +10,8 @@ use crate::palw_security_certification_v1::Fow1CertificationSubjectV1;
 use crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work;
 use crate::tx::ScriptPublicKey;
 
+#[cfg(test)]
+mod debit_tests;
 mod winner_permit;
 pub(crate) use winner_permit::{award_permit_horizon, validate_winner_permits};
 /// A selected-state failure carries its authenticated root through the node's I/O boundary.
@@ -280,6 +282,7 @@ impl PalwChainStateV2 {
     ) -> Result<(), PalwStateV2Error> {
         let Some(route) = &self.kernel_route else { return Ok(()) };
         let invalid = |why: &str| PalwStateV2Error::CarriageInconsistent(why.into());
+        let pending_service = self.moe3_due_service_debit().map_err(invalid)?.map(|debit| debit.reference.claim);
         let prefix = row(b'r', &[]);
         for ((_, key), raw) in route.aux.range((TABLE, prefix.clone())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&prefix)) {
@@ -300,6 +303,13 @@ impl PalwChainStateV2 {
                 return Err(invalid("MOE3 funding binding differs from award inclusion boundary"));
             }
             if let Some(funding) = funding {
+                if funding.expiry_close_slot.is_some() && self.last_point().is_some_and(|p| p.block == receipt.block) {
+                    let claim = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| invalid("invalid MOE3 award key"))?);
+                    let debit = market_expiry::ServiceDebit::from_award(claim, &receipt, &funding).map_err(invalid)?;
+                    if (debit.service_sompi > 0) != (pending_service == Some(claim)) {
+                        return Err(invalid("missing or unexpected service debit at award tip"));
+                    }
+                }
                 if source.is_some_and(|daa| daa != funding.source_daa) {
                     return Err(invalid("MOE3 funding source DAA differs from its header"));
                 }
@@ -593,13 +603,16 @@ pub(super) fn apply(
     builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
         budget.consume_exec_slot_reward(&reference.reservation, c, journal)
     })?.ok_or(bad("missing MOE3 budget journal"))?.map_err(|_| bad("MOE3 slot debit refused"))?;
+    let mut queued_service = 0u64;
     for (bond, amount) in award.panel {
         let payload = builder.state.bond(&bond).ok_or(bad("MOE3 Panel payee missing"))?.payout_payload;
         if parent.bond(&bond).map(|row| row.payout_payload) != Some(payload) { return Err(bad("MOE3 Panel destination changed")); }
+        queued_service = queued_service.checked_add(amount).ok_or(bad("MOE3 Panel payout sum overflow"))?;
         builder.add_panel_payout(payload, amount)?;
     }
     if let Some((_, plan)) = service {
         for (payee, amount) in plan.payments(receipt.bft) {
+            queued_service = queued_service.checked_add(amount).ok_or(bad("MOE3 BFT payout sum overflow"))?;
             builder.add_panel_payout(payee, amount)?;
         }
     }
@@ -633,6 +646,17 @@ pub(super) fn apply(
         }
         builder.write_kernel_row_encoded_v1(TABLE, &owner_key, Some(&reference.claim))?;
         let funding = IssuedFunding { outpoint: award.funding, output_value: award.output_value, attempt: reference.attempt, source_daa, expiry_close_slot: award.expiry_burn.then_some((reference.close, reference.slot)) };
+        if award.expiry_burn {
+            let debit = market_expiry::ServiceDebit::from_award(reference.claim, &receipt, &funding).map_err(bad)?;
+            if debit.service_sompi != queued_service { return Err(bad("service payouts differ from source debit")); }
+            if receipt.gross_atoms > 0 {
+                market_expiry::ReserveDebit::from_award(debit, &receipt).map_err(bad)?;
+                builder.write_kernel_row_encoded_v1(TABLE, market_expiry::AWARD_RESERVE, Some(&reference.claim))?;
+            }
+            if queued_service > 0 {
+                builder.write_kernel_row_encoded_v1(TABLE, market_expiry::SERVICE, Some(&reference.claim))?;
+            }
+        }
         builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&funding))?;
     }
     builder.write_kernel_row_encoded_v1(TABLE, &claim, Some(&receipt))?;
