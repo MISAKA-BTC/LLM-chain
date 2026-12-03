@@ -19,11 +19,11 @@ VECTORS = json.loads((Path(__file__).resolve().parents[3] /
 
 def winner_report(v):
     return dict(descriptor=v["decoder"], counts=v["counts"], roots=v["roots"], ticket=v["ticket"],
-                target="00" + "80" + "00" * 31)
+                target="00" + "80" + "00" * 31, difficultySnapshot=h(17), closeDaa=100)
 
 
 class FinalCollectionTest(unittest.TestCase):
-    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False, excluded=None):
+    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False, excluded=None, wrong_cut=False):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
         checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
@@ -33,6 +33,8 @@ class FinalCollectionTest(unittest.TestCase):
                       committingChild=h(1), genesis=t12.GENESIS, params=checkpoint["params"], schedule=checkpoint["schedule"])
         verified = dict(report, winner=winner_report(VECTORS[1]) if winner else None,
                         g14Approval=dict(block=h(10), actor=h(13), producerActor=h(14), executorActor=h(15)) if approval else {})
+        if wrong_cut:
+            verified["winner"]["closeDaa"] += 1
         if excluded:
             verified["g14Approval"][excluded] = report["actor"]
         if wrong_profile:
@@ -44,7 +46,7 @@ class FinalCollectionTest(unittest.TestCase):
         node.call.return_value = dict(network="testnet-12")
         with (patch.object(t12, "observe", side_effect=[fleet, after]),
               patch.object(t12, "pinned_carriage", return_value=state) as carriage,
-              patch.object(t12, "block_read", return_value=dict(verboseData=dict(isChainBlock=True))),
+              patch.object(t12, "block_read", return_value=dict(verboseData=dict(isChainBlock=True), header=dict(daaScore=100))),
               patch.object(t12.subprocess, "check_output",
                            side_effect=[json.dumps(report), json.dumps(verified)])):
             result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root)
@@ -56,7 +58,7 @@ class FinalCollectionTest(unittest.TestCase):
             root = Path(d)
             for reason, kwargs in (("checkpoint moved", dict(reorg=True)), ("winner-only", dict(winner=False)),
                                    ("approval body missing", dict(approval=False)), ("consensus profile", dict(wrong_profile=True)),
-                                   ("different checkpoint", dict(wrong_child=True)),
+                                   ("different checkpoint", dict(wrong_child=True)), ("different EXEC close DAA", dict(wrong_cut=True)),
                                    ("independent selected seat", dict(excluded="producerActor")),
                                    ("independent selected seat", dict(excluded="executorActor"))):
                 output = root / (reason + str(kwargs.get("excluded", "")))

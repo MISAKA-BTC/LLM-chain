@@ -687,6 +687,11 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
                 return Err("Original has no registered paid HEX64 descriptor".into());
             };
             if !reg.ticket_qualified_panel { return Err("Original predates winner-only Panel admission".into()); }
+            let close_daa = close.header.daa_score;
+            if !params.palw_ticket_qualified_panel_active_at(close_daa)
+                || params.palw_paid_registration_target(close_daa) != Some((reg.difficulty, reg.target)) {
+                return Err("Final registration differs from the winner policy and target at its EXEC close".into());
+            }
             if let [approval_file] = approval_files {
                 let approval = accepted_body(approval_file.as_ref(), 64 << 20)?;
                 let funding = Moe2AwardSource::from_transactions(approval.transactions.iter())
@@ -711,7 +716,7 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
             let quote = reg.quote.ok_or("missing Original payment quote")?;
             let parsed: misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody = borsh::from_slice(body.body)?;
             report["winner"] = serde_json::json!({"accepted":accepted,"descriptor":descriptor,"model":quote.model,
-                "registration":hex(&reg.key),"target":hex(&reg.target),"ticket":hex(&parsed.ticket),"counts":parsed.counts,
+                "registration":hex(&reg.key),"closeDaa":close_daa,"difficultySnapshot":reg.difficulty,"target":hex(&reg.target),"ticket":hex(&parsed.ticket),"counts":parsed.counts,
                 "roots":parsed.roots,"originalDaa":orig.header.daa_score});
         }
         _ => return Err("expected both ORIGINAL_BLOCK_JSON and EXEC_CLOSE_BLOCK_JSON for winner verification".into()),

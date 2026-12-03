@@ -96,7 +96,14 @@ def collect(peers, child, claim, marker, attempt, fixture, directory):
     actor = hash64(g14["actor"])
     require(actor == verified["actor"] and actor not in (hash64(g14["producerActor"]), hash64(g14["executorActor"])),
             "G14 signer is not an independent selected seat")
-    verify_winner(verified["winner"], attempt)
+    winner = verified["winner"]
+    snapshot = hash64(winner.get("difficultySnapshot", ""))
+    require(int(snapshot, 16) != 0, "missing EXEC difficulty snapshot")
+    close_daa = winner.get("closeDaa")
+    require(type(close_daa) is int and close_daa >= 0
+            and close_daa == json.loads(close.read_text())["header"]["daaScore"],
+            "winner target refers to a different EXEC close DAA")
+    verify_winner(winner, attempt)
     after = observe(peers, child)
     require(after["checkpoint"] == checkpoint, "Final checkpoint moved during collection")
     for prior, current in zip(before["nodes"], after["nodes"]):
