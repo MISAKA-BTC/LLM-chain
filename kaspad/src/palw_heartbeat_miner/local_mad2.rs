@@ -93,13 +93,16 @@ impl PaidPacket {
                 || mad2_authority::consent_outpoints(&transactions[1].payload).is_none() {
                 return Err(io::Error::other("expected the committee enrollment and its funded bond consents"));
             }
-            let plan = params.palw_mad2_plan_at(daa).ok_or_else(|| io::Error::other("no MAD2 admission plan at candidate DAA"))?;
+            let profile = params.public_model_profile_at(daa)
+                .ok_or_else(|| io::Error::other("funded MAD2 profile is inactive"))?;
             let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(self.genesis));
-            let (marker, _, _) = mad2_authority::assigned_enrollment(&transactions, plan, domain.as_bytes())
+            let (marker, policy, _) = mad2_authority::assigned_enrollment(&transactions, profile.admission_plan, domain.as_bytes())
                 .ok_or_else(|| io::Error::other("enrollment differs from the public committee plan"))?;
-            // Native template acceptance checks the selected UTXOs, reservations,
-            // signatures and service deadline before exposing the roster marker.
-            (Hash64::from_bytes(marker), u64::MAX)
+            if policy != profile.policy_id || daa >= profile.service_until_exclusive {
+                return Err(io::Error::other("funded MAD2 policy differs or service term expired"));
+            }
+            // The native template also verifies the selected UTXOs, reservations and owner signatures.
+            (Hash64::from_bytes(marker), profile.service_until_exclusive)
         } else if let Some(terms) = self.public_final {
             terms.check_group(&transactions).map_err(io::Error::other)?;
             (terms.marker, terms.deadline_exclusive)
@@ -467,11 +470,28 @@ mod tests {
             borsh::to_writer(&mut body, &kaspa_consensus_core::tx::TransactionOutpoint::new(parent, i + 2)).unwrap();
             body.resize(body.len() + 2 * 2592 + 4627, 0);
         }
-        let params = palw_t12_shipped_params();
-        let daa = params.palw_full_protocol_v1_fence().unwrap().daa_score();
-        assert!(stage(body.clone()).into_local(&params, daa - 1).is_err());
+        let mut params = palw_t12_shipped_params();
+        let full = params.palw_full_protocol_v1_fence().unwrap().daa_score();
+        let daa = full + 10;
+        assert!(stage(body.clone()).into_local(&params, daa).is_err());
         assert!(stage(body.clone()).into_local(&kaspa_consensus_core::config::params::MAINNET_PARAMS, daa).is_err());
+        let policy_id = manifest["mad2TermsHex"].as_str().unwrap()[..128].parse().unwrap();
+        let profile = kaspa_consensus_core::palw_tb1::mad2_profile::ModelGovernanceProfile {
+            activation_daa: daa, full_protocol_daa: full, admission_plan: Params::palw_t12_public_tb1_plan_id_v1(),
+            policy_id, safety_assignment: Hash64::from_u64_word(3), resume_assignment: Hash64::from_u64_word(4),
+            pause_sompi: 0, resume_sompi: 0, service_until_exclusive: daa + 4096, evidence_window_daa: 64,
+            service_bond_sompi: 20_165_333_013, max_retirement_review_daa: 64, registered_hex64: true,
+            service_grant: false, retirement_review_grant: true, retirement_grant: true,
+        };
+        params.palw_current_protocol_v1 = Some(kaspa_consensus_core::config::params::ForkActivation::new(daa));
+        params.palw_t12_model_governance = Some(profile);
+        assert!(stage(body.clone()).into_local(&params, daa - 1).is_err());
+        assert!(stage(body.clone()).into_local(&params, profile.service_until_exclusive).is_err());
+        params.palw_t12_model_governance.as_mut().unwrap().policy_id = Hash64::from_u64_word(5);
+        assert!(stage(body.clone()).into_local(&params, daa).is_err());
+        params.palw_t12_model_governance = Some(profile);
         let packet = stage(body.clone()).into_local(&params, daa).unwrap();
+        assert_eq!(packet.deadline, profile.service_until_exclusive);
         assert_eq!(packet.transactions.len(), 2);
         assert!(!packet.exact_carriers(&packet.transactions[..1]));
         body.pop();

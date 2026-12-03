@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_assignment, verify_budget, verify_binding, verify_enrollment, verify_proposal, verify_vote
+from smol_admission_carriers import CONSENT_FEE_INPUT, TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_assignment, verify_budget, verify_binding, verify_enrollment, verify_proposal, verify_vote
 from smol_fee_budget import reserve
 
 
@@ -562,6 +562,22 @@ class FundingTests(unittest.TestCase):
             check([REGISTRANT_BOND, source])
         with self.assertRaisesRegex(ValueError, 'view unavailable'):
             check([])
+
+    def test_enrollment_checks_the_separate_consent_fee_input_for_conflicts(self):
+        txid, index = next(iter(ROOTS)).split(':')
+        fees = [dict(point=dict(transactionId=txid, index=int(index)))]
+        txid, index = CONSENT_FEE_INPUT.split(':')
+        point = dict(transactionId=txid, index=int(index))
+        pending = dict(sending=[dict(transaction=dict(inputs=[dict(previousOutpoint=point)]))], receiving=[])
+        rpc = Mock()
+        rpc.call.side_effect = [dict(entries=[]), dict(entries=[pending])]
+        with self.assertRaisesRegex(ValueError, 'already pending'):
+            spendable(rpc, fees, (CONSENT_FEE_INPUT,))
+        rpc.call.side_effect = [dict(entries=[]), dict(entries=[]),
+                                dict(available=True, bondKnown=True, classId=CLASS,
+                                     lockedBondOutpoints=[REGISTRANT_BOND, CONSENT_FEE_INPUT])]
+        with self.assertRaisesRegex(ValueError, 'locked or reserved'):
+            spendable(rpc, fees, (CONSENT_FEE_INPUT,))
 
     def test_pending_conflicts_with_authorized_root(self):
         txid, index = next(iter(ROOTS)).split(':')

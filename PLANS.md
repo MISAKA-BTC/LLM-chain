@@ -991,3 +991,9 @@ kaspad・misaka-cli の型検査は終了0。TB1・MAD2・Court等の対象回�
 ### 初回MAD2設定の配備前照合
 
 固定serviceSeats manifestから初回ModelGovernanceProfileを出力できる。仮の境界100,000でRust型の全16項目・型、停止/解除の割当、4件の既存同意digestとの一致を確認した。旧full protocolと同時の発効、担保解放DAAのオーバーフロー、manifestの変更を拒否。初回委員会と担保同意の2取引を同時収録する際の残りMassを運用手順に記録した。境界と公開presetは未変更。
+
+### 担保付き登録ペアのheartbeat搬送
+
+専用heartbeatの担保付き2取引に、旧TB1計画の存在だけで候補化される経路があった。新公開MAD2 profileの発効、policy一致、役務終端前を候補作成時に要求する。登録者の取引と別枠同意の手数料入力をともにmempool・PALW拘束・stake・成熟の照合に含めた。候補の再構築前後でcoinbaseを含む実取引のcompute・transient・storage Massを既存検査が照合する。実鍵で署名した公開取引の収録は未実施。
+
+kaspad・misaka-cliの型検査は終了0。heartbeatの対象試験7件、SmolLM2運用試験31件、TB1・MAD2・Courtの対象試験110件が成功し、手動資源計測3件はignore。

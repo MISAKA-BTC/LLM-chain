@@ -133,10 +133,11 @@ def snapshot(rpc, parent, header, *, include_sink=False):
     return (parent_header['daaScore'], sink) if include_sink else parent_header['daaScore']
 
 
-def spendable(rpc, fees):
+def spendable(rpc, fees, additional_outpoints=()):
     coins = rpc.call('getUtxosByAddresses', {'addresses':[ADDRESS]})['entries']
     expected = {point(f['point']) for f in fees}
-    require(len(expected) == len(fees), 'duplicate proposal/disclosure input')
+    require(len(expected) == len(fees) and expected.isdisjoint(additional_outpoints), 'duplicate carrier fee input')
+    expected.update(additional_outpoints)
     pending = rpc.call('getMempoolEntriesByAddresses', {
         'addresses':[ADDRESS], 'includeOrphanPool':True, 'filterTransactionPool':False})['entries']
     for group in pending:
@@ -416,7 +417,13 @@ def prepare(args, rpc):
                 and opening['commitment'] == request['expectedCommitment'],
                 'vote request differs from the selected funded proposal')
         proposal_authority = opening['authority']
-    coins = spendable(rpc, fees)
+    companions = (CONSENT_FEE_INPUT,) if args.stage == 'enrollment' else ()
+    coins = spendable(rpc, fees, companions)
+    if companions:
+        consent = coins.get(CONSENT_FEE_INPUT)
+        require(consent is not None and consent['scriptPublicKey'] == SCRIPT
+                and consent['amount'] == CONSENT_INPUT_SOMPI and consent['blockDaaScore'] < daa,
+                'committee consent fee input is no longer a confirmed registrant coin')
     for stage, fund in zip(stages, fees):
         key = point(fund['point'])
         require(key in coins, 'fee input not confirmed in registrant UTXOs')
