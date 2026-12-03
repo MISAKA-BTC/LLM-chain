@@ -322,9 +322,11 @@ fn orphan_consensus_dirs(root: &std::path::Path, store: &MultiConsensusManagemen
     Ok(orphans)
 }
 
-/// Bind the reader to this exact database. Active and staging generations may
-/// coexist at different selected prefixes during pruning-point import.
-pub type ExecCarrierReaderFactory = dyn Fn(&Arc<DB>) -> ConsensusCreationResult<
+/// The authenticated native methods (header, body, acceptance and ancestry)
+/// must run on the instance owning this DB. A reader is owned by the same
+/// consensus, so holding a strong reference here would keep retired IBD
+/// generations and their RocksDB handles alive.
+pub type ExecCarrierReaderFactory = dyn Fn(&Arc<DB>, std::sync::Weak<dyn ConsensusApi>) -> ConsensusCreationResult<
     Arc<dyn kaspa_consensus_core::palw_state_v2::exec_carrier::CarrierSource>> + Send + Sync;
 
 pub struct Factory {
@@ -437,9 +439,10 @@ impl Factory {
         self
     }
 
-    fn attach_exec_carrier_reader(&self, consensus: &Consensus, db: &Arc<DB>) -> ConsensusCreationResult<()> {
+    fn attach_exec_carrier_reader(&self, consensus: &Arc<Consensus>, db: &Arc<DB>) -> ConsensusCreationResult<()> {
         if let Some(reader) = &self.carrier_reader {
-            consensus.install_exec_carrier_source(reader(db)?)
+            let native: Arc<dyn ConsensusApi> = consensus.clone();
+            consensus.install_exec_carrier_source(reader(db, Arc::downgrade(&native))?)
                 .map_err(|why| kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("EXEC carrier reader", why))?;
         }
         Ok(())
@@ -729,10 +732,11 @@ impl ConsensusFactory for Factory {
             entry.creation_timestamp,
             self.mining_rules.clone(),
         ).and_then(|consensus| {
+            let consensus = Arc::new(consensus);
             self.attach_exec_carrier_reader(&consensus, &db)?;
             Ok(consensus)
         }) {
-            Ok(consensus) => Arc::new(consensus),
+            Ok(consensus) => consensus,
             Err(unavailable) => {
                 // No staging instance or worker was published. Release its DB
                 // handle before the existing cancellation path removes precisely
