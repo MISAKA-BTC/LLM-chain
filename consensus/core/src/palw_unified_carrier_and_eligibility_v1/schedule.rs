@@ -137,13 +137,12 @@ impl ScheduleRound {
                 for group in acceptance.iter().filter(|g| !g.accepted_transactions.is_empty()) {
                     remaining = remaining.checked_sub(group.accepted_transactions.len())
                         .ok_or_else(|| invalid("SCHEDULE Ready acceptance scan exceeds budget"))?;
-                    let body = native.get_block(group.block_hash).map_err(Error::other)?;
-                    if body.hash() != group.block_hash { return Err(invalid("SCHEDULE Ready body hash mismatch")); }
+                    let body = verified_schedule_body(native, group.block_hash)?;
                     for entry in &group.accepted_transactions {
                         let tx = body.transactions.get(entry.index_within_block as usize)
                             .filter(|tx| tx.id() == entry.transaction_id)
                             .ok_or_else(|| invalid("SCHEDULE Ready acceptance differs from body"))?;
-                        if tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE { continue; }
+                        if tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE || tx.inputs.is_empty() { continue; }
                         if let Some(row) = ready_carrier::decode_ready(&tx.payload, header.blue_score)
                             && row.round_ref == round_ref {
                             if records.len() >= max_ready { return Err(invalid("SCHEDULE Ready rows exceed budget")); }
@@ -268,12 +267,22 @@ pub struct ScheduleStability {
     pub transaction: Hash64,
 }
 
+fn verified_schedule_body(native: &dyn crate::api::ConsensusApi, carrier: Hash64) -> std::io::Result<crate::block::Block> {
+    use crate::palw_native_resource_v1::NativeDecodeErrorV1;
+    use std::io::{Error, ErrorKind};
+    let body = native.get_block(carrier).map_err(Error::other)?;
+    crate::palw_tb1::verify_accepted_body(&body, carrier).map_err(|err| match err {
+        NativeDecodeErrorV1::Decode(()) => Error::new(ErrorKind::InvalidData, "SCHEDULE block body commitment mismatch"),
+        NativeDecodeErrorV1::Resource(reason) => Error::other(reason.to_string()),
+    })?;
+    Ok(body)
+}
+
 /// Resolve the funded lifecycle transaction from native acceptance, then
 /// verify the full body before reading the signed payload at that index.
 fn accepted_publication(
     native: &dyn crate::api::ConsensusApi, carrier: Hash64, accepting: Hash64, transaction: Hash64,
 ) -> std::io::Result<(crate::block::Block, usize)> {
-    use crate::palw_native_resource_v1::NativeDecodeErrorV1;
     use std::io::{Error, ErrorKind};
     let invalid = |message| Error::new(ErrorKind::InvalidData, message);
     let acceptance = native.get_block_acceptance_data(accepting).map_err(Error::other)?;
@@ -282,11 +291,7 @@ fn accepted_publication(
     let index = entries.next().ok_or_else(|| invalid("missing accepted SCHEDULE publication"))?.index_within_block as usize;
     if entries.next().is_some() { return Err(invalid("ambiguous SCHEDULE publication")); }
 
-    let body = native.get_block(carrier).map_err(Error::other)?;
-    crate::palw_tb1::verify_accepted_body(&body, carrier).map_err(|err| match err {
-        NativeDecodeErrorV1::Decode(()) => invalid("SCHEDULE publication body commitment mismatch"),
-        NativeDecodeErrorV1::Resource(reason) => Error::other(reason.to_string()),
-    })?;
+    let body = verified_schedule_body(native, carrier)?;
     let tx = body.transactions.get(index).ok_or_else(|| invalid("missing SCHEDULE publication body entry"))?;
     if tx.id() != transaction || tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE || tx.inputs.is_empty() {
         return Err(invalid("SCHEDULE publication differs from accepted funded carrier"));
@@ -556,6 +561,22 @@ pub enum ScheduleSpendError<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schedule_history_requires_the_body_committed_at_the_requested_hash() {
+        use crate::{api::ConsensusApi, block::Block, config::genesis::PALW_T12_GENESIS, errors::consensus::ConsensusResult};
+        struct History(Block);
+        impl ConsensusApi for History {
+            fn get_block(&self, _: Hash64) -> ConsensusResult<Block> { Ok(self.0.clone()) }
+        }
+        let block = Block::from(&PALW_T12_GENESIS);
+        let hash = block.hash();
+        assert!(verified_schedule_body(&History(block.clone()), hash).is_ok());
+        let missing = Block::from_arcs(block.header.clone(), Vec::<crate::tx::Transaction>::new());
+        assert_eq!(missing.hash(), hash);
+        assert!(matches!(verified_schedule_body(&History(missing), hash), Err(e) if e.kind() == std::io::ErrorKind::InvalidData));
+        assert!(verified_schedule_body(&History(block), Hash64::default()).is_err());
+    }
 
     #[test]
     fn freeze_quorum_skips_a_bad_peer_and_rejects_repeated_seats() {
