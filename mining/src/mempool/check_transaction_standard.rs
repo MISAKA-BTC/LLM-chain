@@ -123,8 +123,7 @@ impl Mempool {
             // more details.
             let signature_script_len = input.signature_script.len() as u64;
             use kaspa_consensus_core::pq_accounts::native;
-            let dual_witness = pq_active && input.sig_op_count == 2
-                && input.signature_script.len() == native::MAX_WITNESS_BYTES && input.signature_script.starts_with(native::MAGIC);
+            let dual_witness = pq_active && native::is_dual_witness(input);
             if !dual_witness && signature_script_len > MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE {
                 return Err(NonStandardError::RejectSignatureScriptSize(
                     transaction_id,

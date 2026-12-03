@@ -1783,6 +1783,66 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pq_key_generation_survives_disk_reopen_snapshot_and_branch_switch() {
+        use kaspa_consensus_core::{
+            palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+            palw_state_v2::{PalwDeltaEntryV2, apply_delta_v2},
+            pq_accounts::internal_address,
+        };
+        let p = params();
+        let owner = Hash64::from_u64_word(17);
+        let route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(owner, owner), None, Default::default());
+        let address = internal_address(Hash64::from_bytes(route.header.policy.network_domain), owner);
+        let key = [b"PQ/account/v1/".as_slice(), &address].concat();
+        let row = |generation: u64, id| borsh::to_vec(&(owner, generation, Hash64::from_u64_word(id), true)).unwrap();
+        let change = |old, new| PalwDeltaEntryV2::KernelRouteRow { table: 212, key: key.clone(), old, new: Some(new) };
+        let genesis = PalwChainStateV2::genesis();
+        let (base, mut first) = apply_palw_transition_v2(&genesis, &p, &ctx(31, 100, 100), &registrations(), None).unwrap();
+        first.entries.push(PalwDeltaEntryV2::KernelRouteHeader { old: None, new: Some(route.header) });
+        first.entries.push(change(None, row(0, 1)));
+        let enrolled = apply_delta_v2(&genesis, &first, &p).unwrap();
+        assert_ne!(base.state_root(), enrolled.state_root());
+
+        // Replay two journaled successor decisions with independent key commitments.
+        let branch = |block, id| {
+            let (_, mut delta) = apply_palw_transition_v2(&enrolled, &p, &ctx(block, 101, 101), &[], None).unwrap();
+            delta.entries.push(change(Some(row(0, 1)), row(1, id)));
+            let state = apply_delta_v2(&enrolled, &delta, &p).unwrap();
+            (state, delta)
+        };
+        let (a, da) = branch(32, 2);
+        let (b, db_delta) = branch(33, 3);
+        assert_ne!(a.state_root(), b.state_root());
+        let directory = kaspa_database::utils::get_kaspa_tempdir();
+        let open = || ConnBuilder::default().with_files_limit(10).with_db_path(directory.path().to_owned()).build().unwrap();
+        {
+            let db = open();
+            let mut store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(8));
+            store.reindex_if_stale().unwrap();
+            let mut batch = WriteBatch::default();
+            store.insert_delta_batch(&mut batch, da.point.block, a.state_root(), &da).unwrap();
+            store.insert_delta_batch(&mut batch, db_delta.point.block, b.state_root(), &db_delta).unwrap();
+            store.set_tip_batch(&mut batch, da.point.block, &a).unwrap();
+            store.set_pruning_snapshot_batch(&mut batch, first.point.block, &enrolled).unwrap();
+            db.write(batch).unwrap();
+        }
+        let store = DbPalwStateV2Store::new(open(), CachePolicy::Count(8));
+        let (a_id, cold) = store.load_tip(&p).unwrap().unwrap();
+        let (base_id, snapshot) = store.load_pruning_snapshot(&p).unwrap().unwrap();
+        assert_eq!(base_id, first.point.block);
+        assert_eq!(a_id, da.point.block);
+        let rewind = revert_delta_v2(&cold, &store.delta_of(a_id).unwrap().1, &p).unwrap();
+        assert_eq!(rewind, snapshot);
+        assert_eq!(snapshot.state_root(), enrolled.state_root());
+        let switched = apply_delta_v2(&rewind, &store.delta_of(db_delta.point.block).unwrap().1, &p).unwrap();
+        assert_eq!(switched.state_root(), b.state_root());
+        let policy = |s: &PalwChainStateV2| s.kernel_route().unwrap().pq_account(owner, address).unwrap().unwrap();
+        assert_eq!(policy(&snapshot).generation, 0);
+        assert_eq!(policy(&cold).key_commitment, Hash64::from_u64_word(2));
+        assert_eq!(policy(&switched).key_commitment, Hash64::from_u64_word(3));
+    }
+
     /// One real transition, through the disk and back: the loaded tip is the state the machine
     /// produced (root-verified), and the loaded delta reverts it to its parent bit-for-bit —
     /// i.e. the reorg primitive survives serialization.

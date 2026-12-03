@@ -297,7 +297,7 @@ impl TransactionValidator {
 
     fn check_transaction_inputs_in_isolation(&self, tx: &Transaction) -> TxResult<()> {
         self.check_transaction_inputs_count(tx)?;
-        self.check_transaction_signature_scripts(tx)
+        self.check_transaction_signature_scripts(tx, self.native_pq_from_daa.is_some())
     }
 
     fn check_transaction_outputs_in_isolation(&self, tx: &Transaction) -> TxResult<()> {
@@ -425,8 +425,11 @@ impl TransactionValidator {
     }
 
     // The main purpose of this check is to avoid overflows when calculating transaction mass later.
-    fn check_transaction_signature_scripts(&self, tx: &Transaction) -> TxResult<()> {
-        if let Some(i) = tx.inputs.iter().position(|input| input.signature_script.len() > self.max_signature_script_len) {
+    pub(super) fn check_transaction_signature_scripts(&self, tx: &Transaction, allow_dual: bool) -> TxResult<()> {
+        if let Some(i) = tx.inputs.iter().position(|input| {
+            input.signature_script.len() > self.max_signature_script_len
+                && !(allow_dual && kaspa_consensus_core::pq_accounts::native::is_dual_witness(input))
+        }) {
             return Err(TxRuleError::TooBigSignatureScript(i, self.max_signature_script_len));
         }
 
@@ -666,6 +669,34 @@ mod tests {
         params::MAINNET_PARAMS,
         processes::transaction_validator::{TransactionValidator, errors::TxRuleError},
     };
+
+    #[test]
+    fn native_dual_witness_size_follows_the_containing_header_cut() {
+        use kaspa_consensus_core::{mldsa87_primitives::p2pkh_mldsa87_spk, pq_accounts::native};
+        let cap = 16_384;
+        let dormant = TransactionValidator::new_for_tests(10, 15, cap, 300, 150, 100, 32, Default::default());
+        let armed = dormant.clone().with_native_pq_activation(Some(100));
+        let mut witness = vec![0; native::MAX_WITNESS_BYTES];
+        witness[..native::MAGIC.len()].copy_from_slice(native::MAGIC);
+        let make = |script, ops| Transaction::new(
+            TX_VERSION, vec![TransactionInput::new(TransactionOutpoint::new(TransactionId::from_u64_word(17), 1), script, 0, ops)],
+            vec![TransactionOutput::new(1, p2pkh_mldsa87_spk(&[9; 64]))], 0, SUBNETWORK_ID_NATIVE, 0, vec![],
+        );
+        let tx = make(witness.clone(), 2);
+        let too_big = Err(TxRuleError::TooBigSignatureScript(0, cap));
+        assert_eq!(dormant.validate_tx_in_isolation(&tx), too_big);
+        assert_eq!(armed.validate_tx_in_isolation(&tx), Ok(()));
+        assert_eq!(armed.validate_tx_in_header_context_with_args(&tx, 99, 0), too_big);
+        assert_eq!(armed.validate_tx_in_header_context_with_args(&tx, 100, 0), Ok(()));
+        assert_eq!(armed.validate_tx_in_isolation(&make(witness.clone(), 1)), too_big);
+        assert_eq!(armed.validate_tx_in_isolation(&make(witness[..witness.len()-1].to_vec(), 2)), too_big);
+        witness.push(0);
+        assert_eq!(armed.validate_tx_in_isolation(&make(witness, 2)), too_big);
+        assert_eq!(armed.validate_tx_in_isolation(&make(vec![0; native::MAX_WITNESS_BYTES], 2)), too_big);
+        let ordinary = make(vec![0; cap], 1);
+        assert_eq!(dormant.validate_tx_in_isolation(&ordinary), Ok(()));
+        assert_eq!(armed.validate_tx_in_header_context_with_args(&ordinary, 99, 0), Ok(()));
+    }
 
     #[test]
     fn validate_tx_in_isolation_test() {

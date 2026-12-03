@@ -5,7 +5,7 @@ use crate::{
         sighash::{Mldsa87SigHashReusedValues, calc_mldsa87_signature_hash},
         sighash_type::SIG_HASH_ALL,
     },
-    tx::VerifiableTransaction,
+    tx::{TransactionInput, VerifiableTransaction},
 };
 use kaspa_hashes::blake2b_512_keyed;
 use misaka_pq_auth::account::{AccountPolicy, KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTES};
@@ -13,6 +13,11 @@ use misaka_pq_auth::account::{AccountPolicy, KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTE
 pub const MAGIC: &[u8; 8] = b"LMCUTXO1";
 pub const DOMAIN: &[u8] = b"MISAKA/native/utxo-spend/v1";
 pub const MAX_WITNESS_BYTES: usize = MAGIC.len() + KEY_PAIR_BYTES + SIGNATURE_PAIR_BYTES;
+
+/// A size exception only. Ownership and both signatures are checked with the spent UTXO.
+pub fn is_dual_witness(input: &TransactionInput) -> bool {
+    input.sig_op_count == 2 && input.signature_script.len() == MAX_WITNESS_BYTES && input.signature_script.starts_with(MAGIC)
+}
 
 /// Both wallet and validator hash the populated input, including the original
 /// locking script for bridge refunds. The previous outpoint provides uniqueness.
