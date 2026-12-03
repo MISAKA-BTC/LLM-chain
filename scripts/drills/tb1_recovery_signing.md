@@ -302,3 +302,5 @@ ML-DSA-87のPXE2署名はslice statementと、そのcoinbaseを含むheaderを�
 PoW途中の枝変更、別のanchor・work・purposeのmarkerを確認する。
 
 統合版の `palw_common_duty` は `service_capacity`、`local_evidence`、`split_filing`、`supplier_attribution`、`model_governance` を同じ設定ファイルから読み込む。各欄は採択された値を指定する。省略時は対象ネットワークの既存設定を継承し、未設定の公開経路は閉じたままとする。
+
+初回4席の共通役務に使う `successor-peers.json` は、`tb1_successor_peer_review.py PUBLIC_DIRECTORY --local-bond INDEX --peer INDEX=IP:PORT ...` に4席分の対応を渡すと標準出力に生成できる。指定先は各席の役務鍵を保管するホストで、Bond所有者が別ホストの場合がある。生成時に各席の公開鍵からcommitmentを再計算し、固定された4席の候補bindingsと照合する。EXEC・PANEL・ROLEの共通通信経路は役務署名鍵のendpointKeyで解決する。SCHEDULE専用チャネルを使う時は対応するチャネル鍵の経路も必要となる。既存のlegacy journalがあるディレクトリでは元のlegacy_journal_slotを保全する。生成だけでlistener・firewall・署名workerは起動しない。
