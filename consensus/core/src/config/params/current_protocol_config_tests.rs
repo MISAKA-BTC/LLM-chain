@@ -120,6 +120,7 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     params.palw_winner_court_clock = Some(court_clock(cut));
     params.palw_winner_difficulty = Some((crate::Hash64::from_u64_word(17), crate::palw_qf1::private_paid::TARGET));
     let policy = SchedulePolicy {
+        rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentMedianV1 { origin_ms: 0 },
         activation_daa: cut, generation: 1, purpose_domain: crate::Hash64::from_u64_word(18),
         allocation_policy: crate::Hash64::from_u64_word(19), credit_lifetime_daa: 10,
         permit_lifetime_slots: 2, publication_lead_slots: 0, max_schedule_slots: 3,
@@ -129,6 +130,13 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     assert_eq!(params.palw_winner_schedule_policy(), Some(policy));
     params.validate_palw_current_protocol_v1().unwrap();
     let zero_lead_id = params.consensus_schedule_id();
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
+    let shifted = NativeRateClockPolicy::SelectedParentMedianV1 { origin_ms: 1 };
+    assert_eq!(shifted.elapsed_ms(0), None);
+    assert_eq!(shifted.elapsed_ms(1), Some(0));
+    assert_eq!(shifted.elapsed_ms(1001), Some(1000));
+    params.palw_exec_schedule = Some(SchedulePolicy { rate_clock: shifted, ..policy });
+    assert_ne!(params.consensus_schedule_id(), zero_lead_id);
     let slots = PublicationTiming { freeze_signed_slot: 10, publication_signed_slot: 11, publication_clock_slot: 12 };
     assert!(!slots.admits(11, policy.publication_lead_slots));
     assert!(slots.admits(12, policy.publication_lead_slots));

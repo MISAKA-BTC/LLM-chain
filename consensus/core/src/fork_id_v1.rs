@@ -623,6 +623,7 @@ mod tests {
             "palw_t12_initial_recovery_v1" => params.palw_t12_initial_recovery_v1 = Some(at),
             "palw_exec_schedule" => {
                 params.palw_exec_schedule = Some(crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy {
+                    rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentMedianV1 { origin_ms: 0 },
                     activation_daa: at.daa_score(), generation: 1, purpose_domain: crate::Hash64::from_u64_word(1),
                     allocation_policy: crate::Hash64::from_u64_word(2), credit_lifetime_daa: 1, permit_lifetime_slots: 1,
                     publication_lead_slots: 1, max_schedule_slots: 1, max_reservation_changes: 1,

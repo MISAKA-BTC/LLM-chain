@@ -5,10 +5,27 @@ use crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1;
 use serde::{Deserialize, Serialize};
 use crate::{Hash64, palw_state_v2::PalwBondKeyV2};
 
+/// Candidate native clock. The variant and epoch are committed by the
+/// network profile before use. No shipped network selects this rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeRateClockPolicy {
+    SelectedParentMedianV1 { origin_ms: u64 },
+}
+
+impl NativeRateClockPolicy {
+    /// A timestamp preceding the agreed epoch cannot open slot zero.
+    pub fn elapsed_ms(self, selected_parent_median_ms: u64) -> Option<u64> {
+        match self {
+            Self::SelectedParentMedianV1 { origin_ms } => selected_parent_median_ms.checked_sub(origin_ms),
+        }
+    }
+}
+
 /// Shipped only with an adopted common carrier profile. A winner profile
 /// can operate independently while the schedule suite is pending.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SchedulePolicy {
+    pub rate_clock: NativeRateClockPolicy,
     pub activation_daa: u64,
     pub generation: u64,
     pub purpose_domain: Hash64,

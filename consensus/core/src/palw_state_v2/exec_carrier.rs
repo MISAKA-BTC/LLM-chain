@@ -340,7 +340,7 @@ impl AcceptedCarrier {
             .map_err(|_| "common carrier exceeds slot window or capacity")
     }
 
-    fn inclusion_window(&self) -> InclusionWindow {
+    pub fn inclusion_window(&self) -> InclusionWindow {
         InclusionWindow { accepting_slot: self.carrier.global_slot, rate_clock_ms: self.carrier.rate_clock_ms }
     }
 

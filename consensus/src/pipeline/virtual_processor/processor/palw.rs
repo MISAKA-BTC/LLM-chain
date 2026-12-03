@@ -9393,7 +9393,11 @@ impl VirtualStateProcessor {
             let source = self.exec_carrier_source.get().ok_or(PalwLocalTransitionFaultV1::Context(
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
             let window = match source.inclusion_window(ghostdag_data.selected_parent, accepting_block, daa_score, &policy) {
-                Ok(window) => window,
+                Ok(window) => match self.exec_rate_clock_ms(ghostdag_data.selected_parent, &policy) {
+                    Ok(ms) if window.rate_clock_ms == ms => window,
+                    Ok(_) | Err(LookupError::Invalid(_)) => return Ok(Some(verdicts)),
+                    Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
+                },
                 // No merged fee or credit can be granted by an invalid outer
                 // carrier. The state fold rejects the accepting carrier itself.
                 Err(LookupError::Invalid(_)) => return Ok(Some(verdicts)),
@@ -9415,6 +9419,11 @@ impl VirtualStateProcessor {
                     Err(LookupError::Invalid(_)) => continue,
                     Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
                 };
+                match self.exec_rate_clock_ms(anchor, &policy) {
+                    Ok(ms) if receipt.inclusion_window().rate_clock_ms == ms => (),
+                    Ok(_) | Err(LookupError::Invalid(_)) => continue,
+                    Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
+                }
                 let Some(spend) = receipt.spend() else { continue };
                 if !window.admits_merged_slot(spend.slot, &policy) || envelope.anchor != spend.signed_anchor
                     || envelope.executor_bond != spend.producer
@@ -12957,7 +12966,21 @@ impl VirtualStateProcessor {
         }
     }
 
-    pub(super) fn exec_schedule_policy_at(&self, daa: u64) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
+    /// Compute the candidate clock from the parent named in this consensus
+    /// instance, including a staging instance during IBD. Never substitute
+    /// the virtual tip's median when reading a historical permit.
+    pub(crate) fn exec_rate_clock_ms(
+        &self, parent: BlockHash, policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+    ) -> Result<u64, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError> {
+        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
+        use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
+        let ghostdag = self.ghostdag_store.get_data(parent).map_err(|_| LookupError::Local(HistoryUnavailable))?;
+        let (median, _) = self.window_manager.calc_past_median_time(&ghostdag)
+            .map_err(|_| LookupError::Local(HistoryUnavailable))?;
+        policy.rate_clock.elapsed_ms(median).ok_or(LookupError::Invalid("SCHEDULE parent clock precedes profile origin"))
+    }
+
+    pub(crate) fn exec_schedule_policy_at(&self, daa: u64) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
         self.native_redemption_params_v33.palw_winner_schedule_policy().filter(|policy|
             daa >= policy.activation_daa && self.palw_common_admission_active_at(daa)
             && self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(daa)
@@ -13001,7 +13024,8 @@ impl VirtualStateProcessor {
             let planned = match planned {
                 Some(plan) => {
                     let window = source.inclusion_window(sink, None, virtual_state.daa_score, &policy).ok()?;
-                    window.permits_signing_slot(plan.slot, policy.permit_lifetime_slots).then_some(plan)
+                    let clock = self.exec_rate_clock_ms(sink, &policy).ok()?;
+                    (window.rate_clock_ms == clock && window.permits_signing_slot(plan.slot, policy.permit_lifetime_slots)).then_some(plan)
                 }
                 None => None,
             };

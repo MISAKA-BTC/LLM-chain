@@ -530,6 +530,14 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"TB1 selected ledger unavailable"))
     }
 
+    /// Read elapsed profile milliseconds at a named parent in this instance.
+    /// The prospective DAA selects the same profile as carrier validation.
+    fn palw_schedule_rate_clock_ms(&self, _parent: BlockHash, _daa: u64) -> Result<Option<u64>, crate::palw_state_v2::exec_carrier::LookupError> {
+        Err(crate::palw_state_v2::exec_carrier::LookupError::Local(
+            crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+        ))
+    }
+
     /// Accepted short-freeze certificate block, close and FreezeId at the pinned selected tip.
     fn palw_tb1_short_freeze(&self, _tip: BlockHash, _round: BlockHash) -> std::io::Result<Option<[BlockHash; 3]>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected TB1 short certificate unavailable"))

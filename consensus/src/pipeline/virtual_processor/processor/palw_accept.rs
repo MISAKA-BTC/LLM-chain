@@ -4216,7 +4216,16 @@ impl VirtualStateProcessor {
             winner_material_stock_bytes: self.native_redemption_params_v33.palw_winner_material_stock_at(daa_score),
             merged_exec_carriers: Vec::new(),
             exec_carrier: exec_schedule_policy.as_ref()
-                .and_then(|policy| self.exec_carrier_source.get().map(|source| source.resolve(point, policy))),
+                .and_then(|policy| self.exec_carrier_source.get().map(|source| {
+                    use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
+                    use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
+                    let receipt = source.resolve(point, policy)?;
+                    let parent = self.ghostdag_store.get_selected_parent(point.block).map_err(|_| LookupError::Local(HistoryUnavailable))?;
+                    if receipt.inclusion_window().rate_clock_ms != self.exec_rate_clock_ms(parent, policy)? {
+                        return Err(LookupError::Invalid("carrier clock differs from selected parent"));
+                    }
+                    Ok(receipt)
+                })),
             exec_schedule_policy,
             testnet_winner_contracts: testnet_common_tb1
                 && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa_score),

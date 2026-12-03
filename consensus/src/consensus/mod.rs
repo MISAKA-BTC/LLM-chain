@@ -1677,6 +1677,13 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_schedule_rate_clock_ms(&self, parent: BlockHash, daa: u64)
+        -> Result<Option<u64>, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError>
+    {
+        self.virtual_processor.exec_schedule_policy_at(daa)
+            .map(|policy| self.virtual_processor.exec_rate_clock_ms(parent, &policy)).transpose()
+    }
+
     fn palw_tb1_short_freeze(&self, tip: BlockHash, round: BlockHash) -> std::io::Result<Option<[BlockHash; 3]>> {
         self.read_holder_state(tip, |state, _| state.tb1_short_freeze(round))
     }
