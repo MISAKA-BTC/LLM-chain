@@ -128,7 +128,7 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     });
     let policy = SchedulePolicy {
         history_blocks: 2, history_bytes_per_block: 8192,
-            rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentMedianV1 { origin_ms: 0 },
+            rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: 0 },
         activation_daa: cut, generation: 1, purpose_domain: crate::Hash64::from_u64_word(18),
         allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
         plan_anchor: crate::Hash64::from_u64_word(19), max_plan_entries: 8,
@@ -152,7 +152,7 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     params.validate_palw_current_protocol_v1().unwrap();
     let zero_lead_id = params.consensus_schedule_id();
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
-    let shifted = NativeRateClockPolicy::SelectedParentMedianV1 { origin_ms: 1 };
+    let shifted = NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: 1 };
     assert_eq!(shifted.elapsed_ms(0), None);
     assert_eq!(shifted.elapsed_ms(1), Some(0));
     assert_eq!(shifted.elapsed_ms(1001), Some(1000));

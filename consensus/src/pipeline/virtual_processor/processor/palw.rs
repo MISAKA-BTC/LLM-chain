@@ -12974,10 +12974,8 @@ impl VirtualStateProcessor {
     ) -> Result<u64, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError> {
         use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
         use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
-        let ghostdag = self.ghostdag_store.get_data(parent).map_err(|_| LookupError::Local(HistoryUnavailable))?;
-        let (median, _) = self.window_manager.calc_past_median_time(&ghostdag)
-            .map_err(|_| LookupError::Local(HistoryUnavailable))?;
-        policy.rate_clock.elapsed_ms(median).ok_or(LookupError::Invalid("SCHEDULE parent clock precedes profile origin"))
+        let stamp = self.headers_store.get_timestamp(parent).map_err(|_| LookupError::Local(HistoryUnavailable))?;
+        policy.rate_clock.elapsed_ms(stamp).ok_or(LookupError::Invalid("SCHEDULE parent clock precedes profile origin"))
     }
 
     pub(crate) fn exec_schedule_policy_at(&self, daa: u64) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {

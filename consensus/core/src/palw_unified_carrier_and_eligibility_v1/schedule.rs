@@ -16,14 +16,14 @@ use crate::{Hash64, palw_state_v2::PalwBondKeyV2};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum NativeRateClockPolicy {
-    SelectedParentMedianV1 { origin_ms: u64 },
+    SelectedParentTimestampV1 { origin_ms: u64 },
 }
 
 impl NativeRateClockPolicy {
     /// A timestamp preceding the agreed epoch cannot open slot zero.
-    pub fn elapsed_ms(self, selected_parent_median_ms: u64) -> Option<u64> {
+    pub fn elapsed_ms(self, selected_parent_timestamp_ms: u64) -> Option<u64> {
         match self {
-            Self::SelectedParentMedianV1 { origin_ms } => selected_parent_median_ms.checked_sub(origin_ms),
+            Self::SelectedParentTimestampV1 { origin_ms } => selected_parent_timestamp_ms.checked_sub(origin_ms),
         }
     }
 }
@@ -53,6 +53,25 @@ pub struct SchedulePolicy {
     pub max_reservation_changes: u32,
     pub carrier_network: [u8; 32],
     pub flow_cap: Cad1FlowVectorV1,
+}
+
+impl SchedulePolicy {
+    pub fn exec_slot(&self, slot: u64) -> bool {
+        self.exec_slot_mask & (1u64 << (slot % 64)) != 0
+    }
+
+    pub fn control_slot(&self, elapsed_ms: u64) -> Option<u64> {
+        let current = elapsed_ms / super::UAI1_CARRIER_SLOT_MS_V1;
+        (current.saturating_sub(self.permit_lifetime_slots.min(63))..=current).rev().find(|&s| !self.exec_slot(s))
+    }
+
+    /// The selected control header must open a fresh protected slot for its
+    /// successor, even if no EXEC permit has been issued.
+    pub fn next_control_timestamp(&self, slot: u64) -> Option<u64> {
+        let next = (1..=64).filter_map(|n| slot.checked_add(n)).find(|&s| !self.exec_slot(s))?;
+        let NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms } = self.rate_clock;
+        origin_ms.checked_add(next.checked_mul(super::UAI1_CARRIER_SLOT_MS_V1)?)
+    }
 }
 
 /// The canonical freeze, completed before publication of the independent secret.

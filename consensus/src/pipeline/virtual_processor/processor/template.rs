@@ -851,7 +851,21 @@ impl VirtualStateProcessor {
         } else {
             None
         };
-        let timestamp = self.palw_template_stamp_v1(clock, lead_capped, virtual_state.past_median_time, self.template_now())?;
+        let now = self.template_now();
+        let timestamp = self.palw_template_stamp_v1(clock, lead_capped, virtual_state.past_median_time, now)?;
+        let timestamp = if let Some(policy) = self.exec_schedule_policy_at(virtual_state.daa_score) {
+            let stamp = self.headers_store.get_timestamp(virtual_state.ghostdag_data.selected_parent)
+                .map_err(|_| RuleError::MissingParents(vec![virtual_state.ghostdag_data.selected_parent]))?;
+            let next = policy.rate_clock.elapsed_ms(stamp).and_then(|elapsed| policy.control_slot(elapsed))
+                .and_then(|slot| policy.next_control_timestamp(slot))
+                .ok_or_else(|| RuleError::BadPalwCommitmentShape("no advancing protected SCHEDULE slot".into()))?;
+            let proposed = timestamp.max(next);
+            if lead_capped && clock.is_some_and(|clock| clock.granted)
+                && let Err(latest) = kaspa_consensus_core::palw_clock_cursor_v1::palw_clock_lead_admits_v1(proposed, now) {
+                return Err(RuleError::ClockStepTemplateTooFarAhead(proposed, latest, proposed - latest));
+            }
+            proposed
+        } else { timestamp };
         let pruning_point = self.pruning_point_store.read().pruning_point().unwrap();
         let header_pruning_point =
             self.pruning_point_manager.expected_header_pruning_point(virtual_state.ghostdag_data.to_compact()).pruning_point;

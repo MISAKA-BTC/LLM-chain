@@ -1809,8 +1809,8 @@ impl Params {
         if let Some(schedule) = self.palw_winner_schedule_policy() {
             h.write(b"palw_winner_exec_schedule_v1");
             match schedule.rate_clock {
-                crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentMedianV1 { origin_ms } => {
-                    h.write(b"rate_clock_selected_parent_median_v1");
+                crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms } => {
+                    h.write(b"rate_clock_selected_parent_timestamp_v1");
                     h.write(origin_ms.to_le_bytes());
                 }
             }

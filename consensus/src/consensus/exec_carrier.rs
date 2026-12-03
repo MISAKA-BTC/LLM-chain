@@ -1,0 +1,344 @@
+//! The common carrier profile projects one authenticated native block and its
+//! selected-prefix state. Each factory instance owns its own reader.
+use super::Consensus;
+use crate::model::services::reachability::ReachabilityService;
+use kaspa_consensus_core::{
+    Hash64,
+    api::ConsensusApi,
+    block::Block,
+    errors::consensus::ConsensusError,
+    palw_exec_v2::{PalwExecSubtypeV2, PalwExecV2Envelope},
+    palw_execution_lane_v1::{PALW_EXEC_ROUND_MS, palw_execution_round_v1},
+    palw_native_resource_v1::{NativeChainStateV1, NativeDecodeErrorV1},
+    palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as Fault,
+    palw_state_v2::{
+        PalwBondStatusV2,
+        exec_carrier::{CarrierHistory, InclusionWindow, LookupError, NativeCarrierAuthority, ReservationChange, control},
+    },
+    palw_unified_carrier_and_eligibility_v1::{UAI1_CARRIER_SLOT_MS_V1, UnifiedCarrierKindV1 as Kind, UnifiedCarrierV1, schedule::*},
+    pow_layer0::*,
+};
+use sha3::{Digest, Sha3_256};
+use std::{
+    io,
+    sync::{Arc, Weak},
+};
+
+pub(super) struct NativeHistory(pub Weak<Consensus>);
+
+fn missing<T>(_: T) -> LookupError {
+    LookupError::Local(Fault::HistoryUnavailable)
+}
+
+fn packet_error(e: io::Error) -> LookupError {
+    match e.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => LookupError::Invalid("invalid SCHEDULE control input"),
+        _ => missing(e),
+    }
+}
+
+fn header_id(block: Hash64) -> [u8; 32] {
+    Sha3_256::new().chain_update(b"MISAKA/PALW/common-carrier/header/v1").chain_update(block.as_byte_slice()).finalize().into()
+}
+
+impl NativeHistory {
+    fn native(&self) -> Result<Arc<Consensus>, LookupError> {
+        self.0.upgrade().ok_or_else(|| missing(()))
+    }
+
+    fn state(c: &Consensus, parent: Hash64) -> Result<NativeChainStateV1, LookupError> {
+        use crate::pipeline::virtual_processor::PalwWeighFaultV2;
+        let state = c.virtual_processor.palw_candidate_state_v2_checked(parent).map_err(|e| {
+            LookupError::Local(match e {
+                PalwWeighFaultV2::NoOpinion => Fault::HistoryUnavailable,
+                PalwWeighFaultV2::NativeCapacityUnavailable => Fault::CapacityUnavailable,
+                PalwWeighFaultV2::StoreUnreadable => Fault::StoreUnreadable,
+            })
+        })?;
+        if state.last_point().is_none_or(|p| p.block != parent) {
+            return Err(missing(()));
+        }
+        Ok(state)
+    }
+
+    fn body(c: &Consensus, hash: Hash64) -> Result<Block, LookupError> {
+        let body = match c.get_block(hash) {
+            Ok(b) => b,
+            Err(ConsensusError::BlockNotFound(_)) => return Err(missing(hash)),
+            Err(_) => return Err(LookupError::Local(Fault::StoreUnreadable)),
+        };
+        kaspa_consensus_core::palw_tb1::verify_accepted_body(&body, hash).map_err(|e| match e {
+            NativeDecodeErrorV1::Decode(_) => LookupError::Local(Fault::StoreUnreadable),
+            NativeDecodeErrorV1::Resource(_) => LookupError::Local(Fault::CapacityUnavailable),
+        })?;
+        if body.transactions.iter().any(|tx| !tx.id_is_current()) {
+            return Err(LookupError::Local(Fault::StoreUnreadable));
+        }
+        // Also verify bytes omitted from the native transaction Merkle root.
+        let h = &body.header;
+        if if h.version >= kaspa_consensus_core::constants::EVM_HEADER_VERSION {
+            h.evm_payload_hash != kaspa_consensus_core::evm::payload_hash_of_bytes(&body.evm_payload.payload_bytes())
+        } else {
+            !body.evm_payload.is_empty() || h.evm_payload_hash != Hash64::default() || h.evm_commitment_root != Hash64::default()
+        } {
+            return Err(LookupError::Local(Fault::StoreUnreadable));
+        }
+        Ok(body)
+    }
+
+    fn signed(c: &Consensus, body: &Block, physical_parent: Hash64) -> Result<(PalwExecV2Envelope, u64, u16), LookupError> {
+        let h = &body.header;
+        let e = PalwExecV2Envelope::decode(&h.palw_commitment).map_err(|_| LookupError::Invalid("expected signed PXE2 carrier"))?;
+        let params = &c.config.params;
+        let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+            params.net.to_string().as_bytes(),
+            Some(params.genesis.hash),
+        );
+        e.validate_stateless(
+            network,
+            kaspa_consensus_core::hashing::header::pre_pow_hash_64(h),
+            h.hash_merkle_root,
+            h.timestamp,
+            h.nonce,
+            params.genesis.timestamp,
+            |k, m, s, ctx| kaspa_txscript::verify_mldsa87_with_context(k, m, s, ctx).unwrap_or(false),
+        )
+        .map_err(|_| LookupError::Invalid("invalid signed PXE2 carrier"))?;
+        let state = Self::state(c, physical_parent)?;
+        if e.anchor != physical_parent
+            || state.bond(&e.executor_bond).is_none_or(|b| b.status != PalwBondStatusV2::Active || b.pubkey != e.pubkey)
+        {
+            return Err(LookupError::Invalid("PXE2 signer differs from selected bond"));
+        }
+        let (round, index) = match e.subtype {
+            PalwExecSubtypeV2::Tx => {
+                let p = e.tx_permit.ok_or(LookupError::Invalid("missing signed EXEC permit"))?;
+                (p.round, p.permit_index)
+            }
+            PalwExecSubtypeV2::Slice => (palw_execution_round_v1(h.timestamp, params.genesis.timestamp), 0),
+        };
+        Ok((e, round, index))
+    }
+
+    fn coords(c: &Consensus, round: u64, policy: &SchedulePolicy) -> Result<(u64, u16), LookupError> {
+        let slot = round
+            .checked_mul(PALW_EXEC_ROUND_MS)
+            .and_then(|d| c.config.params.genesis.timestamp.checked_add(d))
+            .and_then(|stamp| policy.rate_clock.elapsed_ms(stamp))
+            .map(|elapsed| elapsed / UAI1_CARRIER_SLOT_MS_V1)
+            .ok_or(LookupError::Invalid("signed round outside native clock"))?;
+        Ok((slot, 0))
+    }
+}
+
+impl NativeCarrierAuthority for NativeHistory {
+    type Error = LookupError;
+    fn template_window(&self, parent: Hash64, _: u64, policy: &SchedulePolicy) -> Result<InclusionWindow, Fault> {
+        let c = self.0.upgrade().ok_or(Fault::HistoryUnavailable)?;
+        let elapsed = c.virtual_processor.exec_rate_clock_ms(parent, policy).map_err(|e| match e {
+            LookupError::Local(f) => f,
+            _ => Fault::HistoryUnavailable,
+        })?;
+        Ok(InclusionWindow { accepting_slot: policy.control_slot(elapsed).ok_or(Fault::HistoryUnavailable)?, rate_clock_ms: elapsed })
+    }
+
+    fn eligible_schedule_slots(
+        &self,
+        parent: Hash64,
+        freeze: &ScheduleFreeze,
+        policy: &SchedulePolicy,
+    ) -> Result<Vec<u64>, LookupError> {
+        let c = self.native()?;
+        let state = Self::state(&c, parent)?;
+        c.virtual_processor
+            .with_carrier_history(&state, |view| control::eligible_slots(view, parent, &state, freeze, policy))
+            .map_err(packet_error)
+    }
+
+    fn verify_carrier(
+        &self,
+        accepting_parent: Hash64,
+        hash: Hash64,
+        policy: &SchedulePolicy,
+    ) -> Result<(UnifiedCarrierV1, Vec<ReservationChange>), LookupError> {
+        let c = self.native()?;
+        let body = Self::body(&c, hash)?;
+        let parent = self.selected_parent(hash)?;
+        let elapsed = c.virtual_processor.exec_rate_clock_ms(parent, policy)?;
+        let kind = match body.header.pow_algo_id {
+            POW_ALGO_ID_HEARTBEAT_V1 => Kind::Heartbeat,
+            POW_ALGO_ID_PALW_COMMITTED_V2 | POW_ALGO_ID_PALW_EXEC_V3 => Kind::RealAttempt,
+            POW_ALGO_ID_KHEAVYHASH | POW_ALGO_ID_ARGON2ID | POW_ALGO_ID_BLAKE2B_SHA3 => Kind::BaseBlock,
+            POW_ALGO_ID_PALW_ROUND_V1 => Kind::ExecCarrier,
+            _ => return Err(LookupError::Invalid("unsupported common carrier native lane")),
+        };
+        let slot = if kind == Kind::ExecCarrier {
+            let (_, round, index) = Self::signed(&c, &body, parent)?;
+            let (slot, expected) = Self::coords(&c, round, policy)?;
+            if !policy.exec_slot(slot) || index != expected {
+                return Err(LookupError::Invalid("PXE2 permit outside reserved EXEC slots"));
+            }
+            slot
+        } else {
+            if parent != accepting_parent {
+                return Err(LookupError::Invalid("control carrier outside its selected prefix"));
+            }
+            let slot = policy.control_slot(elapsed).ok_or(LookupError::Invalid("no admissible control slot"))?;
+            if policy.next_control_timestamp(slot).is_none_or(|t| body.header.timestamp < t) {
+                return Err(LookupError::Invalid("control timestamp does not open a successor slot"));
+            }
+            slot
+        };
+        let (bytes, flow) = policy
+            .carrier_meter
+            .measure(&body, &c.services.mass_calculator)
+            .ok_or(LookupError::Invalid("common carrier charge overflow"))?;
+        let state = Self::state(&c, parent)?;
+        let changes = c
+            .virtual_processor
+            .with_carrier_history(&state, |view| control::changes(view, parent, &body, &state, policy))
+            .map_err(packet_error)?;
+        if kind == Kind::ExecCarrier && !changes.is_empty() {
+            return Err(LookupError::Invalid("control change in EXEC carrier"));
+        }
+        Ok((
+            UnifiedCarrierV1 {
+                version: 1,
+                network_id: policy.carrier_network,
+                policy_generation: policy.generation,
+                global_slot: slot,
+                carrier_kind: kind,
+                header_id: header_id(hash),
+                rate_clock_ms: elapsed,
+                payload_wire_bytes: bytes,
+                payload_flow: flow,
+            },
+            changes,
+        ))
+    }
+}
+
+impl ScheduleSlotAuthority for NativeHistory {
+    fn permit_coordinates(&self, parent: Hash64, anchor: Hash64, round: u64) -> Result<(u64, u16), LookupError> {
+        let c = self.native()?;
+        if !c.services.reachability_service.try_is_chain_ancestor_of(anchor, parent).map_err(missing)? {
+            return Err(LookupError::Invalid("signed anchor outside selected prefix"));
+        }
+        let policy = c.config.params.palw_winner_schedule_policy().ok_or(LookupError::Invalid("absent common carrier policy"))?;
+        Self::coords(&c, round, &policy)
+    }
+}
+
+impl CarrierHistory for NativeHistory {
+    fn selected_parent(&self, hash: Hash64) -> Result<Hash64, LookupError> {
+        use crate::model::stores::ghostdag::GhostdagStoreReader;
+        self.native()?.storage.ghostdag_store.get_selected_parent(hash).map_err(missing)
+    }
+
+    fn assignment_publication(
+        &self,
+        parent: Hash64,
+        anchor: Hash64,
+        round: u64,
+        policy: &SchedulePolicy,
+    ) -> Result<Option<(Hash64, PublishedSchedule)>, LookupError> {
+        let c = self.native()?;
+        let (slot, _) = self.permit_coordinates(parent, anchor, round)?;
+        if !policy.exec_slot(slot) {
+            return Ok(None);
+        }
+        let state = Self::state(&c, anchor)?;
+        let plans = c
+            .virtual_processor
+            .with_carrier_history(&state, |view| SchedulePlan::read_all(view, policy, anchor))
+            .map_err(packet_error)?;
+        for plan in plans {
+            let r = plan.round();
+            let Some(v) = state.retained_schedule_slot(r.generation, r.round, slot, policy).map_err(packet_error)? else { continue };
+            if !v.eligible {
+                continue;
+            }
+            let mut at = v.freeze_block;
+            for _ in 0..plan.limits().max_span {
+                if at == anchor {
+                    break;
+                }
+                at = crate::processes::reachability::inquirer::get_next_chain_ancestor(
+                    &*c.storage.reachability_store.read(),
+                    anchor,
+                    at,
+                )
+                .map_err(missing)?;
+                let blue = c.get_header(at).map_err(missing)?.blue_score;
+                if blue >= plan.timing().deadline_exclusive {
+                    break;
+                }
+                if blue <= plan.timing().release_from {
+                    continue;
+                }
+                if c.virtual_processor
+                    .with_carrier_history(&state, |view| view.palw_coinbase_commitment(at))
+                    .map_err(missing)?
+                    .is_none()
+                {
+                    continue;
+                }
+                match c.palw_schedule_publication(parent, anchor, v.freeze_block, at, r.generation, r.round) {
+                    Ok(p) => return Ok(p.assignment_at(slot).map(|_| (at, p))),
+                    Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
+                    Err(e) => return Err(packet_error(e)),
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn published_spend(
+        &self,
+        parent: Hash64,
+        hash: Hash64,
+        policy: &SchedulePolicy,
+    ) -> Result<(PublishedSchedule, Hash64, ScheduledSpend), LookupError> {
+        let c = self.native()?;
+        let body = Self::body(&c, hash)?;
+        let anchor = self.selected_parent(hash)?;
+        let (e, round, index) = Self::signed(&c, &body, anchor)?;
+        let (certificate, p) =
+            self.assignment_publication(parent, anchor, round, policy)?.ok_or(LookupError::Invalid("no signed EXEC assignment"))?;
+        let (slot, expected) = Self::coords(&c, round, policy)?;
+        let (work, purpose, producer) = p.assignment_at(slot).ok_or(LookupError::Invalid("unassigned EXEC slot"))?;
+        let signed_purpose = match e.subtype {
+            PalwExecSubtypeV2::Tx => ExecPurpose::Transactions,
+            PalwExecSubtypeV2::Slice => ExecPurpose::Slice,
+        };
+        if producer != e.executor_bond || purpose != signed_purpose || index != expected {
+            return Err(LookupError::Invalid("signed EXEC use differs from frozen assignment"));
+        }
+        let spend = ScheduledSpend {
+            work,
+            producer,
+            slot,
+            schedule_id: p.schedule_id(),
+            signed_anchor: anchor,
+            signed_round: round,
+            permit_index: index,
+            header: header_id(hash),
+            purpose,
+        };
+        let expected = match purpose {
+            ExecPurpose::Transactions => spend.tx_binding().map(|b| b.marker()),
+            ExecPurpose::Slice => spend.slice_marker(),
+        };
+        let marker = body.transactions.first().ok_or(LookupError::Invalid("missing EXEC coinbase"))?;
+        if expected.is_none()
+            || c.services
+                .coinbase_manager
+                .palw_coinbase_commitment(&marker.payload)
+                .map_err(|_| LookupError::Invalid("invalid EXEC coinbase"))?
+                != expected
+        {
+            return Err(LookupError::Invalid("coinbase differs from signed EXEC assignment"));
+        }
+        Ok((p, certificate, spend))
+    }
+}

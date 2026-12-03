@@ -139,6 +139,10 @@ impl ConsensusApi for CloseHistory<'_> {
 }
 
 impl VirtualStateProcessor {
+    pub(crate) fn with_carrier_history<T>(&self, state: &PalwChainStateV2, read: impl FnOnce(&dyn ConsensusApi) -> T) -> T {
+        read(&CloseHistory(self, Some(state)))
+    }
+
     pub(crate) fn check_tb1_conflict_at(
         &self, state: &PalwChainStateV2, parent: Hash64, daa: u64, payload: &[u8],
     ) -> std::io::Result<Option<(Hash64, u8)>> {

@@ -624,7 +624,7 @@ mod tests {
             "palw_exec_schedule" => {
                 params.palw_exec_schedule = Some(crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy {
                     history_blocks: 2, history_bytes_per_block: 8192,
-            rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentMedianV1 { origin_ms: 0 },
+            rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: 0 },
                     activation_daa: at.daa_score(), generation: 1, purpose_domain: crate::Hash64::from_u64_word(1),
                     allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
         plan_anchor: crate::Hash64::from_u64_word(19), max_plan_entries: 8,
