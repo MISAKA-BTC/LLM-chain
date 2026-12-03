@@ -197,10 +197,11 @@ pub fn preview_request(
     packet: &[u8],
     params: &Params,
     state: &PalwChainStateV2,
-    daa: u64,
-    blue: u64,
+    candidate_clock: Option<(u64, u64)>,
     unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
 ) -> Result<(CommonRecovery, Hash64), &'static str> {
+    let point = state.last_point().ok_or("missing selected parent")?;
+    let (daa, blue) = (point.daa_score, point.blue_score);
     if packet.len() > MAX_PREVIEW_BYTES
         || !params.palw_tb1_common_roles_active_at(daa)
         || !params.palw_t12_initial_recovery_active_at(daa)
@@ -211,9 +212,7 @@ pub fn preview_request(
     let (body, manifest) = packet.split_at(size);
     let terms: CommonRecovery = borsh::from_slice(&body[..BODY_LEN]).map_err(|_| "invalid common recovery request")?;
     let original: Tb1BootstrapPlan = borsh::from_slice(manifest).map_err(|_| "invalid original plan")?;
-    let point = state.last_point().ok_or("missing selected parent")?;
-    if (daa, blue) != (point.daa_score, point.blue_score)
-        || state.tb1_initial_recovery().map_err(|_| "invalid dedicated recovery state")?.is_some()
+    if state.tb1_initial_recovery().map_err(|_| "invalid dedicated recovery state")?.is_some()
         || state.tb1_common_initial_recovery().map_err(|_| "invalid common recovery state")?.is_some()
         || params.palw_tb1_bootstrap_plan_at(daa) != Some(terms.predecessor)
         || state.tb1_bootstrap_prepared_block(point.block, terms.predecessor).map_err(|_| "unknown preparation state")?.is_some()
@@ -222,13 +221,22 @@ pub fn preview_request(
     }
     // The reviewed state belongs to the selected tip; only a descendant can carry the certificate.
     let earliest_blue = blue.checked_add(1).ok_or("no possible recovery child blue score")?;
-    if domain == KEY_BOUND_DOMAIN {
-        check_fresh_custody(earliest_blue, terms.plan.rounds.each_ref().map(|r| r.vss_and_freeze_blue[0]))?;
+    let (inclusion_daa, inclusion_blue) = candidate_clock.unwrap_or((daa.max(terms.valid_from_daa), earliest_blue));
+    if inclusion_daa < daa || inclusion_blue < earliest_blue {
+        return Err("recovery template clock precedes its parent");
     }
-    terms.check_terms(&original, params, daa.max(terms.valid_from_daa), earliest_blue)?;
+    if params.palw_tb1_bootstrap_plan_at(inclusion_daa) != Some(terms.predecessor) {
+        return Err("wrong TB1 predecessor at recovery inclusion");
+    }
+    if domain == KEY_BOUND_DOMAIN {
+        // The operator CLI reads the recovery duty through the next header's parent opening.
+        let binding_parent = inclusion_blue.checked_add(1).ok_or("no recovery duty visibility window")?;
+        check_fresh_custody(binding_parent, terms.plan.rounds.each_ref().map(|r| r.vss_and_freeze_blue[0]))?;
+    }
+    terms.check_terms(&original, params, inclusion_daa, inclusion_blue)?;
     terms.check_cohort(params, state, unspent)?;
-    if super::stage_capacity::Allocation::check(params, state, terms.assignment(), &terms.plan, earliest_blue,
-        daa.max(terms.valid_from_daa), terms.terms.evidence_until_exclusive).map_err(|_| "invalid TB1 capacity ledger")?.is_none() {
+    if super::stage_capacity::Allocation::check(params, state, terms.assignment(), &terms.plan, inclusion_blue,
+        inclusion_daa, terms.terms.evidence_until_exclusive).map_err(|_| "invalid TB1 capacity ledger")?.is_none() {
         return Err("common TB1 staged capacity unavailable");
     }
     Ok((terms, approval_id(domain, body)))

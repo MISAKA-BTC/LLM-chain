@@ -820,17 +820,26 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let header = node.client.get_block(tip, false).await.map_err(error)?.header;
         if header.hash != tip { return Err(error("recovery review header differs from the selected tip")); }
-        let earliest_blue = header.blue_score.checked_add(1).ok_or_else(|| error("no possible recovery child blue score"))?;
+        let change = tx.outputs.first().ok_or_else(|| error("missing recovery carrier change output"))?;
+        let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
+        let template = node.client.get_block_template(address, Vec::new()).await.map_err(error)?;
+        let block = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
+        if !template.is_synced || !block.header.direct_parents().contains(&tip) {
+            return Err(error("recovery requires a synchronized template on the reviewed tip"));
+        }
+        let (daa, blue) = (block.header.daa_score, block.header.blue_score);
         let (assignment, packet) = common_rebootstrap::key_bound_signed_preview(
-            &tx.payload, &node.params, header.daa_score, earliest_blue,
+            &tx.payload, &node.params, daa, blue,
         ).map_err(error)?;
         let ruleset = common_rebootstrap::authorized_ruleset(&node.params).ok_or_else(|| error("missing common recovery ruleset"))?;
         let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
-            view: "tb1-common-recovery-preview".into(), key: format!("{tip}/{}", faster_hex::hex_string(packet)),
+            view: "tb1-common-recovery-preview".into(), key: format!("{tip}/{}/{daa}/{blue}", faster_hex::hex_string(packet)),
         }).await.map_err(error)?;
         let review: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
         if !response.available || !response.found || response.now_daa != header.daa_score
             || review["point"] != tip.to_string() || review["assignment"] != assignment.to_string()
+            || review["committedRoot"] != block.header.palw_state_root.to_string()
+            || review["candidateClock"] != serde_json::json!([daa, blue])
             || review["commonRecoveryRuleset"] != ruleset.to_string()
             || node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
             return Err(error("signed recovery is no longer eligible at the selected tip"));

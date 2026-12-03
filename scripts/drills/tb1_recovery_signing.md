@@ -38,7 +38,7 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-recovery \
   --funding "$FUNDING" --output-packet "$PACKET"
 ```
 
-取引ID・使用入力・実費を確認した送信者は `misaka --network testnet-12 --rpc "$WRPC" mining submit-lifecycle-packet --packet "$PACKET"` で提出する。収録後は、復旧block適用後の状態を親に持つ選択blockで次の照会を実行する。台帳に保存された旧席の署名を収録時のDAA・blueで再検証し、後継4鍵のcommitmentと計画が承認済みdigestに一致することを確認する。
+取引ID・使用入力・実費を確認した送信者は `misaka --network testnet-12 --rpc "$WRPC" mining submit-lifecycle-packet --packet "$PACKET"` で提出する。送信時には同期済みテンプレートのDAA・blueと選択親のPALW状態rootを使い、証明書の期限、4席の鍵登録余裕、段階別予約を再照合する。収録後は、復旧block適用後の状態を親に持つ選択blockで次の照会を実行する。台帳に保存された旧席の署名を収録時のDAA・blueで再検証し、後継4鍵のcommitmentと計画が承認済みdigestに一致することを確認する。
 
 `misaka --network testnet-12 --rpc "$WRPC" mining review-tb1-recovery --pinned-block "$BLOCK" --approved-assignment "$APPROVED_ASSIGNMENT"`
 

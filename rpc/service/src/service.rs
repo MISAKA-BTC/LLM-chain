@@ -4249,20 +4249,27 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         }
         if request.view == "tb1-common-recovery-preview" {
             use kaspa_consensus_core::Hash64;
-            let invalid = || RpcError::General("expected TIP/even-length hex recovery request (maximum 65536 bytes)".into());
-            let (point, encoded) = request.key.split_once('/').ok_or_else(invalid)?;
+            let invalid = || RpcError::General("expected TIP/HEX[/DAA/BLUE] (maximum 65536 packet bytes)".into());
+            let mut fields = request.key.split('/');
+            let point = fields.next().ok_or_else(invalid)?;
+            let encoded = fields.next().ok_or_else(invalid)?;
+            let candidate_clock = match (fields.next(), fields.next(), fields.next()) {
+                (None, None, None) => None,
+                (Some(daa), Some(blue), None) => Some((daa.parse::<u64>().map_err(|_| invalid())?, blue.parse::<u64>().map_err(|_| invalid())?)),
+                _ => return Err(invalid()),
+            };
             let tip = point.parse::<Hash64>().map_err(|_| invalid())?;
             if encoded.is_empty() || encoded.len() > 2 * 65536 || encoded.len() % 2 != 0 { return Err(invalid()); }
             let mut packet = vec![0; encoded.len() / 2];
             faster_hex::hex_decode(encoded.as_bytes(), &mut packet).map_err(|_| invalid())?;
             let instance = self.consensus_manager.consensus();
             let session = instance.session().await;
-            let (daa, assignment) = session.spawn_blocking(move |api| api.palw_tb1_common_recovery_preview(tip, &packet))
+            let (daa, assignment, committed_root) = session.spawn_blocking(move |api| api.palw_tb1_common_recovery_preview(tip, &packet, candidate_clock))
                 .await.map_err(|e| RpcError::General(e.to_string()))?;
             let ruleset = kaspa_consensus_core::palw_tb1::common_rebootstrap::authorized_ruleset(&self.config.params)
                 .ok_or_else(|| RpcError::General("common recovery schedule or capacity policy missing".into()))?;
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
-                view_json: serde_json::json!({"point":tip,"assignment":assignment,"commonRecoveryRuleset":ruleset}).to_string() });
+                view_json: serde_json::json!({"point":tip,"assignment":assignment,"commonRecoveryRuleset":ruleset,"committedRoot":committed_root,"candidateClock":candidate_clock}).to_string() });
         }
         if request.view == "tb1-recovery-anchor" {
             use kaspa_consensus_core::Hash64;

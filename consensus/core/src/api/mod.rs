@@ -491,7 +491,8 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected common PANEL intake unavailable"))
     }
 
-    fn palw_tb1_common_recovery_preview(&self, _tip: BlockHash, _packet: &[u8]) -> std::io::Result<(u64, BlockHash)> {
+    fn palw_tb1_common_recovery_preview(&self, _tip: BlockHash, _packet: &[u8], _candidate_clock: Option<(u64, u64)>)
+        -> std::io::Result<(u64, BlockHash, BlockHash)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 common recovery preview unavailable"))
     }
 
