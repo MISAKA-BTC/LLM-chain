@@ -1,13 +1,55 @@
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from contextlib import ExitStack
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import json
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from t12_smol_order_series import order_cash_flow, order_delta, selected_orders, order_creator_fees, order_fee_payments, sale_payment, service_accrual, service_payments
 
 
 class SelectedOrdersTests(unittest.TestCase):
+    def test_distribution_before_any_market_orders(self):
+        import t12_smol_order_series as series
+        final, source, award, child = 'final', 'source', 'award', 'child'
+        claim = dict(claim='claim', attempt='attempt', winner=dict(model=series.SMOL), finalBlock=final,
+                     payout='payer', minerBond=dict(transactionId='bond', index=3), close='close', slot=1, reservation='res')
+        fleet = dict(checkpoint=dict(genesis='network', parent=award, parentStateRoot='root', palwCommitment='commit'),
+                     nodes=[dict(peer=str(i), importEpoch=2) for i in range(4)])
+        position = dict(claim='claim', attempt='attempt', model=series.SMOL, creator='registered', bondPayout='payer',
+                        minerBondTx='bond', minerBondIndex=3, reservation='res', awardSource=source, awardBlock=award,
+                        marketTerminal=award, committedRoot='commit', coinbaseSompi=100, rewardAtoms='12')
+        funding = dict(block=award, sourceDaa=15, subsidySompi=100, txid='coinbase',
+                       **{k:claim[k] for k in ('claim','attempt','close','slot','reservation')})
+        def interval(peer, start, end, ids, maximum):
+            if ids:
+                self.assertEqual((start, end, ids), (award, child, ['coinbase']))
+                return [award, child], {'coinbase':child}
+            return [final, source, award, child], {}
+        with TemporaryDirectory() as root, ExitStack() as stack:
+            args = SimpleNamespace(distribution_only=True, final_child=source, claim='claim', marker='marker',
+                                   attempt='attempt', fixture=Path(__file__), output=Path(root)/'result',
+                                   end=child, funding_block=[], max_blocks=4)
+            def stub(name, **kw):
+                return stack.enter_context(patch.object(series, name, **kw))
+            stub('collect_final', return_value=dict(final=claim, fleet=fleet))
+            stub('observe', return_value=fleet)
+            stub('pinned_carriage', return_value=dict(parent=award, root='root'))
+            stub('selected_orders', side_effect=interval)
+            stub('read_committed_state', side_effect=[(dict(parent=source), {}), (dict(parent=award), {})])
+            stub('check_trade', return_value={'minerAtoms':'12'})
+            stub('block_read', return_value=dict(header=dict(hash=source, daaScore=15)))
+            reader = stack.enter_context(patch.object(series.subprocess, 'check_output',
+                                                      side_effect=[json.dumps(position), json.dumps(funding)]))
+            result = series.collect(args, [Mock() for _ in range(4)])
+            self.assertEqual(result['awardFunding']['acceptingBlock'], child)
+            self.assertEqual(reader.call_count, 2)
+            self.assertEqual(json.loads((args.output/'position-distribution.json').read_text()), result)
+            self.assertFalse((args.output/'order-series.json').exists())
+
     def check(self, blocks, rows):
         rpc = Mock()
         rpc.call.return_value = {'removedChainBlockHashes':[], 'addedChainBlockHashes':blocks,

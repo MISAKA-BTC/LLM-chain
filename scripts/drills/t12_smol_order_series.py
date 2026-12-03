@@ -1,6 +1,7 @@
 """Verify registered SmolLM2 Final, award and accepted POSITION order identities on four nodes.
 
-The buy and sell must name the awarded miner bond. --end is a selected child
+With --distribution-only the report stops after checking the accepted award funding and
+the POSITION balance transition. For the order series the buy and sell must name the awarded miner bond. --end is a selected child
 committing a state at or after both acceptances. This verifies accepted order
 IDs, terms and the aggregate market and miner-bond movement at each acceptance.
 The sale also requires its order-keyed net payout row and accepted native coinbase output.
@@ -237,7 +238,11 @@ def service_payments(chain, award, credits, after, queue_at, open_body, accepted
 
 
 def collect(args, peers):
-    require(args.buy_tx != args.sell_tx, 'buy and sell require distinct transaction IDs')
+    distribution_only = getattr(args, 'distribution_only', False)
+    sides = () if distribution_only else ('buy', 'sell')
+    if sides:
+        require(all((args.buy_source, args.buy_tx, args.sell_source, args.sell_tx)), 'supply the buy and sell sources and transaction IDs')
+        require(args.buy_tx != args.sell_tx, 'buy and sell require distinct transaction IDs')
     args.output.mkdir(parents=True, exist_ok=False)
     final = collect_final(peers,args.final_child,args.claim,args.marker,args.attempt,args.fixture,args.output/'final')
     claim = final['final']
@@ -253,7 +258,7 @@ def collect(args, peers):
     for peer in peers[1:]:
         require(pinned_carriage(peer,args.end) == carriage, 'terminal state differs among four nodes')
     sources = {}
-    for side in ('buy', 'sell'):
+    for side in sides:
         block = getattr(args, side + '_source')
         path = args.output / (side + '-source.json')
         write_new(path, block_read(peers[0], block, True))
@@ -263,37 +268,45 @@ def collect(args, peers):
             path = args.output / f'order-funding-{block}.json'
             write_new(path, block_read(peers[0], block, True))
             sources[block] = path
+    def read_position(evidence):
+        return json.loads(subprocess.check_output([
+            str(args.fixture.resolve(strict=True)), '--read-t12-position', '-', 'testnet-12', str(carriage_path),
+            carriage['parent'], carriage['root'], checkpoint['palwCommitment'], args.claim, args.attempt,
+            claim['payout'], *evidence]))
+
     views = {}
-    for side in ('buy', 'sell'):
+    for side in sides:
         body_hash = getattr(args, side + '_source')
         txid = getattr(args, side + '_tx')
         source = sources[body_hash]
         funding_files = [str(path) for block, path in sources.items() if block != body_hash]
-        result = json.loads(subprocess.check_output([
-            str(args.fixture.resolve(strict=True)), '--read-t12-position','-','testnet-12',str(carriage_path),
-            carriage['parent'],carriage['root'],checkpoint['palwCommitment'],args.claim,args.attempt,claim['payout'],
-            str(source),txid,side,*funding_files]))
-        require(result['model'] == SMOL and result['claim'] == args.claim and result['attempt'] == args.attempt
-                and result['reservation'] == claim['reservation'] and result['bondPayout'] == claim['payout']
-                and result['minerBondTx'] == claim['minerBond']['transactionId'] and result['minerBondIndex'] == claim['minerBond']['index']
-                and result['order']['sourceBlock'] == body_hash and result['order']['txid'] == txid
-                and result['order']['side'] == side and result['committedRoot'] == checkpoint['palwCommitment'],
-                'POSITION evidence differs from the Final or order')
+        result = read_position([str(source), txid, side, *funding_files])
+        require(result['order']['sourceBlock'] == body_hash and result['order']['txid'] == txid
+                and result['order']['side'] == side, 'POSITION order identity differs')
         views[side] = result
-    require({k:v for k,v in views['buy'].items() if k != 'order'} ==
-            {k:v for k,v in views['sell'].items() if k != 'order'}, 'different terminal award or state')
-    state = views['buy']
+    if sides:
+        require({k:v for k,v in views['buy'].items() if k != 'order'} ==
+                {k:v for k,v in views['sell'].items() if k != 'order'}, 'different terminal award or state')
+        state = views['buy']
+    else:
+        state = read_position([])
+    require(state['model'] == SMOL and state['claim'] == args.claim and state['attempt'] == args.attempt
+            and state['reservation'] == claim['reservation'] and state['bondPayout'] == claim['payout']
+            and state['minerBondTx'] == claim['minerBond']['transactionId'] and state['minerBondIndex'] == claim['minerBond']['index']
+            and state['committedRoot'] == checkpoint['palwCommitment'], 'POSITION award differs from the Final or terminal state')
     require(state['creator'] == 'registered', 'unexpected SmolLM2 market fee schedule')
     agreed = None
     for peer in peers:
-        chain, events = selected_orders(peer,claim['finalBlock'],args.end,[args.buy_tx,args.sell_tx],args.max_blocks)
+        chain, events = selected_orders(peer,claim['finalBlock'],args.end,[views[side]['order']['txid'] for side in sides],args.max_blocks)
         rank = {block:i for i,block in enumerate(chain)}
         require(len(chain)>1 and chain[1] == args.final_child, 'Final commitment no longer selected')
         source, award, market = state['awardSource'], state['awardBlock'], state['marketTerminal']
         require(all(b in rank for b in (source,award,market)), 'award or market settlement outside Final lineage')
-        require(rank[source]+1 == rank[award] <= rank[market] < rank[events[args.buy_tx]]
-                < rank[events[args.sell_tx]] < rank[args.end], 'award, allocation or accepted order out of sequence')
-        for side in ('buy','sell'):
+        require(rank[source]+1 == rank[award] <= rank[market] < rank[args.end], 'award or allocation out of sequence')
+        if sides:
+            require(rank[market] < rank[events[args.buy_tx]] < rank[events[args.sell_tx]] < rank[args.end],
+                    'accepted orders out of sequence')
+        for side in sides:
             tx_source = views[side]['order']['sourceBlock']
             accepting = events[views[side]['order']['txid']]
             require(tx_source in rank and rank[tx_source]+1 == rank[accepting],
@@ -331,8 +344,8 @@ def collect(args, peers):
             'terminal checkpoint or import generation changed')
     result = dict(final=claim, awardAndPositions={k:v for k,v in state.items() if k != 'order'},
                   acceptedOrders={side:dict(views[side]['order'],acceptingBlock=agreed[1][views[side]['order']['txid']])
-                                  for side in ('buy','sell')}, fleet=last)
-    result['orderNetworkFeesVerified'] = all(views[side]['order'].get('networkFeeSompi') is not None for side in ('buy', 'sell'))
+                                  for side in sides}, fleet=last)
+    result['orderNetworkFeesVerified'] = all(views[side]['order'].get('networkFeeSompi') is not None for side in sides) if sides else None
     result['marketTransition'] = dict(block=terminal, child=child, beforeCarriage=before_cut, before=before,
                                       afterCarriage=after_cut, after=after)
     result['allocation'] = allocation
@@ -345,10 +358,7 @@ def collect(args, peers):
     award_block = state['awardBlock']
     award_file = args.output/'award-block.json'
     write_new(award_file, block_read(peers[0], award_block, True))
-    funding = json.loads(subprocess.check_output([
-        str(args.fixture.resolve(strict=True)), '--read-t12-position', '-', 'testnet-12', str(carriage_path),
-        carriage['parent'], carriage['root'], checkpoint['palwCommitment'], args.claim, args.attempt, claim['payout'],
-        str(award_file)]))
+    funding = read_position([str(award_file)])
     require(funding['block'] == award_block and funding['subsidySompi'] == state['coinbaseSompi']
             and all(funding[key] == claim[key] for key in ('claim', 'attempt', 'close', 'slot', 'reservation')),
             'award funding output differs from the Final slot or subsidy')
@@ -358,6 +368,15 @@ def collect(args, peers):
     award_child = chain[chain.index(award_block) + 1]
     accepted_coinbase(award_block, award_child, funding['txid'])
     result['awardFunding'] = dict(funding, acceptingBlock=award_child)
+
+    if distribution_only:
+        closing_view = observe(peers, args.end)
+        require(closing_view['checkpoint'] == last['checkpoint'] and
+                [(n['peer'], n['importEpoch']) for n in closing_view['nodes']] ==
+                [(n['peer'], n['importEpoch']) for n in last['nodes']], 'terminal state changed during funding check')
+        result['fleet'] = closing_view
+        write_new(args.output/'position-distribution.json', result)
+        return result
 
     plan_cut, plan = read_committed_state(args.fixture, '-', 'testnet-12', peers, award_block, '--read-t12-service',
         [args.claim, state['minerBondTx'], str(state['minerBondIndex']), claim['close'], str(args.output/'final'/'exec-close.json'),
@@ -462,7 +481,10 @@ if __name__ == '__main__':
     parser.add_argument('--sell-move-index', type=int,
                         help='exact native market move index (default: search indices 0 through 1023)')
     parser.add_argument('--attempt',required=True)
-    for field in ('claim','marker','final-child','end','buy-source','buy-tx','sell-source','sell-tx'):
+    parser.add_argument('--distribution-only', action='store_true', help='verify the reward distribution before any market orders')
+    for field in ('buy-source','buy-tx','sell-source','sell-tx'):
+        parser.add_argument('--'+field,type=hash64)
+    for field in ('claim','marker','final-child','end'):
         parser.add_argument('--'+field,type=hash64,required=True)
     args = parser.parse_args()
     with ExitStack() as stack:
