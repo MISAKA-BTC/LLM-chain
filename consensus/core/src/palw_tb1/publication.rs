@@ -310,7 +310,7 @@ pub fn with_published_batch<T>(
     read(&rows)
 }
 
-pub(super) fn certificate_commitment(batch: Hash64, cert: &Tb1BeaconCertificate<'_, usize>) -> io::Result<[u8; 64]> {
+pub(crate) fn certificate_commitment(batch: Hash64, cert: &Tb1BeaconCertificate<'_, usize>) -> io::Result<[u8; 64]> {
     let mut h = Sha3_512::new()
         .chain_update(b"MISAKA/private/TB1/batch-certificate/v1")
         .chain_update(batch.as_bytes())
