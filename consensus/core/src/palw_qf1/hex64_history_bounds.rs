@@ -76,14 +76,31 @@ fn operand_axes(node: &Node, operand: usize, shape: &[Dim], axes: FixedAxes) -> 
     result
 }
 
+/// A reshape preserves row-major order. For [H, groups, width] with one
+/// fixed group, aligned groups occupy exactly width / 64 writer tiles per row.
+fn historical_tiles(reader: &Node, writer: &Node, fixed: FixedAxes, height: u64, reads: u64) -> u64 {
+    if height <= 1 { return 0; }
+    if matches!(reader.prim, Prim::Reshape) && fixed[1].is_some()
+        && let [Dim::H, Dim::Fixed(groups), Dim::Fixed(width)] = reader.out.shape.as_slice()
+        && let [Dim::H, Dim::Fixed(row)] = writer.out.shape.as_slice()
+        && groups.checked_mul(*width) == Some(*row) && *width % 64 == 0
+    {
+        return reads.min((height - 1).saturating_mul(u64::from(*width) / 64));
+    }
+    reads
+}
+
 /// Demand memoises each (context, node, element). Accumulate incoming reads
 /// before charging a shared ancestor, and stop at committed operand openings.
 /// Fixed-state lookups may enter other contexts; keep the existing bound there.
-fn memoised_work(block: &Block, geometry: &[(u64, u64)]) -> Option<(u64, u64)> {
+fn memoised_work(block: &Block, geometry: &[(u64, u64)], height: u64) -> Option<(u64, u64, u64)> {
     let target = geometry.len().checked_sub(1)?;
     let mut requested = vec![0u64; geometry.len()];
     requested[target] = 1;
     let mut axes = vec![FixedAxes::default(); geometry.len()];
+    // Each non-target HistAppend is charged on every incoming edge; summing
+    // separate reader bounds also covers different fixed groups on those edges.
+    let mut history = u64::from(height > 1 && matches!(block.nodes[target].prim, Prim::HistAppend { .. }));
     let mut elements = 0u64;
     let mut terms = 0u64;
     for j in (0..=target).rev() {
@@ -108,6 +125,9 @@ fn memoised_work(block: &Block, geometry: &[(u64, u64)]) -> Option<(u64, u64)> {
             match *input {
                 Ref::Node(k) => {
                     let k = k as usize;
+                    if !block.nodes[k].commit && matches!(block.nodes[k].prim, Prim::HistAppend { .. }) {
+                        history = history.saturating_add(historical_tiles(n, &block.nodes[k], fixed, height, reads));
+                    }
                     let incoming = operand_axes(n, operand, &block.nodes[k].out.shape, fixed);
                     if requested[k] == 0 {
                         axes[k] = incoming;
@@ -123,7 +143,7 @@ fn memoised_work(block: &Block, geometry: &[(u64, u64)]) -> Option<(u64, u64)> {
             }
         }
     }
-    Some((elements, terms))
+    Some((elements, terms, history))
 }
 
 fn dimensions(p: &TirProgramV1, b: &Block, input: Ref, h: usize) -> Vec<usize> {
@@ -221,10 +241,11 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                 cost.pieces = cost.pieces.min(counts.values().copied().fold(0, u64::saturating_add));
             }
             if n.commit {
-                if (cost.elements > LIMITS.max_elements || cost.terms > LIMITS.max_terms)
-                    && let Some((elements, terms)) = memoised_work(block, &geometry) {
+                if (cost.elements > LIMITS.max_elements || cost.terms > LIMITS.max_terms || cost.historical_openings > 0)
+                    && let Some((elements, terms, history)) = memoised_work(block, &geometry, h as u64) {
                     cost.elements = cost.elements.min(elements);
                     cost.terms = cost.terms.min(terms);
+                    cost.historical_openings = cost.historical_openings.min(history);
                 }
                 let pieces = cost.pieces.min(u64::from(inventory));
                 let mut openings = cost.openings.saturating_add(cost.historical_openings);
@@ -252,6 +273,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn historical_rows_use_group_bound_only_for_matching_aligned_layouts() {
+        use misaka_palw_tir::{DType, TensorType};
+        let mut reader = Node { prim: Prim::Reshape, inputs: vec![Ref::Node(0)],
+            out: TensorType::new(DType::I32, vec![Dim::H, Dim::Fixed(32), Dim::Fixed(64)]), commit: false };
+        let writer = Node { prim: Prim::HistAppend { state: 0 }, inputs: vec![],
+            out: TensorType::new(DType::I32, vec![Dim::H, Dim::Fixed(2048)]), commit: false };
+        let fixed = [None, Some((3, 0)), None, None];
+        assert_eq!(historical_tiles(&reader, &writer, fixed, 98, 6272), 97);
+        assert_eq!(historical_tiles(&reader, &writer, FixedAxes::default(), 98, 6272), 6272);
+        assert_eq!(historical_tiles(&reader, &writer, fixed, 1, 64), 0);
+        reader.out.shape[2] = Dim::Fixed(63);
+        assert_eq!(historical_tiles(&reader, &writer, fixed, 98, 6272), 6272);
+    }
+
+    #[test]
     fn matmul_preserves_batch_coordinate_and_transpose_moves_it() {
         use misaka_palw_tir::{DType, TensorType};
         let mut node = Node { prim: Prim::MatMul, inputs: vec![],
@@ -270,9 +306,9 @@ mod tests {
         let node = |inputs| Node { prim: Prim::Add, inputs, out: TensorType::scalar(DType::I32), commit: false };
         let mut block = Block { name: String::new(), carry_in: vec![], carry_out: vec![],
             nodes: vec![node(vec![Ref::Input(0), Ref::Input(0)]), node(vec![Ref::Node(0), Ref::Node(0)])] };
-        assert_eq!(memoised_work(&block, &[(1, 0), (1, 0)]), Some((2, 0)));
+        assert_eq!(memoised_work(&block, &[(1, 0), (1, 0)], 1), Some((2, 0, 0)));
         block.nodes[0].inputs[0] = Ref::State(0);
-        assert_eq!(memoised_work(&block, &[(1, 0), (1, 0)]), None);
+        assert_eq!(memoised_work(&block, &[(1, 0), (1, 0)], 1), None);
     }
 
     #[test]
