@@ -174,7 +174,48 @@ pub struct PlannedPermit {
     pub producer: PalwBondKeyV2,
 }
 
+/// A transaction permit commits its frozen assignment in the coinbase. PXE2
+/// signs the resulting transaction Merkle root. Keep the final header hash
+/// and the replaceable release certificate out of this pre-signing message.
+#[derive(borsh::BorshSerialize)]
+pub struct TxPermitBinding {
+    schedule: Hash64,
+    work: Hash64,
+    producer: PalwBondKeyV2,
+    slot: u64,
+    anchor: Hash64,
+    round: u64,
+    index: u16,
+}
+
+impl TxPermitBinding {
+    pub fn marker(&self) -> [u8; 64] {
+        use sha3::{Digest, Sha3_512};
+        Sha3_512::new()
+            .chain_update(b"MISAKA/PALW/SCHEDULE/exec-tx-permit/v1")
+            .chain_update(borsh::to_vec(self).expect("fixed-width transaction permit"))
+            .finalize()
+            .into()
+    }
+}
+
+impl ScheduledSpend {
+    pub fn tx_binding(&self) -> Option<TxPermitBinding> {
+        (self.purpose == ExecPurpose::Transactions).then(|| TxPermitBinding {
+            schedule: self.schedule_id, work: self.work, producer: self.producer, slot: self.slot,
+            anchor: self.signed_anchor, round: self.signed_round, index: self.permit_index,
+        })
+    }
+}
+
 impl PlannedPermit {
+    pub fn tx_binding(&self) -> Option<TxPermitBinding> {
+        (self.hold.purpose == ExecPurpose::Transactions).then(|| TxPermitBinding {
+            schedule: self.schedule_id, work: self.work, producer: self.producer, slot: self.slot,
+            anchor: self.template_anchor, round: self.signed_round, index: self.index,
+        })
+    }
+
     fn matches_receipt(&self, receipt: &crate::palw_unified_carrier_and_eligibility_v1::schedule::VerifiedScheduleSpend) -> bool {
         let spend = &receipt.spend;
         self.selected_parent == receipt.selected_parent && self.template_anchor == spend.signed_anchor
@@ -741,6 +782,12 @@ mod schedule_binding_tests {
             work: spend.work, hold: CreditHold { freeze, freeze_block: receipt.freeze_block, purpose: spend.purpose }, producer,
         };
         assert!(plan.matches_receipt(&receipt));
+        let marker = plan.tx_binding().unwrap().marker();
+        assert_eq!(marker, spend.tx_binding().unwrap().marker());
+        assert_ne!(marker, ScheduledSpend { slot: spend.slot + 1, ..spend.clone() }.tx_binding().unwrap().marker());
+        assert_ne!(marker, ScheduledSpend { work: id(26), ..spend.clone() }.tx_binding().unwrap().marker());
+        assert_ne!(marker, ScheduledSpend { schedule_id: id(26), ..spend.clone() }.tx_binding().unwrap().marker());
+        assert!(ScheduledSpend { purpose: ExecPurpose::Slice, ..spend.clone() }.tx_binding().is_none());
         assert_eq!(receipt.seed.for_publication(id(16), id(13), &receipt.freeze, id(18), id(17), id(19)), Some(&[20; 32]));
         assert!(receipt.seed.for_publication(id(16), id(13), &receipt.freeze, id(26), id(17), id(19)).is_none());
         assert!(receipt.seed.for_publication(id(16), id(13), &receipt.freeze, id(18), id(26), id(19)).is_none());

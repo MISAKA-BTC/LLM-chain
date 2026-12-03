@@ -225,10 +225,13 @@ impl PalwRoundProducerService {
         let payload =
             session.palw_bond_payout_payload_v2(bond).ok_or_else(|| "the bond is not registered on this node's chain".to_string())?;
         let payout = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
+        let marker = scheduled.map(|plan| plan.tx_binding()
+            .map(|binding| binding.marker()).ok_or("SCHEDULE permit has the wrong purpose")).transpose()?;
+        let extra = marker.map(|id| id.to_vec()).unwrap_or_default();
         let template = self
             .mining_manager
             .clone()
-            .get_block_template(session, MinerData::new(payout.clone(), Vec::new()))
+            .get_block_template(session, MinerData::new(payout.clone(), extra))
             .await
             .map_err(|e| format!("no block template: {e}"))?;
         let mut adapted = session.round_adapt_block_template(template, round, payout).map_err(|e| match e {
@@ -239,6 +242,14 @@ impl PalwRoundProducerService {
             }
             e => format!("the lane refused the template: {e}"),
         })?;
+        if let Some(expected) = marker {
+            let carried = adapted.block.transactions.first()
+                .and_then(|tx| kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&tx.payload))
+                .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker);
+            if carried != Some(expected) {
+                return Err("adapted template lost its SCHEDULE permit commitment".into());
+            }
+        }
         let header0 = adapted.block.header.clone();
         let network_id = self.config.network_id;
         let nonce = tokio::task::spawn_blocking(move || {

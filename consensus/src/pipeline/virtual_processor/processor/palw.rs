@@ -9532,6 +9532,13 @@ impl VirtualStateProcessor {
                     .coinbase_manager
                     .deserialize_coinbase_payload(&transactions.first().ok_or(Refusal::PayoutMismatch)?.payload)
                     .map_err(|_| Refusal::PayoutMismatch)?;
+                if let Some((receipt, _)) = verified {
+                    let binding = receipt.spend().and_then(|spend| spend.tx_binding()).ok_or(Refusal::PermitNotGranted)?;
+                    if kaspa_consensus_core::coinbase::palw_coinbase_marker(coinbase.miner_data.extra_data.as_ref())
+                        != Some(binding.marker()) {
+                        return Err(Refusal::PermitNotGranted);
+                    }
+                }
                 if coinbase.miner_data.script_public_key
                     != kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&bond.payout_payload.as_bytes())
                 {
