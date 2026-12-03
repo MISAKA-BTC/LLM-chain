@@ -27,6 +27,14 @@ pub struct LaunchRules {
     pub recovery_generation: u64,
 }
 
+/// Leased exact-block state for read-only execution. Its registry lives for
+/// the whole call, including all gas-estimation probes.
+pub struct SimulationState {
+    pub state: crate::palw_native_resource_v1::NativeChainStateV1,
+    pub rules: LaunchRules,
+    pub genesis: Hash64,
+}
+
 const TABLE: u8 = 212;
 pub(crate) const FREEZE: &[u8] = b"PQ/emergency-freeze/mldsa87/v1";
 pub(crate) const PREFIX: &[u8] = b"PQ/account/v1/";

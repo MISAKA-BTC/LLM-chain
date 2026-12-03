@@ -262,6 +262,17 @@ pub struct PqExecutionAuthority<'a> {
     pub genesis: kaspa_hashes::Hash64,
 }
 
+impl<'a> PqExecutionAuthority<'a> {
+    pub fn from_profile(
+        registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
+        rules: &kaspa_consensus_core::pq_accounts::LaunchRules,
+        genesis: kaspa_hashes::Hash64,
+    ) -> Option<Self> {
+        let fixed_contracts = std::sync::Arc::new(crate::pq_assets::reviewed_contracts(rules.contracts)?);
+        Some(Self { registry, fixed_contracts, slh_verify_gas: rules.slh_verify_gas, genesis })
+    }
+}
+
 fn execute_block_evm_inner_v2(
     mut state_db: CacheDB<EmptyDB>,
     input: &EvmBlockInput,

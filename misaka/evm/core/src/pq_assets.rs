@@ -200,6 +200,7 @@ mod tests {
         assert!(run(&auth, &call));
         let payment = EthCall { from: EvmAddress::from_bytes(sender), value: EvmU256::from_u128(1), ..call.clone() };
         assert!(!run(&auth, &payment));
+        assert!(crate::sim::estimate_gas_with_authority(&snapshot, &env, &payment, Some(&auth)).is_err());
         let mut pins = BTreeMap::new();
         pins.insert(address, FixedContract { code_hash: B256::ZERO, delegates: Default::default() });
         auth.fixed_contracts = Arc::new(pins);
@@ -207,6 +208,8 @@ mod tests {
         Arc::get_mut(&mut auth.fixed_contracts).unwrap().get_mut(&address).unwrap().code_hash = hash;
         assert!(run(&auth, &call));
         assert!(run(&auth, &payment));
+        let gas = crate::sim::estimate_gas_with_authority(&snapshot, &env, &payment, Some(&auth)).unwrap();
+        assert!(run(&auth, &EthCall { gas_limit: gas, ..payment }));
         let verify = EthCall {
             to: Some(kaspa_consensus_core::evm::MISAKA_MLDSA_VERIFY_PRECOMPILE),
             data: vec![crate::mldsa_verify::F003_SLH_VERSION],

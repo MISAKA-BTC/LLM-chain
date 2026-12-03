@@ -1591,6 +1591,22 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn pq_evm_simulation_state(&self, block: BlockHash)
+        -> std::io::Result<Option<kaspa_consensus_core::pq_accounts::SimulationState>>
+    {
+        let Some(rules) = self.config.params.evm_pq_launch else { return Ok(None) };
+        let header = self.headers_store.get_header(block).map_err(std::io::Error::other)?;
+        if header.daa_score < rules.activation_daa {
+            return Ok(None);
+        }
+        let state = self.virtual_processor.palw_evm_post_state_owned_v2(block).map_err(std::io::Error::other)?
+            .ok_or_else(|| std::io::Error::other("missing PQ simulation state"))?;
+        if !state.last_point().is_some_and(|p| p.block == block && p.daa_score == header.daa_score) {
+            return Err(std::io::Error::other("PQ simulation state differs from requested block"));
+        }
+        Ok(Some(kaspa_consensus_core::pq_accounts::SimulationState { state, rules, genesis: self.config.params.genesis.hash }))
+    }
+
     fn pq_evm_spend_context(
         &self, tip: BlockHash, daa: u64, owner: BlockHash, sender: [u8; 20],
     ) -> std::io::Result<Option<kaspa_consensus_core::pq_accounts::SpendContext>> {

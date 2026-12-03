@@ -198,8 +198,14 @@ pub fn simulate_call_with_authority(
 /// `eth_estimateGas`: binary-search the minimal gas limit that lets the call
 /// succeed. `Err` if the call reverts even at the gas cap.
 pub fn estimate_gas(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall) -> Result<u64, EvmExecError> {
+    estimate_gas_with_authority(snapshot, env, call, None)
+}
+
+pub fn estimate_gas_with_authority(
+    snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall, pq: Option<&crate::executor::PqExecutionAuthority>,
+) -> Result<u64, EvmExecError> {
     let cap = effective_gas(0, env.gas_limit);
-    let at_cap = simulate_call(snapshot, env, &EthCall { gas_limit: cap, ..call.clone() })?;
+    let at_cap = simulate_call_with_authority(snapshot, env, &EthCall { gas_limit: cap, ..call.clone() }, pq)?;
     if !at_cap.success {
         return Err(EvmExecError::InvalidTx("execution reverted at the gas cap (cannot estimate gas)".to_string()));
     }
@@ -211,7 +217,7 @@ pub fn estimate_gas(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCal
         // A hard execution/setup fault (DB miss, invalid env) is NOT "needs more
         // gas" — propagate it rather than silently returning an inflated estimate
         // (audit H-03). Only a genuine revert/OOG (`Ok(false)`) bumps `lo`.
-        let ok = simulate_call(snapshot, env, &EthCall { gas_limit: mid, ..call.clone() })?.success;
+        let ok = simulate_call_with_authority(snapshot, env, &EthCall { gas_limit: mid, ..call.clone() }, pq)?.success;
         if ok {
             hi = mid;
         } else {

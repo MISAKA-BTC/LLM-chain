@@ -289,10 +289,13 @@ impl EthProvider for NodeEthProvider {
     }
 
     async fn eth_call(&self, req: EthCallRequest, block: BlockId) -> EthResult<Vec<u8>> {
-        let (snapshot, env) = self.snapshot_and_env_at(block).await?;
+        let (snapshot, env, state) = self.snapshot_and_env_at(block).await?;
         let call = to_sim_call(&req);
         // revm execution is CPU-bound → spawn_blocking.
-        let outcome = tokio::task::spawn_blocking(move || kaspa_evm::sim::simulate_call(&snapshot, &env, &call))
+        let outcome = tokio::task::spawn_blocking(move || {
+            let pq = simulation_authority(state.as_ref())?;
+            kaspa_evm::sim::simulate_call_with_authority(&snapshot, &env, &call, pq.as_ref())
+        })
             .await
             .map_err(|e| EthRpcError::server(format!("eth_call task: {e}")))?
             .map_err(|e| EthRpcError::server(format!("eth_call: {e}")))?;
@@ -305,9 +308,12 @@ impl EthProvider for NodeEthProvider {
     }
 
     async fn estimate_gas(&self, req: EthCallRequest, block: BlockId) -> EthResult<u64> {
-        let (snapshot, env) = self.snapshot_and_env_at(block).await?;
+        let (snapshot, env, state) = self.snapshot_and_env_at(block).await?;
         let call = to_sim_call(&req);
-        tokio::task::spawn_blocking(move || kaspa_evm::sim::estimate_gas(&snapshot, &env, &call))
+        tokio::task::spawn_blocking(move || {
+            let pq = simulation_authority(state.as_ref())?;
+            kaspa_evm::sim::estimate_gas_with_authority(&snapshot, &env, &call, pq.as_ref())
+        })
             .await
             .map_err(|e| EthRpcError::server(format!("estimate_gas task: {e}")))?
             .map_err(|e| EthRpcError::server(format!("estimate_gas: {e}")))
@@ -800,7 +806,7 @@ impl NodeEthProvider {
     }
 
     /// The EVM state snapshot + call env at `block` (§12.5/§12.6). `latest`/`pending`
-    /// use the head fast path; any historical selector resolves the block, builds
+    /// resolve the latest executed head. Every selector builds
     /// the env from THAT block's header (number/timestamp/coinbase/gas limit/chain
     /// id), and supplies its state — the hot snapshot (prefix 206) if still in the
     /// reorg window, else the §12 checkpoint/diff reconstruction. Fails CLOSED: a
@@ -808,13 +814,10 @@ impl NodeEthProvider {
     async fn snapshot_and_env_at(
         &self,
         block: BlockId,
-    ) -> EthResult<(kaspa_consensus_core::evm::EvmStateSnapshot, kaspa_evm::sim::EthCallEnv)> {
-        if matches!(&block, BlockId::Tag(t) if matches!(t.as_str(), "latest" | "pending")) {
-            return self.head_snapshot_and_env().await;
-        }
+    ) -> EthResult<(kaspa_consensus_core::evm::EvmStateSnapshot, kaspa_evm::sim::EthCallEnv, Option<kaspa_consensus_core::pq_accounts::SimulationState>)> {
         let session = self.consensus_manager.consensus().session().await;
         session
-            .spawn_blocking(move |c| -> EthResult<(kaspa_consensus_core::evm::EvmStateSnapshot, kaspa_evm::sim::EthCallEnv)> {
+            .spawn_blocking(move |c| {
                 with_resolved_simulation_target(c, &block, |l1| {
                     // §12.6 env from the TARGET block's committed header.
                     let header = match c.get_evm_header_of(l1) {
@@ -856,13 +859,25 @@ impl NodeEthProvider {
                                 market_fences: market.as_ref().map(|(_, fences)| *fences).unwrap_or_default(),
                                 chain_id_for_holders: EVM_CHAIN_ID,
                             };
-                            Ok((snapshot, env))
+                            let state = c.pq_evm_simulation_state(l1)
+                                .map_err(|e| EthRpcError::server(format!("PQ simulation authority: {e}")))?;
+                            Ok((snapshot, env, state))
                         })
                     })
                 })
             })
             .await
     }
+}
+
+fn simulation_authority(
+    state: Option<&kaspa_consensus_core::pq_accounts::SimulationState>,
+) -> Result<Option<kaspa_evm::executor::PqExecutionAuthority<'_>>, kaspa_evm::EvmExecError> {
+    state.map(|owned| {
+        let registry = owned.state.kernel_route().ok_or_else(|| kaspa_evm::EvmExecError::InvariantViolation("missing PQ simulation registry".into()))?;
+        kaspa_evm::executor::PqExecutionAuthority::from_profile(registry, &owned.rules, owned.genesis)
+            .ok_or_else(|| kaspa_evm::EvmExecError::InvariantViolation("invalid PQ contract manifest".into()))
+    }).transpose()
 }
 
 /// Convert an executor [`kaspa_evm::trace::CallFrame`] into the adapter's primitive

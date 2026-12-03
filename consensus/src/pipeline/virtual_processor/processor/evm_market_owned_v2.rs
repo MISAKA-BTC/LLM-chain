@@ -78,12 +78,8 @@ impl VirtualStateProcessor {
         let state = state.ok_or(PalwLocalTransitionFaultV1::Context(Context::HistoryUnavailable))?;
         self.evm_check_parent_point_v2(state, parent)?;
         let registry = state.kernel_route().ok_or(PalwLocalTransitionFaultV1::Context(Context::HistoryUnavailable))?;
-        let fixed_contracts = kaspa_evm::pq_assets::reviewed_contracts(profile.contracts)
-            .ok_or(PalwLocalTransitionFaultV1::Context(Context::StoreUnreadable))?;
-        Ok(Some(kaspa_evm::executor::PqExecutionAuthority {
-            genesis: self.genesis.hash, registry, fixed_contracts: std::sync::Arc::new(fixed_contracts),
-            slh_verify_gas: profile.slh_verify_gas,
-        }))
+        kaspa_evm::executor::PqExecutionAuthority::from_profile(registry, &profile, self.genesis.hash)
+            .map(Some).ok_or(PalwLocalTransitionFaultV1::Context(Context::StoreUnreadable))
     }
 
     fn evm_check_parent_point_v2(&self, state: &NativeChainStateV1, parent: BlockHash) -> Result<(), PalwLocalTransitionFaultV1> {
