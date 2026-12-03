@@ -573,6 +573,29 @@ impl VirtualStateProcessor {
         let transition_extras = prefix_dependencies.attach_v1(&fp_answers, {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
             if let Some(policy) = extras.exec_schedule_policy {
+                use kaspa_consensus_core::palw_state_v2::exec_carrier::control::is_control;
+                if let Some(Ok(carrier)) = extras.exec_carrier.as_mut() {
+                    let funding = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+                    let mut remaining = policy.max_plan_entries;
+                    for group in &ctx.mergeset_acceptance_data {
+                        if remaining == 0 { break; }
+                        if group.accepted_transactions.iter().all(|e| e.index_within_block == 0) { continue; }
+                        let body = self.qf1_source_transactions(group.block_hash).map_err(|_| PalwLocalTransitionFaultV1::Context(
+                            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+                        for entry in &group.accepted_transactions {
+                            if remaining == 0 { break; }
+                            let tx = body.get(entry.index_within_block as usize).filter(|tx| tx.id() == entry.transaction_id)
+                                .ok_or(PalwLocalTransitionFaultV1::Context(kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable))?;
+                            if !is_control(tx) {continue;}
+                            let paid = ctx.palw_v2_rent_available_fees.get(&entry.transaction_id).copied().unwrap_or(0);
+                            if paid == 0 {continue;}
+                            remaining -= 1;
+                            self.with_carrier_history(state, |history| carrier.admit_paid_control(history, &point, state, &policy,
+                                tx, paid, extras.current_protocol_cut, |outpoint| funding.get(outpoint).map(|u| u.amount)))
+                                .map_err(|_| PalwLocalTransitionFaultV1::Context(kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+                        }
+                    }
+                }
                 let captured = kaspa_consensus_core::palw_state_v2::exec_carrier::history::capture(
                     &ctx.mergeset_acceptance_data, policy.history_bytes_per_block,
                     |hash| self.qf1_source_transactions(hash).map_err(std::io::Error::other),

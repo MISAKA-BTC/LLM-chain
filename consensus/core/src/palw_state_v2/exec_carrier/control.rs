@@ -5,8 +5,8 @@ use super::{
 };
 use crate::{
     api::ConsensusApi,
-    block::Block,
     palw_unified_carrier_and_eligibility_v1::{ExecCreditLifecycleStateV1, schedule::SchedulePlan},
+    tx::Transaction,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use sha3::{Digest, Sha3_512};
@@ -147,36 +147,105 @@ pub fn terminal_payload(
     Ok(bytes)
 }
 
-/// Only actual lifecycle transactions in this native carrier can open the
-/// plan. Removal follows objective, branch-local terminal facts.
-pub fn changes(
+pub fn is_control(tx: &Transaction) -> bool {
+    tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+        && [RESERVE, RELEASE, CANCEL].iter().any(|tag| tx.payload.starts_with(tag.as_slice()))
+}
+
+impl super::AcceptedCarrier {
+    /// Apply only the accepting candidate's paid UTXO entries, in native order.
+    /// A stale or overlapping instruction pays its native fee and changes no reservation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_paid_control(
+        &mut self,
+        native: &dyn ConsensusApi,
+        point: &crate::palw_state_v2::PalwBlockContextV2,
+        state: &PalwChainStateV2,
+        policy: &SchedulePolicy,
+        tx: &Transaction,
+        available_fee: u64,
+        cut: Option<u64>,
+        mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+    ) -> io::Result<()> {
+        if !self.is_schedule_control(policy) || !is_control(tx) || available_fee == 0 || self.block != point.block {
+            return Ok(());
+        }
+        let additions = match changes(native, self.parent, point, tx, state, policy, &mut unspent) {
+            Ok(changes) => changes,
+            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidInput) => {
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        for change in &additions {
+            if let super::ReservationChange::Freeze { work, hold } = change {
+                let Some(route) = state.kernel_route.as_ref() else { return Ok(()) };
+                let lock = [super::LOCK, work.as_byte_slice(), hold.freeze.reservation.as_byte_slice()].concat();
+                if state.active_work(*work, point.daa_score, cut).is_err()
+                    || state.exec_credit_hold(*work).is_some()
+                    || !super::future_schedule(hold.freeze.first_slot, &self.carrier, policy.publication_lead_slots)
+                    || route.aux.contains_key(&(TABLE, hold.round_key()))
+                    || route.aux.contains_key(&(TABLE, lock))
+                {
+                    return Ok(());
+                }
+            }
+        }
+        let work_of = |change: &ReservationChange| match change {
+            ReservationChange::Freeze { work, .. }
+            | ReservationChange::Release { work, .. }
+            | ReservationChange::Cancel { work, .. }
+            | ReservationChange::CancelIssued { work } => Some(*work),
+            ReservationChange::EligibleSlots { .. } => None,
+        };
+        let seen: BTreeSet<_> = self.changes.iter().filter_map(work_of).collect();
+        if additions.iter().filter_map(work_of).any(|work| seen.contains(&work)) {
+            return Ok(());
+        }
+        let current = self.changes.len();
+        self.changes.extend(additions);
+        if !super::within_change_limit(&self.changes, policy)
+            || super::verify_freeze_sets(&self.changes).is_err()
+            || super::frozen_inventories(&self.changes, policy.max_schedule_slots).is_err()
+        {
+            self.changes.truncate(current);
+        }
+        Ok(())
+    }
+}
+
+fn changes(
     native: &dyn ConsensusApi,
     parent: Hash64,
-    block: &Block,
+    point: &crate::palw_state_v2::PalwBlockContextV2,
+    tx: &Transaction,
     state: &PalwChainStateV2,
     policy: &SchedulePolicy,
+    unspent: &mut impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<Vec<ReservationChange>> {
     let mut out = Vec::new();
     let mut works = BTreeSet::new();
-    let mut rounds = BTreeSet::new();
-    for tx in block.transactions.iter().filter(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
+    {
         let packet = &tx.payload;
         let reserve = packet.starts_with(RESERVE);
         let cancel = packet.starts_with(CANCEL);
         if !reserve && !cancel && !packet.starts_with(RELEASE) {
-            continue;
+            return Ok(out);
         }
         if tx.inputs.is_empty() || state.last_point().is_none_or(|point| point.block != parent) {
             return Err(invalid("missing funded SCHEDULE control or parent state"));
         }
         if reserve {
             let opening = ReserveOpening::decode(packet, policy)?;
-            if works.len().saturating_add(opening.credits.len()) > policy.max_reservation_changes as usize
-                || !rounds.insert((opening.freeze.generation, opening.freeze.round))
-            {
+            if works.len().saturating_add(opening.credits.len()) > policy.max_reservation_changes as usize {
                 return Err(invalid("duplicate or excessive SCHEDULE reservations"));
             }
-            opening.validate(native, parent, block.header.blue_score, state, policy)?;
+            opening.validate(native, parent, point.blue_score, state, policy)?;
+            let plan = SchedulePlan::read(native, policy, parent, opening.freeze.generation, opening.freeze.round)?
+                .ok_or_else(|| invalid("missing approved reservation plan"))?;
+            if !plan.check_backing(state, unspent)? {
+                return Err(invalid("unfunded SCHEDULE common duty"));
+            }
             let f = opening.freeze;
             let slots = eligible_slots(native, parent, state, &f, policy)?;
             if slots.len() < opening.credits.len() {
@@ -189,7 +258,7 @@ pub fn changes(
                 }
                 out.push(ReservationChange::Freeze {
                     work,
-                    hold: CreditHold { freeze: f.clone(), freeze_block: block.hash(), purpose },
+                    hold: CreditHold { freeze: f.clone(), freeze_block: point.block, purpose },
                 });
             }
         } else {
@@ -208,7 +277,7 @@ pub fn changes(
             }
             if cancel {
                 if !matches!(
-                    state.exec_credit_state(work, block.header.daa_score),
+                    state.exec_credit_state(work, point.daa_score),
                     Some(ExecCreditLifecycleStateV1::Expired | ExecCreditLifecycleStateV1::Invalidated)
                 ) || state.exec_credit_terminal(work)
                 {

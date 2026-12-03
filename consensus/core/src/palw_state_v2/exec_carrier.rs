@@ -817,8 +817,24 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
         && carrier.global_slot <= previous {
         return Err(bad("common carrier slot already closed"));
     }
-    verify_freeze_sets(&accepted.changes)?;
-    let inventories = frozen_inventories(&accepted.changes, policy.max_schedule_slots)?;
+    // A newly resolved Court, model retirement, or a merged spend can
+    // supersede a paid control since its parent was inspected. Preserve the
+    // whole precommitted set for each freeze or omit that round atomically.
+    let mut stale_rounds = BTreeSet::new();
+    for change in &accepted.changes {
+        if let ReservationChange::Freeze {work,hold} = change
+            && builder.state.active_work(*work, ctx.daa_score, extras.current_protocol_cut).is_err() {
+            stale_rounds.insert((hold.freeze.generation, hold.freeze.round));
+        }
+    }
+    let changes: Vec<_> = accepted.changes.iter().filter(|change| match change {
+        ReservationChange::Freeze {hold,..} => !stale_rounds.contains(&(hold.freeze.generation, hold.freeze.round)),
+        ReservationChange::EligibleSlots {generation,round,..} => !stale_rounds.contains(&(*generation,*round)),
+        ReservationChange::Release {work,hold} | ReservationChange::Cancel {work,hold} => builder.state.exec_credit_hold(*work).as_ref() == Some(hold),
+        ReservationChange::CancelIssued {work} => !builder.state.exec_credit_terminal(*work),
+    }).cloned().collect();
+    verify_freeze_sets(&changes)?;
+    let inventories = frozen_inventories(&changes, policy.max_schedule_slots)?;
     super::palw_kernel_route_fold_v1::ensure_route_header(builder, ctx)?;
     let mut calendar_roots = std::collections::BTreeMap::new();
     for ((generation, round), inventory) in inventories {
@@ -830,7 +846,7 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
         calendar_roots.insert((generation, round), root);
         builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&inventory))?;
     }
-    for change in &accepted.changes {
+    for change in &changes {
         match change {
             ReservationChange::EligibleSlots { .. } => (),
             ReservationChange::Freeze { work, hold } => {

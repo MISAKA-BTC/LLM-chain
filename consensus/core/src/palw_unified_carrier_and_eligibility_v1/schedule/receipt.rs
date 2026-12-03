@@ -164,7 +164,7 @@ impl<T: ScheduleSlotAuthority> ScheduleAuthority for T {
             return Err(LookupError::Invalid("SCHEDULE authority differs from template policy"));
         }
         let (slot, index) = self.permit_coordinates(parent, anchor, round)?;
-        let Some(&(work, ExecPurpose::Transactions, producer)) = p.assignments.get(&slot) else { return Ok(None) };
+        let Some(&(work, purpose, producer)) = p.assignments.get(&slot) else { return Ok(None) };
         Ok(Some(PlannedPermit {
             seed: p.seed,
             allocation_root: p.allocation_root,
@@ -179,7 +179,7 @@ impl<T: ScheduleSlotAuthority> ScheduleAuthority for T {
             index,
             work,
             producer,
-            hold: CreditHold { freeze: p.freeze.clone(), freeze_block: p.freeze_block, purpose: ExecPurpose::Transactions },
+            hold: CreditHold { freeze: p.freeze.clone(), freeze_block: p.freeze_block, purpose },
         }))
     }
 

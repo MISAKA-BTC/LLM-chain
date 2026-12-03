@@ -193,12 +193,7 @@ impl NativeCarrierAuthority for NativeHistory {
             .carrier_meter
             .measure(&body, &c.services.mass_calculator)
             .ok_or(LookupError::Invalid("common carrier charge overflow"))?;
-        let state = Self::state(&c, parent)?;
-        let changes = c
-            .virtual_processor
-            .with_carrier_history(&state, |view| control::changes(view, parent, &body, &state, policy))
-            .map_err(packet_error)?;
-        if kind == Kind::ExecCarrier && !changes.is_empty() {
+        if kind == Kind::ExecCarrier && body.transactions.iter().any(control::is_control) {
             return Err(LookupError::Invalid("control change in EXEC carrier"));
         }
         Ok((
@@ -213,7 +208,7 @@ impl NativeCarrierAuthority for NativeHistory {
                 payload_wire_bytes: bytes,
                 payload_flow: flow,
             },
-            changes,
+            Vec::new(),
         ))
     }
 }
