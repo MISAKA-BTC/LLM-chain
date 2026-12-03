@@ -161,9 +161,6 @@ impl PalwKernelRouteStateV1 {
     ) -> Result<PalwDeltaEntryV2> {
         const KEY_PAIR: usize = 2592 + 64;
         const SIGNATURE_PAIR: usize = 4627 + 29792;
-        if !self.pq_normal_active(daa)? {
-            return Err(invalid("normal PQ enrollment and rotation are frozen"));
-        }
         let body = payload.strip_prefix(b"LMCAUTH1").ok_or_else(|| invalid("unknown PQ command format"))?;
         let (&op, rest) = body.split_first().ok_or_else(|| invalid("missing PQ command tag"))?;
         let (owner, rest) = rest.split_first_chunk::<64>().ok_or_else(|| invalid("missing PQ owner"))?;
@@ -173,6 +170,27 @@ impl PalwKernelRouteStateV1 {
         }
         let owner = Hash64::from_bytes(*owner);
         let (keys, rest) = rest.split_at_checked(KEY_PAIR).ok_or_else(|| invalid("short PQ public keys"))?;
+        let normal_active = self.pq_normal_active(daa)?;
+        if op == 2 {
+            if normal_active || rest.len() != 29792 + KEY_PAIR + SIGNATURE_PAIR {
+                return Err(invalid("PQ recovery is unavailable or incorrectly sized"));
+            }
+            let (authorization, rest) = rest.split_at(29792);
+            let (new_keys, possession) = rest.split_at(KEY_PAIR);
+            let network = Hash64::from_bytes(self.header.policy.network_domain);
+            let address = internal_address(network, owner);
+            let prior = self.pq_account(owner, address)?.ok_or_else(|| invalid("no pre-enrolled PQ recovery key"))?;
+            if prior.require_both_for_spend != (flag == 1) {
+                return Err(invalid("emergency recovery cannot change the spend policy"));
+            }
+            let next = prior
+                .recover(network, keys, authorization, new_keys, possession)
+                .ok_or_else(|| invalid("invalid PQ recovery authorization or possession"))?;
+            return Self::replace_pq_policy(address, prior, next);
+        }
+        if !normal_active {
+            return Err(invalid("normal PQ enrollment and rotation are frozen"));
+        }
         let (signatures, rest) = rest.split_at_checked(SIGNATURE_PAIR).ok_or_else(|| invalid("short PQ authorization"))?;
         match op {
             0 if rest.is_empty() => self.enroll_pq_account(owner, keys, signatures, flag == 1, vacant),
@@ -221,6 +239,10 @@ impl PalwKernelRouteStateV1 {
         let next = previous
             .rotate(network, old_keys, authorization, new_keys, possession, require_both)
             .ok_or_else(|| invalid("invalid PQ key rotation"))?;
+        Self::replace_pq_policy(address, previous, next)
+    }
+
+    fn replace_pq_policy(address: [u8; 20], previous: AccountPolicy, next: AccountPolicy) -> Result<PalwDeltaEntryV2> {
         Ok(PalwDeltaEntryV2::KernelRouteRow {
             table: TABLE,
             key: key(address),

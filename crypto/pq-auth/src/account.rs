@@ -8,6 +8,8 @@ use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 const KEY_SET: &[u8] = b"MISAKA/account/key-set/v1";
 pub const REGISTER: &[u8] = b"MISAKA/account/register/v1";
 pub const ROTATE: &[u8] = b"MISAKA/account/rotate/v1";
+pub const RECOVER: &[u8] = b"MISAKA/account/recover/v1";
+pub const RECOVERY_POSSESSION: &[u8] = b"MISAKA/account/recovery-possession/v1";
 pub const POSSESSION: &[u8] = b"MISAKA/account/successor-possession/v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,6 +100,26 @@ impl AccountPolicy {
         }
     }
 
+    /// During a normal-scheme freeze the previously enrolled independent key
+    /// may reset keys for this owner only. No new scheme is activated here.
+    pub fn recover(
+        self,
+        network: Hash64,
+        old_keys: &[u8],
+        recovery_signature: &[u8],
+        new_keys: &[u8],
+        possession: &[u8],
+    ) -> Option<Self> {
+        if commitment(old_keys)? != self.key_commitment {
+            return None;
+        }
+        let (next, digest) = Self::prepare(network, self.owner, Some(&self), new_keys, self.require_both_for_spend)?;
+        let recovery_key = &old_keys[MLDSA87VerificationKey::len()..];
+        (verify(SignaturePolicy::SlhDsaShake256s, recovery_key, recovery_signature, digest.as_byte_slice(), RECOVER)
+            && verify(SignaturePolicy::Both, new_keys, possession, digest.as_byte_slice(), RECOVERY_POSSESSION))
+        .then_some(next)
+    }
+
     /// Existing control and possession of both replacement keys authorize the exact successor.
     pub fn rotate(
         self,
@@ -121,6 +143,34 @@ impl AccountPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emergency_recovery_requires_registered_slh_and_successor_possession() {
+        use fips205::traits::{KeyGen, SerDes, Signer};
+        use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
+        use rand_core::SeedableRng;
+        use slh_dsa_shake_256s::KG;
+
+        let network = Hash64::from_u64_word(17);
+        let old_ml = generate_key_pair([1; 32]);
+        let (old_pk, old_sk) = KG::keygen_from_seed(&[2; 32], &[3; 32], &[4; 32]);
+        let old = [old_ml.verification_key.as_slice(), &old_pk.into_bytes()].concat();
+        let owner = blake2b_512_address_payload(old_ml.verification_key.as_slice());
+        let (prior, _) = AccountPolicy::prepare(network, owner, None, &old, true).unwrap();
+        let new_ml = generate_key_pair([5; 32]);
+        let (new_pk, new_sk) = KG::keygen_from_seed(&[6; 32], &[7; 32], &[8; 32]);
+        let new = [new_ml.verification_key.as_slice(), &new_pk.into_bytes()].concat();
+        let (next, msg) = AccountPolicy::prepare(network, owner, Some(&prior), &new, true).unwrap();
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([9; 32]);
+        let release = old_sk.try_sign_with_rng(&mut rng, msg.as_byte_slice(), RECOVER, false).unwrap();
+        let ml = sign(&new_ml.signing_key, msg.as_byte_slice(), RECOVERY_POSSESSION, [10; 32]).unwrap();
+        let slh = new_sk.try_sign_with_rng(&mut rng, msg.as_byte_slice(), RECOVERY_POSSESSION, false).unwrap();
+        let possession = [ml.as_slice(), &slh].concat();
+        assert_eq!(prior.recover(network, &old, &release, &new, &possession), Some(next));
+        assert!(prior.recover(network, &old, &release, &new, ml.as_slice()).is_none());
+        assert!(prior.recover(owner, &old, &release, &new, &possession).is_none());
+        assert!(next.recover(network, &old, &release, &new, &possession).is_none());
+    }
 
     #[test]
     fn spend_rechecks_policy_generation_and_freeze() {
