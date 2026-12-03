@@ -27,7 +27,6 @@ Bashで実行する。 `ARTIFACT` は登録済み .palwtir、`CONTAINER` は対�
 ```bash
 set -euo pipefail
 umask 077
-check_smol_migration
 # 登録済みclassのartifact、署名対象のindex、G14再実行に配布するsegmentを照合する。
 python3 - "${ARTIFACT:?}" "${CONTAINER:?}" <<'PYHASH'
 import hashlib
@@ -57,12 +56,13 @@ palw-class "${binding[@]}" --out "$work/unsigned.borsh" > "$work/unsigned.json"
 jq -e '.stage == "unsigned_binding" and .signature_context == "misaka-palw/tir-container-binding/v1"
   and .network_domain == "24ad68f58ea4c11a3cce9e7f9a1080266fb9a2f1edcf8581cd339913cc434a1624af360cd74279ed2ef9fcc08788de73355b5c673261aeb5ba6094e91c72149f" and .signature_message == "e1d6260496d7c2b08a3231f1601071b82f8a51f9f721327806a672b41a966824cb1d5df812ce331397f041e92d648efea244a38b99e238431b0f136c0362fbc9"' "$work/unsigned.json" >/dev/null
 registrant=$(PYTHONPATH=scripts/ops python3 -B -c 'from smol_admission_carriers import ADDRESS; print(ADDRESS)')
+reviewed_tip=$(check_smol_migration | jq -er '.selectedTip')
 palw-class "${binding[@]}" --key-file "${REGISTRANT_KEY:?}" --expect-registrant-address "$registrant" --out "$work/binding.object" > "$work/signed.json"
 jq -e --slurpfile u "$work/unsigned.json" '.stage == "signed_object" and .signature_message == $u[0].signature_message' "$work/signed.json" >/dev/null
 
 preview=(misaka --network testnet-12 --rpc "${WRPC:?}" --output json palw submit-object
   --object "$work/binding.object" --key-file "$REGISTRANT_KEY" --fee-outpoint "$fee_input"
-  --maximum-total-fee-sompi "$cap")
+  --maximum-total-fee-sompi "$cap" --reviewed-tip "$reviewed_tip")
 "${preview[@]}" > "$work/preview.json"
 jq -e --arg p "$fee_input" --arg o "$work/binding.object" --argjson cap "$cap" '
   .dry_run == true and .funding == $p and .maximum_total_fee_sompi == $cap and
@@ -74,7 +74,7 @@ fee=$(jq -er '.total_fee_sompi' "$work/preview.json")
 python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" reserve binding "$txid" "$fee_input" "$fee"
 ```
 
-署名後・予約前に中断した場合は、同じ作業ディレクトリで署名済み object と unsigned/signed JSON の照合から再開し、preview と reserve を完了する。reserve は同一の取引 ID・入力・費用で再実行できる。
+署名後・予約前に中断した場合は、同じ作業ディレクトリで署名済み object と unsigned/signed JSON を照合し、check_smol_migration で reviewed_tip を再取得して preview と reserve を完了する。reserve は同一の取引 ID・入力・費用で再実行できる。
 
 ここまでで署名済みbindingとfee予約が揃う。運用担当は公開条件と元の支出承認を照合した後、次の1件を送る。再開時も同じ永続 BUDGET_DB（絶対パス）と隣接する署名済み binding.object を使用する。送信結果が不明なら先に予約 ID の収録・mempool 状態を確認する。新しいシェルでは上記の check_smol_migration と fee_input を定義し、最新の同一親の照合資料を設定する。
 
@@ -85,10 +85,10 @@ work="${BUDGET_DB:?}.binding"
 reservation=$(python3 scripts/ops/smol_fee_budget.py --db "$BUDGET_DB" lookup binding)
 txid=$(jq -er --arg p "$fee_input" 'select(.outpoint == $p and .fee > 0 and .fee <= 469687) | .txid' <<<"$reservation")
 fee=$(jq -er '.fee' <<<"$reservation")
-check_smol_migration
+reviewed_tip=$(check_smol_migration | jq -er '.selectedTip')
 misaka --network testnet-12 --rpc "${WRPC:?}" --output json palw submit-object \
   --object "$work/binding.object" --key-file "${REGISTRANT_KEY:?}" --fee-outpoint "$fee_input" \
-  --maximum-total-fee-sompi "$fee" --expected-carrier-txid "$txid" --yes > "$work/submitted.json"
+  --maximum-total-fee-sompi "$fee" --expected-carrier-txid "$txid" --reviewed-tip "$reviewed_tip" --yes > "$work/submitted.json"
 ```
 
 CLIは送信直前に、指定UTXOが使用可能であること、手数料上限、再構成したIDが予約と一致することを検査する。応答が失われた場合は予約を維持し、同じIDをmempoolと選択枝で追跡する。次の支払前に同IDの収録と対象classに対するcontainer rootの台帳受付を確認し、実費・確定釣銭outpointを共通予算に反映する。

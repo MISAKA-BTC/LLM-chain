@@ -2062,6 +2062,9 @@ enum PalwCmd {
         /// Require the rebuilt single carrier to have the reserved dry-run transaction ID.
         #[arg(long, requires = "fee_outpoint")]
         expected_carrier_txid: Option<kaspa_consensus_core::TransactionId>,
+        /// Recheck this externally reviewed selected tip before funding and immediately before broadcast.
+        #[arg(long, requires = "fee_outpoint")]
+        reviewed_tip: Option<kaspa_consensus_core::Hash64>,
     },
     /// Sign and fund a reserved Batch Open using the accepted notice's bond.
     BatchOpen {
@@ -4473,9 +4476,9 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::FpSubmit { tx, yes, material_out, capture, dsl_payload }) => Box::pin(async move {
             palw_fp::submit(ctx, &tx, yes, material_out.as_deref(), capture.as_deref(), dsl_payload.as_deref()).await
         }),
-        Command::Palw(PalwCmd::SubmitObject { key, object, yes, allow_duplicate, maximum_total_fee_sompi, fee_outpoint, expected_carrier_txid }) => Box::pin(async move {
+        Command::Palw(PalwCmd::SubmitObject { key, object, yes, allow_duplicate, maximum_total_fee_sompi, fee_outpoint, expected_carrier_txid, reviewed_tip }) => Box::pin(async move {
             let point = fee_outpoint.as_deref().map(bond::parse_outpoint).transpose()?;
-            palw_fp::submit_objects_with_funding(ctx, &key.source(), &object, yes, allow_duplicate, maximum_total_fee_sompi, point, expected_carrier_txid)
+            palw_fp::submit_objects_with_funding(ctx, &key.source(), &object, yes, allow_duplicate, maximum_total_fee_sompi, point, expected_carrier_txid, reviewed_tip)
                 .await
                 .map(|_| ())
         }),

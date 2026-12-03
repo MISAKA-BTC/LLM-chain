@@ -415,7 +415,7 @@ pub async fn submit_objects_v2_capped(
     allow_duplicate: bool,
     maximum_total_fee_sompi: Option<u64>,
 ) -> Result<Vec<String>, CliError> {
-    submit_objects_with_funding(ctx, ks, paths, yes, allow_duplicate, maximum_total_fee_sompi, None, None).await
+    submit_objects_with_funding(ctx, ks, paths, yes, allow_duplicate, maximum_total_fee_sompi, None, None, None).await
 }
 
 pub async fn submit_objects_with_funding(
@@ -427,6 +427,7 @@ pub async fn submit_objects_with_funding(
     maximum_total_fee_sompi: Option<u64>,
     fee_outpoint: Option<kaspa_consensus_core::tx::TransactionOutpoint>,
     expected_carrier_txid: Option<kaspa_consensus_core::TransactionId>,
+    reviewed_tip: Option<kaspa_consensus_core::Hash64>,
 ) -> Result<Vec<String>, CliError> {
     use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
     use kaspa_consensus_core::tx::UtxoEntry;
@@ -508,6 +509,17 @@ pub async fn submit_objects_with_funding(
     }
 
     let nv = connect(ctx).await?;
+    let sender = &nv.client;
+    let check_tip = || async {
+        if let Some(expected) = reviewed_tip {
+            let tip = sender.get_sink().await.map_err(|e| CliError::connection(format!("getSink: {e}")))?.sink;
+            if tip != expected {
+                return Err(CliError::generic(format!("reviewed tip {expected} changed to {tip}; refresh the funding review")));
+            }
+        }
+        Ok(())
+    };
+    check_tip().await?;
     // **Before any funding is chosen or any carrier built**: a class registration the registry already holds is refused by name.
     if objects.iter().any(|(_, object, _)| registration_identity_v1(object).is_some()) {
         let rows: Option<Vec<misaka_palw_remote::register::RegistryRowV1>> = nv.client.get_palw_classes().await.ok().map(|t| {
@@ -564,6 +576,7 @@ pub async fn submit_objects_with_funding(
     }
 
     if !yes {
+        check_tip().await?;
         match ctx.output {
             OutputFormat::Json => println!(
                 "{}",
@@ -597,7 +610,6 @@ pub async fn submit_objects_with_funding(
         }
         return Ok(Vec::new());
     }
-    let sender = &nv.client;
     let output = ctx.output;
     if output == OutputFormat::Json && nv.params.has_protected_lifecycle_drill_genesis_v1() {
         // Preserve the exact transaction IDs before sending a chained batch.
@@ -618,6 +630,7 @@ pub async fn submit_objects_with_funding(
     let submitted = broadcast_carrier_batch_v1(&carriers, maximum_total_fee_sompi, |(path, summary, tx, _, fee)| async move {
         // A funding UTXO the mempool already holds a spend of (an earlier burst's change not yet
         // in a block) is not a failure of the object: say what to do instead of a bare reject.
+        check_tip().await?;
         sender.submit_transaction(tx.as_ref().into(), false).await.map_err(|e| {
             let text = e.to_string();
             if text.contains("already spent") {
