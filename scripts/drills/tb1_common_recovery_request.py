@@ -381,6 +381,28 @@ def paid_original_window(rounds, short_freeze):
     return dict(closeBlueGap=gap, minimumBlueGap=minimum_gap, fitsEarliestOriginal=gap >= minimum_gap)
 
 
+def public_preparation_room(report, protected):
+    """Necessary blue-window widths at the unavoidable ROLE DAA peak (native axes add)."""
+    release = report['releaseBatchCarrierLoad']['fourHoldersFourDealers']
+    authorization = carrier_load(1, HANDOVER_BYTES)
+    columns = ('computeMass', 'transientMass')
+    remaining = [TESTNET12_BLOCK_MASS - external - release[name] - authorization[name]
+                 for name, external in zip(columns, protected)]
+    stages = []
+    for window in report['publicVssStageEnvelopes']:
+        load = carrier_load(1, window['payloadBytesPerRecord'])
+        capacity = max(0, min(room // load[name] for room, name in zip(remaining, columns)))
+        count = window['maxDistinctRecords']
+        minimum = (count + capacity - 1) // capacity if capacity else None
+        width = window['throughBlue'] - window['afterBlue']
+        stages.append(dict(purpose=window['purpose'], stage=window['stage'], widthBlue=width,
+                           maximumCarriersPerBlock=capacity, minimumWidthBlue=minimum,
+                           fitsIndividually=minimum is not None and width >= minimum))
+    return dict(availableForBlueStages=dict(zip(columns, remaining)), stages=stages,
+                scope='Upper limit before overlapping blue stages, retention and other assignments. '
+                      'One selected block per blue unit at most. Not a signing policy or an inclusion guarantee.')
+
+
 def capacity_review(proposal, *, short_freeze=False, authenticated_handover=False, protected_mass=None):
     rounds = proposal['rounds']
     report = public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES)
@@ -493,7 +515,9 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
         floors[purpose]['certificateOrAssignment'] = carrier_load(1, report['certificateReferencePayloadBytes'])
     floors['EXEC']['jointReady'] = joint
     floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
-    return dict(paidOriginalWindow=paid_original_window(rounds, short_freeze),
+    return dict(**(dict(publicPreparationRoom=public_preparation_room(report, protected_mass))
+                   if authenticated_handover and protected_mass is not None else {}),
+                paidOriginalWindow=paid_original_window(rounds, short_freeze),
                 signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
                 initialCarrierPacking=initial_carrier_packing(recovery, setup, protected_mass),

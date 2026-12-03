@@ -333,6 +333,20 @@ class CommonRecoveryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'leaves no block Mass'):
                 r.external_mass_review(dict(partition=partition, publicationPolicy='TB1HCR01'), None)
 
+    def test_preparation_widths_beside_role_publication_and_protected_traffic(self):
+        report = r.public_capacity_review(proposal()['rounds'], signature_bytes=r.COMMON_SIGNATURE_BYTES)
+        for protected, capacities, widths in [
+            ((71201, 196284), [2, 2, 2, 2], [24, 8, 8, 8]),
+            ((90199, 226596), [1, 1, 1, 1], [48, 16, 16, 16]),
+            ((0, 500000), [0]*4, [None]*4),
+        ]:
+            room = r.public_preparation_room(report, protected)
+            for purpose in proposal()['rounds']:
+                rows = [w for w in room['stages'] if w['purpose'] == purpose]
+                self.assertEqual([w['maximumCarriersPerBlock'] for w in rows], capacities)
+                self.assertEqual([w['minimumWidthBlue'] for w in rows], widths)
+                self.assertFalse(any(w['fitsIndividually'] for w in rows))
+
     def test_court_and_standard_payments_at_full_partition(self):
         profile = dict(publicationPolicy='TB1HCR01', partition=[94407, 249108, 1, 1, 1, 1])
         report = r.external_mass_review(profile, None)
