@@ -390,10 +390,19 @@ impl PalwChainStateV2 {
     /// SCHEDULE voters compare the entire retained round seal at the pinned
     /// selected tip before reserving a vote in their local custody journal.
     pub fn has_pending_schedule_freeze(&self, freeze: &ScheduleFreeze, block: Hash64) -> bool {
-        let key = [ROUND_FREEZE, &freeze.generation.to_be_bytes(), &freeze.round.to_be_bytes()].concat();
-        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key)))
-            .and_then(|raw| restore::decode_seal(raw).ok())
-            .is_some_and(|(saved_block, saved, stage)| saved_block == block && saved == *freeze && matches!(stage, RoundPublication::Pending))
+        self.pending_schedule_freeze(freeze.generation, freeze.round).ok().flatten()
+            .is_some_and(|(saved_block, saved)| saved_block == block && saved == *freeze)
+    }
+
+    /// Read the freeze written by the selected state's reservation transition.
+    pub(crate) fn pending_schedule_freeze(&self, generation: u64, round: u64) -> std::io::Result<Option<(Hash64, ScheduleFreeze)>> {
+        let key = [ROUND_FREEZE, &generation.to_be_bytes(), &round.to_be_bytes()].concat();
+        let Some(raw) = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key))) else { return Ok(None); };
+        let (block, freeze, stage) = restore::decode_seal(raw)?;
+        if freeze.generation != generation || freeze.round != round {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE freeze differs from its round key"));
+        }
+        Ok(matches!(stage, RoundPublication::Pending).then_some((block, freeze)))
     }
 
     pub fn exec_credit_hold(&self, work: Hash64) -> Option<CreditHold> {

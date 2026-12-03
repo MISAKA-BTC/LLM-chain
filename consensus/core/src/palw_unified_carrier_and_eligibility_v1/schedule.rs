@@ -102,6 +102,7 @@ pub struct ScheduleRound {
 
 /// Ready and VSS records replayed through the exact selected block that froze the credit set.
 pub struct SchedulePreparation<'a> {
+    freeze: ScheduleFreeze,
     freeze_block: Hash64,
     qualification: crate::palw_tb1::qualification::Tb1Qualification<'a>,
 }
@@ -111,9 +112,9 @@ impl<'a> SchedulePreparation<'a> {
         &self.qualification
     }
 
-    fn at_freeze(&self, block: Hash64) -> std::io::Result<&crate::palw_tb1::qualification::Tb1Qualification<'a>> {
-        if self.freeze_block != block {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE preparation belongs to another freeze block"));
+    fn at_freeze(&self, freeze: &ScheduleFreeze, block: Hash64) -> std::io::Result<&crate::palw_tb1::qualification::Tb1Qualification<'a>> {
+        if self.freeze_block != block || &self.freeze != freeze {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE preparation differs from the selected reservation freeze"));
         }
         Ok(&self.qualification)
     }
@@ -134,6 +135,7 @@ impl ScheduleRound {
     /// selected block, and a body entry without acceptance does not count.
     pub fn prepare_on_branch<'a>(
         &self, native: &dyn crate::api::ConsensusApi, freeze_block: Hash64,
+        state: &crate::palw_state_v2::PalwChainStateV2,
         roster: crate::palw_tb1::qualification::Tb1Roster<'a>, round_ref: &'a [u8; 64],
         timing: &ScheduleTimingPlan, dealers: &'a [usize],
         max_span: u64, max_entries: usize, max_ready: usize,
@@ -146,6 +148,12 @@ impl ScheduleRound {
         if round_ref != &self.round_ref().as_bytes() || roster.root().map_err(|_| invalid("invalid SCHEDULE roster"))? != self.roster.as_bytes()
             || self.timing_plan != timing.commitment()? || roster.f != 1 || roster.coordinates.len() != 4 {
             return Err(invalid("inconsistent SCHEDULE preparation inputs"));
+        }
+        let (sealed_at, freeze) = state.pending_schedule_freeze(self.generation, self.round)?
+            .ok_or_else(|| invalid("missing pending SCHEDULE reservation at freeze"))?;
+        if state.last_point().map(|point| point.block) != Some(freeze_block) || sealed_at != freeze_block
+            || freeze.tb1_round_ref(self.suite, self.timing_plan) != self.round_ref() {
+            return Err(invalid("SCHEDULE preparation requires the accepted freeze state on this branch"));
         }
         let mut header = native.get_header(freeze_block).map_err(Error::other)?;
         let observed_through = header.blue_score;
@@ -178,7 +186,7 @@ impl ScheduleRound {
         let cut = Tb1PreparationCut { round_ref, deadline_position: deadline, observed_through, dealer_ends: &dealer_ends, ready: &ready };
         let qualification = Tb1Qualification::resolve(roster, round_ref, timing.resources.as_bytes(), dealers, &cut, max_ready, ready_carrier::READY_MESSAGE_BYTES)
             .map_err(|_| invalid("invalid selected SCHEDULE qualification"))?;
-        Ok(SchedulePreparation { freeze_block, qualification })
+        Ok(SchedulePreparation { freeze, freeze_block, qualification })
     }
 
 }
@@ -268,7 +276,7 @@ impl ScheduleRound {
         prepared: &SchedulePreparation<'_>,
     ) -> std::io::Result<Hash64> {
         use std::io::{Error, ErrorKind};
-        let prepared = prepared.at_freeze(block)?;
+        let prepared = prepared.at_freeze(freeze, block)?;
         let round = self.round_ref();
         if timing.commitment()? != self.timing_plan || freeze.tb1_round_ref(self.suite, self.timing_plan) != round
             || prepared.round_ref() != round.as_byte_slice()
@@ -355,7 +363,7 @@ impl ScheduleStability {
         round: Hash64, prepared: &SchedulePreparation<'_>,
     ) -> std::io::Result<Hash64> {
         use std::io::{Error, ErrorKind};
-        let prepared = prepared.at_freeze(block)?;
+        let prepared = prepared.at_freeze(freeze, block)?;
         if prepared.round_ref() != round.as_byte_slice()
             || prepared.roster_root().map_err(|_| Error::new(ErrorKind::InvalidData, "invalid SCHEDULE roster"))? != freeze.roster.as_bytes() {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE qualification differs from freeze"));
