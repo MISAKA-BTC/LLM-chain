@@ -137,7 +137,7 @@ pub fn verify_selected_certificate(
     if !params.palw_common_admission_active_at(daa) {
         return None;
     }
-    if params.mainnet_model_profile_at(daa).is_some_and(|p| !p.retirement_grant) {
+    if params.public_model_profile_at(daa).is_some_and(|p| !p.retirement_grant) {
         return None;
     }
     let mut bytes = super::carrier(txs, TAG)?;
@@ -161,7 +161,7 @@ pub fn verify_selected_certificate(
         return None;
     }
     let authority = review.opening.authority;
-    if params.mainnet_model_profile_at(daa).is_some() {
+    if params.public_model_profile_at(daa).is_some() {
         let (_, _, _, until) = state.mad2_generation(authority.block)?;
         if daa >= until || candidate.deadline > until { return None; }
     } else if state.mad2_admission_authority()? != authority { return None; }

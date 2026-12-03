@@ -2193,7 +2193,7 @@ impl ConsensusApi for Consensus {
             let daa = state.last_point().ok_or_else(|| Error::other("missing selected point"))?.daa_score;
             if params.palw_common_admission_active_at(daa) {
                 let Some(proposal) = state.common_admission_pending(anchor, daa) else { return Ok(None) };
-                let authority = if params.mainnet_model_profile_at(daa).is_some() {
+                let authority = if params.public_model_profile_at(daa).is_some() {
                     state.frozen_admission_authority(anchor)
                 } else {
                     state.mad2_admission_authority()

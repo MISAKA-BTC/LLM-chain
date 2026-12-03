@@ -545,7 +545,7 @@ enum MiningCmd {
         #[arg(long)]
         directory: std::path::PathBuf,
     },
-    /// Inspect the testnet-12 committee, genesis markets and optional model binding at the selected tip.
+    /// Inspect the public committee, genesis markets and optional model binding at the selected tip.
     #[cfg(unix)]
     ReviewMad2Enrollment {
         #[arg(long)]
@@ -3894,8 +3894,8 @@ async fn run_cli() -> std::process::ExitCode {
         }) => Box::pin(async move {
             use kaspa_rpc_core::api::rpc::RpcApi;
             let fail = |why: String| CliError::new(exit::GENERIC, why);
-            if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
-                return Err(fail("model vote requires public testnet-12".into()));
+            if ctx.palw_drill_genesis_salt.is_some() || !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") {
+                return Err(fail("model vote requires a public network profile".into()));
             }
             let node = wallet::connect(ctx).await?;
             paid_submission::check_mad2_profile(&node).await?;
@@ -3922,8 +3922,8 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Mining(MiningCmd::ReviewMad2Enrollment { pinned_block, manifest, class }) => Box::pin(async move {
             use kaspa_rpc_core::api::rpc::RpcApi;
             let fail = |why: String| CliError::new(exit::GENERIC, why);
-            if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
-                return Err(fail("committee review requires public testnet-12".into()));
+            if ctx.palw_drill_genesis_salt.is_some() || !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") {
+                return Err(fail("committee review requires a public network profile".into()));
             }
             let node = wallet::connect(ctx).await?;
             paid_submission::check_mad2_profile(&node).await?;

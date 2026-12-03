@@ -103,7 +103,7 @@ fn prepare_request(
     let candidate: Candidate = serde_json::from_slice(&read(&request.candidate, 1 << 20)?)?;
     let point = state.last_point().ok_or("missing selected parent")?;
     let proposal = state.common_admission_pending(request.anchor, intake_daa).ok_or("no pending proposal at anchor")?;
-    if manifest.network != "testnet-12"
+    if manifest.network != params.net.to_string()
         || candidate.network != manifest.network
         || proposal.model != candidate.class_id
         || candidate.inventory_root.is_some_and(|root| root != proposal.artifact_root)
@@ -131,16 +131,14 @@ fn prepare_request(
     let witness = Witness::decode(terms.get(72..).ok_or("short MAD2 assignment")?).ok_or("invalid MAD2 roster")?;
     if terms[..64] != proposal.policy.as_bytes()
         || terms[64..72] != proposal.policy_version.to_be_bytes()
-        || witness.f != 1
         || !witness.quorum.is_empty()
     {
-        return Err("manifest differs from enrolled testnet committee".into());
+        return Err("manifest differs from the proposal policy or contains trailing vote bytes".into());
     }
-    let mut keys = [[0u8; 2592]; 4];
-    for (key, bytes) in keys.iter_mut().zip(witness.keys.chunks_exact(2592)) {
-        key.copy_from_slice(bytes);
-    }
-    let public = keys.each_ref().map(|key| MLDSA87VerificationKey::new(*key));
+    let keys: Vec<[u8; 2592]> = witness.keys.chunks_exact(MLDSA87VerificationKey::len())
+        .map(<[u8; 2592]>::try_from)
+        .collect::<Result<_, _>>()?;
+    let public: Vec<_> = keys.iter().copied().map(MLDSA87VerificationKey::new).collect();
     let roster = AdmissionRoster {
         chain_id: &manifest.network,
         genesis: params.genesis.hash,

@@ -2505,6 +2505,8 @@ pub struct Params {
     pub palw_moe3_market_burn_v2: Option<ForkActivation>,
     pub palw_qf1_supplier_attribution: Option<crate::palw_tb1::material_supplier::AttributionPolicy>,
     pub palw_winner_court_clock: Option<crate::palw_tb1::winner_clock::Policy>,
+    /// RFC-0007 §16 funded committee generation for the original testnet-12 genesis.
+    pub palw_t12_model_governance: Option<crate::palw_tb1::mad2_profile::ModelGovernanceProfile>,
     pub palw_bmr1_policy: Option<crate::palw_bmr1_consent::Policy>,
     /// **G14 U06/U07 court clock v2 (DORMANT, lane g14p/court-clock; RFC-0026 §2-3, RFC-0014 2026-10-19 §B/§D, ADR-0198 A).** A claim
     /// whose ORIGINAL acceptance is at/after this height has every court clock derived from that acceptance (`a + 3,120` normal,
@@ -5279,6 +5281,10 @@ impl Params {
     }
 
     fn validate_palw_current_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if let Some(profile) = self.palw_t12_model_governance
+            && (!self.is_palw_testnet12_genesis() || self.public_model_profile_at(profile.activation_daa).is_none()) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid testnet-12 funded model governance profile"));
+        }
         if let Some(start) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())
             && self.palw_current_protocol_cut().is_none_or(|cut| start.daa_score() <= cut) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("MOE3 market burn must follow the current protocol cut"));
@@ -5426,7 +5432,7 @@ impl Params {
         self.palw_t12_initial_recovery_cut().is_some_and(|from| daa_score >= from)
     }
 
-    fn is_palw_testnet12_genesis(&self) -> bool {
+    pub(crate) fn is_palw_testnet12_genesis(&self) -> bool {
         self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
             && self.net == crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12)
     }
@@ -5485,8 +5491,11 @@ impl Params {
     }
 
     pub fn palw_mad2_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        if let Some(profile) = self.public_model_profile_at(daa_score) {
+            return Some(profile.admission_plan);
+        }
         if self.net.network_type() == NetworkType::Mainnet {
-            return self.mainnet_model_profile_at(daa_score).map(|profile| profile.admission_plan);
+            return None;
         }
         self.private_mad2_plan().or_else(|| self.private_tb1_bootstrap_plan()).or_else(|| {
             (self.net == NetworkId::with_suffix(NetworkType::Testnet, 12)
@@ -6698,6 +6707,7 @@ impl Params {
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution: self.palw_qf1_supplier_attribution,
             palw_winner_court_clock: self.palw_winner_court_clock,
+            palw_t12_model_governance: self.palw_t12_model_governance,
             palw_bmr1_policy: self.palw_bmr1_policy,
             palw_court_clock_v2: self.palw_court_clock_v2,
             palw_panel_da_disclosure_v1: self.palw_panel_da_disclosure_v1,
@@ -7907,6 +7917,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
     palw_winner_court_clock: None,
+    palw_t12_model_governance: None,
     palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
@@ -8308,6 +8319,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
     palw_winner_court_clock: None,
+    palw_t12_model_governance: None,
     palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
@@ -8691,6 +8703,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
     palw_winner_court_clock: None,
+    palw_t12_model_governance: None,
     palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
@@ -11684,6 +11697,7 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_moe3_market_burn_v2 = None;
     params.palw_qf1_supplier_attribution = None;
     params.palw_winner_court_clock = None;
+    params.palw_t12_model_governance = None;
     params.palw_bmr1_policy = None;
     params.sync_palw_g14_gates_v1();
     params
@@ -14461,6 +14475,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
     palw_winner_court_clock: None,
+    palw_t12_model_governance: None,
     palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,

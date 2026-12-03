@@ -148,6 +148,21 @@ pub fn bond_consent_message(
             .finalize().into())
 }
 
+/// Outpoints that must be read from the candidate's funding view. Framing only;
+/// funded_roster separately authenticates the slot, owner signatures and ordered role keys.
+pub fn consent_outpoints(payload: &[u8]) -> Option<Vec<crate::tx::TransactionOutpoint>> {
+    use borsh::BorshDeserialize;
+    use crate::palw_state_v2::PalwBondKeyV2;
+    use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
+    let mut bytes = payload.strip_prefix(BOND_CONSENT_TAG)?;
+    let mut bonds = Vec::new();
+    while !bytes.is_empty() {
+        bonds.push(PalwBondKeyV2::deserialize(&mut bytes).ok()?.0);
+        bytes = bytes.get(2 * KEY_BYTES + MLDSA87Signature::len()..)?;
+    }
+    (!bonds.is_empty()).then_some(bonds)
+}
+
 pub fn funded_roster(
     txs: &[Transaction], profile: super::mad2_profile::ModelGovernanceProfile, network: [u8; 64],
     authority: AdmissionAuthorityReceipt, state: &crate::palw_state_v2::PalwChainStateV2, daa: u64,

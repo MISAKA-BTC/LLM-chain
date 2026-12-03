@@ -389,12 +389,12 @@ impl PalwChainStateV2 {
         if !params.palw_common_admission_active_at(daa) {
             return None;
         }
-        crate::palw_tb1::candidate_carriage::transition_tag_for_profile(txs, true, true, false, params.mainnet_model_profile_at(daa).is_some()).ok()??;
+        crate::palw_tb1::candidate_carriage::transition_tag_for_profile(txs, true, true, false, params.public_model_profile_at(daa).is_some()).ok()??;
         let authority = self.mad2_admission_authority()?;
         let route = self.kernel_route.as_ref()?;
         let policy = params.palw_bmr1_policy.filter(|p| daa >= p.from_daa);
         let parent = self.last_point()?.block;
-        let profile = if params.mainnet_model_profile_at(daa).is_some() { Some(self.model_governance_profile_at(params, daa)?) } else { None };
+        let profile = if params.public_model_profile_at(daa).is_some() { Some(self.model_governance_profile_at(params, daa)?) } else { None };
         if profile.is_some() {
             if let Some(update) = self.model_evidence_update(txs, network, daa) { return Some(update); }
         }

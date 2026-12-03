@@ -9121,6 +9121,9 @@ impl VirtualStateProcessor {
     }
 
     pub(in crate::pipeline::virtual_processor) fn palw_mad2_plan_at(&self, daa_score: u64) -> Option<kaspa_consensus_core::Hash64> {
+        if let Some(profile) = self.native_redemption_params_v33.public_model_profile_at(daa_score) {
+            return Some(profile.admission_plan);
+        }
         self.private_mad2_plan.or_else(|| self.native_redemption_params_v33.palw_mad2_plan_at(daa_score))
     }
 

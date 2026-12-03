@@ -129,13 +129,43 @@ pub(crate) async fn mad2_intake_carriage(
     Ok(carriage)
 }
 
+/// Resolve each signed service bond at the same sink as the selected carriage.
+async fn check_enrollment_at_sink(
+    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    sink: Hash64, daa: u64, transactions: &[Transaction],
+) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::mad2_authority;
+    let mut values = std::collections::HashMap::new();
+    if node.params.public_model_profile_at(daa).is_some() {
+        let payload = transactions.iter().find(|tx| tx.payload.starts_with(mad2_authority::BOND_CONSENT_TAG))
+            .ok_or_else(|| error("missing signed committee bond consents"))?;
+        let points = mad2_authority::consent_outpoints(&payload.payload).ok_or_else(|| error("malformed committee bond consents"))?;
+        for batch in points.chunks(64) {
+            let outpoints: Vec<_> = batch.iter().map(|point| format!("{}:{}", point.transaction_id, point.index)).collect();
+            let read = node.client.get_palw_acceptance_reads(kaspa_rpc_core::GetPalwAcceptanceReadsRequest {
+                reserve_blocks: Vec::new(), outpoints: outpoints.clone(),
+            }).await.map_err(error)?;
+            if !read.available || read.sink != sink.to_string() || read.outpoints.len() != outpoints.len() {
+                return Err(error("unavailable committee bond view at selected sink"));
+            }
+            for ((point, expected), entry) in batch.iter().zip(outpoints).zip(read.outpoints) {
+                if entry.outpoint != expected || !entry.present || values.insert(*point, entry.amount).is_some() {
+                    return Err(error("missing or duplicate committee bond UTXO"));
+                }
+            }
+        }
+    }
+    misaka_cli::mad2_enrollment::check_signed_enrollment(&node.params, state, daa, transactions, |point| values.get(point).copied())
+        .map_err(error)
+}
+
 pub async fn fund_mad2_enrollment(
     ctx: &Ctx, pinned: Hash64, manifest: &Path, class: Hash64, expected_container_root: Hash64, funding: &Path, output: &Path,
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_tir_container_v1::palw_tir_container_registrant_v1};
     use misaka_cli::{mad2_enrollment, paid_hex64};
-    if ctx.network != "testnet-12" || ctx.palw_drill_genesis_salt.is_some() {
-        return Err(error("MAD2 enrollment funding requires public testnet-12"));
+    if ctx.palw_drill_genesis_salt.is_some() || !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") {
+        return Err(error("MAD2 enrollment requires a public network profile"));
     }
     let node = wallet::connect(ctx).await?;
     let (view, head) = mad2_intake_carriage(&node, pinned).await?;
@@ -166,7 +196,14 @@ pub async fn fund_mad2_enrollment(
     let change = tx.outputs.first().ok_or_else(|| error("missing enrollment change"))?.value;
     let fee = amount.checked_sub(change).ok_or_else(|| error("invalid enrollment change"))?;
     let id = Transaction::try_from(tx.clone()).map_err(error)?.id();
-    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
+    let mut transactions = vec![tx];
+    transactions.extend(review.bond_consent);
+    let native = transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+    check_enrollment_at_sink(&node, &view.state, pinned, head.daa_score, &native).await?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("selected tip changed during committee enrollment review"));
+    }
+    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":transactions}))?;
     println!("{}", serde_json::json!({"transactionId":id,"feeSompi":fee,"payer":address.to_string(),"class":class,"containerRoot":expected_container_root,"pinnedBlock":pinned,"packet":output}));
     Ok(())
 }
@@ -1020,8 +1057,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     }
     if let Some(tx) = enrollment {
         let (_, intake_daa) = lifecycle_inclusion_clock(&node, &head, tx).await?;
-        misaka_cli::mad2_enrollment::check_signed_enrollment(&node.params, &view.state, intake_daa, &native)
-            .map_err(error)?;
+        check_enrollment_at_sink(&node, &view.state, stage.pinned_block, intake_daa, &native).await?;
         if node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
             return Err(error("committee enrollment requires its reviewed sink"));
         }

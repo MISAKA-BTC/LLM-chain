@@ -19,7 +19,7 @@ struct CommitteeSeat<'a> {
     verification_key_hex: &'a str,
 }
 
-pub fn load(root: &Path, roster: &[[u8; 2592]; 4]) -> io::Result<MLDSA87KeyPair> {
+pub fn load(root: &Path, roster: &[[u8; 2592]]) -> io::Result<MLDSA87KeyPair> {
     match read_key(&root.join("signing.seed")) {
         Ok(seed) => return Ok(ml_dsa_87::generate_key_pair(seed)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -30,7 +30,7 @@ pub fn load(root: &Path, roster: &[[u8; 2592]; 4]) -> io::Result<MLDSA87KeyPair>
 
 /// Both journaled signer commands take the existing custody directory. The
 /// deployed committee keeps its expanded key under a seat-specific filename.
-pub fn load_signing_seat(root: &Path, roster: &[[u8; 2592]; 4], slot: usize) -> io::Result<MLDSA87KeyPair> {
+pub fn load_signing_seat(root: &Path, roster: &[[u8; 2592]], slot: usize) -> io::Result<MLDSA87KeyPair> {
     let expected = roster.get(slot).ok_or_else(|| io::Error::other("invalid committee slot"))?;
     let key = match load(root, roster) {
         Err(missing) if missing.kind() == io::ErrorKind::NotFound => {
@@ -55,7 +55,7 @@ pub fn load_signing_seat(root: &Path, roster: &[[u8; 2592]; 4], slot: usize) -> 
     Ok(key)
 }
 
-fn load_expanded(path: &Path, roster: &[[u8; 2592]; 4]) -> io::Result<MLDSA87KeyPair> {
+fn load_expanded(path: &Path, roster: &[[u8; 2592]]) -> io::Result<MLDSA87KeyPair> {
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
     let meta = file.metadata()?;
     const MAX_BYTES: u64 = 16384;

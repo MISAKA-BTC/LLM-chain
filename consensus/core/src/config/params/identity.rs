@@ -28,6 +28,9 @@ impl Params {
     /// The same shape applies to `TokenParams`: its fences cannot be armed without also freezing
     /// the emission constants that are `TBD` while it is inert, and those are not fences either.
     pub(super) fn normalize_values_a_scheduled_fence_drags_with_it(&mut self) {
+        if self.palw_t12_model_governance.is_some_and(|p| p.activation_daa == u64::MAX) {
+            self.palw_t12_model_governance = None;
+        }
         // **The TIR frame cost model is a value its fences drag with them** (lane ACT2, 2026-10-27). It has no height of its own;
         // only `palw_tir_public_conviction_v1` and `palw_tir_bounded_door_v1` read it. Where neither is active at genesis, a build
         // that carries the value for a SCHEDULED fence must keep the identity of a build without it, or a release scheduling the
@@ -1250,6 +1253,7 @@ impl Params {
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_winner_court_clock,
+            palw_t12_model_governance,
             palw_bmr1_policy,
             palw_court_clock_v2,
             palw_panel_da_disclosure_v1,
@@ -1744,6 +1748,7 @@ impl Params {
             ("palw_full_protocol_v1", palw_full_protocol_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_qf1_supplier_attribution", palw_qf1_supplier_attribution.map(|p| ForkActivation::new(p.from_daa))),
             ("palw_winner_court_clock", palw_winner_court_clock.map(|p| ForkActivation::new(p.from_daa))),
+            ("palw_t12_model_governance", palw_t12_model_governance.map(|p| ForkActivation::new(p.activation_daa))),
             ("palw_bmr1_policy", palw_bmr1_policy.map(|p| ForkActivation::new(p.from_daa))),
             ("palw_current_protocol_v1", palw_current_protocol_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_tb1_common_roles_v1", palw_tb1_common_roles_v1.filter(|f| *f != ForkActivation::never())),
@@ -2284,6 +2289,10 @@ impl Params {
         if let Some(policy) = self.palw_winner_court_clock {
             h.write(b"palw_winner_court_clock");
             h.write(borsh::to_vec(&policy).expect("fixed Court policy"));
+        }
+        if let Some(profile) = self.palw_t12_model_governance {
+            h.write(b"palw_t12_model_governance");
+            h.write(borsh::to_vec(&profile).expect("fixed MAD2 profile"));
         }
         if let Some(policy) = self.palw_bmr1_policy {
             h.write(b"palw_bmr1_policy");
@@ -3254,6 +3263,7 @@ impl Params {
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_winner_court_clock,
+            palw_t12_model_governance,
             palw_bmr1_policy,
             palw_court_clock_v2,
             palw_panel_da_disclosure_v1,
@@ -4328,6 +4338,7 @@ impl Params {
         }
         if let Some(policy) = palw_qf1_supplier_attribution.as_mut() { visit(&mut policy.from_daa); }
         if let Some(policy) = palw_winner_court_clock.as_mut() { visit(&mut policy.from_daa); }
+        if let Some(profile) = palw_t12_model_governance.as_mut() { visit(&mut profile.activation_daa); }
         if let Some(policy) = palw_bmr1_policy.as_mut() { visit(&mut policy.from_daa); }
         if let Some(at) = palw_current_protocol_v1.as_mut()
             && *at != ForkActivation::never()
@@ -4967,6 +4978,7 @@ impl Params {
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_winner_court_clock,
+            palw_t12_model_governance,
             palw_bmr1_policy,
             palw_court_clock_v2,
             palw_panel_da_disclosure_v1,
@@ -5765,6 +5777,10 @@ impl Params {
         if let Some(policy) = palw_winner_court_clock {
             h.write(b"palw_winner_court_clock");
             h.write(borsh::to_vec(policy).expect("fixed Court policy"));
+        }
+        if let Some(profile) = palw_t12_model_governance {
+            h.write(b"palw_t12_model_governance");
+            h.write(borsh::to_vec(profile).expect("fixed MAD2 profile"));
         }
         if let Some(policy) = palw_bmr1_policy {
             h.write(b"palw_bmr1_policy");

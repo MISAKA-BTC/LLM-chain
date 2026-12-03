@@ -169,7 +169,7 @@ impl VirtualStateProcessor {
             self.palw_mad2_plan_at(daa).is_some(),
             self.palw_common_admission_active_at(daa),
             self.palw_qf1_public_material_active_at(daa),
-            self.native_redemption_params_v33.mainnet_model_profile_at(daa).is_some(),
+            self.native_redemption_params_v33.public_model_profile_at(daa).is_some(),
         ) {
             Ok(Some(tag)) => tag,
             Ok(None) => {
@@ -247,7 +247,7 @@ impl VirtualStateProcessor {
                 || !parents.iter().all(|hash| view.parents.contains(hash)) {
                 return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
             }
-            if let Some(profile) = self.native_redemption_params_v33.mainnet_model_profile_at(daa)
+            if let Some(profile) = self.native_redemption_params_v33.public_model_profile_at(daa)
                 && let Some(rotation) = kaspa_consensus_core::palw_tb1::mad2_rotation::verify(&state, profile,
                     self.palw_network_domain_v2().as_bytes(), &template.block.transactions, template.block.header.hash, daa,
                     |point| stores.utxo_set.get(point).map(|entry| entry.amount)) {
@@ -263,7 +263,7 @@ impl VirtualStateProcessor {
                     self.palw_network_domain_v2().as_bytes(),
                 )
             {
-                if let Some(profile) = self.native_redemption_params_v33.mainnet_model_profile_at(daa) {
+                if let Some(profile) = self.native_redemption_params_v33.public_model_profile_at(daa) {
                     use crate::model::stores::virtual_state::VirtualStateStoreReader;
                     use kaspa_consensus_core::utxo::utxo_view::UtxoView;
                     let parent = template.selected_parent_hash;

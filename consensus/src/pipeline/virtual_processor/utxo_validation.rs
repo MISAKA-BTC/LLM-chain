@@ -1500,7 +1500,7 @@ impl VirtualStateProcessor {
 
             // Project on a body-local prefix. A refused Round discards all of its controls.
             let mut burn_trial: Vec<(TransactionId, FundedControl)> = Vec::new();
-            let governance = self.native_redemption_params_v33.mainnet_model_profile_at(pov_daa_score);
+            let governance = self.native_redemption_params_v33.public_model_profile_at(pov_daa_score);
             if governance.is_some() || self.private_model_burn_policy.is_some() {
                 for (offset, (tx, index)) in validated_transactions.iter().enumerate() {
                     if ctx.private_model_burns.len() + burn_trial.len() >= model_burn::MAX_FUNDED_CONTROLS {
@@ -2414,7 +2414,7 @@ impl VirtualStateProcessor {
                 palw_tb1::candidate_carriage::transition_tag_for_profile,
             };
             let extra = self.coinbase_manager.coinbase_extra_data(&txs[0].payload).map_err(BadCoinbasePayload)?;
-            let governance = self.native_redemption_params_v33.mainnet_model_profile_at(header.daa_score).is_some();
+            let governance = self.native_redemption_params_v33.public_model_profile_at(header.daa_score).is_some();
             let has_tb1_carrier = if governance || self.palw_tb1_panel_policy_at(header.daa_score).is_some() {
                 transition_tag_for_profile(
                     &txs,
@@ -2761,7 +2761,7 @@ impl VirtualStateProcessor {
         else {
             return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point).map(|entry| entry.amount));
         };
-        if let Some(profile) = self.native_redemption_params_v33.mainnet_model_profile_at(header.daa_score)
+        if let Some(profile) = self.native_redemption_params_v33.public_model_profile_at(header.daa_score)
             && let Some(rotation) = kaspa_consensus_core::palw_tb1::mad2_rotation::verify(
                 state, profile, self.palw_network_domain_v2().as_bytes(), &candidate.transactions,
                 header.hash, header.daa_score, |point| funding_view.get(point).map(|entry| entry.amount)) {
@@ -2781,7 +2781,7 @@ impl VirtualStateProcessor {
                     | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
                     _ => None,
                 }).collect();
-                let funded = if let Some(profile) = self.native_redemption_params_v33.mainnet_model_profile_at(header.daa_score) {
+                let funded = if let Some(profile) = self.native_redemption_params_v33.public_model_profile_at(header.daa_score) {
                     let Some(roster) = kaspa_consensus_core::palw_tb1::mad2_authority::funded_roster(
                         &candidate.transactions, profile, self.palw_network_domain_v2().as_bytes(), receipt, state,
                         header.daa_score, |outpoint| funding_view.get(outpoint).map(|entry| entry.amount),

@@ -94,8 +94,7 @@ pub(crate) fn split_hex64_program(wire: &[u8]) -> Option<(&[u8], &[u8], &[u8])> 
 }
 
 fn hex64_disclosure_active(params: &Params, daa: u64) -> bool {
-    params.palw_t12_initial_recovery_active_at(daa)
-        || params.mainnet_model_profile_at(daa).is_some_and(|profile| profile.registered_hex64)
+    params.public_model_profile_at(daa).map_or_else(|| params.palw_t12_initial_recovery_active_at(daa), |profile| profile.registered_hex64)
 }
 
 /// Registered HEX64 proposals use both the disclosure rollout and the current admission fold.
