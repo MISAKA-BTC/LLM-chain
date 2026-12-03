@@ -362,6 +362,18 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertEqual(tuple(result[k] for k in ('exactVssAnchors','fullStageTransportRoom','both')), counts)
         self.assertEqual(r.vss_inclusion_windows(rounds, 0, samples[1:], phases)['complete'], 0)
 
+    def test_joint_ready_checks_exact_cuts_open_interval_and_exclusive_daa(self):
+        rounds = dict(EXEC=dict(vssAndFreezeBlue=[0, 0, 0, 0, 4, 6], releaseFromDaa=103),
+                      PANEL=dict(vssAndFreezeBlue=[0, 0, 0, 0, 2, 12]))
+        for omitted, delta, expected in [(None, 2, (0,0,0,1)), (None, 3, (0,0,1,0)),
+                                          (2, 2, (1,0,0,0)), (4, 2, (1,0,0,0)), (5, 2, (0,1,0,0))]:
+            samples = [(None, i, 50+(delta if i>=5 else 0), 0) for i in range(6,-1,-1) if i != omitted]
+            result = r.joint_ready_projection(rounds, 0, 100, samples)
+            self.assertEqual(result['complete'], 1)
+            self.assertEqual(tuple(result[k] for k in ('missingReadyCut','noCandidateBeforeClose',
+                                                       'reachedReleaseDaa','candidateBeforeRelease')), expected)
+            self.assertEqual(result['minimumReleaseDaaOffsetCoveringEligibleSample'], delta+1 if omitted is None else None)
+
     def test_joint_ready_reserves_its_entire_slice_until_exec_freeze(self):
         plan = proposal()
         plan.update(serviceUntilExclusive=420, evidenceUntilExclusive=430)

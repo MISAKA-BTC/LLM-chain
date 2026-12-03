@@ -717,6 +717,49 @@ def vss_inclusion_windows(rounds, origin_blue, samples, phases):
                 'traffic, freeze and actual delivery; maximum canonical VSS records per stage.')
 
 
+def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
+    """Replay the score and DAA gates of joint_epoch_ready on each complete selected prefix."""
+    from bisect import bisect_right
+    rows = list(reversed(samples))
+    blues = [r[1] for r in rows]
+    if not rows or any(a[1] >= b[1] or a[2] > b[2] for a,b in zip(rows, rows[1:])):
+        raise ValueError('joint Ready projection requires ordered selected headers')
+    selected = set(blues)
+    ex, panel = rounds['EXEC'], rounds['PANEL']
+    cuts = [r['vssAndFreezeBlue'][4] - origin_blue for r in (ex, panel)]
+    close = ex['vssAndFreezeBlue'][5] - origin_blue
+    if min(cuts) < 0:
+        return dict(available=False, reason='a Ready cutoff precedes projection origin')
+    lead = ex['releaseFromDaa'] - origin_daa
+    complete = missing = no_candidate = late = on_time = 0
+    minimum_leads = []
+    for _, base, base_daa, _ in rows:
+        if base + close > blues[-1]:
+            break
+        complete += 1
+        if any(base + cut not in selected for cut in cuts):
+            missing += 1
+            continue
+        i = bisect_right(blues, base + max(cuts))
+        if i == len(rows) or blues[i] >= base + close:
+            no_candidate += 1
+            continue
+        # DAA may stay flat. Only the first strictly later selected candidate
+        # can minimize DAA, and equality with releaseFromDaa is too late.
+        needed = rows[i][2] - base_daa + 1
+        minimum_leads.append(needed)
+        if needed > lead:
+            late += 1
+        else:
+            on_time += 1
+    return dict(available=True, complete=complete, insufficientSuffix=len(rows)-complete,
+                missingReadyCut=missing, noCandidateBeforeClose=no_candidate, reachedReleaseDaa=late,
+                candidateBeforeRelease=on_time, proposedReleaseDaaOffset=lead,
+                minimumReleaseDaaOffsetCoveringEligibleSample=max(minimum_leads, default=None),
+                scope='Both Ready cutoff headers and a prospective joint receipt. Excludes votes, '
+                      'funding, actual inclusion, EXEC publication and prior VSS phase success.')
+
+
 def initial_recovery_window(proposal, samples, private_round_bytes=None, *, parent_carriage=False):
     """Apply the native inclusive blue lead and exclusive DAA expiry to observed header increments."""
     tip, blue, daa, _ = samples[0]
@@ -1140,6 +1183,7 @@ def main():
                 if key_bound:
                     timing = dict(publicationPolicy=policy, vssInclusionWindows=vss_inclusion_windows(
                                       proposal['rounds'], samples[0][1], samples, reviewed_policy['profile']['phases']),
+                                  jointReady=joint_ready_projection(proposal['rounds'], samples[0][1], samples[0][2], samples),
                                   closeDepth=short_freeze_timing(samples, authenticated_handover=True),
                                   recoveryWindow=initial_recovery_window(proposal, samples, loads['privateExchange']['logicalBytesPerRound'], parent_carriage=True),
                                   cohortPreparation='owner key registration, handover inclusion and lead time must be verified')
