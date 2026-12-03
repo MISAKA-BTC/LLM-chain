@@ -424,3 +424,40 @@ fn configured_openings_can_request_a_second_batch_while_the_first_is_pending() {
     openings[batch] = prior;
     assert!(!valid_opening_sequence(&openings));
 }
+
+#[test]
+fn unavailable_original_does_not_hide_other_opening_requests_on_the_same_tip() {
+    struct Reader { tip: Hash64, quotes: Mutex<Vec<Hash64>> }
+    impl ConsensusApi for Reader {
+        fn get_sink(&self) -> Hash64 { self.tip }
+        fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {
+            Some(UtxoEntry::new(5_000_000, Default::default(), 0, false))
+        }
+        fn palw_qf1_live_original_page(&self, _: Hash64, after: Option<Hash64>)
+            -> io::Result<(Vec<(Hash64, Hash64)>, Option<Hash64>)> {
+            assert!(after.is_none());
+            Ok(([(1, 3), (2, 4)].map(|(a, b)| (Hash64::from_u64_word(a), Hash64::from_u64_word(b))).to_vec(), None))
+        }
+        fn palw_qf1_public_opening_request(&self, _: Hash64, claim: Hash64, _: &[PublicOpening])
+            -> io::Result<Option<[Vec<u8>; 2]>> {
+            let mut quotes = self.quotes.lock().unwrap();
+            quotes.push(claim);
+            if quotes.len() == 1 { return Err(io::ErrorKind::WouldBlock.into()); }
+            Ok(None)
+        }
+    }
+    let id = Hash64::from_u64_word;
+    let reader = Reader { tip: id(5), quotes: Default::default() };
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("ready-fee.seed");
+    fs::write(&seed, [8; 32]).unwrap();
+    fs::set_permissions(seed, fs::Permissions::from_mode(0o600)).unwrap();
+    let spec = serde_json::json!({"maximum_fee_sompi":1_000_000,"outpoints":[[null,null,null,null],[null,null,null,null]],
+        "panel_material":{"outpoints":[format!("{}:0", id(7)),format!("{}:0", id(8))],"public_request":true,
+                          "public_openings":[{"tree":"trace","index":0,"tile":null}]}});
+    fs::write(dir.path().join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+    let mut fees = ReadyFees::open(dir.path()).unwrap().unwrap();
+    let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
+    for _ in 0..3 { assert!(fees.material_pair(&reader, &config, reader.tip).unwrap().is_none()); }
+    assert_eq!(*reader.quotes.lock().unwrap(), [id(1), id(2), id(1), id(2)]);
+}

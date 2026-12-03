@@ -636,6 +636,10 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_qf1_check_public_material_reply(&self, _tip: BlockHash, _claim: BlockHash, _actor: BlockHash, _payload: &[u8])
         -> std::io::Result<bool> { Err(std::io::ErrorKind::Unsupported.into()) }
 
+    /// Quote one paid batch on the selected branch. Pending coordinates and
+    /// repeated parent prerequisites are omitted. The returned packet may
+    /// cover a prefix when capacity, the signed deadline or supplier turns
+    /// limit the request. Callers re-quote the remaining work after inclusion.
     fn palw_qf1_public_opening_request(&self, _tip: BlockHash, _claim: BlockHash,
         _openings: &[crate::palw_tb1::panel_material::PublicOpening]) -> std::io::Result<Option<[Vec<u8>; 2]>> {
         Err(std::io::ErrorKind::Unsupported.into())

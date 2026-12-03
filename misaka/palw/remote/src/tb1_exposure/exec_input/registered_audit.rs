@@ -39,16 +39,7 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path
         discovery::Finding::Filing(wire) => return native.palw_qf1_checked_history_filing(tip, claim, &wire),
         discovery::Finding::Lane(lane) => lane,
         discovery::Finding::Request(openings) => {
-            // Prefer batching, but allow the earliest missing position to
-            // proceed when the remaining service or byte reservation is tight.
-            let mut count = openings.len();
-            while count > 0 {
-                if let Some(pair) = native.palw_qf1_public_opening_request(tip, claim, &openings[..count])? {
-                    return Ok(Some(pair));
-                }
-                count /= 2;
-            }
-            return Ok(None);
+            return native.palw_qf1_public_opening_request(tip, claim, &openings);
         }
         discovery::Finding::Matches => return Ok(None),
     };

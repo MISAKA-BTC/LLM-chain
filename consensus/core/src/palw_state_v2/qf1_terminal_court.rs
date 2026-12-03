@@ -251,6 +251,35 @@ impl NativeWireScanV1 for ExecPurpose {
     }
 }
 
+fn supplier_batch_start(end_exclusive: u64, interval: u64, coordinates: usize) -> Option<u64> {
+    if interval == 0 || coordinates == 0 { return None; }
+    end_exclusive.checked_sub(u64::try_from(coordinates).ok()?.checked_mul(interval)?)
+}
+
+fn uncontested_turn_prefix(end_exclusive: u64, interval: u64, coordinates: usize,
+    mut occupied: impl FnMut(u64) -> bool) -> Option<usize> {
+    let mut turn = supplier_batch_start(end_exclusive, interval, coordinates)?;
+    for index in 0..coordinates {
+        if occupied(turn) { return Some(index); }
+        turn = turn.checked_add(interval)?;
+    }
+    Some(coordinates)
+}
+
+#[cfg(test)]
+mod supplier_batch_quote_tests {
+    use super::uncontested_turn_prefix;
+
+    #[test]
+    fn accounts_for_competing_claims_on_the_exact_assigned_starts() {
+        // Three opportunities at 11, 14 and 17. DAA 12 has a different marker.
+        assert_eq!(uncontested_turn_prefix(20, 3, 3, |daa| daa == 14), Some(1));
+        assert_eq!(uncontested_turn_prefix(20, 3, 3, |daa| daa == 11), Some(0));
+        assert_eq!(uncontested_turn_prefix(20, 3, 3, |daa| daa == 12), Some(3));
+        assert_eq!(uncontested_turn_prefix(2, 3, 3, |_| false), None);
+    }
+}
+
 impl PalwChainStateV2 {
     /// Replay-key identities fixed by a current paid Original's signed EXEC registration and producer consent.
     pub(crate) fn g14_excluded_actors(&self, claim: Hash64) -> Option<(Hash64, Option<Hash64>)> {
@@ -1657,6 +1686,16 @@ impl PalwChainStateV2 {
         coordinates > 0 && self.qf1_service_tail_fits(claim, request_daa, coordinates)
     }
 
+    /// Local quote preference for bonded service. Count the initial distinct
+    /// marker opportunities using the same exclusive deadline as the writer.
+    /// Returning zero still permits an ordinary third-party request.
+    pub(crate) fn qf1_uncontested_request_prefix(&self, claim: Hash64, daa: u64, coordinates: usize) -> Option<usize> {
+        if self.qf1_supplier_liability(claim).is_none() { return Some(coordinates); }
+        let end = self.qf1_response_end(claim, daa, coordinates)?;
+        let (interval, _) = self.kernel_route.as_ref()?.aux_row::<(u64, u64)>(TABLE, &public_key(MATERIAL_SERVICE, claim))?;
+        uncontested_turn_prefix(end, interval, coordinates, |turn| self.qf1_reserved_material_turn_at(turn).is_some())
+    }
+
     /// A pre-held authenticated opening creates no future response obligation.
     pub fn qf1_service_tail_fits(&self, claim: Hash64, request_daa: u64, coordinates: usize) -> bool {
         self.qf1_deadlines(claim).is_none() || self.qf1_response_end(claim, request_daa, coordinates).is_some()
@@ -3021,10 +3060,8 @@ pub(super) fn fold_terminal_court(
                     let (interval, _) = builder.state.kernel_route.as_ref()
                         .and_then(|route| route.aux_row::<(u64, u64)>(TABLE, &public_key(MATERIAL_SERVICE, open.original)))
                         .ok_or(mismatch("supplier lacks registered service rate"))?;
-                    let span = u64::try_from(open.coordinates()).ok().and_then(|n| n.checked_mul(interval))
-                        .ok_or(mismatch("supplier batch span overflow"))?;
-                    let start = open.case.deadline.checked_sub(span)
-                        .filter(|start| *start > point.daa_score && interval > 0)
+                    let start = supplier_batch_start(open.case.deadline, interval, open.coordinates())
+                        .filter(|start| *start > point.daa_score)
                         .ok_or(mismatch("supplier turn outside accepted response window"))?;
                     Some((start, interval))
                 } else { None };

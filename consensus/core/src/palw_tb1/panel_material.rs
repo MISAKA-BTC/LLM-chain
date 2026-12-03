@@ -115,13 +115,27 @@ impl OriginalMaterial {
         }
         missing.sort_unstable_by_key(|item| (item.wire_tree(), item.wire_index()));
         missing.dedup();
-        if !state.qf1_material_service_fits(duty.original, candidate_daa, missing.len())
-            || !batch_fits_before_deadline(candidate_daa, missing.len(), duty.deadline) { return None; }
-        let packet = PublicOpening::retained_batch(duty.original, &missing)?;
-        let request = VerifiedMaterialRequest::opening_batch(duty, tip, tip, missing, true)?;
-        let case = request.bind_state_material(*self, self.reference, |position| state.qf1_opened_position(duty.original, position))?;
-        state.public_opening_charge_after(&case, candidate_daa)?;
-        Some([packet, self.reference.encode().to_vec()])
+        // Bind every requested coordinate before quoting a prefix. A malformed
+        // coordinate is never silently converted into a partial paid request.
+        let request = VerifiedMaterialRequest::opening_batch(duty, tip, tip, missing.clone(), true)?;
+        let mut case = request.bind_state_material(*self, self.reference, |position| state.qf1_opened_position(duty.original, position))?;
+        loop {
+            if batch_fits_before_deadline(candidate_daa, missing.len(), duty.deadline)
+                && state.qf1_material_service_fits(duty.original, candidate_daa, missing.len())
+                && state.public_opening_charge_after(&case, candidate_daa).is_some() {
+                // A free prefix can be requested now, leaving the contended
+                // suffix for a fresh quote. When even the first start collides,
+                // keep the ordinary non-attributable public request available.
+                let free = state.qf1_uncontested_request_prefix(duty.original, candidate_daa, missing.len())?;
+                let count = if free == 0 { missing.len() } else { free };
+                let packet = PublicOpening::retained_batch(duty.original, &missing[..count])?;
+                return Some([packet, self.reference.encode().to_vec()]);
+            }
+            // At most 16 coordinates. Keep the first bound case and trim
+            // the matching suffix from its byte reservation and wire packet.
+            case.additional.pop()?;
+            missing.truncate(case.coordinates());
+        }
     }
 
     fn decode(original: &Block) -> Option<Self> {

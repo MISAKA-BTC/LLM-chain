@@ -62,6 +62,13 @@ fn valid_opening_sequence(openings: &[PublicOpening]) -> bool {
     }
 }
 
+fn opening_source_unavailable(error: &io::Error) -> bool {
+    use kaspa_database::prelude::StoreError;
+    matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound)
+        || matches!(error.get_ref().and_then(|cause| cause.downcast_ref::<StoreError>()),
+            Some(StoreError::KeyNotFound(_) | StoreError::LocalResourceUnavailable(_)))
+}
+
 fn next_opening_batch<T>(
     openings: &[PublicOpening], mut quote: impl FnMut(&[PublicOpening]) -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
@@ -782,11 +789,20 @@ impl ReadyFees {
             for (claim, block) in claims {
                 if plan.spec.original.is_some_and(|id| id != claim) { continue; }
                 if !plan.spec.public_openings.is_empty() {
-                    if let Some(pair) = next_opening_batch(&plan.spec.public_openings, |batch| {
+                    match next_opening_batch(&plan.spec.public_openings, |batch| {
                         native.palw_qf1_public_opening_request(tip, claim, batch)
-                    })? {
-                        request = Some((block, pair));
-                        break;
+                    }) {
+                        Ok(Some(pair)) => {
+                            request = Some((block, pair));
+                            break;
+                        }
+                        Ok(None) => (),
+                        Err(e) if plan.spec.original.is_none() && native.get_sink() == tip && opening_source_unavailable(&e) => {
+                            // An unavailable Original can be restored locally without advancing the chain.
+                            // Visit the other claims first, then retry the deferred page walk.
+                            plan.deferred_draw = true;
+                        }
+                        Err(e) => return Err(e),
                     }
                     continue;
                 }
