@@ -12,10 +12,7 @@ from smol_fee_budget import reserve
 
 class FundingTests(unittest.TestCase):
     def binding_payload(self):
-        body = bytes.fromhex('0100' + CLASS + CONTAINER).ljust(14740, b'X')
-        digest = patch('smol_admission_carriers.BINDING_SHA256', hashlib.sha256(body).hexdigest())
-        digest.start()
-        self.addCleanup(digest.stop)
+        body = (Path(__file__).resolve().parents[2] / 'docs/evidence/palw/testnet12-smollm2-initial-binding.borsh').read_bytes()
         return (bytes.fromhex('0100af') + body + (4627).to_bytes(4, 'little') + bytes(4627)).hex()
 
     def test_combined_fees_follow_both_roots_and_mined_change(self):
@@ -269,8 +266,10 @@ class FundingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'source block'):
                 authorized_value(txid+':0',rpc,{txid:'ef'*64},db)
             binding = tx['payload']
+            changed = bytearray.fromhex(binding)
+            changed[500] ^= 1
             for wrong in ['4d41443241553031', '0100af0100' + CLASS + '00' * 64,
-                          binding[:1000] + '00' + binding[1002:], binding[:-2], binding + '00']:
+                          changed.hex(), binding[:-2], binding + '00']:
                 tx['payload'] = wrong
                 with self.assertRaisesRegex(ValueError, 'authorized stage'):
                     authorized_value(txid+':0', rpc, {txid:block}, db)

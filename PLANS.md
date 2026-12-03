@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- SmolLM2 の初回 PALWART3 結合先としてユーザーが root `2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be` を採択。未署名bindingを正本へ保存し、運用試験に使用。市場移行の発効、登録者署名、公開台帳での受理は未実施。
+
 - IBM の同期済み testnet-12、DAA 23,684（前後同一 sink `feb6f19dad4fdb1d0ca5dad468fd55155aac2552b5a37b64931e710e7ed94651bf86a9d93acafeb619b7183d6b74895e775ed96c39309c755573e0ee397cc6dc`）で再照合。配備版 getPalwProducerFacts が SmolLM2 に TIR_CLASS_CONTAINER_UNBOUND を返した。attempt の判定は登録クラスの選択状態に PALWART3 結合行が存在しないときのもので、未結合を確認。旧 BASE executor :5 の全 claim（truncated=false）を23,593の非終端一覧と比較し、同一21 ID・同一段階、openCourts 合計0。内訳は provisional 3、panel_bound 3、receipt_licensed 15。将来の Court 保護 Mass はこれだけでは決定できない。
 
 - TB1 再始動ツールで保護量未入力をゼロとして署名資料を出力できたため、既存 Court・通常処理用の両Massを指定してから出力するよう修正。試算と既存署名の検査は独立。
