@@ -3768,6 +3768,15 @@ pub trait ConsensusApi: Send + Sync {
         Ok(header.blue_score)
     }
 
+    /// Read transactions at a Ready cut whose selected header and score were already resolved.
+    fn get_tb1_ready_transactions(&self, hash: BlockHash, blue_score: u64) -> ConsensusResult<crate::block::BlockTransactionsV3> {
+        let block = self.get_block(hash)?;
+        if block.hash() != hash || block.header.blue_score != blue_score {
+            return Err(ConsensusError::HeaderNotFound(hash));
+        }
+        Ok(block.transactions)
+    }
+
     /// Selected-chain readers only need the parent link, including on pruned nodes.
     fn get_selected_parent_hash(&self, hash: BlockHash) -> ConsensusResult<BlockHash> {
         self.get_ghostdag_data(hash).map(|data| data.selected_parent)

@@ -272,12 +272,9 @@ fn read_epoch_cut(
     let mut transcripts: [PublicTranscript; 4] = Default::default();
     let mut result = SuccessorReadyCut { round, cut, ends: [None; 4], holders: Default::default() };
     for (hash, blue) in blocks.into_iter().rev() {
-        let block = native.get_block(hash).map_err(io::Error::other)?;
-        if block.hash() != hash || block.header.blue_score != blue {
-            return Err(invalid("wrong successor VSS block"));
-        }
+        let transactions = native.get_tb1_ready_transactions(hash, blue).map_err(io::Error::other)?;
         let phase = scores[1..4].partition_point(|&end| end < blue);
-        for tx in block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
+        for tx in transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
             if phase == 3 {
                 for (dealer, end) in result.ends.iter().enumerate() {
                     if let Some(end) = end

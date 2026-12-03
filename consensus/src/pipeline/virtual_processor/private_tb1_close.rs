@@ -52,6 +52,13 @@ impl ConsensusApi for CloseHistory<'_> {
         self.0.headers_store.get_blue_score(block).map_err(|_| ConsensusError::HeaderNotFound(block))
     }
 
+    fn get_tb1_ready_transactions(&self, block: Hash64, blue_score: u64) -> ConsensusResult<kaspa_consensus_core::block::BlockTransactionsV3> {
+        if self.get_header_blue_score(block)? != blue_score {
+            return Err(ConsensusError::HeaderNotFound(block));
+        }
+        self.0.qf1_source_transactions(block).map_err(|_| ConsensusError::BlockNotFound(block))
+    }
+
     fn get_selected_parent_hash(&self, block: Hash64) -> ConsensusResult<Hash64> {
         self.0.ghostdag_store.get_selected_parent(block).map_err(|_| ConsensusError::MissingData(block))
     }

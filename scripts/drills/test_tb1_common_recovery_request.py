@@ -759,7 +759,8 @@ class CommonRecoveryTest(unittest.TestCase):
                                            - min(plan[p]['vssAndFreezeBlue'][4] for p in blocks))
         self.assertEqual(report['jointReadyHistoryReadBounds'],
                          dict(selectedBodiesByPurpose=blocks, totalSelectedBodies=sum(blocks.values()),
-                              maxParentLinks=links, maxBlueScores=links + 3, ancestryProjectedBytes=72 * links + 24,
+                              maxParentLinks=links, maxBlueScores=links + 3 + sum(blocks.values()),
+                              ancestryProjectedBytes=72 * links + 24 + 8 * sum(blocks.values()),
                               nonCoinbaseMassAccountedBytesPerBody=125000,
                               totalNonCoinbaseMassAccountedBytes=sum(blocks.values()) * 125000,
                               coinbaseOutputLimit=482, coinbasePayloadLimit=792, coinbaseEstimatedBytesPerBody=81862,

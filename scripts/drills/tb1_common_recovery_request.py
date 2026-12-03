@@ -625,7 +625,7 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
     earliest_ready = min(rounds[p]['vssAndFreezeBlue'][4] for p in body_reads)
     latest_parent = rounds['EXEC']['vssAndFreezeBlue'][5] - 2
     parent_reads = max(0, latest_parent - earliest_ready) + total_body_reads
-    score_reads = parent_reads + 3  # joint parent and the two Ready cuts
+    score_reads = parent_reads + 3 + total_body_reads  # joint parent, two Ready cuts and body score checks
     # Consensus charges four transient Mass per estimated non-coinbase byte.
     # Coinbase, headers and GHOSTDAG reads are outside this bound.
     non_coinbase_bytes_per_block = TESTNET12_BLOCK_MASS // 4
