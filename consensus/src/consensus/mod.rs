@@ -232,6 +232,36 @@ impl Consensus {
         self.virtual_processor.install_exec_carrier_source(source)
     }
 
+    fn qf1_holder_history_pair(&self, tip: BlockHash, claim: BlockHash, preparation: &[u8], evidence: &[u8], payer: Option<BlockHash>)
+        -> std::io::Result<Option<[Vec<u8>; 2]>> {
+        use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_state_v2::Qf1CourtOutcome, palw_tb1::qf1_terminal_carrier::Qf1TerminalCarrier};
+        use std::io::{Error, ErrorKind};
+        self.read_holder_state(tip, |state, _| {
+            let Some((block, _)) = state.qf1_original_receipt(claim) else { return Ok(None) };
+            let daa = self.get_virtual_daa_score();
+            if daa < state.last_point().ok_or(ErrorKind::WouldBlock)?.daa_score
+                || (if payer.is_some() && state.qf1_split_open(claim) { state.qf1_hard_end(claim) } else { state.qf1_filing_end(claim) }).is_none_or(|end| daa >= end)
+                || self.config.params.palw_tb1_panel_policy_at(daa).is_none()
+                || state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::Refuted) { return Ok(None); }
+            let origin = self.virtual_processor.qf1_source_block_at(state, block).map_err(Error::other)?;
+            let reference = Moe2AwardReference::from_transactions(origin.transactions.iter())
+                .map_err(|e| Error::new(ErrorKind::InvalidData, e.reason()))?;
+            let close = self.virtual_processor.qf1_source_block_at(state, reference.close).map_err(Error::other)?;
+            let params = &self.config.params;
+            let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                params.net.to_string().as_bytes(), Some(params.genesis.hash));
+            let packet = (if preparation.is_empty() {
+                Qf1TerminalCarrier::prepared_history_filing_for(network.as_bytes(), state, claim, &origin, &close, evidence, params, daa, payer)
+            } else {
+                Qf1TerminalCarrier::next_history_step(network.as_bytes(), state, claim, &origin, &close, preparation, evidence, params, daa)
+            })
+                .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+            if self.get_virtual_daa_score() != daa { return Err(ErrorKind::WouldBlock.into()); }
+            Ok(packet)
+        })
+    }
+
     fn read_holder_state<T>(
         &self, tip: BlockHash, read: impl FnOnce(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2, usize) -> std::io::Result<T>,
     ) -> std::io::Result<T> {
@@ -1898,6 +1928,9 @@ impl ConsensusApi for Consensus {
         self.read_holder_state(tip, |state, _| {
             let Some((block, deadline)) = state.qf1_original_receipt(claim) else { return Ok(None) };
             let daa = state.last_point().ok_or(ErrorKind::WouldBlock)?.daa_score;
+            let deadline = if state.qf1_split_open(claim) {
+                state.qf1_hard_end(claim).ok_or(ErrorKind::InvalidData)?
+            } else { deadline };
             if daa >= deadline || self.config.params.palw_tb1_panel_policy_at(daa).is_none()
                 || (state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::Refuted)
                     && (state.qf1_deadlines(claim).is_none() || !state.qf1_panel_material_pending(claim))) { return Ok(None); }
@@ -1920,32 +1953,12 @@ impl ConsensusApi for Consensus {
 
     fn palw_qf1_next_history_step(&self, tip: BlockHash, claim: BlockHash, preparation: &[u8], evidence: &[u8])
         -> std::io::Result<Option<[Vec<u8>; 2]>> {
-        use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-            palw_state_v2::Qf1CourtOutcome, palw_tb1::qf1_terminal_carrier::Qf1TerminalCarrier};
-        use std::io::{Error, ErrorKind};
-        self.read_holder_state(tip, |state, _| {
-            let Some((block, _)) = state.qf1_original_receipt(claim) else { return Ok(None) };
-            let daa = self.get_virtual_daa_score();
-            if daa < state.last_point().ok_or(ErrorKind::WouldBlock)?.daa_score
-                || state.qf1_filing_end(claim).is_none_or(|end| daa >= end)
-                || self.config.params.palw_tb1_panel_policy_at(daa).is_none()
-                || state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::Refuted) { return Ok(None); }
-            let origin = self.virtual_processor.qf1_source_block_at(state, block).map_err(Error::other)?;
-            let reference = Moe2AwardReference::from_transactions(origin.transactions.iter())
-                .map_err(|e| Error::new(ErrorKind::InvalidData, e.reason()))?;
-            let close = self.virtual_processor.qf1_source_block_at(state, reference.close).map_err(Error::other)?;
-            let params = &self.config.params;
-            let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-                params.net.to_string().as_bytes(), Some(params.genesis.hash));
-            let packet = (if preparation.is_empty() {
-                Qf1TerminalCarrier::prepared_history_filing(network.as_bytes(), state, claim, &origin, &close, evidence, params, daa)
-            } else {
-                Qf1TerminalCarrier::next_history_step(network.as_bytes(), state, claim, &origin, &close, preparation, evidence, params, daa)
-            })
-                .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
-            if self.get_virtual_daa_score() != daa { return Err(ErrorKind::WouldBlock.into()); }
-            Ok(packet)
-        })
+        self.qf1_holder_history_pair(tip, claim, preparation, evidence, None)
+    }
+
+    fn palw_qf1_history_filing_for(&self, tip: BlockHash, claim: BlockHash, evidence: &[u8], payer: Option<BlockHash>)
+        -> std::io::Result<Option<[Vec<u8>; 2]>> {
+        self.qf1_holder_history_pair(tip, claim, &[], evidence, payer)
     }
 
     fn palw_qf1_live_original_page(&self, tip: BlockHash, after: Option<BlockHash>)
@@ -5487,6 +5500,7 @@ impl ConsensusApi for Consensus {
                     "evaluatedAtDaa": daa, "winnerRegistrationActive": profile.palw_ticket_qualified_panel_active_at(daa),
                     "serviceCapacityPerDaa": profile.palw_winner_service_capacity_at(daa),
                     "networkStockBytes": profile.palw_winner_material_stock_at(daa),
+                    "splitFilingPolicy": profile.palw_split_filing_policy_at(daa),
                 });
             }
             Some(doc.to_string())

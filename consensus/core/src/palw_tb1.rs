@@ -10,6 +10,7 @@ pub mod common_rebootstrap;
 pub mod winner_capacity;
 pub mod winner_clock;
 pub mod material_supplier;
+pub mod split_filing;
 pub mod exec_close_carrier;
 pub mod exec_registration;
 pub mod freeze;

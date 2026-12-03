@@ -203,7 +203,7 @@ fn opening_file_reply(
 }
 
 fn prepared_history_filing(native: &dyn ConsensusApi, tip: kaspa_consensus_core::Hash64,
-    claim: kaspa_consensus_core::Hash64, directory: &Path) -> io::Result<Option<[Vec<u8>; 2]>> {
+    claim: kaspa_consensus_core::Hash64, directory: &Path, payer: kaspa_consensus_core::Hash64) -> io::Result<Option<[Vec<u8>; 2]>> {
     use kaspa_consensus_core::{palw_qf1::hex64_history::{MAX_FILING_BYTES, MAX_LOCAL_FILING_BYTES},
         palw_tb1::qf1_terminal_carrier::{Qf1TerminalRelation, TAG}};
     let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -222,7 +222,7 @@ fn prepared_history_filing(native: &dyn ConsensusApi, tip: kaspa_consensus_core:
     let mut evidence = prefix.to_vec();
     file.take((cap - prefix.len() + 1) as u64).read_to_end(&mut evidence)?;
     if evidence.len() > cap { return Err(invalid("oversized public history disclosure")); }
-    native.palw_qf1_checked_history_filing(tip, claim, &evidence)
+    native.palw_qf1_history_filing_for(tip, claim, &evidence, Some(payer))
 }
 
 impl PanelAnswer {
@@ -805,6 +805,7 @@ impl ReadyFees {
             plan.local_replays.retain(|_, r| r.local_cache_until.is_some_and(|end| daa < end));
             let (claims, next) = native.palw_qf1_live_original_page(tip, after)?;
             let mut request = None;
+            let payer = kaspa_hashes::blake2b_512_address_payload(self.payer.verification_key.as_ref());
             for (claim, block) in claims {
                 if plan.spec.original.is_some_and(|id| id != claim) { continue; }
                 if !plan.spec.public_openings.is_empty() {
@@ -826,7 +827,7 @@ impl ReadyFees {
                     continue;
                 }
                 if let Some(dir) = &plan.spec.history_filing_directory {
-                    match prepared_history_filing(native, tip, claim, dir) {
+                    match prepared_history_filing(native, tip, claim, dir, payer) {
                         Ok(Some(pair)) => {
                             request = Some((block, pair));
                             break;
@@ -839,7 +840,7 @@ impl ReadyFees {
                 if let Some(model) = &plan.spec.history_model {
                     if plan.matched.contains(&(claim, block)) { continue; }
                     let mut replay = plan.local_replays.remove(&(claim, block)).or_else(|| plan.replay.take());
-                    let result = registered_audit::audit_live_original(native, tip, claim, model, plan.spec.history_filing_directory.as_deref(), &mut replay);
+                    let result = registered_audit::audit_live_original_for(native, tip, claim, model, plan.spec.history_filing_directory.as_deref(), &mut replay, Some(payer));
                     let matches = replay.as_ref().is_some_and(|r| r.matches_original(claim, block));
                     if let Some(r) = replay {
                         if r.local_cache_until.is_some_and(|end| daa < end) {

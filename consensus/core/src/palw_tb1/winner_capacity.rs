@@ -11,6 +11,35 @@ use crate::{
 
 mod local_evidence;
 pub use local_evidence::LocalEvidencePolicy;
+
+/// Independent paid witness transport reserved at the original EXEC close.
+/// The bytes and fees never come from the shared opening quota.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize, serde::Deserialize)]
+pub struct SplitFilingPolicy {
+    pub from_daa: u64,
+    pub cases_per_claim: u32,
+    pub witness_bytes: u32,
+    pub chunk_bytes: u32,
+    pub min_fee_per_part: u64,
+}
+
+impl SplitFilingPolicy {
+    pub const WIRE_BYTES: usize = 8 + 3 * 4 + 8;
+    pub fn reserved_bytes(self) -> Result<u64, &'static str> {
+        if !self.valid() { return Err("invalid independent witness policy"); }
+        crate::palw_state_v2::split_case_stock_bytes(self.witness_bytes, self.chunk_bytes)
+            .and_then(|n| n.checked_mul(u64::from(self.cases_per_claim)))
+            .ok_or("independent witness reservations overflow")
+    }
+
+    pub fn valid(self) -> bool {
+        self.from_daa != u64::MAX && self.cases_per_claim > 0 && self.min_fee_per_part > 0
+            && self.chunk_bytes > 0 && self.chunk_bytes <= self.witness_bytes
+            && self.witness_bytes as usize <= crate::palw_qf1::hex64_history::MAX_LOCAL_FILING_BYTES
+            && self.chunk_bytes as usize <= crate::palw_qf1::hex64_history::PARAM_FRAGMENT_BYTES
+            && self.min_fee_per_part.checked_mul(u64::from(self.witness_bytes.div_ceil(self.chunk_bytes))).is_some()
+    }
+}
 mod service_rate;
 pub use service_rate::{ServiceVector, winner_service_rate};
 pub(super) use service_rate::covered_filing_fits;
@@ -221,7 +250,7 @@ fn trace_opening_stock(positions: u64, max_tiles: u32) -> Result<u128, &'static 
 
 /// Protect enough stock even if different requesters select disjoint coordinates.
 pub fn check_evidence_stock(policy: super::winner_clock::Policy, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
-    job: u32, program: &[u8], descriptor_bytes: usize, local: Option<LocalEvidencePolicy>) -> Result<(), &'static str> {
+    job: u32, program: &[u8], descriptor_bytes: usize, local: Option<LocalEvidencePolicy>, split: Option<SplitFilingPolicy>) -> Result<(), &'static str> {
     use crate::palw_qf1::hex64_tiles::greedy::DecisionLogits;
     let p = misaka_palw_tir::TirProgramV1::decode_canonical(program).map_err(|_| "invalid Court program")?;
     let info = misaka_palw_tir::validate::validate(&p).map_err(|_| "invalid Court program layout")?;
@@ -233,11 +262,18 @@ pub fn check_evidence_stock(policy: super::winner_clock::Policy, decoder: &crate
     let inventory = crate::palw_tir_court_v1::PalwTirInventoryIndexV1::new(&p).ok_or("missing weight inventory")?;
     let headers = 8usize.checked_add(3 * 4 + 1).and_then(|n| n.checked_add(descriptor_bytes))
         .and_then(|n| n.checked_add(program.len())).ok_or("Court header size overflows")?;
-    let bounds = crate::palw_qf1::hex64_history_bounds::check(&p, &info, last, inventory.leaf_count(), headers)?;
+
     let answers = u64::from(decoder.spec.max_new_tokens);
     let trees = [positions + 1 - answers, answers, answers * u64::from(decoder.spec.width.div_ceil(64)), positions + 1];
+    // A numeric tile opens its outer Trace position and index within that
+    // position. The codec charges 32 siblings on each path at its global cap.
+    let outer = opening_depth(trees[3])?.min(32);
+    let inner = opening_depth(u64::from(policy.max_position_tiles))?.min(32);
+    let operand_bytes = crate::palw_qf1::hex64_tiles::MAX_TICKET_TILE_BYTES - (64 - outer - inner) * 64;
+    let bounds = crate::palw_qf1::hex64_history_bounds::check(&p, &info, last, inventory.leaf_count(), headers, operand_bytes as u64)?;
+    if split.is_some() && local.is_none() { return Err("independent witness requires local Court terms"); }
     if let Some(local) = local {
-        return local_evidence::check(policy, local, trees, bounds);
+        return local_evidence::check(policy, local, trees, bounds, split);
     }
     let full_replay = bounds.full_replay;
     let mut bytes = inventory.parameter_fragment_stock_bytes() + trace_opening_stock(positions, policy.max_position_tiles)?;

@@ -1,0 +1,504 @@
+//! Separately reserved paid local counterevidence. Partial disclosure is the
+//! filer's own obligation. Only a fully authenticated successful ruling can
+//! affect the Original or its bond.
+use super::*;
+use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
+use crate::palw_tb1::split_filing::{Manifest, Update};
+use crate::palw_tb1::winner_capacity::SplitFilingPolicy;
+
+const CASE: &[u8; 8] = b"G14SCAS1";
+const CHUNK: &[u8; 8] = b"G14SPCE1";
+const COUNTS: &[u8; 8] = b"G14SCNT2";
+const OPEN: u8 = 0;
+const DISMISSED: u8 = 1;
+const REFUTED: u8 = 2;
+const ABANDONED: u8 = 3;
+
+// Four 64-byte digests, bytes/parts, relation + coordinates, hard DAA, fee.
+const MANIFEST_BYTES: usize = 4 * 64 + 4 + 4 + 1 + 4 + 2 + 2 + 4 + 8 + 8;
+const HEADER_BYTES: usize = MANIFEST_BYTES + 64 + 64 + 64 + 8 + 8 + 4 + 1 + 8 + 16;
+// Block, DAA, paid tx, its prevout, actual fee, then raw evidence.
+const PART_META: usize = 64 + 8 + 2 * (64 + 64 + 4 + 64 + 8);
+
+#[derive(Clone, borsh::BorshSerialize, borsh::BorshDeserialize)]
+struct Header {
+    manifest: Manifest,
+    chain: [u8; 64],
+    opened: Hash64,
+    last: Hash64,
+    opened_daa: u64,
+    last_daa: u64,
+    next: u32,
+    status: u8,
+    released_daa: u64,
+    fees: u128,
+}
+
+type Payment = (Hash64, u64, MaterialPayment, MaterialPayment);
+
+pub(crate) fn split_case_stock_bytes(witness_bytes: u32, chunk_bytes: u32) -> Option<u64> {
+    if witness_bytes == 0 || chunk_bytes == 0 {
+        return None;
+    }
+    let chunks = u64::from(witness_bytes.div_ceil(chunk_bytes));
+    Some(72 + 8 + 136 + HEADER_BYTES as u64 + chunks * (140 + PART_META as u64) + u64::from(witness_bytes))
+}
+
+fn case_key(tag: &[u8; 8], claim: Hash64, case: Hash64) -> Vec<u8> {
+    [tag.as_slice(), claim.as_byte_slice(), case.as_byte_slice()].concat()
+}
+fn piece_key(claim: Hash64, case: Hash64, index: u32) -> Vec<u8> {
+    [case_key(CHUNK, claim, case), index.to_be_bytes().to_vec()].concat()
+}
+fn counts(route: &PalwKernelRouteStateV1, claim: Hash64) -> Result<(u32, u32), &'static str> {
+    match route.aux.get(&(TABLE, public_key(COUNTS, claim))) {
+        Some(raw) => borsh::from_slice(raw).map_err(|_| "invalid split case counts"),
+        None => Ok((0, 0)),
+    }
+}
+fn closed(route: &PalwKernelRouteStateV1, claim: Hash64) -> bool {
+    [HARD_CLOSED, EXPIRED_HOLD].into_iter().any(|tag| route.aux.contains_key(&(TABLE, public_key(tag, claim))))
+}
+fn header(route: &PalwKernelRouteStateV1, claim: Hash64, case: Hash64) -> Result<Option<Header>, &'static str> {
+    route
+        .aux
+        .get(&(TABLE, case_key(CASE, claim, case)))
+        .map(|raw| borsh::from_slice(raw).map_err(|_| "invalid split case header"))
+        .transpose()
+}
+fn shape(m: &Manifest, p: SplitFilingPolicy) -> bool {
+    p.valid()
+        && m.bytes >= 20
+        && m.bytes <= p.witness_bytes
+        && m.parts == m.bytes.div_ceil(p.chunk_bytes)
+        && m.min_fee == p.min_fee_per_part
+        && m.min_fee > 0
+}
+fn part_size(m: &Manifest, p: SplitFilingPolicy, index: u32) -> Option<usize> {
+    (index < m.parts).then_some(())?;
+    Some(usize::try_from(m.bytes.checked_sub(index.checked_mul(p.chunk_bytes)?)?.min(p.chunk_bytes)).ok()?)
+}
+fn part<'a>(route: &'a PalwKernelRouteStateV1, m: &Manifest, case: Hash64, index: u32) -> Result<(Payment, &'a [u8]), &'static str> {
+    let raw = route.aux.get(&(TABLE, piece_key(m.claim, case, index))).ok_or("missing split evidence part")?;
+    let (meta, bytes) = raw.split_at_checked(PART_META).ok_or("short split evidence payment")?;
+    Ok((borsh::from_slice(meta).map_err(|_| "invalid split evidence payment")?, bytes))
+}
+
+impl PalwChainStateV2 {
+    pub(crate) fn qf1_split_usage(&self, claim: Hash64) -> Result<(u32, u32, u32, u64), &'static str> {
+        let p = self.qf1_split_filing_policy(claim).ok_or("missing signed split filing contract")?;
+        let route = self.kernel_route.as_ref().ok_or("missing split filing state")?;
+        let (used, open) = counts(route, claim)?;
+        let remaining = p.cases_per_claim.checked_sub(used).filter(|_| open <= used).ok_or("invalid split filing counts")?;
+        Ok((used, open, remaining, p.reserved_bytes()?))
+    }
+
+    pub fn qf1_split_open(&self, claim: Hash64) -> bool {
+        self.kernel_route.as_ref().and_then(|r| counts(r, claim).ok()).is_some_and(|(_, active)| active > 0)
+    }
+
+    pub fn qf1_split_room(&self, claim: Hash64, p: SplitFilingPolicy) -> bool {
+        self.qf1_split_filing_policy(claim) == Some(p)
+            && self.kernel_route.as_ref().and_then(|r| counts(r, claim).ok()).is_some_and(|(used, _)| used < p.cases_per_claim)
+    }
+    pub fn qf1_split_next(&self, claim: Hash64, case: Hash64) -> Result<Option<(Manifest, Hash64, u32)>, &'static str> {
+        let Some(route) = &self.kernel_route else { return Ok(None) };
+        Ok(header(route, claim, case)?.map(|h| {
+            let payer = h.manifest.payer;
+            (h.manifest, payer, h.next)
+        }))
+    }
+    pub fn qf1_split_witness_prefix(&self, claim: Hash64, case: Hash64, m: &Manifest) -> Result<Vec<u8>, &'static str> {
+        let route = self.kernel_route.as_ref().ok_or("missing split state")?;
+        let Some(h) = header(route, claim, case)? else { return Ok(Vec::new()) };
+        let p = self.qf1_split_filing_policy(claim).ok_or("missing split contract")?;
+        if h.manifest != *m || h.status != OPEN || h.released_daa != 0 || !shape(m, p) || h.next >= m.parts {
+            return Err("invalid open split case");
+        }
+        let mut out = Vec::new();
+        for n in 0..h.next {
+            let (_, bytes) = part(route, m, case, n)?;
+            if Some(bytes.len()) != part_size(m, p, n) {
+                return Err("invalid split evidence part size");
+            }
+            out.extend_from_slice(bytes);
+        }
+        Ok(out)
+    }
+}
+
+// Returning the existing funded ruling lets the enclosing Court fold perform
+// its normal attribution and economic settlement in this same reversible delta.
+pub(super) fn fold(
+    builder: &mut TransitionBuilder<'_>,
+    parent: Option<Hash64>,
+    point: &PalwBlockContextV2,
+    u: Update,
+) -> Result<Option<(Qf1TerminalRuling, Qf1FilingSource)>, PalwStateV2Error> {
+    let bad = PalwStateV2Error::DeltaMismatch;
+    let m = &u.manifest;
+    let reference = u.reference_payment;
+    let p = builder.state.qf1_split_filing_policy(m.claim).ok_or(bad("missing signed split filing contract"))?;
+    let clock = builder.state.qf1_deadlines(m.claim).ok_or(bad("missing split filing clocks"))?;
+    let (source, signer) = u.filing.funding.ok_or(bad("split filing has no authenticated payer"))?;
+    if parent != Some(u.parent)
+        || u.block != point.block
+        || signer != u.payer
+        || reference.payer != signer
+        || reference.fee == 0
+        || reference.input == source
+        || reference.transaction == u.filing.transaction
+        || signer != m.payer
+        || u.fee < p.min_fee_per_part
+        || !shape(m, p)
+        || u.case != m.case(&u.chain)
+        || m.hard_until != clock.hard_until
+        || point.daa_score > clock.hard_until
+        || builder.state.qf1_original_receipt(m.claim).map(|r| r.0) != Some(m.original)
+        || builder.state.qf1_court_status(m.claim).refuted
+        || Qf1TerminalRelation::from_code(m.relation) != Some(Qf1TerminalRelation::TirLane)
+        || Some(u.part.len()) != part_size(m, p, u.index)
+    {
+        return Err(bad("split filing differs from signed contract"));
+    }
+    let route = builder.state.kernel_route.as_ref().ok_or(bad("missing split state"))?;
+    if closed(route, m.claim) {
+        return Err(bad("split filing against a closed Court"));
+    }
+    let (mut used, mut active) = counts(route, m.claim).map_err(bad)?;
+    let mut h = match header(route, m.claim, u.case).map_err(bad)? {
+        Some(h)
+            if h.manifest == *m && h.chain == u.chain && h.status == OPEN && h.released_daa == 0 && h.last_daa <= point.daa_score =>
+        {
+            h
+        }
+        Some(_) => return Err(bad("split filing changed or ended")),
+        None => {
+            if u.index != 0 || point.daa_score > clock.notice_until || used >= p.cases_per_claim {
+                return Err(bad("split case admission closed"));
+            }
+            used = used.checked_add(1).ok_or(bad("split case count overflow"))?;
+            active = active.checked_add(1).ok_or(bad("split case count overflow"))?;
+            Header {
+                manifest: m.clone(),
+                chain: u.chain,
+                opened: point.block,
+                last: point.block,
+                opened_daa: point.daa_score,
+                last_daa: point.daa_score,
+                next: 0,
+                status: OPEN,
+                released_daa: 0,
+                fees: 0,
+            }
+        }
+    };
+    if h.next != u.index || route.aux.contains_key(&(TABLE, piece_key(m.claim, u.case, u.index))) {
+        return Err(bad("repeated or out-of-order split part"));
+    }
+    h.next += 1;
+    let complete = h.next == m.parts;
+    if !complete && u.ruling.is_some() {
+        return Err(bad("premature split ruling"));
+    }
+    if complete {
+        if let Some(r) = &u.ruling
+            && (!r.refuted
+                || r.original != m.claim
+                || r.case != point.block
+                || r.deadline != clock.hard_until.checked_add(1).ok_or(bad("split deadline overflow"))?)
+        {
+            return Err(bad("split ruling mismatch"));
+        }
+        // The native verifier checked the digest and deterministically replayed
+        // this exact final stream prior to constructing the opaque update.
+        active = active.checked_sub(1).ok_or(bad("split active count underflow"))?;
+        h.status = if u.ruling.is_some() { REFUTED } else { DISMISSED };
+    }
+    h.last = point.block;
+    h.last_daa = point.daa_score;
+    h.fees = h.fees.checked_add(u128::from(u.fee) + u128::from(reference.fee)).ok_or(bad("split fee overflow"))?;
+    let mut raw = borsh::to_vec(&(
+        point.block,
+        point.daa_score,
+        MaterialPayment { transaction: u.filing.transaction, input: source, payer: signer, fee: u.fee },
+        reference,
+    ))
+    .map_err(|_| bad("split fee encoding"))?;
+    raw.extend_from_slice(&u.part);
+    builder.write_kernel_row(TABLE, piece_key(m.claim, u.case, u.index), Some(raw))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &case_key(CASE, m.claim, u.case), Some(&h))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &public_key(COUNTS, m.claim), Some(&(used, active)))?;
+    Ok(u.ruling.map(|r| (r, u.filing)))
+}
+
+fn cases(route: &PalwKernelRouteStateV1, claim: Hash64) -> Vec<Vec<u8>> {
+    let prefix = public_key(CASE, claim);
+    route
+        .aux
+        .range((TABLE, prefix.clone())..)
+        .take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix))
+        .map(|((_, k), _)| k.clone())
+        .collect()
+}
+
+pub(super) fn expire(builder: &mut TransitionBuilder<'_>, claim: Hash64) -> Result<(), PalwStateV2Error> {
+    let bad = PalwStateV2Error::DeltaMismatch;
+    let Some(route) = &builder.state.kernel_route else { return Ok(()) };
+    let (used, active) = counts(route, claim).map_err(bad)?;
+    if active == 0 {
+        return Ok(());
+    }
+    let mut closed = 0;
+    for key in cases(route, claim) {
+        let mut h: Header =
+            builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &key)).ok_or(bad("invalid split header"))?;
+        if h.status == OPEN {
+            h.status = ABANDONED;
+            closed += 1;
+            builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&h))?;
+        }
+    }
+    if closed != active {
+        return Err(bad("split active count differs from expiring cases"));
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &public_key(COUNTS, claim), Some(&(used, 0u32)))
+}
+
+pub(super) fn release(builder: &mut TransitionBuilder<'_>, claim: Hash64, now: u64) -> Result<(), PalwStateV2Error> {
+    let bad = PalwStateV2Error::DeltaMismatch;
+    let Some(route) = &builder.state.kernel_route else { return Ok(()) };
+    for k in cases(route, claim) {
+        let r = builder.state.kernel_route.as_ref().ok_or(bad("missing split state"))?;
+        let mut h: Header = r.aux_row(TABLE, &k).ok_or(bad("invalid split header"))?;
+        if h.status == OPEN {
+            return Err(bad("premature split evidence release"));
+        }
+        if h.released_daa != 0 {
+            continue;
+        }
+        let id = h.manifest.case(&h.chain);
+        for n in 0..h.next {
+            builder.write_kernel_row(TABLE, piece_key(claim, id, n), None)?;
+        }
+        h.released_daa = now;
+        builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&h))?;
+    }
+    Ok(())
+}
+
+pub(super) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> Option<std::io::Result<NativeWireShapeV1>> {
+    let n = frame.remaining();
+    let ok = if k.starts_with(CASE) {
+        k.len() == 136 && n == HEADER_BYTES as u64
+    } else if k.starts_with(COUNTS) {
+        k.len() == 72 && n == 8
+    } else if k.starts_with(CHUNK) {
+        k.len() == 140 && n > PART_META as u64 && n <= (PART_META + crate::palw_qf1::hex64_history::MAX_LOCAL_FILING_BYTES) as u64
+    } else {
+        return None;
+    };
+    Some(if ok { frame.skip(n).map(|_| NativeWireShapeV1::default()) } else { Err(std::io::ErrorKind::InvalidData.into()) })
+}
+
+pub(super) fn validate_snapshot(r: &PalwKernelRouteStateV1) -> std::io::Result<()> {
+    use std::collections::BTreeMap;
+    let err = || std::io::Error::new(std::io::ErrorKind::InvalidData, "inconsistent funded split witness");
+    let mut totals: BTreeMap<Hash64, (u32, u32)> = BTreeMap::new();
+    for tag in [CASE, CHUNK, COUNTS] {
+        for ((_, k), raw) in r.aux.range((TABLE, tag.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(tag)) {
+            let claim = Hash64::try_from_slice(k.get(8..72).ok_or_else(err)?).map_err(|_| err())?;
+            let p = super::split_filing_policy(r, claim).ok_or_else(err)?;
+            if tag == COUNTS {
+                let total = totals.remove(&claim).ok_or_else(err)?;
+                if k.len() != 72 || (total.0 == 0 || total.0 > p.cases_per_claim) || borsh::from_slice::<(u32, u32)>(raw)? != total {
+                    return Err(err());
+                }
+                continue;
+            }
+            let id = Hash64::try_from_slice(k.get(72..136).ok_or_else(err)?).map_err(|_| err())?;
+            if tag == CHUNK {
+                let index = u32::from_be_bytes(k.get(136..).and_then(|s| s.try_into().ok()).ok_or_else(err)?);
+                let h = header(r, claim, id).map_err(|_| err())?.ok_or_else(err)?;
+                if h.released_daa != 0 || index >= h.next {
+                    return Err(err());
+                }
+                continue;
+            }
+            if k.len() != 136 || raw.len() != HEADER_BYTES {
+                return Err(err());
+            }
+            let h: Header = borsh::from_slice(raw)?;
+            let m = &h.manifest;
+            let clock: Deadlines = r.aux_row(TABLE, &public_key(CLOCKS, claim)).ok_or_else(err)?;
+            let (original, _): (Hash64, u64) = r.aux_row(TABLE, &key(b'R', &claim.as_bytes())).ok_or_else(err)?;
+            if m.claim != claim
+                || m.original != original
+                || m.case(&h.chain) != id
+                || !shape(m, p)
+                || m.hard_until != clock.hard_until
+                || Qf1TerminalRelation::from_code(m.relation) != Some(Qf1TerminalRelation::TirLane)
+                || h.opened_daa < clock.accepted
+                || h.opened_daa > clock.notice_until
+                || h.last_daa < h.opened_daa
+                || h.last_daa > clock.hard_until
+                || (h.released_daa != 0 && (h.released_daa <= clock.material_until || h.released_daa <= clock.hard_until))
+                || h.next == 0
+                || h.next > m.parts
+                || h.fees < u128::from(h.next) * u128::from(m.min_fee)
+                || (h.next == 1 && (h.opened != h.last || h.opened_daa != h.last_daa))
+                || match h.status {
+                    OPEN => h.next == m.parts || h.released_daa != 0 || closed(r, claim),
+                    ABANDONED => h.next == m.parts,
+                    DISMISSED | REFUTED => h.next != m.parts,
+                    _ => true,
+                }
+            {
+                return Err(err());
+            }
+            let total = totals.entry(claim).or_default();
+            total.0 = total.0.checked_add(1).ok_or_else(err)?;
+            if total.0 > p.cases_per_claim {
+                return Err(err());
+            }
+            if h.status == OPEN {
+                total.1 += 1;
+            }
+            if h.status == REFUTED {
+                let receipt: Qf1RefutationReceipt = r.aux_row(TABLE, &key(b'F', &claim.as_bytes())).ok_or_else(err)?;
+                if receipt.decision != h.last
+                    || receipt.case != h.last
+                    || receipt.filing.funding.map(|(_, payer)| payer) != Some(m.payer)
+                {
+                    return Err(err());
+                }
+            }
+            if h.released_daa != 0 {
+                continue;
+            }
+            let mut fees = 0u128;
+            let complete = h.next == m.parts;
+            let mut bytes = Vec::new();
+            let mut previous = h.opened_daa;
+            for i in 0..h.next {
+                let ((block, daa, filing, reference), data) = part(r, m, id, i).map_err(|_| err())?;
+                if filing.payer != m.payer
+                    || reference.payer != m.payer
+                    || reference.fee == 0
+                    || reference.transaction == filing.transaction
+                    || reference.input == filing.input
+                    || filing.fee < m.min_fee
+                    || part_size(m, p, i) != Some(data.len())
+                    || daa < previous
+                    || daa > h.last_daa
+                    || (i == 0 && (block != h.opened || daa != h.opened_daa))
+                    || (i == h.next - 1 && (block != h.last || daa != h.last_daa))
+                {
+                    return Err(err());
+                }
+                if i == h.next - 1 && h.status == REFUTED {
+                    let receipt: Qf1RefutationReceipt = r.aux_row(TABLE, &key(b'F', &claim.as_bytes())).ok_or_else(err)?;
+                    if receipt.filing.transaction != filing.transaction || receipt.filing.funding != Some((filing.input, m.payer)) {
+                        return Err(err());
+                    }
+                }
+                previous = daa;
+                fees += u128::from(filing.fee) + u128::from(reference.fee);
+                if complete {
+                    bytes.extend_from_slice(data);
+                }
+            }
+            if fees != h.fees || (complete && !m.witness_matches(&bytes)) {
+                return Err(err());
+            }
+        }
+    }
+    if !totals.is_empty() {
+        return Err(err());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_prefix_restores_with_both_fee_sources_and_preserves_independent_quota() {
+        let id = |n| Hash64::from_bytes([n; 64]);
+        let (claim, original, payer) = (id(1), id(2), id(3));
+        let p = SplitFilingPolicy { from_daa: 1, cases_per_claim: 1, witness_bytes: 100, chunk_bytes: 20, min_fee_per_part: 10 };
+        let clock = Deadlines {
+            accepted: 3,
+            notice_until: 10,
+            hard_until: 20,
+            material_until: 30,
+            liability_until: 40,
+            evidence_bytes: 1,
+            source_body_bytes: 1,
+            max_position_tiles: 1,
+        };
+        let m = Manifest {
+            claim,
+            original,
+            digest: id(4),
+            bytes: 40,
+            parts: 2,
+            relation: Qf1TerminalRelation::TirLane.code(),
+            position: 1,
+            layer: 1,
+            node: 1,
+            lane: 1,
+            hard_until: 20,
+            payer,
+            min_fee: 10,
+        };
+        let case = m.case(&[6; 64]);
+        let mut route = PalwKernelRouteStateV1::new(
+            crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(id(5), id(6)),
+            None,
+            Default::default(),
+        );
+        let h = Header {
+            manifest: m,
+            chain: [6; 64],
+            opened: id(7),
+            last: id(7),
+            opened_daa: 4,
+            last_daa: 4,
+            next: 1,
+            status: OPEN,
+            released_daa: 0,
+            fees: 12,
+        };
+        let hraw = borsh::to_vec(&h).unwrap();
+        assert_eq!(hraw.len(), HEADER_BYTES);
+        let paid =
+            |n, fee| MaterialPayment { input: crate::tx::TransactionOutpoint::new(id(n), 0), transaction: id(n + 1), payer, fee };
+        let mut part = borsh::to_vec(&(id(7), 4u64, paid(8, 10), paid(10, 2))).unwrap();
+        assert_eq!(part.len(), PART_META);
+        part.extend([0; 20]);
+        let k = piece_key(claim, case, 0);
+        for (key, raw) in [
+            (public_key(COUNTS, claim), borsh::to_vec(&(1u32, 1u32)).unwrap()),
+            (key(b'R', &claim.as_bytes()), borsh::to_vec(&(original, 10u64)).unwrap()),
+            (public_key(CLOCKS, claim), borsh::to_vec(&clock).unwrap()),
+            (public_key(SPLIT_FILING_CONTRACT, claim), borsh::to_vec(&p).unwrap()),
+            (case_key(CASE, claim, case), hraw),
+            (k.clone(), part.clone()),
+            (public_key(OPENING_COUNT, claim), borsh::to_vec(&u64::MAX).unwrap()),
+        ] {
+            route.aux.insert((TABLE, key), raw);
+        }
+        validate_snapshot(&route).unwrap();
+        assert_eq!(split_case_stock_bytes(40, 20), Some((80 + 136 + HEADER_BYTES + 2 * (140 + PART_META) + 40) as u64));
+        let before = route.clone();
+        route.aux.remove(&(TABLE, k.clone()));
+        assert!(validate_snapshot(&route).is_err());
+        route.aux.insert((TABLE, k), part);
+        validate_snapshot(&route).unwrap();
+        assert_eq!(route.aux, before.aux);
+        route.aux.insert((TABLE, public_key(COUNTS, claim)), borsh::to_vec(&(0u32, 0u32)).unwrap());
+        assert!(validate_snapshot(&route).is_err());
+    }
+}

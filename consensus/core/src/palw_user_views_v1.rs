@@ -451,21 +451,22 @@ pub fn winner_signed_clock_json(policy: crate::palw_tb1::winner_clock::Policy) -
     })
 }
 
-/// Publication-readiness disclosure for local-evidence profiles. The current
-/// receipts contain neither an all-relations single-pair bound nor an
-/// authenticated case-specific entitlement to shared fragment capacity.
-fn local_evidence_publication_readiness() -> Value {
+/// Scope is transport after ordinary opening/parameter contention. Other
+/// funded split cases compete for the finite dedicated quota.
+fn local_evidence_publication_readiness(protected: bool) -> Value {
     json!({
         "scope": "localizedRefutationTransportUnderContention",
-        "ready": false,
+        "ready": protected,
         "singleNativePair": {
             "individualFiling": "checkedAtSubmission",
             "allAdmittedRelationsProvenToFit": false
         },
         "splitWitness": {
             "openingAndParameterCapacity": "sharedPerClaim",
-            "caseBoundProtectedReservation": false,
-            "guaranteedAfterUnrelatedCapacityUse": false
+            "dedicatedPaidCaseQuota": protected,
+            "otherPaidCasesCanConsumeDedicatedSlots": protected,
+            "caseBoundProtectedReservation": protected,
+            "guaranteedAfterUnrelatedCapacityUse": protected
         },
         "exhaustionOutcome": "eligibleFundedOpeningMayHoldFinalWithoutAdjudicatingRefutation"
     })
@@ -496,7 +497,18 @@ fn winner_court_contract_json(state: &PalwChainStateV2, claim: Hash64) -> Option
         "appliedClock": applied, "reservedServicePerDaa": rate, "serviceReadError": rate_error,
     });
     if local.is_some() {
-        contract["publicationReadiness"] = local_evidence_publication_readiness();
+        let split = state.qf1_split_filing_policy(claim);
+        contract["paidSplitFilingPolicy"] = json!(split);
+        if split.is_some() {
+            contract["paidSplitFilingUsage"] = match state.qf1_split_usage(claim) {
+                Ok((used,open,remaining,bytes)) => json!({
+                    "lifetimeSlotsUsed":used, "openSlots":open, "remainingSlots":remaining,
+                    "contractReservedBytes":bytes
+                }),
+                Err(reason) => json!({"readError":reason})
+            };
+        }
+        contract["publicationReadiness"] = local_evidence_publication_readiness(split.is_some());
     }
     Some(contract)
 }
@@ -1093,7 +1105,7 @@ pub fn palw_typed_missing_json_v1() -> Value {
         .collect();
     json!({
         "version": PALW_USER_VIEW_VERSION_V1, "kind": "palwTypedMissing", "values": rows,
-        "localEvidencePublicationReadiness": local_evidence_publication_readiness()
+        "localEvidencePublicationReadiness": local_evidence_publication_readiness(false)
     })
 }
 

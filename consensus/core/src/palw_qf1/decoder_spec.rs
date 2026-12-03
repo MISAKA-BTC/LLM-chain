@@ -76,10 +76,13 @@ impl RegisteredDecoder {
     }
 
     pub fn winner_reserved_bytes(&self, job_tokens: u32, service: Option<crate::palw_tb1::winner_clock::Policy>,
-        local: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>) -> Result<u64, &'static str> {
+        local: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>,
+        split: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>) -> Result<u64, &'static str> {
         let base = self.maximum_work_material_bytes(job_tokens)?;
+        if split.is_some() && (local.is_none() || service.is_none()) { return Err("independent witness requires a local Court contract"); }
         let Some(policy) = self.winner_storage_policy(job_tokens, service, local)? else { return Ok(base); };
-        policy.reserved_bytes(base)
+        let dedicated = split.map(|s| s.reserved_bytes()).transpose()?.unwrap_or(0);
+        policy.reserved_bytes(base).and_then(|n| n.checked_add(dedicated))
             .ok_or("winner data and evidence reservation overflows")
     }
 

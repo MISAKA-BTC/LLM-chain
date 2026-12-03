@@ -8,6 +8,8 @@ use misaka_palw_tir::{TirError, TirErrorKind, TirProgramV1, TirResult,
     validate::{validate, ProgramInfo}};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
+pub(crate) mod packed;
+
 pub type Reader<'a> = dyn FnMut(u16, Option<u16>, usize) -> Result<i128, String> + 'a;
 
 pub const MAX_PIECES: usize = 16;
@@ -477,11 +479,29 @@ impl SelectedParts<'_> {
 pub fn judge(
     spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
-    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, mut wire: &[u8],
+    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, wire: &[u8],
 ) -> Result<bool,String> {
+    judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_FILING_BYTES)
+}
+
+pub(crate) fn judge_split(
+    spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
+    registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
+    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, wire: &[u8],
+) -> Result<bool,String> {
+    if !wire.starts_with(b"PALWHCW1") { return Err("split Court requires full HEX64 witness".into()); }
+    judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_LOCAL_FILING_BYTES)
+}
+
+fn judge_bounded(
+    spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
+    registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
+    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, mut wire: &[u8], max_bytes: usize,
+) -> Result<bool,String> {
+    if wire.starts_with(packed::TAG) { return packed::judge(spec, attempt, ticket, registration, class, selected, wire); }
     let indirect = wire.starts_with(b"PALWHCR2");
     let compact = indirect || wire.starts_with(b"PALWHCR1");
-    if wire.len() > MAX_FILING_BYTES || take(&mut wire, 8)? != (if indirect { b"PALWHCR2" } else if compact { b"PALWHCR1" } else { b"PALWHCW1" }) {
+    if wire.len() > max_bytes || take(&mut wire, 8)? != (if indirect { b"PALWHCR2" } else if compact { b"PALWHCR1" } else { b"PALWHCW1" }) {
         return Err("invalid HEX64 history filing".into());
     }
     let q = Request { spec: *spec, attempt: *attempt, ticket: *ticket,

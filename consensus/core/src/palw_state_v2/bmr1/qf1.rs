@@ -164,6 +164,31 @@ fn approve(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, claim: Has
 pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, update: &Qf1TerminalUpdate)
     -> Result<(), PalwStateV2Error> {
     let Some(policy) = b.extras.bmr1_policy else { return Ok(()) };
+    let funded_ruling = match update {
+        Qf1TerminalUpdate::OpenCertified { ruling, filing, .. } => Some((ruling, b.extras.bmr1_evidence, *filing)),
+        Qf1TerminalUpdate::Open(ruling) => Some((ruling, b.extras.bmr1_evidence, None)),
+        Qf1TerminalUpdate::SplitFiling(part) => part.ruling.as_ref().map(|r| (r, part.evidence, Some(part.filing))),
+        _ => None,
+    };
+    if let Some((ruling, evidence, filing)) = funded_ruling
+        && ruling.refuted && b.state.qf1_bmr1_requires_consent(ruling.original)
+    {
+        let k = row(FILING, ruling.original.as_byte_slice());
+        let evidence = evidence.ok_or(INVALID)?;
+        let (first, _, cutoff) = match read::<(Hash64,Hash64,u64)>(&b.state, k.clone())? {
+            Some(opening) => opening,
+            None => {
+                b.write_kernel_row_encoded_v1(TABLE, &k, Some(&(evidence, ruling.case, p.daa_score)))?;
+                (evidence, ruling.case, p.daa_score)
+            }
+        };
+        if evidence == first && let Some((_, payer)) = filing.and_then(|f| f.funding) {
+            let submitted = filing_key(ruling.original, first, payer);
+            b.write_kernel_row_encoded_v1(TABLE, &submitted, Some(&true))?;
+            admit_finder(b, ruling.original, first, cutoff, payer)?;
+        }
+        return Ok(());
+    }
     match update {
         Qf1TerminalUpdate::Original(o) if o.public_final && b.state.qf1_original_receipt(o.original).is_none() => {
             let (reservation, accepted) = b.extras.bmr1_funding.ok_or(INVALID)?;
@@ -200,24 +225,6 @@ pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &
         }
         Qf1TerminalUpdate::PanelApproval(a) if b.state.qf1_panel_approval_block(a.original()).is_none() => {
             if let Some(miner) = read(&b.state, row(MINER, a.original().as_byte_slice()))? { approve(b, p, a.original(), miner)?; }
-            Ok(())
-        }
-        Qf1TerminalUpdate::OpenCertified { ruling, .. } | Qf1TerminalUpdate::Open(ruling) if ruling.refuted && b.state.qf1_bmr1_requires_consent(ruling.original) => {
-            let k = row(FILING, ruling.original.as_byte_slice());
-            let evidence = b.extras.bmr1_evidence.ok_or(INVALID)?;
-            let (first, _, cutoff) = match read::<(Hash64,Hash64,u64)>(&b.state, k.clone())? {
-                Some(opening) => opening,
-                None => {
-                    b.write_kernel_row_encoded_v1(TABLE, &k, Some(&(evidence, ruling.case, p.daa_score)))?;
-                    (evidence, ruling.case, p.daa_score)
-                }
-            };
-            if evidence == first && let Qf1TerminalUpdate::OpenCertified { filing: Some(filing), .. } = update
-                && let Some((_, payer)) = filing.funding {
-                let submitted = filing_key(ruling.original, first, payer);
-                b.write_kernel_row_encoded_v1(TABLE, &submitted, Some(&true))?;
-                admit_finder(b, ruling.original, first, cutoff, payer)?;
-            }
             Ok(())
         }
         Qf1TerminalUpdate::Verdict { marker, .. } => {
@@ -566,7 +573,7 @@ pub(in crate::palw_state_v2) fn public_court_update(extras: &PalwTransitionExtra
         Qf1TerminalUpdate::Original(_) | Qf1TerminalUpdate::PanelApproval(_) | Qf1TerminalUpdate::Verdict { .. }
         | Qf1TerminalUpdate::OpenCertified { .. } | Qf1TerminalUpdate::PanelDraw(_)
         | Qf1TerminalUpdate::PanelCertificate { .. } | Qf1TerminalUpdate::PanelClose(..)
-        | Qf1TerminalUpdate::ParameterPiece(_) | Qf1TerminalUpdate::PanelMismatch(_) | Qf1TerminalUpdate::MaterialOpened(_) | Qf1TerminalUpdate::MaterialAnswered(_)
+        | Qf1TerminalUpdate::SplitFiling(_) | Qf1TerminalUpdate::ParameterPiece(_) | Qf1TerminalUpdate::PanelMismatch(_) | Qf1TerminalUpdate::MaterialOpened(_) | Qf1TerminalUpdate::MaterialAnswered(_)
         | Qf1TerminalUpdate::SuccessFinal(_) | Qf1TerminalUpdate::ExecCertificate(_) | Qf1TerminalUpdate::ExecClose(..)
         | Qf1TerminalUpdate::CommonAuthority { .. } | Qf1TerminalUpdate::CommonOpening(..)
         | Qf1TerminalUpdate::CommonDecision(_) | Qf1TerminalUpdate::CommonConflict(_)

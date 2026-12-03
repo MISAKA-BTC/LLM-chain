@@ -847,6 +847,7 @@ pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64, output_requ
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CourtFilingKind {
+    PaidSplit,
     SuppliedOpening,
     Parameter,
     VerdictEvidence,
@@ -854,6 +855,7 @@ enum CourtFilingKind {
 
 fn court_filing_kind(payload: &[u8]) -> Option<CourtFilingKind> {
     use kaspa_consensus_core::palw_tb1::{panel_material::PUBLIC_END_REQUEST_TAG, qf1_terminal_carrier::{PARAMETER_TAG, TAG}};
+    if payload.starts_with(kaspa_consensus_core::palw_tb1::split_filing::TAG) { return Some(CourtFilingKind::PaidSplit); }
     if payload.starts_with(PARAMETER_TAG) { return Some(CourtFilingKind::Parameter); }
     if payload.starts_with(TAG) { return Some(CourtFilingKind::VerdictEvidence); }
     payload.strip_prefix(PUBLIC_END_REQUEST_TAG).filter(|body| body.get(64) == Some(&0x83))
@@ -1155,8 +1157,18 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             let original = qf1_source_body(&node, &live.state, receipt.0).await?;
             let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash)).as_bytes();
-            Qf1TerminalCarrier::check_signed_filing_capacity(&node.params, &live.state, reference.claim, &pair[0], &pair[1]).map_err(error)?;
+            if kind != CourtFilingKind::PaidSplit {
+                Qf1TerminalCarrier::check_signed_filing_capacity(&node.params, &live.state, reference.claim, &pair[0], &pair[1]).map_err(error)?;
+            }
             let eligible = match kind {
+                CourtFilingKind::PaidSplit => {
+                    let close = qf1_source_body(&node, &live.state, reference.close).await?;
+                    let change = carrier.outputs.first().ok_or_else(|| error("missing paid filing change"))?;
+                    let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
+                    let entries = wallet::page_all(&node, &address).await?;
+                    kaspa_consensus_core::palw_tb1::split_filing::can_submit_pair(&node.params, domain, &live.state, daa,
+                        &original, &close, pair, |input| entries.iter().find(|e| e.outpoint == *input && e.selectable()).map(|e| e.entry.clone()))
+                }
                 CourtFilingKind::SuppliedOpening => {
                     let terms = PublicMaterialTerms::selected(&live.state, domain, reference.claim)
                         .ok_or_else(|| error("missing selected public material terms"))?;

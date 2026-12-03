@@ -57,8 +57,13 @@ struct Lane {
 
 pub fn audit_live_original(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path, directory: Option<&Path>, cache: &mut Option<Replay>)
     -> io::Result<Option<[Vec<u8>; 2]>> {
+    audit_live_original_for(native, tip, claim, model, directory, cache, None)
+}
+
+pub fn audit_live_original_for(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path, directory: Option<&Path>, cache: &mut Option<Replay>, payer: Option<Hash64>)
+    -> io::Result<Option<[Vec<u8>; 2]>> {
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
-    let result = next_pair(native, tip, epoch, claim, model, directory, cache)?;
+    let result = next_pair(native, tip, epoch, claim, model, directory, cache, payer)?;
     super::check_audit_view(native, tip, epoch)?;
     Ok(result)
 }
@@ -79,7 +84,7 @@ impl PendingOperand {
     }
 }
 
-fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, model: &Path, directory: Option<&Path>, cache: &mut Option<Replay>)
+fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, model: &Path, directory: Option<&Path>, cache: &mut Option<Replay>, payer: Option<Hash64>)
     -> io::Result<Option<[Vec<u8>; 2]>> {
     if matches!(native.palw_qf1_selected_verdict(tip, claim)?,
         Some((kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted, _))) {
@@ -105,7 +110,7 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, 
         }
     }
     let lane = match discovery::discover(native, tip, claim, model, &work, directory, cache)? {
-        discovery::Finding::Filing(wire) => return native.palw_qf1_checked_history_filing(tip, claim, &wire),
+        discovery::Finding::Filing(wire) => return native.palw_qf1_history_filing_for(tip, claim, &wire, payer),
         discovery::Finding::Lane(lane) => lane,
         discovery::Finding::Request(openings) => {
             return native.palw_qf1_public_opening_request(tip, claim, &openings);
@@ -149,7 +154,7 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, 
         return native.palw_qf1_public_opening_request(tip, claim, &[opening]);
     }
     match result.map_err(invalid)? {
-        Some((_, filing)) if work.local_cache_until.is_some() => native.palw_qf1_checked_history_filing(tip, claim, &filing),
+        Some((_, filing)) if work.local_cache_until.is_some() => native.palw_qf1_history_filing_for(tip, claim, &filing, payer),
         Some((params, filing)) => native.palw_qf1_next_history_step(tip, claim, &params, &filing),
         None => Ok(None),
     }

@@ -95,6 +95,7 @@ pub struct Qf1OriginalAdmission {
     pub(crate) source_bodies: Option<[(Hash64, Vec<u8>); 2]>,
     pub(crate) supplier: Option<super::material_supplier::SupplierTerms>,
     pub(crate) supplier_funding: Option<super::material_supplier::SupplierFunding>,
+    pub(crate) split_filing_policy: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>,
     pub(crate) signed_local_registration: Option<(super::winner_clock::Policy, Hash64)>,
     pub(crate) local_evidence: Option<(crate::palw_tb1::winner_capacity::LocalEvidencePolicy, Hash64)>,
     pub(crate) service_policy: Option<super::winner_clock::Policy>,
@@ -164,7 +165,7 @@ impl Qf1OriginalAdmission {
             return Err("winner-only Original requires the certified EXEC registration");
         }
         Ok(Self {
-            source_bodies: None, supplier: None, supplier_funding: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None, public_final: false,
+            source_bodies: None, supplier: None, supplier_funding: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None, public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -264,7 +265,7 @@ impl Qf1OriginalAdmission {
             Some([pack(block)?, pack(close)?])
         } else { None };
         Ok(Self {
-            source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), signed_local_registration: registration.local_evidence_policy.and(registration.court_policy).map(|p| (p, Hash64::from_bytes(registration.key))), local_evidence: registration.local_evidence_policy.map(|policy| (policy, registration.model_root)), service_policy: storage_policy, clocks, public_final: false,
+            source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), split_filing_policy: registration.split_filing_policy, signed_local_registration: registration.local_evidence_policy.and(registration.court_policy).map(|p| (p, Hash64::from_bytes(registration.key))), local_evidence: registration.local_evidence_policy.map(|policy| (policy, registration.model_root)), service_policy: storage_policy, clocks, public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -289,7 +290,7 @@ pub fn winner_material_decoder(
     parent: &PalwChainStateV2, reference: Moe2AwardReference,
 ) -> Result<crate::palw_qf1::decoder_spec::RegisteredDecoder, &'static str> {
     let (decoder, _) = crate::palw_qf1::hex64_input::certified_decoder(close, descriptor, registration)?;
-    let expected = decoder.winner_reserved_bytes(registration.job_tokens, registration.court_policy, registration.local_evidence_policy)?;
+    let expected = decoder.winner_reserved_bytes(registration.job_tokens, registration.court_policy, registration.local_evidence_policy, registration.split_filing_policy)?;
     if parent.winner_work_material_bytes(reference.reservation) != Some(expected) {
         return Err("winner material reservation differs from certified decoder geometry");
     }
@@ -634,7 +635,7 @@ mod tests {
     fn public_original_policy_requires_a_checked_winner_reservation_after_the_cut() {
         let id = Hash64::from_u64_word;
         let mut admission = Qf1OriginalAdmission {
-            source_bodies: None, supplier: None, supplier_funding: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None,
+            source_bodies: None, supplier: None, supplier_funding: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None,
             public_final: false, class: id(1), original: id(2), block: id(3),
             deadline: 50, panel_intake: None, producer: None,
         };

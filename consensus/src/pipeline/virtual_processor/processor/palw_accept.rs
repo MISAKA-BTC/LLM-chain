@@ -4224,6 +4224,7 @@ impl VirtualStateProcessor {
             current_protocol_cut: self.native_redemption_params_v33.palw_current_protocol_cut(),
             winner_service_capacity: self.native_redemption_params_v33.palw_winner_service_capacity_at(daa_score),
             winner_tb1_mass_partition: self.native_redemption_params_v33.palw_shared_winner_mass_at(daa_score),
+            winner_exclusive_marker: self.native_redemption_params_v33.palw_split_filing_policy_at(daa_score).is_some(),
             winner_material_stock: self.native_redemption_params_v33.palw_winner_court_clock
                 .filter(|policy| daa_score >= policy.from_daa)
                 .and_then(|_| self.native_redemption_params_v33.palw_winner_material_stock_at(daa_score)),

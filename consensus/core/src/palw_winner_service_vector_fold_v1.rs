@@ -187,7 +187,7 @@ impl PalwChainStateV2 {
         // reservation cannot coexist with unquantified historical service.
         let Some(route) = &self.kernel_route else { return Ok(true); };
         let unbounded = ServiceVector { compute_mass: u64::MAX, transient_mass: u64::MAX, verification_units: u64::MAX };
-        let remaining = self.remaining_winner_rates(route, daa, unbounded)?;
+        let remaining = self.remaining_winner_rates(route, daa, unbounded, false)?;
         Ok(u64::MAX - remaining.compute_mass <= room.compute_mass
             && u64::MAX - remaining.transient_mass <= room.transient_mass
             && u64::MAX - remaining.verification_units <= room.verification_units)
@@ -205,7 +205,16 @@ impl PalwChainStateV2 {
         demand: ServiceVector,
         limit: ServiceVector,
     ) -> Result<(), &'static str> {
-        self.check_service_vector_at_close(now, last_hard, demand, limit, None)
+        self.check_service_vector_at_close(now, last_hard, demand, limit, None, false)
+    }
+
+    /// A split-capable slot needs independent native marker turns for every
+    /// funded part. The chain accepts only one such marker in a block, so even
+    /// two small slots may not promise the same block to different Claims.
+    pub fn check_exclusive_winner_service_vector(
+        &self, now: u64, last_hard: u64, demand: ServiceVector, limit: ServiceVector,
+    ) -> Result<(), &'static str> {
+        self.check_service_vector_at_close(now, last_hard, demand, limit, None, true)
     }
 
     fn check_service_vector_at_close(
@@ -214,7 +223,7 @@ impl PalwChainStateV2 {
         last_hard: u64,
         demand: ServiceVector,
         mut limit: ServiceVector,
-        installing: Option<&[u8]>,
+        installing: Option<&[u8]>, exclusive_marker: bool,
     ) -> Result<(), &'static str> {
         if now > last_hard || demand.compute_mass == 0 || demand.transient_mass == 0 || demand.verification_units == 0 {
             return Err("empty winner service vector or interval");
@@ -246,10 +255,10 @@ impl PalwChainStateV2 {
                 }
             }
         }
-        self.remaining_winner_rates(route, now, limit).map(|_| ())
+        self.remaining_winner_rates(route, now, limit, exclusive_marker).map(|_| ())
     }
 
-    fn remaining_winner_rates(&self, route: &PalwKernelRouteStateV1, now: u64, mut limit: ServiceVector) -> Result<ServiceVector, &'static str> {
+    fn remaining_winner_rates(&self, route: &PalwKernelRouteStateV1, now: u64, mut limit: ServiceVector, exclusive_marker: bool) -> Result<ServiceVector, &'static str> {
         for (key, raw) in rows(route, WINNER_SERVICE_VECTOR) {
             let (deadline, reservation) = identity(key)?;
             let (close, hard, compute, transient, verification) = read_row(raw, deadline)?;
@@ -258,6 +267,7 @@ impl PalwChainStateV2 {
             }
             let owner = checked_owner(route, deadline, reservation, close, hard)?;
             if now <= hard || owner.is_some_and(|claim| self.qf1_material_obligation_open(claim)) {
+                if exclusive_marker { return Err("native Court marker is reserved by another winner slot"); }
                 debit(&mut limit, compute, transient, verification)?;
             }
         }
@@ -276,7 +286,7 @@ pub(in crate::palw_state_v2) fn reserve_winner_service_vector(
 ) -> Result<(), PalwStateV2Error> {
     let limit = builder.state.winner_service_room_at(point.blue_score, point.daa_score, limit, builder.extras.winner_tb1_mass_partition).map_err(refused)?;
     let window = service_window_key(deadline, reservation);
-    builder.state.check_service_vector_at_close(point.daa_score, last_hard, demand, limit, Some(&window)).map_err(refused)?;
+    builder.state.check_service_vector_at_close(point.daa_score, last_hard, demand, limit, Some(&window), builder.extras.winner_exclusive_marker).map_err(refused)?;
     let route = builder.state.kernel_route.as_ref().ok_or_else(|| refused("winner service vector has no registered slot"))?;
     let key = vector_key(deadline, reservation);
     let raw = route.aux.get(&(TABLE, window.clone())).ok_or_else(|| refused("winner service vector requires an unassigned window"))?;
@@ -344,6 +354,17 @@ mod tests {
 
     fn vector(compute_mass: u64, transient_mass: u64, verification_units: u64) -> ServiceVector {
         ServiceVector { compute_mass, transient_mass, verification_units }
+    }
+
+    #[test]
+    fn split_registration_cannot_promise_the_marker_twice_even_with_spare_mass() {
+        let (state, _) = state_with_window(3, 5, 9, 11);
+        let capacity = vector(100, 100, 100);
+        let slot = vector(1, 1, 1);
+        assert!(state.check_winner_service_vector(3, 11, slot, capacity).is_ok());
+        assert!(state.check_exclusive_winner_service_vector(3, 11, slot, capacity).is_err());
+        assert!(state.check_exclusive_winner_service_vector(9, 11, slot, capacity).is_err());
+        assert!(state.check_exclusive_winner_service_vector(10, 11, slot, capacity).is_ok());
     }
 
     #[test]

@@ -47,7 +47,7 @@ fn discovery_openings(trees: [u64; 4], tile_depth: usize) -> u128 {
         + 2 * u128::from(trees[1]) + tile_depth as u128 + 1 + MAX_TILES as u128 + 1
 }
 
-pub(super) fn check(clock: Policy, local: LocalEvidencePolicy, trees: [u64; 4], bounds: WitnessBounds) -> Result<(), &'static str> {
+pub(super) fn check(clock: Policy, local: LocalEvidencePolicy, trees: [u64; 4], bounds: WitnessBounds, split: Option<super::SplitFilingPolicy>) -> Result<(), &'static str> {
     if !local.valid() { return Err("invalid local Court evidence policy"); }
     let tile_depth = opening_depth(u64::from(clock.max_position_tiles))?;
     if discovery_openings(trees, tile_depth) > u128::from(local.openings_per_case)
@@ -58,11 +58,20 @@ pub(super) fn check(clock: Policy, local: LocalEvidencePolicy, trees: [u64; 4], 
     let cases = u128::from(local.concurrent_cases);
     let openings = cases * u128::from(local.openings_per_case);
     let pieces = cases * u128::from(local.parameter_pieces_per_case);
+    let (split_parts, split_cases) = if let Some(split) = split {
+        // Size comes from the registered relation. A global decoder maximum
+        // cannot turn an untransportable relation into an admissible one.
+        if !clock.valid() || !split.valid() || bounds.max_inline_bytes > u64::from(split.witness_bytes) {
+            return Err("the complete localized witness exceeds dedicated filing capacity");
+        }
+        (u128::from(split.witness_bytes.div_ceil(split.chunk_bytes)) * u128::from(split.cases_per_claim),
+            u128::from(split.cases_per_claim))
+    } else { (0, 0) };
     let delay = u128::from(clock.daa_per_service_unit);
     // A request can depend on its previous reply. Even if multiple openings
     // are allowed in flight, require serial request + reply for each coordinate.
     let fits = |turns: u128, window: u64| turns.checked_mul(delay).is_some_and(|n| n <= u128::from(window));
-    if !fits(2 * openings, clock.data) || !fits(pieces + cases, clock.filing) || !fits(cases, clock.adjudication) {
+    if !fits(2 * openings, clock.data) || !fits(pieces + cases + split_parts, clock.filing) || !fits(cases + split_cases, clock.adjudication) {
         return Err("local Court transport exceeds the adopted service clocks");
     }
     let budget = u128::from(clock.reexecution) * u128::from(clock.replay_units_per_daa);
@@ -102,7 +111,7 @@ mod tests {
             replay_units_per_daa: 2 * (17 + 688_914_432), network_stock_bytes: 20_000_000,
             evidence_bytes: 9_939_228, source_body_bytes: 1, max_position_tiles: 20_800,
         };
-        let run = |clock, local, pieces| check(clock, local, trees, WitnessBounds { full_replay: 1, max_parameter_pieces: pieces });
+        let run = |clock, local, pieces| check(clock, local, trees, WitnessBounds { full_replay: 1, max_parameter_pieces: pieces, max_inline_bytes: 1 }, None);
         assert_eq!(local.stock_bytes(clock, trees), Ok(9_939_228));
         assert!(run(clock, local, 16).is_ok());
         assert!(run(clock, local, 17).is_err());
@@ -112,5 +121,33 @@ mod tests {
         assert!(run(Policy { filing: 33, ..clock }, local, 16).is_err());
         assert!(run(Policy { adjudication: 1, ..clock }, local, 16).is_err());
         assert!(!LocalEvidencePolicy { concurrent_cases: u32::MAX, ..local }.valid());
+        let split = super::super::SplitFilingPolicy {
+            from_daa: 1, cases_per_claim: 2, witness_bytes: 700, chunk_bytes: 256, min_fee_per_part: 1,
+        };
+        let split_check = |clock, bytes| check(clock, local, trees,
+            WitnessBounds { full_replay: 1, max_parameter_pieces: 1, max_inline_bytes: bytes }, Some(split));
+        // Six additional parts and two independently adjudicated cases.
+        let staffed = Policy { filing: 40, adjudication: 4, ..clock };
+        // Even an initial notice at the last inclusive notice DAA has the full
+        // data, replay, ordinary and split filing, judgement and inclusion tail.
+        let tail = staffed.data + staffed.reexecution + staffed.filing + staffed.adjudication + staffed.inclusion;
+        let exact = Policy { hard: staffed.notice + tail, ..staffed };
+        assert!(split_check(exact, 700).is_ok());
+        assert!(split_check(Policy { hard: exact.hard - 1, ..exact }, 700).is_err());
+        // Use attainable material/liability offsets for the actual signed horizon.
+        let bounded = Policy { material: exact.hard, liability: exact.hard, ..exact };
+        let actual = bounded.deadlines(10, u64::MAX, u64::MAX).unwrap();
+        assert_eq!(actual.hard_until - actual.notice_until, tail);
+        let max = crate::palw_qf1::hex64_history::MAX_LOCAL_FILING_BYTES as u32;
+        let max_split = super::super::SplitFilingPolicy { witness_bytes: max, ..split };
+        let wide = Policy { filing: 34 + 2 * u64::from(max.div_ceil(split.chunk_bytes)), ..staffed };
+        let max_check = |bytes| check(wide, local, trees, WitnessBounds { full_replay: 1,
+            max_parameter_pieces: 1, max_inline_bytes: bytes }, Some(max_split));
+        assert!(max_check(u64::from(max)).is_ok());
+        assert!(max_check(u64::from(max) + 1).is_err());
+        assert!(split_check(staffed, 700).is_ok());
+        assert!(split_check(staffed, 701).is_err());
+        assert!(split_check(Policy { filing: 39, ..staffed }, 700).is_err());
+        assert!(split_check(Policy { adjudication: 3, ..staffed }, 700).is_err());
     }
 }

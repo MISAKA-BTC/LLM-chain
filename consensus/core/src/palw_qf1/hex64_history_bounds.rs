@@ -173,13 +173,15 @@ fn scheduled_lanes(lanes_at_last: u128, shape: &[Dim], positions: u64, final_his
 pub(crate) struct WitnessBounds {
     pub full_replay: u128,
     pub max_parameter_pieces: u64,
+    pub max_inline_bytes: u64,
 }
 
 /// Applies after structural validation. Returns the full scheduled replay cost
 /// across positions 0 through last; all indices and arities below are typed.
-pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: u32, headers: usize)
+pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: u32, headers: usize, operand_bytes: u64)
     -> Result<WitnessBounds, &'static str> {
     let mut max_parameter_pieces = 0;
+    let mut max_inline_bytes = 0;
     let mut work = Vec::with_capacity(p.blocks.len());
     let leaf = Cost { elements: 1, openings: 1, ..Cost::default() };
     // Recurrent operands must be directly openable at the previous position.
@@ -279,6 +281,10 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                     || (headers as u64).saturating_add(pieces.saturating_mul(PARAM_FRAGMENT_BYTES as u64)) > MAX_COURT_BYTES as u64 {
                     return Err("maximum local TIR relation exceeds the admitted Court codec");
                 }
+                // PALWHCW1 header + parameter field, then one length-prefixed
+                // full Ticket opening per demanded coordinate and the target.
+                let params = headers as u64 + pieces * PARAM_FRAGMENT_BYTES as u64;
+                max_inline_bytes = max_inline_bytes.max(24 + params + (openings + 1) * (4 + operand_bytes));
                 piece_sources.push(Some(BTreeMap::new()));
                 costs.push(leaf);
             } else { piece_sources.push(sources); costs.push(cost); }
@@ -287,7 +293,7 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
     }
     let full_replay = std::iter::once(&p.schedule.pre).chain(&p.schedule.layers).chain(std::iter::once(&p.schedule.post))
         .try_fold(0u128, |n, id| n.checked_add(work[*id as usize])).ok_or("scheduled replay cost overflow")?;
-    Ok(WitnessBounds { full_replay, max_parameter_pieces })
+    Ok(WitnessBounds { full_replay, max_parameter_pieces, max_inline_bytes })
 }
 
 

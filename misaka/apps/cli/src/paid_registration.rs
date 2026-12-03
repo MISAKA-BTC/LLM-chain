@@ -317,7 +317,7 @@ fn prepare_at_clock(
         artifact.check_weights_unmodified()?;
         ids = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer_bytes)?.encode_without_specials(std::str::from_utf8(&input)?)?;
         let source_digest = Hash64::from_bytes(*blake2b_simd::blake2b(&input).as_array());
-        let mode = Qf1Use::RegisteredHex64 { local_evidence_policy: params.palw_local_evidence_policy_at(close_daa), court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
+        let mode = Qf1Use::RegisteredHex64 { split_filing_policy: params.palw_split_filing_policy_at(close_daa), local_evidence_policy: params.palw_local_evidence_policy_at(close_daa), court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
         let program = [BALLOT_PROGRAM_TAG.as_slice(), descriptor.as_byte_slice(), wire.as_slice()].concat();
         (mode, ids.as_slice(), decoder.vocab, decoder.max_positions, policy, program)
     } else {
@@ -338,7 +338,7 @@ fn prepare_at_clock(
     };
     let work_material_bytes = match mode {
         Qf1Use::RegisteredHex64 { ticket_qualified_panel: true, decoder, court_policy, .. } =>
-            Some(decoder.winner_reserved_bytes(u32::try_from(job_tokens.len())?, court_policy, params.palw_local_evidence_policy_at(close_daa))?),
+            Some(decoder.winner_reserved_bytes(u32::try_from(job_tokens.len())?, court_policy, params.palw_local_evidence_policy_at(close_daa), params.palw_split_filing_policy_at(close_daa))?),
         _ => None,
     };
     let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
@@ -374,16 +374,20 @@ fn prepare_at_clock(
             let header = kaspa_consensus_core::palw_tb1::moe2_exec_close::BALLOT_PROGRAM_TAG.len() + 64;
             let wire = program.get(header..).ok_or("incomplete HEX64 program disclosure")?;
             let tir = state.tir_class_v1(&class).ok_or("missing registered winner Court program")?;
-            kaspa_consensus_core::palw_tb1::winner_capacity::check_evidence_stock(policy, decoder, tokens, &tir.program, wire.len(), params.palw_local_evidence_policy_at(close_daa))?;
+            kaspa_consensus_core::palw_tb1::winner_capacity::check_evidence_stock(policy, decoder, tokens, &tir.program, wire.len(), params.palw_local_evidence_policy_at(close_daa), params.palw_split_filing_policy_at(close_daa))?;
             let direct = kaspa_consensus_core::palw_tb1::winner_capacity::check_direct_disclosures(params, decoder, tokens, wire, true)?;
             let demand = kaspa_consensus_core::palw_tb1::winner_capacity::winner_service_rate(
-                params, context.len(), tokens, request.max_leaves, policy, direct,
+                params, context.len(), tokens, request.max_leaves, policy, direct, params.palw_split_filing_policy_at(close_daa),
             )?;
             let capacity = params.palw_winner_service_capacity_at(close_daa).ok_or("no adopted Court service capacity")?;
             let (_, last_hard) = policy.hard_deadline_window(close_daa, request.deadline_exclusive, quote.deadline)
                 .ok_or("no funded service window")?;
             let capacity = state.winner_service_room_at(close_blue, close_daa, capacity, params.palw_shared_winner_mass_at(close_daa))?;
-            state.check_winner_service_vector(close_daa, last_hard, demand, capacity)?;
+            if params.palw_split_filing_policy_at(close_daa).is_some() {
+                state.check_exclusive_winner_service_vector(close_daa, last_hard, demand, capacity)?;
+            } else {
+                state.check_winner_service_vector(close_daa, last_hard, demand, capacity)?;
+            }
             let room = court_room.as_mut().ok_or("missing winner Court capacity preview")?;
             let local = params.palw_local_evidence_policy_at(close_daa);
             let applied = decoder.winner_storage_policy(tokens, Some(policy), local)?
@@ -391,6 +395,11 @@ fn prepare_at_clock(
             room["signedClock"] = kaspa_consensus_core::palw_user_views_v1::winner_signed_clock_json(policy);
             room["localEvidencePolicy"] = serde_json::json!(local);
             room["reservedEvidenceBytes"] = serde_json::json!(applied.evidence_bytes);
+            if let Some(split) = params.palw_split_filing_policy_at(close_daa) {
+                room["splitFilingPolicy"] = serde_json::json!(split);
+                room["splitFilingReservedBytes"] = serde_json::json!(split.reserved_bytes()?);
+                room["splitFilingTurnsPerClaim"] = serde_json::json!(u64::from(split.cases_per_claim) * u64::from(split.witness_bytes.div_ceil(split.chunk_bytes)));
+            }
             room["modelInventoryRoot"] = serde_json::json!(inventory);
             room["serviceDemandPerDaa"] = serde_json::json!(demand);
             room["serviceCapacityPerDaa"] = serde_json::json!(capacity);

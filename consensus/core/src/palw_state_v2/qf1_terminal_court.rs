@@ -1,4 +1,5 @@
 //! Ordered terminal Court writes for the existing private MOE2 candidate path.
+pub(super) mod split_cases;
 mod shared_openings;
 mod supplier_turn;
 mod shared_parameters;
@@ -164,8 +165,14 @@ use crate::palw_tb1::panel_material::MaterialPayment;
 wire_struct!(MaterialPayment; Hash64, crate::tx::TransactionOutpoint, Hash64, u64);
 const REFERENCE_PAYMENT: &[u8; 8] = b"G14RFee1";
 const MATERIAL_PAYMENT: &[u8; 8] = b"G14MPAY1";
+const SPLIT_FILING_CONTRACT: &[u8; 8] = crate::palw_tb1::exec_registration::SPLIT_FILING_TAG;
 const LOCAL_SIGNED_REGISTRATION: &[u8; 8] = b"G14LREG1";
 const LOCAL_EVIDENCE_CONTRACT: &[u8; 8] = crate::palw_tb1::exec_registration::LOCAL_EVIDENCE_TAG;
+
+pub(super) fn split_filing_policy(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64)
+    -> Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy> {
+    route.aux_row(TABLE, &public_key(SPLIT_FILING_CONTRACT, claim))
+}
 
 pub(super) fn local_evidence_contract(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64)
     -> Option<(crate::palw_tb1::winner_capacity::LocalEvidencePolicy, Hash64)> {
@@ -266,6 +273,14 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
         let reservation = Hash64::from_bytes(key[8..].try_into().map_err(|_| corrupt())?);
         if !owners.contains(&reservation) || borsh::from_slice::<u64>(raw)? == 0 { return Err(corrupt()); }
     }
+    for ((_, key), raw) in route.aux.range((TABLE, SPLIT_FILING_CONTRACT.to_vec())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(SPLIT_FILING_CONTRACT)) {
+        let claim = Hash64::from_bytes(key[8..].try_into().map_err(|_| corrupt())?);
+        let policy: crate::palw_tb1::winner_capacity::SplitFilingPolicy = borsh::from_slice(raw)?;
+        let (local, _) = local_evidence_contract(route, claim).ok_or_else(corrupt)?;
+        let clock: Deadlines = route.aux_row(TABLE, &public_key(CLOCKS, claim)).ok_or_else(corrupt)?;
+        if !policy.valid() || policy.from_daa < local.from_daa || clock.accepted < policy.from_daa { return Err(corrupt()); }
+    }
     for prefix in [LOCAL_EVIDENCE_CONTRACT, LOCAL_SIGNED_REGISTRATION] {
         for ((_, key), _) in route.aux.range((TABLE, prefix.to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(prefix)) {
@@ -280,6 +295,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
                 || !route.aux.contains_key(&(TABLE, public_key(CLAIM_SERVICE_RATE, claim))) { return Err(corrupt()); }
         }
     }
+    split_cases::validate_snapshot(route)?;
     shared_parameters::validate_snapshot(route)?;
     super::palw_court_capacity_fold_v1::validate_service_vector_snapshot(route).map_err(|_| corrupt())?;
     shared_openings::validate_snapshot(route)?;
@@ -472,6 +488,7 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if let Some(result) = split_cases::scan(key, frame) { return result; }
     use super::moe3_award::market_expiry as expiry;
     if key == expiry::CURSOR || key == expiry::SERVICE || key == expiry::AWARD_RESERVE || key == expiry::RETRY_RESERVE { return Hash64::scan_native_wire_v1(frame); }
     if key == expiry::TOTAL { return u128::scan_native_wire_v1(frame); }
@@ -528,6 +545,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         return Ok(NativeWireShapeV1::default());
     }
     if key.len() == 72 && key.starts_with(MATERIAL_SERVICE) { return <(u64, u64)>::scan_native_wire_v1(frame); }
+    if key.len() == 72 && key.starts_with(SPLIT_FILING_CONTRACT) { return crate::palw_tb1::winner_capacity::SplitFilingPolicy::scan_native_wire_v1(frame); }
     if key.len() == 72 && key.starts_with(LOCAL_SIGNED_REGISTRATION) {
         // Fixed-size signed policy followed by the registration commitment.
         frame.skip((crate::palw_tb1::winner_clock::POLICY_BYTES + 64) as u64)?;
@@ -860,6 +878,7 @@ pub enum Qf1TerminalUpdate {
     PanelDraw(PanelReplayDuty),
     PanelApproval(PublishedPanelApproval),
     PanelMismatch(PublishedPanelMismatch),
+    SplitFiling(Box<crate::palw_tb1::split_filing::Update>),
     ParameterPiece(crate::palw_tb1::qf1_terminal_carrier::ParameterPiece),
     MaterialOpened(MaterialCaseOpened),
     MaterialAnswered(MaterialCaseAnswered),
@@ -1393,7 +1412,9 @@ impl PalwChainStateV2 {
         for ((_, key), bytes) in rows.by_ref().take(64) {
             let claim = Hash64::from_bytes(key[1..].try_into().map_err(|_| std::io::ErrorKind::InvalidData)?);
             let (block, deadline): (Hash64, u64) = borsh::from_slice(bytes)?;
-            let end = if retention { self.qf1_retention_end(claim) } else { self.qf1_filing_end(claim) };
+            let end = if retention { self.qf1_retention_end(claim) } else if self.qf1_split_open(claim) {
+                self.qf1_hard_end(claim)
+            } else { self.qf1_filing_end(claim) };
             if daa < end.unwrap_or(deadline) || retention && self.qf1_has_source_body(block) { result.push((claim, block)); }
             last = Some(claim);
         }
@@ -1502,7 +1523,7 @@ impl PalwChainStateV2 {
         if status.refuted {
             return Some(Qf1CourtOutcome::Refuted);
         }
-        if daa < deadline {
+        if daa < deadline || self.qf1_split_open(original) {
             return Some(Qf1CourtOutcome::Pending);
         }
         if self.qf1_opening_exhaustion(original).is_some() || self.qf1_expired_hold(original).is_some() || self.qf1_court_holds_open(original, &status) || self.qf1_panel_approval_block(original).is_none() {
@@ -1879,6 +1900,10 @@ impl PalwChainStateV2 {
         uncontested_turn_prefix(end, interval, coordinates, |start, after| {
             self.supplier_marker(start, after, covered.is_some(), delay).is_none()
         })
+    }
+
+    pub fn qf1_split_filing_policy(&self, claim: Hash64) -> Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy> {
+        split_filing_policy(self.kernel_route.as_ref()?, claim)
     }
 
     pub fn qf1_signed_local_registration(&self, claim: Hash64) -> Option<(crate::palw_tb1::winner_clock::Policy, Hash64)> {
@@ -2415,6 +2440,7 @@ fn update_pending_material(builder: &mut TransitionBuilder<'_>, claim: Hash64, o
 }
 
 fn release_adjudicated_service(builder: &mut TransitionBuilder<'_>, original: Hash64, clock: Deadlines) -> Result<(), PalwStateV2Error> {
+    split_cases::expire(builder, original)?;
     if !builder.state.qf1_panel_material_pending(original) {
         let due = [HARD_DUE.as_slice(), &clock.hard_until.to_be_bytes(), original.as_byte_slice()].concat();
         builder.write_kernel_row(TABLE, due, None)?;
@@ -2492,6 +2518,7 @@ pub(super) fn close_elapsed_winner_cases(builder: &mut TransitionBuilder<'_>, po
         if builder.state.qf1_deadlines(claim).is_none_or(|clock| clock.hard_until != hard) {
             return Err(PalwStateV2Error::DeltaMismatch("winner hard deadline changed"));
         }
+        split_cases::expire(builder, claim)?;
         let status = builder.state.qf1_court_status(claim);
         let mut flags = u8::from(builder.state.qf1_panel_material_pending(claim));
         if builder.state.qf1_opening_exhaustion(claim).is_some() { flags |= 8; }
@@ -2601,6 +2628,7 @@ pub(super) fn release_winner_material(builder: &mut TransitionBuilder<'_>, claim
     }
     if let Some((origin, _)) = builder.state.qf1_original_receipt(claim) { release_source_body(builder, origin)?; }
     if let Some(close) = builder.state.qf1_source_close(claim) { release_source_body(builder, close)?; }
+    split_cases::release(builder, claim, now)?;
     shared_parameters::release(builder, claim)?;
     for tag in [OPENING_PART, PARAMETER_PART, shared_openings::RECORD, shared_openings::NODE] {
         let prefix = public_key(tag, claim);
@@ -2681,6 +2709,7 @@ impl Qf1TerminalUpdate {
                 && draws.iter().all(|draw| draw.certificate == receipt.certificate && draw.selected.len() == 1 && winner(draw.original)),
             Self::PanelApproval(approval) => winners && winner(approval.original()),
             Self::PanelMismatch(notice) => winners && winner(notice.original),
+            Self::SplitFiling(update) => winners && winner(update.manifest.claim),
             Self::ParameterPiece(piece) => winners && winner(piece.original),
             Self::MaterialOpened(open) => winners && winner(open.original),
             Self::MaterialAnswered(answer) => winners && winner(answer.original),
@@ -2765,6 +2794,10 @@ pub(super) fn fold_terminal_court(
         }
     }
     let (ruling, resolves, relation, filing) = match update {
+        Qf1TerminalUpdate::SplitFiling(part) => {
+            let Some((ruling, filing)) = split_cases::fold(builder, selected_parent, point, *part)? else { return Ok(()) };
+            (ruling, false, Some(Qf1TerminalRelation::TirLane), Some(filing))
+        }
         Qf1TerminalUpdate::ModelEvidence(evidence) if builder.extras.model_review_limit_daa.is_some() => {
             return super::common_admission::apply_model_evidence(builder, point, evidence);
         }
@@ -3132,6 +3165,9 @@ pub(super) fn fold_terminal_court(
                     .ok_or(mismatch("winner Court reservation has no bound deadline"))?;
                 if let Some(clock) = original.clocks {
                     if let Some(contract) = original.local_evidence {
+                        if let Some(split) = original.split_filing_policy {
+                            builder.write_kernel_row_encoded_v1(TABLE, &public_key(SPLIT_FILING_CONTRACT, original.original), Some(&split))?;
+                        }
                         let signed = original.signed_local_registration.ok_or(mismatch("missing signed local registration"))?;
                         builder.write_kernel_row_encoded_v1(TABLE, &public_key(LOCAL_SIGNED_REGISTRATION, original.original), Some(&signed))?;
                         builder.write_kernel_row_encoded_v1(TABLE, &public_key(LOCAL_EVIDENCE_CONTRACT, original.original), Some(&contract))?;

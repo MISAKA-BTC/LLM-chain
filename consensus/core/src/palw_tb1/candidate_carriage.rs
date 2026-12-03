@@ -51,6 +51,11 @@ pub fn profile_transition_tag(transactions: &[Transaction], mad2_assigned: bool,
 
 pub fn transition_tag_for_profile(transactions: &[Transaction], mad2_assigned: bool, common: bool, public_material: bool,
     scoped_safety: bool) -> Result<Option<&[u8; 8]>, ConflictingTransitionCarriers> {
+    transition_tag_with_split(transactions,mad2_assigned,common,public_material,scoped_safety,false)
+}
+
+pub fn transition_tag_with_split(transactions:&[Transaction],mad2_assigned:bool,common:bool,public_material:bool,
+    scoped_safety:bool,split:bool)->Result<Option<&[u8;8]>,ConflictingTransitionCarriers>{
     let mut carriers = transactions
         .iter()
         .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
@@ -61,6 +66,7 @@ pub fn transition_tag_for_profile(transactions: &[Transaction], mad2_assigned: b
                 || (common && public_material && *tag == super::qf1_work_carrier::FINAL_TAG)
                 || (common && *tag == crate::palw_state_v2::moe3_award::TAG)
                 || (public_material && matches!(*tag, panel_material::PUBLIC_END_REQUEST_TAG | qf1_terminal_carrier::PARAMETER_TAG))
+                || (public_material && split && *tag == super::split_filing::TAG)
                 || (common && [super::mad2_admission::service::TAG, super::mad2_admission::PROPOSAL_TAG, super::mad2_admission::QUORUM_TAG, super::mad2_admission::control::TAG, super::mad2_admission::review::TAG, super::mad2_admission::retirement::TAG].contains(tag))
                 || (mad2_assigned
                     && [

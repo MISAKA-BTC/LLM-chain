@@ -37,9 +37,11 @@ const TIMED_CONTEXT_BYTES: usize = HEX64_CONTEXT_BYTES + super::winner_clock::PO
 
 const LOCAL_CONTEXT_BYTES: usize = TIMED_CONTEXT_BYTES + super::exec_registration::LOCAL_EVIDENCE_TAG.len() + 24;
 
+const SPLIT_CONTEXT_BYTES: usize = LOCAL_CONTEXT_BYTES + super::exec_registration::SPLIT_FILING_TAG.len() + super::winner_capacity::SplitFilingPolicy::WIRE_BYTES;
+
 pub(crate) fn valid_context_size(context: &[u8]) -> bool {
     (1..=LEGACY_CONTEXT_LIMIT).contains(&context.len())
-        || (matches!(context.len(), TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES) && context.starts_with(super::exec_registration::HEX64_COURT_CONTEXT_DOMAIN))
+        || (matches!(context.len(), TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES) && context.starts_with(super::exec_registration::HEX64_COURT_CONTEXT_DOMAIN))
         || (context.len() == HEX64_CONTEXT_BYTES && (context.starts_with(super::exec_registration::HEX64_PAID_CONTEXT_DOMAIN)
                 || context.starts_with(super::exec_registration::HEX64_TICKET_QUALIFIED_DOMAIN)))
         || (context.len() == PAID_CONTEXT_BYTES && context.starts_with(super::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN))
@@ -107,7 +109,7 @@ impl<'a> RecordBytes<'a> {
         let slot = u64::from_be_bytes(take(bytes)?);
         let funding_ref = take(bytes)?;
         let len = usize::from(u16::from_be_bytes(take(bytes)?));
-        if len == 0 || len > PAID_CONTEXT_BYTES.max(LOCAL_CONTEXT_BYTES) {
+        if len == 0 || len > PAID_CONTEXT_BYTES.max(SPLIT_CONTEXT_BYTES) {
             return Err(Limit);
         }
         let (context, tail) = bytes.split_at_checked(len).ok_or(Encoding)?;
@@ -322,7 +324,7 @@ impl<'a> ExecCloseCarrier<'a> {
         u16::try_from(rows.len()).map_err(|_| Limit)?;
         let header = EXEC_CLOSE_CARRIER_TAG.len() + borsh::object_length(closure).map_err(|_| Encoding)? + 64 + 64 + 2;
         rows.into_iter().try_fold(header, |size, (context, consent)| {
-            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !(matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES) && consent) {
+            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !(matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES) && consent) {
                 return Err(Limit);
             }
             let bytes = 8 + 64 + 2 + context + OWNER_SIGNATURE_BYTES + 1 + usize::from(consent) * FUNDER_SIGNATURE_BYTES;
@@ -448,6 +450,19 @@ mod registered_hex64_policy_tests {
         assert_ne!(registration_key(&old), registration_key(&new));
         assert!(ExecRegistration::decode(&old, registration_key(&old)).unwrap().local_evidence_policy.is_none());
         assert_eq!(ExecRegistration::decode(&new, registration_key(&new)).unwrap().local_evidence_policy, Some(policy));
+        use super::super::{exec_registration::SPLIT_FILING_TAG, winner_capacity::SplitFilingPolicy};
+        let after_local = at + LOCAL_EVIDENCE_TAG.len() + borsh::object_length(&policy).unwrap();
+        let split = SplitFilingPolicy { from_daa: 1, cases_per_claim: 2, witness_bytes: 200_000,
+            chunk_bytes: 16_384, min_fee_per_part: 1 };
+        let mut with_split = new.clone();
+        with_split.splice(after_local..after_local, SPLIT_FILING_TAG.iter().copied().chain(borsh::to_vec(&split).unwrap()));
+        assert!(valid_context_size(&with_split));
+        assert_ne!(registration_key(&new), registration_key(&with_split));
+        let parsed = ExecRegistration::decode(&with_split, registration_key(&with_split)).unwrap();
+        assert_eq!(parsed.split_filing_policy, Some(split));
+        assert!(ExecRegistration::decode(&new, registration_key(&new)).unwrap().split_filing_policy.is_none());
+        with_split.remove(after_local);
+        assert!(ExecRegistration::decode(&with_split, registration_key(&with_split)).is_err());
         new[at] ^= 1;
         assert!(ExecRegistration::decode(&new, registration_key(&new)).is_err());
     }

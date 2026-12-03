@@ -30,7 +30,7 @@ pub(crate) fn covered_filing_fits(params: &Params, size: usize, rate: ServiceVec
 /// Signed replay may run while the Node adjudicates one filed local relation:
 /// meter the independent replay and the permitted element/term evaluations.
 pub fn winner_service_rate(
-    params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, policy: Policy, mandatory_direct: (u64, u64),
+    params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, policy: Policy, mandatory_direct: (u64, u64), split: Option<super::SplitFilingPolicy>,
 ) -> Result<ServiceVector, &'static str> {
     if !policy.valid() { return Err("invalid winner service clock"); }
     let stages = winner_contract_stage_masses(params, context_bytes, job_tokens, trace_leaves, true)?;
@@ -47,6 +47,23 @@ pub fn winner_service_rate(
     for (_, compute, transient) in stages.into_iter().chain([supplier, direct]) {
         rate.compute_mass = rate.compute_mass.max(compute);
         rate.transient_mass = rate.transient_mass.max(transient);
+    }
+    if let Some(split) = split {
+        if !split.valid() { return Err("invalid split witness service policy"); }
+        let overhead = crate::palw_tb1::split_filing::SPLIT_HEADER_BYTES as u64;
+        let (_, compute, transient) = carrier_stage(params, "independentWitnessPart",
+            &[overhead + u64::from(split.chunk_bytes), LENGTH as u64], true)?;
+        // Independent parts and ordinary stages use distinct reserved turns.
+        // The peak is simultaneous across slots, serial within a signed slot.
+        rate.compute_mass = rate.compute_mass.max(compute);
+        rate.transient_mass = rate.transient_mass.max(transient);
+        // Count all bytes hashed/assembled at final-part admission, including
+        // a manifest-sized traversal allowance per part. The original vector
+        // already includes one bounded Court adjudication and ongoing replay.
+        let chunks = u64::from(split.witness_bytes.div_ceil(split.chunk_bytes));
+        let stream = chunks.checked_mul(overhead).and_then(|n| n.checked_add(u64::from(split.witness_bytes)))
+            .ok_or("independent witness verification cost overflows")?;
+        rate.verification_units = rate.verification_units.checked_add(stream).ok_or("independent witness verification budget overflows")?;
     }
     Ok(rate)
 }
@@ -65,7 +82,7 @@ mod tests {
             evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1,
         };
         let (_, compute, transient) = carrier_stage(params, "directCourt", &[36_000, LENGTH as u64], true).unwrap();
-        let rate = winner_service_rate(params, 300, 3, 10, policy, (compute, transient)).unwrap();
+        let rate = winner_service_rate(params, 300, 3, 10, policy, (compute, transient), None).unwrap();
         assert!(rate.includes_transport(compute, transient));
         assert!(rate.transient_mass < params.max_block_mass);
         let limits = &crate::palw_qf1::tir_court::LIMITS;
@@ -74,7 +91,7 @@ mod tests {
             assert!(rate.includes_transport(c, t));
         }
         let overflow = Policy { replay_units_per_daa: u64::MAX, ..policy };
-        assert!(winner_service_rate(params, 300, 3, 10, overflow, (compute, transient)).is_err());
+        assert!(winner_service_rate(params, 300, 3, 10, overflow, (compute, transient), None).is_err());
     }
 
     #[test]

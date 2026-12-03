@@ -12017,6 +12017,7 @@ pub use bmr1::{CourtLot as Bmr1CourtLot, Duty as Bmr1Duty};
 mod common_admission;
 pub use common_admission::{Mad2BallotDuty, Mad2SignedVote};
 pub(crate) mod qf1_terminal_court;
+pub(crate) use qf1_terminal_court::split_cases::split_case_stock_bytes;
 pub use qf1_terminal_court::{Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
 pub mod moe3_award;
@@ -21845,6 +21846,7 @@ pub struct PalwTransitionExtrasV1 {
     pub winner_material_stock: Option<u64>,
     pub winner_service_capacity: Option<crate::palw_tb1::winner_capacity::ServiceVector>,
     pub winner_tb1_mass_partition: Option<[u64; 2]>,
+    pub winner_exclusive_marker: bool,
     pub bmr1_policy: Option<crate::palw_bmr1_consent::Policy>,
     /// Candidate body read by the strict native processor for a reserved material turn.
     pub qf1_empty_service_block: Option<Hash64>,

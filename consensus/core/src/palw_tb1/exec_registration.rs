@@ -18,6 +18,7 @@ pub const HEX64_COURT_CONTEXT_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex6
 pub const HEX64_TICKET_QUALIFIED_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v2";
 pub const QF1_BALLOT_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/QF1-Q3-8B-A16-8K-v1/mining-intent/mad2/v1";
 pub const TIR_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/TIR-input/012-byte3/v2";
+pub const SPLIT_FILING_TAG: &[u8; 8] = b"G14SPLT1";
 pub const LOCAL_EVIDENCE_TAG: &[u8; 8] = b"G14LEVP1";
 pub const MOE2_QUOTE_DOMAIN: &[u8] = b"MISAKA/private/FOW1/MOE2/pre-draw-quote/v1";
 
@@ -37,6 +38,7 @@ pub struct ExecRegistration<'a> {
     pub(super) context_bytes: usize,
     pub profile: ExecRegistrationProfile,
     pub ticket_qualified_panel: bool,
+    pub split_filing_policy: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>,
     pub local_evidence_policy: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>,
     pub court_policy: Option<super::winner_clock::Policy>,
     pub preparation: Hash64,
@@ -180,6 +182,12 @@ impl<'a> ExecRegistration<'a> {
             if !policy.valid() { return Err(Terms); }
             Some(policy)
         } else { None };
+        let split_filing_policy = if local_evidence_policy.is_some() && bytes.starts_with(SPLIT_FILING_TAG) {
+            bytes = &bytes[SPLIT_FILING_TAG.len()..];
+            let policy = borsh::from_slice::<crate::palw_tb1::winner_capacity::SplitFilingPolicy>(take::<{ crate::palw_tb1::winner_capacity::SplitFilingPolicy::WIRE_BYTES }>(&mut bytes)?).map_err(|_| Encoding)?;
+            if !policy.valid() { return Err(Terms); }
+            Some(policy)
+        } else { None };
         let quote = if bytes.is_empty() {
             None
         } else {
@@ -230,6 +238,7 @@ impl<'a> ExecRegistration<'a> {
             ticket_qualified_panel,
             court_policy,
             local_evidence_policy,
+            split_filing_policy,
             preparation,
             qualified_rounds,
             registration_anchor,

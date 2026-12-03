@@ -17,7 +17,9 @@ pub fn fund_holder_carrier(
     if entry.script_public_key != payer {
         return Err("TB1 Ready funding does not belong to configured payer".into());
     }
-    let tx = finish_signed_carrier_v1(config, payer_key, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, &[], point, entry, None)?;
+    let minimum = kaspa_consensus_core::palw_tb1::split_filing::minimum_fee(&packet).unwrap_or(0);
+    if minimum > cap { return Err("split filing price exceeds authorized cap".into()); }
+    let tx = signed_carrier(config, payer_key, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, &[], point, entry, None, None, minimum)?;
     let fee = entry.amount.checked_sub(tx.outputs[0].value).ok_or("invalid Ready change")?;
     if fee > cap {
         return Err("TB1 Ready relay fee exceeds authorized cap".into());
@@ -48,7 +50,7 @@ pub fn finish_signed_carrier_v1(
     funding: &UtxoEntry,
     replaces_feerate: Option<f64>,
 ) -> Result<Transaction, String> {
-    signed_carrier(config, kp, payload, subnetwork, rent, extra_outputs, funding_outpoint, funding, replaces_feerate, None)
+    signed_carrier(config, kp, payload, subnetwork, rent, extra_outputs, funding_outpoint, funding, replaces_feerate, None, 0)
 }
 
 /// Pay the fee authorized for a specific material reply or its reference.
@@ -59,13 +61,13 @@ pub fn fund_supplier_response(config: &Config, kp: &ml_dsa_87::MLDSA87KeyPair, p
     if fee == 0 || fee > local_cap || entry.is_coinbase || entry.script_public_key != script {
         return Err("supplier input or price outside local fee authority".into());
     }
-    signed_carrier(config, kp, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, &[], point, entry, None, Some(fee))
+    signed_carrier(config, kp, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, &[], point, entry, None, Some(fee), 0)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn signed_carrier(config: &Config, kp: &ml_dsa_87::MLDSA87KeyPair, payload: Vec<u8>,
     subnetwork: kaspa_consensus_core::subnets::SubnetworkId, rent: u64, extra_outputs: &[TransactionOutput],
-    funding_outpoint: TransactionOutpoint, funding: &UtxoEntry, replaces_feerate: Option<f64>, exact_fee: Option<u64>)
+    funding_outpoint: TransactionOutpoint, funding: &UtxoEntry, replaces_feerate: Option<f64>, exact_fee: Option<u64>, minimum: u64)
     -> Result<Transaction, String> {
     let params = &config.params;
     let mass_calculator = MassCalculator::new(
@@ -123,7 +125,7 @@ fn signed_carrier(config: &Config, kp: &ml_dsa_87::MLDSA87KeyPair, payload: Vec<
         None => fee,
     };
 
-    let unsigned = build(exact_fee.unwrap_or(fee), vec![])?;
+    let unsigned = build(exact_fee.unwrap_or(fee.max(minimum)), vec![])?;
     let mtx = MutableTransaction::with_entries(unsigned, vec![funding.clone()]);
     // Storage mass depends on the real change after fees and rent.
     let storage_mass =

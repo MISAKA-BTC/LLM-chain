@@ -1252,6 +1252,7 @@ impl Params {
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
+            palw_split_filing_policy,
             palw_local_evidence_policy,
             palw_winner_service_capacity: _,
             palw_winner_court_clock,
@@ -1747,6 +1748,7 @@ impl Params {
             ("palw_model_panel_one_retention_v1", palw_model_panel_one_retention_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_common_admission_v1", palw_common_admission_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_full_protocol_v1", palw_full_protocol_v1.filter(|f| *f != ForkActivation::never())),
+            ("palw_split_filing_policy_v1", palw_split_filing_policy.map(|p| ForkActivation::new(p.from_daa))),
             ("palw_local_evidence_policy_v1", palw_local_evidence_policy.map(|p| ForkActivation::new(p.from_daa))),
             ("palw_qf1_supplier_attribution", palw_qf1_supplier_attribution.map(|p| ForkActivation::new(p.from_daa))),
             ("palw_winner_court_clock", palw_winner_court_clock.map(|p| ForkActivation::new(p.from_daa))),
@@ -1805,6 +1807,14 @@ impl Params {
     }
 
     fn hash_winner_terms(&self, h: &mut ConsensusParamsId) {
+        if let Some(policy) = self.palw_split_filing_policy.filter(|policy| policy.from_daa != u64::MAX) {
+            h.write(b"palw_split_filing_policy_v1");
+            h.write(policy.from_daa.to_le_bytes());
+            h.write(policy.cases_per_claim.to_le_bytes());
+            h.write(policy.witness_bytes.to_le_bytes());
+            h.write(policy.chunk_bytes.to_le_bytes());
+            h.write(policy.min_fee_per_part.to_le_bytes());
+        }
         if let Some(policy) = self.palw_local_evidence_policy.filter(|policy| policy.from_daa != u64::MAX) {
             h.write(b"palw_local_evidence_policy_v1");
             h.write(policy.from_daa.to_le_bytes());
@@ -3275,6 +3285,7 @@ impl Params {
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
+            palw_split_filing_policy,
             palw_local_evidence_policy,
             palw_winner_service_capacity: _,
             palw_winner_court_clock,
@@ -4350,6 +4361,7 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(policy) = palw_split_filing_policy.as_mut() { visit(&mut policy.from_daa); }
         if let Some(policy) = palw_local_evidence_policy.as_mut() { visit(&mut policy.from_daa); }
         if let Some(policy) = palw_qf1_supplier_attribution.as_mut() { visit(&mut policy.from_daa); }
         if let Some(policy) = palw_winner_court_clock.as_mut() { visit(&mut policy.from_daa); }
@@ -4991,6 +5003,7 @@ impl Params {
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
+            palw_split_filing_policy: _,
             palw_local_evidence_policy: _,
             palw_winner_service_capacity: _,
             palw_winner_court_clock,

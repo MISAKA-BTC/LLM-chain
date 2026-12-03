@@ -320,7 +320,8 @@ pub fn verify_exec_close_with_rules(
         if row.ticket_qualified_panel {
             let terms = super::winner_clock::registration_terms(config, point.daa_score, row.deadline_exclusive_daa, quote.deadline)
                 .map_err(invalid)?;
-            if row.local_evidence_policy != config.palw_local_evidence_policy_at(point.daa_score) || row.court_policy != terms || terms.is_some_and(|policy| close_bytes.is_none_or(|size| size > policy.source_body_bytes)) {
+            if row.split_filing_policy != config.palw_split_filing_policy_at(point.daa_score)
+                || row.local_evidence_policy != config.palw_local_evidence_policy_at(point.daa_score) || row.court_policy != terms || terms.is_some_and(|policy| close_bytes.is_none_or(|size| size > policy.source_body_bytes)) {
                 return Err(invalid("winner contract differs from adopted Court terms or source body capacity"));
             }
         }
@@ -420,9 +421,9 @@ pub fn verify_exec_close_with_rules(
                                     .map_err(invalid)?;
                                 if let Some(policy) = row.court_policy {
                                     let class = state.tir_class_v1(&row.class_id).ok_or_else(|| invalid("missing winner TIR program"))?;
-                                    super::winner_capacity::check_evidence_stock(policy, &decoder, row.job_tokens, &class.program, program.len(), row.local_evidence_policy).map_err(invalid)?;
+                                    super::winner_capacity::check_evidence_stock(policy, &decoder, row.job_tokens, &class.program, program.len(), row.local_evidence_policy, row.split_filing_policy).map_err(invalid)?;
                                 }
-                                material = Some((decoder.winner_reserved_bytes(row.job_tokens, row.court_policy, row.local_evidence_policy).map_err(invalid)?, direct));
+                                material = Some((decoder.winner_reserved_bytes(row.job_tokens, row.court_policy, row.local_evidence_policy, row.split_filing_policy).map_err(invalid)?, direct));
                             }
                             hex64_decisions.insert(accepted, descriptor);
                             continue;
@@ -440,7 +441,7 @@ pub fn verify_exec_close_with_rules(
                             .ok_or_else(|| invalid("winner Court service window exceeds the signed horizons"))?;
                         super::winner_capacity::check_supplier_original_mass(config, row.context_bytes, point.daa_score).map_err(invalid)?;
                         let demand = super::winner_capacity::winner_service_rate(
-                            config, row.context_bytes, row.job_tokens, row.max_leaves, policy, direct,
+                            config, row.context_bytes, row.job_tokens, row.max_leaves, policy, direct, row.split_filing_policy,
                         ).map_err(invalid)?;
                         winner_service_windows.insert(slot, (window.0, window.1, demand));
                     } else {

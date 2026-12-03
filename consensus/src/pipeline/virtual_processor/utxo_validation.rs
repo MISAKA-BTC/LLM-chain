@@ -2411,17 +2411,18 @@ impl VirtualStateProcessor {
                 coinbase::{MOE2_EXEC_AWARD_MARKER_TAG, palw_coinbase_marker, private_moe2_award_marker},
                 palw_exec_v2_anchor::{PALW_EXEC_V2_ANCHOR_MAGIC, PALW_EXEC_V2_MAX_HEADS},
                 palw_native_resource_v1::reserve_native_requests_v1,
-                palw_tb1::candidate_carriage::transition_tag_for_profile,
+                palw_tb1::candidate_carriage::transition_tag_with_split,
             };
             let extra = self.coinbase_manager.coinbase_extra_data(&txs[0].payload).map_err(BadCoinbasePayload)?;
             let governance = self.native_redemption_params_v33.mainnet_model_profile_at(header.daa_score).is_some();
             let has_tb1_carrier = if governance || self.palw_tb1_panel_policy_at(header.daa_score).is_some() {
-                transition_tag_for_profile(
+                transition_tag_with_split(
                     &txs,
                     self.palw_mad2_plan_at(header.daa_score).is_some(),
                     self.palw_common_admission_active_at(header.daa_score),
                     self.palw_qf1_public_material_active_at(header.daa_score),
                     governance,
+                    self.native_redemption_params_v33.palw_split_filing_policy_at(header.daa_score).is_some(),
                 ).map_err(|_| ConflictingPrivateTb1Transitions)?.is_some()
             } else {
                 false
@@ -2837,6 +2838,15 @@ impl VirtualStateProcessor {
             && self.palw_tb1_panel_policy_at(header.daa_score).is_some()
             && (state.qf1_deadlines(source.reference.claim).is_some() || state.qf1_panel_draw(source.reference.claim).is_some());
         let panel_enabled = self.private_tb1_panel_policy.is_some() || public_draw;
+        if panel_enabled && self.native_redemption_params_v33.palw_split_filing_policy_at(header.daa_score).is_some()
+            && kaspa_consensus_core::palw_tb1::split_filing::transaction(&candidate).is_some() {
+            use kaspa_consensus_core::palw_tb1::split_filing;
+            let Some((origin, _)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
+            let fetch = |hash| self.qf1_source_block_at(state, hash).map_err(missing);
+            let result = split_filing::prepare(&self.native_redemption_params_v33, chain, state, selected_parent,
+                &candidate, &fetch(origin)?, &fetch(source.reference.close)?, |point| funding_view.get(point));
+            return Ok(result.filter(|(_, expected)| *expected == marker).map(|(part, _)| Qf1TerminalUpdate::SplitFiling(Box::new(part))));
+        }
         if panel_enabled && self.native_redemption_params_v33.palw_final_material_validation_at(header.daa_score)
             && kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::ParameterPiece::transaction(&candidate).is_some() {
             let Some((origin, _)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };

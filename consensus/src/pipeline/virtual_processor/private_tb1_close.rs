@@ -131,7 +131,7 @@ impl VirtualStateProcessor {
         }
         use kaspa_consensus_core::palw_tb1::{
             bootstrap,
-            candidate_carriage::transition_tag_for_profile,
+            candidate_carriage::transition_tag_with_split,
             exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
             mad2_authority,
             panel_material::{PUBLIC_END_REQUEST_TAG, REQUEST_TAG, REPLY_TAG},
@@ -164,12 +164,13 @@ impl VirtualStateProcessor {
                 return Ok(());
             }
         }
-        let tag = match transition_tag_for_profile(
+        let tag = match transition_tag_with_split(
             &template.block.transactions,
             self.palw_mad2_plan_at(daa).is_some(),
             self.palw_common_admission_active_at(daa),
             self.palw_qf1_public_material_active_at(daa),
             self.native_redemption_params_v33.mainnet_model_profile_at(daa).is_some(),
+            self.native_redemption_params_v33.palw_split_filing_policy_at(daa).is_some(),
         ) {
             Ok(Some(tag)) => tag,
             Ok(None) => {
@@ -301,7 +302,7 @@ impl VirtualStateProcessor {
         }
         if matches!(
             &tag,
-            PUBLIC_END_REQUEST_TAG | REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::PARAMETER_TAG | kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG
+            PUBLIC_END_REQUEST_TAG | REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::split_filing::TAG | kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::PARAMETER_TAG | kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG
                 | kaspa_consensus_core::palw_tb1::qf1_work_carrier::FINAL_TAG
                 | kaspa_consensus_core::palw_tb1::panel_mismatch::TAG
                 | kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG
@@ -477,6 +478,20 @@ impl VirtualStateProcessor {
             if let Some((marker, _)) = self.prepare_fow1_success_final(&state, parent, &candidate)
                 .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             {
+                template.miner_data.extra_data.extend_from_slice(&marker);
+            }
+            return Ok(());
+        }
+        if tag == kaspa_consensus_core::palw_tb1::split_filing::TAG {
+            use kaspa_consensus_core::{palw_tb1::split_filing, utxo::utxo_view::UtxoView,
+                palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
+            let Ok(reference) = Moe2AwardReference::from_transactions(candidate.transactions.iter()) else { return Ok(()) };
+            let Some((origin, _)) = state.qf1_original_receipt(reference.claim) else { return Ok(()) };
+            let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1();
+            let origin = self.qf1_source_block_at(&state, origin).map_err(unavailable)?;
+            let close = self.qf1_source_block_at(&state, reference.close).map_err(unavailable)?;
+            if let Some((_, marker)) = split_filing::prepare(&self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(), &state, parent,
+                &candidate, &origin, &close, |out| self.virtual_stores.read().utxo_set.get(out)) {
                 template.miner_data.extra_data.extend_from_slice(&marker);
             }
             return Ok(());

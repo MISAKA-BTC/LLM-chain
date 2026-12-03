@@ -662,7 +662,7 @@ fn prepare_with_tip(
             Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
         reference.check_execution_slot(reference.claim, attempt, &slot)?;
         let (block, deadline) = state.qf1_original_receipt(reference.claim).ok_or("missing admitted Original")?;
-        let filing_end = state.qf1_filing_end(reference.claim).ok_or("missing Court filing window")?;
+        let filing_end = (if state.qf1_split_open(reference.claim) {state.qf1_hard_end(reference.claim)} else {state.qf1_filing_end(reference.claim)}).ok_or("missing Court filing window")?;
         if block != original.hash() || !(registration.open_daa..filing_end).contains(&intake_daa)
             || state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted) {
             return Err("challenge outside admitted Original or window".into());
@@ -673,6 +673,9 @@ fn prepare_with_tip(
         }
         let ticket = body.body.last_chunk::<32>().ok_or("short Original ticket")?;
         let (relation, disclosure) = evidence.disclosure()?;
+        if relation != Qf1TerminalRelation::TirLane && state.qf1_filing_end(reference.claim).is_none_or(|end| intake_daa >= end) {
+            return Err("ordinary Court filing window has ended".into());
+        }
         if matches!(relation, Qf1TerminalRelation::TirLane | Qf1TerminalRelation::ExecInput) {
             if notice_panel_seed.is_some() || !registration.ticket_qualified_panel {
                 return Err("direct decoder evidence requires an admitted winning Original".into());
@@ -680,14 +683,17 @@ fn prepare_with_tip(
             let packet = if relation == Qf1TerminalRelation::TirLane {
                 // Keep the local witness intact. The Node codec selects either
                 // direct filing or the next missing bounded carrier.
-                Qf1TerminalCarrier::prepared_history_filing(chain, state, reference.claim, &original, &close,
-                    &disclosure, params, intake_daa)?
+                Qf1TerminalCarrier::prepared_history_filing_for(chain, state, reference.claim, &original, &close,
+                    &disclosure, params, intake_daa, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&a.output.script_public_key))?
             } else {
                 let payload = Qf1TerminalCarrier { relation, original_block: block, disclosure: &disclosure }
                     .encode().map_err(|_| "invalid EXEC input disclosure")?;
                 Qf1TerminalCarrier::checked_history_filing(chain, state, reference.claim, &original, &close, &payload, params, intake_daa)?
             };
             let [payload, reference_payload] = packet.ok_or("no eligible Court filing step for this witness")?;
+            if payload.starts_with(kaspa_consensus_core::palw_tb1::split_filing::TAG) && a.output.script_public_key != b.output.script_public_key {
+                return Err("split filing and reference require the same authorized payer".into());
+            }
             let final_filing = payload.starts_with(kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG);
             let txs = [fund(&config, a, payload)?, fund(&config, b, reference_payload)?];
             return Ok(serde_json::json!({"point":point.block,"originalBlock":block,"claim":reference.claim,

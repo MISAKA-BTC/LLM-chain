@@ -1,0 +1,423 @@
+//! Individually fee-funded pieces of one committed public HEX64 witness.
+//! Publishing a prefix never establishes a computational fault.
+use super::{
+    qf1_original_carrier::{authenticate_certified_original, certified_hex64_descriptor},
+    qf1_terminal_carrier::{Qf1FilingSource, Qf1TerminalRelation, Qf1TerminalRuling},
+    winner_capacity::SplitFilingPolicy,
+};
+use crate::{
+    Hash64,
+    block::Block,
+    config::params::Params,
+    palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
+    palw_qf1::hex64_history,
+    palw_state_v2::{PalwChainStateV2, Qf1CourtOutcome},
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    tx::{Transaction, TransactionOutpoint, UtxoEntry},
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use sha3::{Digest, Sha3_512};
+
+pub const TAG: &[u8; 8] = b"G14SPLT1";
+pub const SPLIT_HEADER_BYTES: usize = 8 + 4 * 64 + 3 * 4 + 1 + 4 + 2 + 2 + 4 + 8 + 8;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub struct Manifest {
+    pub claim: Hash64,
+    pub original: Hash64,
+    pub digest: Hash64,
+    pub bytes: u32,
+    pub parts: u32,
+    pub relation: u8,
+    pub position: u32,
+    pub layer: u16,
+    pub node: u16,
+    pub lane: u32,
+    pub hard_until: u64,
+    pub payer: Hash64,
+    pub min_fee: u64,
+}
+
+impl Manifest {
+    pub fn case(&self, chain: &[u8; 64]) -> Hash64 {
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/QF1/paid-split/contract/v1")
+                .chain_update(chain)
+                .chain_update(borsh::to_vec(self).expect("fixed split manifest"))
+                .finalize()
+                .into(),
+        )
+    }
+    fn digest(bytes: &[u8]) -> Hash64 {
+        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/QF1/paid-split/witness/v1").chain_update(bytes).finalize().into())
+    }
+    pub fn witness_matches(&self, raw: &[u8]) -> bool {
+        raw.len() == self.bytes as usize
+            && Self::coordinates(raw) == Some((self.position, self.layer, self.node, self.lane))
+            && Self::digest(raw) == self.digest
+    }
+    fn coordinates(raw: &[u8]) -> Option<(u32, u16, u16, u32)> {
+        let b = raw.strip_prefix(b"PALWHCW1")?.get(..12)?;
+        Some((
+            u32::from_le_bytes(b[..4].try_into().ok()?),
+            u16::from_le_bytes(b[4..6].try_into().ok()?),
+            u16::from_le_bytes(b[6..8].try_into().ok()?),
+            u32::from_le_bytes(b[8..].try_into().ok()?),
+        ))
+    }
+}
+
+#[derive(Clone)]
+pub struct Update {
+    pub(crate) chain: [u8; 64],
+    pub(crate) manifest: Manifest,
+    pub(crate) case: Hash64,
+    pub(crate) index: u32,
+    pub(crate) part: Vec<u8>,
+    pub(crate) payer: Hash64,
+    pub(crate) fee: u64,
+    pub(crate) block: Hash64,
+    pub(crate) parent: Hash64,
+    pub(crate) reference_payment: super::panel_material::MaterialPayment,
+    pub(crate) evidence: Option<Hash64>,
+    pub(crate) filing: Qf1FilingSource,
+    pub(crate) ruling: Option<Qf1TerminalRuling>,
+}
+
+fn decode(packet: &[u8]) -> Option<(Manifest, u32, &[u8])> {
+    let mut bytes = packet.strip_prefix(TAG)?;
+    let m = Manifest::deserialize(&mut bytes).ok()?;
+    let index = u32::deserialize(&mut bytes).ok()?;
+    Some((m, index, bytes))
+}
+pub fn minimum_fee(packet: &[u8]) -> Option<u64> {
+    Some(decode(packet)?.0.min_fee)
+}
+
+fn extent(m: Manifest, p: SplitFilingPolicy, index: u32) -> Option<std::ops::Range<usize>> {
+    if p.chunk_bytes == 0
+        || m.bytes < 20
+        || m.bytes > p.witness_bytes
+        || m.bytes as usize > hex64_history::MAX_LOCAL_FILING_BYTES
+        || m.parts != m.bytes.div_ceil(p.chunk_bytes)
+        || index >= m.parts
+        || m.min_fee != p.min_fee_per_part
+        || m.min_fee == 0
+        || m.relation != Qf1TerminalRelation::TirLane.code()
+    {
+        return None;
+    }
+    let start = index.checked_mul(p.chunk_bytes)?;
+    Some(start as usize..u64::from(start).checked_add(u64::from(p.chunk_bytes))?.min(u64::from(m.bytes)) as usize)
+}
+
+fn position(state: &PalwChainStateV2, chain: &[u8; 64], m: Manifest, p: SplitFilingPolicy, daa: u64) -> Option<u32> {
+    let clock = state.qf1_deadlines(m.claim)?;
+    if clock.hard_until != m.hard_until
+        || daa > clock.hard_until
+        || state.qf1_original_receipt(m.claim)?.0 != m.original
+        || state.qf1_court_outcome(m.claim) == Some(Qf1CourtOutcome::Refuted)
+    {
+        return None;
+    }
+    match state.qf1_split_next(m.claim, m.case(chain)).ok()? {
+        Some((prev, owner, next)) if prev == m && owner == m.payer && next < m.parts => Some(next),
+        None if daa <= clock.notice_until && state.qf1_split_room(m.claim, p) => Some(0),
+        _ => None,
+    }
+}
+
+fn judge(
+    chain: &[u8; 64],
+    state: &PalwChainStateV2,
+    origin: &Block,
+    close: &Block,
+    m: Manifest,
+    raw: &[u8],
+) -> Result<Option<bool>, &'static str> {
+    let source = Moe2AwardSource::from_transactions(origin.transactions.iter()).map_err(|e| e.reason())?;
+    let r = source.reference;
+    if m.claim != r.claim || m.original != origin.hash() || r.close != close.hash() {
+        return Err("different split Court Original");
+    }
+    let (orig, reg, _, _) = authenticate_certified_original(chain, state, source, close, origin)?;
+    if !reg.ticket_qualified_panel {
+        return Err("split filing requires a certified winning Original");
+    }
+    let spec = certified_hex64_descriptor(state, r.close, &reg)?.ok_or("missing certified HEX64 descriptor")?;
+    let class = state.tir_class_v1(&reg.class_id).ok_or("missing certified model class")?;
+    let (counts, roots) = orig.counts_and_roots();
+    let selected = hex64_history::SelectedParts { state, claim: r.claim, close, counts, roots };
+    Ok(hex64_history::judge_split(&spec.as_bytes(), &r.attempt, orig.ticket(), &reg, class, selected, raw).ok())
+}
+
+pub fn next(
+    chain: [u8; 64],
+    state: &PalwChainStateV2,
+    claim: Hash64,
+    origin: &Block,
+    close: &Block,
+    raw: &[u8],
+    payer: Hash64,
+    daa: u64,
+) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
+    let Some(policy) = state.qf1_split_filing_policy(claim) else { return Ok(None) };
+    if policy.chunk_bytes == 0 || raw.len() > policy.witness_bytes as usize || raw.len() > hex64_history::MAX_LOCAL_FILING_BYTES {
+        return Ok(None);
+    }
+    let Some((position_coord, layer, node, lane)) = Manifest::coordinates(raw) else { return Ok(None) };
+    let bytes = u32::try_from(raw.len()).map_err(|_| "split witness exceeds canonical length")?;
+    let m = Manifest {
+        claim,
+        original: origin.hash(),
+        digest: Manifest::digest(raw),
+        bytes,
+        parts: bytes.div_ceil(policy.chunk_bytes),
+        relation: Qf1TerminalRelation::TirLane.code(),
+        position: position_coord,
+        layer,
+        node,
+        lane,
+        hard_until: state.qf1_deadlines(claim).ok_or("missing signed Court deadlines")?.hard_until,
+        payer,
+        min_fee: policy.min_fee_per_part,
+    };
+    let Some(index) = position(state, &chain, m, policy, daa) else { return Ok(None) };
+    let range = extent(m, policy, index).ok_or("invalid split extent")?;
+    if judge(&chain, state, origin, close, m, raw)? != Some(true) {
+        return Ok(None);
+    }
+    let reference = Moe2AwardReference::from_transactions(origin.transactions.iter()).map_err(|e| e.reason())?;
+    let wire = [TAG.as_slice(), &borsh::to_vec(&m).expect("fixed manifest"), &index.to_le_bytes(), &raw[range]].concat();
+    Ok(Some([wire, reference.encode().to_vec()]))
+}
+
+pub fn eligible(state: &PalwChainStateV2, chain: &[u8; 64], claim: Hash64, packet: &[u8], daa: u64) -> bool {
+    let Some((m, index, part)) = decode(packet) else { return false };
+    let Some(p) = state.qf1_split_filing_policy(claim) else { return false };
+    m.claim == claim && extent(m, p, index).is_some_and(|r| r.len() == part.len()) && position(state, chain, m, p, daa) == Some(index)
+}
+
+pub fn transaction(block: &Block) -> Option<&Transaction> {
+    let mut txs = block.transactions.iter().filter(|t| t.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && t.payload.starts_with(TAG));
+    let filing = txs.next()?;
+    txs.next().is_none().then_some(filing)
+}
+
+pub fn prepare(
+    params: &Params,
+    chain: [u8; 64],
+    state: &PalwChainStateV2,
+    parent: Hash64,
+    candidate: &Block,
+    origin: &Block,
+    close: &Block,
+    mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+) -> Option<(Update, [u8; 64])> {
+    if state.last_point()?.block != parent || !candidate.header.direct_parents().contains(&parent) {
+        return None;
+    }
+    let tx = transaction(candidate)?;
+    let (source, rtx) = Moe2AwardSource::from_transactions_with_carrier(candidate.transactions.iter()).ok()?;
+    check_pair(
+        params,
+        chain,
+        state,
+        parent,
+        candidate.hash(),
+        candidate.header.daa_score,
+        origin,
+        close,
+        tx,
+        rtx,
+        source.reference,
+        &mut lookup,
+    )
+}
+
+pub fn can_submit_pair(
+    params: &Params,
+    chain: [u8; 64],
+    state: &PalwChainStateV2,
+    daa: u64,
+    origin: &Block,
+    close: &Block,
+    pair: &[Transaction; 2],
+    lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+) -> bool {
+    let Some(point) = state.last_point() else { return false };
+    let Ok((source, reference)) = Moe2AwardSource::from_transactions_with_carrier(pair.iter()) else { return false };
+    reference.id() == pair[1].id()
+        && check_pair(
+            params,
+            chain,
+            state,
+            point.block,
+            point.block,
+            daa,
+            origin,
+            close,
+            &pair[0],
+            reference,
+            source.reference,
+            lookup,
+        )
+        .is_some()
+}
+
+fn check_pair(
+    params: &Params,
+    chain: [u8; 64],
+    state: &PalwChainStateV2,
+    parent: Hash64,
+    block: Hash64,
+    daa: u64,
+    origin: &Block,
+    close: &Block,
+    tx: &Transaction,
+    rtx: &Transaction,
+    r: Moe2AwardReference,
+    mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+) -> Option<(Update, [u8; 64])> {
+    let (m, index, part) = decode(&tx.payload)?;
+    if rtx.payload.as_slice() != r.encode().as_slice()
+        || m.claim != r.claim
+        || origin.hash() != m.original
+        || close.hash() != r.close
+        || Moe2AwardReference::from_transactions(origin.transactions.iter()).ok()? != r
+        || !eligible(state, &chain, m.claim, &tx.payload, daa)
+    {
+        return None;
+    }
+    let mass = crate::mass::MassCalculator::new_with_consensus_params(params);
+    let mut pay = |tx: &Transaction| {
+        let ([input], [change]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else { return None };
+        let entry = lookup(&input.previous_outpoint)?;
+        if change.value == 0 || state.bond(&crate::palw_state_v2::PalwBondKeyV2(input.previous_outpoint)).is_some() {
+            return None;
+        }
+        let fee = entry.amount.checked_sub(change.value)?;
+        let source = Qf1FilingSource::from_transaction(tx, |_| Some(entry.clone()));
+        let (_, payer) = source.funding?;
+        let populated = crate::tx::PopulatedTransaction::new(tx, vec![entry]);
+        let contextual = mass.calc_contextual_masses(&populated)?.storage_mass;
+        let per_tx = mass.calc_non_contextual_masses(tx).max().max(contextual);
+        (fee > 0 && per_tx <= crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS).then_some((fee, payer, source, per_tx))
+    };
+    let (fee, payer, filing, first_mass) = pay(tx)?;
+    let (reference_fee, reference_payer, other, second_mass) = pay(rtx)?;
+    if first_mass.checked_add(second_mass)? > params.max_block_mass
+        || filing.funding?.0 == other.funding?.0
+        || payer != m.payer
+        || reference_payer != payer
+        || fee < m.min_fee
+    {
+        return None;
+    }
+    let case = m.case(&chain);
+
+    let marker: [u8; 64] = Sha3_512::new()
+        .chain_update(b"MISAKA/QF1/paid-split/part/v1")
+        .chain_update(chain)
+        .chain_update(case.as_bytes())
+        .chain_update(index.to_le_bytes())
+        .chain_update(tx.id().as_bytes())
+        .chain_update(rtx.id().as_bytes())
+        .finalize()
+        .into();
+    let mut ruling = None;
+    let mut evidence = None;
+    if index.checked_add(1)? == m.parts {
+        let mut raw = if index == 0 { Vec::new() } else { state.qf1_split_witness_prefix(m.claim, case, &m).ok()? };
+        if raw.len().checked_add(part.len())? != m.bytes as usize {
+            return None;
+        }
+        raw.extend_from_slice(part);
+        if !m.witness_matches(&raw) {
+            return None;
+        }
+        if judge(&chain, state, origin, close, m, &raw).ok()? == Some(true) {
+            evidence = Some(Hash64::from_bytes(
+                Sha3_512::new()
+                    .chain_update(b"MISAKA/QF1/evidence/v1")
+                    .chain_update(super::qf1_terminal_carrier::TAG)
+                    .chain_update([m.relation])
+                    .chain_update(m.original.as_bytes())
+                    .chain_update(&raw)
+                    .finalize()
+                    .into(),
+            ));
+            let verdict = Sha3_512::new()
+                .chain_update(b"MISAKA/QF1/paid-split/refuted/v1")
+                .chain_update(chain)
+                .chain_update(case.as_bytes())
+                .chain_update(block.as_bytes())
+                .finalize()
+                .into();
+            ruling = Some(Qf1TerminalRuling {
+                original: m.claim,
+                case: block,
+                verdict,
+                deadline: m.hard_until.checked_add(1)?,
+                refuted: true,
+            });
+        }
+    }
+    let reference_payment =
+        super::panel_material::MaterialPayment { transaction: rtx.id(), input: other.funding?.0, payer, fee: reference_fee };
+    Some((
+        Update {
+            reference_payment,
+            evidence,
+            chain,
+            manifest: m,
+            case,
+            index,
+            part: part.to_vec(),
+            payer,
+            fee,
+            block,
+            parent,
+            filing,
+            ruling,
+        },
+        marker,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_parts_bind_coordinates_owner_network_and_exact_last_length() {
+        let raw = [b"PALWHCW1".as_slice(), &[0u8; 12], &[9u8; 4]].concat();
+        let hash = Hash64::from_bytes([1; 64]);
+        let m = Manifest {
+            claim: hash,
+            original: hash,
+            digest: Manifest::digest(&raw),
+            bytes: 24,
+            parts: 2,
+            relation: Qf1TerminalRelation::TirLane.code(),
+            position: 0,
+            layer: 0,
+            node: 0,
+            lane: 0,
+            hard_until: 32,
+            payer: hash,
+            min_fee: 1,
+        };
+        let p = SplitFilingPolicy { from_daa: 0, cases_per_claim: 1, witness_bytes: 48, chunk_bytes: 16, min_fee_per_part: 1 };
+        assert!(m.witness_matches(&raw));
+        assert!(!Manifest { lane: 1, ..m }.witness_matches(&raw));
+        assert_ne!(m.case(&[1; 64]), m.case(&[2; 64]));
+        assert_ne!(m.case(&[1; 64]), Manifest { payer: Hash64::from_bytes([2; 64]), ..m }.case(&[1; 64]));
+        assert_eq!(extent(m, p, 1), Some(16..24));
+        assert_eq!(extent(m, p, 2), None);
+        let packet = [TAG.as_slice(), &borsh::to_vec(&m).unwrap(), &1u32.to_le_bytes(), &raw[16..]].concat();
+        assert_eq!(packet.len(), SPLIT_HEADER_BYTES + 8);
+        assert_eq!(decode(&packet), Some((m, 1, &raw[16..])));
+    }
+}

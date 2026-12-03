@@ -654,6 +654,9 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_qf1_checked_history_filing(&self, _tip: BlockHash, _claim: BlockHash, _evidence: &[u8])
         -> std::io::Result<Option<[Vec<u8>; 2]>> { Err(std::io::ErrorKind::Unsupported.into()) }
 
+    fn palw_qf1_history_filing_for(&self, tip: BlockHash, claim: BlockHash, evidence: &[u8], _payer: Option<BlockHash>)
+        -> std::io::Result<Option<[Vec<u8>; 2]>> { self.palw_qf1_checked_history_filing(tip, claim, evidence) }
+
     /// Live QF1 claim and Original block IDs at one selected tip. A monitor
     /// continues with the returned cursor even when this page has no live rows.
     fn palw_qf1_live_original_page(&self, _tip: BlockHash, _after: Option<BlockHash>)

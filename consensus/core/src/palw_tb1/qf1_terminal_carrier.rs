@@ -238,7 +238,8 @@ impl HistoryWork {
     pub fn from_original(chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, block: &Block, close: &Block)
         -> Result<Option<Self>, &'static str> {
         let (origin, _) = state.qf1_original_receipt(claim).ok_or("missing Original receipt")?;
-        let deadline = state.qf1_filing_end(claim).ok_or("missing QF1 filing window")?;
+        let deadline = if state.qf1_split_open(claim) { state.qf1_hard_end(claim) } else { state.qf1_filing_end(claim) }
+            .ok_or("missing QF1 filing window")?;
         if origin != block.hash() || state.last_point().ok_or("missing selected Court point")?.daa_score >= deadline { return Ok(None); }
         let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|e| e.reason())?;
         let reference = source.reference;
@@ -360,6 +361,11 @@ impl<'a> Qf1TerminalCarrier<'a> {
     /// the individual authenticated openings and the final ordinary filing enter blocks.
     pub fn prepared_history_filing(chain: [u8;64], state: &PalwChainStateV2, claim: Hash64, block: &Block,
         close: &Block, evidence: &[u8], network_params: &crate::config::params::Params, candidate_daa: u64) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
+        Self::prepared_history_filing_for(chain, state, claim, block, close, evidence, network_params, candidate_daa, None)
+    }
+
+    pub fn prepared_history_filing_for(chain: [u8;64], state: &PalwChainStateV2, claim: Hash64, block: &Block,
+        close: &Block, evidence: &[u8], network_params: &crate::config::params::Params, candidate_daa: u64, payer: Option<Hash64>) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
         use crate::palw_qf1::hex64_history::{unpack_direct_filing, split_parameters};
         let raw = if evidence.starts_with(TAG) {
             let header = TAG.len() + 65;
@@ -369,7 +375,22 @@ impl<'a> Qf1TerminalCarrier<'a> {
             if &evidence[TAG.len()+1..header] != block.hash().as_byte_slice() { return Err("different public Original"); }
             &evidence[header..]
         } else { evidence };
+        if state.qf1_filing_end(claim).is_some_and(|end| candidate_daa >= end) {
+            return match payer.filter(|_| state.qf1_split_open(claim)) {
+                Some(owner) => super::split_filing::next(chain,state,claim,block,close,raw,owner,candidate_daa),
+                None => Ok(None),
+            };
+        }
         let rate = state.qf1_winner_service_rate(claim)?;
+        if let Some(rate) = rate && raw.starts_with(b"PALWHCW1") && state.qf1_split_filing_policy(claim).is_some() {
+            let Some(work) = HistoryWork::from_original(chain, state, claim, block, close)? else { return Ok(None) };
+            let class = state.tir_class_v1(&work.decoder.class_id).ok_or("missing certified Court class")?;
+            if let Some(packed) = crate::palw_qf1::hex64_history::packed::pack(&work, &class.program, raw)
+                .map_err(|_| "invalid inline opening for packed Court filing")?
+                && super::winner_capacity::covered_filing_fits(network_params, packed.len(), rate) {
+                return Self::checked_history_filing(chain, state, claim, block, close, &packed, network_params, candidate_daa);
+            }
+        }
         let direct = match rate {
             Some(rate) => raw.len() <= crate::palw_qf1::hex64_history::MAX_FILING_BYTES
                 && super::winner_capacity::covered_filing_fits(network_params, raw.len(), rate),
@@ -377,6 +398,10 @@ impl<'a> Qf1TerminalCarrier<'a> {
         };
         if !raw.starts_with(b"PALWHCW1") || direct || state.qf1_deadlines(claim).is_none() {
             return Self::checked_history_filing(chain, state, claim, block, close, evidence, network_params, candidate_daa);
+        }
+        if let Some(payer) = payer && state.qf1_split_filing_policy(claim).is_some()
+            && let Some(pair) = super::split_filing::next(chain, state, claim, block, close, raw, payer, candidate_daa)? {
+            return Ok(Some(pair));
         }
         let Some(work) = HistoryWork::from_original(chain, state, claim, block, close)? else { return Ok(None) };
         let policy = work.service_policy.ok_or("missing direct filing policy")?;
