@@ -69,6 +69,10 @@ impl ScheduleTimingPlan {
         self.release_from.saturating_sub(tip_blue) >= 3
     }
 
+    fn permits_freeze(&self, close: u64, accepted: u64) -> bool {
+        self.ready_through <= close && close < accepted && accepted < self.release_from
+    }
+
     pub fn commitment(&self) -> std::io::Result<Hash64> {
         use sha3::{Digest, Sha3_512};
         if !(self.ready_after < self.ready_through && self.ready_through.checked_add(3).is_some_and(|earliest_signing_tip| self.has_freeze_vote_room(earliest_signing_tip))
@@ -264,6 +268,32 @@ pub struct ScheduleStability {
     pub transaction: Hash64,
 }
 
+/// Resolve the funded lifecycle transaction from native acceptance, then
+/// verify the full body before reading the signed payload at that index.
+fn accepted_publication(
+    native: &dyn crate::api::ConsensusApi, carrier: Hash64, accepting: Hash64, transaction: Hash64,
+) -> std::io::Result<(crate::block::Block, usize)> {
+    use crate::palw_native_resource_v1::NativeDecodeErrorV1;
+    use std::io::{Error, ErrorKind};
+    let invalid = |message| Error::new(ErrorKind::InvalidData, message);
+    let acceptance = native.get_block_acceptance_data(accepting).map_err(Error::other)?;
+    let mut entries = acceptance.iter().filter(|group| group.block_hash == carrier)
+        .flat_map(|group| &group.accepted_transactions).filter(|entry| entry.transaction_id == transaction);
+    let index = entries.next().ok_or_else(|| invalid("missing accepted SCHEDULE publication"))?.index_within_block as usize;
+    if entries.next().is_some() { return Err(invalid("ambiguous SCHEDULE publication")); }
+
+    let body = native.get_block(carrier).map_err(Error::other)?;
+    crate::palw_tb1::verify_accepted_body(&body, carrier).map_err(|err| match err {
+        NativeDecodeErrorV1::Decode(()) => invalid("SCHEDULE publication body commitment mismatch"),
+        NativeDecodeErrorV1::Resource(reason) => Error::other(reason.to_string()),
+    })?;
+    let tx = body.transactions.get(index).ok_or_else(|| invalid("missing SCHEDULE publication body entry"))?;
+    if tx.id() != transaction || tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE || tx.inputs.is_empty() {
+        return Err(invalid("SCHEDULE publication differs from accepted funded carrier"));
+    }
+    Ok((body, index))
+}
+
 impl ScheduleStability {
     fn verified_id(
         &self, native: &dyn crate::api::ConsensusApi, freeze: &ScheduleFreeze, block: Hash64,
@@ -290,8 +320,8 @@ impl ScheduleStability {
         let blue = native.get_header(tip).map_err(Error::other)?.blue_score;
         if state.last_point().is_none_or(|p| p.block != tip) || !state.has_pending_schedule_freeze(freeze, block)
             || !native.is_chain_ancestor_of(self.accepted_in, tip).map_err(Error::other)?
-            || native.get_header(block).map_err(Error::other)?.blue_score < timing.ready_through
-            || native.get_header(self.accepted_in).map_err(Error::other)?.blue_score >= timing.release_from
+            || !timing.permits_freeze(native.get_header(block).map_err(Error::other)?.blue_score,
+                native.get_header(self.accepted_in).map_err(Error::other)?.blue_score)
             || blue < timing.release_from || timing.deadline_exclusive.saturating_sub(blue) < 4 {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE share release outside certified selected window"));
         }
@@ -314,16 +344,8 @@ impl ScheduleStability {
         if self.carrier == self.accepted_in || !native.is_chain_ancestor_of(self.carrier, self.accepted_in).map_err(Error::other)? {
             return Err(invalid("SCHEDULE freeze certificate outside selected history"));
         }
-        let accepted = native.get_block_acceptance_data(self.accepted_in).map_err(Error::other)?;
-        let mut entries = accepted.iter().filter(|g| g.block_hash == self.carrier)
-            .flat_map(|g| &g.accepted_transactions).filter(|e| e.transaction_id == self.transaction);
-        let entry = entries.next().ok_or_else(|| invalid("missing accepted SCHEDULE freeze certificate"))?;
-        let body = native.get_block(self.carrier).map_err(Error::other)?;
-        let tx = body.transactions.get(entry.index_within_block as usize)
-            .filter(|tx| tx.id() == self.transaction && tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE)
-            .ok_or_else(|| invalid("SCHEDULE freeze certificate acceptance/body mismatch"))?;
-        if body.hash() != self.carrier || entries.next().is_some() { return Err(invalid("ambiguous SCHEDULE freeze certificate")); }
-        verify_schedule_freeze_packet(prepared_keys, freeze_id, &tx.payload)
+        let (body, index) = accepted_publication(native, self.carrier, self.accepted_in, self.transaction)?;
+        verify_schedule_freeze_packet(prepared_keys, freeze_id, &body.transactions[index].payload)
     }
 }
 
@@ -408,16 +430,15 @@ impl ScheduleBatch<'_> {
         if certificate_at <= score(template_parent)? || !(release_from..deadline_exclusive).contains(&certificate_at) {
             return Err(invalid("SCHEDULE certificate outside its generation window"));
         }
-        let body = native.get_block(carrier).map_err(Error::other)?;
-        let accepted = native.get_block_acceptance_data(accepting).map_err(Error::other)?;
-        let mut entries = accepted.iter().filter(|group| group.block_hash == carrier)
-            .flat_map(|group| &group.accepted_transactions).filter(|entry| entry.transaction_id == batch_tx);
-        let index = entries.next().ok_or_else(|| invalid("missing accepted SCHEDULE release batch"))?.index_within_block;
-        let tx = body.transactions.get(index as usize)
-            .filter(|tx| tx.id() == batch_tx && tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE)
-            .ok_or_else(|| invalid("SCHEDULE release acceptance differs from its body"))?;
+        let closed_at = score(freeze_block)?;
+        let stable_at = score(stable_block)?;
+        if !timing.permits_freeze(closed_at, stable_at) {
+            return Err(invalid("SCHEDULE freeze outside committed Ready and release bounds"));
+        }
+        let (body, index) = accepted_publication(native, carrier, accepting, batch_tx)?;
+        let tx = &body.transactions[index];
         let carrier_parent = native.get_ghostdag_data(carrier).map_err(Error::other)?.selected_parent;
-        if body.hash() != carrier || entries.next().is_some() || score(carrier_parent)? < release_from
+        if score(carrier_parent)? < release_from
             || !(release_from..deadline_exclusive).contains(&body.header.blue_score) {
             return Err(invalid("invalid SCHEDULE release carrier or publication window"));
         }
@@ -426,7 +447,7 @@ impl ScheduleBatch<'_> {
         let freeze_id = stability.verified_id(native, freeze, freeze_block, round, prepared)?;
         let round_bytes = round.as_bytes();
         let context = Tb1ReleaseContext { round_ref: &round_bytes, qual_root: qualification, freeze_id: freeze_id.as_bytes() };
-        let cut = Tb1ReleaseCut { context, closed_at: score(freeze_block)?, stable_at: score(stable_block)?,
+        let cut = Tb1ReleaseCut { context, closed_at, stable_at,
             release_from, deadline_exclusive, certificate_at };
         let accepted_position = score(accepting)?;
         let records = decode_release_batch(&tx.payload, limits.records, limits.message_bytes)
@@ -571,6 +592,10 @@ mod tests {
         }
         assert!(ScheduleTimingPlan { release_from: 11, ..plan }.commitment().is_err());
         assert!(ScheduleTimingPlan { release_from: 12, ..plan }.commitment().is_ok());
+        assert!(plan.permits_freeze(6, 13));
+        assert!(!plan.permits_freeze(5, 13));
+        assert!(!plan.permits_freeze(6, 14));
+        assert!(!plan.permits_freeze(7, 7));
         assert!(plan.has_freeze_vote_room(11));
         assert!(!plan.has_freeze_vote_room(12));
         assert!(!plan.has_freeze_vote_room(u64::MAX));
