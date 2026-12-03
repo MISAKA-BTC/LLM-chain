@@ -50,6 +50,34 @@ fn reachable_tiles(block: &Block, inputs: &[Ref], h: usize) -> Result<u64, &'sta
     Ok(tiles)
 }
 
+/// Demand memoises each (context, node, element). Accumulate incoming reads
+/// before charging a shared ancestor, and stop at committed operand openings.
+/// Fixed-state lookups may enter other contexts; keep the existing bound there.
+fn memoised_work(block: &Block, geometry: &[(u64, u64)]) -> Option<(u64, u64)> {
+    let target = geometry.len().checked_sub(1)?;
+    let mut requested = vec![0u64; geometry.len()];
+    requested[target] = 1;
+    let mut elements = 0u64;
+    let mut terms = 0u64;
+    for j in (0..=target).rev() {
+        let n = &block.nodes[j];
+        let (extent, reduction) = geometry[j];
+        let count = requested[j].min(extent);
+        if count == 0 || (j != target && n.commit) { continue; }
+        elements = elements.saturating_add(count);
+        terms = terms.saturating_add(count.saturating_mul(reduction));
+        let reads = count.saturating_mul(reduction.max(1));
+        for input in &n.inputs {
+            match *input {
+                Ref::Node(k) => requested[k as usize] = requested[k as usize].saturating_add(reads),
+                Ref::State(_) => return None,
+                _ => {}
+            }
+        }
+    }
+    Some((elements, terms))
+}
+
 fn dimensions(p: &TirProgramV1, b: &Block, input: Ref, h: usize) -> Vec<usize> {
     match input {
         Ref::Node(j) => b.nodes[j as usize].out.shape.iter().map(|d| d.at(h)).collect(),
@@ -76,6 +104,7 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
     for (id, block) in p.blocks.iter().enumerate() {
         let h = history_length_v1(info, id as u8, last).ok_or("invalid maximum history height")?;
         let historical_leaf = Cost { elements: 1, historical_openings: 1, ..Cost::default() };
+        let mut geometry = Vec::with_capacity(block.nodes.len());
         let mut block_work = 0u128;
         let mut costs: Vec<Cost> = Vec::with_capacity(block.nodes.len());
         // Each cone runs within one occurrence. Carry, history and committed node
@@ -96,6 +125,7 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
             let fan = terms.max(1);
             let lanes = n.out.shape.iter().try_fold(1u128, |v, dim| v.checked_mul(dim.at(h) as u128))
                 .ok_or("replay extent overflow")?;
+            geometry.push((u64::try_from(lanes).map_err(|_| "node extent overflow")?, terms));
             // Charge the elements and all potential operand reads. TopK also orders its input.
             let order = if matches!(n.prim, Prim::TopK { .. }) { u64::from(u64::BITS - fan.leading_zeros()) + 1 } else { 1 };
             let per_lane = 1 + u128::from(fan) * (n.inputs.len() as u128 + 1) * u128::from(order);
@@ -143,6 +173,11 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                 cost.pieces = cost.pieces.min(counts.values().copied().fold(0, u64::saturating_add));
             }
             if n.commit {
+                if (cost.elements > LIMITS.max_elements || cost.terms > LIMITS.max_terms)
+                    && let Some((elements, terms)) = memoised_work(block, &geometry) {
+                    cost.elements = cost.elements.min(elements);
+                    cost.terms = cost.terms.min(terms);
+                }
                 let pieces = cost.pieces.min(u64::from(inventory));
                 let mut openings = cost.openings.saturating_add(cost.historical_openings);
                 if openings > MAX_TILES as u64 && cost.historical_openings <= MAX_TILES as u64 {
@@ -167,6 +202,17 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memoised_work_bounds_shared_inputs_and_preserves_state_fallback() {
+        use misaka_palw_tir::{DType, Node, TensorType};
+        let node = |inputs| Node { prim: Prim::Add, inputs, out: TensorType::scalar(DType::I32), commit: false };
+        let mut block = Block { name: String::new(), carry_in: vec![], carry_out: vec![],
+            nodes: vec![node(vec![Ref::Input(0), Ref::Input(0)]), node(vec![Ref::Node(0), Ref::Node(0)])] };
+        assert_eq!(memoised_work(&block, &[(1, 0), (1, 0)]), Some((2, 0)));
+        block.nodes[0].inputs[0] = Ref::State(0);
+        assert_eq!(memoised_work(&block, &[(1, 0), (1, 0)]), None);
+    }
 
     #[test]
     fn tile_bound_follows_both_branches_and_stops_at_commits() {
