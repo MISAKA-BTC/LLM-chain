@@ -137,7 +137,7 @@
 
 | RFC節 | 要件と確認条件 | 実装・入口 | 関連検査・根拠 |
 |---|---|---|---|
-| 1–6,8,10 | 受賞権利・予算・同一選択親、DAG伝播、一回消費、後続frontier・reorg。証跡は4台のhashとroot | [moe3_award.rs](../../consensus/core/src/palw_state_v2/moe3_award.rs)、[utxo_validation.rs](../../consensus/src/pipeline/virtual_processor/utxo_validation.rs)、[palw_security_certification_v1.rs](../../consensus/core/src/palw_security_certification_v1.rs) | [settlement_once_v1.rs](../../consensus/core/src/palw_state_v2/tests/settlement_once_v1.rs)、[test_paid_final_change.py](../../scripts/drills/tests/test_paid_final_change.py) |
+| 1–6,8,10 | 受賞権利・予算・同一選択親、DAG伝播、一回消費、後続frontier・reorg。証跡は4台のhashとroot | [moe3_award.rs](../../consensus/core/src/palw_state_v2/moe3_award.rs)、[utxo_validation.rs](../../consensus/src/pipeline/virtual_processor/utxo_validation.rs)、[palw_security_certification_v1.rs](../../consensus/core/src/palw_security_certification_v1.rs) | [settlement_once_v1.rs](../../consensus/core/src/palw_state_v2/tests/settlement_once_v1.rs)、[test_t12_paid_final.py](../../scripts/drills/tests/test_t12_paid_final.py) |
 | 7,9 | EVM/native選択枝、8/18桁、reserveとbridge原資。別のEVM表示からnative決済を推定しない | [withdraw.rs](../../misaka/evm/core/src/withdraw.rs)、[utxo_validation.rs](../../consensus/src/pipeline/virtual_processor/utxo_validation.rs) | [evm_bridge_ledger_is_t12_only.rs](../../consensus/core/tests/evm_bridge_ledger_is_t12_only.rs)、[accepted_market_replay_tests_v2.rs](../../misaka/evm/core/src/accepted_market_replay_tests_v2.rs) |
 
 ### 16　MOE3：POSITION市場・報酬・永久流動性
