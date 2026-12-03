@@ -38,12 +38,16 @@ fn issued_funding_preserves_fees_and_unpaid_bft_after_market_resolution() {
             ..receipt.clone()
         };
         filled.check_conservation().unwrap();
+        assert!(filled.check_market_terminal_daa(receipt.deadline).is_ok());
+        assert!(filled.check_market_terminal_daa(receipt.deadline + 1).is_err());
         let reserve = ReserveDebit::from_award(service, &filled).unwrap();
         assert_eq!((reserve.outpoint, reserve.input_sompi, reserve.reserve_sompi), (market_input, amount, 90));
         assert_eq!(reserve.remainder_output(), Some((point("602dff5e25944c19b986aa85738ec2023bb8bfbec233be6abd2948986eccd62bff532adb62a4ee7585b27d681f4a52b71570000ed51fbd5a0786574e90a63310"), expected_remainder)));
 
         let expired = AwardReceipt { market_terminal: Some(id(12)), unallocated_cash: 90, ..receipt.clone() };
         expired.check_conservation().unwrap();
+        assert!(expired.check_market_terminal_daa(receipt.deadline).is_err());
+        assert!(expired.check_market_terminal_daa(receipt.deadline + 1).is_ok());
         assert!(ReserveDebit::from_award(service, &expired).is_err());
         let burn = MarketBurn {
             claim, reference: service.reference, outpoint: market_input, input_sompi: amount,

@@ -137,6 +137,18 @@ pub struct AwardReceipt {
 }
 
 impl AwardReceipt {
+    /// For v2, a filled market and an expired market close on opposite sides
+    /// of the original inclusive deadline. A pruned header supplies no clock.
+    fn check_market_terminal_daa(&self, daa: u64) -> Result<(), &'static str> {
+        if self.gross_atoms > 0 && daa > self.deadline {
+            return Err("MOE3 market filled after its signed deadline");
+        }
+        if self.unallocated_cash > 0 && daa <= self.deadline {
+            return Err("MOE3 market expired before its signed deadline elapsed");
+        }
+        Ok(())
+    }
+
     /// The same checks apply to the first decision, the bounded retry and
     /// restored receipts observed by pruned and archival peers.
     pub fn check_conservation(&self) -> Result<(), &'static str> {
@@ -308,6 +320,15 @@ impl PalwChainStateV2 {
                     let debit = market_expiry::ServiceDebit::from_award(claim, &receipt, &funding).map_err(invalid)?;
                     if (debit.service_sompi > 0) != (pending_service == Some(claim)) {
                         return Err(invalid("missing or unexpected service debit at award tip"));
+                    }
+                }
+                if funding.expiry_close_slot.is_some() && let Some(terminal) = receipt.market_terminal {
+                    let terminal_daa = if terminal == receipt.block { included } else { header_daa(terminal)? };
+                    if let Some(daa) = terminal_daa {
+                        receipt.check_market_terminal_daa(daa).map_err(invalid)?;
+                        if included.is_some_and(|award_daa| daa < award_daa) {
+                            return Err(invalid("MOE3 market terminal predates its award"));
+                        }
                     }
                 }
                 if source.is_some_and(|daa| daa != funding.source_daa) {
@@ -583,7 +604,14 @@ pub(super) fn apply(
     book.reserve(parent, c.into(), &[(model, 1)], None).map_err(|_| bad("MOE3 source reservation refused"))?;
     let reservation = book.get(award.source).ok_or(bad("MOE3 source missing"))?;
     let market = builder.state.moe3_market(model).ok_or(bad("MOE3 market missing"))?;
-    let quote = market_quote(reservation, &slot.quote, &award.anchor_market, &market, award.expiry_burn)?;
+    if award.expiry_burn && daa > slot.quote.deadline {
+        return Err(bad("MOE3 award arrived after its signed deadline"));
+    }
+    let quote = if award.expiry_burn && daa < slot.quote.valid_from {
+        None
+    } else {
+        market_quote(reservation, &slot.quote, &award.anchor_market, &market, award.expiry_burn)?
+    };
     let allocation = reservation.allocation();
     let budget = allocation.models[&model];
     // Service ownership and payment terms belong to the same source cut.
