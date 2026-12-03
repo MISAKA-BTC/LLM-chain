@@ -738,6 +738,13 @@ class CommonRecoveryTest(unittest.TestCase):
         r.reviewed_stage_policy(profile, expected())
         report = r.capacity_review(proposal(), short_freeze=True, authenticated_handover=True)
         self.assertEqual([w['purpose'] for w in report['daaWindows'] if w['stage']=='successorAuthorization'], ['ROLE'])
+        widths = [25, 24, 26, 25]
+        def replay_bound(purpose):
+            cuts = proposal()['rounds'][purpose]['vssAndFreezeBlue']
+            return sum((cuts[i+1] - cuts[i]) * width for i, width in enumerate(widths))
+        bounds = {p: replay_bound(p) for p in ('EXEC', 'PANEL')}
+        self.assertEqual(report['jointReadySignatureChecksPerHistoryReplay'],
+                         dict(byPurpose=bounds, upperBound=sum(bounds.values())))
         for purpose in profile['phases']:
             for phase in (0, 1, 2, 3, 4, 6, 7):
                 row = profile['phases'][purpose][phase]

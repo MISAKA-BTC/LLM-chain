@@ -794,3 +794,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 公開SmolLM2用の4台照合に --distribution-only を追加。実売買前に同一Finalの受賞原資、coinbase受付、POSITION購入・配分とMiner残高差分を既存の照合器で記録できる。受賞・注文検証のPython回帰33件成功。公開Final、配布の実測、実売買は未実施。
 - SCHEDULE のfreeze投票・share解放・batch集約・certificate読取りで、汎用の資格情報を直接渡す経路を除去した。freeze blockの選択履歴からVSSとReadyを再構成した結果を受け取り、別block由来の結果を拒否する。Rust構文と差分を確認。公開profile用のnative carrier・RateClock readerと正規publicationの実動は未完了。
 - 公開Final準備。TB1HCR01のROLE保存予約に4席の鍵登録と受理位置12,468 Bを一度だけ計上。EXECの共同Readyが両用途の履歴を再検証する段階にも正の検証作業枠を要求し、Nodeと署名前審査を統一した。容量レビュー回帰53件成功。SmolLM2の承認済み5取引について、各段階で確定する入力・手数料上限・釣銭を運用手順に記録。公開profileの採択、後継計画の実署名、MAD2認可、実FinalとPOSITION配布は未実施。
+- 共同Readyの署名前審査で選択履歴の署名検証回数上界を日程から算出。各用途の4窓が50/18/18/18 blueの候補では1回の共同Ready読取で最大5,200回。容量単位の採択に使用できる値で、実行時間・全検証作業は別。Python回帰53件成功。

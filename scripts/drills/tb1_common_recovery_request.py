@@ -591,11 +591,20 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
             floors[purpose]['successorAuthorization'] = carrier_load(1, HANDOVER_BYTES)
         floors[purpose]['releaseBatch'] = batch['fourHoldersFourDealers']
         floors[purpose]['certificateOrAssignment'] = carrier_load(1, report['certificateReferencePayloadBytes'])
+    # One read_epoch_cut per purpose. A matching transaction can reach one
+    # ML-DSA verification. Payload bytes alone cost at least 4 transient Mass each.
+    joint_checks = {purpose: 0 for purpose in ('EXEC', 'PANEL')}
+    for stage in report['publicVssStageEnvelopes']:
+        if stage['purpose'] in joint_checks:
+            width = stage['throughBlue'] - stage['afterBlue']
+            per_block = TESTNET12_BLOCK_MASS // (4 * stage['payloadBytesPerRecord'])
+            joint_checks[stage['purpose']] += width * per_block
     floors['EXEC']['jointReady'] = joint
     floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
     return dict(**(dict(publicPreparationRoom=public_preparation_room(report, protected_mass),
                         publicTransportCalendar=public_transport_calendar(rounds, floors, protected_mass))
                    if authenticated_handover and protected_mass is not None else {}),
+                jointReadySignatureChecksPerHistoryReplay=dict(byPurpose=joint_checks, upperBound=sum(joint_checks.values())),
                 paidOriginalWindow=paid_original_window(rounds, short_freeze),
                 signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
                 peakDaaWindowLoad=peak_interval_load(daa_windows), fourOperationalKeyBindings=setup,
