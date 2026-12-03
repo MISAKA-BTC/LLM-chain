@@ -83,7 +83,23 @@ impl PaidPacket {
         }
         use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
         if self.public_final.is_some() && self.g14_approval.is_some() { return Err(io::Error::other("conflicting mining stages")); }
-        let (commitment, deadline) = if let Some(terms) = self.public_final {
+        let (commitment, deadline) = if transactions[0].payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG) {
+            use kaspa_consensus_core::{
+                config::params::Params, network::{NetworkId, NetworkType}, palw_attempt_v2::palw_network_domain_v2_for,
+                palw_tb1::mad2_authority,
+            };
+            if self.public_final.is_some() || self.g14_approval.is_some() || transactions.len() != 2
+                || mad2_authority::consent_outpoints(&transactions[1].payload).is_none() {
+                return Err(io::Error::other("expected the committee enrollment and its funded bond consents"));
+            }
+            let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+            let domain = palw_network_domain_v2_for(network.to_string().as_bytes(), Some(self.genesis));
+            let (marker, _, _) = mad2_authority::assigned_enrollment(&transactions, Params::palw_t12_public_tb1_plan_id_v1(), domain.as_bytes())
+                .ok_or_else(|| io::Error::other("enrollment differs from the public committee plan"))?;
+            // Native template acceptance checks the selected UTXOs, reservations,
+            // signatures and service deadline before exposing the roster marker.
+            (Hash64::from_bytes(marker), u64::MAX)
+        } else if let Some(terms) = self.public_final {
             terms.check_group(&transactions).map_err(io::Error::other)?;
             (terms.marker, terms.deadline_exclusive)
         } else if let Some(terms) = self.g14_approval {
@@ -418,6 +434,40 @@ mod tests {
         json.as_object_mut().unwrap().remove("deadlineExclusive");
         fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
         assert!(LocalMad2::read(&path).is_err());
+    }
+
+    #[test]
+    fn funded_enrollment_and_consent_travel_in_the_same_native_template() {
+        use kaspa_consensus_core::palw_tb1::mad2_authority;
+        let manifest: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/evidence/palw/testnet12-mad2-enrollment-public.json"
+        )).unwrap();
+        let hex = manifest["mad2EnrollmentPayloadHex"].as_str().unwrap().as_bytes();
+        let mut payload = vec![0; hex.len() / 2];
+        faster_hex::hex_decode(hex, &mut payload).unwrap();
+        let parent = Hash64::from_u64_word(2);
+        let stage = |consent: Vec<u8>| {
+            let mut transactions = vec![];
+            for (i, bytes) in [payload.as_slice(), consent.as_slice()].iter().enumerate() {
+                let mut tx = carrier(bytes);
+                tx.inputs.push(TransactionInput::new(kaspa_consensus_core::tx::TransactionOutpoint::new(parent, i as u32), vec![1], 0, 0));
+                tx.finalize();
+                transactions.push(kaspa_rpc_core::RpcTransaction::from(&tx));
+            }
+            PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent,
+                source_parent: Hash64::from_u64_word(1), g14_approval: None, public_final: None, transactions }
+        };
+        // Envelope framing only. The native validator verifies every member consent.
+        let mut body = mad2_authority::BOND_CONSENT_TAG.to_vec();
+        for i in 0..4 {
+            borsh::to_writer(&mut body, &kaspa_consensus_core::tx::TransactionOutpoint::new(parent, i + 2)).unwrap();
+            body.resize(body.len() + 2 * 2592 + 4627, 0);
+        }
+        let packet = stage(body.clone()).into_local().unwrap();
+        assert_eq!(packet.transactions.len(), 2);
+        assert!(!packet.exact_carriers(&packet.transactions[..1]));
+        body.pop();
+        assert!(stage(body).into_local().is_err());
     }
 
     #[test]
