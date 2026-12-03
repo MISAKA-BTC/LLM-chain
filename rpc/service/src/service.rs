@@ -4309,7 +4309,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let instance = self.consensus_manager.consensus();
             let session = instance.session().await;
             let daa = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score;
-            if !self.config.params.palw_t12_initial_recovery_active_at(daa) { return Ok(GetPalwFenceScheduleResponse::default()); }
+            if !self.config.params.palw_common_recovery_active_at(daa) { return Ok(GetPalwFenceScheduleResponse::default()); }
             let receipt = session.spawn_blocking(move |api| api.palw_tb1_joint_ready(tip)).await
                 .map_err(|e| RpcError::General(e.to_string()))?;
             let found = receipt.is_some();
@@ -4333,7 +4333,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let session=instance.session().await;
             let tip=session.async_get_sink().await;
             let now_daa=session.async_get_header(tip).await.map_err(|e|RpcError::General(e.to_string()))?.daa_score;
-            if !self.config.params.palw_t12_initial_recovery_active_at(now_daa) {return Ok(GetPalwFenceScheduleResponse::default());}
+            if !self.config.params.palw_common_recovery_active_at(now_daa) {return Ok(GetPalwFenceScheduleResponse::default());}
             let report=session.spawn_blocking(move |api| -> std::io::Result<_> {
                 let _permit=permit;
                 // RPC work limit, independent of schedule validity.
@@ -4378,7 +4378,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 Some(Err(_)) => (None, "unavailable"),
                 None => (None, "inactive"),
             };
-            let recovery = if params.palw_t12_initial_recovery_active_at(now_daa) {
+            let recovery = if params.palw_common_recovery_active_at(now_daa) {
                 match session.spawn_blocking(move |c| c.palw_tb1_initial_recovery(tip)).await {
                     Ok(Some(receipt)) => {
                         use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
