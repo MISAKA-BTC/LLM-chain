@@ -978,6 +978,7 @@ impl TransitionBuilder<'_> {
             restored?;
             return Err(error);
         }
+        super::bmr1::qf1::observe_exec_rights(self, &journal)?;
         self.journal_bond_budget(journal);
         Ok(Some(out))
     }

@@ -3059,8 +3059,10 @@ pub fn palw_bond_committed_checked_v2(
     let (_, detached) = state.bmr1_review_balance(*bond, now_daa)?;
     let producer = state.bmr1_producer_tail(*bond, now_daa)?;
     let tb1 = state.tb1_holder_balance(*bond)?;
+    let qf1 = bmr1::qf1::balance(state, *bond)?;
     legacy
         .checked_add(u128::from(tb1))
+        .and_then(|n| n.checked_add(u128::from(qf1)))
         .and_then(|n| n.checked_add(u128::from(detached)))
         .and_then(|n| n.checked_add(producer))
         .and_then(|n| n.checked_add(native))
@@ -3734,7 +3736,7 @@ pub fn palw_bond_collateral_is_locked_checked_v7(
     raw_depth: Option<u64>,
     duty_gate: bool,
 ) -> Result<bool, PalwStateV2Error> {
-    if state.tb1_holder_balance(*key)? > 0 || state.bmr1_review_balance(*key, now_daa)?.0 > 0 || state.bmr1_producer_tail(*key, now_daa)? > 0 || crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
+    if bmr1::qf1::balance(state, *key)? > 0 || state.tb1_holder_balance(*key)? > 0 || state.bmr1_review_balance(*key, now_daa)?.0 > 0 || state.bmr1_producer_tail(*key, now_daa)? > 0 || crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
         return Ok(true);
     }
     Ok(palw_bond_collateral_is_locked_legacy_v6(state, params, key, bond, now_daa, withdrawal_delay_daa, raw_depth, duty_gate))
@@ -12008,7 +12010,8 @@ pub struct PalwChainStateV2 {
 }
 
 mod chain_state;
-mod bmr1;
+pub(crate) mod bmr1;
+pub use bmr1::qf1::{RecoveryReceipt as Qf1RecoveryReceipt, SupplyTotals as Bmr1SupplyTotals};
 pub use bmr1::common_tb1::CommonServiceDuty;
 pub use bmr1::{CourtLot as Bmr1CourtLot, Duty as Bmr1Duty};
 mod common_admission;
@@ -15158,6 +15161,12 @@ pub fn palw_v2_pre_object_base_retained_v1(
     if extras.private_common_admission {
         bmr1::review_hold::expire(&mut builder, ctx.daa_score)?;
         bmr1::producer::sweep(&mut builder, ctx.daa_score)?;
+    }
+    if extras.private_common_admission || extras.bmr1_policy.is_some() {
+        qf1_terminal_court::close_elapsed_winner_cases(&mut builder, ctx)?;
+        bmr1::qf1::sweep(&mut builder, ctx.daa_score)?;
+    }
+    if extras.private_common_admission {
         bmr1::common_tb1::sweep(&mut builder, ctx.daa_score)?;
     }
 
@@ -16204,7 +16213,10 @@ fn apply_palw_transition_v7_inner(
     ordered_prefix::apply_ordered_prefix_v1(&mut builder, parent, ctx, accepted_objects)?;
     qf1_terminal_court::fold_model_burns(&mut builder, &extras.private_model_burns)?;
     if let Some(court) = private_qf1_court {
-        qf1_terminal_court::fold_terminal_court(&mut builder, parent.last_point().map(|point| point.block), ctx, court)?;
+        if !bmr1::qf1::fold_service(&mut builder, parent, ctx, &court)? {
+            bmr1::qf1::before_court(&mut builder, ctx, &court)?;
+            qf1_terminal_court::fold_terminal_court(&mut builder, parent.last_point().map(|point| point.block), ctx, court)?;
+        }
     }
     // G14 lane court-f02 (RFC-0026 F02 / ADR-0192 A): this accepting block's actual reserved court service supply, after every
     // object (so the block's own unreserved court spend is known). Dormant: past `palw_tir_public_conviction_v1` with a pinned
@@ -19864,6 +19876,12 @@ fn apply_reporter_revealed(
     let Some(consumed) = builder.state.consumed_offences.get(&offence_key) else {
         return refuse("the offence under the key was never consumed");
     };
+    if let Some(receipt) = builder.state.qf1_bmr1_recovery(offence_key)
+        && (committed.committed_daa >= receipt.filing_daa || !bmr1::qf1::submitted(&builder.state, receipt, reporter)?
+            || !bmr1::qf1::independent(&builder.state, offence_key, receipt.claim, reporter)?)
+    {
+        return refuse("reporter must precommit before disclosure and be independent of the responsible parties");
+    }
     if committed.committed_daa >= consumed.accepted_daa {
         return refuse("the commitment was made at or after the conviction");
     }
@@ -19962,9 +19980,13 @@ fn sweep_reward_reveals(builder: &mut TransitionBuilder<'_>, ctx: &PalwBlockCont
                     payload: winner.payload,
                     sompi: pending.amount,
                 })?;
+                bmr1::qf1::finish_distribution(builder, offence_key, pending.amount, Some(winner.payload))?;
                 counters.awarded_sompi = counters.awarded_sompi.saturating_add(pending.amount as u128);
             }
-            None => counters.forgone_sompi = counters.forgone_sompi.saturating_add(pending.amount as u128),
+            None => {
+                bmr1::qf1::finish_distribution(builder, offence_key, pending.amount, None)?;
+                counters.forgone_sompi = counters.forgone_sompi.saturating_add(pending.amount as u128);
+            }
         }
     }
     builder.write_reporter_counters(counters)?;
@@ -20370,7 +20392,7 @@ fn apply_class_registration_v1(
                     .ok_or(PalwStateV2Error::Overflow("total exposure"))?
             };
             let already = backing.checked_add(declared).ok_or(PalwStateV2Error::Overflow("total exposure"))?;
-            let price = builder.params.registration_exposure_sompi() as u128;
+            let price = u128::from(builder.extras.bmr1_policy.map(|p| p.registrant_principal).unwrap_or(builder.params.registration_exposure_sompi()));
             if already.saturating_add(price) > collateral as u128 {
                 return Err(PalwStateV2Error::RegistrationExposureUnaffordable { class: *class_id, already, price, collateral });
             }
@@ -21787,6 +21809,16 @@ pub fn palw_model_refund_payout_key_v1(carrier: &crate::tx::TransactionId) -> Ha
 /// transition before the struct existed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PalwTransitionExtrasV1 {
+    pub winner_material_stock: Option<u64>,
+    pub bmr1_policy: Option<crate::palw_bmr1_consent::Policy>,
+    /// Candidate body read by the strict native processor for a reserved material turn.
+    pub qf1_empty_service_block: Option<Hash64>,
+    pub qf1_service_input_values: Option<(Hash64, [u64; 2])>,
+    pub bmr1_execution: Option<Hash64>,
+    pub bmr1_funding: Option<(Hash64, Option<u64>)>,
+    pub bmr1_evidence: Option<Hash64>,
+    pub bmr1_finder: Option<crate::palw_bmr1_consent::FinderOpening>,
+    pub g14_consent: Option<crate::palw_bmr1_consent::VerifiedConsent>,
     /// Assigned RFC-0007 role on an isolated genesis and its active technical contract.
     pub private_common_admission: bool,
     /// First DAA requiring an explicit genesis or MAD2 decision for new work.

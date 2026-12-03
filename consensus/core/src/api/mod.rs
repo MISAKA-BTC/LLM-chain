@@ -555,6 +555,16 @@ pub trait ConsensusApi: Send + Sync {
         })
     }
 
+    fn palw_qf1_supplier_reply_funding(&self, _tip: BlockHash, _claim: BlockHash,
+        _initial: [crate::tx::TransactionOutpoint; 2]) -> std::io::Result<Option<crate::palw_tb1::material_supplier::SupplierFunding>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_qf1_pending_opening_page(&self, _tip: BlockHash, _original: Option<BlockHash>, _after: Option<&[u8]>)
+        -> std::io::Result<crate::palw_tb1::panel_material::PendingOpeningPage> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_qf1_pending_material_case(
         &self, _tip: BlockHash, _original: BlockHash, _actor: BlockHash,
     ) -> std::io::Result<Option<crate::palw_tb1::panel_material::PanelMaterialCase>> {
@@ -567,6 +577,39 @@ pub trait ConsensusApi: Send + Sync {
     ) -> std::io::Result<(Vec<BlockHash>, Option<BlockHash>)> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+
+    /// Return the selected, reauthenticated record and its bottom-up sibling path.
+    /// Selected-history Court reader; only the header and native transactions are used.
+    fn palw_qf1_source_body(&self, hash: BlockHash) -> ConsensusResult<Block> { self.get_block(hash) }
+
+    fn palw_qf1_deadlines(&self, _tip: BlockHash, _claim: BlockHash) -> std::io::Result<Option<crate::palw_tb1::winner_clock::Deadlines>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_qf1_selected_verdict(&self, _tip: BlockHash, _claim: BlockHash)
+        -> std::io::Result<Option<(crate::palw_state_v2::Qf1CourtOutcome, Option<BlockHash>)>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_qf1_public_opening(&self, _tip: BlockHash, _claim: BlockHash, _position: crate::palw_tb1::panel_material::PublicOpening)
+        -> std::io::Result<Option<(Vec<u8>, Vec<[u8; 64]>)>> { Err(std::io::ErrorKind::Unsupported.into()) }
+
+    fn palw_qf1_check_public_material_reply(&self, _tip: BlockHash, _claim: BlockHash, _actor: BlockHash, _payload: &[u8])
+        -> std::io::Result<bool> { Err(std::io::ErrorKind::Unsupported.into()) }
+
+    fn palw_qf1_public_opening_request(&self, _tip: BlockHash, _claim: BlockHash,
+        _openings: &[crate::palw_tb1::panel_material::PublicOpening]) -> std::io::Result<Option<[Vec<u8>; 2]>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_qf1_history_work(&self, _tip: BlockHash, _claim: BlockHash)
+        -> std::io::Result<Option<crate::palw_tb1::qf1_terminal_carrier::HistoryWork>> { Err(std::io::ErrorKind::Unsupported.into()) }
+
+    fn palw_qf1_next_history_step(&self, _tip: BlockHash, _claim: BlockHash, _params: &[u8], _evidence: &[u8])
+        -> std::io::Result<Option<[Vec<u8>; 2]>> { Err(std::io::ErrorKind::Unsupported.into()) }
+
+    fn palw_qf1_checked_history_filing(&self, _tip: BlockHash, _claim: BlockHash, _evidence: &[u8])
+        -> std::io::Result<Option<[Vec<u8>; 2]>> { Err(std::io::ErrorKind::Unsupported.into()) }
 
     /// Live QF1 claim and Original block IDs at one selected tip. A monitor
     /// continues with the returned cursor even when this page has no live rows.

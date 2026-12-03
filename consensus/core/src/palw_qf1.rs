@@ -8,7 +8,9 @@ pub(crate) mod decision_court;
 pub mod decoder_spec;
 pub mod hex64_terminal;
 pub mod hex64_tiles;
-pub(crate) mod hex64_input;
+pub mod hex64_history;
+pub(crate) mod hex64_history_bounds;
+pub mod hex64_input;
 pub mod input_court;
 pub mod readout_chunks;
 pub mod readout_court;
@@ -293,6 +295,8 @@ impl Readout {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Deserialize, serde::Serialize, Hash)]
+#[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum TreeKind {
     Input = 1,

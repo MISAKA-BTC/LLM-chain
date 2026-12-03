@@ -596,6 +596,35 @@ impl RetainedOriginal {
         self.value_openings(kind, std::array::from_fn::<_, MAX_OPENINGS, _>(|i| indices.get(i).copied()))
     }
 
+    /// Find the first unequal real leaf in two authenticated trees of equal shape.
+    /// Each opening covers its record and every sibling on the way to its root.
+    pub fn first_difference(
+        &self, replay: &Self, kind: TreeKind,
+    ) -> io::Result<Option<(TraceOpening, TraceOpening)>> {
+        let tree = kind as usize - 1;
+        let claimed = self.roots()[tree];
+        let actual = replay.roots()[tree];
+        if self.0.manifest.attempt != replay.0.manifest.attempt || claimed.count() != actual.count() {
+            return Err(io::Error::other("QF1 archives have different attempts or tree geometry"));
+        }
+        if claimed == actual { return Ok(None); }
+
+        let mut index = 0u64;
+        // At each step all earlier leaves match. If this record is equal, the
+        // closest differing right sibling spans the earliest remaining difference.
+        loop {
+            let left = self.opening(kind, index)?;
+            let right = replay.opening(kind, index)?;
+            if left.record != right.record { return Ok(Some((left, right))); }
+            let next = left.siblings.iter().zip(&right.siblings).enumerate()
+                .find(|(height, (a, b))| a != b && ((index >> *height) & 1) == 0)
+                .map(|(height, _)| ((index >> height) + 1) << height)
+                .filter(|&at| at > index && at < claimed.count())
+                .ok_or_else(|| io::Error::other("differing root has no authenticated real-leaf divergence"))?;
+            index = next;
+        }
+    }
+
     /// Return the complete Input or Answer in one authenticated pass. The
     /// declared QF1 capacity bounds the vector before any token is collected.
     pub fn token_ids(&self, kind: TreeKind) -> io::Result<Vec<u32>> {

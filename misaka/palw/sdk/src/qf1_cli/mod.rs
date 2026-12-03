@@ -1704,6 +1704,32 @@ pub(crate) fn run() -> Result<()> {
             println!("{}", json!({"scope":"local_qf1_terminal_relations","stop":format!("{stop:?}"),"end":format!("{end:?}")}));
             Ok(())
         }
+        [cmd, dir, replay, attempt, count, root, ticket, replay_count, replay_root, replay_ticket, flags @ ..]
+            if cmd == "locate-original" =>
+        {
+            use kaspa_consensus_core::palw_qf1::TreeKind;
+            use misaka_palw_tir_exec::node::qf1::RetainedOriginal;
+            let (control, _lease) = disclosure_resources(flags, 2 * OPENING_MEMORY)?;
+            let claim = RetainedOriginal::open_controlled(Path::new(dir), claimed_trace(attempt, count.parse()?, root)?,
+                ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control.clone())?;
+            let replay = RetainedOriginal::open_controlled(Path::new(replay), claimed_trace(attempt, replay_count.parse()?, replay_root)?,
+                replay_ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control)?;
+            let mut rows = Vec::new();
+            for (tree, name) in [(TreeKind::Input, "input"), (TreeKind::Answer, "answer"),
+                (TreeKind::Readout, "readout"), (TreeKind::Trace, "trace")] {
+                let i = tree as usize - 1;
+                let (claimed, actual) = (claim.roots()[i], replay.roots()[i]);
+                if claimed.count() != actual.count() {
+                    rows.push(json!({"tree": name, "claimed_count": claimed.count(), "replay_count": actual.count()}));
+                } else if let Some((opening, replayed)) = claim.first_difference(&replay, tree)? {
+                    rows.push(json!({"tree": name, "index": opening.index, "record": opening.record,
+                        "siblings": opening.siblings.into_iter().map(|h|Hash64::from_bytes(h).to_string()).collect::<Vec<_>>(),
+                        "replay_record": replayed.record}));
+                }
+            }
+            println!("{}", serde_json::to_string(&rows)?);
+            Ok(())
+        }
         [cmd, dir, attempt, count, root, ticket, kind, index, flags @ ..] if cmd == "open-original" => {
             open_material(Path::new(dir), attempt, count.parse()?, root, index.parse()?,Some((ticket,kind)),flags)
         }
@@ -1762,6 +1788,7 @@ pub(crate) fn run() -> Result<()> {
             "check-kv-tile <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <position> <layer> <key|value> <tile-index> <128-byte-file> [--portable-tiles] [--timeout-ms <ms>] [--runtime-config <file>] | ",
             "check-readout-chunk <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <context-hex> <decode-limit> <chunk-index> [--portable-tiles] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "check-terminal <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <decode-limit> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
+            "locate-original <generation-dir> <replay-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <replay-count> <replay-root-hex> <replay-ticket-hex> [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "open-original <generation-dir> <attempt-hex> <trace-count> <trace-root-hex> <ticket-hex> <input|answer|readout|trace> <index> [additional-indices...] [--timeout-ms <milliseconds>] [--runtime-config <file>] | ",
             "pack-tiles <parent> <new-section> [--weight-budget-bytes N] [--host-budget-bytes N [--host-pool-dir DIR]] | replay-tiles <parent> <section> <input-ids.json> <decode-limit> [<metal|metal-gqa> <heap-budget-bytes>] [--weight-budget-bytes N [--projection-cache-bytes N]] [--host-budget-bytes N [--host-pool-dir DIR]] [--job-timeout-ms N] [--measure] [--scalar-cpu] [--next-input <input-ids.json> ...] | ",
             "full-tiles|export-tiles <parent> <section> [--weight-budget-bytes N] [--host-budget-bytes N [--host-pool-dir DIR]] (export writes the full binary to stdout)"

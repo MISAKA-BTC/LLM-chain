@@ -2487,6 +2487,9 @@ pub struct Params {
     pub palw_full_protocol_v1: Option<ForkActivation>,
     /// Prospective current-protocol cut. Earlier blocks keep their original acceptance contracts.
     pub palw_current_protocol_v1: Option<ForkActivation>,
+    pub palw_qf1_supplier_attribution: Option<crate::palw_tb1::material_supplier::AttributionPolicy>,
+    pub palw_winner_court_clock: Option<crate::palw_tb1::winner_clock::Policy>,
+    pub palw_bmr1_policy: Option<crate::palw_bmr1_consent::Policy>,
     /// **G14 U06/U07 court clock v2 (DORMANT, lane g14p/court-clock; RFC-0026 §2-3, RFC-0014 2026-10-19 §B/§D, ADR-0198 A).** A claim
     /// whose ORIGINAL acceptance is at/after this height has every court clock derived from that acceptance (`a + 3,120` normal,
     /// `a + 10,000` once disputed — one rooted extension); older claims keep the old clock (T15). `None` on every shipped preset;
@@ -5253,6 +5256,26 @@ impl Params {
     }
 
     fn validate_palw_current_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if let Some(policy) = self.palw_qf1_supplier_attribution
+            && (!policy.valid(self.max_block_mass)
+                || self.palw_winner_court_clock.is_none_or(|clock| clock.from_daa > policy.from_daa
+                    || clock.daa_per_service_unit <= policy.inclusion_delay_daa)
+                || self.palw_bmr1_policy.is_none_or(|bmr| bmr.from_daa > policy.from_daa)) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid funded QF1 supplier attribution policy"));
+        }
+        if self.palw_winner_court_clock.is_some_and(|policy| !policy.valid()) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid HEX64 Court window or service budgets"));
+        }
+        if let Some(policy) = self.palw_bmr1_policy
+            && (self.palw_current_protocol_cut().is_none_or(|cut| cut > policy.from_daa)
+                || self.palw_rcore_plus_fence().is_none_or(|gate| !gate.is_active(policy.from_daa))
+                || !self.palw_common_admission_v1_fence().is_some_and(|gate| gate.is_active(policy.from_daa))
+                || policy.service_period_daa == 0 || policy.registrant_principal == 0
+                || policy.unwind_units < 2 || policy.from_daa == u64::MAX
+                || policy.panel_principal == 0 || policy.miner_cap == 0 || policy.max_review_daa == 0)
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid public BMR1 policy"));
+        }
         if let Some(cut) = self.palw_current_protocol_v1.filter(|f| *f != ForkActivation::never())
             && self.palw_full_protocol_v1_fence().is_none_or(|full| full.daa_score() >= cut.daa_score())
         {
@@ -6523,6 +6546,9 @@ impl Params {
             palw_common_admission_v1: self.palw_common_admission_v1,
             palw_full_protocol_v1: self.palw_full_protocol_v1,
             palw_current_protocol_v1: self.palw_current_protocol_v1,
+            palw_qf1_supplier_attribution: self.palw_qf1_supplier_attribution,
+            palw_winner_court_clock: self.palw_winner_court_clock,
+            palw_bmr1_policy: self.palw_bmr1_policy,
             palw_court_clock_v2: self.palw_court_clock_v2,
             palw_panel_da_disclosure_v1: self.palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1: self.palw_staged_float_constraint_v1,
@@ -7721,6 +7747,9 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_qf1_supplier_attribution: None,
+    palw_winner_court_clock: None,
+    palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -8111,6 +8140,9 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_qf1_supplier_attribution: None,
+    palw_winner_court_clock: None,
+    palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -8483,6 +8515,9 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_qf1_supplier_attribution: None,
+    palw_winner_court_clock: None,
+    palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,
@@ -14209,6 +14244,9 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_common_admission_v1: None,
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
+    palw_qf1_supplier_attribution: None,
+    palw_winner_court_clock: None,
+    palw_bmr1_policy: None,
     palw_court_clock_v2: None,
     palw_panel_da_disclosure_v1: None,
     palw_staged_float_constraint_v1: None,

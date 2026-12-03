@@ -59,7 +59,7 @@ kaspa-perf-monitor.workspace = true
 kaspa-pq-validator-core.workspace = true
 misaka-palw-base0.workspace = true
 # RFC-0009 stage B: any-provider evidence fetch (a directory provider), the manifest and its checks.
-misaka-palw-remote.workspace = true
+misaka-palw-remote = { workspace = true, features = ["qf1-archive"] }
 misaka-palw-positive-contract.workspace = true
 # Lane G14-K: the kernel route's public verifier re-executes kernel claims (the ledger, the replay, the segmented search).
 misaka-palw-kernel.workspace = true

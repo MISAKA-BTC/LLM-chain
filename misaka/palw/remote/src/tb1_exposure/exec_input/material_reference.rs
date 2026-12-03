@@ -4,7 +4,7 @@ use std::io;
 
 pub(super) fn available_body(native: &dyn ConsensusApi, hash: Hash64) -> io::Result<Option<kaspa_consensus_core::block::Block>> {
     use kaspa_consensus_core::errors::consensus::ConsensusError;
-    match native.get_block(hash) {
+    match native.palw_qf1_source_body(hash) {
         Ok(block) => verify_accepted_block(block, hash).map(Some),
         Err(ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_)) => Ok(None),
         Err(error) => Err(io::Error::other(error)),

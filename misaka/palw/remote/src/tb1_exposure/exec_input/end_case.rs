@@ -49,7 +49,7 @@ pub fn persist_paid_end(
     Ok(wire.len())
 }
 
-fn encode_end(openings: &[misaka_palw_tir_exec::node::qf1::TraceOpening; 2]) -> io::Result<Vec<u8>> {
+pub(super) fn encode_end(openings: &[misaka_palw_tir_exec::node::qf1::TraceOpening; 2]) -> io::Result<Vec<u8>> {
     let mut wire = Vec::new();
     for (open, size) in openings.iter().zip([LAST_CHUNK_BYTES, END_BYTES]) {
         if open.record.len() != size {

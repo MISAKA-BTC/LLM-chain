@@ -309,6 +309,12 @@ fn funded_court_admission_context_v2(
 pub(super) const WINNER_MATERIAL_BYTES: &[u8; 8] = b"G14MBYT1";
 pub(super) const WINNER_COURT_SLOT: &[u8; 8] = b"G14CSLT1";
 
+pub(super) const WINNER_STOCK_SLOT: &[u8; 8] = b"G14SSLT1";
+
+fn stock_slot(deadline: u64, reservation: Hash64) -> Vec<u8> {
+    [WINNER_STOCK_SLOT.as_slice(), &deadline.to_be_bytes(), reservation.as_byte_slice()].concat()
+}
+
 fn winner_deadline_prefix(deadline: u64) -> Vec<u8> {
     [WINNER_COURT_SLOT.as_slice(), &deadline.to_be_bytes()].concat()
 }
@@ -324,14 +330,31 @@ fn winner_slots_with_hard_deadline(state: &PalwChainStateV2, first: u64, last: u
     let Some(route) = &state.kernel_route else { return 0 };
     let table = super::qf1_terminal_court::TABLE;
     let end = winner_court_slot(last, Hash64::from_bytes([255; 64]));
-    route.aux.range((table, winner_deadline_prefix(first))..=(table, end)).count() as u64
+    let legacy = route.aux.range((table, winner_deadline_prefix(first))..=(table, end)).count() as u64;
+    let timed = super::qf1_terminal_court::HARD_DUE;
+    let from = [timed.as_slice(), &first.to_be_bytes()].concat();
+    let to = [timed.as_slice(), &last.to_be_bytes(), &[255; 64]].concat();
+    legacy.saturating_add(route.aux.range((table, from)..=(table, to)).count() as u64)
 }
 
 pub(super) fn reserve_winner_court_bucket(
     builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2,
     class: Hash64, deadline: u64, reservation: Hash64, material_bytes: u64,
 ) -> Result<(), PalwStateV2Error> {
-    let now = point.daa_score;
+    check_winner_service_room(builder, point.daa_score, class, deadline)?;
+    super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
+    let table = super::qf1_terminal_court::TABLE;
+    let key = winner_court_slot(deadline, reservation);
+    if builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(table, key.clone()))) {
+        return Err(refused("duplicate winner Court reservation"));
+    }
+    if material_bytes == 0 { return Err(refused("empty winner material reservation")); }
+    builder.write_kernel_row_encoded_v1(table, &public_material_key(reservation), Some(&material_bytes))?;
+    builder.write_kernel_row_encoded_v1(table, &key, Some(&Option::<Hash64>::None))
+}
+
+pub(super) fn check_winner_service_room(builder: &mut TransitionBuilder<'_>, now: u64, class: Hash64, deadline: u64)
+    -> Result<(), PalwStateV2Error> {
     let params = builder.params;
     let mirror = params.court_capacity_v1().filter(|m| m.active_at(now))
         .ok_or_else(|| refused("winner has no active Court capacity policy"))?;
@@ -344,16 +367,27 @@ pub(super) fn reserve_winner_court_bucket(
         w_disclose: palw_da_disclose_window_daa_v1(params), class, exclude: None,
     };
     check_shared_court_ingress_room(&builder.state, params, &class, now, None, true)?;
-    builder.check_court_claim_context_native_v2(context, now)?;
+    builder.check_court_claim_context_native_v2(context, now)
+}
+
+pub(super) fn reserve_winner_stock(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2,
+    deadline: u64, reservation: Hash64, bytes: u64) -> Result<(), PalwStateV2Error> {
+    if bytes == 0 || deadline < point.daa_score || builder.state.winner_work_material_bytes(reservation).is_some() {
+        return Err(refused("invalid or duplicate winner stock reservation"));
+    }
     super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
     let table = super::qf1_terminal_court::TABLE;
-    let key = winner_court_slot(deadline, reservation);
-    if builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(table, key.clone()))) {
-        return Err(refused("duplicate winner Court reservation"));
-    }
-    if material_bytes == 0 { return Err(refused("empty winner material reservation")); }
-    builder.write_kernel_row_encoded_v1(table, &public_material_key(reservation), Some(&material_bytes))?;
-    builder.write_kernel_row_encoded_v1(table, &key, Some(&Option::<Hash64>::None))
+    builder.write_kernel_row_encoded_v1(table, &public_material_key(reservation), Some(&bytes))?;
+    builder.write_kernel_row_encoded_v1(table, &stock_slot(deadline, reservation), Some(&Option::<Hash64>::None))
+}
+
+pub(super) fn assign_winner_stock(builder: &mut TransitionBuilder<'_>, deadline: u64, reservation: Hash64, claim: Hash64)
+    -> Result<(), PalwStateV2Error> {
+    let table = super::qf1_terminal_court::TABLE;
+    let key = stock_slot(deadline, reservation);
+    let owner = builder.state.kernel_route.as_ref().and_then(|route| route.aux_row::<Option<Hash64>>(table, &key));
+    if owner != Some(None) { return Err(refused("winner stock missing or assigned")); }
+    builder.write_kernel_row_encoded_v1(table, &key, Some(&Some(claim)))
 }
 
 fn public_material_key(reservation: Hash64) -> [u8; 72] {
@@ -377,7 +411,10 @@ impl PalwChainStateV2 {
         let end = winner_court_slot(u64::MAX, Hash64::from_bytes([255; 64]));
         let mut registered = 0u128;
         let mut assigned = 0u128;
-        for ((_, key), owner_bytes) in route.aux.range((table, winner_deadline_prefix(now))..=(table, end)) {
+        let stock_start = [WINNER_STOCK_SLOT.as_slice(), &now.to_be_bytes()].concat();
+        let stock_end = stock_slot(u64::MAX, Hash64::from_bytes([255; 64]));
+        for ((_, key), owner_bytes) in route.aux.range((table, winner_deadline_prefix(now))..=(table, end))
+            .chain(route.aux.range((table, stock_start)..=(table, stock_end))) {
             let id = key.get(16..).and_then(|bytes| bytes.try_into().ok()).ok_or("invalid winner slot key")?;
             let size = self.winner_work_material_bytes(Hash64::from_bytes(id)).ok_or("missing winner material quantity")?;
             if size == 0 { return Err("empty winner material quantity"); }
@@ -407,7 +444,8 @@ impl PalwChainStateV2 {
     pub(crate) fn check_winner_court_owner(&self, deadline: u64, reservation: Hash64, claim: Hash64) -> Result<(), &'static str> {
         let table = super::qf1_terminal_court::TABLE;
         let key = winner_court_slot(deadline, reservation);
-        if let Some(bytes) = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(table, key))) {
+        if let Some(bytes) = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(table, key))
+            .or_else(|| route.aux.get(&(table, stock_slot(deadline, reservation))))) {
             let owner = borsh::from_slice::<Option<Hash64>>(bytes).map_err(|_| "invalid winner Court reservation")?;
             if owner.is_some_and(|id| id != claim) { return Err("Court reservation belongs to another winner"); }
         }
@@ -429,8 +467,10 @@ pub(super) fn assign_winner_court_bucket(
 /// after its last service unit. Court records and settlement liabilities have their own clocks.
 pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>, now: u64) -> Result<(), PalwStateV2Error> {
     let table = super::qf1_terminal_court::TABLE;
-    while let Some(route) = builder.state.kernel_route.as_ref() {
-        let Some(((_, key), _)) = route.aux.range((table, WINNER_COURT_SLOT.to_vec())..(table, winner_deadline_prefix(now))).next()
+    for prefix in [WINNER_COURT_SLOT, WINNER_STOCK_SLOT] {
+      let until = [prefix.as_slice(), &now.to_be_bytes()].concat();
+      while let Some(route) = builder.state.kernel_route.as_ref() {
+        let Some(((_, key), _)) = route.aux.range((table, prefix.to_vec())..(table, until.clone())).next()
             else { break };
         let key: [u8; 80] = key.as_slice().try_into().map_err(|_| refused("invalid winner Court reservation key"))?;
         let reservation = Hash64::from_bytes(key[16..].try_into().expect("fixed winner slot key"));
@@ -438,6 +478,7 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
             builder.write_kernel_row_encoded_v1::<u64>(table, &public_material_key(reservation), None)?;
         }
         builder.write_kernel_row_encoded_v1::<Option<Hash64>>(table, &key, None)?;
+      }
     }
     Ok(())
 }

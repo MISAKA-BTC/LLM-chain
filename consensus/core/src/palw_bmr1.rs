@@ -165,7 +165,7 @@ pub(crate) type DutyLot = (PalwBondKeyV2, u64);
 pub(crate) type DutyOwner = (u8, Hash64);
 
 pub(crate) fn is_duty_pointer(table: u8, key: &[u8]) -> bool {
-    table == crate::palw_state_v2::qf1_terminal_court::TABLE && key.len() == 134 && key[0] == b'K' && matches!(key[1], 1..=7)
+    table == crate::palw_state_v2::qf1_terminal_court::TABLE && key.len() == 134 && key[0] == b'K' && matches!(key[1], 1..=10)
 }
 
 /// Decode the existing claim/role/bond key and its funding/index value.

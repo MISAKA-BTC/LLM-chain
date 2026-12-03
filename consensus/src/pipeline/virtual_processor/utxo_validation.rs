@@ -2718,7 +2718,7 @@ impl VirtualStateProcessor {
             {
                 if let Qf1TerminalUpdate::RetirementReview(case) = &update
                     && let Some(model) = case.opening_model()
-                    && !state.bmr1_review_funding_available(model, |point| funding_view.get(point).map(|entry| entry.amount))
+                    && !state.bmr1_review_funding_with_policy(model, self.native_redemption_params_v33.palw_bmr1_policy.filter(|p| header.daa_score >= p.from_daa), |point| funding_view.get(point).map(|entry| entry.amount))
                 {
                     return Ok(None);
                 }
@@ -2749,14 +2749,35 @@ impl VirtualStateProcessor {
         let chain = self.palw_network_domain_v2().as_bytes();
         let public_draw = self.palw_current_protocol_active_at(header.daa_score)
             && self.palw_tb1_panel_policy_at(header.daa_score).is_some()
-            && state.qf1_panel_draw(source.reference.claim).is_some();
+            && (state.qf1_deadlines(source.reference.claim).is_some() || state.qf1_panel_draw(source.reference.claim).is_some());
         let panel_enabled = self.private_tb1_panel_policy.is_some() || public_draw;
+        if panel_enabled && self.native_redemption_params_v33.palw_final_material_validation_at(header.daa_score)
+            && kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::ParameterPiece::transaction(&candidate).is_some() {
+            let Some((origin, _)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
+            let fetch = |hash| self.qf1_source_block_at(state, hash).map_err(missing);
+            let receipt = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::ParameterPiece::prepare(chain, state, selected_parent,
+                &candidate, &fetch(origin)?, &fetch(source.reference.close)?, |point| funding_view.get(point));
+            return Ok(receipt.filter(|(_, expected)| *expected == marker).map(|(piece, _)| Qf1TerminalUpdate::ParameterPiece(piece)));
+        }
         if panel_enabled {
             let original = source.reference.claim;
-            if let Some(answer) = state.qf1_material_reply_for_candidate(original, selected_parent, &candidate) {
+            use kaspa_consensus_core::palw_tb1::panel_material::{material_payment, REQUEST_TAG, PUBLIC_END_REQUEST_TAG, REPLY_TAG};
+            let timed = state.qf1_deadlines(original).is_some();
+            if let Some(mut answer) = state.qf1_material_reply_for_candidate(original, selected_parent, &candidate) {
+                if timed {
+                    let Some(payment) = material_payment(&candidate, REPLY_TAG, |point| funding_view.get(point)) else { return Ok(None) };
+                    let Some(bound) = answer.with_payment(payment) else { return Ok(None) };
+                    answer = bound;
+                }
                 return Ok(Some(Qf1TerminalUpdate::MaterialAnswered(answer)));
             }
-            if let Some((request, _)) = self.prepare_qf1_material_request(state, selected_parent, &candidate, source.reference, Some(marker))? {
+            if let Some((mut request, _)) = self.prepare_qf1_material_request(state, selected_parent, &candidate, source.reference, Some(marker))? {
+                if timed {
+                    let tag = if request.request_charge().is_some() { PUBLIC_END_REQUEST_TAG } else { REQUEST_TAG };
+                    let Some(payment) = material_payment(&candidate, tag, |point| funding_view.get(point)) else { return Ok(None) };
+                    let Some(bound) = request.with_payment(payment) else { return Ok(None) };
+                    request = bound;
+                } else if !request.funding_valid(&candidate, |point| funding_view.get(point)) { return Ok(None); }
                 return Ok(Some(Qf1TerminalUpdate::MaterialOpened(request)));
             }
         }
@@ -2784,6 +2805,7 @@ impl VirtualStateProcessor {
             }
             let close = self.headers_store.get_header(source.reference.close).map_err(missing)?;
             let close_daa = close.daa_score;
+            let economic_reference = source.reference;
             let admission = if recorded_close {
                 let Some(certificate) = state.tb1_exec_certificate(source.reference.close) else {
                     return Ok(None);
@@ -2791,12 +2813,19 @@ impl VirtualStateProcessor {
                 if !self.reachability_service.try_is_chain_ancestor_of(certificate.certificate(), selected_parent).map_err(history)? {
                     return Ok(None);
                 }
-                let body = self.block_transactions_store.get(source.reference.close).map_err(missing)?;
+                let body = self.qf1_source_transactions(source.reference.close).map_err(missing)?;
                 let close = Block::from_arcs(close, body);
                 Qf1OriginalAdmission::prepare_certified(&chain, state, source, &close, &candidate)
             } else {
                 Qf1OriginalAdmission::prepare(&chain, state, source, close_daa, &candidate)
             };
+            let policy = self.native_redemption_params_v33.palw_bmr1_policy;
+            let economic = policy.is_some_and(|p| close_daa >= p.from_daa);
+            if economic && (!recorded_close || economic_reference.check_parent_reservation(state, header.daa_score).is_err()
+                || state.bond_budget().and_then(|book| book.claim_row(&economic_reference.reservation))
+                    .is_none_or(|funding| funding.accepted_daa != close_daa)) {
+                return Ok(None);
+            }
             return Ok(admission.ok()
                 .and_then(|receipt| receipt.with_acceptance_rules_at(&self.native_redemption_params_v33, close_daa, header.daa_score))
                 .map(Qf1TerminalUpdate::Original));
@@ -2809,38 +2838,35 @@ impl VirtualStateProcessor {
         {
             return Ok(None);
         }
-        if source.reference.close == case.original_block
-            || !self.reachability_service.try_is_chain_ancestor_of(source.reference.close, case.original_block).map_err(history)?
-            || !self.reachability_service.try_is_chain_ancestor_of(case.original_block, selected_parent).map_err(history)?
-        {
-            return Ok(None);
-        }
-        let close = self.headers_store.get_header(source.reference.close).map_err(missing)?;
-        if !recorded_close && !source.open_registration(close.daa_score).is_ok_and(|preimage| preimage.is_some()) {
-            return Ok(None);
-        }
-        let origin = self.headers_store.get_header(case.original_block).map_err(missing)?;
-        let body = self.block_transactions_store.get(case.original_block).map_err(missing)?;
-        let original = Block::from_arcs(origin, body);
+        let retained_close = state.qf1_source_close(source.reference.claim);
+        if source.reference.close == case.original_block || match retained_close {
+            Some(bound) => bound != source.reference.close,
+            None => !self.reachability_service.try_is_chain_ancestor_of(source.reference.close, case.original_block).map_err(history)?
+                || !self.reachability_service.try_is_chain_ancestor_of(case.original_block, selected_parent).map_err(history)?,
+        } { return Ok(None); }
+        let original = self.qf1_source_block_at(state, case.original_block).map_err(missing)?;
         let public_filing = self.palw_current_protocol_active_at(original.header.daa_score)
             && self.palw_tb1_panel_policy_at(original.header.daa_score).is_some();
+        let responsibility = state.qf1_bmr1_requires_consent(source.reference.claim);
         let ruling = if recorded_close {
-            let body = self.block_transactions_store.get(source.reference.close).map_err(missing)?;
-            let close = Block::from_arcs(close, body);
+            let close = self.qf1_source_block_at(state, source.reference.close).map_err(missing)?;
             Qf1TerminalRuling::prepare_certified(chain, state, source, &close, &original, &candidate)
         } else {
+            let close = self.headers_store.get_header(source.reference.close).map_err(missing)?;
+            if !source.open_registration(close.daa_score).is_ok_and(|preimage| preimage.is_some()) { return Ok(None); }
             Qf1TerminalRuling::prepare(chain, state, source, close.daa_score, &original, &candidate)
         };
-        Ok(ruling.ok().map(|ruling| {
-            if recorded_close && (self.private_tb1_panel_policy.is_some() || public_filing) {
-                let retain_filing = self.private_filing_source
+        let timed = state.qf1_deadlines(source.reference.claim).is_some();
+        let funding = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1FilingSource::from_transaction(
+            filing_tx, |point| funding_view.get(point));
+        Ok(ruling.ok().filter(|r| !timed || (r.refutes_original() && funding.funding.is_some())).map(|ruling| {
+            if recorded_close && (responsibility || self.private_tb1_panel_policy.is_some() || public_filing) {
+                let retain_filing = timed || responsibility || self.private_filing_source
                     || (public_filing && self.palw_qf1_filing_source_active_at(original.header.daa_score));
                 Qf1TerminalUpdate::OpenCertified {
                     ruling,
                     relation: case.relation,
-                    filing: retain_filing.then(|| kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1FilingSource::from_transaction(
-                        filing_tx, |point| funding_view.get(point),
-                    )),
+                    filing: retain_filing.then_some(funding),
                 }
             } else {
                 Qf1TerminalUpdate::Open(ruling)
@@ -2889,6 +2915,30 @@ impl VirtualStateProcessor {
         }
     }
 
+    pub(crate) fn qf1_source_block_at(&self, state: &PalwChainStateV2, hash: BlockHash)
+        -> Result<kaspa_consensus_core::block::Block, kaspa_database::prelude::StoreError> {
+        use kaspa_database::prelude::StoreError;
+        let local = self.headers_store.get_header(hash).and_then(|header|
+            self.qf1_source_transactions(hash).map(|body| kaspa_consensus_core::block::Block::from_arcs(header, body)));
+        match local {
+            Err(missing @ StoreError::KeyNotFound(_)) => state.qf1_retained_source_body(hash)
+                .map_err(|e| match e.kind() {
+                    std::io::ErrorKind::InvalidData => StoreError::DataInconsistency(e.to_string()),
+                    _ => StoreError::LocalResourceUnavailable(e.to_string()),
+                })?.ok_or(missing),
+            other => other,
+        }
+    }
+
+    pub(crate) fn qf1_source_transactions(&self, hash: BlockHash)
+        -> Result<kaspa_consensus_core::block::BlockTransactionsV3, kaspa_database::prelude::StoreError> {
+        match self.block_transactions_store.get(hash) {
+            Err(missing @ kaspa_database::prelude::StoreError::KeyNotFound(_)) =>
+                self.qf1_source_bodies.read().get(&hash).map(|row| row.2.clone()).ok_or(missing),
+            other => other,
+        }
+    }
+
     pub(super) fn prepare_qf1_material_request(
         &self,
         state: &PalwChainStateV2,
@@ -2898,23 +2948,27 @@ impl VirtualStateProcessor {
         expected_marker: Option<[u8; 64]>,
     ) -> Result<Option<(kaspa_consensus_core::palw_tb1::panel_material::MaterialCaseOpened, [u8; 64])>, PalwLocalTransitionFaultV1> {
         use kaspa_consensus_core::{palw_native_resource_v1::NativeDecodeErrorV1, palw_tb1::panel_material::VerifiedMaterialRequest};
-        let Some(draw) = state.qf1_panel_draw(reference.claim) else { return Ok(None) };
+        let chain = self.palw_network_domain_v2().as_bytes();
+        let Some(public) = kaspa_consensus_core::palw_tb1::panel_material::PublicMaterialTerms::selected(state, chain, reference.claim)
+            else { return Ok(None) };
         if state.last_point().map(|point| point.block) != Some(parent)
-            || draw.chain != self.palw_network_domain_v2().as_bytes() || draw.original != reference.claim {
-            return Ok(None);
-        }
-        let request = VerifiedMaterialRequest::for_template(&draw, parent, candidate).or_else(|| {
+            || state.qf1_filing_end(reference.claim).is_none_or(|end| candidate.header.daa_score >= end) { return Ok(None); }
+        let request = state.qf1_bound_panel_draw(chain, reference.claim, parent)
+            .and_then(|mut draw| {
+                if let Some(clocks) = state.qf1_deadlines(reference.claim) { draw.deadline = clocks.hard_until.checked_add(1)?; }
+                VerifiedMaterialRequest::for_template(&draw, parent, candidate)
+            }).or_else(|| {
             if self.native_redemption_params_v33.palw_final_material_validation_at(candidate.header.daa_score)
                 && state.qf1_court_outcome(reference.claim) != Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted)
-            { VerifiedMaterialRequest::public_end_for_template(&draw, parent, candidate) } else { None }
+            { VerifiedMaterialRequest::public_end_for_template(&public, parent, candidate) } else { None }
         });
         let Some((request, marker)) = request else { return Ok(None) };
-        if expected_marker.is_some_and(|expected| expected != marker) || state.qf1_material_request_exists(reference.claim, request.actor()) {
+        if expected_marker.is_some_and(|expected| expected != marker) || (!request.includes_opening() && state.qf1_material_request_exists(reference.claim, request.actor())) {
             return Ok(None);
         }
         let read_fault = |part: &str, error: kaspa_database::prelude::StoreError| {
             use kaspa_database::prelude::StoreError;
-            log::debug!("QF1 material request for {} at {parent}: Original {} {part}: {error}", draw.original, draw.original_block);
+            log::debug!("QF1 material request for {} at {parent}: Original {} {part}: {error}", public.original, public.original_block);
             let fault = match error {
                 StoreError::KeyNotFound(_) => PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
                 StoreError::LocalResourceUnavailable(_) => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
@@ -2922,22 +2976,23 @@ impl VirtualStateProcessor {
             };
             PalwLocalTransitionFaultV1::Context(fault)
         };
-        let header = self.headers_store.get_header(draw.original_block).map_err(|error| read_fault("header", error))?;
-        let material = match self.block_transactions_store.get(draw.original_block) {
-            Ok(body) => {
-                let original = kaspa_consensus_core::block::Block::from_arcs(header, body);
-                kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial::from_accepted(&original, draw.original_block)
+        let material = match self.qf1_source_block_at(state, public.original_block) {
+            Ok(original) => {
+                kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial::from_accepted(&original, public.original_block)
                     .map_err(|e| match e {
                         NativeDecodeErrorV1::Resource(why) => PalwLocalTransitionFaultV1::Resource(why),
                         NativeDecodeErrorV1::Decode(()) => PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable),
                     })?
             }
             Err(error @ kaspa_database::prelude::StoreError::KeyNotFound(_)) => {
-                Some(self.qf1_imported_material.read().get(&draw.original_block).ok_or_else(|| read_fault("body", error))?.1)
+                Some(self.qf1_imported_material.read().get(&public.original_block).ok_or_else(|| read_fault("body", error))?.1)
             }
             Err(error) => return Err(read_fault("body", error)),
         };
-        Ok(material.and_then(|material| request.bind_material(material, reference)).map(|case| (case, marker)))
+        Ok(material.and_then(|material| request.bind_state_material(material, reference, |pos| state.qf1_opened_position(reference.claim, pos)))
+            .filter(|case| state.qf1_service_tail_fits(reference.claim, candidate.header.daa_score, case.unanswered_coordinates()))
+            .filter(|case| case.request_charge().is_none() || state.public_opening_charge_after(case, candidate.header.daa_score).is_some())
+            .map(|case| (case, marker)))
     }
 
     fn private_qf1_award_sources(
@@ -2950,9 +3005,7 @@ impl VirtualStateProcessor {
         let (original, _) = parent.qf1_original_receipt(reference.claim).ok_or(PrivateMoe2AwardUnresolved)?;
         let read_block = |hash| -> BlockProcessResult<Block> {
             let missing = || LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
-            let header = self.headers_store.get_header(hash).map_err(|_| missing())?;
-            let transactions = self.block_transactions_store.get(hash).map_err(|_| missing())?;
-            Ok(Block::from_arcs(header, transactions))
+            self.qf1_source_block_at(parent, hash).map_err(|_| missing())
         };
         Ok((read_block(reference.close)?, read_block(original)?))
     }

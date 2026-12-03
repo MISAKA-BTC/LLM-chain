@@ -78,3 +78,28 @@ impl CertifiedInput {
         (count, root)
     }
 }
+
+/// Deliberately not a multiple of the four-byte token width.
+pub const SELECTED_JOB: &[u8; 9] = b"QF1JOB001";
+
+pub(crate) fn judge(state: &crate::palw_state_v2::PalwChainStateV2, claim: Hash64, close: &crate::block::Block,
+    descriptor: Hash64, registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>, attempt: &[u8;32],
+    input: (u64, Hash64), evidence: &[u8]) -> Result<bool, &'static str> {
+    if evidence != SELECTED_JOB {
+        return Ok(CertifiedInput::open(close, descriptor, registration, attempt, evidence)?.commitment(attempt) != input);
+    }
+    let (decoder, frame) = certified_decoder(close, descriptor, registration)?;
+    let start = decoder.job_input_offset(frame).map_err(|_| "invalid job frame")?;
+    let end = start.checked_add(u64::from(registration.job_tokens)).ok_or("job range overflow")?;
+    if end > input.0 { return Ok(true); }
+    let mut ids = Vec::new();
+    for index in start..end {
+        let position = crate::palw_tb1::panel_material::PublicOpening { tree: super::TreeKind::Input, index, tile: None };
+        let (record, _) = state.qf1_retained_opening(claim, position).ok_or("missing authenticated job fragment")?;
+        let Ok(bytes) = <[u8;4]>::try_from(record) else { return Ok(true) };
+        let id = u32::from_le_bytes(bytes);
+        if id >= decoder.vocab { return Ok(true); }
+        ids.push(id);
+    }
+    Ok(prompt_token_ids_root_v1(&ids).map_err(|_| "invalid selected job")? != registration.job)
+}

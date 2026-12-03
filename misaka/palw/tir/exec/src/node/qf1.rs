@@ -2,6 +2,7 @@
 //! A committed producer location identifies a value; accepting its intended Qwen
 //! semantics requires the separate lowering/instance assessment.
 pub mod cost_review;
+mod tir_witness;
 pub use crate::exec::kv_spill::{KvSpillCapacity, KvSpillTraffic, KvSpillUsage, kv_spill_capacity, kv_spill_traffic};
 mod progress;
 pub(crate) mod storage;
@@ -329,6 +330,17 @@ impl<'a> LocalInstance<'a> {
             observer: None,
             work_model: Arc::clone(&self.work_model),
         }
+    }
+
+    /// Keep an auditor's replay generation only for the lifetime of its witness construction.
+    pub fn temporary_audit_job(&self) -> std::io::Result<(LocalInstance<'_>, tempfile::TempDir)> {
+        let (directory, budget) = self.archive.as_ref().ok_or_else(|| std::io::Error::new(
+            std::io::ErrorKind::InvalidInput, "QF1 audit requires an explicit retained TRACE directory and budget",
+        ))?;
+        let scratch = tempfile::Builder::new().prefix("qf1-audit-").tempdir_in(directory)?;
+        let mut job = self.for_job(self.control.clone());
+        job.archive = Some((scratch.path().to_owned(), *budget));
+        Ok((job, scratch))
     }
 
     pub fn identity(&self) -> Identity {

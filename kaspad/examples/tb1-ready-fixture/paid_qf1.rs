@@ -266,7 +266,8 @@ pub(super) fn build(
         artifact.check_weights_unmodified()?;
         ids = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer_bytes)?.encode_without_specials(std::str::from_utf8(&input)?)?;
         let source_digest = Hash64::from_bytes(*blake2b_simd::blake2b(&input).as_array());
-        let mode = Qf1Use::RegisteredHex64 { ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
+        let court_policy = params.palw_winner_court_clock.filter(|p| ticket_qualified_panel && point.daa_score >= p.from_daa);
+        let mode = Qf1Use::RegisteredHex64 { court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
         let program = [BALLOT_PROGRAM_TAG.as_slice(), descriptor.as_byte_slice(), wire.as_slice()].concat();
         (mode, ids.as_slice(), decoder.vocab, decoder.max_positions, policy, program)
     } else {
@@ -281,8 +282,8 @@ pub(super) fn build(
         (Qf1Use::PrivatePaid { prompt: &prompt, accepted: request.accepted }, prompt.job_tokens(), qf1::VOCAB, qf1::CONTEXT, quote.policy.as_bytes(), program)
     };
     let work_material_bytes = match mode {
-        Qf1Use::RegisteredHex64 { ticket_qualified_panel: true, decoder, .. } =>
-            Some(decoder.maximum_work_material_bytes(u32::try_from(job_tokens.len())?)?),
+        Qf1Use::RegisteredHex64 { ticket_qualified_panel: true, decoder, court_policy, .. } =>
+            Some(decoder.winner_reserved_bytes(u32::try_from(job_tokens.len())?, court_policy)?),
         _ => None,
     };
     let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
@@ -312,7 +313,8 @@ pub(super) fn build(
     let winner_stage_masses = if let Some(bytes) = work_material_bytes {
         use kaspa_consensus_core::palw_tb1::winner_capacity::{TESTNET12_WINNER_MATERIAL_STOCK_BYTES, winner_stage_masses};
         let stages = winner_stage_masses(params, context.len(), u32::try_from(job_tokens.len())?, request.max_leaves)?;
-        state.check_winner_material_stock(point.daa_score, std::iter::once(bytes), TESTNET12_WINNER_MATERIAL_STOCK_BYTES)?;
+        state.check_winner_material_stock(point.daa_score, std::iter::once(bytes), params.palw_winner_court_clock.filter(|p| point.daa_score >= p.from_daa)
+            .map(|p| p.network_stock_bytes).or(TESTNET12_WINNER_MATERIAL_STOCK_BYTES))?;
         Some(stages)
     } else { None };
     let key = registration_key(&context);

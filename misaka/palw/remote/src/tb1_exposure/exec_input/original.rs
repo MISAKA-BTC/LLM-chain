@@ -525,6 +525,8 @@ impl DerivedExecInput<'_> {
 pub enum PublicOriginalAudit {
     AlreadyRefuted,
     Matches,
+    TirLane { filing: [Vec<u8>; 2] },
+    ExecInput { filing: [Vec<u8>; 2] },
     TraceGeometry { filing: [Vec<u8>; 2] },
     End { filing: [Vec<u8>; 2] },
     RequestEndMaterial { request: [Vec<u8>; 2], follow_up: PublicEndFollowUp },
@@ -548,7 +550,7 @@ impl PublicEndFollowUp {
     ) -> io::Result<PublicOriginalAudit> {
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let (block, branch) = inputs.live_original_branch(native, state, self.original, max_close_bytes)?;
-        if block != self.block || state.qf1_panel_approval_block(self.original).is_none() {
+        if block != self.block {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let audit = if state.qf1_court_outcome(self.original) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted) {
@@ -577,9 +579,7 @@ impl<'a> ExecInputBatch<'a> {
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let (block, branch) = self.live_original_branch(native, state, original, max_close_bytes)?;
         let result = branch.replay_accepted_original(native, block, original, instance)?;
-        if crate::tb1_exposure::stable_import_epoch(native)? != epoch {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
+        super::check_audit_view(native, state.last_point().ok_or(io::ErrorKind::WouldBlock)?.block, epoch)?;
         Ok(result)
     }
 
@@ -602,15 +602,34 @@ impl<'a> ExecInputBatch<'a> {
         if state.qf1_court_outcome(original) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted) {
             return Ok(PublicOriginalAudit::AlreadyRefuted);
         }
-        let (claimed, actual) = branch.replay_accepted_original(native, block, original, model)?;
+        let mut generation = self.audit_material_directory.as_ref().map(|dir| dir.join(original.to_string()));
+        if let Some(path) = &generation && !path.join("manifest").try_exists()? { generation = None; }
+        let scratch = generation.as_ref().map(|_| model.temporary_audit_job()).transpose()?;
+        let replay_model = scratch.as_ref().map_or(model, |(job, _)| job);
+        let (claimed, trace) = branch.replay_accepted_trace(native, block, original, replay_model, scratch.is_some())?;
+        let actual = LocalOriginalBody::from_trace(&trace);
         let result = if claimed == actual {
             PublicOriginalAudit::Matches
+        } else if (claimed.counts[0], claimed.roots[0]) != (actual.counts[0], actual.roots[0])
+            && let Some(filing) = branch.public_input_root_case(native, state, original)?
+        {
+            PublicOriginalAudit::ExecInput { filing }
+        } else if claimed.counts == actual.counts && claimed.roots[3] == actual.roots[3]
+            && let Some(filing) = branch.check_public_terminal_relation(
+                native, state, original,
+                kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::End,
+                &super::end_case::encode_end(&trace.end_openings)?,
+            )?
+        {
+            PublicOriginalAudit::End { filing }
         } else if let Some(filing) = branch.public_trace_geometry_case(native, state, original, model)? {
             PublicOriginalAudit::TraceGeometry { filing }
-        } else if state.qf1_panel_approval_block(original).is_some() {
-            branch.audit_public_end(native, state, PublicEndFollowUp { original, block }, max_reply_blocks)?
+        } else if let (Some(generation), Some(local)) = (generation.as_deref(), trace.retained_generation.as_deref())
+            && let Some(filing) = branch.public_retained_tir_case(native, state, original, model, &claimed, generation, &trace, local)?
+        {
+            PublicOriginalAudit::TirLane { filing }
         } else {
-            PublicOriginalAudit::MismatchNeedsOpenings
+            branch.audit_public_end(native, state, PublicEndFollowUp { original, block }, max_reply_blocks)?
         };
         if native.get_sink() != branch.parent() || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -650,6 +669,28 @@ impl BranchExecInput<'_> {
     pub fn replay_accepted_original(
         &self, native: &dyn ConsensusApi, block: Hash64, original: Hash64, instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
     ) -> io::Result<(LocalOriginalBody, LocalOriginalBody)> {
+        let (body, trace) = self.replay_accepted_trace(native, block, original, instance, false)?;
+        Ok((body, LocalOriginalBody::from_trace(&trace)))
+    }
+
+    fn public_retained_tir_case(
+        &self, native: &dyn ConsensusApi, state: &PalwChainStateV2, original: Hash64,
+        model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>, claimed: &LocalOriginalBody,
+        generation: &std::path::Path, trace: &LocalTrace, local: &std::path::Path,
+    ) -> io::Result<Option<[Vec<u8>; 2]>> {
+        let root = TreeRoot::from_claimed_digest(self.input.attempt, TreeKind::Trace, claimed.counts[3],
+            claimed.roots[3].as_bytes()).map_err(invalid)?;
+        let material = RetainedOriginal::open(generation, root, claimed.ticket)?;
+        let replay = RetainedOriginal::open(local, trace.roots[3], trace.ticket)?;
+        let Some(wire) = model.retained_tir_refutation(&material, &replay).map_err(io::Error::other)? else { return Ok(None) };
+        self.check_public_terminal_relation(native, state, original,
+            kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::TirLane, &wire)
+    }
+
+    fn replay_accepted_trace(
+        &self, native: &dyn ConsensusApi, block: Hash64, original: Hash64,
+        instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>, retain: bool,
+    ) -> io::Result<(LocalOriginalBody, LocalTrace)> {
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let check_view = || {
             if native.get_sink() != self.parent || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
@@ -665,11 +706,15 @@ impl BranchExecInput<'_> {
         let input = &self.input;
         input.check_qf1_instance_binding(instance).map_err(io::Error::other)?;
         let declared = u32::try_from(body.counts[1]).map_err(|_| invalid("answer length overflow"))?;
-        let trace = instance.replay_attestation_trace(
-            &input.tokens, input.terms.decode_tokens, input.terms.max_leaves, Hash64::from_bytes(input.registration_key),
-            input.attempt, input.context_digest, declared,
-        ).map_err(io::Error::other)?;
+        let job = Hash64::from_bytes(input.registration_key);
+        let trace = if retain {
+            instance.produce_trace(&input.tokens, input.terms.decode_tokens, input.terms.max_leaves,
+                job, input.attempt, input.context_digest, None)
+        } else {
+            instance.replay_attestation_trace(&input.tokens, input.terms.decode_tokens, input.terms.max_leaves,
+                job, input.attempt, input.context_digest, declared)
+        }.map_err(io::Error::other)?;
         check_view()?;
-        Ok((body, LocalOriginalBody::from_trace(&trace)))
+        Ok((body, trace))
     }
 }

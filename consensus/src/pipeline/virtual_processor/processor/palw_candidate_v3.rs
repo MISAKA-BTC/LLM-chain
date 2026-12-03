@@ -563,8 +563,32 @@ impl VirtualStateProcessor {
                 (close.into_mining_reservation().ok(), Some(receipt))
             })
         };
+        let mut bmr1_candidate_body = None;
         let transition_extras = prefix_dependencies.attach_v1(&fp_answers, {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
+            if extras.bmr1_policy.is_some() && !projecting {
+                let transactions = self.block_transactions_store.get(header.hash)
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+                bmr1_candidate_body = Some(transactions.clone());
+                let block = kaspa_consensus_core::block::Block::from_arcs(header.clone(), transactions);
+                if let Some((claim, coordinate)) = state.qf1_reserved_material_turn_at(point.daa_score)
+                    && block.transactions.len() == 1 && block.transactions[0].is_coinbase()
+                    && kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&block.transactions[0].payload)
+                        .is_some_and(|extra| extra.is_empty()) {
+                    extras.qf1_empty_service_block = Some(block.hash());
+                    if let Some(funding) = state.qf1_supplier_funding(claim)
+                        && let Some((_, supplier, _)) = state.qf1_material_request_supplier(claim, coordinate)
+                        && funding.total_fee().zip(state.qf1_supplier_remaining_fee(claim)).is_some_and(|(fee, left)| fee <= left) {
+                        let view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+                        extras.qf1_service_input_values = funding.available(&self.native_redemption_params_v33, state, supplier, |input| view.get(input))
+                            .map(|amounts| (block.hash(), amounts));
+                    }
+                }
+                extras.bmr1_funding = kaspa_consensus_core::palw_bmr1_consent::original_funding(state, &block);
+                extras.bmr1_finder = kaspa_consensus_core::palw_bmr1_consent::FinderOpening::from_block(&block);
+                (extras.bmr1_execution, extras.g14_consent, extras.bmr1_evidence) =
+                    kaspa_consensus_core::palw_bmr1_consent::candidate_inputs(state, &block);
+            }
             extras.private_moe2_exec_close = exec_close;
             extras.private_moe3_orders.clone_from(&ctx.private_moe3_orders);
             extras.private_model_burns.clone_from(&ctx.private_model_burns);
@@ -899,6 +923,25 @@ impl VirtualStateProcessor {
         };
         // The opening signs the parent's still-backed lots. A mergeset spend
         // accepted before this case leaves no matching funding to freeze.
+        if let (Some(policy), Some(update)) = (transition_extras.bmr1_policy, private_qf1_court.as_ref()) {
+            let view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+            if let kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Original(original) = update
+                && !original.supplier_funding_available(&self.native_redemption_params_v33, state, |point| {
+                    if bmr1_candidate_body.as_ref()?.iter().any(|tx| tx.inputs.iter().any(|i| i.previous_outpoint == *point)) {
+                        return None;
+                    }
+                    view.get(point)
+                }) {
+                return Ok(PalwCandidateResultV3::Refused { stage: "QF1", why: "signed response pair is not funded".into() });
+            }
+            if !update.bmr1_funding_available(state, policy, transition_extras.bmr1_funding, transition_extras.g14_consent, |point| {
+                let transactions = bmr1_candidate_body.as_ref()?;
+                if transactions.iter().any(|tx| tx.inputs.iter().any(|input| input.previous_outpoint == *point)) { return None; }
+                view.get(point).map(|entry| entry.amount)
+            }) {
+                return Ok(PalwCandidateResultV3::Refused { stage: "BMR1", why: "responsibility has no unspent consented principal".into() });
+            }
+        }
         let private_qf1_court = private_qf1_court.filter(|update| {
             if let kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::RetirementReview(review) = update
                 && let Some(model) = review.opening_model()

@@ -73,12 +73,12 @@ impl PalwChainStateV2 {
             return Err(PalwStateV2Error::DeltaMismatch("BMR1 outstanding collateral exceeds opening scope"));
         }
         let mut receipt_cancellations = Vec::new();
-        let receipts = self.collect_bmr1_receipt_scope(terms.model, bmr1::review_hold::PRIVATE_UNWIND_UNITS, Some(&mut receipt_cancellations))?;
+        let receipts = self.collect_bmr1_receipt_scope(terms.model, bmr1::qf1::review_limit(self, case_id)?, Some(&mut receipt_cancellations))?;
         let point = self.last_point().ok_or(PalwStateV2Error::DeltaMismatch("BMR1 review has no selected point"))?;
         Ok(Some(crate::palw_bmr1::ReviewCollateral { parent: point.block, parent_daa: point.daa_score, state_root: self.state_root(), opening, pool, current_lots, lot_debits, receipts, receipt_cancellations }))
     }
 
-    fn review_context(&self, terms: &review::Terms) -> Option<review::Context> {
+    fn review_context(&self, terms: &review::Terms, max_review_daa: u64) -> Option<review::Context> {
         let model = terms.model;
         self.moe3_market(model)?;
         Some(review::Context {
@@ -87,7 +87,7 @@ impl PalwChainStateV2 {
             retired: self.model_line(&model).is_some_and(|line| line.retired_daa.is_some()),
             previous: self.retirement_review(model),
             case_opening: self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'y', &terms.case_id.as_bytes())),
-            max_review_daa: PRIVATE_REVIEW_LIMIT,
+            max_review_daa,
         })
     }
 
@@ -96,7 +96,7 @@ impl PalwChainStateV2 {
     }
 
     pub fn model_mining_authorized_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> bool {
-        self.model_authorized_at_cut(model, daa, cut) && !self.retirement_review(model).is_some_and(|r| r.active(daa))
+        self.bmr1_retirement(model).is_none() && self.model_authorized_at_cut(model, daa, cut) && !self.retirement_review(model).is_some_and(|r| r.active(daa))
     }
 
     fn safety_next(&self, control: &mad2_admission::control::Control) -> Option<u64> {
@@ -251,14 +251,32 @@ impl PalwChainStateV2 {
         crate::palw_tb1::candidate_carriage::admission_transition_tag(txs, true, true).ok()??;
         let authority = self.mad2_admission_authority()?;
         let route = self.kernel_route.as_ref()?;
-        if let Some((plan, marker)) = mad2_admission::service::Plan::verify(txs, network, authority, self.last_point()?.block, daa) {
-            if self.moe3_service_plan(plan.period).is_some() { return None; }
+        let policy = params.palw_bmr1_policy.filter(|p| daa >= p.from_daa);
+        let parent = self.last_point()?.block;
+        let service = match policy {
+            Some(p) => crate::palw_bmr1_service::verify(txs, network, authority, parent, daa, p),
+            None if params.private_common_admission() => mad2_admission::service::Plan::verify(txs, network, authority, parent, daa),
+            None => None,
+        };
+        if let Some((plan, marker)) = service {
+            if self.bmr1_service_plan(policy, plan.period).is_some() { return None; }
             return Some((marker, Qf1TerminalUpdate::Moe3ServicePlan { authority: authority.block, plan }));
         }
-        if let Some(case) = review::verify(txs, network, authority, self.last_point()?.block, daa, |terms| self.review_context(terms))
-        {
+        if let Some(case) = review::verify(txs, network, authority, parent, daa, |terms| {
+            let limit = match (policy, terms.action) {
+                (Some(p), review::Action::Open) => {
+                    if terms.case_id != crate::palw_bmr1_consent::public_case_id(network, p, terms) { return None; }
+                    p.max_review_daa
+                }
+                (Some(p), _) => p.max_review_daa,
+                (None, review::Action::Open) if !params.private_common_admission() => return None,
+                _ => PRIVATE_REVIEW_LIMIT,
+            };
+            self.review_context(terms, limit)
+        }) {
             if let Some(model) = case.opening_model() {
-                self.opening_lot_scope(model, daa)?;
+                let capacity = policy.map_or(bmr1::review_hold::PRIVATE_UNWIND_UNITS, |p| p.unwind_units);
+                self.opening_lot_scope_with_limit(model, daa, capacity)?;
                 if txs.iter().flat_map(|tx| &tx.inputs).any(|input| self.bmr1_review_targets_funding(model, input.previous_outpoint)) {
                     return None;
                 }
@@ -493,7 +511,7 @@ pub(super) fn apply_review(
     let terms = record.terms;
     if parent != Some(terms.parent)
         || builder.state.mad2_admission_authority() != Some(case.authority())
-        || !builder.state.review_context(&terms).is_some_and(|context| context.admits(terms, point.daa_score))
+        || !builder.state.review_context(&terms, builder.extras.bmr1_policy.map_or(PRIVATE_REVIEW_LIMIT, |p| p.max_review_daa)).is_some_and(|context| context.admits(terms, point.daa_score))
     {
         return Err(PalwStateV2Error::DeltaMismatch("retirement review predecessor changed"));
     }
@@ -536,6 +554,10 @@ pub(super) fn apply_retirement(
     let opening = review.opening.review;
     bmr1::cancel_receipts(builder, opening, ballot.receipts, point.daa_score)?;
     bmr1::review_hold::burn_lots(builder, opening, ballot.lots)?;
+    if builder.extras.bmr1_policy.is_some() {
+        bmr1::qf1::record_retirement(builder, record.burned_misaka_sompi().ok_or_else(invalid)?,
+            ballot.receipts.unissued_budget_sompi)?;
+    }
     builder.write_kernel_row(TABLE, key(b'n', &ballot.model.as_bytes()), None)?;
     builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(b"BMR1/retired-model/", ballot.model), Some(&record))?;
     builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(b"BMR1/retired-root/", ballot.artifact), Some(&ballot.model))

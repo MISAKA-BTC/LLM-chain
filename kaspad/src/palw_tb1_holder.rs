@@ -361,6 +361,7 @@ impl Holder {
 }
 
 pub(super) struct HolderService {
+    name: &'static str,
     manager: Arc<ConsensusManager>,
     config: Arc<Config>,
     flow: Arc<FlowContext>,
@@ -399,6 +400,7 @@ impl Holder {
 }
 
 pub(super) struct ConfiguredHolder {
+    service_name: &'static str,
     worker: Worker,
     _material_lease: Option<std::fs::File>,
 }
@@ -410,6 +412,17 @@ enum Worker {
 }
 
 impl ConfiguredHolder {
+    pub(super) fn open_public(params: &Params, root: &Path) -> io::Result<Self> {
+        let fees = ReadyFees::open(root)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing Court funding"))?;
+        if fees.material_only_genesis != Some(params.genesis.hash) || holder_panel_policy_at(params, u64::MAX).is_none()
+            || !fees.public_court_tasks_only() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected Court funding for this genesis and a replay model, held evidence, explicit public openings or material responses"));
+        }
+        let file = std::fs::File::open(root)?;
+        misaka_palw_remote::monetary_material::try_exclusive_lease(&file)?;
+        Ok(Self { service_name: "palw-qf1-court-worker", worker: Worker::Material { fees }, _material_lease: Some(file) })
+    }
+
     pub(super) fn open(params: &Params, root: &Path) -> io::Result<Self> {
         if holder_plan_at(params, u64::MAX).is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires a configured bootstrap plan"));
@@ -419,7 +432,7 @@ impl ConfiguredHolder {
             if fees.is_some() {
                 return Err(io::Error::other("successor exchange requires a separate holder directory"));
             }
-            return Ok(Self { worker: Worker::Successor(Box::new(exchange)), _material_lease: None });
+            return Ok(Self { service_name: "palw-tb1-holder", worker: Worker::Successor(Box::new(exchange)), _material_lease: None });
         }
         let lease = if fees.as_ref().is_some_and(|f| !f.material_tasks().is_empty()) {
             let file = std::fs::File::open(root)?;
@@ -443,16 +456,16 @@ impl ConfiguredHolder {
         } else {
             Worker::Bootstrap(Holder::open_bootstrap(params, root, fees)?)
         };
-        Ok(Self { worker, _material_lease: lease })
+        Ok(Self { service_name: "palw-tb1-holder", worker, _material_lease: lease })
     }
 
     pub(super) fn service(self, manager: Arc<ConsensusManager>, config: Arc<Config>, flow: Arc<FlowContext>) -> HolderService {
-        HolderService { manager, config, flow, holder: Arc::new(Mutex::new(self)), shutdown: SingleTrigger::default() }
+        HolderService { name: self.service_name, manager, config, flow, holder: Arc::new(Mutex::new(self)), shutdown: SingleTrigger::default() }
     }
 }
 impl AsyncService for HolderService {
     fn ident(self: Arc<Self>) -> &'static str {
-        "palw-tb1-holder"
+        self.name
     }
     fn start(self: Arc<Self>) -> AsyncServiceFuture {
         Box::pin(async move {
@@ -470,12 +483,14 @@ impl AsyncService for HolderService {
                         let Ok(head) = api.get_header(api.get_sink()) else {
                             return (false, false, Vec::new());
                         };
-                        if holder_plan_at(&config.params, head.daa_score).is_none() {
-                            return (false, false, Vec::new());
-                        }
                         let mut holder = holder.lock().unwrap();
                         let holder = match &mut holder.worker {
-                            Worker::Material { fees } => return (false, false, fees.material_tasks()),
+                            Worker::Material { fees } => {
+                                let tasks = holder_panel_policy_at(&config.params, head.daa_score)
+                                    .map(|_| fees.material_tasks()).unwrap_or_default();
+                                return (false, false, tasks);
+                            }
+                            _ if holder_plan_at(&config.params, head.daa_score).is_none() => return (false, false, Vec::new()),
                             Worker::Successor(exchange) => {
                                 if config.params.palw_t12_initial_recovery_active_at(head.daa_score) {
                                     exchange.poll(api);
@@ -572,7 +587,7 @@ impl HolderService {
                 };
                 let tip = api.get_sink();
                 let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;
-                if holder_plan_at(&config.params, api.get_header(tip).map_err(io::Error::other)?.daa_score).is_none()
+                if holder_panel_policy_at(&config.params, api.get_header(tip).map_err(io::Error::other)?.daa_score).is_none()
                     || !stable
                     || status.active.is_some()
                     || status.utxos_started
@@ -582,6 +597,7 @@ impl HolderService {
                     return Ok(None);
                 }
                 fees.bind_material_view(material_instance, status.epoch);
+                if matches!(task, MaterialTask::Request) { fees.observe_verdicts(api, tip)?; }
                 let Some(points) = fees.task_points(tip, task) else { return Ok(None) };
                 if points.iter().all(|point| flow.mining_manager().outpoint_is_spent_in_mempool(point)) {
                     return Ok(None);

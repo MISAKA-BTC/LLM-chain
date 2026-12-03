@@ -42,6 +42,10 @@ pub fn public_end_material_request(
     if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
+    if native.palw_qf1_deadlines(tip, claim)?.is_some() {
+        use kaspa_consensus_core::{palw_qf1::TreeKind, palw_tb1::panel_material::PublicOpening};
+        return native.palw_qf1_public_opening_request(tip, claim, &[PublicOpening { tree: TreeKind::Trace, index, tile: None }]);
+    }
     Ok(Some([record.encode(claim, index), reference.encode().to_vec()]))
 }
 
@@ -99,7 +103,11 @@ pub fn end_material_request_for_draw(
         EndOpening::End => 1,
     };
     let index = count.checked_sub(offset).ok_or_else(|| invalid("QF1 terminal opening outside trace"))?;
-    let message = material_request_message(draw, actor, index);
+    let mut service = draw.clone();
+    if let Some(clocks) = native.palw_qf1_deadlines(tip, draw.original)? {
+        service.deadline = clocks.hard_until.checked_add(1).ok_or(io::ErrorKind::InvalidData)?;
+    }
+    let message = material_request_message(&service, actor, index);
     let signature = libcrux_ml_dsa::ml_dsa_87::sign(&key.signing_key, &message, MATERIAL_REQUEST_DOMAIN, entropy)
         .map_err(|_| invalid("QF1 material request signing failed"))?;
     if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
@@ -117,12 +125,94 @@ pub fn end_material_reply<D: AsRef<[u8]>>(
     actor: Hash64,
     load: impl FnOnce() -> io::Result<D>,
 ) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
+    material_reply(native, tip, original, actor, |case| case.end_reply(actor, load()?.as_ref()))
+}
+
+/// Assemble the existing Court tile format from two separately paid public
+/// responses. The two paths are read against one selected Original.
+pub fn public_history_tile(
+    native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, descriptor: Hash64, position: u32, tile: u32,
+) -> io::Result<Option<Vec<u8>>> {
+    use kaspa_consensus_core::{palw_qf1::{TreeKind, hex64_tiles::authenticate_ticket_tile}, palw_tb1::panel_material::PublicOpening};
+    let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+    let Some(block) = native.palw_qf1_original_block(tip, claim)? else { return Ok(None) };
+    let block = material_reference::available_body(native, block)?.ok_or(io::ErrorKind::WouldBlock)?;
+    let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|e| invalid(e.reason()))?;
+    if reference.claim != claim { return Err(invalid("incorrect selected Original")); }
+    let (body, _) = decode_published_qf1_original(&block)?;
+    let outer = PublicOpening { tree: TreeKind::Trace, index: u64::from(position), tile: None };
+    let Some((record, path)) = native.palw_qf1_public_opening(tip, claim, outer)? else { return Ok(None) };
+    let Some((bytes, siblings)) = native.palw_qf1_public_opening(tip, claim, PublicOpening { tile: Some(tile), ..outer })?
+        else { return Ok(None) };
+    if !matches!(record.len(), 78 | 86) || record[0] != 1 || record[1..5] != position.to_le_bytes() {
+        return Err(invalid("invalid ticket position framing"));
+    }
+    let count = u32::try_from(u64::from_le_bytes(record[5..13].try_into().unwrap())).map_err(|_| invalid("tile count overflow"))?;
+    let mut wire = b"PALWTOP1".to_vec();
+    for (n, root) in body.counts.iter().zip(&body.roots) {
+        wire.extend(n.to_le_bytes());
+        wire.extend(root.as_byte_slice());
+    }
+    wire.extend(count.to_le_bytes());
+    wire.extend(&record[13..]);
+    for sibling in path { wire.extend(sibling); }
+    wire.extend(u16::try_from(bytes.len()).map_err(|_| invalid("tile length overflow"))?.to_le_bytes());
+    wire.extend(bytes);
+    for sibling in siblings { wire.extend(sibling); }
+    authenticate_ticket_tile(&descriptor.as_bytes(), &reference.attempt, &body.ticket, position, tile, &wire).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(Some(wire))
+}
+
+/// Any holder may supply the indexed record and its ordered Merkle siblings.
+pub fn public_opening_reply(
+    native: &dyn ConsensusApi, tip: Hash64, original: Hash64,
+    opening: kaspa_consensus_core::palw_tb1::panel_material::PublicOpening,
+    load: impl FnOnce() -> io::Result<Vec<u8>>,
+) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
+    use kaspa_consensus_core::palw_tb1::panel_material::REPLY_TAG;
+    let actor = opening.key(original);
+    material_reply(native, tip, original, actor, |case| {
+        if case.public_position(original, actor) != Some(opening) {
+            return Err(invalid("pending material coordinates changed"));
+        }
+        let bytes = load()?;
+        let packet = [REPLY_TAG.as_slice(), actor.as_byte_slice(), &bytes].concat();
+        if !native.palw_qf1_check_public_material_reply(tip, original, actor, &packet)? {
+            return Err(invalid("supplied opening differs from the selected Original commitment"));
+        }
+        Ok(Some(packet))
+    })
+}
+
+/// Serve any requested TRACE leaf from a locally retained generation.
+#[cfg(any(feature = "qf1-archive", feature = "private-tb1-tir"))]
+pub fn archive_material_reply(
+    native: &dyn ConsensusApi, tip: Hash64, original: Hash64, actor: Hash64, generation: &std::path::Path,
+) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
+    use kaspa_consensus_core::palw_tb1::panel_material::encode_material_reply;
+    use misaka_palw_tir_exec::node::qf1::RetainedTrace;
+    material_reply(native, tip, original, actor, |case| {
+        let archive = RetainedTrace::open(generation, case.trace_root().map_err(invalid)?)?;
+        let opening = archive.opening(case.trace_index())?;
+        let reply = encode_material_reply(actor, &opening.record, &opening.siblings)
+            .ok_or_else(|| invalid("retained TRACE opening exceeds reply bounds"))?;
+        Ok(Some(reply))
+    })
+}
+
+fn material_reply(
+    native: &dyn ConsensusApi, tip: Hash64, original: Hash64, actor: Hash64,
+    prepare: impl FnOnce(&kaspa_consensus_core::palw_tb1::panel_material::PanelMaterialCase) -> io::Result<Option<Vec<u8>>>,
+) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
     let Some(case) = native.palw_qf1_pending_material_case(tip, original, actor)? else { return Ok(None) };
     if !on_material_branch(native, case.request_block(), tip)? {
         return Ok(None);
     }
-    let Some(reply) = case.end_reply(actor, load()?.as_ref())? else { return Ok(None) };
+    let Some(reply) = prepare(&case)? else { return Ok(None) };
     let reference = material_reply_reference(native, tip, case.request_block(), original, case.attempt(), || {
         let Some(block) = native.palw_qf1_original_block(tip, original)? else { return Ok(None) };
         Ok(on_material_branch(native, block, tip)?.then_some(block))

@@ -92,6 +92,11 @@ impl<'a> Qf1OriginalCarrier<'a> {
 /// The signed subject and original deadline used by the native Court.
 #[derive(Clone)]
 pub struct Qf1OriginalAdmission {
+    pub(crate) source_bodies: Option<[(Hash64, Vec<u8>); 2]>,
+    pub(crate) supplier: Option<super::material_supplier::SupplierTerms>,
+    pub(crate) supplier_funding: Option<super::material_supplier::SupplierFunding>,
+    pub(crate) service_policy: Option<super::winner_clock::Policy>,
+    pub(crate) clocks: Option<super::winner_clock::Deadlines>,
     pub(crate) public_final: bool,
     pub(crate) class: Hash64,
     pub(crate) original: Hash64,
@@ -113,9 +118,19 @@ pub(crate) struct CertifiedQf1Original {
 }
 
 impl Qf1OriginalAdmission {
+    pub fn supplier_funding_available(&self, params: &crate::config::params::Params, state: &PalwChainStateV2,
+        lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>) -> bool {
+        self.supplier_funding.is_none_or(|funding|
+            self.supplier.is_some_and(|terms| funding.available(params, state, terms.bond, lookup).is_some()))
+    }
+
     /// A local inference slot may be registered for other services, but only a
     /// funded winner from a post-cut close may enter the public Original index.
     pub fn with_acceptance_rules_at(self, params: &crate::config::params::Params, close_daa: u64, daa_score: u64) -> Option<Self> {
+        let active = params.palw_qf1_supplier_attribution.filter(|policy| close_daa >= policy.from_daa);
+        if self.service_policy.is_some() && self.supplier_funding.map(|funding| funding.attribution) != active {
+            return None;
+        }
         self.bind_original_policy(params.palw_ticket_qualified_panel_active_at(close_daa), params.palw_fow1_public_final_active_at(daa_score))
     }
 
@@ -144,7 +159,7 @@ impl Qf1OriginalAdmission {
             return Err("winner-only Original requires the certified EXEC registration");
         }
         Ok(Self {
-            public_final: false,
+            source_bodies: None, supplier: None, supplier_funding: None, service_policy: None, clocks: None, public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -203,8 +218,34 @@ impl Qf1OriginalAdmission {
             // Preserve the historical Court subject even if economic consent was absent.
             producer.ok().flatten()
         };
+        let clocks = registration.court_policy.map(|policy| {
+            if super::winner_clock::source_body_size(block)? > policy.source_body_bytes { return None; }
+            policy.deadlines(block.header.daa_score, registration.deadline_exclusive_daa, registration.quote?.deadline)
+        }).map(|window| window.ok_or("Original too late for signed Court horizons")).transpose()?;
+        let supplier = match (registration.court_policy, clocks) {
+            (Some(policy), Some(ends)) => super::material_supplier::consent(parent, block, chain, &reference,
+                &registration.key, original.body, policy, ends.liability_until)?,
+            _ => None,
+        };
+        let source_bodies = if let Some(clock) = clocks {
+            let pack = |b: &Block| -> Result<_, &'static str> {
+                if super::winner_clock::source_body_size(b).is_none_or(|n| n > clock.source_body_bytes) {
+                    return Err("Court source exceeds its signed retention budget");
+                }
+                // Cached transaction IDs are derived, not an independent input to the state root.
+                let mut bytes = borsh::to_vec(b.header.as_ref()).map_err(|_| "invalid Court source header")?;
+                bytes.extend(u32::try_from(b.transactions.len()).map_err(|_| "too many source transactions")?.to_le_bytes());
+                for tx in b.transactions.iter() {
+                    let mut tx = tx.clone();
+                    tx.finalize();
+                    borsh::BorshSerialize::serialize(&tx, &mut bytes).map_err(|_| "invalid Court source transaction")?;
+                }
+                Ok((b.hash(), bytes))
+            };
+            Some([pack(block)?, pack(close)?])
+        } else { None };
         Ok(Self {
-            public_final: false,
+            source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), service_policy: registration.court_policy, clocks, public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -229,7 +270,7 @@ pub fn winner_material_decoder(
     parent: &PalwChainStateV2, reference: Moe2AwardReference,
 ) -> Result<crate::palw_qf1::decoder_spec::RegisteredDecoder, &'static str> {
     let (decoder, _) = crate::palw_qf1::hex64_input::certified_decoder(close, descriptor, registration)?;
-    let expected = decoder.maximum_work_material_bytes(registration.job_tokens)?;
+    let expected = decoder.winner_reserved_bytes(registration.job_tokens, registration.court_policy)?;
     if parent.winner_work_material_bytes(reference.reservation) != Some(expected) {
         return Err("winner material reservation differs from certified decoder geometry");
     }
@@ -441,6 +482,7 @@ mod tests {
     fn public_original_policy_requires_a_checked_winner_reservation_after_the_cut() {
         let id = Hash64::from_u64_word;
         let mut admission = Qf1OriginalAdmission {
+            source_bodies: None, supplier: None, supplier_funding: None, service_policy: None, clocks: None,
             public_final: false, class: id(1), original: id(2), block: id(3),
             deadline: 50, panel_intake: None, producer: None,
         };

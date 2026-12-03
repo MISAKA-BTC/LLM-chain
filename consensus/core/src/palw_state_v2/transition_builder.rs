@@ -679,12 +679,17 @@ impl<'a> TransitionBuilder<'a> {
     /// directions so the two can never disagree about the amount — the reservation is the
     /// parameter's value at the moment it is taken, and release subtracts exactly that.
     pub(super) fn move_registration_exposure(&mut self, model: Hash64, bond: PalwBondKeyV2, take: bool) -> Result<(), PalwStateV2Error> {
-        let amount = self.params.registration_exposure_sompi() as u128;
-        if amount == 0 {
+        let recorded = super::bmr1::qf1::registrant_amount(&self.state, model)?;
+        let public_price = if take { self.extras.bmr1_policy.map(|p| p.registrant_principal) } else { recorded };
+        let amount = u128::from(public_price.unwrap_or(self.params.registration_exposure_sompi()));
+        if amount == 0 && public_price.is_none() {
             return Ok(()); // Decision 3 is off on this network.
         }
         if self.extras.private_common_admission {
             super::bmr1::registration_exposure(self, model, bond, take)?;
+        }
+        if let Some(price) = public_price {
+            super::bmr1::qf1::set_registrant_amount(self, model, take.then_some(price))?;
         }
         let current = self.state.registration_exposure.get(&bond).copied().unwrap_or(0);
         let next = if take {

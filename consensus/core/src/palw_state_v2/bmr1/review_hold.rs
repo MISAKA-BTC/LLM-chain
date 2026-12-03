@@ -60,6 +60,11 @@ impl PalwChainStateV2 {
     }
 
     pub(in crate::palw_state_v2) fn opening_lot_scope(&self, model: Hash64, daa: u64) -> Option<crate::palw_bmr1::RetirementLotScope> {
+        self.opening_lot_scope_with_limit(model, daa, PRIVATE_UNWIND_UNITS)
+    }
+
+    pub(in crate::palw_state_v2) fn opening_lot_scope_with_limit(&self, model: Hash64, daa: u64, limit: u32)
+        -> Option<crate::palw_bmr1::RetirementLotScope> {
         let route = self.kernel_route.as_ref()?;
         let start = scheduled(daa.checked_add(1)?, Hash64::default());
         let used = route
@@ -67,11 +72,11 @@ impl PalwChainStateV2 {
             .range((TABLE, start)..)
             .take_while(|((t, k), _)| *t == TABLE && k.first() == Some(&b'G'))
             .try_fold(0u32, |used, (_, raw)| used.checked_add(borsh::from_slice::<u32>(raw).ok()?))?;
-        let room = PRIVATE_UNWIND_UNITS.checked_sub(used)?.checked_sub(1)?;
+        let room = limit.checked_sub(used)?.checked_sub(1)?;
         let lots = self.bmr1_retirement_lot_scope(model, room).ok()?;
         // Opening freezes spending. Check that this parent's receipt set can
         // already be enumerated by the terminal ballot before taking the hold.
-        self.bmr1_receipt_scope(model, PRIVATE_UNWIND_UNITS).ok()?;
+        self.bmr1_receipt_scope(model, limit).ok()?;
         Some(lots)
     }
 }
@@ -123,7 +128,11 @@ fn each_lot(builder: &mut TransitionBuilder<'_>, r: Record, units: u32, open: bo
 }
 
 pub(in crate::palw_state_v2) fn open(builder: &mut TransitionBuilder<'_>, r: Record, daa: u64) -> Result<crate::palw_bmr1::RetirementLotScope, PalwStateV2Error> {
-    let scope = builder.state.opening_lot_scope(r.terms.model, daa).ok_or(INVALID)?;
+    let limit = builder.extras.bmr1_policy.map_or(PRIVATE_UNWIND_UNITS, |policy| policy.unwind_units);
+    let scope = builder.state.opening_lot_scope_with_limit(r.terms.model, daa, limit).ok_or(INVALID)?;
+    if builder.extras.bmr1_policy.is_some() {
+        builder.write_kernel_row_encoded_v1(TABLE, &qf1::review_limit_key(r.terms.case_id), Some(&limit))?;
+    }
     let units = scope.count.checked_add(1).ok_or(INVALID)?;
     each_lot(builder, r, units, true)?;
     builder.write_kernel_row(TABLE, scheduled(r.terms.deadline, r.terms.model), Some(borsh::to_vec(&units).expect("fixed capacity")))?;
@@ -150,7 +159,8 @@ pub(in crate::palw_state_v2) fn burn_lots(
     }
     let schedule = scheduled(record.terms.deadline, model);
     let units: u32 = builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux_row(TABLE, &schedule).ok_or(INVALID)?;
-    let limit = units.checked_sub(1).filter(|&n| n < PRIVATE_UNWIND_UNITS).ok_or(INVALID)?;
+    let capacity = qf1::review_limit(&builder.state, record.terms.case_id)?;
+    let limit = units.checked_sub(1).filter(|&n| n < capacity).ok_or(INVALID)?;
     let mut debits = Vec::new();
     if builder.state.visit_retirement_lots(model, limit, |debit| debits.push(debit))? != signed {
         return Err(INVALID);
@@ -166,6 +176,7 @@ pub(in crate::palw_state_v2) fn burn_lots(
         let mut source = builder.state.bmr1_source(bond).ok_or(INVALID)?;
         for debit in group {
             let lot = debit.lot;
+            super::qf1::retiring(builder, lot)?;
             let (next, consumed) = source.retire(lot, model, lot.sequence).map_err(|_| INVALID)?;
             if next.reserved != debit.remaining_source_reservation || consumed.remaining != 0 {
                 return Err(INVALID);

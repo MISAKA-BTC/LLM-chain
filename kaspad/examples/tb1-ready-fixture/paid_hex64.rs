@@ -39,6 +39,21 @@ struct Request {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SupplierOffer {
+    signer_seed: PathBuf,
+    bond: kaspa_consensus_core::tx::TransactionOutpoint,
+    lot: u64,
+    principal: u64,
+    maximum_total_fee: u64,
+    max_until_exclusive: u64,
+    response_inputs: [kaspa_consensus_core::tx::TransactionOutpoint; 2],
+    response_fees: [u64; 2],
+    reuse_response_change: bool,
+    publication_fee: Funding,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     MaterialRequestStatus { claim: Hash64, actor: Hash64 },
@@ -55,12 +70,14 @@ enum Operation {
         owner_seed: PathBuf,
         producer_seed: PathBuf,
         producer_bond: kaspa_consensus_core::tx::TransactionOutpoint,
+        supplier: Option<SupplierOffer>,
         fees: [Funding; 3],
     },
     Original {
         owner_seed: PathBuf,
         producer_seed: PathBuf,
         producer_bond: kaspa_consensus_core::tx::TransactionOutpoint,
+        supplier: Option<SupplierOffer>,
         fees: [Funding; 3],
     },
     Final {
@@ -337,7 +354,7 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
         };
         if request_block != case.request_block() { return Err("selected material request changed".into()); }
         let payload = read(&payload, material_reply_max_bytes(MAX_TRACE_PATH_DEPTH))?;
-        case.check_winner_reply(actor, descriptor, &payload).ok_or("opening differs from requested Trace position")?;
+        case.check_public_reply(claim, actor, Some(descriptor), &payload).ok_or("opening differs from requested position")?;
         let marker = material_reply_marker(claim, request_block, &payload);
         let transactions = [fund(&config, a, payload)?, fund(&config, b, reference.encode().to_vec())?];
         output["marker"] = serde_json::json!(hex(&marker));
@@ -492,8 +509,8 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
     let mine = matches!(&request.operation, Operation::Mine { .. });
     let packet = match request.operation {
         Operation::MaterialRequestStatus { .. } | Operation::MaterialReply { .. } | Operation::Challenge { .. } | Operation::Final { .. } => unreachable!("Final returned before inference"),
-        Operation::Mine { owner_seed, producer_seed, producer_bond, fees: [a, b, c] }
-        | Operation::Original { owner_seed, producer_seed, producer_bond, fees: [a, b, c] } => 'candidate: {
+        Operation::Mine { owner_seed, producer_seed, producer_bond, supplier, fees: [a, b, c] }
+        | Operation::Original { owner_seed, producer_seed, producer_bond, supplier, fees: [a, b, c] } => 'candidate: {
             let owner = ml_dsa_87::generate_key_pair(seed(&owner_seed)?);
             let producer = ml_dsa_87::generate_key_pair(seed(&producer_seed)?);
             let key = PalwBondKeyV2(producer_bond);
@@ -503,6 +520,18 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
                 || bonded_beneficiary(&key, bond.payout_payload) != registration.beneficiary
             {
                 return Err("Original signing authority differs".into());
+            }
+            let attribution = params.palw_qf1_supplier_attribution.filter(|p| close.header.daa_score >= p.from_daa && registration.court_policy.is_some());
+            if supplier.is_some() != attribution.is_some() {
+                return Err("funded supplier offer differs from the registered Court policy".into());
+            }
+            if let Some(offer) = &supplier {
+                check_fee_inputs(state, std::slice::from_ref(&offer.publication_fee))?;
+                let spent = [a.point, b.point, c.point, offer.publication_fee.point];
+                if spent[..3].contains(&offer.publication_fee.point) || offer.response_inputs.iter().any(|input|
+                    spent.contains(input) || state.bond(&PalwBondKeyV2(*input)).is_some()) {
+                    return Err("supplier response inputs overlap an Original fee or bond".into());
+                }
             }
             let (artifact, decoder, input) = open_execution()?;
             let directory = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -541,11 +570,28 @@ pub(crate) fn execute(params: &Params, state: &PalwChainStateV2, path: &Path) ->
                 randomness()?,
             )
             .map_err(|_| "producer signature")?;
-            let reference = Moe2AwardReference::for_slot(claim, attempt, &slot)
-                .encode_with_registration(context)
-                .map_err(|_| "invalid Original reference")?;
-            let mut packet = serde_json::json!({"claim":claim,"marker":claim,"body":body,"answer":answer,"transactions":[fund(&config,a,body.publication_payload(&sig))?,
-                fund(&config,b,reference)?,fund(&config,c,producer_consent_payload(&key,&consent))?]});
+            let award = Moe2AwardReference::for_slot(claim, attempt, &slot);
+            let reference = award.encode_with_registration(context).map_err(|_| "invalid Original reference")?;
+            let mut transactions = vec![fund(&config,a,body.publication_payload(&sig))?,
+                fund(&config,b,reference)?,fund(&config,c,producer_consent_payload(&key,&consent))?];
+            if let (Some(offer), Some(attribution), Some(policy)) = (supplier, attribution, registration.court_policy) {
+                use kaspa_consensus_core::palw_tb1::material_supplier::{FUNDED_DOMAIN, SupplierFunding, SupplierTerms};
+                let terms = SupplierTerms { bond: PalwBondKeyV2(offer.bond), lot: offer.lot, principal: offer.principal,
+                    maximum_total_fee: offer.maximum_total_fee, max_until_exclusive: offer.max_until_exclusive };
+                let funding = SupplierFunding { attribution, inputs: offer.response_inputs, fees: offer.response_fees,
+                    reuse_response_change: offer.reuse_response_change };
+                let signer = ml_dsa_87::generate_key_pair(seed(&offer.signer_seed)?);
+                if !state.bond(&terms.bond).is_some_and(|b| b.pubkey.as_slice() == signer.verification_key.as_slice())
+                    || terms.lot == 0 || terms.principal == 0
+                    || funding.total_fee().is_none_or(|fee| fee > terms.maximum_total_fee) {
+                    return Err("invalid supplier signer, lot or authorized fees".into());
+                }
+                let msg = funding.message(terms, &chain, &award, &registration.key, encoded.as_slice().try_into()?, policy);
+                let signature = ml_dsa_87::sign(&signer.signing_key, &msg, FUNDED_DOMAIN, randomness()?)
+                    .map_err(|_| "supplier signature")?;
+                transactions.push(fund(&config, offer.publication_fee, funding.payload(terms, &signature))?);
+            }
+            let mut packet = serde_json::json!({"claim":claim,"marker":claim,"body":body,"answer":answer,"transactions":transactions});
             if let Some((path, bytes)) = retained {
                 packet["retainedOriginal"] = serde_json::json!(path);
                 packet["retainedOriginalJournalBytes"] = serde_json::json!(bytes);

@@ -294,6 +294,7 @@ pub fn verify_exec_close_with_rules(
         names_successor
     } else { false };
     let winner_only = config.palw_ticket_qualified_panel_active_at(point.daa_score);
+    let close_bytes = winner_only.then(|| super::winner_clock::source_body_size(block)).flatten();
     for (slot, row) in rows {
         if !row.accepts_mining_policy(winner_only) {
             return Err(invalid("signed paid mining policy differs from its registration boundary"));
@@ -308,6 +309,17 @@ pub fn verify_exec_close_with_rules(
             return Err(invalid("EXEC input outside its registration history or policy"));
         }
         let Some(quote) = row.quote else { continue };
+        if row.ticket_qualified_panel {
+            let adopted = config.palw_winner_court_clock.ok_or_else(|| invalid("no adopted HEX64 Court service budget"))?;
+            if point.daa_score >= adopted.from_daa {
+                if close_bytes.is_none_or(|size| size > adopted.source_body_bytes)
+                    || config.palw_bmr1_policy.is_none_or(|policy| point.daa_score < policy.from_daa)
+                    || row.court_policy != Some(adopted)
+                    || adopted.deadlines(point.daa_score, row.deadline_exclusive_daa, quote.deadline).is_none() {
+                    return Err(invalid("winner contract differs from adopted Court windows or funding horizon"));
+                }
+            } else if row.court_policy.is_some() { return Err(invalid("premature HEX64 Court clock contract")); }
+        }
         let cut = config.palw_current_protocol_cut();
         if config.palw_current_protocol_active_at(point.daa_score)
             && (!parent.model_mining_authorized_at_cut(row.class_id, point.daa_score, cut)
@@ -393,7 +405,13 @@ pub fn verify_exec_close_with_rules(
                                 || !decoder.accepts_exec(row.vocab, row.max_positions, row.job_tokens, row.decode_tokens)
                             { return Err(invalid("paid HEX64 disclosure differs from active registered decision")); }
                             if row.ticket_qualified_panel {
-                                material_bytes = Some(decoder.maximum_work_material_bytes(row.job_tokens).map_err(invalid)?);
+                                super::winner_capacity::check_direct_disclosures(config, &decoder, row.job_tokens, program)
+                                    .map_err(invalid)?;
+                                if let Some(policy) = row.court_policy {
+                                    let class = state.tir_class_v1(&row.class_id).ok_or_else(|| invalid("missing winner TIR program"))?;
+                                    super::winner_capacity::check_evidence_stock(policy, &decoder, row.job_tokens, &class.program, program.len()).map_err(invalid)?;
+                                }
+                                material_bytes = Some(decoder.winner_reserved_bytes(row.job_tokens, row.court_policy).map_err(invalid)?);
                             }
                             hex64_decisions.insert(accepted, descriptor);
                             continue;
@@ -406,6 +424,9 @@ pub fn verify_exec_close_with_rules(
                     material_bytes
                 };
                 if let Some(bytes) = material_bytes {
+                    if row.court_policy.is_some() {
+                        super::winner_capacity::check_supplier_original_mass(config, row.context_bytes, point.daa_score).map_err(invalid)?;
+                    }
                     super::winner_capacity::winner_stage_masses(config, row.context_bytes, row.job_tokens, row.max_leaves)
                         .map_err(invalid)?;
                     winner_slots.insert(slot, bytes);
@@ -432,6 +453,7 @@ pub fn verify_exec_close_with_rules(
             blue_score: point.blue_score,
             daa_score: point.daa_score,
             private_from,
+            winner_stock_only: config.palw_winner_court_clock.is_some_and(|policy| point.daa_score >= policy.from_daa),
             winner_slots,
             slots,
         },

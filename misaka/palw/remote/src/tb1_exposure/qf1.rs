@@ -12,7 +12,7 @@ pub enum Qf1Use<'a> {
     /// A fresh owner-signed trial against the isolated paid genesis and a registered common YES.
     PrivatePaid { prompt: &'a Qf1Prompt, accepted: Hash64 },
     /// The descriptor is opened against the registered artifact and tokenizer before signing.
-    RegisteredHex64 { ticket_qualified_panel: bool, decoder: &'a qf1::decoder_spec::RegisteredDecoder, frame: &'a [u8], accepted: Hash64, source_digest: Hash64 },
+    RegisteredHex64 { court_policy: Option<kaspa_consensus_core::palw_tb1::winner_clock::Policy>, ticket_qualified_panel: bool, decoder: &'a qf1::decoder_spec::RegisteredDecoder, frame: &'a [u8], accepted: Hash64, source_digest: Hash64 },
     NewMining(&'a Qf1Prompt),
     /// Request a private close to record intent against a specific native vote.
     PrivateBallotIntent { prompt: &'a Qf1Prompt, accepted: Hash64 },

@@ -8,8 +8,8 @@ use super::{
 use kaspa_consensus_core::{
     Hash64,
     palw_artifact::{
-        PalwArtifactMultiproofStreamV1, PalwArtifactOpeningV1, PalwArtifactOperandV1, palw_artifact_opening_path_len_v1,
-        verify_artifact_multiproof_v1, verify_artifact_opening_v1,
+        PalwArtifactMultiproofStreamV1, PalwArtifactOperandV1,
+        verify_artifact_multiproof_v1,
     },
     palw_tir_court_v1::PalwTirInventoryIndexV1,
 };
@@ -17,17 +17,15 @@ use misaka_palw_tir::{
     Dim, TirError, TirErrorKind, TirProgramV1, TirResult,
     demand::{DemandContext, DemandLimits, DemandRequest, DemandSource, DemandTarget, StateSupply, eval_demanded, history_length_v1},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 mod model;
 pub use model::{CourtModel, CourtWeightFile};
 pub mod history;
 pub mod projection;
 
-type Reader<'a> = dyn FnMut(u16, Option<u16>, usize) -> Result<i128, String> + 'a;
-
-const MAX_PIECES: usize = 16;
-pub const MAX_COURT_BYTES: usize = 1 << 20;
+pub use kaspa_consensus_core::palw_qf1::hex64_history::MAX_COURT_BYTES;
+use kaspa_consensus_core::palw_qf1::hex64_history::{Reader, MAX_PIECES, coords, with_parameters};
 
 pub struct PreCarryRequest {
     pub position: u32,
@@ -118,18 +116,6 @@ fn recompute(
     header.extend(q.first_lane.to_le_bytes());
     header.push(count as u8);
     Ok(ExpectedTile { index, header, values: v, dtype: target.out.dtype })
-}
-
-fn coords(
-    p: &TirProgramV1,
-    index: &PalwTirInventoryIndexV1,
-    j: u16,
-    layer: Option<u16>,
-    element: usize,
-) -> Result<(u32, u64), String> {
-    let width = p.params[j as usize].dtype.width();
-    let byte = u64::try_from(element.checked_mul(width).ok_or("parameter byte overflow")?).map_err(|_| "parameter offset")?;
-    Ok((index.leaf_of(j, layer, byte).ok_or("parameter outside inventory")?, byte))
 }
 
 fn field(out: &mut Vec<u8>, data: &[u8]) -> Result<(), String> {
@@ -224,19 +210,6 @@ fn prepare_parameters(
     Ok(out)
 }
 
-fn take<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
-    let (v, r) = input.split_at_checked(n).ok_or("truncated parameter evidence")?;
-    *input = r;
-    Ok(v)
-}
-fn word(input: &mut &[u8]) -> Result<u32, String> {
-    Ok(u32::from_le_bytes(take(input, 4)?.try_into().expect("word")))
-}
-fn read_field<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], String> {
-    let n = word(input)?;
-    take(input, n as usize)
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreCarryOutcome {
     Matches,
@@ -269,63 +242,3 @@ pub fn check_pre_carry(
     Ok(PreCarryOutcome::Matches)
 }
 
-fn with_parameters<T>(
-    spec: &[u8; 64],
-    mut evidence: &[u8],
-    tag: &[u8; 8],
-    evaluate: impl FnOnce(&TirProgramV1, &mut Reader<'_>) -> Result<T, String>,
-) -> Result<T, String> {
-    if evidence.len() > MAX_COURT_BYTES || take(&mut evidence, 8)? != tag {
-        return Err("invalid parameter evidence".into());
-    }
-    let base = read_field(&mut evidence)?;
-    let frame = read_field(&mut evidence)?;
-    let program = read_field(&mut evidence)?;
-    let desc = DecoderSpec::from_hex64_preimages(spec, base, frame)?;
-    if blake2b_simd::blake2b(program).as_bytes() != desc.program_digest {
-        return Err("incorrect TIR program".into());
-    }
-    let p = TirProgramV1::decode_canonical(program).map_err(|e| e.to_string())?;
-    let index = PalwTirInventoryIndexV1::new(&p).ok_or("invalid inventory")?;
-    if index.leaf_count() != desc.inventory_leaves {
-        return Err("inventory count mismatch".into());
-    }
-    let n = usize::from(take(&mut evidence, 1)?[0]);
-    if n > MAX_PIECES {
-        return Err("excessive parameter pieces".into());
-    }
-    let mut pieces = BTreeMap::new();
-    for _ in 0..n {
-        let leaf = word(&mut evidence)?;
-        let (j, layer, start, len) = index.piece_of(leaf).ok_or("invalid parameter leaf")?;
-        let bytes = take(&mut evidence, len as usize)?;
-        let path_len = palw_artifact_opening_path_len_v1(desc.inventory_leaves, leaf).ok_or("invalid inventory path")?;
-        let mut path = Vec::new();
-        for _ in 0..path_len {
-            path.push(Hash64::from_bytes(take(&mut evidence, 64)?.try_into().expect("hash")));
-        }
-        let operand =
-            PalwArtifactOperandV1 { tensor_name: p.params[j as usize].name.clone(), layer, row_start: start, bytes: bytes.to_vec() };
-        let opening = PalwArtifactOpeningV1 { operand, leaf_index: leaf, leaf_count: desc.inventory_leaves, path };
-        verify_artifact_opening_v1(&opening, Hash64::from_bytes(desc.inventory_root)).map_err(|e| e.to_string())?;
-        if pieces.insert(leaf, (u64::from(start), bytes)).is_some() {
-            return Err("duplicate parameter leaf".into());
-        }
-    }
-    if !evidence.is_empty() {
-        return Err("trailing parameter evidence".into());
-    }
-    let mut used = BTreeSet::new();
-    let expected = evaluate(&p, &mut |j, l, i| {
-        let (leaf, byte) = coords(&p, &index, j, l, i)?;
-        let (start, data) = pieces.get(&leaf).ok_or("missing parameter piece")?;
-        let at = usize::try_from(byte.checked_sub(*start).ok_or("invalid piece")?).map_err(|_| "invalid offset")?;
-        let dtype = p.params[j as usize].dtype;
-        used.insert(leaf);
-        Ok(dtype.decode_le(data.get(at..at + dtype.width()).ok_or("invalid parameter range")?))
-    })?;
-    if used.len() != pieces.len() {
-        return Err("unused parameter pieces".into());
-    }
-    Ok(expected)
-}

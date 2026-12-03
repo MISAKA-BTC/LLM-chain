@@ -48,6 +48,25 @@ pub fn finish_signed_carrier_v1(
     funding: &UtxoEntry,
     replaces_feerate: Option<f64>,
 ) -> Result<Transaction, String> {
+    signed_carrier(config, kp, payload, subnetwork, rent, extra_outputs, funding_outpoint, funding, replaces_feerate, None)
+}
+
+/// Pay the fee authorized for a specific material reply or its reference.
+pub fn fund_supplier_response(config: &Config, kp: &ml_dsa_87::MLDSA87KeyPair, point: TransactionOutpoint,
+    entry: &UtxoEntry, packet: Vec<u8>, fee: u64, local_cap: u64) -> Result<Transaction, String> {
+    let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+        &kaspa_hashes::blake2b_512_address_payload(kp.verification_key.as_ref()).as_bytes());
+    if fee == 0 || fee > local_cap || entry.is_coinbase || entry.script_public_key != script {
+        return Err("supplier input or price outside local fee authority".into());
+    }
+    signed_carrier(config, kp, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, &[], point, entry, None, Some(fee))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn signed_carrier(config: &Config, kp: &ml_dsa_87::MLDSA87KeyPair, payload: Vec<u8>,
+    subnetwork: kaspa_consensus_core::subnets::SubnetworkId, rent: u64, extra_outputs: &[TransactionOutput],
+    funding_outpoint: TransactionOutpoint, funding: &UtxoEntry, replaces_feerate: Option<f64>, exact_fee: Option<u64>)
+    -> Result<Transaction, String> {
     let params = &config.params;
     let mass_calculator = MassCalculator::new(
         params.mass_per_tx_byte,
@@ -104,7 +123,7 @@ pub fn finish_signed_carrier_v1(
         None => fee,
     };
 
-    let unsigned = build(fee, vec![])?;
+    let unsigned = build(exact_fee.unwrap_or(fee), vec![])?;
     let mtx = MutableTransaction::with_entries(unsigned, vec![funding.clone()]);
     // Storage mass depends on the real change after fees and rent.
     let storage_mass =

@@ -135,6 +135,23 @@ impl BranchExecInput<'_> {
         Ok((outcome == TerminalOutcome::ComputationRefuted).then(|| [payload, reference.encode().to_vec()]))
     }
 
+    /// Mode zero reconstructs the Input root entirely from the certified job.
+    pub(super) fn public_input_root_case(
+        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+    ) -> io::Result<Option<[Vec<u8>; 2]>> {
+        let job = self.input.terms.job_tokens;
+        let size = job.len().checked_mul(4).and_then(|n| n.checked_add(1))
+            .filter(|&n| n <= Qf1TerminalRelation::ExecInput.max_disclosure_bytes())
+            .ok_or_else(|| invalid("certified job exceeds QF1 input evidence limit"))?;
+        let mut disclosure = Vec::with_capacity(size);
+        disclosure.push(0);
+        for token in job {
+            disclosure.extend_from_slice(&token.to_le_bytes());
+        }
+        self.check_public_terminal_relation(native, state, original, Qf1TerminalRelation::ExecInput, &disclosure)
+    }
+
     /// Check the signed trace length using the registered program. This local
     /// relation needs neither a producer opening nor a supplied fault position.
     pub fn public_trace_geometry_case(

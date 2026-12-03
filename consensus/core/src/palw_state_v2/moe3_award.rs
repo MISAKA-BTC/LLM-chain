@@ -323,8 +323,13 @@ pub(super) fn apply(
     let allocation = reservation.allocation();
     let budget = allocation.models[&model];
     let authority = builder.state.mad2_admission_authority().ok_or(bad("MOE3 BFT service owner absent"))?;
-    let period = parent.last_point().ok_or(bad("MOE3 service source missing"))?.daa_score / crate::palw_tb1::mad2_admission::service::PERIOD_DAA;
-    let service = parent.moe3_service_plan(period);
+    let source_daa = parent.last_point().ok_or(bad("MOE3 service source missing"))?.daa_score;
+    let policy = builder.extras.bmr1_policy.filter(|p| source_daa >= p.from_daa);
+    let period = match policy {
+        Some(p) => p.period(source_daa).ok_or(bad("invalid BMR1 service period"))?,
+        None => source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA,
+    };
+    let service = parent.bmr1_service_plan(policy, period);
     if service.as_ref().is_some_and(|(owner, plan)| *owner != authority.block || plan.period != period || plan.payees.is_empty()) {
         return Err(bad("MOE3 service plan differs from source authority"));
     }

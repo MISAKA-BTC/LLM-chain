@@ -36,7 +36,7 @@ struct CloseHistory<'a>(&'a VirtualStateProcessor);
 impl ConsensusApi for CloseHistory<'_> {
     fn get_block(&self, block: Hash64) -> ConsensusResult<Block> {
         let header = self.get_header(block)?;
-        let txs = self.0.block_transactions_store.get(block).map_err(|_| ConsensusError::BlockNotFound(block))?;
+        let txs = self.0.qf1_source_transactions(block).map_err(|_| ConsensusError::BlockNotFound(block))?;
         Ok(Block::from_arcs(header, txs))
     }
 
@@ -104,11 +104,19 @@ impl VirtualStateProcessor {
                     )
                 {
                     template.miner_data.extra_data.extend_from_slice(&marker);
-                } else if self.palw_tb1_panel_policy_at(daa).is_some()
-                    && let Some(marker) = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::requested_verdict(&template.block.transactions)
-                    && self.tb1_template_parent_state(template.selected_parent_hash)?.qf1_terminal_verdict_pending(&marker, daa)
-                {
-                    template.miner_data.extra_data.extend_from_slice(&marker);
+                } else if self.palw_tb1_panel_policy_at(daa).is_some() {
+                    let requested = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::requested_verdict(&template.block.transactions);
+                    let state = self.tb1_template_parent_state(template.selected_parent_hash)?;
+                    let marker = match requested {
+                        Some(marker) => state.qf1_terminal_verdict_pending(&marker, daa).then_some(marker),
+                        None => state.next_winner_verdict(daa, &mut self.qf1_template_verdict_cursor.lock())
+                            .map_err(|_| RuleError::LocalNativeStateContextUnavailable(
+                                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                            ))?,
+                    };
+                    if let Some(marker) = marker {
+                        template.miner_data.extra_data.extend_from_slice(&marker);
+                    }
                 }
                 return Ok(());
             }
@@ -129,7 +137,7 @@ impl VirtualStateProcessor {
         }
         if matches!(
             &tag,
-            PUBLIC_END_REQUEST_TAG | REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG
+            PUBLIC_END_REQUEST_TAG | REQUEST_TAG | REPLY_TAG | kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::PARAMETER_TAG | kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG
                 | kaspa_consensus_core::palw_tb1::qf1_work_carrier::FINAL_TAG
                 | kaspa_consensus_core::palw_tb1::panel_mismatch::TAG
                 | kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG
@@ -225,7 +233,7 @@ impl VirtualStateProcessor {
                     {
                         return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
                     }
-                    if !state.bmr1_review_funding_available(model, |point| stores.utxo_set.get(point).map(|entry| entry.amount)) {
+                    if !state.bmr1_review_funding_with_policy(model, self.native_redemption_params_v33.palw_bmr1_policy.filter(|p| template.block.header.daa_score >= p.from_daa), |point| stores.utxo_set.get(point).map(|entry| entry.amount)) {
                         return Ok(());
                     }
                 }
@@ -304,11 +312,25 @@ impl VirtualStateProcessor {
             }
             return Ok(());
         }
+        if tag == kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::PARAMETER_TAG {
+            use kaspa_consensus_core::{palw_tb1::qf1_terminal_carrier::ParameterPiece, utxo::utxo_view::UtxoView,
+                palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
+            let Ok(reference) = Moe2AwardReference::from_transactions(candidate.transactions.iter()) else { return Ok(()) };
+            let Some((origin, _)) = state.qf1_original_receipt(reference.claim) else { return Ok(()) };
+            let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1();
+            let origin = self.qf1_source_block_at(&state, origin).map_err(unavailable)?;
+            let close = self.qf1_source_block_at(&state, reference.close).map_err(unavailable)?;
+            if let Some((_, marker)) = ParameterPiece::prepare(self.palw_network_domain_v2().as_bytes(), &state, parent,
+                &candidate, &origin, &close, |point| self.virtual_stores.read().utxo_set.get(point)) {
+                template.miner_data.extra_data.extend_from_slice(&marker);
+            }
+            return Ok(());
+        }
         if tag == kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG {
             use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
-            use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRuling};
+            use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1FilingSource, Qf1TerminalCarrier, Qf1TerminalRuling};
             let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else { return Ok(()) };
-            let Ok(case) = Qf1TerminalCarrier::from_block(&candidate) else { return Ok(()) };
+            let Ok((case, filing_tx)) = Qf1TerminalCarrier::filing_from_block(&candidate) else { return Ok(()) };
             let reference = source.reference;
             let Some((origin, deadline)) = state.qf1_original_receipt(reference.claim) else { return Ok(()) };
             if self.palw_tb1_panel_policy_at(candidate.header.daa_score).is_none() || state.tb1_exec_certificate(reference.close).is_none()
@@ -319,15 +341,24 @@ impl VirtualStateProcessor {
             let history = CloseHistory(self);
             let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1();
             if reference.close == origin
-                || !history.is_chain_ancestor_of(reference.close, origin).map_err(unavailable)?
-                || !history.is_chain_ancestor_of(origin, parent).map_err(unavailable)?
+                || match state.qf1_source_close(reference.claim) {
+                    Some(bound) => bound != reference.close,
+                    None => !history.is_chain_ancestor_of(reference.close, origin).map_err(unavailable)?
+                        || !history.is_chain_ancestor_of(origin, parent).map_err(unavailable)?,
+                }
                 || state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted)
             {
                 return Ok(());
             }
-            let fetch = |hash| history.get_block(hash).map_err(unavailable);
+            let fetch = |hash| self.qf1_source_block_at(&state, hash).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1());
             let origin = fetch(origin)?;
             let close = fetch(reference.close)?;
+            if state.qf1_deadlines(reference.claim).is_some() {
+                use kaspa_consensus_core::utxo::utxo_view::UtxoView;
+                if Qf1FilingSource::from_transaction(filing_tx, |point| self.virtual_stores.read().utxo_set.get(point)).funding.is_none() {
+                    return Ok(());
+                }
+            }
             if let Some(marker) = Qf1TerminalRuling::public_refutation_marker(
                 self.palw_network_domain_v2().as_bytes(), &state, source, &close, &origin, &candidate,
             ) {
@@ -347,9 +378,17 @@ impl VirtualStateProcessor {
             let Ok(reference) = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::from_transactions(
                 candidate.transactions.iter(),
             ) else { return Ok(()) };
+            if state.qf1_deadlines(reference.claim).is_some() && matches!(tag, REQUEST_TAG | PUBLIC_END_REQUEST_TAG | REPLY_TAG) {
+                use kaspa_consensus_core::utxo::utxo_view::UtxoView;
+                if !kaspa_consensus_core::palw_tb1::panel_material::paid_material_carrier(&candidate, tag,
+                    |point| self.virtual_stores.read().utxo_set.get(point)) { return Ok(()); }
+            }
             let marker = if matches!(tag, PUBLIC_END_REQUEST_TAG | REQUEST_TAG) {
                 self.prepare_qf1_material_request(&state, parent, &candidate, reference, None)
-                    .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?.map(|(_, marker)| marker)
+                    .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?.and_then(|(request, marker)| {
+                        use kaspa_consensus_core::utxo::utxo_view::UtxoView;
+                        request.funding_valid(&candidate, |point| self.virtual_stores.read().utxo_set.get(point)).then_some(marker)
+                    })
             } else if tag == APPROVAL_TAG {
                 state.qf1_panel_reply_marker(self.palw_network_domain_v2().as_bytes(), reference.claim, parent, &candidate)
             } else if tag == MISMATCH_TAG {

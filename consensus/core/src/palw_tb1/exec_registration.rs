@@ -14,6 +14,7 @@ pub const QF1_LOCAL_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/QF1-Q3-8B-A16-
 pub const QF1_PRIVATE_PAID_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/QF1-Q3-8B-A16-8K-v1/isolated-paid/v1";
 pub const HEX64_PAID_CONTEXT_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v1";
 /// Signed EXEC registration policy for winner-only G14 intake.
+pub const HEX64_COURT_CONTEXT_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v3";
 pub const HEX64_TICKET_QUALIFIED_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v2";
 pub const QF1_BALLOT_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/QF1-Q3-8B-A16-8K-v1/mining-intent/mad2/v1";
 pub const TIR_CONTEXT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/TIR-input/012-byte3/v2";
@@ -35,6 +36,7 @@ pub struct ExecRegistration<'a> {
     pub(super) context_bytes: usize,
     pub profile: ExecRegistrationProfile,
     pub ticket_qualified_panel: bool,
+    pub court_policy: Option<super::winner_clock::Policy>,
     pub preparation: Hash64,
     pub qualified_rounds: Hash64,
     pub registration_anchor: Hash64,
@@ -109,7 +111,8 @@ impl<'a> ExecRegistration<'a> {
     pub(super) fn decode(mut bytes: &'a [u8], key: [u8; 64]) -> Result<Self, ExecRegistrationError> {
         use ExecRegistrationError::{Encoding, Terms};
         let context_bytes = bytes.len();
-        let ticket_qualified_panel = bytes.starts_with(HEX64_TICKET_QUALIFIED_DOMAIN);
+        let timed = bytes.starts_with(HEX64_COURT_CONTEXT_DOMAIN);
+        let ticket_qualified_panel = timed || bytes.starts_with(HEX64_TICKET_QUALIFIED_DOMAIN);
         let profile = if let Some(rest) = bytes.strip_prefix(QF1_LOCAL_CONTEXT_DOMAIN) {
             bytes = rest;
             ExecRegistrationProfile::Qf1Local {
@@ -123,7 +126,7 @@ impl<'a> ExecRegistration<'a> {
                 descriptor: Hash64::from_bytes(*take(&mut bytes)?),
                 source: Hash64::from_bytes(*take(&mut bytes)?),
             }
-        } else if let Some(rest) = bytes.strip_prefix(HEX64_PAID_CONTEXT_DOMAIN).or_else(|| bytes.strip_prefix(HEX64_TICKET_QUALIFIED_DOMAIN)) {
+        } else if let Some(rest) = bytes.strip_prefix(HEX64_PAID_CONTEXT_DOMAIN).or_else(|| bytes.strip_prefix(HEX64_TICKET_QUALIFIED_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_COURT_CONTEXT_DOMAIN)) {
             bytes = rest;
             ExecRegistrationProfile::RegisteredPaidHex64 {
                 accepted: Hash64::from_bytes(*take(&mut bytes)?),
@@ -164,6 +167,11 @@ impl<'a> ExecRegistration<'a> {
         let max_leaves = u64::from_be_bytes(*take(&mut bytes)?);
         let open_daa = u64::from_be_bytes(*take(&mut bytes)?);
         let deadline_exclusive_daa = u64::from_be_bytes(*take(&mut bytes)?);
+        let court_policy = if timed {
+            let terms = borsh::from_slice::<super::winner_clock::Policy>(take::<{super::winner_clock::POLICY_BYTES}>(&mut bytes)?).map_err(|_| Encoding)?;
+            if !terms.valid() { return Err(Terms); }
+            Some(terms)
+        } else { None };
         let quote = if bytes.is_empty() {
             None
         } else {
@@ -212,6 +220,7 @@ impl<'a> ExecRegistration<'a> {
             context_bytes,
             profile,
             ticket_qualified_panel,
+            court_policy,
             preparation,
             qualified_rounds,
             registration_anchor,

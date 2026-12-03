@@ -26,13 +26,14 @@ pub fn verify_tile<'a>(
     opening: &'a PalwArtifactMultiproofV1,
 ) -> TirResult<&'a [u8]> {
     let bytes = authenticate_tile(key, pos, index, expected_root, opening)?;
+    if bytes.len() > MAX_NUMERIC_TILE_BYTES { return Err(invalid("oversized numerical tile")); }
     if bytes.get(..4) != Some(pos.to_le_bytes().as_slice()) {
         return Err(invalid("incorrect decoder trace tile position"));
     }
     Ok(bytes)
 }
 
-fn authenticate_tile<'a>(
+pub(crate) fn authenticate_tile<'a>(
     key: &[u8; 64],
     pos: u32,
     index: u32,
@@ -46,7 +47,7 @@ fn authenticate_tile<'a>(
         || operand.tensor_name != TILE_DOMAIN
         || operand.layer.is_some()
         || operand.row_start != 0
-        || operand.bytes.len() > 2048
+        || operand.bytes.len() > crate::palw_tb1::panel_material::MAX_TRACE_RECORD_BYTES
         || opening.siblings.len() > 32
     {
         return Err(invalid("incorrect decoder trace tile coordinates"));
@@ -150,12 +151,22 @@ pub fn open_ticket_tile<'a>(
     Ok(open_position_tile(spec, attempt, ticket, pos, TileIndex::Absolute(index), witness)?.bytes)
 }
 
+/// Authenticate a disclosed tile even when its own position field is the disputed byte range.
+pub fn authenticate_ticket_tile<'a>(
+    spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32], pos: u32, index: u32, witness: &'a [u8],
+) -> Result<&'a [u8], String> {
+    Ok(open_position_tile(spec, attempt, ticket, pos, TileIndex::Geometry(index), witness)?.bytes)
+}
+
 enum TileIndex {
     Absolute(u32),
     Geometry(u32),
     Readout { chunk: u32, chunks: u32 },
 }
 struct OpenTile<'a> {
+    outer_path: &'a [u8],
+    inner_path: &'a [u8],
+    position_fields: &'a [u8],
     tiles: u32,
     bytes: &'a [u8],
     counts: [u64; 4],
@@ -171,7 +182,9 @@ fn open_position_tile<'a>(
 ) -> Result<OpenTile<'a>, String> {
     use crate::palw_artifact::{PalwArtifactMultiproofV1, PalwArtifactOperandV1};
 
-    if witness.len() > MAX_TICKET_TILE_BYTES || take(&mut witness, 8)? != b"PALWTOP1" {
+    let geometry = matches!(selection, TileIndex::Geometry(_));
+    let max_tile = if geometry { crate::palw_tb1::panel_material::MAX_TRACE_RECORD_BYTES } else { MAX_NUMERIC_TILE_BYTES };
+    if witness.len() > MAX_TICKET_TILE_BYTES - MAX_NUMERIC_TILE_BYTES + max_tile || take(&mut witness, 8)? != b"PALWTOP1" {
         return Err("invalid ticket opening header".into());
     }
     let (counts, roots) = headers(spec, attempt, ticket, &mut witness)?;
@@ -180,6 +193,7 @@ fn open_position_tile<'a>(
         return Err("selected position outside trace".into());
     }
     let tiles = u32::from_le_bytes(array(&mut witness)?);
+    let position_fields = witness;
     let position_root = Hash64::from_bytes(array(&mut witness)?);
     let decision = u64::from(pos) >= counts[0] - 1;
     let marker = take(&mut witness, 1)?;
@@ -214,12 +228,15 @@ fn open_position_tile<'a>(
             first,
         ],
     );
+    let position_fields = &position_fields[..position_fields.len() - witness.len()];
+    let path = witness;
     let node = path_top(at, count, node, &mut witness)?;
+    let outer_path = &path[..path.len() - witness.len()];
     if hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[spec, attempt, &[4], &count.to_le_bytes(), &node.as_bytes()]) != roots[3] {
         return Err("position differs from ticket Trace root".into());
     }
     let len = u16::from_le_bytes(array(&mut witness)?) as usize;
-    if len > 2048 || witness.len() < len || !(witness.len() - len).is_multiple_of(64) || (witness.len() - len) / 64 > 32 {
+    if len > max_tile || witness.len() < len || !(witness.len() - len).is_multiple_of(64) || (witness.len() - len) / 64 > 32 {
         return Err("invalid numerical tile or sibling length".into());
     }
     let bytes = take(&mut witness, len)?;
@@ -232,11 +249,28 @@ fn open_position_tile<'a>(
         verify_tile(spec, pos, index, position_root, &proof)
     }
     .map_err(|e| e.to_string())?;
-    Ok(OpenTile { bytes, counts, roots, tiles })
+    Ok(OpenTile { outer_path, inner_path: witness, position_fields, bytes, counts, roots, tiles })
+}
+
+/// Decompose an authenticated local ticket witness into its two canonical ledger records.
+pub(super) fn visit_ticket_opening(spec: &[u8;64], attempt: &[u8;32], ticket: &[u8;32],
+    pos: u32, tile: u32, witness: &[u8], visit: &mut impl FnMut(crate::palw_tb1::panel_material::PublicOpening, &[u8], &[u8]) -> Result<(), String>)
+    -> Result<(), String> {
+    use crate::palw_tb1::panel_material::PublicOpening;
+    let opened = open_position_tile(spec, attempt, ticket, pos, TileIndex::Absolute(tile), witness)?;
+    let mut record = vec![1];
+    record.extend(pos.to_le_bytes());
+    record.extend(u64::from(opened.tiles).to_le_bytes());
+    record.extend(opened.position_fields);
+    let outer = PublicOpening { tree: super::TreeKind::Trace, index: u64::from(pos), tile: None };
+    visit(outer, &record, opened.outer_path)?;
+    visit(PublicOpening { tile: Some(tile), ..outer }, opened.bytes, opened.inner_path)
 }
 
 /// Header, two paths of at most 32 siblings each and at most 2048 bytes of tile data.
-pub const MAX_TICKET_TILE_BYTES: usize = 8 + 4 * 72 + 4 + 64 + 1 + 8 + 2 * 32 * 64 + 2 + 2048;
+const MAX_NUMERIC_TILE_BYTES: usize = 2048;
+pub const MAX_GEOMETRY_TILE_BYTES: usize = MAX_TICKET_TILE_BYTES - MAX_NUMERIC_TILE_BYTES + crate::palw_tb1::panel_material::MAX_TRACE_RECORD_BYTES;
+pub const MAX_TICKET_TILE_BYTES: usize = 8 + 4 * 72 + 4 + 64 + 1 + 8 + 2 * 32 * 64 + 2 + MAX_NUMERIC_TILE_BYTES;
 
 pub struct ReadoutDifference {
     pub lane: u32,
@@ -347,10 +381,42 @@ pub fn judge_geometry(
     class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1,
     mut wire: &[u8],
 ) -> Result<bool, String> {
-    if wire.len() > MAX_TICKET_TILE_BYTES + 15 {
+    if wire.len() > MAX_GEOMETRY_TILE_BYTES + 15 {
         return Err("oversized geometry opening".into());
     }
     let mode = take(&mut wire, 1)?[0];
+    if mode == 2 {
+        let kind = take(&mut wire, 1)?[0];
+        let index = u64::from_le_bytes(array(&mut wire)?);
+        let (counts, roots) = headers(spec, attempt, ticket, &mut wire)?;
+        let len = usize::from(u16::from_le_bytes(array(&mut wire)?));
+        if len > 4096 || !(2..=4).contains(&kind) { return Err("invalid work record relation".into()); }
+        let record = take(&mut wire, len)?;
+        let tree = usize::from(kind - 1);
+        super::hex64_terminal::verify_work_leaf(spec, attempt, kind, counts[tree], index, record, roots[tree], &mut wire)?;
+        if !wire.is_empty() { return Err("trailing work record proof".into()); }
+        if kind == 4 {
+            if index != counts[3] - 1 { return Err("expected terminal record".into()); }
+            return Ok(len != 210);
+        }
+        class.check_program_v1()?;
+        let p = misaka_palw_tir::TirProgramV1::decode_canonical(&class.program).map_err(|e| e.to_string())?;
+        if kind == 2 {
+            return Ok(<[u8; 4]>::try_from(record).map_or(true, |bytes| u32::from_le_bytes(bytes) >= p.token_bound));
+        }
+        let layer = *p.schedule.layers.last().ok_or("missing Readout layer")?;
+        let block = p.blocks.get(usize::from(layer)).ok_or("invalid Readout layer")?;
+        let carry = *block.carry_out.first().ok_or("missing Readout carry")?;
+        let [misaka_palw_tir::Dim::Fixed(width)] = block.nodes.get(usize::from(carry)).ok_or("invalid Readout carry")?.out.shape.as_slice() else {
+            return Err("variable Readout width".into());
+        };
+        let chunks = u64::from(width.div_ceil(64));
+        if chunks == 0 { return Err("empty Readout vector".into()); }
+        let decision = u32::try_from(index / chunks).map_err(|_| "decision overflow")?;
+        let lane = (index % chunks) as u32 * 64;
+        return Ok(len != 8 + 4 * (*width - lane).min(64) as usize ||
+            record.get(..4) != Some(decision.to_le_bytes().as_slice()) || record.get(4..8) != Some(lane.to_le_bytes().as_slice()));
+    }
     if mode > 1 {
         return Err("unknown geometry opening mode".into());
     }
@@ -392,7 +458,7 @@ pub fn judge_geometry(
     let occurrence = word(&mut wire)? as usize;
     let node = u16::from_le_bytes(array(&mut wire)?);
     let lane = word(&mut wire)?;
-    if !lane.is_multiple_of(64) || wire.len() > MAX_TICKET_TILE_BYTES {
+    if !lane.is_multiple_of(64) || wire.len() > MAX_GEOMETRY_TILE_BYTES {
         return Err("invalid geometry lane or opening size".into());
     }
     let layout = greedy::DecisionLogits::for_node(spec, position, &program, &info, occurrence, node)?;

@@ -258,6 +258,8 @@ pub struct Args {
     pub palw_kernel_register_class_dry_run: bool,
     /// **Lane KNODE**: the producer also writes each demand answer here as a `.palwresp` file (`--palw-kernel-export-dir`).
     pub palw_kernel_export_dir: Option<String>,
+    /// Independent public QF1 monitoring and material funding directory.
+    pub palw_court_worker_dir: Option<String>,
     /// Enrolled bootstrap holder configuration and release outbox.
     pub palw_tb1_holder_dir: Option<String>,
     /// Provision a new custody journal for an existing roster identity, then exit.
@@ -1024,6 +1026,7 @@ impl Default for Args {
             palw_kernel_register_class: None,
             palw_kernel_register_class_dry_run: false,
             palw_kernel_export_dir: None,
+            palw_court_worker_dir: None,
             palw_tb1_holder_dir: None,
             palw_tb1_enroll_dir: None,
             #[cfg(feature = "private-integration-config")]
@@ -3376,6 +3379,11 @@ pub fn cli() -> Command {
                 .help("Initialize new TB1 custody journals for this network's pinned roster identity and exit. Existing custody is refused."),
         )
         .arg(
+            Arg::new("palw-court-worker-dir").long("palw-court-worker-dir").require_equals(true)
+                .value_parser(clap::value_parser!(String)).conflicts_with("palw-tb1-enroll-dir")
+                .help("Monitor QF1 Originals and serve public openings using this directory’s pinned genesis and dedicated fee inputs."),
+        )
+        .arg(
             Arg::new("palw-tb1-holder-dir").long("palw-tb1-holder-dir").require_equals(true).value_parser(clap::value_parser!(String)).help("Run the configured TB1 release or QF1 material holder with its pinned plan and custody directory."),
         )
         .arg(
@@ -4259,6 +4267,7 @@ impl Args {
             #[cfg(feature = "private-integration-config")]
             private_extra_tb1_holder_dir: None,
             palw_tb1_enroll_dir: m.get_one::<String>("palw-tb1-enroll-dir").cloned(),
+            palw_court_worker_dir: m.get_one::<String>("palw-court-worker-dir").cloned().or(defaults.palw_court_worker_dir),
             palw_tb1_holder_dir: m.get_one::<String>("palw-tb1-holder-dir").cloned().or(defaults.palw_tb1_holder_dir),
             palw_kernel_export_dir: m.get_one::<String>("palw-kernel-export-dir").cloned().or(defaults.palw_kernel_export_dir),
             palw_kernel_relay_dir: m.get_one::<String>("palw-kernel-relay-dir").cloned().or(defaults.palw_kernel_relay_dir),
