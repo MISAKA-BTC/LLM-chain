@@ -171,6 +171,28 @@ pub(super) fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf
     Ok(())
 }
 
+fn opening_depth(count: u64) -> Result<usize, &'static str> {
+    if count == 0 { return Err("empty winner work tree"); }
+    let depth = (u64::BITS - (count - 1).leading_zeros()) as usize;
+    if depth > super::panel_material::MAX_TRACE_PATH_DEPTH { return Err("winner tree exceeds opening depth"); }
+    Ok(depth)
+}
+
+fn trace_opening_stock(positions: u64, max_tiles: u32) -> Result<u128, &'static str> {
+    use super::panel_material::material_reply_max_bytes;
+    let depth = opening_depth(positions.checked_add(1).ok_or("winner Trace count overflow")?)?;
+    let pending = material_reply_max_bytes(depth) as u128;
+    // opened_tile_root only installs a child root from a 78- or 86-byte Trace
+    // opening. At that point OPENING_BYTES holds its u16 length, record and path,
+    // even if the deposit was late and the original supplier remains liable.
+    // A malformed position can still use its full parent reservation on its own.
+    let supplied = (2 + 86 + depth * 64) as u128;
+    let child_bytes = material_reply_max_bytes(opening_depth(u64::from(max_tiles))?) as u128;
+    let position_peak = pending.max(supplied + u128::from(max_tiles) * child_bytes);
+    // End has no child tree and can use the full pending reservation.
+    Ok(u128::from(positions) * position_peak + pending)
+}
+
 /// Protect enough stock even if different requesters select disjoint coordinates.
 pub(super) fn check_evidence_stock(policy: super::winner_clock::Policy, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
     job: u32, program: &[u8], descriptor_bytes: usize) -> Result<(), &'static str> {
@@ -188,18 +210,12 @@ pub(super) fn check_evidence_stock(policy: super::winner_clock::Policy, decoder:
     let per_position = crate::palw_qf1::hex64_history_bounds::check(&p, &info, last, inventory.leaf_count(), headers)?;
     let answers = u64::from(decoder.spec.max_new_tokens);
     let trees = [positions + 1 - answers, answers, answers * u64::from(decoder.spec.width.div_ceil(64)), positions + 1];
-    let charge = |count: u64| -> Result<u128, &'static str> {
-        if count == 0 { return Err("empty winner work tree"); }
-        let depth = (u64::BITS - (count - 1).leading_zeros()) as usize;
-        if depth > super::panel_material::MAX_TRACE_PATH_DEPTH { return Err("winner tree exceeds opening depth"); }
-        Ok(u128::from(count) * super::panel_material::material_reply_max_bytes(depth) as u128)
-    };
-    let mut bytes = inventory.parameter_fragment_stock_bytes()
-        + u128::from(positions) * charge(u64::from(policy.max_position_tiles))?;
-    let mut records = u128::from(positions) * u128::from(policy.max_position_tiles);
-    for count in trees {
-        bytes += charge(count)?;
-        records += u128::from(count);
+    let mut bytes = inventory.parameter_fragment_stock_bytes() + trace_opening_stock(positions, policy.max_position_tiles)?;
+    let records = u128::from(positions) * u128::from(policy.max_position_tiles)
+        + trees.iter().copied().map(u128::from).sum::<u128>();
+    for count in &trees[..3] {
+        let charge = super::panel_material::material_reply_max_bytes(opening_depth(*count)?) as u128;
+        bytes += u128::from(*count) * charge;
     }
     let delay = u128::from(policy.daa_per_service_unit);
     let data_turns = records.checked_mul(2).and_then(|n| n.checked_mul(delay)).ok_or("winner service time overflow")?;
@@ -219,6 +235,20 @@ pub(super) fn check_evidence_stock(policy: super::winner_clock::Policy, decoder:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trace_stock_protects_pending_parent_or_supplied_parent_with_all_children() {
+        use super::super::panel_material::material_reply_max_bytes;
+        let pending = material_reply_max_bytes(7) as u128;
+        let children = 20_800 * material_reply_max_bytes(15) as u128;
+        let supplied = 2 + 86 + 7 * 64;
+        let peak = trace_opening_stock(98, 20_800).unwrap();
+        assert_eq!(peak, pending + 98 * (supplied + children));
+        assert!(peak >= 99 * pending); // All malformed or unanswered parent records.
+        assert_eq!(99 * pending + 98 * children - peak, 400_036);
+        assert!(trace_opening_stock(98, 0).is_err());
+        assert!(trace_opening_stock(u64::MAX, 1).is_err());
+    }
+
     #[test]
     fn clocked_contract_checks_each_carrier_against_the_relay_limit() {
         let params = crate::config::params::TESTNET_PARAMS.clone();

@@ -1870,7 +1870,7 @@ impl ConsensusApi for Consensus {
         openings: &[kaspa_consensus_core::palw_tb1::panel_material::PublicOpening]) -> std::io::Result<Option<[Vec<u8>; 2]>> {
         use kaspa_consensus_core::{palw_state_v2::Qf1CourtOutcome, palw_tb1::panel_material::OriginalMaterial};
         self.read_holder_state(tip, |state, _| {
-            let daa = state.last_point().ok_or(std::io::ErrorKind::WouldBlock)?.daa_score;
+            let daa = self.get_virtual_daa_score();
             let params = &self.config.params;
             let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
             let Some(terms) = kaspa_consensus_core::palw_tb1::panel_material::PublicMaterialTerms::selected(state, domain.as_bytes(), claim)
@@ -1884,7 +1884,9 @@ impl ConsensusApi for Consensus {
                 OriginalMaterial::from_accepted(&block, terms.original_block)
                     .map_err(|_| std::io::ErrorKind::InvalidData)?.ok_or(std::io::ErrorKind::InvalidData)?
             };
-            Ok(material.quote_openings(state, &terms, tip, openings))
+            let quote = material.quote_openings(state, &terms, tip, daa, openings);
+            if self.get_virtual_daa_score() != daa { return Err(std::io::ErrorKind::WouldBlock.into()); }
+            Ok(quote)
         })
     }
 

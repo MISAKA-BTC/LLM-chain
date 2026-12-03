@@ -414,3 +414,45 @@ fn winner_slots_share_active_outside_ingress_across_deadline_buckets() {
     assert_eq!(court::court_ingress_reserved_claims_v1(&b.state, &p, point.daa_score), vec![existing]);
     court::palw_court_ingress_claim_admits_v1(&b.state, &p, &h64(1), point.daa_score + width + 1).unwrap();
 }
+
+#[test]
+fn clocked_stock_transfers_once_and_unclaimed_slots_expire_after_the_inclusive_deadline() {
+    let (state, params, existing) = source();
+    let extras = PalwTransitionExtrasV1 {
+        kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let point = ctx(3, 80, 3);
+    let deadline = point.daa_score + 10;
+    let slots = [(h64(4001), h64(5001), 11u64), (h64(4002), h64(5002), 17u64)];
+    for winners in 0..=slots.len() {
+        let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        for &(slot, _, bytes) in &slots {
+            court::reserve_winner_stock(&mut builder, &point, deadline, slot, bytes).unwrap();
+            assert!(court::reserve_winner_stock(&mut builder, &point, deadline + 1, slot, bytes).is_err());
+        }
+        let mut assigned = 0u128;
+        for &(slot, claim, bytes) in &slots[..winners] {
+            builder.state.check_unassigned_winner_slot(deadline, slot).unwrap();
+            court::assign_winner_stock(&mut builder, deadline, slot, claim).unwrap();
+            assert!(builder.state.check_unassigned_winner_slot(deadline, slot).is_err());
+            assert!(court::assign_winner_stock(&mut builder, deadline, slot, claim).is_err());
+            assert!(court::assign_winner_stock(&mut builder, deadline, slot, h64(6001)).is_err());
+            assigned += u128::from(bytes);
+        }
+        court::release_elapsed_winner_buckets(&mut builder, deadline).unwrap();
+        assert_eq!(builder.state.winner_work_material_totals(deadline).unwrap(), (28 - assigned, assigned));
+        assert!(builder.state.check_winner_material_stock(deadline, [1].into_iter(), Some(28)).is_err());
+        for _ in 0..2 {
+            court::release_elapsed_winner_buckets(&mut builder, deadline + 1).unwrap();
+            for &(slot, claim, _) in &slots {
+                assert_eq!(builder.state.winner_work_material_bytes(slot), None);
+                assert!(court::assign_winner_stock(&mut builder, deadline, slot, claim).is_err());
+            }
+            assert!(builder.state.check_winner_material_stock(deadline + 1, [28].into_iter(), Some(28)).is_ok());
+            assert!(court::palw_funded_court_reserve_claims_v1(&builder.state).contains(&existing));
+        }
+    }
+}

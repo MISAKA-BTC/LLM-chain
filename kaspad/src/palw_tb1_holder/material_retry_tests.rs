@@ -402,3 +402,25 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
     write(&spec);
     assert!(ReadyFees::open(d.path()).is_err());
 }
+
+#[test]
+fn configured_openings_can_request_a_second_batch_while_the_first_is_pending() {
+    use kaspa_consensus_core::palw_qf1::TreeKind;
+    let batch = PALW_CARRIAGE_MAX_OPENINGS_PER_CALL;
+    let mut openings: Vec<_> = (0..batch + 2).map(|n| PublicOpening {
+        tree: TreeKind::Trace, index: n as u64, tile: None,
+    }).collect();
+    assert!(valid_opening_sequence(&openings));
+    let mut sizes = Vec::new();
+    let next = next_opening_batch(&openings, |items| {
+        sizes.push(items.len());
+        Ok((items[0].index == batch as u64).then_some(items[0].index))
+    }).unwrap();
+    assert_eq!(next, Some(batch as u64));
+    assert_eq!(sizes, [batch, 2]);
+    // A reorg can make the first batch eligible again. No local cursor skips it.
+    assert_eq!(next_opening_batch(&openings, |items| Ok(Some(items[0].index))).unwrap(), Some(0));
+    let prior = openings[batch - 1];
+    openings[batch] = prior;
+    assert!(!valid_opening_sequence(&openings));
+}

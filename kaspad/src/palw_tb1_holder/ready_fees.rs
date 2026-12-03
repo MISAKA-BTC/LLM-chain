@@ -9,6 +9,8 @@ mod opening_journal;
 use kaspa_consensus_core::{
     config::Config,
     palw_state_v2::PalwBondKeyV2,
+    palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL,
+    palw_tb1::panel_material::PublicOpening,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::{Transaction, TransactionOutpoint, UtxoEntry},
 };
@@ -35,7 +37,7 @@ struct PanelMaterialFunding {
     next_fee_pairs: Vec<[String; 2]>,
     fee_pair_file: Option<FeePairFile>,
     #[serde(default)]
-    public_openings: Vec<kaspa_consensus_core::palw_tb1::panel_material::PublicOpening>,
+    public_openings: Vec<PublicOpening>,
     history_model: Option<std::path::PathBuf>,
     history_filing_directory: Option<std::path::PathBuf>,
     #[serde(default)]
@@ -49,6 +51,26 @@ struct PanelMaterialFunding {
     #[serde(default)]
     retry_from_change: bool,
 }
+// The manifest has a separate 4 KiB bound. Each request still uses the
+// consensus batch limit and the selected branch's ordinary admission quote.
+fn valid_opening_sequence(openings: &[PublicOpening]) -> bool {
+    let claim = kaspa_consensus_core::Hash64::default();
+    match openings {
+        [] => false,
+        [_] => PublicOpening::encode_batch(claim, openings).is_some(),
+        _ => openings.windows(2).all(|pair| PublicOpening::encode_batch(claim, pair).is_some()),
+    }
+}
+
+fn next_opening_batch<T>(
+    openings: &[PublicOpening], mut quote: impl FnMut(&[PublicOpening]) -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
+    for batch in openings.chunks(PALW_CARRIAGE_MAX_OPENINGS_PER_CALL) {
+        if let Some(packet) = quote(batch)? { return Ok(Some(packet)); }
+    }
+    Ok(None)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PanelAnswerFunding {
@@ -378,8 +400,7 @@ impl ReadyFees {
             .map(|mut spec| -> io::Result<_> {
                 if !spec.public_openings.is_empty() && (!spec.public_request || spec.after_public_last_chunk
                     || spec.history_filing_directory.is_some() || spec.history_model.is_some()
-                    || kaspa_consensus_core::palw_tb1::panel_material::PublicOpening::encode_batch(
-                        kaspa_consensus_core::Hash64::default(), &spec.public_openings).is_none()) {
+                    || !valid_opening_sequence(&spec.public_openings)) {
                     return Err(invalid("invalid ordered public opening request"));
                 }
                 if let Some(model) = &mut spec.history_model {
@@ -761,7 +782,9 @@ impl ReadyFees {
             for (claim, block) in claims {
                 if plan.spec.original.is_some_and(|id| id != claim) { continue; }
                 if !plan.spec.public_openings.is_empty() {
-                    if let Some(pair) = native.palw_qf1_public_opening_request(tip, claim, &plan.spec.public_openings)? {
+                    if let Some(pair) = next_opening_batch(&plan.spec.public_openings, |batch| {
+                        native.palw_qf1_public_opening_request(tip, claim, batch)
+                    })? {
                         request = Some((block, pair));
                         break;
                     }

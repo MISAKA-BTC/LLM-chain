@@ -101,8 +101,8 @@ impl OriginalMaterial {
     }
 
     pub fn quote_openings(&self, state: &crate::palw_state_v2::PalwChainStateV2, duty: &PublicMaterialTerms,
-        tip: Hash64, openings: &[PublicOpening]) -> Option<[Vec<u8>; 2]> {
-        if state.last_point()?.daa_score >= state.qf1_filing_end(duty.original)? { return None; }
+        tip: Hash64, candidate_daa: u64, openings: &[PublicOpening]) -> Option<[Vec<u8>; 2]> {
+        if candidate_daa < state.last_point()?.daa_score || candidate_daa >= state.qf1_filing_end(duty.original)? { return None; }
         PublicOpening::encode_batch(duty.original, openings)?;
         let mut missing = Vec::with_capacity(openings.len());
         for &position in openings {
@@ -115,9 +115,8 @@ impl OriginalMaterial {
         }
         missing.sort_unstable_by_key(|item| (item.wire_tree(), item.wire_index()));
         missing.dedup();
-        let candidate_daa = state.last_point()?.daa_score;
         if !state.qf1_material_service_fits(duty.original, candidate_daa, missing.len())
-            || candidate_daa.checked_add(1)?.checked_add(missing.len() as u64)? >= duty.deadline { return None; }
+            || !batch_fits_before_deadline(candidate_daa, missing.len(), duty.deadline) { return None; }
         let packet = PublicOpening::retained_batch(duty.original, &missing)?;
         let request = VerifiedMaterialRequest::opening_batch(duty, tip, tip, missing, true)?;
         let case = request.bind_state_material(*self, self.reference, |position| state.qf1_opened_position(duty.original, position))?;
@@ -279,6 +278,11 @@ impl PublicEndRecord {
     }
 }
 
+fn batch_fits_before_deadline(candidate_daa: u64, count: usize, exclusive_end: u64) -> bool {
+    count > 0 && u64::try_from(count).ok().and_then(|count| candidate_daa.checked_add(count))
+        .is_some_and(|last| last < exclusive_end)
+}
+
 impl VerifiedMaterialRequest {
     pub fn public_end_for_template(duty: &PublicMaterialTerms, parent: Hash64, candidate: &Block) -> Option<(Self, [u8; 64])> {
         let bytes = payload(candidate, PUBLIC_END_REQUEST_TAG)?;
@@ -303,7 +307,7 @@ impl VerifiedMaterialRequest {
                 || !candidate.header.direct_parents().contains(&parent) { return None; }
             let openings = if offset == 0x84 { PublicOpening::read_range(duty.original, index)? }
                 else { PublicOpening::read_batch(duty.original, index)? };
-            if candidate.header.daa_score.checked_add(openings.len() as u64)? >= duty.deadline { return None; }
+            if !batch_fits_before_deadline(candidate.header.daa_score, openings.len(), duty.deadline) { return None; }
             let marker = Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-opening-request/v1")
                 .chain_update(duty.chain).chain_update(duty.duty).chain_update(duty.original_block.as_bytes())
                 .chain_update(duty.deadline.to_be_bytes()).chain_update(bytes).finalize().into();
@@ -762,6 +766,14 @@ pub(crate) fn answered_record(
 mod winner_reply_capacity_tests {
     use super::*;
     use crate::palw_qf1::hex64_terminal::hash;
+
+    #[test]
+    fn batch_uses_the_carrier_daa_and_last_inclusive_service_slot() {
+        assert!(batch_fits_before_deadline(7, 2, 10));
+        assert!(!batch_fits_before_deadline(8, 2, 10));
+        assert!(!batch_fits_before_deadline(7, 0, 10));
+        assert!(!batch_fits_before_deadline(u64::MAX - 1, 2, u64::MAX));
+    }
 
     #[test]
     fn court_accepts_maximum_committed_record_even_before_its_semantics_are_judged() {
