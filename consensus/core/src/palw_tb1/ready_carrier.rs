@@ -7,7 +7,7 @@ use super::{
 use crate::{block::Block, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 
 const TAG: &[u8; 8] = b"TB1RDY01";
-pub(super) const READY_MESSAGE_BYTES: usize = 4 + 64 + 2 * 4 + 2 * 64;
+pub(crate) const READY_MESSAGE_BYTES: usize = 4 + 64 + 2 * 4 + 2 * 64;
 
 pub fn encode_ready(row: &Tb1Ready<'_>) -> Option<Vec<u8>> {
     if row.round_ref.len() != 64 || row.signature.len() != SIGNATURE_BYTES {
@@ -27,7 +27,7 @@ pub(super) fn ready_from_block(block: &Block) -> impl Iterator<Item = Tb1Ready<'
 }
 
 // Position is supplied by the containing block. Off-chain handoff uses zero.
-fn decode_ready(bytes: &[u8], position: u64) -> Option<Tb1Ready<'_>> {
+pub(crate) fn decode_ready(bytes: &[u8], position: u64) -> Option<Tb1Ready<'_>> {
     decode(bytes, position, TAG, SIGNATURE_BYTES)
 }
 

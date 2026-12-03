@@ -72,21 +72,65 @@ impl ScheduleRound {
             .finalize().into())
     }
 
-    /// Resolve Ready records against the ordered keys and coordinates named
-    /// by this round, using only data available at the preparation cut.
-    pub fn prepare<'a>(
-        &self, roster: crate::palw_tb1::qualification::Tb1Roster<'a>,
-        resources: Hash64, dealers: &'a [usize],
-        cut: &crate::palw_tb1::qualification::Tb1PreparationCut<'a>,
-        max_ready: usize, max_message_bytes: usize,
-    ) -> Result<crate::palw_tb1::qualification::Tb1Qualification<'a>, crate::palw_tb1::Tb1PolynomialError> {
-        if roster.root()? != self.roster.as_bytes() || cut.round_ref != self.round_ref().as_byte_slice() {
-            return Err(crate::palw_tb1::Tb1PolynomialError::PreparationContext);
+    /// Read canonical acceptance positions from this instance (active or IBD
+    /// staging). A Ready carried in a merge block counts at its accepting
+    /// selected block, and a body entry without acceptance does not count.
+    pub fn prepare_on_branch<'a>(
+        &self, native: &dyn crate::api::ConsensusApi, parent: Hash64,
+        roster: crate::palw_tb1::qualification::Tb1Roster<'a>, round_ref: &'a [u8; 64],
+        resources: Hash64, dealers: &'a [usize], window: crate::palw_tb1::qualification::Tb1PublishedReadyWindow<'_>,
+        max_span: u64, max_entries: usize, max_ready: usize,
+    ) -> std::io::Result<crate::palw_tb1::qualification::Tb1Qualification<'a>> {
+        use crate::palw_tb1::{qualification::{Tb1PreparationCut, Tb1Ready, Tb1Qualification}, ready_carrier};
+        use std::io::{Error, ErrorKind};
+        let invalid = |msg| Error::new(ErrorKind::InvalidData, msg);
+        let after = window.after_blue_score;
+        let deadline = window.deadline_blue_score;
+        if round_ref != &self.round_ref().as_bytes() || roster.root().map_err(|_| invalid("invalid SCHEDULE roster"))? != self.roster.as_bytes()
+            || after >= deadline || window.dealer_ends.iter().flatten().any(|end| end.position > after) {
+            return Err(invalid("inconsistent SCHEDULE preparation inputs"));
         }
-        crate::palw_tb1::qualification::Tb1Qualification::resolve(
-            roster, cut.round_ref, resources.as_bytes(), dealers, cut, max_ready, max_message_bytes,
-        )
+        let mut header = native.get_header(parent).map_err(Error::other)?;
+        let observed_through = header.blue_score;
+        if header.hash != parent || observed_through < deadline || observed_through - after > max_span {
+            return Err(invalid("selected prefix does not cover bounded SCHEDULE Ready window"));
+        }
+        let mut records = Vec::new();
+        let mut remaining = max_entries;
+        while header.blue_score > after {
+            if header.blue_score <= deadline {
+                let acceptance = native.get_block_acceptance_data(header.hash).map_err(Error::other)?;
+                for group in acceptance.iter().filter(|g| !g.accepted_transactions.is_empty()) {
+                    remaining = remaining.checked_sub(group.accepted_transactions.len())
+                        .ok_or_else(|| invalid("SCHEDULE Ready acceptance scan exceeds budget"))?;
+                    let body = native.get_block(group.block_hash).map_err(Error::other)?;
+                    if body.hash() != group.block_hash { return Err(invalid("SCHEDULE Ready body hash mismatch")); }
+                    for entry in &group.accepted_transactions {
+                        let tx = body.transactions.get(entry.index_within_block as usize)
+                            .filter(|tx| tx.id() == entry.transaction_id)
+                            .ok_or_else(|| invalid("SCHEDULE Ready acceptance differs from body"))?;
+                        if tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE { continue; }
+                        if let Some(row) = ready_carrier::decode_ready(&tx.payload, header.blue_score)
+                            && row.round_ref == round_ref {
+                            if records.len() >= max_ready { return Err(invalid("SCHEDULE Ready rows exceed budget")); }
+                            records.push((row.dealer_slot, row.holder_slot, row.position, row.end, row.signature.to_vec()));
+                        }
+                    }
+                }
+            }
+            let prev = native.get_ghostdag_data(header.hash).map_err(Error::other)?.selected_parent;
+            let prior = native.get_header(prev).map_err(Error::other)?;
+            if prior.hash != prev || prior.blue_score >= header.blue_score { return Err(invalid("invalid SCHEDULE Ready ancestry")); }
+            header = prior;
+        }
+        let ready: Vec<_> = records.iter().map(|(dealer, holder, position, end, signature)| Tb1Ready {
+            round_ref, dealer_slot: *dealer, holder_slot: *holder, position: *position, end: *end, signature,
+        }).collect();
+        let cut = Tb1PreparationCut { round_ref, deadline_position: deadline, observed_through, dealer_ends: window.dealer_ends, ready: &ready };
+        Tb1Qualification::resolve(roster, round_ref, resources.as_bytes(), dealers, &cut, max_ready, ready_carrier::READY_MESSAGE_BYTES)
+            .map_err(|_| invalid("invalid selected SCHEDULE qualification"))
     }
+
 }
 
 impl ScheduleFreeze {
