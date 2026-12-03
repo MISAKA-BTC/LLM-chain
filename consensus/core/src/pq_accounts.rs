@@ -153,9 +153,17 @@ impl PalwKernelRouteStateV1 {
     /// Decode the complete account command from an accepted native carrier.
     /// Key and witness sizes are fixed by the v1 suite. No trailing bytes or
     /// wire-supplied key lengths are permitted.
-    pub fn pq_account_command(&self, payload: &[u8], vacant: impl FnOnce([u8; 20]) -> Result<bool>) -> Result<PalwDeltaEntryV2> {
+    pub fn pq_account_command(
+        &self,
+        daa: u64,
+        payload: &[u8],
+        vacant: impl FnOnce([u8; 20]) -> Result<bool>,
+    ) -> Result<PalwDeltaEntryV2> {
         const KEY_PAIR: usize = 2592 + 64;
         const SIGNATURE_PAIR: usize = 4627 + 29792;
+        if !self.pq_normal_active(daa)? {
+            return Err(invalid("normal PQ enrollment and rotation are frozen"));
+        }
         let body = payload.strip_prefix(b"LMCAUTH1").ok_or_else(|| invalid("unknown PQ command format"))?;
         let (&op, rest) = body.split_first().ok_or_else(|| invalid("missing PQ command tag"))?;
         let (owner, rest) = rest.split_first_chunk::<64>().ok_or_else(|| invalid("missing PQ owner"))?;
@@ -179,7 +187,7 @@ impl PalwKernelRouteStateV1 {
     /// The caller checks the launch fence and supplies a selected-branch
     /// vacancy lookup covering balances, code, legacy obligations and protocol
     /// addresses. Fail closed if that lookup has no authoritative result.
-    pub fn enroll_pq_account(
+    fn enroll_pq_account(
         &self,
         owner: Hash64,
         keys: &[u8],
@@ -198,7 +206,7 @@ impl PalwKernelRouteStateV1 {
         Ok(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(encode(policy)?) })
     }
 
-    pub fn rotate_pq_account(
+    fn rotate_pq_account(
         &self,
         owner: Hash64,
         old_keys: &[u8],
@@ -265,6 +273,14 @@ mod tests {
         route.aux.insert((TABLE, key.clone()), raw.clone());
         assert!(route.enroll_pq_account(owner, &[], &[], false, |_| panic!("occupied address")).is_err());
         let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
+        let served = PalwKernelRouteStateV1::from_served_rows_v1(
+            &borsh::to_vec(&route.header).unwrap(),
+            route.rows.iter().chain(&route.aux).map(|((table, key), value)| (*table, key.clone(), value.clone())),
+            &route.ledger_root(),
+            &route.aux_root(),
+        )
+        .unwrap();
+        assert_eq!(served.pq_account(owner, address).unwrap(), Some(row));
         assert_eq!(restored.aux_root(), route.aux_root());
         assert_eq!(restored.pq_account(owner, address).unwrap(), Some(row));
         assert!(restored.pq_account(network, address).unwrap().is_none());
