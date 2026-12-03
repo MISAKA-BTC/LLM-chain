@@ -14,8 +14,30 @@ use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portab
 use std::io;
 
 pub const TAG: &[u8; 8] = b"TB1CEV02";
-pub(crate) const MAX_PAYLOAD: usize = TAG.len() + MAX_BATCH;
+pub const MAX_PAYLOAD: usize = TAG.len() + MAX_BATCH;
 const MAX_BATCH: usize = 12 + 2 * (4 + 204 + 4 * 70 + 4627);
+
+/// Form a deterministic evidence carrier from two original message/signature packets.
+pub fn compose_payload(first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
+    let packet = |raw: &[u8]| {
+        (raw.len() <= super::MAX_SUCCESSOR_PACKET_BYTES).then_some(())?;
+        raw.len().checked_sub(super::SIGNATURE_BYTES)
+    };
+    let a = packet(first)?;
+    let b = packet(second)?;
+    let (left, left_len, right, right_len) = match first[..a].cmp(&second[..b]) {
+        std::cmp::Ordering::Less => (first, a, second, b),
+        std::cmp::Ordering::Greater => (second, b, first, a),
+        std::cmp::Ordering::Equal => return None,
+    };
+    let batch = [super::COMMON_BATCH_TAG.as_slice(), &2u32.to_be_bytes(),
+        &(left_len as u32).to_be_bytes(), left, &(right_len as u32).to_be_bytes(), right].concat();
+    let rows = decode_successor_rows(&batch, 2, MAX_BATCH, true).ok()?;
+    let [a, b] = rows.as_slice() else { return None };
+    if a.holder_slot != b.holder_slot || a.context != b.context ||
+        !a.shares.iter().map(|s| s.0).eq(b.shares.iter().map(|s| s.0)) { return None; }
+    Some([TAG.as_slice(), &batch].concat())
+}
 
 /// The service lot has a single conflict liability even if the same evidence
 /// is repackaged or the reporter uses another funding transaction.

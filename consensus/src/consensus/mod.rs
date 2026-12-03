@@ -1702,6 +1702,13 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_check_conflict_packet(&self, tip: BlockHash, packet: &[u8]) -> std::io::Result<Option<(BlockHash, u8)>> {
+        let daa = self.get_virtual_daa_score();
+        self.read_holder_state(tip, |state, _| {
+            kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::verify_payload(state, tip, daa, packet)
+        })
+    }
+
     fn palw_tb1_check_duty_key_packet(&self, tip: BlockHash, assignment: BlockHash, seat: u8, packet: &[u8]) -> std::io::Result<bool> {
         use kaspa_consensus_core::palw_tb1::common_keys::CommonDutyKeyBinding;
         let params = &self.config.params;

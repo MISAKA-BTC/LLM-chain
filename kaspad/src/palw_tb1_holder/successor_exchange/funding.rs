@@ -94,10 +94,14 @@ impl Fees {
 }
 
 fn submitted_packet(root: &Path, assignment: Hash64, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    bounded_packet(&root.join(format!("approved-{assignment}")).join(name), limit)
+}
+
+fn bounded_packet(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(root.join(format!("approved-{assignment}")).join(name))
+        .open(path)
     {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -272,7 +276,19 @@ impl Exchange {
                 continue;
             }
             let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };
-            let packet = if let Some(seat) = (0..4u8).find(|s| name == format!("duty-key-{s}.packet")) {
+            let packet = if let Some(seat) = (0..4u8).find(|s| name == format!("conflict-{s}.packet")) {
+                use kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::MAX_PAYLOAD;
+                let path = self.root.join(format!("common-tb1-{assignment}")).join(&name);
+                let packet = match bounded_packet(&path, MAX_PAYLOAD)? {
+                    Some(packet) => packet,
+                    None => {
+                        let Some(packet) = submitted_packet(&self.root, assignment, &name, MAX_PAYLOAD)? else { continue };
+                        packet
+                    }
+                };
+                if native.palw_tb1_check_conflict_packet(tip, &packet)? != Some((assignment, seat)) { continue; }
+                packet
+            } else if let Some(seat) = (0..4u8).find(|s| name == format!("duty-key-{s}.packet")) {
                 use kaspa_consensus_core::palw_tb1::common_keys::PAYLOAD_LEN;
                 let Some(packet) = submitted_packet(&self.root, assignment, &name, PAYLOAD_LEN)? else { continue };
                 if !native.palw_tb1_check_duty_key_packet(tip, assignment, seat, &packet)? {

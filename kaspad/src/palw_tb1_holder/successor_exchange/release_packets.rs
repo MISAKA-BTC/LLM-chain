@@ -85,7 +85,20 @@ pub(super) fn receive(
         selected_close(native, view.0, epoch, purpose)?.ok_or_else(|| io::Error::other("common release has no accepted freeze"))?;
     native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, sender, &packet)?;
     current(native, view.0, view.1)?;
-    retain_once(&directory(root, epoch.assignment), &name(epoch.round_ref(purpose), close, sender), &packet)
+    let dir = directory(root, epoch.assignment);
+    let source = name(epoch.round_ref(purpose), close, sender);
+    match retain_once(&dir, &source, &packet) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let Some(prior) = read(&dir.join(source))? else { return Err(error) };
+            let Some(evidence) = kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::compose_payload(&prior, &packet)
+                else { return Err(error) };
+            if native.palw_tb1_check_conflict_packet(view.0, &evidence)? != Some((epoch.assignment, sender as u8)) {
+                return Err(error);
+            }
+            retain_once(&dir, &format!("conflict-{sender}.packet"), &evidence)
+        }
+    }
 }
 
 #[derive(Default)]
