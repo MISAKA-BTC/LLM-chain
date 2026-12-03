@@ -5498,7 +5498,11 @@ impl Params {
     }
 
     pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
-        self.palw_exec_schedule.filter(|p| p.plan_anchor != crate::Hash64::default() && self.palw_schedule_candidate_valid(p))
+        self.palw_exec_schedule.filter(|p| p.plan_anchor != crate::Hash64::default() && self.palw_schedule_candidate_valid(p)
+            && self.palw_tb1_common_roles_active_at(p.activation_daa)
+            && self.palw_t12_initial_recovery_active_at(p.activation_daa)
+            && self.palw_bmr1_policy.is_some_and(|bond| bond.from_daa <= p.activation_daa)
+            && self.palw_winner_court_clock.is_some_and(|court| court.from_daa <= p.activation_daa && court.valid()))
     }
 
     /// The eventual acceptance block is unknown when a plan transaction is funded.

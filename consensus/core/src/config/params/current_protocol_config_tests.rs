@@ -119,6 +119,13 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     params.palw_winner_material_stock_bytes = Some(1234);
     params.palw_winner_court_clock = Some(court_clock(cut));
     params.palw_winner_difficulty = Some((crate::Hash64::from_u64_word(17), crate::palw_qf1::private_paid::TARGET));
+    params.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
+    params.palw_t12_initial_recovery_v1 = params.palw_current_protocol_v1;
+    params.palw_tb1_common_roles_v1 = params.palw_current_protocol_v1;
+    params.palw_bmr1_policy = Some(crate::palw_bmr1_consent::Policy {
+        from_daa: cut, panel_principal: 1, registrant_principal: 1, miner_cap: 1,
+        max_review_daa: 1, unwind_units: 2, service_period_daa: 1,
+    });
     let policy = SchedulePolicy {
         history_blocks: 2, history_bytes_per_block: 8192,
             rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentMedianV1 { origin_ms: 0 },
@@ -134,6 +141,14 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     check_reservation_opening(policy);
     params.palw_exec_schedule = Some(policy);
     assert_eq!(params.palw_winner_schedule_policy(), Some(policy));
+    let encoded = serde_json::to_vec(&super::OverrideParams::from(params.clone())).unwrap();
+    let restored = palw_t12_shipped_params().override_params(serde_json::from_slice(&encoded).unwrap());
+    assert_eq!(restored.palw_winner_schedule_policy(), Some(policy));
+    assert_eq!(restored.palw_tb1_common_roles_cut(), Some(cut));
+    assert_eq!(restored.palw_winner_difficulty, params.palw_winner_difficulty);
+    let mut missing = params.clone();
+    missing.palw_bmr1_policy = None;
+    assert!(missing.palw_winner_schedule_policy().is_none());
     params.validate_palw_current_protocol_v1().unwrap();
     let zero_lead_id = params.consensus_schedule_id();
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
