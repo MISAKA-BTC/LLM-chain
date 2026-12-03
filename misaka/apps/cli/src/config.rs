@@ -11,6 +11,28 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+/// Review exactly the local settings the paid CLI will use, without an RPC connection.
+pub fn review_paid_profile(ctx: &crate::node::Ctx, daa: u64) -> Result<serde_json::Value, CliError> {
+    let network: NetworkId = ctx.network.parse().map_err(|e| CliError::new(exit::CONFIG, format!("invalid network: {e}")))?;
+    if network.network_type() == kaspa_consensus_core::network::NetworkType::Testnet
+        && !matches!(network.suffix, Some(10 | 11 | 12)) {
+        return Err(CliError::new(exit::CONFIG, "unsupported testnet suffix"));
+    }
+    let (params, _) = crate::wallet::chain_params(ctx, network)?;
+    let policy = params.palw_post_final_policy_at(daa);
+    let terms = policy.map(|p| {
+        let clock = params.palw_winner_court_clock.ok_or("missing paid Court clock")?;
+        p.terms(daa, clock, p.max_reward_sompi)
+    }).transpose().map_err(|e| CliError::new(exit::CONFIG, e))?;
+    Ok(serde_json::json!({
+        "network":ctx.network, "genesisHash":params.genesis.hash.to_string(), "evaluatedAtDaa":daa,
+        "consensusParamsId":params.consensus_params_id().to_string(),
+        "consensusScheduleId":params.consensus_schedule_id().to_string(),
+        "configuredPostFinalPolicy":params.palw_post_final_policy, "activePostFinalPolicy":policy,
+        "termsAtMaximumQuote":terms,
+    }))
+}
+
 /// Values a `~/.misaka/config.toml` may set. Every field is optional — an absent key
 /// falls through to the built-in default. The schema matches the design's §11.1
 /// example; fields not yet consumed by `misaka` (`node.grpc`/`node.wrpc_json`,
@@ -222,5 +244,29 @@ mod tests {
             "127.0.0.1:26210 (config file)"
         );
         assert_eq!(resolve_node_grpc_display("testnet-10", &None, &None, None), "127.0.0.1:26210 (network default)");
+    }
+}
+
+#[cfg(test)]
+mod paid_profile_tests {
+    use super::*;
+
+    #[test]
+    fn paid_court_review_uses_local_settings_without_a_node_or_key() {
+        let mut ctx = crate::node::Ctx {
+            network: "testnet-12".into(), output: OutputFormat::Json, rpc: None, node_grpc: None,
+            evm_rpc: String::new(), timeout_secs: 1, quiet: false, override_params_file: None,
+            palw_drill_genesis_salt: None,
+        };
+        let review = review_paid_profile(&ctx, 24065).unwrap();
+        let expected = kaspa_consensus_core::config::params::Params::from("testnet-12".parse::<NetworkId>().unwrap());
+        assert_eq!(review["consensusParamsId"], expected.consensus_params_id().to_string());
+        assert_eq!(review["consensusScheduleId"], expected.consensus_schedule_id().to_string());
+        assert!(review["activePostFinalPolicy"].is_null());
+        assert!(review["termsAtMaximumQuote"].is_null());
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"invalid profile").unwrap();
+        ctx.override_params_file = Some(file.path().to_owned());
+        assert!(review_paid_profile(&ctx, 24065).is_err());
     }
 }

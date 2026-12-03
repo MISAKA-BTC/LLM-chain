@@ -1539,6 +1539,11 @@ enum ConfigCmd {
         #[arg(long)]
         force: bool,
     },
+    /// Read the local consensus settings and show the paid registration policy at a candidate DAA.
+    ReviewPaidProfile {
+        #[arg(long)]
+        daa: u64,
+    },
     /// Print the effective config (CLI > env > file > default) + the config-file path.
     Show,
 }
@@ -3984,7 +3989,7 @@ async fn run_cli() -> std::process::ExitCode {
                 return Err(fail("model vote requires a public network profile".into()));
             }
             let node = wallet::connect(ctx).await?;
-            paid_submission::check_mad2_profile(&node).await?;
+            paid_submission::check_paid_profile(&node).await?;
             let (view, head) = paid_submission::selected_carriage(&node, pinned_block).await?;
             let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
                 view: "mad2-admission".into(), key: model.to_string(),
@@ -4034,7 +4039,7 @@ async fn run_cli() -> std::process::ExitCode {
                 return Err(fail("committee review requires a public network profile".into()));
             }
             let node = wallet::connect(ctx).await?;
-            paid_submission::check_mad2_profile(&node).await?;
+            paid_submission::check_paid_profile(&node).await?;
             let (view, head) = paid_submission::selected_carriage(&node, pinned_block).await?;
             let review = misaka_cli::mad2_enrollment::review_at(&node.params, &view.state, head.daa_score, &manifest, class)
                 .map_err(|e| fail(e.to_string()))?;
@@ -4127,6 +4132,7 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::RegisterPaidHex64 { pinned_block, preparation, request, output_packet }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
+            paid_submission::check_paid_profile(&node).await?;
             let fail = |why: String| CliError::new(exit::GENERIC, why);
             let (view, head) = paid_submission::selected_carriage(&node, pinned_block).await?;
             let rounds = view.state.tb1_prepared_mining_pair(preparation, view.parent).map_err(|e| fail(e.to_string()))?
@@ -4144,6 +4150,7 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::PaidHex64 { pinned_block, request, output_packet }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
+            paid_submission::check_paid_profile(&node).await?;
             let (verified, header) = paid_submission::selected_carriage(&node, pinned_block).await?;
             let packet = misaka_cli::paid_hex64::prepare_online(&node.client, &node.params, &verified.state, &request, &header).await
                 .map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
@@ -5156,6 +5163,10 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { bond::retire(ctx, &key.source(), bond.as_deref(), class_id.as_deref(), dry_run, yes).await })
         }
         Command::Config(ConfigCmd::Init { force }) => Box::pin(async move { config::init(&ctx.network, force) }),
+        Command::Config(ConfigCmd::ReviewPaidProfile { daa }) => Box::pin(async move {
+            println!("{}", config::review_paid_profile(ctx, daa)?);
+            Ok(())
+        }),
         Command::Config(ConfigCmd::Show) => {
             Box::pin(async move { config::show(ctx.output, &ctx.network, &ctx.rpc, &cli.node_grpc, &cfg.node.grpc, &ctx.evm_rpc) })
         }

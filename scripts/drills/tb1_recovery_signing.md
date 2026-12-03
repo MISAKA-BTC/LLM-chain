@@ -301,6 +301,14 @@ ML-DSA-87のPXE2署名はslice statementと、そのcoinbaseを含むheaderを�
 許可後の試験では、TXかSLICEの一方を予約した直後の停止、両producerの同時起動、
 PoW途中の枝変更、別のanchor・work・purposeのmarkerを確認する。
 
-統合版の `palw_common_duty` は `service_capacity`、`local_evidence`、`split_filing`、`supplier_attribution`、`model_governance` を同じ設定ファイルから読み込む。各欄は採択された値を指定する。省略時は対象ネットワークの既存設定を継承し、未設定の公開経路は閉じたままとする。
+統合版の `palw_common_duty` は `service_capacity`、`local_evidence`、`split_filing`、`post_final`、`supplier_attribution`、`model_governance` を同じ設定ファイルから読み込む。各欄は採択された値を指定する。省略時は対象ネットワークの既存設定を継承し、未設定の公開経路は閉じたままとする。
 
 初回4席の共通役務に使う `successor-peers.json` は、`tb1_successor_peer_review.py PUBLIC_DIRECTORY --local-bond INDEX --peer INDEX=IP:PORT ...` に4席分の対応を渡すと標準出力に生成できる。指定先は各席の役務鍵を保管するホストで、Bond所有者が別ホストの場合がある。生成時に各席の公開鍵からcommitmentを再計算し、固定された4席の候補bindingsと照合する。EXEC・PANEL・ROLEの共通通信経路は役務署名鍵のendpointKeyで解決する。SCHEDULE専用チャネルを使う時は対応するチャネル鍵の経路も必要となる。既存のlegacy journalがあるディレクトリでは元のlegacy_journal_slotを保全する。生成だけでlistener・firewall・署名workerは起動しない。
+
+事後Courtの設定を配備前に読み合わせる場合は、採択値を入れたファイルを使って次を実行する。
+
+```sh
+misaka --network testnet-12 --override-params-file "$PROFILE" config review-paid-profile --daa "$DAA"
+```
+
+このコマンドはローカル設定だけを読み、genesis、params ID、schedule ID、指定DAAで有効なpolicy、最大quoteでそのDAAをopenとした署名予定の期限・責任額をJSONで表示する。発効直前と発効DAAで確認し、配備後はNodeの `getPalwNodeStatus` が返す両IDと照合する。モデル認可、実残高、PANEL公開時刻、台帳での受付は実登録時の別検査である。

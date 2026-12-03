@@ -104,15 +104,15 @@ async fn selected_carriage_header(
     Ok(block.header)
 }
 
-pub(crate) async fn check_mad2_profile(node: &wallet::NodeView) -> CliResult {
+pub(crate) async fn check_paid_profile(node: &wallet::NodeView) -> CliResult {
     if !node.client.get_server_info().await.map_err(error)?.is_synced {
-        return Err(error("MAD2 operation requires a synchronized node"));
+        return Err(error("paid operation requires a synchronized node"));
     }
     let status = node.client.get_palw_node_status().await.map_err(error)?;
     if status.genesis_hash != node.params.genesis.hash.to_string()
         || status.consensus_params_id != node.params.consensus_params_id().to_string()
         || status.consensus_schedule_id != node.params.consensus_schedule_id().to_string() {
-        return Err(error("running node and MAD2 operation use different consensus profiles"));
+        return Err(error("running node and paid operation use different consensus profiles; check --override-params-file"));
     }
     Ok(())
 }
@@ -121,7 +121,7 @@ pub(crate) async fn check_mad2_profile(node: &wallet::NodeView) -> CliResult {
 pub(crate) async fn mad2_intake_carriage(
     node: &wallet::NodeView, pinned: Hash64,
 ) -> Result<(kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1, kaspa_rpc_core::RpcHeader), CliError> {
-    check_mad2_profile(node).await?;
+    check_paid_profile(node).await?;
     let carriage = selected_carriage(node, pinned).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("MAD2 packet preparation requires the current selected sink"));
@@ -1011,6 +1011,7 @@ async fn qf1_source_body(
 pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     let stage: SignedStage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
     let node = wallet::connect(ctx).await?;
+    check_paid_profile(&node).await?;
     if stage.genesis != node.params.genesis.hash {
         return Err(error("signed stage belongs to another genesis"));
     }
@@ -1024,7 +1025,6 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         return Err(error("stage has no funded lifecycle group"));
     }
     if native.iter().any(|tx| capital::is_assignment_payload(&tx.payload)) {
-        check_mad2_profile(&node).await?;
         if native.len() != 1 || node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
             return Err(error("capital assignment requires its reviewed sink and a single carrier"));
         }
@@ -1137,9 +1137,6 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     let enrollment = native.iter().find(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG));
     let quorum = native.iter().find(|tx| tx.payload.starts_with(mad2_admission::QUORUM_TAG));
     let proposal = native.iter().find(|tx| tx.payload.starts_with(mad2_admission::PROPOSAL_TAG));
-    if enrollment.or(proposal).or(quorum).is_some() {
-        check_mad2_profile(&node).await?;
-    }
     if let Some(tx) = enrollment {
         let (_, intake_daa) = lifecycle_inclusion_clock(&node, &head, tx).await?;
         check_enrollment_at_sink(&node, &view.state, stage.pinned_block, intake_daa, &native).await?;
