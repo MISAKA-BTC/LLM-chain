@@ -149,15 +149,13 @@ impl PalwRoundProducerService {
         };
         // The wall-clock round last looked at: the view is read once a round, not once a poll.
         let mut polled_round = 0u64;
+        let mut polled_tip = None;
         let mut produced = 0u64;
         loop {
             if !self.tick(std::time::Duration::from_millis(POLL_MS)).await {
                 break;
             }
             let now_round = palw_execution_round_v1(kaspa_core::time::unix_now(), self.config.genesis_timestamp_ms);
-            if now_round <= last_round || now_round <= polled_round {
-                continue;
-            }
             let session = self.consensus_manager.consensus().unguarded_session();
             if session.async_is_consensus_in_transitional_ibd_state().await {
                 continue;
@@ -167,28 +165,24 @@ impl PalwRoundProducerService {
             if !(self.flow_context.hub().has_peers() && self.flow_context.is_consensus_participation_allowed()) {
                 continue;
             }
-            let Some(status) = session.async_palw_round_lane_status_v1(now_round).await else {
-                continue;
-            };
-            polled_round = now_round;
-            // The current round always; where permits are tickets, every earlier ticket of this bond
-            // the anchor span's schedule shows (route-matrix re-audit #1) — oldest first.
-            let rounds =
-                rounds_to_sign_v1(status.tickets_only.then_some(status.schedule.as_ref()).flatten(), &bond, last_round, now_round);
-            for round in rounds {
-                let view = if round == now_round {
-                    status.view.clone()
-                } else {
-                    match session.palw_round_view_v1(round) {
-                        Some(view) => view,
-                        None => break,
-                    }
-                };
-                // A chain block arrived since the schedule was read: the anchor moved to another
-                // span, whose schedule the next round's read takes up.
-                if view.span != status.view.span {
-                    break;
+            let tip = session.async_get_sink().await;
+            let rounds = match session.palw_schedule_signing_rounds(tip) {
+                Ok(Some(rounds)) => {
+                    if polled_tip == Some(tip) { continue; }
+                    polled_tip = Some(tip);
+                    rounds
                 }
+                Ok(None) => {
+                    if now_round <= last_round || now_round <= polled_round { continue; }
+                    let Some(status) = session.async_palw_round_lane_status_v1(now_round).await else { continue; };
+                    polled_round = now_round;
+                    rounds_to_sign_v1(status.tickets_only.then_some(status.schedule.as_ref()).flatten(), &bond, last_round, now_round)
+                }
+                Err(_) => continue,
+            };
+            for round in rounds {
+                if session.async_get_sink().await != tip { break; }
+                let Some(view) = session.palw_round_view_v1(round) else {continue};
                 let Some(permit) = view.permits.iter().find(|permit| permit.bond == bond && !view.used.contains(&permit.index)) else {
                     continue;
                 };

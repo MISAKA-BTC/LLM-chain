@@ -1700,6 +1700,17 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.read_schedule_publication(parent, anchor, freeze, certificate, generation, round)
     }
 
+    fn palw_schedule_signing_rounds(&self, tip: BlockHash) -> std::io::Result<Option<Vec<u64>>> {
+        let Some(policy) = self.virtual_processor.exec_schedule_policy_at(self.get_virtual_daa_score()) else { return Ok(None) };
+        let anchor = self.storage.ghostdag_store.get_selected_parent(tip).map_err(std::io::Error::other)?;
+        let clock = |hash| self.virtual_processor.exec_rate_clock_ms(hash,&policy)
+            .map_err(|error| std::io::Error::other(format!("reading SCHEDULE signing clock: {error:?}")));
+        let physical = clock(anchor)?;
+        let accepting = clock(tip)?;
+        self.read_holder_state(tip, |state,_| Ok(Some(policy.signing_rounds(self.config.params.genesis.timestamp,
+            physical,accepting,state.exec_slot_cursor()).unwrap_or_default())))
+    }
+
     fn palw_schedule_rate_clock_ms(&self, parent: BlockHash, daa: u64)
         -> Result<Option<u64>, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError>
     {

@@ -549,6 +549,10 @@ pub trait ConsensusApi: Send + Sync {
 
     /// Read elapsed profile milliseconds at a named parent in this instance.
     /// The prospective DAA selects the same profile as carrier validation.
+    /// Candidate common-profile rounds attached to this sink's physical
+    /// signing anchor. None selects the pre-activation worker contract.
+    fn palw_schedule_signing_rounds(&self, _tip: BlockHash) -> std::io::Result<Option<Vec<u64>>> { Ok(None) }
+
     fn palw_schedule_rate_clock_ms(&self, _parent: BlockHash, _daa: u64) -> Result<Option<u64>, crate::palw_state_v2::exec_carrier::LookupError> {
         Err(crate::palw_state_v2::exec_carrier::LookupError::Local(
             crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
