@@ -160,3 +160,9 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
 4席のbatchには4席分すべてを指定する。CLIはbatch親の状態と現在のcarriageから同じ署名済みbatchを組み立て、当該blockのbodyとcoinbase commitmentを照合する。生成したpacketを提出後、元のcloseに対するcertificateと公開blockを台帳で確認する。ROLEは独立した後継選出手順を使用する。
 
 初回の `mining fund-tb1-role-freeze` には署名前に照合した継続計画の `--terms` を指定する。通常交代後は同じコマンドで `--terms` を省略できる。CLIは固定した選択枝のhandoverと前世代のfreezeを照合し、その世代の候補上限、役務期間、証拠期限を導出する。termsを明示した場合も、資金署名前にROLE保存枠と計画のfreeze commitmentを検査する。
+
+### 通常ノードによる共通役務の手数料搬送
+
+`--palw-tb1-custody-dir=DIR` の共通役務workerは、従来の `successor-peers.json` と共通Bondの席鍵を使う。手数料搬送を委任する運営者は同じディレクトリに `ready-fee.seed` と `common-fees.json` を用意する。設定の `genesis` は対象genesis hash、`maximum_fee_sompi` は1取引の上限。配列 `entries` の各行に `assignment`、`packet`、`outpoint`（txid:index）を指定する。1つの出力を複数の役務に割り当てると設定読込が失敗する。workerが手数料鍵を使う前に実UTXO、担保、成熟、費用上限を検査し、署名対象のpayloadを入力ごとに永続拘束する。
+
+対象のpacket名は共通役務workerの生成名に一致させる。Readyは `ready-packet-{round}-{dealer}-{seat}`、VSSは `vss-{round}-{dealer}-{seat}-{phase}-{index}.packet`、短時間freezeは `freeze-certificate-{round}.packet`、release batchは `release-batch-{round}.packet`、前任による後継認証は `{parent_authority}.packet`。有効な選択親とimport世代を照合したworkerが正規mempoolへ提出する。公開には運営者による資金の指定が必要である。

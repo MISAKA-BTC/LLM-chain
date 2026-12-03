@@ -33,6 +33,19 @@ impl Exchange {
         self.ballots[index] = Some(Ballot { view: (tip, epoch), statement, own_vote });
     }
 
+    pub fn funded_packet(&self, view: (Hash64, u64),
+        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+        purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dir: &Path) -> io::Result<Option<Vec<u8>>> {
+        let Some(ballot) = &self.ballots[purpose.ordinal() as usize] else { return Ok(None) };
+        if ballot.view != view || ballot.statement.assignment != epoch.assignment || ballot.statement.round != epoch.round_ref(purpose) {
+            return Ok(None);
+        }
+        let name = format!("freeze-certificate-{}.packet", ballot.statement.round);
+        let Some(raw) = read_record::<CERTIFICATE_BYTES>(&dir.join(name))? else { return Ok(None) };
+        ballot.statement.verify_packet(&epoch.keys, &raw)?;
+        Ok(Some(raw.to_vec()))
+    }
+
     pub fn receive(
         &self,
         stream: &mut impl Read,

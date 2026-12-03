@@ -1696,6 +1696,18 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_verify_common_share(&self, tip: BlockHash, assignment: BlockHash, purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, seat: usize, packet: &[u8]) -> std::io::Result<()> {
+        self.read_holder_state(tip, |state, _| kaspa_consensus_core::palw_tb1::release_batch_carrier::verify_common_share(
+            &self.config.params, state, assignment, purpose, close, seat, packet))
+    }
+
+    fn palw_tb1_assemble_release_batch(&self, tip: BlockHash, purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, packets: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
+        self.read_holder_state(tip, |state, _| kaspa_consensus_core::palw_tb1::release_batch_carrier::assemble_successor_batch(
+            &self.config.params, state, purpose, close, packets))
+    }
+
     fn palw_tb1_funded_mining_duty(&self, tip: BlockHash, assignment: BlockHash, seat: usize, close: BlockHash,
         purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose)
         -> std::io::Result<Option<(kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,

@@ -349,12 +349,43 @@ fn resolve_release(state: &crate::palw_state_v2::PalwChainStateV2, purpose: supe
     Ok(SelectedRelease { source, round_ref, qual_root, freeze_id, qualified })
 }
 
+fn checked_successor_row(source: &super::common_role::RoleSource, context: Tb1ReleaseContext<'_>,
+    qualified: &[usize], packet: &[u8]) -> std::io::Result<(usize, usize, Vec<(usize, Tb1Field)>)> {
+    let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+    let common = source.common_suite();
+    let (_, signature_bytes) = batch_format(common);
+    let msg_len = packet.len().checked_sub(signature_bytes).ok_or_else(|| bad("short successor signature"))?;
+    if msg_len > 4 + 64 + FIXED_RELEASE_FIELDS + 4 * SHARE_BYTES { return Err(bad("oversized holder packet")); }
+    let (message, signature) = packet.split_at(msg_len);
+    let decoded = decode_release(message, signature).map_err(|_| bad("invalid release message"))?;
+    let row = Tb1HolderRelease { context: decoded.context, holder_slot: decoded.holder_slot, shares: &decoded.shares };
+    if !super::releases::roster_signature_matches(source.release_key(row.holder_slot), common, context, qualified, row, signature, msg_len) {
+        return Err(bad("incorrect successor holder release"));
+    }
+    Ok((decoded.holder_slot, msg_len, decoded.shares))
+}
+
+/// Verify a peer's individual common-duty share against the same closed state as batch assembly.
+pub fn verify_common_share(params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
+    assignment: crate::Hash64, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
+    seat: usize, packet: &[u8]) -> std::io::Result<()> {
+    let SelectedRelease { source, round_ref, qual_root, freeze_id, qualified } = selected_release(state, purpose, close)?;
+    if !source.common_suite() || source.plan_id() != assignment {
+        return Err(std::io::Error::other("common release assignment differs"));
+    }
+    super::short_freeze::ReleaseAuthority::at_close(params, state, &source, purpose, close, crate::Hash64::from_bytes(freeze_id))?;
+    let ctx = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root, freeze_id };
+    if checked_successor_row(&source, ctx, &qualified, packet)?.0 != seat {
+        return Err(std::io::Error::other("common release seat differs"));
+    }
+    Ok(())
+}
+
 /// Assemble previously released message/signature pairs for a selected close.
 pub fn assemble_successor_batch(
     params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
     packets: &[Vec<u8>],
 ) -> std::io::Result<Vec<u8>> {
-    use super::releases::roster_signature_matches;
     let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
     if !(3..=4).contains(&packets.len()) {
         return Err(bad("expected three or four distinct holder packets"));
@@ -362,19 +393,13 @@ pub fn assemble_successor_batch(
     let SelectedRelease { source, round_ref, qual_root, freeze_id, qualified } = selected_release(state, purpose, close)?;
     super::short_freeze::ReleaseAuthority::at_close(params, state, &source, purpose, close, crate::Hash64::from_bytes(freeze_id))?;
     let common = source.common_suite();
-    let (tag, signature_bytes) = batch_format(common);
+    let (tag, _) = batch_format(common);
     let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root, freeze_id };
     let mut holders = std::collections::BTreeMap::new();
     for packet in packets {
-        let msg_len = packet.len().checked_sub(signature_bytes).ok_or_else(|| bad("short successor signature"))?;
-        if msg_len > 4 + 64 + FIXED_RELEASE_FIELDS + 4 * SHARE_BYTES { return Err(bad("oversized holder packet")); }
-        let (message, signature) = packet.split_at(msg_len);
-        let decoded = decode_release(message, signature).map_err(|_| bad("invalid release message"))?;
-        let row = Tb1HolderRelease { context: decoded.context, holder_slot: decoded.holder_slot, shares: &decoded.shares };
-        if !roster_signature_matches(source.release_key(row.holder_slot), common, context, &qualified, row, signature, msg_len)
-            || holders.insert(decoded.holder_slot, (msg_len, packet, decoded.shares)).is_some()
-        {
-            return Err(bad("incorrect or duplicate successor holder release"));
+        let (seat, length, shares) = checked_successor_row(&source, context, &qualified, packet)?;
+        if holders.insert(seat, (length, packet, shares)).is_some() {
+            return Err(bad("duplicate successor holder release"));
         }
     }
     let coordinates = super::bootstrap::Tb1BootstrapPlan::coordinates();

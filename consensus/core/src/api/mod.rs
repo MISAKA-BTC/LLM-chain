@@ -547,6 +547,18 @@ pub trait ConsensusApi: Send + Sync {
         -> std::io::Result<Option<(crate::palw_tb1::common_role::CommonRoleFreeze, usize)>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "common ROLE freeze unavailable"))
     }
+    fn palw_tb1_verify_common_share(&self, tip: BlockHash, assignment: BlockHash, purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, seat: usize, packet: &[u8]) -> std::io::Result<()> {
+        let _ = (tip, assignment, purpose, close, seat, packet);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_tb1_assemble_release_batch(&self, tip: BlockHash, purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, packets: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
+        let _ = (tip, purpose, close, packets);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Resolve the still-funded original common mining obligation at this selected tip.
     fn palw_tb1_funded_mining_duty(&self, _tip: BlockHash, _assignment: BlockHash, _seat: usize, _close: BlockHash,
         _purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose)

@@ -1,6 +1,8 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
 mod freeze_votes;
+mod funding;
+mod release_packets;
 mod handover_votes;
 
 use super::{read_configuration, read_key, vss_exchange::TimedStream};
@@ -92,14 +94,17 @@ impl TransferHistory {
 
 pub(super) struct Exchange {
     settings: Settings,
+    fees: Option<funding::Fees>,
     root: PathBuf,
     listener: TcpListener,
     current_assignment: Option<AssignmentStart>,
+    selected_seat: Option<usize>,
     mining_cursor: Option<Hash64>,
     last_ballot_tip: Option<(Hash64, u64)>,
     ballot: Option<handover_votes::Ballot>,
     vote_exchange: handover_votes::Exchange,
     freeze_exchange: freeze_votes::Exchange,
+    release_exchange: release_packets::Exchange,
     short_freeze_policy: Option<Hash64>,
     authenticated_policy: Option<Hash64>,
     written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
@@ -158,14 +163,17 @@ impl Exchange {
         listener.set_nonblocking(true)?;
         Ok(Some(Self {
             settings,
+            fees: funding::Fees::open(root, params.genesis.hash)?,
             root: root.into(),
             listener,
             current_assignment: None,
+            selected_seat: None,
             mining_cursor: None,
             last_ballot_tip: None,
             ballot: None,
             vote_exchange: Default::default(),
             freeze_exchange: Default::default(),
+            release_exchange: Default::default(),
             authenticated_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze && p.authenticated_handover).map(|p| p.id()),
             short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
             written_mining: Default::default(),
@@ -195,6 +203,8 @@ impl Exchange {
         self.common_public_cuts = Default::default();
     }
 
+    pub(super) fn has_funding(&self) -> bool { self.fees.is_some() }
+
     pub(super) fn poll(&mut self, native: &dyn ConsensusApi) {
         if let Err(e) = self.tick(native) {
             if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
@@ -202,6 +212,26 @@ impl Exchange {
                 self.last_warning = Some(Instant::now());
             }
         }
+    }
+
+    /// The preparation fixes the exact close blue score. A skipped score has no close.
+    /// The journal independently verifies the funded duty, qualification and release gate.
+    fn scheduled_mining_close(native: &dyn ConsensusApi, assignment: Hash64, purpose: RecoveryPurpose) -> io::Result<Option<Hash64>> {
+        use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
+        let tip = native.get_sink();
+        let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None) };
+        if epoch.assignment != assignment { return Ok(None); }
+        let plan = &epoch.plan.rounds[purpose.ordinal() as usize];
+        let mut head = native.get_header(tip).map_err(io::Error::other)?;
+        if head.hash != tip || !(plan.release_from_daa..plan.deadline_exclusive_daa).contains(&head.daa_score) { return Ok(None); }
+        let target = plan.vss_and_freeze_blue[5];
+        while head.blue_score > target {
+            let parent = native.get_ghostdag_data(head.hash).map_err(io::Error::other)?.selected_parent;
+            let prior = native.get_header(parent).map_err(io::Error::other)?;
+            if prior.hash != parent || prior.blue_score >= head.blue_score {return Err(io::Error::other("invalid TB1 close ancestry"));}
+            head = prior;
+        }
+        Ok((head.blue_score == target && native.get_sink() == tip).then_some(head.hash))
     }
 
     fn serve_mining_requests(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
@@ -214,7 +244,10 @@ impl Exchange {
             let mut process = || -> io::Result<Option<(Hash64, Hash64)>> {
                 let close = match read_configuration::<Hash64>(&directory.join(format!("release-request-{round}"))) {
                     Ok(close) => close,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        let Some(close) = Self::scheduled_mining_close(native,assignment,purpose)? else {return Ok(None)};
+                        close
+                    }
                     Err(e) => return Err(e),
                 };
                 if self.written_mining.contains(&(round, close)) { return Ok(None); }
@@ -227,8 +260,7 @@ impl Exchange {
                 if (signed_round, signed_close) != (round, close) {
                     return Err(io::Error::other("original TB1 mining request differs from signed journal"));
                 }
-                let locator = format!("common-role-release-{round}-{close}-{seat}");
-                let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());
+                let name = release_packets::name(round, close, seat);
                 retain_once(&directory, &name, &packet)?;
                 Ok(Some((round, close)))
             };
@@ -315,6 +347,7 @@ impl Exchange {
             return Err(io::Error::other("operational key differs from selected common duty"));
         }
         self.begin_assignment(epoch.assignment, tip, status.epoch);
+        self.selected_seat = Some(slot);
         let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common;
         common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
@@ -346,8 +379,7 @@ impl Exchange {
                 native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.short_freeze_policy, self.authenticated_policy,
             |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
         {
-            let locator = format!("common-role-release-{round}-{close}-{slot}");
-            let name = format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex());
+            let name = release_packets::name(round, close, slot);
             retain_once(&directory, &name, &packet)?;
             self.released[index] = Some(close);
         }
@@ -358,6 +390,9 @@ impl Exchange {
         let mut result = result.and(freeze);
         if let Some(ballot) = &self.ballot && self.last_ballot_tip == Some((tip,status.epoch)) {
             result = result.and(self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, &current));
+        }
+        if epoch.capacity_policy.is_some() && epoch.capacity_policy == self.short_freeze_policy {
+            result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers));
         }
         let vss_open = (0..3).any(eligible);
         if !vss_open && !(epoch.capacity_policy.is_some() && epoch.capacity_policy == self.short_freeze_policy) {
@@ -394,6 +429,9 @@ impl Exchange {
             return result;
         };
         if index.is_none() {
+            if &header == release_packets::TAG {
+                return result.and(release_packets::receive(&mut stream,&self.root,native,(tip,status.epoch),epoch,slot));
+            }
             if &header == freeze_votes::TAG {
                 return result.and(self.freeze_exchange.receive(&mut stream, &self.root, (tip,status.epoch), epoch.assignment, slot,
                     &epoch.keys, current));
