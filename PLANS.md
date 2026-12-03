@@ -1009,3 +1009,5 @@ kaspad・misaka-cliの型検査は終了0。heartbeatの対象試験7件、SmolL
 区間1 DAA、各source上限500,000 Bという試験条件で、合計予約20,089,560 B（通常・分割証拠19,064,078 B、仕事資料25,482 B、source 2件）。直接反証搬送のピークはcompute 49,837・transient 113,668。資料取得3,436 DAA、提出572 DAA、通常証拠9,939,228 Bの各下限を1だけ下回ると受付を拒否した。再実行予算の積は17,579,362,038,244単位で、1単位不足も拒否した。これは決定的な仕事量で、1 DAAで実行可能という計測ではない。公開clockには別途、実装で賄える再実行期間、通知・包含余裕、資料保持・責任を満たす原資期限が必要。
 
 `cargo test --offline --locked -p kaspa-consensus-core --test smollm2_court_admission` は1件成功。候補の公開設定と稼働ノードには変更なし。
+
+SmolLM2の登録済みHEX64 descriptorを指定して、Mac上の既存workerで1 job token、frame込み97入力の最短jobをオフラインで計測した。2出力・98位置のTRACEとReadoutの再照合が成功。プロセス起動込みで生成11.157秒、再実行11.144秒（各1回）。公開VPSの負荷・包含時間を含むCourt期限は未確定。再現入力とdigestは [計測記録](docs/evidence/palw/testnet12-smollm2-framed-replay.json) に保存した。

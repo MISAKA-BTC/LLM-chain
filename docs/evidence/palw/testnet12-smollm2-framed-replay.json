@@ -1,0 +1,23 @@
+{
+  "scope": "Single offline Mac run with synthetic attempt and registered SmolLM2 HEX64 frame. Wall time includes process startup. No network, inclusion or public Final timing.",
+  "platform": "Darwin arm64",
+  "workerSha256": "8969e3b954afcfc4171f76400e5e5b4b20f9d6ec0a0f6ce7e806e3233b1e893a",
+  "artifactSha256": "23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f",
+  "descriptor": "daeaf10f59652bf9c8445483119fcb8cbebecd59568d6a7971c3769ac23b1dd6c38a03fbb9076b8f3d74ce778230d36264c5a7bd89040061feedd24c5fe94ec8",
+  "attempt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "jobInputIds": [
+    34
+  ],
+  "framedInputs": 97,
+  "generated": [
+    34,
+    2
+  ],
+  "eos": 2,
+  "limit": 2,
+  "positions": 98,
+  "recordsMatched": true,
+  "readoutSha256": "1f9852239911ebb8cd58794a3ea9530a11260553b9cc3e98d05f297e6f23d609",
+  "producerSeconds": 11.157,
+  "verifierSeconds": 11.144
+}
