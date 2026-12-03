@@ -734,7 +734,8 @@ pub async fn fund_tb1_ready(
         || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("signed Ready requires a current selected sink and its committed parent state"));
     }
-    let packet = misaka_cli::paid_hex64::prepare_tb1_ready(&node.params, &view.state, block.header.blue_score, purpose, ready, input)
+    let (blue, daa) = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &block.header, &input).await.map_err(error)?;
+    let packet = misaka_cli::paid_hex64::prepare_tb1_ready_at(&node.params, &view.state, blue, daa, purpose, ready, input)
         .map_err(error)?;
     save(output, pinned, node.params.genesis.hash, &packet)?;
     println!("{packet}");
@@ -892,7 +893,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         return Err(error("stage has no funded lifecycle group"));
     }
     use kaspa_consensus_core::palw_tb1::{
-        ready_carrier::{COMMON_READY_TAG, check_common_ready_packet},
+        ready_carrier::{COMMON_READY_TAG, check_common_ready_packet_at},
         rebootstrap::RecoveryPurpose,
         vss_public::successor_ready::CommonVssEpoch,
     };
@@ -915,17 +916,18 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
     }
     let mut ready = native.iter().filter(|tx| tx.payload.starts_with(COMMON_READY_TAG)).peekable();
-    if ready.peek().is_some() {
+    if let Some(&first_ready) = ready.peek() {
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let (live, header) = selected_carriage(&node, tip).await?;
-        if !node.params.palw_tb1_common_roles_active_at(header.daa_score) {
+        let (blue, daa) = lifecycle_inclusion_clock(&node, &header, first_ready).await?;
+        if !node.params.palw_tb1_common_roles_active_at(daa) {
             return Err(error("common TB1 duties are inactive at Ready submission"));
         }
         let epoch = CommonVssEpoch::from_state(&live.state).map_err(error)?
             .ok_or_else(|| error("missing selected common TB1 keys for Ready submission"))?;
         for tx in ready {
             if !RecoveryPurpose::ORDERED.into_iter().any(|purpose| {
-                check_common_ready_packet(&tx.payload, &epoch, purpose, header.blue_score).is_some()
+                check_common_ready_packet_at(&tx.payload, &epoch, purpose, blue).is_some()
             }) {
                 return Err(error("signed Ready differs from the selected round, signer or next inclusion window"));
             }
@@ -984,11 +986,12 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let close = ExecCloseCarrier::decode(&tx.payload, usize::from(u16::MAX), node.params.max_block_mass as usize)
             .map_err(|e| error(format!("invalid EXEC close: {e:?}")))?;
         let round = &close.closure.round;
-        if !round.registration_open_at(head.blue_score, head.daa_score) {
-            return Err(error("EXEC registration window closed at the intended parent"));
+        let (blue, daa) = lifecycle_inclusion_clock(&node, &head, tx).await?;
+        if !round.accepts_exec_close_at(blue, daa) {
+            return Err(error(format!("candidate blue {blue}, DAA {daa} cannot carry this signed EXEC close")));
         }
         let freeze = close.closure.commitment(stage.pinned_block);
-        panel_payee::read_close(&view.state, &round.chain_id, &freeze, head.daa_score, &native).map_err(error)?;
+        panel_payee::read_close(&view.state, &round.chain_id, &freeze, daa, &native).map_err(error)?;
         if node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
             return Err(error("EXEC close parent changed; review the new freeze before submitting"));
         }

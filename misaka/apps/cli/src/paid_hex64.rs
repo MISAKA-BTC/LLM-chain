@@ -422,7 +422,7 @@ pub async fn fetch_authenticated_body(
     Ok(block)
 }
 
-pub(crate) async fn candidate_clock(
+pub async fn candidate_clock(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, header: &kaspa_rpc_core::RpcHeader, fee: &Funding,
 ) -> Result<(u64, u64), Box<dyn std::error::Error>> {
     use kaspa_rpc_core::api::rpc::RpcApi;
@@ -1102,18 +1102,26 @@ pub fn fund(config: &Config, funding: Funding, bytes: Vec<u8>) -> Result<kaspa_r
 pub fn prepare_tb1_ready(
     params: &Params, state: &PalwChainStateV2, parent_blue: u64, purpose: &str, signed_ready: &std::path::Path, input: Funding,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let blue = parent_blue.checked_add(1).ok_or("no blue score after selected parent")?;
+    let daa = state.last_point().ok_or("missing selected point")?.daa_score;
+    prepare_tb1_ready_at(params, state, blue, daa, purpose, signed_ready, input)
+}
+
+pub fn prepare_tb1_ready_at(
+    params: &Params, state: &PalwChainStateV2, blue: u64, daa: u64, purpose: &str, signed_ready: &std::path::Path, input: Funding,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     use kaspa_consensus_core::palw_tb1::{
-        ready_carrier::{COMMON_READY_PACKET_BYTES, check_common_ready_packet},
+        ready_carrier::{COMMON_READY_PACKET_BYTES, check_common_ready_packet_at},
         rebootstrap::RecoveryPurpose, vss_public::successor_ready::CommonVssEpoch,
     };
     let point = state.last_point().ok_or("missing selected point")?;
-    if !params.palw_tb1_common_roles_active_at(point.daa_score) || state.bond(&PalwBondKeyV2(input.point)).is_some() {
+    if !params.palw_tb1_common_roles_active_at(daa) || state.bond(&PalwBondKeyV2(input.point)).is_some() {
         return Err("Ready funding requires active common duties and a separate fee UTXO".into());
     }
     let epoch = CommonVssEpoch::from_state(state)?.ok_or("missing common operational keys")?;
     let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
     let payload = read(signed_ready, COMMON_READY_PACKET_BYTES)?;
-    let (dealer, holder) = check_common_ready_packet(&payload, &epoch, purpose, parent_blue)
+    let (dealer, holder) = check_common_ready_packet_at(&payload, &epoch, purpose, blue)
         .ok_or("invalid common Ready packet, signer or inclusion window")?;
     let amount = input.output.value;
     let tx = fund(&Config::new(params.clone()), input, payload)?;

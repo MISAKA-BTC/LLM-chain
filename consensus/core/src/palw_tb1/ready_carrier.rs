@@ -102,14 +102,13 @@ pub fn verify_successor_ready<'a>(
 
 /// Preflight for funding a locally produced packet. Native admission separately
 /// resolves the selected dealer transcript and checks its end at inclusion.
-pub fn check_common_ready_packet(
+pub fn check_common_ready_packet_at(
     payload: &[u8], epoch: &super::vss_public::successor_ready::CommonVssEpoch,
-    purpose: super::rebootstrap::RecoveryPurpose, parent_blue: u64,
+    purpose: super::rebootstrap::RecoveryPurpose, inclusion_blue: u64,
 ) -> Option<(usize, usize)> {
-    let next_blue = parent_blue.checked_add(1)?;
-    let row = decode(payload, next_blue, COMMON_READY_TAG, SIGNATURE_BYTES)?;
+    let row = decode(payload, inclusion_blue, COMMON_READY_TAG, SIGNATURE_BYTES)?;
     let scores = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
-    verify_common_ready(payload, epoch.round_ref(purpose), scores, row.dealer_slot, row.end, next_blue,
+    verify_common_ready(payload, epoch.round_ref(purpose), scores, row.dealer_slot, row.end, inclusion_blue,
         |slot| epoch.keys.get(slot)).map(|r| (r.dealer_slot, r.holder_slot))
 }
 

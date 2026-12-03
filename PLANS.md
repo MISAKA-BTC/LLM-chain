@@ -869,3 +869,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 公開Final証跡の読取りで、元のEXEC closeのDAAに対する当選候補限定policy・難易度snapshot・257-bit targetを署名済み登録と照合する。snapshotとclose DAAを証跡に保存し、4ノード収集側は保存済みcloseヘッダーのDAAと照合後にTicketを再計算する。境界を取り違えた証跡を拒否するケースを含むPython 2試験成功、Rustは構文確認のみ。初期targetの新規採択・有効化・ビルドは行っていない。
 - SmolLM2の報酬配分・売買の証跡収集時に、認可準備と同じSHA256固定の候補定義を読み、Finalの元登録に由来するclass・descriptor・inventory・tokenizerの全件一致を要求。各識別子を個別に取り違えたケースを含むPOSITION 15件と認可19件のオフラインPython試験成功。Rustは構文のみ。候補の固定は台帳認可を代替しない。
 - 有償EXEC登録CLIが親のDAAでtarget・資金・Court条件を固定していた。オンラインでは同期済みtemplateのDAAで評価し、そのblue scoreがEXEC closeと一致することをNode受付と同じ条件で署名前に確認する。早過ぎる・遅過ぎるblue、公開DAA到達、無効期限の境界ケースを追加。Rust構文と差分を確認。ビルド・Rust試験・公開署名は未実施。
+- 署名済みEXEC closeの提出直前にも同期templateのblue・DAAを取得し、Nodeと同じclose位置を照合。Panel支払指示の有効期限も同じDAAで確認する。TB1共通Readyのオンライン資金署名・提出ではtemplateのblueでVSS受付窓を判定し、DAG上でblueが複数進む場合にも対応。Rust構文・差分確認のみ。公開取引・Rust試験は未実施。
