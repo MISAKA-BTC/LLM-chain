@@ -4176,6 +4176,7 @@ dependencies = [
  "kaspa-txscript",
  "kaspa-utils",
  "libcrux-ml-dsa",
+ "misaka-pq-auth",
  "revm",
  "tokio",
 ]

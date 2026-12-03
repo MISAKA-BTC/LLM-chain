@@ -1,0 +1,144 @@
+//! Launch-format EVM authorization. Integers and lengths are big-endian. Fixed
+//! fields and one length-prefixed calldata item precede the unambiguous witness.
+use crate::account::AccountPolicy;
+use kaspa_hashes::{Hash64, blake2b_512_keyed};
+
+pub const DOMAIN: &[u8] = b"MISAKA/evm/spend/v1";
+const MAGIC: &[u8; 8] = b"LMC-EVM1";
+const KEYS: usize = 2592 + 64;
+
+fn take<'a, const N: usize>(bytes: &mut &'a [u8]) -> Option<&'a [u8; N]> {
+    let (head, tail) = bytes.split_first_chunk::<N>()?;
+    *bytes = tail;
+    Some(head)
+}
+
+/// Values read from one branch at the point of execution. The registry lookup
+/// must verify the unique internal-address binding for the returned policy.
+pub struct SpendContext {
+    pub genesis: Hash64,
+    pub chain_id: u64,
+    pub daa: u64,
+    pub sender: [u8; 20],
+    pub policy: AccountPolicy,
+    pub normal_active: bool,
+}
+
+/// Read the claimed owner and internal address for a branch registry lookup.
+/// Returned values are lookup keys only. Execution still requires authorize.
+pub fn claimed_binding(raw: &[u8]) -> Option<(Hash64, [u8; 20])> {
+    let mut bytes = raw;
+    if take(&mut bytes)? != MAGIC {
+        return None;
+    }
+    take::<64>(&mut bytes)?; // genesis
+    take::<8>(&mut bytes)?; // chain ID
+    let owner = Hash64::from_bytes(*take(&mut bytes)?);
+    take::<8>(&mut bytes)?; // generation
+    Some((owner, *take(&mut bytes)?))
+}
+
+pub struct EvmRequest<'a> {
+    pub nonce: u64,
+    pub destination: Option<[u8; 20]>,
+    pub value: [u8; 32],
+    pub gas_limit: u64,
+    pub max_fee: u128,
+    pub priority_fee: u128,
+    pub data: &'a [u8],
+}
+
+/// Caller applies its network payload limit before signature verification.
+pub fn authorize<'a>(raw: &'a [u8], ctx: &SpendContext, payload_limit: usize) -> Option<EvmRequest<'a>> {
+    if raw.len() > payload_limit || !ctx.normal_active {
+        return None;
+    }
+    let mut bytes = raw;
+    if take(&mut bytes)? != MAGIC
+        || take(&mut bytes)? != &ctx.genesis.as_bytes()
+        || u64::from_be_bytes(*take(&mut bytes)?) != ctx.chain_id
+        || take(&mut bytes)? != &ctx.policy.owner.as_bytes()
+        || u64::from_be_bytes(*take(&mut bytes)?) != ctx.policy.generation
+        || take(&mut bytes)? != &ctx.sender
+    {
+        return None;
+    }
+    let nonce = u64::from_be_bytes(*take(&mut bytes)?);
+    let expires = u64::from_be_bytes(*take(&mut bytes)?);
+    let destination = match *take::<1>(&mut bytes)? {
+        [0] => None,
+        [1] => Some(*take(&mut bytes)?),
+        _ => return None,
+    };
+    let value = *take(&mut bytes)?;
+    let gas_limit = u64::from_be_bytes(*take(&mut bytes)?);
+    let max_fee = u128::from_be_bytes(*take(&mut bytes)?);
+    let priority_fee = u128::from_be_bytes(*take(&mut bytes)?);
+    if ctx.daa > expires || priority_fee > max_fee {
+        return None;
+    }
+    let size = u32::from_be_bytes(*take(&mut bytes)?) as usize;
+    let (data, witness) = bytes.split_at_checked(size)?;
+    let (keys, signature) = witness.split_at_checked(KEYS)?;
+    let digest = blake2b_512_keyed(DOMAIN, &raw[..raw.len() - witness.len()]);
+    ctx.policy.authorizes_spend(keys, signature, digest, DOMAIN, ctx.normal_active).then_some(EvmRequest {
+        nonce,
+        destination,
+        value,
+        gas_limit,
+        max_fee,
+        priority_fee,
+        data,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_hashes::blake2b_512_address_payload;
+    use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
+
+    #[test]
+    fn binds_call_fields_branch_policy_and_expiry() {
+        let key = generate_key_pair([1; 32]);
+        let keys = [key.verification_key.as_slice(), &[9; 64]].concat();
+        let owner = blake2b_512_address_payload(key.verification_key.as_slice());
+        let genesis = Hash64::from_bytes([42; 64]);
+        let (policy, _) = AccountPolicy::prepare(genesis, owner, None, &keys, false).unwrap();
+        let mut ctx = SpendContext { genesis, chain_id: 12, daa: 120, sender: [7; 20], policy, normal_active: true };
+        let mut raw = MAGIC.to_vec();
+        raw.extend(genesis.as_bytes());
+        raw.extend(ctx.chain_id.to_be_bytes());
+        raw.extend(owner.as_bytes());
+        raw.extend(policy.generation.to_be_bytes());
+        raw.extend(ctx.sender);
+        raw.extend(7u64.to_be_bytes());
+        raw.extend(ctx.daa.to_be_bytes());
+        raw.push(1);
+        raw.extend([8; 20]);
+        raw.extend([0; 32]);
+        raw.extend(50000u64.to_be_bytes());
+        raw.extend(10u128.to_be_bytes());
+        raw.extend(1u128.to_be_bytes());
+        raw.extend(3u32.to_be_bytes());
+        raw.extend(b"abc");
+        let end = raw.len();
+        let msg = policy.operation_message(blake2b_512_keyed(DOMAIN, &raw));
+        let sig = sign(&key.signing_key, msg.as_byte_slice(), DOMAIN, [5; 32]).unwrap();
+        raw.extend(keys);
+        raw.extend(sig.as_slice());
+        let limit = raw.len();
+        assert_eq!(claimed_binding(&raw), Some((owner, ctx.sender)));
+        let request = authorize(&raw, &ctx, limit).unwrap();
+        assert_eq!((request.nonce, request.destination, request.data), (7, Some([8; 20]), b"abc".as_slice()));
+        assert!(authorize(&raw, &ctx, limit - 1).is_none());
+        ctx.daa += 1;
+        assert!(authorize(&raw, &ctx, limit).is_none());
+        ctx.daa -= 1;
+        raw[end - 1] ^= 1;
+        assert!(authorize(&raw, &ctx, limit).is_none());
+        raw[end - 1] ^= 1;
+        raw.push(0);
+        assert!(authorize(&raw, &ctx, limit + 1).is_none());
+    }
+}

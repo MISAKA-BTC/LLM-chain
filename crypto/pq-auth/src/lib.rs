@@ -1,5 +1,6 @@
 //! The caller selects the policy and domain from authenticated consensus state.
 pub mod account;
+pub mod evm;
 pub mod freeze;
 use fips205::{
     slh_dsa_shake_256s as slh,

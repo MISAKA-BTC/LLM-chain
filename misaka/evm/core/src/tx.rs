@@ -12,6 +12,31 @@ use alloy_consensus::{Transaction as _, TxEnvelope};
 use alloy_eips::eip2718::{Decodable2718, Encodable2718};
 use revm::primitives::{Address, TxEnv, U256};
 
+/// Authenticate a launch-format request against the selected branch before
+/// constructing the caller and execution fields used by revm.
+pub fn decode_pq_tx_to_env(
+    raw: &[u8],
+    lookup: impl FnOnce(kaspa_hashes::Hash64, [u8; 20]) -> Option<misaka_pq_auth::evm::SpendContext>,
+) -> Result<TxEnv, TxDecodeError> {
+    let (owner, sender) = misaka_pq_auth::evm::claimed_binding(raw)
+        .ok_or_else(|| TxDecodeError::Decode("invalid PQ envelope header".to_owned()))?;
+    let context = lookup(owner, sender).ok_or_else(|| TxDecodeError::Decode("missing branch owner binding".to_owned()))?;
+    let request = misaka_pq_auth::evm::authorize(raw, &context, kaspa_consensus_core::evm::MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK)
+        .ok_or_else(|| TxDecodeError::Decode("invalid PQ authorization or envelope".to_owned()))?;
+    Ok(TxEnv {
+        caller: Address::from(context.sender),
+        nonce: Some(request.nonce),
+        chain_id: Some(context.chain_id),
+        gas_limit: request.gas_limit,
+        gas_price: U256::from(request.max_fee),
+        gas_priority_fee: Some(U256::from(request.priority_fee)),
+        transact_to: request.destination.map_or(revm::primitives::TxKind::Create, |a| revm::primitives::TxKind::Call(Address::from(a))),
+        value: U256::from_be_bytes(request.value),
+        data: request.data.to_vec().into(),
+        ..Default::default()
+    })
+}
+
 /// audit EVM-02: decode exactly ONE EIP-2718 typed-transaction envelope and require
 /// the input to be its CANONICAL encoding — the WHOLE buffer consumed AND
 /// `encoded_2718() == raw`. `tx_hash` is keccak256 over the raw bytes and keys the

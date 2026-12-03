@@ -71,6 +71,33 @@ impl AccountPolicy {
         verify(SignaturePolicy::Both, keys, signatures, digest.as_byte_slice(), REGISTER).then_some(policy)
     }
 
+    /// Prove control using the selected-parent policy. The caller binds network,
+    /// operation, nonce, expiry and subject to the operation digest. The policy
+    /// further binds the stable owner and the active key generation to each use.
+    pub fn operation_message(self, digest: Hash64) -> Hash64 {
+        let mut body = Vec::with_capacity(201);
+        body.extend_from_slice(self.owner.as_byte_slice());
+        body.extend_from_slice(&self.generation.to_be_bytes());
+        body.extend_from_slice(self.key_commitment.as_byte_slice());
+        body.push(u8::from(self.require_both_for_spend));
+        body.extend_from_slice(digest.as_byte_slice());
+        blake2b_512_keyed(b"MISAKA/account/operation/v1", &body)
+    }
+
+    /// Both keys open the stored commitment even when the policy only requires
+    /// the normal key to sign. A frozen normal scheme cannot authorize spending.
+    pub fn authorizes_spend(self, keys: &[u8], signature: &[u8], digest: Hash64, domain: &[u8], normal_active: bool) -> bool {
+        if !normal_active || commitment(keys) != Some(self.key_commitment) {
+            return false;
+        }
+        let message = self.operation_message(digest);
+        if self.require_both_for_spend {
+            verify(SignaturePolicy::Both, keys, signature, message.as_byte_slice(), domain)
+        } else {
+            verify(SignaturePolicy::MlDsa87, &keys[..MLDSA87VerificationKey::len()], signature, message.as_byte_slice(), domain)
+        }
+    }
+
     /// Existing control and possession of both replacement keys authorize the exact successor.
     pub fn rotate(
         self,
@@ -94,6 +121,28 @@ impl AccountPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spend_rechecks_policy_generation_and_freeze() {
+        use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
+
+        let key = generate_key_pair([8; 32]);
+        let keys = [key.verification_key.as_slice(), &[9; slh_dsa_shake_256s::PK_LEN]].concat();
+        let owner = blake2b_512_address_payload(key.verification_key.as_slice());
+        let (policy, _) = AccountPolicy::prepare(owner, owner, None, &keys, false).unwrap();
+        let digest = Hash64::from_bytes([11; 64]);
+        let domain = b"MISAKA/evm/spend/v1";
+        let signature = sign(&key.signing_key, policy.operation_message(digest).as_byte_slice(), domain, [7; 32]).unwrap();
+        assert!(policy.authorizes_spend(&keys, signature.as_slice(), digest, domain, true));
+        assert!(!policy.authorizes_spend(&keys, signature.as_slice(), digest, domain, false));
+        for changed in [
+            AccountPolicy { generation: 1, ..policy },
+            AccountPolicy { owner: digest, ..policy },
+            AccountPolicy { require_both_for_spend: true, ..policy },
+        ] {
+            assert!(!changed.authorizes_spend(&keys, signature.as_slice(), digest, domain, true));
+        }
+    }
 
     #[test]
     fn enrollment_and_successors_bind_the_original_address_and_generation() {

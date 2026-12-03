@@ -18,6 +18,7 @@ repository.workspace = true
 [dependencies]
 kaspa-consensus-core.workspace = true
 kaspa-hashes.workspace = true
+misaka-pq-auth.workspace = true
 # ScriptClass check for the F002 withdraw destination (PQ-only: the synthetic
 # UTXO output must be the standard ML-DSA P2PKH class). kaspa-txscript's default
 # feature set is pq-only — no secp enters this graph.
