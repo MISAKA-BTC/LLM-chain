@@ -25,3 +25,5 @@ VSS の `vss-peers.json` は roster 順の異なる4個のloopback SocketAddr（
 資料提供者は受理済みOriginalごとの資料を確保し、台帳のslot順に `claim`、`originalBlock`、`material`（当該資料のcommitment）を持つJSON配列を用意する。`mining prepare-tb1-panel-assignments --pinned-block <sink> --exec-close <block> --materials <json> --provider-seed <path> --output <carrier>` は、選択枝の受付集合と照合して各行にML-DSA-87で署名する。資料提供者の鍵はその端末に保持する。受付済みの全件が必要で、空配列は受付が空の場合にだけ使用できる。
 
 手数料の支払者は公開carrierを受け取り、`mining fund-tb1-panel-close --pinned-block <sink> --signed-close <carrier> --funding <json> --output-packet <packet>` で元のEXEC close、受付集合、署名、期限と費用入力を再確認する。通常の署名済みpacket送信時にも台帳を読み直す。現在のテンプレートが計画のclose blue scoreに達する前は送信を待ち、通過した場合はその計画を使用できない。収録後に実際のPANEL close receiptと独立PANEL公開を確認する。
+
+送信時にはテンプレートの直接親に審査済みsinkが含まれることと、テンプレートのPALW状態rootがそのsinkの状態commitmentと一致することを確認する。複数親で不一致の場合は現在の選択枝で再照会する。

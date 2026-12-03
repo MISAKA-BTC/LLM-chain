@@ -1557,7 +1557,9 @@ impl ConsensusApi for Consensus {
                 }
                 Some(materials)
             };
-            Ok(SelectedPanelIntake { tip, tip_daa: point.daa_score, review_daa: daa, close, policy, target_blue, rows, assignments })
+            let committed_root = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(state, params)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing selected PANEL state opening"))?.committed_root();
+            Ok(SelectedPanelIntake { tip, committed_root, tip_daa: point.daa_score, review_daa: daa, close, policy, target_blue, rows, assignments })
         })
     }
 

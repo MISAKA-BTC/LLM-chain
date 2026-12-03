@@ -630,3 +630,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 通常CLIの有償Mine／Originalで、親状態の使用済みslot検査に加えて、現在の選択tip自身の認証済みbodyも確認する。同じEXEC close・slotのOriginalがそのtipで既に正規受付検証を通る場合、次の選択ブロックのreceiptを待ち、重複推論と署名を避ける。Rust構文・差分確認のみ。実推論・公開Final未実証。
 - 有償Originalの提出時にも、現在の選択tip本体に同じEXEC close・slotの受付可能なOriginalがあるかをMinerと同じ検証器で調べ、該当する場合は最初の取引送信前に停止する。closeとtipのhash・取引Merkle rootを照合。元の親状態と実Originalを使い、同slotと別slotを区別する回帰を追加。Rust構文・差分確認のみ。実送信・公開Final未実証。
 - 共通PANELの一覧・提供者署名・資金付け・送信を、指定sink自身まで適用したノードの台帳readerへ接続。親状態に未反映の最終Originalも対象とし、署名済みpacketは同じ選択点の全受付行と通常の検証器で照合する。送信時はtemplateのDAA・正確なclose blueを確認。旧形式の提出packetを維持。Rust構文・差分確認のみ。実PANEL close・公開Finalは未確認。
+- PANEL close送信直前に、複数親テンプレートのPALW状態rootを審査済み選択tipのcommitmentと照合する。異なるrootを拒否する回帰ケースを追加。実行確認と公開Finalは未実施。

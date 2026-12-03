@@ -191,6 +191,7 @@ pub fn review_common_panel_close(
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct SelectedPanelIntake {
     pub tip: Hash64,
+    pub committed_root: Hash64,
     pub tip_daa: u64,
     pub review_daa: u64,
     pub close: Hash64,
@@ -198,6 +199,20 @@ pub struct SelectedPanelIntake {
     pub target_blue: u64,
     pub assignments: Option<Vec<(Hash64, Hash64)>>,
     pub rows: Vec<(u64, Hash64, Qf1PanelOriginal)>,
+}
+
+impl SelectedPanelIntake {
+    /// Direct-parent membership alone is ambiguous for a multi-parent template.
+    /// The PALW state commitment includes the selected state's last block.
+    pub fn check_close_template(&self, header: &crate::header::Header) -> io::Result<()> {
+        if !header.direct_parents().contains(&self.tip) || header.palw_state_root != self.committed_root {
+            return Err(invalid("PANEL template does not commit the reviewed selected parent state"));
+        }
+        if header.daa_score != self.review_daa || header.blue_score != self.target_blue {
+            return Err(invalid("PANEL template scores differ from the reviewed close window"));
+        }
+        Ok(())
+    }
 }
 
 /// Read the exact ordered intake for an operator preparing the common G14 close.
@@ -468,5 +483,28 @@ mod registration_capacity_tests {
         assert!(check_testnet12_registration_capacity(Some(policy_id), 17).is_err());
         assert!(check_testnet12_registration_capacity(None, 1).is_err());
         assert!(check_testnet12_registration_capacity(Some(Hash64::default()), 1).is_err());
+    }
+}
+
+#[cfg(test)]
+mod selected_intake_tests {
+    use super::*;
+
+    #[test]
+    fn multi_parent_template_must_commit_the_reviewed_state() {
+        let id = Hash64::from_u64_word;
+        let review = SelectedPanelIntake {
+            tip: id(1), tip_daa: 10, review_daa: 11, committed_root: id(3), close: id(4),
+            policy: id(5), target_blue: 20, rows: vec![], assignments: Some(vec![]),
+        };
+        let mut header = crate::header::Header::from_precomputed_hash(id(6), vec![id(2), review.tip]);
+        header.daa_score = review.review_daa;
+        header.blue_score = review.target_blue;
+        header.palw_state_root = id(7);
+        assert!(review.check_close_template(&header).is_err());
+        header.palw_state_root = review.committed_root;
+        assert!(review.check_close_template(&header).is_ok());
+        header.blue_score += 1;
+        assert!(review.check_close_template(&header).is_err());
     }
 }

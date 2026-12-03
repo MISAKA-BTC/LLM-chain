@@ -755,13 +755,11 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
         let template = node.client.get_block_template(address, Vec::new()).await.map_err(error)?;
         let candidate = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
-        if !template.is_synced || !candidate.header.direct_parents().contains(&tip) {
+        if !template.is_synced {
             return Err(error("PANEL close requires a synchronized template on the selected tip"));
         }
-        let target = selected_panel_intake(&node, &header, expected_close, candidate.header.daa_score, Some(&tx.payload)).await?.target_blue;
-        if candidate.header.blue_score != target {
-            return Err(error(format!("PANEL close requires template blue score {target}; current template has {}", candidate.header.blue_score)));
-        }
+        let review = selected_panel_intake(&node, &header, expected_close, candidate.header.daa_score, Some(&tx.payload)).await?;
+        review.check_close_template(&candidate.header).map_err(error)?;
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
             return Err(error("selected tip changed during PANEL close review"));
         }
