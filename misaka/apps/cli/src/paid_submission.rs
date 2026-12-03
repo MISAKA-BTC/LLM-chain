@@ -772,6 +772,30 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         rebootstrap::RecoveryPurpose,
         vss_public::successor_ready::CommonVssEpoch,
     };
+    use kaspa_consensus_core::palw_tb1::common_keys;
+    if let Some(tx) = native.iter().find(|tx| tx.payload.starts_with(common_keys::TAG)) {
+        if native.len() != 1 || tx.payload.len() != common_keys::PAYLOAD_LEN {
+            return Err(error("TB1 key registration requires one complete binding carrier"));
+        }
+        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let change = tx.outputs.first().ok_or_else(|| error("missing key registration change output"))?;
+        let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
+        let template = node.client.get_block_template(address, Vec::new()).await.map_err(error)?;
+        let block = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
+        if !template.is_synced || !block.header.direct_parents().contains(&tip) {
+            return Err(error("key registration requires a synchronized template on the reviewed tip"));
+        }
+        let daa = block.header.daa_score;
+        let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+            view: "tb1-key-binding-preview".into(), key: format!("{tip}/{daa}/{}", faster_hex::hex_string(&tx.payload)),
+        }).await.map_err(error)?;
+        let review: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
+        if !response.available || !response.found || review["point"] != tip.to_string()
+            || review["candidateDaa"].as_u64() != Some(daa) || review["committedRoot"] != block.header.palw_state_root.to_string()
+            || node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+            return Err(error("signed TB1 key registration differs from the current template state"));
+        }
+    }
     let mut ready = native.iter().filter(|tx| tx.payload.starts_with(COMMON_READY_TAG)).peekable();
     if ready.peek().is_some() {
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;

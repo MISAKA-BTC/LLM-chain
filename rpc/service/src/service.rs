@@ -4226,6 +4226,23 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available: true, found: authority.is_some(), now_daa,
                 view_json: serde_json::json!({"point":tip, "successorAuthority":authority}).to_string() });
         }
+        if request.view == "tb1-key-binding-preview" {
+            use kaspa_consensus_core::palw_tb1::common_keys::PAYLOAD_LEN;
+            let bad = || RpcError::General("expected TIP/DAA/fixed-size signed TB1 key binding".into());
+            let mut parts = request.key.split('/');
+            let tip = parse_hash64(parts.next().ok_or_else(bad)?, "tip")?;
+            let daa: u64 = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+            let encoded = parts.next().ok_or_else(bad)?;
+            if encoded.len() != 2 * PAYLOAD_LEN || parts.next().is_some() { return Err(bad()); }
+            let mut packet = vec![0; PAYLOAD_LEN];
+            faster_hex::hex_decode(encoded.as_bytes(), &mut packet).map_err(|_| bad())?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, root) = session.spawn_blocking(move |api| api.palw_tb1_key_binding_preview(tip, daa, &packet))
+                .await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa,
+                view_json: serde_json::json!({"point":tip, "candidateDaa":daa, "committedRoot":root}).to_string() });
+        }
         if request.view == "tb1-common-panel-intake" {
             let bad = || RpcError::General("expected TIP/CLOSE/DAA[/signed PANEL packet]".into());
             let mut parts = request.key.split('/');

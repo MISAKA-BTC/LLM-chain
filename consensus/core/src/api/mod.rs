@@ -486,6 +486,10 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 common candidate view unavailable"))
     }
 
+    fn palw_tb1_key_binding_preview(&self, _tip: BlockHash, _daa: u64, _payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 key registration preview unavailable"))
+    }
+
     fn palw_tb1_common_panel_intake(&self, _tip: BlockHash, _close: BlockHash, _daa: u64, _packet: &[u8])
         -> std::io::Result<crate::palw_tb1::panel_policy::SelectedPanelIntake> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected common PANEL intake unavailable"))

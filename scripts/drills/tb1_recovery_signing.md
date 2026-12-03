@@ -61,7 +61,7 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-recovery \
 
 初回計画を収録したブロックの次の選択ブロックで、CLIが参照する親状態に初めて役務が現れる。4席の鍵登録を各1ブロックで収録する場合、復旧収録から4席目の収録まで最短5選択区間を要する。署名前のオンライン日程審査はこの1区間を含める。
 
-役務が見えた後、各席が最新sinkを指定し、自分のBond所有鍵と共通役務用の手数料UTXOを使って次の取引を作成する。FUNDINGはpoint、output、accepting_daa、payer_seed、fee_capを持つ既存の有償carrier用JSON。各席の費用には別々の使用可能な入力を用意する。SmolLM2認可5取引の予算は別用途である。
+役務が見えた後、各席が最新sinkを指定し、自分のBond所有鍵と共通役務用の手数料UTXOを使って次の取引を作成する。FUNDINGはpoint、output、accepting_daa、payer_seed、fee_capを持つ既存の有償carrier用JSON。各席の費用には別々の使用可能な入力を用意する。提出時にはノードの `tb1-key-binding-preview` で、同期済みテンプレートのDAAと選択親の状態に対して、同じ署名済み鍵登録を再検証する。既登録の席、異なる後継鍵、失効した役務は送信前に検出する。SmolLM2認可5取引の予算は別用途である。
 
 ```bash
 misaka --network testnet-12 --rpc "$WRPC" mining bind-tb1-keys \

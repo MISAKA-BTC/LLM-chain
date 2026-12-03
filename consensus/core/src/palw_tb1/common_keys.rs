@@ -15,6 +15,8 @@ pub const CHANNEL_DOMAINS: [&[u8]; 3] =
 pub const CHANNEL_ROW: usize = 2592 + 4627;
 pub const BODY_LEN: usize = 64 * 3 + 68 + 1 + 2592 + 3 * 64;
 
+pub const PAYLOAD_LEN: usize = TAG.len() + BODY_LEN + 2 * 4627 + 3 * CHANNEL_ROW;
+
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct CommonDutyKeyBinding {
     pub network: Hash64,
@@ -209,6 +211,7 @@ mod tests {
         }
         assert!(binding.verify_channels(&body, &rows).is_ok());
         let mut payload = [TAG.as_slice(), body.as_slice(), &[0; 4627 + 4627], rows.as_slice()].concat();
+        assert_eq!(payload.len(), PAYLOAD_LEN);
         for purpose in super::super::rebootstrap::RecoveryPurpose::ORDERED {
             let index = purpose.ordinal() as usize;
             let open = |payload: &[u8], assignment, seat, digest| CommonDutyKeyBinding::open_selected_channel(

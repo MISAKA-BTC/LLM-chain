@@ -1535,6 +1535,26 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_key_binding_preview(&self, tip: BlockHash, daa: u64, payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
+        use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for,
+            palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2, palw_tb1::common_keys::CommonDutyKeyBinding};
+        use std::io::{Error, ErrorKind};
+        self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip && p.daa_score <= daa)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "key registration review differs from selected tip"))?;
+            let params = &self.config.params;
+            if !params.palw_tb1_common_roles_active_at(daa) {
+                return Err(Error::new(ErrorKind::InvalidInput, "inactive common TB1 roles"));
+            }
+            let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+            CommonDutyKeyBinding::verify_payload(payload, state, network, daa)
+                .map_err(|why| Error::new(ErrorKind::InvalidInput, why))?;
+            let opening = PalwCommittedOpeningV2::of(state, params)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing TB1 key registration parent opening"))?;
+            Ok((point.daa_score, opening.committed_root()))
+        })
+    }
+
     fn palw_tb1_common_panel_intake(&self, tip: BlockHash, close: BlockHash, daa: u64, packet: &[u8])
         -> std::io::Result<kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake> {
         use kaspa_consensus_core::palw_tb1::panel_policy::{SelectedPanelIntake, common_panel_intake, review_common_panel_close};
