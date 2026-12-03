@@ -72,7 +72,7 @@ impl ScheduleTimingPlan {
     pub fn commitment(&self) -> std::io::Result<Hash64> {
         use sha3::{Digest, Sha3_512};
         if !(self.ready_after < self.ready_through && self.ready_through.checked_add(3).is_some_and(|earliest_signing_tip| self.has_freeze_vote_room(earliest_signing_tip))
-            && self.deadline_exclusive.saturating_sub(self.release_from) >= 3) {
+            && self.deadline_exclusive.saturating_sub(self.release_from) >= 4) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE timing cannot fit freeze confirmation and publication"));
         }
         Ok(Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/timing/v1")
@@ -265,6 +265,39 @@ pub struct ScheduleStability {
 }
 
 impl ScheduleStability {
+    fn verified_id(
+        &self, native: &dyn crate::api::ConsensusApi, freeze: &ScheduleFreeze, block: Hash64,
+        round: Hash64, prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>,
+    ) -> std::io::Result<Hash64> {
+        use std::io::{Error, ErrorKind};
+        if prepared.round_ref() != round.as_byte_slice()
+            || prepared.roster_root().map_err(|_| Error::new(ErrorKind::InvalidData, "invalid SCHEDULE roster"))? != freeze.roster.as_bytes() {
+            return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE qualification differs from freeze"));
+        }
+        let id = freeze.tb1_freeze_id(round, &prepared.root(), block);
+        self.verify(native, block, id, prepared.roster())?;
+        Ok(id)
+    }
+
+    /// Custody-side gate, checked before any share packet can leave its holder.
+    pub fn release_id(
+        &self, native: &dyn crate::api::ConsensusApi, tip: Hash64, state: &crate::palw_state_v2::PalwChainStateV2,
+        freeze: &ScheduleFreeze, block: Hash64, suite: Hash64, timing: &ScheduleTimingPlan,
+        prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>,
+    ) -> std::io::Result<Hash64> {
+        use std::io::{Error, ErrorKind};
+        let round = freeze.tb1_round_ref(suite, timing.commitment()?);
+        let blue = native.get_header(tip).map_err(Error::other)?.blue_score;
+        if state.last_point().is_none_or(|p| p.block != tip) || !state.has_pending_schedule_freeze(freeze, block)
+            || !native.is_chain_ancestor_of(self.accepted_in, tip).map_err(Error::other)?
+            || native.get_header(block).map_err(Error::other)?.blue_score < timing.ready_through
+            || native.get_header(self.accepted_in).map_err(Error::other)?.blue_score >= timing.release_from
+            || blue < timing.release_from || timing.deadline_exclusive.saturating_sub(blue) < 4 {
+            return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE share release outside certified selected window"));
+        }
+        self.verified_id(native, freeze, block, round, prepared)
+    }
+
     fn verify(
         &self, native: &dyn crate::api::ConsensusApi, freeze_block: Hash64, freeze_id: Hash64,
         roster: crate::palw_tb1::qualification::Tb1Roster<'_>,
@@ -383,16 +416,14 @@ impl ScheduleBatch<'_> {
         let tx = body.transactions.get(index as usize)
             .filter(|tx| tx.id() == batch_tx && tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE)
             .ok_or_else(|| invalid("SCHEDULE release acceptance differs from its body"))?;
-        if body.hash() != carrier || entries.next().is_some() || !(release_from..deadline_exclusive).contains(&body.header.blue_score) {
+        let carrier_parent = native.get_ghostdag_data(carrier).map_err(Error::other)?.selected_parent;
+        if body.hash() != carrier || entries.next().is_some() || score(carrier_parent)? < release_from
+            || !(release_from..deadline_exclusive).contains(&body.header.blue_score) {
             return Err(invalid("invalid SCHEDULE release carrier or publication window"));
         }
         let round = freeze.tb1_round_ref(suite, timing_plan);
-        if prepared.round_ref() != round.as_byte_slice() || prepared.roster_root().map_err(|_| invalid("invalid roster"))? != freeze.roster.as_bytes() {
-            return Err(invalid("SCHEDULE qualification differs from freeze"));
-        }
         let qualification = prepared.root();
-        let freeze_id = freeze.tb1_freeze_id(round, &qualification, freeze_block);
-        stability.verify(native, freeze_block, freeze_id, prepared.roster())?;
+        let freeze_id = stability.verified_id(native, freeze, freeze_block, round, prepared)?;
         let round_bytes = round.as_bytes();
         let context = Tb1ReleaseContext { round_ref: &round_bytes, qual_root: qualification, freeze_id: freeze_id.as_bytes() };
         let cut = Tb1ReleaseCut { context, closed_at: score(freeze_block)?, stable_at: score(stable_block)?,
@@ -544,8 +575,8 @@ mod tests {
         assert!(!plan.has_freeze_vote_room(12));
         assert!(!plan.has_freeze_vote_room(u64::MAX));
         assert!(ScheduleTimingPlan { ready_through: u64::MAX, ..plan }.commitment().is_err());
-        assert!(ScheduleTimingPlan { deadline_exclusive: 16, ..plan }.commitment().is_err());
-        assert!(ScheduleTimingPlan { deadline_exclusive: 17, ..plan }.commitment().is_ok());
+        assert!(ScheduleTimingPlan { deadline_exclusive: 17, ..plan }.commitment().is_err());
+        assert!(ScheduleTimingPlan { deadline_exclusive: 18, ..plan }.commitment().is_ok());
     }
 
     #[test]

@@ -68,6 +68,54 @@ pub fn collect_schedule_votes(
     Ok(packet)
 }
 
+/// Provision alongside the fresh round secret, before making the custody
+/// directory discoverable. Resuming custody must never recreate a missing lock.
+pub fn provision_schedule_exposure(root: &Path, round: &ScheduleRound) -> io::Result<()> {
+    short_vote::provision(root, schedule_exposure_lock(round))
+}
+
+fn schedule_exposure_lock(round: &ScheduleRound) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/exposure-lock/v1")
+        .chain_update(schedule_vote_lock(round).as_bytes()).finalize().into())
+}
+
+pub fn sign_schedule_release(
+    root: &Path, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
+    stability: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleStability,
+    prepared: &kaspa_consensus_core::palw_tb1::qualification::Tb1Qualification<'_>,
+    seat: u8, key: &MLDSA87KeyPair, shares: &[(usize, kaspa_consensus_core::palw_tb1::Tb1Field)], byte_limit: usize,
+) -> io::Result<Vec<u8>> {
+    use libcrux_ml_dsa::ml_dsa_87;
+    let current = || -> io::Result<()> {
+        if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch {
+            return Err(invalid("SCHEDULE share release view changed"));
+        }
+        Ok(())
+    };
+    current()?;
+    let round_ref = round.round_ref();
+    if prepared.round_ref() != round_ref.as_byte_slice() { return Err(invalid("wrong SCHEDULE custody round")); }
+    let id = stability.release_id(native, tip, state, freeze, block, round.suite, timing, prepared)?;
+    let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: prepared.root(), freeze_id: id.as_bytes() };
+    let row = Tb1HolderRelease { context, holder_slot: usize::from(seat), shares };
+    let mut packet = prepared.holder_release_message(&row, &key.verification_key, byte_limit)
+        .map_err(|_| invalid("SCHEDULE share vector or seat differs from qualification"))?;
+    current()?;
+    short_vote::reserve(root, schedule_vote_lock(round), id.as_byte_slice())?;
+    let digest = Sha3_512::digest(&packet);
+    short_vote::reserve(root, schedule_exposure_lock(round), &digest)?;
+    current()?;
+    let signature = ml_dsa_87::sign(&key.signing_key, &packet, signatures::RELEASE_CONTEXT, [0; 32])
+        .map_err(|_| invalid("SCHEDULE release signing failed"))?;
+    ml_dsa_87::verify(&key.verification_key, &packet, signatures::RELEASE_CONTEXT, &signature)
+        .map_err(|_| invalid("SCHEDULE release signature mismatch"))?;
+    current()?;
+    packet.extend_from_slice(signature.as_slice());
+    Ok(packet)
+}
+
 type CommonJournal = HolderJournal<Vec<u8>>;
 
 fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8], short: bool) -> [u8; 64] {
