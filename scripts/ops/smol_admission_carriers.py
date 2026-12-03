@@ -580,6 +580,34 @@ def verify_vote(args, rpc):
                 nextAllocationBoundaryDaa=model.get('nextAllocationBoundaryDaa'))
 
 
+def verify_assignment(args, rpc):
+    """Join the first registrant assignment and actual model allocation to the audited YES."""
+    decision = verify_vote(args, rpc)
+    tip = decision['selectedTip']
+    response = rpc.call('getPalwFenceSchedule', dict(view='capital-assignment', key=REGISTRANT_BOND))
+    require(response.get('available') is True and response.get('found') is True, 'capital assignment view unavailable')
+    row = json.loads(response['viewJson'])
+    require(row['tipBlock'] == tip and row['bond'] == REGISTRANT_BOND and row['bondActive'] is True
+            and row['fence']['status'] == 'active', 'assignment differs from selected active bond or policy')
+    amount = args.assignment_sompi
+    require(type(amount) is int and 0 < amount < 2**64, 'expected positive assignment in sompi')
+    expected = [dict(model=CLASS, amountSompi=amount)]
+    require(row['assigned'] is True and type(row['sequence']) is int and row['sequence'] == 1,
+            'first registrant assignment missing or superseded')
+    if row['pending'] is None:
+        require(row['effective'] == expected, 'different effective model assignment')
+        phase = 'effective'
+    else:
+        require(row['pending'] == expected and row['effective'] == [], 'different pending model assignment')
+        phase = 'pending'
+    allocation = decision['allocation']
+    require(allocation is None or (type(decision['selectedAllocationEpoch']) is int
+            and allocation['epoch'] == decision['selectedAllocationEpoch']), 'allocation differs from selected epoch')
+    require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during assignment audit')
+    return dict(**decision, registrantBond=REGISTRANT_BOND, assignmentSompi=amount, assignmentPhase=phase,
+                pendingPromotionEpoch=row.get('pendingPromotionEpoch'), pendingPromotionDaa=row.get('pendingPromotionDaa'))
+
+
 def verify_budget(args, rpc):
     """Reconcile all five accepted fees and the permitted change ancestry at one selected tip."""
     binding = verify_binding(args, rpc)
@@ -625,11 +653,12 @@ def verify_budget(args, rpc):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['verify-budget', 'verify-binding', 'verify-enrollment', 'verify-proposal', 'verify-vote', 'review-binding', *COMMANDS])
+    parser.add_argument('stage', choices=['verify-assignment', 'verify-budget', 'verify-binding', 'verify-enrollment', 'verify-proposal', 'verify-vote', 'review-binding', *COMMANDS])
     for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
     parser.add_argument('--db', type=Path)
+    parser.add_argument('--assignment-sompi', type=int)
     parser.add_argument('--fee-outpoint')
     parser.add_argument('--accepting-block')
     parser.add_argument('--carrier-block')
@@ -640,12 +669,15 @@ def main():
         parser.add_argument('--'+flag)
     parser.add_argument('--rpc-port', type=int, default=26314)
     args = parser.parse_args()
-    if args.stage in ('verify-enrollment', 'verify-proposal', 'verify-vote'):
+    if args.stage in ('verify-enrollment', 'verify-proposal', 'verify-vote', 'verify-assignment'):
+        if args.stage == 'verify-assignment' and not args.assignment_sompi:
+            parser.error('verify-assignment requires the expected --assignment-sompi')
         if not args.db:
             parser.error(f'{args.stage} requires the fee reservation database')
         rpc = WsRpc(port=args.rpc_port)
         try:
-            audit = {'verify-enrollment': verify_enrollment, 'verify-proposal': verify_proposal, 'verify-vote': verify_vote}[args.stage]
+            audit = {'verify-enrollment': verify_enrollment, 'verify-proposal': verify_proposal, 'verify-vote': verify_vote,
+                     'verify-assignment': verify_assignment}[args.stage]
             print(json.dumps(audit(args, rpc)))
         finally:
             rpc.close()

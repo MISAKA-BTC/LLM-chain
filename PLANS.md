@@ -880,3 +880,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 新規有償登録の初回難易度を採択できるよう、testnet-12 genesis・Ticketの整数順・厳密比較・33 byte targetを docs/evidence/palw/testnet12-initial-ticket-difficulty-candidate.json に固定。提案するsnapshot IDはファイル全bytes（末尾LFを含む）のSHA3-512、743d8c130582c901da91b9ce0bccf5542c626b7232dde7287b748bb7b0fa12933df70b0623181a26eae6b41502db0823d3c0a0330441112a9bb0d5ccb576fa93。PythonとNode.jsで一致。RFC-0004 §4の式にD=2を代入した2^255と、直前・一致・直後の判定を照合。ユーザー採択待ち。公開設定・発効DAAは未設定。
 - I17の選択枝readerで、搬送枠を報酬検査へ渡す前にnetwork・世代・RateClock・容量を台帳適用と同じ関数で検査。templateでも将来・期限切れの受付slotを拒否する。native履歴の具体readerと公開有効化は未接続。
 - RFC-0014 §3.1候補のslot集合commitment、work・slot順位、割当rootの計算を実装。101→TX、105→SLICEの例とrootをPythonで独立再計算。Rustの構文確認のみ。割当policyは採択待ちで、公開readerへの接続・公開設定は未実施。
+- SmolLM2の正規YESを照合した同一選択tipで、登録者Bondの初回資本割当のclass・金額・sequence、保留／反映、実epochのモデル別配分を照会する verify-assignment を追加。異なる枝・epoch・割当の拒否を含むPython関連29件成功。公開網の割当・署名・支出は未実施。

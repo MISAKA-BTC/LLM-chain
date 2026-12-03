@@ -180,6 +180,14 @@ python3 scripts/ops/smol_admission_carriers.py verify-vote --db "${BUDGET_DB:?}"
 
 照合結果には提案・開示・集約票の取引ID、収録block、DAA、descriptor、決定markerを含む。採掘許可とモデル別配分も個別に表示する。各ノードの結果を比較する際は選択tipを揃える。
 
+登録者Bondの初回資本割当を行った場合は、意図したsompi額を指定して同じ選択tipのYES・Bond割当・モデル配分を照合する。
+
+```bash
+python3 scripts/ops/smol_admission_carriers.py verify-assignment --assignment-sompi "${ASSIGNMENT_SOMPI:?}" --db "${BUDGET_DB:?}" --rpc-port "${RPC_PORT:?}"
+```
+
+`assignmentPhase=pending` の場合は台帳が返した反映予定epochとDAAを参照する。`effective` になった後も、当該epochの配分行、利用可能額、ブロック枠を出力の `allocation` で確認する。実登録の予約可否は登録CLIの `fundingAtParent` で確認する。
+
 ### Miner・G14 Panelのtokenizer照合
 
 有償EXECを実行するMinerと、選出後に完全再実行するPanelは、登録された tokenizer.json の生バイトを使う。初回bindingの署名にはtokenizerファイルを使わない。各実行端末で次の照合ができる。整形して保存したJSONはバイト列が変わる。

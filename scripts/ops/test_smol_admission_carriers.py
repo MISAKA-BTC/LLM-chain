@@ -6,11 +6,39 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_budget, verify_binding, verify_enrollment, verify_proposal, verify_vote
+from smol_admission_carriers import TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_assignment, verify_budget, verify_binding, verify_enrollment, verify_proposal, verify_vote
 from smol_fee_budget import reserve
 
 
 class FundingTests(unittest.TestCase):
+    def test_assignment_and_model_room_are_observed_independently_at_one_tip(self):
+        tip = 'ab'*64
+        args = SimpleNamespace(assignment_sompi=123)
+        expected = [dict(model=CLASS, amountSompi=123)]
+        decision = dict(selectedTip=tip, allocation=None, selectedAllocationEpoch=9)
+        row = dict(tipBlock=tip, bond=REGISTRANT_BOND, bondActive=True, fence=dict(status='active'),
+                   assigned=True, sequence=1, pending=expected, effective=[])
+        dag = dict(sink=tip)
+        def call(method, params=None):
+            if method == 'getBlockDagInfo':
+                return dag
+            self.assertEqual((method, params), ('getPalwFenceSchedule', dict(view='capital-assignment', key=REGISTRANT_BOND)))
+            return dict(available=True, found=True, viewJson=json.dumps(row))
+        rpc = Mock(call=call)
+        with patch('smol_admission_carriers.verify_vote', return_value=decision):
+            self.assertEqual(verify_assignment(args, rpc)['assignmentPhase'], 'pending')
+            row.update(pending=None, effective=expected)
+            self.assertIsNone(verify_assignment(args, rpc)['allocation'])
+            decision['allocation'] = dict(epoch=9, availableSompi=0, availableBlockUnits=0)
+            self.assertEqual(verify_assignment(args, rpc)['assignmentPhase'], 'effective')
+            for changes in (dict(sequence=2), dict(effective=[]), dict(tipBlock='other')):
+                with patch.dict(row, changes), self.assertRaises(ValueError):
+                    verify_assignment(args, rpc)
+            with patch.dict(decision['allocation'], epoch=8), self.assertRaisesRegex(ValueError, 'epoch'):
+                verify_assignment(args, rpc)
+            with patch.dict(dag, sink='other'), self.assertRaisesRegex(ValueError, 'tip changed'):
+                verify_assignment(args, rpc)
+
     def binding_payload(self):
         body = (Path(__file__).resolve().parents[2] / 'docs/evidence/palw/testnet12-smollm2-initial-binding.borsh').read_bytes()
         return (bytes.fromhex('0100af') + body + (4627).to_bytes(4, 'little') + bytes(4627)).hex()
