@@ -1,6 +1,8 @@
 //! Conservative per-output-lane bounds for the public history codec. Count
 //! both alternatives of value-dependent operations, stopping at committed
 //! operands, as the demand evaluator does. Saturation only increases a refusal.
+use std::collections::BTreeMap;
+use crate::palw_tir_artifact_v1::{PALW_TIR_ROW_PIECE_BYTES_V1, palw_tir_instance_leaves_v1, palw_tir_row_bytes_v1};
 use misaka_palw_tir::{Block, Prim, Ref, TirProgramV1, demand::history_length_v1, validate::ProgramInfo};
 use super::hex64_history::{LIMITS, MAX_PIECES, MAX_TILES, PARAM_FRAGMENT_BYTES, MAX_COURT_BYTES};
 
@@ -58,6 +60,9 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
         let historical_leaf = Cost { elements: 1, historical_openings: 1, ..Cost::default() };
         let mut block_work = 0u128;
         let mut costs: Vec<Cost> = Vec::with_capacity(block.nodes.len());
+        // Each cone runs within one occurrence. Carry, history and committed node
+        // operands use tile openings and do not recurse into another layer's parameters.
+        let mut piece_sources: Vec<Option<BTreeMap<u16, u64>>> = Vec::with_capacity(block.nodes.len());
         for n in &block.nodes {
             if matches!(n.prim, Prim::HistAppend { .. }) && !matches!(n.inputs.first(),
                 Some(Ref::Node(id)) if block.nodes[*id as usize].commit) && !matches!(n.inputs.first(), Some(Ref::CarryIn(_))) {
@@ -80,7 +85,8 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                 .ok_or("replay cost overflow")?;
             let mut cost = Cost { elements: 1, terms, ..Cost::default() };
             if matches!(n.prim, Prim::HistAppend { .. }) { cost.add(historical_leaf, 1); }
-            for &r in &n.inputs {
+            let mut sources = Some(BTreeMap::<u16, u64>::new());
+            for (input, &r) in n.inputs.iter().enumerate() {
                 let operand = match r {
                     Ref::Node(j) => costs[j as usize],
                     Ref::Param(_) => Cost { pieces: 1, ..Cost::default() },
@@ -89,6 +95,34 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                     _ => Cost::default(),
                 };
                 cost.add(operand, fan);
+                if let Some(counts) = &mut sources {
+                    match r {
+                        Ref::Param(j) => {
+                            // For a rank-two left matrix, one output lane contracts one inventory row.
+                            // The right matrix can span many rows, even with the same logical shape.
+                            let reads = if input == 0 && matches!(n.prim, Prim::MatMul) && p.params[j as usize].shape.len() == 2 {
+                                fan.min(palw_tir_row_bytes_v1(p, j).div_ceil(PALW_TIR_ROW_PIECE_BYTES_V1))
+                            } else { fan };
+                            let count = counts.entry(j).or_default();
+                            *count = count.saturating_add(reads).min(palw_tir_instance_leaves_v1(p, j));
+                        }
+                        Ref::Node(j) => match &piece_sources[j as usize] {
+                            Some(prior) => {
+                                for (&param, &reads) in prior {
+                                    let count = counts.entry(param).or_default();
+                                    *count = count.saturating_add(reads.saturating_mul(fan)).min(palw_tir_instance_leaves_v1(p, param));
+                                }
+                            }
+                            None => sources = None,
+                        },
+                        _ => {}
+                    }
+                }
+                // Fall back to the scalar upper bound for wide cones.
+                if sources.as_ref().is_some_and(|counts| counts.len() > MAX_PIECES) { sources = None; }
+            }
+            if let Some(counts) = &sources {
+                cost.pieces = cost.pieces.min(counts.values().copied().fold(0, u64::saturating_add));
             }
             if n.commit {
                 let pieces = cost.pieces.min(u64::from(inventory));
@@ -99,8 +133,9 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                 }
                 // This output becomes an operand only for subsequent nodes.
                 current_coordinates = current_coordinates.saturating_add(u64::try_from(lanes).map_err(|_| "tile extent overflow")?.div_ceil(64).max(1));
+                piece_sources.push(Some(BTreeMap::new()));
                 costs.push(leaf);
-            } else { costs.push(cost); }
+            } else { piece_sources.push(sources); costs.push(cost); }
         }
         work.push(block_work);
     }
