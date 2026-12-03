@@ -743,6 +743,14 @@ class CommonRecoveryTest(unittest.TestCase):
             cuts = proposal()['rounds'][purpose]['vssAndFreezeBlue']
             return sum((cuts[i+1] - cuts[i]) * width for i, width in enumerate(widths))
         bounds = {p: replay_bound(p) for p in ('EXEC', 'PANEL')}
+        blocks = {}
+        for purpose in ('EXEC', 'PANEL'):
+            cuts = proposal()['rounds'][purpose]['vssAndFreezeBlue']
+            blocks[purpose] = sum(cuts[i+1] - cuts[i] for i in range(4))
+        self.assertEqual(report['jointReadyHistoryReadBounds'],
+                         dict(selectedBodiesByPurpose=blocks, totalSelectedBodies=sum(blocks.values()),
+                              nonCoinbaseMassAccountedBytesPerBody=125000,
+                              totalNonCoinbaseMassAccountedBytes=sum(blocks.values()) * 125000))
         self.assertEqual(report['jointReadySignatureChecksPerHistoryReplay'],
                          dict(byPurpose=bounds, upperBound=sum(bounds.values())))
         for purpose in profile['phases']:

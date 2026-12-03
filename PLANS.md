@@ -797,3 +797,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 共同Readyの署名前審査で選択履歴の署名検証回数上界を日程から算出。各用途の4窓が50/18/18/18 blueの候補では1回の共同Ready読取で最大5,200回。容量単位の採択に使用できる値で、実行時間・全検証作業は別。Python回帰53件成功。
 - SCHEDULE証明書読取時に署名anchorと受理側の選択親の双方から証明書blockを照合し、検査した2点をseedに保持。通常のEXECテンプレートと消費検証に接続し、異なるanchor・選択親への流用を拒否する試験を追加。Rust構文・差分のみ確認。実readerの結線・正規publication・公開FinalとPOSITION配布は未確認。
 - Final後の原資準備は通常CLIの moe3-source-template から --output-request でtestnet-12 producerの選択親固定ファイルを直接作成できる。同期・補助金script照合後にatomic作成し、既存依頼を上書きしない。RFC-0014のExecCreditは成熟した仕事に由来し、その同じ仕事の初回報酬に対して将来のcredit消費を事前条件にしない。共通carrier有効時の包含検証と、MOE3の元EXEC予約・Final・成熟・市場決済の検証はそれぞれ必要。Rust構文と差分を確認。公開取引、配布、Rustビルドは未実施。
+- TB1署名前審査に共同Readyの論理読取上界を追加。50/18/18/18 blue案は208本文、非coinbaseのMass算定サイズだけで上界26,000,000 B。coinbase・ヘッダー等を含まない。公開容量の1 MiB案は全履歴を再読する現実装に対して未裏付け。Python回帰53件合格。VPS再計測・公開profile変更なし。

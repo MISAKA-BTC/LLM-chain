@@ -599,11 +599,24 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
             width = stage['throughBlue'] - stage['afterBlue']
             per_block = TESTNET12_BLOCK_MASS // (4 * stage['payloadBytesPerRecord'])
             joint_checks[stage['purpose']] += width * per_block
+    # read_epoch_cut loads each selected body in (exchange_cut, ready_cut].
+    # EXEC and PANEL are separate scans even when their windows overlap.
+    body_reads = {}
+    for purpose in joint_checks:
+        cuts = rounds[purpose]['vssAndFreezeBlue']
+        body_reads[purpose] = cuts[4] - cuts[0]
+    total_body_reads = sum(body_reads.values())
+    # Consensus charges four transient Mass per estimated non-coinbase byte.
+    # Coinbase, headers and GHOSTDAG reads are outside this bound.
+    non_coinbase_bytes_per_block = TESTNET12_BLOCK_MASS // 4
     floors['EXEC']['jointReady'] = joint
     floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
     return dict(**(dict(publicPreparationRoom=public_preparation_room(report, protected_mass),
                         publicTransportCalendar=public_transport_calendar(rounds, floors, protected_mass))
                    if authenticated_handover and protected_mass is not None else {}),
+                jointReadyHistoryReadBounds=dict(selectedBodiesByPurpose=body_reads, totalSelectedBodies=total_body_reads,
+                                                nonCoinbaseMassAccountedBytesPerBody=non_coinbase_bytes_per_block,
+                                                totalNonCoinbaseMassAccountedBytes=total_body_reads * non_coinbase_bytes_per_block),
                 jointReadySignatureChecksPerHistoryReplay=dict(byPurpose=joint_checks, upperBound=sum(joint_checks.values())),
                 paidOriginalWindow=paid_original_window(rounds, short_freeze),
                 signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),
