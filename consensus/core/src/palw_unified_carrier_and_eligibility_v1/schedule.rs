@@ -305,7 +305,10 @@ pub struct ScheduleStability {
 fn verified_schedule_body(native: &dyn crate::api::ConsensusApi, carrier: Hash64) -> std::io::Result<crate::block::Block> {
     use crate::palw_native_resource_v1::NativeDecodeErrorV1;
     use std::io::{Error, ErrorKind};
-    let body = native.get_block(carrier).map_err(Error::other)?;
+    let body = match native.get_block(carrier) {
+        Err(crate::errors::consensus::ConsensusError::BlockNotFound(_)) => native.palw_qf1_source_body(carrier),
+        result => result,
+    }.map_err(Error::other)?;
     crate::palw_tb1::verify_accepted_body(&body, carrier).map_err(|err| match err {
         NativeDecodeErrorV1::Decode(()) => Error::new(ErrorKind::InvalidData, "SCHEDULE block body commitment mismatch"),
         NativeDecodeErrorV1::Resource(reason) => Error::other(reason.to_string()),
@@ -648,6 +651,24 @@ mod tests {
         assert_eq!(missing.hash(), hash);
         assert!(matches!(verified_schedule_body(&History(missing), hash), Err(e) if e.kind() == std::io::ErrorKind::InvalidData));
         assert!(verified_schedule_body(&History(block), Hash64::default()).is_err());
+    }
+
+    #[test]
+    fn pruned_schedule_body_requires_an_authenticated_retained_copy() {
+        use crate::{api::ConsensusApi, block::Block, config::genesis::PALW_T12_GENESIS,
+            errors::consensus::{ConsensusError, ConsensusResult}};
+
+        struct Pruned(Block);
+        impl ConsensusApi for Pruned {
+            fn get_block(&self, hash: Hash64) -> ConsensusResult<Block> { Err(ConsensusError::BlockNotFound(hash)) }
+            fn palw_qf1_source_body(&self, _: Hash64) -> ConsensusResult<Block> { Ok(self.0.clone()) }
+        }
+        let block = Block::from(&PALW_T12_GENESIS);
+        let hash = block.hash();
+        let missing_transactions = Block::from_arcs(block.header.clone(), Vec::<crate::tx::Transaction>::new());
+        assert!(verified_schedule_body(&Pruned(block), hash).is_ok());
+        assert!(matches!(verified_schedule_body(&Pruned(missing_transactions), hash),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData));
     }
 
     #[test]
