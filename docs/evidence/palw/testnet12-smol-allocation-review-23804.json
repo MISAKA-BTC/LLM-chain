@@ -1,0 +1,74 @@
+{
+  "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+  "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1",
+  "nodes": {
+    "misaka-ibm": {
+      "sink": "bf95f44c690b654ef8619d0ac57429d3680df2c78f8f38e021fc931be896e2e1a8349437cfdbb9b4f6e50e0d9059187414530f6f2b1a1664cbd29349d0f7aaa5",
+      "daa": 23804,
+      "palwStateRoot": "b5c71c1c60785849a9501d55fa3f5c3f61a52fd9037b8bc1d9b0b5372f75d755f32afaf0b7e4e8a1d5e8f2c6f114bc6b80fd8bc8f2fbc00a434ae003e1418caa",
+      "epoch": {
+        "accruedSompi": 233981879208480,
+        "index": 7,
+        "startDaa": 23440,
+        "sumA": "154618351126956"
+      },
+      "modelCount": 1,
+      "modelAllocation": null,
+      "assigned": false,
+      "committee": false,
+      "authorized": false,
+      "jsonRpcPort": 26314
+    },
+    "root@95.111.236.186": {
+      "sink": "bf95f44c690b654ef8619d0ac57429d3680df2c78f8f38e021fc931be896e2e1a8349437cfdbb9b4f6e50e0d9059187414530f6f2b1a1664cbd29349d0f7aaa5",
+      "daa": 23804,
+      "palwStateRoot": "b5c71c1c60785849a9501d55fa3f5c3f61a52fd9037b8bc1d9b0b5372f75d755f32afaf0b7e4e8a1d5e8f2c6f114bc6b80fd8bc8f2fbc00a434ae003e1418caa",
+      "epoch": {
+        "accruedSompi": 233981879208480,
+        "index": 7,
+        "startDaa": 23440,
+        "sumA": "154618351126956"
+      },
+      "modelCount": 1,
+      "modelAllocation": null,
+      "assigned": false,
+      "committee": false,
+      "authorized": false,
+      "jsonRpcPort": 35354
+    },
+    "root@5.104.81.23": {
+      "sink": "bf95f44c690b654ef8619d0ac57429d3680df2c78f8f38e021fc931be896e2e1a8349437cfdbb9b4f6e50e0d9059187414530f6f2b1a1664cbd29349d0f7aaa5",
+      "daa": 23804,
+      "palwStateRoot": "b5c71c1c60785849a9501d55fa3f5c3f61a52fd9037b8bc1d9b0b5372f75d755f32afaf0b7e4e8a1d5e8f2c6f114bc6b80fd8bc8f2fbc00a434ae003e1418caa",
+      "epoch": {
+        "accruedSompi": 233981879208480,
+        "index": 7,
+        "startDaa": 23440,
+        "sumA": "154618351126956"
+      },
+      "modelCount": 1,
+      "modelAllocation": null,
+      "assigned": false,
+      "committee": false,
+      "authorized": false,
+      "jsonRpcPort": 26344
+    },
+    "root@169.58.232.113": {
+      "sink": "bf95f44c690b654ef8619d0ac57429d3680df2c78f8f38e021fc931be896e2e1a8349437cfdbb9b4f6e50e0d9059187414530f6f2b1a1664cbd29349d0f7aaa5",
+      "daa": 23804,
+      "palwStateRoot": "b5c71c1c60785849a9501d55fa3f5c3f61a52fd9037b8bc1d9b0b5372f75d755f32afaf0b7e4e8a1d5e8f2c6f114bc6b80fd8bc8f2fbc00a434ae003e1418caa",
+      "epoch": {
+        "accruedSompi": 233981879208480,
+        "index": 7,
+        "startDaa": 23440,
+        "sumA": "154618351126956"
+      },
+      "modelCount": 1,
+      "modelAllocation": null,
+      "assigned": false,
+      "committee": false,
+      "authorized": false,
+      "jsonRpcPort": 26354
+    }
+  }
+}
