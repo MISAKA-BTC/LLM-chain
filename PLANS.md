@@ -16,6 +16,8 @@
 
 6回は承認、採択と候補検証が順調な場合の作業配分。I17の新規接続と回帰修正を考慮した計画枠は8〜10回。長い工程は次回に継続する。稼働中Hotfixの配備digestは `c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87`。前回バックアップの使い回しを避け、次回更新直前の各台の状態から取得する。
 
+- 第2工程進行中。既存193ブロックから、TB1下限を常時専有すると同じブロックに入らない取引を3件確認。最大超過は41,108 transient Mass。区間別の余裕と旧義務の期限の照合が残る。[容量の採択資料](docs/evidence/palw/testnet12-tb1-capacity-adoption-review.md)。
+
 - SmolLM2 の初回 PALWART3 結合先としてユーザーが root `2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be` を採択。未署名bindingを正本へ保存し、運用試験に使用。市場移行の発効、登録者署名、公開台帳での受理は未実施。
 
 - IBM の同期済み testnet-12、DAA 23,684（前後同一 sink `feb6f19dad4fdb1d0ca5dad468fd55155aac2552b5a37b64931e710e7ed94651bf86a9d93acafeb619b7183d6b74895e775ed96c39309c755573e0ee397cc6dc`）で再照合。配備版 getPalwProducerFacts が SmolLM2 に TIR_CLASS_CONTAINER_UNBOUND を返した。attempt の判定は登録クラスの選択状態に PALWART3 結合行が存在しないときのもので、未結合を確認。旧 BASE executor :5 の全 claim（truncated=false）を23,593の非終端一覧と比較し、同一21 ID・同一段階、openCourts 合計0。内訳は provisional 3、panel_bound 3、receipt_licensed 15。将来の Court 保護 Mass はこれだけでは決定できない。
