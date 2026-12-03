@@ -68,7 +68,7 @@ chain ID、gas schedule、payload limit、script bridge、receipt形式と発効
 
 新規取引は版付きPQ envelopeにchain ID、所有者・policy世代、内部送信元、宛先またはcreate、nonce、value、calldata、gas上限・手数料、期限を結合する。Nodeが共通検証器で認可した送信元だけをEVMに渡す。native入金、出金、EVM内LMC移転、POSITION・allowance、代理実行、bridge、バンドル・relayにも同じ境界を適用する。入出金は元の原資・reserve・一回消費を照合する。旧Ethereum署名取引はRPC・mempool・P2P・ブロック受理の全入口で拒否する。RPCの照会、ABI、Solidity、bytecode、通常のopcode・gasおよびERC-20/721のインターフェースは適用可能な範囲で維持する。署名・送信にはPQ対応wallet・SDKを要する。
 
-旧ECRECOVERの認可、ECDSA permit・meta-transaction、楕円曲線署名・pairingを用いる旧bridge等を保護資産の認可経路から除く。ローンチprofileは該当precompileを無効化または保護資産から隔離し、版付きML-DSA・SLH-DSA検証precompileの入出力、失敗時の挙動、gasと最大入力を固定する。任意bytecodeは旧検証を自前で実装できるため、precompile停止のみで全アプリの耐量子性を保証できない。LMC・正規POSITIONを動かせる契約、更新可能な実装、委任先を通した旧認可の排除方法を確定し、境界を実証できない経路は有効化しない。
+旧ECRECOVERの認可、ECDSA permit・meta-transaction、楕円曲線署名・pairingを用いる旧bridge等を保護資産の認可経路から除く。ローンチprofileは該当precompileを無効化または保護資産から隔離し、版付きML-DSA・SLH-DSA検証precompileの入出力、失敗時の挙動、gasと最大入力を固定する。任意bytecodeは旧検証を自前で実装できるため、precompile停止のみで全アプリの耐量子性を保証できない。初回ローンチで正規LMC・POSITIONを保有・操作できる契約は、管理者、実装code hash、許可する委任先とその実装を事前に審査・固定したものに限る。未登録契約、未固定proxy、実行時に任意の委任先へ渡せる契約は対象外とする。登録時だけでなく直接・内部呼出し、delegatecall、契約生成、強制的な残高移動、bridge、allowanceの各経路で固定条件を検査する。境界を実証できない経路は有効化しない。
 
 既存EOAの残高・未決入出金・allowance・注文は切替直前の選択枝で棚卸しする。事前に正規のPQ結合を立証できない資産は保全・凍結し、再割当や自動burnを禁止する。旧blockの再生には当時の規則を使用する。切替境界前後で所有者、供給量、reserve、nonce、commitmentの一致をreorg・restart・IBDで確認する。内部番号の割当、旧資産移行、PQ envelope、precompileの詳細と発効DAAは未確定である。
 
