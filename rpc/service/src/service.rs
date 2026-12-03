@@ -4141,6 +4141,34 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let (available, found, now_daa, view_json) = palw_user_view_answer(answer);
             return Ok(GetPalwFenceScheduleResponse { available, found, now_daa, view_json });
         }
+        if request.view == "schedule-conflict-preview" {
+            use kaspa_consensus_core::palw_tb1::release_batch_carrier::{MAX_SUCCESSOR_PACKET_BYTES, common_conflict};
+            let invalid = || RpcError::General("expected TIP/FIRST_SIGNED_RELEASE_HEX/SECOND_SIGNED_RELEASE_HEX".into());
+            let mut parts = request.key.split('/');
+            let tip = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let decode = |raw: &str| -> RpcResult<Vec<u8>> {
+                if raw.len() % 2 != 0 || raw.len() > 2 * MAX_SUCCESSOR_PACKET_BYTES { return Err(invalid()); }
+                let mut packet = vec![0; raw.len() / 2];
+                faster_hex::hex_decode(raw.as_bytes(), &mut packet).map_err(|_| invalid())?;
+                Ok(packet)
+            };
+            let first = decode(parts.next().ok_or_else(invalid)?)?;
+            let second = decode(parts.next().ok_or_else(invalid)?)?;
+            if parts.next().is_some() { return Err(invalid()); }
+            let evidence = common_conflict::compose_schedule_payload(&first, &second)
+                .ok_or_else(|| RpcError::General("SCHEDULE releases do not form a contradictory pair".into()))?;
+            static EVIDENCE_READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let _permit = EVIDENCE_READ.try_acquire().map_err(|_| RpcError::General("SCHEDULE evidence reader busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, status, payload) = session.spawn_blocking(move |api| {
+                let checked = api.palw_tb1_check_conflict_packet(tip, &evidence)?;
+                let encoded = checked.map(|_| faster_hex::hex_string(&evidence));
+                Ok::<_, std::io::Error>((api.get_virtual_daa_score(), checked, encoded))
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: status.is_some(), now_daa,
+                view_json: serde_json::json!({"point":tip,"assignment":status.map(|s| s.0),"seat":status.map(|s| s.1),"payloadHex":payload}).to_string() });
+        }
         if request.view == "tb1-conflict-status" {
             let invalid = || RpcError::General("expected TIP/ASSIGNMENT/SEAT".into());
             let mut parts = request.key.split('/');

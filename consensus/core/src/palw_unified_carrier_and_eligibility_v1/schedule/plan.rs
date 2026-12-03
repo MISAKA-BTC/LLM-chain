@@ -164,6 +164,9 @@ impl SchedulePlan {
     pub fn assignment(&self) -> Hash64 {
         self.body.assignment
     }
+    pub fn evidence_until_exclusive_daa(&self) -> u64 {
+        self.body.evidence_until_exclusive_daa
+    }
     pub fn channel_keys(&self) -> &[[u8; 2592]; 4] {
         &self.body.channel_keys
     }
@@ -257,10 +260,11 @@ impl SchedulePlan {
     }
 
     pub fn read_all(native: &dyn ConsensusApi, policy: &SchedulePolicy, parent: Hash64) -> io::Result<Vec<Self>> {
-        if policy.plan_anchor == Hash64::default()
-            || parent != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, parent).map_err(io::Error::other)?
-        {
-            return Err(invalid("approved SCHEDULE plan anchor outside selected prefix"));
+        if policy.plan_anchor == Hash64::default() {
+            return Err(invalid("missing approved SCHEDULE plan anchor"));
+        }
+        if parent != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, parent).map_err(io::Error::other)? {
+            return Ok(Vec::new());
         }
         let header = native.get_header(policy.plan_anchor).map_err(io::Error::other)?;
         if crate::hashing::header::hash(&header) != policy.plan_anchor {

@@ -1,6 +1,8 @@
 //! Evidence for contradictory common-duty ShareRelease messages.
-//! The body after TAG is a two-row TB1REL03 batch. Publication replay, an
+//! The body after TAG is a two-row TB1REL03 or plan-bound SCHEDULE TB1REL01 batch. Publication replay, an
 //! omitted response, and a different freeze are not contradictions.
+mod native;
+pub use native::NativeEvidence;
 use super::{decode_successor_rows, release_message};
 use crate::{
     Hash64,
@@ -19,6 +21,19 @@ const MAX_BATCH: usize = 12 + 2 * (4 + 204 + 4 * 70 + 4627);
 
 /// Form a deterministic evidence carrier from two original message/signature packets.
 pub fn compose_payload(first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
+    compose(first, second, super::COMMON_BATCH_TAG)
+}
+
+pub fn is_schedule_evidence(payload: &[u8]) -> bool {
+    payload.strip_prefix(TAG).is_some_and(|batch| batch.starts_with(super::TAG))
+}
+
+/// Pair original SCHEDULE ShareRelease packets from the same holder.
+pub fn compose_schedule_payload(first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
+    compose(first, second, super::TAG)
+}
+
+fn compose(first: &[u8], second: &[u8], tag: &[u8; 8]) -> Option<Vec<u8>> {
     let packet = |raw: &[u8]| {
         (raw.len() <= super::MAX_SUCCESSOR_PACKET_BYTES).then_some(())?;
         raw.len().checked_sub(super::SIGNATURE_BYTES)
@@ -30,9 +45,9 @@ pub fn compose_payload(first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
         std::cmp::Ordering::Greater => (second, b, first, a),
         std::cmp::Ordering::Equal => return None,
     };
-    let batch = [super::COMMON_BATCH_TAG.as_slice(), &2u32.to_be_bytes(),
+    let batch = [tag.as_slice(), &2u32.to_be_bytes(),
         &(left_len as u32).to_be_bytes(), left, &(right_len as u32).to_be_bytes(), right].concat();
-    let rows = decode_successor_rows(&batch, 2, MAX_BATCH, true).ok()?;
+    let rows = super::decode_bounded_rows(&batch, 2, MAX_BATCH, tag, super::SIGNATURE_BYTES).ok()?;
     let [a, b] = rows.as_slice() else { return None };
     if a.holder_slot != b.holder_slot || a.context != b.context ||
         !a.shares.iter().map(|s| s.0).eq(b.shares.iter().map(|s| s.0)) { return None; }
@@ -89,12 +104,19 @@ pub fn verify(
     parent: Hash64,
     daa: u64,
     tx: &crate::tx::Transaction,
-    mut lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>,
+    lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>,
 ) -> io::Result<Option<VerifiedConflict>> {
     if tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE {
         return Ok(None);
     }
     let Some((assignment, seat)) = verify_payload(state, parent, daa, &tx.payload)? else { return Ok(None) };
+    checked_transaction(state, block, parent, assignment, seat, tx, lookup)
+}
+
+fn checked_transaction(
+    state: &PalwChainStateV2, block: Hash64, parent: Hash64, assignment: Hash64, seat: u8, tx: &crate::tx::Transaction,
+    mut lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>,
+) -> io::Result<Option<VerifiedConflict>> {
     let duty = state.tb1_common_service_duty(assignment).map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("verified common service duty is missing"))?;
     let input = duty.seats[usize::from(seat)].1.0;
@@ -152,13 +174,13 @@ pub fn verify_payload(state: &PalwChainStateV2, parent: Hash64, daa: u64, payloa
     if daa >= duty.evidence_until_exclusive || state.tb1_common_release_conflict(assignment, seat)?.is_some() {
         return Ok(None);
     }
-    if !signed_rows_match(&rows, qualified, &epoch.keys[left.holder_slot]) {
+    if !signed_rows_match(&rows, qualified, &epoch.keys[left.holder_slot], COMMON_RELEASE_CONTEXT) {
         return Ok(None);
     }
     Ok(Some((assignment, seat)))
 }
 
-fn signed_rows_match(rows: &[super::RetainedRelease<'_, &[u8]>], mask: u8, public: &[u8; 2592]) -> bool {
+fn signed_rows_match(rows: &[super::RetainedRelease<'_, &[u8]>], mask: u8, public: &[u8; 2592], domain: &[u8]) -> bool {
     let dealers = || (0usize..4).filter(|&i| mask & (1u8 << i) != 0);
     let key = MLDSA87VerificationKey::new(*public);
     let mut previous = None;
@@ -171,7 +193,7 @@ fn signed_rows_match(rows: &[super::RetainedRelease<'_, &[u8]>], mask: u8, publi
         let Ok(sig) = record.signature.try_into() else { return false };
         // Canonical order uses signed messages and is independent of signature randomness.
         if previous.as_ref().is_some_and(|first| first >= &message)
-            || portable::verify(&key, &message, COMMON_RELEASE_CONTEXT, &MLDSA87Signature::new(sig)).is_err()
+            || portable::verify(&key, &message, domain, &MLDSA87Signature::new(sig)).is_err()
         {
             return false;
         }
@@ -205,12 +227,40 @@ mod tests {
         let check = |first: &[u8], second: &[u8], mask| {
             let payload = [b"TB1REL03".as_slice(), &2u32.to_be_bytes(), first, second].concat();
             let rows = decode_successor_rows(&payload, 2, MAX_BATCH, true).unwrap();
-            signed_rows_match(&rows, mask, key)
+            signed_rows_match(&rows, mask, key, COMMON_RELEASE_CONTEXT)
         };
         assert!(check(&a, &b, 7));
         assert!(!check(&a, &a, 7));
         assert!(!check(&b, &a, 7));
         assert!(!check(&a, &b, 11));
         assert!(!check(&a, &wrong, 7));
+
+        let native_domain = crate::palw_tb1::signatures::RELEASE_CONTEXT;
+        let first = packet(3, native_domain);
+        let second = packet(4, native_domain);
+        let encoded = compose_schedule_payload(&first[4..], &second[4..]).unwrap();
+        assert_eq!(Some(encoded.clone()), compose_schedule_payload(&second[4..], &first[4..]));
+        assert!(encoded.len() <= MAX_PAYLOAD);
+        assert!(compose_schedule_payload(&first[4..], &first[4..]).is_none());
+        let mut randomized = first[4..].to_vec();
+        *randomized.last_mut().unwrap() ^= 1;
+        assert!(compose_schedule_payload(&first[4..], &randomized).is_none());
+        let batch = encoded.strip_prefix(TAG).unwrap();
+        let rows = super::super::decode_bounded_rows(batch, 2, MAX_BATCH, super::super::TAG, super::super::SIGNATURE_BYTES).unwrap();
+        assert!(signed_rows_match(&rows, 7, key, native_domain));
+        assert!(!signed_rows_match(&rows, 7, key, COMMON_RELEASE_CONTEXT));
+        assert!(!signed_rows_match(&rows, 15, key, native_domain));
+        assert!(decode_successor_rows(batch, 2, MAX_BATCH, true).is_err());
+
+        // Changing the signed qualification/freeze, holder or dealer-set does
+        // not create a contradictory signature for the original context.
+        for offset in [4 + 4, 4 + 4 + 64, 4 + 4 + 128, 4 + 4 + 192 + 3] {
+            let mut other = second.clone();
+            other[offset] ^= 1;
+            assert!(compose_schedule_payload(&first[4..], &other[4..]).is_none());
+        }
+        let mut changed_dealer = second.clone();
+        changed_dealer[4 + 204 + 2 * 70 + 3] = 3;
+        assert!(compose_schedule_payload(&first[4..], &changed_dealer[4..]).is_none());
     }
 }

@@ -639,13 +639,24 @@ impl PalwChainStateV2 {
 
     /// Read the freeze written by the selected state's reservation transition.
     pub fn pending_schedule_freeze(&self, generation: u64, round: u64) -> std::io::Result<Option<(Hash64, ScheduleFreeze)>> {
+        Ok(self.schedule_seal(generation, round)?.filter(|(_, _, stage)|
+            matches!(stage, RoundPublication::Pending | RoundPublication::InventoryPending(_))).map(|(block, freeze, _)| (block, freeze)))
+    }
+
+    /// The original freeze remains the evidence coordinate after publication.
+    pub fn schedule_evidence_freeze(&self, generation: u64, round: u64) -> std::io::Result<Option<(Hash64, ScheduleFreeze)>> {
+        Ok(self.schedule_seal(generation, round)?.and_then(|(block, freeze, stage)| matches!(stage,
+            RoundPublication::InventoryPending(_) | RoundPublication::InventoryPublished(..)).then_some((block, freeze))))
+    }
+
+    fn schedule_seal(&self, generation: u64, round: u64) -> std::io::Result<Option<(Hash64, ScheduleFreeze, RoundPublication)>> {
         let key = [ROUND_FREEZE, &generation.to_be_bytes(), &round.to_be_bytes()].concat();
         let Some(raw) = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key))) else { return Ok(None); };
         let (block, freeze, stage) = restore::decode_seal(raw)?;
         if freeze.generation != generation || freeze.round != round {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE freeze differs from its round key"));
         }
-        Ok(matches!(stage, RoundPublication::Pending | RoundPublication::InventoryPending(_)).then_some((block, freeze)))
+        Ok(Some((block, freeze, stage)))
     }
 
     /// Historical membership stays fixed after release, cancellation or consumption.

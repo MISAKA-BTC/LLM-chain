@@ -139,6 +139,15 @@ impl ConsensusApi for CloseHistory<'_> {
 }
 
 impl VirtualStateProcessor {
+    pub(crate) fn check_tb1_conflict_at(
+        &self, state: &PalwChainStateV2, parent: Hash64, daa: u64, payload: &[u8],
+    ) -> std::io::Result<Option<(Hash64, u8)>> {
+        use kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::NativeEvidence;
+        let native = CloseHistory(self, Some(state));
+        let source = NativeEvidence { state, parent, daa, native: &native, policy: self.exec_schedule_policy_at(daa) };
+        source.check(payload, |at| self.tb1_template_parent_state(at).map_err(std::io::Error::other))
+    }
+
     /// Reconstruct the published assignment from one branch of this native
     /// instance. Inputs are coordinates, never an asserted seed or allocation.
     pub(crate) fn read_schedule_publication(
@@ -940,9 +949,17 @@ impl VirtualStateProcessor {
                 && tx.payload.starts_with(common_conflict::TAG)
                 && carriers.next().is_none()
             {
-                let checked = common_conflict::verify(state, candidate.hash(), parent, candidate.header.daa_score, tx, lookup)
-                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
-                return Ok(checked.map(Qf1TerminalUpdate::CommonReleaseConflict));
+                let daa = candidate.header.daa_score;
+                if !common_conflict::is_schedule_evidence(&tx.payload) {
+                    let checked = common_conflict::verify(state, candidate.hash(), parent, daa, tx, lookup)
+                        .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+                    return Ok(checked.map(Qf1TerminalUpdate::CommonReleaseConflict));
+                }
+                let native = CloseHistory(self, Some(state));
+                let source = common_conflict::NativeEvidence { state, parent, daa, native: &native, policy: self.exec_schedule_policy_at(daa) };
+                let checked = source.transaction(candidate.hash(), tx,
+                    |at| self.tb1_template_parent_state(at).map_err(std::io::Error::other), lookup);
+                return Ok(private_tb1_evidence_result(checked)?.flatten().map(Qf1TerminalUpdate::CommonReleaseConflict));
             }
         }
         use kaspa_consensus_core::{palw_tb1::rebootstrap::registration_from_payload, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};

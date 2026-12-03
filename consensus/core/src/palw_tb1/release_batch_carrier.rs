@@ -470,8 +470,13 @@ pub fn successor_batch_template_marker(transactions: &[crate::tx::Transaction], 
 
 fn decode_successor_rows(payload: &[u8], max_records: usize, max_bytes: usize, common: bool)
     -> std::io::Result<Vec<RetainedRelease<'_, &[u8]>>> {
-    let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
     let (tag, signature_bytes) = batch_format(common);
+    decode_bounded_rows(payload, max_records, max_bytes, tag, signature_bytes)
+}
+
+fn decode_bounded_rows<'a>(payload: &'a [u8], max_records: usize, max_bytes: usize, tag: &[u8; 8], signature_bytes: usize)
+    -> std::io::Result<Vec<RetainedRelease<'a, &'a [u8]>>> {
+    let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
     let mut bytes = payload.strip_prefix(tag).ok_or_else(|| bad("wrong release suite"))?;
     let encoding = |_| bad("invalid successor release encoding");
     let count = take_count(&mut bytes).map_err(encoding)?;
