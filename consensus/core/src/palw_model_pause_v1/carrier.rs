@@ -40,6 +40,7 @@ impl Control {
         -> Option<(crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt, Hash64)> {
         let point = state.last_point()?;
         let profile = state.model_governance_profile_at(params, point.daa_score)?;
+        let burn_policy = profile.burn_policy()?;
         let authority = state.mad2_admission_authority()?;
         let expected_network = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
         let previous = state.model_burn_receipt(self.intent.class)?;
@@ -48,7 +49,7 @@ impl Control {
             || self.predecessor != previous.operation || self.intent.expected_generation != previous.generation()
             || self.intent.artifact_root != state.class(&self.intent.class)?.artifact_root
             || point.daa_score >= self.deadline_exclusive || self.deadline_exclusive > profile.service_until_exclusive
-            || self.burn != profile.resume_sompi || self.maximum_burn < self.burn { return None; }
+            || self.burn != burn_policy.resume.get() || self.maximum_burn < self.burn { return None; }
         Some((authority, profile.resume_assignment))
     }
 

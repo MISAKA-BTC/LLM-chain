@@ -78,6 +78,8 @@ EffectiveNewModelAdmission =
 
 ## 7. 停止・解除・再審
 
+testnet-12 の新規公開契約では、停止・解除は各用途の鍵割当による BFT の決定を要する。登録者の単独署名や支払からモデル制御を発生させない。個別 Claim の受付・異議・裁定には §8 と RFC-0009 を適用する。
+
 NOは当該proposalの不採用であり、別の有効な既存承認を取り消す停止票ではない。停止には専用MODEL_STOP、解除には対象StopId集合・直前control record・世代に束縛した正規解除を使う。
 
 同batchの新停止は承認・解除より優先する。owner変更、alias、再登録、世代increment、burn又はtimeoutだけで停止を消さない。BurnResumeは独立の安全停止・恒久廃止を解除しない。

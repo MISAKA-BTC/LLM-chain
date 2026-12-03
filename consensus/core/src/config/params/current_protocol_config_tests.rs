@@ -422,7 +422,7 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
 fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
     use crate::{Hash, Hash64, palw_tb1::{mad2_profile::test_profile, paid_profile::PaidTb1Profile, panel_policy, stage_capacity}};
     let cut = 100;
-    let governance = test_profile(cut, cut);
+    let governance = crate::palw_tb1::mad2_profile::ModelGovernanceProfile { pause_sompi: 7, resume_sompi: 9, ..test_profile(cut, cut) };
     let mut params = super::MAINNET_PARAMS;
     params.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
     params.palw_full_protocol_v1 = params.palw_current_protocol_v1;

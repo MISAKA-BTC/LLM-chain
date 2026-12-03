@@ -1,7 +1,7 @@
 # RFC-0017 — モデル停止・解除・BMR1恒久廃止
 
 - 文書日付：2026-11-30（Asia/Tokyo）
-- 文書区分：**ADOPTED_DESIGN_NOT_ACTIVATED**。BMR1の恒久廃止と、MOE3の全モデルburn-pauseを統合する。
+- 文書区分：**ADOPTED_DESIGN_NOT_ACTIVATED**。モデルの可逆停止、旧契約のburn-pause、BMR1の恒久廃止を定める。
 - 判断理由：[ADR-0017](../adr/0017-model-control-and-retirement.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
 - 本文は実装の設計を定める。実装・実測・公開有効化の完了を示すものではない。
@@ -149,7 +149,15 @@ Court回収が先に確定したSと成立済みQは後のBFT一括burnへ戻さ
 
 参照検査は用途別の抽象会計と失敗原子性を示す。実BFT投票・署名・Court判定・native資金・本人性・network処分を完了した証拠ではない。
 
-## 10. 可逆burn-pauseと独立安全停止
+## 10. 可逆停止と解除
+
+testnet-12 の新規公開 MAD2 profile ではモデルの停止と解除を BFT 専用とする。MODEL_STOP は停止用の鍵割当、SAFETY_RESOLVE は解除用の鍵割当で、固定 roster の定足数に達した署名を検証する。解除対象の StopId・元モデル・直前状態を照合する。停止と解除の burn 額欄はともに 0 を符号化し、burn 操作の受付を閉じる。これは無料の Pause/Resume を意味しない。既存契約の停止記録、元の期限、未決責任を保存する。
+
+個別 Claim は RFC-0009 の Court で処理する。モデルの解除後も未解決事件による Final 保留、元期限、反証裁定は継続する。
+
+testnet-12 の初回 MAD2 委員会には BMR1 の審理開始と恒久廃止決定の両権限を付与する。開始時の case と権限を保存し、決定には対象 case・選択親・現存担保に結び付いた別の正規証明を要求する。初回の審理期間上限は64 DAA。開始時に固定する事件期限は当該世代の役務終了を超えない。期限経過で廃止・消却を自動執行しない。
+
+### 旧 burn-pause 契約の検証
 
 Pauseは正規支払者署名と規定停止burnを要する。Resumeはnative登録者の正規認証又は専用BFT BurnResume承認に加え、規定解除burnを要する。creator不在genesisにも専用BFT経路を使い、通常のモデル採用YESを流用しない。
 

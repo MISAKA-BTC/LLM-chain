@@ -82,7 +82,7 @@ impl Params {
     pub fn mainnet_model_profile(&self) -> Option<ModelGovernanceProfile> {
         if self.net.network_type() != NetworkType::Mainnet { return None; }
         let p = ModelGovernanceProfile::from_genesis_payload(self.genesis.coinbase_payload)?;
-        if !p.valid_terms() || self.palw_full_protocol_v1_fence()?.daa_score() != p.full_protocol_daa
+        if !p.valid_terms() || p.burn_policy().is_none() || self.palw_full_protocol_v1_fence()?.daa_score() != p.full_protocol_daa
             || self.palw_current_protocol_cut() != Some(p.activation_daa)
             || self.palw_common_admission_v1_fence()?.daa_score() != p.activation_daa
         { return None; }
@@ -96,7 +96,7 @@ impl Params {
             return self.mainnet_model_profile_at(daa);
         }
         let profile = self.palw_t12_model_governance?;
-        (self.is_palw_testnet12_genesis() && profile.valid_terms() && daa >= profile.activation_daa
+        (self.is_palw_testnet12_genesis() && profile.valid_terms() && profile.pause_sompi == 0 && profile.resume_sompi == 0 && daa >= profile.activation_daa
             && self.palw_full_protocol_v1_fence()?.daa_score() == profile.full_protocol_daa
             && self.palw_current_protocol_cut() == Some(profile.activation_daa)
             && self.palw_common_admission_v1_fence()?.is_active(profile.activation_daa)
@@ -118,7 +118,7 @@ impl ModelGovernanceProfile {
             && self.evidence_window_daa > 0 && self.service_until_exclusive.checked_add(self.evidence_window_daa).is_some()
             && self.service_bond_sompi > 0 && self.service_bond_sompi <= crate::constants::MAX_SOMPI
             && self.safety_assignment != Hash64::default() && self.resume_assignment != Hash64::default()
-            && self.safety_assignment != self.resume_assignment && self.burn_policy().is_some()
+            && self.safety_assignment != self.resume_assignment
     }
 }
 
@@ -127,7 +127,7 @@ pub(crate) fn test_profile(activation_daa: u64, full_protocol_daa: u64) -> Model
     ModelGovernanceProfile {
         activation_daa, full_protocol_daa, admission_plan: Params::palw_t12_public_tb1_plan_id_v1(),
         policy_id: Hash64::from_u64_word(2), safety_assignment: Hash64::from_u64_word(3),
-        resume_assignment: Hash64::from_u64_word(4), pause_sompi: 7, resume_sompi: 9,
+        resume_assignment: Hash64::from_u64_word(4), pause_sompi: 0, resume_sompi: 0,
         service_until_exclusive: activation_daa + 90, evidence_window_daa: 21, service_bond_sompi: 13,
         max_retirement_review_daa: 8, registered_hex64: true, service_grant: true,
         retirement_review_grant: false, retirement_grant: false,
@@ -138,6 +138,26 @@ pub(crate) fn test_profile(activation_daa: u64, full_protocol_daa: u64) -> Model
 mod tests {
     use super::*;
     use crate::config::params::{palw_t12_shipped_params, ForkActivation};
+
+    #[test]
+    fn testnet_stop_and_release_use_distinct_assigned_quorums() {
+        use super::super::mad2_admission::control::{Action, Control};
+        let terms = test_profile(100, 0);
+        let stop_id = Hash64::from_u64_word(1);
+        let control = Control {
+            model: stop_id, artifact: stop_id, policy: terms.policy_id, version: 1,
+            parent: stop_id, predecessor: None, sequence: 1, deadline: 120,
+            action: Action::Stop { cause: stop_id },
+        };
+        let release = Control { action: Action::Release { stop: stop_id }, ..control };
+        assert!(terms.burn_policy().is_none());
+        assert_ne!(control.scoped_domain(), release.scoped_domain());
+        assert_eq!(control.role_assignment(terms), terms.safety_assignment);
+        assert_eq!(release.role_assignment(terms), terms.resume_assignment);
+        let old = ModelGovernanceProfile { pause_sompi: 7, resume_sompi: 9, ..terms };
+        assert_eq!(release.role_assignment(old), old.safety_assignment);
+        assert!(old.burn_policy().is_some());
+    }
 
     #[test]
     fn funded_testnet_terms_commit_the_window_grants_and_service_end() {
@@ -158,6 +178,8 @@ mod tests {
         assert_ne!(old_schedule, params.consensus_schedule_id());
         let schedule = params.consensus_schedule_id();
         for bad in [
+            ModelGovernanceProfile { pause_sompi: 10, resume_sompi: 20, ..terms },
+            ModelGovernanceProfile { resume_sompi: 20, ..terms },
             ModelGovernanceProfile { evidence_window_daa: 0, ..terms },
             ModelGovernanceProfile { service_until_exclusive: cut, ..terms },
             ModelGovernanceProfile { service_until_exclusive: u64::MAX, ..terms },

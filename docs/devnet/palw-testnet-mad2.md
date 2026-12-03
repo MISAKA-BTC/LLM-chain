@@ -93,8 +93,10 @@ SmolLM2の提案・開示を収録した後、3票を集める前に `python3 sc
 基点 `873b49727` の testnet-12 は初回委員会の plan を genesis に固定している。
 新しい担保付き世代には `Params::palw_t12_model_governance` を使う。出荷値は `None`。
 testnet-12 の新規 current protocol cut を設定する際は、このprofileを同じDAAで発効することを設定検査で要求する。未指定・不整合は公開起動を拒否する。
-採択対象は発効 DAA、適用中の full protocol 境界、元の plan、policy、停止・burn解除の別々の鍵割当、
-burn 額、初回役務の排他的終端、正の証拠期間、席ごとの担保、審理期間上限、用途別権限。
+採択対象は発効 DAA、適用中の full protocol 境界、元の plan、policy、停止・解除の別々のBFT鍵割当、
+初回役務の排他的終端、正の証拠期間、席ごとの担保、審理期間上限、用途別権限。
+初回4席には `retirement_review_grant = true` と `retirement_grant = true` を採択した。初回の審理期間上限は `max_retirement_review_daa = 64` とする。事件の期限は開始時に固定し、現世代の役務終端を越えない。期限経過だけで恒久廃止を決定しない。開始票から恒久廃止や資産処分を実行しない。
+
 設定全体が schedule ID と params ID に入る。mainnet では genesis の MAD2MP01 レコードを読む。登録済み HEX64 を有償受付する設定では、その直前に FOW1TB01 カードが必要となる。先行 plan・params、stage capacity、target、Court、BMR1、PANEL と発効 DAA を同じ genesis に結合する。
 有限の役務期間と証拠期間を加算でき、停止・解除の割当が別で、登録時の各所有者の同意と選択枝の現存 UTXO が揃うことを要求する。
 

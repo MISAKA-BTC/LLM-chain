@@ -1501,7 +1501,7 @@ impl VirtualStateProcessor {
             // Project on a body-local prefix. A refused Round discards all of its controls.
             let mut burn_trial: Vec<(TransactionId, FundedControl)> = Vec::new();
             let governance = self.native_redemption_params_v33.public_model_profile_at(pov_daa_score);
-            if governance.is_some() || self.private_model_burn_policy.is_some() {
+            if governance.map_or(self.private_model_burn_policy.is_some(), |p| p.burn_policy().is_some()) {
                 for (offset, (tx, index)) in validated_transactions.iter().enumerate() {
                     if ctx.private_model_burns.len() + burn_trial.len() >= model_burn::MAX_FUNDED_CONTROLS {
                         break;

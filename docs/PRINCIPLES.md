@@ -38,7 +38,7 @@ coinbase CはMiner用POSITION購入50%、LP用POSITION購入20%、MISAKA永久LP
 
 ## 5. 停止・廃止・個人責任
 
-全モデルに可逆burn-pauseを適用する。正規解除には登録者の認証又は専用BFT承認と、所定の解除burnを要する。creator不在のgenesisの解除は専用BFT経路を用いる。
+testnet-12 の新規公開契約では全モデルの停止・解除に用途別のBFT定足数を要求する。個別Claimの成功保留・未成功終端・反証裁定は元のCourt契約に従う。旧burn-pause契約の履歴では、正規解除には登録者の認証又は専用BFT承認と、所定の解除burnを要する。creator不在のgenesisの解除は専用BFT経路を用いる。
 
 BFTはモデル採用・モデル別ルール更新・専用停止・専用解除・規定恒久廃止を扱う。更新承認は停止解除と別であり、旧規則に適合した正しい計算を遡及的な個人不正にしない。台帳finality・fork choice・reorg vetoの権限を持たない。
 

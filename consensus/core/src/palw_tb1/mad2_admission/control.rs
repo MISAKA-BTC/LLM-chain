@@ -53,6 +53,14 @@ pub struct Control {
 }
 
 impl Control {
+    /// The testnet-12 BFT-only profile enrolls distinct stop and release keys.
+    pub fn role_assignment(&self, profile: super::super::mad2_profile::ModelGovernanceProfile) -> Hash64 {
+        match self.action {
+            Action::Release { .. } if profile.pause_sompi == 0 && profile.resume_sompi == 0 => profile.resume_assignment,
+            _ => profile.safety_assignment,
+        }
+    }
+
     pub fn scoped_domain(&self) -> &'static [u8] {
         match self.action {
             Action::Stop { .. } => b"MISAKA/MODEL_STOP/decision/v2",
@@ -87,7 +95,7 @@ pub fn verify(
     parent: Hash64,
     daa: u64,
 ) -> Option<(Control, [u8; 64])> {
-    verify_inner(txs, network, authority, assigned, parent, daa, None::<fn(&Control) -> Option<(Hash64, Hash64)>>)
+    verify_inner(txs, network, authority, |_| assigned, parent, daa, None::<fn(&Control) -> Option<(Hash64, Hash64)>>)
         .map(|verified| (verified.control, verified.marker))
 }
 
@@ -101,7 +109,7 @@ pub struct AuthorizedControl {
 
 pub(crate) fn verify_inner(
     txs: &[Transaction], network: [u8; 64], authority: AdmissionAuthorityReceipt,
-    assigned: Hash64, parent: Hash64, daa: u64,
+    assignment_for: impl FnOnce(&Control) -> Hash64, parent: Hash64, daa: u64,
     scope: Option<impl FnOnce(&Control) -> Option<(Hash64, Hash64)>>,
 ) -> Option<AuthorizedControl> {
     let payload = super::carrier(txs, if scope.is_some() { SCOPED_TAG } else { TAG })?;
@@ -114,6 +122,7 @@ pub(crate) fn verify_inner(
     {
         return None;
     }
+    let assigned = assignment_for(&control);
     let (message, domain) = if let Some(scope) = scope {
         let declared = <(Hash64, Hash64)>::deserialize(&mut bytes).ok()?;
         if declared != scope(&control)? { return None; }

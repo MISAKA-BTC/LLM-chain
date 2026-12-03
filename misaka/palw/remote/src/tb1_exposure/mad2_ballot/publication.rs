@@ -139,10 +139,11 @@ impl AdmissionRoster<'_> {
         let scope = state.model_safety_signing_scope(control, params).ok_or_else(|| invalid("stale model safety scope"))?;
         let authority = state.mad2_admission_authority().ok_or_else(|| invalid("missing model governance enrollment"))?;
         let profile = state.model_governance_profile_at(params, state.last_point().ok_or_else(|| invalid("missing selected point"))?.daa_score).ok_or_else(|| invalid("missing model governance profile"))?;
-        self.check_governance_slot(params, profile.safety_assignment, slot, key)?;
+        let assignment = control.role_assignment(profile);
+        self.check_governance_slot(params, assignment, slot, key)?;
         let vote_key = Sha3_512::new().chain_update(mad2_admission::control::SCOPED_VOTE_KEY).chain_update(self.network())
             .chain_update(control.model.as_bytes()).chain_update(control.sequence.to_be_bytes()).finalize().into();
-        sign_reserved(directory, vote_key, slot, key, control.scoped_message(self.network(), authority, profile.safety_assignment, scope),
+        sign_reserved(directory, vote_key, slot, key, control.scoped_message(self.network(), authority, assignment, scope),
             control.scoped_domain(), randomness)
     }
 

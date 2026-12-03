@@ -441,7 +441,7 @@ impl PalwChainStateV2 {
             return Some((case.marker(), Qf1TerminalUpdate::RetirementReview(Box::new(case))));
         }
         if let Some(control) =
-            mad2_admission::control::verify_inner(txs, network, authority, profile.map_or(authority.policy, |p| p.safety_assignment),
+            mad2_admission::control::verify_inner(txs, network, authority, |control| profile.map_or(authority.policy, |p| control.role_assignment(p)),
                 self.last_point()?.block, daa, profile.map(|_| |control: &mad2_admission::control::Control|
                     self.model_safety_scope(control.model, params, daa)))
         {

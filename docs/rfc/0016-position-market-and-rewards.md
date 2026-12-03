@@ -32,7 +32,9 @@ genesis由来・後日登録・旧fork由来は認証された来歴として保
 
 callerの申告ではなく登録・移行stateから有無を読む。登録者があるのに宛先不明なら適法に解決するまで新規取引を受理しない。旧forkに真の登録者がいる場合、分類廃止を理由に消さない。
 
-### 2.4 可逆burn-pause
+### 2.4 モデルの可逆停止
+
+testnet-12 の新規公開契約は RFC-0017 §10 の BFT 専用停止・解除を使用する。以下は burn-pause を採用した契約の規則である。
 
 [RFC-0017](0017-model-stop-and-retirement.md)のburn-pauseも全モデルに共通化する。Pauseは正規の支払署名、期待ACTIVE/sequence/直前操作、規定停止burnを必要とする。ResumeはPAUSED状態に対して `native登録者の正規認証 OR 専用BFT BurnResume承認` と、どちらの経路も同じ規定解除burnを必要とする。
 
