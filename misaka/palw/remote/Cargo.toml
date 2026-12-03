@@ -13,7 +13,6 @@ repository.workspace = true
 [dependencies]
 misaka-palw-positive-contract = { path = "../positive-contract", optional = true }
 misaka-palw-base0 = { workspace = true, optional = true }
-misaka-palw-tir-exec = { path = "../tir/exec", optional = true }
 rocksdb = { workspace = true, optional = true }
 misaka-endpoints.workspace = true
 kaspa-addresses.workspace = true
@@ -43,6 +42,9 @@ kaspa-rpc-core = { workspace = true, optional = true }
 kaspa-pow = { workspace = true, optional = true }
 kaspa-pq-validator-core = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "time"], optional = true }
+
+[target.'cfg(not(unix))'.dependencies]
+misaka-palw-tir-exec = { path = "../tir/exec", optional = true }
 
 [features]
 tb1-recovery-rpc = ["dep:kaspa-wrpc-client", "dep:kaspa-rpc-core", "dep:tokio"]
@@ -79,7 +81,9 @@ kaspa-pq-validator-core.workspace = true
 workspace = true
 
 # Provider snapshots use a crash-released kernel lease on the supported hosts.
+# Unix Court material readers authenticate retained tiles and replay registered jobs.
 [target.'cfg(unix)'.dependencies]
+misaka-palw-tir-exec = { path = "../tir/exec", features = ["node"] }
 tempfile.workspace = true
 kaspa-utils = { workspace = true, optional = true }
 zeroize.workspace = true

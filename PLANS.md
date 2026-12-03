@@ -1015,3 +1015,9 @@ SmolLM2の登録済みHEX64 descriptorを指定して、Mac上の既存workerで
 公開4台の既存実行物をSSHで照会した。各台のrolloutにSmolLM2のPALWTIR1が存在した。調査した配置で見つかった単体の `palw-tir-generate` は5.104の旧debug版（SHA256 a07bb81a4fcbd1f2278623eac7a05e7faff797b9502248586126c49df43bd603）で、登録frame・descriptor照合・全位置TRACE・Readout再照合のCLI引数を備えていない。今回のVPS上の再実行は未計測。
 
 公開候補の `misaka mining paid-hex64` はCLI内の `infer` を呼び出す。公開予定の最短jobを隔離検証する際は、artifact inventory照合から、98位置のtile保存、再実行journalのflush・保持までを含めて測る。別プロセスのMac計測で一致した四Root・件数・元Ticketを計測記録に追記した。これは固定のローカルattempt用の比較値で、自然当選や公開Claimの証跡には使わない。
+
+### 有償CLIの実モデル再実行とCourt資料の読み戻し
+
+misaka-cli単独の対象試験で、Unixの通常Court資料readerが必要とするtir-execがoptionalのためリンク前に失敗することを確認し、Unix依存にnode機能を指定した。kaspad・misaka-cliの型検査終了0。既存TB1・MAD2・Court対象回帰110件成功、資源計測3件はignore。
+
+Macの非最適化test profileで、実SmolLM2を開き、登録済みクラス・descriptor・inventoryを照合して通常CLIのinferを1回実行した。固定attemptの四Root・件数・Ticket・出力は既存の独立workerの結果と一致。98位置のjournalと343,216,384 Bの役務用tileファイルを永続化し、先頭・末尾位置の全tileを読み戻して各rootを再構築した。inventory照合まで6.141秒、役務資料の同期・保存完了までを含む合計119.879秒。これは台帳外資料の実サイズである。公開Linux版の期限やNodeの合意予約値には転用しない。再現コマンドは `PALW_SMOL_ARTIFACT=/path/to/smollm2-1.7b-instruct.class.palwtir cargo test --locked --offline -p misaka-cli --lib shortest_registered_job_retains_authenticated_tiles -- --ignored --nocapture`。公開取引・署名は使用していない。

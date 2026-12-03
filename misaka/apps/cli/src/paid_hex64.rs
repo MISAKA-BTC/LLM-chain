@@ -1425,3 +1425,6 @@ mod approval_retry_tests {
         assert!(reserve_panel_result(&seed_path, &duty, false).is_err());
     }
 }
+
+#[cfg(test)]
+mod retained_replay_test;
