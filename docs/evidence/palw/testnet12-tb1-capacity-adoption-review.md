@@ -585,3 +585,7 @@ ROLEの各回は104本文、署名検証最大2,600回。本文・親リンク�
 | 余裕を含むpartition候補 | 16,384 | 128 MiB |
 
 署名前の候補IDは `c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830`。既存Court一件・通常送金二件のモデルではcompute／transient Mass保護後の余裕は309,801／13,404。初回と前任に未決事件が残る3世代の算例では9 MiBの保持枠をすべて使う。公開時の既存義務と最終日程は選択枝の実予約で再照合する。
+
+ROLE公開のTB1CRA01では、Ready履歴104本文に署名済みrelease batchの1本文が加わる。選択親をcompact親リンクで読み、freeze証明の選択枝包含を照合してから本文を要求する。＋236案で、Readyの射影25,194,840 B＋batch取引列上限242,178 B＋親リンク64 B＝25,437,082 B。ROLE段階7の32 MiBとの差は8,117,350 B。batch payload自体（最大20,472 B）は取引列に含まれる。追加のheader、祖先照会、状態行をこの差から支払う必要がある。
+
+4席・f=1ではbatchの署名確認は最大4回で、Readyの2,600回と合わせて最大2,604回。適格dealer最大4、各4行×5列で復元行列は全dealer合計最大80セル。1 dealerの有限体乗加算呼出しは行列準備16、消去40、後退代入6、多項式除算4、支持点の抽出・二度の確認24で最大90回。全dealer合計で乗加算360回、逆元16回。これらは実装のループ上界であり、異種演算を等しいCPUコストに換算したものではない。初回・通常交代の署名前レビューの `rolePublicationReplay` に出力する。[Nodeのbatch検証](../../../consensus/core/src/palw_tb1/release_batch_carrier.rs)・[復元演算](../../../consensus/core/src/palw_tb1/reconstruction.rs)

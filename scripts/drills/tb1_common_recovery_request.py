@@ -549,7 +549,25 @@ def joint_ready_replay_bounds(rounds, report):
     # Both ROLE controls start at the supplied Ready cut. Each read traverses
     # one parent per body, checking the cut score and scores in both passes.
     role_read_bytes = role_bodies * (tx_vector_borsh + 64 + 2 * 8) + 8
-    return dict(roleReadyReplay=dict(selectedBodies=role_bodies, projectedReadBytes=role_read_bytes,
+    # ROLE result publication reopens one selected batch, then reconstructs
+    # each qualified dealer once (4 holders, f=1, at most one erroneous row).
+    holders, dealers, degree, errors = 4, 4, 1, 1
+    width = degree + 2 * errors + 2
+    unknowns = width - 1
+    setup = holders * (degree + errors + 1 + errors)
+    elimination = sum((width - pivot) * (holders - pivot) for pivot in range(unknowns))
+    backsolve = unknowns * (unknowns - 1) // 2
+    division = (degree + 1) * (errors + 1)
+    # Support discovery, reconstructed support check and certificate seed verification.
+    support = 3 * holders * (degree + 1)
+    publication = dict(selectedBodies=role_bodies + 1,
+                       projectedReadBytes=role_read_bytes + tx_vector_borsh + 64,
+                       signatureChecksUpperBound=checks['ROLE'] + holders,
+                       maxReleaseBatchBytes=release_batch_bytes(holders, dealers, COMMON_SIGNATURE_BYTES),
+                       maxRecoveryMatrixCells=dealers * holders * width,
+                       maxFieldMulAddCalls=dealers * (setup + elimination + backsolve + division + support),
+                       maxFieldInverseCalls=dealers * unknowns)
+    return dict(rolePublicationReplay=publication, roleReadyReplay=dict(selectedBodies=role_bodies, projectedReadBytes=role_read_bytes,
                                      signatureChecksUpperBound=checks['ROLE']),
                 jointReadyHistoryReadBounds=dict(selectedBodiesByPurpose=body_reads, totalSelectedBodies=total_body_reads,
                                                 maxParentLinks=parent_reads, maxBlueScores=score_reads,
@@ -1206,6 +1224,8 @@ def review_role_continuation(proposal, terms, opening, profile=None):
                                      f'from ROLE freeze to successor preparation; got {gap}')
             replay = joint_ready_replay_bounds(rounds, public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES))
             review['jointReadyReservation'] = joint_ready_reservation(profile, replay)
+            review['roleReadyReplay'] = replay['roleReadyReplay']
+            review['rolePublicationReplay'] = replay['rolePublicationReplay']
             review['roleHandoverBlueGaps'] = dict(**gaps, minimum=minimum_gap)
             review['certificateOverlapLowerBound'] = certificate_overlap_capacity(profile, proposal, successor)
             # The first ordinary generation may have different release windows

@@ -643,8 +643,7 @@ impl VirtualStateProcessor {
                 if cut != freeze.ready_cut || !self.headers_store.has(batch).map_err(unavailable)? || !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&candidate.header.daa_score)
                     || !history.is_chain_ancestor_of(batch, parent).map_err(unavailable)?
                 { return Ok(None); }
-                let block = history.get_block(batch).map_err(unavailable)?;
-                let pre_batch = history.get_ghostdag_data(batch).map_err(unavailable)?.selected_parent;
+                let pre_batch = history.get_selected_parent_hash(batch).map_err(unavailable)?;
                 use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, short_freeze::ReleaseAuthority};
                 let Some(authority) = private_tb1_evidence_result(ReleaseAuthority::at_close(params, state, &recovery,
                     RecoveryPurpose::Role, freeze.block, freeze.id()))? else { return Ok(None) };
@@ -659,6 +658,7 @@ impl VirtualStateProcessor {
                 if !ready_for_publication { return Ok(None); }
                 let stable = history.get_header(pre_batch).map_err(unavailable)?;
                 let closed = history.get_header(freeze.block).map_err(unavailable)?;
+                let block = history.get_block(batch).map_err(unavailable)?;
                 let Some(ready) = private_tb1_evidence_result(recovery.read_ready(&history, freeze.parent, cut, span))? else { return Ok(None) };
                 let Some(seed) = private_tb1_evidence_result(verified_role_seed(&block, &recovery, &ready, &freeze, &closed, &stable,
                     &candidate.header, params.max_block_mass as usize))? else { return Ok(None) };

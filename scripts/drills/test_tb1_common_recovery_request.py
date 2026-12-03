@@ -195,6 +195,11 @@ class CommonRecoveryTest(unittest.TestCase):
         report = r.joint_ready_replay_bounds(initial['rounds'], r.public_capacity_review(initial['rounds'], signature_bytes=r.COMMON_SIGNATURE_BYTES))
         self.assertEqual(report['roleReadyReplay'], dict(selectedBodies=104, projectedReadBytes=104*(242178+80)+8,
                                                         signatureChecksUpperBound=2600))
+        publication = report['rolePublicationReplay']
+        self.assertEqual(publication, dict(selectedBodies=105, projectedReadBytes=25194840 + 242178 + 64,
+                                          signatureChecksUpperBound=2604, maxReleaseBatchBytes=20472,
+                                          maxRecoveryMatrixCells=80, maxFieldMulAddCalls=360, maxFieldInverseCalls=16))
+        self.assertGreaterEqual(replay_profile['phases']['ROLE'][7][3], publication['projectedReadBytes'])
         for phase in (5, 7):
             work, io = replay_profile['phases']['ROLE'][phase][2:4]
             self.assertGreaterEqual(work, report['roleReadyReplay']['signatureChecksUpperBound'])
