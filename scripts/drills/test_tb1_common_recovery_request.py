@@ -750,7 +750,9 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(report['jointReadyHistoryReadBounds'],
                          dict(selectedBodiesByPurpose=blocks, totalSelectedBodies=sum(blocks.values()),
                               nonCoinbaseMassAccountedBytesPerBody=125000,
-                              totalNonCoinbaseMassAccountedBytes=sum(blocks.values()) * 125000))
+                              totalNonCoinbaseMassAccountedBytes=sum(blocks.values()) * 125000,
+                              coinbaseOutputLimit=482, coinbasePayloadLimit=792, coinbaseEstimatedBytesPerBody=81862,
+                              totalTransactionEstimatedBytes=sum(blocks.values()) * 206862))
         self.assertEqual(report['jointReadySignatureChecksPerHistoryReplay'],
                          dict(byPurpose=bounds, upperBound=sum(bounds.values())))
         for purpose in profile['phases']:

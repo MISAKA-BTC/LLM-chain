@@ -612,6 +612,16 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
     # Consensus charges four transient Mass per estimated non-coinbase byte.
     # Coinbase, headers and GHOSTDAG reads are outside this bound.
     non_coinbase_bytes_per_block = TESTNET12_BLOCK_MASS // 4
+    # Public t12 (180 mergeset limit), conservatively including every declared
+    # payout fan-out. Coinbase has no inputs and is exempt from transient Mass.
+    mergeset = 180
+    extra_payouts = 8 + 1 + 16 + 16 + 16
+    coinbase_outputs = mergeset + 1 + extra_payouts + 64 + mergeset
+    coinbase_payload = 204 + (1 + 1 + 4 + 64 + 8 * 64 + 2 + 4)
+    # Same size convention as transaction_estimated_serialized_size in mass/mod.rs.
+    fixed_tx = 2 + 5 * 8 + 20 + 32
+    coinbase_bytes = fixed_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 8 + 150)
+
     floors['EXEC']['jointReady'] = joint
     floors['ROLE']['candidateFreeze'] = carrier_load(1, freeze_base)
     return dict(**(dict(publicPreparationRoom=public_preparation_room(report, protected_mass),
@@ -619,7 +629,10 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                    if authenticated_handover and protected_mass is not None else {}),
                 jointReadyHistoryReadBounds=dict(selectedBodiesByPurpose=body_reads, totalSelectedBodies=total_body_reads,
                                                 nonCoinbaseMassAccountedBytesPerBody=non_coinbase_bytes_per_block,
-                                                totalNonCoinbaseMassAccountedBytes=total_body_reads * non_coinbase_bytes_per_block),
+                                                totalNonCoinbaseMassAccountedBytes=total_body_reads * non_coinbase_bytes_per_block,
+                                                coinbaseOutputLimit=coinbase_outputs, coinbasePayloadLimit=coinbase_payload,
+                                                coinbaseEstimatedBytesPerBody=coinbase_bytes,
+                                                totalTransactionEstimatedBytes=total_body_reads * (non_coinbase_bytes_per_block + coinbase_bytes)),
                 jointReadySignatureChecksPerHistoryReplay=dict(byPurpose=joint_checks, upperBound=sum(joint_checks.values())),
                 paidOriginalWindow=paid_original_window(rounds, short_freeze),
                 signatureAlgorithm="ML-DSA-87", blueWindows=blue_windows, daaWindows=daa_windows, peakBlueWindowLoad=peak_interval_load(blue_windows),

@@ -799,3 +799,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - Final後の原資準備は通常CLIの moe3-source-template から --output-request でtestnet-12 producerの選択親固定ファイルを直接作成できる。同期・補助金script照合後にatomic作成し、既存依頼を上書きしない。RFC-0014のExecCreditは成熟した仕事に由来し、その同じ仕事の初回報酬に対して将来のcredit消費を事前条件にしない。共通carrier有効時の包含検証と、MOE3の元EXEC予約・Final・成熟・市場決済の検証はそれぞれ必要。Rust構文と差分を確認。公開取引、配布、Rustビルドは未実施。
 - TB1署名前審査に共同Readyの論理読取上界を追加。50/18/18/18 blue案は208本文、非coinbaseのMass算定サイズだけで上界26,000,000 B。coinbase・ヘッダー等を含まない。公開容量の1 MiB案は全履歴を再読する現実装に対して未裏付け。Python回帰53件合格。VPS再計測・公開profile変更なし。
 - TB1HCR01初回共同Readyは判定後にreceiptとPREPAREDを保存する。この2行の最大1,680 BをEXEC予約に一度計上し、Nodeと署名前審査を統一した。実Borsh長のRust回帰を追加。Python回帰53件成功、Rust構文・差分確認。初回履歴走査の代替資料には使えない。
+- TB1共同Readyの履歴再読にcoinbaseの出力・payload上限を反映。208本文の日程では取引部分のMass用サイズが計43,027,296 B以下。ヘッダー・GHOSTDAGと独立した値。Python回帰53件成功。公開設定・署名・資金使用なし。
