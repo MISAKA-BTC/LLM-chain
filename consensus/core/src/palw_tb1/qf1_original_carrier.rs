@@ -172,6 +172,14 @@ impl Qf1OriginalAdmission {
         Ok(())
     }
 
+    /// Inspect the selected tip itself while its parent is the latest committed state.
+    /// Callers authenticate both bodies against their requested block hashes.
+    pub fn tip_carries_slot(chain: &[u8; 64], parent: &PalwChainStateV2, close: &Block, slot: u64, tip: &Block) -> bool {
+        let Ok(source) = Moe2AwardSource::from_transactions(tip.transactions.iter()) else { return false };
+        (source.reference.close, source.reference.slot) == (close.hash(), slot)
+            && Self::prepare_certified(chain, parent, source, close, tip).is_ok()
+    }
+
     /// Authenticate a Court subject from the accepted EXEC close and seed.
     /// The caller supplies the accepted close body and checks ancestry of both
     /// the close and the certificate on the selected chain.

@@ -355,6 +355,16 @@ pub fn prepare_at_header(params: &Params, state: &PalwChainStateV2, path: &Path,
     prepare_with_tip(params, state, path, Request::load(path)?, Some(header.hash), Some((header.blue_score, header.daa_score)), None)
 }
 
+pub async fn fetch_authenticated_body(
+    client: &kaspa_wrpc_client::KaspaRpcClient, hash: Hash64,
+) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
+    use kaspa_rpc_core::api::rpc::RpcApi;
+    let block = kaspa_consensus_core::block::Block::try_from(client.get_block(hash, true).await?)?;
+    kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash)
+        .map_err(|e| format!("cannot authenticate the requested block {hash}: {e:?}"))?;
+    Ok(block)
+}
+
 /// The selected header commits its parent's state, so its own Original may not
 /// yet be visible in the authenticated slot index.
 pub async fn prepare_online(
@@ -364,9 +374,7 @@ pub async fn prepare_online(
     use kaspa_rpc_core::api::rpc::RpcApi;
     let request = Request::load(path)?;
     let tip_body = if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }) {
-        let block = kaspa_consensus_core::block::Block::try_from(client.get_block(header.hash, true).await?)?;
-        kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, header.hash)
-            .map_err(|e| format!("cannot authenticate the mining tip body: {e:?}"))?;
+        let block = fetch_authenticated_body(client, header.hash).await?;
         if client.get_block_dag_info().await?.sink != header.hash {
             return Err("mining requires the current selected tip; refresh before starting inference".into());
         }
@@ -417,9 +425,7 @@ fn prepare_with_tip(
         let earliest_blue = tip_blue.checked_add(1).ok_or("no possible child blue score")?;
         Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
         if let Some(tip) = tip_body
-            && let Ok(source) = Moe2AwardSource::from_transactions(tip.transactions.iter())
-            && (source.reference.close, source.reference.slot) == (close.hash(), request.slot)
-            && Qf1OriginalAdmission::prepare_certified(&chain, state, source, &close, tip).is_ok()
+            && Qf1OriginalAdmission::tip_carries_slot(&chain, state, &close, request.slot, tip)
         {
             return Err("selected tip already carries an Original for this EXEC slot; recheck its receipt on the next selected block".into());
         }

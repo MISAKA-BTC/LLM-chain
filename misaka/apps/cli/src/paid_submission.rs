@@ -827,11 +827,17 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
         let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
         let (live, header) = selected_carriage(&node, tip).await?;
-        let close = node.client.get_block(reference.close, true).await.map_err(error)?;
-        let close = kaspa_consensus_core::block::Block::try_from(close).map_err(error)?;
+        let close = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, reference.close).await.map_err(error)?;
         let earliest_blue = header.blue_score.checked_add(1).ok_or_else(|| error("no possible child blue score"))?;
         qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native, earliest_blue, header.daa_score)
             .map_err(error)?;
+        let tip_body = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, tip).await.map_err(error)?;
+        let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+            node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
+        );
+        if qf1_original_carrier::Qf1OriginalAdmission::tip_carries_slot(&chain.as_bytes(), &live.state, &close, reference.slot, &tip_body) {
+            return Err(error("selected tip already carries an Original for this EXEC slot; check its receipt before retrying"));
+        }
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
             return Err(error("selected tip changed during Original review; retry the signed packet"));
         }
