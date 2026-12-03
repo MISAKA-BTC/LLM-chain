@@ -1,0 +1,101 @@
+{
+  "palw_common_duty": {
+    "recovery_daa": null,
+    "winner_registration_daa": null,
+    "difficulty_snapshot": "743d8c130582c901da91b9ce0bccf5542c626b7232dde7287b748bb7b0fa12933df70b0623181a26eae6b41502db0823d3c0a0330441112a9bb0d5ccb576fa93",
+    "target_high": 0,
+    "target_low": [
+      128,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "court_clock": {
+      "from_daa": null,
+      "notice": 3799,
+      "hard": 12239,
+      "material": 15241,
+      "liability": 15241,
+      "data": 6872,
+      "reexecution": 128,
+      "filing": 1144,
+      "adjudication": 8,
+      "inclusion": 32,
+      "daa_per_service_unit": 2,
+      "replay_units_per_daa": 137338765924,
+      "network_stock_bytes": 33554432,
+      "evidence_bytes": 9939228,
+      "source_body_bytes": 500000,
+      "max_position_tiles": 20800
+    },
+    "service_capacity": {
+      "compute_mass": 91981,
+      "transient_mass": 200460,
+      "verification_units": 137344553588
+    },
+    "post_final": {
+      "from_daa": null,
+      "notice_width_daa": 3783,
+      "miner_liability_sompi": 1778248056000,
+      "panel_liability_sompi": 1778248056000,
+      "max_reward_sompi": 444562014000
+    },
+    "bond_policy": {
+      "from_daa": null,
+      "registrant_principal": 20165333013,
+      "panel_principal": 1778248056000,
+      "miner_cap": 1778248056000,
+      "max_review_daa": 64,
+      "unwind_units": 2,
+      "service_period_daa": 64
+    },
+    "supplier_attribution": {
+      "from_daa": null,
+      "inclusion_delay_daa": 1,
+      "protected_pair_mass": 100000,
+      "relay_sompi_per_kg": 10000
+    },
+    "local_evidence": {
+      "from_daa": null,
+      "concurrent_cases": 2,
+      "openings_per_case": 859,
+      "parameter_pieces_per_case": 16,
+      "parallel_openings": 16
+    },
+    "split_filing": {
+      "from_daa": null,
+      "cases_per_claim": 2,
+      "witness_bytes": 4394899,
+      "chunk_bytes": 16384,
+      "min_fee_per_part": 967200
+    }
+  }
+}

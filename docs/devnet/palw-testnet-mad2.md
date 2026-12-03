@@ -129,7 +129,7 @@ SmolLM2 専用の `smol_admission_carriers.py enrollment` は `--manifest` の�
 初回役務は1席20,165,333,013 sompi、発効DAA＋4,096まで、証拠期間64 DAAを採択した。未決事件がなければ発効DAA＋4,160から解放可能となる。公開境界確定後、通常CLIの `mining review-mad2-service-bonds` 出力を [署名前照合](../../scripts/ops/review_smol_committee_terms.py) に `--activation-daa A --manifest PUBLIC_JSON --review CLI_JSON` で渡す。4席の元Bond、投票・停止・解除鍵、額、役務終端、証拠期間から同意digestを独立計算する。照合したdigestに対する実署名は所有者同意後に行う。
 
 
-発効境界を固定した後は、同じ署名前照合ツールの `--activation-daa A --manifest PUBLIC_JSON --profile-service-grant granted`（役務支払計画の権限を留保する場合は `withheld`）で初回の `ModelGovernanceProfile` 候補JSONを生成する。引数は採択された権限に合わせる。旧 full protocol 境界22,850、固定manifestのpolicyと用途別鍵割当、両廃止権限、審理上限64、担保と役務終端を含む。これは設定のオフライン照合用で、公開presetへの適用や席の同意とは別の工程である。
+発効境界を固定した後は、同じ署名前照合ツールの `--activation-daa A --manifest PUBLIC_JSON --profile-service-grant granted`で初回の `ModelGovernanceProfile` 候補JSONを生成する。引数は採択された権限に合わせる。旧 full protocol 境界22,850、固定manifestのpolicyと用途別鍵割当、両廃止権限、審理上限64、担保と役務終端を含む。これは設定のオフライン照合用で、公開presetへの適用や席の同意とは別の工程である。
 
 ### 事後Courtと初回委員会の設定を同時に照合する
 
@@ -142,4 +142,16 @@ misaka --network testnet-12 --override-params-file "$PROFILE" config review-paid
 
 初回設定では境界直前の `activeWinnerTarget`、`activeModelGovernance`、`activePostFinalPolicy` はいずれも null。境界で初回Ticketのtarget・snapshot、委員会の用途別割当・役務期限・権限、Courtの予約量・責任額・最大quoteのFinal期限を読み取れる。両出力の設定IDと日程IDは一致する。これは手元の設定ファイルが表す値であり、4ノードの実設定と委員会の台帳登録・投票は別途照合する。
 
-[CLI試験用の設定](../../misaka/apps/cli/tests/fixtures/testnet12-paid-review-only.json) は、発効DAAを100,000に仮置きして固定manifestと初回Ticketを読み合わせるためのfixture。申立幅3,783、Final受付幅16、quote・責任額、BMR1の登録者元本・役務周期・解消処理量、役務支払計画権限の留保を含む試験条件を使用する。公開設定への転用には各値の採択と実際の発効境界の確定を要する。
+[CLI試験用の設定](../../misaka/apps/cli/tests/fixtures/testnet12-paid-review-only.json) は、発効DAAを100,000に仮置きして固定manifestと初回Ticketを読み合わせるためのfixture。初回の事後Courtと役務支払権限・周期を含み、実際の発効境界はビルド許可時に確定する。
+
+### 初回testnet-12の事後CourtとBFT役務支払
+
+発効境界 A はビルド許可時の4台の最大virtual DAA＋512で固定する。次のコマンドは公開manifestを照合して、ノードとCLIが共用する設定JSONを標準出力に書く。Aの確定前は照合用の仮のDAAで実行できる。
+
+```sh
+python3 scripts/ops/assemble_testnet12_paid_profile.py --activation-daa "$A" --manifest docs/evidence/palw/testnet12-mad2-service-seats-public.json
+```
+
+新規契約は実Finalから3,783 DAAの申立を受け付ける。報酬上限444,562,014,000 sompi、Miner・承認Panelの責任額は各1,778,248,056,000 sompi。未決責任は終端まで拘束する。これらの額は初回testnet-12の実証に適用する。
+
+委員は専用domain `MISAKA/MOE3/BFT/service/v2` で、固定rosterの3/4署名により、登録順の各席のBondに結び付いた受取先を認証する。支払周期は64 DAA、任期は4,096 DAA。最初の周期 [A, A+64) で認証できるのは次の周期 [A+64, A+128) の計画である。BFTの5%をこの計画に従って支払う実証は、受賞原資を照合する選択親のDAAが対象周期に入り、その親状態に計画があることを確認する。同じ周期の計画は重ねて登録できない。計画が追加発行、配分率変更、他の原資の移動を許可することはない。

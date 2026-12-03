@@ -291,6 +291,9 @@ mod paid_profile_tests {
         assert!(before["activeWinnerTarget"].is_null());
         assert!(before["activeModelGovernance"].is_null());
         let governance = &active["activeModelGovernance"];
+        assert_eq!(governance["service_grant"], true);
+        assert_eq!(terms["miner_liability_sompi"], 1_778_248_056_000u64);
+        assert_eq!(active["activePostFinalPolicy"]["max_reward_sompi"], 444_562_014_000u64);
         assert_eq!(governance["service_bond_sompi"], 20_165_333_013u64);
         assert_eq!(governance["service_until_exclusive"], cut + 4096);
         assert_eq!(active["activeWinnerTarget"]["targetHex"], format!("0080{}", "00".repeat(31)));

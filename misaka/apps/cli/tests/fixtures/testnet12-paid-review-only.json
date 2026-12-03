@@ -75,7 +75,7 @@
       "service_bond_sompi": 20165333013,
       "max_retirement_review_daa": 64,
       "registered_hex64": true,
-      "service_grant": false,
+      "service_grant": true,
       "retirement_review_grant": true,
       "retirement_grant": true
     },
@@ -93,7 +93,7 @@
       "miner_cap": 1778248056000,
       "max_review_daa": 64,
       "unwind_units": 2,
-      "service_period_daa": 4096
+      "service_period_daa": 64
     },
     "supplier_attribution": {
       "from_daa": 100000,
