@@ -20,7 +20,7 @@ VSS の `vss-peers.json` は roster 順の異なる4個のloopback SocketAddr（
 
 ## 共通TB1のG14候補集合を閉じる
 
-`mining review-tb1-panel-intake --pinned-block <sink> --exec-close <block>` は鍵や手数料入力を使わず、指定ヘッダがcommitする親状態から、当該EXECで受理済みのOriginalをslot順に返す。`pinnedBlock`、`stateParent`、`execClose`、`closeBlueScore` と各行の `claim`、`originalBlock`、`deadlineDaa` を照合する。ヘッダ自身で初めて収録されたOriginalは、その状態をcommitする後続ヘッダで照会する。
+`mining review-tb1-panel-intake --pinned-block <sink> --exec-close <block>` は鍵や手数料入力を使わず、指定sinkまで適用した選択枝の台帳から、当該EXECで受理済みのOriginalをslot順に返す。`pinnedBlock`、`stateParent`、`execClose`、`closeBlueScore` と各行の `claim`、`originalBlock`、`deadlineDaa` を照合する。この照会の `stateParent` は次のPANEL closeの親となる指定sinkで、そこで受理されたOriginalも含む。ノードに `tb1-common-panel-intake` が必要。照会中にsinkが変わった場合は新しいsinkで取り直す。
 
 資料提供者は受理済みOriginalごとの資料を確保し、台帳のslot順に `claim`、`originalBlock`、`material`（当該資料のcommitment）を持つJSON配列を用意する。`mining prepare-tb1-panel-assignments --pinned-block <sink> --exec-close <block> --materials <json> --provider-seed <path> --output <carrier>` は、選択枝の受付集合と照合して各行にML-DSA-87で署名する。資料提供者の鍵はその端末に保持する。受付済みの全件が必要で、空配列は受付が空の場合にだけ使用できる。
 
