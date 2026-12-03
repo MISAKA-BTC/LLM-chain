@@ -419,7 +419,7 @@ pub fn verify_exec_close_with_rules(
                                 || !decoder.accepts_exec(row.vocab, row.max_positions, row.job_tokens, row.decode_tokens)
                             { return Err(invalid("paid HEX64 disclosure differs from active registered decision")); }
                             if row.ticket_qualified_panel {
-                                super::winner_capacity::check_direct_disclosures(config, &decoder, row.job_tokens, program)
+                                super::winner_capacity::check_direct_disclosures(config, &decoder, row.job_tokens, program, row.court_policy.is_some())
                                     .map_err(invalid)?;
                                 if let Some(policy) = row.court_policy {
                                     let class = state.tir_class_v1(&row.class_id).ok_or_else(|| invalid("missing winner TIR program"))?;
@@ -441,7 +441,7 @@ pub fn verify_exec_close_with_rules(
                     if row.court_policy.is_some() {
                         super::winner_capacity::check_supplier_original_mass(config, row.context_bytes, point.daa_score).map_err(invalid)?;
                     }
-                    super::winner_capacity::winner_stage_masses(config, row.context_bytes, row.job_tokens, row.max_leaves)
+                    super::winner_capacity::winner_contract_stage_masses(config, row.context_bytes, row.job_tokens, row.max_leaves, row.court_policy.is_some())
                         .map_err(invalid)?;
                     winner_slots.insert(slot, bytes);
                 }

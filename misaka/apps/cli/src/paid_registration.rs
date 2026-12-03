@@ -338,8 +338,9 @@ pub fn prepare_for_parent(
     };
     let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, max_positions as usize)?;
     let winner_stage_masses = if let Some(bytes) = work_material_bytes {
-        use kaspa_consensus_core::palw_tb1::winner_capacity::winner_stage_masses;
-        let stages = winner_stage_masses(params, context.len(), u32::try_from(job_tokens.len())?, request.max_leaves)?;
+        use kaspa_consensus_core::palw_tb1::winner_capacity::winner_contract_stage_masses;
+        let clocked = matches!(terms.qf1, Some(Qf1Use::RegisteredHex64 { court_policy: Some(_), .. }));
+        let stages = winner_contract_stage_masses(params, context.len(), u32::try_from(job_tokens.len())?, request.max_leaves, clocked)?;
         state.check_winner_material_stock(parent_daa, std::iter::once(bytes), params.palw_winner_material_stock_at(parent_daa))?;
         Some(stages)
     } else { None };

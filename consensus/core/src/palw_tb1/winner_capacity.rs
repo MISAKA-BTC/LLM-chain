@@ -25,7 +25,7 @@ pub(super) fn funded_control_envelope() -> NativeCarrierEnvelopeV22 {
     }
 }
 
-fn carrier_stage(params: &Params, name: &'static str, payloads: &[u64]) -> Result<(&'static str, u64, u64), &'static str> {
+fn carrier_stage(params: &Params, name: &'static str, payloads: &[u64], require_standard: bool) -> Result<(&'static str, u64, u64), &'static str> {
     let native = NativeCarriageMassParamsV22::from_consensus_params(params);
     let envelope = funded_control_envelope();
     let mut compute = 0u64;
@@ -34,6 +34,9 @@ fn carrier_stage(params: &Params, name: &'static str, payloads: &[u64]) -> Resul
         let mass = native
             .non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: size, ..envelope })
             .map_err(|_| "invalid winner carrier Mass envelope")?;
+        if require_standard && mass.max() > crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS {
+            return Err("winner carrier exceeds standard transaction Mass");
+        }
         compute = compute.checked_add(mass.compute_mass).ok_or("winner stage Mass overflow")?;
         transient = transient.checked_add(mass.transient_mass).ok_or("winner stage Mass overflow")?;
     }
@@ -58,8 +61,9 @@ pub(super) fn supplier_pair_fits(params: &Params, amounts: [u64; 2], fees: [u64;
         let output = TransactionOutput::new(change, script.clone());
         let storage = calc_storage_mass(false, std::iter::once(UtxoCell::from(&source)),
             std::iter::once(UtxoCell::from(&output)), params.storage_mass_parameter)?;
-        let (_, compute, transient) = carrier_stage(params, "supplierResponse", &[bytes]).ok()?;
+        let (_, compute, transient) = carrier_stage(params, "supplierResponse", &[bytes], true).ok()?;
         let mass = compute.max(transient).max(storage);
+        if mass > crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS { return None; }
         let required = (u128::from(mass) * u128::from(policy.relay_sompi_per_kg)).div_ceil(1000);
         if u128::from(fee) < required { return None; }
         sum.checked_add(mass)
@@ -70,7 +74,7 @@ pub(super) fn supplier_pair_fits(params: &Params, amounts: [u64; 2], fees: [u64;
 pub fn direct_history_fits(params: &Params, disclosure_bytes: usize) -> bool {
     disclosure_bytes <= crate::palw_qf1::hex64_history::MAX_FILING_BYTES
         && carrier_stage(params, "historyFiling", &[super::qf1_terminal_carrier::TAG.len() as u64 + 65 + disclosure_bytes as u64,
-            LENGTH as u64]).is_ok()
+            LENGTH as u64], true).is_ok()
 }
 
 pub(super) fn check_supplier_original_mass(params: &Params, context_bytes: usize, close_daa: u64) -> Result<(), &'static str> {
@@ -79,7 +83,7 @@ pub(super) fn check_supplier_original_mass(params: &Params, context_bytes: usize
     carrier_stage(params, "supplierOriginal", &[8 + QF1_ORIGINAL_BODY_BYTES as u64 + signature,
         reference, 8 + 64 + 4 + signature, if params.palw_qf1_supplier_attribution.is_some_and(|policy| close_daa >= policy.from_daa) {
             super::material_supplier::FUNDED_PAYLOAD_BYTES as u64
-        } else { super::material_supplier::PAYLOAD_BYTES as u64 }])?;
+        } else { super::material_supplier::PAYLOAD_BYTES as u64 }], true)?;
     Ok(())
 }
 
@@ -88,6 +92,18 @@ pub fn winner_stage_masses(
     context_bytes: usize,
     job_tokens: u32,
     trace_leaves: u64,
+) -> Result<[(&'static str, u64, u64); 10], &'static str> {
+    winner_contract_stage_masses(params, context_bytes, job_tokens, trace_leaves, false)
+}
+
+/// A clocked winner contract promises timely public Court service. Every packet
+/// must fit standard relay as well as its stage's aggregate block Mass.
+pub fn winner_contract_stage_masses(
+    params: &Params,
+    context_bytes: usize,
+    job_tokens: u32,
+    trace_leaves: u64,
+    clocked: bool,
 ) -> Result<[(&'static str, u64, u64); 10], &'static str> {
     if trace_leaves == 0 {
         return Err("empty winner Trace");
@@ -104,7 +120,7 @@ pub fn winner_stage_masses(
     let request = [8 + 8 + key + signature, reference];
     let reply = [material_reply, reference];
     let final_packets = [8, reference, 8 + 4 * u64::from(job_tokens)];
-    let stage = |name, packets: &[u64]| carrier_stage(params, name, packets);
+    let stage = |name, packets: &[u64]| carrier_stage(params, name, packets, clocked);
     use crate::palw_qf1::hex64_history::PARAM_FRAGMENT_BYTES;
     let indexed_request = 8 + 64 + 2 + 9 * crate::palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL as u64;
     Ok([
@@ -124,7 +140,7 @@ pub fn winner_stage_masses(
 /// Bound the direct refutations whose descriptor or Merkle depth depends on the signed
 /// execution. The fee-paying filing and its award reference must fit the same block.
 pub(super) fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
-    job: u32, program: &[u8]) -> Result<(), &'static str> {
+    job: u32, program: &[u8], clocked: bool) -> Result<(), &'static str> {
     use super::qf1_terminal_carrier::{Qf1TerminalRelation as Relation, TAG};
     use crate::palw_qf1::hex64_tiles::MAX_TICKET_TILE_BYTES;
     let (_, base, frame) = super::mad2_admission::registration::split_hex64_program(program).ok_or("missing decoder preimages")?;
@@ -150,7 +166,7 @@ pub(super) fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf
         (Relation::ExecInput, 4 * u64::from(job)),
     ] {
         if size > relation.max_disclosure_bytes() as u64 { return Err("direct Court relation exceeds its disclosure codec"); }
-        carrier_stage(params, "directCourt", &[TAG.len() as u64 + 65 + size, LENGTH as u64])?;
+        carrier_stage(params, "directCourt", &[TAG.len() as u64 + 65 + size, LENGTH as u64], clocked)?;
     }
     Ok(())
 }
@@ -203,6 +219,26 @@ pub(super) fn check_evidence_stock(policy: super::winner_clock::Policy, decoder:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clocked_contract_checks_each_carrier_against_the_relay_limit() {
+        let params = crate::config::params::TESTNET_PARAMS.clone();
+        let envelope = funded_control_envelope();
+        let native = NativeCarriageMassParamsV22::from_consensus_params(&params);
+        let packet_mass = |payload| native.non_contextual_envelope(
+            &NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..envelope }
+        ).unwrap().max();
+        let limit = crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS;
+        let mut low = 0;
+        let mut high = limit;
+        while low < high {
+            let mid = low + (high - low).div_ceil(2);
+            if packet_mass(mid) <= limit { low = mid; } else { high = mid - 1; }
+        }
+        assert!(carrier_stage(&params, "court", &[low], true).is_ok());
+        assert!(carrier_stage(&params, "court", &[low + 1], false).is_ok());
+        assert!(carrier_stage(&params, "court", &[low + 1], true).is_err());
+    }
+
     #[test]
     fn each_stage_must_fit_together_in_one_native_block() {
         let mut params = crate::config::params::TESTNET_PARAMS.clone();
