@@ -166,7 +166,7 @@ impl PalwRoundProducerService {
                 continue;
             }
             let tip = session.async_get_sink().await;
-            let rounds = match session.palw_schedule_signing_rounds(tip) {
+            let rounds = match session.async_palw_schedule_signing_rounds(tip).await {
                 Ok(Some(rounds)) => {
                     if polled_tip == Some(tip) { continue; }
                     polled_tip = Some(tip);
@@ -302,7 +302,7 @@ impl PalwRoundProducerService {
         let block: kaspa_consensus_core::block::Block =
             adapted.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
         if let Some(plan) = scheduled {
-            session.palw_preflight_common_carrier(plan.selected_parent,&block).map_err(|e| format!("signed SCHEDULE carrier: {e}"))?;
+            session.async_palw_preflight_common_carrier(plan.selected_parent,&block).await.map_err(|e| format!("signed SCHEDULE carrier: {e}"))?;
         }
         let hash = block.hash();
         // T12-049: a submit past the exit signal waits on a stopped pipeline forever.

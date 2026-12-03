@@ -3034,7 +3034,7 @@ impl PalwProducerService {
             }
             self.checked_producer_publish_v1(session, context_epoch).await?;
             if self.consensus_config.params.palw_winner_schedule_policy().is_some_and(|p| block.header.daa_score >= p.activation_daa) {
-                session.palw_preflight_common_carrier(facts.chain_point,&block).map_err(|e| format!("native attempt preflight: {e}"))?;
+                session.async_palw_preflight_common_carrier(facts.chain_point,&block).await.map_err(|e| format!("native attempt preflight: {e}"))?;
             }
             if public_path.is_some() && (read_public()? != source || (source.is_some() && session.async_get_sink().await != facts.chain_point)) {
                 return Err("MOE3 source request changed before publication".into());

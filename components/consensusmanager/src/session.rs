@@ -1492,6 +1492,15 @@ impl ConsensusSessionOwned {
         self.consensus.palw_round_view_v1(round)
     }
 
+    pub async fn async_palw_schedule_signing_rounds(&self, tip: BlockHash) -> std::io::Result<Option<Vec<u64>>> {
+        self.clone().spawn_blocking(move |c| c.palw_schedule_signing_rounds(tip)).await
+    }
+
+    pub async fn async_palw_preflight_common_carrier(&self, tip: BlockHash, body: &Block) -> std::io::Result<()> {
+        let body = body.clone();
+        self.clone().spawn_blocking(move |c| c.palw_preflight_common_carrier(tip,&body)).await
+    }
+
     /// ADR-0125 §7.4: the round's view with the span's schedule and ledger, off the async runtime.
     pub async fn async_palw_round_lane_status_v1(
         &self,
