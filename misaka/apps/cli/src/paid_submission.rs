@@ -733,17 +733,13 @@ pub async fn prepare_tb1_binding(
 
 pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64) -> CliResult {
     use kaspa_consensus_core::{block::Block, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-        palw_state_v2::moe3_award, palw_tb1::verify_accepted_body};
+        palw_state_v2::moe3_award};
     let node = wallet::connect(ctx).await?;
-    let original = node.client.get_block(original_block, true).await.map_err(error)?;
-    if !original.verbose_data.as_ref().is_some_and(|v| v.is_chain_block && v.hash == original_block) {
-        return Err(error("MOE3 Original is outside the selected chain"));
-    }
-    let original = Block::try_from(original).map_err(error)?;
-    verify_accepted_body(&original, original_block).map_err(|why| error(format!("invalid Original body: {why:?}")))?;
-    let job = Moe2AwardReference::from_transactions(original.transactions.iter()).map_err(|why| error(why.reason()))?;
     let info = node.client.get_block_dag_info().await.map_err(error)?;
     let (view, _) = selected_carriage(&node, info.sink).await?;
+    // The selected Original receipt below binds either source of the body to this carriage.
+    let original = qf1_source_body(&node, &view.state, original_block).await?;
+    let job = Moe2AwardReference::from_transactions(original.transactions.iter()).map_err(|why| error(why.reason()))?;
     if view.state.qf1_original_receipt(job.claim).map(|(block, _)| block) != Some(original_block) {
         return Err(error("source job differs from the selected Original receipt"));
     }
@@ -793,14 +789,17 @@ async fn lifecycle_inclusion_clock(
     Ok((header.blue_score, header.daa_score))
 }
 
-async fn final_source_body(
+async fn qf1_source_body(
     node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, hash: Hash64,
 ) -> Result<kaspa_consensus_core::block::Block, CliError> {
     if let Some(body) = state.qf1_retained_source_body(hash).map_err(error)? {
         return Ok(body);
     }
     let body = node.client.get_block(hash, true).await.map_err(error)?;
-    kaspa_consensus_core::block::Block::try_from(body).map_err(error)
+    let block = kaspa_consensus_core::block::Block::try_from(body).map_err(error)?;
+    kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash)
+        .map_err(|why| error(format!("invalid QF1 source body: {why:?}")))?;
+    Ok(block)
 }
 
 pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
@@ -1054,8 +1053,8 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let source = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?;
         let (original, _) = live.state.qf1_original_receipt(source.reference.claim).ok_or_else(|| error("missing Final Original"))?;
         let disclosure = work_disclosure(&native).map_err(error)?;
-        let close = final_source_body(&node, &live.state, source.reference.close).await?;
-        let original = final_source_body(&node, &live.state, original).await?;
+        let close = qf1_source_body(&node, &live.state, source.reference.close).await?;
+        let original = qf1_source_body(&node, &live.state, original).await?;
         misaka_cli::paid_hex64::review_final(&node.params, &live.state, live.parent, daa, source, &close, &original, disclosure)
             .map_err(error)?;
         if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
