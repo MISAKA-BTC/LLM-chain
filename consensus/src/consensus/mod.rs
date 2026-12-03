@@ -1795,7 +1795,12 @@ impl ConsensusApi for Consensus {
 
     fn palw_qf1_pending_opening_page(&self, tip: BlockHash, original: Option<BlockHash>, after: Option<&[u8]>)
         -> std::io::Result<kaspa_consensus_core::palw_tb1::panel_material::PendingOpeningPage> {
-        self.read_holder_state(tip, |state, _| state.qf1_pending_opening_page(original, after))
+        let daa = self.get_virtual_daa_score();
+        self.read_holder_state(tip, |state, _| {
+            let mut page = state.qf1_pending_opening_page(original, after)?;
+            page.scheduled = state.qf1_scheduled_opening(original, daa)?;
+            Ok(page)
+        })
     }
 
     fn palw_qf1_pending_material_case(

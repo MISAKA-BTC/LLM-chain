@@ -1606,6 +1606,14 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, material_key(original, actor))))
     }
 
+    pub fn qf1_scheduled_opening(&self, original: Option<Hash64>, daa: u64)
+        -> std::io::Result<Option<(Hash64, crate::palw_tb1::panel_material::PublicOpening)>> {
+        let Some((claim, actor)) = self.qf1_reserved_material_turn_at(daa) else { return Ok(None) };
+        if original.is_some_and(|id| id != claim) { return Ok(None); }
+        Ok(self.qf1_pending_material_case_at(claim, actor, daa)?
+            .and_then(|case| case.public_position(claim, actor)).map(|opening| (claim, opening)))
+    }
+
     pub fn qf1_pending_opening_page(&self, original: Option<Hash64>, after: Option<&[u8]>)
         -> std::io::Result<crate::palw_tb1::panel_material::PendingOpeningPage> {
         use std::ops::Bound::{Excluded, Included};

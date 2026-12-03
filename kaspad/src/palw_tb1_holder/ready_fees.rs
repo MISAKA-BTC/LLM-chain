@@ -134,7 +134,7 @@ impl AnswerActor {
     }
 }
 struct PanelAnswer {
-    opening_scan: Option<(kaspa_consensus_core::Hash64, Option<Vec<u8>>)>,
+    opening_scan: Option<(kaspa_consensus_core::Hash64, u64, Option<Vec<u8>>)>,
     next_fee_pairs: Vec<[TransactionOutpoint; 2]>,
     retry_inputs: Option<(kaspa_consensus_core::Hash64, [TransactionOutpoint; 2])>,
     spec: PanelAnswerFunding,
@@ -199,13 +199,16 @@ fn prepared_history_filing(native: &dyn ConsensusApi, tip: kaspa_consensus_core:
 
 impl PanelAnswer {
     fn discovered_reply(&mut self, native: &dyn ConsensusApi, tip: kaspa_consensus_core::Hash64) -> io::Result<Option<MaterialReply>> {
+        let daa = native.get_virtual_daa_score();
         let after = match &self.opening_scan {
-            Some((head, None)) if *head == tip => return Ok(None),
-            Some((head, cursor)) if *head == tip || same_material_branch(native, *head, tip)? => cursor.as_deref(),
+            Some((head, scanned_daa, None)) if *head == tip && *scanned_daa == daa => return Ok(None),
+            Some((head, _, cursor)) if *head == tip || same_material_branch(native, *head, tip)? => cursor.as_deref(),
             _ => None,
         };
         let page = native.palw_qf1_pending_opening_page(tip, self.spec.original, after)?;
-        for (claim, opening) in page.positions {
+        let scheduled = page.scheduled;
+        let positions = scheduled.into_iter().chain(page.positions.into_iter().filter(|item| Some(*item) != scheduled));
+        for (claim, opening) in positions {
             if self.spec.supplier_contract && native.palw_qf1_supplier_reply_funding(tip, claim, self.points)?.is_none() {
                 continue;
             }
@@ -221,7 +224,7 @@ impl PanelAnswer {
             self.opening_scan = None;
             self.deferred = false;
         } else {
-            self.opening_scan = Some((tip, page.next));
+            self.opening_scan = Some((tip, daa, page.next));
         }
         Ok(None)
     }

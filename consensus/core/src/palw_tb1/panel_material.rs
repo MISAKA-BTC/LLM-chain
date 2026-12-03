@@ -160,6 +160,8 @@ pub struct PublicOpening {
 /// A page of authenticated request coordinates in (Original, request key) order.
 #[derive(Default)]
 pub struct PendingOpeningPage {
+    /// Supplier coordinate booked for the prospective carrier DAA, independently of the page cursor.
+    pub scheduled: Option<(Hash64, PublicOpening)>,
     pub positions: Vec<(Hash64, PublicOpening)>,
     pub next: Option<Vec<u8>>,
 }
