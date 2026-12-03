@@ -1,5 +1,5 @@
 //! Operator-local, selected-parent-pinned input for MAD2 enrollment, proposals, quorum decisions, funded EXEC closes and winning Originals.
-//! Opt in on one testnet-12 heartbeat miner by setting MISAKA_T12_HEARTBEAT_MAD2_PACKET
+//! Opt in on a public heartbeat miner by setting MISAKA_HEARTBEAT_MAD2_PACKET
 //! to a path in an operator-owned directory. Atomically install the reviewed heartbeat packet at that .json path. This is permission to mine those exact signed carriers
 //! at the named parent. Remove it to withdraw the request. Replacing a stale request
 //! requires a fresh, authorized packet. The adjacent .submitted-child file tracks the
@@ -7,6 +7,7 @@
 use borsh::BorshDeserialize;
 use kaspa_consensus_core::{
     BlockHash, Hash64,
+    config::params::Params,
     block::BlockTemplate,
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
     hashing::tx::hash,
@@ -66,9 +67,9 @@ struct PaidPacket {
 }
 
 impl PaidPacket {
-    fn into_local(self) -> io::Result<LocalMad2> {
+    fn into_local(self, params: &Params, daa: u64) -> io::Result<LocalMad2> {
         use kaspa_consensus_core::palw_tb1::{exec_close_carrier::ExecCloseCarrier, moe2_exec_close::BALLOT_PROGRAM_TAG, panel_payee};
-        if self.genesis != kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
+        if self.genesis != params.genesis.hash
             || self.source_parent == self.pinned_block || !(2..=5).contains(&self.transactions.len()) {
             return Err(io::Error::other("invalid public mining packet genesis, parent or carrier count"));
         }
@@ -85,16 +86,16 @@ impl PaidPacket {
         if self.public_final.is_some() && self.g14_approval.is_some() { return Err(io::Error::other("conflicting mining stages")); }
         let (commitment, deadline) = if transactions[0].payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG) {
             use kaspa_consensus_core::{
-                config::params::Params, network::{NetworkId, NetworkType}, palw_attempt_v2::palw_network_domain_v2_for,
+                palw_attempt_v2::palw_network_domain_v2_for,
                 palw_tb1::mad2_authority,
             };
             if self.public_final.is_some() || self.g14_approval.is_some() || transactions.len() != 2
                 || mad2_authority::consent_outpoints(&transactions[1].payload).is_none() {
                 return Err(io::Error::other("expected the committee enrollment and its funded bond consents"));
             }
-            let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
-            let domain = palw_network_domain_v2_for(network.to_string().as_bytes(), Some(self.genesis));
-            let (marker, _, _) = mad2_authority::assigned_enrollment(&transactions, Params::palw_t12_public_tb1_plan_id_v1(), domain.as_bytes())
+            let plan = params.palw_mad2_plan_at(daa).ok_or_else(|| io::Error::other("no MAD2 admission plan at candidate DAA"))?;
+            let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(self.genesis));
+            let (marker, _, _) = mad2_authority::assigned_enrollment(&transactions, plan, domain.as_bytes())
                 .ok_or_else(|| io::Error::other("enrollment differs from the public committee plan"))?;
             // Native template acceptance checks the selected UTXOs, reservations,
             // signatures and service deadline before exposing the roster marker.
@@ -106,8 +107,7 @@ impl PaidPacket {
             terms.check_group(&transactions)?;
             (terms.marker, terms.deadline_exclusive)
         } else if transactions[0].payload.starts_with(qf1_original_carrier::TAG) {
-            let network = kaspa_consensus_core::network::NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12);
-            let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(network.to_string().as_bytes(), Some(self.genesis));
+            let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(self.genesis));
             qf1_original_carrier::winner_packet_terms(&chain.as_bytes(), &transactions).map_err(io::Error::other)?
         } else {
             if !transactions[1].payload.starts_with(BALLOT_PROGRAM_TAG)
@@ -142,7 +142,10 @@ pub(super) struct LocalMad2 {
 }
 
 impl LocalMad2 {
-    pub fn read(path: &Path) -> io::Result<Option<Self>> {
+    pub fn read(path: &Path, params: &Params, daa: u64) -> io::Result<Option<Self>> {
+        if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet && params.public_model_profile_at(daa).is_none() {
+            return Ok(None);
+        }
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
             return Err(io::Error::other("MAD2 packet must use a .json path"));
         }
@@ -161,7 +164,7 @@ impl LocalMad2 {
             return Err(io::Error::other("oversized local MAD2 packet"));
         }
         let packet = match serde_json::from_slice::<AdmissionPacket>(&bytes)? {
-            AdmissionPacket::Paid(packet) => return packet.into_local().map(Some),
+            AdmissionPacket::Paid(packet) => return packet.into_local(params, daa).map(Some),
             AdmissionPacket::Proposal(packet) => packet,
             AdmissionPacket::Single(packet) => {
                 use kaspa_consensus_core::palw_tb1::{mad2_admission::QUORUM_TAG, mad2_authority};
@@ -299,7 +302,7 @@ impl super::PalwHeartbeatMinerService {
         if self.historical_permit_path.is_some() {
             return Ok(None);
         }
-        let packet = match LocalMad2::read(path) {
+        let packet = match LocalMad2::read(path, &self.flow_context.config.params, ordinary.block.header.daa_score) {
             Ok(Some(packet)) => packet,
             Ok(None) => return Ok(None),
             Err(error) => {
@@ -404,6 +407,7 @@ fn fits_mass(rows: impl Iterator<Item = [u64; 3]>, limit: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kaspa_consensus_core::config::params::palw_t12_shipped_params;
     use kaspa_consensus_core::{constants::TX_VERSION, tx::TransactionInput};
 
     fn carrier(tag: &[u8]) -> Transaction {
@@ -426,14 +430,14 @@ mod tests {
             "transaction":kaspa_rpc_core::RpcTransaction::from(&vote)
         });
         fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-        let packet = LocalMad2::read(&path).unwrap().unwrap();
+        let packet = LocalMad2::read(&path, &palw_t12_shipped_params(), 8).unwrap().unwrap();
         assert!(packet.matches_admission(parent, 8, Some(marker.as_bytes()), std::slice::from_ref(&vote)));
         assert!(!packet.matches_admission(parent, 9, Some(marker.as_bytes()), std::slice::from_ref(&vote)));
         assert!(!packet.matches_admission(parent, 8, None, std::slice::from_ref(&vote)));
         json["stage"] = serde_json::json!("enrollment");
         json.as_object_mut().unwrap().remove("deadlineExclusive");
         fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-        assert!(LocalMad2::read(&path).is_err());
+        assert!(LocalMad2::read(&path, &palw_t12_shipped_params(), 8).is_err());
     }
 
     #[test]
@@ -463,11 +467,15 @@ mod tests {
             borsh::to_writer(&mut body, &kaspa_consensus_core::tx::TransactionOutpoint::new(parent, i + 2)).unwrap();
             body.resize(body.len() + 2 * 2592 + 4627, 0);
         }
-        let packet = stage(body.clone()).into_local().unwrap();
+        let params = palw_t12_shipped_params();
+        let daa = params.palw_full_protocol_v1_fence().unwrap().daa_score();
+        assert!(stage(body.clone()).into_local(&params, daa - 1).is_err());
+        assert!(stage(body.clone()).into_local(&kaspa_consensus_core::config::params::MAINNET_PARAMS, daa).is_err());
+        let packet = stage(body.clone()).into_local(&params, daa).unwrap();
         assert_eq!(packet.transactions.len(), 2);
         assert!(!packet.exact_carriers(&packet.transactions[..1]));
         body.pop();
-        assert!(stage(body).into_local().is_err());
+        assert!(stage(body).into_local(&params, daa).is_err());
     }
 
     #[test]
@@ -498,11 +506,11 @@ mod tests {
             PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent, g14_approval: None, public_final: None,
                 source_parent: Hash64::from_u64_word(1), transactions: txs }
         };
-        let local = packet(1).into_local().unwrap();
+        let local = packet(1).into_local(&palw_t12_shipped_params(), 8).unwrap();
         assert!(local.matches_admission(parent, 19, Some(closure.commitment(parent)), &local.transactions));
         assert!(!local.matches_admission(parent, 20, Some(closure.commitment(parent)), &local.transactions));
         assert!(!local.matches_admission(parent, 19, Some(closure.commitment(parent)), &local.transactions[..1]));
-        assert!(packet(0).into_local().is_err());
+        assert!(packet(0).into_local(&palw_t12_shipped_params(), 8).is_err());
     }
 
     #[test]
