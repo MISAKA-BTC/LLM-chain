@@ -905,6 +905,9 @@ pub fn palw_status_view_with_cut_v1(
                     "authorized": state.model_authorized_at_cut(m, now, cut),
                     "miningAuthorized": state.model_mining_authorized_at_cut(m, now, cut),
                     "marketExists": state.moe3_market(m).is_some(),
+                    "registeredTirInventoryRoot": crate::palw_artifact_identity_v1::palw_registered_inventory_root_v1(state, &m).map(|root| root.hash()),
+                    "containerBinding": crate::palw_tir_container_v1::palw_tir_bound_container_v1(state, m)
+                        .map(|row| json!({"containerRoot": row.container_root, "boundDaa": row.bound_daa})),
                     "selectedEpochAllocation": allocation,
                     "selectedAllocationEpoch": selected_epoch,
                     "nextAllocationBoundaryDaa": next_boundary,

@@ -1154,6 +1154,17 @@ fn tir_catalog_tier_reaches_a_class_through_its_bound_container_root_only() {
     past.tir_container_identity_active = true;
     let bound = PalwConsensusObjectV2::TirClassContainerBoundV1 { binding: Box::new(binding.clone()), signature: Vec::new() };
     let (bound_state, _) = apply_derived(&l.state, &l.p, &at(), std::slice::from_ref(&bound), &past).expect("the binding folds");
+    let admission = |state: &PalwChainStateV2| {
+        use crate::palw_user_status_v1::{PalwStatusViewV1, palw_status_view_json_v1};
+        let clock = crate::palw_user_views_v1::PalwUserViewClockV1 { next_daa: AT_DAA + 1, raw_depth: None, objective_offence: false };
+        palw_status_view_json_v1(state, &p, PalwStatusViewV1::Mad2Admission(Some(l.class_id)), &clock).unwrap()
+    };
+    let before = admission(&l.state);
+    assert_eq!(before["model"]["registeredTirInventoryRoot"], serde_json::json!(inventory.hash()));
+    assert_eq!(before["model"].get("containerBinding"), Some(&serde_json::Value::Null));
+    let after = admission(&bound_state);
+    assert_eq!(after["model"]["registeredTirInventoryRoot"], serde_json::json!(inventory.hash()));
+    assert_eq!(after["model"]["containerBinding"], serde_json::json!({"containerRoot": container, "boundDaa": AT_DAA}));
     assert_eq!(palw_catalog_container_root_of_class_v1(&bound_state, &l.class_id, AT_DAA).map(|c| c.hash()), Some(container));
     assert!(palw_model_tier_at_v1(&bound_state, &p, &l.class_id, AT_DAA).is_approved(), "bound: approved through the container");
     assert!(
