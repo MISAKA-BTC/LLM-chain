@@ -316,6 +316,53 @@ fn verified_schedule_body(native: &dyn crate::api::ConsensusApi, carrier: Hash64
     Ok(body)
 }
 
+/// Recover an authenticated prefix of the selected parent body. The only
+/// provable prefixes here are its coinbase alone and its complete body.
+fn retained_schedule_acceptance(
+    native: &dyn crate::api::ConsensusApi, accepting: Hash64, max_entries: usize,
+) -> std::io::Result<(crate::block::Block, usize)> {
+    use std::io::{Error, ErrorKind};
+    if max_entries == 0 {
+        return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance scan exceeds budget"));
+    }
+    let header = native.get_header(accepting).map_err(Error::other)?;
+    let parent = native.get_selected_parent_hash(accepting).map_err(Error::other)?;
+    if crate::hashing::header::hash(&header) != accepting || !header.direct_parents().contains(&parent) {
+        return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE accepting header or selected parent differs"));
+    }
+    let body = verified_schedule_body(native, parent)?;
+    let coinbase = body.transactions.first().filter(|tx| tx.is_coinbase() && tx.id_is_current())
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing selected parent coinbase"))?;
+    let parent_root = body.header.accepted_id_merkle_root;
+    if crate::merkle::chained_accepted_id_root(parent_root, vec![coinbase.id()]) == header.accepted_id_merkle_root {
+        return Ok((body, 1));
+    }
+    // With one direct parent there are no merge siblings. When every
+    // transaction was accepted, the native writer preserves body order.
+    // An ID commitment alone cannot attribute duplicate IDs across merge bodies.
+    if header.direct_parents().len() != 1 || body.transactions.len() < 2 {
+        return Err(Error::new(ErrorKind::NotFound, "SCHEDULE requires the pruned acceptance index for this block"));
+    }
+    let count = body.transactions.len();
+    if count > max_entries {
+        return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance scan exceeds budget"));
+    }
+    let bytes = count.checked_next_power_of_two()
+        .and_then(|n| n.checked_mul(2 * size_of::<Option<Hash64>>()))
+        .and_then(|nodes| nodes.checked_add(count.checked_mul(size_of::<Hash64>())?))
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance tree exceeds address space"))?;
+    let _lease = crate::palw_native_resource_v1::reserve_native_requests_v1(bytes as u64)
+        .map_err(|reason| Error::other(reason.to_string()))?;
+    if !body.transactions.iter().all(|tx| tx.id_is_current()) {
+        return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE parent contains a stale transaction ID"));
+    }
+    let ids = body.transactions.iter().map(|tx| tx.id()).collect();
+    if crate::merkle::chained_accepted_id_root(parent_root, ids) != header.accepted_id_merkle_root {
+        return Err(Error::new(ErrorKind::NotFound, "SCHEDULE parent body does not open the complete acceptance set"));
+    }
+    Ok((body, count))
+}
+
 /// Visit funded lifecycle records in native acceptance order at this selected block.
 pub(crate) fn visit_schedule_carriers(
     native: &dyn crate::api::ConsensusApi, accepting: Hash64, remaining: &mut usize,
@@ -324,46 +371,9 @@ pub(crate) fn visit_schedule_carriers(
     use std::io::{Error, ErrorKind};
     let acceptance = match native.get_block_acceptance_data(accepting) {
         Err(crate::errors::consensus::ConsensusError::MissingData(hash)) if hash == accepting => {
-            // Authenticate the accepted set before delivering any records.
-            let budget = remaining.checked_sub(1).ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance scan exceeds budget"))?;
-            let header = native.get_header(accepting).map_err(Error::other)?;
-            let parent = native.get_selected_parent_hash(accepting).map_err(Error::other)?;
-            if crate::hashing::header::hash(&header) != accepting || !header.direct_parents().contains(&parent) {
-                return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE accepting header or selected parent differs"));
-            }
-            let body = verified_schedule_body(native, parent)?;
-            let coinbase = body.transactions.first().filter(|tx| tx.is_coinbase() && tx.id_is_current())
-                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing selected parent coinbase"))?;
-            let parent_root = body.header.accepted_id_merkle_root;
-            if crate::merkle::chained_accepted_id_root(parent_root, vec![coinbase.id()]) == header.accepted_id_merkle_root {
-                *remaining = budget;
-                return Ok(());
-            }
-            // With one direct parent there are no merge siblings. When every
-            // transaction was accepted, the native writer preserves body order.
-            // An ID commitment alone cannot attribute duplicate IDs across merge bodies.
-            if header.direct_parents().len() != 1 || body.transactions.len() < 2 {
-                return Err(Error::new(ErrorKind::NotFound, "SCHEDULE requires the pruned acceptance index for this block"));
-            }
-            let count = body.transactions.len();
-            let budget = remaining.checked_sub(count)
-                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance scan exceeds budget"))?;
-            let bytes = count.checked_next_power_of_two()
-                .and_then(|n| n.checked_mul(2 * size_of::<Option<Hash64>>()))
-                .and_then(|nodes| nodes.checked_add(count.checked_mul(size_of::<Hash64>())?))
-                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance tree exceeds address space"))?;
-            let lease = crate::palw_native_resource_v1::reserve_native_requests_v1(bytes as u64)
-                .map_err(|reason| Error::other(reason.to_string()))?;
-            if !body.transactions.iter().all(|tx| tx.id_is_current()) {
-                return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE parent contains a stale transaction ID"));
-            }
-            let ids = body.transactions.iter().map(|tx| tx.id()).collect();
-            if crate::merkle::chained_accepted_id_root(parent_root, ids) != header.accepted_id_merkle_root {
-                return Err(Error::new(ErrorKind::NotFound, "SCHEDULE parent body does not open the complete acceptance set"));
-            }
-            drop(lease);
-            *remaining = budget;
-            for tx in body.transactions.iter().skip(1) {
+            let (body, count) = retained_schedule_acceptance(native, accepting, *remaining)?;
+            *remaining -= count;
+            for tx in body.transactions.iter().take(count).skip(1) {
                 if tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && !tx.inputs.is_empty() {
                     visit(tx)?;
                 }
@@ -401,13 +411,25 @@ fn accepted_publication(
 ) -> std::io::Result<(crate::block::Block, usize)> {
     use std::io::{Error, ErrorKind};
     let invalid = |message| Error::new(ErrorKind::InvalidData, message);
-    let acceptance = native.get_block_acceptance_data(accepting).map_err(Error::other)?;
-    let mut entries = acceptance.iter().filter(|group| group.block_hash == carrier)
-        .flat_map(|group| &group.accepted_transactions).filter(|entry| entry.transaction_id == transaction);
-    let index = entries.next().ok_or_else(|| invalid("missing accepted SCHEDULE publication"))?.index_within_block as usize;
-    if entries.next().is_some() { return Err(invalid("ambiguous SCHEDULE publication")); }
-
-    let body = verified_schedule_body(native, carrier)?;
+    let (body, index) = match native.get_block_acceptance_data(accepting) {
+        Ok(acceptance) => {
+            let mut entries = acceptance.iter().filter(|group| group.block_hash == carrier)
+                .flat_map(|group| &group.accepted_transactions).filter(|entry| entry.transaction_id == transaction);
+            let index = entries.next().ok_or_else(|| invalid("missing accepted SCHEDULE publication"))?.index_within_block as usize;
+            if entries.next().is_some() { return Err(invalid("ambiguous SCHEDULE publication")); }
+            (verified_schedule_body(native, carrier)?, index)
+        }
+        Err(crate::errors::consensus::ConsensusError::MissingData(hash)) if hash == accepting => {
+            // A single publication lookup covers at most this one native block.
+            let (body, count) = retained_schedule_acceptance(native, accepting, usize::MAX)?;
+            if body.hash() != carrier { return Err(invalid("SCHEDULE publication carrier differs from selected parent")); }
+            let mut positions = body.transactions.iter().take(count).enumerate().filter(|(_, tx)| tx.id() == transaction);
+            let (index, _) = positions.next().ok_or_else(|| invalid("missing accepted SCHEDULE publication"))?;
+            if positions.next().is_some() { return Err(invalid("ambiguous SCHEDULE publication")); }
+            (body, index)
+        }
+        Err(error) => return Err(Error::other(error)),
+    };
     let tx = body.transactions.get(index).ok_or_else(|| invalid("missing SCHEDULE publication body entry"))?;
     if tx.id() != transaction || tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE || tx.inputs.is_empty() {
         return Err(invalid("SCHEDULE publication differs from accepted funded carrier"));
@@ -803,6 +825,13 @@ mod tests {
         let mut seen = Vec::new();
         visit_schedule_carriers(&history, history.accepting.hash, &mut remaining, |tx| { seen.push(tx.id()); Ok(()) }).unwrap();
         assert_eq!(seen.as_slice(), &ids[1..]);
+        let carrier = history.parent.hash();
+        let accepting = history.accepting.hash;
+        let (published, index) = accepted_publication(&history, carrier, accepting, ids[2]).unwrap();
+        assert_eq!(published.hash(), carrier);
+        assert_eq!(index, 2);
+        assert!(accepted_publication(&history, accepting, accepting, ids[2]).is_err());
+        assert!(accepted_publication(&history, carrier, accepting, coinbase).is_err());
         assert_eq!(remaining, 0);
 
         history.accepting.accepted_id_merkle_root = crate::merkle::chained_accepted_id_root(root, ids[..2].to_vec());
@@ -810,6 +839,7 @@ mod tests {
         remaining = ids.len();
         assert!(visit_schedule_carriers(&history, history.accepting.hash, &mut remaining, |_| unreachable!()).is_err());
         assert_eq!(remaining, ids.len());
+        assert!(accepted_publication(&history, carrier, history.accepting.hash, ids[1]).is_err());
         history.accepting.parents_by_level = vec![vec![history.parent.hash(), Hash64::from_u64_word(1)]].try_into().unwrap();
         history.accepting.accepted_id_merkle_root = crate::merkle::chained_accepted_id_root(root, ids);
         history.accepting.finalize();
