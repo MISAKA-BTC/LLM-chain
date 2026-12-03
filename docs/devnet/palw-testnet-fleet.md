@@ -136,3 +136,26 @@ jq -en --slurpfile ref docs/evidence/palw/testnet12-22920-peer-history-reference
 ```
 
 公開Finalを照合する際は、Final準備結果の `result.marker` とClaim IDを保存する。全ノードの選択枝に共通する最近のブロックを指定し、通常CLIの `mining review-g14-claim --pinned-block BLOCK --claim CLAIM --final-marker MARKER` で `stateParent`、`palwCommitment`、`parentStateRoot` と `publicFinalReceipt` を比較する。後者は台帳に収録されたFinalのDAA、G14承認block、担当者、duty、Miner bond、支払先を返す。Courtが再実行済みと判定した段階でも、指定markerのFinal receiptがなければこの照会は失敗する。
+
+## 初回TB1でBond所有者と役務鍵の保管先が異なる場合
+
+旧4席中3席が後継計画を認可する前に、各後継候補端末で用意した4種の公開鍵を、operator順のBond・席に結び付けてレビューする。鍵保管先はその候補の運営者が定める。初回復旧の収録後、4台で同じ後継計画と `dutyAssignment` を確認してから次の手順を使用する。席番号はこの割当内の番号で、Bond outpointのindexは別の値である。
+
+1. 役務鍵を保管する端末で、署名対象の割当を含む選択状態を確認し、4種の役務鍵の所持署名を作成する。
+
+   ```bash
+   misaka --network testnet-12 --rpc "$WRPC" mining prove-tb1-keys \
+     --pinned-block "$SINK" --assignment "$ASSIGNMENT" --seat "$SEAT" \
+     --custody "$CUSTODY" --output-proofs "$PROOFS"
+   ```
+
+2. 公開資料 `$PROOFS` をBond所有者に渡す。所有者は既存の書き込み可能な署名履歴ディレクトリを `OWNER_JOURNAL` に指定する。再試行でも同じ履歴を使う。同じ割当・席を自ノードで確認し、Bond所有者署名と別の手数料UTXOで、通常の鍵登録packetを作成する。
+
+   ```bash
+   misaka --network testnet-12 --rpc "$WRPC" mining bind-tb1-keys \
+     --pinned-block "$SINK" --assignment "$ASSIGNMENT" --seat "$SEAT" \
+     --owner-seed "$OWNER_SEED" --proofs-file "$PROOFS" --owner-journal "$OWNER_JOURNAL" \
+     --funding "$FUNDING_JSON" --output-packet "$PACKET"
+   ```
+
+3. 送信時は `mining submit-paid-hex64 --packet "$PACKET"` が現在のテンプレートで登録を再照合する。受理した選択blockと席の登録を確認する。実役務の秘密鍵とstorage.keyは役務端末に、Bond所有者の秘密鍵は所有者端末に保持する。

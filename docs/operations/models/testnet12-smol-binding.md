@@ -262,6 +262,10 @@ misaka --network testnet-12 --rpc "${WRPC:?}" --output json mining moe3-source-t
 
 CLIは同期したテンプレートの補助金と支払scriptを照合してから、選択親と原資契約を含むJSONを一括で作成する。producerはその親で生成するときに台帳上の受賞資格を再確認する。生成前に親が変わった場合は旧依頼を退避し、受賞の有無を確認して現在の親で取り直す。依頼ファイルの作成だけでは受賞・決済は成立しない。
 
+### Finalと受賞の手数料見積
+
+1入力・釣銭1出力、追加rent・置換なしの通常carrierでは、payload長を `L` Bとして1件の手数料を `max(250000, ((18201 + L) * 25) // 2)` sompiで見積もる。登録したjob token数を `N` とすると、Finalは8 B、240 B、`8 + 4N` Bの3件。受賞は8 B、登録contextを含む4,499 B（timed v3）、`8 + 4N` Bの3件。例えば1〜447 tokenならFinalは750,000 sompi、受賞は783,750 sompi、計1,533,750 sompiになる。実登録のtoken数、context形式、各署名済み取引の入力額と釣銭から実費を再確認する。これら6件の手数料はモデル認可5件の支出承認とは別に扱う。
+
 ### 同じFinalの受賞取引を提出する
 
 専用補助金を含む実ブロックが選択tipになったら、そのhashを `SOURCE_BLOCK` に固定する。`FINAL_REQUEST` は同じClaimで使用したFinalの要求JSON、`AWARD_FEES` は受賞用に承認を得た異なる3件の手数料入力のJSON配列とする。モデル認可5取引の費用枠はこの3件を含まない。以下は新しい作業ディレクトリで実行する。オンラインCLIは指定tipの完全なblockをRPCで取得し、header、取引Merkle root、Original参照、専用補助金を署名前に照合する。
