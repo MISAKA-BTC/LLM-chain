@@ -1384,11 +1384,18 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, public_key(SOURCE_META, hash))))
     }
 
+    fn source_body_metadata(&self, hash: Hash64) -> std::io::Result<Option<(u64, u64)>> {
+        let key = public_key(SOURCE_META, hash);
+        let Some(raw) = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key))) else { return Ok(None) };
+        let (len, owners) = borsh::from_slice::<(u64, u64)>(raw).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        if len == 0 || owners == 0 { return Err(std::io::ErrorKind::InvalidData.into()); }
+        Ok(Some((len, owners)))
+    }
+
     pub fn qf1_retained_source_body(&self, hash: Hash64) -> std::io::Result<Option<crate::block::Block>> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
-        let Some((len, owners)) = route.aux_row::<(u64,u64)>(TABLE, &public_key(SOURCE_META, hash)) else { return Ok(None) };
+        let Some((len, _)) = self.source_body_metadata(hash)? else { return Ok(None) };
         let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
-        if len == 0 || owners == 0 { return Err(invalid()); }
         let mut bytes = Vec::new();
         let mut remaining = len;
         for i in 0..len.div_ceil(SOURCE_PART_BYTES as u64) {
@@ -2192,9 +2199,9 @@ fn source_part_key(hash: Hash64, index: u64) -> Vec<u8> {
 fn retain_source_body(b: &mut TransitionBuilder<'_>, hash: Hash64, bytes: &[u8]) -> Result<(), PalwStateV2Error> {
     let bad = PalwStateV2Error::DeltaMismatch("inconsistent retained Court source body");
     let meta = public_key(SOURCE_META, hash);
-    let prior = b.state.kernel_route.as_ref().and_then(|r| r.aux_row::<(u64, u64)>(TABLE, &meta));
+    let prior = b.state.source_body_metadata(hash).map_err(|_| bad.clone())?;
     let len = bytes.len() as u64;
-    if len == 0 || prior.is_some_and(|(size, n)| size != len || n == 0) { return Err(bad); }
+    if len == 0 || prior.is_some_and(|(size, _)| size != len) { return Err(bad); }
     for (i, part) in bytes.chunks(SOURCE_PART_BYTES).enumerate() {
         let key = source_part_key(hash, i as u64);
         if prior.is_some() {
@@ -2211,8 +2218,8 @@ fn retain_source_body(b: &mut TransitionBuilder<'_>, hash: Hash64, bytes: &[u8])
 
 fn release_source_body(b: &mut TransitionBuilder<'_>, hash: Hash64) -> Result<(), PalwStateV2Error> {
     let meta = public_key(SOURCE_META, hash);
-    let Some((len, owners)) = b.state.kernel_route.as_ref().and_then(|r| r.aux_row::<(u64,u64)>(TABLE, &meta)) else { return Ok(()) };
-    if owners == 0 { return Err(PalwStateV2Error::DeltaMismatch("Court source reference count underflow")); }
+    let Some((len, owners)) = b.state.source_body_metadata(hash)
+        .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid retained Court source metadata"))? else { return Ok(()) };
     if owners > 1 { return b.write_kernel_row_encoded_v1(TABLE, &meta, Some(&(len, owners - 1))); }
     for i in 0..len.div_ceil(SOURCE_PART_BYTES as u64) { b.write_kernel_row(TABLE, source_part_key(hash, i), None)?; }
     b.write_kernel_row(TABLE, meta, None)

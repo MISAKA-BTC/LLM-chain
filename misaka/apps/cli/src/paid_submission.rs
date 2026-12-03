@@ -736,7 +736,7 @@ pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64) -> CliResul
         palw_state_v2::moe3_award};
     let node = wallet::connect(ctx).await?;
     let info = node.client.get_block_dag_info().await.map_err(error)?;
-    let (view, _) = selected_carriage(&node, info.sink).await?;
+    let (view, head) = selected_carriage(&node, info.sink).await?;
     // The selected Original receipt below binds either source of the body to this carriage.
     let original = qf1_source_body(&node, &view.state, original_block).await?;
     let job = Moe2AwardReference::from_transactions(original.transactions.iter()).map_err(|why| error(why.reason()))?;
@@ -744,13 +744,24 @@ pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64) -> CliResul
         return Err(error("source job differs from the selected Original receipt"));
     }
     let genesis = node.params.genesis.hash;
-    let expiry_burn = node.params.moe3_market_burn_active(info.virtual_daa_score);
     let producer = view.state.qf1_original_producer(job.claim, original_block)
         .and_then(|key| view.state.bond(&key)).ok_or_else(|| error("missing Original producer payout"))?;
     // A node that ignores the source request returns the ordinary producer script;
     // check_source_subsidy below then rejects that template.
     let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&producer.payout_payload.as_bytes());
     let address = kaspa_txscript::extract_script_pub_key_address(&script, node.params.prefix()).map_err(error)?;
+    // Below a configured cut, a candidate may cross it while the parent
+    // remains unchanged. Ask for its actual DAA before encoding the contract.
+    let mut expiry_burn = node.params.moe3_market_burn_active(head.daa_score);
+    if !expiry_burn && node.params.moe3_market_burn_active(u64::MAX) {
+        let ordinary = node.client.get_block_template(address.clone(), Vec::new()).await.map_err(error)?;
+        let header = &ordinary.block.header;
+        if !ordinary.is_synced || !header.parents_by_level.first().is_some_and(|parents| parents.contains(&info.sink))
+            || header.daa_score < head.daa_score || node.client.get_block_dag_info().await.map_err(error)?.sink != info.sink {
+            return Err(error("MOE3 source contract requires a synchronized candidate on the pinned sink"));
+        }
+        expiry_burn = node.params.moe3_market_burn_active(header.daa_score);
+    }
     let extra = moe3_award::source_template_request_at(genesis, job, expiry_burn);
     let producer_request = serde_json::json!({"parent":info.sink,"extraData":std::str::from_utf8(&extra).map_err(error)?});
     let template = node.client.get_block_template(address, extra).await.map_err(error)?;

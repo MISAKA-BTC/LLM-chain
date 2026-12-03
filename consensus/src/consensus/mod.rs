@@ -2156,7 +2156,15 @@ impl ConsensusApi for Consensus {
             let read = || {
                 let original = state.moe3_funding_status(job, daa, self.config.params.palw_current_protocol_cut())
                     .map_err(FundingError::into_io)?;
-                let block = self.get_block(original).map_err(Error::other)?;
+                let block = self.virtual_processor.qf1_source_block_at(state, original).map_err(|error| match error {
+                    kaspa_database::prelude::StoreError::DataInconsistency(_) => Error::new(ErrorKind::InvalidData, error),
+                    other => Error::other(other),
+                })?;
+                use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+                kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, original).map_err(|error| match error {
+                    NativeDecodeErrorV1::Decode(()) => Error::from(ErrorKind::InvalidData),
+                    NativeDecodeErrorV1::Resource(why) => Error::other(why.to_string()),
+                })?;
                 let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|e| Error::new(ErrorKind::InvalidData, e.reason()))?;
                 if source.reference != job { return Err(Error::new(ErrorKind::InvalidInput, FundingError::SourceMismatch)); }
                 let (slot, _) = self.virtual_processor.read_private_moe2_reserved_terms(parent, source).map_err(Error::other)?;

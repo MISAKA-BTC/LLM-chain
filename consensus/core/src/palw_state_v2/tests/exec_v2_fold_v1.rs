@@ -2422,6 +2422,21 @@ mod amendment_1 {
     }
 
     #[test]
+    fn pruned_qf1_source_distinguishes_absent_body_from_invalid_retention() {
+        let (p, before, _) = opened();
+        let extras = xx();
+        let mut b = TransitionBuilder::new(&before, &p, false, false, false, false, &extras);
+        palw_kernel_route_fold_v1::ensure_route_header(&mut b, &ctx(41, 111, 41)).unwrap();
+        let hash = h64(900);
+        let key = [b"G14SRCM1".as_slice(), hash.as_byte_slice()].concat();
+        assert!(b.state.qf1_retained_source_body(hash).unwrap().is_none());
+        for bytes in [vec![1], borsh::to_vec(&(1u64, 0u64)).unwrap(), borsh::to_vec(&(1u64, 1u64)).unwrap()] {
+            b.state.kernel_route.as_mut().unwrap().aux.insert((crate::palw_state_v2::qf1_terminal_court::TABLE, key.clone()), bytes);
+            assert_eq!(b.state.qf1_retained_source_body(hash).err().unwrap().kind(), std::io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
     fn rfc23_archive_projection_exec_transient_rows_preserve_global_journal_order_and_owner_namespace() {
         use crate::palw_claim_local_v1::*;
         let (p, before, claim) = opened();
