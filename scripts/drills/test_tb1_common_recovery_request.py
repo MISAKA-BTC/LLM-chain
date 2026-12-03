@@ -167,6 +167,28 @@ class CommonRecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '15 in column 5'):
             r.rolling_retention_floor(dict(profile, partition=[15]*5 + [14]), rounds, 575, 100, 200)
 
+    def test_public_candidate_preserves_court_mass_and_three_generation_retention(self):
+        policy_path = Path(__file__).resolve().parents[2] / 'docs/evidence/palw/testnet12-tb1-stage-policy-candidate.json'
+        profile = json.loads(policy_path.read_text())
+        policy_id = '3838ad85b86b662e01d89207413b757dfbe84c4687f960a3e87b6e513b913173bd5949f730e36ea0ed808b796a3d6296251898bfb6c991060d97f2aac2d210cb'
+        r.reviewed_stage_policy(profile, policy_id)
+        def generation(index):
+            blue, daa = 360 * index, 180 * index
+            rounds = {}
+            for purpose, start, close, release, expiry in [('EXEC', 114, 220, 110, 116), ('PANEL', 10, 236, 118, 124),
+                                                             ('ROLE', 220, 326, 170, 176)]:
+                rounds[purpose] = dict(vssAndFreezeBlue=[blue + start + d for d in (0, 50, 68, 86, 104)] + [blue + close],
+                                       releaseFromDaa=daa + release, deadlineExclusiveDaa=daa + expiry)
+            return dict(rounds=rounds, validFromDaa=daa, serviceUntilExclusive=daa + 180, evidenceUntilExclusive=daa + 320)
+        initial, prior, successor = map(generation, range(3))
+        r.check_public_carriers(profile, initial)
+        room = r.external_mass_review(profile, [90199, 226596])
+        self.assertEqual(room['margin'], dict(computeMass=309801, transientMass=13404))
+        open_cases = r.certificate_overlap_capacity(profile, prior, successor, initial=initial)['withInitialAndPredecessorCasesStillOpen']
+        self.assertTrue(open_cases['fits'])
+        self.assertEqual(open_cases['required'], [94407, 249108, 640, 5242880, 3276800, 9437184])
+        self.assertEqual(open_cases['minimumOpenAssignments'], 3)
+
     def test_old_case_headroom_counts_assignments_and_all_retained_columns(self):
         rounds = proposal()['rounds']
         stages = [[[1]*6 for _ in range(8)] + [[0, 0, 0, 2, 0, 3]] for _ in rounds]
