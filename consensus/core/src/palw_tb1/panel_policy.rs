@@ -122,10 +122,18 @@ pub fn testnet12_panel_policy() -> io::Result<Tb1PanelPolicy> {
 /// Resolve the published preimage from the same chain profile as its commitment.
 pub fn public_panel_policy(params: &crate::config::params::Params, daa: u64) -> io::Result<Tb1PanelPolicy> {
     let id = params.palw_tb1_panel_policy_at(daa).ok_or_else(|| invalid("missing public PANEL commitment"))?;
+    public_panel_policy_by_id(params, id)
+}
+
+pub fn public_panel_policy_by_id(params: &crate::config::params::Params, id: Hash64) -> io::Result<Tb1PanelPolicy> {
     let policy = if params.net.network_type() == crate::network::NetworkType::Mainnet {
         params.mainnet_paid_tb1_profile().ok_or_else(|| invalid("missing mainnet paid profile"))?.panel.clone()
     } else {
-        testnet12_panel_policy()?
+        let mut policy = testnet12_panel_policy()?;
+        if params.is_palw_testnet12_genesis() && id == crate::config::params::Params::palw_t12_winner_panel_policy_id() {
+            policy.candidates.sort_by_key(|(actor, _)| *actor);
+        }
+        policy
     };
     if policy.id() != id { return Err(invalid("PANEL preimage differs from the active network commitment")); }
     Ok(policy)
@@ -134,7 +142,7 @@ pub fn public_panel_policy(params: &crate::config::params::Params, daa: u64) -> 
 /// Check the published policy preimage before admitting a winner-only EXEC batch.
 pub(super) fn check_registration_capacity(policy: &Tb1PanelPolicy, policy_id: Option<Hash64>, originals: usize) -> io::Result<()> {
     let limit = usize::from(policy.max_originals);
-    if Some(policy.id()) != policy_id || policy.seats != 1 || limit == 0 || limit > MAX_ORIGINALS {
+    if Some(policy.id()) != policy_id || !policy.valid_winner_profile() {
         return Err(invalid("missing matching one-seat PANEL capacity policy"));
     }
     if originals > limit {
@@ -143,7 +151,18 @@ pub(super) fn check_registration_capacity(policy: &Tb1PanelPolicy, policy_id: Op
     Ok(())
 }
 
-fn pinned_panel_carrier(block: &Block, policy_id: Hash64) -> io::Result<Option<(Hash64, Tb1PanelPolicy, &[u8])>> {
+/// The winner assignment is written with the funded public EXEC close and restored
+/// from the same selected-branch state on replay. A later cut cannot upgrade old work.
+pub fn panel_policy_for_accepted_exec(state: &PalwChainStateV2, close: Hash64, current: Hash64) -> Hash64 {
+    use crate::config::params::Params;
+    if current == Params::palw_t12_winner_panel_policy_id() && state.tb1_winner_close_assignment(close).is_none() {
+        Params::palw_t12_public_panel_policy_id_v1()
+    } else {
+        current
+    }
+}
+
+fn pinned_panel_carrier(block: &Block, policy_for: impl FnOnce(Hash64) -> Hash64) -> io::Result<Option<(Hash64, Tb1PanelPolicy, &[u8])>> {
     let mut carriers = block.transactions.iter().filter_map(|tx| {
         (tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).then_some(())?;
         tx.payload.strip_prefix(PANEL_CLOSE_TAG)
@@ -152,7 +171,8 @@ fn pinned_panel_carrier(block: &Block, policy_id: Hash64) -> io::Result<Option<(
     if carriers.next().is_some() {
         return Err(invalid("multiple QF1 PANEL close carriers"));
     }
-    decode_panel_payload(payload, policy_id).map(Some)
+    let close = payload.first_chunk::<64>().ok_or_else(|| invalid("short QF1 PANEL close carrier"))?;
+    decode_panel_payload(payload, policy_for(Hash64::from_bytes(*close))).map(Some)
 }
 
 fn decode_panel_payload(payload: &[u8], policy_id: Hash64) -> io::Result<(Hash64, Tb1PanelPolicy, &[u8])> {
@@ -327,7 +347,8 @@ fn pinned_panel_close(
     candidate: &Block,
     max_bytes: usize,
 ) -> io::Result<Option<(PanelCloseReceipt, RetainedPanelDraw)>> {
-    let Some((close, policy, payload)) = pinned_panel_carrier(candidate, policy_id)? else { return Ok(None) };
+    let Some((close, policy, payload)) = pinned_panel_carrier(candidate, |close| panel_policy_for_accepted_exec(state, close, policy_id))? else { return Ok(None) };
+    let policy_id = policy.id();
     let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing QF1 PANEL EXEC close"))?;
     let pair =
         state.tb1_prepared_mining_pair(receipt.preparation, parent)?.ok_or_else(|| invalid("missing QF1 PANEL preparation"))?;
@@ -413,10 +434,11 @@ pub fn draw_pinned_panel(
     candidate_daa: u64,
 ) -> io::Result<Vec<PanelReplayDuty>> {
     let close = state.tb1_panel_close(cert.close).ok_or_else(|| invalid("missing accepted QF1 PANEL close"))?;
+    let policy_id = panel_policy_for_accepted_exec(state, close.exec_close, policy_id);
     let draw = if let Some(native) = legacy_history {
         let block = native.get_block(cert.close).map_err(io::Error::other)?;
         let (exec_close, policy, assignments) =
-            pinned_panel_carrier(&block, policy_id)?.ok_or_else(|| invalid("accepted QF1 PANEL close has no pinned policy"))?;
+            pinned_panel_carrier(&block, |_| policy_id)?.ok_or_else(|| invalid("accepted QF1 PANEL close has no pinned policy"))?;
         if block.hash() != cert.close || close.exec_close != exec_close {
             return Err(invalid("QF1 PANEL body differs from the accepted close"));
         }
@@ -483,8 +505,9 @@ mod registration_capacity_tests {
     fn empty_panel_carrier_commits_the_close_and_has_no_material_assignments() {
         use crate::{header::Header, tx::Transaction};
 
-        let policy = Tb1PanelPolicy::try_from_slice(include_bytes!("testnet12-panel-policy.borsh")).unwrap();
-        let pinned = crate::config::params::Params::palw_t12_public_panel_policy_id_v1();
+        let mut policy = testnet12_panel_policy().unwrap();
+        policy.candidates.sort_by_key(|(actor, _)| *actor);
+        let pinned = policy.id();
         let close = Hash64::from_u64_word(17);
         let block = |payload| {
             let tx = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
@@ -492,26 +515,37 @@ mod registration_capacity_tests {
         };
         let payload = policy.carrier(close, &[]);
         let empty = block(payload.clone());
-        let (actual, decoded, assignments) = pinned_panel_carrier(&empty, pinned).unwrap().unwrap();
+        let (actual, decoded, assignments) = pinned_panel_carrier(&empty, |_| pinned).unwrap().unwrap();
         assert_eq!(actual, close);
         assert_eq!(decoded.id(), pinned);
         assert!(assignments.is_empty());
-        assert!(pinned_panel_carrier(&empty, Hash64::default()).is_err());
+        assert!(pinned_panel_carrier(&empty, |_| Hash64::default()).is_err());
 
         let mut truncated_assignment = payload;
         truncated_assignment.push(0);
-        assert!(pinned_panel_carrier(&block(truncated_assignment), pinned).is_err());
+        assert!(pinned_panel_carrier(&block(truncated_assignment), |_| pinned).is_err());
     }
 
     #[test]
-    fn all_winners_fit_the_published_testnet12_panel() {
+    fn registration_requires_a_population_that_panel_close_can_accept() {
         let policy_id = crate::config::params::Params::palw_t12_public_panel_policy_id_v1();
+        let mut policy = testnet12_panel_policy().unwrap();
+        assert_eq!(policy.id(), policy_id);
+        let close = Hash64::from_u64_word(17);
+        let decode = |policy: &Tb1PanelPolicy| {
+            let payload = policy.carrier(close, &[]);
+            decode_panel_payload(&payload[PANEL_CLOSE_TAG.len()..], policy.id()).is_ok()
+        };
+        assert!(!decode(&policy));
+        assert!(check_registration_capacity(&policy, Some(policy_id), 1).is_err());
+        policy.candidates.sort_by_key(|(actor, _)| *actor);
+        assert!(decode(&policy));
         for slots in [0, 1, 16] {
-            check_registration_capacity(&testnet12_panel_policy().unwrap(), Some(policy_id), slots).unwrap();
+            check_registration_capacity(&policy, Some(policy.id()), slots).unwrap();
         }
-        assert!(check_registration_capacity(&testnet12_panel_policy().unwrap(), Some(policy_id), 17).is_err());
-        assert!(check_registration_capacity(&testnet12_panel_policy().unwrap(), None, 1).is_err());
-        assert!(check_registration_capacity(&testnet12_panel_policy().unwrap(), Some(Hash64::default()), 1).is_err());
+        assert!(check_registration_capacity(&policy, Some(policy.id()), 17).is_err());
+        assert!(check_registration_capacity(&policy, None, 1).is_err());
+        assert!(check_registration_capacity(&policy, Some(policy_id), 1).is_err());
     }
 }
 

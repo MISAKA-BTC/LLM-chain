@@ -3726,6 +3726,23 @@ mod service_window_restore_tests {
     use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
 
     #[test]
+    fn panel_policy_follows_the_selected_exec_contract_across_activation() {
+        use crate::{config::params::Params, palw_tb1::panel_policy::panel_policy_for_accepted_exec};
+        let id = Hash64::from_u64_word;
+        let legacy = Params::palw_t12_public_panel_policy_id_v1();
+        let successor = Params::palw_t12_winner_panel_policy_id();
+        let mut state = PalwChainStateV2::genesis();
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(2), id(3)), None, Default::default());
+        let funded = id(4);
+        route.aux.insert((TABLE, public_key(WINNER_CLOSE_ASSIGNMENT, funded)), borsh::to_vec(&id(5)).unwrap());
+        state.kernel_route = Some(route);
+        assert_eq!(panel_policy_for_accepted_exec(&state, funded, successor), successor);
+        assert_eq!(panel_policy_for_accepted_exec(&state, id(6), successor), legacy);
+        assert_eq!(panel_policy_for_accepted_exec(&state, funded, legacy), legacy);
+        assert_eq!(panel_policy_for_accepted_exec(&state, funded, id(9)), id(9));
+    }
+
+    #[test]
     fn import_preserves_one_owner_and_one_positive_quantity() {
         let id = Hash64::from_u64_word;
         let reservation = id(1);

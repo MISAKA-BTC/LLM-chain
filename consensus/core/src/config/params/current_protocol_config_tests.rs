@@ -111,6 +111,15 @@ fn ticket_qualified_registration_has_its_own_advertised_boundary() {
     assert!(scheduled.validate_palw_current_protocol_v1().is_ok());
     assert!(!scheduled.palw_ticket_qualified_panel_active_at(cut - 1));
     assert!(scheduled.palw_ticket_qualified_panel_active_at(cut));
+    use crate::palw_tb1::panel_policy::public_panel_policy;
+    let previous = public_panel_policy(&scheduled, cut - 1).unwrap();
+    let successor = public_panel_policy(&scheduled, cut).unwrap();
+    assert_eq!(previous.id(), super::Params::palw_t12_public_panel_policy_id_v1());
+    assert_eq!(successor.id(), super::Params::palw_t12_winner_panel_policy_id());
+    assert!(successor.valid_winner_profile());
+    let mut sorted = previous;
+    sorted.candidates.sort_by_key(|(actor, _)| *actor);
+    assert_eq!(sorted.id(), successor.id());
     assert_eq!(scheduled.consensus_identity_id(), old.consensus_identity_id());
     assert_ne!(scheduled.consensus_schedule_id(), old.consensus_schedule_id());
     assert_ne!(scheduled.consensus_params_id(), old.consensus_params_id());

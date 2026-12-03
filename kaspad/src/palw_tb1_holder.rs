@@ -278,7 +278,7 @@ impl Holder {
         let outbox = ReleaseOutbox::open(&root.join("outbox"))?;
         let exchange = VssExchange::open(root, params, &plan, &key)?;
         if let Some(panel) = fees.as_ref().and_then(|f| f.panel_close.as_ref())
-            && holder_panel_policy_at(params, u64::MAX) != Some(panel.policy.id())
+            && holder_panel_policy_at(params, plan.rounds[0][1]) != Some(panel.policy.id())
         {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "PANEL publisher policy differs from genesis"));
         }

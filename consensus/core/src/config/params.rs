@@ -5471,6 +5471,11 @@ impl Params {
         PALW_T12_PUBLIC_TB1_PLAN_ID_HEX_V1.parse().expect("valid 64-byte hex TB1 plan id")
     }
 
+    pub fn palw_t12_winner_panel_policy_id() -> crate::Hash64 {
+        "ea8f2bbbc51033cf42f5538b6d27b10b21f4ccf1c91a2a1fff13572ad7a2e8ed0089b0e00ac090736cb71b567ab23f2101808c5c8d230581bc4e204c2441fd81"
+            .parse().expect("valid testnet-12 winner PANEL commitment")
+    }
+
     pub fn palw_t12_public_panel_policy_id_v1() -> crate::Hash64 {
         PALW_T12_PUBLIC_PANEL_POLICY_ID_HEX_V1.parse().expect("valid 64-byte hex TB1 panel policy id")
     }
@@ -5680,7 +5685,9 @@ impl Params {
         self.private_tb1_panel_policy().or_else(|| {
             self.palw_full_protocol_v1_fence()
                 .filter(|f| f.is_active(daa_score))
-                .map(|_| Self::palw_t12_public_panel_policy_id_v1())
+                .map(|_| if self.is_palw_testnet12_genesis() && self.palw_ticket_qualified_panel_active_at(daa_score) {
+                    Self::palw_t12_winner_panel_policy_id()
+                } else { Self::palw_t12_public_panel_policy_id_v1() })
         })
     }
 

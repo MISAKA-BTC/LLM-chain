@@ -963,3 +963,9 @@ SmolLM2最短jobの登録済み幾何を使用する。入力97、回答2、Read
 ```sh
 cargo test --offline --locked -p kaspa-consensus-core --lib -- palw_tb1::common_rebootstrap palw_tb1::common_role palw_tb1::common_keys palw_tb1::winner_capacity palw_tb1::winner_clock qf1_terminal_court palw_winner_service_vector_fold_v1 current_protocol_config_tests palw_tb1::stage_capacity palw_tb1::rebootstrap mad2 claim_court_admission split_prefix
 ```
+
+### 初回 Ticket と G14 後継 policy の採択・回帰
+
+testnet-12 新規有償登録の D=2、target=2^255、snapshot 743d8c13…576fa93 を採択。旧 PANEL 候補順を公開 close が拒否する現象を再現し、同じ3候補・重み・提供者を規定順にした後継 commitment ea8f2bbb…441fd81 を採択した。RFC-0004・0008、ADR-0008 に記録。新規登録の適格性、元 EXEC に基づく policy 選択、CLI・RPC、履歴契約の境界を接続した。公開 preset の有効化境界は未設定。
+
+kaspad と misaka-cli の型検査は終了0。TB1・MAD2・Court の拡張対象試験は109成功・0失敗、手動資源計測3件は既定の ignore。実行フィルタは `palw_tb1:: palw_court_capacity_fold_v1:: mad2 claim_court_admission split_prefix qf1_terminal_court palw_winner_service_vector_fold_v1 current_protocol_config_tests`。公開網の Final は未実証。

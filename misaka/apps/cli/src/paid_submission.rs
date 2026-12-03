@@ -625,7 +625,9 @@ async fn selected_panel_intake(
     node: &wallet::NodeView, head: &kaspa_rpc_core::RpcHeader, close: Hash64, daa: u64, packet: Option<&[u8]>,
 ) -> Result<kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake, CliError> {
     use kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake;
-    let (policy, _) = panel_policy_context(&node.params, daa)?;
+    let exec = node.client.get_block(close, false).await.map_err(error)?.header;
+    if exec.hash != close || exec.daa_score > daa { return Err(error("invalid PANEL registration header")); }
+    let (policy, _) = panel_policy_context(&node.params, exec.daa_score)?;
     let mut key = format!("{}/{close}/{daa}", head.hash);
     if let Some(bytes) = packet {
         if bytes.is_empty() { return Err(error("empty signed PANEL close")); }
@@ -721,7 +723,7 @@ pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, require_
 pub async fn prepare_panel_assignments(
     ctx: &Ctx, pinned: Hash64, close: Hash64, materials: &Path, provider_seed: &Path, output: &Path,
 ) -> CliResult {
-    use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, public_panel_policy};
+    use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, public_panel_policy_by_id};
     use libcrux_ml_dsa::ml_dsa_87;
     use misaka_cli::paid_hex64::{randomness, read, seed};
     use std::io::Write;
@@ -733,10 +735,10 @@ pub async fn prepare_panel_assignments(
     let node = wallet::connect(ctx).await?;
     let head = node.client.get_block(pinned, false).await.map_err(error)?.header;
     if head.hash != pinned { return Err(error("wrong PANEL signing header")); }
-    let (policy_id, chain) = panel_policy_context(&node.params, head.daa_score)?;
-    let policy = public_panel_policy(&node.params, head.daa_score).map_err(error)?;
-    if policy.id() != policy_id { return Err(error("unexpected common PANEL policy")); }
-    let intake = selected_panel_intake(&node, &head, close, head.daa_score, None).await?.rows;
+    let (_, chain) = panel_policy_context(&node.params, head.daa_score)?;
+    let review = selected_panel_intake(&node, &head, close, head.daa_score, None).await?;
+    let policy = public_panel_policy_by_id(&node.params, review.policy).map_err(error)?;
+    let intake = review.rows;
     let supplied: Vec<Material> = serde_json::from_slice(&read(materials, 64 << 10).map_err(error)?).map_err(error)?;
     if supplied.len() != intake.len()
         || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {

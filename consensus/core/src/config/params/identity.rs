@@ -1834,6 +1834,10 @@ impl Params {
             h.write(b"palw_ticket_qualified_winner_difficulty_v1");
             h.write(snapshot.as_byte_slice());
             h.write(target);
+            if self.is_palw_testnet12_genesis() {
+                h.write(b"palw_testnet12_winner_panel_policy");
+                h.write(Self::palw_t12_winner_panel_policy_id().as_byte_slice());
+            }
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
             && self.palw_winner_court_clock.is_some_and(|clock| clock.from_daa != u64::MAX)

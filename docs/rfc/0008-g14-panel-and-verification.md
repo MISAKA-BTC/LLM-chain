@@ -78,3 +78,7 @@ Panelのtrace保持・最小担保・役務期間を対象policyで固定する�
 ### 当選候補限定Panelとの接続
 
 新policyではTicketを検査して正式受理されたOriginalだけをG14割当集合に含める。G14は選出された1席が実行と四Rootを照合する。事前ready要件は0席。 受付条件は[RFC-0004 §3](0004-fow1-execution-and-ticket.md)に従う。
+
+## testnet-12 の新規有償契約における G14 候補順
+
+初回の当選候補限定登録では、既存の候補3席と各重みを actor ID のバイト昇順に並べた後継 policy を使用する。提供者、完全再実行1席、最大16件は引き継ぐ。後継 commitment は `ea8f2bbbc51033cf42f5538b6d27b10b21f4ccf1c91a2a1fff13572ad7a2e8ed0089b0e00ac090736cb71b567ab23f2101808c5c8d230581bc4e204c2441fd81`。EXEC 受付で候補集合を検査し、PANEL close と certificate は選択枝の元 EXEC の契約を使用する。既存の契約と履歴は元の commitment と受付規則を保持する。
