@@ -145,6 +145,9 @@ def spendable(rpc, fees):
     require(facts.get('available') is True and facts.get('bondKnown') is True and facts.get('classId') == CLASS
             and isinstance(locks, list) and REGISTRANT_BOND in locks, 'registrant PALW lock view unavailable')
     require(expected.isdisjoint(locks), 'approved fee input locked or reserved by PALW')
+    for outpoint in sorted(expected):
+        stake = rpc.call('getStakeBond', {'bondOutpoint': outpoint})
+        require(stake.get('available') is False, 'approved fee input is a stake bond or its status is unknown')
     return {point(r['outpoint']):r['utxoEntry'] for r in coins if point(r['outpoint']) in expected}
 
 

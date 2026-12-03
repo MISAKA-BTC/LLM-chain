@@ -507,12 +507,16 @@ class FundingTests(unittest.TestCase):
         outpoint = dict(transactionId=txid, index=int(index))
         fees = [dict(point=outpoint)]
         entry = dict(amount=ROOTS[source], scriptPublicKey=SCRIPT)
-        def check(locks):
+        def check(locks, stake=False):
             rpc = Mock()
             rpc.call.side_effect = [dict(entries=[dict(outpoint=outpoint, utxoEntry=entry)]), dict(entries=[]),
-                                    dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=locks)]
+                                    dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=locks),
+                                    dict(available=stake)]
             return spendable(rpc, fees)
         self.assertEqual(check([REGISTRANT_BOND]), {source: entry})
+        for status in (True, None):
+            with self.subTest(stake=status), self.assertRaisesRegex(ValueError, 'stake bond'):
+                check([REGISTRANT_BOND], status)
         with self.assertRaisesRegex(ValueError, 'reserved by PALW'):
             check([REGISTRANT_BOND, source])
         with self.assertRaisesRegex(ValueError, 'view unavailable'):

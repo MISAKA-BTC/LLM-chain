@@ -1,0 +1,22 @@
+{
+  "network": "testnet-12",
+  "node": "misaka-ibm",
+  "sink": "3fabcc87f560bb3bf231e5dba5230033151bb94c6921869a738e706ddc1160b46ed472cad6ed9b3bba2f7f97db31494d11db8af0c4770bb1816c7649e0a4f49f",
+  "daa": 23815,
+  "roots": [
+    {
+      "outpoint": "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2",
+      "utxoMatches": true,
+      "pending": false,
+      "palwListed": false,
+      "stakeBondAvailable": false
+    },
+    {
+      "outpoint": "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1",
+      "utxoMatches": true,
+      "pending": false,
+      "palwListed": false,
+      "stakeBondAvailable": false
+    }
+  ]
+}
