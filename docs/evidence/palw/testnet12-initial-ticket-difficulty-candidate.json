@@ -1,0 +1,8 @@
+{
+  "network": "testnet-12",
+  "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+  "purpose": "FOW1 initial winner-only EXEC registration",
+  "ticketEncoding": "unsigned-256-big-endian",
+  "comparison": "<",
+  "targetHex": "008000000000000000000000000000000000000000000000000000000000000000"
+}
