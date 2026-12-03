@@ -5988,6 +5988,7 @@ impl VirtualStateProcessor {
         virtual_utxo_view: &impl UtxoView,
         virtual_daa_score: u64,
         virtual_past_median_time: u64,
+        selected_parent: BlockHash,
         args: &TransactionValidationArgs,
     ) -> TxResult<()> {
         self.transaction_validator.validate_tx_in_isolation(&mutable_tx.tx)?;
@@ -6021,6 +6022,12 @@ impl VirtualStateProcessor {
         if let Some(refusal) = self.palw_slashing_evidence_mempool_refusal(&mutable_tx.tx, virtual_daa_score) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwSlashingEvidenceNotGenuine(refusal));
         }
+        let case_source = bond_gate.as_ref().and_then(|gate| gate.case_source_parent.as_ref());
+        if self.evm_pq_launch.is_some_and(|p| virtual_daa_score >= p.activation_daa)
+            && !case_source.is_some_and(|(hash, _)| *hash == selected_parent) {
+            return Err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                "mempool PQ registry", "registry tip differs from the guarded virtual parent")));
+        }
         self.validate_mempool_transaction_in_utxo_context(
             mutable_tx,
             virtual_utxo_view,
@@ -6028,7 +6035,7 @@ impl VirtualStateProcessor {
             args,
             bond_gate.as_ref().map(|gate| &gate.burns),
             bond_gate.as_ref().map(|gate| &gate.escrow),
-            bond_gate.as_ref().and_then(|gate| gate.case_source_parent.as_ref()).map(|(parent, state)| (*parent, &***state)),
+            case_source.map(|(parent, state)| (*parent, &***state)),
         )?;
         // **ADR-0152 H-1 (P2-9 review, finding 5):** an H-1 carrier the fold would refuse at the tip
         // is refused here, AFTER the UTXO context, so only a funded, signed carrier costs this node a
@@ -6066,6 +6073,7 @@ impl VirtualStateProcessor {
             &virtual_read.utxo_set,
             virtual_daa_score,
             virtual_state.past_median_time,
+            virtual_state.ghostdag_data.selected_parent,
             &Default::default(),
         )
     }
@@ -6078,7 +6086,7 @@ impl VirtualStateProcessor {
         let virtual_past_median_time = virtual_state.past_median_time;
         // Run within the thread pool since par_iter might be internally applied to inputs
         self.thread_pool.install(|| {
-            self.validate_mempool_transaction_impl(mutable_tx, virtual_utxo_view, virtual_daa_score, virtual_past_median_time, args)
+            self.validate_mempool_transaction_impl(mutable_tx, virtual_utxo_view, virtual_daa_score, virtual_past_median_time, virtual_state.ghostdag_data.selected_parent, args)
         })
     }
 
@@ -6102,6 +6110,7 @@ impl VirtualStateProcessor {
                         &virtual_utxo_view,
                         virtual_daa_score,
                         virtual_past_median_time,
+                        virtual_state.ghostdag_data.selected_parent,
                         args.get(&mtx.id()),
                     )
                 })
@@ -6710,6 +6719,12 @@ impl VirtualStateProcessor {
         };
         require_target(self.pruning_point_store.read().pruning_point().map_err(|e| unavailable("pruning-point store", e))?)?;
         let new_pruning_point_header = self.headers_store.get_header(new_pruning_point).map_err(|e| unavailable("L1 header", e))?;
+        let parent_state = if self.evm_pq_launch.is_some_and(|p| new_pruning_point_header.daa_score >= p.activation_daa) {
+            let parent = self.ghostdag_store.get_selected_parent(new_pruning_point).map_err(|e| unavailable("PQ selected parent", e))?;
+            self.palw_v2_state_at(parent)
+        } else { None };
+        let registry = self.native_registry(new_pruning_point_header.daa_score, parent_state.as_ref().map(|(_, s)| &***s))
+            .map_err(|e| PruningImportError::PruningPointImportContextUnavailable(new_pruning_point, format!("PQ input registry: {e:?}")))?;
         let scheme = self.utxo_commitment_scheme_at(new_pruning_point_header.daa_score);
         if imported_utxo_multiset.scheme() != scheme {
             return Err(PruningImportError::PruningPointImportContextUnavailable(
@@ -6811,6 +6826,7 @@ impl VirtualStateProcessor {
             &new_pruning_point_transactions,
             &virtual_write.utxo_set,
             new_pruning_point_header.daa_score,
+            registry,
             TxValidationFlags::Full,
         );
         if validated_transactions.len() < new_pruning_point_transactions.len() - 1 {

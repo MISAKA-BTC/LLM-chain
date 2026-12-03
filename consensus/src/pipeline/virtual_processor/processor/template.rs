@@ -135,9 +135,13 @@ impl VirtualStateProcessor {
         if let Some(refusal) = self.palw_slashing_evidence_mempool_refusal(tx, virtual_state.daa_score) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwSlashingEvidenceNotGenuine(refusal));
         }
+        let state = self.evm_pq_launch.filter(|p| virtual_state.daa_score >= p.activation_daa)
+            .and_then(|_| self.palw_v2_state_at(virtual_state.ghostdag_data.selected_parent));
+        let registry = self.native_registry(virtual_state.daa_score, state.as_ref().map(|(_, s)| &***s))
+            .map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;
         let ValidatedTransaction { calculated_fee, entries, .. } =
             // `None`: mempool/template single-tx context, not mergeset acceptance (bond spend-gate inert here).
-            self.validate_transaction_in_utxo_context(tx, utxo_view, virtual_state.daa_score, TxValidationFlags::Full, None)?;
+            self.validate_native_input_context(tx, utxo_view, virtual_state.daa_score, registry, TxValidationFlags::Full, None)?;
         if let Some(gate) =
             self.palw_mempool_bond_gate(virtual_state.daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?
             && let Some(first) = tx.inputs.first()

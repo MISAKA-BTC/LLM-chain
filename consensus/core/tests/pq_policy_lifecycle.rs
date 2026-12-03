@@ -77,6 +77,38 @@ fn registration_and_rotation_follow_selected_owner_and_generation() {
         &route.aux_root(),
     )
     .unwrap();
+    use kaspa_consensus_core::{
+        hashing::sighash::Mldsa87SigHashReusedValuesUnsync,
+        mldsa87_primitives::p2pkh_mldsa87_spk,
+        pq_accounts::native,
+        subnets::SUBNETWORK_ID_NATIVE,
+        tx::{PopulatedTransaction, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
+    };
+    let script = p2pkh_mldsa87_spk(&owner.as_bytes());
+    let entry = UtxoEntry::new(200_000, script.clone(), 12, false);
+    let mut tx = Transaction::new(
+        0,
+        vec![TransactionInput::new(TransactionOutpoint::new(network, 0), vec![], 0, 2)],
+        vec![TransactionOutput::new(150_000, script)],
+        0,
+        SUBNETWORK_ID_NATIVE,
+        0,
+        vec![],
+    );
+    let input_digest = |tx: &Transaction, net| {
+        native::digest(net, &PopulatedTransaction::new(tx, vec![entry.clone()]), 0, &Mldsa87SigHashReusedValuesUnsync::new())
+    };
+    let spend_digest = input_digest(&tx, domain);
+    let message = next.operation_message(spend_digest);
+    let ml = sign(&new_ml.signing_key, message.as_byte_slice(), native::DOMAIN, [14; 32]).unwrap();
+    let slh = new_sk.try_sign_with_rng(&mut rng, message.as_byte_slice(), native::DOMAIN, false).unwrap();
+    let witness = [native::MAGIC.as_slice(), &new_keys, ml.as_slice(), &slh].concat();
+    assert!(native::verify(restored.pq_account(owner, addr).unwrap().unwrap(), spend_digest, &witness));
+    assert!(!native::verify(prior, spend_digest, &witness));
+    assert!(!native::verify(next, spend_digest, &witness[..witness.len() - slh.len()]));
+    assert!(!native::verify(next, input_digest(&tx, Hash64::from_u64_word(30)), &witness));
+    tx.outputs[0].value -= 1;
+    assert!(!native::verify(next, input_digest(&tx, domain), &witness));
     assert_eq!(restored.pq_account(owner, addr).unwrap(), Some(next));
     assert!(restored.pq_account_command(44, &rotate, |_| panic!("rotation must use existing owner")).is_err());
 }
@@ -96,4 +128,27 @@ fn reserved_launch_addresses_include_all_protocol_handlers() {
     assert!(protocol_address(MISAKA_MODEL_AMM_PRECOMPILE.as_bytes()));
     assert!(protocol_address(facade_address_v1(&Hash64::from_u64_word(4)).as_bytes()));
     assert!(!protocol_address([12; 20]));
+}
+
+#[test]
+fn legacy_rights_inventory_is_part_of_the_launch_consensus_identity() {
+    use kaspa_consensus_core::{config::params::MAINNET_PARAMS, pq_accounts::LaunchRules};
+    let mut params = MAINNET_PARAMS.clone();
+    let baseline = params.consensus_params_id();
+    let launch = LaunchRules {
+        activation_daa: 50,
+        slh_verify_gas: 100u64.try_into().unwrap(),
+        contracts: &[],
+        legacy_reserved: &[],
+        recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+        recovery_generation: 1,
+    };
+    params.evm_pq_launch = Some(launch);
+    let empty = params.consensus_params_id();
+    assert_ne!(empty, baseline);
+    params.evm_pq_launch = Some(LaunchRules { legacy_reserved: &[[12; 20]], ..launch });
+    let first = params.consensus_params_id();
+    assert_ne!(first, empty);
+    params.evm_pq_launch = Some(LaunchRules { legacy_reserved: &[[13; 20]], ..launch });
+    assert_ne!(params.consensus_params_id(), first);
 }

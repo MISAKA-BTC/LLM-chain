@@ -1262,6 +1262,7 @@ impl VirtualStateProcessor {
                 })
                 .unwrap_or(remaining)
         };
+        let registry = self.native_registry(pov_daa_score, case_source_state)?;
         let relay_plan = ctx.relay_fee_plan.take();
         // Keep this attempt local until every accepted body and every planned
         // effect has been reconciled. Any early error drops its candidate rows.
@@ -1439,7 +1440,7 @@ impl VirtualStateProcessor {
                     escrow: escrow_locked.then_some(&ctx.palw_escrow_locks),
                 });
             let (mut validated_transactions, mut inner_multiset) =
-                self.validate_transactions_with_muhash_in_parallel(txs, &composed_view, pov_daa_score, validation_flags, bond_filter);
+                self.validate_transactions_with_muhash_in_parallel(txs, &composed_view, pov_daa_score, registry, validation_flags, bond_filter);
 
             // Reserve before accepting a deposit. A skipped buy contributes no fee, input spend,
             // output or MuHash. Transactions in one body are already validated as independent.
@@ -1698,6 +1699,7 @@ impl VirtualStateProcessor {
                         prefix,
                         validated_tx,
                         &current,
+                        registry,
                         filter,
                     );
                 }
@@ -2658,8 +2660,8 @@ impl VirtualStateProcessor {
 
         // Verify all transactions are valid in context
         let current_utxo_view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
-        let validated_transactions =
-            self.validate_transactions_in_parallel(&txs, &current_utxo_view, header.daa_score, TxValidationFlags::Full);
+        let registry = self.native_registry(header.daa_score, parent_state).map_err(crate::errors::RuleError::LocalNativeCapacityUnavailable)?;
+        let validated_transactions = self.validate_transactions_in_parallel(&txs, &current_utxo_view, header.daa_score, registry, TxValidationFlags::Full);
         if validated_transactions.len() < txs.len() - 1 {
             // Some non-coinbase transactions are invalid
             return Err(InvalidTransactionsInUtxoContext(txs.len() - 1 - validated_transactions.len(), txs.len() - 1));
@@ -3992,6 +3994,16 @@ impl VirtualStateProcessor {
             .map_err(|(tx_id, bond_outpoint)| UnauthorizedUnbondRequestInBlock(tx_id, bond_outpoint))
     }
 
+    pub(in crate::pipeline::virtual_processor) fn native_registry<'a>(
+        &self, daa: u64, state: Option<&'a kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
+    ) -> Result<Option<&'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>, NativeCoverageV1> {
+        if !self.evm_pq_launch.is_some_and(|rules| daa >= rules.activation_daa) {
+            return Ok(None);
+        }
+        state.and_then(|s| s.kernel_route()).map(Some)
+            .ok_or_else(|| NativeCoverageV1::unsupported::<Self>("native PQ authorization", "selected-parent registry unavailable"))
+    }
+
     /// Validates transactions against the provided `utxo_view` and returns a vector with all transactions
     /// which passed the validation along with their original index within the containing block
     pub(crate) fn validate_transactions_in_parallel<'a, V: UtxoView + Sync>(
@@ -3999,6 +4011,7 @@ impl VirtualStateProcessor {
         txs: &'a Vec<Transaction>,
         utxo_view: &V,
         pov_daa_score: u64,
+        registry: Option<&kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
         flags: TxValidationFlags,
     ) -> Vec<(ValidatedTransaction<'a>, u32)> {
         self.thread_pool.install(|| {
@@ -4009,10 +4022,11 @@ impl VirtualStateProcessor {
                 // `None`: the own-body / template path is not mergeset acceptance; the legacy
                 // own-body bond gate (below the fence) covers it, see `verify_expected_utxo_state`.
                 .filter_map(|(i, tx)| {
-                    self.validate_transaction_in_utxo_context(
+                    self.validate_native_input_context(
                         tx,
                         &utxo_view,
                         pov_daa_score,
+                        registry,
                         flags,
                         None,
                     )
@@ -4030,6 +4044,7 @@ impl VirtualStateProcessor {
         txs: &'a [Transaction],
         utxo_view: &V,
         pov_daa_score: u64,
+        registry: Option<&kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
         flags: TxValidationFlags,
         // kaspa-pq bond spend-gate (mergeset hardening): forwarded to the per-tx check so a mergeset
         // tx spending a non-releasable bond is SKIPPED (not accepted, not muhashed). `None` ⇒ inert.
@@ -4042,10 +4057,11 @@ impl VirtualStateProcessor {
                 .enumerate()
                 .skip(1) // Skip the coinbase tx.
                 .filter_map(|(i, tx)| {
-                    self.validate_transaction_in_utxo_context(
+                    self.validate_native_input_context(
                         tx,
                         &utxo_view,
                         pov_daa_score,
+                        registry,
                         flags,
                         bond_filter,
                     )
@@ -4066,12 +4082,21 @@ impl VirtualStateProcessor {
         })
     }
 
-    /// Attempts to populate the transaction with UTXO entries and performs all utxo-related tx validations
+    #[cfg(test)]
     pub(super) fn validate_transaction_in_utxo_context<'a>(
+        &self, tx: &'a Transaction, view: &impl UtxoView, daa: u64, flags: TxValidationFlags, bonds: Option<BondSpendFilter>,
+    ) -> TxResult<ValidatedTransaction<'a>> {
+        let registry = self.native_registry(daa, None).map_err(TxRuleError::LocalNativeCapacityUnavailable)?;
+        self.validate_native_input_context(tx, view, daa, registry, flags, bonds)
+    }
+
+    /// Attempts to populate the transaction with UTXO entries and performs all utxo-related tx validations
+    pub(super) fn validate_native_input_context<'a>(
         &self,
         transaction: &'a Transaction,
         utxo_view: &impl UtxoView,
         pov_daa_score: u64,
+        registry: Option<&kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
         flags: TxValidationFlags,
         // kaspa-pq (ADR-0016 §D.2, bond spend-gate mergeset hardening): when `Some`, a tx that spends
         // a known non-releasable bond's locked output-0 fails validation, so the caller's `filter_map`
@@ -4123,7 +4148,7 @@ impl VirtualStateProcessor {
         // at mempool admission (see `validate_mempool_transaction_impl`), where policy divergence
         // cannot split acceptance.
         let res =
-            self.transaction_validator.validate_populated_transaction_and_get_fee(&populated_tx, pov_daa_score, flags, None, None);
+            self.transaction_validator.validate_with_native_registry(&populated_tx, pov_daa_score, flags, None, None, registry);
         match res {
             Ok(calculated_fee) => Ok(ValidatedTransaction::new(populated_tx, calculated_fee)),
             Err(tx_rule_error) => {
@@ -4260,7 +4285,7 @@ impl VirtualStateProcessor {
         let mass_and_feerate_threshold = args
             .feerate_threshold
             .map(|threshold| (contextual_mass.max(mutable_tx.calculated_non_contextual_masses.unwrap()), threshold));
-        let calculated_fee = self.transaction_validator.validate_populated_transaction_and_get_fee(
+        let calculated_fee = self.transaction_validator.validate_with_native_registry(
             &mutable_tx.as_verifiable(),
             pov_daa_score,
             TxValidationFlags::SkipMassCheck, // we can skip the mass check since we just set it
@@ -4269,6 +4294,7 @@ impl VirtualStateProcessor {
             // where node-local anchor timing is safe — a policy disagreement keeps a tx out of a
             // mempool, never out of a block's acceptance.
             self.dns_coinbase_settlement_at(Some(pov_daa_score)).as_ref(),
+            self.native_registry(pov_daa_score, case_source_parent.map(|(_, s)| s)).map_err(TxRuleError::LocalNativeCapacityUnavailable)?,
         )?;
         mutable_tx.calculated_fee = Some(calculated_fee);
         Ok(())

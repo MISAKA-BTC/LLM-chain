@@ -184,6 +184,9 @@ impl Params {
         kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
     ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
         if let Some(profile) = &self.evm_pq_launch {
+            if self.max_signature_script_len < crate::pq_accounts::native::MAX_WITNESS_BYTES {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ launch cannot carry a dual-signature native witness"));
+            }
             if profile.legacy_reserved.windows(2).any(|a| a[0] >= a[1])
                 || profile.contracts.iter().any(|pin| profile.legacy_reserved.binary_search(&pin.address).is_ok())
             {

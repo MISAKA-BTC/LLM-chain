@@ -6,6 +6,8 @@ use kaspa_hashes::blake2b_512_keyed;
 use misaka_pq_auth::account::AccountPolicy;
 use std::io::{Error, ErrorKind, Result};
 
+pub mod native;
+
 pub use misaka_pq_auth::evm::{SpendContext, claimed_binding};
 
 /// Compiled network rules. The fixed runtime code embeds its approved admin;

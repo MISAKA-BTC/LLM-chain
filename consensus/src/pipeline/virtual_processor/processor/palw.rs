@@ -576,7 +576,8 @@ impl VirtualStateProcessor {
         let gate = Arc::new(PalwMempoolBondGate {
             locked: self.palw_v2_locked_bond_outpoints(&state, now_daa)?,
             burns: self.palw_v2_bond_burn_obligations(&state, now_daa)?,
-            case_source_parent: (positive_case.as_ref().is_ok_and(|locks| !locks.is_empty())
+            case_source_parent: (self.evm_pq_launch.is_some_and(|p| now_daa >= p.activation_daa)
+                || positive_case.as_ref().is_ok_and(|locks| !locks.is_empty())
                 || assignment.as_ref().is_ok_and(|locks| !locks.is_empty()))
             .then(|| (tip, Arc::clone(&state))),
             escrow: super::super::utxo_validation::PalwEscrowSpendLocksV1 {

@@ -258,7 +258,7 @@ impl VirtualStateProcessor {
             // Fee-driven acceptance can invalidate a selected own transaction
             // or an EVM deposit. Refuse this template; do not silently drop it.
             let own_view = (&selected_parent_utxo_view).compose(&ctx.mergeset_diff);
-            let fees = self.validate_transactions_in_parallel(&template.block.transactions, &own_view, daa, TxValidationFlags::Full);
+            let fees = self.validate_transactions_in_parallel(&template.block.transactions, &own_view, daa, self.native_registry(daa, Some(parent)).map_err(RuleError::LocalNativeCapacityUnavailable)?, TxValidationFlags::Full);
             if fees.len() != template.block.transactions.len() - 1 {
                 return Err(unavailable("own transactions changed validity after fee convergence"));
             }

@@ -136,3 +136,5 @@ REGISTERED、ACTIVE、DEPRECATED、MIGRATION、FROZEN、RETIREDごとに新規�
 署名本文にはnetwork/genesis、操作、方式・policy ID、世代、対象・額、nonceと適用境界を結合する。全入口で同じ選択枝の規則を検査する。署名本数・長さ・検証回数・bytesには既存Massと固定上限を適用する。過去の鍵と決定証明を再生できるsnapshotを保持し、reorgでpolicy・nonce・資産を一緒にundo/redoする。破綻後の旧署名だけでは正しい履歴を識別できない。破綻前に認証された状態commitmentとIBDの信頼起点、その更新と配布手順を確定するまで公開しない。
 
 実装前にwire形式、方式別の許可表、復旧の発動・解除条件、復旧rosterの初期commitment、保持期限と検証コストを確定する。公開前には鍵交換、旧署名拒否、片方式停止中の復旧、二重使用拒否、境界reorg、pruned／archival IBDの状態一致を試験する。ローンチ設計の採択は現用testnetの発効を意味しない。
+
+初回PQ profileのnative UTXOでは、認証済み所有者の通常支出・期限到来後のbridge返金を、受理ブロックの選択親に記録された世代で検証する。初回登録・鍵交換の効果はその状態を親とする検証から適用する。署名スクリプトの候補形式は `LMCUTXO1 || ML-DSA-87公開鍵 || SLH-DSA-SHAKE-256s公開鍵 || 署名` とする。署名は通常policyでML署名、両方必須のpolicyでML署名にSLH署名を連結する。全出力に署名する既存の64バイトSIGHASH_ALL、network domain、所有者、世代、鍵commitment、policyを署名対象に結合する。支出用domainは `MISAKA/native/utxo-spend/v1`。両方必須の入力は検証2回分を申告し、37,083 Bを収容できるprofileを要する。選択親で登録済みの所有者について従来の単独鍵支出に戻る経路を閉じる。停止境界後は通常方式に依存する支出を拒否する。

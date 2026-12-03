@@ -437,6 +437,9 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Mempool size policy for native dual-signature inputs at the virtual DAA.
+    fn native_pq_witness_relay_active(&self) -> bool { false }
+
     fn get_virtual_daa_score(&self) -> u64 {
         unimplemented!()
     }

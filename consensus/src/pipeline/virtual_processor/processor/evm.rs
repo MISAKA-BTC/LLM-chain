@@ -923,7 +923,7 @@ impl VirtualStateProcessor {
                 }
                 let lease = reserve_native_pending_requests_v1(bytes).map_err(RuleError::LocalNativeCapacityUnavailable)?;
                 let validated =
-                    self.validate_transaction_in_utxo_context(tx, &stores.utxo_set, point.daa_score, TxValidationFlags::Full, None);
+                    self.validate_native_input_context(tx, &stores.utxo_set, point.daa_score, self.native_registry(point.daa_score, Some(parent)).map_err(RuleError::LocalNativeCapacityUnavailable)?, TxValidationFlags::Full, None);
                 let Ok(validated) = validated else { return Ok(None) };
                 if let Some(lease) = &lease {
                     lease.materialized_v1();

@@ -1513,6 +1513,10 @@ impl ConsensusApi for Consensus {
         }
     }
 
+    fn native_pq_witness_relay_active(&self) -> bool {
+        self.config.params.evm_pq_launch.is_some_and(|rules| self.get_virtual_daa_score() >= rules.activation_daa)
+    }
+
     fn get_virtual_daa_score(&self) -> u64 {
         self.lkg_virtual_state.load().daa_score
     }

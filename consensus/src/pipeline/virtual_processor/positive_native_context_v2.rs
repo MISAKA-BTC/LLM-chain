@@ -114,6 +114,7 @@ impl PositiveCarrierCompanionsV2 {
         prefix: NativePrefixStampV2,
         ordinary: &ValidatedTransaction<'_>,
         view: &impl UtxoView,
+        registry: Option<&kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
         filter: Option<BondSpendFilter<'_>>,
     ) {
         if self.resource_fault.is_some() {
@@ -149,7 +150,7 @@ impl PositiveCarrierCompanionsV2 {
             }
         };
         let Ok(validated) =
-            processor.validate_transaction_in_utxo_context(tx, view, prefix.accepting.daa_score, TxValidationFlags::Full, filter)
+            processor.validate_native_input_context(tx, view, prefix.accepting.daa_score, registry, TxValidationFlags::Full, filter)
         else {
             return;
         };

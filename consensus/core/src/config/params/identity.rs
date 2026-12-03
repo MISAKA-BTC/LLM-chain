@@ -5337,6 +5337,8 @@ impl Params {
             h.write(profile.recovery_generation.to_le_bytes());
             h.write((profile.recovery_roster.len() as u64).to_le_bytes());
             for seat in profile.recovery_roster { h.write(seat); }
+            h.write((profile.legacy_reserved.len() as u64).to_le_bytes());
+            for address in profile.legacy_reserved { h.write(address); }
             h.write((profile.contracts.len() as u64).to_le_bytes());
             for pin in profile.contracts {
                 h.write(pin.address);

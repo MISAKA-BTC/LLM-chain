@@ -14,6 +14,12 @@ use std::{
 
 #[derive(Debug, Subcommand)]
 pub enum AuthCmd {
+    /// Prepare a native UTXO input digest, or verify a detached signature and print its witness.
+    Spend {
+        manifest: PathBuf,
+        #[arg(long)]
+        authorization: Option<PathBuf>,
+    },
     /// Print the next generation, key commitment, digest and exact signature contexts.
     Prepare { manifest: PathBuf },
     /// Verify detached binary signatures and print the complete LMCAUTH1 payload as hex.
@@ -72,6 +78,7 @@ fn read(path: &Path, limit: usize) -> Result<Vec<u8>, CliError> {
 impl AuthCmd {
     pub fn run(self) -> CliResult {
         let (manifest, signatures) = match self {
+            Self::Spend { manifest, authorization } => return spend(&manifest, authorization.as_deref()),
             Self::Prepare { manifest } => (manifest, None),
             Self::Assemble { manifest, authorization, possession } => (manifest, Some((authorization, possession))),
         };
@@ -149,6 +156,63 @@ impl AuthCmd {
         println!("{}", faster_hex::hex_string(&payload));
         Ok(())
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpendManifest {
+    network_domain: Hash64,
+    owner: Hash64,
+    policy: Prior,
+    transaction: kaspa_consensus_core::tx::Transaction,
+    entries: Vec<kaspa_consensus_core::tx::UtxoEntry>,
+    input_index: usize,
+}
+
+fn spend(manifest: &Path, authorization: Option<&Path>) -> CliResult {
+    use kaspa_consensus_core::{
+        hashing::sighash::Mldsa87SigHashReusedValuesUnsync, mldsa87_primitives::p2pkh_mldsa87_payload, pq_accounts::native,
+        tx::PopulatedTransaction,
+    };
+    let m: SpendManifest = serde_json::from_slice(&read(manifest, 16 * 1024 * 1024)?).map_err(error)?;
+    if m.entries.len() != m.transaction.inputs.len() || m.input_index >= m.entries.len() {
+        return Err(error("provide one UTXO entry per input and a valid input_index"));
+    }
+    let spk = &m.entries[m.input_index].script_public_key;
+    let refund = kaspa_txscript::script_class::parse_evm_deposit_lock(spk);
+    if p2pkh_mldsa87_payload(refund.as_ref().map_or(spk, |r| &r.refund_script_public_key)) != Some(m.owner) {
+        return Err(error("UTXO owner differs from the account policy"));
+    }
+    let policy = AccountPolicy {
+        owner: m.owner,
+        generation: m.policy.generation,
+        key_commitment: m.policy.key_commitment,
+        require_both_for_spend: m.policy.require_both_for_spend,
+    };
+    if m.transaction.inputs[m.input_index].sig_op_count != if policy.require_both_for_spend { 2 } else { 1 } {
+        return Err(error("input sig_op_count differs from the account policy"));
+    }
+    let keys = read(&manifest.parent().unwrap_or(Path::new(".")).join(m.policy.keys), KEY_PAIR_BYTES)?;
+    if !policy.matches_keys(&keys) {
+        return Err(error("public keys differ from the policy commitment"));
+    }
+    let tx = PopulatedTransaction::new(&m.transaction, m.entries);
+    let digest = native::digest(m.network_domain, &tx, m.input_index, &Mldsa87SigHashReusedValuesUnsync::new());
+    if let Some(path) = authorization {
+        let signatures = read(path, SIGNATURE_PAIR_BYTES)?;
+        let witness = [native::MAGIC.as_slice(), &keys, &signatures].concat();
+        if !native::verify(policy, digest, &witness) {
+            return Err(error("invalid native spend authorization"));
+        }
+        println!("{}", faster_hex::hex_string(&witness));
+    } else {
+        println!(
+            "{}",
+            serde_json::json!({"owner":m.owner, "generation":policy.generation, "input_index":m.input_index,
+            "digest":policy.operation_message(digest), "context":std::str::from_utf8(native::DOMAIN).unwrap()})
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

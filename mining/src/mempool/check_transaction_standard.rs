@@ -84,7 +84,7 @@ fn the_palw_close_ceiling_mirror_is_the_real_limit() {
 }
 
 impl Mempool {
-    pub(crate) fn check_transaction_standard_in_isolation(&self, transaction: &MutableTransaction) -> NonStandardResult<()> {
+    pub(crate) fn check_transaction_standard_in_isolation(&self, transaction: &MutableTransaction, pq_active: bool) -> NonStandardResult<()> {
         let transaction_id = transaction.id();
 
         // The transaction must be a currently supported version.
@@ -122,7 +122,10 @@ impl Mempool {
             // See the comment on MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE for
             // more details.
             let signature_script_len = input.signature_script.len() as u64;
-            if signature_script_len > MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE {
+            use kaspa_consensus_core::pq_accounts::native;
+            let dual_witness = pq_active && input.sig_op_count == 2
+                && input.signature_script.len() == native::MAX_WITNESS_BYTES && input.signature_script.starts_with(native::MAGIC);
+            if !dual_witness && signature_script_len > MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE {
                 return Err(NonStandardError::RejectSignatureScriptSize(
                     transaction_id,
                     i,
@@ -706,7 +709,7 @@ mod tests {
 
                 // Ensure standard-ness is as expected.
                 println!("test_check_transaction_standard_in_isolation test '{}' ", test.name);
-                let res = mempool.check_transaction_standard_in_isolation(&test.mtx);
+                let res = mempool.check_transaction_standard_in_isolation(&test.mtx, false);
                 if res.is_ok() && test.is_standard {
                     // Test passes since function returned standard for a
                     // transaction which is intended to be standard.
@@ -815,7 +818,7 @@ mod tests {
         // Where the network does not declare the market, both halves are shut..
         assert!(
             matches!(
-                dormant.check_transaction_standard_in_isolation(&sink_tx(SOMPI_PER_KASPA)),
+                dormant.check_transaction_standard_in_isolation(&sink_tx(SOMPI_PER_KASPA), false),
                 Err(NonStandardError::RejectOutputScriptClass(_, 0))
             ),
             "a dormant network must not relay a sink consensus refuses"
@@ -826,13 +829,13 @@ mod tests {
         // a bare transfer to a sink binds nothing, so it no longer relays (it would burn unrecorded).
         assert!(
             matches!(
-                declares.check_transaction_standard_in_isolation(&sink_tx(SOMPI_PER_KASPA)),
+                declares.check_transaction_standard_in_isolation(&sink_tx(SOMPI_PER_KASPA), false),
                 Err(NonStandardError::RejectUnboundModelSink(_, 0, why)) if why.contains("rides only a lifecycle carrier")
             ),
             "a bare sink binds nothing and must not relay"
         );
         assert!(
-            declares.check_transaction_standard_in_isolation(&bound_carrier(SOMPI_PER_KASPA, 1, SOMPI_PER_KASPA)).is_ok(),
+            declares.check_transaction_standard_in_isolation(&bound_carrier(SOMPI_PER_KASPA, 1, SOMPI_PER_KASPA), false).is_ok(),
             "a carrier buy must relay on a network that has the market"
         );
         assert!(!declares.is_transaction_output_dust(&dusty), "the sink is the one unspendable output that is not dust");
@@ -853,12 +856,12 @@ mod tests {
             (bound_carrier(SOMPI_PER_KASPA, 5, SOMPI_PER_KASPA), "is not the output"),
             (bound_carrier(SOMPI_PER_KASPA, 0, SOMPI_PER_KASPA), "is not the output"),
         ] {
-            match declares.check_transaction_standard_in_isolation(&tx) {
+            match declares.check_transaction_standard_in_isolation(&tx, false) {
                 Err(NonStandardError::RejectUnboundModelSink(_, 1, reason)) => assert!(reason.contains(why), "{why}: {reason}"),
                 other => panic!("{why}: expected an unbound sink at output 1, got {other:?}"),
             }
             assert!(matches!(
-                dormant.check_transaction_standard_in_isolation(&tx),
+                dormant.check_transaction_standard_in_isolation(&tx, false),
                 Err(NonStandardError::RejectOutputScriptClass(_, 1))
             ));
         }
