@@ -63,11 +63,17 @@ pub struct ScheduleTimingPlan {
 }
 
 impl ScheduleTimingPlan {
+    // After the signing tip: one block carries the quorum, another accepts
+    // it, and stability must strictly precede the first release score.
+    fn has_freeze_vote_room(&self, tip_blue: u64) -> bool {
+        self.release_from.saturating_sub(tip_blue) >= 3
+    }
+
     pub fn commitment(&self) -> std::io::Result<Hash64> {
         use sha3::{Digest, Sha3_512};
-        if !(self.ready_after < self.ready_through && self.ready_through < self.release_from
+        if !(self.ready_after < self.ready_through && self.ready_through.checked_add(3).is_some_and(|earliest_signing_tip| self.has_freeze_vote_room(earliest_signing_tip))
             && self.deadline_exclusive.saturating_sub(self.release_from) >= 3) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid SCHEDULE Ready or three-block release window"));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE timing cannot fit freeze confirmation and publication"));
         }
         Ok(Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/timing/v1")
             .chain_update(borsh::to_vec(self)?).finalize().into()))
@@ -242,7 +248,7 @@ impl ScheduleRound {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE vote differs from selected freeze or preparation"));
         }
         let header = native.get_header(tip).map_err(Error::other)?;
-        if header.blue_score >= timing.release_from {
+        if !timing.has_freeze_vote_room(header.blue_score) || native.get_header(block).map_err(Error::other)?.blue_score < timing.ready_through {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE freeze approval outside preparation window"));
         }
         crate::palw_tb1::short_freeze::check_selected_depth(native, block, tip)?;
@@ -525,16 +531,21 @@ mod tests {
     #[test]
     fn release_window_and_ready_capacity_are_committed_before_vss() {
         let plan = ScheduleTimingPlan { governing_plan: Hash64::from_bytes([1; 64]), resources: Hash64::from_bytes([2; 64]),
-            ready_after: 2, ready_through: 6, release_from: 11, deadline_exclusive: 19 };
+            ready_after: 2, ready_through: 6, release_from: 14, deadline_exclusive: 19 };
         let commitment = plan.commitment().unwrap();
         for changed in [ScheduleTimingPlan { ready_after: 1, ..plan }, ScheduleTimingPlan { ready_through: 7, ..plan },
-            ScheduleTimingPlan { release_from: 10, ..plan }, ScheduleTimingPlan { deadline_exclusive: 20, ..plan },
+            ScheduleTimingPlan { release_from: 13, ..plan }, ScheduleTimingPlan { deadline_exclusive: 20, ..plan },
             ScheduleTimingPlan { resources: Hash64::default(), ..plan }, ScheduleTimingPlan { governing_plan: Hash64::default(), ..plan }] {
             assert_ne!(commitment, changed.commitment().unwrap());
         }
-        assert!(ScheduleTimingPlan { release_from: 6, ..plan }.commitment().is_err());
-        assert!(ScheduleTimingPlan { deadline_exclusive: 13, ..plan }.commitment().is_err());
-        assert!(ScheduleTimingPlan { deadline_exclusive: 14, ..plan }.commitment().is_ok());
+        assert!(ScheduleTimingPlan { release_from: 11, ..plan }.commitment().is_err());
+        assert!(ScheduleTimingPlan { release_from: 12, ..plan }.commitment().is_ok());
+        assert!(plan.has_freeze_vote_room(11));
+        assert!(!plan.has_freeze_vote_room(12));
+        assert!(!plan.has_freeze_vote_room(u64::MAX));
+        assert!(ScheduleTimingPlan { ready_through: u64::MAX, ..plan }.commitment().is_err());
+        assert!(ScheduleTimingPlan { deadline_exclusive: 16, ..plan }.commitment().is_err());
+        assert!(ScheduleTimingPlan { deadline_exclusive: 17, ..plan }.commitment().is_ok());
     }
 
     #[test]
