@@ -300,7 +300,7 @@ def binding_preflight(args, rpc):
     source = args.fee_outpoint
     require(source in ROOTS, 'binding requires an approved registrant coin')
     txid, index = source.split(':')
-    daa = snapshot(rpc, args.parent, args.header)
+    daa, tip = snapshot(rpc, args.parent, args.header, include_sink=True)
     with TemporaryDirectory() as temp:
         manifest = Path(temp) / 'manifest.json'
         freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
@@ -310,8 +310,9 @@ def binding_preflight(args, rpc):
     require(entry is not None and entry['scriptPublicKey'] == SCRIPT and entry['amount'] == ROOTS[source],
             'binding funding differs from approved registrant coin')
     check_coin_maturity(entry, review['daa'], review['coinbaseSpendMaturityDaa'])
-    snapshot(rpc, args.parent, args.header)
-    return dict(selectedParent=args.parent, registrantBond=REGISTRANT_BOND, feeOutpoint=source,
+    require(snapshot(rpc, args.parent, args.header, include_sink=True) == (daa, tip),
+            'selected tip changed during binding review')
+    return dict(selectedTip=tip, selectedParent=args.parent, registrantBond=REGISTRANT_BOND, feeOutpoint=source,
                 containerCandidate=CONTAINER, feeCapSompi=LIMITS['binding'])
 
 

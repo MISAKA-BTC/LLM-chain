@@ -337,19 +337,23 @@ class FundingTests(unittest.TestCase):
                 return json.dumps(review)
             entry = dict(amount=amount, scriptPublicKey=SCRIPT, blockDaaScore=10, isCoinbase=True)
             with (patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(manifest.read_bytes()).hexdigest(),)),
-                  patch('smol_admission_carriers.snapshot', return_value=20) as snapshot,
+                  patch('smol_admission_carriers.snapshot', return_value=(20, 'tip')) as snapshot,
                   patch('smol_admission_carriers.spendable', return_value={source:entry}),
                   patch('smol_admission_carriers.subprocess.check_output', side_effect=native) as builder):
                 self.assertEqual(binding_preflight(args, rpc)['feeOutpoint'], source)
                 self.assertEqual(snapshot.call_count, 2)
-                snapshot.return_value = 19
+                snapshot.return_value = (19, 'tip')
                 with self.assertRaisesRegex(ValueError, 'reviewed DAA'):
                     binding_preflight(args, rpc)
-                snapshot.return_value = 20
+                snapshot.return_value = (20, 'tip')
+                snapshot.side_effect = [(20, 'tip'), (20, 'sibling')]
+                with self.assertRaisesRegex(ValueError, 'selected tip changed'):
+                    binding_preflight(args, rpc)
+                snapshot.side_effect = None
                 manifest.write_bytes(b'other committee')
                 with self.assertRaisesRegex(ValueError, 'unexpected approved file'):
                     binding_preflight(args, rpc)
-                self.assertEqual(builder.call_count, 2)
+                self.assertEqual(builder.call_count, 3)
 
     def test_binding_acceptance_controls_each_admission_spend(self):
         row = {'class':CLASS, 'inventory':INVENTORY, 'container':None}
