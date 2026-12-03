@@ -42,6 +42,9 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-recovery \
 
 `misaka --network testnet-12 --rpc "$WRPC" mining review-tb1-recovery --pinned-block "$BLOCK" --approved-assignment "$APPROVED_ASSIGNMENT"`
 
+実収録の照合では、資金署名時に記録した取引IDを `--expected-transaction "$RECOVERY_TXID"` で渡す。ブロック本体を保持するノードで、Merkle root、唯一のlifecycle取引のID、保存された証明書とのバイト一致を確認する。4台には同じ `BLOCK`・assignment・取引IDを指定し、各出力の `verifiedRecoveryTransaction`、`recoveryBlock`、`dutyAssignment`、`successorKeyCommitments`、`palwCommitment` を比較する。本体が枝刈り済みのノードでは元の照会で状態を確認でき、取引IDの実照合は未確認として記録する。
+
+
 4台の同じblockで出力を照合する。後続の鍵登録コマンドの `ASSIGNMENT` には、この結果の `dutyAssignment` を使用する。`approvedAssignment` は4席の鍵を含む署名本文のdigestで、独立に照合する。
 
 **初回5件の資金見積もり。** testnet-12の現行CLIで1入力・同一鍵への釣銭1出力、rentなし、置換なしの場合。3署名の復旧certificateは554,025 sompi、後継鍵登録は各652,062 sompi、4席分で2,608,248 sompi、合計3,162,273 sompi。4署名を収録する場合の復旧分は611,875 sompi、合計3,220,123 sompi。各入力額はその取引の手数料を超え、釣銭・storage Mass・成熟等の条件を満たす必要がある。これらは予算算出値で、支出承認や実決済額ではない。VSSの後続取引は別途見積もる。[署名前レビュー](tb1_common_recovery_request.py)・[CLIの算定処理](../../misaka/pq/validator-core/src/palw_carrier.rs)。

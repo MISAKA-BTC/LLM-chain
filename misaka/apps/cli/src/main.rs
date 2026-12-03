@@ -462,6 +462,9 @@ enum MiningCmd {
         pinned_block: kaspa_consensus_core::Hash64,
         #[arg(long)]
         approved_assignment: kaspa_consensus_core::Hash64,
+        /// Authenticate the full recovery block and match the funded lifecycle transaction.
+        #[arg(long)]
+        expected_transaction: Option<kaspa_consensus_core::Hash64>,
     },
     /// Verify a quorum-authorized TB1 recovery and prepare its funded packet at the selected sink.
     #[cfg(unix)]
@@ -3775,8 +3778,8 @@ async fn run_cli() -> std::process::ExitCode {
             Ok(())
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ReviewTb1Recovery { pinned_block, approved_assignment }) => Box::pin(async move {
-            paid_submission::review_tb1_recovery(ctx, pinned_block, approved_assignment).await
+        Command::Mining(MiningCmd::ReviewTb1Recovery { pinned_block, approved_assignment, expected_transaction }) => Box::pin(async move {
+            paid_submission::review_tb1_recovery(ctx, pinned_block, approved_assignment, expected_transaction).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1Recovery {

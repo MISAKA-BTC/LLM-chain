@@ -145,7 +145,7 @@ pub async fn fund_mad2_enrollment(
     Ok(())
 }
 
-pub async fn review_tb1_recovery(ctx: &Ctx, pinned: Hash64, approved: Hash64) -> CliResult {
+pub async fn review_tb1_recovery(ctx: &Ctx, pinned: Hash64, approved: Hash64, expected_transaction: Option<Hash64>) -> CliResult {
     use kaspa_consensus_core::palw_tb1::common_rebootstrap;
     let node = wallet::connect(ctx).await?;
     let (view, _) = selected_carriage(&node, pinned).await?;
@@ -161,11 +161,24 @@ pub async fn review_tb1_recovery(ctx: &Ctx, pinned: Hash64, approved: Hash64) ->
     }
     let certificate = view.state.tb1_cohort_certificate(duty).map_err(error)?
         .ok_or_else(|| error("missing initial recovery certificate"))?;
-    let block = node.client.get_block(receipt.block, false).await.map_err(error)?;
+    let block = node.client.get_block(receipt.block, expected_transaction.is_some()).await.map_err(error)?;
+    if !block.verbose_data.as_ref().is_some_and(|v| v.is_chain_block && v.hash == receipt.block && v.selected_parent_hash == receipt.parent) {
+        return Err(error("recovery receipt differs from the selected chain"));
+    }
     let header = kaspa_consensus_core::header::Header::try_from(&block.header).map_err(error)?;
     if kaspa_consensus_core::hashing::header::hash(&header) != receipt.block
         || !header.direct_parents().contains(&receipt.parent) {
         return Err(error("recovery receipt differs from the inclusion header"));
+    }
+    if let Some(expected) = expected_transaction {
+        let body = kaspa_consensus_core::block::Block::try_from(block).map_err(error)?;
+        kaspa_consensus_core::palw_tb1::verify_accepted_body(&body, receipt.block)
+            .map_err(|why| error(format!("invalid recovery block body: {why:?}")))?;
+        let mut carriers = body.transactions.iter().filter(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE);
+        let tx = carriers.next().ok_or_else(|| error("recovery block has no lifecycle transaction"))?;
+        if carriers.next().is_some() || tx.id() != expected || tx.payload != certificate {
+            return Err(error("recovery block differs from the funded transaction or retained certificate"));
+        }
     }
     let (authority, _) = common_rebootstrap::key_bound_signed_preview(
         &certificate, &node.params, header.daa_score, header.blue_score,
@@ -174,7 +187,7 @@ pub async fn review_tb1_recovery(ctx: &Ctx, pinned: Hash64, approved: Hash64) ->
     selected_carriage_header(&node, pinned, view.parent, view.committed_root).await?;
     println!("{}", serde_json::json!({
         "approvedAssignment":approved, "dutyAssignment":duty, "successorKeyCommitments":keys,
-        "recoveryBlock":receipt.block, "recoveryDaa":header.daa_score, "recoveryBlue":header.blue_score,
+        "verifiedRecoveryTransaction":expected_transaction, "recoveryBlock":receipt.block, "recoveryDaa":header.daa_score, "recoveryBlue":header.blue_score,
         "pinnedBlock":pinned, "stateParent":view.parent, "palwCommitment":view.committed_root,
     }));
     Ok(())
