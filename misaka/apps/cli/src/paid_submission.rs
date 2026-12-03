@@ -44,9 +44,13 @@ pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_j
 }
 
 fn write_new_json(path: &Path, value: &impl Serialize) -> CliResult {
+    persist_new(path, |file| serde_json::to_writer(file, value).map_err(error))
+}
+
+fn persist_new(path: &Path, write: impl FnOnce(&mut File) -> CliResult) -> CliResult {
     let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut pending = tempfile::NamedTempFile::new_in(directory).map_err(error)?;
-    serde_json::to_writer(&mut pending, value).map_err(error)?;
+    write(pending.as_file_mut())?;
     pending.as_file().sync_all().map_err(error)?;
     pending.persist_noclobber(path).map_err(error)?;
     File::open(directory).and_then(|dir| dir.sync_all()).map_err(error)
@@ -731,8 +735,28 @@ pub async fn fund_tb1_ready(
     Ok(())
 }
 
+pub async fn prove_tb1_keys(
+    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, custody: &Path, output: &Path,
+) -> CliResult {
+    use std::io::Write;
+    let node = wallet::connect(ctx).await?;
+    let (view, _) = selected_carriage(&node, pinned).await?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("TB1 possession signatures require the current sink"));
+    }
+    let proofs = misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_key_proofs(
+        &node.params, &view.state, assignment, seat, custody,
+    ).map_err(error)?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("selected tip changed while preparing TB1 possession signatures"));
+    }
+    persist_new(output, |file| file.write_all(&proofs).map_err(error))?;
+    println!("{}", serde_json::json!({"pinnedBlock":pinned,"assignment":assignment,"seat":seat,"proofBytes":proofs.len(),"output":output}));
+    Ok(())
+}
+
 pub async fn prepare_tb1_binding(
-    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: &Path, funding: &Path, destination: &Path,
+    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: Option<&Path>, proofs_file: Option<&Path>, funding: &Path, destination: &Path,
 ) -> CliResult {
     use misaka_cli::paid_hex64;
     let node = wallet::connect(ctx).await?;
@@ -745,7 +769,17 @@ pub async fn prepare_tb1_binding(
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during TB1 key registration review"));
     }
-    let packet = paid_hex64::prepare_tb1_key_binding(&node.params, &view.state, assignment, seat, owner, custody, input).map_err(error)?;
+    let packet = match (custody, proofs_file) {
+        (Some(keys), None) => paid_hex64::prepare_tb1_key_binding(&node.params, &view.state, assignment, seat, owner, keys, input),
+        (None, Some(path)) => {
+            let proofs = paid_hex64::read(path, misaka_palw_remote::tb1_exposure::common_keys::COMMON_ROLE_KEY_PROOF_BYTES).map_err(error)?;
+            paid_hex64::prepare_tb1_key_binding_from_proofs(&node.params, &view.state, assignment, seat, owner, &proofs, input)
+        }
+        _ => return Err(error("supply exactly one of --custody and --proofs-file")),
+    }.map_err(error)?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("selected tip changed while preparing the signed TB1 binding"));
+    }
     save(destination, pinned, node.params.genesis.hash, &packet)?;
     println!("{packet}");
     Ok(())

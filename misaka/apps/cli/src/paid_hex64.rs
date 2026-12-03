@@ -1073,13 +1073,21 @@ pub fn prepare_tb1_key_binding(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
     owner: &std::path::Path, custody: &std::path::Path, funding: Funding,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let proofs = misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_key_proofs(params, state, assignment, seat, custody)?;
+    prepare_tb1_key_binding_from_proofs(params, state, assignment, seat, owner, &proofs, funding)
+}
+
+pub fn prepare_tb1_key_binding_from_proofs(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    owner: &std::path::Path, proofs: &[u8], funding: Funding,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let point = state.last_point().ok_or("missing selected TB1 state")?;
     if state.bond(&kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(funding.point)).is_some() {
         return Err("use a separate fee UTXO outside registered bonds".into());
     }
     let input = funding.point;
     let amount = funding.output.value;
-    let wire = misaka_palw_remote::tb1_exposure::common_keys::sign_common_role_keys(params, state, assignment, seat, owner, custody)?;
+    let wire = misaka_palw_remote::tb1_exposure::common_keys::authorize_common_role_key_proofs(params, state, assignment, seat, owner, proofs)?;
     let transaction = fund(&Config::new(params.clone()), funding, wire)?;
     let tx = kaspa_consensus_core::tx::Transaction::try_from(transaction.clone())?;
     let change = tx.outputs.first().ok_or("missing TB1 binding change")?.value;

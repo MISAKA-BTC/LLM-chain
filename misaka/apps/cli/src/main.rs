@@ -716,6 +716,20 @@ enum MiningCmd {
         #[arg(long)]
         existing_only: bool,
     },
+    /// Sign the assigned seat's key possession statements on the custody host.
+    #[cfg(unix)]
+    ProveTb1Keys {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        assignment: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        seat: u8,
+        #[arg(long)]
+        custody: std::path::PathBuf,
+        #[arg(long)]
+        output_proofs: std::path::PathBuf,
+    },
     /// Sign one assigned TB1 seat's key registration and save its funded lifecycle packet.
     #[cfg(unix)]
     BindTb1Keys {
@@ -727,8 +741,11 @@ enum MiningCmd {
         seat: u8,
         #[arg(long)]
         owner_seed: std::path::PathBuf,
-        #[arg(long)]
-        custody: std::path::PathBuf,
+        #[arg(long, required_unless_present = "proofs_file", conflicts_with = "proofs_file")]
+        custody: Option<std::path::PathBuf>,
+        /// Public possession statements exported by prove-tb1-keys.
+        #[arg(long, required_unless_present = "custody")]
+        proofs_file: Option<std::path::PathBuf>,
         #[arg(long)]
         funding: std::path::PathBuf,
         #[arg(long)]
@@ -3921,8 +3938,12 @@ async fn run_cli() -> std::process::ExitCode {
             Ok(())
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::BindTb1Keys { pinned_block, assignment, seat, owner_seed, custody, funding, output_packet }) => Box::pin(async move {
-            paid_submission::prepare_tb1_binding(ctx, pinned_block, assignment, seat, &owner_seed, &custody, &funding, &output_packet).await
+        Command::Mining(MiningCmd::ProveTb1Keys { pinned_block, assignment, seat, custody, output_proofs }) => Box::pin(async move {
+            paid_submission::prove_tb1_keys(ctx, pinned_block, assignment, seat, &custody, &output_proofs).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::BindTb1Keys { pinned_block, assignment, seat, owner_seed, custody, proofs_file, funding, output_packet }) => Box::pin(async move {
+            paid_submission::prepare_tb1_binding(ctx, pinned_block, assignment, seat, &owner_seed, custody.as_deref(), proofs_file.as_deref(), &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::RegisterPaidHex64 { pinned_block, preparation, request, output_packet }) => Box::pin(async move {
