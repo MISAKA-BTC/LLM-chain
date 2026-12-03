@@ -756,7 +756,7 @@ pub async fn prove_tb1_keys(
 }
 
 pub async fn prepare_tb1_binding(
-    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: Option<&Path>, proofs_file: Option<&Path>, funding: &Path, destination: &Path,
+    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: Option<&Path>, proofs_file: Option<&Path>, owner_journal: Option<&Path>, funding: &Path, destination: &Path,
 ) -> CliResult {
     use misaka_cli::paid_hex64;
     let node = wallet::connect(ctx).await?;
@@ -769,13 +769,13 @@ pub async fn prepare_tb1_binding(
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during TB1 key registration review"));
     }
-    let packet = match (custody, proofs_file) {
-        (Some(keys), None) => paid_hex64::prepare_tb1_key_binding(&node.params, &view.state, assignment, seat, owner, keys, input),
-        (None, Some(path)) => {
+    let packet = match (custody, proofs_file, owner_journal) {
+        (Some(keys), None, None) => paid_hex64::prepare_tb1_key_binding(&node.params, &view.state, assignment, seat, owner, keys, input),
+        (None, Some(path), Some(journal)) => {
             let proofs = paid_hex64::read(path, misaka_palw_remote::tb1_exposure::common_keys::COMMON_ROLE_KEY_PROOF_BYTES).map_err(error)?;
-            paid_hex64::prepare_tb1_key_binding_from_proofs(&node.params, &view.state, assignment, seat, owner, &proofs, input)
+            paid_hex64::prepare_tb1_key_binding_from_proofs(&node.params, &view.state, assignment, seat, owner, journal, &proofs, input)
         }
-        _ => return Err(error("supply exactly one of --custody and --proofs-file")),
+        _ => return Err(error("supply --custody or both --proofs-file and --owner-journal")),
     }.map_err(error)?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed while preparing the signed TB1 binding"));

@@ -744,8 +744,11 @@ enum MiningCmd {
         #[arg(long, required_unless_present = "proofs_file", conflicts_with = "proofs_file")]
         custody: Option<std::path::PathBuf>,
         /// Public possession statements exported by prove-tb1-keys.
-        #[arg(long, required_unless_present = "custody")]
+        #[arg(long, required_unless_present = "custody", requires = "owner_journal")]
         proofs_file: Option<std::path::PathBuf>,
+        /// Existing writable signing journal directory on the bond owner's host.
+        #[arg(long, requires = "proofs_file", conflicts_with = "custody")]
+        owner_journal: Option<std::path::PathBuf>,
         #[arg(long)]
         funding: std::path::PathBuf,
         #[arg(long)]
@@ -3942,8 +3945,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::prove_tb1_keys(ctx, pinned_block, assignment, seat, &custody, &output_proofs).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::BindTb1Keys { pinned_block, assignment, seat, owner_seed, custody, proofs_file, funding, output_packet }) => Box::pin(async move {
-            paid_submission::prepare_tb1_binding(ctx, pinned_block, assignment, seat, &owner_seed, custody.as_deref(), proofs_file.as_deref(), &funding, &output_packet).await
+        Command::Mining(MiningCmd::BindTb1Keys { pinned_block, assignment, seat, owner_seed, custody, proofs_file, owner_journal, funding, output_packet }) => Box::pin(async move {
+            paid_submission::prepare_tb1_binding(ctx, pinned_block, assignment, seat, &owner_seed, custody.as_deref(), proofs_file.as_deref(), owner_journal.as_deref(), &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::RegisterPaidHex64 { pinned_block, preparation, request, output_packet }) => Box::pin(async move {
