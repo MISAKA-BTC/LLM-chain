@@ -863,3 +863,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - SCHEDULEのVSS・Ready走査でnative受付索引が枝刈り済みでも、選択親本文のcoinbase 1件で受理ヘッダーのaccepted ID rootを再現できれば、役務取引がない区間を通過する。通常の台帳検査と同じroot関数を共有し、走査枠は1件消費。他取引を含む区間、本文欠落、DB障害は通過しない。境界回帰を追加しRust構文・差分を確認。実pruned IBD、通常取引を含む受付履歴の復元は未確認。
 - SCHEDULEのVSS・Ready走査で、受付索引欠落時に単一親・全件受理の区間も復元可能にした。保持本文、全tx ID、受理ヘッダーの完全なaccepted ID rootを照合してから本文順に役務取引を読む。走査残枠とMerkle作業領域を先に検査する。部分受理・複数親から役務の受付順序は推定しない。順序・部分受理・複数親の回帰を追加。Rust構文と差分のみ確認。一般の受付索引保持と実pruned IBDは未完了。
 - SCHEDULEのfreeze証明とrelease batchの読取りにも、枝刈り済み受付の選択親本文照合を接続。受理ヘッダーが裏付ける範囲で、指定搬送block・一意の取引ID・funded lifecycleを検査する。本文にあるだけの部分受理、異なる搬送block、coinbaseでは公開扱いしない。該当ケースを既存回帰に追加。Rust構文・差分のみ確認。複数親・部分受理の一般復元、実pruned IBDは未完了。
+- SCHEDULEの一般履歴を調査。with_accepted_archive_v2 は枝刈り対象と同じAcceptanceData DBキーを参照するため、独立した復元元にはならない。RFC-0014 §3に復元可能な2条件とarchival・pruned照合対象を記録。通常起動でwith_exec_carrier_readerを呼ぶ箇所とCarrierHistory具体実装も未確認。初回有償ClaimのFinalと、受賞後のExecCredit割当に必要なこの実装を区別する。

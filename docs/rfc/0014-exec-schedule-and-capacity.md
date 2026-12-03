@@ -28,6 +28,16 @@ ScheduleIdは対象集合、authority、seed、割当、未来slotを束縛す�
 
 未発効のSCHEDULE公開codec案では、RoundRefはSHA3-512で ASCII `MISAKA/TB1/SCHEDULE/round/v1`、network、suite、世代・round（各u64 big-endian）、roster、事前timing plan IDの順に束縛する。FreezeIdは別domain `MISAKA/TB1/SCHEDULE/freeze/v1`、RoundRef、QualRoot、freeze block、固定長BorshのScheduleFreezeの順で同じhashを使う。timing plan IDはASCII `MISAKA/TB1/SCHEDULE/timing/v2` とBorshの元計画ID・資源参照（各64 B）、VSSの交換・complaint・reveal終了境界、Ready開始境界（exclusive）・終了境界（inclusive）・公開下限（inclusive）・終了（exclusive）の順のblue score（各u64 little-endian）をSHA3-512で束縛する。VSSの各終了境界からReady開始境界までは厳密な昇順とし、Ready開始境界はconsistency終了を兼ねる。Nodeは4 dealerの公開終端を同一選択枝の各phaseで受理された有入力の搬送取引から再構成する。VSSとReadyは共通の受理取引走査上限を使用する。Ready終了と公開下限のblue差は最小6とする。Ready終了と同じscoreでfreezeした最速例でも、確認3辺、freeze証明の搬送・受理各1辺、受理から公開下限まで1以上を要する。署名時にも元のfreezeがReady終了以降であり、現在tipから公開下限まで3以上残ることを照合する。holderは選択tipが公開下限に到達し、freeze証明の受理と元の資格を確認してから署名する。公開窓には、この観測tipと、その後の搬送・受理・certificateの3ブロックを収容する最小幅4を要求する。搬送blockの選択親でも公開下限への到達を確認する。署名前に論理roundのFreezeIdとrelease本文のdigestを永続化し、同一席の再送は同じ本文に限る。これは実際の包含を保証する値ではない。VSS準備時のRoundRefは後で固定するcredit集合に依存しない。このcodec案のrosterは順序付きTB1座標・ML-DSA-87公開鍵の既存Tb1Roster commitmentとする。準備では全dealerの終端とReady票を照合し、公開時は準備済みrosterと元のrelease期間・署名済みshareを再照合する。Ready票は選択親を起点に準備窓内の各受理blockのacceptance dataから取得する。搬送blockのindexと取引IDを本文と照合し、受理blockのblue scoreをReadyの位置とする。履歴・本文が欠ければqualificationを生成しない。生成・受理は、このcontextに一致するrelease certificateから復元したseedを使う。公開profileの採択と、選択枝上の計画・qualification・release gateの認証が別途必要である。
 
+SCHEDULEのVSS・Ready走査、freeze証明、release batchには、受付block、搬送block、本文中のindex、取引IDを対応付けた選択枝の履歴を使う。受付索引を枝刈りした場合、現在の候補実装がヘッダーから復元できる範囲は次のとおり。
+
+| 受理ヘッダーと保持本文から照合できる内容 | 走査・公開記録の扱い |
+|---|---|
+| 選択親のcoinbase 1件でaccepted ID rootが一致 | 走査枠を1件消費し、この区間の役務取引は0件とする。 |
+| 直接親が1つで、その本文の全取引IDがaccepted ID rootと一致 | 本文順に走査する。公開記録は指定した搬送blockの一意な有入力lifecycle取引に結び付ける。 |
+| 上記以外（部分受理、複数親で役務取引を含む場合など） | 元の受付座標または同じ選択枝で正規に再現した座標が必要。取得できるまで履歴欠落として扱う。 |
+
+accepted ID rootはソート済みID列を用いるため、単独では搬送元・元の受付順序を復元できない。archivalとpruned IBDの照合では、同じ選択親における受付座標、qualification、certificateを比較する。欠落時の停止は復元成功に数えない。
+
 未発効の4席SCHEDULE案では、安定化blockはfreeze証明取引を受理した選択blockとする。証明取引はlifecycle payload `TB1SFS01`、FreezeId（64 B）、席番号（1 B）とML-DSA-87署名（4,627 B）の3組を昇順で運ぶ。署名本文はFreezeId、contextは `MISAKA/TB1/SCHEDULE/short-freeze/v1`。資格確認済みの元rosterを使用し、証明搬送blockの選択親でRFC-0006の短時間候補と同じ3辺・blue差3・DAA差1を検査する。署名者の選び方と証明取引IDはseedに混ぜない。これらは候補codecの規則であり、公開網への採択とholder側の永続署名ロックを要する。
 
 同codec案のrelease batchは既存の `TB1REL01` とML-DSA-87を使う。freeze、安定化、batch搬送、取引受理、certificateの順に選択枝上の異なるblockを参照する。readerは受理記録からbatch取引IDと本文の位置を確認し、各署名票を受理blockのblue scoreに結合する。事前固定した公開窓で搬送・受理された票からcertificateを再構成し、既存batch-certificate commitmentの参照欄にbatch取引IDを用い、certificate blockのcoinbaseと照合する。生成側はcandidateの選択親までに受理されたbatchと予定blue scoreから同じcommitmentを求める。予定blue scoreは親より大きく、元の公開窓内でなければならない。受理側は実certificate blockの選択親とblue scoreで再計算し、coinbaseを照合してから認証済みseedを返す。この読取処理の前提は、同じ選択枝で認証した準備記録・安定化条件・公開期限である。公開網の有効化と署名者のshare公開判断は別途必要となる。
