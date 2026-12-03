@@ -50,6 +50,30 @@ impl ScheduleFreeze {
     }
 }
 
+/// Pre-VSS commitment opening for the SCHEDULE reader's blue-score windows.
+/// The governing plan commits the other stages, activation and stability policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct ScheduleTimingPlan {
+    pub governing_plan: Hash64,
+    pub resources: Hash64,
+    pub ready_after: u64,
+    pub ready_through: u64,
+    pub release_from: u64,
+    pub deadline_exclusive: u64,
+}
+
+impl ScheduleTimingPlan {
+    pub fn commitment(&self) -> std::io::Result<Hash64> {
+        use sha3::{Digest, Sha3_512};
+        if !(self.ready_after < self.ready_through && self.ready_through < self.release_from
+            && self.deadline_exclusive.saturating_sub(self.release_from) >= 3) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid SCHEDULE Ready or three-block release window"));
+        }
+        Ok(Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/timing/v1")
+            .chain_update(borsh::to_vec(self)?).finalize().into()))
+    }
+}
+
 /// Independent TB1 round identity for the pending SCHEDULE suite. The suite
 /// and timing-plan IDs must be read from the authenticated pre-VSS plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,16 +102,16 @@ impl ScheduleRound {
     pub fn prepare_on_branch<'a>(
         &self, native: &dyn crate::api::ConsensusApi, parent: Hash64,
         roster: crate::palw_tb1::qualification::Tb1Roster<'a>, round_ref: &'a [u8; 64],
-        resources: Hash64, dealers: &'a [usize], window: crate::palw_tb1::qualification::Tb1PublishedReadyWindow<'_>,
+        timing: &ScheduleTimingPlan, dealers: &'a [usize], dealer_ends: &[Option<crate::palw_tb1::qualification::Tb1DealerEnd>],
         max_span: u64, max_entries: usize, max_ready: usize,
     ) -> std::io::Result<crate::palw_tb1::qualification::Tb1Qualification<'a>> {
         use crate::palw_tb1::{qualification::{Tb1PreparationCut, Tb1Ready, Tb1Qualification}, ready_carrier};
         use std::io::{Error, ErrorKind};
         let invalid = |msg| Error::new(ErrorKind::InvalidData, msg);
-        let after = window.after_blue_score;
-        let deadline = window.deadline_blue_score;
+        let after = timing.ready_after;
+        let deadline = timing.ready_through;
         if round_ref != &self.round_ref().as_bytes() || roster.root().map_err(|_| invalid("invalid SCHEDULE roster"))? != self.roster.as_bytes()
-            || after >= deadline || window.dealer_ends.iter().flatten().any(|end| end.position > after) {
+            || self.timing_plan != timing.commitment()? || dealer_ends.iter().flatten().any(|end| end.position > after) {
             return Err(invalid("inconsistent SCHEDULE preparation inputs"));
         }
         let mut header = native.get_header(parent).map_err(Error::other)?;
@@ -126,8 +150,8 @@ impl ScheduleRound {
         let ready: Vec<_> = records.iter().map(|(dealer, holder, position, end, signature)| Tb1Ready {
             round_ref, dealer_slot: *dealer, holder_slot: *holder, position: *position, end: *end, signature,
         }).collect();
-        let cut = Tb1PreparationCut { round_ref, deadline_position: deadline, observed_through, dealer_ends: window.dealer_ends, ready: &ready };
-        Tb1Qualification::resolve(roster, round_ref, resources.as_bytes(), dealers, &cut, max_ready, ready_carrier::READY_MESSAGE_BYTES)
+        let cut = Tb1PreparationCut { round_ref, deadline_position: deadline, observed_through, dealer_ends, ready: &ready };
+        Tb1Qualification::resolve(roster, round_ref, timing.resources.as_bytes(), dealers, &cut, max_ready, ready_carrier::READY_MESSAGE_BYTES)
             .map_err(|_| invalid("invalid selected SCHEDULE qualification"))
     }
 
@@ -161,9 +185,7 @@ pub struct ScheduleBatch<'a> {
     pub freeze_block: Hash64,
     pub stable_block: Hash64,
     pub suite: Hash64,
-    pub timing_plan: Hash64,
-    pub release_from: u64,
-    pub deadline_exclusive: u64,
+    pub timing: ScheduleTimingPlan,
     pub carrier: Hash64,
     pub batch_tx: Hash64,
     pub accepting: Hash64,
@@ -215,7 +237,9 @@ impl ScheduleBatch<'_> {
         &self, native: &dyn crate::api::ConsensusApi, template_parent: Hash64, certificate_at: u64,
         prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
     ) -> std::io::Result<([u8; 64], ScheduleSeed)> {
-        let Self { freeze, freeze_block, stable_block, suite, timing_plan, release_from, deadline_exclusive, carrier, batch_tx, accepting } = *self;
+        let Self { freeze, freeze_block, stable_block, suite, timing, carrier, batch_tx, accepting } = *self;
+        let timing_plan = timing.commitment()?;
+        let ScheduleTimingPlan { release_from, deadline_exclusive, .. } = timing;
         use crate::palw_tb1::{
             publication::certificate_commitment, release_batch_carrier::decode_release_batch,
             releases::{Tb1ReleaseContext, Tb1ReleaseCut, Tb1ReleaseSet, Tb1SignedRelease},
@@ -363,6 +387,21 @@ pub enum ScheduleSpendError<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_window_and_ready_capacity_are_committed_before_vss() {
+        let plan = ScheduleTimingPlan { governing_plan: Hash64::from_bytes([1; 64]), resources: Hash64::from_bytes([2; 64]),
+            ready_after: 2, ready_through: 6, release_from: 11, deadline_exclusive: 19 };
+        let commitment = plan.commitment().unwrap();
+        for changed in [ScheduleTimingPlan { ready_after: 1, ..plan }, ScheduleTimingPlan { ready_through: 7, ..plan },
+            ScheduleTimingPlan { release_from: 10, ..plan }, ScheduleTimingPlan { deadline_exclusive: 20, ..plan },
+            ScheduleTimingPlan { resources: Hash64::default(), ..plan }, ScheduleTimingPlan { governing_plan: Hash64::default(), ..plan }] {
+            assert_ne!(commitment, changed.commitment().unwrap());
+        }
+        assert!(ScheduleTimingPlan { release_from: 6, ..plan }.commitment().is_err());
+        assert!(ScheduleTimingPlan { deadline_exclusive: 13, ..plan }.commitment().is_err());
+        assert!(ScheduleTimingPlan { deadline_exclusive: 14, ..plan }.commitment().is_ok());
+    }
 
     #[test]
     fn template_marker_is_scoped_to_the_selected_parent_and_candidate_score() {
