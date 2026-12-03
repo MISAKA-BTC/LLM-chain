@@ -2547,6 +2547,10 @@ async fn exercise_prepared_exec_certificate(
         panel_certificate = Some((panel_cert.hash(), *panel_seed.as_bytes()));
 
         let draw = state.qf1_panel_draw(original).expect("ordinary PANEL certificate acceptance recorded the draw");
+        assert_eq!(state.tb1_certificate_pair_for_duty(close.hash(), &draw), Some((exec_cert, panel_close.hash(), panel_cert.hash())));
+        let mut unrelated = draw.clone();
+        unrelated.certificate = exec_cert;
+        assert!(state.tb1_certificate_pair_for_duty(close.hash(), &unrelated).is_none());
         let expected = PanelReplayCut {
             closure: &cohort,
             close: panel_close.hash(),

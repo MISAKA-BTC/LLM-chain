@@ -1111,6 +1111,15 @@ impl PalwChainStateV2 {
     /// Read both accepted publications for an EXEC close from one selected
     /// state. Certificate carriers or local release files alone do not qualify.
     pub fn tb1_certificate_pair(&self, exec_close: Hash64) -> Option<(Hash64, Hash64, Hash64)> {
+        self.find_tb1_certificate_pair(exec_close, None)
+    }
+
+    /// Match the exact publication recorded in this Original's selected G14 duty.
+    pub fn tb1_certificate_pair_for_duty(&self, exec_close: Hash64, duty: &PanelReplayDuty) -> Option<(Hash64, Hash64, Hash64)> {
+        self.find_tb1_certificate_pair(exec_close, Some(duty.certificate))
+    }
+
+    fn find_tb1_certificate_pair(&self, exec_close: Hash64, expected_panel: Option<Hash64>) -> Option<(Hash64, Hash64, Hash64)> {
         let tip = self.last_point()?.block;
         let (_, exec) = self.tb1_certified_exec(tip, exec_close)?;
         let route = self.kernel_route.as_ref()?;
@@ -1119,6 +1128,7 @@ impl PalwChainStateV2 {
             let receipt = self.tb1_panel_close(close)?;
             let panel = self.tb1_panel_certificate(close)?;
             (receipt.block == close && receipt.exec_close == exec_close && receipt.exec_certificate == exec.certificate()
+                && expected_panel.is_none_or(|expected| panel.certificate() == expected)
                 && panel.close == close && panel.freeze_id == receipt.closure.commitment(receipt.parent))
                 .then_some((exec.certificate(), close, panel.certificate()))
         })

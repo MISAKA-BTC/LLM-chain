@@ -60,10 +60,13 @@ def collect(peers, child, claim, marker, attempt, fixture, directory):
     for peer in peers[1:]:
         require(pinned_carriage(peer, child) == carriage, "Final state carriage differs across nodes")
 
+    headers = {}
+
     def save_block(name, block, transactions=True):
         path = directory / (name + ".json")
         body = block_read(peers[0], block, transactions)
         require(body["verboseData"]["isChainBlock"] is True, "evidence block is outside selected chain")
+        headers[path] = body["header"]
         write_new(path, body)
         return path
 
@@ -101,9 +104,17 @@ def collect(peers, child, claim, marker, attempt, fixture, directory):
     require(int(snapshot, 16) != 0, "missing EXEC difficulty snapshot")
     close_daa = winner.get("closeDaa")
     require(type(close_daa) is int and close_daa >= 0
-            and close_daa == json.loads(close.read_text())["header"]["daaScore"],
+            and close_daa == headers[close]["daaScore"],
             "winner target refers to a different EXEC close DAA")
     verify_winner(winner, attempt)
+    tb1 = verified["tb1"]
+    exec_cert = save_block("exec-certificate", hash64(tb1["execCertificate"]), False)
+    panel_close = save_block("panel-close", hash64(tb1["panelClose"]), False)
+    panel_cert = save_block("panel-certificate", hash64(tb1["panelCertificate"]), False)
+    path = [close, exec_cert, original, panel_close, panel_cert, approval, final_block, committing_child]
+    blue = [headers[file]["blueScore"] for file in path]
+    require(all(type(n) is int and 0 <= n < 2**64 for n in blue) and all(a < b for a, b in zip(blue, blue[1:])),
+            "TB1 publications and Final evidence are out of selected-chain order")
     after = observe(peers, child)
     require(after["checkpoint"] == checkpoint, "Final checkpoint moved during collection")
     for prior, current in zip(before["nodes"], after["nodes"]):

@@ -23,7 +23,7 @@ def winner_report(v):
 
 
 class FinalCollectionTest(unittest.TestCase):
-    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False, excluded=None, wrong_cut=False):
+    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False, excluded=None, wrong_cut=False, swapped_publications=False):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
         checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
@@ -31,8 +31,13 @@ class FinalCollectionTest(unittest.TestCase):
         report = dict(claim=h(6), finalMarker=h(7), finalBlock=h(2), originalBlock=h(8), close=h(9),
                       approvalBlock=h(10), attempt=attempt, court="ReplayVerified", point=h(2), actor=h(13), committedRoot=h(4),
                       committingChild=h(1), genesis=t12.GENESIS, params=checkpoint["params"], schedule=checkpoint["schedule"])
-        verified = dict(report, winner=winner_report(VECTORS[1]) if winner else None,
+        verified = dict(report, tb1=dict(execCertificate=h(16), panelClose=h(17), panelCertificate=h(18)), winner=winner_report(VECTORS[1]) if winner else None,
                         g14Approval=dict(block=h(10), actor=h(13), producerActor=h(14), executorActor=h(15)) if approval else {})
+        if swapped_publications:
+            verified["tb1"]["execCertificate"], verified["tb1"]["panelCertificate"] = h(18), h(16)
+        order = [h(i) for i in (9, 16, 8, 17, 18, 10, 2, 1)]
+        def read_block(peer, block, transactions):
+            return dict(verboseData=dict(isChainBlock=True), header=dict(daaScore=100, blueScore=order.index(block)))
         if wrong_cut:
             verified["winner"]["closeDaa"] += 1
         if excluded:
@@ -46,7 +51,7 @@ class FinalCollectionTest(unittest.TestCase):
         node.call.return_value = dict(network="testnet-12")
         with (patch.object(t12, "observe", side_effect=[fleet, after]),
               patch.object(t12, "pinned_carriage", return_value=state) as carriage,
-              patch.object(t12, "block_read", return_value=dict(verboseData=dict(isChainBlock=True), header=dict(daaScore=100))),
+              patch.object(t12, "block_read", side_effect=read_block),
               patch.object(t12.subprocess, "check_output",
                            side_effect=[json.dumps(report), json.dumps(verified)])):
             result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root)
@@ -57,7 +62,7 @@ class FinalCollectionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             for reason, kwargs in (("checkpoint moved", dict(reorg=True)), ("winner-only", dict(winner=False)),
-                                   ("approval body missing", dict(approval=False)), ("consensus profile", dict(wrong_profile=True)),
+                                   ("out of selected-chain order", dict(swapped_publications=True)), ("approval body missing", dict(approval=False)), ("consensus profile", dict(wrong_profile=True)),
                                    ("different checkpoint", dict(wrong_child=True)), ("different EXEC close DAA", dict(wrong_cut=True)),
                                    ("independent selected seat", dict(excluded="producerActor")),
                                    ("independent selected seat", dict(excluded="executorActor"))):

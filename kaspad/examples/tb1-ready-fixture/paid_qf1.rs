@@ -687,6 +687,9 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
                 return Err("Original has no registered paid HEX64 descriptor".into());
             };
             if !reg.ticket_qualified_panel { return Err("Original predates winner-only Panel admission".into()); }
+            let (exec_publication, panel_close, panel_publication) = state.tb1_certificate_pair_for_duty(close.hash(), &draw)
+                .ok_or("Final G14 duty has no matching EXEC and PANEL certificate pair")?;
+            report["tb1"] = serde_json::json!({"execCertificate":exec_publication,"panelClose":panel_close,"panelCertificate":panel_publication});
             let close_daa = close.header.daa_score;
             if !params.palw_ticket_qualified_panel_active_at(close_daa)
                 || params.palw_paid_registration_target(close_daa) != Some((reg.difficulty, reg.target)) {

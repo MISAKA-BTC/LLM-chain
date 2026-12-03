@@ -884,3 +884,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - testnet-12 DAA 23,820で初回復旧・4鍵登録の承認済み5入力を4ノードで照会。各照会前後のsink、4台のsinkとヘッダーPALW state rootが一致。5入力とも所有者script・額・確認DAA・非coinbaseが一致し、mempool/orphan競合・PALW拘束・stake登録は観測されず。使用時は再照合する。署名・送信なし。証跡 docs/evidence/palw/testnet12-tb1-initial-inputs-23820.json。
 - 初回TB1の公開certificate組立は、4席から届いても全署名を検証し、元席番号順に3席だけを収録する。Mass事前審査も実収録3署名に合わせ、承認済み復旧手数料上限554,025 sompiを超える4署名形式の生成を回避。試験専用ML-DSA-87鍵による4席・不正な第4票の拒否を含むPython 55件成功。実席署名・公開送信なし。
 - 初回TB1復旧のノード設定検査と署名対象ruleset生成で、既配備params IDと採択済み段階表をともに照合する。旧params IDを取り違えた候補が別の署名対象を生成できた箇所を修正。固定値をDAA 23,770の4台の証跡・署名前の運用検査と照合。関連Python 60件成功。Rustは構文・差分確認のみ。発効DAA・署名・配備は未実施。
+- 公開Finalの4台照合で、元EXEC closeとG14 dutyの証明書に一致するEXEC・PANEL公開を同じFinal状態から取得。両certificateとPANEL closeの選択枝ヘッダーを保存し、EXEC closeからFinalの子まで8段階のblue score順を検査する。公開順逆転を含むオフラインPython対象2試験成功。Rust回帰を追加し構文のみ確認。公開Finalは未観測。
