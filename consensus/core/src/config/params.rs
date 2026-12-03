@@ -267,6 +267,10 @@ impl BlockrateParams {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OverrideParams {
+    /// Optional complete private-network SCHEDULE profile. Its fields enter network identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_exec_schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
+
     /// Timestamp deviation tolerance (in seconds)
     pub timestamp_deviation_tolerance: Option<u64>,
 
@@ -315,6 +319,7 @@ pub struct OverrideParams {
 impl From<Params> for OverrideParams {
     fn from(p: Params) -> Self {
         Self {
+            palw_exec_schedule: p.palw_exec_schedule,
             timestamp_deviation_tolerance: Some(p.timestamp_deviation_tolerance),
             pre_crescendo_target_time_per_block: Some(p.pre_crescendo_target_time_per_block),
             difficulty_window_size: Some(p.difficulty_window_size),
@@ -6694,7 +6699,7 @@ impl Params {
             palw_tb1_common_roles_v1: self.palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1: self.palw_t12_initial_recovery_v1,
             palw_winner_difficulty: self.palw_winner_difficulty,
-            palw_exec_schedule: self.palw_exec_schedule,
+            palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1: self.palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,

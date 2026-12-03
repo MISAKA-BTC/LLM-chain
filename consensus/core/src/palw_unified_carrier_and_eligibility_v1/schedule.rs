@@ -10,7 +10,8 @@ use crate::{Hash64, palw_state_v2::PalwBondKeyV2};
 
 /// Candidate native clock. The variant and epoch are committed by the
 /// network profile before use. No shipped network selects this rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum NativeRateClockPolicy {
     SelectedParentMedianV1 { origin_ms: u64 },
 }
@@ -26,7 +27,8 @@ impl NativeRateClockPolicy {
 
 /// Shipped only with an adopted common carrier profile. A winner profile
 /// can operate independently while the schedule suite is pending.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchedulePolicy {
     pub rate_clock: NativeRateClockPolicy,
     pub history_blocks: u32,

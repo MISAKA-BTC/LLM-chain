@@ -41,8 +41,12 @@ pub fn capture(
 
 fn is_packet(tx: &Transaction) -> bool {
     tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && !tx.inputs.is_empty()
-        && [b"TB1SPL01", b"TB1VSP01", b"TB1RDY01", b"TB1SFS01", b"TB1REL01"].iter()
-            .any(|tag| tx.payload.starts_with(tag.as_slice()))
+        && is_retained_payload(&tx.payload)
+}
+
+pub(super) fn is_retained_payload(payload: &[u8]) -> bool {
+    [b"TB1SPL01", b"TB1VSP01", b"TB1RDY01", b"TB1SFS01", b"TB1REL01"].iter()
+            .any(|tag| payload.starts_with(tag.as_slice()))
 }
 
 impl SchedulePolicy {

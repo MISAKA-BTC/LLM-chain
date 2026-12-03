@@ -83,7 +83,37 @@ fn validate_hold(
     Ok(())
 }
 
+fn check_acceptance_ring(route: &PalwKernelRouteStateV1) -> io::Result<()> {
+    use super::history::{NEXT, POINT, SLOT, ScheduleAcceptance, is_retained_payload};
+    let mut blocks = BTreeSet::new();
+    for (index, (suffix, raw)) in rows(route, SLOT).enumerate() {
+        let slot = u32::from_be_bytes(suffix.try_into().map_err(|_| invalid())?);
+        if slot as usize != index || !blocks.insert(borsh::from_slice::<Hash64>(raw)?) {
+            return Err(invalid());
+        }
+    }
+    let mut cursors = rows(route, NEXT);
+    match cursors.next() {
+        None if blocks.is_empty() => {}
+        Some(([], bytes)) if !blocks.is_empty() && borsh::from_slice::<u32>(bytes)? as usize <= blocks.len() => {}
+        _ => return Err(invalid()),
+    }
+    if cursors.next().is_some() { return Err(invalid()); }
+    for (suffix, raw) in rows(route, POINT) {
+        if !blocks.remove(&id(suffix)?) { return Err(invalid()); }
+        let Some(view) = borsh::from_slice::<Option<ScheduleAcceptance>>(raw)? else { continue };
+        let mut positions = BTreeSet::new();
+        let mut transactions = BTreeSet::new();
+        if view.rows.len() as u64 > view.entries || view.rows.iter().any(|(source, index, tx, payload)|
+            *index == 0 || !positions.insert((*source, *index)) || !transactions.insert(*tx) || !is_retained_payload(payload)
+        ) { return Err(invalid()); }
+    }
+    if !blocks.is_empty() { return Err(invalid()); }
+    Ok(())
+}
+
 pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
+    check_acceptance_ring(route)?;
     // Missing issuance rows are valid for awards predating the profile. Every
     // present issuance must have its own work pointer and paid award.
     for (work, _) in rows(route, b"MOE3e") {
