@@ -48,6 +48,12 @@ impl Policy {
         self.source_body_bytes.checked_mul(2)?.checked_add(self.evidence_bytes)?.checked_add(work_material_bytes)
     }
 
+    /// Unallocated DAA after every signed service stage, available once per Claim.
+    pub(crate) fn unallocated_service_daa(self) -> Option<u64> {
+        [self.notice, self.data, self.reexecution, self.filing, self.adjudication, self.inclusion]
+            .into_iter().try_fold(self.hard, u64::checked_sub)
+    }
+
     pub fn valid(self) -> bool {
         let costs = [self.data, self.reexecution, self.filing, self.adjudication, self.inclusion];
         self.from_daa != u64::MAX
@@ -62,7 +68,7 @@ impl Policy {
             && self.material >= self.hard
             && self.liability >= self.hard
             && costs.iter().all(|&value| value > 0)
-            && costs.into_iter().try_fold(self.notice, u64::checked_add).is_some_and(|end| end <= self.hard)
+            && self.unallocated_service_daa().is_some()
     }
 
     /// Inclusive hard deadlines of Originals which can meet the signed clock after close.
@@ -120,6 +126,14 @@ mod hard_deadline_window_tests {
             daa_per_service_unit: 1, replay_units_per_daa: 1, network_stock_bytes: 1 << 30,
             evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1,
         }
+    }
+
+    #[test]
+    fn only_unallocated_horizon_can_move_material_responses() {
+        assert_eq!(policy().unallocated_service_daa(), Some(0));
+        assert_eq!(Policy { hard: 8, ..policy() }.unallocated_service_daa(), Some(2));
+        assert_eq!(Policy { hard: 5, ..policy() }.unallocated_service_daa(), None);
+        assert_eq!(Policy { data: u64::MAX, ..policy() }.unallocated_service_daa(), None);
     }
 
     #[test]

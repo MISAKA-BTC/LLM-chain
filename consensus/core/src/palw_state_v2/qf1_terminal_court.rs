@@ -1,4 +1,6 @@
 //! Ordered terminal Court writes for the existing private MOE2 candidate path.
+mod supplier_turn;
+
 use super::*;
 use crate::palw_tb1::{
     freeze::Tb1MiningClosure,
@@ -160,6 +162,7 @@ use crate::palw_tb1::panel_material::MaterialPayment;
 wire_struct!(MaterialPayment; Hash64, crate::tx::TransactionOutpoint, Hash64, u64);
 const REFERENCE_PAYMENT: &[u8; 8] = b"G14RFee1";
 const MATERIAL_PAYMENT: &[u8; 8] = b"G14MPAY1";
+const COVERED_MATERIAL_SERVICE: &[u8; 8] = b"G14MSRV2";
 const MATERIAL_SERVICE: &[u8; 8] = b"G14MSRV1";
 const MATERIAL_RESERVED_UNTIL: &[u8; 8] = b"G14MRSV1";
 const MATERIAL_PENDING: &[u8; 8] = b"G14MPND1";
@@ -249,6 +252,17 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
         let reservation = Hash64::from_bytes(key[8..].try_into().map_err(|_| corrupt())?);
         if !owners.contains(&reservation) || borsh::from_slice::<u64>(raw)? == 0 { return Err(corrupt()); }
     }
+    for ((_, key), raw) in route.aux.range((TABLE, COVERED_MATERIAL_SERVICE.to_vec())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(COVERED_MATERIAL_SERVICE))
+    {
+        let claim = Hash64::from_bytes(key[8..].try_into().map_err(|_| corrupt())?);
+        let (interval, tail, slack): (u64, u64, u64) = borsh::from_slice(raw)?;
+        let clock: Deadlines = route.aux_row(TABLE, &public_key(CLOCKS, claim)).ok_or_else(corrupt)?;
+        if interval == 0 || tail == 0 || route.aux.contains_key(&(TABLE, public_key(MATERIAL_SERVICE, claim)))
+            || clock.notice_until.checked_add(tail).and_then(|n| n.checked_add(slack)).is_none_or(|n| n > clock.hard_until) {
+            return Err(corrupt());
+        }
+    }
     Ok(())
 }
 
@@ -289,11 +303,12 @@ fn supplier_batch_start(end_exclusive: u64, interval: u64, coordinates: usize) -
 }
 
 fn uncontested_turn_prefix(end_exclusive: u64, interval: u64, coordinates: usize,
-    mut occupied: impl FnMut(u64) -> bool) -> Option<usize> {
+    mut unavailable: impl FnMut(u64, u64) -> bool) -> Option<usize> {
     let mut turn = supplier_batch_start(end_exclusive, interval, coordinates)?;
     for index in 0..coordinates {
-        if occupied(turn) { return Some(index); }
-        turn = turn.checked_add(interval)?;
+        let after = turn.checked_add(interval)?;
+        if unavailable(turn, after) { return Some(index); }
+        turn = after;
     }
     Some(coordinates)
 }
@@ -305,10 +320,10 @@ mod supplier_batch_quote_tests {
     #[test]
     fn accounts_for_competing_claims_on_the_exact_assigned_starts() {
         // Three opportunities at 11, 14 and 17. DAA 12 has a different marker.
-        assert_eq!(uncontested_turn_prefix(20, 3, 3, |daa| daa == 14), Some(1));
-        assert_eq!(uncontested_turn_prefix(20, 3, 3, |daa| daa == 11), Some(0));
-        assert_eq!(uncontested_turn_prefix(20, 3, 3, |daa| daa == 12), Some(3));
-        assert_eq!(uncontested_turn_prefix(2, 3, 3, |_| false), None);
+        assert_eq!(uncontested_turn_prefix(20, 3, 3, |daa, _| daa == 14), Some(1));
+        assert_eq!(uncontested_turn_prefix(20, 3, 3, |daa, _| daa == 11), Some(0));
+        assert_eq!(uncontested_turn_prefix(20, 3, 3, |daa, _| daa == 12), Some(3));
+        assert_eq!(uncontested_turn_prefix(2, 3, 3, |_, _| false), None);
     }
 }
 
@@ -472,6 +487,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         return Ok(NativeWireShapeV1::default());
     }
     if key.len() == 72 && key.starts_with(MATERIAL_SERVICE) { return <(u64, u64)>::scan_native_wire_v1(frame); }
+    if key.len() == 72 && key.starts_with(COVERED_MATERIAL_SERVICE) { return <(u64, u64, u64)>::scan_native_wire_v1(frame); }
     if key.len() == 72 && (key.starts_with(MATERIAL_PAYMENT) || key.starts_with(REFERENCE_PAYMENT)) { return MaterialPayment::scan_native_wire_v1(frame); }
     if key.len() == 72 && key.starts_with(SUPPLIER_FEE_REMAINING) { return u64::scan_native_wire_v1(frame); }
     if key.len() == 72 && key.starts_with(SUPPLIER_CHANGE) { return <[crate::tx::TransactionOutpoint; 2]>::scan_native_wire_v1(frame); }
@@ -1726,23 +1742,61 @@ impl PalwChainStateV2 {
     /// Returning zero still permits an ordinary third-party request.
     pub(crate) fn qf1_uncontested_request_prefix(&self, claim: Hash64, daa: u64, coordinates: usize) -> Option<usize> {
         if self.qf1_supplier_liability(claim).is_none() { return Some(coordinates); }
-        let end = self.qf1_response_end(claim, daa, coordinates)?;
-        let (interval, _) = self.kernel_route.as_ref()?.aux_row::<(u64, u64)>(TABLE, &public_key(MATERIAL_SERVICE, claim))?;
-        uncontested_turn_prefix(end, interval, coordinates, |turn| self.qf1_reserved_material_turn_at(turn).is_some())
+        let end = self.qf1_response_end(claim, daa, coordinates, true)?;
+        let (interval, _, covered) = self.material_service_terms(claim)?;
+        let delay = self.qf1_supplier_funding(claim).map(|funding| funding.attribution.inclusion_delay_daa);
+        uncontested_turn_prefix(end, interval, coordinates, |start, after| {
+            self.supplier_marker(start, after, covered.is_some(), delay).is_none()
+        })
+    }
+
+    fn material_service_terms(&self, claim: Hash64) -> Option<(u64, u64, Option<u64>)> {
+        let route = self.kernel_route.as_ref()?;
+        let old = route.aux.get(&(TABLE, public_key(MATERIAL_SERVICE, claim)));
+        let new = route.aux.get(&(TABLE, public_key(COVERED_MATERIAL_SERVICE, claim)));
+        match (old, new) {
+            (Some(raw), None) => {
+                let (interval, tail) = borsh::from_slice::<(u64, u64)>(raw).ok()?;
+                Some((interval, tail, None))
+            }
+            (None, Some(raw)) => {
+                let (interval, tail, slack) = borsh::from_slice::<(u64, u64, u64)>(raw).ok()?;
+                Some((interval, tail, Some(slack)))
+            }
+            _ => None,
+        }
+    }
+
+    fn supplier_marker(&self, start: u64, after: u64, covered: bool, delay: Option<u64>) -> Option<u64> {
+        let route = self.kernel_route.as_ref()?;
+        let Some(delay) = delay.filter(|_| covered) else {
+            return (!Self::supplier_marker_occupied(route, None, start)).then_some(start);
+        };
+        let legacy = self.court_service_state_v1();
+        supplier_turn::earliest_available(start, after, delay, |daa| Self::supplier_marker_occupied(route, legacy, daa))
+    }
+
+    fn supplier_marker_occupied(
+        route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+        legacy: Option<&crate::palw_court_service_state_v2::CourtServiceStateV2>,
+        daa: u64,
+    ) -> bool {
+        route.aux.contains_key(&(TABLE, [MATERIAL_TURN_DUE.as_slice(), &daa.to_be_bytes()].concat()))
+            || legacy.is_some_and(|service| service.book.remaining.get(&daa).is_some_and(|free| *free != service.book.budget))
     }
 
     /// A pre-held authenticated opening creates no future response obligation.
     pub fn qf1_service_tail_fits(&self, claim: Hash64, request_daa: u64, coordinates: usize) -> bool {
-        self.qf1_deadlines(claim).is_none() || self.qf1_response_end(claim, request_daa, coordinates).is_some()
+        self.qf1_deadlines(claim).is_none() || self.qf1_response_end(claim, request_daa, coordinates, false).is_some()
     }
 
     /// Exclusive response cutoff fixed when the batch is included. All positions
     /// can be served in any order. The full signed filing and decision tail is
     /// still available after the last scheduled response.
-    fn qf1_response_end(&self, claim: Hash64, accepted: u64, coordinates: usize) -> Option<u64> {
+    fn qf1_response_end(&self, claim: Hash64, accepted: u64, coordinates: usize, retained: bool) -> Option<u64> {
         let clock = self.qf1_deadlines(claim)?;
         let route = self.kernel_route.as_ref()?;
-        let (interval, tail) = route.aux_row::<(u64, u64)>(TABLE, &public_key(MATERIAL_SERVICE, claim))?;
+        let (interval, tail, covered) = self.material_service_terms(claim)?;
         if coordinates == 0 {
             // Evidence already present in this transaction requires no supply turn.
             // Leave one funded service unit for the final filing.
@@ -1768,7 +1822,29 @@ impl PalwChainStateV2 {
         };
         let last = reserved.checked_add(u64::try_from(coordinates).ok()?.checked_mul(interval)?)?;
         if interval == 0 || tail == 0 || last.checked_add(tail)? > clock.hard_until { return None; }
-        last.checked_add(1)
+        let nominal_end = last.checked_add(1)?;
+        if retained && let Some(slack) = covered && slack > 0 && self.qf1_supplier_liability(claim).is_some()
+            && let Some(funding) = self.qf1_supplier_funding(claim)
+        {
+            // Move only this new batch and keep the full filing and adjudication tail.
+            // Try all coordinates together so a shorter prefix stays independently payable.
+            let delay = funding.attribution.inclusion_delay_daa;
+            if delay > 0 && delay < interval {
+                let latest_end = clock.hard_until.checked_sub(tail)?.checked_add(1)?.min(nominal_end.saturating_add(slack));
+                let end = self.available_bonded_batch_end(nominal_end, latest_end, interval, coordinates, delay);
+                if let Some(end) = end { return Some(end); }
+            }
+        }
+        // Public material may still be requested without attributing a missed opportunity.
+        Some(nominal_end)
+    }
+
+    fn available_bonded_batch_end(&self, nominal_end: u64, latest_end: u64, interval: u64, count: usize, delay: u64) -> Option<u64> {
+        let route = self.kernel_route.as_ref()?;
+        let legacy = self.court_service_state_v1();
+        supplier_turn::available_batch_end(nominal_end, latest_end, interval, count, delay, |daa| {
+            Self::supplier_marker_occupied(route, legacy, daa)
+        })
     }
 
     pub fn qf1_material_reference_payment(&self, accepting_block: Hash64) -> Option<MaterialPayment> {
@@ -2870,8 +2946,15 @@ pub(super) fn fold_terminal_court(
                     // budget covers replay once over the complete acquisition graph.
                     let tail = [policy.filing, policy.adjudication, policy.inclusion]
                         .into_iter().try_fold(0u64, u64::checked_add).ok_or(mismatch("winner response tail overflow"))?;
-                    builder.write_kernel_row_encoded_v1(TABLE, &public_key(MATERIAL_SERVICE, original.original),
-                        Some(&(policy.daa_per_service_unit, tail)))?;
+                    if builder.state.has_winner_service_window(deadline, reference.reservation) {
+                        // Only the unallocated part of the signed horizon may move a batch.
+                        let slack = policy.unallocated_service_daa().ok_or(mismatch("winner service exceeds signed horizon"))?;
+                        builder.write_kernel_row_encoded_v1(TABLE, &public_key(COVERED_MATERIAL_SERVICE, original.original),
+                            Some(&(policy.daa_per_service_unit, tail, slack)))?;
+                    } else {
+                        builder.write_kernel_row_encoded_v1(TABLE, &public_key(MATERIAL_SERVICE, original.original),
+                            Some(&(policy.daa_per_service_unit, tail)))?;
+                    }
                     super::palw_court_capacity_fold_v1::assign_winner_stock(
                         builder, point.daa_score, original.class, deadline, reference.reservation, original.original, clock.hard_until,
                     )?;
@@ -3044,7 +3127,7 @@ pub(super) fn fold_terminal_court(
         {
             if let Some(clock) = builder.state.qf1_deadlines(open.original) {
                 let end = clock.hard_until.checked_add(1).ok_or(mismatch("invalid Court service window"))?;
-                let response_end = builder.state.qf1_response_end(open.original, point.daa_score, open.unanswered_coordinates())
+                let response_end = builder.state.qf1_response_end(open.original, point.daa_score, open.unanswered_coordinates(), open.retain)
                     .ok_or(mismatch("material batch would consume the reserved filing or adjudication window"))?;
                 if open.case.deadline != end || open.additional.iter().any(|(_, case)| case.deadline != end) {
                     return Err(mismatch("material request differs from signed hard horizon"));
@@ -3053,6 +3136,16 @@ pub(super) fn fold_terminal_court(
                     open.case.deadline = response_end;
                     for (_, case) in &mut open.additional { case.deadline = response_end; }
                     if !builder.state.qf1_material_request_exists(open.original, open.actor) {
+                        if open.retain && let Some((interval, tail, Some(slack))) = builder.state.material_service_terms(open.original) {
+                            let nominal = builder.state.qf1_response_end(open.original, point.daa_score, open.unanswered_coordinates(), false)
+                                .ok_or(mismatch("invalid nominal response deadline"))?;
+                            let spent = response_end.checked_sub(nominal).ok_or(mismatch("invalid Court service shift"))?;
+                            if spent > 0 {
+                                let left = slack.checked_sub(spent).ok_or(mismatch("insufficient signed Court service slack"))?;
+                                builder.write_kernel_row_encoded_v1(TABLE, &public_key(COVERED_MATERIAL_SERVICE, open.original),
+                                    Some(&(interval, tail, left)))?;
+                            }
+                        }
                         builder.write_kernel_row_encoded_v1(TABLE, &public_key(MATERIAL_RESERVED_UNTIL, open.original),
                             Some(&(response_end - 1)))?;
                     }
@@ -3093,27 +3186,27 @@ pub(super) fn fold_terminal_court(
                 builder.write_kernel_row_encoded_v1(TABLE, &public_key(MATERIAL_PAYMENT, point.block), Some(&payment))?;
                 let supplier = if open.retain { builder.state.qf1_supplier_liability(open.original) } else { None };
                 let mut turn = if supplier.is_some() {
-                    let (interval, _) = builder.state.kernel_route.as_ref()
-                        .and_then(|route| route.aux_row::<(u64, u64)>(TABLE, &public_key(MATERIAL_SERVICE, open.original)))
+                    let (interval, _, covered) = builder.state.material_service_terms(open.original)
                         .ok_or(mismatch("supplier lacks registered service rate"))?;
                     let start = supplier_batch_start(open.case.deadline, interval, open.coordinates())
                         .filter(|start| *start > point.daa_score)
                         .ok_or(mismatch("supplier turn outside accepted response window"))?;
-                    Some((start, interval))
+                    Some((start, interval, covered.is_some(), builder.state.qf1_supplier_funding(open.original).map(|f| f.attribution.inclusion_delay_daa)))
                 } else { None };
                 for actor in std::iter::once(open.actor).chain(open.additional.iter().map(|(actor, _)| *actor)) {
-                    if let Some((start, interval)) = turn {
+                    if let Some((start, interval, covered, delay)) = turn {
                         let after = start.checked_add(interval).ok_or(mismatch("supplier turn overflow"))?;
-                        let key = [REQUEST_TURN.as_slice(), open.original.as_byte_slice(), actor.as_byte_slice()].concat();
-                        builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&(start, after - 1)))?;
-                        // A single native marker cannot serve two coordinates
-                        // at the same DAA. A collision conveys no attributable
-                        // slot to the later request; any party may still reply.
-                        if builder.state.qf1_reserved_material_turn_at(start).is_none() {
-                            let due = [MATERIAL_TURN_DUE.as_slice(), &start.to_be_bytes()].concat();
+                        let marker = builder.state.supplier_marker(start, after, covered, delay);
+                        // Historical receipts recorded the nominal interval even on collision.
+                        if let Some(assigned) = marker.or_else(|| (!covered).then_some(start)) {
+                            let key = [REQUEST_TURN.as_slice(), open.original.as_byte_slice(), actor.as_byte_slice()].concat();
+                            builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&(assigned, after - 1)))?;
+                        }
+                        if let Some(assigned) = marker {
+                            let due = [MATERIAL_TURN_DUE.as_slice(), &assigned.to_be_bytes()].concat();
                             builder.write_kernel_row_encoded_v1(TABLE, &due, Some(&(open.original, actor)))?;
                         }
-                        turn = Some((after, interval));
+                        turn = Some((after, interval, covered, delay));
                     }
                     if let Some(liability) = supplier {
                         let key = [REQUEST_SUPPLIER.as_slice(), open.original.as_byte_slice(), actor.as_byte_slice()].concat();
@@ -3203,6 +3296,16 @@ pub(super) fn fold_terminal_court(
                         Some(&remainder))?;
                 }
                 builder.write_kernel_row_encoded_v1(TABLE, &public_key(MATERIAL_PAYMENT, point.block), Some(&payment))?;
+            }
+            // A timely answer releases only this coordinate's own future marker.
+            // Keep its signed interval and the payment receipts for replay and Court.
+            if builder.state.material_service_terms(answer.original).is_some_and(|(_, _, covered)| covered.is_some())
+                && let Some((start, _)) = builder.state.qf1_material_request_turn(answer.original, answer.actor)
+                && start > point.daa_score
+                && builder.state.qf1_reserved_material_turn_at(start) == Some((answer.original, answer.actor))
+            {
+                let due = [MATERIAL_TURN_DUE.as_slice(), &start.to_be_bytes()].concat();
+                builder.write_kernel_row(TABLE, due, None)?;
             }
             update_pending_material(builder, answer.original, None)?;
             case.pending = false;

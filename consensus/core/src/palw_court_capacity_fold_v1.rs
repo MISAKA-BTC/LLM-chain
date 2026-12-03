@@ -689,6 +689,11 @@ fn slot_owner(key: &[u8], bytes: &[u8]) -> Result<Option<Hash64>, &'static str> 
 }
 
 impl PalwChainStateV2 {
+    pub(super) fn has_winner_service_window(&self, deadline: u64, reservation: Hash64) -> bool {
+        let table = super::qf1_terminal_court::TABLE;
+        self.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(table, service_window_key(deadline, reservation))))
+    }
+
     pub fn winner_work_material_bytes(&self, reservation: Hash64) -> Option<u64> {
         self.kernel_route.as_ref()?.aux_row(super::qf1_terminal_court::TABLE, &public_material_key(reservation))
     }
