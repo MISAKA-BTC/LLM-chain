@@ -509,7 +509,7 @@ pub async fn review_panel_intake(ctx: &Ctx, pinned: Hash64, close: Hash64) -> Cl
     Ok(())
 }
 
-pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, final_marker: Option<Hash64>) -> CliResult {
+pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, require_original: bool, final_marker: Option<Hash64>) -> CliResult {
     use kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome;
     let node = wallet::connect(ctx).await?;
     let (view, _) = selected_carriage(&node, pinned).await?;
@@ -517,6 +517,18 @@ pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, final_ma
         node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
     );
     let original = view.state.qf1_original_receipt(claim);
+    let admission_daa = if require_original {
+        let (block, deadline) = original.ok_or_else(|| error("no Original receipt for this Claim at the selected state parent"))?;
+        let rpc = node.client.get_block(block, false).await.map_err(error)?;
+        let header = kaspa_consensus_core::header::Header::try_from(&rpc.header).map_err(error)?;
+        if kaspa_consensus_core::hashing::header::hash(&header) != block || header.daa_score >= deadline
+            || header.daa_score > view.parent_daa {
+            return Err(error("Original admission header differs from the receipt or its DAA window"));
+        }
+        Some(header.daa_score)
+    } else {
+        None
+    };
     let panel = view.state.qf1_bound_panel_draw(chain.as_bytes(), claim, view.parent)
         .map(|draw| serde_json::json!({
             "originalBlock": draw.original_block, "certificate": draw.certificate,
@@ -547,6 +559,7 @@ pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, final_ma
         "pinnedBlock": pinned, "stateParent": view.parent, "stateParentDaa": view.parent_daa,
         "palwCommitment": view.committed_root, "parentStateRoot": view.state_root, "claim": claim,
         "original": original.map(|(block, deadline)| serde_json::json!({"block": block, "deadlineDaa": deadline})),
+        "originalAdmissionDaa": admission_daa,
         "panel": panel, "approvalBlock": view.state.qf1_panel_approval_block(claim), "courtOutcome": court, "publicFinalReceipt": final_receipt,
     }));
     Ok(())

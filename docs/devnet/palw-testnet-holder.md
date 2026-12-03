@@ -27,3 +27,5 @@ VSS の `vss-peers.json` は roster 順の異なる4個のloopback SocketAddr（
 手数料の支払者は公開carrierを受け取り、`mining fund-tb1-panel-close --pinned-block <sink> --signed-close <carrier> --funding <json> --output-packet <packet>` で元のEXEC close、受付集合、署名、期限と費用入力を再確認する。通常の署名済みpacket送信時にも台帳を読み直す。現在のテンプレートが計画のclose blue scoreに達する前は送信を待ち、通過した場合はその計画を使用できない。収録後に実際のPANEL close receiptと独立PANEL公開を確認する。
 
 送信時にはテンプレートの直接親に審査済みsinkが含まれることと、テンプレートのPALW状態rootがそのsinkの状態commitmentと一致することを確認する。複数親で不一致の場合は現在の選択枝で再照会する。
+
+同じClaimの受付とFinalを照合するには、各ノードで同じ選択ブロックを指定して `mining review-g14-claim --pinned-block <block> --claim <claim> --require-original --final-marker <marker>` を実行する。指定blockはFinalが適用された状態を親に持つ必要がある。`originalAdmissionDaa` はOriginal receiptのblock hashから検証したヘッダーのDAAで、`original.deadlineDaa` はCourt期限。`publicFinalReceipt.finalDaa`、承認block、状態commitmentも4台で照合する。受付ヘッダーを取得できないノードでは受付DAAの照合は未確認となる。
