@@ -794,6 +794,9 @@ class CommonRecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'retention partition'):
             r.reviewed_stage_policy(profile, expected())
 
+    def test_role_retention_for_twenty_five_candidates(self):
+        self.assertEqual(r.public_evidence_bytes(25), {'EXEC': 506637, 'PANEL': 504885, 'ROLE': 609311})
+
     def test_wire(self):
         body = r.body_for(proposal(), 200)
         self.assertEqual(len(body), 1452)

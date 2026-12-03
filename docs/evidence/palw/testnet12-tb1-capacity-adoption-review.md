@@ -550,3 +550,13 @@ ROLE freezeの搬送本文236 Bに加え、選択台帳には候補集合と選�
 共同Readyを初めて受理したNodeは共通PREPARED行（3×64＝192 B）と共同Ready receiptを同じ遷移で保存する。receiptは3 hashと2用途分のcutからなり、各cutは2 hash、4個の任意のend（存在時はタグ1 Bと2 hash）、4席のmaskを含み、最大1,488 B。以前の504,957 BのEXEC公開資料下限には72 Bの搬送本文だけが含まれていた。実際の2台帳値をEXECに一度だけ加えた下限は506,637 B。共同Readyの初回判定前にはこのreceiptはまだ存在せず、初回の履歴再読予算は別途必要となる。
 
 testnet-12のcoinbaseは入力0件。mergeset上限180に対し、全ての追加支払枠を含む保守的な出力数は180＋1＋57＋64＋180＝482件。scriptは各150 B以下、payloadは基本204 Bと正規EXEC v2 trailer最大588 Bで計792 B以下。Mass計算と共通の取引サイズ式では固定94 B、出力1件あたり最大168 Bなので、coinbaseは81,862 B／本文以下。非coinbaseと合わせて206,862 B／本文、前記208本文では43,027,296 B以下。署名前審査はこの量を `totalTransactionEstimatedBytes` で返す。これは取引部分について定義されたサイズで、Borshによる全ブロックのバイト数、ヘッダーとGHOSTDAGの読取、実ディスク容量は含まない。[出力制限](../../../consensus/src/processes/transaction_validator/tx_validation_in_isolation.rs)・[payload制限](../../../consensus/src/processes/coinbase.rs)・[取引サイズ式](../../../consensus/core/src/mass/mod.rs)
+
+### 通常ROLEの候補上限と公開証拠保持量
+
+DAA 23,750のActive Bond 25件をすべて収容する例として、通常交代の署名対象termsに `max_candidates=25` を指定すると、現行のNodeが1割当に要求する公開証拠の下限は次のとおり。候補一覧に1件あたり132 Bを計上し、4席の鍵登録・矛盾申立て・後継認証・初回認可の保持もROLEに含む。
+
+| EXEC | PANEL | ROLE | 1割当合計 |
+|---:|---:|---:|---:|
+| 506,637 B | 504,885 B | 609,311 B | 1,620,833 B |
+
+署名前レビューの通常交代欄 `publicEvidenceRetention` は実際に開示されたtermsの候補上限を用いる。25は当該選択点での例で、後の候補増加を含む採択値は未確定。各用途1 MiB案にはこの下限が収まる。別の既存Court予約、同時世代の保持、共同Readyの履歴読取は各々の予約に従う。
