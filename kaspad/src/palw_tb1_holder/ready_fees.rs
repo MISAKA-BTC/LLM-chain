@@ -264,6 +264,12 @@ pub(super) enum MaterialTask {
     Answer(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MaterialScanView {
+    tip: kaspa_consensus_core::Hash64,
+    public_daa: Option<u64>,
+}
+
 struct PanelMaterial {
     matched: std::collections::VecDeque<(kaspa_consensus_core::Hash64, kaspa_consensus_core::Hash64)>,
     replay: Option<registered_audit::Replay>,
@@ -274,7 +280,7 @@ struct PanelMaterial {
     seat: Option<MLDSA87KeyPair>,
     retry_inputs: Option<(kaspa_consensus_core::Hash64, [TransactionOutpoint; 2])>,
     deferred_draw: bool,
-    scan: Option<(kaspa_consensus_core::Hash64, Option<kaspa_consensus_core::Hash64>)>,
+    scan: Option<(MaterialScanView, Option<kaspa_consensus_core::Hash64>)>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -743,11 +749,11 @@ impl ReadyFees {
             _ if plan.spec.retry_from_change => None,
             _ => return Ok(None),
         };
-        // A completed scan stays idle until a new selected tip. A partial scan
-        // resumes on the same tip; every signed draw is also checked by slot.
+        // Public requests can acquire a new service opportunity at the same selected tip.
+        let view = MaterialScanView { tip, public_daa: plan.spec.public_request.then(|| native.get_virtual_daa_score()) };
         let after = match plan.scan {
-            Some((head, None)) if head == tip => return Ok(None),
-            Some((head, after)) if head == tip => after,
+            Some((scanned, None)) if scanned == view => return Ok(None),
+            Some((scanned, after)) if scanned == view => after,
             _ => {
                 plan.deferred_draw = false;
                 None
@@ -759,7 +765,7 @@ impl ReadyFees {
             let Some(draw) = page.draws.iter().find(|draw| plan.spec.original.is_none_or(|id| id == draw.original)) else {
                 // A peer may resupply a missing body without advancing the sink.
                 // Finish this pass before revisiting skipped draws on the next tick.
-                plan.scan = if plan.deferred_draw && page.next_after.is_none() { None } else { Some((tip, page.next_after)) };
+                plan.scan = if plan.deferred_draw && page.next_after.is_none() { None } else { Some((view, page.next_after)) };
                 return Ok(None);
             };
             let opening = if plan.spec.end_record { EndOpening::End } else { EndOpening::LastReadoutChunk };
@@ -770,7 +776,7 @@ impl ReadyFees {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => {
                     // A pruned Original must not starve other eligible seats on this tip.
                     plan.deferred_draw = true;
-                    plan.scan = Some((tip, Some(draw.original)));
+                    plan.scan = Some((view, Some(draw.original)));
                     return Ok(None);
                 }
                 Err(e) => return Err(e),
@@ -783,7 +789,8 @@ impl ReadyFees {
             let scan = plan.public_scan.as_mut().expect("public request has a page cursor");
             let scope = public_scan::Scope { genesis: config.params.genesis.hash, points: plan.points,
                 original: plan.spec.original, end_record: plan.spec.end_record };
-            let (start, after, revisit) = scan.resume(scope, tip, |prior, current| same_material_branch(native, prior, current))?;
+            let daa = view.public_daa.expect("public request records virtual DAA");
+            let (start, after, revisit) = scan.resume(scope, tip, daa, |prior, current| same_material_branch(native, prior, current))?;
             let (claims, next) = native.palw_qf1_live_original_page(tip, after)?;
             let mut request = None;
             for (claim, block) in claims {
@@ -865,8 +872,8 @@ impl ReadyFees {
             }
             let Some(request) = request else {
                 let revisit = revisit || plan.deferred_draw || start != tip;
-                scan.advance(scope, start, tip, next, revisit)?;
-                plan.scan = if revisit && next.is_none() { None } else { Some((tip, next)) };
+                scan.advance(scope, start, tip, daa, next, revisit)?;
+                plan.scan = if revisit && next.is_none() { None } else { Some((view, next)) };
                 return Ok(None);
             };
             request
@@ -881,7 +888,7 @@ impl ReadyFees {
         } else {
             use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs;
             let Some(change) = material_pair_retry_inputs(native, tip, original_block, plan.points, [&packet, &reference])? else {
-                plan.scan = Some((tip, None));
+                plan.scan = Some((view, None));
                 return Ok(None);
             };
             plan.retry_inputs = Some((tip, [change[0].0, change[1].0]));
@@ -1046,6 +1053,7 @@ mod tests {
             cursor: Hash64,
         }
         impl ConsensusApi for Reader {
+            fn get_virtual_daa_score(&self) -> u64 { 100 }
             fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {
                 Some(UtxoEntry::new(5_000_000, Default::default(), 0, false))
             }

@@ -242,7 +242,7 @@ impl<'a> Qf1TerminalCarrier<'a> {
     /// Preflight a public history filing using the same signed Original,
     /// certificate and arithmetic relation used at block inclusion.
     pub fn next_history_step(chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, block: &Block, close: &Block,
-        params: &[u8], evidence: &[u8]) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
+        params: &[u8], evidence: &[u8], candidate_daa: u64) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
         if evidence.starts_with(b"PALWHCR2") {
             let Some(work) = HistoryWork::from_original(chain, state, claim, block, close)? else { return Ok(None) };
             let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|e| e.reason())?;
@@ -268,7 +268,7 @@ impl<'a> Qf1TerminalCarrier<'a> {
                 let deadline = state.qf1_hard_end(claim).ok_or("missing Court adjudication window")?;
                 let delay = work.service_policy.map_or(1, |p| p.daa_per_service_unit);
                 let duration = steps.checked_mul(delay).ok_or("history service duration overflow")?;
-                let current = state.last_point().ok_or("missing selected Court point")?.daa_score;
+                let current = candidate_daa;
                 if !state.qf1_parameter_window_open(claim, current) || origin != block.hash() || current.checked_add(duration)
                     .is_none_or(|last| last >= deadline) || !state.qf1_has_fragment_room(claim, reference.reservation, bytes) {
                     return Ok(None);
@@ -280,24 +280,24 @@ impl<'a> Qf1TerminalCarrier<'a> {
                 return Ok(Some([ParameterPiece::encode(data), reference.encode().to_vec()]));
             }
         }
-        Self::checked_history_filing(chain, state, claim, block, close, evidence)
+        Self::checked_history_filing(chain, state, claim, block, close, evidence, candidate_daa)
     }
 
     /// Prepare the next paid transaction from a complete, locally held witness. Only
     /// the individual authenticated openings and the final ordinary filing enter blocks.
     pub fn prepared_history_filing(chain: [u8;64], state: &PalwChainStateV2, claim: Hash64, block: &Block,
-        close: &Block, evidence: &[u8], network_params: &crate::config::params::Params) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
+        close: &Block, evidence: &[u8], network_params: &crate::config::params::Params, candidate_daa: u64) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
         use crate::palw_qf1::hex64_history::{unpack_direct_filing, split_parameters};
         let raw = if evidence.starts_with(TAG) {
             let header = TAG.len() + 65;
             if evidence.len() < header || evidence[TAG.len()] != Qf1TerminalRelation::TirLane.code() {
-                return Self::checked_history_filing(chain, state, claim, block, close, evidence);
+                return Self::checked_history_filing(chain, state, claim, block, close, evidence, candidate_daa);
             }
             if &evidence[TAG.len()+1..header] != block.hash().as_byte_slice() { return Err("different public Original"); }
             &evidence[header..]
         } else { evidence };
         if !raw.starts_with(b"PALWHCW1") || super::winner_capacity::direct_history_fits(network_params, raw.len()) || state.qf1_deadlines(claim).is_none() {
-            return Self::checked_history_filing(chain, state, claim, block, close, evidence);
+            return Self::checked_history_filing(chain, state, claim, block, close, evidence, candidate_daa);
         }
         let Some(work) = HistoryWork::from_original(chain, state, claim, block, close)? else { return Ok(None) };
         let policy = work.service_policy.ok_or("missing direct filing policy")?;
@@ -320,7 +320,7 @@ impl<'a> Qf1TerminalCarrier<'a> {
             if !pending { stock += bytes.len() as u64; }
             needed += 1;
             if next.is_none() {
-                next = Some(if pending && state.qf1_pending_material_case(claim, actor).map_err(|e| e.to_string())?.is_some() {
+                next = Some(if pending && state.qf1_pending_material_case_at(claim, actor, candidate_daa).map_err(|e| e.to_string())?.is_some() {
                     let packet = [super::panel_material::REPLY_TAG.as_slice(), actor.as_byte_slice(), bytes.as_slice()].concat();
                     if !state.qf1_check_public_material_reply(claim, actor, &packet).map_err(|e| e.to_string())? {
                         return Err("ineligible prepared material response".into());
@@ -340,7 +340,7 @@ impl<'a> Qf1TerminalCarrier<'a> {
                     }
                 }
             }
-            let now = state.last_point().ok_or("missing selected point")?.daa_score;
+            let now = candidate_daa;
             let hard = state.qf1_hard_end(claim).ok_or("missing Court deadline")?;
             if (packet.starts_with(super::panel_material::PUBLIC_END_REQUEST_TAG) && !state.qf1_service_tail_fits(claim, now, 0))
                 || !state.qf1_has_fragment_room(claim, reference.reservation, stock)
@@ -348,16 +348,16 @@ impl<'a> Qf1TerminalCarrier<'a> {
                     .and_then(|duration| now.checked_add(duration)).is_none_or(|end| end >= hard) { return Ok(None); }
             return Ok(Some([packet, reference.encode().to_vec()]));
         }
-        Self::next_history_step(chain, state, claim, block, close, params, &filing)
+        Self::next_history_step(chain, state, claim, block, close, params, &filing, candidate_daa)
     }
 
     pub fn checked_history_filing(
-        chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, block: &Block, close: &Block, evidence: &[u8],
+        chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, block: &Block, close: &Block, evidence: &[u8], candidate_daa: u64,
     ) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
         let point = state.last_point().ok_or("missing selected Court point")?;
         let (origin, _) = state.qf1_original_receipt(claim).ok_or("missing Original receipt")?;
         let deadline = state.qf1_filing_end(claim).ok_or("missing QF1 filing window")?;
-        if origin != block.hash() || point.daa_score >= deadline { return Ok(None); }
+        if origin != block.hash() || candidate_daa < point.daa_score || candidate_daa >= deadline { return Ok(None); }
         let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|e| e.reason())?;
         let reference = source.reference;
         if reference.claim != claim || reference.close != close.hash() { return Err("incorrect Original reference"); }

@@ -22,6 +22,8 @@ struct Page {
     start: Hash64,
     head: Hash64,
     after: Hash64,
+    #[serde(default)]
+    virtual_daa: Option<u64>,
     revisit: bool,
 }
 
@@ -90,6 +92,7 @@ impl PublicScan {
         &mut self,
         scope: Scope,
         tip: Hash64,
+        virtual_daa: u64,
         ancestor: impl FnOnce(Hash64, Hash64) -> io::Result<bool>,
     ) -> io::Result<(Hash64, Option<Hash64>, bool)> {
         if self.reset {
@@ -111,17 +114,17 @@ impl PublicScan {
             && page.scope == scope
             && (page.head == tip || ancestor(page.head, tip)?)
         {
-            return Ok((page.start, Some(page.after), page.revisit));
+            return Ok((page.start, Some(page.after), page.revisit || page.virtual_daa != Some(virtual_daa)));
         }
         self.clear()?;
         Ok((tip, None, false))
     }
 
-    pub fn advance(&self, scope: Scope, start: Hash64, head: Hash64, after: Option<Hash64>, revisit: bool) -> io::Result<()> {
+    pub fn advance(&self, scope: Scope, start: Hash64, head: Hash64, virtual_daa: u64, after: Option<Hash64>, revisit: bool) -> io::Result<()> {
         let Some(after) = after else { return self.clear() };
         let parent = self.path.parent().expect("holder directory");
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut tmp, &Page { scope, start, head, after, revisit })?;
+        serde_json::to_writer(&mut tmp, &Page { scope, start, head, after, virtual_daa: Some(virtual_daa), revisit })?;
         tmp.flush()?;
         tmp.as_file().sync_all()?;
         tmp.persist(&self.path)?;
@@ -147,14 +150,20 @@ mod tests {
         let scope =
             Scope { genesis: id(1), points: [1, 2].map(|i| TransactionOutpoint::new(id(i), 0)), original: None, end_record: true };
         let open = || PublicScan::new(root.path());
-        open().advance(scope, id(2), id(3), Some(id(4)), true).unwrap();
-        assert_eq!(open().resume(scope, id(5), |a, b| Ok((a, b) == (id(3), id(5)))).unwrap(), (id(2), Some(id(4)), true));
-        assert_eq!(open().resume(scope, id(6), |_, _| Ok(false)).unwrap(), (id(6), None, false));
-        open().advance(scope, id(2), id(3), Some(id(4)), false).unwrap();
-        assert_eq!(open().resume(Scope { end_record: false, ..scope }, id(3), |_, _| Ok(true)).unwrap(), (id(3), None, false));
-        open().advance(scope, id(2), id(3), Some(id(4)), false).unwrap();
+        open().advance(scope, id(2), id(3), 20, Some(id(4)), true).unwrap();
+        assert_eq!(open().resume(scope, id(5), 20, |a, b| Ok((a, b) == (id(3), id(5)))).unwrap(), (id(2), Some(id(4)), true));
+        assert_eq!(open().resume(scope, id(6), 20, |_, _| Ok(false)).unwrap(), (id(6), None, false));
+        open().advance(scope, id(2), id(3), 20, Some(id(4)), false).unwrap();
+        assert_eq!(open().resume(Scope { end_record: false, ..scope }, id(3), 20, |_, _| Ok(true)).unwrap(), (id(3), None, false));
+        open().advance(scope, id(2), id(3), 20, Some(id(4)), false).unwrap();
+        // Keep making forward progress through the remaining pages and revisit
+        // the prefix after a clock change, even if the worker was restarted.
+        assert_eq!(open().resume(scope, id(3), 21, |_, _| Ok(false)).unwrap(), (id(2), Some(id(4)), true));
+        open().advance(scope, id(2), id(3), 21, None, true).unwrap();
+        assert_eq!(open().resume(scope, id(3), 21, |_, _| Ok(false)).unwrap(), (id(3), None, false));
+        open().advance(scope, id(2), id(3), 21, Some(id(4)), false).unwrap();
         let mut scan = open();
         scan.invalidate();
-        assert_eq!(scan.resume(scope, id(3), |_, _| Ok(true)).unwrap(), (id(3), None, false));
+        assert_eq!(scan.resume(scope, id(3), 20, |_, _| Ok(true)).unwrap(), (id(3), None, false));
     }
 }

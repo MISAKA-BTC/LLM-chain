@@ -31,6 +31,7 @@ struct Selected {
 }
 
 impl ConsensusApi for Selected {
+    fn get_virtual_daa_score(&self) -> u64 { self.blocks.last().unwrap().header.daa_score }
     fn get_sink(&self) -> Hash64 {
         self.blocks.last().unwrap().hash()
     }
@@ -427,9 +428,10 @@ fn configured_openings_can_request_a_second_batch_while_the_first_is_pending() {
 
 #[test]
 fn unavailable_original_does_not_hide_other_opening_requests_on_the_same_tip() {
-    struct Reader { tip: Hash64, quotes: Mutex<Vec<Hash64>> }
+    struct Reader { tip: Hash64, virtual_daa: u64, quotes: Mutex<Vec<Hash64>> }
     impl ConsensusApi for Reader {
         fn get_sink(&self) -> Hash64 { self.tip }
+        fn get_virtual_daa_score(&self) -> u64 { self.virtual_daa }
         fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {
             Some(UtxoEntry::new(5_000_000, Default::default(), 0, false))
         }
@@ -447,7 +449,7 @@ fn unavailable_original_does_not_hide_other_opening_requests_on_the_same_tip() {
         }
     }
     let id = Hash64::from_u64_word;
-    let reader = Reader { tip: id(5), quotes: Default::default() };
+    let mut reader = Reader { tip: id(5), virtual_daa: 12, quotes: Default::default() };
     let dir = tempfile::tempdir().unwrap();
     let seed = dir.path().join("ready-fee.seed");
     fs::write(&seed, [8; 32]).unwrap();
@@ -460,4 +462,7 @@ fn unavailable_original_does_not_hide_other_opening_requests_on_the_same_tip() {
     let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
     for _ in 0..3 { assert!(fees.material_pair(&reader, &config, reader.tip).unwrap().is_none()); }
     assert_eq!(*reader.quotes.lock().unwrap(), [id(1), id(2), id(1), id(2)]);
+    reader.virtual_daa += 1;
+    for _ in 0..2 { assert!(fees.material_pair(&reader, &config, reader.tip).unwrap().is_none()); }
+    assert_eq!(*reader.quotes.lock().unwrap(), [id(1), id(2), id(1), id(2), id(1), id(2)]);
 }

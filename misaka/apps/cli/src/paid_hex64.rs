@@ -151,6 +151,8 @@ pub fn check_fee_inputs(state: &PalwChainStateV2, fees: &[Funding]) -> Result<()
 #[derive(Deserialize)]
 #[serde(tag = "relation", rename_all = "snake_case", deny_unknown_fields)]
 enum Challenge {
+    TirLane { witness: PathBuf },
+    ExecInput { disclosure: PathBuf },
     End { opening: PathBuf },
     EarlyEos { opening: PathBuf },
     PositionGeometry { position: u32, headers: PathBuf, record: PathBuf, trace_path: PathBuf },
@@ -175,6 +177,15 @@ impl Challenge {
             Ok(())
         };
         let relation = match self {
+            Self::TirLane { witness } => {
+                wire = read(&witness, kaspa_consensus_core::palw_qf1::hex64_history::MAX_LOCAL_FILING_BYTES)?;
+                if !wire.starts_with(b"PALWHCW1") { return Err("expected a complete local TIR witness".into()); }
+                Qf1TerminalRelation::TirLane
+            }
+            Self::ExecInput { disclosure } => {
+                wire = read(&disclosure, Qf1TerminalRelation::ExecInput.max_disclosure_bytes())?;
+                Qf1TerminalRelation::ExecInput
+            }
             Self::End { opening } => {
                 wire = read(&opening, Qf1TerminalRelation::End.max_disclosure_bytes())?;
                 Qf1TerminalRelation::End
@@ -462,7 +473,7 @@ pub async fn prepare_online(
     let template_fee = match &request.operation {
         Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. }
         | Operation::Award { fees, .. } => Some(&fees[0]),
-        Operation::Replay { fees, .. } => Some(&fees[0]),
+        Operation::Replay { fees, .. } | Operation::Challenge { fees, .. } | Operation::MaterialReply { fees, .. } => Some(&fees[0]),
         _ => None,
     };
     let clock = if let Some(fee) = template_fee {
@@ -585,7 +596,9 @@ fn prepare_with_tip(
             Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?.reference;
         reference.check_execution_slot(reference.claim, attempt, &slot)?;
         let (block, deadline) = state.qf1_original_receipt(reference.claim).ok_or("missing admitted Original")?;
-        if block != original.hash() || intake_daa >= deadline {
+        let filing_end = state.qf1_filing_end(reference.claim).ok_or("missing Court filing window")?;
+        if block != original.hash() || !(registration.open_daa..filing_end).contains(&intake_daa)
+            || state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted) {
             return Err("challenge outside admitted Original or window".into());
         }
         let body = Qf1OriginalCarrier::from_block(&original).map_err(|_| "missing Original body")?;
@@ -594,6 +607,26 @@ fn prepare_with_tip(
         }
         let ticket = body.body.last_chunk::<32>().ok_or("short Original ticket")?;
         let (relation, disclosure) = evidence.disclosure()?;
+        if matches!(relation, Qf1TerminalRelation::TirLane | Qf1TerminalRelation::ExecInput) {
+            if notice_panel_seed.is_some() || !registration.ticket_qualified_panel {
+                return Err("direct decoder evidence requires an admitted winning Original".into());
+            }
+            let packet = if relation == Qf1TerminalRelation::TirLane {
+                // Keep the local witness intact. The Node codec selects either
+                // direct filing or the next missing bounded carrier.
+                Qf1TerminalCarrier::prepared_history_filing(chain, state, reference.claim, &original, &close,
+                    &disclosure, params, intake_daa)?
+            } else {
+                let payload = Qf1TerminalCarrier { relation, original_block: block, disclosure: &disclosure }
+                    .encode().map_err(|_| "invalid EXEC input disclosure")?;
+                Qf1TerminalCarrier::checked_history_filing(chain, state, reference.claim, &original, &close, &payload, intake_daa)?
+            };
+            let [payload, reference_payload] = packet.ok_or("no eligible Court filing step for this witness")?;
+            let final_filing = payload.starts_with(kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG);
+            let txs = [fund(&config, a, payload)?, fund(&config, b, reference_payload)?];
+            return Ok(serde_json::json!({"point":point.block,"originalBlock":block,"claim":reference.claim,
+                "deadline":deadline,"filingEndExclusive":filing_end,"finalFiling":final_filing,"transactions":txs}));
+        }
         let payload = Qf1TerminalCarrier { relation, original_block: block, disclosure: &disclosure }
             .encode()
             .map_err(|_| "challenge exceeds Court disclosure bound")?;
@@ -631,9 +664,6 @@ fn prepare_with_tip(
                 return Err("this relation requires direct Court disclosure".into());
             }
             let draw = state.qf1_bound_panel_draw(chain, reference.claim, point.block).ok_or("missing selected G14 duty")?;
-            if state.qf1_filing_end(reference.claim).is_none_or(|end| intake_daa >= end) {
-                return Err("G14 mismatch notice outside the selected Court filing window".into());
-            }
             let signer = ml_dsa_87::generate_key_pair(seed(&seed_path)?);
             let actor = actor_id(&signer.verification_key);
             if draw.original_block != block
@@ -651,10 +681,10 @@ fn prepare_with_tip(
             let notice = encode_panel_mismatch(&signer.verification_key, relation, observation, &sig);
             let txs = [fund(&config, a, notice)?, fund(&config, b, reference.encode().to_vec())?];
             return Ok(serde_json::json!({"point":point.block,"claim":reference.claim,"originalBlock":block,
-                "deadline":deadline,"observation":observation,"noticeMarker":hex(&marker),"transactions":txs}));
+                "deadline":deadline,"filingEndExclusive":filing_end,"observation":observation,"noticeMarker":hex(&marker),"transactions":txs}));
         }
         let txs = [fund(&config, a, payload)?, fund(&config, b, reference.encode().to_vec())?];
-        return Ok(serde_json::json!({"point":point.block,"originalBlock":block,"claim":reference.claim,"deadline":deadline,"transactions":txs}));
+        return Ok(serde_json::json!({"point":point.block,"originalBlock":block,"claim":reference.claim,"deadline":deadline,"filingEndExclusive":filing_end,"transactions":txs}));
     }
     let disclosed_ids = match &request.operation {
         Operation::Final { job_token_ids, .. } | Operation::Award { job_token_ids, .. } => job_token_ids.as_deref(),
@@ -1247,6 +1277,20 @@ pub fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod approval_retry_tests {
     use super::*;
+
+    #[test]
+    fn tir_challenge_requires_a_local_witness_and_preserves_large_input_for_split_filing() {
+        use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("witness");
+        let request = || serde_json::from_value::<Challenge>(serde_json::json!({"relation":"tir_lane","witness":&path})).unwrap();
+        std::fs::write(&path, b"PALWHCR2").unwrap();
+        assert!(request().disclosure().is_err());
+        let mut local = vec![0; 256 * 1024 + 1];
+        local[..8].copy_from_slice(b"PALWHCW1");
+        std::fs::write(&path, &local).unwrap();
+        assert_eq!(request().disclosure().unwrap(), (Qf1TerminalRelation::TirLane, local));
+    }
 
     #[test]
     fn source_body_accepts_existing_paths_and_explicit_block_hashes() {

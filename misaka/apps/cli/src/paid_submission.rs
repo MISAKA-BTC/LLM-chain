@@ -1109,6 +1109,31 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             return Err(error("selected tip changed during G14 reply review; retry the signed packet"));
         }
     }
+    use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{self, Qf1TerminalCarrier};
+    if let Some(filing) = native.iter().find(|tx| tx.payload.starts_with(qf1_terminal_carrier::TAG)) {
+        use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
+        let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
+        if view.state.qf1_deadlines(reference.claim).is_some() {
+            let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+            let (live, header) = selected_carriage(&node, tip).await?;
+            let (_, daa) = lifecycle_inclusion_clock(&node, &header, filing).await?;
+            let (origin, _) = live.state.qf1_original_receipt(reference.claim).ok_or_else(|| error("missing selected Court Original"))?;
+            if native.len() != 2 || live.state.qf1_deadlines(reference.claim) != view.state.qf1_deadlines(reference.claim)
+                || live.state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted) {
+                return Err(error("signed filing differs from the live Court contract"));
+            }
+            let original = qf1_source_body(&node, &live.state, origin).await?;
+            let close = qf1_source_body(&node, &live.state, reference.close).await?;
+            let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash));
+            let expected = Qf1TerminalCarrier::checked_history_filing(chain.as_bytes(), &live.state, reference.claim,
+                &original, &close, &filing.payload, daa).map_err(error)?.ok_or_else(|| error("no eligible public Court filing"))?;
+            if !expected.iter().all(|payload| native.iter().any(|tx| tx.payload.as_slice() == payload.as_slice()))
+                || node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+                return Err(error("signed Court packet or selected branch changed during review"));
+            }
+        }
+    }
     use kaspa_consensus_core::palw_tb1::panel_material::REPLY_TAG;
     let mut replies = native.iter().filter(|tx| tx.payload.starts_with(REPLY_TAG));
     if let Some(reply) = replies.next() {

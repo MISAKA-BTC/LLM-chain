@@ -1924,9 +1924,11 @@ impl ConsensusApi for Consensus {
             palw_state_v2::Qf1CourtOutcome, palw_tb1::qf1_terminal_carrier::Qf1TerminalCarrier};
         use std::io::{Error, ErrorKind};
         self.read_holder_state(tip, |state, _| {
-            let Some((block, deadline)) = state.qf1_original_receipt(claim) else { return Ok(None) };
-            let daa = state.last_point().ok_or(ErrorKind::WouldBlock)?.daa_score;
-            if daa >= deadline || self.config.params.palw_tb1_panel_policy_at(daa).is_none()
+            let Some((block, _)) = state.qf1_original_receipt(claim) else { return Ok(None) };
+            let daa = self.get_virtual_daa_score();
+            if daa < state.last_point().ok_or(ErrorKind::WouldBlock)?.daa_score
+                || state.qf1_filing_end(claim).is_none_or(|end| daa >= end)
+                || self.config.params.palw_tb1_panel_policy_at(daa).is_none()
                 || state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::Refuted) { return Ok(None); }
             let origin = self.virtual_processor.qf1_source_block_at(state, block).map_err(Error::other)?;
             let reference = Moe2AwardReference::from_transactions(origin.transactions.iter())
@@ -1935,12 +1937,14 @@ impl ConsensusApi for Consensus {
             let params = &self.config.params;
             let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 params.net.to_string().as_bytes(), Some(params.genesis.hash));
-            (if preparation.is_empty() {
-                Qf1TerminalCarrier::prepared_history_filing(network.as_bytes(), state, claim, &origin, &close, evidence, params)
+            let packet = (if preparation.is_empty() {
+                Qf1TerminalCarrier::prepared_history_filing(network.as_bytes(), state, claim, &origin, &close, evidence, params, daa)
             } else {
-                Qf1TerminalCarrier::next_history_step(network.as_bytes(), state, claim, &origin, &close, preparation, evidence)
+                Qf1TerminalCarrier::next_history_step(network.as_bytes(), state, claim, &origin, &close, preparation, evidence, daa)
             })
-                .map_err(|e| Error::new(ErrorKind::InvalidData, e))
+                .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+            if self.get_virtual_daa_score() != daa { return Err(ErrorKind::WouldBlock.into()); }
+            Ok(packet)
         })
     }
 
