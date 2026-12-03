@@ -529,6 +529,14 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(project(25)['complete'], 0)
         self.assertEqual(project(26)['minExecCloseToFinalDaa'], 25 // 2 - 4 // 2)
         self.assertGreater(review()['insufficientSuffix'], 0)
+        # Earliest EXEC publication at row 10; the last Original can land at row 15.
+        history = [(None, i, i // 2, 1000 * i) for i in reversed(range(26))]
+        def with_miner(ms):
+            return r.joint_ready_projection(rounds, 0, 0, history, panel_replay_ms=2000,
+                                            miner_execution_ms=ms)['postFinalTiming']
+        self.assertEqual(with_miner(5000)['complete'], 1)
+        self.assertEqual(with_miner(5001)['complete'], 0)
+        self.assertGreater(with_miner(5001)['insufficientMinerRoom'], 0)
         rounds['PANEL']['deadlineExclusiveDaa'] = 11
         self.assertGreater(review()['expired'], 0)
         rounds['PANEL']['releaseFromDaa'] = 8

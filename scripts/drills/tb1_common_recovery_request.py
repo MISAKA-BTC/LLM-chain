@@ -881,7 +881,7 @@ def vss_inclusion_windows(rounds, origin_blue, samples, phases):
                 'traffic, freeze and actual delivery; maximum canonical VSS records per stage.')
 
 
-def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_replay_ms=None):
+def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_replay_ms=None, miner_execution_ms=0):
     """Replay the score and DAA gates of joint_epoch_ready on each complete selected prefix."""
     from bisect import bisect_right
     rows = list(reversed(samples))
@@ -903,6 +903,9 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
     final_offsets = []
     final_elapsed = []
     exec_to_final_ms = []
+    miner_too_late = 0
+    if miner_execution_ms < 0:
+        raise ValueError("negative Miner execution duration")
     if panel_replay_ms is not None and panel_replay_ms < 0:
         raise ValueError("negative Panel replay duration")
     panel_suffix = panel_missing = no_intake = 0
@@ -957,7 +960,9 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                             if pub is not None:
                                 published_panel += 1
                                 publication_ms.append(rows[pub][3] - rows[panel_ix][3])
-                                if panel_replay_ms is not None:
+                                if room < miner_execution_ms:
+                                    miner_too_late += 1
+                                elif panel_replay_ms is not None:
                                     # A Final reads an approval already visible on its parent.
                                     approve = next((j for j in range(pub + 1, len(rows) - 1)
                                                     if rows[j][3] - rows[pub][3] >= panel_replay_ms), None)
@@ -979,7 +984,8 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                                                'funding, registration expiry, traffic and signature/network delay.'),
                 postFinalTiming=None if panel_replay_ms is None else dict(
                     panelReplayMs=panel_replay_ms, complete=len(final_offsets),
-                    insufficientSuffix=published_panel-len(final_offsets),
+                    minerExecutionMs=miner_execution_ms, insufficientMinerRoom=miner_too_late,
+                    insufficientSuffix=published_panel-miner_too_late-len(final_offsets),
                     minExecCloseToFinalDaa=min(final_offsets, default=None),
                     maxExecCloseToFinalDaa=max(final_offsets, default=None),
                     maxPanelCloseToFinalHeaderMs=max(final_elapsed, default=None),
@@ -1422,6 +1428,7 @@ def main():
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
     p.add_argument('--preview-rpc-port', type=int, help='ask the testnet-12 node to preview this exact unsigned TB1RCV03 request before exporting it')
     p.add_argument('--preview-pay-address', help='also verify immediate inclusion against a synchronized template for this testnet payout address')
+    p.add_argument('--miner-execution-ms', type=int, default=0, help='minimum time between EXEC publication and Original inclusion for the conditional Final projection')
     p.add_argument('--panel-replay-ms', type=int, help='include a conditional earliest G14 approval and Final in the timing review using this replay duration')
     p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with selected testnet-12 history (512 headers for authenticated handover, otherwise 193)')
     p.add_argument('--successor-public-keys', type=Path, nargs=4, help='four public custody JSON files in signed seat order')
@@ -1433,6 +1440,8 @@ def main():
                    help='open the first ordinary ROLE freeze policy and its successor rolling schedule')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
+    if args.miner_execution_ms < 0 or (args.miner_execution_ms and args.panel_replay_ms is None):
+        p.error('--miner-execution-ms requires a nonnegative duration and --panel-replay-ms')
     if args.panel_replay_ms is not None and (args.panel_replay_ms < 0 or args.timing_rpc_port is None):
         p.error('--panel-replay-ms requires a nonnegative duration and --timing-rpc-port')
     if args.preview_pay_address and args.preview_rpc_port is None:
@@ -1518,7 +1527,7 @@ def main():
                     timing = dict(publicationPolicy=policy, vssInclusionWindows=vss_inclusion_windows(
                                       proposal['rounds'], samples[0][1], samples, reviewed_policy['profile']['phases']),
                                   jointReady=joint_ready_projection(proposal['rounds'], samples[0][1], samples[0][2], samples,
-                                                                   panel_replay_ms=args.panel_replay_ms),
+                                                                   panel_replay_ms=args.panel_replay_ms, miner_execution_ms=args.miner_execution_ms),
                                   closeDepth=short_freeze_timing(samples, authenticated_handover=True),
                                   recoveryWindow=initial_recovery_window(proposal, samples, loads['privateExchange']['logicalBytesPerRound'], parent_carriage=True),
                                   cohortPreparation='owner key registration, handover inclusion and lead time must be verified')

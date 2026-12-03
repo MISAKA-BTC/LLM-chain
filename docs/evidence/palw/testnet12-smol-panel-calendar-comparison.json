@@ -1,0 +1,186 @@
+{
+  "sourceHeaderDigest": "c25abacda517f0e8ca01605af2ce8a63dd9c2496fe8b347e692690e537ff442f",
+  "sourceHeaderFile": "tb1-selected-vss-23715.json",
+  "network": "testnet-12",
+  "sampleHeaders": 512,
+  "assumptions": "Same history for all comparisons. Post-publication Miner time is required before the last eligible Original block. Natural winner, funding, prior VSS and signatures, empty capacity and actual inclusion remain conditional. Selected-header time is an observational proxy.",
+  "schedules": [
+    {
+      "relativePanelCloseBlue": 228,
+      "releaseDaaInterval": [
+        116,
+        122
+      ],
+      "threeGenerationCapacity": {
+        "required": [
+          94407,
+          249108,
+          12672,
+          103809024,
+          3276800,
+          9437184
+        ],
+        "minimumOpenAssignments": 3,
+        "additionalPartitionNeeded": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "fits": true
+      },
+      "results": {
+        "darwinFramed": {
+          "execClosePrefixes": 294,
+          "panelPublishedBeforeMinerFilter": 204,
+          "panelReplayMs": 11144,
+          "complete": 164,
+          "minerExecutionMs": 11157,
+          "insufficientMinerRoom": 39,
+          "insufficientSuffix": 1,
+          "minExecCloseToFinalDaa": 9,
+          "maxExecCloseToFinalDaa": 10,
+          "maxPanelCloseToFinalHeaderMs": 1016290,
+          "minExecCloseToFinalHeaderMs": 1215090,
+          "withinTenMinutesOfExecClose": 0,
+          "assumptions": "An eligible Original and G14 seat, replay starts at publication, first eligible approval block, Final in its child. No traffic, propagation, fee or execution guarantee."
+        },
+        "cpuSensitivity": {
+          "execClosePrefixes": 294,
+          "panelPublishedBeforeMinerFilter": 204,
+          "panelReplayMs": 267188,
+          "complete": 0,
+          "minerExecutionMs": 267188,
+          "insufficientMinerRoom": 204,
+          "insufficientSuffix": 0,
+          "minExecCloseToFinalDaa": null,
+          "maxExecCloseToFinalDaa": null,
+          "maxPanelCloseToFinalHeaderMs": null,
+          "minExecCloseToFinalHeaderMs": null,
+          "withinTenMinutesOfExecClose": 0,
+          "assumptions": "An eligible Original and G14 seat, replay starts at publication, first eligible approval block, Final in its child. No traffic, propagation, fee or execution guarantee."
+        }
+      }
+    },
+    {
+      "relativePanelCloseBlue": 232,
+      "releaseDaaInterval": [
+        116,
+        122
+      ],
+      "threeGenerationCapacity": {
+        "required": [
+          94407,
+          249108,
+          12672,
+          103809024,
+          3276800,
+          9437184
+        ],
+        "minimumOpenAssignments": 3,
+        "additionalPartitionNeeded": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "fits": true
+      },
+      "results": {
+        "darwinFramed": {
+          "execClosePrefixes": 294,
+          "panelPublishedBeforeMinerFilter": 265,
+          "panelReplayMs": 11144,
+          "complete": 263,
+          "minerExecutionMs": 11157,
+          "insufficientMinerRoom": 0,
+          "insufficientSuffix": 2,
+          "minExecCloseToFinalDaa": 9,
+          "maxExecCloseToFinalDaa": 11,
+          "maxPanelCloseToFinalHeaderMs": 857431,
+          "minExecCloseToFinalHeaderMs": 1456669,
+          "withinTenMinutesOfExecClose": 0,
+          "assumptions": "An eligible Original and G14 seat, replay starts at publication, first eligible approval block, Final in its child. No traffic, propagation, fee or execution guarantee."
+        },
+        "cpuSensitivity": {
+          "execClosePrefixes": 294,
+          "panelPublishedBeforeMinerFilter": 265,
+          "panelReplayMs": 267188,
+          "complete": 261,
+          "minerExecutionMs": 267188,
+          "insufficientMinerRoom": 0,
+          "insufficientSuffix": 4,
+          "minExecCloseToFinalDaa": 11,
+          "maxExecCloseToFinalDaa": 12,
+          "maxPanelCloseToFinalHeaderMs": 1058437,
+          "minExecCloseToFinalHeaderMs": 1602255,
+          "withinTenMinutesOfExecClose": 0,
+          "assumptions": "An eligible Original and G14 seat, replay starts at publication, first eligible approval block, Final in its child. No traffic, propagation, fee or execution guarantee."
+        }
+      }
+    },
+    {
+      "relativePanelCloseBlue": 236,
+      "releaseDaaInterval": [
+        118,
+        124
+      ],
+      "threeGenerationCapacity": {
+        "required": [
+          94407,
+          249108,
+          12672,
+          103809024,
+          3276800,
+          9437184
+        ],
+        "minimumOpenAssignments": 3,
+        "additionalPartitionNeeded": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "fits": true
+      },
+      "results": {
+        "darwinFramed": {
+          "execClosePrefixes": 294,
+          "panelPublishedBeforeMinerFilter": 261,
+          "panelReplayMs": 11144,
+          "complete": 259,
+          "minerExecutionMs": 11157,
+          "insufficientMinerRoom": 0,
+          "insufficientSuffix": 2,
+          "minExecCloseToFinalDaa": 11,
+          "maxExecCloseToFinalDaa": 13,
+          "maxPanelCloseToFinalHeaderMs": 857431,
+          "minExecCloseToFinalHeaderMs": 1756394,
+          "withinTenMinutesOfExecClose": 0,
+          "assumptions": "An eligible Original and G14 seat, replay starts at publication, first eligible approval block, Final in its child. No traffic, propagation, fee or execution guarantee."
+        },
+        "cpuSensitivity": {
+          "execClosePrefixes": 294,
+          "panelPublishedBeforeMinerFilter": 261,
+          "panelReplayMs": 267188,
+          "complete": 257,
+          "minerExecutionMs": 267188,
+          "insufficientMinerRoom": 0,
+          "insufficientSuffix": 4,
+          "minExecCloseToFinalDaa": 13,
+          "maxExecCloseToFinalDaa": 14,
+          "maxPanelCloseToFinalHeaderMs": 1058437,
+          "minExecCloseToFinalHeaderMs": 1914449,
+          "withinTenMinutesOfExecClose": 0,
+          "assumptions": "An eligible Original and G14 seat, replay starts at publication, first eligible approval block, Final in its child. No traffic, propagation, fee or execution guarantee."
+        }
+      }
+    }
+  ]
+}
