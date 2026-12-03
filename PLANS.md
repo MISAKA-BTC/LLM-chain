@@ -825,3 +825,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - testnet-12のTB1HCR01段階表を設計値として採択。新規署名依頼・本文・証明書の出力を採択済みstagePolicyIdに固定。発効境界・旧席3署名・公開有効化は未確定。
 - Node側にも初回復旧の採択済み容量表を実装。共通役務を有効にする設定の検査で別表を拒否する。Rust宣言の28行を採択済みJSONと照合し、署名前ツールと同じpolicy IDを再計算。Rust構文確認のみ。公開presetの境界は未設定。
 - 公開4台でDAA 23,770（blue 107,758）の選択親・PALW/UTXO commitment・復元state root・旧params IDを再照合。初回後継計画が参照する旧params IDと採択容量表をtestnet-12 presetに保持し、共通役務・初回復旧の発効境界は未設定。証跡は docs/evidence/palw/testnet12-pre-recovery-fleet-23770.json。
+- TB1共通役務・初回復旧の発効DAA算定方針を採択。実装統合・ビルド許可時の4台の最大virtual DAA＋512を共用。4台観測CLI、Node設定、署名依頼の出力に反映。数値固定・ビルド・公開有効化は未実施。

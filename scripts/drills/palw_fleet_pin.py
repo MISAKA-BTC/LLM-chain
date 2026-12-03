@@ -57,14 +57,34 @@ def observe(peers, block):
     return dict(observedAt=datetime.now(timezone.utc).isoformat(), checkpoint=common, nodes=nodes)
 
 
+def recovery_boundary(report):
+    from tb1_recovery_request import GENESIS
+    checkpoint = report["checkpoint"]
+    require(checkpoint["genesis"] == GENESIS and
+            checkpoint["params"] == "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+            "expected deployed pre-recovery testnet-12 profile")
+    scores = [node["virtualDaa"] for node in report["nodes"]]
+    require(len(scores) == 4 and all(type(score) is int and 0 <= checkpoint["daa"] <= score for score in scores),
+            "expected four virtual DAA scores covering the checkpoint")
+    highest = max(scores)
+    cut = highest + 512
+    require(cut < 2**64 - 1, "activation exceeds the usable DAA range")
+    return dict(maxVirtualDaa=highest, leadDaa=512, commonRolesActivationDaa=cut, initialRecoveryActivationDaa=cut)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--block", required=True, type=hash64)
     parser.add_argument("--ports", type=int, nargs=4, required=True, help="four local wRPC ports, one tunnel per node")
+    parser.add_argument("--initial-recovery-boundary", action="store_true",
+                        help="calculate both activation cuts from this live pre-build fleet observation")
     args = parser.parse_args()
     with ExitStack() as stack:
         clients = [stack.enter_context(closing(WsRpc(port=port, timeout=90))) for port in args.ports]
-        print(json.dumps(observe(clients, args.block), indent=2))
+        report = observe(clients, args.block)
+        if args.initial_recovery_boundary:
+            report["initialRecoveryBoundary"] = recovery_boundary(report)
+        print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

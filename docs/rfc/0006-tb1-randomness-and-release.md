@@ -413,3 +413,5 @@ ROLEの段階8には、候補を固定する台帳行と後継4席を記録す�
 TB1HCR01では、各用途の私信交換、苦情、訂正、整合確認、Ready、release、certificateの各段階で署名検証または復元を行うため、検証作業列に正の予約を必要とする。EXECの準備・凍結段階では共同ReadyがEXECとPANELの選択履歴を再検証するため、この段階にも正の検証作業枠を確保する。設定の読込時と割当の受付時に検査する。あるroundで苦情が生じなかった場合も、その計画が許容する苦情の処理枠は事前に確保する。検証作業の単位と十分な予約量は採択時に対象処理に基づいて定める。
 
 testnet-12のTB1HCR01では[採択済み段階表](../evidence/palw/testnet12-tb1-stage-policy-ready-replay-candidate.json)を使用する。stagePolicyId は `c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830`。開いた割当は最大3件。partition は compute Mass 100,000、transient Mass 260,000、検証作業16,384、論理I/O 128 MiB、搬送4 MiB、保持9 MiBとする。既存Courtを含む予約を保持し、新規割当が上限に収まらなければ受付を待つ。有効化DAA・対象anchor・後継計画の認可は別途確定する。
+
+初回testnet-12の共通役務と初回復旧には同じ発効DAAを使う。実装統合・ビルド許可時に4台から観測した最大virtual DAA＋512を固定し、試験・配備が間に合わない場合は境界を再審査する。具体値と公開有効化は未確定。

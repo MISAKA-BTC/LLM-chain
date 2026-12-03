@@ -1409,6 +1409,8 @@ def main():
             reviewed_policy = reviewed_stage_policy(json.loads(args.stage_policy.read_bytes()), proposal['ruleset']['stagePolicyId'])
             if (args.body_out or args.review_out or args.carrier_out) and reviewed_policy['stagePolicyId'] != ADOPTED_STAGE_POLICY_ID:
                 raise ValueError('new testnet-12 recovery artifacts require the adopted stage capacity table')
+            if (args.body_out or args.review_out or args.carrier_out) and proposal['ruleset']['initialRecoveryActivationDaa'] != proposal['ruleset']['commonRolesActivationDaa']:
+                raise ValueError('initial recovery and common roles require the same activation DAA')
             check_public_carriers(reviewed_policy['profile'], proposal)
             reviewed_policy['externalBlockMass'] = external_mass_review(reviewed_policy['profile'], args.protected_block_mass)
             reviewed_policy['singleAssignmentCapacity'] = single_assignment_capacity(reviewed_policy['profile'], proposal)

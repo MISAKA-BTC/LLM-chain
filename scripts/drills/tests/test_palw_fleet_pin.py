@@ -3,7 +3,7 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from palw_fleet_pin import observe
+from palw_fleet_pin import observe, recovery_boundary
 
 
 def h(number):
@@ -51,6 +51,19 @@ class FleetPinTest(unittest.TestCase):
         self.nodes[0].selected = iter([True, False])
         with self.assertRaisesRegex(ValueError, "not selected"):
             observe(self.nodes, h(2))
+
+    def test_initial_recovery_uses_maximum_live_daa_and_reserves_never_sentinel(self):
+        from tb1_recovery_request import GENESIS
+        report = observe(self.nodes, h(2))
+        with self.assertRaisesRegex(ValueError, "pre-recovery"):
+            recovery_boundary(report)
+        report["checkpoint"].update(genesis=GENESIS, params="4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e")
+        report["nodes"][1]["virtualDaa"] = 33
+        self.assertEqual(recovery_boundary(report), dict(maxVirtualDaa=33, leadDaa=512,
+            commonRolesActivationDaa=545, initialRecoveryActivationDaa=545))
+        report["nodes"][1]["virtualDaa"] = 2**64 - 513
+        with self.assertRaisesRegex(ValueError, "usable DAA"):
+            recovery_boundary(report)
 
     def test_same_peer_seen_twice_is_rejected(self):
         self.nodes[3].peer = self.nodes[0].peer

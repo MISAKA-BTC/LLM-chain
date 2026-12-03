@@ -279,6 +279,7 @@ class CommonRecoveryTest(unittest.TestCase):
         manifest = bytes(10520)
         predecessor = r.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', manifest).hex()
         plan = proposal()
+        plan['ruleset']['commonRolesActivationDaa'] = plan['ruleset']['initialRecoveryActivationDaa']
         rows = [[499999]*5 + [9<<20]] + [[1]*6 for _ in range(27)]
         for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
             stages = rows[1+9*i:10+9*i]

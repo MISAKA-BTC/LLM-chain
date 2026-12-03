@@ -5338,10 +5338,10 @@ impl Params {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery requires the adopted testnet-12 capacity table"));
             }
         }
-        if let Some(at) = self.palw_t12_initial_recovery_v1.filter(|at| *at != ForkActivation::never())
-            && !self.palw_tb1_common_roles_active_at(at.daa_score())
+        if self.palw_t12_initial_recovery_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
+            != self.palw_tb1_common_roles_cut()
         {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery requires common roles at its activation"));
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery and common roles require the same activation DAA"));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
             && self.palw_ticket_qualified_panel_v1.and_then(|at| self.winner_stock_limit(at.daa_score())).is_none()

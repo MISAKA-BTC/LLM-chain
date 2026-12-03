@@ -12,6 +12,10 @@ python3 scripts/drills/palw_fleet_pin.py --block "$BLOCK" --ports 26314 26344 26
 
 結果には 4 種類の peer ID、それぞれの import epoch、genesis・params・schedule、選択親・PALW commitment・UTXO commitment が入る。getPalwStateCarriage はそのノードで選択親の状態を復元し、子ヘッダー commitment と一致することを確認してから stateRoot を返す。ヘッダーの PALW commitment と内部 stateRoot は表現が異なる場合があるので別々に比較する。全ノードからの読取り後、pin の選択状態と import 世代を再確認する。これは指定点の一致を測る。実支払の内訳、資産総量、現在の先端同士の差、過去のブロック全体の再検証には各々別の証跡が必要。
 
+## 初回TB1復旧の発効境界
+
+実装統合と明示的なビルド許可が揃った時点で、上の4台照合に `--initial-recovery-boundary` を付けて実行する。出力の `initialRecoveryBoundary` は4台の最大virtual DAAに512を加えた共通の発効DAAを示す。観測結果を保存し、その整数を候補設定と署名依頼の両方に固定する。過去の観測値は算定入力に使わない。試験・4台配備に間に合わない場合は公開を進めず、境界と変更済みの署名対象を再審査する。
+
 ## IBM配布候補の固定と照合
 
 実装の統合とビルド許可後、固定したclean checkoutで `PIN` に採択対象の40桁commitを設定する。IBMの検証済みtoolchain、target、既存feature、target-dirを使用する。通常ノード・運用CLI向けのCargo対象指定は以下のとおり。隔離試験専用のfeatureは公開配布条件と分ける。
