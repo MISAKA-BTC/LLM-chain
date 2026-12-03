@@ -22,6 +22,7 @@ kaspa-hashes.workspace = true
 kaspa-consensus-core.workspace = true
 kaspa-consensus.workspace = true
 libcrux-ml-dsa.workspace = true
+misaka-pq-auth.workspace = true
 misaka-palw-tir-exec = { path = "../../palw/tir/exec", features = ["node"] }
 tempfile.workspace = true
 kaspa-pq-validator-core.workspace = true

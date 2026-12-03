@@ -6160,6 +6160,7 @@ dependencies = [
  "misaka-palw-sdk",
  "misaka-palw-tir-exec",
  "misaka-palw-tir-lower",
+ "misaka-pq-auth",
  "serde",
  "serde_json",
  "sha2 0.10.8",

@@ -218,9 +218,8 @@ impl PalwKernelRouteStateV1 {
         payload: &[u8],
         vacant: impl FnOnce([u8; 20]) -> Result<bool>,
     ) -> Result<PalwDeltaEntryV2> {
-        const KEY_PAIR: usize = 2592 + 64;
-        const SIGNATURE_PAIR: usize = 4627 + 29792;
-        let body = payload.strip_prefix(b"LMCAUTH1").ok_or_else(|| invalid("unknown PQ command format"))?;
+        use misaka_pq_auth::account::{COMMAND_MAGIC, KEY_PAIR_BYTES as KEY_PAIR, SIGNATURE_PAIR_BYTES as SIGNATURE_PAIR};
+        let body = payload.strip_prefix(COMMAND_MAGIC).ok_or_else(|| invalid("unknown PQ command format"))?;
         let (&op, rest) = body.split_first().ok_or_else(|| invalid("missing PQ command tag"))?;
         let (owner, rest) = rest.split_first_chunk::<64>().ok_or_else(|| invalid("missing PQ owner"))?;
         let (&flag, rest) = rest.split_first().ok_or_else(|| invalid("missing PQ policy flag"))?;

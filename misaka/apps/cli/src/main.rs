@@ -85,6 +85,7 @@ mod security;
 mod setup;
 mod validator_reader;
 mod wallet;
+mod wallet_auth;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -1636,6 +1637,9 @@ impl KeyArgs {
 
 #[derive(Subcommand, Debug)]
 enum WalletCmd {
+    /// Prepare or assemble an offline native account policy change.
+    #[command(subcommand)]
+    Auth(wallet_auth::AuthCmd),
     /// UTXO-set operations (list / consolidate).
     #[command(subcommand)]
     Utxo(UtxoCmd),
@@ -5064,6 +5068,7 @@ async fn run_cli() -> std::process::ExitCode {
                 }
             })
         }
+        Command::Wallet(WalletCmd::Auth(command)) => Box::pin(async move { command.run() }),
         Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { address, recent, key })) => {
             Box::pin(async move { wallet::utxo_list(ctx, address.as_deref(), &key.source(), recent).await })
         }

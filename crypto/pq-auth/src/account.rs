@@ -5,6 +5,10 @@ use fips205::slh_dsa_shake_256s;
 use kaspa_hashes::{Hash64, blake2b_512_address_payload, blake2b_512_keyed};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 
+pub const COMMAND_MAGIC: &[u8; 8] = b"LMCAUTH1";
+pub const KEY_PAIR_BYTES: usize = 2592 + slh_dsa_shake_256s::PK_LEN;
+pub const SIGNATURE_PAIR_BYTES: usize = 4627 + slh_dsa_shake_256s::SIG_LEN;
+
 const KEY_SET: &[u8] = b"MISAKA/account/key-set/v1";
 pub const REGISTER: &[u8] = b"MISAKA/account/register/v1";
 pub const ROTATE: &[u8] = b"MISAKA/account/rotate/v1";
@@ -25,6 +29,10 @@ pub(crate) fn commitment(keys: &[u8]) -> Option<Hash64> {
 }
 
 impl AccountPolicy {
+    pub fn matches_keys(self, keys: &[u8]) -> bool {
+        commitment(keys) == Some(self.key_commitment)
+    }
+
     fn digest(self, network_domain: Hash64, prior: Option<&Self>) -> Hash64 {
         let mut body = Vec::new();
         body.extend_from_slice(network_domain.as_byte_slice());
