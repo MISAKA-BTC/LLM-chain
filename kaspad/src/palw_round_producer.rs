@@ -401,31 +401,33 @@ fn last_signed_round(path: &std::path::Path) -> std::io::Result<u64> {
     }
 }
 
-/// Serialize reservations against a stable sibling inode. Re-read under the lock so
-/// that two producers sharing the journal cannot sign competing payloads for one round.
-fn global_slot_path(path:&std::path::Path)->std::path::PathBuf {
-    let mut slot_path=path.as_os_str().to_owned();
+fn global_slot_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut slot_path = path.as_os_str().to_owned();
     slot_path.push(".global-slot");
     slot_path.into()
 }
 
-pub(super) fn last_global_slot(path:&std::path::Path)->Result<Option<u64>,String> {
+pub(super) fn last_global_slot(path: &std::path::Path) -> Result<Option<u64>, String> {
     match std::fs::read_to_string(global_slot_path(path)) {
-        Ok(value)=>value.trim().parse::<u64>().map(Some).map_err(|err|format!("invalid signed global slot: {err}")),
-        Err(err) if err.kind()==std::io::ErrorKind::NotFound=>Ok(None),
-        Err(err)=>Err(format!("cannot read signed global slot: {err}")),
+        Ok(value) => value.trim().parse::<u64>().map(Some).map_err(|err| format!("invalid signed global slot: {err}")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("cannot read signed global slot: {err}")),
     }
 }
 
 pub(super) fn reserve_global_slot(path: &std::path::Path, slot: u64) -> Result<(), String> {
-    reserve_counter(&global_slot_path(path),slot)
+    reserve_counter(&global_slot_path(path), slot)
 }
 
 fn record_signed_round(path: &std::path::Path, round: u64) -> Result<(), String> {
-    if round==0 {return Err("permit round zero cannot be signed".into());}
-    reserve_counter(path,round)
+    if round == 0 {
+        return Err("permit round zero cannot be signed".into());
+    }
+    reserve_counter(path, round)
 }
 
+/// Serialize reservations against a stable sibling inode. Re-read under the lock so
+/// that two producers sharing the journal cannot sign competing payloads for one round.
 fn reserve_counter(path: &std::path::Path, round: u64) -> Result<(), String> {
     use crate::palw_retention::{RetainedPublication, publish_retained_file};
     let reserve = || -> std::io::Result<()> {
@@ -441,9 +443,10 @@ fn reserve_counter(path: &std::path::Path, round: u64) -> Result<(), String> {
             options.share_mode(0);
         }
         let (lock, fresh) = match options.create_new(true).open(&lock_path) {
-            Ok(lock) => (lock,true),
-            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists =>
-                (options.create_new(false).create(false).open(lock_path)?,false),
+            Ok(lock) => (lock, true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                (options.create_new(false).create(false).open(lock_path)?, false)
+            }
             Err(e) => return Err(e),
         };
         #[cfg(not(windows))]
@@ -452,10 +455,10 @@ fn reserve_counter(path: &std::path::Path, round: u64) -> Result<(), String> {
         let _guard = lock;
         let prior = match std::fs::read_to_string(path) {
             Ok(text) => Some(text.trim().parse::<u64>().map_err(std::io::Error::other)?),
-            Err(e) if fresh && e.kind()==std::io::ErrorKind::NotFound => None,
+            Err(e) if fresh && e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        if prior.is_some_and(|n|round<=n) {
+        if prior.is_some_and(|n| round <= n) {
             return Err(std::io::Error::other("permit round already reserved"));
         }
         publish_retained_file(path, round.to_string().as_bytes(), RetainedPublication::DurableReplace)?;
@@ -511,16 +514,16 @@ mod tests {
     /// `PXR1` past the fence would stop the permit lane.
     #[test]
     fn transaction_and_slice_share_the_persistent_global_slot_lock() {
-        let root=tempfile::tempdir().unwrap();
-        let path=root.path().join("palw-round-last-signed");
-        assert_eq!(last_global_slot(&path).unwrap(),None);
-        reserve_global_slot(&path,0).unwrap();
-        assert!(reserve_global_slot(&path,0).is_err());
-        reserve_global_slot(&path,11).unwrap();
-        assert_eq!(last_global_slot(&path).unwrap(),Some(11));
-        assert!(reserve_global_slot(&path,10).is_err());
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("palw-round-last-signed");
+        assert_eq!(last_global_slot(&path).unwrap(), None);
+        reserve_global_slot(&path, 0).unwrap();
+        assert!(reserve_global_slot(&path, 0).is_err());
+        reserve_global_slot(&path, 11).unwrap();
+        assert_eq!(last_global_slot(&path).unwrap(), Some(11));
+        assert!(reserve_global_slot(&path, 10).is_err());
         std::fs::remove_file(global_slot_path(&path)).unwrap();
-        assert!(reserve_global_slot(&path,12).is_err());
+        assert!(reserve_global_slot(&path, 12).is_err());
     }
 
     #[test]
