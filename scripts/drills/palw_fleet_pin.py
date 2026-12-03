@@ -57,19 +57,26 @@ def observe(peers, block):
     return dict(observedAt=datetime.now(timezone.utc).isoformat(), checkpoint=common, nodes=nodes)
 
 
+RECOVERY_LEAD_DAA = 512
+
+
 def recovery_boundary(report):
     from tb1_recovery_request import GENESIS
     checkpoint = report["checkpoint"]
     require(checkpoint["genesis"] == GENESIS and
             checkpoint["params"] == "4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
             "expected deployed pre-recovery testnet-12 profile")
-    scores = [node["virtualDaa"] for node in report["nodes"]]
+    nodes = report["nodes"]
+    require(len({node["peer"] for node in nodes if node["peer"]}) == 4 and all(
+        node[field] == checkpoint[field] for node in nodes for field in ("genesis", "params", "schedule")),
+        "expected four distinct peers on the checkpoint profile")
+    scores = [node["virtualDaa"] for node in nodes]
     require(len(scores) == 4 and all(type(score) is int and 0 <= checkpoint["daa"] <= score for score in scores),
             "expected four virtual DAA scores covering the checkpoint")
     highest = max(scores)
-    cut = highest + 512
+    cut = highest + RECOVERY_LEAD_DAA
     require(cut < 2**64 - 1, "activation exceeds the usable DAA range")
-    return dict(maxVirtualDaa=highest, leadDaa=512, commonRolesActivationDaa=cut, initialRecoveryActivationDaa=cut)
+    return dict(maxVirtualDaa=highest, leadDaa=RECOVERY_LEAD_DAA, commonRolesActivationDaa=cut, initialRecoveryActivationDaa=cut)
 
 
 def main():

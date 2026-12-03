@@ -58,6 +58,8 @@ class FleetPinTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pre-recovery"):
             recovery_boundary(report)
         report["checkpoint"].update(genesis=GENESIS, params="4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e")
+        for node in report["nodes"]:
+            node.update({k: report["checkpoint"][k] for k in ("genesis", "params")})
         report["nodes"][1]["virtualDaa"] = 33
         self.assertEqual(recovery_boundary(report), dict(maxVirtualDaa=33, leadDaa=512,
             commonRolesActivationDaa=545, initialRecoveryActivationDaa=545))

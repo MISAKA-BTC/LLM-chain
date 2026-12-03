@@ -279,6 +279,7 @@ class CommonRecoveryTest(unittest.TestCase):
         manifest = bytes(10520)
         predecessor = r.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', manifest).hex()
         plan = proposal()
+        plan['ruleset']['baseConsensusParamsId'] = '4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e'
         plan['ruleset']['commonRolesActivationDaa'] = plan['ruleset']['initialRecoveryActivationDaa']
         rows = [[499999]*5 + [9<<20]] + [[1]*6 for _ in range(27)]
         for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
@@ -325,6 +326,22 @@ class CommonRecoveryTest(unittest.TestCase):
             policy_patch = patch.object(r, 'ADOPTED_STAGE_POLICY_ID', plan['ruleset']['stagePolicyId'])
             policy_patch.start()
             self.addCleanup(policy_patch.stop)
+            from palw_fleet_pin import recovery_boundary
+            lead_patch = patch('palw_fleet_pin.RECOVERY_LEAD_DAA', 16)
+            lead_patch.start()
+            self.addCleanup(lead_patch.stop)
+            identity = dict(genesis=r.GENESIS, params=plan['ruleset']['baseConsensusParamsId'], schedule='ff'*32)
+            fleet = dict(checkpoint=dict(daa=130, **identity),
+                         nodes=[dict(peer=str(i), virtualDaa=131+i, **identity) for i in range(4)])
+            fleet['initialRecoveryBoundary'] = recovery_boundary(fleet)
+            args += ['--fleet-boundary', save('fleet', fleet)]
+            mismatch = json.loads(json.dumps(plan))
+            mismatch['ruleset']['initialRecoveryActivationDaa'] += 1
+            errors = StringIO()
+            with patch('sys.argv', [*args[:2], save('other-plan', mismatch), *args[3:], '--protected-block-mass', '1', '1']), redirect_stderr(errors), self.assertRaises(SystemExit):
+                r.main()
+            self.assertIn('differs from the fixed fleet boundary', errors.getvalue())
+            self.assertFalse(packet.exists())
             errors = StringIO()
             with patch('sys.argv', args + ['--protected-block-mass', '2', '2']), redirect_stderr(errors), self.assertRaises(SystemExit):
                 r.main()

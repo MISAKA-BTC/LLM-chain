@@ -20,6 +20,8 @@ python3 scripts/drills/tb1_successor_key_review.py "$SEATS" "$KEY0" "$KEY1" "$KE
 
 初回復旧の `--stage-policy` には[採択済み段階表](../../docs/evidence/palw/testnet12-tb1-stage-policy-ready-replay-candidate.json)を渡す。
 
+署名本文・依頼・証明書を出力する際は、ビルド許可時に保存した4台照合のJSONを `--fleet-boundary "$FLEET_BOUNDARY"` に渡す。ツールは元の観測から発効DAAを再計算し、計画の両境界と旧params IDを照合する。署名時の再観測でこの境界を動かさない。
+
 採択済みprofileを持つノードで署名依頼を準備するときは、`tb1_common_recovery_request.py` の `--review-out` と一緒に `--preview-rpc-port PORT` を指定できる。ファイル出力前に同一の公開packetを選択tipで審査し、成功時には `nativePreview` にそのtip・DAA・assignment・rulesetを記録する。各席は署名直前にも現在の選択枝で審査する。
 
 各前任署名者は、後継4席の公開鍵、容量policy、発効境界、期間を独立に照合して確定したassignment digestと、同じ案の `--review-out` ファイルを使用する。各席の鍵がある端末で、対象プロセスの JSON wRPC ポートを指定する。同じ VPS 上に testnet-12 が複数ある場合があるため、ネットワーク名に加えて選択ブロックと合意パラメータを[4ノード照合手順](../../docs/devnet/palw-testnet-fleet.md)で確認する。

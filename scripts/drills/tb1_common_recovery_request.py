@@ -1379,17 +1379,19 @@ def main():
     p.add_argument('--successor-public-keys', type=Path, nargs=4, help='four public custody JSON files in signed seat order')
     p.add_argument('--protected-block-mass', type=int, nargs=2, metavar=('COMPUTE', 'TRANSIENT'),
                    help='check guaranteed simultaneous Court and ordinary Mass alongside the full TB1 partition; this does not predict template inclusion time')
+    p.add_argument('--fleet-boundary', type=Path, help='saved initial recovery boundary observation from palw_fleet_pin.py')
     p.add_argument('--stage-policy', type=Path, help='compare the reviewed capacity table with the signed stagePolicyId')
     p.add_argument('--role-continuation', type=Path, nargs=2, metavar=('TERMS_JSON', 'SCHEDULE_BORSH'),
                    help='open the first ordinary ROLE freeze policy and its successor rolling schedule')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
-    reviewing = args.body_out or args.review_out or args.carrier_out or args.check_signatures
+    exporting = args.body_out or args.review_out or args.carrier_out
+    reviewing = exporting or args.check_signatures
     if args.protected_block_mass is not None and not args.stage_policy:
         p.error('--protected-block-mass requires --stage-policy')
     if reviewing and not args.stage_policy:
         p.error('--stage-policy is required to select the signed recovery format')
-    if args.body_out or args.review_out or args.carrier_out:
+    if exporting:
         if args.protected_block_mass is None or min(args.protected_block_mass) <= 0:
             p.error('export requires --protected-block-mass with positive reserved Court and ordinary processing requirements in both columns')
     try:
@@ -1404,13 +1406,25 @@ def main():
         witness = args.validator_witness.read_bytes() if args.validator_witness else b''
         if witness:
             raise ValueError("all-bond recovery requires an empty roster witness")
+        boundary_review = None
+        if args.fleet_boundary:
+            from palw_fleet_pin import recovery_boundary
+            observation = json.loads(args.fleet_boundary.read_bytes())
+            boundary_review = recovery_boundary(observation)
+            if observation.get('initialRecoveryBoundary') != boundary_review:
+                raise ValueError('recorded boundary differs from the four observed virtual DAA scores')
+            ruleset = proposal['ruleset']
+            if ruleset['baseConsensusParamsId'] != observation['checkpoint']['params'] or any(
+                ruleset[field] != boundary_review[field] for field in ('initialRecoveryActivationDaa', 'commonRolesActivationDaa')
+            ):
+                raise ValueError('signed recovery ruleset differs from the fixed fleet boundary or predecessor params')
         reviewed_policy = None
         if args.stage_policy:
             reviewed_policy = reviewed_stage_policy(json.loads(args.stage_policy.read_bytes()), proposal['ruleset']['stagePolicyId'])
-            if (args.body_out or args.review_out or args.carrier_out) and reviewed_policy['stagePolicyId'] != ADOPTED_STAGE_POLICY_ID:
+            if exporting and reviewed_policy['stagePolicyId'] != ADOPTED_STAGE_POLICY_ID:
                 raise ValueError('new testnet-12 recovery artifacts require the adopted stage capacity table')
-            if (args.body_out or args.review_out or args.carrier_out) and proposal['ruleset']['initialRecoveryActivationDaa'] != proposal['ruleset']['commonRolesActivationDaa']:
-                raise ValueError('initial recovery and common roles require the same activation DAA')
+            if exporting and not args.fleet_boundary:
+                raise ValueError('new recovery artifacts require --fleet-boundary from the build authorization observation')
             check_public_carriers(reviewed_policy['profile'], proposal)
             reviewed_policy['externalBlockMass'] = external_mass_review(reviewed_policy['profile'], args.protected_block_mass)
             reviewed_policy['singleAssignmentCapacity'] = single_assignment_capacity(reviewed_policy['profile'], proposal)
@@ -1519,7 +1533,7 @@ def main():
             with args.body_out.open('xb') as dst:
                 dst.write(body)
         print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
-                              nativePreview=native_preview, signatureReview=vote_review, context=context if reviewed_policy else None, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(),
+                              fleetBoundary=boundary_review, nativePreview=native_preview, signatureReview=vote_review, context=context if reviewed_policy else None, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(),
                               assignment=assignment if reviewed_policy else None, bodyBytes=len(body) if reviewed_policy else None,
                               roleContinuation=continuation, successorKeyBindings=seat_bindings, publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,
                               roster=body[312:376].hex(), schedule=body[824:888].hex(),
