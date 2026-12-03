@@ -50,6 +50,65 @@ impl ScheduleFreeze {
     }
 }
 
+/// Independent TB1 round identity for the pending SCHEDULE suite. The suite
+/// and timing-plan IDs must be read from the authenticated pre-VSS plan.
+impl ScheduleFreeze {
+    pub fn tb1_round_ref(&self, suite: Hash64, timing_plan: Hash64) -> Hash64 {
+        use sha3::{Digest, Sha3_512};
+        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/round/v1")
+            .chain_update(self.network.as_byte_slice()).chain_update(suite.as_byte_slice())
+            .chain_update(self.generation.to_be_bytes()).chain_update(self.round.to_be_bytes())
+            .chain_update(self.roster.as_byte_slice()).chain_update(timing_plan.as_byte_slice())
+            .finalize().into())
+    }
+
+    pub fn tb1_freeze_id(&self, round: Hash64, qualification: &[u8; 64], block: Hash64) -> Hash64 {
+        use sha3::{Digest, Sha3_512};
+        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/freeze/v1")
+            .chain_update(round.as_byte_slice()).chain_update(qualification).chain_update(block.as_byte_slice())
+            .chain_update(borsh::to_vec(self).expect("fixed-width SCHEDULE freeze")).finalize().into())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScheduleSeed {
+    bytes: [u8; 32],
+    round: Hash64,
+    qualification: [u8; 64],
+    freeze_id: Hash64,
+}
+
+impl ScheduleSeed {
+    /// The branch reader resolves qualification, timing and freeze before
+    /// constructing the release set. This checks their consumer binding and
+    /// verifies the certificate against that set's signed dealer shares.
+    pub fn verify<R: Ord + Copy>(
+        freeze: &ScheduleFreeze, block: Hash64, suite: Hash64, timing_plan: Hash64,
+        set: &crate::palw_tb1::releases::Tb1ReleaseSet<'_, R>,
+        certificate: &crate::palw_tb1::releases::Tb1BeaconCertificate<'_, R>,
+    ) -> Result<Self, crate::palw_tb1::Tb1PolynomialError> {
+        let round = freeze.tb1_round_ref(suite, timing_plan);
+        let qualification = certificate.context.qual_root;
+        let freeze_id = freeze.tb1_freeze_id(round, &qualification, block);
+        if certificate.context.round_ref != round.as_byte_slice() || certificate.context.freeze_id != freeze_id.as_bytes() {
+            return Err(crate::palw_tb1::Tb1PolynomialError::ReleaseContext);
+        }
+        let bytes = *set.verify_seed(certificate)?.as_bytes();
+        Ok(Self { bytes, round, qualification, freeze_id })
+    }
+
+    pub fn for_freeze(&self, freeze: &ScheduleFreeze, block: Hash64) -> Option<&[u8; 32]> {
+        (self.freeze_id == freeze.tb1_freeze_id(self.round, &self.qualification, block)).then_some(&self.bytes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(freeze: &ScheduleFreeze, block: Hash64, bytes: [u8; 32]) -> Self {
+        let round = freeze.tb1_round_ref(Hash64::default(), Hash64::default());
+        let qualification = [0; 64];
+        Self { bytes, round, qualification, freeze_id: freeze.tb1_freeze_id(round, &qualification, block) }
+    }
+}
+
 /// Identifies the exact signed consumer and use of a frozen credit.
 #[derive(Clone, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ScheduledSpend {
@@ -114,7 +173,7 @@ pub struct VerifiedScheduleSpend {
     pub certificate_block: Hash64,
     pub freeze_block: Hash64,
     pub certificate_id: Hash64,
-    pub seed: [u8; 32],
+    pub seed: ScheduleSeed,
     pub allocation_root: Hash64,
     pub spend: ScheduledSpend,
 }
