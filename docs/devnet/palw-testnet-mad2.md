@@ -78,3 +78,21 @@ SmolLM2の提案・開示を収録した後、3票を集める前に `python3 sc
 4. 受付後は `verify-assignment --assignment-sompi 20165333013` で pending と effective、seasoning 完了の epoch/DAA、選択 epoch の実配分を照合する。履歴平均・他モデルの重み・既予約額で枠は変わる。[初回額の計算前提](../evidence/palw/testnet12-smol-assignment-sizing-23790.json)と[4台の過去の観測](../evidence/palw/testnet12-smol-allocation-review-23804.json)を参照。
 
 **有償 FOW1 と決済。** 新規 EXEC は選択済み MAD2 の実行契約、TB1 の事前確定集合、当該モデルの実配分・予約、Court の資料量と期限に従う。MOE3 原資は正規の受賞 coinbase と同じ claim・attempt・close・slot・reservation に結合する。市場購入と LP、Panel、BFT の各 leg はその原資の一回分割で計上し、取引 fee を配分対象から除く。POSITION は8桁 atoms を使用する。取引と残高の入口は `palw-moe3-position payload` と `palw-moe3-position read`。既発行 MOE3PAY1 の未使用分・元 outpoint・未決役務を保持する。新規原資の期限後処理は発行時 DAA の `palw_moe3_market_burn_v2` と元契約で決まる。[RFC-0016 §§4–10](../rfc/0016-position-market-and-rewards.md)
+
+## 担保付き委員会と証拠期間の公開設定（RFC-0007 §16）
+
+基点 `873b49727` の testnet-12 は初回委員会の plan を genesis に固定している。
+新しい担保付き世代には `Params::palw_t12_model_governance` を使う。出荷値は `None`。
+採択対象は発効 DAA、適用中の full protocol 境界、元の plan、policy、停止・burn解除の別々の鍵割当、
+burn 額、初回役務の排他的終端、正の証拠期間、席ごとの担保、審理期間上限、用途別権限。
+設定全体が schedule ID と params ID に入る。mainnet では genesis の MAD2MP01 レコードを読む。
+有限の役務期間と証拠期間を加算でき、停止・解除の割当が別で、登録時の各所有者の同意と選択枝の現存 UTXO が揃うことを要求する。
+
+- 現行 SmolLM2 の準備資料にある五件は、既存の binding、初期委員会登録、提案、開示、採決の取引で、承認済み費用は計 2,005,236 sompi。新profileの担保同意には別の所有者・手数料負担者の承認が要る。
+- 担保付き世代を初回登録する場合は公開委員会 manifest に `serviceSeats` を追加する。各席は元の登録順で `bond`（transactionId, index）、`stopKeyHex`、`resumeKeyHex` を指定する。`mining review-mad2-service-bonds` は `--manifest` と `--pinned-block` に対し、各 bond、署名する message、拘束額、期限を表示する。
+- 各所有者は `mining sign-mad2-service-bond` にレビュー済みの `--approved-message` と `--slot`、`--owner-seed` を指定する。同じ manifest と pinned block を使う。役務同意は投票と独立している。
+- 各所有者の出力を配列にまとめ、`mining fund-mad2-service-bonds` に `--signatures`、別途承認した `--funding`、`--manifest`、`--pinned-block`、`--output-transaction` を渡す。生成した公開取引を manifest の `bondConsentTransaction` に入れ、通常の `mining fund-mad2-enrollment` で初期登録と組み合わせる。両取引の同一候補 block 収録、各席の別役務鍵、元の bond 所有者署名、支出していない担保 UTXO、役務余力を template・台帳で照合する。役務余力は台帳 fold が確定する。
+- 交代は元の登録・固定 roster からの専用 2f+1 署名と後継全席の新規担保同意を必要とする。初期登録済みの旧無担保委員会に新しい担保・権限を遡及付与する手続きは定義していない。この状態で異なる契約へ切り替えるには別の明示的な移行決定が必要になる。
+- 通常票は元の投票期限まで。期限後の証拠は、開始時に固定した証拠期限、元の roster、元期間内の署名bytes又はそのcommitmentで検査する。決定と役務予約の行は選択枝の通常のdeltaに載せる。ローカル相反署名防止journalは枝を戻しても保持する。
+
+この変更の確認はソースと差分に限定した。公開設定の採択、委員会登録、投票、支出、restart・reorg・IBD は今回の実績に含めない。

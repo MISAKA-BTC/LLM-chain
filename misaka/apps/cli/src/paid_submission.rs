@@ -159,6 +159,31 @@ async fn check_enrollment_at_sink(
         .map_err(error)
 }
 
+pub async fn fund_mad2_service_bonds(ctx: &Ctx, pinned: Hash64, manifest: &Path, signatures: &Path,
+    funding: &Path, output: &Path) -> CliResult {
+    use kaspa_consensus_core::{config::Config, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+    let node = wallet::connect(ctx).await?;
+    let (view, head) = mad2_intake_carriage(&node, pinned).await?;
+    let (enrollment, payload) = misaka_cli::mad2_enrollment::service::payload(
+        &node.params, &view.state, head.daa_score, manifest, signatures,
+    ).map_err(error)?;
+    let input = spendable_fee_input(&node, funding).await?;
+    misaka_cli::paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
+    let amount = input.output.value;
+    let transaction = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
+    let native = Transaction::try_from(transaction.clone()).map_err(error)?;
+    // The enrollment body here identifies the roster for validation. Only the real registrant-funded
+    // transaction will be included in the enrollment packet.
+    let enrollment = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, enrollment);
+    check_enrollment_at_sink(&node, &view.state, pinned, head.daa_score, &[enrollment, native.clone()]).await?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("committee tip changed")); }
+    let fee = amount.checked_sub(native.outputs.first().ok_or_else(|| error("missing change"))?.value)
+        .ok_or_else(|| error("invalid service bond carrier change"))?;
+    write_new_json(output, &transaction)?;
+    println!("{}", serde_json::json!({"transactionId":native.id(),"feeSompi":fee,"outputTransaction":output}));
+    Ok(())
+}
+
 pub async fn fund_mad2_enrollment(
     ctx: &Ctx, pinned: Hash64, manifest: &Path, class: Hash64, expected_container_root: Hash64, funding: &Path, output: &Path,
 ) -> CliResult {

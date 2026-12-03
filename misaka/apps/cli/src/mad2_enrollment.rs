@@ -1,4 +1,5 @@
 //! Review the selected model committee and genesis markets before preparing an admission carrier.
+pub mod service;
 use crate::paid_hex64::read;
 use kaspa_consensus_core::{Hash64, config::params::Params, palw_state_v2::PalwChainStateV2};
 use serde::Deserialize;
@@ -67,6 +68,10 @@ pub fn check_signed_enrollment(
         return Err("committee enrollment requires eligible genesis markets and an unregistered authority".into());
     }
     use kaspa_consensus_core::palw_tb1::mad2_authority;
+    let mut spent = std::collections::HashSet::new();
+    if transactions.iter().flat_map(|tx| &tx.inputs).any(|input| !spent.insert(input.previous_outpoint)) {
+        return Err("committee carrier fee inputs overlap".into());
+    }
     let (marker, policy, version) = mad2_authority::assigned_enrollment(transactions, plan, network.as_bytes())
         .ok_or("signed MAD2 enrollment differs from the selected plan")?;
     if let Some(profile) = profile {

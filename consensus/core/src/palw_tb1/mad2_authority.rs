@@ -91,7 +91,7 @@ pub fn assigned_payload(payload: &[u8], plan_id: Hash64, network: [u8; 64]) -> O
     decode_terms(terms, network)
 }
 
-fn enrolled_terms(payload: &[u8], plan_id: Hash64) -> Option<&[u8]> {
+pub fn enrolled_terms(payload: &[u8], plan_id: Hash64) -> Option<&[u8]> {
     let mut terms = payload.strip_prefix(TAG)?;
     let plan: Tb1BootstrapPlan = borsh::BorshDeserialize::deserialize(&mut terms).ok()?;
     if plan.id() != plan_id || plan.isolation != assignment_digest(terms) {

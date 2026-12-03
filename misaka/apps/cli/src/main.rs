@@ -545,6 +545,30 @@ enum MiningCmd {
         #[arg(long)]
         directory: std::path::PathBuf,
     },
+    /// Review the bond owner messages and exposures for a funded MAD2 committee.
+    #[cfg(unix)]
+    ReviewMad2ServiceBonds {
+        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)] manifest: std::path::PathBuf,
+    },
+    /// Sign the exact reviewed service bond message for the owner's seat.
+    #[cfg(unix)]
+    SignMad2ServiceBond {
+        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)] manifest: std::path::PathBuf,
+        #[arg(long)] slot: u32,
+        #[arg(long)] approved_message: kaspa_consensus_core::Hash64,
+        #[arg(long)] owner_seed: std::path::PathBuf,
+    },
+    /// Fund a separately approved committee consent carrier from collected owner signatures.
+    #[cfg(unix)]
+    FundMad2ServiceBonds {
+        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)] manifest: std::path::PathBuf,
+        #[arg(long)] signatures: std::path::PathBuf,
+        #[arg(long)] funding: std::path::PathBuf,
+        #[arg(long)] output_transaction: std::path::PathBuf,
+    },
     /// Inspect the public committee, genesis markets and optional model binding at the selected tip.
     #[cfg(unix)]
     ReviewMad2Enrollment {
@@ -3917,6 +3941,28 @@ async fn run_cli() -> std::process::ExitCode {
                 anchor, commitment, decision == "yes", slot, directory).map_err(|e| fail(e.to_string()))?;
             println!("{signature}");
             Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewMad2ServiceBonds { pinned_block, manifest }) => Box::pin(async move {
+            let node = wallet::connect(ctx).await?;
+            let (view, head) = paid_submission::mad2_intake_carriage(&node, pinned_block).await?;
+            let review = misaka_cli::mad2_enrollment::service::review(&node.params, &view.state, head.daa_score, &manifest)
+                .map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
+            println!("{review}");
+            Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::SignMad2ServiceBond { pinned_block, manifest, slot, approved_message, owner_seed }) => Box::pin(async move {
+            let node = wallet::connect(ctx).await?;
+            let (view, head) = paid_submission::mad2_intake_carriage(&node, pinned_block).await?;
+            let consent = misaka_cli::mad2_enrollment::service::sign(&node.params, &view.state, head.daa_score, &manifest,
+                slot, approved_message, &owner_seed).map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
+            println!("{}", serde_json::json!(consent));
+            Ok(())
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundMad2ServiceBonds { pinned_block, manifest, signatures, funding, output_transaction }) => Box::pin(async move {
+            paid_submission::fund_mad2_service_bonds(ctx, pinned_block, &manifest, &signatures, &funding, &output_transaction).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ReviewMad2Enrollment { pinned_block, manifest, class }) => Box::pin(async move {

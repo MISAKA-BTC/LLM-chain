@@ -110,6 +110,18 @@ mod tests {
     }
 
     #[test]
+    fn funded_committee_with_two_faults_can_load_its_seventh_seat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("signing.seed");
+        fs::write(&path, [7; 32]).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut roster = vec![[0; 2592]; 7];
+        roster[6] = *ml_dsa_87::generate_key_pair([7; 32]).verification_key.as_ref();
+        assert!(load_signing_seat(dir.path(), &roster, 6).is_ok());
+        assert!(load_signing_seat(dir.path(), &roster, 7).is_err());
+    }
+
+    #[test]
     fn expanded_key_must_match_private_file_and_roster() {
         let dir = tempfile::tempdir().unwrap();
         let key = ml_dsa_87::generate_key_pair([1; 32]);
