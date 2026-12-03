@@ -4309,6 +4309,24 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 view_json: serde_json::json!({"point":tip,"dutyFromDaa":from,"dutyUntilExclusiveDaa":until,
                     "fundedLeaseIds":leases,"nextAfter":next}).to_string() });
         }
+        if request.view == "schedule-rate-clock" {
+            let parent = request.key.parse::<kaspa_consensus_core::Hash64>()
+                .map_err(|_| RpcError::General("expected SCHEDULE parent hash".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (daa, elapsed) = session.spawn_blocking(move |api| {
+                let daa = api.get_header(parent).map_err(|err| RpcError::General(err.to_string()))?.daa_score;
+                let elapsed = api.palw_schedule_rate_clock_ms(parent, daa)
+                    .map_err(|err| RpcError::General(format!("reading SCHEDULE clock at {parent}: {err:?}")))?;
+                Ok::<_, RpcError>((daa, elapsed))
+            }).await?;
+            let Some(ms) = elapsed else { return Ok(GetPalwFenceScheduleResponse::default()); };
+            let width = kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1;
+            return Ok(GetPalwFenceScheduleResponse {
+                available: true, found: true, now_daa: daa,
+                view_json: serde_json::json!({"parent":parent,"rateClockMs":ms.to_string(),"globalSlot":(ms/width).to_string()}).to_string(),
+            });
+        }
         if request.view == "tb1-holder-lease" {
             use kaspa_consensus_core::Hash64;
             let (point, id) = request.key.split_once('/').ok_or_else(|| RpcError::General("expected TIP/LEASE_ID".into()))?;
