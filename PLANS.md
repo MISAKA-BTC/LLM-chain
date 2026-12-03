@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- TB1 初回復旧の[旧計画公開 manifest](docs/evidence/palw/testnet12-tb1-predecessor-public.json)を rollout の委員会公開記録から取得。10,520 bytes の domain 付き SHA3-512 が testnet-12 の固定 plan ID と一致し、旧4席の ML-DSA-87 公開鍵を席順に照合した。後継計画への3署名は未取得。
+
 - 受賞原資の BFT 役務照会を決済 fold と照合。原資 DAA で BMR1 policy・期間・計画を選び、元の委員会と支払先を検査する。旧契約は従来の期間を使用。受賞証跡19件とSmolLM2売買証跡13件の Python 試験成功。Rust reader のビルド、実台帳の決済・売買は未確認。
 
 - V11 適用時の旧BASE単発申立てを合意コードと照合。想定57,677 BはOneMoveのobject上限34,000 Bを超え受付不可。1入力1釣銭なら単一申立てのtransient上限165,972。session・通常処理・既存Finalの異議予約は別途保全する。
