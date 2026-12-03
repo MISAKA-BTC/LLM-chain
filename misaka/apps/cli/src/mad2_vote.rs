@@ -102,11 +102,9 @@ fn prepare_request(
     let manifest: Manifest = serde_json::from_slice(&read(manifest, 256 << 10)?)?;
     let candidate: Candidate = serde_json::from_slice(&read(&request.candidate, 1 << 20)?)?;
     let point = state.last_point().ok_or("missing selected parent")?;
-    let authority = state.mad2_admission_authority().ok_or("no enrolled model authority")?;
     let proposal = state.common_admission_pending(request.anchor, intake_daa).ok_or("no pending proposal at anchor")?;
     if manifest.network != "testnet-12"
         || candidate.network != manifest.network
-        || request.expected_commitment != Hash64::from_bytes(proposal.commitment(authority))
         || proposal.model != candidate.class_id
         || candidate.inventory_root.is_some_and(|root| root != proposal.artifact_root)
         || proposal.descriptor != candidate.descriptor
@@ -131,8 +129,8 @@ fn prepare_request(
     // Assignment terms begin with policy and version, then the canonical epoch, f and ordered keys.
     let terms = decode(&manifest.mad2_terms_hex)?;
     let witness = Witness::decode(terms.get(72..).ok_or("short MAD2 assignment")?).ok_or("invalid MAD2 roster")?;
-    if terms[..64] != authority.policy.as_bytes()
-        || terms[64..72] != authority.version.to_be_bytes()
+    if terms[..64] != proposal.policy.as_bytes()
+        || terms[64..72] != proposal.policy_version.to_be_bytes()
         || witness.f != 1
         || !witness.quorum.is_empty()
     {
@@ -151,6 +149,9 @@ fn prepare_request(
         fault_budget: witness.f,
     };
     let ballot = OpenProposal::read_common_carriage(&roster, state, request.anchor)?;
+    if ballot.proposal_commitment() != request.expected_commitment {
+        return Err("pending vote differs from the reviewed proposal commitment".into());
+    }
     let vote = if request.yes { Vote::Yes } else { Vote::No };
     match request.operation {
         Operation::Sign { slot, directory } => {

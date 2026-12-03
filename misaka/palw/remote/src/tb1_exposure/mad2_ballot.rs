@@ -120,6 +120,10 @@ impl<'a> OpenProposal<'a> {
         Ok(Self::common(roster, authority, &proposal, anchor))
     }
 
+    pub fn proposal_commitment(&self) -> Hash64 {
+        Hash64::from_bytes(self.proposal)
+    }
+
     /// Sign only after re-opening this proposal on the supplied pinned state. Share
     /// the immutable per-authority, model and generation journal with the online signer.
     pub fn sign_common_carriage(&self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, directory: &std::path::Path,
