@@ -16,6 +16,8 @@
 
 6回は承認、採択と候補検証が順調な場合の作業配分。I17の新規接続と回帰修正を考慮した計画枠は8〜10回。長い工程は次回に継続する。稼働中Hotfixの配備digestは `c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87`。前回バックアップの使い回しを避け、次回更新直前の各台の状態から取得する。
 
+- SCHEDULEの受理側でcoinbaseと照合したcertificate commitment・blockをseedに結合し、生成予定とEXEC消費の両方で照合する。freeze・block・commitmentの個別不一致を扱う回帰ケースを追加。実reader全体と公開Finalは未検証。
+
 - 次回IBM候補のビルド対象をkaspad・misakaの同一Cargo実行にまとめた。運用CLIの長形式バージョンから完全commitを照合し、各SHA256と鍵照合コマンドの有無を確認する手順を追加。ビルドは未実施。
 
 - 後継4席の準備。指定4ノードの標準CLIと /root/t12/misaka のうち存在した実行ファイルの mining help で prepare-tb1-keys の表示を確認できなかった。次の成果物に misaka-cli の misaka を含める。既存席から公開資料のみを取得する --existing-only を追加。旧4席の認可と後継4席の鍵登録は別で、実鍵生成・実署名なし。

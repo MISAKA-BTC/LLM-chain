@@ -179,6 +179,13 @@ impl ScheduleFreeze {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScheduleSeed {
+    reconstructed: ReconstructedSeed,
+    certificate_block: Hash64,
+    certificate_id: Hash64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReconstructedSeed {
     bytes: [u8; 32],
     round: Hash64,
     qualification: [u8; 64],
@@ -425,13 +432,13 @@ impl ScheduleBatch<'_> {
         if !native.palw_coinbase_commits_to(self.freeze.network.as_bytes(), certificate_block, &marker).map_err(Error::other)? {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate commitment missing"));
         }
-        Ok(seed)
+        Ok(ScheduleSeed { reconstructed: seed, certificate_block, certificate_id: Hash64::from_bytes(marker) })
     }
 
     fn reconstruct(
         &self, native: &dyn crate::api::ConsensusApi, template_parent: Hash64, certificate_at: u64,
         prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
-    ) -> std::io::Result<([u8; 64], ScheduleSeed)> {
+    ) -> std::io::Result<([u8; 64], ReconstructedSeed)> {
         let Self { freeze, freeze_block, stability, suite, timing, carrier, batch_tx, accepting } = *self;
         let stable_block = stability.accepted_in;
         let timing_plan = timing.commitment()?;
@@ -486,20 +493,27 @@ impl ScheduleBatch<'_> {
         let certificate = set.assemble(limits.matrix_cells).map_err(|_| invalid("incomplete SCHEDULE release quorum"))?;
         let marker = certificate_commitment(batch_tx, &certificate)?;
         let bytes = *set.verify_seed(&certificate).map_err(|_| invalid("invalid SCHEDULE certificate"))?.as_bytes();
-        Ok((marker, ScheduleSeed { bytes, round, qualification, freeze_id }))
+        Ok((marker, ReconstructedSeed { bytes, round, qualification, freeze_id }))
     }
 }
 
 impl ScheduleSeed {
-    pub fn for_freeze(&self, freeze: &ScheduleFreeze, block: Hash64) -> Option<&[u8; 32]> {
-        (self.freeze_id == freeze.tb1_freeze_id(self.round, &self.qualification, block)).then_some(&self.bytes)
+    /// Coinbase commitment authenticated on the selected certificate block.
+    pub fn certificate_id(&self) -> Hash64 {
+        self.certificate_id
+    }
+
+    pub fn for_publication(&self, freeze: &ScheduleFreeze, block: Hash64, certificate_block: Hash64, certificate_id: Hash64) -> Option<&[u8; 32]> {
+        let seed = &self.reconstructed;
+        (self.certificate_block == certificate_block && self.certificate_id == certificate_id
+            && seed.freeze_id == freeze.tb1_freeze_id(seed.round, &seed.qualification, block)).then_some(&seed.bytes)
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture(freeze: &ScheduleFreeze, block: Hash64, bytes: [u8; 32]) -> Self {
+    pub(crate) fn fixture(freeze: &ScheduleFreeze, block: Hash64, certificate_block: Hash64, certificate_id: Hash64, bytes: [u8; 32]) -> Self {
         let round = freeze.tb1_round_ref(Hash64::default(), Hash64::default());
         let qualification = [0; 64];
-        Self { bytes, round, qualification, freeze_id: freeze.tb1_freeze_id(round, &qualification, block) }
+        Self { reconstructed: ReconstructedSeed { bytes, round, qualification, freeze_id: freeze.tb1_freeze_id(round, &qualification, block) }, certificate_block, certificate_id }
     }
 }
 
