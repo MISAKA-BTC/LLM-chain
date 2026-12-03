@@ -408,6 +408,11 @@ impl PalwExecSliceProducerService {
         let block: kaspa_consensus_core::block::Block =
             adapted.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
         let hash = block.hash();
+        if let Some(plan) = plan {
+            session
+                .with_consensus_api_v1(|native| native.palw_preflight_common_carrier(plan.selected_parent, &block))
+                .map_err(|error| format!("signed SCHEDULE slice failed native preflight: {error}"))?;
+        }
         if plan.is_some() && self.scheduled(session, bond, plan.map(|p| p.signed_round))? != authority {
             return Err("scheduled slice is no longer on the active branch".into());
         }
