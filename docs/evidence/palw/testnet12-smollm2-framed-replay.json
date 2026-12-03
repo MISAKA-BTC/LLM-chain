@@ -19,5 +19,27 @@
   "recordsMatched": true,
   "readoutSha256": "1f9852239911ebb8cd58794a3ea9530a11260553b9cc3e98d05f297e6f23d609",
   "producerSeconds": 11.157,
-  "verifierSeconds": 11.144
+  "verifierSeconds": 11.144,
+  "work": {
+    "codec": "hex64-work-v1",
+    "counts": [
+      97,
+      2,
+      64,
+      99
+    ],
+    "roots": [
+      "c9b2b1ebdae140a75a4c29479b0dd42d982881d2fb9d33d6a157e2d35204b1077d99f9277d013f3a4158652f74cdec7453bad313522c7ce0e62a42a56c23fd6d",
+      "8ace6f99536fd7a2b2c61d46797bb34567633682d3787aa5a5eeeda30dd0b374d09c338d73e8c61350c7458e234a54b98071320bb7e7787f691a2a93335a9d75",
+      "81c778022cff7806ad4b4e76367a3fb154126f85c175d0758a997736e09f227b7e138ba0b8739d58023a11e8403caf8b12026612009cccedf759da2108f93173",
+      "511ba760eee457b1027e6a9df07a41392fc8bc9f4d6ed88794cb6250c7041b27466204226894d0333b23c3c101dd13ca9b8ed0d7e1d8b86d6b29a3de9ceba253"
+    ],
+    "stop": "EOS",
+    "ticket": "e3e48b3693de01a2d55a79a8827401a513591e9e1d5a9334cd31a371f5d12007"
+  },
+  "timingExclusions": [
+    "paid-hex64 registered artifact inventory scan",
+    "per-position tile archive and durable journal",
+    "public node scheduling and block inclusion"
+  ]
 }

@@ -1011,3 +1011,7 @@ kaspad・misaka-cliの型検査は終了0。heartbeatの対象試験7件、SmolL
 `cargo test --offline --locked -p kaspa-consensus-core --test smollm2_court_admission` は1件成功。候補の公開設定と稼働ノードには変更なし。
 
 SmolLM2の登録済みHEX64 descriptorを指定して、Mac上の既存workerで1 job token、frame込み97入力の最短jobをオフラインで計測した。2出力・98位置のTRACEとReadoutの再照合が成功。プロセス起動込みで生成11.157秒、再実行11.144秒（各1回）。公開VPSの負荷・包含時間を含むCourt期限は未確定。再現入力とdigestは [計測記録](docs/evidence/palw/testnet12-smollm2-framed-replay.json) に保存した。
+
+公開4台の既存実行物をSSHで照会した。各台のrolloutにSmolLM2のPALWTIR1が存在した。調査した配置で見つかった単体の `palw-tir-generate` は5.104の旧debug版（SHA256 a07bb81a4fcbd1f2278623eac7a05e7faff797b9502248586126c49df43bd603）で、登録frame・descriptor照合・全位置TRACE・Readout再照合のCLI引数を備えていない。今回のVPS上の再実行は未計測。
+
+公開候補の `misaka mining paid-hex64` はCLI内の `infer` を呼び出す。公開予定の最短jobを隔離検証する際は、artifact inventory照合から、98位置のtile保存、再実行journalのflush・保持までを含めて測る。別プロセスのMac計測で一致した四Root・件数・元Ticketを計測記録に追記した。これは固定のローカルattempt用の比較値で、自然当選や公開Claimの証跡には使わない。
