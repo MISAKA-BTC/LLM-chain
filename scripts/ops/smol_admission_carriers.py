@@ -528,11 +528,17 @@ def verify_vote(args, rpc):
     registration_ref, kernel = verify_candidate_opening(args, proposal, report['authority'] if frozen is None else frozen, opening)
     anchor, decision = vote['anchor'], model['effectiveAdmissionBlock']
     opening_daa, proposal_child = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'])
+    binding = model.get('containerBinding')
+    require(model.get('registeredTirInventoryRoot') == INVENTORY and isinstance(binding, dict)
+            and binding.get('containerRoot') == CONTAINER and type(binding.get('boundDaa')) is int
+            and 0 <= binding['boundDaa'] <= opening_daa,
+            'selected SmolLM2 inventory or container binding differs from the approved opening')
     decision_daa, vote_child = verify_inclusion(rpc, decision, vote, [vote['transactionId']], [vote['transaction']])
     require(opening_daa <= decision_daa < proposal['deadlineExclusive'] == vote['deadlineExclusive'],
             'accepted admission differs from the original deadline')
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during admission audit')
     return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], model=CLASS, descriptor=opening['descriptor'], registrationRef=registration_ref, kernelContract=kernel,
+                registeredInventoryRoot=INVENTORY, containerBinding=binding,
                 proposalBlock=anchor, proposalDaa=opening_daa, proposalAcceptingBlock=proposal_child, proposalTransactionIds=proposal['transactionIds'],
                 decisionBlock=decision, decisionDaa=decision_daa, decisionAcceptingBlock=vote_child, voteTransactionId=vote['transactionId'],
                 decisionMarker=vote['decisionMarker'], miningAuthorized=model['miningAuthorized'],

@@ -16,6 +16,8 @@
 
 6回は承認、採択と候補検証が順調な場合の作業配分。I17の新規接続と回帰修正を考慮した計画枠は8〜10回。長い工程は次回に継続する。稼働中Hotfixの配備digestは `c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87`。前回バックアップの使い回しを避け、次回更新直前の各台の状態から取得する。
 
+- IBMの同期済みtestnet-12でvirtual DAA 23,734、照会前後のsink `1c591ff155403bd1bed49f94a6a413adc48bfd7304464cfc7a9324f70b194f2c5f9addc7abdb5321c2ac21aa7f7275b1d952b4c0a443faf3e6a2f10d00453117` が一致。MAD2委員会未登録、SmolLM2の認可なし・停止なし。5取引のYES受付照合では、元提案の開示に加えて同じ選択枝の登録inventory・初回container root・結合DAAを確認する。Python 26試験通過。実署名・支出なし。
+
 - MOE3原資テンプレートを作るNode側でも選択枝の保持Originalを読み、header hash・取引Merkle root・job reference・予約済みslotを照合。保持メタデータの破損を本文欠落と区別。CLIは有効化境界前に実候補のDAAで原資契約版を選ぶ。Rust構文・差分確認のみ、実原資・売買は未実証。
 
 - 有償HEX64のオンライン採掘とG14再実行に、同期済み候補templateのblue score・DAAを使用。推論前にOriginalの受付、Courtの四期限、供給者署名鍵・手数料・責任期限を照合し、提出時にも最新の候補で再検査する。候補時計を取得できる経路ではblue scoreに1を重ねて加えない。実推論・公開Finalは未検証。

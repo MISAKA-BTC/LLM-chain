@@ -143,6 +143,7 @@ class FundingTests(unittest.TestCase):
         model = dict(model=CLASS, effectiveAdmissionYes=True, effectiveAdmissionAnchor=anchor,
                      effectiveAdmissionBlock=decision, effectiveAdmissionMarker=marker,
                      effectiveAdmissionOpening=dict(descriptor=descriptor, artifactRoot=INVENTORY, registrationRef=registration_ref, kernelContract=kernel, generation=1),
+                     registeredTirInventoryRoot=INVENTORY, containerBinding=dict(containerRoot=CONTAINER, boundDaa=27),
                      miningAuthorized=False, selectedEpochAllocation=None)
         report = dict(selectedBlock=tip, selectedDaa=31, authorityEnrolled=True, authority=authority, model=model)
         def body(h, prev, daa, ids, group):
@@ -188,6 +189,12 @@ class FundingTests(unittest.TestCase):
                 self.assertEqual(verify_vote(args, rpc)['decisionMarker'], marker)
             with patch.dict(model, effectiveAdmissionAuthority=dict(authority, rosterMarker=anchor)), self.assertRaisesRegex(ValueError, 'signed MAD2 opening'):
                 verify_vote(args, rpc)
+            self.assertEqual(result['containerBinding'], dict(containerRoot=CONTAINER, boundDaa=27))
+            for altered in [dict(registeredTirInventoryRoot=descriptor), dict(containerBinding=None),
+                            dict(containerBinding=dict(containerRoot=descriptor, boundDaa=27)),
+                            dict(containerBinding=dict(containerRoot=CONTAINER, boundDaa=29))]:
+                with patch.dict(model, altered), self.assertRaisesRegex(ValueError, 'selected SmolLM2 inventory'):
+                    verify_vote(args, rpc)
             self.assertEqual(result['registrationRef'], registration_ref)
             self.assertEqual(result['kernelContract'], kernel)
             with patch.dict(model['effectiveAdmissionOpening'], kernelContract=descriptor):
