@@ -233,6 +233,28 @@ class FundingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'effective admission differs'):
                 verify_vote(args, rpc)
 
+    def test_later_proposal_parent_must_extend_reviewed_branch(self):
+        from smol_admission_carriers import verify_inclusion
+        reviewed, parent, digest, child, txid = (f"{i:0128x}" for i in range(1, 6))
+        tx = dict(payload="00")
+        header = dict(header=dict(hash=digest, daaScore=27), verboseData=dict(isChainBlock=True, selectedParentHash=parent),
+                      transactions=[dict(tx, verboseData=dict(transactionId=txid))])
+        ancestry = dict(removedChainBlockHashes=[], addedChainBlockHashes=[parent, digest, child])
+        receipt = dict(removedChainBlockHashes=[], addedChainBlockHashes=[child],
+                       acceptedTransactionIds=[dict(acceptingBlockHash=child, acceptedTransactionIds=[txid])])
+        rpc = Mock()
+        def call(method, args):
+            if method == 'getBlock': return dict(block=header)
+            return ancestry if args['startHash'] == reviewed else receipt
+        rpc.call.side_effect = call
+        args = rpc, digest, dict(templateParent=reviewed), [txid], [tx]
+        self.assertEqual(verify_inclusion(*args, allow_later_parent=True), (27, child))
+        with self.assertRaisesRegex(ValueError, 'enrollment block'):
+            verify_inclusion(*args)
+        for change in (dict(removedChainBlockHashes=[reviewed]), dict(addedChainBlockHashes=[digest, child])):
+            with patch.dict(ancestry, change), self.assertRaisesRegex(ValueError, 'does not descend'):
+                verify_inclusion(*args, allow_later_parent=True)
+
     def test_unsynchronized_rpc_cannot_authorize_funding_or_confirm_admission(self):
         from smol_admission_carriers import selected_admission
         for response in ({'isSynced': False}, {}, {'isSynced': 'true'}):

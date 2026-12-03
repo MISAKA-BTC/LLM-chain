@@ -405,11 +405,21 @@ def signed_fields(value):
     return value
 
 
-def verify_inclusion(rpc, digest, packet, ids, transactions):
+def verify_inclusion(rpc, digest, packet, ids, transactions, *, allow_later_parent=False):
     body = block(rpc, digest, True)
-    require(body['header']['hash'] == digest and body['verboseData']['isChainBlock'] is True
-            and body['verboseData']['selectedParentHash'] == packet['templateParent'],
-            'admission block differs from the reviewed selected branch')
+    require(body['header']['hash'] == digest and body['verboseData']['isChainBlock'] is True,
+            'admission block is not on the selected branch')
+    reviewed = packet['templateParent']
+    parent = body['verboseData']['selectedParentHash']
+    if parent != reviewed:
+        require(allow_later_parent, 'enrollment block differs from the reviewed selected parent')
+        # Proposal and vote submission recheck the signed terms at the current tip.
+        # Establish that the actual inclusion extended the reviewed branch.
+        branch = rpc.call('getVirtualChainFromBlock', dict(startHash=reviewed, includeAcceptedTransactionIds=False,
+                                                           minConfirmationCount=None))
+        added = branch['addedChainBlockHashes']
+        require(not branch['removedChainBlockHashes'] and any(a == parent and b == digest for a, b in zip(added, added[1:])),
+                'admission block does not descend from the reviewed selected parent')
     require(len(ids) == len(transactions) and len(set(ids)) == len(ids), 'invalid reserved carrier group')
     for txid, saved in zip(ids, transactions):
         matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
@@ -508,7 +518,7 @@ def verify_proposal(args, rpc):
     registration, kernel = verify_candidate_opening(args, packet, authority, model.get('pendingAdmissionOpening'))
     commitment = packet['commitment']
     anchor = latest['anchor']
-    daa, child = verify_inclusion(rpc, anchor, packet, ids, transactions)
+    daa, child = verify_inclusion(rpc, anchor, packet, ids, transactions, allow_later_parent=True)
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during proposal audit')
     return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], proposalBlock=anchor, proposalDaa=daa,
                 proposalAcceptingBlock=child, proposalTransactionIds=ids, commitment=commitment,
@@ -531,13 +541,13 @@ def verify_vote(args, rpc):
     frozen = model.get('effectiveAdmissionAuthority')
     registration_ref, kernel = verify_candidate_opening(args, proposal, report['authority'] if frozen is None else frozen, opening)
     anchor, decision = vote['anchor'], model['effectiveAdmissionBlock']
-    opening_daa, proposal_child = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'])
+    opening_daa, proposal_child = verify_inclusion(rpc, anchor, proposal, proposal['transactionIds'], proposal['transactions'], allow_later_parent=True)
     binding = model.get('containerBinding')
     require(model.get('registeredTirInventoryRoot') == INVENTORY and isinstance(binding, dict)
             and binding.get('containerRoot') == CONTAINER and type(binding.get('boundDaa')) is int
             and 0 <= binding['boundDaa'] <= opening_daa,
             'selected SmolLM2 inventory or container binding differs from the approved opening')
-    decision_daa, vote_child = verify_inclusion(rpc, decision, vote, [vote['transactionId']], [vote['transaction']])
+    decision_daa, vote_child = verify_inclusion(rpc, decision, vote, [vote['transactionId']], [vote['transaction']], allow_later_parent=True)
     require(opening_daa <= decision_daa < proposal['deadlineExclusive'] == vote['deadlineExclusive'],
             'accepted admission differs from the original deadline')
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during admission audit')
