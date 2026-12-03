@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- IBM の同期済み testnet-12（選択tip DAA 23675、照会前後同一）で MAD2 委員会未登録・SmolLM2 未認可を確認。TB1HCR01 の予約式と既存 carrier 形状から、公開窓を分けても既存Court・通常処理へ残せる transient Mass は最大250,892と算出。旧BASE契約との適合と採択値は未確定。
+
 - SmolLM2 の投票 CLI は、選択台帳から開いた ballot と依頼の commitment を署名・手数料付き組立ての前に照合する。manifest の policy/version は元提案と照合し、委員交代後に新しい委員会を参照して元提案を拒否する重複判定を除去。Rust のコンパイル・実署名は未実施。
 
 - MAD2 委員交代後の SmolLM2 有償認可照合を修正。RPC は提案・決定の元 anchor に固定した委員会を返す。投票前照合、YES の照合、5取引の手数料監査でこの委員会を使用し、旧応答は従来の commitment と掲載取引で検査する。Python の認可・予算試験23件成功。Rust ビルド、公開認可・送信は未実施。
