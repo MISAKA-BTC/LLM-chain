@@ -1573,7 +1573,7 @@ impl ConsensusApi for Consensus {
         use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for,
             palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2, palw_tb1::common_keys::CommonDutyKeyBinding};
         use std::io::{Error, ErrorKind};
-        self.read_holder_state(tip, |state, _| {
+        self.read_funded_tb1_state(tip, |state, unspent| {
             let point = state.last_point().filter(|p| p.block == tip && p.daa_score <= daa)
                 .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "key registration review differs from selected tip"))?;
             let params = &self.config.params;
@@ -1581,8 +1581,12 @@ impl ConsensusApi for Consensus {
                 return Err(Error::new(ErrorKind::InvalidInput, "inactive common TB1 roles"));
             }
             let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-            CommonDutyKeyBinding::verify_payload(payload, state, network, daa)
+            let verified = CommonDutyKeyBinding::verify_payload(payload, state, network, daa)
                 .map_err(|why| Error::new(ErrorKind::InvalidInput, why))?;
+            let binding = verified.binding();
+            if !state.tb1_mining_duty_backed(binding.assignment, usize::from(binding.seat), daa, unspent).map_err(Error::other)? {
+                return Err(Error::new(ErrorKind::InvalidInput, "selected duty has no funded service lot"));
+            }
             let opening = PalwCommittedOpeningV2::of(state, params)
                 .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing TB1 key registration parent opening"))?;
             Ok((point.daa_score, opening.committed_root()))
