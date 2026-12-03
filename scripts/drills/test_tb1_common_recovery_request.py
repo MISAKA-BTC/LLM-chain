@@ -189,6 +189,21 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(open_cases['required'], [94407, 249108, 640, 5242880, 3276800, 9437184])
         self.assertEqual(open_cases['minimumOpenAssignments'], 3)
 
+        replay_profile = json.loads(policy_path.with_name('testnet12-tb1-stage-policy-ready-replay-candidate.json').read_text())
+        r.reviewed_stage_policy(replay_profile, 'c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830')
+        r.check_public_carriers(replay_profile, initial)
+        report = r.joint_ready_replay_bounds(initial['rounds'], r.public_capacity_review(initial['rounds'], signature_bytes=r.COMMON_SIGNATURE_BYTES))
+        self.assertEqual(report['roleReadyReplay'], dict(selectedBodies=104, projectedReadBytes=104*(242178+80)+8,
+                                                        signatureChecksUpperBound=2600))
+        for phase in (5, 7):
+            work, io = replay_profile['phases']['ROLE'][phase][2:4]
+            self.assertGreaterEqual(work, report['roleReadyReplay']['signatureChecksUpperBound'])
+            self.assertGreaterEqual(io, report['roleReadyReplay']['projectedReadBytes'])
+        checked = r.certificate_overlap_capacity(replay_profile, prior, successor, initial=initial)['withInitialAndPredecessorCasesStillOpen']
+        self.assertTrue(checked['fits'])
+        self.assertEqual(checked['required'], [94407, 249108, 12672, 103809024, 3276800, 9437184])
+        self.assertEqual(r.external_mass_review(replay_profile, [90199, 226596])['margin'], room['margin'])
+
     def test_old_case_headroom_counts_assignments_and_all_retained_columns(self):
         rounds = proposal()['rounds']
         stages = [[[1]*6 for _ in range(8)] + [[0, 0, 0, 2, 0, 3]] for _ in rounds]

@@ -495,15 +495,20 @@ def public_transport_calendar(rounds, floors, protected):
     return result
 
 
-def joint_ready_replay_bounds(rounds, report):
+def ready_signature_bounds(report):
     # One read_epoch_cut per purpose. A matching transaction can reach one
     # ML-DSA verification. Payload bytes alone cost at least 4 transient Mass each.
-    joint_checks = {purpose: 0 for purpose in ('EXEC', 'PANEL')}
+    checks = dict(EXEC=0, PANEL=0, ROLE=0)
     for stage in report['publicVssStageEnvelopes']:
-        if stage['purpose'] in joint_checks:
-            width = stage['throughBlue'] - stage['afterBlue']
-            per_block = TESTNET12_BLOCK_MASS // (4 * stage['payloadBytesPerRecord'])
-            joint_checks[stage['purpose']] += width * per_block
+        width = stage['throughBlue'] - stage['afterBlue']
+        per_block = TESTNET12_BLOCK_MASS // (4 * stage['payloadBytesPerRecord'])
+        checks[stage['purpose']] += width * per_block
+    return checks
+
+
+def joint_ready_replay_bounds(rounds, report):
+    checks = ready_signature_bounds(report)
+    joint_checks = {purpose: checks[purpose] for purpose in ('EXEC', 'PANEL')}
     # read_epoch_cut loads each selected body in (exchange_cut, ready_cut].
     # EXEC and PANEL are separate scans even when their windows overlap.
     body_reads = {}
@@ -539,7 +544,14 @@ def joint_ready_replay_bounds(rounds, report):
     coinbase_borsh = fixed_borsh_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 4 + 150)
     tx_vector_borsh = 4 + non_coinbase_borsh + coinbase_borsh
 
-    return dict(jointReadyHistoryReadBounds=dict(selectedBodiesByPurpose=body_reads, totalSelectedBodies=total_body_reads,
+    role = rounds['ROLE']['vssAndFreezeBlue']
+    role_bodies = role[4] - role[0]
+    # Both ROLE controls start at the supplied Ready cut. Each read traverses
+    # one parent per body, checking the cut score and scores in both passes.
+    role_read_bytes = role_bodies * (tx_vector_borsh + 64 + 2 * 8) + 8
+    return dict(roleReadyReplay=dict(selectedBodies=role_bodies, projectedReadBytes=role_read_bytes,
+                                     signatureChecksUpperBound=checks['ROLE']),
+                jointReadyHistoryReadBounds=dict(selectedBodiesByPurpose=body_reads, totalSelectedBodies=total_body_reads,
                                                 maxParentLinks=parent_reads, maxBlueScores=score_reads,
                                                 ancestryProjectedBytes=64 * parent_reads + 8 * score_reads,
                                                 nonCoinbaseMassAccountedBytesPerBody=non_coinbase_bytes_per_block,
