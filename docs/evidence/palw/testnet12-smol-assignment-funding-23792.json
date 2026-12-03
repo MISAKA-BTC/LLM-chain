@@ -1,0 +1,32 @@
+{
+  "network": "testnet-12",
+  "purpose": "Unsigned proposal for the first model capital assignment, sequence 1",
+  "registrantBond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:1",
+  "modelClass": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+  "assignmentSompi": 20165333013,
+  "input": "5c2ac695261ea96ca42bf7e4bad56f80f02812207c4c4f1ce893e3a871b6ab07bcb3c7050c175d22d395333fa7faa37a47c56af15151df56fc07555a7b968b81:0",
+  "inputSompi": 2776218151,
+  "confirmedDaa": 19379,
+  "maxFeeSompi": 287337,
+  "changeAddress": "misakatest:qf86yr8pd2tddtmxcgv2ka669jl4892th6eze9nswk734ucdmhm7klmfjr2g2xjccdys40zslud2erdzfmyngfxsw2f2k3upc5f2my0hnll0wcyk",
+  "payloadBytes": 4786,
+  "estimatedComputeMass": 22987,
+  "observations": {
+    "misaka-ibm": {
+      "sink": "acf66226855e2800b89e489fdf9b14c7386efab0edf5e886c2dd21a4e99d1321f61fbc8ae6ba725466b1c51f287c6c5009d2a5236ecc565bb2faff354089c4ad",
+      "daa": 23792
+    },
+    "root@95.111.236.186": {
+      "sink": "acf66226855e2800b89e489fdf9b14c7386efab0edf5e886c2dd21a4e99d1321f61fbc8ae6ba725466b1c51f287c6c5009d2a5236ecc565bb2faff354089c4ad",
+      "daa": 23792
+    },
+    "root@5.104.81.23": {
+      "sink": "acf66226855e2800b89e489fdf9b14c7386efab0edf5e886c2dd21a4e99d1321f61fbc8ae6ba725466b1c51f287c6c5009d2a5236ecc565bb2faff354089c4ad",
+      "daa": 23792
+    },
+    "root@169.58.232.113": {
+      "sink": "acf66226855e2800b89e489fdf9b14c7386efab0edf5e886c2dd21a4e99d1321f61fbc8ae6ba725466b1c51f287c6c5009d2a5236ecc565bb2faff354089c4ad",
+      "daa": 23792
+    }
+  }
+}
