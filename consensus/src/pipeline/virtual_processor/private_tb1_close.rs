@@ -33,51 +33,67 @@ use std::sync::Arc;
 
 struct CloseHistory<'a>(&'a VirtualStateProcessor);
 
+fn history_store_error(block: Hash64, error: kaspa_database::prelude::StoreError, missing: ConsensusError) -> ConsensusError {
+    match error {
+        kaspa_database::prelude::StoreError::KeyNotFound(_) => missing,
+        other => ConsensusError::GeneralOwned(format!("reading TB1 history at {block}: {other}")),
+    }
+}
+
 impl ConsensusApi for CloseHistory<'_> {
     fn get_block(&self, block: Hash64) -> ConsensusResult<Block> {
         let header = self.get_header(block)?;
-        let txs = self.0.qf1_source_transactions(block).map_err(|_| ConsensusError::BlockNotFound(block))?;
+        let txs = self.0.qf1_source_transactions(block).map_err(|e| history_store_error(block, e, ConsensusError::BlockNotFound(block)))?;
         Ok(Block::from_arcs(header, txs))
     }
 
     fn get_block_acceptance_data(&self, block: Hash64) -> ConsensusResult<Arc<kaspa_consensus_core::acceptance_data::AcceptanceData>> {
-        self.0.acceptance_data_store.get(block).map_err(|_| ConsensusError::MissingData(block))
+        self.0.acceptance_data_store.get(block).map_err(|e| history_store_error(block, e, ConsensusError::MissingData(block)))
     }
 
     fn get_header(&self, block: Hash64) -> ConsensusResult<Arc<Header>> {
-        self.0.headers_store.get_header(block).map_err(|_| ConsensusError::HeaderNotFound(block))
+        self.0.headers_store.get_header(block).map_err(|e| history_store_error(block, e, ConsensusError::HeaderNotFound(block)))
     }
 
     fn get_header_blue_score(&self, block: Hash64) -> ConsensusResult<u64> {
-        self.0.headers_store.get_blue_score(block).map_err(|_| ConsensusError::HeaderNotFound(block))
+        self.0.headers_store.get_blue_score(block).map_err(|e| history_store_error(block, e, ConsensusError::HeaderNotFound(block)))
     }
 
     fn get_tb1_ready_transactions(&self, block: Hash64, blue_score: u64) -> ConsensusResult<kaspa_consensus_core::block::BlockTransactionsV3> {
         if self.get_header_blue_score(block)? != blue_score {
             return Err(ConsensusError::HeaderNotFound(block));
         }
-        self.0.qf1_source_transactions(block).map_err(|_| ConsensusError::BlockNotFound(block))
+        self.0.qf1_source_transactions(block).map_err(|e| history_store_error(block, e, ConsensusError::BlockNotFound(block)))
     }
 
     fn get_selected_parent_hash(&self, block: Hash64) -> ConsensusResult<Hash64> {
-        self.0.ghostdag_store.get_selected_parent(block).map_err(|_| ConsensusError::MissingData(block))
+        self.0.ghostdag_store.get_selected_parent(block).map_err(|e| history_store_error(block, e, ConsensusError::MissingData(block)))
     }
 
     fn get_ghostdag_data(&self, block: Hash64) -> ConsensusResult<ExternalGhostdagData> {
-        self.0.ghostdag_store.get_data(block).map(|data| (&*data).into()).map_err(|_| ConsensusError::MissingData(block))
+        self.0.ghostdag_store.get_data(block).map(|data| (&*data).into()).map_err(|e| history_store_error(block, e, ConsensusError::MissingData(block)))
     }
 
     fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> ConsensusResult<bool> {
-        self.0.reachability_service.try_is_chain_ancestor_of(low, high).map_err(|_| ConsensusError::MissingData(high))
+        self.0.reachability_service.try_is_chain_ancestor_of(low, high).map_err(|error| match error {
+            crate::processes::reachability::ReachabilityError::StoreError(error) =>
+                history_store_error(high, error, ConsensusError::MissingData(high)),
+            other => ConsensusError::GeneralOwned(format!("reading TB1 ancestry {low} to {high}: {other}")),
+        })
     }
 
     fn palw_coinbase_commits_to(&self, chain: [u8; 64], block: Hash64, expected: &[u8; 64]) -> ConsensusResult<bool> {
         if chain != self.0.palw_network_domain_v2().as_bytes() {
             return Ok(false);
         }
-        let txs = self.0.block_transactions_store.get(block).map_err(|_| ConsensusError::BlockNotFound(block))?;
-        Ok(txs.first().and_then(|tx| coinbase_payload_extra_data(&tx.payload)).and_then(palw_coinbase_marker).as_ref()
-            == Some(expected))
+        Ok(self.palw_coinbase_commitment(block)?.as_ref() == Some(expected))
+    }
+
+    fn palw_coinbase_commitment(&self, block: Hash64) -> ConsensusResult<Option<[u8; 64]>> {
+        let body = self.get_block(block)?;
+        let tx = body.transactions.first().ok_or(ConsensusError::MissingData(block))?;
+        self.0.coinbase_manager.palw_coinbase_commitment(&tx.payload)
+            .map_err(|error| ConsensusError::GeneralOwned(error.to_string()))
     }
 }
 
@@ -1145,5 +1161,22 @@ fn private_tb1_history_fault(error: RuleError) -> PalwLocalTransitionFaultV1 {
         RuleError::LocalNativeCapacityUnavailable(why) => why.into(),
         RuleError::LocalNativeStateContextUnavailable(why) => PalwLocalTransitionFaultV1::Context(why),
         _ => PalwLocalTransitionFaultV1::Context(HistoryUnavailable),
+    }
+}
+
+#[cfg(test)]
+mod history_read_tests {
+    use super::*;
+    use kaspa_database::prelude::{DbKey, StoreError};
+
+    #[test]
+    fn only_an_absent_row_reports_missing_history() {
+        let block = Hash64::from_bytes([3; 64]);
+        let missing = StoreError::KeyNotFound(DbKey::new(b"tb1", block));
+        assert!(matches!(history_store_error(block, missing, ConsensusError::MissingData(block)),
+            ConsensusError::MissingData(hash) if hash == block));
+        let corrupt = StoreError::DataInconsistency("invalid acceptance row".into());
+        assert!(matches!(history_store_error(block, corrupt, ConsensusError::MissingData(block)),
+            ConsensusError::GeneralOwned(_)));
     }
 }
