@@ -374,7 +374,7 @@ pub fn prepare_at(params: &Params, state: &PalwChainStateV2, path: &Path, pinned
 
 pub fn prepare_at_header(params: &Params, state: &PalwChainStateV2, path: &Path, header: &kaspa_rpc_core::RpcHeader)
     -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_with_tip(params, state, path, Request::load(path)?, Some(header.hash), Some((header.blue_score, header.daa_score)), None)
+    prepare_with_tip(params, state, path, Request::load(path)?, Some(header.hash), Some(InclusionClock::after(header.blue_score, header.daa_score)), None)
 }
 
 pub async fn fetch_authenticated_body(
@@ -396,34 +396,48 @@ pub async fn prepare_online(
     use kaspa_rpc_core::api::rpc::RpcApi;
     let request = Request::load(path)?;
     let tip_body = if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }) {
-        let block = fetch_authenticated_body(client, header.hash).await?;
-        if client.get_block_dag_info().await?.sink != header.hash {
-            return Err("mining requires the current selected tip; refresh before starting inference".into());
-        }
-        Some(block)
+        Some(fetch_authenticated_body(client, header.hash).await?)
     } else {
         None
     };
-    let scores = if let Operation::Final { fees, .. } = &request.operation {
-        let address = kaspa_txscript::extract_script_pub_key_address(&fees[0].output.script_public_key, params.prefix())?;
+    let template_fee = match &request.operation {
+        Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. } => Some(&fees[0]),
+        Operation::Replay { fees, .. } => Some(&fees[0]),
+        _ => None,
+    };
+    let clock = if let Some(fee) = template_fee {
+        let address = kaspa_txscript::extract_script_pub_key_address(&fee.output.script_public_key, params.prefix())?;
         let template = client.get_block_template(address, Vec::new()).await?;
         let block = kaspa_consensus_core::block::Block::try_from(template.block)?;
         if !template.is_synced || !block.header.direct_parents().contains(&header.hash)
             || block.header.blue_score <= header.blue_score || block.header.daa_score < header.daa_score
             || client.get_block_dag_info().await?.sink != header.hash
         {
-            return Err("Final preparation requires a synchronized candidate following the selected tip".into());
+            return Err("paid HEX64 preparation requires a synchronized candidate following the selected tip".into());
         }
-        (block.header.blue_score, block.header.daa_score)
+        InclusionClock { earliest_blue: Some(block.header.blue_score), daa: block.header.daa_score }
     } else {
-        (header.blue_score, header.daa_score)
+        InclusionClock::after(header.blue_score, header.daa_score)
     };
-    prepare_with_tip(params, state, path, request, Some(header.hash), Some(scores), tip_body.as_ref())
+    prepare_with_tip(params, state, path, request, Some(header.hash), Some(clock), tip_body.as_ref())
+}
+
+struct InclusionClock {
+    earliest_blue: Option<u64>,
+    daa: u64,
+}
+
+impl InclusionClock {
+    // Offline callers have only a parent. Blue advances by at least one,
+    // while a child may have the same DAA score.
+    fn after(parent_blue: u64, parent_daa: u64) -> Self {
+        Self { earliest_blue: parent_blue.checked_add(1), daa: parent_daa }
+    }
 }
 
 fn prepare_with_tip(
     params: &Params, state: &PalwChainStateV2, path: &Path, request: Request, pinned_block: Option<Hash64>,
-    tip_scores: Option<(u64, u64)>, tip_body: Option<&kaspa_consensus_core::block::Block>,
+    clock: Option<InclusionClock>, tip_body: Option<&kaspa_consensus_core::block::Block>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let point = state.last_point().ok_or("missing selected testnet-12 point")?;
     if !params.palw_t12_initial_recovery_active_at(point.daa_score) {
@@ -456,9 +470,10 @@ fn prepare_with_tip(
     };
     // The selected header commits its parent state. A new Original can only
     // be included after the header itself, even if that parent still had time.
-    let (tip_blue, intake_daa) = tip_scores.unwrap_or((point.blue_score, point.daa_score));
+    let clock = clock.unwrap_or_else(|| InclusionClock::after(point.blue_score, point.daa_score));
+    let intake_daa = clock.daa;
     if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }) {
-        let earliest_blue = tip_blue.checked_add(1).ok_or("no possible child blue score")?;
+        let earliest_blue = clock.earliest_blue.ok_or("no possible child blue score")?;
         Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
         if let Some(tip) = tip_body
             && Qf1OriginalAdmission::tip_carries_slot(&chain, state, &close, request.slot, tip)
@@ -714,14 +729,32 @@ fn prepare_with_tip(
             if supplier.is_some() != attribution.is_some() {
                 return Err("funded supplier offer differs from the registered Court policy".into());
             }
-            if let Some(offer) = &supplier {
+            let court = registration.court_policy.map(|policy| {
+                policy.deadlines(intake_daa, registration.deadline_exclusive_daa, slot.quote.deadline)
+                    .map(|clocks| (policy, clocks)).ok_or("Original too late for signed Court horizons")
+            }).transpose()?;
+            let supplier = if let (Some(offer), Some(attribution), Some((policy, clocks))) = (supplier, attribution, court) {
+                use kaspa_consensus_core::palw_tb1::material_supplier::{SupplierFunding, SupplierTerms};
                 check_fee_inputs(state, std::slice::from_ref(&offer.publication_fee))?;
                 let spent = [a.point, b.point, c.point, offer.publication_fee.point];
                 if spent[..3].contains(&offer.publication_fee.point) || offer.response_inputs.iter().any(|input|
                     spent.contains(input) || state.bond(&PalwBondKeyV2(*input)).is_some()) {
                     return Err("supplier response inputs overlap an Original fee or bond".into());
                 }
-            }
+                let terms = SupplierTerms { bond: PalwBondKeyV2(offer.bond), lot: offer.lot, principal: offer.principal,
+                    maximum_total_fee: offer.maximum_total_fee, max_until_exclusive: offer.max_until_exclusive };
+                let funding = SupplierFunding { attribution, inputs: offer.response_inputs, fees: offer.response_fees,
+                    reuse_response_change: offer.reuse_response_change };
+                let signer = ml_dsa_87::generate_key_pair(seed(&offer.signer_seed)?);
+                if !state.bond(&terms.bond).is_some_and(|b| b.pubkey.as_slice() == signer.verification_key.as_slice())
+                    || !terms.covers_liability(clocks.liability_until)
+                    || funding.total_fee().is_none_or(|fee| fee > terms.maximum_total_fee) {
+                    return Err("invalid supplier signer, lot or authorized fees".into());
+                }
+                Some((offer.publication_fee, terms, funding, policy, signer))
+            } else {
+                None
+            };
             let (artifact, decoder, input) = open_execution()?;
             let directory = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
             let mut pending = registration.ticket_qualified_panel.then(|| tempfile::NamedTempFile::new_in(directory)).transpose()?;
@@ -763,22 +796,12 @@ fn prepare_with_tip(
             let reference = award.encode_with_registration(context).map_err(|_| "invalid Original reference")?;
             let mut transactions = vec![fund(&config,a,body.publication_payload(&sig))?,
                 fund(&config,b,reference)?,fund(&config,c,producer_consent_payload(&key,&consent))?];
-            if let (Some(offer), Some(attribution), Some(policy)) = (supplier, attribution, registration.court_policy) {
-                use kaspa_consensus_core::palw_tb1::material_supplier::{FUNDED_DOMAIN, SupplierFunding, SupplierTerms};
-                let terms = SupplierTerms { bond: PalwBondKeyV2(offer.bond), lot: offer.lot, principal: offer.principal,
-                    maximum_total_fee: offer.maximum_total_fee, max_until_exclusive: offer.max_until_exclusive };
-                let funding = SupplierFunding { attribution, inputs: offer.response_inputs, fees: offer.response_fees,
-                    reuse_response_change: offer.reuse_response_change };
-                let signer = ml_dsa_87::generate_key_pair(seed(&offer.signer_seed)?);
-                if !state.bond(&terms.bond).is_some_and(|b| b.pubkey.as_slice() == signer.verification_key.as_slice())
-                    || terms.lot == 0 || terms.principal == 0
-                    || funding.total_fee().is_none_or(|fee| fee > terms.maximum_total_fee) {
-                    return Err("invalid supplier signer, lot or authorized fees".into());
-                }
+            if let Some((publication_fee, terms, funding, policy, signer)) = supplier {
+                use kaspa_consensus_core::palw_tb1::material_supplier::FUNDED_DOMAIN;
                 let msg = funding.message(terms, &chain, &award, &registration.key, encoded.as_slice().try_into()?, policy);
                 let signature = ml_dsa_87::sign(&signer.signing_key, &msg, FUNDED_DOMAIN, randomness()?)
                     .map_err(|_| "supplier signature")?;
-                transactions.push(fund(&config, offer.publication_fee, funding.payload(terms, &signature))?);
+                transactions.push(fund(&config, publication_fee, funding.payload(terms, &signature))?);
             }
             let mut packet = serde_json::json!({"claim":claim,"marker":claim,"body":body,"answer":answer,"transactions":transactions});
             if let Some((path, bytes)) = retained {

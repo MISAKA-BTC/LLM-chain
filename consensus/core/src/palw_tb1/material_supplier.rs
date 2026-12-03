@@ -89,6 +89,10 @@ impl SupplierFunding {
 }
 
 impl SupplierTerms {
+    pub fn covers_liability(self, liability_until: u64) -> bool {
+        self.lot > 0 && self.principal > 0 && self.maximum_total_fee > 0 && liability_until < self.max_until_exclusive
+    }
+
     pub fn message(&self, chain: &[u8;64], reference: &Moe2AwardReference, registration: &[u8;64],
         body: &[u8;QF1_ORIGINAL_BODY_BYTES], policy: Policy) -> [u8;64] {
         Sha3_512::new().chain_update(DOMAIN).chain_update(chain).chain_update(reference.encode())
@@ -119,7 +123,7 @@ pub(super) fn consent(state: &PalwChainStateV2, txs: &[Transaction], chain: &[u8
         Some(f)
     } else { None };
     let sig = MLDSA87Signature::new(wire.try_into().map_err(|_| "invalid supplier signature width")?);
-    if terms.lot == 0 || terms.principal == 0 || terms.maximum_total_fee == 0 || liability_until >= terms.max_until_exclusive {
+    if !terms.covers_liability(liability_until) {
         return Err("supplier consent cannot cover the Original liability");
     }
     let bond = state.bond(&terms.bond).ok_or("missing material supplier bond")?;
@@ -131,4 +135,15 @@ pub(super) fn consent(state: &PalwChainStateV2, txs: &[Transaction], chain: &[u8
     ml_dsa_87::verify(&key, &message, domain, &sig)
         .map_err(|_| "invalid Original supplier consent")?;
     Ok(Some((terms, funding)))
+}
+
+#[test]
+fn supplier_consent_covers_the_last_liability_score() {
+    let terms = SupplierTerms {
+        bond: PalwBondKeyV2(TransactionOutpoint::new(Hash64::default(), 0)),
+        lot: 1, principal: 1, maximum_total_fee: 1, max_until_exclusive: 101,
+    };
+    assert!(terms.covers_liability(100));
+    assert!(!terms.covers_liability(101));
+    assert!(!(SupplierTerms { maximum_total_fee: 0, ..terms }).covers_liability(100));
 }
