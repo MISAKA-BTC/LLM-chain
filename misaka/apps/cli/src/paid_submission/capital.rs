@@ -64,6 +64,9 @@ fn check_tip(
     descriptor: Hash64,
 ) -> CliResult {
     let model = &admission["model"];
+    if model["burnPaused"] == true {
+        return Err(error("the selected model has an active burn-pause"));
+    }
     if assignment["tipBlock"] != pinned.to_string()
         || admission["selectedBlock"] != pinned.to_string()
         || assignment["bond"] != terms.registrant_bond
@@ -198,10 +201,13 @@ mod tests {
         let mut row = serde_json::json!({"tipBlock":id(1), "bond":terms.registrant_bond, "bondActive":true,
             "assigned":false, "fence":{"status":"active","allocationEpoch":7}});
         let mut admission = serde_json::json!({"selectedBlock":id(1), "authorityEnrolled":true, "model":{
-            "model":terms.model_class,"miningAuthorized":true,"marketExists":true,"effectiveAdmissionYes":true,
+            "model":terms.model_class,"miningAuthorized":true,"burnPaused":false,"marketExists":true,"effectiveAdmissionYes":true,
             "effectiveAdmissionOpening":{"descriptor":id(2)}
         }});
         assert!(check_tip(&row, &admission, id(1), &terms, id(2)).is_ok());
+        admission["model"]["burnPaused"] = true.into();
+        assert!(check_tip(&row, &admission, id(1), &terms, id(2)).is_err());
+        admission["model"]["burnPaused"] = false.into();
         assert!(check_tip(&row, &admission, id(2), &terms, id(2)).is_err());
         row["assigned"] = true.into();
         assert!(check_tip(&row, &admission, id(1), &terms, id(2)).is_err());

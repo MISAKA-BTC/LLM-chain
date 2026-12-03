@@ -50,9 +50,10 @@ pub(crate) async fn sign(
         || status["selectedBlock"] != pinned.to_string()
         || model["model"] != class.to_string()
         || model["registeredTirInventoryRoot"] != inventory.to_string()
+        || model["activeContainerRegistrantBond"] != kaspa_consensus_core::palw_user_views_v1::palw_bond_key_text_v1(bond)
         || !model.get("containerBinding").is_some_and(serde_json::Value::is_null)
     {
-        return Err(error("selected model or binding changed after the reviewed parent"));
+        return Err(error("selected model, active registrant or binding differs from the reviewed parent"));
     }
     let key = keys.load_key()?;
     if key.public_key() != registrant.pubkey.as_slice() {
