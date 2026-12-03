@@ -744,7 +744,8 @@ pub async fn assign_capital(
     let sink = node.client.get_sink().await.map_err(|e| error(e.to_string()))?.sink;
     if facts.chain_point != sink.to_string() || row["tipBlock"].as_str() != Some(facts.chain_point.as_str())
         || row["bond"].as_str() != Some(bond_text.as_str()) || row["bondActive"] != true
-        || row["assigned"] != false || row["fence"]["status"] != "active" {
+        || row["assigned"] != false || row["fence"]["status"] != "active"
+        || row["fence"]["allocationEpoch"].as_u64().is_none() {
         return Err(CliError::generic("first assignment requires a stable tip, active allocation policy and active unassigned bond"));
     }
     let key = ks.load_key()?;

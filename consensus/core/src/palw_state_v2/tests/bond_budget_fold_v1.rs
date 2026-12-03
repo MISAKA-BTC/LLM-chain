@@ -778,6 +778,13 @@ fn a_capital_assignment_is_refused_below_its_fence_and_by_d3_and_counts_once_sea
     assert_eq!(initial["tipBlock"], a1.last_point().unwrap().block.to_string());
     assert_eq!(initial["bondActive"], true);
     assert_eq!(initial["assigned"], false);
+    assert_eq!(initial["fence"]["allocationEpoch"].as_u64(), Some(0));
+    for start in [None, Some(101)] {
+        let delayed = base.clone().with_bond_budget(Some(mirror(100, start)));
+        let view = crate::palw_user_status_v1::palw_capital_assignment_json_v1(&a1, &delayed, &bond_key(1), 100).unwrap();
+        assert_eq!(view["fence"]["status"], "active");
+        assert!(view["fence"]["allocationEpoch"].is_null());
+    }
     assert!(initial["pendingPromotionDaa"].is_null());
     assert_eq!(assignment_view(&a2, 101)["pendingPromotionEpoch"], 2);
     assert_eq!(assignment_view(&a2, 101)["pendingPromotionDaa"], 120);
