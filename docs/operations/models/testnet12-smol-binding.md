@@ -302,3 +302,7 @@ python3 scripts/drills/t12_smol_order_series.py --distribution-only \
 ```
 
 `position-distribution.json` に元のFinal、受賞coinbaseの受付、買付額、LP分、MinerのBondに帰属したPOSITION、約定前後の市場状態を記録する。役務支払と実売買は後続の通常のorder-seriesで照合する。
+
+### EXEC closeとprogramの同時収録
+
+`register-paid-hex64 --output-packet` が保存した署名済みJSONは、testnet-12のheartbeat minerに設定した `MISAKA_T12_HEARTBEAT_MAD2_PACKET` のパスでも読み込める。同時収録を使う場合は、運用担当が当該パケットをそのパスに原子的に配置し、個別取引のmempool送信を省く。minerは指定親のclose、program、同梱されたPanel支払指示を一つの候補に含め、Nodeが検証したfreezeをcoinbaseに確認してから採掘する。親が変われば元のパケットを新しい親へ転用できない。掲載後は選択枝のEXEC close receiptと元の登録keyを照合する。

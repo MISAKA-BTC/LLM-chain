@@ -1,4 +1,4 @@
-//! Operator-local, selected-parent-pinned input for MAD2 enrollment, proposals and quorum decisions.
+//! Operator-local, selected-parent-pinned input for MAD2 enrollment, proposals, quorum decisions and funded EXEC closes.
 //! Opt in on one testnet-12 heartbeat miner by setting MISAKA_T12_HEARTBEAT_MAD2_PACKET
 //! to a path in an operator-owned directory. Atomically install the reviewed heartbeat packet at that .json path. This is permission to mine those exact signed carriers
 //! at the named parent. Remove it to withdraw the request. Replacing a stale request
@@ -53,9 +53,49 @@ struct SinglePacket {
     transaction: kaspa_rpc_core::RpcTransaction,
 }
 
+/// The unmodified signed packet written by register-paid-hex64.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecPacket {
+    genesis: Hash64,
+    pinned_block: Hash64,
+    source_parent: Hash64,
+    transactions: Vec<kaspa_rpc_core::RpcTransaction>,
+}
+
+impl ExecPacket {
+    fn into_local(self) -> io::Result<LocalMad2> {
+        use kaspa_consensus_core::palw_tb1::{exec_close_carrier::ExecCloseCarrier, moe2_exec_close::BALLOT_PROGRAM_TAG, panel_payee};
+        if self.genesis != kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
+            || self.source_parent == self.pinned_block || !(2..=5).contains(&self.transactions.len()) {
+            return Err(io::Error::other("invalid public EXEC packet genesis, parent or carrier count"));
+        }
+        let transactions = self.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let mut inputs = std::collections::HashSet::new();
+        for tx in &transactions {
+            if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || tx.inputs.len() != 1
+                || !inputs.insert(tx.inputs[0].previous_outpoint) {
+                return Err(io::Error::other("EXEC packet requires distinct funded lifecycle carriers"));
+            }
+        }
+        if !transactions[1].payload.starts_with(BALLOT_PROGRAM_TAG)
+            || transactions[2..].iter().any(|tx| !tx.payload.starts_with(panel_payee::TAG)) {
+            return Err(io::Error::other("invalid EXEC program or Panel payment carrier"));
+        }
+        let payload = &transactions[0].payload;
+        let close = ExecCloseCarrier::decode(payload, 1, payload.len())
+            .map_err(|why| io::Error::other(format!("invalid funded EXEC close: {why:?}")))?;
+        let commitment = Hash64::from_bytes(close.closure.commitment(self.pinned_block));
+        let deadline = close.closure.round.release_from_daa;
+        Ok(LocalMad2 { parent: self.pinned_block, reviewed_parent: self.source_parent, deadline, commitment, transactions })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum AdmissionPacket {
+    Exec(ExecPacket),
     Single(SinglePacket),
     Proposal(Packet),
 }
@@ -88,6 +128,7 @@ impl LocalMad2 {
             return Err(io::Error::other("oversized local MAD2 packet"));
         }
         let packet = match serde_json::from_slice::<AdmissionPacket>(&bytes)? {
+            AdmissionPacket::Exec(packet) => return packet.into_local().map(Some),
             AdmissionPacket::Proposal(packet) => packet,
             AdmissionPacket::Single(packet) => {
                 use kaspa_consensus_core::palw_tb1::{mad2_admission::QUORUM_TAG, mad2_authority};
@@ -360,6 +401,41 @@ mod tests {
         json.as_object_mut().unwrap().remove("deadlineExclusive");
         fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
         assert!(LocalMad2::read(&path).is_err());
+    }
+
+    #[test]
+    fn exec_stage_preserves_parent_freeze_and_requires_independent_funding() {
+        use kaspa_consensus_core::palw_tb1::{exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
+            freeze::{Tb1MiningClosure, Tb1MiningPurpose, Tb1MiningRound}, moe2_exec_close::BALLOT_PROGRAM_TAG};
+        let round = Tb1MiningRound { chain_id: [1; 64], roster_root: [2; 64], role_epoch: 1, logical_round: 2,
+            purpose: Tb1MiningPurpose::Exec, schedule_id: [3; 64], close_blue_score: 19,
+            release_from_daa: 20, deadline_exclusive_daa: 40 };
+        let closure = Tb1MiningClosure { round, qual_root: [4; 64], consumer_set_root: [5; 64], policy_root: [6; 64] };
+        // Only the local packet envelope is exercised here. Native template admission verifies the signatures.
+        let mut wire = EXEC_CLOSE_CARRIER_TAG.to_vec();
+        wire.extend(borsh::to_vec(&closure).unwrap());
+        wire.extend([0; 128]);
+        wire.extend(1u16.to_be_bytes());
+        wire.extend([0; 72]);
+        wire.extend(1u16.to_be_bytes());
+        wire.extend([0; 1 + 4627 + 1]);
+        let parent = Hash64::from_u64_word(2);
+        let packet = |second_index| {
+            let mut txs = Vec::new();
+            for (payload, index) in [(wire.as_slice(), 0), (BALLOT_PROGRAM_TAG.as_slice(), second_index)] {
+                let mut tx = carrier(payload);
+                tx.inputs.push(TransactionInput::new(kaspa_consensus_core::tx::TransactionOutpoint::new(parent, index), vec![1], 0, 0));
+                tx.finalize();
+                txs.push(kaspa_rpc_core::RpcTransaction::from(&tx));
+            }
+            ExecPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent,
+                source_parent: Hash64::from_u64_word(1), transactions: txs }
+        };
+        let local = packet(1).into_local().unwrap();
+        assert!(local.matches_admission(parent, 19, Some(closure.commitment(parent)), &local.transactions));
+        assert!(!local.matches_admission(parent, 20, Some(closure.commitment(parent)), &local.transactions));
+        assert!(!local.matches_admission(parent, 19, Some(closure.commitment(parent)), &local.transactions[..1]));
+        assert!(packet(0).into_local().is_err());
     }
 
     #[test]

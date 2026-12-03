@@ -871,3 +871,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - 有償EXEC登録CLIが親のDAAでtarget・資金・Court条件を固定していた。オンラインでは同期済みtemplateのDAAで評価し、そのblue scoreがEXEC closeと一致することをNode受付と同じ条件で署名前に確認する。早過ぎる・遅過ぎるblue、公開DAA到達、無効期限の境界ケースを追加。Rust構文と差分を確認。ビルド・Rust試験・公開署名は未実施。
 - 署名済みEXEC closeの提出直前にも同期templateのblue・DAAを取得し、Nodeと同じclose位置を照合。Panel支払指示の有効期限も同じDAAで確認する。TB1共通Readyのオンライン資金署名・提出ではtemplateのblueでVSS受付窓を判定し、DAG上でblueが複数進む場合にも対応。Rust構文・差分確認のみ。公開取引・Rust試験は未実施。
 - 通常heartbeat minerは空のextra dataでtemplateを取得し、EXEC closeを完全検証してから選択親に結合したfreezeをcoinbaseに格納する。templateとNode受付で、blue・公開DAA・round期限に対する同じ位置検査を準備履歴復元前に実施。Nodeはcoinbaseのfreeze不一致も履歴読取り前に棄却する。Rust構文・差分確認のみ。公開網の同梱・受理は未実証。
+- 有償EXEC登録のcloseとprogramは同一ブロックが必要だが、CLIの通常送信は取引単位。testnet-12の既存heartbeatパケット読取りを拡張し、register-paid-hex64の出力を直接指定してclose・program・最大3件のPanel支払指示を一括掲載できるようにした。選択親・元署名bytes・異なる費用入力・Mass・Nodeが生成したfreezeを照合する。専用の回帰ケースを追加。Rust構文・差分確認のみ。公開採掘・実行試験は未実施。

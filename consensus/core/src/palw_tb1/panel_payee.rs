@@ -13,7 +13,7 @@ use libcrux_ml_dsa::{
 };
 use sha3::{Digest, Sha3_512};
 
-const TAG: &[u8; 8] = b"TB1PAY01";
+pub const TAG: &[u8; 8] = b"TB1PAY01";
 pub const DOMAIN: &[u8] = b"MISAKA/private/TB1/PANEL/payee/v1";
 
 pub fn message(chain: &[u8; 64], freeze: &[u8; 64], actor: Hash64, bond: PalwBondKeyV2, payout: Hash64) -> [u8; 64] {
