@@ -184,6 +184,9 @@ pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
         Tb1ExposureJournal,
         vss_link::{BootstrapVssLink, Phase},
     };
+    if params.palw_tb1_common_roles_cut().is_some() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "common TB1 duty uses the selected common Bond roster"));
+    }
     let plan: Tb1BootstrapPlan = read_configuration(&root.join("plan.borsh"))?;
     if holder_plan_at(params, u64::MAX) != Some(plan.id()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder plan differs from node genesis"));
@@ -317,6 +320,9 @@ impl ConfiguredHolder {
                 return Err(io::Error::other("successor exchange requires a separate holder directory"));
             }
             return Ok(Self { service_name: "palw-tb1-common-duty", worker: Worker::Successor(Box::new(exchange)), _material_lease: None });
+        }
+        if params.palw_tb1_common_roles_cut().is_some() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "configured common TB1 duty requires successor-peers.json"));
         }
         if holder_plan_at(params, u64::MAX).is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires a configured bootstrap plan"));
