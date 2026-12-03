@@ -188,6 +188,11 @@ pub fn prepare_for_parent(
     {
         return Err("paid QF1 request differs from current admission, bounded funding or fee inputs".into());
     }
+    let court_policy = if ticket_qualified_panel {
+        kaspa_consensus_core::palw_tb1::winner_clock::registration_terms(
+            params, parent_daa, request.deadline_exclusive, quote.deadline,
+        )?
+    } else { None };
     let court_room = if ticket_qualified_panel {
         // The public winner's evidence window starts at its signed Original
         // deadline. A MOE3 market export cannot settle before that window ends.
@@ -288,7 +293,6 @@ pub fn prepare_for_parent(
         artifact.check_weights_unmodified()?;
         ids = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer_bytes)?.encode_without_specials(std::str::from_utf8(&input)?)?;
         let source_digest = Hash64::from_bytes(*blake2b_simd::blake2b(&input).as_array());
-        let court_policy = params.palw_winner_court_clock.filter(|p| ticket_qualified_panel && parent_daa >= p.from_daa);
         let mode = Qf1Use::RegisteredHex64 { court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
         let program = [BALLOT_PROGRAM_TAG.as_slice(), descriptor.as_byte_slice(), wire.as_slice()].concat();
         (mode, ids.as_slice(), decoder.vocab, decoder.max_positions, policy, program)

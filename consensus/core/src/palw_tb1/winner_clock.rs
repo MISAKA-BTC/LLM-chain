@@ -75,3 +75,19 @@ impl Policy {
         (last < u64::MAX && last <= funded_until && clocks.hard_until < signed_end_exclusive).then_some(clocks)
     }
 }
+
+/// Terms that a new ticket-qualified registration can fund at the close block.
+pub fn registration_terms(
+    params: &crate::config::params::Params, close_daa: u64, signed_end_exclusive: u64, funded_until: u64,
+) -> Result<Option<Policy>, &'static str> {
+    let policy = params.palw_winner_court_clock.ok_or("missing winner Court policy")?;
+    if close_daa < policy.from_daa {
+        return Ok(None);
+    }
+    if params.palw_bmr1_policy.is_none_or(|bmr| close_daa < bmr.from_daa) {
+        return Err("winner Court requires active BMR1 liability");
+    }
+    policy.deadlines(close_daa, signed_end_exclusive, funded_until)
+        .ok_or("winner Court deadlines exceed the registered or funded horizon")?;
+    Ok(Some(policy))
+}

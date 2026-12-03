@@ -5358,6 +5358,9 @@ impl Params {
                 "ticket-qualified Panel registration is supported only on testnet-12",
             ));
         }
+        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never()) && self.palw_winner_court_clock.is_none() {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("winner registration requires a scheduled Court policy"));
+        }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && !self.winner_registration_inputs_valid(at.daa_score())) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("winner registration requires an adopted difficulty snapshot and target"));
         }

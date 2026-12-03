@@ -1,6 +1,14 @@
 use super::{ForkActivation, palw_t12_shipped_params};
 use crate::fork_id_v1::fork_id_v1;
 
+fn court_clock(from_daa: u64) -> crate::palw_tb1::winner_clock::Policy {
+    crate::palw_tb1::winner_clock::Policy {
+        from_daa, notice: 1, hard: 6, material: 7, liability: 8, data: 1, reexecution: 1,
+        filing: 1, adjudication: 1, inclusion: 1, daa_per_service_unit: 1, replay_units_per_daa: 1,
+        network_stock_bytes: 1234, evidence_bytes: 10, source_body_bytes: 10, max_position_tiles: 1,
+    }
+}
+
 #[test]
 fn current_protocol_cut_preserves_history_and_identifies_the_new_rules() {
     let shipped = palw_t12_shipped_params();
@@ -56,6 +64,11 @@ fn ticket_qualified_registration_has_its_own_advertised_boundary() {
     let snapshot = crate::Hash64::from_u64_word(17);
     let target = crate::palw_qf1::private_paid::TARGET;
     scheduled.palw_winner_difficulty = Some((snapshot, target));
+    assert!(scheduled.validate_palw_current_protocol_v1().is_err());
+    scheduled.palw_winner_court_clock = Some(court_clock(cut + 1));
+    use crate::palw_tb1::winner_clock::registration_terms;
+    assert_eq!(registration_terms(&scheduled, cut, cut + 20, cut + 30), Ok(None));
+    assert!(registration_terms(&scheduled, cut + 1, cut + 20, cut + 30).is_err());
     assert_eq!(scheduled.palw_paid_registration_target(cut), Some((snapshot, target)));
     assert_eq!(scheduled.palw_winner_material_stock_at(cut - 1), None);
     assert_eq!(scheduled.palw_winner_material_stock_at(cut), Some(1234));
@@ -90,6 +103,7 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     let cut = 99_876;
     params.palw_ticket_qualified_panel_v1 = Some(ForkActivation::new(cut));
     params.palw_winner_material_stock_bytes = Some(1234);
+    params.palw_winner_court_clock = Some(court_clock(cut));
     params.palw_winner_difficulty = Some((crate::Hash64::from_u64_word(17), crate::palw_qf1::private_paid::TARGET));
     let policy = SchedulePolicy {
         activation_daa: cut, generation: 1, purpose_domain: crate::Hash64::from_u64_word(18),

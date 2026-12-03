@@ -317,15 +317,11 @@ pub fn verify_exec_close_with_rules(
         }
         let Some(quote) = row.quote else { continue };
         if row.ticket_qualified_panel {
-            let adopted = config.palw_winner_court_clock.ok_or_else(|| invalid("no adopted HEX64 Court service budget"))?;
-            if point.daa_score >= adopted.from_daa {
-                if close_bytes.is_none_or(|size| size > adopted.source_body_bytes)
-                    || config.palw_bmr1_policy.is_none_or(|policy| point.daa_score < policy.from_daa)
-                    || row.court_policy != Some(adopted)
-                    || adopted.deadlines(point.daa_score, row.deadline_exclusive_daa, quote.deadline).is_none() {
-                    return Err(invalid("winner contract differs from adopted Court windows or funding horizon"));
-                }
-            } else if row.court_policy.is_some() { return Err(invalid("premature HEX64 Court clock contract")); }
+            let terms = super::winner_clock::registration_terms(config, point.daa_score, row.deadline_exclusive_daa, quote.deadline)
+                .map_err(invalid)?;
+            if row.court_policy != terms || terms.is_some_and(|policy| close_bytes.is_none_or(|size| size > policy.source_body_bytes)) {
+                return Err(invalid("winner contract differs from adopted Court terms or source body capacity"));
+            }
         }
         let cut = config.palw_current_protocol_cut();
         if config.palw_current_protocol_active_at(point.daa_score)

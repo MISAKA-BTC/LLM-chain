@@ -835,3 +835,4 @@ DAA 23,111の同一IBM sinkで登録7 class、固定有償QF1 classは該当0。
 - testnet-12の現行プロトコル（MAD2・MOE3等）はTB1共通役務・初回復旧と同一DAAに切り替える方針を採択。Node設定検査で部分設定・異なる境界を拒否し、4台観測ツールに3項目を出力する。公開presetの具体値はビルド許可時の観測待ち。後継署名・モデル認可・公開取引は未実施。
 - SmolLM2の署名前レビューにも3境界を接続。稼働Nodeとparams/schedule IDを照合したCLIの市場移行・共通役務・初回復旧のDAAが欠落、不一致、未到達なら資金使用前に停止する。TB1署名用rulesetも同じ境界を要求する。認可・予算のPython対象27件成功。実署名・台帳認可は未実施。
 - 有償登録のCLIと選択枝の登録を再読するMiner・Panelの出力に、同じ登録key・難易度snapshot・33 byte target・当選候補限定policyを表示。最初のtarget確認はモデル読み込みと所有者鍵の使用前に移した。既存有償経路は厳密なTicket < 2^255。新しい公開profileの初期targetに同値を使う方針は採択照会中。Rust構文・差分確認のみ。
+- 有償登録CLIとNodeのEXEC close受付でCourt契約の発効、BMR1責任の開始、署名期限・資金期限を同じ関数で判定する。Nodeが拒否する期限でCLIが役務鍵を読み、署名済み登録を作る食い違いを解消した。候補限定Panelを設定してCourt policyが欠落したprofileも設定検査で拒否する。境界の回帰ケースを追加し、Rust構文と差分を確認。公開preset・実行試験は未変更。
