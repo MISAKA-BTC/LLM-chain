@@ -969,3 +969,7 @@ cargo test --offline --locked -p kaspa-consensus-core --lib -- palw_tb1::common_
 testnet-12 新規有償登録の D=2、target=2^255、snapshot 743d8c13…576fa93 を採択。旧 PANEL 候補順を公開 close が拒否する現象を再現し、同じ3候補・重み・提供者を規定順にした後継 commitment ea8f2bbb…441fd81 を採択した。RFC-0004・0008、ADR-0008 に記録。新規登録の適格性、元 EXEC に基づく policy 選択、CLI・RPC、履歴契約の境界を接続した。公開 preset の有効化境界は未設定。
 
 kaspad と misaka-cli の型検査は終了0。TB1・MAD2・Court の拡張対象試験は109成功・0失敗、手動資源計測3件は既定の ignore。実行フィルタは `palw_tb1:: palw_court_capacity_fold_v1:: mad2 claim_court_admission split_prefix qf1_terminal_court palw_winner_service_vector_fold_v1 current_protocol_config_tests`。公開網の Final は未実証。
+
+### MAD2証拠窓と資本割当入力の再照合
+
+DAA 23,389〜23,485 の既存193ヘッダーから、32 DAA と64 DAAの経過時間を算出し、採択照会用の比較を docs/devnet/palw-testnet-mad2.md に記録。公開4台を読み取り専用で照会し、全台同期、virtual DAA 23,932、同一sink 3a41189a11b0b4a3c2ae9f23f64cd9f5b24634c40ecb4c7697844a90b77595b7a46b9d2c54e5de81bcf9d2f32da46615b6660e58e628afc8f5c8b8a444b880e5 を確認した。SmolLM2の委員会登録と有償認可は全台とも未成立。testnet12-smol-assignment-funding-23792.json の指定手数料入力には2,776,218,151 sompiが残り、4台ともPALW拘束・stake・mempool消費は検出されなかった。登録者Bondは既知かつ拘束中。送信直前に再照合する。
