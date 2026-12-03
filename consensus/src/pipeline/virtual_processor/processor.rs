@@ -548,6 +548,7 @@ pub struct VirtualStateProcessor {
 
     // Config
     pub(super) genesis: GenesisBlock,
+    pub(super) evm_pq_auth_from_daa: Option<u64>,
     pub(super) utxo_commitment_v2: Option<kaspa_consensus_core::config::params::ForkActivation>,
     pub(super) max_block_parents: kaspa_consensus_core::config::params::ForkedParam<u16>,
     pub(super) mergeset_size_limit: kaspa_consensus_core::config::params::ForkedParam<u64>,
@@ -1561,6 +1562,7 @@ impl VirtualStateProcessor {
             thread_pool,
 
             genesis: params.genesis.clone(),
+            evm_pq_auth_from_daa: params.evm_pq_auth_from_daa,
             utxo_commitment_v2: params.utxo_commitment_v2,
             pow_blake2b_sha3_activation: params.pow_blake2b_sha3_activation,
             pow_palw_activation: params.pow_palw_activation,

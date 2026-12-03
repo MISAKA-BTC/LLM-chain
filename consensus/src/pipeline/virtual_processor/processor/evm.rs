@@ -511,10 +511,11 @@ impl VirtualStateProcessor {
                 if 4 + raw.len() > budget {
                     continue;
                 }
+                let pq = self.evm_pq_auth_from_daa.filter(|cut| header.daa_score >= *cut).map(|_| (self.genesis.hash, header.daa_score));
                 match crate::processes::evm::admit_evm_payload_txs(&EvmExecutionPayload {
                     transactions: vec![raw.clone()],
                     ..Default::default()
-                }) {
+                }, pq) {
                     Ok(()) => {
                         budget -= 4 + raw.len();
                         payload.transactions.push(raw);

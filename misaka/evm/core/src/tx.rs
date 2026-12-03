@@ -12,14 +12,35 @@ use alloy_consensus::{Transaction as _, TxEnvelope};
 use alloy_eips::eip2718::{Decodable2718, Encodable2718};
 use revm::primitives::{Address, TxEnv, U256};
 
+fn pq_tx_limit() -> usize {
+    use kaspa_consensus_core::evm::{EvmExecutionPayload, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK};
+    MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK - EvmExecutionPayload::default().payload_bytes().len() - 4
+}
+
+fn check_pq_gas(request: &misaka_pq_auth::evm::EvmRequest<'_>) -> Result<(), TxDecodeError> {
+    use kaspa_consensus_core::evm::MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK;
+    let intrinsic = revm::interpreter::gas::validate_initial_tx_gas(
+        revm::primitives::SpecId::SHANGHAI, request.data, request.destination.is_none(), &[], 0,
+    );
+    if !(intrinsic..=MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).contains(&request.gas_limit) {
+        return Err(TxDecodeError::Decode("invalid PQ transaction gas limit".into()));
+    }
+    Ok(())
+}
+
+pub fn check_pq_payload(raw: &[u8], genesis: kaspa_hashes::Hash64, daa: u64) -> Result<(), String> {
+    let request = misaka_pq_auth::evm::verify_payload(raw, genesis, kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, pq_tx_limit())
+        .ok_or_else(|| "invalid PQ payload envelope or signature".to_owned())?;
+    check_pq_gas(&request).map_err(|e| e.to_string())
+}
+
 /// Authenticate a launch-format request against the selected branch before
 /// constructing the caller and execution fields used by revm.
 pub fn decode_pq_tx_to_env(
     raw: &[u8],
     lookup: impl FnOnce(kaspa_hashes::Hash64, [u8; 20]) -> Option<misaka_pq_auth::evm::SpendContext>,
 ) -> Result<TxEnv, TxDecodeError> {
-    use kaspa_consensus_core::evm::{EvmExecutionPayload, MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK};
-    let tx_limit = MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK - EvmExecutionPayload::default().payload_bytes().len() - 4;
+    let tx_limit = pq_tx_limit();
     if raw.len() > tx_limit {
         return Err(TxDecodeError::Decode("PQ transaction exceeds payload budget".into()));
     }
@@ -28,12 +49,7 @@ pub fn decode_pq_tx_to_env(
     let context = lookup(owner, sender).ok_or_else(|| TxDecodeError::Decode("missing branch owner binding".to_owned()))?;
     let request = misaka_pq_auth::evm::authorize(raw, &context, tx_limit)
         .ok_or_else(|| TxDecodeError::Decode("invalid PQ authorization or envelope".to_owned()))?;
-    let intrinsic = revm::interpreter::gas::validate_initial_tx_gas(
-        revm::primitives::SpecId::SHANGHAI, request.data, request.destination.is_none(), &[], 0,
-    );
-    if !(intrinsic..=MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).contains(&request.gas_limit) {
-        return Err(TxDecodeError::Decode("invalid PQ transaction gas limit".into()));
-    }
+    check_pq_gas(&request)?;
     Ok(TxEnv {
         caller: Address::from(context.sender),
         nonce: Some(request.nonce),

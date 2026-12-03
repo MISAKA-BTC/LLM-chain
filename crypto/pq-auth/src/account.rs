@@ -20,7 +20,7 @@ pub struct AccountPolicy {
     pub require_both_for_spend: bool,
 }
 
-fn commitment(keys: &[u8]) -> Option<Hash64> {
+pub(crate) fn commitment(keys: &[u8]) -> Option<Hash64> {
     (keys.len() == MLDSA87VerificationKey::len() + slh_dsa_shake_256s::PK_LEN).then(|| blake2b_512_keyed(KEY_SET, keys))
 }
 

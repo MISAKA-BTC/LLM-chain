@@ -48,21 +48,38 @@ pub struct EvmRequest<'a> {
     pub data: &'a [u8],
 }
 
-/// Caller applies its network payload limit before signature verification.
+/// Validate the self-contained envelope at body admission. This proves
+/// possession of the presented keys only. Execution also requires the branch
+/// registry to bind those keys to this owner, generation and sender.
+pub fn verify_payload<'a>(raw: &'a [u8], genesis: Hash64, chain_id: u64, daa: u64, payload_limit: usize) -> Option<EvmRequest<'a>> {
+    check(raw, genesis, chain_id, daa, payload_limit, None)
+}
+
 pub fn authorize<'a>(raw: &'a [u8], ctx: &SpendContext, payload_limit: usize) -> Option<EvmRequest<'a>> {
-    if raw.len() > payload_limit || !ctx.normal_active {
+    if !ctx.normal_active {
+        return None;
+    }
+    check(raw, ctx.genesis, ctx.chain_id, ctx.daa, payload_limit, Some(ctx))
+}
+
+fn check<'a>(
+    raw: &'a [u8],
+    genesis: Hash64,
+    chain_id: u64,
+    daa: u64,
+    payload_limit: usize,
+    authority: Option<&SpendContext>,
+) -> Option<EvmRequest<'a>> {
+    if raw.len() > payload_limit {
         return None;
     }
     let mut bytes = raw;
-    if take(&mut bytes)? != MAGIC
-        || take(&mut bytes)? != &ctx.genesis.as_bytes()
-        || u64::from_be_bytes(*take(&mut bytes)?) != ctx.chain_id
-        || take(&mut bytes)? != &ctx.policy.owner.as_bytes()
-        || u64::from_be_bytes(*take(&mut bytes)?) != ctx.policy.generation
-        || take(&mut bytes)? != &ctx.sender
-    {
+    if take(&mut bytes)? != MAGIC || take(&mut bytes)? != &genesis.as_bytes() || u64::from_be_bytes(*take(&mut bytes)?) != chain_id {
         return None;
     }
+    let owner = Hash64::from_bytes(*take(&mut bytes)?);
+    let generation = u64::from_be_bytes(*take(&mut bytes)?);
+    let sender = *take::<20>(&mut bytes)?;
     let nonce = u64::from_be_bytes(*take(&mut bytes)?);
     let expires = u64::from_be_bytes(*take(&mut bytes)?);
     let destination = match *take::<1>(&mut bytes)? {
@@ -74,14 +91,23 @@ pub fn authorize<'a>(raw: &'a [u8], ctx: &SpendContext, payload_limit: usize) ->
     let gas_limit = u64::from_be_bytes(*take(&mut bytes)?);
     let max_fee = u128::from_be_bytes(*take(&mut bytes)?);
     let priority_fee = u128::from_be_bytes(*take(&mut bytes)?);
-    if ctx.daa > expires || priority_fee > max_fee {
+    if daa > expires || priority_fee > max_fee {
         return None;
     }
     let size = u32::from_be_bytes(*take(&mut bytes)?) as usize;
     let (data, witness) = bytes.split_at_checked(size)?;
     let (keys, signature) = witness.split_at_checked(KEYS)?;
     let digest = blake2b_512_keyed(DOMAIN, &raw[..raw.len() - witness.len()]);
-    ctx.policy.authorizes_spend(keys, signature, digest, DOMAIN, ctx.normal_active).then_some(EvmRequest {
+    let require_both_for_spend = match signature.len() {
+        4627 => false,
+        n if n == 4627 + 29792 => true,
+        _ => return None,
+    };
+    let policy = AccountPolicy { owner, generation, key_commitment: crate::account::commitment(keys)?, require_both_for_spend };
+    if authority.is_some_and(|ctx| ctx.sender != sender || ctx.policy != policy) {
+        return None;
+    }
+    policy.authorizes_spend(keys, signature, digest, DOMAIN, true).then_some(EvmRequest {
         nonce,
         destination,
         value,
@@ -129,6 +155,13 @@ mod tests {
         raw.extend(sig.as_slice());
         let limit = raw.len();
         assert_eq!(claimed_binding(&raw), Some((owner, ctx.sender)));
+        assert!(verify_payload(&raw, genesis, ctx.chain_id, ctx.daa, limit).is_some());
+        ctx.policy.generation += 1;
+        assert!(authorize(&raw, &ctx, limit).is_none());
+        ctx.policy.generation -= 1;
+        ctx.normal_active = false;
+        assert!(authorize(&raw, &ctx, limit).is_none());
+        ctx.normal_active = true;
         let request = authorize(&raw, &ctx, limit).unwrap();
         assert_eq!((request.nonce, request.destination, request.data), (7, Some([8; 20]), b"abc".as_slice()));
         assert!(authorize(&raw, &ctx, limit - 1).is_none());
@@ -136,6 +169,7 @@ mod tests {
         assert!(authorize(&raw, &ctx, limit).is_none());
         ctx.daa -= 1;
         raw[end - 1] ^= 1;
+        assert!(verify_payload(&raw, genesis, ctx.chain_id, ctx.daa, limit).is_none());
         assert!(authorize(&raw, &ctx, limit).is_none());
         raw[end - 1] ^= 1;
         raw.push(0);
