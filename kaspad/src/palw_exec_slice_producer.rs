@@ -269,7 +269,7 @@ impl PalwExecSliceProducerService {
         info!("[{PALW_EXEC_SLICE_PRODUCER}] stopping ({published} work-slice carriers this run)");
     }
 
-    fn scheduled(
+    async fn scheduled(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,
         bond: PalwBondKeyV2,
@@ -278,8 +278,10 @@ impl PalwExecSliceProducerService {
         if !self.config.schedule_configured {
             return Ok(SliceAuthority::Historical);
         }
-        session.with_consensus_api_v1(|native| {
-            if !self.consensus_manager.is_current_consensus_v1(native) {
+        let manager = self.consensus_manager.clone();
+        let journal = self.config.last_signed_round_path.clone();
+        session.clone().spawn_blocking(move |native| {
+            if !manager.is_current_consensus_v1(native) {
                 return Ok(SliceAuthority::Idle);
             }
             let tip = native.get_sink();
@@ -296,7 +298,7 @@ impl PalwExecSliceProducerService {
                 return Ok(SliceAuthority::Idle);
             }
             let prior = if expected_round.is_none() {
-                crate::palw_round_producer::last_global_slot(&self.config.last_signed_round_path)?
+                crate::palw_round_producer::last_global_slot(&journal)?
             } else {
                 None
             };
@@ -312,14 +314,14 @@ impl PalwExecSliceProducerService {
                         && prior.is_none_or(|used| used < plan.slot)
                 });
                 if let Some(plan) = plan {
-                    if native.get_sink() != tip || !self.consensus_manager.is_current_consensus_v1(native) {
+                    if native.get_sink() != tip || !manager.is_current_consensus_v1(native) {
                         return Ok(SliceAuthority::Idle);
                     }
                     return Ok(SliceAuthority::Scheduled(plan, status.epoch));
                 }
             }
             Ok(SliceAuthority::Idle)
-        })
+        }).await
     }
 
     /// One `EXEC_SLICE` block: template, adapt, solve, sign, submit.
@@ -334,7 +336,7 @@ impl PalwExecSliceProducerService {
         let payload =
             session.palw_bond_payout_payload_v2(bond).ok_or_else(|| "the bond is not registered on this node's chain".to_string())?;
         let payout = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
-        let authority = self.scheduled(session, bond, None)?;
+        let authority = self.scheduled(session, bond, None).await?;
         let plan = match &authority {
             SliceAuthority::Historical => None,
             SliceAuthority::Idle => return Ok(None),
@@ -394,12 +396,12 @@ impl PalwExecSliceProducerService {
         let header = &mut adapted.block.header;
         header.nonce = nonce;
         let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
-        if self.scheduled(session, bond, plan.map(|p| p.signed_round))? != authority {
+        if self.scheduled(session, bond, plan.map(|p| p.signed_round)).await? != authority {
             return Err("SCHEDULE changed before slice signing".into());
         }
         if let Some(plan) = plan {
             crate::palw_round_producer::reserve_global_slot(&self.config.last_signed_round_path, plan.slot)?;
-            if self.scheduled(session, bond, Some(plan.signed_round))? != authority {
+            if self.scheduled(session, bond, Some(plan.signed_round)).await? != authority {
                 return Err("SCHEDULE changed while reserving the slice slot".into());
             }
         }
@@ -410,10 +412,11 @@ impl PalwExecSliceProducerService {
         let hash = block.hash();
         if let Some(plan) = plan {
             session
-                .with_consensus_api_v1(|native| native.palw_preflight_common_carrier(plan.selected_parent, &block))
+                .async_palw_preflight_common_carrier(plan.selected_parent, &block)
+                .await
                 .map_err(|error| format!("signed SCHEDULE slice failed native preflight: {error}"))?;
         }
-        if plan.is_some() && self.scheduled(session, bond, plan.map(|p| p.signed_round))? != authority {
+        if plan.is_some() && self.scheduled(session, bond, plan.map(|p| p.signed_round)).await? != authority {
             return Err("scheduled slice is no longer on the active branch".into());
         }
         crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
