@@ -31,6 +31,53 @@ pub struct Policy {
     pub authenticated_handover: bool,
 }
 
+/// RFC-0006 testnet-12 initial recovery. The activation cut and base params ID
+/// are configured separately after adoption of the public boundary.
+pub const TESTNET12_INITIAL_POLICY: Policy = Policy {
+    partition: Resources([100_000, 260_000, 16_384, 134_217_728, 4_194_304, 9_437_184]),
+    phases: [
+        // EXEC
+        [
+            Resources([0, 0, 128, 1_048_576, 1_048_576, 0]),
+            Resources([23_109, 49_596, 128, 1_048_576, 65_536, 0]),
+            Resources([23_241, 50_124, 128, 1_048_576, 65_536, 0]),
+            Resources([22_973, 49_052, 128, 1_048_576, 65_536, 0]),
+            Resources([23_040, 49_320, 128, 1_048_576, 65_536, 0]),
+            Resources([18_273, 30_252, 8_192, 67_108_864, 65_536, 0]),
+            Resources([38_673, 111_852, 128, 1_048_576, 65_536, 0]),
+            Resources([32_478, 87_072, 128, 1_048_576, 65_536, 0]),
+            Resources([0, 0, 0, 0, 0, 1_048_576]),
+        ],
+        // PANEL
+        [
+            Resources([0, 0, 128, 1_048_576, 1_048_576, 0]),
+            Resources([23_109, 49_596, 128, 1_048_576, 65_536, 0]),
+            Resources([23_241, 50_124, 128, 1_048_576, 65_536, 0]),
+            Resources([22_973, 49_052, 128, 1_048_576, 65_536, 0]),
+            Resources([23_040, 49_320, 128, 1_048_576, 65_536, 0]),
+            Resources([0, 0, 128, 1_048_576, 65_536, 0]),
+            Resources([38_673, 111_852, 128, 1_048_576, 65_536, 0]),
+            Resources([32_478, 87_072, 128, 1_048_576, 65_536, 0]),
+            Resources([0, 0, 0, 0, 0, 1_048_576]),
+        ],
+        // ROLE
+        [
+            Resources([0, 0, 128, 1_048_576, 1_048_576, 0]),
+            Resources([23_109, 49_596, 128, 1_048_576, 65_536, 0]),
+            Resources([23_241, 50_124, 128, 1_048_576, 65_536, 0]),
+            Resources([22_973, 49_052, 128, 1_048_576, 65_536, 0]),
+            Resources([23_040, 49_320, 128, 1_048_576, 65_536, 0]),
+            Resources([18_437, 30_908, 4_096, 33_554_432, 65_536, 0]),
+            Resources([38_673, 111_852, 128, 1_048_576, 65_536, 0]),
+            Resources([32_493, 87_132, 4_096, 33_554_432, 65_536, 0]),
+            Resources([0, 0, 0, 0, 0, 1_048_576]),
+        ],
+    ],
+    max_open_assignments: 3,
+    short_freeze: true,
+    authenticated_handover: true,
+};
+
 const VSS_ENVELOPE: u64 = 8 + 64 + 64 + 4 + 4 + 1 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64;
 const PUBLIC_VSS: [(usize, u64, u64); 4] = [
     (1, 48, VSS_ENVELOPE + 4 + 2 * 66),

@@ -5334,6 +5334,9 @@ impl Params {
             {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid authenticated TB1 capacity profile"));
             }
+            if policy.id() != crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id() {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery requires the adopted testnet-12 capacity table"));
+            }
         }
         if let Some(at) = self.palw_t12_initial_recovery_v1.filter(|at| *at != ForkActivation::never())
             && !self.palw_tb1_common_roles_active_at(at.daa_score())

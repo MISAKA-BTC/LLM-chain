@@ -159,8 +159,13 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     scheduled.palw_tb1_common_capacity = Some((old.consensus_params_id(), &FULL_BLOCK));
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     scheduled.palw_tb1_common_capacity = Some((old.consensus_params_id(), &TEST_POLICY));
+    assert!(scheduled.validate_palw_current_protocol_v1().is_err());
+    use crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY;
+    assert_eq!(TESTNET12_INITIAL_POLICY.id().to_string(),
+        "c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830");
+    scheduled.palw_tb1_common_capacity = Some((old.consensus_params_id(), &TESTNET12_INITIAL_POLICY));
     let mut other = scheduled.clone();
-    other.palw_tb1_common_capacity = Some((kaspa_hashes::Hash::from_u64_word(7), &TEST_POLICY));
+    other.palw_tb1_common_capacity = Some((kaspa_hashes::Hash::from_u64_word(7), &TESTNET12_INITIAL_POLICY));
     assert_ne!(other.consensus_params_id(), scheduled.consensus_params_id());
     assert_ne!(other.consensus_schedule_id(), scheduled.consensus_schedule_id());
     assert_ne!(crate::palw_tb1::common_rebootstrap::authorized_ruleset(&other),
