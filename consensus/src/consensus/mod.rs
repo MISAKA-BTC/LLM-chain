@@ -1536,6 +1536,11 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_schedule_plan_acceptance(&self, anchor: BlockHash)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
+        self.read_holder_state(self.get_sink(), |state, _| state.retained_schedule_plans(anchor))
+    }
+
     fn palw_schedule_acceptance(&self, block: BlockHash)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
         if self.config.params.palw_winner_schedule_policy().is_none() { return Ok(None); }

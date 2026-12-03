@@ -7,6 +7,8 @@ pub(crate) const POINT: &[u8] = b"EXEC/acceptance/v1/";
 pub(crate) const SLOT: &[u8] = b"EXEC/acceptance-slot/v1/";
 pub(crate) const NEXT: &[u8] = b"EXEC/acceptance-next/v1";
 
+pub(super) const PLAN: &[u8] = b"EXEC/approved-plan/v1/";
+
 pub type PayloadRow = (Hash64, u32, Hash64, Vec<u8>);
 
 /// The count includes every accepted transaction, also when the projection contains no packets.
@@ -18,7 +20,20 @@ pub struct ScheduleAcceptance {
 
 /// An oversized interval has no retained opening. It can still carry regular transactions and Court remedies.
 pub fn capture(
+    accepted: &AcceptanceData, limit: u32, body: impl FnMut(Hash64) -> io::Result<BlockTransactionsV3>,
+) -> io::Result<Vec<u8>> {
+    capture_filtered(accepted, limit, body, |_| true)
+}
+
+pub fn capture_plan(
+    accepted: &AcceptanceData, limit: u32, body: impl FnMut(Hash64) -> io::Result<BlockTransactionsV3>,
+) -> io::Result<Vec<u8>> {
+    capture_filtered(accepted, limit, body, |payload| payload.starts_with(b"TB1SPL01"))
+}
+
+fn capture_filtered(
     accepted: &AcceptanceData, limit: u32, mut body: impl FnMut(Hash64) -> io::Result<BlockTransactionsV3>,
+    include: impl Fn(&[u8]) -> bool,
 ) -> io::Result<Vec<u8>> {
     let mut remaining = u64::from(limit).checked_sub(13).ok_or_else(|| io::Error::other("insufficient SCHEDULE history row"))?;
     let mut projection = ScheduleAcceptance { entries: 0, rows: Vec::new() };
@@ -30,7 +45,7 @@ pub fn capture(
         for entry in &group.accepted_transactions {
             let tx = txs.get(entry.index_within_block as usize).filter(|tx| tx.id() == entry.transaction_id)
                 .ok_or_else(|| io::Error::other("SCHEDULE native acceptance differs from source body"))?;
-            if !is_packet(tx) { continue; }
+            if !is_packet(tx) || !include(&tx.payload) { continue; }
             let Some(left) = remaining.checked_sub(136 + tx.payload.len() as u64) else { return Ok(vec![0]); };
             remaining = left;
             projection.rows.push((group.block_hash, entry.index_within_block, tx.id(), tx.payload.clone()));
@@ -50,6 +65,12 @@ pub(super) fn is_retained_payload(payload: &[u8]) -> bool {
 }
 
 impl SchedulePolicy {
+    pub fn plan_history_limit(&self) -> Option<u32> {
+        let overhead = (PLAN.len() + 64 + 1) as u64;
+        let remaining = self.schedule_partition.0[5].checked_sub(self.history_stock_bytes()?)?.checked_sub(overhead)?;
+        Some(u32::try_from(remaining).unwrap_or(u32::MAX))
+    }
+
     /// Two lookup keys and the block reference per ring entry, plus its shared cursor.
     pub fn history_stock_bytes(&self) -> Option<u64> {
         if self.history_blocks == 0 || self.history_bytes_per_block < 13 { return None; }
@@ -59,6 +80,13 @@ impl SchedulePolicy {
 }
 
 impl PalwChainStateV2 {
+    pub fn has_schedule_anchor(&self, anchor: Hash64) -> bool {
+        self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, key(PLAN, anchor))))
+    }
+    pub fn retained_schedule_plans(&self, anchor: Hash64) -> io::Result<Option<ScheduleAcceptance>> {
+        let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(PLAN, anchor)))) else { return Ok(None) };
+        borsh::from_slice(raw)
+    }
     pub fn retained_schedule_acceptance(&self, block: Hash64) -> io::Result<Option<ScheduleAcceptance>> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         let Some(raw) = route.aux.get(&(TABLE, key(POINT, block))) else { return Ok(None) };
@@ -71,6 +99,10 @@ pub(super) fn retain(b: &mut TransitionBuilder<'_>, block: Hash64, policy: &Sche
     let raw = b.extras.schedule_acceptance.as_ref().ok_or_else(|| PalwStateV2Error::NativeContextUnavailable(
         crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
     if policy.history_stock_bytes().is_none() || raw.len() > policy.history_bytes_per_block as usize { return Err(invalid); }
+    if let Some(plans) = b.extras.schedule_plan_acceptance.as_ref() {
+        if policy.plan_history_limit().is_none_or(|n| plans.len() > n as usize) || b.state.has_schedule_anchor(policy.plan_anchor) { return Err(invalid); }
+        b.write_kernel_row(TABLE, key(PLAN, policy.plan_anchor), Some(plans.clone()))?;
+    }
     let route = b.state.kernel_route.as_ref().ok_or(invalid.clone())?;
     let slot: u32 = route.aux.get(&(TABLE, NEXT.to_vec())).map(|v| borsh::from_slice(v)).transpose()
         .map_err(|_| invalid.clone())?.unwrap_or(0);

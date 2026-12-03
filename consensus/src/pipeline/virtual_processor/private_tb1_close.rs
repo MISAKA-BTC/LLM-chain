@@ -49,6 +49,11 @@ impl CloseHistory<'_> {
 }
 
 impl ConsensusApi for CloseHistory<'_> {
+    fn palw_schedule_plan_acceptance(&self, anchor: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
+        match self.1 { Some(state) => state.retained_schedule_plans(anchor), None => Ok(None) }
+    }
+
     fn palw_schedule_acceptance(&self, block: Hash64)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> {
         match self.1 { Some(state) => state.retained_schedule_acceptance(block), None => Ok(None) }

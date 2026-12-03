@@ -579,6 +579,25 @@ impl VirtualStateProcessor {
                 ).map_err(|_| PalwLocalTransitionFaultV1::Context(
                     kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
                 extras.schedule_acceptance = Some(captured);
+                // The designated anchor may precede the first active carrier. Import its
+                // original acceptance coordinates only on descendants of that anchor.
+                if !state.has_schedule_anchor(policy.plan_anchor) {
+                    let unavailable = || PalwLocalTransitionFaultV1::Context(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+                    let from_parent = policy.plan_anchor != current && self.headers_store.has(policy.plan_anchor).map_err(|_| unavailable())?
+                        && self.reachability_service.try_is_chain_ancestor_of(policy.plan_anchor, ctx.selected_parent()).map_err(|_| unavailable())?;
+                    if current == policy.plan_anchor || from_parent {
+                        let historical;
+                        let accepted = if current == policy.plan_anchor { &ctx.mergeset_acceptance_data } else {
+                            historical = self.acceptance_data_store.get(policy.plan_anchor).map_err(|_| unavailable())?;
+                            historical.as_ref()
+                        };
+                        let stock = policy.plan_history_limit().ok_or_else(unavailable)?;
+                        extras.schedule_plan_acceptance = Some(kaspa_consensus_core::palw_state_v2::exec_carrier::history::capture_plan(
+                            accepted, stock, |hash| self.block_transactions_store.get(hash).map_err(std::io::Error::other),
+                        ).map_err(|_| unavailable())?);
+                    }
+                }
             }
             if extras.bmr1_policy.is_some() && !projecting {
                 let transactions = self.block_transactions_store.get(header.hash)

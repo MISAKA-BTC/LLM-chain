@@ -21876,6 +21876,7 @@ pub struct PalwTransitionExtrasV1 {
     pub exec_schedule_policy: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
     pub exec_carrier: Option<Result<exec_carrier::AcceptedCarrier, exec_carrier::LookupError>>,
     pub schedule_acceptance: Option<Vec<u8>>,
+    pub schedule_plan_acceptance: Option<Vec<u8>>,
     pub merged_exec_carriers: Vec<exec_carrier::AcceptedCarrier>,
     /// Complete, authenticated EXEC set resolved by the owner for this block.
     pub private_moe2_exec_close: Option<Moe2ExecCloseV1>,

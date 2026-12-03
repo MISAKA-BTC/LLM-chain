@@ -84,7 +84,16 @@ fn validate_hold(
 }
 
 fn check_acceptance_ring(route: &PalwKernelRouteStateV1) -> io::Result<()> {
-    use super::history::{NEXT, POINT, SLOT, ScheduleAcceptance, is_retained_payload};
+    use super::history::{NEXT, PLAN, POINT, SLOT, ScheduleAcceptance, is_retained_payload};
+    for (suffix, raw) in rows(route, PLAN) {
+        id(suffix)?;
+        if let Some(view) = borsh::from_slice::<Option<ScheduleAcceptance>>(raw)? {
+            let mut positions = BTreeSet::new();
+            if view.rows.len() as u64 > view.entries || view.rows.iter().any(|(source, index, _, payload)|
+                *index == 0 || !positions.insert((*source, *index)) || !payload.starts_with(b"TB1SPL01")
+            ) { return Err(invalid()); }
+        }
+    }
     let mut blocks = BTreeSet::new();
     for (index, (suffix, raw)) in rows(route, SLOT).enumerate() {
         let slot = u32::from_be_bytes(suffix.try_into().map_err(|_| invalid())?);

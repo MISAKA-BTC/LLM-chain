@@ -405,6 +405,19 @@ pub(crate) fn visit_schedule_carriers(
     visit_schedule_carriers_at(native, accepting, remaining, |_, tx| visit(tx))
 }
 
+fn visit_schedule_plan_carriers_at(
+    native: &dyn crate::api::ConsensusApi, anchor: Hash64, remaining: &mut usize,
+    mut visit: impl FnMut(Hash64, SchedulePayload<'_>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if let Some(history) = native.palw_schedule_plan_acceptance(anchor)? {
+        let count = usize::try_from(history.entries).map_err(std::io::Error::other)?;
+        *remaining = remaining.checked_sub(count).ok_or_else(|| std::io::Error::other("SCHEDULE anchor exceeds scan budget"))?;
+        for (source, _, id, bytes) in &history.rows { visit(*source, SchedulePayload { id: *id, payload: bytes })?; }
+        return Ok(());
+    }
+    visit_schedule_carriers_at(native, anchor, remaining, visit)
+}
+
 fn visit_schedule_carriers_at(
     native: &dyn crate::api::ConsensusApi, accepting: Hash64, remaining: &mut usize,
     mut visit: impl FnMut(Hash64, SchedulePayload<'_>) -> std::io::Result<()>,

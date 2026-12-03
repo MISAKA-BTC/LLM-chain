@@ -487,6 +487,9 @@ pub trait ConsensusApi: Send + Sync {
     }
 
     /// Branch-owned projection of accepted SCHEDULE transactions, when retained.
+    fn palw_schedule_plan_acceptance(&self, _anchor: BlockHash)
+        -> std::io::Result<Option<crate::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> { Ok(None) }
+
     fn palw_schedule_acceptance(&self, _block: BlockHash)
         -> std::io::Result<Option<crate::palw_state_v2::exec_carrier::history::ScheduleAcceptance>> { Ok(None) }
 
