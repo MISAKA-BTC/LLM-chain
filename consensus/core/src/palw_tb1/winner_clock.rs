@@ -43,13 +43,19 @@ pub fn source_body_size(block: &crate::block::Block) -> Option<u64> {
 }
 
 impl Policy {
+    /// One winner retains both source blocks, its work material and the Court evidence stock.
+    pub(crate) fn reserved_bytes(self, work_material_bytes: u64) -> Option<u64> {
+        self.source_body_bytes.checked_mul(2)?.checked_add(self.evidence_bytes)?.checked_add(work_material_bytes)
+    }
+
     pub fn valid(self) -> bool {
         let costs = [self.data, self.reexecution, self.filing, self.adjudication, self.inclusion];
         self.from_daa != u64::MAX
             && self.daa_per_service_unit > 0
             && self.replay_units_per_daa > 0
             && self.source_body_bytes > 0
-            && self.network_stock_bytes >= self.evidence_bytes
+            && self.reserved_bytes(super::qf1_original_carrier::QF1_ORIGINAL_BODY_BYTES as u64)
+                .is_some_and(|minimum| minimum <= self.network_stock_bytes)
             && self.evidence_bytes > 0
             && self.max_position_tiles > 0
             && self.notice > 0

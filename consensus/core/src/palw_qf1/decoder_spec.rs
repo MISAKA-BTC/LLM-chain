@@ -67,7 +67,7 @@ impl RegisteredDecoder {
     pub fn winner_reserved_bytes(&self, job_tokens: u32, service: Option<crate::palw_tb1::winner_clock::Policy>) -> Result<u64, &'static str> {
         let base = self.maximum_work_material_bytes(job_tokens)?;
         let Some(policy) = service else { return Ok(base); };
-        policy.source_body_bytes.checked_mul(2).and_then(|n| n.checked_add(base)).and_then(|n| n.checked_add(policy.evidence_bytes))
+        policy.reserved_bytes(base)
             .ok_or("winner data and evidence reservation overflows")
     }
 

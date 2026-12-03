@@ -10,6 +10,20 @@ fn court_clock(from_daa: u64) -> crate::palw_tb1::winner_clock::Policy {
 }
 
 #[test]
+fn winner_stock_must_cover_both_sources_and_evidence_before_a_profile_can_start() {
+    let clock = court_clock(10);
+    let minimum = clock.reserved_bytes(crate::palw_tb1::qf1_original_carrier::QF1_ORIGINAL_BODY_BYTES as u64).unwrap();
+    let mut policy = clock;
+    policy.network_stock_bytes = minimum;
+    assert!(policy.valid());
+    policy.network_stock_bytes -= 1;
+    assert!(!policy.valid());
+    policy.network_stock_bytes = u64::MAX;
+    policy.source_body_bytes = u64::MAX / 2 + 1;
+    assert!(!policy.valid());
+}
+
+#[test]
 fn current_protocol_cut_preserves_history_and_identifies_the_new_rules() {
     let shipped = palw_t12_shipped_params();
     let mut candidate = shipped.clone();
