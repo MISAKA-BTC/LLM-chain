@@ -441,6 +441,18 @@ class FundingTests(unittest.TestCase):
                 with self.subTest(stage=stage, row=row), self.assertRaisesRegex(ValueError, 'inconsistent'):
                     check_migration(dict(review, genesisMarkets=[row]), 'p', stage)
 
+    def test_vote_funding_uses_proposal_roster_after_rotation(self):
+        roster = dict(rosterMarker='a'*128, policy='b'*128, version=1)
+        review = dict(roster, selectedParent='p', daa=20, migrationActivationDaa=12,
+                      authorityEnrolled=True, enrolledAuthorityMatchesManifest=False,
+                      genesisMarkets=[dict(migrationPending=False, migrationCompleted=True, moe3Exists=True)])
+        check_migration(review, 'p', 'vote', roster)
+        for wrong in (dict(roster, version=2), {}, None):
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                check_migration(review, 'p', 'vote', wrong)
+        with self.assertRaisesRegex(ValueError, 'manifest'):
+            check_migration(review, 'p', 'proposal', roster)
+
     def test_pending_conflicts_with_authorized_root(self):
         txid, index = next(iter(ROOTS)).split(':')
         point = {'transactionId':txid, 'index':int(index)}

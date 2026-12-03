@@ -147,7 +147,7 @@ def freeze_file(path, digests, destination):
     destination.write_bytes(data)
 
 
-def check_migration(review, parent, stage='binding'):
+def check_migration(review, parent, stage='binding', proposal_authority=None):
     cut = review['migrationActivationDaa']
     daa = review['daa']
     rows = review['genesisMarkets']
@@ -162,7 +162,14 @@ def check_migration(review, parent, stage='binding'):
             'invalid admission stage or authority status')
     if enrolled:
         require(stage != 'enrollment', 'committee already enrolled')
-        require(review['enrolledAuthorityMatchesManifest'] is True, 'selected committee differs from approved manifest')
+        if stage == 'vote' and proposal_authority is not None:
+            # verify_proposal authenticated this proposal's roster on the same tip.
+            # review contains the independently decoded, pinned enrollment manifest.
+            fields = ('rosterMarker', 'policy', 'version')
+            require(all(k in proposal_authority and k in review and proposal_authority[k] == review[k] for k in fields),
+                    'proposal committee differs from approved manifest')
+        else:
+            require(review['enrolledAuthorityMatchesManifest'] is True, 'selected committee differs from approved manifest')
         for row in rows:
             pending = row['migrationPending'] is True and row['migrationCompleted'] is False and row['moe3Exists'] is False
             complete = row['migrationCompleted'] is True and row['moe3Exists'] is True and row['migrationPending'] is False
@@ -219,9 +226,9 @@ def read_admission(args, manifest, rpc, parent_daa):
     return review
 
 
-def review_admission(args, manifest, stage, rpc, parent_daa):
+def review_admission(args, manifest, stage, rpc, parent_daa, proposal_authority=None):
     review = read_admission(args, manifest, rpc, parent_daa)
-    check_migration(review, args.parent, stage)
+    check_migration(review, args.parent, stage, proposal_authority)
     check_binding(review, stage)
     return review
 
@@ -331,11 +338,13 @@ def prepare(args, rpc):
         stages, fees = ['vote'], [op['funding']]
     require(len(stages) == len(fees), 'wrong number of fee sources')
     daa, template_parent = snapshot(rpc, args.parent, args.header, include_sink=True)
+    proposal_authority = None
     if args.stage == 'vote':
         opening = verify_proposal(args, rpc)
         require(opening['selectedTip'] == template_parent and opening['proposalBlock'] == request['anchor']
                 and opening['commitment'] == request['expectedCommitment'],
                 'vote request differs from the selected funded proposal')
+        proposal_authority = opening['authority']
     coins = spendable(rpc, fees)
     for stage, fund in zip(stages, fees):
         key = point(fund['point'])
@@ -355,7 +364,7 @@ def prepare(args, rpc):
         if args.stage == 'vote':
             request['candidate'] = str(candidate)
         checked.write_text(json.dumps(request))
-        reviewed = review_admission(args, manifest, args.stage, rpc, daa)
+        reviewed = review_admission(args, manifest, args.stage, rpc, daa, proposal_authority)
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
         cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *native_context(args),
@@ -500,6 +509,7 @@ def verify_proposal(args, rpc):
     return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], proposalBlock=anchor, proposalDaa=daa,
                 proposalAcceptingBlock=child, proposalTransactionIds=ids, commitment=commitment,
                 descriptor=packet['descriptor'], registrationRef=registration, kernelContract=kernel,
+                authority={k: authority[k] for k in ('rosterMarker', 'policy', 'version')},
                 generation=latest['generation'], deadlineExclusive=latest['deadlineExclusive'])
 
 
