@@ -959,6 +959,9 @@ def main():
         p.error('--protected-block-mass requires --stage-policy')
     if reviewing and not args.stage_policy:
         p.error('--stage-policy is required to select the signed recovery format')
+    if args.body_out or args.review_out or args.carrier_out:
+        if args.protected_block_mass is None or min(args.protected_block_mass) <= 0:
+            p.error('export requires --protected-block-mass with positive measured Court and ordinary processing requirements in both columns')
     try:
         public = json.loads(args.manifest.read_bytes())
         manifest = bytes.fromhex(public['planBorshHex'])

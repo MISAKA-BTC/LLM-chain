@@ -261,6 +261,13 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertIn('only 1 remain outside TB1', errors.getvalue())
             self.assertFalse(packet.exists())
             errors = StringIO()
+            for protection in ([], ['--protected-block-mass', '0', '1'], ['--protected-block-mass', '1', '0']):
+                errors = StringIO()
+                with patch('sys.argv', args + protection), redirect_stderr(errors), self.assertRaises(SystemExit):
+                    r.main()
+                self.assertIn('export requires --protected-block-mass', errors.getvalue())
+                self.assertFalse(packet.exists())
+            args += ['--protected-block-mass', '1', '1']
             expired = [('tip', 99, plan['deadlineExclusiveDaa'], 1000), ('parent', 98, 209, 0)]
             with patch('sys.argv', args + ['--timing-rpc-port', '1']), patch('misaka_wrpc_json.WsRpc'), \
                     patch.object(r, 'observe_timing', return_value=expired), redirect_stderr(errors), self.assertRaises(SystemExit):
