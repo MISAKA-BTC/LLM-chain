@@ -52,3 +52,29 @@ mad2-admission の latestProposal は採否、期限未決、矛盾保留を sel
 SmolLM2の提案・開示を収録した後、3票を集める前に `python3 scripts/ops/smol_admission_carriers.py verify-proposal --db FEES_DB --rpc-port PORT` で選択枝を照会できる。登録時の委員会と同じこと、投票期限内であること、予約済みの署名済み2取引が同じ提案blockに入り、その選択子で両方とも受理されたことを確認する。出力の `proposalBlock` と `commitment` が署名対象となる。投票集約取引の準備時にも同じ照合を行う。
 
 投票前照会では `pendingAdmissionOpening` のdescriptor・inventory・登録参照・kernelを使用し、固定候補から復元した提案本文とprogram開示を、収録済み2取引に照合する。投票者は出力の `descriptor`、`registrationRef`、`kernelContract`、`commitment` を確認できる。保留提案のopeningを返さない旧ノードでは、この投票前照合は完了しない。
+
+## SmolLM2 の公開取引と初回資本割当の採択資料
+
+基点は `pre@873b49727`。対象は既登録の HuggingFaceTB/SmolLM2-1.7B-Instruct。登録済み class・inventory・tokenizer・descriptor・program disclosure の正確な値は[候補原票](../evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json)、登録者・署名対象・PALWART3 の値は[登録者照合記録](../evidence/palw/testnet12-smol-registrant-signing-review-23763.json)を使う。ローカル再実行の観測範囲は[実測記録](../evidence/palw/t12-smollm2-instruct-local-replay-2026-12-02.json)に記載されている。
+
+| 順序 | 生成・署名対象 | 前提と手数料上限（sompi） |
+| --- | --- | --- |
+| 1 | `palw-class tir-container-binding` で登録者が network と承認済み binding を署名し、tag 175 を搬送 | 未結合の既登録 class、active 登録者 bond、同じ opening。469,687 |
+| 2 | `mining review-mad2-enrollment` と `mining fund-mad2-enrollment` で公開 plan の roster を登録 | 選択親の binding、共通認可と市場移行の発効、未登録の委員会、genesis 市場の移行可能性。489,762 |
+| 3・4 | `mining prepare-mad2-model-proposal` で提案と HEX64 技術開示を作り、同じ block に収録 | 固定した委員会・policy・世代・期限、class の inventory と結合済み container、active kernel。別々の入力で 263,950 と 250,000 |
+| 5 | `mining sign-mad2-model-vote` で委員が開始 anchor・commitment・YES/NO を選んで署名し、`mining prepare-mad2-model-quorum` で集約 | 提案時の固定4席中、同じ決定への異なる3席の実署名。531,837 |
+
+上限の合計は **2,005,236 sompi**。承認対象は[登録者の2入力](../evidence/palw/testnet12-smol-admission-inputs-23815.json)とその確定釣銭。SmolLM2 向けの `smol_fee_budget.py` と `smol_admission_carriers.py` は同じ予約 DB を参照する。既に確定した binding と委員会を再発行しない。提案・技術開示の両方の受付を確認してから投票する。NO はその提案を終端し、初回資本割当を生成する根拠にならない。
+
+**市場移行の発効条件。** testnet-12 の当該 rollout は、公開 chain card の `migrationActivationDaa`、`commonRolesActivationDaa`、`initialRecoveryActivationDaa` の一致、選択親の DAA 到達、共通認可と市場の適格性を使う。登録者付き SmolLM2 の既存市場は、正規の採用決定を契機に当該モデルの旧 POSITION・reserve・未決責任を処理する。移行中の市場は `marketMigrationPending`、妨げている claim は `marketMigrationWaitingClaim` で追う。genesis の別モデルに残る claim はその元契約で処理する。
+
+**別件の採択・支出判断。** [資本割当の資金候補](../evidence/palw/testnet12-smol-assignment-funding-23792.json)で、登録者 bond の `:1` に **20,165,333,013 sompi** を割り当てる案を特定した。bond 自体は登録済み担保として保ち、sequence 1 の配分指示に署名する。手数料には同資料の `input`（2,776,218,151 sompi、index 0）を使い、`changeAddress` へ釣銭を戻す。上限は **287,337 sompi**、上限適用時の釣銭は 2,775,930,814 sompi。資本割当の採択とこの入力の支出承認はともに未取得。
+
+採択時に使用する通常経路は以下のとおり。
+
+1. `smol_admission_carriers.py verify-vote` で選択枝に含まれた YES、descriptor、登録参照、inventory、container を照合する。独立した停止、競合保留、burn-pause、廃止審理、未完了の市場移行を確認する。
+2. `bond assign-capital` が登録者 bond 所有鍵で network domain・bond・順序付き全配分・sequence に署名し、object を出力する。
+3. `bond fund-capital-assignment --pinned-block HASH --terms TERMS_JSON --descriptor HASH --object OBJECT --funding FUNDING_JSON --output-packet NEW_FILE` が同じ object の署名、未割当の bond、認可と市場、別入力・額・受取先を照合する。`--terms` は上記の資金候補 JSON と同形式。`--funding` は指定入力の `point`、`output`、`accepting_daa`、支払鍵のファイル `payer_seed`、`fee_cap` を含む。適用上限は両ファイルの上限の小さい方。出力 packet は通常の paid-stage 提出の入力となる。
+4. 受付後は `verify-assignment --assignment-sompi 20165333013` で pending と effective、seasoning 完了の epoch/DAA、選択 epoch の実配分を照合する。履歴平均・他モデルの重み・既予約額で枠は変わる。[初回額の計算前提](../evidence/palw/testnet12-smol-assignment-sizing-23790.json)と[4台の過去の観測](../evidence/palw/testnet12-smol-allocation-review-23804.json)を参照。
+
+**有償 FOW1 と決済。** 新規 EXEC は選択済み MAD2 の実行契約、TB1 の事前確定集合、当該モデルの実配分・予約、Court の資料量と期限に従う。MOE3 原資は正規の受賞 coinbase と同じ claim・attempt・close・slot・reservation に結合する。市場購入と LP、Panel、BFT の各 leg はその原資の一回分割で計上し、取引 fee を配分対象から除く。POSITION は8桁 atoms を使用する。取引と残高の入口は `palw-moe3-position payload` と `palw-moe3-position read`。既発行 MOE3PAY1 の未使用分・元 outpoint・未決役務を保持する。新規原資の期限後処理は発行時 DAA の `palw_moe3_market_burn_v2` と元契約で決まる。[RFC-0016 §§4–10](../rfc/0016-position-market-and-rewards.md)
