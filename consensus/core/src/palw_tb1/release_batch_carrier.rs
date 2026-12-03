@@ -120,37 +120,50 @@ pub fn assemble_schedule_releases(
 ) -> Result<Vec<u8>, ReleaseBatchCarrierError> {
     use ReleaseBatchCarrierError::{Encoding, Limit};
     let roster = prepared.roster();
-    let count = packets.iter().flatten().count();
-    if roster.f != 1 || roster.holder_keys.len() != 4 || !(3..=4).contains(&count) || count > limits.records {
+    let per_dealer = limits.matrix_cells.checked_div(prepared.dealers().len()).ok_or(Encoding)?;
+    if roster.f != 1 || roster.holder_keys.len() != 4 || limits.records < 3 {
         return Err(Limit);
     }
-    let mut releases = Vec::with_capacity(count);
+    let mut releases = Vec::with_capacity(4);
     for (seat, packet) in packets.iter().enumerate() {
         let Some(packet) = packet else { continue };
-        let length = packet.len().checked_sub(SIGNATURE_BYTES).ok_or(Encoding)?;
-        if length > limits.message_bytes || packet.len() > MAX_SUCCESSOR_PACKET_BYTES {
-            return Err(Limit);
-        }
+        let Some(length) = packet.len().checked_sub(SIGNATURE_BYTES) else { continue };
+        if length > limits.message_bytes || packet.len() > MAX_SUCCESSOR_PACKET_BYTES { continue; }
         let (message, sig) = packet.split_at(length);
         let signature = MLDSA87Signature::new(sig.try_into().map_err(|_| Encoding)?);
-        let release = decode_release(message, signature)?;
+        let Ok(release) = decode_release(message, signature) else { continue };
         let signed = release.view();
         let key = &roster.holder_keys[seat];
-        if signed.row.holder_slot != seat || signed.row.context.freeze_id != freeze_id.as_bytes()
-            || prepared.holder_release_message(&signed.row, key, limits.message_bytes).map_err(|_| Encoding)? != message {
-            return Err(Encoding);
+        if signed.row.holder_slot == seat && signed.row.context.freeze_id == freeze_id.as_bytes()
+            && prepared.holder_release_message(&signed.row, key, limits.message_bytes).is_ok_and(|bytes| bytes == message)
+            && libcrux_ml_dsa::ml_dsa_87::verify(key, message, super::signatures::RELEASE_CONTEXT, signed.signature).is_ok() {
+            releases.push(release);
         }
-        libcrux_ml_dsa::ml_dsa_87::verify(key, message, super::signatures::RELEASE_CONTEXT, signed.signature).map_err(|_| Encoding)?;
-        releases.push(release);
     }
-    for column in 0..prepared.dealers().len() {
-        let points: Vec<_> = releases.iter().map(|row| super::Tb1DealerPoint {
-            holder_slot: row.holder_slot, value: row.shares[column].1,
-        }).collect();
-        super::reconstruction::reconstruct_dealer(roster.coordinates, roster.f, &points, limits.matrix_cells).map_err(|_| Encoding)?;
-    }
+    // Prefer the complete set. With room for only three rows, a stale or
+    // inconsistent fourth peer must not prevent a valid quorum publishing.
+    let enough = |rows: &[PublishedRelease<'_>]| {
+        (3..=limits.records).contains(&rows.len()) && (0..prepared.dealers().len()).all(|column| {
+            let points: Vec<_> = rows.iter().map(|signed| super::Tb1DealerPoint {
+                holder_slot: signed.row.holder_slot, value: signed.row.shares[column].1,
+            }).collect();
+            super::reconstruction::reconstruct_dealer(roster.coordinates, roster.f, &points, per_dealer).is_ok()
+        })
+    };
     let rows: Vec<_> = releases.iter().map(RetainedRelease::view).collect();
-    encode_release_batch(&rows, limits.records, limits.message_bytes)
+    if enough(&rows) {
+        return encode_release_batch(&rows, limits.records, limits.message_bytes);
+    }
+    if releases.len() == 4 {
+        for omitted in (0..4).rev() {
+            let quorum: Vec<_> = releases.iter().enumerate().filter(|(seat, _)| *seat != omitted)
+                .map(|(_, release)| release.view()).collect();
+            if enough(&quorum) {
+                return encode_release_batch(&quorum, limits.records, limits.message_bytes);
+            }
+        }
+    }
+    Err(Encoding)
 }
 
 pub const COMMON_BATCH_TAG: &[u8; 8] = b"TB1REL03";
@@ -482,4 +495,42 @@ fn take_bytes<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8], ReleaseB
     let (field, tail) = input.split_at_checked(len).ok_or(ReleaseBatchCarrierError::Encoding)?;
     *input = tail;
     Ok(field)
+}
+
+#[cfg(test)]
+mod schedule_batch_tests {
+    use super::*;
+    use crate::palw_tb1::{bootstrap::Tb1BootstrapPlan, publication::PublicationLimits, qualification::{Tb1Qualification, Tb1Roster}};
+    use libcrux_ml_dsa::ml_dsa_87;
+
+    #[test]
+    fn schedule_publisher_retains_valid_quorum_within_certificate_budget() {
+        let coordinates = Tb1BootstrapPlan::coordinates();
+        let keys = [1, 2, 3, 4].map(|n| ml_dsa_87::generate_key_pair([n; 32]));
+        let public = keys.each_ref().map(|key| key.verification_key.clone());
+        let prepared = Tb1Qualification { round_ref: &[17; 64], qual_root: [18; 64], preparation_deadline: 6,
+            roster: Tb1Roster { coordinates: &coordinates, holder_keys: &public, f: 1 }, dealers: &[0, 1, 2] };
+        let freeze = crate::Hash64::from_bytes([19; 64]);
+        let context = Tb1ReleaseContext { round_ref: prepared.round_ref(), qual_root: prepared.root(), freeze_id: freeze.as_bytes() };
+        let limits = PublicationLimits { records: 3, message_bytes: 2048, matrix_cells: 27 };
+        let mut packets = keys.each_ref().into_iter().enumerate().map(|(seat, key)| {
+            let y = coordinates[seat];
+            let shares = [(0, y), (1, y), (2, y)];
+            let row = Tb1HolderRelease { context, holder_slot: seat, shares: &shares };
+            let mut packet = release_message(&row, limits.message_bytes).unwrap();
+            let sig = ml_dsa_87::sign(&key.signing_key, &packet, crate::palw_tb1::signatures::RELEASE_CONTEXT, [0; 32]).unwrap();
+            packet.extend_from_slice(sig.as_slice());
+            packet
+        }).collect::<Vec<_>>();
+        let assemble = |packets: &[Vec<u8>], limits| assemble_schedule_releases(&prepared, freeze,
+            &std::array::from_fn(|i| Some(packets[i].as_slice())), limits);
+        let seats = |payload: &[u8]| decode_release_batch(payload, 4, 2048).unwrap().iter()
+            .map(|release| release.view().row.holder_slot).collect::<Vec<_>>();
+        assert_eq!(seats(&assemble(&packets, limits).unwrap()), [0, 1, 2]);
+        assert!(assemble(&packets, PublicationLimits { matrix_cells: 26, ..limits }).is_err());
+        packets[1].pop();
+        assert_eq!(seats(&assemble(&packets, limits).unwrap()), [0, 2, 3]);
+        packets[2].clear();
+        assert!(assemble(&packets, limits).is_err());
+    }
 }
