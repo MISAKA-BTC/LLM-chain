@@ -1890,18 +1890,8 @@ async fn sanity_test() {
             KaspadPayloadOps::GetPrecommitDuty => {
                 let rpc_client = client.clone();
                 tst!(op, {
-                    let bond_outpoint = format!("{}:0", "22".repeat(64));
-                    let request = GetPrecommitDutyRequest { validator_id: "11".repeat(64), bond_outpoint: bond_outpoint.clone() };
-                    let response = rpc_client.get_precommit_duty_call(None, request).await.unwrap();
-                    // No duty view on the sanity daemon: an unavailable answer says nothing else.
-                    if !response.available {
-                        assert!(!response.round_active && response.due.is_empty() && response.held_anchor.is_empty());
-                    }
-                    let malformed = GetPrecommitDutyRequest { validator_id: "not-a-hash".to_string(), bond_outpoint };
-                    assert!(
-                        rpc_client.get_precommit_duty_call(None, malformed).await.is_err(),
-                        "a malformed validator id is a request error"
-                    );
+                    let request = GetPrecommitDutyRequest { validator_id: "11".repeat(64), bond_outpoint: format!("{}:0", "22".repeat(64)) };
+                    assert!(rpc_client.get_precommit_duty_call(None, request).await.is_err());
                 })
             }
             KaspadPayloadOps::GetPalwClassEconomics => {

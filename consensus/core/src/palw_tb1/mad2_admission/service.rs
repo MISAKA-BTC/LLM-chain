@@ -1,6 +1,6 @@
 //! A purpose-separated roster authorization for a future private MOE3 service
 //! period. Slot order fixes the remainder order and each seat's payout key.
-use super::super::{mad2_authority::AdmissionAuthorityReceipt, mad2_quorum::{Witness, verify_rows}};
+use super::super::{mad2_authority::AdmissionAuthorityReceipt, mad2_quorum::Witness};
 use crate::{Hash64, tx::Transaction};
 use borsh::{BorshDeserialize, BorshSerialize};
 use sha3::{Digest, Sha3_512};
@@ -17,6 +17,13 @@ pub struct Plan {
     pub payees: Vec<Hash64>,
 }
 
+#[derive(Clone)]
+pub struct AuthorizedPlan {
+    pub(crate) plan: Plan,
+    pub(crate) authority: AdmissionAuthorityReceipt,
+    pub(crate) witness: Vec<u8>,
+}
+
 impl Plan {
     pub fn message(&self, network: [u8; 64], authority: AdmissionAuthorityReceipt) -> [u8; 64] {
         Sha3_512::new().chain_update(DOMAIN).chain_update(network)
@@ -25,7 +32,7 @@ impl Plan {
 
     pub fn verify(txs: &[Transaction], network: [u8; 64], authority: AdmissionAuthorityReceipt,
         parent: Hash64, daa: u64,
-    ) -> Option<(Self, [u8; 64])> {
+    ) -> Option<(AuthorizedPlan, [u8; 64])> {
         let mut bytes = super::carrier(txs, TAG)?;
         let p = Hash64::deserialize(&mut bytes).ok()?;
         let period = u64::deserialize(&mut bytes).ok()?;
@@ -41,11 +48,12 @@ impl Plan {
         }
         let witness = Witness::decode(bytes)?;
         if seats != (witness.f as usize).checked_mul(3)?.checked_add(1)? { return None; }
-        let (anchor, yes, rows) = witness.ballot_rows(network, authority)?;
+        let frozen = witness.frozen_ballot(network, authority)?;
+        let (anchor, yes) = (frozen.anchor, frozen.decision);
         if anchor != parent || yes != 1 { return None; }
         let plan = Self { parent, period, payees };
-        let marker = verify_rows(&witness, rows, plan.message(network, authority), DOMAIN, b"MISAKA/private/MOE3/BFT-service-quorum/v1")?;
-        Some((plan, marker))
+        let marker = frozen.accept_frozen_ballot(plan.message(network, authority), DOMAIN, b"MISAKA/private/MOE3/BFT-service-quorum/v1")?;
+        Some((AuthorizedPlan { plan, authority, witness: bytes.to_vec() }, marker))
     }
 
     pub fn payments(&self, total: u64) -> impl Iterator<Item = (Hash64, u64)> + '_ {

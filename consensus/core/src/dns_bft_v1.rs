@@ -91,12 +91,7 @@ pub fn configure_private_paid_fast_dns(params: &mut crate::config::params::Param
 /// manufacture one, and the comparison is written as `signed − unsigned > unsigned` so no product
 /// can overflow.
 pub fn dns_bft_quorum_v1(signed: u128, total: u128) -> bool {
-    if total == 0 {
-        return false;
-    }
-    let signed = signed.min(total);
-    let unsigned = total - signed;
-    signed > unsigned && signed - unsigned > unsigned
+    crate::palw_tb1::mad2_quorum::strict_two_thirds(signed, total)
 }
 
 /// The numbers the rules read, gathered once per evaluation from the fence and the overlay params.
@@ -402,7 +397,7 @@ pub fn dns_bft_counted_set_v1(
             .get(&b.bond_outpoint)
             .copied()
             .unwrap_or_else(|| b.activation_daa_score.max(window_lower_edge_daa));
-        anchor_daa_score.saturating_sub(last) >= rules.t_leak_daa
+        crate::palw_tb1::mad2_authority::silence_daa(anchor_daa_score, last) >= rules.t_leak_daa
     };
     let leaked: Vec<TransactionOutpoint> = active.iter().filter(|b| leaked_at(b)).map(|b| b.bond_outpoint).collect();
     let retained_validators = active.iter().filter(|b| !leaked_at(b)).map(|b| b.validator_pubkey_hash).collect::<BTreeSet<_>>().len();

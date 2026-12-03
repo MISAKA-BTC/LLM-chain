@@ -3,6 +3,7 @@
 //! their original release contract.
 pub(super) mod review_hold;
 pub(super) mod common_tb1;
+pub(super) mod model_service;
 pub(super) mod producer;
 pub(crate) mod qf1;
 pub(super) mod formula;

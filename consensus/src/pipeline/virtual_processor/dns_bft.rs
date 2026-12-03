@@ -66,6 +66,7 @@ pub(crate) struct DnsBftRuntime {
     verified: Mutex<HashMap<(TransactionId, u32), bool>>,
     /// The last duty evaluation and the sink it was made at: a validator asks every heartbeat, and
     /// the chain it asks about moves only when the sink does.
+    #[cfg(test)]
     duty: Mutex<Option<(BlockHash, Arc<DnsBftEvaluation>)>>,
     /// **What each selected-chain block accepted, by block hash** ([`AcceptedVotesV1`]). A walk reads
     /// a week of chain blocks every epoch, and each of them merges every block of its mergeset — a
@@ -579,6 +580,7 @@ impl VirtualStateProcessor {
     /// made at, so a validator asking every heartbeat walks once per sink. An evaluation that cannot
     /// cover its walk owes nothing — a node that cannot count the set cannot tell a validator what
     /// to sign.
+    #[cfg(test)]
     pub(crate) fn dns_bft_precommit_duty(
         &self,
         sink: BlockHash,

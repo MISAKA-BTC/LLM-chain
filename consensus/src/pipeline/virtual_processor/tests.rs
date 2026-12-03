@@ -9964,7 +9964,7 @@ async fn run_the_bft_gate(script: BftGateScript) -> BftGateRun {
     for _ in 0..4 {
         ctx.mine_block(new_miner_data(), vec![]).await;
     }
-    let duty_after_attesting = ctx.consensus.get_precommit_duty(v.validator_id, bond_outpoint).expect("the network runs an overlay");
+    let duty_after_attesting = ctx.consensus.virtual_processor().dns_bft_precommit_duty(ctx.consensus.get_sink(), v.validator_id, bond_outpoint).expect("the network runs an overlay");
 
     // ---- Round two, from the duty — or, below the fence, from the commitment the rules would ask
     //      for, so every run that precommits carries the same transactions. ----
@@ -10013,7 +10013,7 @@ async fn run_the_bft_gate(script: BftGateScript) -> BftGateRun {
         ctx.mine_block(new_miner_data(), vec![]).await;
     }
     if script.precommit {
-        duty_after_precommitting = Some(ctx.consensus.get_precommit_duty(v.validator_id, bond_outpoint).expect("overlay"));
+        duty_after_precommitting = Some(ctx.consensus.virtual_processor().dns_bft_precommit_duty(ctx.consensus.get_sink(), v.validator_id, bond_outpoint).expect("overlay"));
     }
     if script.punch_a_hole {
         ctx.consensus.virtual_processor().acceptance_data_store.delete(bond_block.header.hash).unwrap();

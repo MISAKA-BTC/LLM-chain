@@ -117,26 +117,6 @@ fn dns_health_name(health: u32) -> &'static str {
     }
 }
 
-/// Who is attesting for `bond` on this host: a node running the validator in-process, or the
-/// sidecar's `run` — their pid and what they are.
-fn attesting_here(bond: &str) -> Option<(u32, &'static str)> {
-    use crate::operator::procs::{self, Component};
-    let node = procs::find(Component::Kaspad).into_iter().find(|p| {
-        let a = procs::parse_kaspad_args(&p.args);
-        a.enable_validator && a.stake_bond.as_deref() == Some(bond)
-    });
-    if let Some(p) = node {
-        return Some((p.pid, "kaspad --enable-validator"));
-    }
-    procs::find(Component::Validator)
-        .into_iter()
-        .find(|p| {
-            p.args.iter().any(|a| a == "run") && p.args.windows(2).any(|w| w[0] == "--stake-bond" && w[1] == bond)
-                || p.args.iter().any(|a| a.strip_prefix("--stake-bond=") == Some(bond))
-        })
-        .map(|p| (p.pid, "kaspa-pq-validator run"))
-}
-
 /// ADR-0122 §8.2: the existing reader, with the operator's line on top — what this validator is
 /// doing, and why not when it is not — and the next command under it. The `key: value` lines
 /// between are unchanged: scripts read them.
@@ -185,20 +165,6 @@ async fn status(ctx: &Ctx, args: StatusArgs, named_network: Option<&str>) -> Cli
         "dnsRetiredAt": retirement,
         "error": settlement_read.as_ref().err().map(ToString::to_string),
     });
-    let attesting = args.stake_bond.as_deref().and_then(attesting_here);
-    // The chain's own liveness gauge: the ready epochs still waiting for this bond's attestation.
-    let owed = match &args.stake_bond {
-        Some(bond) => client
-            .get_validator_attestation_targets(kaspa_rpc_core::GetValidatorAttestationTargetsRequest {
-                bond_outpoint: bond.clone(),
-                from_epoch: 0,
-                limit: 64,
-            })
-            .await
-            .ok()
-            .map(|r| r.targets.len()),
-        None => None,
-    };
     let group = crate::operator::status::group;
     let (headline, next): (String, Option<String>) = match (&args.stake_bond, &bond_read) {
         _ if finality_unavailable => {
@@ -227,21 +193,10 @@ async fn status(ctx: &Ctx, args: StatusArgs, named_network: Option<&str>) -> Cli
                 _ => "the overlay's state could not be read".into(),
             };
             let amount = crate::operator::catalog::msk(b.amount as u128);
-            let behind = owed.filter(|n| *n > 2).map(|n| format!(" · {n} ready epochs not yet attested")).unwrap_or_default();
-            match attesting {
-                Some((pid, what)) => {
-                    (paint::green(&format!("● VALIDATING — bond active · {amount} · {what} pid {pid} · {dns}{behind}")), None)
-                }
-                None => (
-                    paint::yellow(&format!(
-                        "◐ BONDED, NOT ATTESTING — the bond is active ({amount}) and nothing on this host signs for it"
-                    )),
-                    Some("misaka validator unbond --help".into()),
-                ),
-            }
+            (format!("Legacy bond active ({amount}) · {dns}"), None)
         }
         (Some(_), Some(Ok(b))) => (
-            paint::yellow(&format!("◐ BOND {} — it attests once active", b.effective_status.to_uppercase())),
+            paint::yellow(&format!("◐ BOND {}", b.effective_status.to_uppercase())),
             Some("misaka validator status   (again, after activation)".into()),
         ),
         (Some(_), _) => (paint::yellow("? the stake registry could not be read — see bond: below"), None),
@@ -344,8 +299,6 @@ async fn status(ctx: &Ctx, args: StatusArgs, named_network: Option<&str>) -> Cli
                 "bond": bond_json,
                 "dns": dns_json,
                 "finality": finality_json,
-                "attesting": attesting.map(|(pid, what)| json!({ "pid": pid, "process": what })),
-                "epochsNotYetAttested": owed,
                 "next": next,
             })
         );

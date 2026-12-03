@@ -11,7 +11,7 @@ use kaspa_consensus_core::{
     blockstatus::BlockStatus,
     daa_score_timestamp::DaaScoreTimestamp,
     dns_finality::{
-        ActiveValidatorSet, AttestationQualityDeficit, DnsConfirmation, PrecommitDuty, StakeBondPage, StakeBondQuery, StakeBondRecord,
+        ActiveValidatorSet, AttestationQualityDeficit, DnsConfirmation, StakeBondPage, StakeBondQuery, StakeBondRecord,
         ValidatorAttestationTarget,
     },
     errors::consensus::ConsensusResult,
@@ -1651,34 +1651,6 @@ impl ConsensusSessionOwned {
     /// epoch (`None` if the overlay is not configured / committee not selectable yet).
     pub async fn async_get_active_validator_set(&self) -> Option<ActiveValidatorSet> {
         self.clone().spawn_blocking(|c| c.get_active_validator_set()).await
-    }
-
-    /// kaspa-pq Phase 11 (ADR-0010): the ready-to-sign stake-attestation target for
-    /// `bond_outpoint` at the current sink (`None` if the overlay is not configured /
-    /// no committee selectable yet).
-    pub async fn async_get_validator_attestation_target(
-        &self,
-        bond_outpoint: TransactionOutpoint,
-    ) -> Option<ValidatorAttestationTarget> {
-        self.clone().spawn_blocking(move |c| c.get_validator_attestation_target(bond_outpoint)).await
-    }
-
-    /// kaspa-pq DNS v3 (batch): the READY, creditable canonical-anchor attestation targets
-    /// for `bond_outpoint` in `[from_epoch, latest_ready]` (ascending, capped at `limit`),
-    /// so a validator that fell behind can sign every missed epoch.
-    pub async fn async_get_validator_attestation_targets(
-        &self,
-        bond_outpoint: TransactionOutpoint,
-        from_epoch: u64,
-        limit: usize,
-    ) -> Vec<ValidatorAttestationTarget> {
-        self.clone().spawn_blocking(move |c| c.get_validator_attestation_targets(bond_outpoint, from_epoch, limit)).await
-    }
-
-    /// MISAKA §5 round 2: the lock this validator carries on the selected chain, and the epochs it
-    /// still owes a precommit for.
-    pub async fn async_get_precommit_duty(&self, validator_id: Hash64, bond_outpoint: TransactionOutpoint) -> Option<PrecommitDuty> {
-        self.clone().spawn_blocking(move |c| c.get_precommit_duty(validator_id, bond_outpoint)).await
     }
 
     pub async fn async_get_sink_daa_score_timestamp(&self) -> DaaScoreTimestamp {

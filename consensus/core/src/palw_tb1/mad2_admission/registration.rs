@@ -93,9 +93,14 @@ pub(crate) fn split_hex64_program(wire: &[u8]) -> Option<(&[u8], &[u8], &[u8])> 
     Some((layout, base, frame))
 }
 
+fn hex64_disclosure_active(params: &Params, daa: u64) -> bool {
+    params.palw_t12_initial_recovery_active_at(daa)
+        || params.mainnet_model_profile_at(daa).is_some_and(|profile| profile.registered_hex64)
+}
+
 /// Registered HEX64 proposals use both the disclosure rollout and the current admission fold.
 pub fn registered_hex64_active(params: &Params, daa: u64) -> bool {
-    params.palw_t12_initial_recovery_active_at(daa) && params.palw_current_protocol_active_at(daa)
+    hex64_disclosure_active(params, daa) && params.palw_current_protocol_active_at(daa)
 }
 
 pub fn open_registered_hex64(
@@ -103,7 +108,7 @@ pub fn open_registered_hex64(
 ) -> Option<crate::palw_qf1::decoder_spec::RegisteredDecoder> {
     use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
     use crate::palw_tir_class_v1::{PalwTirClassV1, PalwTirLayoutV1, PALW_TIR_CLASS_VERSION_V1};
-    if !params.palw_t12_initial_recovery_active_at(daa)
+    if !hex64_disclosure_active(params, daa)
         || active_kernel(params, daa)? != proposal.kernel_contract
         || wire.len() > crate::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES
         || state.class(&proposal.model)?.artifact_root != proposal.artifact_root
@@ -154,7 +159,7 @@ pub(crate) fn compatible(
     if proposal.kernel_contract != kernel {
         return None;
     }
-    if params.palw_t12_initial_recovery_active_at(daa)
+    if hex64_disclosure_active(params, daa)
         && transactions.iter().any(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(HEX64_TAG))
     {
         if transactions.iter().any(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(CANDIDATE_TAG)) {

@@ -108,7 +108,6 @@ impl Factory {
                 GetPalwRegistrationTerms,
                 GetPalwRoundLane,
                 GetPalwSettlement,
-                GetPrecommitDuty,
                 GetPalwClassContexts,
                 GetPalwClassEconomics,
                 GetPalwModelRegistry,

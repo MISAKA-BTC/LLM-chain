@@ -4210,6 +4210,7 @@ impl VirtualStateProcessor {
             && self.native_redemption_params_v33.palw_t12_initial_recovery_active_at(daa_score)
             && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa_score);
         let exec_schedule_policy = self.exec_schedule_policy_at(daa_score);
+        let governance = self.native_redemption_params_v33.mainnet_model_profile_at(daa_score);
         let mut extras = kaspa_consensus_core::palw_state_v2::PalwTransitionExtrasV1 {
             testnet_common_tb1,
             winner_material_stock_bytes: self.native_redemption_params_v33.palw_winner_material_stock_at(daa_score),
@@ -4233,6 +4234,8 @@ impl VirtualStateProcessor {
             bmr1_funding: None,
             bmr1_finder: None,
             common_admission_from_daa: self.common_admission_from_daa_v1(),
+            model_review_limit_daa: governance.map(|p| p.max_retirement_review_daa),
+            model_evidence_window_daa: governance.map(|p| p.evidence_window_daa),
             common_admission_kernel: common_admission.then(|| kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(&self.native_redemption_params_v33, daa_score)).flatten(),
             private_moe2_registration: self.private_moe2_registration_from.is_some_and(|from| daa_score >= from),
             private_moe2_exec_close: None,

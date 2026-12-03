@@ -51,10 +51,20 @@ fn assigned_votes_bind_optional_measurement_independently_of_case_id() {
                 let sig = ml_dsa_87::sign(&key.signing_key, &message, SIGN_DOMAIN, [88; 32]).unwrap();
                 wire.extend_from_slice(&(i as u32).to_be_bytes());
                 wire.extend_from_slice(sig.as_slice());
+                let bytes = &wire[QUORUM_TAG.len()..];
+                if i == 0 {
+                    assert_eq!(evidence_signers(bytes, network, authority, &proposal, anchor, yes), Some((vec![0], None)));
+                    assert!(evidence_signers(bytes, network, authority, &proposal, anchor, !yes).is_none());
+                    assert!(evidence_signers(bytes, network, authority, &proposal, id(99), yes).is_none());
+                }
                 if i == 1 {
                     assert!(verify(|_| Some(proposal), network, authority, 49, &[transaction(wire.clone())]).is_none());
                 }
             }
+            let archive = &wire[QUORUM_TAG.len()..];
+            let (slots, marker) = evidence_signers(archive, network, authority, &proposal, anchor, yes).unwrap();
+            assert_eq!(slots, [0, 1, 2]);
+            assert!(marker.is_some());
             let txs = [transaction(wire)];
             let check = |p, net, daa| verify(|a| (a == anchor).then_some(p), net, authority, daa, &txs);
             assert_eq!(check(proposal, network, 49).unwrap().yes, yes);
