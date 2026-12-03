@@ -99,6 +99,17 @@ burn 額、初回役務の排他的終端、正の証拠期間、席ごとの担
 有限の役務期間と証拠期間を加算でき、停止・解除の割当が別で、登録時の各所有者の同意と選択枝の現存 UTXO が揃うことを要求する。
 
 - 現行 SmolLM2 の準備資料にある五件は、既存の binding、初期委員会登録、提案、開示、採決の取引で、承認済み費用は計 2,005,236 sompi。新profileの担保同意には別の所有者・手数料負担者の承認が要る。
+
+初回登録の同一ブロックに必要な2取引の見積もり。固定manifestの `mad2TermsHex` は84 Bのprefixと2,592 Bの投票鍵4個からなる。担保同意本文は8 Bのtagに各席のoutpoint 68 B、停止・解除の公開鍵各2,592 B、所有者署名4,627 Bを加える。各取引はML-DSA-87 P2PKHの1入力・同一鍵への釣銭1出力を仮定した。
+
+| 取引 | 本文 B | Mass計算用サイズ B | compute Mass | transient Mass | 通常CLIの手数料 sompi |
+|---|---:|---:|---:|---:|---:|
+| 登録 | 20,980 | 28,471 | 39,181 | 113,884 | 489,762 |
+| 担保同意 MAD2BD01 | 39,524 | 47,015 | 57,725 | 188,060 | 721,562 |
+| 同一ブロックの合計 | 60,504 | 75,486 | 96,906 | 301,944 | 1,211,324 |
+
+[Mass算定](../../consensus/core/src/mass/mod.rs)では、上記形状のサイズは本文＋7,491、computeはサイズ＋10,710、transientはサイズ×4。[通常の資金手当て](../../misaka/pq/validator-core/src/palw_carrier.rs)での価格は compute×10 にその4分の1の切捨てを加える。担保同意の721,562 sompiは承認済み5取引の外数。実行前に別の手数料入力・釣銭・役務担保への所有者同意と、同一templateで他の義務・実際のstorage Massを含めた余裕を確認する。固定済み公開manifestには役務席の追加項目がなく、署名準備には元の投票順に対応する4件のBondと計8個の役務公開鍵を要する。
+
 - 担保付き世代を初回登録する場合は公開委員会 manifest に `serviceSeats` を追加する。各席は元の登録順で `bond`（transactionId, index）、`stopKeyHex`、`resumeKeyHex` を指定する。`mining review-mad2-service-bonds` は `--manifest` と `--pinned-block` に対し、各 bond、署名する message、拘束額、期限を表示する。
 - 各所有者は `mining sign-mad2-service-bond` にレビュー済みの `--approved-message` と `--slot`、`--owner-seed` を指定する。同じ manifest と pinned block を使う。役務同意は投票と独立している。
 - 各所有者の出力を配列にまとめ、`mining fund-mad2-service-bonds` に `--signatures`、別途承認した `--funding`、`--manifest`、`--pinned-block`、`--output-transaction` を渡す。生成した公開取引を manifest の `bondConsentTransaction` に入れ、通常の `mining fund-mad2-enrollment` で初期登録と組み合わせる。両取引の同一候補 block 収録、各席の別役務鍵、元の bond 所有者署名、支出していない担保 UTXO、役務余力を template・台帳で照合する。役務余力は台帳 fold が確定する。
