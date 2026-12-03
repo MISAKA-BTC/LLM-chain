@@ -883,8 +883,10 @@ def review_packet(body, manifest, witness):
 def review_selected_assignment(rpc, body, manifest, witness):
     packet = review_packet(body, manifest, witness)
     dag = rpc.call('getBlockDagInfo')
-    if dag['network'] != 'testnet-12':
-        raise ValueError('expected testnet-12 for common recovery preview')
+    if dag['network'] != 'testnet-12' or rpc.call('getPalwNodeStatus')['genesisHash'] != GENESIS:
+        raise ValueError('expected the pinned testnet-12 genesis for common recovery preview')
+    if rpc.call('getServerInfo')['isSynced'] is not True:
+        raise ValueError('common recovery preview requires a synchronized node')
     tip = dag['sink']
     head = rpc.call('getBlock', {'hash': tip, 'includeTransactions': False})['block']['header']
     if head['hash'] != tip:

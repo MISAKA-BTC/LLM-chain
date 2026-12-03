@@ -49,7 +49,7 @@ class CommonRecoveryTest(unittest.TestCase):
         for changed, end_tip in (({}, 'tip'), ({'assignment': 'other'}, 'tip'),
                                  ({'commonRecoveryRuleset': 'other'}, 'tip'), ({}, 'other')):
             rpc = Mock()
-            rpc.call.side_effect = [dag, {'block': {'header': {'hash': 'tip', 'daaScore': '123'}}},
+            rpc.call.side_effect = [dag, {'genesisHash': r.GENESIS}, {'isSynced': True}, {'block': {'header': {'hash': 'tip', 'daaScore': '123'}}},
                                     dict(available=True, found=True, nowDaa=123, viewJson=json.dumps(expected | changed)),
                                     dict(dag, sink=end_tip)]
             if changed or end_tip != 'tip':
@@ -57,9 +57,21 @@ class CommonRecoveryTest(unittest.TestCase):
                     r.review_selected_assignment(rpc, body, manifest, b'')
             else:
                 self.assertEqual(r.review_selected_assignment(rpc, body, manifest, b''), dict(expected, daa=123))
-            self.assertEqual(rpc.call.call_args_list[2].args, ('getPalwFenceSchedule', {
+            self.assertEqual(rpc.call.call_args_list[4].args, ('getPalwFenceSchedule', {
                 'view': 'tb1-common-recovery-preview', 'key': 'tip/' + (body + manifest).hex(),
             }))
+
+    def test_native_preview_rejects_wrong_genesis_and_unsynced_peer(self):
+        from unittest.mock import Mock
+        dag = dict(network='testnet-12', sink='tip')
+        for replies, reason in [([dag, {'genesisHash': '00' * 64}], 'genesis'),
+                                ([dag, {'genesisHash': r.GENESIS}, {'isSynced': False}], 'synchronized')]:
+            with self.subTest(reason=reason):
+                rpc = Mock()
+                rpc.call.side_effect = replies
+                with self.assertRaisesRegex(ValueError, reason):
+                    r.review_selected_assignment(rpc, bytes(1708), bytes(10520), b'')
+                self.assertEqual(rpc.call.call_count, len(replies))
 
     def test_role_continuation_opens_both_signed_commitments(self):
         plan = proposal()
