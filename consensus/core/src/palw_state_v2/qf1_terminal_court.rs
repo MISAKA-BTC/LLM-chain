@@ -2809,7 +2809,7 @@ pub(super) fn fold_terminal_court(
                 if builder.state.qf1_panel_slot_admitted(input.close, input.slot) {
                     return Err(mismatch("QF1 PANEL slot already has an Original"));
                 }
-                if original.public_final && builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
+                if input.winner_reservation.is_some() || (original.public_final && builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut)) {
                     use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
                     use crate::palw_tb1::panel_reply_carrier::actor_id;
                     let producer_actor = original.producer.map(|bond| {

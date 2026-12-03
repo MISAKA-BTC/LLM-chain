@@ -45,6 +45,19 @@ pub struct RetainedPanelDraw {
     originals: u8,
 }
 
+impl RetainedPanelDraw {
+    fn eligible_candidates(&self, winner: bool, excluded: Option<(Hash64, Option<Hash64>)>) -> io::Result<Vec<(Hash64, u64)>> {
+        if winner && !matches!(excluded, Some((_, Some(_)))) {
+            return Err(invalid("winner G14 duty missing registered executor or producer identity"));
+        }
+        let Some((executor, producer)) = excluded else { return Ok(self.candidates.to_vec()) };
+        if self.seats != 1 {
+            return Err(invalid("current G14 Original requires one full replay seat"));
+        }
+        Ok(self.candidates.iter().copied().filter(|(actor, _)| *actor != executor && Some(*actor) != producer).collect())
+    }
+}
+
 impl Tb1PanelPolicy {
     pub fn id(&self) -> Hash64 {
         Hash64::from_bytes(
@@ -414,18 +427,7 @@ pub fn draw_pinned_panel(
         }
         // These exclusions belong to the Original's admission generation, even if
         // its certificate arrives after a protocol change.
-        let eligible;
-        let candidates: &[(Hash64, u64)] = if let Some((executor, producer)) = state.g14_excluded_actors(original) {
-            if draw.seats != 1 {
-                return Err(invalid("current G14 Original requires one full replay seat"));
-            }
-            eligible = draw.candidates.iter().copied()
-                .filter(|(actor, _)| *actor != executor && Some(*actor) != producer)
-                .collect::<Vec<_>>();
-            &eligible
-        } else {
-            &draw.candidates
-        };
+        let candidates = draw.eligible_candidates(state.qf1_winner_trace_descriptor(original).is_some(), state.g14_excluded_actors(original))?;
         draws.push(
             PanelReplayCut {
                 closure: &close.closure,
@@ -434,7 +436,7 @@ pub fn draw_pinned_panel(
                 original,
                 original_block: row.original_block,
                 deadline: row.deadline,
-                candidates,
+                candidates: &candidates,
                 seats: draw.seats,
             }
             .draw(cert.certificate, seed)?,
@@ -449,6 +451,17 @@ pub fn draw_pinned_panel(
 #[cfg(test)]
 mod registration_capacity_tests {
     use super::*;
+
+    #[test]
+    fn winner_cannot_draw_from_the_historical_population_when_identity_is_missing() {
+        let id = Hash64::from_u64_word;
+        let draw = RetainedPanelDraw { policy_id: id(9), candidates: [(id(1), 2), (id(2), 3), (id(3), 4)], seats: 1, originals: 1 };
+        assert!(draw.eligible_candidates(true, None).is_err());
+        assert!(draw.eligible_candidates(true, Some((id(1), None))).is_err());
+        assert_eq!(draw.eligible_candidates(true, Some((id(2), Some(id(1))))).unwrap(), vec![(id(3), 4)]);
+        assert_eq!(draw.eligible_candidates(false, None).unwrap(), draw.candidates.to_vec());
+        assert_eq!(draw.eligible_candidates(false, Some((id(1), None))).unwrap(), vec![(id(2), 3), (id(3), 4)]);
+    }
 
     #[test]
     fn empty_panel_carrier_commits_the_close_and_has_no_material_assignments() {
