@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+- SmolLM2 の委員会登録 CLI が読み取る[公開 manifest](docs/evidence/palw/testnet12-mad2-enrollment-public.json)を保存。IBM の DAA 23,680 で MAD2 plan ID と一致。MAD2AU01 の 20,980 bytes は旧計画と割当 terms に分解し、専用 domain の割当 digest を旧計画の commitment と照合した。version 1、epoch 0、f=1、異なる4鍵。旧TB1と鍵集合が一致し、権限は用途別の割当で判定する。登録・投票・支出は未実施。
+
 - TB1 初回復旧の[旧計画公開 manifest](docs/evidence/palw/testnet12-tb1-predecessor-public.json)を rollout の委員会公開記録から取得。10,520 bytes の domain 付き SHA3-512 が testnet-12 の固定 plan ID と一致し、旧4席の ML-DSA-87 公開鍵を席順に照合した。後継計画への3署名は未取得。
 
 - 受賞原資の BFT 役務照会を決済 fold と照合。原資 DAA で BMR1 policy・期間・計画を選び、元の委員会と支払先を検査する。旧契約は従来の期間を使用。受賞証跡19件とSmolLM2売買証跡13件の Python 試験成功。Rust reader のビルド、実台帳の決済・売買は未確認。
