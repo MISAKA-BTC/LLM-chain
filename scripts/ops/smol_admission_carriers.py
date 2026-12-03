@@ -230,6 +230,9 @@ def review_admission(args, manifest, stage, rpc, parent_daa, proposal_authority=
     review = read_admission(args, manifest, rpc, parent_daa)
     check_migration(review, args.parent, stage, proposal_authority)
     check_binding(review, stage)
+    row = review['bindingReview']
+    require(row.get('registeredHex64MarketEligible') is True,
+            f"SmolLM2 paid vote market is ineligible or unverified: {row.get('registeredHex64MarketError')}")
     return review
 
 
@@ -320,7 +323,8 @@ def binding_preflight(args, rpc):
     require(snapshot(rpc, args.parent, args.header, include_sink=True) == (daa, tip),
             'selected tip changed during binding review')
     return dict(selectedTip=tip, selectedParent=args.parent, registrantBond=REGISTRANT_BOND, feeOutpoint=source,
-                containerCandidate=CONTAINER, feeCapSompi=LIMITS['binding'])
+                containerCandidate=CONTAINER, feeCapSompi=LIMITS['binding'],
+                bindingReview=review['bindingReview'])
 
 
 def prepare(args, rpc):

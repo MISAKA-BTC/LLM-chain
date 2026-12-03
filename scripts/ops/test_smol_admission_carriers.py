@@ -330,7 +330,7 @@ class FundingTests(unittest.TestCase):
             review = dict(selectedParent='parent', daa=20, migrationActivationDaa=12, authorityEnrolled=False,
                           genesisMarkets=[dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None,
                                               migrationPending=False, migrationCompleted=False, moe3Exists=False)],
-                          coinbaseSpendMaturityDaa=10, bindingReview=dict(inventory=INVENTORY,
+                          coinbaseSpendMaturityDaa=10, bindingReview=dict(inventory=INVENTORY, registeredHex64MarketEligible=True,
                           container=None, activeRegistrant=dict(outpoint=REGISTRANT_BOND, address=ADDRESS)))
             profile = dict(genesisHash=TESTNET12_GENESIS, consensusParamsId='bc'*32, consensusScheduleId='cd'*32)
             review.update(profile)
@@ -349,6 +349,11 @@ class FundingTests(unittest.TestCase):
                   patch('smol_admission_carriers.subprocess.check_output', side_effect=native) as builder):
                 self.assertEqual(binding_preflight(args, rpc)['feeOutpoint'], source)
                 self.assertEqual(snapshot.call_count, 2)
+                review['bindingReview']['registeredHex64MarketEligible'] = False
+                with self.assertRaisesRegex(ValueError, 'paid vote market'):
+                    binding_preflight(args, rpc)
+                review['bindingReview']['registeredHex64MarketEligible'] = True
+                self.assertEqual(snapshot.call_count, 3)
                 snapshot.return_value = (19, 'tip')
                 with self.assertRaisesRegex(ValueError, 'reviewed DAA'):
                     binding_preflight(args, rpc)
@@ -360,7 +365,7 @@ class FundingTests(unittest.TestCase):
                 manifest.write_bytes(b'other committee')
                 with self.assertRaisesRegex(ValueError, 'unexpected approved file'):
                     binding_preflight(args, rpc)
-                self.assertEqual(builder.call_count, 3)
+                self.assertEqual(builder.call_count, 4)
 
     def test_binding_acceptance_controls_each_admission_spend(self):
         row = {'class':CLASS, 'inventory':INVENTORY, 'container':None}

@@ -107,7 +107,12 @@ pub fn review_at(
                 let address = kaspa_addresses::Address::new(params.prefix(), kaspa_addresses::Version::PubKeyHashMlDsa87, &payload.as_bytes());
                 serde_json::json!({"outpoint":format!("{}:{}", key.0.transaction_id, key.0.index), "address":address.to_string()})
             });
-        Ok(serde_json::json!({"class":id,"inventory":registered.artifact_root,"container":bound.map(|row| row.container_root),
+        let vote_market = state.check_registered_hex64_market(id);
+        Ok(serde_json::json!({"registeredHex64MarketEligible":vote_market.is_ok(),
+            "registeredHex64MarketError":vote_market.err().map(|e| format!("{e:?}")),
+            "legacyMarketRow":state.model_market(&id).is_some(),
+            "migrationPending":state.moe3_legacy_market_pending(id), "moe3Exists":state.moe3_market(id).is_some(),
+            "class":id,"inventory":registered.artifact_root,"container":bound.map(|row| row.container_root),
             "activeRegistrant":signer}))
     }).transpose()?;
     let report = serde_json::json!({"selectedParent":point.block, "daa":point.daa_score, "reviewDaa":intake_daa, "plan":plan,
