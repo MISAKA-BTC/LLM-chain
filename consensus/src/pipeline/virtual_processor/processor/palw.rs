@@ -9400,12 +9400,27 @@ impl VirtualStateProcessor {
                 Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
             };
             for &block in &ordered {
+                let unavailable = |_| PalwLocalTransitionFaultV1::Context(
+                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+                let header = self.headers_store.get_header(block).map_err(unavailable)?;
+                let Ok(envelope) = PalwExecV2Envelope::decode(&header.palw_commitment) else { continue };
+                let anchor = self.ghostdag_store.get_selected_parent(block).map_err(unavailable)?;
+                if envelope.validate_shape().is_err() || envelope.anchor != anchor
+                    || envelope.expected_payload_root(header.hash_merkle_root) != Some(envelope.payload_root)
+                    || envelope.network_domain != self.palw_network_domain_v2() {
+                    continue;
+                }
                 let receipt = match source.merged(ghostdag_data.selected_parent, block, &policy) {
                     Ok(receipt) => receipt,
                     Err(LookupError::Invalid(_)) => continue,
                     Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
                 };
-                if !receipt.spend().is_some_and(|spend| window.admits_merged_slot(spend.slot, &policy)) {
+                let Some(spend) = receipt.spend() else { continue };
+                if !window.admits_merged_slot(spend.slot, &policy) || envelope.anchor != spend.signed_anchor
+                    || envelope.executor_bond != spend.producer
+                    || !matches!((envelope.subtype, spend.purpose),
+                        (kaspa_consensus_core::palw_exec_v2::PalwExecSubtypeV2::Tx, ExecPurpose::Transactions)
+                        | (kaspa_consensus_core::palw_exec_v2::PalwExecSubtypeV2::Slice, ExecPurpose::Slice)) {
                     continue;
                 }
                 if let Some(lineage) = receipt.merged_lineage(state, ghostdag_data.selected_parent, block, &policy,
