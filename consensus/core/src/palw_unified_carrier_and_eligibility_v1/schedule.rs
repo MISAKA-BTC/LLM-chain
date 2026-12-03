@@ -66,6 +66,19 @@ impl SchedulePolicy {
         (current.saturating_sub(self.permit_lifetime_slots.min(63))..=current).rev().find(|&s| !self.exec_slot(s))
     }
 
+    /// A full calendar cycle must allow a producer at the old physical
+    /// anchor to merge beside the next protected carrier within its lifetime.
+    pub fn calendar_can_progress(&self) -> bool {
+        let width = super::UAI1_CARRIER_SLOT_MS_V1;
+        let NativeRateClockPolicy::SelectedParentTimestampV1 {origin_ms} = self.rate_clock;
+        (64u64..128).all(|slot| self.control_slot(slot * width).is_some()) &&
+            (64u64..128).filter(|&slot| self.exec_slot(slot)).all(|slot| {
+                self.control_slot(slot * width).and_then(|control| self.next_control_timestamp(control))
+                    .and_then(|stamp| stamp.checked_sub(origin_ms)).is_some_and(|after|
+                        (after / width).saturating_sub(slot) <= self.permit_lifetime_slots)
+            })
+    }
+
     /// Enumerate real PXE2 rounds in the still-open gap between the physical
     /// signing anchor's clock and the next accepting control slot. The latest
     /// protected slot precedes at most 63 consecutive EXEC slots.

@@ -628,7 +628,7 @@ mod tests {
                     activation_daa: at.daa_score(), generation: 1, purpose_domain: crate::Hash64::from_u64_word(1),
                     allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
         plan_anchor: crate::Hash64::from_u64_word(19), max_plan_entries: 8,
-        schedule_partition: crate::palw_tb1::stage_capacity::Resources([1, 1, 1, 1, 1, 1_048_576]), credit_lifetime_daa: 1, permit_lifetime_slots: 1,
+        schedule_partition: crate::palw_tb1::stage_capacity::Resources([1, 1, 1, 1, 1, 1_048_576]), credit_lifetime_daa: 1, permit_lifetime_slots: 2,
                     publication_lead_slots: 1, exec_slot_mask: 0x5555_5555_5555_5555, max_schedule_slots: 1, max_reservation_changes: 1,
                     carrier_network: [1; 32], flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000; 10]),
             carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),

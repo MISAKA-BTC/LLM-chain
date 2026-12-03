@@ -137,6 +137,15 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
         max_reservation_changes: 1, carrier_network: [1; 32], flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000; 10]),
             carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
     };
+    // Native parent clock 20 exposes protected slot 19. Its next child
+    // opens both protected 21 and EXEC 22, allowing the previous anchor's
+    // slot 20 to be signed and merged while Court/control keeps progressing.
+    assert_eq!(policy.control_slot(20_000), Some(19));
+    assert_eq!(policy.next_control_timestamp(19), Some(22_000));
+    assert_eq!(policy.signing_rounds(0,20_000,22_000,Some(19)), Some(vec![20]));
+    assert_eq!(policy.signing_rounds(0,20_000,22_000,Some(20)), Some(vec![]));
+    assert_eq!(policy.signing_rounds(0,20_000,24_000,Some(19)), Some(vec![]));
+    assert!(!SchedulePolicy {permit_lifetime_slots:1,..policy}.calendar_can_progress());
     check_schedule_plan_window_and_stock(policy);
     check_reservation_opening(policy);
     params.palw_exec_schedule = Some(policy);

@@ -5513,7 +5513,7 @@ impl Params {
             && p.carrier_network != [0; 32] && p.credit_lifetime_daa != 0 && p.permit_lifetime_slots != 0 && p.carrier_meter.valid(p.flow_cap)
             && p.exec_slot_mask != 0 && p.exec_slot_mask != u64::MAX
             && p.rate_clock.elapsed_ms(self.genesis.timestamp).and_then(|ms| p.control_slot(ms)).is_some()
-            && (64u64..128).all(|s| p.control_slot(s * 1000).is_some())
+            && p.calendar_can_progress()
             && p.max_plan_entries != 0
             && p.schedule_partition.0.iter().all(|&value| value > 0)
             && crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.partition.subtract(p.schedule_partition).is_some()
