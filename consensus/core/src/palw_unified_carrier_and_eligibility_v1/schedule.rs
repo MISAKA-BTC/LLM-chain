@@ -1,5 +1,6 @@
 //! Consumer boundary for RFC-0006 §6.2 and RFC-0014 §3. These are native
 //! verification inputs. The TB1 suite owns the wire codec and publication gate.
+pub mod allocation;
 use crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1;
 use serde::{Deserialize, Serialize};
 use crate::{Hash64, palw_state_v2::PalwBondKeyV2};
