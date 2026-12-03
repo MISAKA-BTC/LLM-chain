@@ -265,8 +265,42 @@ impl BlockrateParams {
     }
 }
 
+/// Externally adopted testnet-12 settings for common duties and paid award issuance.
+/// The predecessor fingerprint and the six-dimensional capacity table stay pinned by Params.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommonDutySettings {
+    pub recovery_daa: u64,
+    pub winner_registration_daa: u64,
+    pub difficulty_snapshot: crate::Hash64,
+    pub target_high: u8,
+    pub target_low: [u8; 32],
+    pub court_clock: crate::palw_tb1::winner_clock::Policy,
+    pub bond_policy: crate::palw_bmr1_consent::Policy,
+}
+
+impl CommonDutySettings {
+    fn from_params(params: &Params) -> Option<Self> {
+        let (difficulty_snapshot, [target_high, target_low @ ..]) = params.palw_winner_difficulty?;
+        Some(Self {
+            recovery_daa: params.palw_tb1_common_roles_cut()?,
+            winner_registration_daa: params.palw_ticket_qualified_panel_v1?.daa_score(),
+            difficulty_snapshot, target_high, target_low,
+            court_clock: params.palw_winner_court_clock?, bond_policy: params.palw_bmr1_policy?,
+        })
+    }
+    fn difficulty(&self) -> (crate::Hash64, [u8; 33]) {
+        let mut target = [self.target_high; 33];
+        target[1..].copy_from_slice(&self.target_low);
+        (self.difficulty_snapshot, target)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OverrideParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_common_duty: Option<CommonDutySettings>,
+
     /// Optional complete private-network SCHEDULE profile. Its fields enter network identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_exec_schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
@@ -319,6 +353,7 @@ pub struct OverrideParams {
 impl From<Params> for OverrideParams {
     fn from(p: Params) -> Self {
         Self {
+            palw_common_duty: CommonDutySettings::from_params(&p),
             palw_exec_schedule: p.palw_exec_schedule,
             timestamp_deviation_tolerance: Some(p.timestamp_deviation_tolerance),
             pre_crescendo_target_time_per_block: Some(p.pre_crescendo_target_time_per_block),
@@ -6704,18 +6739,18 @@ impl Params {
             palw_model_panel_one_retention_v1: self.palw_model_panel_one_retention_v1,
             palw_common_admission_v1: self.palw_common_admission_v1,
             palw_full_protocol_v1: self.palw_full_protocol_v1,
-            palw_current_protocol_v1: self.palw_current_protocol_v1,
+            palw_current_protocol_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_current_protocol_v1),
             palw_tb1_common_capacity: self.palw_tb1_common_capacity,
-            palw_tb1_common_roles_v1: self.palw_tb1_common_roles_v1,
-            palw_t12_initial_recovery_v1: self.palw_t12_initial_recovery_v1,
-            palw_winner_difficulty: self.palw_winner_difficulty,
+            palw_tb1_common_roles_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_tb1_common_roles_v1),
+            palw_t12_initial_recovery_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1),
+            palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
-            palw_ticket_qualified_panel_v1: self.palw_ticket_qualified_panel_v1,
+            palw_ticket_qualified_panel_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.winner_registration_daa)).or(self.palw_ticket_qualified_panel_v1),
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution: self.palw_qf1_supplier_attribution,
-            palw_winner_court_clock: self.palw_winner_court_clock,
-            palw_bmr1_policy: self.palw_bmr1_policy,
+            palw_winner_court_clock: overrides.palw_common_duty.map(|p| p.court_clock).or(self.palw_winner_court_clock),
+            palw_bmr1_policy: overrides.palw_common_duty.map(|p| p.bond_policy).or(self.palw_bmr1_policy),
             palw_court_clock_v2: self.palw_court_clock_v2,
             palw_panel_da_disclosure_v1: self.palw_panel_da_disclosure_v1,
             palw_staged_float_constraint_v1: self.palw_staged_float_constraint_v1,

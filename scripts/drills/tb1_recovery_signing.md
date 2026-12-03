@@ -236,6 +236,11 @@ plan anchor、候補の割当policy ID、native RateClockの規則・起点、cr
 公開からslotまでのリード、未来slot・予約変更上限、flow cap、履歴ブロック数・バイト上限、
 SCHEDULEのpartitionと計画数審査の上限がある。現行の候補実装は
 `rank_pair_policy_id()` と `SelectedParentMedianV1 { origin_ms }` を検査する。
+非mainnetの `--override-params-file` には、`palw_common_duty` で再始動・winner登録のDAA、
+difficulty snapshotと257-bit target、Court期間、Bond policyを指定できる。
+`palw_exec_schedule` では `exec_slot_mask` の64 slot周期でEXEC利用可能な位置を固定する。
+`carrier_meter` の5行は基本料金、byte、compute Mass、transient Mass、lifecycle取引数を
+それぞれ10軸の論理資源に換算する。各値・上限はnetwork fingerprintに入る。
 実署名、Bond所有者の認可、手数料outpoint、費用上限、公開採択・配備の判断は個別に用意する。
 [ADR-0014](../../docs/adr/0014-exec-capacity-and-consensus-clock.md)・[ADR-0020](../../docs/adr/0020-devnet-activation-and-document-governance.md)
 

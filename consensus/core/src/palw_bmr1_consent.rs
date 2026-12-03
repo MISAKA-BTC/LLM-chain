@@ -69,7 +69,8 @@ pub fn verify(
 }
 
 /// Some-only network schedule. Every field is part of the consensus identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub from_daa: u64,
     pub panel_principal: u64,
