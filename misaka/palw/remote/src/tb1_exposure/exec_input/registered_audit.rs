@@ -7,7 +7,7 @@ fn invalid(reason: impl std::fmt::Display) -> io::Error {
 }
 use kaspa_consensus_core::{Hash64, palw_qf1::TreeKind, palw_tb1::panel_material::PublicOpening};
 use misaka_palw_tir_exec::node::decoder_court::{CourtWeightFile, history};
-use crate::tb1_exposure::exec_input::material_request::public_history_tile;
+use crate::tb1_exposure::exec_input::material_request::audit_history_tile;
 
 #[path = "history_discovery.rs"]
 mod discovery;
@@ -66,7 +66,7 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path
             native.palw_qf1_public_opening(tip, claim, opening).and_then(|row| row.map(|(record, path)| {
                 token_operand(&work.counts, &work.roots, &record, &path.concat()).map_err(invalid)
             }).transpose())
-        } else { public_history_tile(native, tip, claim, work.descriptor, position, tile) };
+        } else { audit_history_tile(native, tip, claim, &work, position, tile) };
         match operand {
             Ok(Some(data)) => Ok(data),
             Ok(None) => {

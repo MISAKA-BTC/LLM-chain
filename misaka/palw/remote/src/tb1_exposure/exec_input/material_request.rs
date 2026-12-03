@@ -133,13 +133,32 @@ pub fn end_material_reply<D: AsRef<[u8]>>(
 pub fn public_history_tile(
     native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, descriptor: Hash64, position: u32, tile: u32,
 ) -> io::Result<Option<Vec<u8>>> {
-    use kaspa_consensus_core::{palw_qf1::{TreeKind, hex64_tiles::authenticate_ticket_tile}, palw_tb1::panel_material::PublicOpening};
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
     let Some(block) = native.palw_qf1_original_block(tip, claim)? else { return Ok(None) };
     let block = material_reference::available_body(native, block)?.ok_or(io::ErrorKind::WouldBlock)?;
     let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|e| invalid(e.reason()))?;
     if reference.claim != claim { return Err(invalid("incorrect selected Original")); }
     let (body, _) = decode_published_qf1_original(&block)?;
+    let wire = read_history_tile(native, tip, claim, descriptor, &reference.attempt, &body, position, tile)?;
+    super::check_audit_view(native, tip, epoch)?;
+    Ok(wire)
+}
+
+/// The live auditor has already authenticated the Original and EXEC close on
+/// this tip and checks its import epoch after assembling the entire result.
+pub(super) fn audit_history_tile(
+    native: &dyn ConsensusApi, tip: Hash64, claim: Hash64,
+    work: &kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork, position: u32, tile: u32,
+) -> io::Result<Option<Vec<u8>>> {
+    let body = LocalOriginalBody { counts: work.counts, roots: work.roots, ticket: work.ticket };
+    read_history_tile(native, tip, claim, work.descriptor, &work.attempt, &body, position, tile)
+}
+
+fn read_history_tile(
+    native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, descriptor: Hash64, attempt: &[u8; 32],
+    body: &LocalOriginalBody, position: u32, tile: u32,
+) -> io::Result<Option<Vec<u8>>> {
+    use kaspa_consensus_core::{palw_qf1::{TreeKind, hex64_tiles::authenticate_ticket_tile}, palw_tb1::panel_material::PublicOpening};
     let outer = PublicOpening { tree: TreeKind::Trace, index: u64::from(position), tile: None };
     let Some((record, path)) = native.palw_qf1_public_opening(tip, claim, outer)? else { return Ok(None) };
     let Some((bytes, siblings)) = native.palw_qf1_public_opening(tip, claim, PublicOpening { tile: Some(tile), ..outer })?
@@ -159,10 +178,8 @@ pub fn public_history_tile(
     wire.extend(u16::try_from(bytes.len()).map_err(|_| invalid("tile length overflow"))?.to_le_bytes());
     wire.extend(bytes);
     for sibling in siblings { wire.extend(sibling); }
-    authenticate_ticket_tile(&descriptor.as_bytes(), &reference.attempt, &body.ticket, position, tile, &wire).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
-        return Err(io::ErrorKind::WouldBlock.into());
-    }
+    authenticate_ticket_tile(&descriptor.as_bytes(), attempt, &body.ticket, position, tile, &wire)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(Some(wire))
 }
 

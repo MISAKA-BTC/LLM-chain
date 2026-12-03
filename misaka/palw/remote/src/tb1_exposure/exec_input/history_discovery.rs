@@ -231,7 +231,7 @@ fn decision_material(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mode
             for value in [position, chosen, expected] { wire.extend(value.to_le_bytes()); }
             for id in [chosen, expected] {
                 let index = logits.index(id).map_err(invalid)?;
-                let Some(data) = public_history_tile(native, tip, claim, work.descriptor, position, index)? else {
+                let Some(data) = audit_history_tile(native, tip, claim, work, position, index)? else {
                     return Ok(Some(Finding::Request(vec![nested(index)])));
                 };
                 wire.extend((data.len() as u32).to_le_bytes());
@@ -255,7 +255,7 @@ fn decision_material(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mode
                 return record_geometry(work, TreeKind::Readout, opening.index, &record, &path).map(Some);
             }
             let index = u32::try_from(first_readout + u64::from(chunk)).map_err(invalid)?;
-            let Some(data) = public_history_tile(native, tip, claim, work.descriptor, position, index)? else {
+            let Some(data) = audit_history_tile(native, tip, claim, work, position, index)? else {
                 return Ok(Some(Finding::Request(vec![nested(index)])));
             };
             let mut row = b"PALWROW1".to_vec();
@@ -387,7 +387,7 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
                 let post = layer == u16::MAX && slot >= replay.post_slot;
                 if bytes.len() != actual.len() || bytes.get(..header) != actual.get(..header) {
                     let occurrence = if post { replay.post_occurrence } else if layer == u16::MAX { 0 } else { u32::from(layer) + 1 };
-                    let Some(ticket_tile) = public_history_tile(native, tip, claim, work.descriptor, position, tile)? else {
+                    let Some(ticket_tile) = audit_history_tile(native, tip, claim, work, position, tile)? else {
                         return Ok(Finding::Request(vec![opening]));
                     };
                     let mut wire = vec![0];
