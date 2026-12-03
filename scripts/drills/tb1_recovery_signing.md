@@ -235,7 +235,7 @@ releaseの下限・上限を照合する。[採択済み容量表](../../docs/ev
 plan anchor、候補の割当policy ID、native RateClockの規則・起点、credit寿命、permit寿命、
 公開からslotまでのリード、未来slot・予約変更上限、flow cap、履歴ブロック数・バイト上限、
 SCHEDULEのpartitionと計画数審査の上限がある。現行の候補実装は
-`rank_pair_policy_id()` と `SelectedParentMedianV1 { origin_ms }` を検査する。
+`rank_pair_policy_id()` と `SelectedParentTimestampV1 { origin_ms }` を検査する。RateClock は選択親ヘッダーの時刻と起点の差で、controlヘッダーは後継が利用できる次の保護slotを開く時刻条件を満たす必要がある。
 非mainnetの `--override-params-file` には、`palw_common_duty` で再始動・winner登録のDAA、
 difficulty snapshotと257-bit target、Court期間、Bond policyを指定できる。
 `palw_exec_schedule` では `exec_slot_mask` の64 slot周期でEXEC利用可能な位置を固定する。
