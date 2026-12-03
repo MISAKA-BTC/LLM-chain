@@ -1,0 +1,93 @@
+{
+  "network": "testnet-12",
+  "sourceFile": "tb1-selected-vss-23715.json",
+  "sha256": "c25abacda517f0e8ca01605af2ce8a63dd9c2496fe8b347e692690e537ff442f",
+  "selectedHeaders": 512,
+  "first": [
+    "55487c663090f45abb6d1ab61db3e9cd05ed6fc1083a7842a6de27d5a58034b62cd08862930493d06cacb1d12924c0dfe4b7ebfec5cf223544f971c4089185b7",
+    107129,
+    23460,
+    1796226382734
+  ],
+  "last": [
+    "1fc812af6fd9a46f92016f0e611f85d5735ebd3d00c95f1942d1a9028f136e49679b02e3675da066e73bf2e7f18e6f5aa29c16861e71d1e68e3cd0036fe8dcd2",
+    107646,
+    23715,
+    1796266608414
+  ],
+  "relativeRounds": {
+    "EXEC": {
+      "vssAndFreezeBlue": [
+        114,
+        164,
+        182,
+        200,
+        218,
+        220
+      ],
+      "releaseFromDaa": 110,
+      "deadlineExclusiveDaa": 116
+    },
+    "PANEL": {
+      "vssAndFreezeBlue": [
+        10,
+        60,
+        78,
+        96,
+        114,
+        236
+      ],
+      "releaseFromDaa": 118,
+      "deadlineExclusiveDaa": 124
+    }
+  },
+  "projection": "Independent overlapping opportunities. Includes only the listed Ready/close/intake gates. Does not establish all VSS cuts, natural Ticket, supply capacity or actual inclusion.",
+  "replaySources": {
+    "measuredDarwinArm64": "testnet12-smollm2-framed-replay.json",
+    "cpuSensitivity": "267188 ms is an earlier SmolLM2 CPU trial, used only for timing sensitivity; not a measured G14 latency on these nodes."
+  },
+  "results": {
+    "measuredDarwinArm64": {
+      "completeExecClosePrefixes": 294,
+      "panelAfterIntakeSlot": {
+        "closeReachedReleaseDaa": 0,
+        "publishedInWindow": 261,
+        "insufficientSuffix": 6,
+        "expired": 0,
+        "maxCloseToPublicationHeaderMs": 703336
+      },
+      "postFinalTiming": {
+        "panelReplayMs": 11144,
+        "complete": 259,
+        "insufficientSuffix": 2,
+        "minExecCloseToFinalDaa": 11,
+        "maxExecCloseToFinalDaa": 13,
+        "maxPanelCloseToFinalHeaderMs": 857431,
+        "minExecCloseToFinalHeaderMs": 1756394,
+        "withinTenMinutesOfExecClose": 0,
+        "assumptions": "An eligible Original and G14 seat, replay starts at publication, first eligible approval block, Final in its child. No traffic, propagation, fee or execution guarantee."
+      }
+    },
+    "cpuSensitivity": {
+      "completeExecClosePrefixes": 294,
+      "panelAfterIntakeSlot": {
+        "closeReachedReleaseDaa": 0,
+        "publishedInWindow": 261,
+        "insufficientSuffix": 6,
+        "expired": 0,
+        "maxCloseToPublicationHeaderMs": 703336
+      },
+      "postFinalTiming": {
+        "panelReplayMs": 267188,
+        "complete": 257,
+        "insufficientSuffix": 4,
+        "minExecCloseToFinalDaa": 13,
+        "maxExecCloseToFinalDaa": 14,
+        "maxPanelCloseToFinalHeaderMs": 1058437,
+        "minExecCloseToFinalHeaderMs": 1914449,
+        "withinTenMinutesOfExecClose": 0,
+        "assumptions": "An eligible Original and G14 seat, replay starts at publication, first eligible approval block, Final in its child. No traffic, propagation, fee or execution guarantee."
+      }
+    }
+  }
+}

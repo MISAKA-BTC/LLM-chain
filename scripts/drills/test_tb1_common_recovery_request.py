@@ -522,6 +522,12 @@ class CommonRecoveryTest(unittest.TestCase):
         def review():
             return r.joint_ready_projection(rounds, 0, 0, rows[::-1])['panelAfterIntakeSlot']
         self.assertEqual(review()['publishedInWindow'], 1)
+        # Publication is row 22; approval needs two seconds and Final a distinct child.
+        def project(count):
+            history = [(None, i, i // 2, 1000 * i) for i in reversed(range(count))]
+            return r.joint_ready_projection(rounds, 0, 0, history, panel_replay_ms=2000)['postFinalTiming']
+        self.assertEqual(project(25)['complete'], 0)
+        self.assertEqual(project(26)['minExecCloseToFinalDaa'], 25 // 2 - 4 // 2)
         self.assertGreater(review()['insufficientSuffix'], 0)
         rounds['PANEL']['deadlineExclusiveDaa'] = 11
         self.assertGreater(review()['expired'], 0)

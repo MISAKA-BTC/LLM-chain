@@ -881,7 +881,7 @@ def vss_inclusion_windows(rounds, origin_blue, samples, phases):
                 'traffic, freeze and actual delivery; maximum canonical VSS records per stage.')
 
 
-def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
+def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_replay_ms=None):
     """Replay the score and DAA gates of joint_epoch_ready on each complete selected prefix."""
     from bisect import bisect_right
     rows = list(reversed(samples))
@@ -900,6 +900,11 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
     room_ms = []
     late_panel = published_panel = incomplete_panel = expired_panel = 0
     publication_ms = []
+    final_offsets = []
+    final_elapsed = []
+    exec_to_final_ms = []
+    if panel_replay_ms is not None and panel_replay_ms < 0:
+        raise ValueError("negative Panel replay duration")
     panel_suffix = panel_missing = no_intake = 0
     panel_offset = panel['vssAndFreezeBlue'][5] - origin_blue
     minimum_leads = []
@@ -952,6 +957,15 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
                             if pub is not None:
                                 published_panel += 1
                                 publication_ms.append(rows[pub][3] - rows[panel_ix][3])
+                                if panel_replay_ms is not None:
+                                    # A Final reads an approval already visible on its parent.
+                                    approve = next((j for j in range(pub + 1, len(rows) - 1)
+                                                    if rows[j][3] - rows[pub][3] >= panel_replay_ms), None)
+                                    if approve is not None:
+                                        final = rows[approve + 1]
+                                        final_offsets.append(final[2] - close_daa)
+                                        final_elapsed.append(final[3] - rows[panel_ix][3])
+                                        exec_to_final_ms.append(final[3] - rows[bisect_right(blues, base + close) - 1][3])
                             elif rows[-1][2] < expiry:
                                 incomplete_panel += 1
                             else:
@@ -963,6 +977,16 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples):
                                     minHeaderRoomMs=min(room_ms, default=None),
                                     assumption='Earliest certificate, batch and publication; excludes Panel DAA, '
                                                'funding, registration expiry, traffic and signature/network delay.'),
+                postFinalTiming=None if panel_replay_ms is None else dict(
+                    panelReplayMs=panel_replay_ms, complete=len(final_offsets),
+                    insufficientSuffix=published_panel-len(final_offsets),
+                    minExecCloseToFinalDaa=min(final_offsets, default=None),
+                    maxExecCloseToFinalDaa=max(final_offsets, default=None),
+                    maxPanelCloseToFinalHeaderMs=max(final_elapsed, default=None),
+                    minExecCloseToFinalHeaderMs=min(exec_to_final_ms, default=None),
+                    withinTenMinutesOfExecClose=sum(ms <= 600_000 for ms in exec_to_final_ms),
+                    assumptions='An eligible Original and G14 seat, replay starts at publication, first eligible approval block, '
+                                'Final in its child. No traffic, propagation, fee or execution guarantee.'),
                 panelAfterIntakeSlot=dict(closeReachedReleaseDaa=late_panel, publishedInWindow=published_panel,
                                           insufficientSuffix=incomplete_panel, expired=expired_panel,
                                           maxCloseToPublicationHeaderMs=max(publication_ms, default=None)),
@@ -1398,6 +1422,7 @@ def main():
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
     p.add_argument('--preview-rpc-port', type=int, help='ask the testnet-12 node to preview this exact unsigned TB1RCV03 request before exporting it')
     p.add_argument('--preview-pay-address', help='also verify immediate inclusion against a synchronized template for this testnet payout address')
+    p.add_argument('--panel-replay-ms', type=int, help='include a conditional earliest G14 approval and Final in the timing review using this replay duration')
     p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with selected testnet-12 history (512 headers for authenticated handover, otherwise 193)')
     p.add_argument('--successor-public-keys', type=Path, nargs=4, help='four public custody JSON files in signed seat order')
     p.add_argument('--protected-block-mass', type=int, nargs=2, metavar=('COMPUTE', 'TRANSIENT'),
@@ -1408,6 +1433,8 @@ def main():
                    help='open the first ordinary ROLE freeze policy and its successor rolling schedule')
     p.add_argument('--openssl', default='openssl')
     args = p.parse_args()
+    if args.panel_replay_ms is not None and (args.panel_replay_ms < 0 or args.timing_rpc_port is None):
+        p.error('--panel-replay-ms requires a nonnegative duration and --timing-rpc-port')
     if args.preview_pay_address and args.preview_rpc_port is None:
         p.error('--preview-pay-address requires --preview-rpc-port')
     exporting = args.body_out or args.review_out or args.carrier_out
@@ -1490,7 +1517,8 @@ def main():
                 if key_bound:
                     timing = dict(publicationPolicy=policy, vssInclusionWindows=vss_inclusion_windows(
                                       proposal['rounds'], samples[0][1], samples, reviewed_policy['profile']['phases']),
-                                  jointReady=joint_ready_projection(proposal['rounds'], samples[0][1], samples[0][2], samples),
+                                  jointReady=joint_ready_projection(proposal['rounds'], samples[0][1], samples[0][2], samples,
+                                                                   panel_replay_ms=args.panel_replay_ms),
                                   closeDepth=short_freeze_timing(samples, authenticated_handover=True),
                                   recoveryWindow=initial_recovery_window(proposal, samples, loads['privateExchange']['logicalBytesPerRound'], parent_carriage=True),
                                   cohortPreparation='owner key registration, handover inclusion and lead time must be verified')
