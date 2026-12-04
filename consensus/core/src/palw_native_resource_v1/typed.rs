@@ -102,6 +102,7 @@ fixed_native!(
     kaspa_hashes::Hash,
     kaspa_math::Uint512,
     kaspa_math::Uint576,
+    crate::palw_state_v2::PaidDevnetTransitionRulesV1,
     crate::palw_court_shared_material_intake_v1::NumericalBatchReplayProfileV1
 );
 impl<T: NativeHeapV1, const N: usize> NativeHeapV1 for [T; N] {

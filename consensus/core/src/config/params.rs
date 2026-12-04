@@ -5604,6 +5604,19 @@ impl Params {
         { false }
     }
 
+    pub fn paid_devnet_transition_rules_at(&self, _daa: u64) -> crate::palw_state_v2::PaidDevnetTransitionRulesV1 {
+        use crate::palw_state_v2::PaidDevnetTransitionRulesV1;
+        #[cfg(feature = "private-integration-config")]
+        if let Some(manifest) = self.paid_devnet_manifest() {
+            return if manifest.g14_settled_anchors_active_at(_daa) {
+                PaidDevnetTransitionRulesV1::G14SettledAnchors
+            } else {
+                PaidDevnetTransitionRulesV1::CommonExec
+            };
+        }
+        PaidDevnetTransitionRulesV1::Disabled
+    }
+
     pub(crate) fn is_palw_testnet12_genesis(&self) -> bool {
         self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
             && self.net == crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12)

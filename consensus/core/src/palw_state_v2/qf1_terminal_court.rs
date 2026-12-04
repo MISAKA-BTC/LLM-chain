@@ -3058,7 +3058,7 @@ pub(super) fn fold_terminal_court(
         }
         Qf1TerminalUpdate::ExecClose(close, roots, hex64) if close.block == point.block && selected_parent == Some(close.selected_parent) => {
             let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("TB1 EXEC close has no preparation"))?;
-            if builder.extras.paid_devnet_common_exec_close {
+            if builder.extras.paid_devnet_rules != super::PaidDevnetTransitionRulesV1::Disabled {
                 if builder.state.tb1_common_preparation_assignment(close.preparation).is_none()
                     || builder.state.tb1_prepared_mining_pair(close.preparation, close.selected_parent)
                         .map_err(|_| mismatch("invalid TB1 EXEC close common preparation"))?.is_none()
@@ -3441,6 +3441,11 @@ pub(super) fn fold_terminal_court(
                     clock.notice_until = notice;
                     builder.write_kernel_row_encoded_v1(TABLE, &public_key(CLOCKS, receipt.claim), Some(&clock))?;
                     builder.write_kernel_row_encoded_v1(TABLE, &public_key(POST_FINAL_SUBJECT, receipt.claim), Some(&subject_id))?;
+                    if builder.extras.paid_devnet_rules == super::PaidDevnetTransitionRulesV1::G14SettledAnchors {
+                        // The trial/work uniqueness checks admit each selected G14 Final once.
+                        // Its maturity baseline is saved after the tick and counts later anchors only.
+                        builder.settle_anchor(point.daa_score, true)?;
+                    }
                 }
                 builder.write_kernel_row_encoded_v1(TABLE, &public_key(PUBLIC_FINAL, subject_id), Some(&receipt))?;
             } else {

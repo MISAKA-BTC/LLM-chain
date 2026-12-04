@@ -33,6 +33,16 @@ const MODEL_OPENING_SHA256: &str = "a60adc8cadd1e28769c30f791c6843fa01e9bc4fdf90
 pub(super) type GenesisTirModel = (Hash64, crate::palw_tir_class_v1::PalwTirClassV1);
 const RELEASE_PROFILE: &str = "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9";
 
+// The saved rehearsal already accepted its first G14 Final at DAA 258 and is held at 260.
+// Start accounting for subsequent Finals at the next DAA, even when replaying old blocks.
+const G14_ANCHOR_REHEARSAL_GENESIS: Hash64 = Hash64::from_bytes([
+    0x72, 0x89, 0x20, 0xa9, 0xd6, 0x47, 0x94, 0x33, 0x5e, 0xb9, 0x95, 0x52, 0xac, 0x6d, 0x36, 0x3e,
+    0xfe, 0x22, 0x60, 0x96, 0x5d, 0xc0, 0x36, 0x27, 0xb8, 0x99, 0x0e, 0x66, 0x1f, 0x6e, 0xd9, 0xd6,
+    0x74, 0xf6, 0x14, 0xdc, 0x6e, 0x1a, 0x8c, 0x1d, 0xd7, 0xb6, 0x2c, 0xcd, 0xf2, 0xe1, 0xdc, 0x5b,
+    0x53, 0x53, 0xed, 0x77, 0x0b, 0xbb, 0x88, 0x6c, 0x89, 0x8d, 0xda, 0x32, 0x5e, 0x05, 0x6e, 0xf2,
+]);
+const G14_ANCHOR_REHEARSAL_DAA: u64 = 261;
+
 #[derive(BorshDeserialize)]
 struct BondKeys {
     owner: [u8; 2592],
@@ -72,6 +82,10 @@ impl std::fmt::Debug for GenesisManifest {
 impl GenesisManifest {
     pub fn genesis_hash(&self) -> Hash64 {
         self.genesis_hash
+    }
+
+    pub(super) fn g14_settled_anchors_active_at(&self, daa: u64) -> bool {
+        self.genesis_hash == G14_ANCHOR_REHEARSAL_GENESIS && daa >= G14_ANCHOR_REHEARSAL_DAA
     }
 
     pub(super) fn matches_model_row(&self, bundle: &crate::palw_mode_v2::PalwConsensusParamsV2) -> bool {

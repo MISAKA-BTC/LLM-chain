@@ -21838,6 +21838,16 @@ pub fn palw_model_refund_payout_key_v1(carrier: &crate::tx::TransactionId) -> Ha
     Hash64::from_bytes(key_bytes)
 }
 
+/// Rules selected by the authenticated paid Devnet manifest at the block's DAA.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PaidDevnetTransitionRulesV1 {
+    #[default]
+    Disabled,
+    CommonExec,
+    G14SettledAnchors,
+}
+
 /// **ADR-0088 / ADR-0089: what a block's transition is told beyond its objects and its work.**
 /// `Default` is every shipped preset — every fence dormant — and is byte-identical to the
 /// transition before the struct existed.
@@ -21872,8 +21882,7 @@ pub struct PalwTransitionExtrasV1 {
     /// Isolated RFC-0064 registration cohort. No shipped network selects this
     /// path. Classification uses the active catalog in the native state params.
     pub private_moe2_registration: bool,
-    /// Selected only by the authenticated paid Devnet profile.
-    pub paid_devnet_common_exec_close: bool,
+    pub paid_devnet_rules: PaidDevnetTransitionRulesV1,
     /// Activated common-duty TB1 / MAD2 carriers on testnet-12.
     pub testnet_common_tb1: bool,
     /// Winner-qualified funded contracts with the public Court on testnet-12.
