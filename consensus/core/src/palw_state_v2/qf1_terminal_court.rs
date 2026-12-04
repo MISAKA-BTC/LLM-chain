@@ -575,6 +575,9 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if key.starts_with(super::bmr1::qf1::PREFIX) {
+        return super::bmr1::qf1::scan(key, frame);
+    }
     if let Some(result) = split_cases::scan(key, frame) { return result; }
     use super::moe3_award::market_expiry as expiry;
     if key == expiry::CURSOR || key == expiry::SERVICE || key == expiry::AWARD_RESERVE || key == expiry::RETRY_RESERVE { return Hash64::scan_native_wire_v1(frame); }
