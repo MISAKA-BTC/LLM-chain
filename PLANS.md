@@ -1111,3 +1111,13 @@ Mac候補 `0af744b3ddcb00a54583c97ec943ee2f7ff2ec7a` でprivate nodeのoffline l
 実装候補 `4cc1e28544bdfabc6f636826c969794450aaf1d2`。private node、読取CLI、前任署名者のmanifest digest・genesis検査を共通化。後継者の通信先は隔離用の共通役務設定でloopbackに限定。選択台帳の初回復旧と所有者認証済みの役務鍵からローカルroundのdomainを再構成する。Macで `cargo check --offline --locked -j 3 -p kaspad --features private-integration-clock --bin misaka-rfc12-private-node --example tb1-ready-fixture` は終了0。OpenSSL 3を使った `test_tb1_common_recovery_request.py` 既存回帰55件は全件成功。公開網上の署名や送信は行っていない。
 
 起動を拒否したkernel-route発効記録は、genesis・DAAの組と証跡を照合する。既存の公開記録には公開testnet-12限定の免除と推定値も含む。実装者から独立したレビューが要件に含まれる（`consensus/core/src/palw_kernel_route_arming_v1.rs`）。この隔離genesisに対する記録は未確認。さらにfull DAA 64には、ModelOne・retention・G14の先行発効とbundleのmirrorの一致が必要で、現状の組み立ては公開網用の先行DAAを引き継いでいる。今回の起動拒否より先の検査については静的確認。4台のノード、実台帳復旧、Claim・Final・受賞block・決済・POSITIONはいずれも未実証。
+
+### 2026-12-04　隔離Devnetの前任・後継鍵と発効順
+
+基準 `2b67d21d6`、実装候補 `e97e26e3824e8ab10fbb50c72edc38c6a55f40f3`。同じmanifestをネイティブローダーで照合したgenesisは `d586019eafa1e10ab374939c63c449df90c95bbb448fe9613de7e20ff9e1d1e29faf8ac9cbb5bd2e00ed90e1c53d84cb6c17f9471180902dec3fe7cee604e722`。前任planは10,520 bytes。再生成時のmanifest SHA256は既存値と一致し、前任plan IDはnative値に一致した。
+
+同じ4席のjournalに共通役務の通常鍵作成・読取関数で後継者鍵を作成した。署名と4用途計20公開鍵の重複なし、同一journalの再読込一致。ループバックの相互接続先を4席に設定。状態ディレクトリの `prepare_seats.py`、`seat_bindings.py`、`check_seat_bindings.rs` が各工程。初回の後継候補には各席の先頭Bond（出力0～3）を用い、operator順に並べた。4件ともnativeのowner/operator素材、operator ID、outpoint、各93,906,321,001,040 sompiのgenesis出力、後継鍵commitmentを照合。4件の未署名候補表SHA256は `8cf1ee7e9493b3bf4fa6e41d1b5d37584f1ec06bdfd146750903d259acecfd5a`。選択台帳上の適格性・拘束・復旧署名は未実証。成果物 `devnet-prestart-report.json`。
+
+`1fc07a7a8` で歴史的な発効リストの共通setterを使用し、隔離genesisのfull DAA 64に先立って順番に発効するよう修正。DAA 60 G14、61 ModelOne、62 retention、63共通受付。既存Macライブラリの個別検査による順序照合ではModelOne・retention・admission・fullの4件が成功。全体検査は発効記録を要求する。通常の記録照合関数の結果は公開genesis×18,400のみ受理、公開genesis×60、隔離genesis×18,400、隔離genesis×60は各 `NoRecord`（`check-kernel-record.log`）。既存ドリルには記録検査等を省略する別のgenesis markerがあるため本候補では使用していない。
+
+共通復旧のPython CLIにも `--paid-devnet VERIFIER MANIFEST SHA256 RELEASE_PROFILE` を接続。公開経路の既定値を維持し、隔離側は鍵commitmentと復旧bodyに固有のnetwork/genesis/predecessorを反映する。候補表出力には4ノード同一checkpointの観測が必要。既存回帰55件および復旧レビュー3件が成功。実Devnet manifestを既存検証バイナリへ渡した復旧準備CLIは発効記録不足で終了2。中間候補a866eab6aの検証CLIはcrate内限定APIを参照してcheck終了101。認証済みmanifestの公開getterへ改修し、e97e26e38の `cargo check --offline --locked -j 3 -p kaspa-consensus-core --features private-integration-config --example verify-paid-devnet` は終了0。現候補のノード実行バイナリは未作成。4台のDBは空のまま。公開testnet-12上の操作は実施していない。
