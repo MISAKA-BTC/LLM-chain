@@ -1,0 +1,89 @@
+{
+  "observedUtc": "2026-12-04T02:35:05.675862+00:00",
+  "network": "testnet-12",
+  "status": "unsigned-unreserved-candidates",
+  "payer": "misakatest:qf86yr8pd2tddtmxcgv2ka669jl4892th6eze9nswk734ucdmhm7klmfjr2g2xjccdys40zslud2erdzfmyngfxsw2f2k3upc5f2my0hnll0wcyk",
+  "scope": "v4, 1\u2013447 job tokens, no replacement or additional rent; verify live before signing",
+  "nodes": {
+    "misaka-ibm": {
+      "sink": "6db481ec1a75ab549d70d84dc920120863bd807983e58e877a38d13eeb8b4ed3bf4a9df9790988316025ea1ea9fc04537e851bf973c75907c6b77a8150925f60",
+      "daa": 24247
+    },
+    "root@169.58.232.113": {
+      "sink": "6db481ec1a75ab549d70d84dc920120863bd807983e58e877a38d13eeb8b4ed3bf4a9df9790988316025ea1ea9fc04537e851bf973c75907c6b77a8150925f60",
+      "daa": 24247
+    },
+    "root@5.104.81.23": {
+      "sink": "6db481ec1a75ab549d70d84dc920120863bd807983e58e877a38d13eeb8b4ed3bf4a9df9790988316025ea1ea9fc04537e851bf973c75907c6b77a8150925f60",
+      "daa": 24247
+    },
+    "root@95.111.236.186": {
+      "sink": "6db481ec1a75ab549d70d84dc920120863bd807983e58e877a38d13eeb8b4ed3bf4a9df9790988316025ea1ea9fc04537e851bf973c75907c6b77a8150925f60",
+      "daa": 24247
+    }
+  },
+  "inputs": [
+    {
+      "stage": "final",
+      "carrier": "tag",
+      "outpoint": "872b52b5b4a7117f357b8d455044874c3552d47ca2507e4f3d36f983efc9fb249871d5956c590f57438575717d442b21dc32eb86207d5ebdee06de36b2e82ba7:0",
+      "amountSompi": 256008386209,
+      "acceptingDaa": 4736,
+      "estimatedFeeSompi": 250000,
+      "estimatedChangeSompi": 256008136209
+    },
+    {
+      "stage": "final",
+      "carrier": "reference",
+      "outpoint": "81621df8af6f66a0df1ad8397abd639799d645e4ba30ece2ddb4bc5ce9df3f894a65df9e82bc6dc1e7935da5a8ca80e7e0fca375908adefe74db285fd64de251:0",
+      "amountSompi": 256014367417,
+      "acceptingDaa": 12022,
+      "estimatedFeeSompi": 250000,
+      "estimatedChangeSompi": 256014117417
+    },
+    {
+      "stage": "final",
+      "carrier": "disclosure",
+      "outpoint": "0ccf0405f216050c958935273e3c4105d3d0f8805266174a468d3944dfed1f4cb0baafc75535337a16e1e58ae40a83485b399b63066a7d616ecf8a3ada147a12:0",
+      "amountSompi": 256024512742,
+      "acceptingDaa": 14466,
+      "estimatedFeeSompi": 250000,
+      "estimatedChangeSompi": 256024262742
+    },
+    {
+      "stage": "award",
+      "carrier": "tag",
+      "outpoint": "1941a3d380fc4f368ae6a3e713d68f1474fa57548f22fae46e1f4f22f5cd01c201d10d0dc849240e5628fee0cbc7bf2b07f4d086ed0db0dcc75a227afb701087:0",
+      "amountSompi": 256043778308,
+      "acceptingDaa": 5632,
+      "estimatedFeeSompi": 250000,
+      "estimatedChangeSompi": 256043528308
+    },
+    {
+      "stage": "award",
+      "carrier": "reference",
+      "outpoint": "ac419942f84dc91db6d3498cb97b306859aaf9dd9f616eb12a191c6a49d5ef82b950d6b6534a6c873c6605d88e0049ca837115663f97db6b83516209885224c9:0",
+      "amountSompi": 256044699356,
+      "acceptingDaa": 5165,
+      "estimatedFeeSompi": 285000,
+      "estimatedChangeSompi": 256044414356
+    },
+    {
+      "stage": "award",
+      "carrier": "disclosure",
+      "outpoint": "9d7e58b31973042cce66e071deabedddc85a4fe56851b2f5f6b4dce033134be89d624ae2bc180b80cf78977a868ea0277947b0e8a2130d051e3287ac606561c7:0",
+      "amountSompi": 256044726534,
+      "acceptingDaa": 6781,
+      "estimatedFeeSompi": 250000,
+      "estimatedChangeSompi": 256044476534
+    }
+  ],
+  "excludedPreviouslyNamedInputs": 9,
+  "checks": [
+    "Exact registrant address and ML-DSA-87 script",
+    "Unspent non-coinbase output on all four nodes",
+    "Same amount and accepting DAA on all four nodes",
+    "No PALW or node-local reservation, stake bond or pending mempool/orphan spend observed",
+    "Excluded eight approved fee inputs and separate capital assignment fee candidate"
+  ]
+}
