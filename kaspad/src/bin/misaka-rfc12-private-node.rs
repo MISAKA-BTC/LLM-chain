@@ -233,7 +233,6 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             args.paid_devnet_manifest_selected = true;
             let mut config = Config::new(params);
             config.perf.adjust_to_consensus_params(&config.params);
-            kaspa_core::log::try_init_logger(&args.log_level);
             let runtime = Runtime::from_args(&args);
             let (core, rpc) = create_private_integration_core_with_runtime(&runtime, &args, private_fd_budget(&args)?, config)?;
             Arc::new(kaspa_core::signals::Signals::new(&core)).init();
