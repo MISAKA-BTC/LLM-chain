@@ -3055,7 +3055,14 @@ pub(super) fn fold_terminal_court(
         }
         Qf1TerminalUpdate::ExecClose(close, roots, hex64) if close.block == point.block && selected_parent == Some(close.selected_parent) => {
             let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("TB1 EXEC close has no preparation"))?;
-            if !route.aux.contains_key(&(TABLE, key(b'P', &close.preparation.as_bytes()))) {
+            if builder.extras.paid_devnet_common_exec_close {
+                if builder.state.tb1_common_preparation_assignment(close.preparation).is_none()
+                    || builder.state.tb1_prepared_mining_pair(close.preparation, close.selected_parent)
+                        .map_err(|_| mismatch("invalid TB1 EXEC close common preparation"))?.is_none()
+                {
+                    return Err(mismatch("TB1 EXEC close has no common preparation"));
+                }
+            } else if !route.aux.contains_key(&(TABLE, key(b'P', &close.preparation.as_bytes()))) {
                 return Err(mismatch("TB1 EXEC close has no preparation"));
             }
             if !builder.extras.private_moe2_registration {

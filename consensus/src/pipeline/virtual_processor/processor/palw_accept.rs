@@ -4245,6 +4245,7 @@ impl VirtualStateProcessor {
             model_evidence_window_daa: governance.map(|p| p.evidence_window_daa),
             common_admission_kernel: common_admission.then(|| kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(&self.native_redemption_params_v33, daa_score)).flatten(),
             private_moe2_registration: self.private_moe2_registration_from.is_some_and(|from| daa_score >= from),
+            paid_devnet_common_exec_close: self.native_redemption_params_v33.is_paid_devnet(),
             private_moe2_exec_close: None,
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),

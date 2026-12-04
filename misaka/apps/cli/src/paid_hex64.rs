@@ -407,7 +407,11 @@ pub fn review_final(
         return Err("public FOW1 Final is inactive".into());
     }
     let (_, deadline) = state.qf1_original_receipt(source.reference.claim).ok_or("missing Final Original")?;
-    if daa < deadline || state.tb1_exec_certificate(source.reference.close).is_none() {
+    let post_final = daa < deadline && params.is_paid_devnet()
+        && state.tb1_certified_exec(parent, source.reference.close)
+            .and_then(|(receipt, _)| ExecCloseCarrier::read_accepted_registration(close, &receipt, source.reference.slot).ok())
+            .is_some_and(|(_, registration, _)| registration.post_final.is_some());
+    if (daa < deadline && !post_final) || state.tb1_exec_certificate(source.reference.close).is_none() {
         return Err("Final requires the EXEC certificate and a closed Court window".into());
     }
     source.reference.check_parent_reservation(state, daa)?;
