@@ -113,3 +113,7 @@ harness = false
 
 [lints]
 workspace = true
+
+[[example]]
+name = "verify-paid-devnet"
+required-features = ["private-integration-config"]
