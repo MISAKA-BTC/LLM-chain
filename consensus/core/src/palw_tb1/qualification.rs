@@ -575,6 +575,22 @@ impl QualifiedExecPanel {
             return Err(invalid("joint Ready differs from the common assignment"));
         }
         let chain = palw_network_domain_v2_for(b"testnet-12", Some(PALW_T12_GENESIS.hash));
+        // A paid Devnet key opening was checked against its native domain at inclusion.
+        // Recover that domain from selected-chain records, also after IBD or a handover.
+        #[cfg(feature = "private-integration-config")]
+        let chain = match state.tb1_common_initial_recovery()? {
+            Some(initial) if initial.terms.genesis != PALW_T12_GENESIS.hash => {
+                let local = palw_network_domain_v2_for(
+                    crate::config::paid_devnet::NETWORK.to_string().as_bytes(), Some(initial.terms.genesis),
+                );
+                if state.tb1_common_duty_keys(epoch.assignment, 0)?.is_some_and(|key| key.network == local) {
+                    local
+                } else {
+                    chain
+                }
+            }
+            _ => chain,
+        };
         let pair = |purpose: RecoveryPurpose, kind: Tb1MiningPurpose| -> io::Result<_> {
             let i = purpose.ordinal() as usize;
             let schedule = &epoch.plan.rounds[i];

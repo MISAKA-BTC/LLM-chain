@@ -53,9 +53,18 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     let [config, profile, path, block, root, rest @ ..] = args else {
         return Err("expected CONFIG PROFILE CARRIAGE BLOCK ROOT".into());
     };
+    let mut rest = rest;
     let params = if matches!(command, "--read-t12-handover" | "--t12-common-role-control" | "--t12-fund-short-freeze" | "--t12-fund-common-ready" | "--t12-fund-common-vss" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-market" | "--read-t12-service" | "--read-t12-queue" | "--read-t12-sell-payout" | "--read-t12-position" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-review-mad2-enrollment" | "--t12-assign-model-capital" | "--t12-common-release-request" | "--t12-successor-custody") {
-        if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
-        kaspa_consensus_core::config::params::palw_t12_shipped_params()
+        if profile == "devnet-1" {
+            let [manifest, digest, economics, remaining @ ..] = rest else {
+                return Err("expected MANIFEST SHA256 RELEASE_PROFILE before command-specific arguments".into());
+            };
+            rest = remaining;
+            kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(profile, manifest.as_ref(), digest)?.assemble(economics.as_ref())?
+        } else {
+            if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
+            kaspa_consensus_core::config::params::palw_t12_shipped_params()
+        }
     } else {
         fixture_params(&PalwDrillSaltV1::from_bytes([31; 32]).unwrap(), config.as_ref(), profile)?
     };

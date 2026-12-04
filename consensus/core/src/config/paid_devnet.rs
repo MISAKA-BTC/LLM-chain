@@ -73,6 +73,17 @@ impl GenesisManifest {
         self.predecessor.id()
     }
 
+    /// Shared command-line boundary for nodes, ledger readers and seat signers.
+    pub fn load_pinned(network: &str, path: &Path, digest: &str) -> Result<Self, String> {
+        let mut pin = [0; 32];
+        if digest.len() != 64 {
+            return Err("expected a 64-hex manifest pin".into());
+        }
+        faster_hex::hex_decode(digest.as_bytes(), &mut pin).map_err(|e| e.to_string())?;
+        let network = network.parse().map_err(|e: crate::network::NetworkIdError| e.to_string())?;
+        Self::load(network, path, pin).map_err(|e| e.to_string())
+    }
+
     pub fn recovery_daa(&self) -> u64 {
         self.recovery_daa
     }

@@ -150,10 +150,15 @@ impl Exchange {
             Err(e) => return Err(e),
         };
         let mainnet = params.mainnet_paid_tb1_profile().is_some();
-        if !file.metadata()?.is_file() || file.metadata()?.len() > 65536 || (!mainnet && params.genesis.hash != PALW_T12_GENESIS.hash) {
+        let devnet = params.is_paid_devnet();
+        if !file.metadata()?.is_file() || file.metadata()?.len() > 65536 || (!mainnet && !devnet && params.genesis.hash != PALW_T12_GENESIS.hash) {
             return Err(io::Error::other("invalid public TB1 successor configuration"));
         }
         let settings: Settings = serde_json::from_reader(file.take(65537))?;
+        if devnet && !matches!(&settings, Settings::Follow(p) if p.legacy_journal_slot.is_none()
+            && p.listen.ip().is_loopback() && p.endpoints.values().all(|a| a.ip().is_loopback() && a.port() != 0)) {
+            return Err(io::Error::other("paid Devnet custody requires common duties and loopback peers"));
+        }
         let listen = match &settings {
             Settings::Pinned(p) if !mainnet && p.slot < 4 => { check_peers(&p.peers)?; p.peers[p.slot] }
             Settings::Follow(p) if p.listen.port() != 0 && p.legacy_journal_slot.is_none_or(|s| !mainnet && s < 4) => {
