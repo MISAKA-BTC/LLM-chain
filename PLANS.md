@@ -1133,3 +1133,9 @@ Mac候補 `0af744b3ddcb00a54583c97ec943ee2f7ff2ec7a` でprivate nodeのoffline l
 12 GiBを保護する容量監視が12.25 GiBで4プロセスを停止した。停止後の実空きは 13,147,312,128 bytes。ビルドのリンクと旧バイナリ保存が重なった時点には12,565,316 KiBを観測し、12 GiBを17,596 KiB下回った。DB、鍵、journal、モデルは保存した。最初のheartbeatは次のブロックがclockを進めるためのもの。TB1の3署名再始動、MAD2、実有償Claim、G14、Final、PALW受賞ブロック、決済、POSITIONは未実証。4台の選択状態root・UTXO commitmentを同一checkpointのRPCで実測する作業も未完了。
 
 容量停止後、同じmanifest SHA-256を照合し、格納済みの前任plan（10,520 bytes）を取り出して、4台のjournalにある既存signing.seedからOpenSSLで導出したML-DSA-87公開鍵と席順に比較した。4/4が一致。署名・journal更新は行っていない。復旧署名者の通常経路は `confirm_common` で稼働中の選択台帳を照合してから署名するため、停止中の鍵照合は初回復旧認証の証跡に含めない。
+
+### 2026-12-04　候補2eba09fcfの4台再起動・初期復旧準備
+
+指定された別作業のCargo target 4件を削除し、42,364,829,696 bytesを回収。同じMacバイナリ・genesis・DB・鍵・journalの4台を再起動した。初回heartbeatを全台で再読し、同じ選択ブロック・親・PALW state root・UTXO commitment・params・scheduleを確認。さらに再起動後の新しい選択ブロック `f3f7b0071ba0f1a71fe6dd38b9a9dc46c13a6b655d229f7a799752d18754a60dbaa4f62a2f6378ecf8dba6c4ef0ea2d5b1912c7d04c9cec83ae81de1e13a6cc2`（DAA 1、blue 4）で同項目と4つの異なるpeer IDをRPC検証した。状態ディレクトリの restart-heartbeat-selected.json、live-recovery-fleet-boundary.json。4ノードの接続数は中心3、他は各1。genesisのBond担保0–7と別に、各owner宛の手数料出力41–48（各10,000,000,000 sompi）を4台のUTXO indexで照合した。four-node-fee-floats.json に保存した。
+
+復旧カレンダーの未署名ドラフトは、最初の同時VSS案ではcompute容量100,000に対して140,889を要した。固定容量表を保ちPANEL・EXEC・ROLEのVSS期間をずらした案で、共通CLIによる初代・後継・ローリング世代の予約検査を通過。通過案の採用・署名・支出は未実施。DAA 128前のネイティブpreviewは通常の発効検査で拒否された。実際のblue/DAA、未決責任、発効後の状態・資金・アンカーを照合してから署名する。独立レビュー未実施。
