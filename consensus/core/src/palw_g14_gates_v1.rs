@@ -646,6 +646,15 @@ fn isolated_g14_genesis(
 }
 
 impl Params {
+    /// Startup authorization for the release G14 rules on the manifest-pinned private rehearsal.
+    /// This supplies no release evidence. Only startup record lookups use this predicate.
+    pub(crate) fn paid_devnet_g14_start_at(&self, daa: u64) -> bool {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest().is_some_and(|m| m.g14_activation_daa() == daa) }
+        #[cfg(not(feature = "private-integration-config"))]
+        { let _ = daa; false }
+    }
+
     /// **Is this ruleset on an isolated G14 test genesis?** Its genesis payload ends with the marker and a non-zero isolation digest, its
     /// merkle root and hash recompute, and it is not a mainnet. No shipped preset's genesis carries the marker.
     pub fn has_isolated_g14_genesis_v1(&self) -> bool {
@@ -829,6 +838,9 @@ impl Params {
         let Some(at) = fence.armed(self) else { return Ok(()) };
         if self.has_isolated_g14_genesis_v1() {
             return Ok(());
+        }
+        if self.paid_devnet_g14_start_at(at.daa_score()) {
+            return self.validate_palw_court_policy_completeness_v1(fence);
         }
         match palw_g14_arming_record_admits_v1(fence, self.palw_arming_record_genesis_v1(), at.daa_score(), records) {
             Ok(()) => self.validate_palw_court_policy_completeness_v1(fence),
@@ -1112,7 +1124,8 @@ impl Params {
                 ));
             }
         }
-        if self.has_isolated_g14_genesis_v1() {
+        if self.has_isolated_g14_genesis_v1() || (self.paid_devnet_g14_start_at(at.daa_score())
+            && cost == &crate::palw_g14_values_v1::PALW_G14_TIR_FRAME_COST_ESTIMATE_V1) {
             return Ok(());
         }
         crate::palw_tir_frame_cost_v1::palw_tir_frame_cost_record_admits_v1(

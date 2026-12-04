@@ -393,7 +393,7 @@ impl Params {
         // mixed-binary drills across the switch) are admitted only by a pinned arm-readiness record (lane rfcgap-b, 2026-10-22: was a
         // fixed refusal). The list is empty, so arming stays refused whatever the chain says. An isolated
         // G14 test genesis skips the pin, as the other G14 gates do.
-        if self.has_isolated_g14_genesis_v1() {
+        if self.has_isolated_g14_genesis_v1() || self.paid_devnet_g14_start_at(at) {
             return Ok(());
         }
         palw_model_tier_arming_record_admits_v1(self.palw_arming_record_genesis_v1(), fence, records).map_err(PalwModeV2Error::Invalid)

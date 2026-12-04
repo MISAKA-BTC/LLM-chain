@@ -1074,6 +1074,7 @@ impl Params {
         }
         for fence in PalwRfc0018GatedFenceV1::ALL {
             if let Some(at) = fence.armed(self) {
+                if self.paid_devnet_g14_start_at(at) && fence == PalwRfc0018GatedFenceV1::IndependentlyWorkCertifiedV1 { continue; }
                 palw_rfc0018_arming_record_admits_v1(fence, self.palw_arming_record_genesis_v1(), at, records)
                     .map_err(PalwModeV2Error::Invalid)?;
             }

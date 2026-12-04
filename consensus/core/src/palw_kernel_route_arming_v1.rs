@@ -245,7 +245,7 @@ impl Params {
                 }));
             }
         }
-        if self.has_isolated_g14_genesis_v1() {
+        if self.has_isolated_g14_genesis_v1() || self.paid_devnet_g14_start_at(at.daa_score()) {
             return Ok(());
         }
         match palw_kernel_route_arming_record_admits_v1(fence, self.palw_arming_record_genesis_v1(), at.daa_score(), records) {

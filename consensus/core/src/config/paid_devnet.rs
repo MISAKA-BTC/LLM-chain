@@ -103,11 +103,15 @@ impl GenesisManifest {
         ].into_iter().enumerate() {
             palw_t12_arm_fence_list_at_v1(params, fences, before_full(14 - i as u64));
         }
-        palw_t12_arm_after_int13_at_v1(params, PALW_T12_G14_17000_FENCES_V1, before_full(4));
+        palw_t12_arm_after_int13_at_v1(params, PALW_T12_G14_17000_FENCES_V1, Some(self.g14_activation_daa()));
         params.palw_model_panel_one_v1 = before_full(3).map(ForkActivation::new);
         params.palw_model_panel_one_retention_v1 = before_full(2).map(ForkActivation::new);
         params.palw_common_admission_v1 = before_full(1).map(ForkActivation::new);
         params.palw_full_protocol_v1 = Some(ForkActivation::new(self.full_daa));
+    }
+
+    pub(crate) fn g14_activation_daa(&self) -> u64 {
+        self.full_daa - 4
     }
 
     pub fn recovery_daa(&self) -> u64 {
