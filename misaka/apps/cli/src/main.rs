@@ -720,7 +720,7 @@ enum MiningCmd {
         materials: std::path::PathBuf,
         #[arg(long)]
         provider_seed: std::path::PathBuf,
-        #[arg(long, alias = "output")]
+        #[arg(long)]
         output_assignments: std::path::PathBuf,
     },
     /// Review and fund a provider-signed PANEL close for the common TB1 generation.
