@@ -1136,3 +1136,5 @@ IBMでは候補を専用network namespaceの空DBと当該profileで起動して
 - IBMで候補ノード直系の修正版CLI 7578cb0d8 のreleaseビルドが12:52:39 JSTに終了0。埋め込み40桁commitとSHA256 b227fc46dbf3825898755febb553c7e035cc8096a96b3fafdbfd820b3021edfb を照合した。同じ実行ファイル・採択済みprofileでDAA 24,617から24,618への切替をオフラインで再生し、事後Court・Ticket・モデル認可・役務容量の4項目が境界で有効となった。これはCLI設定の実行確認で、実ClaimのFinal・公開配備は未実施。[ビルドと境界の照合](docs/evidence/palw/testnet12-candidate-2b67d21/isolated-cli-release.json)
 
 - 113の隔離pruned IBDが終了0。受信側はtestnet-12 genesisから同期し、DAA 22,920・blue score 106,036の基準ブロックで供給側とPALW・UTXO commitment、選択親の状態root、genesis、params、scheduleが一致した。最後の1ブロックの受理取引IDも一致。候補kaspadと設定のdigestを照合済み。archival IBDは同候補で別途確認する。[pruned照合結果](docs/evidence/palw/testnet12-candidate-2b67d21/pruned-verified.json)・[受理取引](docs/evidence/palw/testnet12-candidate-2b67d21/pruned-accepted.json)
+
+- 修正版CLI 7578cb0d8 のLinux実行ファイルを隔離試験先で再度digest照合し、通常のBorsh RPCから候補kaspadの供給側・archival受信側を読み取った。供給側のDAA 22,920・sinkはpruned IBDの照合済み先端と一致。受信側はgenesisから同期開始。署名・送信を伴わないCLI接続試験で、Finalの実証は別工程。[CLIのDAG照会](docs/evidence/palw/testnet12-candidate-2b67d21/isolated-cli-dag.json)
