@@ -1,6 +1,7 @@
 """Prepare the public devnet-1 genesis input while retaining each seat's seeds locally."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -68,6 +69,10 @@ def prepare(state):
     path = state / "paid-genesis-v1.borsh"
     if install(path, manifest) != manifest:
         raise ValueError("retained manifest differs from the current seat keys or genesis terms")
+    plan_id = hashlib.sha3_512(b"MISAKA/private/TB1/isolated-bootstrap/v1" + plan).hexdigest()
+    public_plan = (json.dumps({"planId": plan_id, "planBorshHex": plan.hex()}, indent=2) + "\n").encode()
+    if install(state / "predecessor-plan.json", public_plan) != public_plan:
+        raise ValueError("retained predecessor plan differs from the Devnet genesis")
     return hashlib.sha256(manifest).hexdigest()
 
 

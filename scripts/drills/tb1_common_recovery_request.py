@@ -1296,11 +1296,14 @@ def review_role_continuation(proposal, terms, opening, profile=None):
 
 
 def bound_successor_keys(seats, materials):
+    return _bound_successor_keys(seats, materials, b'testnet-12', GENESIS)
+
+
+def _bound_successor_keys(seats, materials, net, genesis):
     """Hash the ordered public key files produced by prepare_common_role_keys."""
     if len(seats) != 4 or len(materials) != 4:
         raise ValueError('four successor keysets required')
-    net = b'testnet-12'
-    network = hashlib.blake2b(struct.pack('<Q', len(net)) + net + bytes.fromhex(GENESIS),
+    network = hashlib.blake2b(struct.pack('<Q', len(net)) + net + digest(genesis, 64),
                               key=b'misaka-palw/attempt-v2/network-domain/v1').digest()
     commitments = bytearray()
     used = set()
@@ -1326,6 +1329,16 @@ def bound_successor_keys(seats, materials):
 def successor_key_bindings(seats, materials):
     encode_common_seats(seats)
     roots = bound_successor_keys(seats, materials)
+    return [dict(seat=i, **seat, keyCommitment=roots[64*i:64*(i+1)].hex())
+            for i, seat in enumerate(seats)]
+
+
+def paid_devnet_successor_key_bindings(seats, materials, manifest_genesis):
+    """Use the genesis returned by the native devnet-1 manifest loader."""
+    encode_common_seats(seats)
+    if manifest_genesis == GENESIS:
+        raise ValueError('public testnet genesis in paid Devnet request')
+    roots = _bound_successor_keys(seats, materials, b'devnet-1', manifest_genesis)
     return [dict(seat=i, **seat, keyCommitment=roots[64*i:64*(i+1)].hex())
             for i, seat in enumerate(seats)]
 

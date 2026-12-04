@@ -819,6 +819,10 @@ class CommonRecoveryTest(unittest.TestCase):
         bindings = r.successor_key_bindings(seats, materials)
         self.assertEqual(b''.join(bytes.fromhex(row['keyCommitment']) for row in bindings), expected)
         self.assertEqual([row['seat'] for row in bindings], list(range(4)))
+        local = r.paid_devnet_successor_key_bindings(seats, materials, 'ab' * 64)
+        self.assertTrue(all(a['keyCommitment'] != b['keyCommitment'] for a, b in zip(local, bindings)))
+        with self.assertRaisesRegex(ValueError, 'public testnet'):
+            r.paid_devnet_successor_key_bindings(seats, materials, r.GENESIS)
         with self.assertRaisesRegex(ValueError, 'noncanonical'):
             r.successor_key_bindings(seats[::-1], materials)
         with self.assertRaisesRegex(ValueError, 'repeated bond'):
