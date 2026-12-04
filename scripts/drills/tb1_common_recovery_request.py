@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import struct
+import subprocess
 from pathlib import Path
 
 from tb1_public_carrier_capacity import check_public_carriers
@@ -359,7 +360,7 @@ def encode_common_seats(seats):
     return encoded
 
 
-def body_for(proposal, old_exec_release):
+def body_for(proposal, old_exec_release, *, genesis=GENESIS, predecessor=PREDECESSOR):
     fields(proposal, 'ruleset stableAnchor validFromDaa deadlineExclusiveDaa suite seats rounds serviceFromDaa '
            'serviceUntilExclusive evidenceUntilExclusive exposureSompi maxCandidates')
     start, end, service, until, evidence, exposure = (
@@ -399,7 +400,7 @@ def body_for(proposal, old_exec_release):
     if a[5] >= b[5] or ex['releaseFromDaa'] >= pa['releaseFromDaa'] or a[5] - max(a[4], b[4]) < 2:
         raise ValueError('EXEC/PANEL schedule lacks the required joint preparation interval')
     schedule = hash_bytes('MISAKA/TB1/common-duty/first-schedule/v2', plan)
-    return (bytes.fromhex(GENESIS) + ruleset + bytes.fromhex(PREDECESSOR)
+    return (digest(genesis, 64) + ruleset + digest(predecessor, 64)
             + struct.pack('<Q', 1) + digest(proposal['stableAnchor'], 64) + struct.pack('<QQ', start, end)
             + plan + suite + schedule + struct.pack('<QQQQI', service, until, evidence, exposure, maximum) + encoded)
 
@@ -1353,11 +1354,11 @@ def review_packet(body, manifest, witness):
     return body + manifest + witness
 
 
-def review_selected_assignment(rpc, body, manifest, witness, pay_address=None):
+def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *, network="testnet-12", genesis=GENESIS):
     packet = review_packet(body, manifest, witness)
     dag = rpc.call('getBlockDagInfo')
-    if dag['network'] != 'testnet-12' or rpc.call('getPalwNodeStatus')['genesisHash'] != GENESIS:
-        raise ValueError('expected the pinned testnet-12 genesis for common recovery preview')
+    if dag['network'] != network or rpc.call('getPalwNodeStatus')['genesisHash'] != genesis:
+        raise ValueError('expected the pinned network and genesis for common recovery preview')
     if rpc.call('getServerInfo')['isSynced'] is not True:
         raise ValueError('common recovery preview requires a synchronized node')
     tip = dag['sink']
@@ -1430,6 +1431,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('manifest', type=Path, help='original bootstrap manifest JSON')
     p.add_argument('proposal', type=Path)
+    p.add_argument('--paid-devnet', nargs=4, metavar=('VERIFIER', 'MANIFEST', 'SHA256', 'RELEASE_PROFILE'),
+                   help='use the devnet-1 genesis and recovery terms checked by verify-paid-devnet')
     output = p.add_mutually_exclusive_group()
     output.add_argument('--body-out', type=Path, help='write the exact bytes to sign')
     output.add_argument('--review-out', type=Path, help='write the complete public packet for each local common-authorize signer')
@@ -1469,19 +1472,46 @@ def main():
         if args.protected_block_mass is None or min(args.protected_block_mass) <= 0:
             p.error('export requires --protected-block-mass with positive reserved Court and ordinary processing requirements in both columns')
     try:
+        local = None
+        network, genesis, predecessor = 'testnet-12', GENESIS, PREDECESSOR
+        if args.paid_devnet:
+            verifier, path, pin, economics = args.paid_devnet
+            result = subprocess.run([verifier, 'devnet-1', path, pin, economics], capture_output=True, text=True)
+            if result.returncode:
+                raise ValueError(f"Devnet profile validation failed: {result.stderr.strip()}")
+            local = json.loads(result.stdout)
+            if (local['network'] != 'devnet-1' or local['manifestSha256'] != pin
+                    or local['genesis'] == GENESIS or local['predecessorPlan'] == PREDECESSOR
+                    or local['capacityPolicy'] != ADOPTED_STAGE_POLICY_ID):
+                raise ValueError('unexpected paid Devnet recovery profile')
+            network, genesis, predecessor = local['network'], local['genesis'], local['predecessorPlan']
         public = json.loads(args.manifest.read_bytes())
         manifest = bytes.fromhex(public['planBorshHex'])
-        if (len(manifest) != 10520 or public['planId'] != PREDECESSOR or
-                hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', manifest).hex() != PREDECESSOR):
-            raise ValueError('manifest differs from the pinned original testnet-12 plan')
+        if (len(manifest) != 10520 or public['planId'] != predecessor or
+                hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', manifest).hex() != predecessor):
+            raise ValueError('manifest differs from the pinned predecessor plan')
         proposal = json.loads(args.proposal.read_bytes())
-        body = body_for(proposal, struct.unpack_from('<Q', manifest, 64 + 4 * 2592 + 6 * 8)[0])
+        if local and proposal['ruleset'] != dict(baseConsensusParamsId=local['predecessorParamsId'],
+                initialRecoveryActivationDaa=local['recoveryDaa'], commonRolesActivationDaa=local['recoveryDaa'],
+                stagePolicyId=local['capacityPolicy']):
+            raise ValueError('proposal differs from authenticated Devnet recovery terms')
+        body = body_for(proposal, struct.unpack_from('<Q', manifest, 64 + 4 * 2592 + 6 * 8)[0],
+                        genesis=genesis, predecessor=predecessor)
         duty_assignment = hash_bytes(COMMON_RECOVERY_CONTEXT, body).hex()
         witness = args.validator_witness.read_bytes() if args.validator_witness else b''
         if witness:
             raise ValueError("all-bond recovery requires an empty roster witness")
         boundary_review = None
-        if args.fleet_boundary:
+        if args.fleet_boundary and local:
+            observation = json.loads(args.fleet_boundary.read_bytes())
+            checkpoint, nodes = observation['checkpoint'], observation['nodes']
+            expected = dict(genesis=genesis, params=local['consensusParamsId'], schedule=local['consensusScheduleId'])
+            if (len(nodes) != 4 or len({node['peer'] for node in nodes if node['peer']}) != 4
+                    or any(row[k] != v for row in [checkpoint, *nodes] for k, v in expected.items())
+                    or any(uint(node['virtualDaa']) < uint(checkpoint['daa']) for node in nodes)):
+                raise ValueError('expected four selected-chain observations matching the authenticated Devnet')
+            boundary_review = dict(initialRecoveryActivationDaa=local['recoveryDaa'], commonRolesActivationDaa=local['recoveryDaa'])
+        elif args.fleet_boundary:
             from palw_fleet_pin import recovery_boundary
             observation = json.loads(args.fleet_boundary.read_bytes())
             boundary_review = recovery_boundary(observation)
@@ -1512,7 +1542,9 @@ def main():
         context = KEY_BOUND_RECOVERY_CONTEXT if key_bound else COMMON_RECOVERY_CONTEXT
         seat_bindings = []
         if key_bound:
-            seat_bindings = successor_key_bindings(proposal['seats'], [json.loads(path.read_bytes()) for path in args.successor_public_keys])
+            materials = [json.loads(path.read_bytes()) for path in args.successor_public_keys]
+            seat_bindings = (paid_devnet_successor_key_bindings(proposal['seats'], materials, genesis) if local else
+                             successor_key_bindings(proposal['seats'], materials))
             body += b''.join(bytes.fromhex(seat['keyCommitment']) for seat in seat_bindings)
         assignment = hash_bytes(context, body).hex()
         loads = capacity_review(proposal, short_freeze=short, authenticated_handover=key_bound,
@@ -1533,7 +1565,9 @@ def main():
             from contextlib import closing
             from misaka_wrpc_json import WsRpc
             with closing(WsRpc(port=args.timing_rpc_port, timeout=10)) as rpc:
-                samples = observe_timing(rpc, headers=512) if key_bound else observe_timing(rpc)
+                if local and rpc.call('getPalwNodeStatus')['genesisHash'] != genesis:
+                    raise ValueError('timing node differs from the selected Devnet genesis')
+                samples = observe_timing(rpc, headers=512 if key_bound else 193, network=network)
                 if not key_bound:
                     depths = publication_depths(rpc, samples[0])
                 if key_bound:
@@ -1577,7 +1611,8 @@ def main():
             from contextlib import closing
             from misaka_wrpc_json import WsRpc
             with closing(WsRpc(port=args.preview_rpc_port, timeout=30)) as rpc:
-                native_preview = review_selected_assignment(rpc, body, manifest, witness, args.preview_pay_address)
+                native_preview = review_selected_assignment(rpc, body, manifest, witness, args.preview_pay_address,
+                                                            network=network, genesis=genesis)
         vote_review = None
         if args.carrier_out or args.check_signatures:
             if not args.approved_assignment:
@@ -1611,7 +1646,7 @@ def main():
         elif args.body_out:
             with args.body_out.open('xb') as dst:
                 dst.write(body)
-        print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
+        print(json.dumps(dict(proposal=proposal, genesis=genesis, predecessor=predecessor, generation=1,
                               fleetBoundary=boundary_review, nativePreview=native_preview, signatureReview=vote_review, context=context if reviewed_policy else None, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(),
                               assignment=assignment if reviewed_policy else None, bodyBytes=len(body) if reviewed_policy else None,
                               roleContinuation=continuation, successorKeyBindings=seat_bindings, publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,
