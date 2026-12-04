@@ -1167,3 +1167,17 @@ RFC-0007 §2に沿って、保存済みのprogram、layout、inventory、tokeniz
 手数料UTXO 46、47、48をそれぞれ同じ所有者への16出力に分割した。各取引は同一候補の ValidatorKey::build_funded_split_tx を使い、Devnet manifest・genesis・元UTXO・所有者を照合。最初の250,000 sompi提示は手数料不足で拒否され、全台で未使用を再確認した。実際の最低額301,560 sompiで3件を送信し、DAA 4 / blue 10で全4台の索引に48出力、合計29,999,095,320 sompiを確認した。3件のtxid・全出力・選択rootは four-node-worker-fee-outputs.json に収録。手順は publish_worker_fee_splits.py と observe_worker_fee_splits.py。モデルbinding、委員登録、TB1復旧の予定入力とは重複しない。
 
 資本割当とMOE3 POSITION売買の既存CLIはDevnet用プロファイル引数の対象外だった。専用CLIでこれらの操作を許可し、genesisモデルの初回割当ではmanifestが指定したモデルと最初の採掘Bondを照合する変更を追加した。資本割当を資金化する際のMAD2正式YES、descriptor、MOE3市場、所有署名、金額、UTXO検査は維持。公開網の指定は従来どおりDevnet用プロファイル読込前に拒否する。この時点の署名・割当・売買は未実施。
+
+CLI専用候補 1649f88fedec199afecafd5f205929ad44533e91 は8分52秒でビルド終了、SHA-256 `10441a1ad7021407298327386f0fb28c90d50913a6b20cb04f374c48507eceef`、埋め込みfull commitを確認した。Nodeは同じ 3a4754758 のまま。check_capital_cli.py の9ケースで、Devnetでは資本割当の金額0と期限切れのPOSITION売買を通常条件で拒否し、mainnetとtestnet-12では3操作ともDevnetプロファイルの指定を拒否した。capital-cli-1649f88fe.json。保存した4本のMAD2公開鍵と各席のballot鍵を照合し、TB1と別の署名journalを準備した。独立レビュー未実施。
+
+4台のネイティブSDKが同じ選択headerに対してRPC carriage全ページを取得・復元し、親状態のcommitmentを検証した。read_model_duty.py --prior の実測は親DAA 8、TB1復旧前の結合済み席0。対象のSmolLM2 binding fenceは、4台のgetPalwFenceScheduleで `palw_tir_container_identity_v1` がDAA 12に設定されていることを確認した。four-node-container-fence.json。
+
+SmolLM2のgenesis container bindingを通常の有償取引で送信し、選択DAA 13、blue score 27で4台すべての登録DAAとcontainer rootが一致した。手数料411,850 sompi、txid `ab004c05c4eb3b51e272556241a0f0096a3fccddd3407e81b926fc87bf1fbd9e74fd98a1c89d63c8c55232f673d321b49b1b7459f0b646b77467c3b1d77f524e`。four-node-genesis-container-binding.json に選択block、PALW・UTXO commitment、4台の照合結果を記録。これは隔離候補の初期bindingの実測であり、MAD2採択と有償ClaimのFinalは別途検証する。
+
+SmolLM2 bindingの実際の釣銭から第1署名者用に16個のUTXOを生成した。選択DAA 13・blue 28で4台の各16出力と総額9,999,286,590 sompiが一致した（four-node-first-worker-fee-outputs.json）。4署名者合計64出力のうち60個をReady・freeze・release等の手数料用に指定し、各署名者に独立したSCHEDULE通信鍵のpeer設定を適用。同じ4 DBで再起動し、同じblock・PALW commitment・UTXO commitment・genesis・params・scheduleを再取得した（worker-reload-before.json、worker-reload-after.json）。4台のSDKによる親状態の復元も一致、DAA 13で後継の登録済み席数0。専用台帳以外への送信は行っていない。
+
+実行予定の入力をUTF-8の `Hello`（改行なし）とし、保存済みSmolLM2 tokenizerとgenesisの登録commitmentを照合した。ネイティブの登録済みdecoderでtoken ID 19556、frame 96 token、最大生成2 token、必要なtrace容量99葉。採択済みのCourt条件で当選時の予約量20,089,560 bytes、直接反証のcompute mass 49,837・transient mass 113,668を計算。手順は inspect_paid_job.rs、実測は paid-smol-job-01-geometry.json。モデルの正式YES・EXEC乱数・当選・Claimはこの準備測定の対象外。
+
+4台のcapital-assignment照会で元Bond :0はactive、未割当。SmolLM2のselectedEpochAllocationは空。実行中のmanifestから組み立てた配分policyは起点DAA 12、epoch 720 DAA、seasoning 1 epoch。epoch 0で初回割当を収録すると通常の昇格条件 `submitted_epoch + 1 + seasoning_epochs` により発効下限はDAA 1,452。初回TB1役務の終端DAA 395を越える。これは初回割当の発効下限の計算であり、資本割当・最初の予算確保・実受賞の実測値は引き続き各世代の選択台帳で照合する。証跡 paid-job-allocation-profile.json と pre-recovery-capital-clock-*.json。
+
+選択DAA 16、blue 34の4台で共通admissionとQF1 fenceの発効を確認した。tb1-committeeのinitialRecoveryはinactive、currentProtocolActiveはfalse、G14設定は1席。QF1機能の発効とSmolLM2有償枠の正式な認可を区別する。four-node-qf1-fence-before-recovery.json。capture_common_preparation.py --before は同じ候補のネイティブSDKで4台の親台帳を開き、初回復旧前のcohort authority、successor、EXEC/PANEL共同Readyの3件がすべて空であることを確認した。
