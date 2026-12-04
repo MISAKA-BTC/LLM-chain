@@ -53,14 +53,16 @@ class FinalCollectionTest(unittest.TestCase):
               patch.object(t12, "pinned_carriage", return_value=state) as carriage,
               patch.object(t12, "block_read", side_effect=read_block),
               patch.object(t12.subprocess, "check_output",
-                           side_effect=[json.dumps(report), json.dumps(verified)])):
-            result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root)
+                           side_effect=[json.dumps(report), json.dumps(verified)]) as reader):
+            result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root, root.parent / "profile.json")
+            self.assertTrue(all(call.args[0][2] == str((root.parent / "profile.json").resolve()) for call in reader.call_args_list))
             self.assertEqual(carriage.call_count, 4)
             return result
 
     def test_requires_native_winner_and_stable_four_node_result(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
+            (root / "profile.json").write_text("{}")
             for reason, kwargs in (("checkpoint moved", dict(reorg=True)), ("winner-only", dict(winner=False)),
                                    ("out of selected-chain order", dict(swapped_publications=True)), ("approval body missing", dict(approval=False)), ("consensus profile", dict(wrong_profile=True)),
                                    ("different checkpoint", dict(wrong_child=True)), ("different EXEC close DAA", dict(wrong_cut=True)),

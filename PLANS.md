@@ -1122,3 +1122,5 @@ IBMでは候補を専用network namespaceの空DBと当該profileで起動して
 - 4台で稼働中の起動引数（IBM 31、seat5・seat7各28、95は17）を照合し、配布候補・設定・3宣言を固定した起動スクリプトの引数展開を確認した。サービス切替は未実施。IBMの既設 trusted checkpoint はDAA 21,645と同じブロックを指定する一方、旧設定ID `edf47229…` を含む。4台と候補供給側で当該ブロックの選択・UTXO・PALW・genesisが一致したため、IBM候補用には同じ履歴を採択済みprofileのID `448983ff…` に結合した。archival受信試験はこの条件でstaging commitと復元後の選択を検査する。[チェックポイント照合](docs/evidence/palw/testnet12-candidate-2b67d21/ibm-checkpoint-profile.json)
 
 - DAA 24,236でTB1・SmolLM2認可・MAD2担保同意用の既指定8入力を4台で照合した。所有者・額・元DAAが一致し、mempool競合とstake拘束は0件。DAA 24,237の各台のPALW拘束・ローカル予約との重複も0件。署名・支出直前には再照合する。[入力と照合時の選択枝](docs/evidence/palw/testnet12-candidate-2b67d21/precut-fee-input-check.json)
+
+- 同一Claimの4台Final照合ツールがtestnet-12の素のpresetを読み、配布用overrideを無視する箇所を修正した。読取専用CLIに4台と同一のprofileを渡し、検証済み設定でstateを開いて、params・schedule・commitmentを照合する。Python側の対象試験2件成功。補助Rust readerのコンパイル、実Finalでの照合は未実施。候補のノード・運用CLIのバイナリは従来と同じ。
