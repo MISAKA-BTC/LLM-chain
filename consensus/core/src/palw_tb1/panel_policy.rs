@@ -129,7 +129,14 @@ pub fn public_panel_policy_by_id(params: &crate::config::params::Params, id: Has
     let policy = if params.net.network_type() == crate::network::NetworkType::Mainnet {
         params.mainnet_paid_tb1_profile().ok_or_else(|| invalid("missing mainnet paid profile"))?.panel.clone()
     } else {
-        let mut policy = testnet12_panel_policy()?;
+        #[cfg(feature = "private-integration-config")]
+        let local = params.paid_devnet_manifest().map(|manifest| manifest.panel());
+        #[cfg(not(feature = "private-integration-config"))]
+        let local: Option<Tb1PanelPolicy> = None;
+        let mut policy = match local {
+            Some(policy) => policy,
+            None => testnet12_panel_policy()?,
+        };
         if params.is_palw_testnet12_genesis() && id == crate::config::params::Params::palw_t12_winner_panel_policy_id() {
             policy.candidates.sort_by_key(|(actor, _)| *actor);
         }

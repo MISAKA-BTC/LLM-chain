@@ -5682,7 +5682,8 @@ impl Params {
     pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
         self.palw_exec_schedule.filter(|p| p.plan_anchor != crate::Hash64::default() && self.palw_schedule_candidate_valid(p)
             && self.palw_tb1_common_roles_active_at(p.activation_daa)
-            && self.palw_t12_initial_recovery_active_at(p.activation_daa)
+            && (self.palw_t12_initial_recovery_active_at(p.activation_daa)
+                || (self.is_paid_devnet() && self.palw_common_recovery_active_at(p.activation_daa)))
             && self.palw_bmr1_policy.is_some_and(|bond| bond.from_daa <= p.activation_daa)
             && self.palw_winner_court_clock.is_some_and(|court| court.from_daa <= p.activation_daa && court.valid()))
     }
@@ -14245,7 +14246,7 @@ pub fn palw_v2_params_on_base(
         &crate::palw_fp_devnet_v3::PRIVATE_PAID_QF1_COURT_WINDOWS
     } else if base.has_private_paid_qf1_fast_genesis() {
         &crate::palw_fp_devnet_v3::PRIVATE_PAID_FAST_WINDOWS
-    } else if base.net.network_type == crate::network::NetworkType::Devnet {
+    } else if base.net.network_type == crate::network::NetworkType::Devnet && !base.is_paid_devnet() {
         &crate::palw_fp_devnet_v3::PALW_DEVNET_WINDOWS_V1
     } else {
         &crate::palw_fp_devnet_v3::PALW_RC_WINDOWS_V1
@@ -14254,7 +14255,7 @@ pub fn palw_v2_params_on_base(
     // Decision 4's seat floor is 130,000 MSK. testnet-12 runs the mainnet-assumed bonds too (user
     // decision 2026-09-24). Chosen by network like the windows above: testnet-11 and devnet keep the
     // policy floor, and their bundles and fingerprints do not move.
-    let min_collateral = if base.net.network_type == crate::network::NetworkType::Mainnet
+    let min_collateral = if base.is_paid_devnet() || base.net.network_type == crate::network::NetworkType::Mainnet
         || (base.net.network_type == crate::network::NetworkType::Testnet && base.net.suffix == Some(12))
     {
         crate::palw_fp_devnet_v3::PALW_MAINNET_MIN_COLLATERAL_SOMPI
