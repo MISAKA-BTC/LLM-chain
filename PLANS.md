@@ -1121,3 +1121,13 @@ Mac候補 `0af744b3ddcb00a54583c97ec943ee2f7ff2ec7a` でprivate nodeのoffline l
 `1fc07a7a8` で歴史的な発効リストの共通setterを使用し、隔離genesisのfull DAA 64に先立って順番に発効するよう修正。DAA 60 G14、61 ModelOne、62 retention、63共通受付。既存Macライブラリの個別検査による順序照合ではModelOne・retention・admission・fullの4件が成功。全体検査は発効記録を要求する。通常の記録照合関数の結果は公開genesis×18,400のみ受理、公開genesis×60、隔離genesis×18,400、隔離genesis×60は各 `NoRecord`（`check-kernel-record.log`）。既存ドリルには記録検査等を省略する別のgenesis markerがあるため本候補では使用していない。
 
 共通復旧のPython CLIにも `--paid-devnet VERIFIER MANIFEST SHA256 RELEASE_PROFILE` を接続。公開経路の既定値を維持し、隔離側は鍵commitmentと復旧bodyに固有のnetwork/genesis/predecessorを反映する。候補表出力には4ノード同一checkpointの観測が必要。既存回帰55件および復旧レビュー3件が成功。実Devnet manifestを既存検証バイナリへ渡した復旧準備CLIは発効記録不足で終了2。中間候補a866eab6aの検証CLIはcrate内限定APIを参照してcheck終了101。認証済みmanifestの公開getterへ改修し、e97e26e38の `cargo check --offline --locked -j 3 -p kaspa-consensus-core --features private-integration-config --example verify-paid-devnet` は終了0。現候補のノード実行バイナリは未作成。4台のDBは空のまま。公開testnet-12上の操作は実施していない。
+
+### 2026-12-04　隔離devnet-1の試験開始条件
+
+基準は `2b67d21d62e08d232139eed1afa4c9e1469e9e29`。Mac候補 `6e1a3cdc3f49aca7f9221c78fce30ceee4dd2751` のprivate nodeを既存targetにlocked・offlineでビルドした。SHA-256は `f8a747d59e4b95f74e292d65fcad4e910830f73d343951f4a0672fb9215b61a1`。Nodeの `--print-paid-devnet-genesis` と独立した検証CLIの両方が、同一のgenesis・params・scheduleを返した。manifest SHA-256は `3cda7d027af179aea1d05e26a9a94ce1b1e087810f375522197d6d20508a31e6`、paramsは `fa89ff55512314e42ea0c86f0c86c456b7323f22c114f48f860b3890fefe7fbc`、scheduleは `13f2bc8043d8afb9a7043c9f0e2529f9f07c8d5471764012b2a0a071031119ac`。前任4席、初期Bond 8件、G14発効DAA 60、full DAA 64、復旧DAA 128。Nodeで同じmanifestをtestnet-12・Mainnetに渡した検査とdevnet-1でpinを変えた検査は各終了1、正しいdevnet-1は終了0。公開網との通信は行っていない。
+
+1台目の起動はロガーの二重初期化で終了101。private node入口の重複1行を削除した候補は `2eba09fcfccdaedee05a4d62c44f34d9e1f0de56`。共通復旧リクエストの回帰試験55件が成功。独立レビューは未実施。Linux公開配布候補の検証は対象外。
+
+修正後のMacバイナリSHA-256は `10311c00dcc46897c3351d2618f90867a0821f19a32d3c449acf335bba5317c1`。同じ4件のprofile受理／拒否が再現した。起動コマンドは `PYTHONPATH=scripts/drills python3 ../mac-devnet-state-2b67d21d6/start_four.py /private/tmp/palw-g14-admission-sdk-target/debug/misaka-rfc12-private-node`。各ノードのRPCでgenesis、params、scheduleを照合した後、loopbackで接続した。2026-12-04 13:02 JSTにnode 1がheartbeat `d96332d3d5f04e469d9baf6296209c0d378841cc3266343d5bcb28bf854f16fa32d9e249d2f8732bb090535143788e8bdf32479f7d44ca4acb4e57454c5850bc` をsubmitし、node 2〜4もrelayで同じブロックを受理した。ログ4本と `../mac-devnet-state-2b67d21d6/four-node-heartbeat.json` に受理時刻を保存した。
+
+12 GiBを保護する容量監視が12.25 GiBで4プロセスを停止した。停止後の実空きは 13,147,312,128 bytes。ビルドのリンクと旧バイナリ保存が重なった時点には12,565,316 KiBを観測し、12 GiBを17,596 KiB下回った。DB、鍵、journal、モデルは保存した。最初のheartbeatは次のブロックがclockを進めるためのもの。TB1の3署名再始動、MAD2、実有償Claim、G14、Final、PALW受賞ブロック、決済、POSITIONは未実証。4台の選択状態root・UTXO commitmentを同一checkpointのRPCで実測する作業も未完了。
