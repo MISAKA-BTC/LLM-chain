@@ -124,6 +124,8 @@ def main():
     ap.add_argument("--commit", required=True)
     ap.add_argument("--params-file", type=Path, help="candidate's approved non-mainnet consensus overrides")
     ap.add_argument("--params-sha256", help="expected SHA256 of the exact override file")
+    ap.add_argument("--source-declaration", nargs=3, metavar=("CLASS_ID", "SHA256", "PATH"), action="append", default=[],
+                    help="authenticate this declaration on the isolated donor using the candidate node")
     ap.add_argument("--source-db", type=Path, required=True, help="sealed canonical datadir")
     ap.add_argument("--old-db", type=Path, help="sealed off-branch datadir for reorg")
     ap.add_argument("--old-tip", type=hash64)
@@ -158,6 +160,16 @@ def main():
         require(hashlib.sha256(raw).hexdigest() == args.params_sha256, "candidate profile digest differs")
         profile = root / "profile.json"
         profile.write_bytes(raw)
+    donor_args = ["--outpeers=0"]
+    declarations = {}
+    for class_id, expected_digest, filename in args.source_declaration:
+        require(re.fullmatch(r"[0-9a-f]{128}", class_id) and class_id not in declarations, "invalid or duplicate class ID")
+        raw = Path(filename).read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == expected_digest, "source declaration digest differs")
+        dest = root / f"{class_id}.declaration"
+        dest.write_bytes(raw)
+        donor_args.append(f"--palw-class-carriage={class_id}:{dest}")
+        declarations[class_id] = expected_digest
     copy_database(source, root / "source")
     copy_database(old, root / "receiver")
     deadline = time.monotonic() + args.timeout
@@ -171,8 +183,13 @@ def main():
             initial_status = rpc(42922, "getPalwNodeStatus")
             observer = stack.enter_context(closing(WsRpc(port=42922, timeout=60)))
             observer.call("subscribe", {"VirtualChainChanged": {"include_accepted_transaction_ids": True}})
-        server = start(stack, binary, root/"source", 42911, 42912, ["--outpeers=0"], False, profile)
+        server = start(stack, binary, root/"source", 42911, 42912, donor_args, False, profile)
         require(await_sink([recv, server], 42912, root, deadline)["sink"] == args.pin, "source DB is not at pin")
+        if declarations:
+            startup_log = (root / "source.log").read_text()
+            for class_id in declarations:
+                require(f"[palw-class-carriage] adopted the declaration for class {class_id} from" in startup_log,
+                        f"donor did not authenticate declaration for {class_id}")
         if args.old_tip:
             observe_removal(observer, args.old_tip, [recv, server], root, deadline)
             observer.close()
@@ -212,7 +229,7 @@ def main():
             removed = change["removedChainBlockHashes"]
             require(removed and removed[0] == args.old_tip and change["addedChainBlockHashes"], "old selected tip never left")
             (root / "reorg-first-page.json").write_text(json.dumps(change))
-        report = dict(commit=args.commit, sha256=args.sha256, paramsSha256=args.params_sha256, before=expected, final=actual, archival=args.archival,
+        report = dict(sourceDeclarations=declarations, commit=args.commit, sha256=args.sha256, paramsSha256=args.params_sha256, before=expected, final=actual, archival=args.archival,
                       removedFirstPage=len(removed) if args.old_tip else 0)
         (root / "verified.json").write_text(json.dumps(report, indent=2))
         print(json.dumps(report), flush=True)
