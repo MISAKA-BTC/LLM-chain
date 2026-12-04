@@ -1143,3 +1143,11 @@ Mac候補 `0af744b3ddcb00a54583c97ec943ee2f7ff2ec7a` でprivate nodeのoffline l
 ### 2026-12-04　隔離Devnet運用CLIの接続検証
 
 候補 3b64eecb761be3a6b76a3382ecc50378d85bb5bd のMac用 misaka を単一targetでビルドした。SHA-256 は 36156fde1930b55809159b37aec638de19188776516e2348a2702d6febc051df。DAA 7で同じ選択ブロックを返す4台のうち1台に対し、PYTHONPATH=scripts/drills python3 ../mac-devnet-state-2b67d21d6/check_committee_cli.py で5ケースを検査した。公開2網と非loopbackはRPC接続前に拒否し、誤ったpinはmanifest読込で拒否。正しいpinで実ノードの選択状態を照合し、発効前のMAD2担保同意レビューは funded MAD2 profile is inactive で終了した。committee-cli-profile-results.json に選択ブロック・CLI digest・全終了コードと出力を記録。担保同意、委員登録、投票は未成立。独立レビュー未実施。
+
+### 2026-12-04　隔離モデルの初期登録条件
+
+候補 513964d79 のMac Node（SHA-256 `23c118875366052c27a0f1ae50806ce85abd8c577edc24f7e41d04c9e475d69e`）とCLI（`52d62703a72a52a6ed19cc5a70bc7337631b24769b387b058f34d85da55cc895`）を一括ビルドした。従来の隔離manifestのgenesis・params・schedule・容量IDを再照合し、運用CLIでは公開網選択を拒否、隔離G14照会では存在しないブロックを拒否した。operator-build-checks-513964d79.json。既存4ノードのDAA 10でBond 0がactive、担保93,906,321,001,040 sompi、拘束ゼロ、別の手数料出力41が10,000,000,000 sompiであることを照合。registrant-bond-and-fee-four-node.json。
+
+現行3クラスには実行対象SmolLM2-1.7Bがない。発効後の登録に必要なBFT新規クラス審査はReadoutBindingのcontext 8192を要求し、実物のlayoutは512。既登録HEX64審査では元クラスと同じinventory・container bindingを要求する。発効前に登録する手順を採らず、未送信の登録準備を取り止めた。既存隔離genesisの台帳・鍵・journalを保持している。
+
+RFC-0007 §2に沿って、保存済みのprogram、layout、inventory、tokenizerから同じclass IDを再構成した。Devnet用v2 manifest案に14,002 bytesのモデル情報を含めた。SHA-256 `ef5fe170b34d19c33580e4e46130685faeecc8ea85661c32bd680cea7c4b2707`、初期機能DAA 16、復旧DAA 40。既存v1 manifestも元のdigestを再現。v2のモデルはgenesis登録候補で、HEX64の委員決定・実行・受賞は未実施。独立レビュー未実施。

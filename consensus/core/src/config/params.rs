@@ -9746,8 +9746,13 @@ pub fn palw_v2_params_with_class_rows_v1(
     // "figure measured under one configuration" defect ADR-0082 §1 opens with.
     let prompt_ids_form = params.palw_prompt_ids_form_at(0);
     let funded_tfo3 = params.has_tfo3_funded_genesis();
-    let tir_rules = if params.has_tfo3_model_genesis() {
-        params.palw_class_semantics_v1 = Some(ForkActivation::always());
+    let tfo3_model = params.has_tfo3_model_genesis();
+    #[cfg(feature = "private-integration-config")]
+    let paid_model = params.paid_devnet_manifest().and_then(|m| m.model.clone());
+    #[cfg(not(feature = "private-integration-config"))]
+    let paid_model: Option<(crate::Hash64, crate::palw_tir_class_v1::PalwTirClassV1)> = None;
+    let tir_rules = if tfo3_model || paid_model.is_some() {
+        if tfo3_model { params.palw_class_semantics_v1 = Some(ForkActivation::always()); }
         (crate::palw_tir_v1::PALW_T12_TIR_V1_ENTRY.set)(&mut params, Some(ForkActivation::always()));
         Some(crate::palw_tir_admission_v1::PalwTirAdmissionRulesV1::at(&params, 0).ok_or(invalid("missing genesis TIR rules"))?)
     } else {
@@ -10103,7 +10108,15 @@ pub fn palw_v2_params_with_class_rows_v1(
     if let Some(rules) = tir_rules {
         use crate::palw_state_v2::{PalwConsensusObjectV2, palw_genesis_registrant_bond_v1};
         let (artifact, class, canonical): (crate::Hash64, crate::palw_tir_class_v1::PalwTirClassV1, crate::palw_v2::PalwJobContextV2) =
-            borsh::from_slice(include_bytes!("tfo3-smollm2-genesis-class.borsh")).map_err(|_| invalid("invalid TFO3 genesis card"))?;
+            if let Some((inventory, class)) = paid_model {
+                use crate::palw_tir_attempt_v1::{palw_tir_attempt_canonical_v1, palw_tir_canonical_context_v1};
+                let canonical = palw_tir_attempt_canonical_v1(&class)
+                    .and_then(|job| palw_tir_canonical_context_v1(&class, class.class_id(&inventory), job))
+                    .ok_or(invalid("invalid canonical job in paid Devnet model opening"))?;
+                (inventory, class, canonical)
+            } else {
+                borsh::from_slice(include_bytes!("tfo3-smollm2-genesis-class.borsh")).map_err(|_| invalid("invalid TFO3 genesis card"))?
+            };
         let class_id = class.class_id(&artifact);
         let registration = crate::palw_tir_admission_v1::palw_tir_post_genesis_registration_v1(
             class,
@@ -10151,7 +10164,7 @@ pub fn palw_v2_params_with_class_rows_v1(
     // nothing and `converge_idle_target_v1` moves an idle class only toward a price it is already
     // paying. A shared seed is therefore not a slow start; it is a permanent one.
     palw_seed_attempt_targets_v1(bundle)?;
-    if tir_rules.is_some() {
+    if tfo3_model {
         let declaration = borsh::from_slice(include_bytes!("../../../../scripts/drills/profiles/tfo3/class-semantics.borsh"))
             .map_err(|_| invalid("invalid TFO3 genesis tokenizer declaration"))?;
         bundle.genesis_objects.push(crate::palw_state_v2::PalwConsensusObjectV2::ClassSemanticsDeclaredV1 {

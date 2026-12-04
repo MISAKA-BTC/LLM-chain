@@ -41,7 +41,23 @@ def public_key(path):
     return result.stdout[len(PUBLIC_PREFIX):]
 
 
-def prepare(state):
+def smollm2_opening():
+    """Extract public TIR metadata only; the manifest stays independent of registrations and votes."""
+    evidence = Path(__file__).resolve().parents[2] / "docs/evidence/palw"
+    candidate = json.loads((evidence / "testnet12-smollm2-1.7b-hex64-candidate.json").read_text())
+    binding = (evidence / "testnet12-smollm2-initial-binding.borsh").read_bytes()
+    disclosure = bytes.fromhex(candidate["programDisclosureHex"])
+    layout_len, _ = struct.unpack_from("<II", disclosure)
+    layout = disclosure[8:8 + layout_len]
+    # Binding version, class, container, opening version, manifest digest and program kind.
+    program_length_offset = struct.calcsize("<H64s64sH64sH")
+    program_size, = struct.unpack_from("<I", binding, program_length_offset)
+    encoded_program = binding[program_length_offset:program_length_offset + 4 + program_size]
+    return (bytes.fromhex(candidate["inventoryRoot"]) + struct.pack("<H", 1) + encoded_program
+            + layout + bytes.fromhex(candidate["tokenizerId"]))
+
+
+def prepare(state, smollm2=False):
     custody = [state / f"node-{i}" / "keys" for i in range(1, 5)]
     if not all(d.is_dir() for d in custody):
         raise ValueError("expected four existing seat custody directories")
@@ -64,9 +80,15 @@ def prepare(state):
     terms = safety + struct.pack(">QQI", 1, 1, 1) + b"".join(ballots)
     assignment = hashlib.sha3_512(b"MISAKA/private/MAD2/assignment/v1" + terms).digest()
     plan = assignment + b"".join(predecessors) + struct.pack("<11Q", 4, 6, 8, 10, 12, 16, 18, 24, 28, 30, 36)
-    manifest = (b"MSKPDV01" + struct.pack("<IQQ", 1, 64, 128) + bytes.fromhex(RELEASE_PROFILE_SHA256)
-                + isolation + plan + treasury + b"".join(bonds + ballots + stops + resumes))
+    terms = bytes.fromhex(RELEASE_PROFILE_SHA256) + isolation + plan + treasury + b"".join(bonds + ballots + stops + resumes)
+    manifest = b"MSKPDV01" + struct.pack("<IQQ", 1, 64, 128) + terms
     path = state / "paid-genesis-v1.borsh"
+    if smollm2:
+        opening = smollm2_opening()
+        if len(opening) != 14002 or hashlib.sha256(opening).hexdigest() != "a60adc8cadd1e28769c30f791c6843fa01e9bc4fdf9083b589e3132e07e47924":
+            raise ValueError("unexpected SmolLM2-1.7B genesis class opening")
+        manifest = b"MSKPDV02" + struct.pack("<IQQ", 1, 16, 40) + terms + opening
+        path = state / "paid-genesis-v2.borsh"
     if install(path, manifest) != manifest:
         raise ValueError("retained manifest differs from the current seat keys or genesis terms")
     plan_id = hashlib.sha3_512(b"MISAKA/private/TB1/isolated-bootstrap/v1" + plan).hexdigest()
@@ -79,4 +101,6 @@ def prepare(state):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("state", type=Path)
-    print(prepare(parser.parse_args().state))
+    parser.add_argument("--smollm2", action="store_true", help="commit the SmolLM2-1.7B TIR class at genesis")
+    args = parser.parse_args()
+    print(prepare(args.state, args.smollm2))

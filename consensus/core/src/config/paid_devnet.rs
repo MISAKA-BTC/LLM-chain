@@ -28,6 +28,9 @@ use std::{
 
 pub const NETWORK: NetworkId = NetworkId::with_suffix(NetworkType::Devnet, 1);
 const MANIFEST_SIZE: usize = 85812;
+const MODEL_OPENING_SIZE: usize = 14002;
+const MODEL_OPENING_SHA256: &str = "a60adc8cadd1e28769c30f791c6843fa01e9bc4fdf9083b589e3132e07e47924";
+pub(super) type GenesisTirModel = (Hash64, crate::palw_tir_class_v1::PalwTirClassV1);
 const RELEASE_PROFILE: &str = "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9";
 
 #[derive(BorshDeserialize)]
@@ -44,6 +47,8 @@ pub struct GenesisManifest {
     genesis_hash: Hash64,
     #[borsh(skip)]
     predecessor_params: std::sync::OnceLock<crate::Hash>,
+    #[borsh(skip)]
+    pub(super) model: Option<GenesisTirModel>,
     magic: [u8; 8],
     suffix: u32,
     full_daa: u64,
@@ -104,6 +109,9 @@ impl GenesisManifest {
             palw_t12_arm_fence_list_at_v1(params, fences, before_full(14 - i as u64));
         }
         palw_t12_arm_after_int13_at_v1(params, PALW_T12_G14_17000_FENCES_V1, Some(self.g14_activation_daa()));
+        if self.model.is_some() {
+            (crate::palw_tir_v1::PALW_T12_TIR_V1_ENTRY.set)(params, Some(ForkActivation::always()));
+        }
         params.palw_model_panel_one_v1 = before_full(3).map(ForkActivation::new);
         params.palw_model_panel_one_retention_v1 = before_full(2).map(ForkActivation::new);
         params.palw_common_admission_v1 = before_full(1).map(ForkActivation::new);
@@ -180,13 +188,22 @@ impl GenesisManifest {
             return Err(io::Error::other("paid Devnet manifest requires devnet-1"));
         }
         let mut raw = Vec::with_capacity(MANIFEST_SIZE);
-        File::open(path)?.take(MANIFEST_SIZE as u64 + 1).read_to_end(&mut raw)?;
-        if raw.len() != MANIFEST_SIZE || <[u8; 32]>::from(Sha256::digest(&raw)) != pin {
+        let max = MANIFEST_SIZE + MODEL_OPENING_SIZE;
+        File::open(path)?.take(max as u64 + 1).read_to_end(&mut raw)?;
+        if !(MANIFEST_SIZE..=max).contains(&raw.len()) || <[u8; 32]>::from(Sha256::digest(&raw)) != pin {
             return Err(io::Error::other("paid Devnet manifest length or pin mismatch"));
         }
-        let mut manifest: Self = borsh::from_slice(&raw)?;
-        if &manifest.magic != b"MSKPDV01"
-            || Some(manifest.suffix) != NETWORK.suffix
+        let (terms, opening) = raw.split_at(MANIFEST_SIZE);
+        let mut manifest: Self = borsh::from_slice(terms)?;
+        match &manifest.magic {
+            b"MSKPDV01" if opening.is_empty() => {}
+            b"MSKPDV02" if opening.len() == MODEL_OPENING_SIZE
+                && faster_hex::hex_string(&Sha256::digest(opening)) == MODEL_OPENING_SHA256 => {
+                manifest.model = Some(borsh::from_slice(opening)?);
+            }
+            _ => return Err(io::Error::other("invalid paid Devnet genesis model opening")),
+        }
+        if Some(manifest.suffix) != NETWORK.suffix
             || faster_hex::hex_string(&manifest.release_profile) != RELEASE_PROFILE
             || manifest.nonce == [0; 64]
             || manifest.full_daa <= 14
@@ -259,7 +276,7 @@ impl GenesisManifest {
     pub fn genesis(&self) -> io::Result<GenesisBlock> {
         static PAYLOAD: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
         let mut payload = DEVNET_GENESIS.coinbase_payload.to_vec();
-        payload.extend_from_slice(b"MSKPDV01");
+        payload.extend_from_slice(&self.magic);
         payload.extend_from_slice(&self.pin);
         payload.extend_from_slice(TESTNET12_INITIAL_POLICY.id().as_byte_slice());
         let stored = PAYLOAD.get_or_init(|| payload.clone().into_boxed_slice());
