@@ -74,6 +74,26 @@ impl GenesisManifest {
         self.genesis_hash
     }
 
+    pub(super) fn matches_model_row(&self, bundle: &crate::palw_mode_v2::PalwConsensusParamsV2) -> bool {
+        use crate::palw_state_v2::{PalwConsensusObjectV2, palw_genesis_registrant_bond_v1};
+        let Some((inventory, class)) = self.model.as_ref() else { return false };
+        let mut rows = bundle.genesis_objects.iter().filter_map(|object| match object {
+            PalwConsensusObjectV2::ClassRegisteredTirV1 { class_id, artifact_root, admission, .. } =>
+                Some((class_id, artifact_root, admission)),
+            _ => None,
+        });
+        rows.next().is_some_and(|(id, root, admission)| {
+            root == inventory && *id == class.class_id(inventory) && admission.class == *class
+                && admission.registrant_bond == palw_genesis_registrant_bond_v1() && admission.signature.is_empty()
+        }) && rows.next().is_none()
+    }
+
+    /// A genesis TIR class has no registrant. Its dedicated treasury funds committee enrollment.
+    pub fn model_enrollment_payer(&self, class_id: Hash64) -> Option<&[u8]> {
+        let (inventory, class) = self.model.as_ref()?;
+        (class.class_id(inventory) == class_id).then_some(self.treasury.as_slice())
+    }
+
     pub fn predecessor_id(&self) -> Hash64 {
         self.predecessor.id()
     }

@@ -208,10 +208,17 @@ pub async fn fund_mad2_enrollment(
     }
     let input = spendable_fee_input(&node, funding).await?;
     paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
-    let (_, bond) = palw_tir_container_registrant_v1(&view.state, &class).map_err(error)?
-        .ok_or_else(|| error("missing active model registrant"))?;
+    let payer = match palw_tir_container_registrant_v1(&view.state, &class).map_err(error)? {
+        Some((_, bond)) => bond.pubkey.as_slice(),
+        #[cfg(feature = "paid-devnet")]
+        None if view.state.class(&class).is_some_and(|row| row.registrant_bond.is_none()) => {
+            node.params.paid_devnet_manifest().and_then(|m| m.model_enrollment_payer(class))
+                .ok_or_else(|| error("missing active model registrant"))?
+        }
+        None => return Err(error("missing active model registrant")),
+    };
     let address = kaspa_addresses::Address::new(node.params.prefix(), kaspa_addresses::Version::PubKeyHashMlDsa87,
-        &kaspa_hashes::blake2b_512_address_payload(&bond.pubkey).as_bytes());
+        &kaspa_hashes::blake2b_512_address_payload(payer).as_bytes());
     if kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)? != address
         || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("registrant fee address or selected tip differs"));

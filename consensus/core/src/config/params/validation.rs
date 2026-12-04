@@ -1694,9 +1694,12 @@ impl Params {
                  not armed from genesis: that kernel is adjudicated only where its fence is (ADR-0102)",
             ));
         }
-        // The isolated Studio genesis constructs its TIR catalog entry through admission v10.
-        // All existing networks retain the Phase F genesis rule.
-        if crate::palw_tir_class_v1::palw_genesis_registers_tir_class_v1(bundle) && !self.has_tfo3_model_genesis() {
+        // The isolated genesis constructors price and verify their TIR catalog entry through admission v10.
+        #[cfg(feature = "private-integration-config")]
+        let pinned_model = self.paid_devnet_manifest().is_some_and(|m| m.matches_model_row(bundle));
+        #[cfg(not(feature = "private-integration-config"))]
+        let pinned_model = false;
+        if crate::palw_tir_class_v1::palw_genesis_registers_tir_class_v1(bundle) && !self.has_tfo3_model_genesis() && !pinned_model {
             return Err(PalwModeV2Error::Invalid(
                 "this ruleset's genesis set registers an IR class: IR genesis rows arrive with RFC-0002 Phase H",
             ));
