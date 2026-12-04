@@ -1128,3 +1128,5 @@ IBMでは候補を専用network namespaceの空DBと当該profileで起動して
 - 配布候補2b67d21d6の通常CLIで、Final取引の作成と送信の双方が共用するreview_finalが、事後Court契約にも旧期限到達を要求していた。受付済み契約を検証する合意側のFinal判定を共用し、補助のFinal組立側にもFinal専用の検証を適用。候補直系の修正7578cb0d8はCLI・remoteの2ファイルのみ。公開照合ツールには元登録、実Finalからの異議期間、Miner・Panelの各拘束lotを照合する分岐を追加。旧契約は従来どおり閉鎖済みCourtを照合する。統合ツリーのノード・CLI・補助readerの型検査、Pythonの新旧Final・不正な期限・分岐等の2試験成功。実Finalは未取得。候補の配備は保留し、隔離IBDは継続する。
 
 - IBMの既存候補CLIで実設定をDAA 24,618に指定すると、通常genesisでは新規Ticketと事後Courtが有効。隔離用genesis saltを追加すると同じ設定は終了31で拒否された。配布候補のTB1初回復旧はtestnet-12 genesisと旧計画IDを検査し、証明書の3署名を旧計画の公開鍵で検証する。隔離鍵を指定するだけでこの候補の公開復旧からFinalまで実証できるという従前の見通しを訂正する。公開鍵を使う署名は別途承認の対象。元候補直系のCLI修正7578cb0d8の型検査成功。再ビルドを伴わず同じテスト実行ファイルでCourt等22件、TB1・MAD2等22件に成功（1件ignore）。[コマンド・設定の識別情報・試験名](docs/evidence/palw/testnet12-candidate-2b67d21/final-profile-preflight.json)
+
+- DAA 24,248で4台の同一sink、初回SmolLM2資本割当なし、モデル配分行なしを確認。既採択の資本割当が発効後24,618〜24,879に受理された場合、720 DAAのepochと1期のseasoningにより、反映境界は25,600（epoch 10）。24,880〜25,599の受理なら26,320。実受付後に選択枝のpendingPromotionDaaと配分行・未予約枠を照合し、有償EXECの登録・closeをその実枠に合わせる。TB1の初回復旧・独立ROLEの世代交代はそれぞれの元期限を守る。[4台の観測と条件付き日程](docs/evidence/palw/testnet12-candidate-2b67d21/precut-allocation-timing.json)
