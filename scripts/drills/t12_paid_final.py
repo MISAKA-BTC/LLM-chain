@@ -91,8 +91,15 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
     verified = json.loads(subprocess.check_output(command + [str(original), str(close), str(approval)]))
     check_checkpoint(verified)
     require(all(verified.get(k) == v for k, v in receipt.items()), "Final receipt changed while opening evidence")
-    require(verified.get("winner") and verified["attempt"] == attempt and verified["court"] == "ReplayVerified",
+    require(verified.get("winner") and verified["attempt"] == attempt and verified["court"] in ("PostFinalNotice", "ReplayVerified"),
             "winner-only Final and G14 evidence missing")
+    if verified["court"] == "PostFinalNotice":
+        terms = verified.get("postFinal", {})
+        require(all(type(terms.get(k)) is int and terms[k] > 0 for k in
+                    ("noticeUntilDaa", "noticeWidthDaa", "minerLiabilitySompi", "panelLiabilitySompi"))
+                and type(verified.get("finalDaa")) is int
+                and verified["finalDaa"] + terms["noticeWidthDaa"] == terms["noticeUntilDaa"],
+                "missing or inconsistent post-Final notice and liability evidence")
     require(verified.get("g14Approval", {}).get("block") == receipt["approvalBlock"],
             "authenticated G14 approval body missing")
     g14 = verified["g14Approval"]

@@ -406,9 +406,8 @@ pub fn review_final(
     if !params.palw_fow1_public_final_active_at(daa) {
         return Err("public FOW1 Final is inactive".into());
     }
-    let (_, deadline) = state.qf1_original_receipt(source.reference.claim).ok_or("missing Final Original")?;
-    if daa < deadline || state.tb1_exec_certificate(source.reference.close).is_none() {
-        return Err("Final requires the EXEC certificate and a closed Court window".into());
+    if state.tb1_exec_certificate(source.reference.close).is_none() {
+        return Err("Final requires the EXEC certificate".into());
     }
     source.reference.check_parent_reservation(state, daa)?;
     if state.private_moe2_attempt_work(&source.reference.attempt).is_some() {
@@ -418,7 +417,7 @@ pub fn review_final(
     let work = resolve_final_work(&network.as_bytes(), state, source, close, original, disclosure)
         .map_err(|why| format!("invalid HEX64 Final disclosure: {why:?}"))?;
     Qf1TerminalUpdate::fow1_final_marker(state, parent, daa, &work, params.palw_current_protocol_cut())
-        .ok_or_else(|| "Final requires a completed replay, closed Court window and eligible funded work".into())
+        .ok_or_else(|| "Final requires approved replay, satisfied Original contract and eligible funded work".into())
 }
 
 pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {

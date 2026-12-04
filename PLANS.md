@@ -1124,3 +1124,5 @@ IBMでは候補を専用network namespaceの空DBと当該profileで起動して
 - DAA 24,236でTB1・SmolLM2認可・MAD2担保同意用の既指定8入力を4台で照合した。所有者・額・元DAAが一致し、mempool競合とstake拘束は0件。DAA 24,237の各台のPALW拘束・ローカル予約との重複も0件。署名・支出直前には再照合する。[入力と照合時の選択枝](docs/evidence/palw/testnet12-candidate-2b67d21/precut-fee-input-check.json)
 
 - 同一Claimの4台Final照合ツールがtestnet-12の素のpresetを読み、配布用overrideを無視する箇所を修正した。読取専用CLIに4台と同一のprofileを渡し、検証済み設定でstateを開いて、params・schedule・commitmentを照合する。Python側の対象試験2件成功。補助Rust readerのコンパイル、実Finalでの照合は未実施。候補のノード・運用CLIのバイナリは従来と同じ。
+
+- 配布候補2b67d21d6の通常CLIで、Final取引の作成と送信の双方が共用するreview_finalが、事後Court契約にも旧期限到達を要求していた。受付済み契約を検証する合意側のFinal判定を共用し、補助のFinal組立側にもFinal専用の検証を適用。候補直系の修正7578cb0d8はCLI・remoteの2ファイルのみ。公開照合ツールには元登録、実Finalからの異議期間、Miner・Panelの各拘束lotを照合する分岐を追加。旧契約は従来どおり閉鎖済みCourtを照合する。統合ツリーのノード・CLI・補助readerの型検査、Pythonの新旧Final・不正な期限・分岐等の2試験成功。実Finalは未取得。候補の配備は保留し、隔離IBDは継続する。

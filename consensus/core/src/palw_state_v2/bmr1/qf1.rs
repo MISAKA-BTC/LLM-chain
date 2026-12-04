@@ -212,7 +212,7 @@ fn reserve(b: &mut TransitionBuilder<'_>, now: u64, claim: Hash64, role: u8, con
 }
 
 impl PalwChainStateV2 {
-    pub(in crate::palw_state_v2) fn post_final_lots_backed(
+    pub fn post_final_lots_backed(
         &self, claim: Hash64, miner: PalwBondKeyV2, panel: Hash64, terms: PostFinalTerms, hard: u64,
     ) -> bool {
         let Some(route) = self.kernel_route.as_ref() else { return false };

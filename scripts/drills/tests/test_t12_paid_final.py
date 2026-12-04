@@ -23,7 +23,7 @@ def winner_report(v):
 
 
 class FinalCollectionTest(unittest.TestCase):
-    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False, excluded=None, wrong_cut=False, swapped_publications=False):
+    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False, excluded=None, wrong_cut=False, swapped_publications=False, post_final=False, bad_notice=False):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
         checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
@@ -33,6 +33,10 @@ class FinalCollectionTest(unittest.TestCase):
                       committingChild=h(1), genesis=t12.GENESIS, params=checkpoint["params"], schedule=checkpoint["schedule"])
         verified = dict(report, tb1=dict(execCertificate=h(16), panelClose=h(17), panelCertificate=h(18)), winner=winner_report(VECTORS[1]) if winner else None,
                         g14Approval=dict(block=h(10), actor=h(13), producerActor=h(14), executorActor=h(15)) if approval else {})
+        if post_final:
+            report.update(court="PostFinalNotice", finalDaa=100)
+            verified.update(report, postFinal=dict(noticeUntilDaa=3883 + int(bad_notice), noticeWidthDaa=3783,
+                            minerLiabilitySompi=1778248056000, panelLiabilitySompi=1778248056000))
         if swapped_publications:
             verified["tb1"]["execCertificate"], verified["tb1"]["panelCertificate"] = h(18), h(16)
         order = [h(i) for i in (9, 16, 8, 17, 18, 10, 2, 1)]
@@ -72,6 +76,10 @@ class FinalCollectionTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     self.collect(output, **kwargs)
                 self.assertFalse((output / "report.json").exists())
+            with self.assertRaisesRegex(ValueError, "post-Final notice"):
+                self.collect(root / "bad-notice", post_final=True, bad_notice=True)
+            post = self.collect(root / "post", post_final=True)
+            self.assertEqual(post["final"]["postFinal"]["noticeUntilDaa"], 3883)
             report = self.collect(root / "ok")
             self.assertEqual(len(report["fleet"]["nodes"]), 4)
             self.assertEqual(json.loads((root / "ok/report.json").read_text()), report)
