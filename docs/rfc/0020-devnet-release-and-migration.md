@@ -118,3 +118,29 @@ RFCの番号を変えてもwire・署名domain・既存enum値・block/claim ID�
 最大許可jobで推論・Readout・trace書込・再実行・材料配送・Courtの時間と容量を分けて測り、追加ルールが元の期限・予約を破らないことを確認する。費用測定はその条件での実測であり、BFT票へ普遍的な数学証明の提出を再要求しない。
 
 署名domain、wire/codec、rule選択、最低告知期間、旧freeze集合のcut、有限drain、旧reader、資源上界、全consumerと仕事キーの移行が確定するまで新更新経路を有効化しない。試験はローカルで行い、公開activationは対象ネットワークの別判断とする。
+
+<a id="legacy-paths"></a>
+
+## 11. 新規契約から廃止する経路と旧契約の完結
+
+新規受付の規則は対象networkの発効境界と契約世代で決める。下表の番号は整理候補の照合用である。表は実装を削除する際の規範であり、削除済みファイルの一覧や公開網での利用実績を示すものではない。
+
+| 番号 | 対象 | 統合後の規則 |
+|---|---|---|
+| 01 | MAD2 authority欠落時のActive fallback | 新規Attempt・モデル別配分ではRFC-0007の有効な採用recordを検査する。明示したgenesis登録は固定artifactと照合する。既存classのActive表示だけで新規採掘を許可しない。旧fallbackを読む範囲は明示した境界前の履歴に限る。 |
+| 02 | DNS/BFTのconfirmed anchor・reorg判定 | **現状維持で統合する。** RFC-0015 §1に従い、有効なprofileの検査と評価順、退役境界、既存履歴を保全する。今回の廃止対象から除外する。 |
+| 03 | 所有者によるmodel lineの単独Retired化 | 新規の停止・解除・恒久廃止はRFC-0017の権限と事件手続に従う。所有者だけの旧writerによる採掘停止・市場閉鎖を新規経路から外す。 |
+| 04 | compact V4 | 常時拒否する旧生成・検証本体を除去する。旧wireを識別して拒否する境界と、現行Courtが直接使用する検査部品を保全する。 |
+| 05–09 | 多数receipt、S1部分coverage、S2 optimistic licence、shard licence、Vertex票集計 | 新規G14の承認はproducerを除く適格1席の完全再実行に限る。旧licenceの生成・受付は、その方式を固定済みの旧Claimの完結・再生に限定する。 |
+| 10–11 | PanelなしのOPV成功Final、独立Gate C | 新規Claimの成功経路から除外する。旧Gate Cの抽選・署名・精算は元の契約で検証する。private設定で新規公開契約の合格条件を変更できない。 |
+| 12・17・18 | Final後のreceipt lottery・quantum別Ticket、SWC1/CAD1の追加抽選、旧WorkBeacon・opt-in・seal-reveal | RFC-0004の元Ticketを一回消費し、用途別乱数はRFC-0006に従う。旧方式による追加当選・代替乱数の生成を新規経路から外す。 |
+| 13–16 | audit meshの追加当番、Capped onboarding、interactive paid rounds V3、trap-or-nullと専用bounty | 新規の役務・検証・資産拘束を開始しない。自由参加の公開監視、資料供給契約、客観的な違反に対する実回収と立証報酬は維持する。 |
+| 19–21 | MAS1全項目PASS、試験・Probation・Lapsed、model-epoch多数票による補助金gate | 新規採否はMAD2の決定、支払は適用中の経済契約に従う。封鎖済みの試験・更新・補助金判定本体は共有呼出と旧債務を確認して除去する。 |
+| 22–24 | 旧tierの0.3係数・年次昇格、MOE2直接払・旧単位、同一model lineの上書き・巻戻し | 新規は全モデル係数1.0、不変instance、共通MOE3市場とする。旧注文・残額・受取権は元の単位と契約で精算する。現行のatoms・quote型は引き続き使用する。 |
+| 25–26 | 画像・動画採掘、モデル改善protocol | 延期機能として現行公開profileの新規受付・worker・報酬から外す。text共通処理を維持する。過去のtestnetで有効だった区間は当時の設定で再生する。 |
+| 27 | 旧private burn-pauseのgenesis免除・登録者限定解除 | exact markerを持つ旧契約に限定する。現行の停止・解除権限はRFC-0017による。 |
+| 28 | CourtOpenedから始まる対話二分探索 | RFC-0008・0009で許す任意の局所化として扱う。正常なG14承認と直接反証は対話なしで受理する。旧往復を削減する場合も、共有の数値分割・局所checker・公開資料のOpen/Part/Finishを維持する。 |
+
+整理は01・03の認可入口、04・20・21の封鎖済み本体、旧Panel・抽選・経済の世代分離の順で行う。入口にはworker・RPC・CLI・設定組立・台帳writerを含む。presetの初期値と後段setterを照合し、発効した旧区間を特定する。新規受付と旧契約の完結が同じ関数を使う場合は、受付時に固定した契約で分岐し、新規生成だけを閉じる。
+
+移行試験では同じ境界の直前・当日で新規受付を比較し、旧Claimの署名・元期限・未決責任・Bond・支払を照合する。restart、reorgのundo/redo、pruned・archival IBDで同じ選択ブロックの状態commitmentと資産会計が一致することを確認する。DNS/BFTは既存profileの退役前後で候補枝の採否が統合前と一致することを確認する。MWA1などの未発効提案や現行共通部品は、名称や未発効という理由だけで削除しない。

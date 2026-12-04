@@ -10,6 +10,8 @@
 
 PALWの正規仕事・権利・合意規則に基づいてDAGを選択する。BFTのモデル採用/停止は対象モデルの認可であり、DNS validator、別BFT ledger finality、reorg vetoを復活させない。
 
+今回の旧経路整理では、既存DNS/BFTを現在の規則のまま統合する。既存profileで有効なconfirmed anchorの検査、PALW比較との評価順、退役を判定する枝とDAA、履歴再生の結果を保全する。退役済みのprofileには再適用しない。MAD2のモデル採否票にはDAG選択権限を付与しない。[RFC-0020 §11](0020-devnet-release-and-migration.md#legacy-paths)
+
 同じ親状態、ブロック本体、適用policyから全Nodeが同じ遷移とPALW state rootを計算する。RPC応答や外部サービスの「承認済み」を合意状態の代替にしない。
 
 ## 2. 受賞ブロックの条件
