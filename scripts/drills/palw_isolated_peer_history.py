@@ -87,12 +87,13 @@ def copy_database(src, app):
         (app.parent / (app.name + "-input.json")).write_text(json.dumps(original, sort_keys=True))
 
 
-def start(stack, binary, app, p2p, port, peers, archival):
+def start(stack, binary, app, p2p, port, peers, archival, params_file=None):
     log = stack.enter_context((app.parent / (app.name + ".log")).open("xb"))
     proc = subprocess.Popen([
         str(binary), "--testnet", "--netsuffix=12", f"--appdir={app}", "--utxoindex", "--nogrpc",
         "--nodnsseed", "--disable-upnp", f"--listen=127.0.0.1:{p2p}", f"--rpclisten-json=127.0.0.1:{port}",
         "--palw-host-memory-share=3221225472", "--ram-scale=0.1", "--async-threads=2",
+        *([f"--override-params-file={params_file}"] if params_file else []),
         *peers, *(["--archival"] if archival else []),
     ], cwd=app.parent, env={"PATH": os.environ["PATH"], "HOME": str(app.parent), "TMPDIR": str(app.parent)}, stdout=log, stderr=subprocess.STDOUT)
     def stop():
@@ -121,6 +122,8 @@ def main():
     ap.add_argument("--binary", type=Path, required=True)
     ap.add_argument("--sha256", required=True)
     ap.add_argument("--commit", required=True)
+    ap.add_argument("--params-file", type=Path, help="candidate's approved non-mainnet consensus overrides")
+    ap.add_argument("--params-sha256", help="expected SHA256 of the exact override file")
     ap.add_argument("--source-db", type=Path, required=True, help="sealed canonical datadir")
     ap.add_argument("--old-db", type=Path, help="sealed off-branch datadir for reorg")
     ap.add_argument("--old-tip", type=hash64)
@@ -148,11 +151,18 @@ def main():
     require(shutil.disk_usage(scratch).free > RESERVE + sizes[0] + max(sizes) + 2*GIB, "insufficient copy and sync space")
     root = Path(tempfile.mkdtemp(prefix="palw-peer-history.", dir=scratch))
     print(f"Retained evidence and private DB copies: {root}", flush=True)
+    require(bool(args.params_file) == bool(args.params_sha256), "profile and its expected digest must be supplied together")
+    profile = None
+    if args.params_file:
+        raw = args.params_file.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == args.params_sha256, "candidate profile digest differs")
+        profile = root / "profile.json"
+        profile.write_bytes(raw)
     copy_database(source, root / "source")
     copy_database(old, root / "receiver")
     deadline = time.monotonic() + args.timeout
     with ExitStack() as stack:
-        recv = start(stack, binary, root/"receiver", 42921, 42922, ["--connect=127.0.0.1:42911"], args.archival)
+        recv = start(stack, binary, root/"receiver", 42921, 42922, ["--connect=127.0.0.1:42911"], args.archival, profile)
         before = await_sink([recv], 42922, root, deadline)
         (root / "before.json").write_text(json.dumps(before))
         expected = args.old_tip or rpc(42922, "getPalwNodeStatus")["genesisHash"]
@@ -161,7 +171,7 @@ def main():
             initial_status = rpc(42922, "getPalwNodeStatus")
             observer = stack.enter_context(closing(WsRpc(port=42922, timeout=60)))
             observer.call("subscribe", {"VirtualChainChanged": {"include_accepted_transaction_ids": True}})
-        server = start(stack, binary, root/"source", 42911, 42912, ["--outpeers=0"], False)
+        server = start(stack, binary, root/"source", 42911, 42912, ["--outpeers=0"], False, profile)
         require(await_sink([recv, server], 42912, root, deadline)["sink"] == args.pin, "source DB is not at pin")
         if args.old_tip:
             observe_removal(observer, args.old_tip, [recv, server], root, deadline)
@@ -202,7 +212,7 @@ def main():
             removed = change["removedChainBlockHashes"]
             require(removed and removed[0] == args.old_tip and change["addedChainBlockHashes"], "old selected tip never left")
             (root / "reorg-first-page.json").write_text(json.dumps(change))
-        report = dict(commit=args.commit, sha256=args.sha256, before=expected, final=actual, archival=args.archival,
+        report = dict(commit=args.commit, sha256=args.sha256, paramsSha256=args.params_sha256, before=expected, final=actual, archival=args.archival,
                       removedFirstPage=len(removed) if args.old_tip else 0)
         (root / "verified.json").write_text(json.dumps(report, indent=2))
         print(json.dumps(report), flush=True)
