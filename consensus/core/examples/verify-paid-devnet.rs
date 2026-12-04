@@ -12,7 +12,9 @@ fn main() -> Result<(), String> {
     let params = manifest.assemble(Path::new(economics))?;
     summary["consensusParamsId"] = params.consensus_params_id().to_string().into();
     summary["consensusScheduleId"] = params.consensus_schedule_id().to_string().into();
-    let (base, _) = params.palw_tb1_recovery_signing_profile().ok_or("missing authenticated recovery terms")?;
+    let base = params.paid_devnet_manifest()
+        .and_then(|manifest| manifest.predecessor_params())
+        .ok_or("missing authenticated recovery terms")?;
     summary["predecessorParamsId"] = base.to_string().into();
     println!("{summary}");
     Ok(())
