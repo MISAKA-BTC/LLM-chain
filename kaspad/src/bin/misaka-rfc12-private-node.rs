@@ -199,6 +199,23 @@ fn split(args: Vec<String>) -> Result<PrivateFlags, String> {
     Ok(out)
 }
 fn run(raw: Vec<String>) -> Result<(), String> {
+    if raw.get(1).is_some_and(|arg| arg == "--print-paid-devnet-genesis") {
+        let [_, _, network, path, digest, economics] = raw.as_slice() else {
+            return Err("expected --print-paid-devnet-genesis NETWORK MANIFEST SHA256 RELEASE_PROFILE".into());
+        };
+        let mut pin = [0; 32];
+        if digest.len() != 64 { return Err("expected a 64-hex manifest pin".into()); }
+        faster_hex::hex_decode(digest.as_bytes(), &mut pin).map_err(|e| e.to_string())?;
+        let network = network.parse().map_err(|e: kaspa_consensus_core::network::NetworkIdError| e.to_string())?;
+        let manifest = kaspa_consensus_core::config::paid_devnet::GenesisManifest::load(network, Path::new(path), pin)
+            .map_err(|e| e.to_string())?;
+        let mut summary = manifest.summary().map_err(|e| e.to_string())?;
+        let params = manifest.assemble(Path::new(economics))?;
+        summary["consensusParamsId"] = params.consensus_params_id().to_string().into();
+        summary["consensusScheduleId"] = params.consensus_schedule_id().to_string().into();
+        println!("{summary}");
+        return Ok(());
+    }
     let mut flags = split(raw)?;
     if flags.help {
         println!("{USAGE}");

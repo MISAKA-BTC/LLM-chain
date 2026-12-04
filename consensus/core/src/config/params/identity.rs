@@ -1250,6 +1250,8 @@ impl Params {
             palw_full_protocol_v1,
             palw_current_protocol_v1,
             palw_tb1_common_capacity: _,
+            #[cfg(feature = "private-integration-config")]
+            paid_devnet: _, // The genesis hash commits the complete public manifest.
             palw_mainnet_paid_tb1: _,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,
@@ -3318,6 +3320,8 @@ impl Params {
             palw_full_protocol_v1,
             palw_current_protocol_v1,
             palw_tb1_common_capacity: _,
+            #[cfg(feature = "private-integration-config")]
+            paid_devnet: _, // The genesis hash commits the complete public manifest.
             palw_mainnet_paid_tb1: _,
             palw_tb1_common_roles_v1,
             palw_t12_initial_recovery_v1,

@@ -27,6 +27,10 @@ use crate::consensus::Consensus;
 /// testnet-11, and the Claude-managed test key elsewhere.
 fn genesis_initial_utxo_set(config: &Config) -> Vec<(TransactionOutpoint, UtxoEntry)> {
     #[cfg(feature = "private-integration-config")]
+    if let Some(manifest) = config.params.paid_devnet_manifest() {
+        return manifest.utxos().into_iter().collect();
+    }
+    #[cfg(feature = "private-integration-config")]
     if let Some(profile) = config.private_population {
         let salt = config.palw_drill_genesis_salt.as_ref().expect("private population requires its explicit drill salt");
         // Re-derive the complete set; no caller-supplied monetary row is trusted.

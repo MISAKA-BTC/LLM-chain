@@ -1,0 +1,77 @@
+"""Prepare the public devnet-1 genesis input while retaining each seat's seeds locally."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import struct
+import subprocess
+import tempfile
+
+# Seed-only ML-DSA-87 PrivateKeyInfo and SubjectPublicKeyInfo (RFC 9881).
+PRIVATE_PREFIX = bytes.fromhex("3034020100300b060960864801650304031304228020")
+PUBLIC_PREFIX = bytes.fromhex("30820a32300b060960864801650304031303820a2100")
+RELEASE_PROFILE_SHA256 = "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+
+
+def install(path, data):
+    """Publish a complete file once, including when two processes prepare the same seat."""
+    with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
+        tmp.write(data)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        try:
+            os.link(tmp.name, path)
+        except FileExistsError:
+            pass
+    return path.read_bytes()
+
+
+def public_key(path):
+    seed = path.read_bytes() if path.exists() else install(path, secrets.token_bytes(32))
+    if len(seed) != 32 or path.stat().st_mode & 0o077:
+        raise ValueError(f"invalid seed length or permissions at {path}")
+    result = subprocess.run(
+        ["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+        input=PRIVATE_PREFIX + seed, stdout=subprocess.PIPE, check=True,
+    )
+    if len(result.stdout) != len(PUBLIC_PREFIX) + 2592 or not result.stdout.startswith(PUBLIC_PREFIX):
+        raise ValueError("expected an ML-DSA-87 public key")
+    return result.stdout[len(PUBLIC_PREFIX):]
+
+
+def prepare(state):
+    custody = [state / f"node-{i}" / "keys" for i in range(1, 5)]
+    if not all(d.is_dir() for d in custody):
+        raise ValueError("expected four existing seat custody directories")
+    # Only the commitment to the local nonce is part of the public manifest.
+    isolation = hashlib.sha3_512(bytes.fromhex((state / "genesis-salt").read_text().strip())).digest()
+    predecessors = [public_key(d / "predecessor.seed") for d in custody]
+    treasury = public_key(custody[0] / "treasury.seed")
+    bonds = []
+    for n in range(8):
+        for role in ("owner", "operator"):
+            bonds.append(public_key(custody[n % 4] / f"bond-{n}-{role}.seed"))
+    ballots, stops, resumes = [
+        [public_key(d / f"mad2-{role}.seed") for d in custody] for role in ("ballot", "stop", "resume")
+    ]
+    keys = [treasury, *predecessors, *bonds, *ballots, *stops, *resumes]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate Devnet public key")
+    # Existing Tb1BootstrapPlan Borsh encoding. Blue positions precede their release windows.
+    safety = hashlib.sha3_512(b"MISAKA/private/MODEL_SAFETY/assignment/v1" + struct.pack(">QI", 1, 1) + b"".join(stops)).digest()
+    terms = safety + struct.pack(">QQI", 1, 1, 1) + b"".join(ballots)
+    assignment = hashlib.sha3_512(b"MISAKA/private/MAD2/assignment/v1" + terms).digest()
+    plan = assignment + b"".join(predecessors) + struct.pack("<11Q", 4, 6, 8, 10, 12, 16, 18, 24, 28, 30, 36)
+    manifest = (b"MSKPDV01" + struct.pack("<IQQ", 1, 64, 128) + bytes.fromhex(RELEASE_PROFILE_SHA256)
+                + isolation + plan + treasury + b"".join(bonds + ballots + stops + resumes))
+    path = state / "paid-genesis-v1.borsh"
+    if install(path, manifest) != manifest:
+        raise ValueError("retained manifest differs from the current seat keys or genesis terms")
+    return hashlib.sha256(manifest).hexdigest()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("state", type=Path)
+    print(prepare(parser.parse_args().state))

@@ -2567,6 +2567,9 @@ pub struct Params {
     pub palw_current_protocol_v1: Option<ForkActivation>,
     /// Frozen base fingerprint and adopted reservation table for the first common cohort.
     pub palw_tb1_common_capacity: Option<(Hash, &'static crate::palw_tb1::stage_capacity::Policy)>,
+    /// Installed only by the feature-gated Devnet genesis constructor.
+    #[cfg(feature = "private-integration-config")]
+    pub paid_devnet: Option<std::sync::Arc<super::paid_devnet::GenesisManifest>>,
     /// Decoded and validated against the mainnet genesis payload before consensus startup.
     pub palw_mainnet_paid_tb1: Option<(crate::Hash64, std::sync::Arc<crate::palw_tb1::paid_profile::PaidTb1Profile>)>,
     /// Testnet-12 transition from dedicated TB1 enrollment to common bonded duties.
@@ -5371,13 +5374,13 @@ impl Params {
     }
 
     fn validate_palw_current_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
-        if self.is_palw_testnet12_genesis() && self.palw_current_protocol_cut().is_some_and(|cut| self.public_model_profile_at(cut).is_none()) {
+        if (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && self.palw_current_protocol_cut().is_some_and(|cut| self.public_model_profile_at(cut).is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "testnet-12 current protocol requires funded MAD2 governance terms at the same DAA",
             ));
         }
         if let Some(profile) = self.palw_t12_model_governance
-            && (!self.is_palw_testnet12_genesis() || self.public_model_profile_at(profile.activation_daa).is_none()) {
+            && (!(self.is_palw_testnet12_genesis() || self.is_paid_devnet()) || self.public_model_profile_at(profile.activation_daa).is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid testnet-12 funded model governance profile"));
         }
         if let Some(start) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())
@@ -5448,11 +5451,11 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("registered mainnet HEX64 needs a matching funded TB1 and winner profile"));
         }
         if self.palw_tb1_common_roles_v1.is_some_and(|at| at != ForkActivation::never())
-            && !self.is_palw_testnet12_genesis() && self.mainnet_paid_tb1_profile().is_none()
+            && !self.is_palw_testnet12_genesis() && !self.is_paid_devnet() && self.mainnet_paid_tb1_profile().is_none()
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("missing public common TB1 profile"));
         }
-        if self.is_palw_testnet12_genesis() && self.palw_current_protocol_cut() != self.palw_tb1_common_roles_cut() {
+        if (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && self.palw_current_protocol_cut() != self.palw_tb1_common_roles_cut() {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("testnet-12 current protocol and common TB1 roles require the same activation DAA"));
         }
         if self.palw_tb1_common_roles_cut().is_some() {
@@ -5477,7 +5480,7 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("ticket-qualified Panel requires a positive winner material stock"));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
-            && !self.is_palw_testnet12_genesis() && self.mainnet_paid_tb1_profile().is_none()
+            && !self.is_palw_testnet12_genesis() && !self.is_paid_devnet() && self.mainnet_paid_tb1_profile().is_none()
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "ticket-qualified Panel registration requires a public winner profile",
@@ -5524,7 +5527,7 @@ impl Params {
     /// Prospective testnet-12 boundary at the block accepting a new duty.
     /// Existing lease settlement and previously accepted rounds keep their original terms.
     pub fn palw_tb1_common_roles_cut(&self) -> Option<u64> {
-        if self.is_palw_testnet12_genesis() || self.mainnet_paid_tb1_profile().is_some() {
+        if self.is_palw_testnet12_genesis() || self.is_paid_devnet() || self.mainnet_paid_tb1_profile().is_some() {
             self.palw_tb1_common_roles_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
         } else { None }
     }
@@ -5543,6 +5546,10 @@ impl Params {
     /// The raw configuration remains visible to the consensus parameter and schedule fingerprints.
     pub(crate) fn palw_tb1_recovery_signing_profile(&self) -> Option<(Hash, &crate::palw_tb1::stage_capacity::Policy)> {
         self.palw_tb1_initial_capacity_profile().filter(|(base, policy)| {
+            #[cfg(feature = "private-integration-config")]
+            if let Some(manifest) = self.paid_devnet_manifest() {
+                return manifest.predecessor_params() == Some(*base) && policy.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id();
+            }
             if self.is_palw_testnet12_genesis() {
                 *base == PALW_T12_PRE_RECOVERY_PARAMS_ID && policy.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
             } else {
@@ -5562,6 +5569,10 @@ impl Params {
     /// Only a configured mainnet paid profile may use the key-bound common
     /// bootstrap. Dedicated lease recovery remains a testnet-12 history contract.
     pub fn palw_common_recovery_cut(&self) -> Option<u64> {
+        #[cfg(feature = "private-integration-config")]
+        if let Some(manifest) = self.paid_devnet_manifest() {
+            return Some(manifest.recovery_daa());
+        }
         self.palw_t12_initial_recovery_cut().or_else(|| self.mainnet_paid_tb1_profile().map(|card| card.activation_daa))
     }
 
@@ -5578,6 +5589,19 @@ impl Params {
 
     pub fn palw_t12_initial_recovery_active_at(&self, daa_score: u64) -> bool {
         self.palw_t12_initial_recovery_cut().is_some_and(|from| daa_score >= from)
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    pub fn paid_devnet_manifest(&self) -> Option<&super::paid_devnet::GenesisManifest> {
+        self.paid_devnet.as_deref().filter(|manifest| self.net == super::paid_devnet::NETWORK
+            && self.genesis.hash == manifest.genesis_hash())
+    }
+
+    pub fn is_paid_devnet(&self) -> bool {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest().is_some() }
+        #[cfg(not(feature = "private-integration-config"))]
+        { false }
     }
 
     pub(crate) fn is_palw_testnet12_genesis(&self) -> bool {
@@ -5646,7 +5670,7 @@ impl Params {
     }
 
     fn winner_registration_inputs_valid(&self, daa: u64) -> bool {
-        (self.is_palw_testnet12_genesis() || self.mainnet_paid_tb1_profile().is_some())
+        (self.is_palw_testnet12_genesis() || self.is_paid_devnet() || self.mainnet_paid_tb1_profile().is_some())
             && self.winner_stock_limit(daa).is_some()
             && self.palw_winner_court_clock.is_none_or(|clock| daa < clock.from_daa || self.valid_winner_service_capacity().is_some())
             && self.palw_winner_difficulty.is_some_and(|(snapshot, target)| {
@@ -5694,6 +5718,10 @@ impl Params {
 
     // MAD2 enrollment stays bound to the original roster across TB1 recovery.
     fn initial_tb1_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        #[cfg(feature = "private-integration-config")]
+        if let Some(manifest) = self.paid_devnet_manifest() {
+            return Some(manifest.predecessor_id());
+        }
         if self.net.network_type() == NetworkType::Mainnet {
             return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.predecessor_plan);
         }
@@ -5719,6 +5747,10 @@ impl Params {
     }
 
     pub fn palw_tb1_panel_policy_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        #[cfg(feature = "private-integration-config")]
+        if let Some(manifest) = self.paid_devnet_manifest() {
+            return Some(manifest.panel().id());
+        }
         if self.net.network_type() == NetworkType::Mainnet {
             return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.panel.id());
         }
@@ -6741,7 +6773,7 @@ impl Params {
         // A paid-duty overlay on the unchanged public genesis must retain the
         // historical fences. Native parameter experiments keep their existing override rules.
         let keep_public_fences = overrides.palw_common_duty.is_some()
-            && self.is_palw_testnet12_genesis() && overrides.matches_native_params(&self);
+            && (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && overrides.matches_native_params(&self);
         Self {
             dns_seeders: self.dns_seeders,
             net: self.net,
@@ -6925,6 +6957,8 @@ impl Params {
             palw_t12_initial_recovery_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1),
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
+            #[cfg(feature = "private-integration-config")]
+            paid_devnet: self.paid_devnet.clone(),
             palw_mainnet_paid_tb1: self.palw_mainnet_paid_tb1.clone(),
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.winner_registration_daa)).or(self.palw_ticket_qualified_panel_v1),
@@ -8136,6 +8170,8 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    #[cfg(feature = "private-integration-config")]
+    paid_devnet: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
@@ -8543,6 +8579,8 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    #[cfg(feature = "private-integration-config")]
+    paid_devnet: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
@@ -8932,6 +8970,8 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    #[cfg(feature = "private-integration-config")]
+    paid_devnet: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
@@ -12040,6 +12080,16 @@ pub fn palw_t12_drill_params_v1(salt: &crate::config::drill::PalwDrillSaltV1) ->
     with_registered_models(palw_t12_params_with_registry_v1(base, bonds, genesis_utxos))
 }
 
+#[cfg(feature = "private-integration-config")]
+pub(super) fn paid_devnet_base(manifest: std::sync::Arc<super::paid_devnet::GenesisManifest>) -> Result<Params, String> {
+    let mut base = palw_t12_base_params();
+    base.net = super::paid_devnet::NETWORK;
+    base.genesis = manifest.genesis().map_err(|e| e.to_string())?;
+    base.dns_seeders = &[];
+    base.paid_devnet = Some(manifest.clone());
+    try_t12_params_with_registry(base, manifest.registry(), manifest.utxos()).map(with_registered_models).map_err(|e| e.to_string())
+}
+
 /// Build the short-window card with its committed private genesis present from the first
 /// validation. Its premine and bond keys stay on the same drill salt as the public configuration.
 #[cfg(feature = "private-integration-config")]
@@ -14713,6 +14763,8 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    #[cfg(feature = "private-integration-config")]
+    paid_devnet: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,

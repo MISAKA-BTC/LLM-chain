@@ -1,0 +1,253 @@
+//! Public genesis material for the four-node paid rehearsal. The expected digest is
+//! supplied independently by the operator. No key generation occurs in a node or reader.
+use super::{
+    genesis::{DEVNET_GENESIS, GenesisBlock},
+    premine::{PALW_T12_GENESIS_BOND_COLLATERAL_SOMPI, bonded_genesis_utxos_on},
+};
+use crate::{
+    Hash64,
+    header::Header,
+    muhash::MuHashExtensions,
+    network::{NetworkId, NetworkType},
+    palw_fp_devnet_v3::PalwGenesisBondSpecV1,
+    palw_state_v2::PalwBondKeyV2,
+    palw_tb1::{bootstrap::Tb1BootstrapPlan, stage_capacity::TESTNET12_INITIAL_POLICY},
+    tx::TransactionOutpoint,
+    utxo::utxo_collection::UtxoCollection,
+};
+use borsh::BorshDeserialize;
+use kaspa_hashes::{blake2b_512_address_payload, blake2b_512_keyed};
+use kaspa_muhash::MuHash;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
+
+pub const NETWORK: NetworkId = NetworkId::with_suffix(NetworkType::Devnet, 1);
+const MANIFEST_SIZE: usize = 85812;
+const RELEASE_PROFILE: &str = "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9";
+
+#[derive(BorshDeserialize)]
+struct BondKeys {
+    owner: [u8; 2592],
+    operator: [u8; 2592],
+}
+
+#[derive(BorshDeserialize)]
+pub struct GenesisManifest {
+    #[borsh(skip)]
+    pin: [u8; 32],
+    #[borsh(skip)]
+    genesis_hash: Hash64,
+    #[borsh(skip)]
+    predecessor_params: std::sync::OnceLock<crate::Hash>,
+    magic: [u8; 8],
+    suffix: u32,
+    full_daa: u64,
+    recovery_daa: u64,
+    release_profile: [u8; 32],
+    nonce: [u8; 64],
+    predecessor: Tb1BootstrapPlan,
+    treasury: [u8; 2592],
+    bonds: [BondKeys; 8],
+    ballot: [[u8; 2592]; 4],
+    stop: [[u8; 2592]; 4],
+    resume: [[u8; 2592]; 4],
+}
+
+impl std::fmt::Debug for GenesisManifest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GenesisManifest").field("genesis", &self.genesis_hash).finish()
+    }
+}
+
+impl GenesisManifest {
+    pub fn genesis_hash(&self) -> Hash64 {
+        self.genesis_hash
+    }
+
+    pub fn predecessor_id(&self) -> Hash64 {
+        self.predecessor.id()
+    }
+
+    pub fn recovery_daa(&self) -> u64 {
+        self.recovery_daa
+    }
+
+    pub fn predecessor_params(&self) -> Option<crate::Hash> {
+        self.predecessor_params.get().copied()
+    }
+
+    pub fn assemble(self, profile_path: &Path) -> Result<super::params::Params, String> {
+        use super::params::{ForkActivation, OverrideParams};
+        use crate::palw_tb1::mad2_admission::control;
+        let mut raw = Vec::new();
+        File::open(profile_path).and_then(|f| f.take(16385).read_to_end(&mut raw)).map_err(|e| e.to_string())?;
+        if <[u8; 32]>::from(Sha256::digest(&raw)) != self.release_profile {
+            return Err("release economics file differs from genesis pin".into());
+        }
+        let source: OverrideParams = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        let mut duty = source.palw_common_duty.ok_or("missing release economics")?;
+        let cut = self.recovery_daa;
+        duty.recovery_daa = cut;
+        duty.winner_registration_daa = cut;
+        duty.court_clock.from_daa = cut;
+        duty.bond_policy.from_daa = cut;
+        duty.post_final.as_mut().ok_or("missing post-Final terms")?.from_daa = cut;
+        duty.local_evidence.as_mut().ok_or("missing evidence terms")?.from_daa = cut;
+        duty.supplier_attribution.as_mut().ok_or("missing supplier terms")?.from_daa = cut;
+        duty.split_filing.as_mut().ok_or("missing filing terms")?.from_daa = cut;
+        let gov = duty.model_governance.as_mut().ok_or("missing MAD2 terms")?;
+        let term = gov.service_until_exclusive.checked_sub(gov.activation_daa).ok_or("invalid MAD2 term")?;
+        gov.activation_daa = cut;
+        gov.full_protocol_daa = self.full_daa;
+        gov.service_until_exclusive = cut.checked_add(term).ok_or("MAD2 service term overflows")?;
+        gov.admission_plan = self.predecessor_id();
+        gov.safety_assignment = control::assignment(1, 1, self.stop.iter().map(|key| key.as_slice())).ok_or("invalid stop keys")?;
+        gov.policy_id = gov.safety_assignment;
+        gov.resume_assignment =
+            control::assignment(1, 1, self.resume.iter().map(|key| key.as_slice())).ok_or("invalid resume keys")?;
+        let manifest = std::sync::Arc::new(self);
+        let mut params = super::params::paid_devnet_base(manifest.clone())?;
+        params.palw_full_protocol_v1 = Some(ForkActivation::new(manifest.full_daa));
+        params.palw_common_admission_v1 = Some(ForkActivation::new(manifest.full_daa - 1));
+        let predecessor = params.consensus_params_id();
+        manifest.predecessor_params.set(predecessor).map_err(|_| "predecessor already set")?;
+        params.palw_tb1_common_capacity = Some((predecessor, &TESTNET12_INITIAL_POLICY));
+        let mut local = OverrideParams::from(params.clone());
+        local.palw_common_duty = Some(duty);
+        params = params.override_params(local);
+        // Dedicated legacy holder recovery is not an entry point on this genesis.
+        params.palw_t12_initial_recovery_v1 = None;
+        params.validate_palw_v1().map_err(|e| e.to_string())?;
+        params.validate_palw_v2().map_err(|e| e.to_string())?;
+        Ok(params)
+    }
+
+    pub fn panel(&self) -> crate::palw_tb1::panel_policy::Tb1PanelPolicy {
+        use crate::palw_tb1::{panel_policy::Tb1PanelPolicy, panel_reply_carrier::actor_id};
+        use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+        let mut candidates: [(_, u64); 3] =
+            std::array::from_fn(|i| (actor_id(&MLDSA87VerificationKey::new(self.bonds[i + 1].operator)), 1));
+        candidates.sort();
+        Tb1PanelPolicy { candidates, seats: 1, material_provider: self.bonds[0].operator, max_originals: 1 }
+    }
+
+    pub fn load(network: NetworkId, path: &Path, pin: [u8; 32]) -> io::Result<Self> {
+        if network != NETWORK {
+            return Err(io::Error::other("paid Devnet manifest requires devnet-1"));
+        }
+        let mut raw = Vec::with_capacity(MANIFEST_SIZE);
+        File::open(path)?.take(MANIFEST_SIZE as u64 + 1).read_to_end(&mut raw)?;
+        if raw.len() != MANIFEST_SIZE || <[u8; 32]>::from(Sha256::digest(&raw)) != pin {
+            return Err(io::Error::other("paid Devnet manifest length or pin mismatch"));
+        }
+        let mut manifest: Self = borsh::from_slice(&raw)?;
+        if &manifest.magic != b"MSKPDV01"
+            || Some(manifest.suffix) != NETWORK.suffix
+            || faster_hex::hex_string(&manifest.release_profile) != RELEASE_PROFILE
+            || manifest.nonce == [0; 64]
+            || manifest.full_daa == 0
+            || manifest.full_daa >= manifest.recovery_daa
+            || manifest.recovery_daa == u64::MAX
+            || manifest.predecessor.rounds[1][2] > manifest.recovery_daa
+        {
+            return Err(io::Error::other("invalid paid Devnet genesis terms"));
+        }
+        let all_keys = manifest
+            .predecessor
+            .holder_keys
+            .iter()
+            .chain([&manifest.treasury])
+            .chain(manifest.bonds.iter().flat_map(|bond| [&bond.owner, &bond.operator]))
+            .chain(&manifest.ballot)
+            .chain(&manifest.stop)
+            .chain(&manifest.resume);
+        let mut unique = HashSet::new();
+        for key in all_keys {
+            if key.iter().all(|&b| b == 0) || !unique.insert(key) {
+                return Err(io::Error::other("duplicate or empty genesis public key"));
+            }
+        }
+        use crate::palw_tb1::{mad2_admission::control, mad2_authority};
+        use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+        let safety = control::assignment(1, 1, manifest.stop.iter().map(|key| key.as_slice()))
+            .ok_or_else(|| io::Error::other("invalid MAD2 safety roster"))?;
+        let ballots = manifest.ballot.map(MLDSA87VerificationKey::new);
+        let terms = mad2_authority::assignment_terms(safety, 1, 1, 1, &ballots).map_err(io::Error::other)?;
+        if manifest.predecessor.isolation != mad2_authority::assignment_digest(&terms) {
+            return Err(io::Error::other("predecessor plan does not commit the Devnet MAD2 keys"));
+        }
+        manifest.pin = pin;
+        manifest.genesis_hash = manifest.genesis()?.hash;
+        Ok(manifest)
+    }
+
+    fn premine_txid(&self) -> Hash64 {
+        blake2b_512_keyed(b"misaka/paid-devnet-1/premine", &self.pin)
+    }
+
+    pub fn utxos(&self) -> UtxoCollection {
+        let rows: Vec<_> =
+            self.bonds.iter().enumerate().map(|(i, keys)| (i as u32, blake2b_512_address_payload(&keys.owner).as_bytes())).collect();
+        bonded_genesis_utxos_on(
+            self.premine_txid(),
+            &blake2b_512_address_payload(&self.treasury).as_bytes(),
+            PALW_T12_GENESIS_BOND_COLLATERAL_SOMPI,
+            &rows,
+            std::iter::empty(),
+        )
+    }
+
+    pub fn registry(&self) -> Vec<PalwGenesisBondSpecV1> {
+        let txid = self.premine_txid();
+        self.bonds
+            .iter()
+            .enumerate()
+            .map(|(i, keys)| PalwGenesisBondSpecV1 {
+                bond: PalwBondKeyV2(TransactionOutpoint { transaction_id: txid, index: i as u32 }),
+                pubkey: keys.owner.to_vec(),
+                operator_pubkey: keys.operator.to_vec(),
+                payout_payload: blake2b_512_address_payload(&keys.owner),
+            })
+            .collect()
+    }
+
+    /// Called during startup. GenesisBlock stores its coinbase slice for the life of the process.
+    pub fn genesis(&self) -> io::Result<GenesisBlock> {
+        static PAYLOAD: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
+        let mut payload = DEVNET_GENESIS.coinbase_payload.to_vec();
+        payload.extend_from_slice(b"MSKPDV01");
+        payload.extend_from_slice(&self.pin);
+        payload.extend_from_slice(TESTNET12_INITIAL_POLICY.id().as_byte_slice());
+        let stored = PAYLOAD.get_or_init(|| payload.clone().into_boxed_slice());
+        if stored.as_ref() != payload {
+            return Err(io::Error::other("another paid genesis already selected in this process"));
+        }
+        let mut genesis = GenesisBlock { coinbase_payload: stored, ..DEVNET_GENESIS };
+        genesis.hash_merkle_root = crate::merkle::calc_hash_merkle_root(genesis.build_genesis_transactions().iter());
+        let mut money = MuHash::new();
+        for (outpoint, entry) in self.utxos() {
+            money.add_utxo(&outpoint, &entry);
+        }
+        genesis.utxo_commitment = money.finalize();
+        genesis.hash = Header::from(&genesis).hash;
+        let domain = crate::palw_attempt_v2::palw_network_domain_v2_for(NETWORK.to_string().as_bytes(), Some(genesis.hash));
+        self.predecessor.rounds(domain.as_bytes())?;
+        Ok(genesis)
+    }
+
+    pub fn summary(&self) -> io::Result<serde_json::Value> {
+        let genesis = self.genesis()?;
+        Ok(serde_json::json!({
+            "network": NETWORK.to_string(), "manifestSha256": faster_hex::hex_string(&self.pin),
+            "genesis": genesis.hash, "utxoCommitment": genesis.utxo_commitment,
+            "premineTxid": self.premine_txid(), "bondCount": self.registry().len(),
+            "predecessorPlan": self.predecessor.id(), "capacityPolicy": TESTNET12_INITIAL_POLICY.id(),
+            "fullDaa": self.full_daa, "recoveryDaa": self.recovery_daa
+        }))
+    }
+}

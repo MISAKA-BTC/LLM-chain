@@ -8,6 +8,8 @@ pub mod params;
 pub mod premine;
 #[cfg(feature = "private-integration-config")]
 pub mod private_population;
+#[cfg(feature = "private-integration-config")]
+pub mod paid_devnet;
 pub mod trusted_checkpoint;
 
 use kaspa_utils::networking::{ContextualNetAddress, NetAddress};
