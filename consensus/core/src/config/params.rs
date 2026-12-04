@@ -13244,6 +13244,11 @@ fn try_t12_params_with_registry(
     params.palw_common_admission_v1 = Some(ForkActivation::new(PALW_T12_COMMON_ADMISSION_FENCE_DAA_V1));
     // Scheduled at DAA 22,850 (Full RFC-0005 QF1 REVIEW_HOLD lifted + RFC-0006/0007 4-node committee) on 2026-11-29.
     params.palw_full_protocol_v1 = Some(ForkActivation::new(PALW_T12_FULL_PROTOCOL_FENCE_DAA_V1));
+    #[cfg(feature = "private-integration-config")]
+    if params.is_paid_devnet() {
+        let manifest = params.paid_devnet.clone().expect("authenticated Devnet manifest");
+        manifest.set_activation_heights(&mut params);
+    }
     params.sync_palw_g14_gates_v1();
     // **`palw_rc_arm_phase1` is NOT called here, and that is deliberate.** Its whole body is
     // "arm this if the preset left it dormant", and `palw_t12_arm_every_rule_from_genesis` has

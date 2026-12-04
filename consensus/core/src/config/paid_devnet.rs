@@ -84,6 +84,32 @@ impl GenesisManifest {
         Self::load(network, path, pin).map_err(|e| e.to_string())
     }
 
+    /// Install the release's adopted rules in prerequisite order before paid admission.
+    /// Use the same setters as the release so each rule updates its consensus-state mirror.
+    pub(super) fn set_activation_heights(&self, params: &mut super::params::Params) {
+        use super::params::*;
+        let before_full = |distance| Some(self.full_daa - distance);
+        for (i, fences) in [
+            PALW_T12_POST_LAUNCH_FENCES_V1,
+            PALW_T12_POST_LAUNCH_FENCES_V2,
+            PALW_T12_POST_LAUNCH_FENCES_V3,
+            PALW_T12_TIR_FLAG_DAY_FENCES_V1,
+            PALW_T12_TIR_FENCE2_FENCES_V1,
+            PALW_T12_INT11_FENCES_V1,
+            PALW_T12_INT11_RHO100_FENCES_V1,
+            PALW_T12_INT11_RHO250_FENCES_V1,
+            PALW_T12_INT11_RHO1000_FENCES_V1,
+            PALW_T12_INT13_FENCES_V1,
+        ].into_iter().enumerate() {
+            palw_t12_arm_fence_list_at_v1(params, fences, before_full(14 - i as u64));
+        }
+        palw_t12_arm_after_int13_at_v1(params, PALW_T12_G14_17000_FENCES_V1, before_full(4));
+        params.palw_model_panel_one_v1 = before_full(3).map(ForkActivation::new);
+        params.palw_model_panel_one_retention_v1 = before_full(2).map(ForkActivation::new);
+        params.palw_common_admission_v1 = before_full(1).map(ForkActivation::new);
+        params.palw_full_protocol_v1 = Some(ForkActivation::new(self.full_daa));
+    }
+
     pub fn recovery_daa(&self) -> u64 {
         self.recovery_daa
     }
@@ -93,7 +119,7 @@ impl GenesisManifest {
     }
 
     pub fn assemble(self, profile_path: &Path) -> Result<super::params::Params, String> {
-        use super::params::{ForkActivation, OverrideParams};
+        use super::params::OverrideParams;
         use crate::palw_tb1::mad2_admission::control;
         let mut raw = Vec::new();
         File::open(profile_path).and_then(|f| f.take(16385).read_to_end(&mut raw)).map_err(|e| e.to_string())?;
@@ -123,8 +149,6 @@ impl GenesisManifest {
             control::assignment(1, 1, self.resume.iter().map(|key| key.as_slice())).ok_or("invalid resume keys")?;
         let manifest = std::sync::Arc::new(self);
         let mut params = super::params::paid_devnet_base(manifest.clone())?;
-        params.palw_full_protocol_v1 = Some(ForkActivation::new(manifest.full_daa));
-        params.palw_common_admission_v1 = Some(ForkActivation::new(manifest.full_daa - 1));
         let predecessor = params.consensus_params_id();
         manifest.predecessor_params.set(predecessor).map_err(|_| "predecessor already set")?;
         params.palw_tb1_common_capacity = Some((predecessor, &TESTNET12_INITIAL_POLICY));
@@ -161,7 +185,7 @@ impl GenesisManifest {
             || Some(manifest.suffix) != NETWORK.suffix
             || faster_hex::hex_string(&manifest.release_profile) != RELEASE_PROFILE
             || manifest.nonce == [0; 64]
-            || manifest.full_daa == 0
+            || manifest.full_daa <= 14
             || manifest.full_daa >= manifest.recovery_daa
             || manifest.recovery_daa == u64::MAX
             || manifest.predecessor.rounds[1][2] > manifest.recovery_daa
