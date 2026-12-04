@@ -2611,6 +2611,16 @@ impl VirtualStateProcessor {
         // Reuse it for inclusion pricing even when the block carries no Manifest request.
         let CandidateCoinbaseInputsV3 { validator_reward_outputs, carve, inclusion, own_subsidy } =
             self.coinbase_inputs_for_candidate_v3(ctx, selected_parent_bond_view, header, &txs, &mergeset_non_daa, parent_state)?;
+        if let Some(parent_state) = parent_state {
+            ctx.palw_v2_escrow_withheld = self.paid_devnet_award_withheld(
+                parent_state,
+                ctx.selected_parent(),
+                header.daa_score,
+                &txs,
+                ctx.mergeset_rewards.get(&ctx.selected_parent()),
+                ctx.palw_v2_escrow_withheld,
+            );
+        }
         self.verify_coinbase_transaction(
             &txs[0],
             header.daa_score,

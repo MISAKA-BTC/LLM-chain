@@ -5232,10 +5232,7 @@ impl VirtualStateProcessor {
         block: BlockHash,
         paying_daa: u64,
     ) -> u64 {
-        let recorded = state
-            .claims_iter()
-            .filter(|(_, claim)| claim.accepted_block == block)
-            .fold(0u64, |acc, (_, claim)| acc.saturating_add(claim.escrowed_reward));
+        let recorded = Self::palw_recorded_escrow_at(state, block);
         let skipped = self.palw_v2_skipped_own_attempt_carve(state, block);
         // One carve, withheld once: from the claim the fold admitted, or as the carve of the attempt
         // it skipped — never both. Only an attempt escrows (a free-prompt claim records 0), and an
@@ -5246,6 +5243,57 @@ impl VirtualStateProcessor {
             "block {block}: an attempt's carve is withheld from its claim or as skipped, not both"
         );
         self.native_base_withheld_at(block, paying_daa, recorded.saturating_add(skipped))
+    }
+
+    /// On the isolated paid Devnet, route the selected source's unused worker
+    /// share to its committed Final only in the block executing that award.
+    /// The source's own attempt escrow and any skipped-attempt carve remain
+    /// withheld. Verifying the award below is mandatory before this payout can
+    /// enter the selected branch.
+    pub(in crate::pipeline::virtual_processor) fn paid_devnet_award_withheld(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        parent: BlockHash,
+        daa: u64,
+        txs: &[Transaction],
+        reward: Option<&kaspa_consensus_core::coinbase::BlockRewardData>,
+        withheld: u64,
+    ) -> u64 {
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+            palw_state_v2::moe3_award::{TAG, source_script},
+            palw_tb1::candidate_carriage::profile_transition_tag,
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        };
+        let params = &self.native_redemption_params_v33;
+        if !params.is_paid_devnet() || !params.palw_fow1_public_final_active_at(daa)
+            || !txs.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == TAG)
+            || profile_transition_tag(txs, true, true, params.palw_final_material_validation_at(daa)).ok() != Some(Some(TAG))
+        {
+            return withheld;
+        }
+        let (Some(reward), Some(point), Ok(source)) = (reward, state.last_point(), Moe2AwardSource::from_transactions(txs.iter())) else {
+            return withheld;
+        };
+        if point.block != parent
+            || reward.script_public_key != source_script(self.genesis.hash, source.reference, params.moe3_market_burn_active(point.daa_score))
+            || state.moe3_template_original(source.reference, daa, params.palw_current_protocol_cut()).is_err()
+        {
+            return withheld;
+        }
+        let own_escrow = Self::palw_recorded_escrow_at(state, parent);
+        let skipped_carve = self.palw_v2_skipped_own_attempt_carve(state, parent);
+        withheld.min(own_escrow.saturating_add(skipped_carve))
+    }
+
+    fn palw_recorded_escrow_at(
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        block: BlockHash,
+    ) -> u64 {
+        state
+            .claims_iter()
+            .filter(|(_, claim)| claim.accepted_block == block)
+            .fold(0u64, |acc, (_, claim)| acc.saturating_add(claim.escrowed_reward))
     }
 
     /// **RFC-0041:** the idle-floor BASE coinbase is payable on this header.

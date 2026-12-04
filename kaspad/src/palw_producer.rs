@@ -1359,7 +1359,9 @@ impl PalwProducerService {
                 warn!("private BMR1 retirement: {error}");
             }
             #[cfg(feature = "private-integration-config")]
-            if self.consensus_config.params.private_paid_qf1() && !private_source::floor_turn(session.async_get_sink().await) {
+            if (self.consensus_config.params.private_paid_qf1() || self.consensus_config.params.is_paid_devnet())
+                && !private_source::floor_turn(session.async_get_sink().await)
+            {
                 continue;
             }
             if session.async_is_consensus_in_transitional_ibd_state().await {
@@ -2900,7 +2902,7 @@ impl PalwProducerService {
         self.config.telemetry.producer_draw(facts.class_id, class_won, search.is_some(), draw_millis, storage_read_mib.unwrap_or(0));
         if let Some((nonce, won)) = search {
             #[cfg(feature = "private-integration-config")]
-            let floor_finish = if self.consensus_config.params.private_paid_qf1() {
+            let floor_finish = if params.private_paid_qf1() || params.is_paid_devnet() {
                 private_source::reserve_floor_finish(facts.chain_point)?
             } else {
                 None
@@ -3048,7 +3050,7 @@ impl PalwProducerService {
             }
             require_fresh_routing_v2()?;
             #[cfg(feature = "private-integration-config")]
-            if self.consensus_config.params.private_paid_qf1()
+            if (params.private_paid_qf1() || params.is_paid_devnet())
                 && !private_source::floor_turn(facts.chain_point)
                 && !floor_finish.as_ref().is_some_and(|permit| permit.is_file())
             {
