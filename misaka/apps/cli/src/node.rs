@@ -43,6 +43,15 @@ pub struct Ctx {
     /// `--palw-drill-genesis-salt` (ADR-0152 §8.2): the testnet-12 drill whose genesis this CLI's
     /// params carry (`wallet::chain_params`); `None` on every real network.
     pub palw_drill_genesis_salt: Option<String>,
+    pub paid_devnet: Option<std::sync::Arc<kaspa_consensus_core::config::params::Params>>,
+}
+
+impl Ctx {
+    pub fn paid_network_selected(&self) -> bool {
+        self.palw_drill_genesis_salt.is_none()
+            && (matches!(self.network.as_str(), "testnet-12" | "mainnet")
+                || self.paid_devnet.as_ref().is_some_and(|p| p.is_paid_devnet() && p.net.to_string() == self.network))
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]

@@ -228,6 +228,12 @@ struct Cli {
     #[arg(long, global = true)]
     palw_drill_genesis_salt: Option<String>,
 
+    /// Use the pinned profile of an isolated paid Devnet for committee operations.
+    #[cfg(all(unix, feature = "paid-devnet"))]
+    #[arg(long, global = true, num_args = 3, value_names = ["MANIFEST", "SHA256", "ECONOMICS"],
+        conflicts_with_all = ["palw_drill_genesis_salt", "override_params_file"])]
+    paid_devnet_profile: Vec<String>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -3900,9 +3906,28 @@ async fn run_cli() -> std::process::ExitCode {
             return std::process::ExitCode::from(e.code as u8);
         }
     };
+    let network = node::resolve_network(cli.network.clone(), cfg.network_id.clone());
+    let paid_devnet = None;
+    #[cfg(all(unix, feature = "paid-devnet"))]
+    let paid_devnet = if let [manifest, pin, economics] = cli.paid_devnet_profile.as_slice() {
+        if network != "devnet-1" || !cli.rpc.as_deref().and_then(|v| v.parse::<std::net::SocketAddr>().ok()).is_some_and(|v| v.ip().is_loopback())
+            || !matches!(&cli.command, Command::Mining(MiningCmd::ReviewMad2ServiceBonds { .. } | MiningCmd::SignMad2ServiceBond { .. }
+                | MiningCmd::FundMad2ServiceBonds { .. } | MiningCmd::ReviewMad2Enrollment { .. } | MiningCmd::FundMad2Enrollment { .. }
+                | MiningCmd::SignModelContainerBinding { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
+                | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. })) {
+            eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a committee or binding operation");
+            return std::process::ExitCode::FAILURE;
+        }
+        match kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(&network, manifest.as_ref(), pin)
+            .and_then(|manifest| manifest.assemble(economics.as_ref())) {
+            Ok(params) => Some(std::sync::Arc::new(params)),
+            Err(reason) => { eprintln!("{reason}"); return std::process::ExitCode::FAILURE; }
+        }
+    } else { paid_devnet };
     let ctx = node::Ctx {
+        paid_devnet,
         output: cli.output,
-        network: node::resolve_network(cli.network.clone(), cfg.network_id.clone()),
+        network,
         rpc: cli.rpc.clone().or_else(|| cfg.node.wrpc_borsh.clone()),
         node_grpc: cli.node_grpc.clone().or_else(|| cfg.node.grpc.clone()),
         evm_rpc: cli.evm_rpc.clone().or_else(|| cfg.evm.rpc_url.clone()).unwrap_or_else(|| "http://127.0.0.1:8545".to_string()),
@@ -3985,7 +4010,7 @@ async fn run_cli() -> std::process::ExitCode {
         }) => Box::pin(async move {
             use kaspa_rpc_core::api::rpc::RpcApi;
             let fail = |why: String| CliError::new(exit::GENERIC, why);
-            if ctx.palw_drill_genesis_salt.is_some() || !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") {
+            if !ctx.paid_network_selected() {
                 return Err(fail("model vote requires a public network profile".into()));
             }
             let node = wallet::connect(ctx).await?;
@@ -4035,7 +4060,7 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Mining(MiningCmd::ReviewMad2Enrollment { pinned_block, manifest, class }) => Box::pin(async move {
             use kaspa_rpc_core::api::rpc::RpcApi;
             let fail = |why: String| CliError::new(exit::GENERIC, why);
-            if ctx.palw_drill_genesis_salt.is_some() || !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") {
+            if !ctx.paid_network_selected() {
                 return Err(fail("committee review requires a public network profile".into()));
             }
             let node = wallet::connect(ctx).await?;

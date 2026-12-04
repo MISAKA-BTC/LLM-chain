@@ -882,6 +882,7 @@ mod tests {
             quiet: true,
             override_params_file: None,
             palw_drill_genesis_salt: None,
+            paid_devnet: None,
         }
     }
 

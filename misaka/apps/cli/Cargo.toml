@@ -91,6 +91,7 @@ kaspa-bip32 = { workspace = true, features = ["legacy-secp256k1"], optional = tr
 zeroize.workspace = true
 
 [features]
+paid-devnet = ["kaspa-consensus-core/private-integration-config"]
 private-paid-fixture = ["misaka-palw-remote/private-tb1-tir"]
 evm-send = ["dep:alloy-consensus", "dep:alloy-signer", "dep:alloy-signer-local", "dep:alloy-eips", "dep:alloy-primitives", "dep:alloy-sol-types", "dep:kaspa-bip32"]
 

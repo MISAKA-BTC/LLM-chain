@@ -189,7 +189,7 @@ pub async fn fund_mad2_enrollment(
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_tir_container_v1::palw_tir_container_registrant_v1};
     use misaka_cli::{mad2_enrollment, paid_hex64};
-    if ctx.palw_drill_genesis_salt.is_some() || !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") {
+    if !ctx.paid_network_selected() {
         return Err(error("MAD2 enrollment requires a public network profile"));
     }
     let node = wallet::connect(ctx).await?;

@@ -265,6 +265,7 @@ mod paid_profile_tests {
             network: "testnet-12".into(), output: OutputFormat::Json, rpc: None, node_grpc: None,
             evm_rpc: String::new(), timeout_secs: 1, quiet: false, override_params_file: None,
             palw_drill_genesis_salt: None,
+            paid_devnet: None,
         };
         let review = review_paid_profile(&ctx, 24065).unwrap();
         let expected = kaspa_consensus_core::config::params::Params::from("testnet-12".parse::<NetworkId>().unwrap());

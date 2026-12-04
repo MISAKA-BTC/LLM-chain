@@ -38,6 +38,7 @@ fn ctx_for(ctx: &crate::node::Ctx, profile: &Profile) -> crate::node::Ctx {
         quiet: ctx.quiet,
         override_params_file: ctx.override_params_file.clone(),
         palw_drill_genesis_salt: ctx.palw_drill_genesis_salt.clone(),
+        paid_devnet: ctx.paid_devnet.clone(),
     }
 }
 

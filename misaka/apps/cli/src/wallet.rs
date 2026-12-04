@@ -122,9 +122,10 @@ pub(crate) async fn connect(ctx: &Ctx) -> Result<NodeView, CliError> {
     // params of the chain the salt names, and refuse before any signing if the node runs another.
     let (params, salt) = chain_params(ctx, server.network_id)?;
     check_node_genesis(&client, &params, salt.as_ref()).await?;
-    if ctx.override_params_file.is_some() {
+    if ctx.override_params_file.is_some() || params.is_paid_devnet() {
         let status = client.get_palw_node_status().await.map_err(|e| CliError::new(exit::CONNECTION, e.to_string()))?;
-        if status.consensus_params_id != params.consensus_params_id().to_string() || status.consensus_schedule_id != params.consensus_schedule_id().to_string() {
+        if (params.is_paid_devnet() && status.genesis_hash != params.genesis.hash.to_string())
+            || status.consensus_params_id != params.consensus_params_id().to_string() || status.consensus_schedule_id != params.consensus_schedule_id().to_string() {
             return Err(CliError::new(exit::NETWORK_MISMATCH, "node and local consensus override fingerprints differ".to_string()));
         }
     }
@@ -140,6 +141,12 @@ pub(crate) fn chain_params(
     ctx: &Ctx,
     network: NetworkId,
 ) -> Result<(Params, Option<kaspa_consensus_core::config::drill::PalwDrillSaltV1>), CliError> {
+    if let Some(params) = &ctx.paid_devnet {
+        if !params.is_paid_devnet() || network != params.net || ctx.palw_drill_genesis_salt.is_some() || ctx.override_params_file.is_some() {
+            return Err(CliError::new(exit::NETWORK_MISMATCH, "isolated Devnet context differs from the selected network"));
+        }
+        return Ok((params.as_ref().clone(), None));
+    }
     let salt = ctx
         .palw_drill_genesis_salt
         .as_deref()

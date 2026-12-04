@@ -1234,6 +1234,7 @@ mod retirement_domain_tests {
             quiet: true,
             override_params_file: None,
             palw_drill_genesis_salt: salt.map(str::to_owned),
+            paid_devnet: None,
         };
         let t12 = palw_drill_network_v1();
         let (drill, drill_salt) = crate::wallet::chain_params(&ctx(Some(&salt_hex)), t12).unwrap();
