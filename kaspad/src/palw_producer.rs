@@ -2355,9 +2355,15 @@ impl PalwProducerService {
             private_source::requested(self.config.genesis_hash, facts.chain_point)?
         } else { source };
         let miner_data = match source {
-            Some((job, expiry_burn)) => MinerData::new(
-                kaspa_consensus_core::palw_state_v2::moe3_award::source_script(self.config.genesis_hash, job, expiry_burn), miner_data.extra_data,
-            ),
+            Some((job, expiry_burn)) => {
+                use kaspa_consensus_core::palw_state_v2::moe3_award;
+                let extra = if params.is_paid_devnet() {
+                    moe3_award::paid_devnet_source_marker(job.claim)
+                } else {
+                    miner_data.extra_data
+                };
+                MinerData::new(moe3_award::source_script(self.config.genesis_hash, job, expiry_burn), extra)
+            }
             None => miner_data,
         };
         let mut template = self

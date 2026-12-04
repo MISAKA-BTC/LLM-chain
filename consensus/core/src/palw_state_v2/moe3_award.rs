@@ -90,6 +90,21 @@ pub const SOURCE_REQUEST: &[u8; 8] = b"MOE3SRC1";
 
 pub const SOURCE_REQUEST_V2: &[u8; 8] = b"MOE3SRC2";
 
+/// The paid Devnet source block commits to the Final it funds. Its own BASE
+/// work validates the header but carries no separate claim for this subsidy.
+const PAID_DEVNET_SOURCE_MARKER: &[u8; 8] = b"MDVSRC01";
+
+pub fn paid_devnet_source_marker(claim: Hash64) -> Vec<u8> {
+    [PAID_DEVNET_SOURCE_MARKER.as_slice(), claim.as_byte_slice()].concat()
+}
+
+pub fn paid_devnet_source_claim(coinbase_payload: &[u8]) -> Option<Hash64> {
+    let extra = crate::coinbase::coinbase_payload_extra_data(coinbase_payload)?;
+    let (extra, _) = crate::palw_exec_v2_anchor::palw_exec_v2_anchor_split(extra).ok()?;
+    Some(Hash64::from_bytes(extra.strip_prefix(PAID_DEVNET_SOURCE_MARKER)?.try_into().ok()?))
+}
+
+
 /// Public source templates use the network admission schedule. Mainnet additionally
 /// requires the governance manifest bound to its genesis.
 pub fn public_source_active(params: &crate::config::params::Params, daa: u64) -> bool {

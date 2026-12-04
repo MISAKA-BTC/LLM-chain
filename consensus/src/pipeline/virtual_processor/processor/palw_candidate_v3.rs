@@ -491,6 +491,25 @@ impl VirtualStateProcessor {
         // header's single declared `pow_algo_id`, and the two constants
         // differ. The match is written total anyway rather than asserted,
         // because a panic here would be a remote one.
+        let mut paid_devnet_source = false;
+        if self.native_redemption_params_v33.is_paid_devnet() && !projecting {
+            use kaspa_consensus_core::{
+                palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                palw_state_v2::moe3_award::paid_devnet_source_claim,
+            };
+            let body = self.block_transactions_store.get(current)
+                .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+            if body.first().is_some_and(|tx| tx.is_coinbase() && paid_devnet_source_claim(&tx.payload).is_some()) {
+                if !matches!(&own_attempt_admission, PalwOwnAttemptAdmissionV2::Attempt(envelope)
+                    if envelope.attempt.class_id == state_params.base_class_id())
+                    || self.paid_devnet_moe3_source_reference(state, ctx.selected_parent(), point.daa_score, &body)?.is_none()
+                {
+                    return Ok(PalwCandidateResultV3::Refused { stage: "MOE3 source", why: "invalid dedicated source or BASE work".into() });
+                }
+                paid_devnet_source = true;
+            }
+        }
+        let attempt = if paid_devnet_source { None } else { attempt };
         let (work, own_execution_key, own_job_anchor) = self.palw_native_own_work_v1(header.as_ref(), attempt, receipt_spend.as_ref());
         // ADR-0058: the anticone's work rides this block's transition.
         // Assembled against the walk state (the parent's); the transition

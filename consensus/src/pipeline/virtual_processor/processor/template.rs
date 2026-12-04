@@ -996,7 +996,10 @@ impl VirtualStateProcessor {
         // the same state the payouts came from, so the two halves cannot disagree.
         let palw_escrow_withheld = palw_at_selected_parent
             .as_ref()
-            .map(|(block, state)| self.palw_v2_escrow_withheld_at(state, *block, virtual_state.daa_score))
+            .map(|(block, state)| {
+                let daa = virtual_state.daa_score;
+                self.paid_devnet_moe3_award_withheld(state, *block, daa, &txs, self.palw_v2_escrow_withheld_at(state, *block, daa))
+            })
             .unwrap_or(0);
         // Launch blockers §8, construction side: the merged blues this template may not pay. Same
         // state, same question, same answer as the validating walk — a template that disagreed

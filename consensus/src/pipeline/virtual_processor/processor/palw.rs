@@ -5248,6 +5248,72 @@ impl VirtualStateProcessor {
         self.native_base_withheld_at(block, paying_daa, recorded.saturating_add(skipped))
     }
 
+    pub(in crate::pipeline::virtual_processor) fn paid_devnet_moe3_source_reference(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        parent: BlockHash,
+        daa: u64,
+        body: &[Transaction],
+    ) -> Result<Option<kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference>, PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            palw_state_v2::moe3_award::{paid_devnet_source_claim, source_script},
+        };
+        let params = &self.native_redemption_params_v33;
+        if !params.is_paid_devnet() || !params.palw_fow1_public_final_active_at(daa) {
+            return Ok(None);
+        }
+        let Some(coinbase) = body.first().filter(|tx| tx.is_coinbase()) else { return Ok(None) };
+        let Some(claim) = paid_devnet_source_claim(&coinbase.payload) else { return Ok(None) };
+        let Some((original, _)) = state.qf1_original_receipt(claim) else { return Ok(None) };
+        let original_body = self.qf1_source_block_at(state, original)
+            .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+        let Ok(job) = Moe2AwardReference::from_transactions(original_body.transactions.iter()) else { return Ok(None) };
+        let Ok(data) = self.coinbase_manager.deserialize_coinbase_payload(&coinbase.payload) else { return Ok(None) };
+        let matches = job.claim == claim && state.last_point().is_some_and(|point| point.block == parent)
+            && state.moe3_template_original(job, daa, params.palw_current_protocol_cut()) == Ok(original)
+            && data.subsidy > 0 && data.miner_data.script_public_key == source_script(self.genesis.hash, job, params.moe3_market_burn_active(daa));
+        Ok(matches.then_some(job))
+    }
+
+    /// Only the immediate award may receive the marked source's worker share.
+    /// The source has no own escrow. A legacy source with a payable claim or
+    /// an unmarked block keeps its existing withholding rule.
+    pub(in crate::pipeline::virtual_processor) fn paid_devnet_moe3_award_withheld(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        source: BlockHash,
+        daa: u64,
+        txs: &[Transaction],
+        withheld: u64,
+    ) -> u64 {
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+            palw_state_v2::moe3_award::{TAG, paid_devnet_source_claim, source_script},
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        };
+        let params = &self.native_redemption_params_v33;
+        if !params.is_paid_devnet() || !params.palw_fow1_public_final_active_at(daa)
+            || !txs.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == TAG)
+        {
+            return withheld;
+        }
+        let (Ok(job), Ok(body), Some(point)) = (Moe2AwardSource::from_transactions(txs.iter()), self.qf1_source_transactions(source), state.last_point()) else {
+            return withheld;
+        };
+        let Some(tx) = body.first().filter(|tx| tx.is_coinbase()) else { return withheld };
+        let Ok(coinbase) = self.coinbase_manager.deserialize_coinbase_payload(&tx.payload) else { return withheld };
+        if point.block != source || paid_devnet_source_claim(&tx.payload) != Some(job.reference.claim)
+            || coinbase.miner_data.script_public_key != source_script(self.genesis.hash, job.reference, params.moe3_market_burn_active(point.daa_score))
+            || state.moe3_template_original(job.reference, daa, params.palw_current_protocol_cut()).is_err()
+            || state.claims_iter().any(|(_, claim)| claim.accepted_block == source && claim.escrowed_reward != 0)
+        {
+            return withheld;
+        }
+        0
+    }
+
     /// **RFC-0041:** the idle-floor BASE coinbase is payable on this header.
     ///
     /// [`crate::config::params::palw_base_coinbase_recovery_due_v1`]. False unless the genesis
