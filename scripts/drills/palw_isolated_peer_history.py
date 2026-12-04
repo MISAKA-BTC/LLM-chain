@@ -138,6 +138,7 @@ def main():
     ap.add_argument("--old-db", type=Path, help="sealed off-branch datadir for reorg")
     ap.add_argument("--old-tip", type=hash64)
     ap.add_argument("--pin", type=hash64, required=True, help="expected source tip")
+    ap.add_argument("--receiver-checkpoint", help="operator checkpoint in DAA:block-hash:params-id form")
     ap.add_argument("--archival", action="store_true", help="start receiver in archival mode")
     ap.add_argument("--archival-reference", type=Path, help="check the retained historical body against a captured peer")
     ap.add_argument("--scratch", type=Path, required=True)
@@ -194,7 +195,11 @@ def main():
     copy_database(old, root / "receiver")
     deadline = time.monotonic() + args.timeout
     with ExitStack() as stack:
-        recv = start(stack, binary, root/"receiver", 42921, 42922, ["--connect=127.0.0.1:42911"], args.archival, profile)
+        connections = ["--connect=127.0.0.1:42911"]
+        if args.receiver_checkpoint:
+            require(re.fullmatch(r"[0-9]+:[0-9a-f]{128}:[0-9a-f]{64}", args.receiver_checkpoint), "invalid receiver checkpoint")
+            connections.append("--trusted-checkpoint=" + args.receiver_checkpoint)
+        recv = start(stack, binary, root/"receiver", 42921, 42922, connections, args.archival, profile)
         before = await_sink([recv], 42922, root, deadline)
         (root / "before.json").write_text(json.dumps(before))
         expected = args.old_tip or rpc(42922, "getPalwNodeStatus")["genesisHash"]
@@ -216,6 +221,12 @@ def main():
         await_sink([recv, server], 42922, root, deadline, args.pin)
         actual, reference = pinned(42922, args.pin), pinned(42912, args.pin)
         require(actual == reference, "pin differs on receiver and source")
+        if args.receiver_checkpoint:
+            daa, block, fingerprint = args.receiver_checkpoint.split(":")
+            with closing(WsRpc(port=42922, timeout=60)) as client:
+                checkpoint = selected(client, block)
+            require(checkpoint["daa"] == int(daa) and actual["params"] == fingerprint,
+                    "completed receiver does not match the operator checkpoint")
         if args.archival:
             historical = {}
             for h in [actual["genesis"], actual["parent"], args.pin]:
@@ -249,7 +260,7 @@ def main():
             removed = change["removedChainBlockHashes"]
             require(removed and removed[0] == args.old_tip and change["addedChainBlockHashes"], "old selected tip never left")
             (root / "reorg-first-page.json").write_text(json.dumps(change))
-        report = dict(sourceDeclarations=declarations, commit=args.commit, sha256=args.sha256, paramsSha256=args.params_sha256, before=expected, final=actual, archival=args.archival,
+        report = dict(receiverCheckpoint=args.receiver_checkpoint, sourceDeclarations=declarations, commit=args.commit, sha256=args.sha256, paramsSha256=args.params_sha256, before=expected, final=actual, archival=args.archival,
                       removedFirstPage=len(removed) if args.old_tip else 0)
         (root / "verified.json").write_text(json.dumps(report, indent=2))
         print(json.dumps(report), flush=True)
