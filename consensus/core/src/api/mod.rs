@@ -1827,6 +1827,17 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    fn import_pruning_utxos_with_pq_parent(
+        &self, session: PruningImportSessionV1, _multiset: MuHash, _parent: crate::palw_state_v2::PalwStateCarriageV2,
+    ) -> PruningImportResult<()> {
+        Err(crate::errors::pruning::PruningImportError::PruningPointImportContextUnavailable(session.point, "PQ predecessor import unavailable".into()))
+    }
+
+    /// Optional compressed snapshot for the exact predecessor of a PQ-active pruning point.
+    fn pq_pruning_parent_for_serve(&self, _requested: BlockHash) -> Result<Option<(
+        crate::palw_native_resource_v1::NativeStateCarriageV1, Option<crate::palw_native_resource_v1::NativeDemandLeaseV1>,
+    )>, String> { Ok(None) }
+
     fn import_pruning_point_evm_state_for_session(
         &self,
         session: PruningImportSessionV1,

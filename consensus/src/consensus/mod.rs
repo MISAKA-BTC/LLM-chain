@@ -5134,19 +5134,20 @@ impl ConsensusApi for Consensus {
     }
 
     fn import_pruning_point_utxo_set_for_session(&self, session: PruningImportSessionV1, multiset: MuHash) -> PruningImportResult<()> {
-        self.virtual_processor.with_pruning_import_session(Some(session), |state| {
-            if !state.utxos_started || state.utxos_imported {
-                return Err(PruningImportError::PruningImportSessionRefused {
-                    point: session.point,
-                    epoch: session.epoch,
-                    reason: "UTXO finalize is outside the active stream phase".into(),
-                });
-            }
-            self.virtual_processor.import_pruning_point_utxo_set(session.point, multiset)?;
-            let mut state = state.clone();
-            state.utxos_imported = true;
-            self.virtual_processor.set_pruning_import_phase(&state)
-        })
+        self.virtual_processor.finish_pruning_utxos_for_session(session, multiset, None)
+    }
+
+    fn import_pruning_utxos_with_pq_parent(
+        &self, session: PruningImportSessionV1, multiset: MuHash, parent: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
+    ) -> PruningImportResult<()> {
+        self.virtual_processor.finish_pruning_utxos_for_session(session, multiset, Some(parent))
+    }
+
+    fn pq_pruning_parent_for_serve(&self, requested: BlockHash) -> Result<Option<(
+        kaspa_consensus_core::palw_native_resource_v1::NativeStateCarriageV1,
+        Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
+    )>, String> {
+        self.virtual_processor.pq_pruning_parent_for_serve(requested)
     }
 
     fn import_pruning_point_evm_state_for_session(

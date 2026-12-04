@@ -6720,7 +6720,7 @@ impl VirtualStateProcessor {
         };
         let (block, state) = snapshot.map(|(id, state)| (id, Arc::new(state)))
             .or_else(|| self.palw_v2_state_at(parent))
-            .ok_or_else(|| unavailable(format!("missing PQ predecessor state at {parent}")))?;
+            .ok_or(PruningImportError::MissingPqPruningParent(point, parent))?;
         if block != parent || self.palw_committed_root_v1(&state) != expected_root {
             return Err(PruningImportError::ImportedPalwStateInvalid(
                 point, expected_root, format!("PQ predecessor does not match selected parent {parent} and its header commitment"),
@@ -6729,11 +6729,103 @@ impl VirtualStateProcessor {
         Ok(state)
     }
 
+    pub(super) fn restore_pq_pruning_parent(
+        &self, point: BlockHash, carriage: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
+    ) -> PruningImportResult<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1> {
+        let header = self.headers_store.get_header(point).map_err(|e| PruningImportError::PruningPointImportContextUnavailable(point, e.to_string()))?;
+        let parent = self.ghostdag_store.get_selected_parent(point).map_err(|e| PruningImportError::PruningPointImportContextUnavailable(point, e.to_string()))?;
+        let root = header.palw_state_root;
+        let invalid = |why: String| PruningImportError::ImportedPalwStateInvalid(point, root, why);
+        if carriage.last_point.as_ref().map(|ctx| ctx.block) != Some(parent) {
+            return Err(invalid("PQ predecessor carriage has the wrong block identity".into()));
+        }
+        let params = self.palw_state_params_v2.as_ref().ok_or_else(|| invalid("missing PALW rules".into()))?;
+        let state = kaspa_consensus_core::palw_native_resource_v1::restore_native_carriage_v1(
+            parent, carriage, params, self.palw_fork_choice_commitment_v1.is_none().then_some(root),
+            self.palw_uncertified_weightless_at(header.daa_score), self.palw_canonical_work_daa,
+        ).map_err(|why| match why {
+            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) =>
+                PruningImportError::PruningImportRuleError(kaspa_consensus_core::errors::block::RuleError::LocalNativeCapacityUnavailable(why)),
+            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why) => invalid(why.to_string()),
+        })?;
+        if self.palw_fork_choice_commitment_v1.is_some() && self.palw_committed_root_v1(&state) != root {
+            return Err(invalid("PQ predecessor commitment differs from pruning header".into()));
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn pq_pruning_parent_for_serve(&self, requested: BlockHash) -> Result<Option<(
+        kaspa_consensus_core::palw_native_resource_v1::NativeStateCarriageV1,
+        Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
+    )>, String> {
+        let Some(profile) = self.evm_pq_launch else { return Ok(None) };
+        let point = self.pruning_point_store.read().pruning_point().map_err(|e| e.to_string())?;
+        if requested == point { return Ok(None); }
+        let header = self.headers_store.get_header(point).map_err(|e| e.to_string())?;
+        if header.daa_score < profile.activation_daa
+            || self.ghostdag_store.get_selected_parent(point).map_err(|e| e.to_string())? != requested
+            || self.block_transactions_store.get(point).map_err(|e| e.to_string())?.len() <= 1 {
+            return Ok(None);
+        }
+        self.export_pq_pruning_parent(point, requested)
+    }
+
+    pub(super) fn export_pq_pruning_parent(&self, point: BlockHash, requested: BlockHash) -> Result<Option<(
+        kaspa_consensus_core::palw_native_resource_v1::NativeStateCarriageV1,
+        Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
+    )>, String> {
+        use kaspa_consensus_core::palw_native_resource_v1::*;
+        let header = self.headers_store.get_header(point).map_err(|e| e.to_string())?;
+        let params = self.palw_state_params_v2.as_ref().ok_or("missing PALW rules")?;
+        // Serve a single reversible step from the durable pruning generation. Peer
+        // requests cannot select arbitrary historical walks or displace the tip.
+        let (state, delta) = {
+            let store = self.palw_state_v2_store.read();
+            if store.pruning_snapshot_key().map_err(|e| e.to_string())?.map(|(id, _)| id) != Some(point) { return Ok(None); }
+            let Some((_, state)) = store.load_pruning_snapshot_retained_v1(params).map_err(|e| e.to_string())? else { return Ok(None) };
+            let (root, delta) = store.delta_of_retained_v1(point).map_err(|e| e.to_string())?;
+            if state.state_root() != root || delta.point.block != point { return Err("pruning delta does not match snapshot".into()); }
+            (state, delta)
+        };
+        let parent = state.try_delta_v1(&delta, params, true).map_err(|e| format!("{e:?}"))?;
+        if parent.last_point().map(|ctx| ctx.block) != Some(requested) || self.palw_committed_root_v1(&parent) != header.palw_state_root {
+            return Err("reconstructed predecessor differs from pruning-point header".into());
+        }
+        let carriage = parent.try_carriage_v1().map_err(|e| e.to_string())?;
+        let bytes = borsh::object_length(&*carriage).map_err(|e| e.to_string())? as u64;
+        let inventory = inventory_accepted_state_v1(&parent, requested, bytes, NativeSnapshotOperationV1::Serve);
+        let lease = reserve_native_snapshot_v1(requested, Ok(inventory)).map_err(|e| e.to_string())?;
+        Ok(Some((carriage, lease)))
+    }
+
     /// Finalizes the pruning point utxoset state and imports the pruning point utxoset *to* virtual utxoset
     pub fn import_pruning_point_utxo_set(
         &self,
         new_pruning_point: BlockHash,
-        mut imported_utxo_multiset: MuHash,
+        imported_utxo_multiset: MuHash,
+    ) -> PruningImportResult<()> {
+        self.import_pruning_utxos_with_optional_parent(new_pruning_point, imported_utxo_multiset, None)
+    }
+
+    pub(crate) fn finish_pruning_utxos_for_session(
+        &self, session: kaspa_consensus_core::pruning::PruningImportSessionV1, multiset: MuHash, supplied: Option<kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2>,
+    ) -> PruningImportResult<()> {
+        self.with_pruning_import_session(Some(session), |state| {
+            if !state.utxos_started || state.utxos_imported {
+                return Err(PruningImportError::PruningImportSessionRefused {
+                    point: session.point, epoch: session.epoch, reason: "UTXO finalize is outside the active stream phase".into(),
+                });
+            }
+            self.import_pruning_utxos_with_optional_parent(session.point, multiset, supplied)?;
+            let mut state = state.clone();
+            state.utxos_imported = true;
+            self.set_pruning_import_phase(&state)
+        })
+    }
+
+    fn import_pruning_utxos_with_optional_parent(
+        &self, new_pruning_point: BlockHash, mut imported_utxo_multiset: MuHash,
+        supplied: Option<kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2>,
     ) -> PruningImportResult<()> {
         info!("Importing the UTXO set of the pruning point {}", new_pruning_point);
         let unavailable = |where_: &str, e: StoreError| {
@@ -6757,7 +6849,12 @@ impl VirtualStateProcessor {
         // can be imported before any predecessor registry is available locally.
         let needs_registry = new_pruning_point_transactions.len() > 1
             && self.evm_pq_launch.is_some_and(|p| new_pruning_point_header.daa_score >= p.activation_daa);
-        let parent_state = if needs_registry {
+        let parent_state = if let Some(carriage) = supplied {
+            if !needs_registry {
+                return Err(PruningImportError::PruningPointImportContextUnavailable(new_pruning_point, "unsolicited PQ predecessor".into()));
+            }
+            Some(Arc::new(self.restore_pq_pruning_parent(new_pruning_point, carriage)?))
+        } else if needs_registry {
             Some(self.pq_pruning_parent_state(new_pruning_point, new_pruning_point_header.palw_state_root)?)
         } else {
             None

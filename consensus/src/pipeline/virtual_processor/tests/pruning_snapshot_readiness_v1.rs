@@ -284,6 +284,42 @@ async fn pq_pruning_predecessor_is_header_bound_with_or_without_a_live_tip() {
 }
 
 #[tokio::test]
+async fn pq_predecessor_transfer_between_independent_stores_needs_only_one_donor_delta() {
+    let mut donor = rfc37_context();
+    let mut receiver = rfc37_context();
+    let points = rfc37_build_points(&mut donor).await;
+    for point in &points {
+        let block = donor.consensus.get_block(*point).unwrap();
+        receiver.simulated_time = receiver.simulated_time.max(block.header.timestamp);
+        receiver.consensus.set_validation_time_for_test(receiver.simulated_time);
+        receiver.validate_and_insert_block(block).await;
+        assert_eq!(receiver.consensus.get_sink(), *point);
+    }
+    let (parent, point) = (points[0], points[1]);
+    let src = donor.consensus.virtual_processor();
+    src.capture_pruning_point_palw_state(point).unwrap();
+    src.palw_state_v2_store.write().delete_tip_for_tests().unwrap();
+    assert!(src.export_pq_pruning_parent(point, points[2]).is_err());
+    let (carriage, _lease) = src.export_pq_pruning_parent(point, parent).unwrap().unwrap();
+    let canonical = borsh::to_vec(&*carriage).unwrap();
+    let dst = receiver.consensus.virtual_processor();
+    dst.palw_state_v2_store.write().delete_tip_for_tests().unwrap();
+    let root = receiver.consensus.get_header(point).unwrap().palw_state_root;
+    assert!(matches!(dst.pq_pruning_parent_state(point, root),
+        Err(kaspa_consensus_core::errors::pruning::PruningImportError::MissingPqPruningParent(p, id)) if p == point && id == parent));
+    let mut wrong: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2 = borsh::from_slice(&canonical).unwrap();
+    wrong.last_point.as_mut().unwrap().block = points[2];
+    assert!(dst.restore_pq_pruning_parent(point, wrong).is_err());
+    let mut other_state: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2 = borsh::from_slice(&canonical).unwrap();
+    other_state.last_point.as_mut().unwrap().blue_score += 1;
+    assert!(dst.restore_pq_pruning_parent(point, other_state).is_err());
+    let imported = dst.restore_pq_pruning_parent(point, borsh::from_slice(&canonical).unwrap()).unwrap();
+    assert_eq!(imported.last_point().unwrap().block, parent);
+    assert_eq!(dst.palw_committed_root_v1(&imported), root);
+    assert!(dst.palw_state_v2_store.read().tip_record().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn rfc37_actual_snapshot_bridge_inventory_validation_and_native_import_agree() {
     use borsh::BorshDeserialize;
     use kaspa_consensus_core::{
