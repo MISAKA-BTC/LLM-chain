@@ -267,6 +267,23 @@ async fn rfc37_store_bridge_pins_source_and_suffix_before_any_output() {
 }
 
 #[tokio::test]
+async fn pq_pruning_predecessor_is_header_bound_with_or_without_a_live_tip() {
+    let mut ctx = rfc37_context();
+    let points = rfc37_build_points(&mut ctx).await;
+    let vp = ctx.consensus.virtual_processor();
+    let header = ctx.consensus.get_header(points[1]).unwrap();
+    let warm = vp.pq_pruning_parent_state(points[1], header.palw_state_root).unwrap();
+    assert_eq!(warm.last_point().unwrap().block, points[0]);
+    vp.capture_pruning_point_palw_state(points[0]).unwrap();
+    vp.palw_state_v2_store.write().delete_tip_for_tests().unwrap();
+    let cold = vp.pq_pruning_parent_state(points[1], header.palw_state_root).unwrap();
+    assert_eq!(cold.state_root(), warm.state_root());
+    assert!(vp.pq_pruning_parent_state(points[1], kaspa_hashes::Hash64::from_u64_word(202)).is_err());
+    let other = ctx.consensus.get_header(points[2]).unwrap();
+    assert!(vp.pq_pruning_parent_state(points[2], other.palw_state_root).is_err());
+}
+
+#[tokio::test]
 async fn rfc37_actual_snapshot_bridge_inventory_validation_and_native_import_agree() {
     use borsh::BorshDeserialize;
     use kaspa_consensus_core::{

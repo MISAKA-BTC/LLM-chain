@@ -6700,6 +6700,35 @@ impl VirtualStateProcessor {
         Ok(())
     }
 
+    /// The point's header authenticates the state at its selected parent. A
+    /// staging database may have captured that parent before it has a live tip.
+    pub(super) fn pq_pruning_parent_state(
+        &self,
+        point: BlockHash,
+        expected_root: Hash64,
+    ) -> PruningImportResult<Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>> {
+        let unavailable = |why: String| PruningImportError::PruningPointImportContextUnavailable(point, why);
+        let parent = self.ghostdag_store.get_selected_parent(point).map_err(|e| unavailable(format!("PQ selected parent: {e}")))?;
+        let params = self.palw_state_params_v2.as_ref().ok_or_else(|| unavailable("PQ parent PALW rules unavailable".into()))?;
+        let snapshot = {
+            let store = self.palw_state_v2_store.read();
+            if store.pruning_snapshot_key().map_err(|e| unavailable(e.to_string()))?.map(|(id, _)| id) == Some(parent) {
+                store.load_pruning_snapshot_retained_v1(params).map_err(|e| unavailable(e.to_string()))?
+            } else {
+                None
+            }
+        };
+        let (block, state) = snapshot.map(|(id, state)| (id, Arc::new(state)))
+            .or_else(|| self.palw_v2_state_at(parent))
+            .ok_or_else(|| unavailable(format!("missing PQ predecessor state at {parent}")))?;
+        if block != parent || self.palw_committed_root_v1(&state) != expected_root {
+            return Err(PruningImportError::ImportedPalwStateInvalid(
+                point, expected_root, format!("PQ predecessor does not match selected parent {parent} and its header commitment"),
+            ));
+        }
+        Ok(state)
+    }
+
     /// Finalizes the pruning point utxoset state and imports the pruning point utxoset *to* virtual utxoset
     pub fn import_pruning_point_utxo_set(
         &self,
@@ -6729,13 +6758,12 @@ impl VirtualStateProcessor {
         let needs_registry = new_pruning_point_transactions.len() > 1
             && self.evm_pq_launch.is_some_and(|p| new_pruning_point_header.daa_score >= p.activation_daa);
         let parent_state = if needs_registry {
-            let parent = self.ghostdag_store.get_selected_parent(new_pruning_point).map_err(|e| unavailable("PQ selected parent", e))?;
-            self.palw_v2_state_at(parent)
+            Some(self.pq_pruning_parent_state(new_pruning_point, new_pruning_point_header.palw_state_root)?)
         } else {
             None
         };
         let registry = if needs_registry {
-            self.native_registry(new_pruning_point_header.daa_score, parent_state.as_ref().map(|(_, s)| &***s)).map_err(|e| {
+            self.native_registry(new_pruning_point_header.daa_score, parent_state.as_ref().map(|s| &***s)).map_err(|e| {
                 PruningImportError::PruningPointImportContextUnavailable(new_pruning_point, format!("PQ input registry: {e:?}"))
             })?
         } else {
