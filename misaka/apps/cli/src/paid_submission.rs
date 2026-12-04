@@ -1204,7 +1204,8 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     let approval = native.iter().find(|tx| tx.payload.starts_with(panel_reply_carrier::TAG));
     let mismatch = native.iter().find(|tx| tx.payload.starts_with(panel_mismatch::TAG));
     if let Some(terms) = stage.g14_approval {
-        terms.check_group(&native).map_err(error)?;
+        let base = if node.params.is_paid_devnet() && native.len() == 3 { &native[..2] } else { native.as_slice() };
+        terms.check_group(base).map_err(error)?;
     }
     if let Some(carrier) = approval.or(mismatch) {
         if approval.is_some() && mismatch.is_some() { return Err(error("conflicting G14 approval and mismatch notice")); }
@@ -1233,6 +1234,14 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
                 return Err(error("G14 mismatch notice already pending"));
             }
         } else {
+            if node.params.is_paid_devnet() && live.state.qf1_bmr1_requires_consent(reference.claim) {
+                if native.len() != 3 {
+                    return Err(error("G14 approval requires a funded Bond responsibility carrier"));
+                }
+                kaspa_consensus_core::palw_bmr1_consent::verify(&live.state, &draw, &native).map_err(error)?;
+            } else if node.params.is_paid_devnet() && native.len() != 2 {
+                return Err(error("unexpected G14 responsibility carrier"));
+            }
             let marker = draw.check_reply_group(&native, daa).map_err(error)?;
             let end = live.state.qf1_hard_end(reference.claim).ok_or_else(|| error("missing G14 approval horizon"))?.min(draw.deadline);
             if daa >= end { return Err(error("G14 approval outside the selected Court adjudication window")); }

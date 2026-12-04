@@ -82,6 +82,14 @@ impl Request {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PanelResponsibilityFunding {
+    bond: TransactionOutpoint,
+    owner_seed: PathBuf,
+    fee: Funding,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SupplierOffer {
     signer_seed: PathBuf,
     bond: kaspa_consensus_core::tx::TransactionOutpoint,
@@ -135,6 +143,7 @@ enum Operation {
         original_block: SourceBody,
         panel_seed: PathBuf,
         replay_directory: Option<PathBuf>,
+        responsibility: Option<PanelResponsibilityFunding>,
         fees: [Funding; 2],
     },
 }
@@ -984,7 +993,7 @@ fn prepare_with_tip(
             }
             packet
         }
-        Operation::Replay { original_block, panel_seed, replay_directory, fees: [reply_fee, reference_fee] } => {
+        Operation::Replay { original_block, panel_seed, replay_directory, responsibility, fees: [reply_fee, reference_fee] } => {
             let original = original_block.open(state)?;
             let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
             let reference = source.reference;
@@ -1012,6 +1021,27 @@ fn prepare_with_tip(
             {
                 return Err("G14 assignment, actor or window differs".into());
             }
+            let required = params.is_paid_devnet() && state.qf1_bmr1_requires_consent(reference.claim);
+            if required != responsibility.is_some() {
+                return Err("G14 responsibility funding differs from the authenticated profile".into());
+            }
+            let responsibility = responsibility.map(|funding| -> Result<_, Box<dyn std::error::Error>> {
+                check_fee_inputs(state, std::slice::from_ref(&funding.fee))?;
+                if [reply_fee.point, reference_fee.point].contains(&funding.fee.point) {
+                    return Err("G14 responsibility fee must use a distinct input".into());
+                }
+                let policy = params.palw_bmr1_policy.ok_or("missing G14 Bond policy")?;
+                let key = PalwBondKeyV2(funding.bond);
+                let bond = state.bond(&key).ok_or("missing G14 responsibility Bond")?;
+                let owner = ml_dsa_87::generate_key_pair(seed(&funding.owner_seed)?);
+                if bond.pubkey.as_slice() != owner.verification_key.as_slice()
+                    || bond.operator_id == producer.operator_id {
+                    return Err("G14 responsibility requires the independent Bond owner".into());
+                }
+                let terms = state.qf1_bmr1_panel_terms(reference.claim, key, policy)
+                    .ok_or("missing G14 responsibility terms")?;
+                Ok((terms, owner, funding.fee))
+            }).transpose()?;
             // Use the same owner signature, Original marker, four-root Ticket and frozen
             // target checks as admission before opening the model for full replay.
             let (wire, _, _, _) = authenticate_certified_original(&chain, state, source, &close, &original)?;
@@ -1075,10 +1105,20 @@ fn prepare_with_tip(
             let replies = [(&panel.verification_key, &sig)];
             let marker = Hash64::from_bytes(panel_reply_commitment(&draw.duty, &draw.selected, &replies)?);
             let terms = G14PacketTerms { claim: reference.claim, marker, deadline_exclusive: approval_end };
+            let mut transactions = vec![fund(&config, reply_fee, encode_panel_replies(&replies))?,
+                fund(&config, reference_fee, reference.encode().to_vec())?];
+            if let Some((liability, owner, fee)) = responsibility {
+                use kaspa_consensus_core::palw_bmr1_consent::DOMAIN;
+                let message = liability.message(&panel.verification_key, &owner.verification_key);
+                let panel_signature = ml_dsa_87::sign(&panel.signing_key, &message, DOMAIN, randomness()?)
+                    .map_err(|_| "G14 liability signature")?;
+                let owner_signature = ml_dsa_87::sign(&owner.signing_key, &message, DOMAIN, randomness()?)
+                    .map_err(|_| "G14 Bond owner consent")?;
+                transactions.push(fund(&config, fee,
+                    liability.payload(&panel.verification_key, &panel_signature, &owner_signature))?);
+            }
             serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,"retainedReplay":retained,"jobTokenIds":ids,
-                "marker":marker,"g14Approval":terms,
-                "transactions":[fund(&config,reply_fee,encode_panel_replies(&replies))?,
-                    fund(&config,reference_fee,reference.encode().to_vec())?]})
+                "marker":marker,"g14Approval":terms,"transactions":transactions})
         }
     };
     Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
