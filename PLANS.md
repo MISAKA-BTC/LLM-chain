@@ -1151,3 +1151,19 @@ Mac候補 `0af744b3ddcb00a54583c97ec943ee2f7ff2ec7a` でprivate nodeのoffline l
 現行3クラスには実行対象SmolLM2-1.7Bがない。発効後の登録に必要なBFT新規クラス審査はReadoutBindingのcontext 8192を要求し、実物のlayoutは512。既登録HEX64審査では元クラスと同じinventory・container bindingを要求する。発効前に登録する手順を採らず、未送信の登録準備を取り止めた。既存隔離genesisの台帳・鍵・journalを保持している。
 
 RFC-0007 §2に沿って、保存済みのprogram、layout、inventory、tokenizerから同じclass IDを再構成した。Devnet用v2 manifest案に14,002 bytesのモデル情報を含めた。SHA-256 `ef5fe170b34d19c33580e4e46130685faeecc8ea85661c32bd680cea7c4b2707`、初期機能DAA 16、復旧DAA 40。既存v1 manifestも元のdigestを再現。v2のモデルはgenesis登録候補で、HEX64の委員決定・実行・受賞は未実施。独立レビュー未実施。
+
+### 2026-12-04　SmolLM2を含む隔離genesisのネイティブ検査
+
+基準は 2b67d21d6。候補 e55346b69 は通常のgenesis検査で IR class が拒否された。候補 3a475475891a7defa8ccc789343c473f54d4f1ef は隔離manifestに結合された1件のモデル情報を照合した。Mac用Node・CLI・検証用exampleの同時ビルドは9分46秒、終了コード0。NodeのSHA-256は `38f88c5b6b81715d183822384b9d36787a17854f0f97c9fadf9a7de1210bd8d9`、CLIは `b24345b21ea3e1dfbb347b2d225a08156e543a2d98ee7b9294c44258db523fe2`。両方で埋め込みfull commitを照合した。検証用exampleは `8d3ab760c5b0e5c961b02ee6f60dbeaaf37795f7ffd65e658d3ad6126cb06807`。example自身にfull commit文字列は見つからず、同じビルドログと実ファイルdigestで識別する。
+
+`probe_model_genesis.py 3a4754758` でv1とv2を受理し、取り違えたpin、mainnet、testnet-12を拒否した。`check_model_opening_tamper.py` でtokenizer改変、モデル欠落、v1への追記、サイズ超過を拒否した。v2 genesisは `82ee0ee52a281e96133d39a8bccb201d190bc9d0b5166575fe865c0213298f142146d54d132f3ae1ae27b8b2ff54e1df00762cba0ef6a2b02bedf062db141ad2`。旧4台の共通選択ブロックはDAA 19、blue 39、`b54f608a2c8fd524623495149e46d987b2fb78fa0b36094138ef69e7dc3f7cda96c481d41d304b7e1a3c8b39d308f0be3d6895f230973a9ef7a59f4f3fbd4f16`。切替前の親状態・UTXO commitmentは last-v1-checkpoint.json に保存した。旧台帳を保持して同じ4ポートをv2に切り替えた。Linux配布候補の検証、独立レビュー、有償ClaimのFinal・決済は未実施。
+
+同じMac用Nodeを使う4台が新しいgenesis・params・scheduleで同期した。初回heartbeatの選択ブロックは `7b97789f8d744398c0978c574c4ed1c9f017c2f5fec8312a236c709cbde3c44665c9ccd6fd966e8f111ce49eca0bb0aeab5e16a073086fcf164cd557d783f888`、DAA 0、blue 1。異なる4 peer IDのPALW・UTXO commitmentが一致した。4台のクラス台帳にSmolLM2を含む4件、UTXO索引に専用treasuryと8件の手数料出力を確認した。証跡は live-recovery-fleet-boundary.json、four-node-model-registry-v2.json、four-node-fee-floats.json。SmolLM2の初回container bindingは専用出力41で411,850 sompi、compute mass 32,948の見積り。genesis-smol-binding-quote.json のdry runは台帳受付前。unsigned-seat-bindings.json は4席の鍵とBondの未署名照合。TB1カレンダーの初代・ローリング世代のROLE handover余裕は158 blue、最小14 blue。これは署名・復旧取引前の容量審査である。
+
+### 2026-12-04　隔離TB1の資金準備と運用CLI
+
+候補 3a4754758 の4台で、各custodyの既存鍵から導出した公開鍵と前任planの4席を照合した。v2-predecessor-custody-check.json。署名はまだ行っていない。CLIによる復旧取引の費用見積りは3署名で554,025 sompi、鍵登録は1席652,062 sompi。通常Court 1件と送金2件のMassを別途確保した。前任署名・担保登録・通常世代交代の受付証跡は未取得。
+
+手数料UTXO 46、47、48をそれぞれ同じ所有者への16出力に分割した。各取引は同一候補の ValidatorKey::build_funded_split_tx を使い、Devnet manifest・genesis・元UTXO・所有者を照合。最初の250,000 sompi提示は手数料不足で拒否され、全台で未使用を再確認した。実際の最低額301,560 sompiで3件を送信し、DAA 4 / blue 10で全4台の索引に48出力、合計29,999,095,320 sompiを確認した。3件のtxid・全出力・選択rootは four-node-worker-fee-outputs.json に収録。手順は publish_worker_fee_splits.py と observe_worker_fee_splits.py。モデルbinding、委員登録、TB1復旧の予定入力とは重複しない。
+
+資本割当とMOE3 POSITION売買の既存CLIはDevnet用プロファイル引数の対象外だった。専用CLIでこれらの操作を許可し、genesisモデルの初回割当ではmanifestが指定したモデルと最初の採掘Bondを照合する変更を追加した。資本割当を資金化する際のMAD2正式YES、descriptor、MOE3市場、所有署名、金額、UTXO検査は維持。公開網の指定は従来どおりDevnet用プロファイル読込前に拒否する。この時点の署名・割当・売買は未実施。

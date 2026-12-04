@@ -106,11 +106,21 @@ pub(crate) async fn prepare(
     let bond = PalwBondKeyV2(parse_outpoint(&terms.registrant_bond)?);
     let cut = node.params.palw_current_protocol_cut();
     let daa = head.daa_score;
+    let capital_owner = state.class(&model).and_then(|row| {
+        #[cfg(feature = "paid-devnet")]
+        if row.registrant_bond.is_none() {
+            // The manifest assigns its genesis model's material provider to the first mining bond.
+            let manifest = node.params.paid_devnet_manifest()?;
+            manifest.model_enrollment_payer(model)?;
+            return manifest.registry().first().map(|seat| seat.bond);
+        }
+        row.registrant_bond
+    });
     if !node.params.palw_current_protocol_active_at(daa)
         || !state.effective_admission_at_cut(model, daa, cut).is_some_and(|d| d.yes && d.proposal.descriptor == descriptor)
         || !state.model_mining_authorized_at_cut(model, daa, cut)
         || state.moe3_market(model).is_none()
-        || state.class(&model).and_then(|r| r.registrant_bond) != Some(bond)
+        || capital_owner != Some(bond)
     {
         return Err(error("assignment requires the selected registrant, active voted descriptor and MOE3 market"));
     }

@@ -3922,7 +3922,9 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::PrepareTb1PanelAssignments { .. } | MiningCmd::ProveTb1Keys { .. } | MiningCmd::BindTb1Keys { .. }
                 | MiningCmd::ProveScheduleChannel { .. } | MiningCmd::FundSchedulePlan { .. } | MiningCmd::ReviewG14Claim { .. }
                 | MiningCmd::RegisterPaidHex64 { .. } | MiningCmd::PaidHex64 { .. } | MiningCmd::Moe3SourceTemplate { .. })
-                | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. })) {
+                | Command::Bond(BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. })
+                | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
+                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. })) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
         }
