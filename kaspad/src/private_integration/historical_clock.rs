@@ -39,7 +39,7 @@ fn read_command(path: &Path, genesis: &str, genesis_ms: u64, last: Option<u64>, 
     }
     let command: ClockCommand = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if command.version != 1 || command.genesis != genesis || !(genesis_ms..=real_now).contains(&command.timestamp_ms) {
-        return Err("historical clock must name this genesis and a time between genesis and real wall time".into());
+        return Err("historical clock must name this genesis and a time within the allowed observation window".into());
     }
     if last.is_some_and(|prior| command.timestamp_ms < prior || command.timestamp_ms - prior > HEARTBEAT_RECOVERY_INTERVAL_MS) {
         return Err("historical clock update moved backwards or skipped more than one heartbeat interval".into());
@@ -72,12 +72,30 @@ impl PrivateHistoricalClockV1 {
                 .ok_or("historical clock requires protected-v3 or a TB1 profile")?
                 .check_config_v3(config)?;
         }
+        Self::start_clock(config, path, None)
+    }
+
+    /// Only the manifest-authenticated private node can pair this clock with its owned loopback DB.
+    /// The persisted wall origin lets all peers resume the same bounded time range on restart.
+    pub fn start_paid_devnet(args: &Args, config: &Config, path: &Path, origin_ms: u64) -> Result<Self, String> {
+        if !config.params.is_paid_devnet() || !args.paid_devnet_manifest_selected || origin_ms < config.params.genesis.timestamp || origin_ms > real_now() {
+            return Err("invalid paid Devnet clock identity or wall origin".into());
+        }
+        super::prepare_private_integration_probe(args, config)?;
+        Self::start_clock(config, path, Some(origin_ms))
+    }
+
+    fn start_clock(config: &Config, path: &Path, accelerated_origin: Option<u64>) -> Result<Self, String> {
+        let upper_bound = move || {
+            let wall = real_now();
+            accelerated_origin.map_or(wall, |origin| origin.saturating_add(wall.saturating_sub(origin).saturating_mul(100)))
+        };
         if std::env::var("KASPA_TEST_CLOCK_ISOLATED").as_deref() != Ok("1") || kaspa_core::time::test_clock::active() {
             return Err("historical clock requires an exclusive isolated process scope".into());
         }
         let genesis = config.params.genesis.hash.to_string();
         let genesis_ms = config.params.genesis.timestamp;
-        let initial = read_command(path, &genesis, genesis_ms, None, real_now())?;
+        let initial = read_command(path, &genesis, genesis_ms, None, upper_bound())?;
         let clock = kaspa_core::time::test_clock::start_at(initial);
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
@@ -88,7 +106,7 @@ impl PrivateHistoricalClockV1 {
                 let mut last = initial;
                 let mut last_error = None;
                 while !thread_stop.load(Ordering::SeqCst) {
-                    match read_command(&path, &genesis, genesis_ms, Some(last), real_now()) {
+                    match read_command(&path, &genesis, genesis_ms, Some(last), upper_bound()) {
                         Ok(next) => {
                             if next != last {
                                 kaspa_core::time::test_clock::advance_to(next);

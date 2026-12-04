@@ -233,6 +233,16 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             args.paid_devnet_manifest_selected = true;
             let mut config = Config::new(params);
             config.perf.adjust_to_consensus_params(&config.params);
+            #[cfg(not(feature = "private-integration-clock"))]
+            if std::env::var_os("MISAKA_PAID_DEVNET_CLOCK").is_some() {
+                return Err("paid Devnet clock requires the private-integration-clock feature".into());
+            }
+            #[cfg(feature = "private-integration-clock")]
+            let _clock = std::env::var_os("MISAKA_PAID_DEVNET_CLOCK").map(|path| {
+                let origin = std::env::var("MISAKA_PAID_DEVNET_CLOCK_FROM_MS").map_err(|_| "missing paid Devnet clock origin")?
+                    .parse::<u64>().map_err(|_| "invalid paid Devnet clock origin")?;
+                kaspad_lib::private_integration::PrivateHistoricalClockV1::start_paid_devnet(&args, &config, Path::new(&path), origin)
+            }).transpose()?;
             let runtime = Runtime::from_args(&args);
             let (core, rpc) = create_private_integration_core_with_runtime(&runtime, &args, private_fd_budget(&args)?, config)?;
             Arc::new(kaspa_core::signals::Signals::new(&core)).init();
