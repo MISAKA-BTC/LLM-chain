@@ -2509,7 +2509,7 @@ impl PalwChainStateV2 {
             || self.qf1_opening_exhaustion(claim).is_some()
     }
 
-    pub(super) fn qf1_has_post_final_contract(&self, claim: Hash64) -> bool {
+    pub fn qf1_has_post_final_contract(&self, claim: Hash64) -> bool {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))))
     }
 

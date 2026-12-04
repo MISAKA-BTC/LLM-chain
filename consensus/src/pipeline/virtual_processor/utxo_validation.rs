@@ -2990,8 +2990,10 @@ impl VirtualStateProcessor {
         let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else { return Ok(None) };
         let daa = candidate.header.daa_score;
         let Some((_, deadline)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
+        let post_final = self.native_redemption_params_v33.is_paid_devnet()
+            && state.qf1_has_post_final_contract(source.reference.claim);
         if !state.last_point().is_some_and(|p| p.block == parent && p.daa_score <= daa)
-            || daa < deadline || source.reference.check_parent_reservation(state, daa).is_err()
+            || (daa < deadline && !post_final) || source.reference.check_parent_reservation(state, daa).is_err()
             || state.tb1_exec_certificate(source.reference.close).is_none()
         {
             return Ok(None);
