@@ -6845,6 +6845,21 @@ impl VirtualStateProcessor {
         if !new_pruning_point_transactions.first().is_some_and(|tx| tx.is_coinbase()) {
             return Err(PruningImportError::NewPruningPointTxErrors);
         }
+        // A predecessor fetch is only needed for a stream authenticated by this header.
+        let scheme = self.utxo_commitment_scheme_at(new_pruning_point_header.daa_score);
+        if imported_utxo_multiset.scheme() != scheme {
+            return Err(PruningImportError::PruningPointImportContextUnavailable(
+                new_pruning_point,
+                "UTXO import accumulator mapping differs from the target header's profile".into(),
+            ));
+        }
+        let imported_utxo_multiset_hash = imported_utxo_multiset.finalize();
+        if imported_utxo_multiset_hash != new_pruning_point_header.utxo_commitment {
+            return Err(PruningImportError::ImportedMultisetHashMismatch(
+                new_pruning_point_header.utxo_commitment,
+                imported_utxo_multiset_hash,
+            ));
+        }
         // Coinbase has no spending authority to verify. A pruned coinbase-only point
         // can be imported before any predecessor registry is available locally.
         let needs_registry = new_pruning_point_transactions.len() > 1
@@ -6866,20 +6881,6 @@ impl VirtualStateProcessor {
         } else {
             None
         };
-        let scheme = self.utxo_commitment_scheme_at(new_pruning_point_header.daa_score);
-        if imported_utxo_multiset.scheme() != scheme {
-            return Err(PruningImportError::PruningPointImportContextUnavailable(
-                new_pruning_point,
-                "UTXO import accumulator mapping differs from the target header's profile".into(),
-            ));
-        }
-        let imported_utxo_multiset_hash = imported_utxo_multiset.finalize();
-        if imported_utxo_multiset_hash != new_pruning_point_header.utxo_commitment {
-            return Err(PruningImportError::ImportedMultisetHashMismatch(
-                new_pruning_point_header.utxo_commitment,
-                imported_utxo_multiset_hash,
-            ));
-        }
 
         {
             // Persist incomplete recovery with the position BEFORE a virtual UTXO copy.
