@@ -720,8 +720,8 @@ enum MiningCmd {
         materials: std::path::PathBuf,
         #[arg(long)]
         provider_seed: std::path::PathBuf,
-        #[arg(long)]
-        output: std::path::PathBuf,
+        #[arg(long, alias = "output")]
+        output_assignments: std::path::PathBuf,
     },
     /// Review and fund a provider-signed PANEL close for the common TB1 generation.
     #[cfg(unix)]
@@ -4117,8 +4117,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::review_g14_claim(ctx, pinned_block, claim, require_original, final_marker).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::PrepareTb1PanelAssignments { pinned_block, exec_close, materials, provider_seed, output }) => Box::pin(async move {
-            paid_submission::prepare_panel_assignments(ctx, pinned_block, exec_close, &materials, &provider_seed, &output).await
+        Command::Mining(MiningCmd::PrepareTb1PanelAssignments { pinned_block, exec_close, materials, provider_seed, output_assignments }) => Box::pin(async move {
+            paid_submission::prepare_panel_assignments(ctx, pinned_block, exec_close, &materials, &provider_seed, &output_assignments).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1PanelClose { pinned_block, signed_close, funding, output_packet }) => Box::pin(async move {
