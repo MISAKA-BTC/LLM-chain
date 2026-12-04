@@ -77,12 +77,19 @@ def checked_manifest(src):
     return manifest
 
 
-def copy_database(src, app):
+def copy_database(src, app, table_cache=None):
+    # A cold test donor can supply immutable RocksDB tables. Independently copy
+    # all writable files and verify the result against the sealed reference.
     dest = app / "misaka-testnet-12/datadir"
     dest.mkdir(parents=True)
     if src is not None:
         original = checked_manifest(src)
-        subprocess.run(["cp", "-a", "--reflink=auto", f"{src}/.", str(dest)], check=True)
+        if table_cache is None:
+            subprocess.run(["cp", "-a", "--reflink=auto", f"{src}/.", str(dest)], check=True)
+        else:
+            subprocess.run(["rsync", "-a", "--checksum", "--include=*/", "--include=*.sst", "--exclude=*",
+                            f"--link-dest={table_cache}", f"{src}/", f"{dest}/"], check=True)
+            subprocess.run(["rsync", "-a", "--exclude=*.sst", f"{src}/", f"{dest}/"], check=True)
         require(original == checked_manifest(dest) == checked_manifest(src), "database changed during copy")
         (app.parent / (app.name + "-input.json")).write_text(json.dumps(original, sort_keys=True))
 
@@ -127,6 +134,7 @@ def main():
     ap.add_argument("--source-declaration", nargs=3, metavar=("CLASS_ID", "SHA256", "PATH"), action="append", default=[],
                     help="authenticate this declaration on the isolated donor using the candidate node")
     ap.add_argument("--source-db", type=Path, required=True, help="sealed canonical datadir")
+    ap.add_argument("--donor-table-cache", type=Path, help="reuse immutable SSTs from a stopped disposable donor in this scratch directory")
     ap.add_argument("--old-db", type=Path, help="sealed off-branch datadir for reorg")
     ap.add_argument("--old-tip", type=hash64)
     ap.add_argument("--pin", type=hash64, required=True, help="expected source tip")
@@ -150,7 +158,19 @@ def main():
     datasets = [source] + ([old] if old else [])
     require(all(not scratch.is_relative_to(d) for d in datasets), "scratch must lie outside the source databases")
     sizes = [int(subprocess.check_output(["du", "--apparent-size", "-sB1", d]).split()[0]) for d in datasets]
-    require(shutil.disk_usage(scratch).free > RESERVE + sizes[0] + max(sizes) + 2*GIB, "insufficient copy and sync space")
+    copy_bytes = sum(sizes)
+    table_cache = None
+    if args.donor_table_cache:
+        table_cache = args.donor_table_cache.resolve(strict=True)
+        relative = table_cache.relative_to(scratch).parts
+        require(len(relative) == 4 and relative[0].startswith("palw-peer-history.")
+                and relative[1:] == ("source", "misaka-testnet-12", "datadir")
+                and table_cache not in datasets, "cache must be a separate isolated donor")
+        cached = checked_manifest(table_cache)
+        for name, digest in checked_manifest(source).items():
+            if name.endswith(".sst") and cached.get(name) == digest and (table_cache / name).stat().st_dev == scratch.stat().st_dev:
+                copy_bytes -= (source / name).stat().st_size
+    require(shutil.disk_usage(scratch).free > RESERVE + copy_bytes + max(sizes) + 2*GIB, "insufficient copy and sync space")
     root = Path(tempfile.mkdtemp(prefix="palw-peer-history.", dir=scratch))
     print(f"Retained evidence and private DB copies: {root}", flush=True)
     require(bool(args.params_file) == bool(args.params_sha256), "profile and its expected digest must be supplied together")
@@ -170,7 +190,7 @@ def main():
         dest.write_bytes(raw)
         donor_args.append(f"--palw-class-carriage={class_id}:{dest}")
         declarations[class_id] = expected_digest
-    copy_database(source, root / "source")
+    copy_database(source, root / "source", table_cache)
     copy_database(old, root / "receiver")
     deadline = time.monotonic() + args.timeout
     with ExitStack() as stack:
