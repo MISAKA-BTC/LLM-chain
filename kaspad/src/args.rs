@@ -855,6 +855,9 @@ pub struct Args {
     #[serde(rename = "netsuffix")]
     pub testnet_suffix: u32,
     pub devnet: bool,
+    #[cfg(feature = "private-integration-config")]
+    #[serde(skip)]
+    pub paid_devnet_manifest_selected: bool,
     pub simnet: bool,
     pub archival: bool,
     pub sanity: bool,
@@ -1168,6 +1171,8 @@ impl Default for Args {
             testnet: false,
             testnet_suffix: 10,
             devnet: false,
+            #[cfg(feature = "private-integration-config")]
+            paid_devnet_manifest_selected: false,
             simnet: false,
             archival: false,
             sanity: false,
@@ -1866,6 +1871,8 @@ impl Args {
         match (self.testnet, self.devnet, self.simnet) {
             (false, false, false) => NetworkId::new(NetworkType::Mainnet),
             (true, false, false) => NetworkId::with_suffix(NetworkType::Testnet, self.testnet_suffix),
+            #[cfg(feature = "private-integration-config")]
+            (false, true, false) if self.paid_devnet_manifest_selected => kaspa_consensus_core::config::paid_devnet::NETWORK,
             (false, true, false) => NetworkId::new(NetworkType::Devnet),
             (false, false, true) => NetworkId::new(NetworkType::Simnet),
             _ => panic!("only a single net should be activated"),
@@ -4501,6 +4508,8 @@ impl Args {
             utxoindex: arg_match_unwrap_or::<bool>(&m, "utxoindex", defaults.utxoindex),
             testnet: arg_match_unwrap_or::<bool>(&m, "testnet", defaults.testnet),
             testnet_suffix: arg_match_unwrap_or::<u32>(&m, "netsuffix", defaults.testnet_suffix),
+            #[cfg(feature = "private-integration-config")]
+            paid_devnet_manifest_selected: false,
             devnet: arg_match_unwrap_or::<bool>(&m, "devnet", defaults.devnet),
             simnet: arg_match_unwrap_or::<bool>(&m, "simnet", defaults.simnet),
             archival: arg_match_unwrap_or::<bool>(&m, "archival", defaults.archival),

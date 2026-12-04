@@ -198,9 +198,27 @@ fn split(args: Vec<String>) -> Result<PrivateFlags, String> {
     }
     Ok(out)
 }
+fn private_fd_budget(args: &Args) -> Result<i32, String> {
+    let limit = kaspa_utils::fd_budget::try_set_fd_limit(DESIRED_DAEMON_SOFT_FD_LIMIT).map_err(|e| e.to_string())?;
+    if limit < MINIMUM_DAEMON_SOFT_FD_LIMIT {
+        return Err(format!("private node needs at least {MINIMUM_DAEMON_SOFT_FD_LIMIT} file descriptors"));
+    }
+    let available = i32::try_from(limit).map_err(|_| "private descriptor limit exceeds the node budget type")?;
+    let rpc_clients = i32::try_from(args.rpc_max_clients).map_err(|_| "RPC client count exceeds the node budget type")?;
+    let inbound = i32::try_from(args.inbound_limit).map_err(|_| "inbound count exceeds the node budget type")?;
+    let outbound = i32::try_from(args.outbound_target).map_err(|_| "outbound count exceeds the node budget type")?;
+    let budget = available
+        .checked_sub(rpc_clients)
+        .and_then(|n| n.checked_sub(inbound))
+        .and_then(|n| n.checked_sub(outbound))
+        .filter(|n| *n > 0)
+        .ok_or("private file descriptor budget exhausted")?;
+    Ok(budget)
+}
+
 fn run(raw: Vec<String>) -> Result<(), String> {
-    if raw.get(1).is_some_and(|arg| arg == "--print-paid-devnet-genesis") {
-        let [_, _, network, path, digest, economics] = raw.as_slice() else {
+    if raw.get(1).is_some_and(|arg| matches!(arg.as_str(), "--print-paid-devnet-genesis" | "--paid-devnet-node")) {
+        let [program, mode, network, path, digest, economics, options @ ..] = raw.as_slice() else {
             return Err("expected --print-paid-devnet-genesis NETWORK MANIFEST SHA256 RELEASE_PROFILE".into());
         };
         let mut pin = [0; 32];
@@ -213,7 +231,23 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let params = manifest.assemble(Path::new(economics))?;
         summary["consensusParamsId"] = params.consensus_params_id().to_string().into();
         summary["consensusScheduleId"] = params.consensus_schedule_id().to_string().into();
-        println!("{summary}");
+        if mode == "--paid-devnet-node" {
+            let argv = std::iter::once(program.clone()).chain(options.iter().cloned());
+            let mut args = Args::parse(argv).map_err(|e| e.to_string())?;
+            if !args.devnet || args.testnet || args.simnet { return Err("paid Devnet requires --devnet".into()); }
+            args.paid_devnet_manifest_selected = true;
+            let mut config = Config::new(params);
+            config.perf.adjust_to_consensus_params(&config.params);
+            kaspa_core::log::try_init_logger(&args.log_level);
+            let runtime = Runtime::from_args(&args);
+            let (core, rpc) = create_private_integration_core_with_runtime(&runtime, &args, private_fd_budget(&args)?, config)?;
+            Arc::new(kaspa_core::signals::Signals::new(&core)).init();
+            drop(rpc);
+            core.run();
+        } else {
+            if !options.is_empty() { return Err("unexpected options on genesis inspection".into()); }
+            println!("{summary}");
+        }
         return Ok(());
     }
     let mut flags = split(raw)?;
@@ -599,20 +633,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         .as_deref()
         .map(|path| kaspad_lib::private_integration::PrivateHistoricalClockV1::start(&args, &config, Path::new(path)))
         .transpose()?;
-    let limit = kaspa_utils::fd_budget::try_set_fd_limit(DESIRED_DAEMON_SOFT_FD_LIMIT).map_err(|e| e.to_string())?;
-    if limit < MINIMUM_DAEMON_SOFT_FD_LIMIT {
-        return Err(format!("private node needs at least {MINIMUM_DAEMON_SOFT_FD_LIMIT} file descriptors"));
-    }
-    let available = i32::try_from(limit).map_err(|_| "private descriptor limit exceeds the node budget type")?;
-    let rpc_clients = i32::try_from(args.rpc_max_clients).map_err(|_| "RPC client count exceeds the node budget type")?;
-    let inbound = i32::try_from(args.inbound_limit).map_err(|_| "inbound count exceeds the node budget type")?;
-    let outbound = i32::try_from(args.outbound_target).map_err(|_| "outbound count exceeds the node budget type")?;
-    let budget = available
-        .checked_sub(rpc_clients)
-        .and_then(|n| n.checked_sub(inbound))
-        .and_then(|n| n.checked_sub(outbound))
-        .filter(|n| *n > 0)
-        .ok_or("private file descriptor budget exhausted")?;
+    let budget = private_fd_budget(&args)?;
     let runtime = Runtime::from_args(&args);
     let (core, rpc) = if profile == "source-v1" {
         create_private_integration_core_with_source_workers_v1(&runtime, &args, budget, config, source_checker, source_producer)?

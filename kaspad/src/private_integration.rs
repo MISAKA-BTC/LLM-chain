@@ -662,6 +662,10 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
             config.params.validate_palw_v2().map_err(|error| error.to_string())?;
         }
     }
+    validate_private_process_options(args, config)
+}
+
+fn validate_private_process_options(args: &Args, config: &Config) -> Result<(), String> {
     let mut applied = config.clone();
     args.apply_to_config(&mut applied);
     if applied.params.consensus_params_id() != config.params.consensus_params_id()
@@ -1160,7 +1164,21 @@ pub fn create_private_integration_core_with_campaign_workers_v1(
 /// Validate and pin ownership before Runtime opens a log or any node service.
 /// Repeated calls accept only the same exact salted private policy.
 pub fn prepare_private_integration_probe(args: &Args, config: &Config) -> Result<(), String> {
-    validate_private_probe(args, config)?;
+    if config.params.is_paid_devnet() {
+        validate_args(args).map_err(|e| e.to_string())?;
+        if args.network() != config.params.net || config.params.skip_proof_of_work || config.private_population.is_some()
+            || config.palw_drill_genesis_salt.is_some() {
+            return Err("paid Devnet requires its authenticated genesis and real work".into());
+        }
+        #[cfg(feature = "devnet-prealloc")]
+        if !config.initial_utxo_set.is_empty() || args.num_prealloc_utxos.is_some() || args.prealloc_address.is_some() {
+            return Err("additional Devnet premine is incompatible with the manifest".into());
+        }
+        config.params.validate_palw_v2().map_err(|e| e.to_string())?;
+        validate_private_process_options(args, config)?;
+    } else {
+        validate_private_probe(args, config)?;
+    }
     pin_owned_probe_directory(args, config)
 }
 
