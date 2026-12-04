@@ -1112,3 +1112,6 @@ IBMの同一選択tip DAA 23,975で、既知の旧Claim 21件はreceipt_licensed
 IBMでは候補を専用network namespaceの空DBと当該profileで起動してgenesisのRPC応答を確認した。169.58では署名鍵を持たない隔離環境へ旧rollback DBをコピーし、元のファイルmanifestと一致することを確認した。候補の初回起動・再起動ともDAA 20,999、sink `bdacc76c…38e62e`、同じPALW state root・UTXO commitmentを返した。証跡は同ホストの `/var/tmp/testnet12-candidate-2b67d21d6/{dag,block,roots}-{1,2}.json`。これは旧DBの起動互換試験。公開4台の更新・発効・新規有償ClaimのFinalは未実施。
 
 同候補・同profileで169.58の隔離台帳にDAA 22,920の保存ブロックを再投入し、再起動と重複提出を確認した。旧検査スクリプトはClaim RPCの追加診断2欄と説明文の変更で停止した。受付済みClaimの元のphase期限・trace保持期限から各sweepを照合し、Bondを含む全4応答の他の値も一致した。元のtip・deltaと永続行がバイト一致し、全152,302 UTXO（合計1,007,724,449,593,467,540 sompi）の再計算commitmentも一致した。証跡は169.58の `/var/tmp/testnet12-candidate-2b67d21d6/palw-candidate.U8bl2q6D/evidence/`。候補の台帳・復元・同期検証と4台のバックアップ、境界までの準備時間確認を条件に、4台への配備とDAA 24,618の公開有効化が承認された。新規Claimの実署名・支出とは別工程。空DBからのpruned IBDを同ホストの専用network namespaceで開始した。
+
+- testnet-12 候補 2b67d21d6・発効 24618。隔離環境で公開台帳の実分岐を再現し、旧側1ブロックの除去、正規側3ブロックの追加、受理10取引と選択先端の両commitmentを照合した。[reorg記録](docs/evidence/palw/testnet12-candidate-2b67d21/isolated-selected-fork.json)
+- 同候補の初回pruned IBDは、旧DBを引き継いだ供給側でQwen 2Mの宣言索引が欠落し、復元を拒否した。[送受信ログ](docs/evidence/palw/testnet12-candidate-2b67d21/pruned-import-refusal.log)。同一候補の新規genesisにある宣言2件とDAA 508の登録原文を、隔離供給側だけに通常の宣言取込引数で渡して再試験中。公開4台はHotfixを継続。
