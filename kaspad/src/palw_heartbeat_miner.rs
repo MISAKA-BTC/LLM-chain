@@ -356,7 +356,7 @@ impl PalwHeartbeatMinerService {
         };
         let public_testnet_12 = config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12)
             && flow_context.config.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash;
-        let local_mad2_path = if public_testnet_12 || flow_context.config.params.mainnet_model_profile().is_some() {
+        let local_mad2_path = if public_testnet_12 || flow_context.config.params.mainnet_model_profile().is_some() || flow_context.config.params.is_paid_devnet() {
             std::env::var_os("MISAKA_HEARTBEAT_MAD2_PACKET")
                 .or_else(|| public_testnet_12.then(|| std::env::var_os("MISAKA_T12_HEARTBEAT_MAD2_PACKET")).flatten())
                 .map(std::path::PathBuf::from)

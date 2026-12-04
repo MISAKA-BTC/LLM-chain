@@ -287,8 +287,8 @@ pub async fn fund_tb1_recovery(
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2, palw_tb1::common_rebootstrap};
     use misaka_cli::paid_hex64;
-    if !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") || ctx.palw_drill_genesis_salt.is_some() {
-        return Err(error("initial TB1 recovery funding requires a public paid network"));
+    if !ctx.paid_network_selected() {
+        return Err(error("initial TB1 recovery funding requires a paid network"));
     }
     let node = wallet::connect(ctx).await?;
     let (view, header) = selected_carriage(&node, pinned).await?;

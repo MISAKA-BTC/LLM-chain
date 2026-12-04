@@ -3914,8 +3914,16 @@ async fn run_cli() -> std::process::ExitCode {
             || !matches!(&cli.command, Command::Mining(MiningCmd::ReviewMad2ServiceBonds { .. } | MiningCmd::SignMad2ServiceBond { .. }
                 | MiningCmd::FundMad2ServiceBonds { .. } | MiningCmd::ReviewMad2Enrollment { .. } | MiningCmd::FundMad2Enrollment { .. }
                 | MiningCmd::SignModelContainerBinding { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
-                | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. })) {
-            eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a committee or binding operation");
+                | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. }
+                | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
+                | MiningCmd::FundTb1EpochStart { .. } | MiningCmd::FundTb1Handover { .. } | MiningCmd::FundTb1RoleFreeze { .. }
+                | MiningCmd::FundTb1Release { .. } | MiningCmd::FundTb1JointReady { .. } | MiningCmd::FundTb1PanelClose { .. }
+                | MiningCmd::FundTb1Ready { .. } | MiningCmd::FundTb1Vss { .. } | MiningCmd::ReviewTb1PanelIntake { .. }
+                | MiningCmd::PrepareTb1PanelAssignments { .. } | MiningCmd::ProveTb1Keys { .. } | MiningCmd::BindTb1Keys { .. }
+                | MiningCmd::ProveScheduleChannel { .. } | MiningCmd::FundSchedulePlan { .. } | MiningCmd::ReviewG14Claim { .. }
+                | MiningCmd::RegisterPaidHex64 { .. } | MiningCmd::PaidHex64 { .. } | MiningCmd::Moe3SourceTemplate { .. })
+                | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. })) {
+            eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
         }
         match kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(&network, manifest.as_ref(), pin)
@@ -3959,8 +3967,8 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Mining(MiningCmd::AuthorizeTb1Recovery {
             local_rpc_port, custody, review_packet, approved_assignment, seat, output_signature,
         }) => Box::pin(async move {
-            if !matches!(ctx.network.as_str(), "mainnet" | "testnet-12") || ctx.palw_drill_genesis_salt.is_some() {
-                return Err(CliError::new(exit::CONFIG, "TB1 recovery authorization requires a public paid network"));
+            if !ctx.paid_network_selected() {
+                return Err(CliError::new(exit::CONFIG, "TB1 recovery authorization requires a paid network"));
             }
             let network = ctx.network.parse().map_err(|_| CliError::new(exit::CONFIG, "invalid public network"))?;
             let (params, _) = wallet::chain_params(ctx, network)?;
