@@ -539,6 +539,49 @@ fn pre_exec_service_cover_checks_an_interior_full_bucket_before_writing() {
 }
 
 #[test]
+fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
+    use crate::palw_tb1::winner_capacity::ServiceVector;
+    let (state, params, legacy_claim) = source();
+    let extras = PalwTransitionExtrasV1 {
+        kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let close = ctx(3, 80, 3);
+    let policy = params.court_capacity_at_v1(close.daa_score).unwrap();
+    let width = policy.admission_bucket_daa(params.turn_deadline_daa(), params.window_court());
+    let old_hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
+        &params, &state.claims[&legacy_claim], palw_da_disclose_window_daa_v1(&params));
+    let first = (old_hard.max(close.daa_score + 3) / width + 1) * width;
+    let last = first + width;
+    let deadline = last + 5;
+    let slots = [h64(6100), h64(6101)];
+    let rate = ServiceVector { compute_mass: 3, transient_mass: 5, verification_units: 7 };
+    let cap = ServiceVector { compute_mass: 6, transient_mass: 10, verification_units: 14 };
+    let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+    for slot in slots {
+        court::reserve_winner_stock(&mut builder, &close, h64(1), deadline, slot, 17, first, last).unwrap();
+        court::reserve_winner_service_vector(&mut builder, &close, deadline, slot, last, rate, cap, Some((2, 3))).unwrap();
+    }
+    let route = builder.state.kernel_route.as_ref().unwrap();
+    for (phase, slot) in slots.into_iter().enumerate() {
+        let key = [b"G14TRSV5".as_slice(), &deadline.to_be_bytes(), slot.as_byte_slice()].concat();
+        let turn: (u8, u8, u64) = route.aux_row(qf1_terminal_court::TABLE, &key).unwrap();
+        assert_eq!(turn, (2, phase as u8, 3));
+        assert_eq!(builder.state.registered_winner_service_rate(deadline, slot), Ok(Some(rate)));
+    }
+    assert!(builder.state.winner_marker_turn(close.daa_score, 2, 3).is_err());
+    assert!(builder.state.check_winner_service_vector(close.daa_score, last, rate, cap).is_err());
+    let delta = PalwStateDeltaV2 { point: close, entries: builder.entries.clone() };
+    let restored = apply_delta_v2(&state, &delta, &params).unwrap();
+    assert_eq!(restored.kernel_route, builder.state.kernel_route);
+    qf1_terminal_court::check_winner_stock_snapshot(restored.kernel_route.as_ref().unwrap()).unwrap();
+    let reverted = revert_delta_v2(&restored, &delta, &params).unwrap();
+    assert_eq!(reverted.kernel_route, state.kernel_route);
+}
+
+#[test]
 fn timed_slot_rates_follow_registration_assignment_and_release_deltas() {
     use crate::palw_tb1::{winner_capacity::ServiceVector, winner_clock::Deadlines};
     use qf1_terminal_court::{CLAIM_SERVICE_RATE, CLOCKS, HARD_DUE, TABLE};
