@@ -45,6 +45,10 @@ pub(crate) fn validate_winner_permits(route: &PalwKernelRouteStateV1, court_wind
             }
             continue;
         }
+        if let Some((_, expected)) = super::super::qf1_terminal_court::post_final_permit_horizon(route, claim)? {
+            if horizon != expected { return Err("winner permit differs from post-Final liability horizon"); }
+            continue;
+        }
         let (_, original_deadline): (Hash64, u64) =
             route.aux_row(TABLE, &super::key(b'R', &claim.as_bytes())).ok_or("winner permit missing Original")?;
         // Public FOW1 keeps the signed Original deadline as its liability start,
@@ -85,6 +89,12 @@ impl PalwChainStateV2 {
             let receipt = self.moe3_award_receipt(claim).ok_or("funded permit missing award")?;
             let (owner, horizon) = permit(route, receipt.reservation)?.ok_or("funded award missing permit")?;
             if owner != claim { return Err("funded permit owner differs from award"); }
+            if let Some((subject, expected)) = super::super::qf1_terminal_court::post_final_permit_horizon(route, claim)? {
+                if self.qf1_final_attempt_owner(&funding.attempt) != Some(subject) || horizon != expected {
+                    return Err("funded permit differs from post-Final liability horizon");
+                }
+                continue;
+            }
             let (original, deadline) = self.qf1_original_receipt(claim).ok_or("funded permit missing Original")?;
             let start = if let Some(block) = self.fow1_public_original(claim) {
                 if block != original { return Err("public Original differs from funded award"); }

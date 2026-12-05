@@ -250,6 +250,23 @@ fn decode_deferred_award_due_key(key: &[u8]) -> Option<(u64, Hash64)> {
     Some((u64::from_be_bytes(*expiry), Hash64::from_bytes(claim.try_into().ok()?)))
 }
 
+/// Recover the signed post-Final liability clock, bound to the selected Final.
+pub(super) fn post_final_permit_horizon(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64,
+) -> Result<Option<(Hash64, u64)>, &'static str> {
+    if !route.aux.contains_key(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))) { return Ok(None); }
+    let subject: Hash64 = route.aux_row(TABLE, &public_key(POST_FINAL_SUBJECT, claim))
+        .ok_or("post-Final permit missing subject")?;
+    let receipt: PublicFinalReceipt = route.aux_row(TABLE, &public_key(PUBLIC_FINAL, subject))
+        .ok_or("post-Final permit missing Final")?;
+    let clock: Deadlines = route.aux_row(TABLE, &public_key(CLOCKS, claim))
+        .ok_or("post-Final permit missing Court clock")?;
+    if receipt.claim != claim || receipt.final_daa < clock.accepted {
+        return Err("post-Final permit differs from Final");
+    }
+    Ok(Some((subject, clock.liability_until)))
+}
+
 pub(super) fn deferred_award_contract(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64) -> Option<DeferredAwardTerms> {
     let (policy_digest, last_award_daa, economic_depth) = route.aux_row(TABLE, &public_key(DEFERRED_AWARD_CONTRACT, claim))?;
     Some(DeferredAwardTerms { policy_digest, last_award_daa, economic_depth })
