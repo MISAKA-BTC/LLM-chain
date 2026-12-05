@@ -2106,6 +2106,10 @@ mod pq_output_class_enforcement_tests {
         let inactive = validator(PqEnforcementMode::Consensus);
         let armed = validator(PqEnforcementMode::Consensus).with_moe3_custody_fence(Some(ForkActivation::new(100)));
         let refusal = Err(TxRuleError::NonPqStandardOutputClass(0));
+        assert!(!inactive.deferred_award_script_active(100, &script));
+        assert!(!armed.deferred_award_script_active(99, &script));
+        assert!(armed.deferred_award_script_active(100, &script));
+        assert!(!armed.deferred_award_script_active(100, &legacy_spk()));
         assert_eq!(inactive.check_transaction_pq_output_classes(&coinbase), refusal);
         assert!(armed.check_transaction_pq_output_classes(&coinbase).is_ok());
         assert_eq!(armed.validate_tx_in_header_context(&coinbase, LockTimeArg::Finalized, 99), refusal);

@@ -525,6 +525,14 @@ impl TransactionValidator {
         self
     }
 
+    /// Accept the genesis-bound deferred award custody script only after its fence.
+    pub(crate) fn deferred_award_script_active(
+        &self, daa_score: u64, script: &kaspa_consensus_core::tx::ScriptPublicKey,
+    ) -> bool {
+        self.moe3_custody_fence.is_some_and(|fence| fence.is_active(daa_score))
+            && kaspa_consensus_core::palw_state_v2::moe3_award::is_deferred_source_script(script)
+    }
+
     /// kaspa-pq: resolve the [`ScriptPolicy`] to apply at `pov_daa_score`.
     /// `PQ_ONLY` once PQ-only enforcement is active (legacy secp256k1 opcodes +
     /// P2SH become hard errors), else `LEGACY` (upstream-identical). See ADR-0019.

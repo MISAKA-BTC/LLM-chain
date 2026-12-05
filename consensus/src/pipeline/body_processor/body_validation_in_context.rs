@@ -127,6 +127,9 @@ impl BlockBodyProcessor {
                 // active from genesis on every kaspa-pq network (`pq_activation_daa_score = 0`).
                 if self.transaction_validator.resolved_script_policy(block.header.daa_score).pq_only
                     && !ScriptClass::from_script(&data.miner_data.script_public_key).is_pq_standard()
+                    && !self.transaction_validator.deferred_award_script_active(
+                        block.header.daa_score, &data.miner_data.script_public_key,
+                    )
                 {
                     return Err(RuleError::NonPqCoinbasePayloadScript);
                 }
