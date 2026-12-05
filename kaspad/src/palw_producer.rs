@@ -1594,7 +1594,31 @@ impl PalwProducerService {
             // `facts` were built for) — and below it `ready_to_produce` unchanged. See
             // `palw_producer_ready_v1`.
             let rcore_plus = palw_rcore_plus_reads_v1(&self.consensus_config.params, &session, facts.class_id, &bond, facts.daa_score);
-            let ready = palw_producer_ready_v1(&facts, &self.verification_key(), rcore_plus);
+            let mut ready = palw_producer_ready_v1(&facts, &self.verification_key(), rcore_plus);
+            // A paid Devnet source carries validated BASE work but the source fold does
+            // not create a claim for that work. Check its original Final and funding
+            // before removing only the new-claim opportunity refusal from this precheck.
+            #[cfg(feature = "private-integration-config")]
+            if self.consensus_config.params.is_paid_devnet()
+                && facts.is_base_class
+                && facts.class_admission_refusal.as_deref()
+                    == Some(kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity.to_string().as_str())
+                && matches!(&ready, Err(PalwProducerHoldV1::NotReady(why))
+                    if *why == kaspa_consensus_core::palw_producer_v2::PALW_NOT_READY_CLASS_NOT_ADMITTING_V2)
+                && let Some(path) = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST")
+                && let Ok(Some((job, contract))) = source_request::read(
+                    std::path::Path::new(&path), self.config.genesis_hash, facts.chain_point,
+                )
+                && session.clone().spawn_blocking({
+                    let parent = facts.chain_point;
+                    let daa = facts.daa_score;
+                    move |consensus| consensus.palw_moe3_check_funding_source(parent, daa, job, contract)
+                }).await.is_ok()
+            {
+                let refusal = facts.class_admission_refusal.take();
+                ready = palw_producer_ready_v1(&facts, &self.verification_key(), rcore_plus);
+                facts.class_admission_refusal = refusal;
+            }
             // **ADR-0165 §00.9: how long a claim has waited for an anchor** — the DAA at which `binder_due` last turned true and has
             // stayed so, so the floor producer's anchor duty (below) fires only for a claim that has waited, never for one the
             // operators' own REAL attempts are about to anchor.
