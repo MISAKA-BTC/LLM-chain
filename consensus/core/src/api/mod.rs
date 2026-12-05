@@ -822,6 +822,7 @@ pub trait ConsensusApi: Send + Sync {
 
     fn palw_moe3_check_funding_source(
         &self, _parent: BlockHash, _daa: u64, _job: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        _contract: crate::palw_state_v2::moe3_award::SourceContract,
     ) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }

@@ -212,6 +212,11 @@ impl TransactionValidator {
             return Ok(());
         }
         for (i, output) in tx.outputs.iter().enumerate() {
+            if tx.is_coinbase() && self.moe3_custody_fence.is_some()
+                && kaspa_consensus_core::palw_state_v2::moe3_award::is_deferred_source_script(&output.script_public_key)
+            {
+                continue;
+            }
             let class = ScriptClass::from_script(&output.script_public_key);
             // kaspa-pq EVM Lane v0.4 §9.2: the EVM_DEPOSIT_LOCK output class is
             // consensus-allowed (PQ-safe — its only script spend path is the
@@ -2084,6 +2089,28 @@ mod pq_output_class_enforcement_tests {
         );
         // A canonical ML-DSA P2PKH coinbase output is accepted.
         assert!(tv.check_transaction_pq_output_classes(&tx_with_output(pq_p2pkh_spk(), SUBNETWORK_ID_COINBASE)).is_ok());
+    }
+
+    #[test]
+    fn deferred_custody_output_requires_coinbase_and_its_own_fence() {
+        use crate::processes::transaction_validator::tx_validation_in_header_context::LockTimeArg;
+        use kaspa_consensus_core::{
+            Hash64, config::params::ForkActivation,
+            palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_state_v2::moe3_award::deferred_source_script,
+        };
+        let h = Hash64::from_u64_word;
+        let reference = Moe2AwardReference { claim: h(1), attempt: [2; 32], close: h(3), slot: 4, reservation: h(5) };
+        let script = deferred_source_script(h(6), reference);
+        let coinbase = tx_with_output(script.clone(), SUBNETWORK_ID_COINBASE);
+        let inactive = validator(PqEnforcementMode::Consensus);
+        let armed = validator(PqEnforcementMode::Consensus).with_moe3_custody_fence(Some(ForkActivation::new(100)));
+        let refusal = Err(TxRuleError::NonPqStandardOutputClass(0));
+        assert_eq!(inactive.check_transaction_pq_output_classes(&coinbase), refusal);
+        assert!(armed.check_transaction_pq_output_classes(&coinbase).is_ok());
+        assert_eq!(armed.validate_tx_in_header_context(&coinbase, LockTimeArg::Finalized, 99), refusal);
+        assert!(armed.validate_tx_in_header_context(&coinbase, LockTimeArg::Finalized, 100).is_ok());
+        assert_eq!(armed.check_transaction_pq_output_classes(&tx_with_output(script, SUBNETWORK_ID_NATIVE)), refusal);
     }
 
     #[test]

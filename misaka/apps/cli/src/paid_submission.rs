@@ -944,7 +944,11 @@ pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64, output_requ
         }
         expiry_burn = node.params.moe3_market_burn_active(header.daa_score);
     }
-    let extra = moe3_award::source_template_request_at(genesis, job, expiry_burn);
+    let extra = if view.state.qf1_has_deferred_award(job.claim) {
+        moe3_award::deferred_source_template_request(genesis, job)
+    } else {
+        moe3_award::source_template_request_at(genesis, job, expiry_burn)
+    };
     let producer_request = serde_json::json!({"parent":info.sink,"extraData":std::str::from_utf8(&extra).map_err(error)?});
     let template = node.client.get_block_template(address, extra).await.map_err(error)?;
     let block = Block::try_from(template.block.clone()).map_err(error)?;
@@ -952,7 +956,7 @@ pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64, output_requ
         || node.client.get_block_dag_info().await.map_err(error)?.sink != info.sink {
         return Err(error("MOE3 template requires a synchronized node and a current source parent"));
     }
-    misaka_cli::paid_hex64::check_source_subsidy(&node.params, &block, job).map_err(error)?;
+    misaka_cli::paid_hex64::check_source_subsidy(&node.params, &view.state, &block, job).map_err(error)?;
     if let Some(path) = output_request {
         write_new_json(path, &producer_request)?;
     }

@@ -73,6 +73,50 @@ pub struct GenesisManifest {
     resume: [[u8; 2592]; 4],
 }
 
+/// The v3 manifest reuses the release economics and scales only the
+/// isolated service calendar needed for two overlapping Court reservations.
+fn configure_deferred_award_duty(
+    params: &super::params::Params, duty: &mut super::params::CommonDutySettings, from_daa: u64,
+) -> Result<(), String> {
+    use crate::palw_tb1::exec_registration::DeferredAwardPolicy;
+    let deferred_award = DeferredAwardPolicy { from_daa, economic_depth: 30, court_marker_period: 2 };
+    let clock = &mut duty.court_clock;
+    let original = *clock;
+    let overflow = "v5 Devnet Court service term overflow";
+    let slack = original.unallocated_service_daa().ok_or("invalid release Court clocks")?;
+    let width = params.mergeset_size_limit_history().upper_bound();
+    let cycle = width.checked_mul(u64::from(deferred_award.court_marker_period)).ok_or(overflow)?;
+    let delay = duty.supplier_attribution.ok_or("missing Devnet supplier policy")?.inclusion_delay_daa;
+    clock.daa_per_service_unit = cycle.checked_add(delay).ok_or(overflow)?.max(original.daa_per_service_unit);
+    if original.daa_per_service_unit == 0 || cycle == 0 || original.notice < cycle {
+        return Err("Devnet v5 cannot cover Court notice with its marker cycle".into());
+    }
+    let scale_turns = |duration: u64| duration.div_ceil(original.daa_per_service_unit)
+        .checked_mul(clock.daa_per_service_unit).ok_or(overflow);
+    clock.data = scale_turns(original.data)?;
+    clock.filing = scale_turns(original.filing)?;
+    clock.adjudication = scale_turns(original.adjudication)?;
+    clock.inclusion = original.inclusion.max(cycle);
+    // Each reservation still needs its original replay budget. Spread that
+    // work over the longer clock while leaving aggregate capacity for both.
+    clock.replay_units_per_daa = original.replay_units_per_daa.div_ceil(3);
+    clock.reexecution = original.reexecution.checked_mul(3).ok_or(overflow)?;
+    clock.hard = [clock.notice, clock.data, clock.reexecution, clock.filing, clock.adjudication, clock.inclusion, slack]
+        .into_iter().try_fold(0u64, u64::checked_add).ok_or(overflow)?;
+    clock.material = clock.hard.checked_add(original.material.checked_sub(original.hard).ok_or(overflow)?).ok_or(overflow)?;
+    clock.liability = clock.hard.checked_add(original.liability.checked_sub(original.hard).ok_or(overflow)?).ok_or(overflow)?;
+    clock.network_stock_bytes = original.network_stock_bytes.checked_mul(2).ok_or(overflow)?;
+    if !clock.valid() { return Err("v5 Devnet Court clocks do not cover their service stages".into()); }
+
+    let cap = duty.service_capacity.as_mut().ok_or("missing Devnet Court service capacity")?;
+    let partition = TESTNET12_INITIAL_POLICY.partition.0;
+    let room = |reserved| params.max_block_mass.checked_sub(reserved).and_then(|mass| mass.checked_sub(1)).ok_or(overflow);
+    cap.compute_mass = cap.compute_mass.checked_mul(2).ok_or(overflow)?.min(room(partition[0])?);
+    cap.transient_mass = cap.transient_mass.checked_mul(2).ok_or(overflow)?.min(room(partition[1])?);
+    duty.post_final.as_mut().ok_or("missing Devnet post-Final policy")?.deferred_award = Some(deferred_award);
+    Ok(())
+}
+
 impl std::fmt::Debug for GenesisManifest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GenesisManifest").field("genesis", &self.genesis_hash).finish()
@@ -198,6 +242,9 @@ impl GenesisManifest {
         let predecessor = params.consensus_params_id();
         manifest.predecessor_params.set(predecessor).map_err(|_| "predecessor already set")?;
         params.palw_tb1_common_capacity = Some((predecessor, &TESTNET12_INITIAL_POLICY));
+        if manifest.magic == *b"MSKPDV03" {
+            configure_deferred_award_duty(&params, &mut duty, cut)?;
+        }
         let mut local = OverrideParams::from(params.clone());
         local.palw_common_duty = Some(duty);
         params = params.override_params(local);
@@ -231,7 +278,7 @@ impl GenesisManifest {
         let mut manifest: Self = borsh::from_slice(terms)?;
         match &manifest.magic {
             b"MSKPDV01" if opening.is_empty() => {}
-            b"MSKPDV02" if opening.len() == MODEL_OPENING_SIZE
+            b"MSKPDV02" | b"MSKPDV03" if opening.len() == MODEL_OPENING_SIZE
                 && faster_hex::hex_string(&Sha256::digest(opening)) == MODEL_OPENING_SHA256 => {
                 manifest.model = Some(borsh::from_slice(opening)?);
             }
@@ -337,7 +384,8 @@ impl GenesisManifest {
             "genesis": genesis.hash, "utxoCommitment": genesis.utxo_commitment,
             "premineTxid": self.premine_txid(), "bondCount": self.registry().len(),
             "predecessorPlan": self.predecessor.id(), "capacityPolicy": TESTNET12_INITIAL_POLICY.id(),
-            "fullDaa": self.full_daa, "recoveryDaa": self.recovery_daa
+            "fullDaa": self.full_daa, "recoveryDaa": self.recovery_daa,
+            "deferredAwardProfile": self.magic == *b"MSKPDV03"
         }))
     }
 }

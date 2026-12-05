@@ -33,6 +33,7 @@ pub struct Moe2ExecCloseV1 {
     pub timed_winner_contracts: bool,
     pub winner_service_windows: std::collections::BTreeMap<u64, (u64, u64, crate::palw_tb1::winner_capacity::ServiceVector)>,
     pub winner_slots: std::collections::BTreeMap<u64, u64>,
+    pub winner_marker_calendars: std::collections::BTreeMap<u64, (u8, u64)>,
 }
 
 impl Moe2ExecCloseV1 {
@@ -59,6 +60,7 @@ pub(super) fn fold_exec_close_v1(
         || parent.state_root() != close.parent_state_root
         || (close.timed_winner_contracts && !close.winner_service_windows.keys().eq(close.winner_slots.keys()))
         || (!close.timed_winner_contracts && !close.winner_service_windows.is_empty())
+        || close.winner_marker_calendars.keys().any(|slot| !close.winner_service_windows.contains_key(slot))
         || close.winner_slots.keys().any(|slot| close.slots.binary_search_by_key(slot, |s| s.slot).is_err())
         || close.slots.windows(2).any(|pair| pair[0].slot >= pair[1].slot)
         || close.slots.iter().any(|slot| (slot.close, slot.close_daa) != (close.block, close.daa_score))
@@ -95,6 +97,7 @@ pub(super) fn fold_exec_close_v1(
                 )?;
                 super::palw_court_capacity_fold_v1::reserve_winner_service_vector(
                     builder, point, slot.quote.deadline, slot.reservation_key(), last_hard, demand, capacity,
+                    close.winner_marker_calendars.get(&slot.slot).copied(),
                 )?;
             } else {
                 super::palw_court_capacity_fold_v1::reserve_winner_court_bucket(builder, point, slot.quote.model, slot.quote.deadline, slot.reservation_key(), material_bytes)?;

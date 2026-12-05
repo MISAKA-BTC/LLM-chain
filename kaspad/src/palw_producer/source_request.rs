@@ -1,7 +1,7 @@
 //! Operator-selected subsidy source for one job at one selected parent.
 use kaspa_consensus_core::{
     Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-    palw_state_v2::moe3_award::{SOURCE_REQUEST_V2, source_template_reference},
+    palw_state_v2::moe3_award::{SourceContract, source_template_reference},
 };
 use std::{fs::File, io::{self, Read}, path::Path};
 
@@ -9,15 +9,16 @@ use std::{fs::File, io::{self, Read}, path::Path};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request { parent: Hash64, extra_data: String }
 
-fn decode(genesis: Hash64, parent: Hash64, bytes: &[u8]) -> io::Result<Option<(Moe2AwardReference, bool)>> {
+fn decode(genesis: Hash64, parent: Hash64, bytes: &[u8]) -> io::Result<Option<(Moe2AwardReference, SourceContract)>> {
     let request: Request = serde_json::from_slice(bytes)?;
     if request.parent != parent { return Ok(None); }
     let data = request.extra_data.as_bytes();
     let job = source_template_reference(genesis, data).map_err(io::Error::other)?;
-    Ok(Some((job, data.starts_with(SOURCE_REQUEST_V2))))
+    let contract = SourceContract::from_request(data).ok_or_else(|| io::Error::other("unknown MOE3 source contract"))?;
+    Ok(Some((job, contract)))
 }
 
-pub(super) fn read(path: &Path, genesis: Hash64, parent: Hash64) -> io::Result<Option<(Moe2AwardReference, bool)>> {
+pub(super) fn read(path: &Path, genesis: Hash64, parent: Hash64) -> io::Result<Option<(Moe2AwardReference, SourceContract)>> {
     let mut bytes = Vec::new();
     File::open(path)?.take(4097).read_to_end(&mut bytes)?;
     if bytes.len() > 4096 { return Err(io::Error::other("oversize MOE3 source request")); }
@@ -36,7 +37,7 @@ mod source_contract_tests {
         for v2 in [false, true] {
             let extra = String::from_utf8(source_template_request_at(id(6), job, v2)).unwrap();
             let wire = serde_json::to_vec(&serde_json::json!({"parent":id(7),"extraData":extra})).unwrap();
-            assert_eq!(decode(id(6), id(7), &wire).unwrap(), Some((job, v2)));
+            assert_eq!(decode(id(6), id(7), &wire).unwrap(), Some((job, if v2 { SourceContract::Expiry } else { SourceContract::Legacy })));
             assert!(decode(id(6), id(8), &wire).unwrap().is_none());
         }
     }

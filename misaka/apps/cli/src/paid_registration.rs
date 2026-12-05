@@ -208,6 +208,12 @@ fn prepare_at_clock(
     let post_final = params.palw_post_final_policy_at(close_daa).map(|policy| {
         policy.terms(close_daa, court_policy.ok_or("missing post-Final Court clock")?, quote.limits.max_reward)
     }).transpose()?;
+    let shared_court = params.palw_post_final_policy_at(close_daa).and_then(|policy| policy.deferred_award)
+        .filter(|policy| policy.from_daa <= close_daa);
+    let deferred_award = shared_court.map(|policy| {
+        policy.signed_terms(params, close_daa, court_policy.ok_or("missing shared Court clock")?,
+            post_final.ok_or("missing post-Final terms")?, quote.deadline)
+    }).transpose()?;
     if post_final.is_some_and(|terms| rounds.panel().release_from_daa > terms.last_final_daa) {
         return Err("PANEL release starts after the last funded Final".into());
     }
@@ -337,7 +343,7 @@ fn prepare_at_clock(
             )?);
         }
         let source_digest = Hash64::from_bytes(*blake2b_simd::blake2b(&input).as_array());
-        let mode = Qf1Use::RegisteredHex64 { post_final, split_filing_policy: params.palw_split_filing_policy_at(close_daa), local_evidence_policy: params.palw_local_evidence_policy_at(close_daa), court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
+        let mode = Qf1Use::RegisteredHex64 { deferred_award, post_final, split_filing_policy: params.palw_split_filing_policy_at(close_daa), local_evidence_policy: params.palw_local_evidence_policy_at(close_daa), court_policy, ticket_qualified_panel, decoder: &decoder, frame: &frame, accepted: request.accepted, source_digest };
         let program = [BALLOT_PROGRAM_TAG.as_slice(), descriptor.as_byte_slice(), wire.as_slice()].concat();
         (mode, ids.as_slice(), decoder.vocab, decoder.max_positions, policy, program)
     } else {
@@ -396,7 +402,11 @@ fn prepare_at_clock(
             let (_, last_hard) = policy.hard_deadline_window(close_daa, request.deadline_exclusive, quote.deadline)
                 .ok_or("no funded service window")?;
             let capacity = state.winner_service_room_at(close_blue, close_daa, capacity, params.palw_shared_winner_mass_at(close_daa))?;
-            if params.palw_split_filing_policy_at(close_daa).is_some() {
+            if let Some(shared) = shared_court {
+                let (period, width) = shared.marker_calendar(params, policy)?;
+                state.check_winner_service_vector(close_daa, last_hard, demand, capacity)?;
+                state.winner_marker_turn(close_daa, period, width)?;
+            } else if params.palw_split_filing_policy_at(close_daa).is_some() {
                 state.check_exclusive_winner_service_vector(close_daa, last_hard, demand, capacity)?;
             } else {
                 state.check_winner_service_vector(close_daa, last_hard, demand, capacity)?;
@@ -406,6 +416,7 @@ fn prepare_at_clock(
             let applied = decoder.winner_storage_policy(tokens, Some(policy), local)?
                 .ok_or("missing Court storage terms for signed registration")?;
             if let Some(terms) = post_final { room["postFinalTerms"] = serde_json::json!(terms); }
+            if let Some(terms) = deferred_award { room["deferredAwardTerms"] = serde_json::json!(terms); }
             room["signedClock"] = kaspa_consensus_core::palw_user_views_v1::winner_signed_clock_json(policy);
             room["localEvidencePolicy"] = serde_json::json!(local);
             room["reservedEvidenceBytes"] = serde_json::json!(applied.evidence_bytes);

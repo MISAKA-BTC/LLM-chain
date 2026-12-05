@@ -5258,7 +5258,7 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::{
             palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
             palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
-            palw_state_v2::moe3_award::{paid_devnet_source_claim, source_script},
+            palw_state_v2::moe3_award::paid_devnet_source_claim,
         };
         let params = &self.native_redemption_params_v33;
         if !params.is_paid_devnet() || !params.palw_fow1_public_final_active_at(daa) {
@@ -5273,7 +5273,7 @@ impl VirtualStateProcessor {
         let Ok(data) = self.coinbase_manager.deserialize_coinbase_payload(&coinbase.payload) else { return Ok(None) };
         let matches = job.claim == claim && state.last_point().is_some_and(|point| point.block == parent)
             && state.moe3_template_original(job, daa, params.palw_current_protocol_cut()) == Ok(original)
-            && data.subsidy > 0 && data.miner_data.script_public_key == source_script(self.genesis.hash, job, params.moe3_market_burn_active(daa));
+            && data.subsidy > 0 && data.miner_data.script_public_key == state.moe3_source_script(self.genesis.hash, job, params.moe3_market_burn_active(daa));
         Ok(matches.then_some(job))
     }
 
@@ -5290,7 +5290,7 @@ impl VirtualStateProcessor {
     ) -> u64 {
         use kaspa_consensus_core::{
             palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
-            palw_state_v2::moe3_award::{TAG, paid_devnet_source_claim, source_script},
+            palw_state_v2::moe3_award::{TAG, paid_devnet_source_claim},
             subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         };
         let params = &self.native_redemption_params_v33;
@@ -5305,7 +5305,7 @@ impl VirtualStateProcessor {
         let Some(tx) = body.first().filter(|tx| tx.is_coinbase()) else { return withheld };
         let Ok(coinbase) = self.coinbase_manager.deserialize_coinbase_payload(&tx.payload) else { return withheld };
         if point.block != source || paid_devnet_source_claim(&tx.payload) != Some(job.reference.claim)
-            || coinbase.miner_data.script_public_key != source_script(self.genesis.hash, job.reference, params.moe3_market_burn_active(point.daa_score))
+            || coinbase.miner_data.script_public_key != state.moe3_source_script(self.genesis.hash, job.reference, params.moe3_market_burn_active(point.daa_score))
             || state.moe3_template_original(job.reference, daa, params.palw_current_protocol_cut()).is_err()
             || state.claims_iter().any(|(_, claim)| claim.accepted_block == source && claim.escrowed_reward != 0)
         {

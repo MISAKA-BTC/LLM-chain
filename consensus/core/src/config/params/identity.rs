@@ -1825,6 +1825,12 @@ impl Params {
             for value in [policy.from_daa, policy.notice_width_daa, policy.miner_liability_sompi, policy.panel_liability_sompi, policy.max_reward_sompi] {
                 h.write(value.to_le_bytes());
             }
+            if let Some(award) = policy.deferred_award {
+                h.write(b"palw_deferred_award_policy_v1");
+                h.write(award.from_daa.to_le_bytes());
+                h.write(award.economic_depth.to_le_bytes());
+                h.write([award.court_marker_period]);
+            }
         }
         if let Some(policy) = self.palw_split_filing_policy.filter(|policy| policy.from_daa != u64::MAX) {
             h.write(b"palw_split_filing_policy_v1");
@@ -4409,7 +4415,10 @@ impl Params {
         {
             fork(at, visit);
         }
-        if let Some(policy) = palw_post_final_policy.as_mut() { visit(&mut policy.from_daa); }
+        if let Some(policy) = palw_post_final_policy.as_mut() {
+            visit(&mut policy.from_daa);
+            if let Some(award) = policy.deferred_award.as_mut() { visit(&mut award.from_daa); }
+        }
         if let Some(policy) = palw_split_filing_policy.as_mut() { visit(&mut policy.from_daa); }
         if let Some(policy) = palw_local_evidence_policy.as_mut() { visit(&mut policy.from_daa); }
         if let Some(policy) = palw_qf1_supplier_attribution.as_mut() { visit(&mut policy.from_daa); }

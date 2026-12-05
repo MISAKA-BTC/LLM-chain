@@ -167,9 +167,9 @@ mod tests {
         state.staged_courts.insert(PalwStagedCourtKeyV1::CourtService, PalwStagedCourtRowV1::CourtService(Box::new(service).into()));
 
         // DAA 8 belongs to another coordinate, and DAA 9 to an older Court packet.
-        assert_eq!(state.supplier_marker(8, 13, true, Some(2)), Some(10));
-        assert_eq!(state.supplier_marker(8, 12, true, Some(2)), None);
-        assert_eq!(state.supplier_marker(8, 13, false, Some(2)), None);
+        assert_eq!(state.supplier_marker(prior.0, 8, 13, true, Some(2)), Some(10));
+        assert_eq!(state.supplier_marker(prior.0, 8, 12, true, Some(2)), None);
+        assert_eq!(state.supplier_marker(prior.0, 8, 13, false, Some(2)), None);
         assert_eq!(state.qf1_reserved_material_turn_at(8), Some(prior));
         assert_eq!(state.qf1_reserved_material_turn_at(10), None);
     }

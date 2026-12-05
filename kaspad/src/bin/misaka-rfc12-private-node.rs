@@ -226,6 +226,20 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let params = manifest.assemble(Path::new(economics))?;
         summary["consensusParamsId"] = params.consensus_params_id().to_string().into();
         summary["consensusScheduleId"] = params.consensus_schedule_id().to_string().into();
+        if let Some(fence) = params.palw_deferred_award_fence() {
+            let daa = fence.daa_score();
+            let post_final = params.palw_post_final_policy_at(daa).ok_or("missing v5 post-Final policy")?;
+            let court_clock = params.palw_winner_court_clock.ok_or("missing v5 Court clock")?;
+            let marker_calendar = post_final.deferred_award.ok_or("missing v5 award settings")?.marker_calendar(&params, court_clock)?;
+            summary["v5Registration"] = serde_json::json!({
+                "fromDaa": daa,
+                "postFinalPolicy": post_final,
+                "courtClock": court_clock,
+                "markerPeriod": marker_calendar.0,
+                "markerWidthDaa": marker_calendar.1,
+                "serviceCapacity": params.palw_winner_service_capacity_at(daa),
+            });
+        }
         if mode == "--paid-devnet-node" {
             let argv = std::iter::once(program.clone()).chain(options.iter().cloned());
             let mut args = Args::parse(argv).map_err(|e| e.to_string())?;

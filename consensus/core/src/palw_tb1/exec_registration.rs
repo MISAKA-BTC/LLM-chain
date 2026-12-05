@@ -16,6 +16,85 @@ pub const HEX64_PAID_CONTEXT_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64
 /// Signed EXEC registration policy for winner-only G14 intake.
 pub const HEX64_COURT_CONTEXT_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v3";
 pub const HEX64_POST_FINAL_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v4";
+pub const HEX64_DEFERRED_AWARD_DOMAIN: &[u8] = b"MISAKA/PALW/FOW1/registered-hex64/paid/v5";
+
+/// Additional signed bytes for the contract that separates award from spending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct DeferredAwardTerms {
+    pub policy_digest: Hash64,
+    pub last_award_daa: u64,
+    pub economic_depth: u64,
+}
+
+impl DeferredAwardTerms {
+    pub const WIRE_BYTES: usize = 64 + 8 + 8;
+
+    pub fn from_policy(policy_digest: Hash64, post_final: PostFinalTerms, quote_deadline: u64, economic_depth: u64) -> Option<Self> {
+        let last_award_daa = post_final.notice_until(post_final.last_final_daa)?.min(quote_deadline);
+        if economic_depth == 0 || policy_digest == Hash64::default() || last_award_daa <= post_final.last_final_daa || last_award_daa == u64::MAX {
+            return None;
+        }
+        Some(Self { policy_digest, last_award_daa, economic_depth })
+    }
+
+    pub fn last_award_at(self, post_final: PostFinalTerms, final_daa: u64) -> Option<u64> {
+        let end = self.last_award_daa.min(post_final.notice_until(final_daa)?);
+        (end > final_daa).then_some(end)
+    }
+
+    pub fn wire_bytes(self) -> [u8; Self::WIRE_BYTES] {
+        let mut out = [0; Self::WIRE_BYTES];
+        out[..64].copy_from_slice(self.policy_digest.as_byte_slice());
+        out[64..72].copy_from_slice(&self.last_award_daa.to_be_bytes());
+        out[72..].copy_from_slice(&self.economic_depth.to_be_bytes());
+        out
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeferredAwardPolicy {
+    pub from_daa: u64,
+    pub economic_depth: u64,
+    pub court_marker_period: u8,
+}
+
+impl DeferredAwardPolicy {
+    pub fn signed_terms(
+        self, params: &crate::config::params::Params, close_daa: u64, clock: super::winner_clock::Policy,
+        post_final: PostFinalTerms, quote_deadline: u64,
+    ) -> Result<DeferredAwardTerms, &'static str> {
+        if close_daa < self.from_daa { return Err("deferred award before activation"); }
+        let calendar = self.marker_calendar(params, clock)?;
+        let local = params.palw_local_evidence_policy_at(close_daa).ok_or("missing shared Court evidence bounds")?;
+        let split = params.palw_split_filing_policy_at(close_daa).ok_or("missing shared Court split bounds")?;
+        let capacity = params.palw_winner_service_capacity_at(close_daa).ok_or("missing shared Court service capacity")?;
+        let policy = borsh::to_vec(&(self.from_daa, self.economic_depth, calendar, clock, local, split, capacity))
+            .map_err(|_| "invalid deferred award policy encoding")?;
+        let digest = Sha3_512::new().chain_update(b"MISAKA/PALW/deferred-award/policy/v1")
+            .chain_update(params.genesis.hash.as_byte_slice()).chain_update(policy).finalize().into();
+        DeferredAwardTerms::from_policy(Hash64::from_bytes(digest), post_final, quote_deadline, self.economic_depth)
+            .ok_or("no funded interval for a deferred award")
+    }
+
+    pub fn marker_calendar(
+        self, params: &crate::config::params::Params, clock: super::winner_clock::Policy,
+    ) -> Result<(u8, u64), &'static str> {
+        if !(2..=16).contains(&self.court_marker_period) { return Err("invalid shared Court marker period"); }
+        // A selected-chain DAA step cannot exceed the ordinary merge-set bound.
+        // Round lane members are excluded from both the bound and the DAA score.
+        let width = params.mergeset_size_limit_history().upper_bound();
+        let span = width.checked_mul(u64::from(self.court_marker_period)).filter(|span| *span > 0)
+            .ok_or("Court marker cycle overflow")?;
+        let delay = params.palw_qf1_supplier_attribution.map_or(0, |terms| terms.inclusion_delay_daa);
+        if clock.daa_per_service_unit < span.checked_add(delay).ok_or("Court marker inclusion margin overflow")?
+            || clock.inclusion < span || clock.filing < span || clock.notice < span
+        {
+            return Err("signed Court stages cannot fit their shared marker windows");
+        }
+        Ok((self.court_marker_period, width))
+    }
+}
 
 /// Network-adopted bounds for new paid registrations. Existing work retains its signed terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -26,6 +105,8 @@ pub struct PostFinalPolicy {
     pub miner_liability_sompi: u64,
     pub panel_liability_sompi: u64,
     pub max_reward_sompi: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_award: Option<DeferredAwardPolicy>,
 }
 
 impl PostFinalPolicy {
@@ -101,6 +182,7 @@ pub struct ExecRegistration<'a> {
     pub profile: ExecRegistrationProfile,
     pub ticket_qualified_panel: bool,
     pub post_final: Option<PostFinalTerms>,
+    pub deferred_award: Option<DeferredAwardTerms>,
     pub split_filing_policy: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>,
     pub local_evidence_policy: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>,
     pub court_policy: Option<super::winner_clock::Policy>,
@@ -161,7 +243,10 @@ pub fn exec_target_threshold(target: &[u8; 33]) -> Option<An1TargetThreshold257V
 
 impl<'a> ExecRegistration<'a> {
     /// Registration cutoff applies only to paid mining; other profiles have their own admission rules.
-    pub(super) fn accepts_mining_policy(&self, winner_only: bool, post_final: Option<PostFinalPolicy>) -> bool {
+    pub(super) fn accepts_mining_policy(
+        &self, winner_only: bool, post_final: Option<PostFinalPolicy>, expected_award: Option<DeferredAwardTerms>,
+    ) -> bool {
+        if self.deferred_award != expected_award { return false; }
         match self.profile {
             ExecRegistrationProfile::PrivatePaidQf1 { .. } => !winner_only,
             ExecRegistrationProfile::RegisteredPaidHex64 { .. } => {
@@ -186,7 +271,8 @@ impl<'a> ExecRegistration<'a> {
     pub(super) fn decode(mut bytes: &'a [u8], key: [u8; 64]) -> Result<Self, ExecRegistrationError> {
         use ExecRegistrationError::{Encoding, Terms};
         let context_bytes = bytes.len();
-        let post_final_domain = bytes.starts_with(HEX64_POST_FINAL_DOMAIN);
+        let deferred_award_domain = bytes.starts_with(HEX64_DEFERRED_AWARD_DOMAIN);
+        let post_final_domain = deferred_award_domain || bytes.starts_with(HEX64_POST_FINAL_DOMAIN);
         let timed = post_final_domain || bytes.starts_with(HEX64_COURT_CONTEXT_DOMAIN);
         let ticket_qualified_panel = timed || bytes.starts_with(HEX64_TICKET_QUALIFIED_DOMAIN);
         let profile = if let Some(rest) = bytes.strip_prefix(QF1_LOCAL_CONTEXT_DOMAIN) {
@@ -202,7 +288,7 @@ impl<'a> ExecRegistration<'a> {
                 descriptor: Hash64::from_bytes(*take(&mut bytes)?),
                 source: Hash64::from_bytes(*take(&mut bytes)?),
             }
-        } else if let Some(rest) = bytes.strip_prefix(HEX64_PAID_CONTEXT_DOMAIN).or_else(|| bytes.strip_prefix(HEX64_TICKET_QUALIFIED_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_COURT_CONTEXT_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_POST_FINAL_DOMAIN)) {
+        } else if let Some(rest) = bytes.strip_prefix(HEX64_PAID_CONTEXT_DOMAIN).or_else(|| bytes.strip_prefix(HEX64_TICKET_QUALIFIED_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_COURT_CONTEXT_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_POST_FINAL_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_DEFERRED_AWARD_DOMAIN)) {
             bytes = rest;
             ExecRegistrationProfile::RegisteredPaidHex64 {
                 accepted: Hash64::from_bytes(*take(&mut bytes)?),
@@ -264,6 +350,15 @@ impl<'a> ExecRegistration<'a> {
             if split_filing_policy.is_none() { return Err(Terms); }
             Some(borsh::from_slice::<PostFinalTerms>(take::<{PostFinalTerms::WIRE_BYTES}>(&mut bytes)?).map_err(|_| Encoding)?)
         } else { None };
+        let deferred_award = if deferred_award_domain {
+            Some(DeferredAwardTerms {
+                policy_digest: Hash64::from_bytes(*take(&mut bytes)?),
+                last_award_daa: u64::from_be_bytes(*take(&mut bytes)?),
+                economic_depth: u64::from_be_bytes(*take(&mut bytes)?),
+            })
+        } else {
+            None
+        };
         let quote = if bytes.is_empty() {
             None
         } else {
@@ -281,7 +376,13 @@ impl<'a> ExecRegistration<'a> {
             Some(quote)
         };
         if let Some(terms) = post_final {
-            if !terms.fits(open_daa, deadline_exclusive_daa, quote.as_ref().ok_or(Terms)?.deadline, court_policy.ok_or(Terms)?) {
+            let deadline = quote.as_ref().ok_or(Terms)?.deadline;
+            if !terms.fits(open_daa, deadline_exclusive_daa, deadline, court_policy.ok_or(Terms)?) {
+                return Err(Terms);
+            }
+            if let Some(award) = deferred_award
+                && DeferredAwardTerms::from_policy(award.policy_digest, terms, deadline, award.economic_depth) != Some(award)
+            {
                 return Err(Terms);
             }
         }
@@ -318,6 +419,7 @@ impl<'a> ExecRegistration<'a> {
             profile,
             ticket_qualified_panel,
             post_final,
+            deferred_award,
             court_policy,
             local_evidence_policy,
             split_filing_policy,

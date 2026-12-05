@@ -84,11 +84,73 @@ pub fn source_script(genesis: Hash64, reference: Moe2AwardReference, expiry_burn
     crate::mldsa87_primitives::p2pkh_mldsa87_spk(&payload)
 }
 
+/// v5 custody output. Ordinary script execution always ends with false.
+pub fn deferred_source_script(genesis: Hash64, reference: Moe2AwardReference) -> ScriptPublicKey {
+    use sha3::{Digest, Sha3_512};
+    let digest = Sha3_512::new().chain_update(b"MISAKA/PALW/MOE3/custody/v1")
+        .chain_update(genesis.as_bytes()).chain_update(reference.encode()).finalize();
+    // Two pushed fields, each dropped, followed by OP_FALSE. The output
+    // stays in the UTXO set for a later, consensus-authorized debit.
+    let script = [DEFERRED_CUSTODY_PREFIX, digest.as_slice(), DEFERRED_CUSTODY_SUFFIX].concat();
+    ScriptPublicKey::from_vec(0, script)
+}
+
+const DEFERRED_CUSTODY_PREFIX: &[u8] = b"\x08MOE3LOCK\x75\x40";
+const DEFERRED_CUSTODY_SUFFIX: &[u8] = &[0x75, 0x00];
+
+pub fn is_deferred_source_script(script: &ScriptPublicKey) -> bool {
+    script.version() == 0 && script.script().strip_prefix(DEFERRED_CUSTODY_PREFIX)
+        .and_then(|rest| rest.strip_suffix(DEFERRED_CUSTODY_SUFFIX)).is_some_and(|digest| digest.len() == 64)
+}
+
+impl PalwChainStateV2 {
+    pub fn moe3_source_script(&self, genesis: Hash64, job: Moe2AwardReference, expiry_burn: bool) -> ScriptPublicKey {
+        if self.qf1_has_deferred_award(job.claim) {
+            deferred_source_script(genesis, job)
+        } else {
+            source_script(genesis, job, expiry_burn)
+        }
+    }
+}
+
 /// RPC-only template request. The block commits the derived P2PKH script;
 /// these request bytes do not consume the coinbase extra-data budget.
 pub const SOURCE_REQUEST: &[u8; 8] = b"MOE3SRC1";
 
 pub const SOURCE_REQUEST_V2: &[u8; 8] = b"MOE3SRC2";
+pub const SOURCE_REQUEST_DEFERRED: &[u8; 8] = b"MOE3SRC3";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourceContract {
+    Legacy,
+    Expiry,
+    Deferred,
+}
+
+impl SourceContract {
+    pub fn from_request(bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(SOURCE_REQUEST_DEFERRED) { Some(Self::Deferred) }
+        else if bytes.starts_with(SOURCE_REQUEST_V2) { Some(Self::Expiry) }
+        else if bytes.starts_with(SOURCE_REQUEST) { Some(Self::Legacy) }
+        else { None }
+    }
+
+    pub fn matches_source(self, expiry_active: bool) -> bool {
+        match self {
+            Self::Legacy => !expiry_active,
+            Self::Expiry => expiry_active,
+            Self::Deferred => true,
+        }
+    }
+
+    pub fn script(self, genesis: Hash64, job: Moe2AwardReference) -> ScriptPublicKey {
+        match self {
+            Self::Legacy => source_script(genesis, job, false),
+            Self::Expiry => source_script(genesis, job, true),
+            Self::Deferred => deferred_source_script(genesis, job),
+        }
+    }
+}
 
 /// The paid Devnet source block commits to the Final it funds. Its own BASE
 /// work validates the header but carries no separate claim for this subsidy.
@@ -118,13 +180,21 @@ pub fn source_template_request(genesis: Hash64, reference: Moe2AwardReference) -
 
 pub fn source_template_request_at(genesis: Hash64, reference: Moe2AwardReference, expiry_burn: bool) -> Vec<u8> {
     let tag = if expiry_burn { SOURCE_REQUEST_V2 } else { SOURCE_REQUEST };
+    source_request_bytes(genesis, reference, tag)
+}
+
+pub fn deferred_source_template_request(genesis: Hash64, reference: Moe2AwardReference) -> Vec<u8> {
+    source_request_bytes(genesis, reference, SOURCE_REQUEST_DEFERRED)
+}
+
+fn source_request_bytes(genesis: Hash64, reference: Moe2AwardReference, tag: &[u8; 8]) -> Vec<u8> {
     // gRPC represents extra_data as a UTF-8 string, whereas wRPC uses bytes.
     let wire = [genesis.as_byte_slice().as_slice(), reference.encode().as_slice()].concat();
     [tag.as_slice(), faster_hex::hex_string(&wire).as_bytes()].concat()
 }
 
 pub fn source_template_reference(genesis: Hash64, request: &[u8]) -> Result<Moe2AwardReference, &'static str> {
-    let hex = request.strip_prefix(SOURCE_REQUEST).or_else(|| request.strip_prefix(SOURCE_REQUEST_V2)).ok_or("missing MOE3 source request tag")?;
+    let hex = request.strip_prefix(SOURCE_REQUEST).or_else(|| request.strip_prefix(SOURCE_REQUEST_V2)).or_else(|| request.strip_prefix(SOURCE_REQUEST_DEFERRED)).ok_or("missing MOE3 source request tag")?;
     let mut wire = [0; 64 + Moe2AwardReference::ENCODED_LEN];
     if hex.len() != 2 * wire.len() || faster_hex::hex_decode(hex, &mut wire).is_err() {
         return Err("invalid MOE3 source request encoding");
@@ -199,7 +269,7 @@ impl AwardReceipt {
     }
 }
 
-pub(super) fn row(kind: u8, id: &[u8]) -> Vec<u8> {
+pub(crate) fn row(kind: u8, id: &[u8]) -> Vec<u8> {
     let mut bytes = b"MOE3".to_vec();
     bytes.push(kind);
     bytes.extend_from_slice(id);
@@ -213,6 +283,42 @@ pub struct IssuedFunding {
     pub attempt: [u8; 32],
     pub source_daa: u64,
     pub expiry_close_slot: Option<(Hash64, u64)>,
+}
+
+#[derive(Clone, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub(crate) struct LockedAward {
+    subject: Hash64,
+    policy: Hash64,
+    award_daa: u64,
+    award_blue: u64,
+    output_remainder: u64,
+    bft_service_planned: bool,
+    market: PendingMarket,
+    service: Vec<(Hash64, u64)>,
+}
+
+impl LockedAward {
+    pub(crate) fn bft_service_planned(&self) -> bool { self.bft_service_planned }
+
+    pub(crate) fn check(
+        &self, route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64,
+        receipt: &AwardReceipt, funding: &IssuedFunding,
+    ) -> Result<(), &'static str> {
+        let terms = super::qf1_terminal_court::deferred_award_contract(route, claim).ok_or("missing v5 award contract")?;
+        let selected: Hash64 = route.aux_row(TABLE, &[super::qf1_terminal_court::POST_FINAL_SUBJECT.as_slice(), claim.as_byte_slice()].concat())
+            .ok_or("missing v5 award Final")?;
+        let service = self.service.iter().try_fold(0u64, |sum, (_, amount)| sum.checked_add(*amount));
+        let expected_service = receipt.panel.checked_add(if self.bft_service_planned { receipt.bft } else { 0 });
+        if receipt.bft_paid || self.policy != terms.policy_digest || self.subject != selected || self.market.claim != claim
+            || !(funding.source_daa..=terms.last_award_daa).contains(&self.award_daa)
+            || receipt.coinbase.checked_add(self.output_remainder) != Some(funding.output_value)
+            || service.is_none() || service != expected_service
+        {
+            return Err("deferred MOE3 custody differs from the accepted award");
+        }
+        self.market.checked_source(receipt)?;
+        Ok(())
+    }
 }
 
 pub(crate) fn funding_owner_key(outpoint: crate::tx::TransactionOutpoint) -> Vec<u8> {
@@ -283,6 +389,7 @@ impl PalwChainStateV2 {
         if !self.qf1_award_court_ready(job.claim, daa) {
             return Err((WouldBlock, "MOE3 funding requires a released Court decision").into());
         }
+        self.qf1_deferred_award_ready(job.claim, subject, daa).map_err(|reason| (WouldBlock, reason))?;
         self.fow1_public_original(job.claim).ok_or(FundingError::Reservation(NotFound, "missing MOE3 registered Original"))
     }
 
@@ -336,8 +443,15 @@ impl PalwChainStateV2 {
                 return Err(invalid("MOE3 funding binding differs from award inclusion boundary"));
             }
             if let Some(funding) = funding {
-                if funding.expiry_close_slot.is_some() && self.last_point().is_some_and(|p| p.block == receipt.block) {
-                    let claim = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| invalid("invalid MOE3 award key"))?);
+                let claim = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| invalid("invalid MOE3 award key"))?);
+                let locked: Option<LockedAward> = route.aux_row(TABLE, &row(b'L', claim.as_byte_slice()));
+                if let Some(locked) = &locked {
+                    locked.check(route, claim, &receipt, &funding).map_err(invalid)?;
+                    if included.is_some_and(|daa| daa != locked.award_daa) {
+                        return Err(invalid("MOE3 custody DAA differs from its award header"));
+                    }
+                }
+                if locked.is_none() && funding.expiry_close_slot.is_some() && self.last_point().is_some_and(|p| p.block == receipt.block) {
                     let debit = market_expiry::ServiceDebit::from_award(claim, &receipt, &funding).map_err(invalid)?;
                     if (debit.service_sompi > 0) != (pending_service == Some(claim)) {
                         return Err(invalid("missing or unexpected service debit at award tip"));
@@ -379,6 +493,36 @@ impl PalwChainStateV2 {
 
     pub fn moe3_issued_funding(&self, claim: Hash64) -> Option<IssuedFunding> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &row(b'U', claim.as_byte_slice()))
+    }
+
+    /// Diagnostics for v5 custody on the exact selected state. The safe
+    /// frontier is checked independently from later authenticated Finals.
+    pub fn moe3_deferred_award_status(&self, claim: Hash64) -> Result<Option<serde_json::Value>, &'static str> {
+        let Some(route) = &self.kernel_route else { return Ok(None) };
+        let Some(raw) = route.aux.get(&(TABLE, row(b'L', claim.as_byte_slice()))) else { return Ok(None) };
+        let locked: LockedAward = borsh::from_slice(raw).map_err(|_| "invalid deferred award custody")?;
+        let receipt = self.moe3_award_receipt(claim).ok_or("missing deferred award receipt")?;
+        let funding = self.moe3_issued_funding(claim).ok_or("missing deferred award outpoint")?;
+        let terms = super::qf1_terminal_court::deferred_award_contract(route, claim).ok_or("missing deferred award policy")?;
+        locked.check(route, claim, &receipt, &funding)?;
+        let daa = self.last_point().ok_or("missing deferred award selected point")?.daa_score;
+        let (frontier_blue, frontier_block) = self.safe_frontier();
+        let covers_award = frontier_block != Hash64::default() && frontier_blue >= locked.award_blue;
+        let court_ready = self.qf1_g14_anchor_economically_valid(claim, daa);
+        let count = self.qf1_economic_anchor_depth(locked.award_blue, daa, terms.economic_depth)?;
+        Ok(Some(serde_json::json!({
+            "custody": "locked",
+            "awardDaa": locked.award_daa,
+            "awardBlue": locked.award_blue,
+            "fundedRewardSompi": receipt.coinbase,
+            "outputRemainderSompi": locked.output_remainder,
+            "courtReady": court_ready,
+            "safeFrontierCoversAward": covers_award,
+            "eligibleLaterAnchorsUpToRequired": count,
+            "requiredLaterAnchors": terms.economic_depth,
+            "economicConditionsMet": court_ready && covers_award && count >= terms.economic_depth,
+            "spendable": false,
+        })))
     }
 
     pub fn moe3_award_receipt(&self, claim: Hash64) -> Option<AwardReceipt> {
@@ -615,27 +759,38 @@ pub(super) fn apply(
     if qualified && !builder.state.winner_court_owned_by(slot.quote.deadline, reference.reservation, reference.claim).map_err(bad)? {
         return Err(bad("winner award requires ownership of its original signed slot"));
     }
+    let subject_id = Hash64::from_bytes(*subject.id());
+    let deferred = parent.qf1_deferred_award_ready(reference.claim, subject_id, daa).map_err(bad)?;
+    if builder.state.qf1_deferred_award_ready(reference.claim, subject_id, daa).map_err(bad)? != deferred {
+        return Err(bad("deferred award eligibility changed since the selected parent"));
+    }
     let payment = subject.certified_payment(parent, builder.params, daa).ok_or(bad("missing MOE3 Final or Gate C"))?;
     if subject.certified_payment(&builder.state, builder.params, daa) != Some(payment) {
         return Err(bad("MOE3 certified payment changed"));
     }
     let horizon = payment.minimum_liability_until();
-    let release = Moe2WorkerRelease { reward: c, miner_now: 0, panel_now: c/20, vest_until: None,
+    let immediate = deferred.is_none();
+    let vest_until = if immediate { None } else {
+        Some(horizon.checked_add(1).ok_or(bad("deferred award liability horizon overflow"))?)
+    };
+    let release = Moe2WorkerRelease { reward: c, miner_now: 0, panel_now: if immediate { c/20 } else { 0 }, vest_until,
         liability_until: horizon, signed_hard_deadline: slot.quote.deadline, material_ttl_until: horizon,
         retire_not_before: horizon };
-    payment.check_release(daa, &release, true).map_err(bad)?;
-    for s in [parent, &builder.state] {
-        payment.check_anchor_maturity(s, daa, builder.params.window_court(), super::palw_settled_anchor_depth_v1(builder.extras)).map_err(bad)?;
+    payment.check_release(daa, &release, immediate).map_err(bad)?;
+    if immediate {
+        for s in [parent, &builder.state] {
+            payment.check_anchor_maturity(s, daa, builder.params.window_court(), super::palw_settled_anchor_depth_v1(builder.extras)).map_err(bad)?;
+        }
     }
     let (bond_collateral, other_live_liability, bond_locked_until) = builder.state.bond_liability_terms_v1(&funds.bond, funds.liability_sompi);
     let policy = &builder.params.bond_budget().ok_or(bad("MOE3 budget absent"))?.policy;
     palw_settlement_liability_sourced_v1(&PalwSettlementTermsSourcedV1 {
         reserved_reward: Ok(funds.reserved.reward_sompi), consumed_reward: Ok(funds.consumed.reward_sompi),
-        draw: c, payment: c, paid_now: c, exported_before: Ok(funds.consumed.reward_sompi),
+        draw: c, payment: c, paid_now: if immediate { c } else { 0 }, exported_before: Ok(funds.consumed.reward_sompi),
         export_cap: Ok(crate::palw_bond_budget_v1::palw_bond_budget_export_cap_v1(policy, funds.liability_sompi)),
         liability_sompi: Ok(funds.liability_sompi), bond_collateral, other_live_liability, bond_locked_until,
         liability_until: Ok(horizon), signed_hard_deadline: Ok(slot.quote.deadline), material_ttl_until: Ok(horizon),
-        vest_until: None, retire_not_before: Ok(horizon), now: daa,
+        vest_until, retire_not_before: Ok(horizon), now: daa,
     }).map_err(|_| bad("MOE3 liability insufficient"))?;
     let mut book = ReservationBook::default();
     book.reserve(parent, c.into(), &[(model, 1)], None).map_err(|_| bad("MOE3 source reservation refused"))?;
@@ -644,7 +799,7 @@ pub(super) fn apply(
     if award.expiry_burn && daa > slot.quote.deadline {
         return Err(bad("MOE3 award arrived after its signed deadline"));
     }
-    let quote = if award.expiry_burn && daa < slot.quote.valid_from {
+    let quote = if !immediate || (award.expiry_burn && daa < slot.quote.valid_from) {
         None
     } else {
         market_quote(reservation, &slot.quote, &award.anchor_market, &market, award.expiry_burn)?
@@ -653,6 +808,9 @@ pub(super) fn apply(
     let budget = allocation.models[&model];
     // Service ownership and payment terms belong to the same source cut.
     let source_bound = builder.extras.current_protocol_cut.is_some_and(|cut| daa >= cut);
+    if !immediate && !source_bound {
+        return Err(bad("deferred MOE3 award requires bound issuance"));
+    }
     let authority_state = if source_bound { parent } else { &builder.state };
     let authority = authority_state.mad2_admission_authority().ok_or(bad("MOE3 BFT service owner absent"))?;
     let source_daa = parent.last_point().ok_or(bad("MOE3 service source missing"))?.daa_score;
@@ -667,22 +825,24 @@ pub(super) fn apply(
     }
     let mut receipt = AwardReceipt { source: award.source, block: point.block, work, model, reservation: reference.reservation,
         miner: payment.miner, coinbase: c, purchase: budget.purchase() as u64, lp_cash: budget.lp_leg() as u64,
-        panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority: authority.block, bft_paid: service.is_some(),
+        panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority: authority.block, bft_paid: immediate && service.is_some(),
         deadline: slot.quote.deadline, market_terminal: None, unallocated_cash: 0, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0 };
     builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
         budget.consume_exec_slot_reward(&reference.reservation, c, journal)
     })?.ok_or(bad("missing MOE3 budget journal"))?.map_err(|_| bad("MOE3 slot debit refused"))?;
+    let bft_service_planned = service.is_some();
     let mut queued_service = 0u64;
+    let mut locked_service = Vec::new();
     for (bond, amount) in award.panel {
         let payload = builder.state.bond(&bond).ok_or(bad("MOE3 Panel payee missing"))?.payout_payload;
         if parent.bond(&bond).map(|row| row.payout_payload) != Some(payload) { return Err(bad("MOE3 Panel destination changed")); }
         queued_service = queued_service.checked_add(amount).ok_or(bad("MOE3 Panel payout sum overflow"))?;
-        builder.add_panel_payout(payload, amount)?;
+        if immediate { builder.add_panel_payout(payload, amount)?; } else { locked_service.push((payload, amount)); }
     }
     if let Some((_, plan)) = service {
         for (payee, amount) in plan.payments(receipt.bft) {
             queued_service = queued_service.checked_add(amount).ok_or(bad("MOE3 BFT payout sum overflow"))?;
-            builder.add_panel_payout(payee, amount)?;
+            if immediate { builder.add_panel_payout(payee, amount)?; } else { locked_service.push((payee, amount)); }
         }
     }
     if let Some(trade) = quote {
@@ -691,13 +851,21 @@ pub(super) fn apply(
         let (digest, bytes) = reservation.checkpoint();
         let pending = PendingMarket { claim: reference.claim, source_root: reservation.source_point().1,
             reservation_digest: digest, reservation_bytes: bytes, offer: slot.quote, anchor: award.anchor_market };
-        if award.expiry_burn {
+        if let Some(terms) = deferred {
+            let output_remainder = award.output_value.checked_sub(c).ok_or(bad("deferred award output shortfall"))?;
+            let locked = LockedAward { subject: subject_id, policy: terms.policy_digest, award_daa: daa,
+                award_blue: point.blue_score, output_remainder, bft_service_planned, market: pending, service: locked_service };
+            builder.write_kernel_row_encoded_v1(TABLE, &row(b'L', reference.claim.as_byte_slice()), Some(&locked))?;
+        } else if award.expiry_burn {
             market_expiry::enqueue(builder, &pending, daa)?;
         } else {
             builder.write_kernel_row_encoded_v1(TABLE, RETRY, Some(&pending))?;
         }
     }
     receipt.check_conservation().map_err(bad)?;
+    if !immediate {
+        super::qf1_terminal_court::consume_deferred_award_window(builder, reference.claim, reference.reservation, daa)?;
+    }
     if qualified || source_bound {
         if builder.state.moe3_consumed_slot(reference.reservation)?.is_some() {
             return Err(bad("MOE3 EXEC reservation already consumed"));
@@ -718,7 +886,7 @@ pub(super) fn apply(
             builder.write_kernel_row_encoded_v1(TABLE, &super::bmr1::qf1::award_service_key(reference.claim.as_byte_slice()), Some(&(policy.id(), period)))?;
         }
         let funding = IssuedFunding { outpoint: award.funding, output_value: award.output_value, attempt: reference.attempt, source_daa, expiry_close_slot: award.expiry_burn.then_some((reference.close, reference.slot)) };
-        if award.expiry_burn {
+        if immediate && award.expiry_burn {
             let debit = market_expiry::ServiceDebit::from_award(reference.claim, &receipt, &funding).map_err(bad)?;
             if debit.service_sompi != queued_service { return Err(bad("service payouts differ from source debit")); }
             if receipt.gross_atoms > 0 {
@@ -735,7 +903,7 @@ pub(super) fn apply(
     for k in uses { builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&reference.claim))?; }
     // A mature paid work has exactly one source row, regardless of how its
     // market leg settles. Market retries never run the mint again.
-    if builder.extras.testnet_winner_contracts && parent.tb1_winner_close_assignment(reference.close).is_some()
+    if immediate && builder.extras.testnet_winner_contracts && parent.tb1_winner_close_assignment(reference.close).is_some()
         && builder.state.model_mining_authorized_at_cut(model, daa, builder.extras.current_protocol_cut)
         && let Some(policy) = builder.extras.exec_schedule_policy
         && policy.credit_lifetime_daa != 0 && daa >= policy.activation_daa
@@ -764,6 +932,22 @@ mod funding_tests {
         let mut mainnet = Params::from(NetworkId::new(NetworkType::Mainnet));
         mainnet.palw_common_admission_v1 = Some(ForkActivation::new(101));
         assert!(!public_source_active(&mainnet, 101));
+    }
+
+    #[test]
+    fn deferred_custody_script_and_request_bind_the_network_and_original_slot() {
+        let h = Hash64::from_u64_word;
+        let genesis = h(11);
+        let job = Moe2AwardReference { claim: h(2), attempt: [3; 32], close: h(4), slot: 5, reservation: h(6) };
+        let request = deferred_source_template_request(genesis, job);
+        assert_eq!(SourceContract::from_request(&request), Some(SourceContract::Deferred));
+        assert_eq!(source_template_reference(genesis, &request), Ok(job));
+        let locked = SourceContract::Deferred.script(genesis, job);
+        assert!(is_deferred_source_script(&locked));
+        assert_eq!(locked.script().last(), Some(&0));
+        assert!(!is_deferred_source_script(&funding_script(genesis, job)));
+        assert_ne!(locked, deferred_source_script(h(12), job));
+        assert_ne!(locked, deferred_source_script(genesis, Moe2AwardReference { slot: 6, ..job }));
     }
 
     #[test]

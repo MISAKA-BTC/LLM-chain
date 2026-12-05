@@ -1379,7 +1379,7 @@ pub fn check_moe3_funding_source(
     {
         return Err("MOE3 source, selected Original, signed plan or fee inputs differ".into());
     }
-    check_source_subsidy(params, source, reference)
+    check_source_subsidy(params, state, source, reference)
 }
 
 /// Re-evaluate the source reservation and Court decision at the proposed
@@ -1398,15 +1398,14 @@ pub fn check_moe3_award_window(
 }
 
 pub fn check_source_subsidy(
-    params: &Params, source: &kaspa_consensus_core::block::Block, reference: Moe2AwardReference,
+    params: &Params, state: &PalwChainStateV2, source: &kaspa_consensus_core::block::Block, reference: Moe2AwardReference,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus::processes::coinbase::CoinbaseManager;
-    use kaspa_consensus_core::palw_state_v2::moe3_award::source_script;
     let coinbase = source.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing source coinbase")?;
     let data = CoinbaseManager::new(params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len,
         params.deflationary_phase_daa_score, params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history())
         .deserialize_coinbase_payload(&coinbase.payload)?;
-    if data.subsidy == 0 || data.miner_data.script_public_key != source_script(params.genesis.hash, reference, params.moe3_market_burn_active(source.header.daa_score)) {
+    if data.subsidy == 0 || data.miner_data.script_public_key != state.moe3_source_script(params.genesis.hash, reference, params.moe3_market_burn_active(source.header.daa_score)) {
         return Err("source coinbase lacks a subsidy dedicated to this job".into());
     }
     Ok(())

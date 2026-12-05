@@ -2656,7 +2656,7 @@ impl VirtualStateProcessor {
         &self, ctx: &UtxoProcessingContext<'_>, parent: &PalwChainStateV2,
         header: &Header, non_daa: &BlockHashSet,
     ) -> BlockProcessResult<Option<kaspa_consensus_core::palw_state_v2::moe3_award::Award>> {
-        use kaspa_consensus_core::palw_state_v2::moe3_award::{Award, TAG, source_script};
+        use kaspa_consensus_core::palw_state_v2::moe3_award::{Award, TAG};
         use kaspa_consensus_core::palw_tb1::{candidate_carriage::profile_transition_tag, panel_payee::PayeeError, qf1_work_carrier};
         use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
         if !self.palw_common_admission_active_at(header.daa_score) { return Ok(None); }
@@ -2676,7 +2676,7 @@ impl VirtualStateProcessor {
         let worker = ctx.mergeset_rewards.get(&parent_hash).ok_or(PrivateMoe2AwardUnresolved)?;
         let source_daa = parent.last_point().ok_or(PrivateMoe2AwardUnresolved)?.daa_score;
         let expiry_burn = self.native_redemption_params_v33.moe3_market_burn_active(source_daa);
-        let script = source_script(self.genesis.hash, reference, expiry_burn);
+        let script = parent.moe3_source_script(self.genesis.hash, reference, expiry_burn);
         if non_daa.contains(&parent_hash) || ctx.palw_v2_unentitled_blues.contains(&parent_hash)
             || ctx.palw_v2_receipt_v4_payouts.contains_key(&parent_hash)
             || self.palw_round_blocks_of(&ctx.ghostdag_data).contains(&parent_hash)

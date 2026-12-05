@@ -2355,14 +2355,14 @@ impl PalwProducerService {
             private_source::requested(self.config.genesis_hash, facts.chain_point)?
         } else { source };
         let miner_data = match source {
-            Some((job, expiry_burn)) => {
+            Some((job, contract)) => {
                 use kaspa_consensus_core::palw_state_v2::moe3_award;
                 let extra = if params.is_paid_devnet() {
                     moe3_award::paid_devnet_source_marker(job.claim)
                 } else {
                     miner_data.extra_data
                 };
-                MinerData::new(moe3_award::source_script(self.config.genesis_hash, job, expiry_burn), extra)
+                MinerData::new(contract.script(self.config.genesis_hash, job), extra)
             }
             None => miner_data,
         };
@@ -2372,13 +2372,13 @@ impl PalwProducerService {
             .get_block_template(session, miner_data)
             .await
             .map_err(|e| format!("no block template: {e}"))?;
-        if let Some((job, expiry_burn)) = source {
+        if let Some((job, contract)) = source {
             let parent = template.selected_parent_hash;
             if parent != facts.chain_point {
                 return Err("MOE3 source template moved from the requested parent".into());
             }
             let daa = template.block.header.daa_score;
-            if expiry_burn != self.consensus_config.params.moe3_market_burn_active(daa) {
+            if !contract.matches_source(self.consensus_config.params.moe3_market_burn_active(daa)) {
                 return Err("MOE3 source request differs from activation at source DAA".into());
             }
             let params = &self.consensus_config.params;
@@ -2387,11 +2387,11 @@ impl PalwProducerService {
                 params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len, params.deflationary_phase_daa_score,
                 params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history(),
             ).deserialize_coinbase_payload(&coinbase.payload).map_err(|e| e.to_string())?;
-            let expected = kaspa_consensus_core::palw_state_v2::moe3_award::source_script(self.config.genesis_hash, job, expiry_burn);
+            let expected = contract.script(self.config.genesis_hash, job);
             if data.subsidy == 0 || data.miner_data.script_public_key != expected {
                 return Err("MOE3 template does not fund its requested worker subsidy".into());
             }
-            session.clone().spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job))
+            session.clone().spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job, contract))
                 .await.map_err(|e| e.to_string())?;
         }
         #[cfg(feature = "private-integration-config")]

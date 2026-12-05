@@ -263,6 +263,7 @@ pub fn verify_exec_close_with_rules(
     let mut slots = Vec::new();
     let mut winner_slots = BTreeMap::new();
     let mut winner_service_windows = BTreeMap::new();
+    let mut winner_marker_calendars = BTreeMap::new();
     let mut mining_eligibility = Ok(());
     let intent_count = exec_disclosure_count(config, point.daa_score, rows.values().map(|row| row.profile))?;
     let programs = if intent_count > 0 {
@@ -305,7 +306,16 @@ pub fn verify_exec_close_with_rules(
     let winner_only = config.palw_ticket_qualified_panel_active_at(point.daa_score);
     let close_bytes = winner_only.then(|| super::winner_clock::source_body_size(block)).flatten();
     for (slot, row) in rows {
-        if !row.accepts_mining_policy(winner_only, config.palw_post_final_policy_at(point.daa_score)) {
+        let post_final_policy = config.palw_post_final_policy_at(point.daa_score);
+        let expected_award = post_final_policy.and_then(|policy| policy.deferred_award)
+            .filter(|policy| policy.from_daa <= point.daa_score && matches!(row.profile, ExecRegistrationProfile::RegisteredPaidHex64 { .. }))
+            .map(|policy| {
+                let court = row.court_policy.ok_or_else(|| invalid("deferred award requires a signed Court clock"))?;
+                let post_final = row.post_final.ok_or_else(|| invalid("deferred award requires signed post-Final terms"))?;
+                let deadline = row.quote.ok_or_else(|| invalid("deferred award requires funded quote"))?.deadline;
+                policy.signed_terms(config, point.daa_score, court, post_final, deadline).map_err(invalid)
+            }).transpose()?;
+        if !row.accepts_mining_policy(winner_only, post_final_policy, expected_award) {
             return Err(invalid("signed paid mining policy differs from its registration boundary"));
         }
         if row.policy.as_bytes() != closure.policy_root
@@ -449,6 +459,11 @@ pub fn verify_exec_close_with_rules(
                             config, row.context_bytes, row.job_tokens, row.max_leaves, policy, direct, row.split_filing_policy,
                         ).map_err(invalid)?;
                         winner_service_windows.insert(slot, (window.0, window.1, demand));
+                        if row.deferred_award.is_some() {
+                            let shared = config.palw_post_final_policy_at(point.daa_score).and_then(|p| p.deferred_award)
+                                .filter(|p| p.from_daa <= point.daa_score).ok_or_else(|| invalid("shared Court calendar is inactive"))?;
+                            winner_marker_calendars.insert(slot, shared.marker_calendar(config, policy).map_err(invalid)?);
+                        }
                     } else {
                         super::winner_capacity::winner_contract_stage_masses(config, row.context_bytes, row.job_tokens, row.max_leaves, false)
                             .map_err(invalid)?;
@@ -479,6 +494,7 @@ pub fn verify_exec_close_with_rules(
             private_from,
             timed_winner_contracts: config.palw_winner_court_clock.is_some_and(|policy| point.daa_score >= policy.from_daa),
             winner_service_windows,
+            winner_marker_calendars,
             winner_slots,
             slots,
         },

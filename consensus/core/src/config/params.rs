@@ -5395,7 +5395,11 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid funded QF1 supplier attribution policy"));
         }
         if let Some(policy) = self.palw_post_final_policy
-            && (policy.from_daa == u64::MAX || self.palw_split_filing_policy_at(policy.from_daa).is_none()
+            && (policy.deferred_award.is_some_and(|award| award.from_daa == u64::MAX
+                    || award.from_daa < policy.from_daa || award.economic_depth == 0
+                    || self.palw_winner_court_clock.is_none_or(|clock| award.marker_calendar(self, clock).is_err())
+                    || self.palw_current_protocol_cut().is_none_or(|cut| award.from_daa < cut))
+                || policy.from_daa == u64::MAX || self.palw_split_filing_policy_at(policy.from_daa).is_none()
                 || self.palw_winner_court_clock.is_none_or(|clock| clock.from_daa > policy.from_daa
                     || policy.terms(policy.from_daa, clock, policy.max_reward_sompi).is_err())
                 || self.palw_bmr1_policy.is_none_or(|bond| bond.from_daa > policy.from_daa
@@ -5630,6 +5634,12 @@ impl Params {
 
     pub fn palw_winner_material_stock_at(&self, daa: u64) -> Option<u64> {
         self.winner_stock_limit(daa).filter(|_| self.palw_ticket_qualified_panel_active_at(daa))
+    }
+
+    pub fn palw_deferred_award_fence(&self) -> Option<ForkActivation> {
+        self.palw_post_final_policy?.deferred_award
+            .filter(|policy| policy.from_daa != u64::MAX)
+            .map(|policy| ForkActivation::new(policy.from_daa))
     }
 
     pub fn palw_post_final_policy_at(&self, daa: u64) -> Option<crate::palw_tb1::exec_registration::PostFinalPolicy> {

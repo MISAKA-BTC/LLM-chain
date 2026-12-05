@@ -225,9 +225,20 @@ impl ExecInputTerms<'_> {
         self.threshold()?;
         let job = prompt_token_ids_root_v1(self.job_tokens).map_err(|_| invalid("invalid job token commitment"))?;
         let mut c = Vec::new();
-        if let Some(Qf1Use::RegisteredHex64 { decoder, accepted, source_digest, ticket_qualified_panel, court_policy, post_final, .. }) = self.qf1 {
-            use kaspa_consensus_core::palw_tb1::exec_registration::{HEX64_PAID_CONTEXT_DOMAIN, HEX64_TICKET_QUALIFIED_DOMAIN};
-            c.extend_from_slice(if post_final.is_some() { kaspa_consensus_core::palw_tb1::exec_registration::HEX64_POST_FINAL_DOMAIN } else if court_policy.is_some() { kaspa_consensus_core::palw_tb1::exec_registration::HEX64_COURT_CONTEXT_DOMAIN } else if ticket_qualified_panel { HEX64_TICKET_QUALIFIED_DOMAIN } else { HEX64_PAID_CONTEXT_DOMAIN });
+        if let Some(Qf1Use::RegisteredHex64 { decoder, accepted, source_digest, ticket_qualified_panel, court_policy, post_final, deferred_award, .. }) = self.qf1 {
+            use kaspa_consensus_core::palw_tb1::exec_registration::{
+                HEX64_COURT_CONTEXT_DOMAIN, HEX64_DEFERRED_AWARD_DOMAIN, HEX64_PAID_CONTEXT_DOMAIN,
+                HEX64_POST_FINAL_DOMAIN, HEX64_TICKET_QUALIFIED_DOMAIN,
+            };
+            let domain = match (deferred_award, post_final, court_policy, ticket_qualified_panel) {
+                (Some(_), Some(_), _, _) => HEX64_DEFERRED_AWARD_DOMAIN,
+                (Some(_), None, _, _) => return Err(invalid("deferred award requires signed post-Final terms")),
+                (None, Some(_), _, _) => HEX64_POST_FINAL_DOMAIN,
+                (None, None, Some(_), _) => HEX64_COURT_CONTEXT_DOMAIN,
+                (None, None, None, true) => HEX64_TICKET_QUALIFIED_DOMAIN,
+                (None, None, None, false) => HEX64_PAID_CONTEXT_DOMAIN,
+            };
+            c.extend_from_slice(domain);
             for root in [accepted, decoder.descriptor, source_digest] {
                 c.extend_from_slice(root.as_byte_slice());
             }
@@ -294,8 +305,16 @@ impl ExecInputTerms<'_> {
                 }
             }
         }
-        if let Some(Qf1Use::RegisteredHex64 { post_final: Some(terms), .. }) = self.qf1 {
+        if let Some(Qf1Use::RegisteredHex64 { post_final: Some(terms), deferred_award, .. }) = self.qf1 {
             c.extend(borsh::to_vec(&terms)?);
+            if let Some(award) = deferred_award {
+                use kaspa_consensus_core::palw_tb1::exec_registration::DeferredAwardTerms;
+                let deadline = self.moe2_quote.ok_or_else(|| invalid("missing deferred award funding"))?.deadline;
+                if DeferredAwardTerms::from_policy(award.policy_digest, terms, deadline, award.economic_depth) != Some(award) {
+                    return Err(invalid("deferred award does not match the signed Final window and quote"));
+                }
+                c.extend_from_slice(&award.wire_bytes());
+            }
         }
         if let Some(quote) = self.moe2_quote {
             if quote.model != self.class_id

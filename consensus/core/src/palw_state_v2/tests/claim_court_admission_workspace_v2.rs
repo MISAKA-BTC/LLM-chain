@@ -582,12 +582,12 @@ fn timed_slot_rates_follow_registration_assignment_and_release_deltas() {
             let tight = ServiceVector { verification_units: cap.verification_units - 1, ..cap };
             let entries = register.entries.len();
             assert!(matches!(
-                court::reserve_winner_service_vector(&mut register, &close, funded, slot, last, rate, tight),
+                court::reserve_winner_service_vector(&mut register, &close, funded, slot, last, rate, tight, None),
                 Err(PalwStateV2Error::CourtCapacityRefused(ref why)) if why == "winner service verification capacity exhausted"
             ));
             assert_eq!(register.entries.len(), entries);
         }
-        court::reserve_winner_service_vector(&mut register, &close, funded, slot, last, rate, cap).unwrap();
+        court::reserve_winner_service_vector(&mut register, &close, funded, slot, last, rate, cap, None).unwrap();
         assert_eq!(register.state.registered_winner_service_rate(funded, slot), Ok(Some(rate)));
     }
     let registered = replay(&state, &register, close);

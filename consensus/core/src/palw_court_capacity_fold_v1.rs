@@ -21,7 +21,7 @@ mod sweep_workspace;
 mod service_vector;
 
 pub(super) use service_vector::{
-    WINNER_SERVICE_VECTOR, requires_service_vector, reserve_winner_service_vector, validate_service_vector_snapshot,
+    CLAIM_MARKER_TURN, WINNER_MARKER_TURN, WINNER_SERVICE_VECTOR, requires_service_vector, reserve_winner_service_vector, validate_service_vector_snapshot,
 };
 
 fn refused(why: impl Into<String>) -> PalwStateV2Error {
@@ -668,7 +668,7 @@ pub(super) fn assign_winner_stock(
             return Err(refused("winner exceeds reserved Court service range or already assigned"));
         }
         let tagged = requires_service_vector(&window, bytes);
-        service_vector::assign(builder, deadline, reservation, now, hi, hard, tagged)?;
+        service_vector::assign(builder, deadline, reservation, now, hi, hard, claim, tagged)?;
         builder.write_kernel_row(table, window, None)?;
         tagged
     } else {

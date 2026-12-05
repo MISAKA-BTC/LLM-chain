@@ -7,6 +7,41 @@ use crate::palw_state_v2::qf1_terminal_court::{CLAIM_SERVICE_RATE, CLOCKS, HARD_
 use crate::palw_tb1::{winner_capacity::ServiceVector, winner_clock::Deadlines};
 
 pub(in crate::palw_state_v2) const WINNER_SERVICE_VECTOR: &[u8; 8] = b"G14SVEC1";
+pub(in crate::palw_state_v2) const WINNER_MARKER_TURN: &[u8; 8] = b"G14TRSV5";
+pub(in crate::palw_state_v2) const CLAIM_MARKER_TURN: &[u8; 8] = b"G14TRCL5";
+
+/// One repeating marker turn in the DAA calendar. DAA identifies the turn;
+/// actual delivery still requires a selected block in that turn.
+type MarkerTurn = (u8, u8, u64); // (period, phase, window width in DAA)
+
+fn marker_turn_key(deadline: u64, reservation: Hash64) -> Vec<u8> {
+    [WINNER_MARKER_TURN.as_slice(), &deadline.to_be_bytes(), reservation.as_byte_slice()].concat()
+}
+
+fn claim_turn_key(claim: Hash64) -> Vec<u8> {
+    [CLAIM_MARKER_TURN.as_slice(), claim.as_byte_slice()].concat()
+}
+
+fn read_marker_turn(raw: &[u8]) -> Result<MarkerTurn, &'static str> {
+    let (period, phase, width) = borsh::from_slice(raw).map_err(|_| "invalid Court marker turn")?;
+    if !(2..=16).contains(&period) || phase >= period || width == 0 { return Err("invalid Court marker period, phase or width"); }
+    Ok((period, phase, width))
+}
+
+fn available_marker_phase(period: u8, width: u64, turns: impl IntoIterator<Item = Option<MarkerTurn>>) -> Result<MarkerTurn, &'static str> {
+    if !(2..=16).contains(&period) || width == 0 { return Err("invalid Court marker period or width"); }
+    let mut used = 0u16;
+    for turn in turns {
+        let (other_period, phase, other_width) = turn.ok_or("legacy winner still has an exclusive Court marker")?;
+        if other_period != period || other_width != width || phase >= period { return Err("incompatible Court marker calendars"); }
+        let bit = 1u16 << phase;
+        if used & bit != 0 { return Err("Court marker phase reserved twice"); }
+        used |= bit;
+    }
+    (0..period).find(|phase| used & (1u16 << *phase) == 0).map(|phase| (period, phase, width))
+        .ok_or("no remaining independent Court marker turn")
+}
+
 
 // Canonical fixed-width row scanned by the bounded snapshot reader. Keep the
 // order independent of the in-memory layout of ServiceVector.
@@ -96,6 +131,37 @@ pub(in crate::palw_state_v2) fn validate_service_vector_snapshot(route: &PalwKer
             if route.aux_row::<ServiceVector>(TABLE, &rate_key) != Some(rate) {
                 return Err("assigned winner service vector differs from the Original");
             }
+        }
+    }
+    let mut marker_intervals = std::collections::BTreeMap::<MarkerTurn, Vec<(u64, u64)>>::new();
+    for (key, raw) in rows(route, WINNER_MARKER_TURN) {
+        let (deadline, reservation) = identity(key)?;
+        let turn = read_marker_turn(raw)?;
+        let vector = route.aux.get(&(TABLE, vector_key(deadline, reservation))).ok_or("marker turn missing service vector")?;
+        let (close, hard, _, _, _) = read_row(vector, deadline)?;
+        marker_intervals.entry(turn).or_default().push((close, hard));
+        if let Some(claim) = checked_owner(route, deadline, reservation, close, hard)?
+            && route.aux_row(TABLE, &claim_turn_key(claim)) != Some((deadline, reservation, turn))
+        {
+            return Err("winner marker turn differs from its assigned Claim");
+        }
+    }
+    for intervals in marker_intervals.values_mut() {
+        intervals.sort_unstable();
+        if intervals.windows(2).any(|pair| pair[0].1 >= pair[1].0) {
+            return Err("overlapping Court reservations share a marker turn");
+        }
+    }
+    for (key, raw) in rows(route, CLAIM_MARKER_TURN) {
+        let claim = Hash64::from_bytes(key[8..].try_into().map_err(|_| "invalid Claim marker turn key")?);
+        let (deadline, reservation, turn): (u64, Hash64, MarkerTurn) =
+            borsh::from_slice(raw).map_err(|_| "invalid Claim marker turn value")?;
+        let vector = route.aux.get(&(TABLE, vector_key(deadline, reservation))).ok_or("Claim marker turn missing service vector")?;
+        let (close, hard, _, _, _) = read_row(vector, deadline)?;
+        if checked_owner(route, deadline, reservation, close, hard)? != Some(claim)
+            || route.aux_row(TABLE, &marker_turn_key(deadline, reservation)) != Some(turn)
+        {
+            return Err("Claim marker turn has no matching owned reservation");
         }
     }
     for tag in [WINNER_SERVICE_WINDOW, WINNER_STOCK_SLOT] {
@@ -211,6 +277,34 @@ impl PalwChainStateV2 {
     /// A split-capable slot needs independent native marker turns for every
     /// funded part. The chain accepts only one such marker in a block, so even
     /// two small slots may not promise the same block to different Claims.
+    pub fn winner_marker_turn(
+        &self, now: u64, period: u8, width: u64,
+    ) -> Result<MarkerTurn, &'static str> {
+        let Some(route) = &self.kernel_route else { return available_marker_phase(period, width, []); };
+        let mut occupied = [None; 16];
+        let mut count = 0;
+        for (key, raw) in rows(route, WINNER_SERVICE_VECTOR) {
+            let (deadline, reservation) = identity(key)?;
+            let (close, hard, _, _, _) = read_row(raw, deadline)?;
+            let owner = checked_owner(route, deadline, reservation, close, hard)?;
+            if now > hard && owner.is_none_or(|claim| !self.qf1_unresolved_post_final_duty(claim)) { continue; }
+            let Some(raw) = route.aux.get(&(TABLE, marker_turn_key(deadline, reservation))) else {
+                return Err("legacy winner still has an exclusive Court marker");
+            };
+            *occupied.get_mut(count).ok_or("too many live Court marker turns")? = Some(read_marker_turn(raw)?);
+            count += 1;
+        }
+        available_marker_phase(period, width, occupied.into_iter().take(count))
+    }
+
+    /// Whether this candidate DAA belongs to the Claim's reserved marker turn.
+    pub fn qf1_marker_turn_at(&self, claim: Hash64, daa: u64) -> bool {
+        let Some(route) = &self.kernel_route else { return true };
+        let Some(raw) = route.aux.get(&(TABLE, claim_turn_key(claim))) else { return true };
+        borsh::from_slice::<(u64, Hash64, MarkerTurn)>(raw).is_ok_and(|(_, _, (period, phase, width))|
+            (2..=16).contains(&period) && phase < period && width > 0 && (daa / width) % u64::from(period) == u64::from(phase))
+    }
+
     pub fn check_exclusive_winner_service_vector(
         &self, now: u64, last_hard: u64, demand: ServiceVector, limit: ServiceVector,
     ) -> Result<(), &'static str> {
@@ -283,10 +377,14 @@ pub(in crate::palw_state_v2) fn reserve_winner_service_vector(
     last_hard: u64,
     demand: ServiceVector,
     limit: ServiceVector,
+    shared_marker_calendar: Option<(u8, u64)>,
 ) -> Result<(), PalwStateV2Error> {
     let limit = builder.state.winner_service_room_at(point.blue_score, point.daa_score, limit, builder.extras.winner_tb1_mass_partition).map_err(refused)?;
     let window = service_window_key(deadline, reservation);
-    builder.state.check_service_vector_at_close(point.daa_score, last_hard, demand, limit, Some(&window), builder.extras.winner_exclusive_marker).map_err(refused)?;
+    builder.state.check_service_vector_at_close(point.daa_score, last_hard, demand, limit, Some(&window),
+        shared_marker_calendar.is_none() && builder.extras.winner_exclusive_marker).map_err(refused)?;
+    let marker_turn = shared_marker_calendar.map(|(period, width)| builder.state.winner_marker_turn(point.daa_score, period, width))
+        .transpose().map_err(refused)?;
     let route = builder.state.kernel_route.as_ref().ok_or_else(|| refused("winner service vector has no registered slot"))?;
     let key = vector_key(deadline, reservation);
     let raw = route.aux.get(&(TABLE, window.clone())).ok_or_else(|| refused("winner service vector requires an unassigned window"))?;
@@ -300,6 +398,9 @@ pub(in crate::palw_state_v2) fn reserve_winner_service_vector(
     }
     let row: WireRow = (point.daa_score, last_hard, demand.compute_mass, demand.transient_mass, demand.verification_units);
     builder.write_kernel_row_encoded_v1(TABLE, &window, Some(&(first, last, true)))?;
+    if let Some(turn) = marker_turn {
+        builder.write_kernel_row_encoded_v1(TABLE, &marker_turn_key(deadline, reservation), Some(&turn))?;
+    }
     builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&row))
 }
 
@@ -310,6 +411,7 @@ pub(super) fn assign(
     now: u64,
     last: u64,
     hard: u64,
+    claim: Hash64,
     required: bool,
 ) -> Result<(), PalwStateV2Error> {
     let route = builder.state.kernel_route.as_ref().ok_or_else(|| refused("winner service vector route missing"))?;
@@ -320,6 +422,10 @@ pub(super) fn assign(
             let (close, funded_hard, compute, transient, verification) = read_row(raw, deadline).map_err(refused)?;
             if close > now || hard < now || hard > last || funded_hard != last {
                 return Err(refused("winner service vector assignment exceeds registered interval"));
+            }
+            if let Some(raw) = route.aux.get(&(TABLE, marker_turn_key(deadline, reservation))) {
+                let turn = read_marker_turn(raw).map_err(refused)?;
+                builder.write_kernel_row_encoded_v1(TABLE, &claim_turn_key(claim), Some(&(deadline, reservation, turn)))?;
             }
             builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&(close, hard, compute, transient, verification)))
         }
@@ -332,6 +438,17 @@ pub(super) fn release(builder: &mut TransitionBuilder<'_>, deadline: u64, reserv
     if builder.state.kernel_route.as_ref().is_none_or(|route| !route.aux.contains_key(&(TABLE, key.clone()))) {
         return Err(refused("winner service vector missing at release"));
     }
+    let marker = marker_turn_key(deadline, reservation);
+    if let Some(route) = builder.state.kernel_route.as_ref()
+        && route.aux.contains_key(&(TABLE, marker.clone()))
+    {
+        let raw = route.aux.get(&(TABLE, key.clone())).ok_or_else(|| refused("missing Court service vector"))?;
+        let (close, hard, _, _, _) = read_row(raw, deadline).map_err(refused)?;
+        if let Some(claim) = checked_owner(route, deadline, reservation, close, hard).map_err(refused)? {
+            builder.write_kernel_row(TABLE, claim_turn_key(claim), None)?;
+        }
+        builder.write_kernel_row(TABLE, marker, None)?;
+    }
     builder.write_kernel_row(TABLE, key, None)
 }
 
@@ -339,6 +456,17 @@ pub(super) fn release(builder: &mut TransitionBuilder<'_>, deadline: u64, reserv
 mod tests {
     use super::*;
     use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+
+    #[test]
+    fn shared_marker_turns_are_deterministic_and_keep_legacy_exclusivity() {
+        assert_eq!(available_marker_phase(2, 3, []), Ok((2, 0, 3)));
+        assert_eq!(available_marker_phase(2, 3, [Some((2, 0, 3))]), Ok((2, 1, 3)));
+        assert_eq!(available_marker_phase(2, 3, [Some((2, 1, 3))]), Ok((2, 0, 3)));
+        assert!(available_marker_phase(2, 3, [None]).is_err());
+        assert!(available_marker_phase(2, 3, [Some((2, 0, 3)), Some((2, 1, 3))]).is_err());
+        assert!(available_marker_phase(2, 3, [Some((2, 0, 3)), Some((2, 0, 3))]).is_err());
+        assert!(available_marker_phase(2, 3, [Some((3, 0, 3))]).is_err());
+    }
 
     fn state_with_window(close: u64, first: u64, last: u64, deadline: u64) -> (PalwChainStateV2, Hash64) {
         let id = Hash64::from_u64_word;
@@ -350,6 +478,27 @@ mod tests {
         let mut state = PalwChainStateV2::genesis();
         state.kernel_route = Some(route);
         (state, reservation)
+    }
+
+    #[test]
+    fn overlapping_protected_windows_have_distinct_marker_turns() {
+        let (mut state, first) = state_with_window(3, 5, 9, 11);
+        assert!(state.winner_marker_turn(5, 2, 3).is_err(), "existing legacy contract keeps its reserved marker");
+        let second = Hash64::from_u64_word(9);
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.insert((TABLE, marker_turn_key(11, first)), borsh::to_vec(&(2u8, 0u8, 3u64)).unwrap());
+        assert_eq!(state.winner_marker_turn(5, 2, 3), Ok((2, 1, 3)));
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.insert((TABLE, service_window_key(13, second)), borsh::to_vec(&(6u64, 11u64, true)).unwrap());
+        let vector: WireRow = (5, 11, 3, 5, 7);
+        route.aux.insert((TABLE, vector_key(13, second)), borsh::to_vec(&vector).unwrap());
+        route.aux.insert((TABLE, marker_turn_key(13, second)), borsh::to_vec(&(2u8, 1u8, 3u64)).unwrap());
+        validate_service_vector_snapshot(route).unwrap();
+        assert!(state.winner_marker_turn(5, 2, 3).is_err());
+        assert_eq!(state.winner_marker_turn(10, 2, 3), Ok((2, 0, 3)));
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.insert((TABLE, marker_turn_key(13, second)), borsh::to_vec(&(2u8, 0u8, 3u64)).unwrap());
+        assert!(validate_service_vector_snapshot(route).is_err());
     }
 
     fn vector(compute_mass: u64, transient_mass: u64, verification_units: u64) -> ServiceVector {

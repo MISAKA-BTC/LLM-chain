@@ -449,7 +449,7 @@ native_struct!(crate::palw_tir_position_terminal_v2::PalwTirPositionDissectionV2
 native_struct!(crate::palw_tir_position_terminal_v2::PalwTirPositionCloseV2; version, session_id, verdict, dissection, responder_signature, choice, challenger_signature, proof, step_multiproof);
 native_struct!(crate::palw_tir_position_terminal_v2::PalwTirLookaheadDisclosedV2; session_id, disclosure, signature);
 native_struct!(crate::palw_tir_position_terminal_v2::PalwTirLookaheadChosenV2; disclosure, path, signature);
-native_struct!(crate::palw_state_v2::private_moe2_settlement::Moe2ExecCloseV1; selected_parent, parent_state_root, block, blue_score, daa_score, private_from, slots, winner_slots, timed_winner_contracts, winner_service_windows);
+native_struct!(crate::palw_state_v2::private_moe2_settlement::Moe2ExecCloseV1; selected_parent, parent_state_root, block, blue_score, daa_score, private_from, slots, winner_slots, timed_winner_contracts, winner_service_windows, winner_marker_calendars);
 native_struct!(crate::palw_claim_local_v1::prefix_v1::PalwPrefixDependencyEnvelopeV1; inner, exports, consumed);
 native_struct!(crate::palw_court_close_receipt_v1::NativeCourtRulesV1; network_domain, at, court, step_ladder, prompt_ids_merkle, held_regime, decode_close_convicts_only, fp_decode_from_daa, cell_closure_from_daa, memory_routing_from_daa, tir_active, gen_active, task_heads_active, improvement_active, constraint_active);
 native_struct!(crate::palw_work_target_v1::PalwWorkTargetFoldV1; rate_sompi_per_giga, block_bits, max_factor, works);

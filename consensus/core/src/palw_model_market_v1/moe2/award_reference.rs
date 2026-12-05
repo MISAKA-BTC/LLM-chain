@@ -92,6 +92,11 @@ impl Moe2AwardReference {
             .map_err(|_| (InvalidData, "invalid MOE3 EXEC slot receipt"))?.is_some() {
             return Err((AlreadyExists, "signed EXEC slot was consumed by a MOE3 award"));
         }
+        if parent.qf1_expired_award(self.claim).is_some()
+            || parent.qf1_deferred_award_window(self.claim).is_some_and(|(_, expires_at)| daa >= expires_at)
+        {
+            return Err((TimedOut, "signed EXEC right expired without a MOE3 award"));
+        }
         let row = parent
             .bond_budget()
             .and_then(|budget| budget.claim_row(&self.reservation))

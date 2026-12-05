@@ -1094,18 +1094,17 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         }
         use kaspa_consensus_core::palw_state_v2::moe3_award;
         use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic};
-        let expiry_burn = request.extra_data.starts_with(moe3_award::SOURCE_REQUEST_V2);
-        let legacy_source = request.extra_data.starts_with(moe3_award::SOURCE_REQUEST);
-        if request.extra_data.starts_with(b"MOE3SRC") && !expiry_burn && !legacy_source {
+        let source = moe3_award::SourceContract::from_request(&request.extra_data);
+        if request.extra_data.starts_with(b"MOE3SRC") && source.is_none() {
             return Err(moe3_invalid_request(None, "unknown MOE3 source contract".into()));
         }
-        let (script_public_key, miner_extra, funding_job) = if expiry_burn || legacy_source {
+        let (script_public_key, miner_extra, funding_job) = if let Some(contract) = source {
             // The request dedicates this template's worker destination to a
             // single job. The selected-parent and candidate-DAA checks below
             // verify the Original and its reserved slot before returning it.
             let job = moe3_award::source_template_reference(self.config.params.genesis.hash, &request.extra_data)
                 .map_err(|why| moe3_invalid_request(None, why.to_owned()))?;
-            (moe3_award::source_script(self.config.params.genesis.hash, job, expiry_burn), &[][..], Some(job))
+            (contract.script(self.config.params.genesis.hash, job), &[][..], Some((job, contract)))
         } else {
             (kaspa_txscript::pay_to_address_script(&request.pay_address), request.extra_data.as_slice(), None)
         };
@@ -1113,7 +1112,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let miner_data: MinerData = MinerData::new(script_public_key, extra_data);
         let block_template = self.mining_manager.clone().get_block_template(&session, miner_data).await?;
 
-        if let Some(job) = funding_job {
+        if let Some((job, contract)) = funding_job {
             let parent = block_template.selected_parent_hash;
             let daa = block_template.block.header.daa_score;
             let private_request = self.config.params.private_fow1_public_final() && self.palw_drill_pay_payloads.is_some();
@@ -1131,10 +1130,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 diagnostic.parent = Some(parent);
                 return Err(RpcError::Diagnostic(Box::new(diagnostic)));
             }
-            if self.config.params.moe3_market_burn_active(daa) != expiry_burn {
-                return Err(moe3_invalid_request(Some(parent), "MOE3 source request differs from activation at source DAA".into()));
-            }
-            session.spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job))
+            session.spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job, contract))
                 .await.map_err(|error| moe3_rpc_error(error, parent, Some(job.claim)))?;
         }
 

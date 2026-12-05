@@ -199,6 +199,7 @@ impl ConsensusServices {
         )
         // ADR-0125: the lane's payee outputs widen the coinbase cap where the lane is configured.
         .with_mergeset_size_history(params.mergeset_size_limit_history())
+        .with_moe3_custody_fence(params.palw_deferred_award_fence())
         .with_round_lane_declared(params.palw_execution_lane_fence().is_some())
         .with_receipt_v4_declared(params.palw_receipt_spend_v4_fence().is_some())
         // ADR-0152-adjacent (Activation Pool): the activation sink's two doors, where the ruleset

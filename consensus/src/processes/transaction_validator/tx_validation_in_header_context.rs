@@ -51,6 +51,13 @@ impl TransactionValidator {
         self.check_dns_retirement(tx, ctx_daa_score)?;
         self.check_tx_is_finalized(tx, lock_time_arg)?;
         self.check_model_sink_outputs_in_context(tx, ctx_daa_score)?;
+        if self.moe3_custody_fence.is_some_and(|fence| !fence.is_active(ctx_daa_score)) {
+            for (index, output) in tx.outputs.iter().enumerate() {
+                if kaspa_consensus_core::palw_state_v2::moe3_award::is_deferred_source_script(&output.script_public_key) {
+                    return Err(TxRuleError::NonPqStandardOutputClass(index));
+                }
+            }
+        }
         self.check_model_sink_binding_in_context(tx, ctx_daa_score)?;
         self.check_activation_sink_outputs_in_context(tx, ctx_daa_score)?;
         self.check_improvement_sink_outputs_in_context(tx, ctx_daa_score)?;

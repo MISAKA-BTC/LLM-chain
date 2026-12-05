@@ -3419,6 +3419,38 @@ impl PalwBondBudgetStateV1 {
         Ok(())
     }
 
+    /// Close an unawarded EXEC right and return its unused reward exactly
+    /// once. Service and responsibility reservations live in their own tables.
+    pub(crate) fn expire_unawarded_exec_reward(
+        &mut self, key: &Hash64, j: &mut Vec<PalwBudgetWriteV1>,
+    ) -> Result<u64, PalwBudgetRefusalV1> {
+        let Some(mut claim) = self.claims.get(key).copied() else { return Ok(0) };
+        if !matches!(claim.origin, PalwBudgetOriginV1::Moe2ExecBound { .. }) || claim.consumed != PalwBudgetVectorV1::ZERO {
+            return Err(PalwBudgetRefusalV1::BadShrink);
+        }
+        let released = claim.reserved.reward_sompi;
+        if !claim.live && released == 0 { return Ok(0); }
+        let freed = PalwBudgetVectorV1 { reward_sompi: released, ..PalwBudgetVectorV1::ZERO };
+        let mut bond = self.bonds.get(&claim.bond).copied().unwrap_or_default();
+        if claim.in_window {
+            bond.window = bond.window.checked_sub(freed).ok_or(PalwBudgetRefusalV1::Overflow)?;
+        }
+        if let Some((model, epoch)) = claim.model
+            && let Some(mut row) = self.models.get(&model).copied().filter(|row| row.epoch == epoch)
+        {
+            row.reserved_sompi = row.reserved_sompi.checked_sub(released).ok_or(PalwBudgetRefusalV1::Overflow)?;
+            put(&mut self.models, PALW_BUDGET_TABLE_MODELS_V1, &model, Some(row), j);
+        }
+        if claim.in_window {
+            self.put_bond(&claim.bond, bond, j);
+        }
+        claim.reserved.reward_sompi = 0;
+        self.put_claim(key, Some(claim), j);
+        self.shrink_hold_shadows_v1(key, &freed, j);
+        self.forget(key, j);
+        Ok(released)
+    }
+
     /// **What a claim may still be granted** in `dim` without consuming (`None`: no row or a Legacy row — the old rule applies).
     pub fn remaining(&self, claim_id: &Hash64, dim: PalwBudgetDimV1) -> Option<u128> {
         let claim = self.claims.get(claim_id).filter(|c| c.origin != PalwBudgetOriginV1::Legacy)?;
@@ -5122,6 +5154,58 @@ mod tests {
         assert_eq!(s.model_block_room_v1(&ap, &h(1), 31), None, "allocation without the block-opportunity rule");
         let r = s.reserve_claim_v1(&p, 1_000 * BILI, h(6), bond(3), Some(h(1)), 31, ask, PalwBudgetOriginV1::Attempt, &mut j).unwrap();
         assert_eq!(r.reward_sompi, 0, "past the bootstrap the S̄ = 0 model's reward is clipped to its (empty) share");
+    }
+
+    #[test]
+    fn expired_unawarded_exec_returns_only_unused_reward_and_replays() {
+        let p = policy(1, true);
+        let allocation = PalwModelAllocationPolicyV1 {
+            version: PALW_MODEL_ALLOCATION_POLICY_VERSION_V2,
+            epoch_daa: 10,
+            seasoning_epochs: 1,
+            curve: PalwAllocationCurveV1 { alpha_halves: 4 },
+            max_models_per_bond: 4,
+            average: None,
+        };
+        let mut state = PalwBondBudgetStateV1::new(0, &p);
+        let mut journal = Vec::new();
+        let model = h(1);
+        let owner = bond(1);
+        let capital = 1_000 * BILI;
+        state.assign(&allocation, owner, &[(model, 300 * BILI)], 1, capital, 0, |_| true, &mut journal).unwrap();
+        state.roll_epoch(&allocation, 2, 20, |_| (capital, true), &mut journal);
+        state.accrue(50 * BILI, &mut journal);
+        let ask = PalwBudgetAskV1 { block_units: PALW_BUDGET_BLOCK_UNIT_V1, reward_sompi: BILI, final_weight: 0, liability_sompi: 0 };
+        let origin = |slot| PalwBudgetOriginV1::Moe2ExecBound { close: h(7), slot, expires_at: 70 };
+        let pending = state.reserve_claim_v1(&p, capital, h(5), owner, Some(model), 21, ask, origin(0), &mut journal).unwrap();
+        state.reserve_claim_v1(&p, capital, h(6), owner, Some(model), 21, ask, origin(1), &mut journal).unwrap();
+        state.consume_exec_slot_reward(&h(6), 1, &mut journal).unwrap();
+        let parent = state.clone();
+        let old_reward_room = state.model_available(&model);
+        assert!(pending.reward_sompi > 0);
+        journal.clear();
+        assert_eq!(state.expire_unawarded_exec_reward(&h(6), &mut journal), Err(PalwBudgetRefusalV1::BadShrink));
+        assert!(journal.is_empty());
+        assert_eq!(state.expire_unawarded_exec_reward(&h(5), &mut journal), Ok(pending.reward_sompi));
+        let expired = state.claim_row(&h(5)).unwrap();
+        assert_eq!((expired.open, expired.live, expired.reserved.reward_sompi), (false, false, 0));
+        assert_eq!(expired.consumed, PalwBudgetVectorV1::ZERO);
+        assert_eq!(state.model_available(&model), old_reward_room + pending.reward_sompi);
+        let writes = journal.len();
+        assert_eq!(state.expire_unawarded_exec_reward(&h(5), &mut journal), Ok(0));
+        assert_eq!(journal.len(), writes);
+        state.check_consistency().unwrap();
+        let mut replay = parent.clone();
+        for write in &journal {
+            let PalwBudgetWriteV1::Row { table, key, old, new } = write else { panic!("expiry does not change the budget header") };
+            replay.apply_row(*table, key, old, new, false).unwrap();
+        }
+        assert_eq!(replay, state);
+        for write in journal.iter().rev() {
+            let PalwBudgetWriteV1::Row { table, key, old, new } = write else { unreachable!() };
+            replay.apply_row(*table, key, old, new, true).unwrap();
+        }
+        assert_eq!(replay, parent);
     }
 
     #[test]

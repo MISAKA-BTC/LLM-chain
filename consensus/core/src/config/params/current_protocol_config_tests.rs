@@ -29,7 +29,7 @@ pub(crate) fn funded_court_fixture(cut: u64) -> super::CommonDutySettings {
             from_daa: cut, panel_principal: 4, registrant_principal: 1, miner_cap: 5,
             max_review_daa: 2, unwind_units: 2, service_period_daa: 32,
         },
-        post_final: Some(PostFinalPolicy { from_daa: cut, notice_width_daa: 7,
+        post_final: Some(PostFinalPolicy { deferred_award: None, from_daa: cut, notice_width_daa: 7,
             miner_liability_sompi: 5, panel_liability_sompi: 4, max_reward_sompi: 1 }),
         service_capacity: Some(service_capacity()),
         split_filing: Some(SplitFilingPolicy { from_daa: cut, cases_per_claim: 1, witness_bytes: 2,

@@ -2404,6 +2404,7 @@ impl ConsensusApi for Consensus {
 
     fn palw_moe3_check_funding_source(
         &self, parent: BlockHash, daa: u64, job: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        contract: kaspa_consensus_core::palw_state_v2::moe3_award::SourceContract,
     ) -> std::io::Result<()> {
         use kaspa_consensus_core::palw_model_market_v1::moe2::{Moe2WorkerPlan, award_reference::Moe2AwardSource};
         use std::io::{Error, ErrorKind};
@@ -2411,6 +2412,12 @@ impl ConsensusApi for Consensus {
         use kaspa_consensus_core::palw_state_v2::moe3_award::{FundingError, SelectedStateError};
         self.read_holder_state(parent, |state, _| {
             let read = || {
+                use kaspa_consensus_core::palw_state_v2::moe3_award::SourceContract;
+                if state.qf1_has_deferred_award(job.claim) != (contract == SourceContract::Deferred)
+                    || !contract.matches_source(self.config.params.moe3_market_burn_active(daa))
+                {
+                    return Err(Error::new(ErrorKind::InvalidInput, "MOE3 source script differs from the retained award contract"));
+                }
                 let original = state.moe3_funding_status(job, daa, self.config.params.palw_current_protocol_cut())
                     .map_err(FundingError::into_io)?;
                 let block = self.virtual_processor.qf1_source_block_at(state, original).map_err(|error| match error {
@@ -5648,6 +5655,14 @@ impl ConsensusApi for Consensus {
                 ).map(|doc| doc.to_string()));
             }
             let mut doc = views::palw_status_view_with_cut_v1(state, params, view, clock, self.config.params.palw_current_protocol_cut());
+            if let PalwStatusViewV1::Moe3Award(claim) = view
+                && let Some(doc) = doc.as_mut()
+                && let Some(custody) = state.moe3_deferred_award_status(claim).map_err(|reason|
+                    kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(
+                        state.state_root(), std::io::Error::new(std::io::ErrorKind::InvalidData, reason)))?
+            {
+                doc["deferredAward"] = custody;
+            }
             if let PalwStatusViewV1::Moe3Award(claim) = view
                 && let Some(doc) = doc.as_mut()
                 && let Some(receipt) = state.moe3_award_receipt(claim)

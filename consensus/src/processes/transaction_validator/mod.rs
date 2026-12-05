@@ -60,6 +60,7 @@ pub struct TransactionValidator {
     /// activation. The pair is what makes a build that SCHEDULES the fence have the same
     /// transaction validity as one that does not carry it, everywhere before the activation.
     model_sink_outputs_allowed: bool,
+    moe3_custody_fence: Option<kaspa_consensus_core::config::params::ForkActivation>,
 
     /// **ADR-0087 Decision 6's fence, resolved** (`Params::palw_model_market_fence()` — the mode
     /// condition already folded in). `None` on every shipped preset. The context-bearing half of
@@ -226,6 +227,7 @@ impl TransactionValidator {
             palw_panel_da_admissible,
             palw_prompt_ids_form,
             model_sink_outputs_allowed: palw_model_market_fence.is_some(),
+            moe3_custody_fence: None,
             palw_model_market_fence,
             palw_validator_payout_bounds_declared,
             palw_lifecycle_undecodable_tolerated,
@@ -387,6 +389,11 @@ impl TransactionValidator {
     /// ADR-0152-adjacent (Activation Pool): declare the pool's fence
     /// (`Params::palw_activation_pool_fence().map(|pool| pool.activation)`), which admits the
     /// activation sink at isolation — bound, and from the fence's height.
+    pub fn with_moe3_custody_fence(mut self, fence: Option<kaspa_consensus_core::config::params::ForkActivation>) -> Self {
+        self.moe3_custody_fence = fence;
+        self
+    }
+
     pub fn with_activation_pool_fence(mut self, fence: Option<kaspa_consensus_core::config::params::ForkActivation>) -> Self {
         self.palw_activation_pool_fence =
             fence.filter(|fence| *fence != kaspa_consensus_core::config::params::ForkActivation::never());
@@ -467,6 +474,7 @@ impl TransactionValidator {
             palw_prompt_ids_form: kaspa_consensus_core::palw_prompt_ids_v1::PalwPromptIdsFormV1::Flat,
             // Every shipped preset's door: the market is dormant, so both halves are shut.
             model_sink_outputs_allowed: false,
+            moe3_custody_fence: None,
             palw_model_market_fence: None,
             // Every shipped preset's door: ADR-0018 §E's payout bounds are dormant, so the
             // isolation cap is the one testnet-11 enforces.

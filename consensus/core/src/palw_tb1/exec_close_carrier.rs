@@ -41,10 +41,13 @@ const SPLIT_CONTEXT_BYTES: usize = LOCAL_CONTEXT_BYTES + super::exec_registratio
 
 const POST_FINAL_CONTEXT_BYTES: usize = SPLIT_CONTEXT_BYTES + super::exec_registration::PostFinalTerms::WIRE_BYTES;
 
+const DEFERRED_AWARD_CONTEXT_BYTES: usize = POST_FINAL_CONTEXT_BYTES + super::exec_registration::DeferredAwardTerms::WIRE_BYTES;
+
 pub(crate) fn valid_context_size(context: &[u8]) -> bool {
     (1..=LEGACY_CONTEXT_LIMIT).contains(&context.len())
         || (matches!(context.len(), TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES) && context.starts_with(super::exec_registration::HEX64_COURT_CONTEXT_DOMAIN))
         || (context.len() == POST_FINAL_CONTEXT_BYTES && context.starts_with(super::exec_registration::HEX64_POST_FINAL_DOMAIN))
+        || (context.len() == DEFERRED_AWARD_CONTEXT_BYTES && context.starts_with(super::exec_registration::HEX64_DEFERRED_AWARD_DOMAIN))
         || (context.len() == HEX64_CONTEXT_BYTES && (context.starts_with(super::exec_registration::HEX64_PAID_CONTEXT_DOMAIN)
                 || context.starts_with(super::exec_registration::HEX64_TICKET_QUALIFIED_DOMAIN)))
         || (context.len() == PAID_CONTEXT_BYTES && context.starts_with(super::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN))
@@ -434,7 +437,7 @@ mod registered_hex64_policy_tests {
         let mut params = palw_t12_shipped_params();
         assert!(params.palw_post_final_policy_at(u64::MAX).is_none());
         let baseline = (params.consensus_params_id(), params.consensus_schedule_id());
-        let policy = PostFinalPolicy { from_daa: 10, notice_width_daa: 2,
+        let policy = PostFinalPolicy { deferred_award: None, from_daa: 10, notice_width_daa: 2,
             miner_liability_sompi: 5, panel_liability_sompi: 4, max_reward_sompi: 1 };
         params.palw_post_final_policy = Some(policy);
         assert!(params.palw_post_final_policy_at(9).is_none());
@@ -497,14 +500,14 @@ mod registered_hex64_policy_tests {
         assert!(valid_context_size(&post));
         let decoded = ExecRegistration::decode(&post, registration_key(&post)).unwrap();
         assert_eq!(decoded.post_final, Some(terms));
-        assert!(!decoded.accepts_mining_policy(true, None));
+        assert!(!decoded.accepts_mining_policy(true, None, None));
         assert_ne!(decoded.key, parsed.key);
         assert_eq!(terms.notice_until(2), None);
         assert!(!terms.fits(1, 2, 15, clock));
         assert!(!PostFinalTerms { notice_width_daa: u64::MAX, ..terms }.fits(1, 2, 16, clock));
         // Both sides derive the same Final cutoff and liabilities from the profile at close.
         let adopted = super::super::exec_registration::PostFinalPolicy {
-            from_daa: 1, notice_width_daa: 10, miner_liability_sompi: 20, panel_liability_sompi: 15, max_reward_sompi: 5,
+            deferred_award: None, from_daa: 1, notice_width_daa: 10, miner_liability_sompi: 20, panel_liability_sompi: 15, max_reward_sompi: 5,
         };
         let reserved = Policy { notice: 14, hard: 19, material: 19, liability: 19, ..clock };
         let signed = adopted.terms(1, reserved, 5).unwrap();
@@ -519,16 +522,34 @@ mod registered_hex64_policy_tests {
         let quote_offset = active.len() - QUOTE_BYTES;
         active[quote_offset..].copy_from_slice(&borsh::to_vec(&quote).unwrap());
         let registered = ExecRegistration::decode(&active, registration_key(&active)).unwrap();
-        assert!(registered.accepts_mining_policy(true, Some(adopted)));
+        assert!(registered.accepts_mining_policy(true, Some(adopted), None));
+        use super::super::exec_registration::{DeferredAwardTerms, HEX64_DEFERRED_AWARD_DOMAIN};
+        let digest = crate::Hash64::from_u64_word(99);
+        let award = DeferredAwardTerms::from_policy(digest, signed, quote.deadline, 30).unwrap();
+        assert_eq!(award.last_award_at(signed, 3), Some(13));
+        assert_eq!(award.last_award_at(signed, signed.last_final_daa + 1), None);
+        let mut deferred = active.clone();
+        deferred[..HEX64_DEFERRED_AWARD_DOMAIN.len()].copy_from_slice(HEX64_DEFERRED_AWARD_DOMAIN);
+        let before_quote = quote_start + PostFinalTerms::WIRE_BYTES;
+        deferred.splice(before_quote..before_quote, award.wire_bytes());
+        assert!(valid_context_size(&deferred));
+        let decoded = ExecRegistration::decode(&deferred, registration_key(&deferred)).unwrap();
+        assert_eq!(decoded.deferred_award, Some(award));
+        assert_ne!(decoded.key, registered.key);
+        assert!(!decoded.accepts_mining_policy(true, Some(adopted), None));
+        assert!(decoded.accepts_mining_policy(true, Some(adopted), Some(award)));
+        assert!(!registered.accepts_mining_policy(true, Some(adopted), Some(award)));
+        deferred[before_quote + 71] ^= 1;
+        assert!(ExecRegistration::decode(&deferred, registration_key(&deferred)).is_err());
         for policy in [
             super::super::exec_registration::PostFinalPolicy { miner_liability_sompi: 21, ..adopted },
             super::super::exec_registration::PostFinalPolicy { max_reward_sompi: 4, ..adopted },
             super::super::exec_registration::PostFinalPolicy { from_daa: 2, ..adopted },
         ] {
-            assert!(!registered.accepts_mining_policy(true, Some(policy)));
+            assert!(!registered.accepts_mining_policy(true, Some(policy), None));
         }
-        assert!(!parsed.accepts_mining_policy(true, Some(adopted)));
-        assert!(!registered.accepts_mining_policy(true, None));
+        assert!(!parsed.accepts_mining_policy(true, Some(adopted), None));
+        assert!(!registered.accepts_mining_policy(true, None, None));
         post[..HEX64_COURT_CONTEXT_DOMAIN.len()].copy_from_slice(HEX64_COURT_CONTEXT_DOMAIN);
         assert!(!valid_context_size(&post));
         assert!(ExecRegistration::decode(&post, registration_key(&post)).is_err());
@@ -559,8 +580,8 @@ mod registered_hex64_policy_tests {
             let key = registration_key(&context);
             let row = ExecRegistration::decode(&context, key).unwrap();
             assert_eq!(row.ticket_qualified_panel, early_check);
-            assert!(row.accepts_mining_policy(early_check, None));
-            assert!(!row.accepts_mining_policy(!early_check, None));
+            assert!(row.accepts_mining_policy(early_check, None, None));
+            assert!(!row.accepts_mining_policy(!early_check, None, None));
             assert!(row.ticket_qualifies(&[0; 32]).unwrap());
             assert!(!row.ticket_qualifies(target[1..].try_into().unwrap()).unwrap());
             assert!(!row.ticket_qualifies(&[255; 32]).unwrap());

@@ -98,9 +98,50 @@ def prepare(state, smollm2=False):
     return hashlib.sha256(manifest).hexdigest()
 
 
+def deferred_award_registration_window(manifest_summary, close_daa):
+    """Derive the signed registration and quote bounds from the verified v5 profile."""
+    profile = manifest_summary["v5Registration"]
+    final = profile["postFinalPolicy"]
+    court = profile["courtClock"]
+    allowance = court["notice"] - final["notice_width_daa"]
+    if close_daa < profile["fromDaa"] or allowance <= 0:
+        raise ValueError("no funded v5 Final window at the candidate EXEC close")
+    last_final = close_daa + allowance
+    deadline_exclusive = last_final + court["hard"] + 1
+    quote_deadline = max(deadline_exclusive, last_final + court["material"], last_final + court["liability"])
+    if quote_deadline >= (1 << 64) - 1:
+        raise ValueError("v5 funded quote deadline does not fit the consensus clock")
+    return deadline_exclusive, quote_deadline
+
+
+def prepare_deferred_award_manifest(state, source, source_pin):
+    """Prepare v3 from the pinned public v2 manifest and keep both histories separate."""
+    old = source.read_bytes()
+    nonce_start = struct.calcsize("<8sIQQ32s")
+    nonce_end = nonce_start + 64
+    if hashlib.sha256(old).hexdigest() != source_pin or not old.startswith(b"MSKPDV02"):
+        raise ValueError("expected an authenticated paid Devnet v2 manifest")
+    if len(old) != 85812 + 14002:
+        raise ValueError("invalid paid Devnet v2 manifest length")
+    nonce = hashlib.sha3_512(b"MISAKA/isolated-devnet/deferred-award/v1" + old[nonce_start:nonce_end]).digest()
+    new = b"MSKPDV03" + old[8:nonce_start] + nonce + old[nonce_end:]
+    if install(state / "paid-genesis-v3.borsh", new) != new:
+        raise ValueError("retained v3 manifest differs from the pinned v2 input")
+    return hashlib.sha256(new).hexdigest()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("state", type=Path)
     parser.add_argument("--smollm2", action="store_true", help="commit the SmolLM2-1.7B TIR class at genesis")
+    parser.add_argument("--deferred-award-from", type=Path, help="derive a separate v3 manifest from pinned v2 public inputs")
+    parser.add_argument("--source-pin", help="SHA-256 of the v2 manifest")
     args = parser.parse_args()
-    print(prepare(args.state, args.smollm2))
+    if args.deferred_award_from is not None:
+        if not args.source_pin or args.smollm2:
+            parser.error("--deferred-award-from requires --source-pin and already includes SmolLM2")
+        print(prepare_deferred_award_manifest(args.state, args.deferred_award_from, args.source_pin))
+    else:
+        if args.source_pin:
+            parser.error("--source-pin requires --deferred-award-from")
+        print(prepare(args.state, args.smollm2))

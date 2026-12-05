@@ -1,8 +1,8 @@
 //! One parent-pinned job for a local paid-profile source miner.
-use kaspa_consensus_core::{Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
+use kaspa_consensus_core::{Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_state_v2::moe3_award::SourceContract};
 use std::{fs::File, io::Read};
 
-pub(super) fn requested(genesis: Hash64, parent: Hash64) -> Result<Option<(Moe2AwardReference, bool)>, String> {
+pub(super) fn requested(genesis: Hash64, parent: Hash64) -> Result<Option<(Moe2AwardReference, SourceContract)>, String> {
     let launch = std::env::var_os("MISAKA_PRIVATE_MOE3_LAUNCH_DIR").map(std::path::PathBuf::from);
     let path = launch.as_ref().map(|dir| dir.join("source-request.json"))
         .or_else(|| std::env::var_os("MISAKA_PRIVATE_MOE3_SOURCE_REQUEST").map(Into::into));

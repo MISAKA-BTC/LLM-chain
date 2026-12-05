@@ -825,7 +825,7 @@ impl PalwKernelRouteStateV1 {
         crate::palw_state_v2::moe3_order::check_refund_snapshot(self, selected.map(|(payouts, _)| payouts))?;
         let aux = &self.aux;
         use crate::palw_state_v2::moe3_award::market_expiry as expiry;
-        use crate::palw_state_v2::{moe3_award::{AwardReceipt, IssuedFunding, PendingMarket, RETRY, funding_owner_key}, qf1_terminal_court::TABLE};
+        use crate::palw_state_v2::{moe3_award::{AwardReceipt, IssuedFunding, LockedAward, PendingMarket, RETRY, funding_owner_key, row}, qf1_terminal_court::TABLE};
         use std::io::{Error, ErrorKind};
         let corrupt = || Error::new(ErrorKind::InvalidData, "inconsistent MOE3 funding ownership");
         let service_marker = aux.get(&(TABLE, expiry::SERVICE.to_vec()))
@@ -875,8 +875,14 @@ impl PalwKernelRouteStateV1 {
             receipt.check_conservation().map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
             let retry_key = [expiry::PENDING, claim.as_byte_slice()].concat();
             let retry_v2 = aux.get(&(TABLE, retry_key));
-            if pending_claim == Some(claim) && retry_v2.is_some() { return Err(corrupt()); }
-            if receipt.market_terminal.is_none() != (pending_claim == Some(claim) || retry_v2.is_some()) { return Err(corrupt()); }
+            let locked = aux.get(&(TABLE, row(b'L', claim.as_byte_slice())));
+            let pending_legs = usize::from(pending_claim == Some(claim)) + usize::from(retry_v2.is_some()) + usize::from(locked.is_some());
+            if pending_legs != usize::from(receipt.market_terminal.is_none()) { return Err(corrupt()); }
+            if let Some(raw) = locked {
+                let locked: LockedAward = borsh::from_slice(raw)?;
+                let binding: IssuedFunding = self.aux_row(TABLE, &row(b'U', claim.as_byte_slice())).ok_or_else(corrupt)?;
+                locked.check(self, claim, &receipt, &binding).map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
+            }
             if let Some(raw) = retry_v2 {
                 let (last_attempt, retry): (u64, PendingMarket) = borsh::from_slice(raw)?;
                 if last_attempt > receipt.deadline || retry.claim() != claim || !aux.contains_key(&(TABLE, expiry::deadline_key(receipt.deadline, claim))) {
@@ -894,6 +900,12 @@ impl PalwKernelRouteStateV1 {
             }
         }
         if !consumed_attempts.is_empty() { return Err(corrupt()); }
+        for ((_, key), _) in aux.range((TABLE, b"MOE3L".to_vec())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3L")) {
+            if key.len() != 69 || !aux.contains_key(&(TABLE, row(b'r', &key[5..]))) {
+                return Err(corrupt());
+            }
+        }
         // Replay guards are consulted independently of the award query. An orphan
         // or alias would permanently withhold a different source or work item.
         for prefix in [b"MOE3s", b"MOE3w"] {
@@ -920,14 +932,20 @@ impl PalwKernelRouteStateV1 {
             } else {
                 service_authorities.get(&period).copied()
             };
-            if receipt.bft_paid != service.is_some() || service.is_some_and(|owner| owner != receipt.bft_authority) {
+            let locked: Option<LockedAward> = self.aux_row(TABLE, &row(b'L', &claim));
+            let has_service_plan = locked.as_ref().map_or(receipt.bft_paid, LockedAward::bft_service_planned);
+            if has_service_plan != service.is_some() || service.is_some_and(|owner| owner != receipt.bft_authority) {
                 return Err(Error::new(ErrorKind::InvalidData, "MOE3 service payment differs from its source-period plan"));
             }
             let attempt_key = [b"MOE3a".as_slice(), &funding.attempt].concat();
             let use_key = [b"MOE3G".as_slice(), receipt.reservation.as_byte_slice()].concat();
             let (slot_owner, _): (Hash64, u64) = borsh::from_slice(aux.get(&(TABLE, use_key)).ok_or_else(corrupt)?)?;
             if slot_owner.as_bytes() != claim { return Err(corrupt()); }
-            if funding.expiry_close_slot.is_some() {
+            if locked.is_some() {
+                if service_marker == Some(slot_owner) || reserve_markers.iter().any(|(_, owner, _)| *owner == Some(slot_owner)) {
+                    return Err(corrupt());
+                }
+            } else if funding.expiry_close_slot.is_some() {
                 let debit = expiry::ServiceDebit::from_award(slot_owner, &receipt, &funding)
                     .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
                 let marked = service_marker == Some(slot_owner);

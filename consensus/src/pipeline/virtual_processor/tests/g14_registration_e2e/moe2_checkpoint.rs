@@ -317,6 +317,7 @@ pub(super) async fn check_exec_settlement_rewind(
         slots: vec![slot, alias_slot],
         timed_winner_contracts: false,
         winner_service_windows: Default::default(),
+        winner_marker_calendars: Default::default(),
         winner_slots: Default::default(),
     };
     let fold_close = |input, enabled| {
