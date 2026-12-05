@@ -461,6 +461,7 @@ pub(in crate::pipeline::virtual_processor::tests) mod actual_fp_v1;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires the preserved private Round 16 database"]
+#[cfg(feature = "evm")]
 async fn round16_archival_to_genesis_node_over_tcp() {
     let scratch = kaspa_database::utils::get_kaspa_tempdir();
     let receiver = scratch.path().join("receiver");
@@ -470,24 +471,28 @@ async fn round16_archival_to_genesis_node_over_tcp() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires the preserved Round 16 source and a fresh receiver path"]
+#[cfg(feature = "evm")]
 async fn round16_prepare_closed_receiver() {
     round16_sync_phase(&required_path("MISAKA_ROUND16_RECEIVER"), Round16Phase::Prepare).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires a closed receiver from round16_prepare_closed_receiver"]
+#[cfg(feature = "evm")]
 async fn round16_resume_closed_receiver_to_archival_tip() {
     round16_sync_phase(&required_path("MISAKA_ROUND16_RECEIVER"), Round16Phase::Resume).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires a receiver that has finished real Round 16 IBD"]
+#[cfg(feature = "evm")]
 async fn round16_cold_terminal_receiver_matches_archive() {
     round16_sync_phase(&required_path("MISAKA_ROUND16_RECEIVER"), Round16Phase::VerifyTerminal).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires the saved terminal receiver and the Round 16 archival source"]
+#[cfg(feature = "evm")]
 async fn round16_disconnect_during_archival_history_read() {
     round16_sync_phase(&required_path("MISAKA_ROUND16_RECEIVER"), Round16Phase::Disconnect).await;
 }
@@ -500,6 +505,7 @@ enum Round16Phase {
     Disconnect,
 }
 
+#[cfg(feature = "evm")]
 async fn round16_sync_phase(receiver: &Path, phase: Round16Phase) {
     let resume = phase != Round16Phase::Prepare;
     use crate::pipeline::virtual_processor::tests::{
@@ -753,6 +759,7 @@ async fn round16_sync_phase(receiver: &Path, phase: Round16Phase) {
 
 #[test]
 #[ignore = "requires the preserved private Round 16 database"]
+#[cfg(feature = "evm")]
 fn round16_build_validate_pruning_history_with_storage_cap() {
     use crate::pipeline::virtual_processor::tests::{
         g14_registration_e2e::private_moe2::arm_private_registration,

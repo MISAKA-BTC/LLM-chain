@@ -611,6 +611,33 @@ mod post_final_tests {
     use super::*;
 
     #[test]
+    fn post_final_permit_horizon_restores_signed_clock_and_requires_its_final() {
+        let id = |n| Hash64::from_bytes([n; 64]);
+        let (claim, subject) = (id(1), id(2));
+        let mut route = crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(
+            crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(id(7), id(8)), None, Default::default());
+        assert_eq!(post_final_permit_horizon(&route, claim).unwrap(), None);
+        let terms = PostFinalTerms { last_final_daa: 12, notice_width_daa: 10,
+            miner_liability_sompi: 20, panel_liability_sompi: 15 };
+        route.aux.insert((TABLE, public_key(POST_FINAL_CONTRACT, claim)), borsh::to_vec(&(terms, id(3))).unwrap());
+        assert!(post_final_permit_horizon(&route, claim).is_err());
+        route.aux.insert((TABLE, public_key(POST_FINAL_SUBJECT, claim)), borsh::to_vec(&subject).unwrap());
+        let mut receipt = PublicFinalReceipt { claim, approval: id(4), actor: id(5), duty: [6;64],
+            miner: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(7), 0)), payout: id(8), final_daa: 12 };
+        route.aux.insert((TABLE, public_key(PUBLIC_FINAL, subject)), borsh::to_vec(&receipt).unwrap());
+        let clock = Deadlines { accepted: 10, notice_until: 22, hard_until: 80, material_until: 100,
+            liability_until: 100, evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1 };
+        route.aux.insert((TABLE, public_key(CLOCKS, claim)), borsh::to_vec(&clock).unwrap());
+        assert_eq!(post_final_permit_horizon(&route, claim).unwrap(), Some((subject, 100)));
+        receipt.claim = id(9);
+        route.aux.insert((TABLE, public_key(PUBLIC_FINAL, subject)), borsh::to_vec(&receipt).unwrap());
+        assert!(post_final_permit_horizon(&route, claim).is_err());
+        receipt.claim = claim; receipt.final_daa = 9;
+        route.aux.insert((TABLE, public_key(PUBLIC_FINAL, subject)), borsh::to_vec(&receipt).unwrap());
+        assert!(post_final_permit_horizon(&route, claim).is_err());
+    }
+
+    #[test]
     fn post_final_receipt_opens_award_and_later_refutation_preserves_receipt() {
         let id = |n| Hash64::from_bytes([n; 64]);
         let (claim, subject) = (id(1), id(2));

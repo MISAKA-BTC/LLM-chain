@@ -4848,7 +4848,7 @@ mod tests {
         let make = |i, order| key.build_moe3_order_tx(order, &[(TransactionOutpoint::new(Hash64::from_u64_word(i), 0), entry.clone())], 400_000, 1_000_000_000_000).unwrap();
         let paid = make(1, trade);
         let foreign = make(2, Order { genesis: model, ..trade });
-        let mut body = smallvec![
+        let mut body: SmallVec<[(ValidatedTransaction<'_>, u32); 2]> = smallvec![
             (ValidatedTransaction { tx: &paid, entries: vec![entry.clone()], calculated_fee: 400_000 }, 1),
             (ValidatedTransaction { tx: &foreign, entries: vec![entry], calculated_fee: 400_000 }, 2)
         ];

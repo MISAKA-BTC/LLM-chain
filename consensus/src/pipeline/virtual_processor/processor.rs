@@ -3953,10 +3953,39 @@ impl VirtualStateProcessor {
             self.palw_lifecycle_kind_fences.positive_court_reserved_active_at_v2(daa)
                 && params.palw_positive_assignment_v2_at(daa).is_some()
         });
-        let loaded =
-            self.palw_state_params_v2.as_ref().map_or(Ok(None), |params| self.palw_state_v2_store.read().load_tip_retained_v1(params));
-        let virtual_palw_state =
-            virtual_palw_parent_from_tip_v2(loaded, virtual_ghostdag_data.selected_parent, self.palw_state_params_v2.is_some())?;
+        let virtual_palw_state = if let Some(params) = self.palw_state_params_v2.as_ref() {
+            let parent = virtual_ghostdag_data.selected_parent;
+            let store = self.palw_state_v2_store.read();
+            let loaded = store.load_tip_retained_v1(params);
+            match loaded {
+                Ok(Some((tip, state))) if tip != parent => {
+                    // The native tip can commit before the virtual UTXO batch. On restart,
+                    // reconstruct the actual virtual parent from authenticated deltas.
+                    let path = self.dag_traversal_manager.calculate_chain_path(tip, parent, None);
+                    let restored = crate::processes::palw_state_walk::walk_chain_path_retained_v1(
+                        &store, params, state, &path.removed, &path.added,
+                    ).map_err(|error| {
+                        if let Some(capacity) = error.native_capacity_v1() {
+                            RuleError::LocalNativeCapacityUnavailable(capacity)
+                        } else {
+                            RuleError::LocalNativeStateContextUnavailable(error.native_context_v1().unwrap_or(
+                                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                            ))
+                        }
+                    })?;
+                    let root = store.state_root_of(parent).map_err(|_| RuleError::LocalNativeStateContextUnavailable(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                    ))?;
+                    if restored.last_point().is_none_or(|point| point.block != parent) || restored.state_root() != root {
+                        return Err(RuleError::LocalNativeStateContextUnavailable(
+                            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                        ));
+                    }
+                    Some(restored)
+                }
+                other => virtual_palw_parent_from_tip_v2(other, parent, true)?,
+            }
+        } else { None };
 
         // RFC-0008 v2: augment virtual from the same parent snapshot used for
         // the UTXO locks and fees below. The original selected parent is kept.

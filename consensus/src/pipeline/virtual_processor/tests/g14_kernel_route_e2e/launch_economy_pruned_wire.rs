@@ -42,7 +42,7 @@ fn economic_inventory(state: &PalwChainStateV2) -> EconomicInventory {
     };
     let mut rows = std::collections::BTreeMap::from([
         ("legacyMarket", state.model_markets_iter().count()), ("moe3Market", 0), ("positionBalance", 0),
-        ("permanentLp", 0), ("registrantLot", 0), ("miningLot", 0), ("panelLot", 0), ("gateCLot", 0),
+        ("permanentLp", 0), ("registrantLot", 0), ("miningLot", 0), ("panelLot", 0), ("gateCLot", 0), ("tb1HolderLot", 0), ("commonServiceLot", 0),
         ("modelRetirement", 0), ("courtCollection", 0), ("outstandingReceipt", 0),
     ]);
     let seed_line = kaspa_consensus_core::palw_context_ladder::palw_a16_context_row_profile_v7(
@@ -114,6 +114,7 @@ fn economic_inventory(state: &PalwChainStateV2) -> EconomicInventory {
                 let category = match lot.purpose {
                     Purpose::Registrant => "registrantLot", Purpose::Mining => "miningLot",
                     Purpose::Panel => "panelLot", Purpose::GateC => "gateCLot",
+                    Purpose::Tb1Holder => "tb1HolderLot", Purpose::CommonService => "commonServiceLot",
                 };
                 *rows.get_mut(category).unwrap() += 1;
             }
