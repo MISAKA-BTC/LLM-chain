@@ -5,7 +5,7 @@ use kaspa_consensus_core::{block::Block, palw_tb1::qf1_work_carrier::CertifiedQf
 
 use kaspa_consensus_core::palw_tb1::mad2_proposal::TAG as PROPOSAL;
 use kaspa_consensus_core::palw_tb1::mad2_quorum::{self, LEGACY_TAG as QUORUM};
-const SIGNATURE_BYTES: usize = 4627; // ML-DSA-87
+const SIGNATURE_BYTES: usize = kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 const ROW_BYTES: usize = 4 + SIGNATURE_BYTES;
 
 fn evidence<'b>(block: &'b Block, tag: &[u8; 8]) -> io::Result<&'b [u8]> {
@@ -329,7 +329,7 @@ impl AdmissionRoster<'_> {
         let mut previous = None;
         for row in rows {
             let key = self.keys.get(row.slot as usize).ok_or_else(|| invalid("review slot outside assigned roster"))?;
-            if previous.is_some_and(|slot| slot >= row.slot) || ml_dsa_87::verify(key, &message, terms.action.domain(), row.signature).is_err() {
+            if previous.is_some_and(|slot| slot >= row.slot) || ml_dsa_87::portable::verify(key, &message, terms.action.domain(), row.signature).is_err() {
                 return Err(invalid("invalid review signature or slot order"));
             }
             previous = Some(row.slot);
@@ -346,7 +346,7 @@ impl OpenProposal<'_> {
     pub fn member_vote_payload(&self, vote: Vote, row: AdmissionSignature<'_>) -> io::Result<Vec<u8>> {
         if !self.common { return Err(invalid("public member notice needs a common opening")); }
         let key = self.roster.keys.get(row.slot as usize).ok_or_else(|| invalid("unknown member slot"))?;
-        ml_dsa_87::verify(key, &self.ballot(vote), self.sign_domain(), row.signature).map_err(|_| invalid("invalid member vote"))?;
+        ml_dsa_87::portable::verify(key, &self.ballot(vote), self.sign_domain(), row.signature).map_err(|_| invalid("invalid member vote"))?;
         let mut bytes = mad2_admission::MEMBER_TAG.to_vec();
         bytes.extend_from_slice(&self.roster.epoch.to_be_bytes());
         bytes.extend_from_slice(&self.roster.fault_budget.to_be_bytes());
@@ -510,7 +510,7 @@ fn read_witnessed_qf1_work_vote(
     let keys = witness
         .keys
         .chunks_exact(PANEL_REPLY_KEY_BYTES)
-        .map(|key| MLDSA87VerificationKey::new(key.try_into().expect("fixed ML-DSA-65 key")))
+        .map(|key| MLDSA87VerificationKey::new(key.try_into().expect("fixed ML-DSA-87 key")))
         .collect::<Vec<_>>();
     let roster = AdmissionRoster { chain_id, genesis, epoch: witness.epoch, keys: &keys, fault_budget: witness.f };
     read_assigned_qf1_work_vote(native, &roster, work, accepted)
@@ -595,7 +595,7 @@ pub fn read_published_qf1_work_vote(
     let signatures = chunks
         .map(|row| {
             let (slot, signature) = row.split_first_chunk().expect("fixed MAD2 row");
-            (u32::from_be_bytes(*slot), MLDSA87Signature::new(signature.try_into().expect("fixed ML-DSA-65 signature")))
+            (u32::from_be_bytes(*slot), MLDSA87Signature::new(signature.try_into().expect("fixed ML-DSA-87 signature")))
         })
         .collect::<Vec<_>>();
     let rows = signatures.iter().map(|(slot, signature)| AdmissionSignature { slot: *slot, signature }).collect::<Vec<_>>();

@@ -150,16 +150,7 @@ pub fn verify_mldsa87_with_context(
     if signature.len() != MLDSA87_SIG_LEN {
         return Err(TxScriptError::SigLength(signature.len()));
     }
-    let key_arr: [u8; MLDSA87_PK_LEN] = public_key.try_into().expect("checked above");
-    let sig_arr: [u8; MLDSA87_SIG_LEN] = signature.try_into().expect("checked above");
-    let vk = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(key_arr);
-    let sig_obj = libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature::new(sig_arr);
-    // Consensus determinism (audit H-2): use the PORTABLE verify, not the runtime-multiplexed
-    // `ml_dsa_87::verify` which dispatches to AVX2/NEON/portable per-CPU. A single, bit-identical
-    // code path on every node removes any cross-backend accept/reject divergence (a libcrux
-    // pre-0.0.9 advisory had AVX2 accept signatures the portable path rejected) -> no consensus
-    // split between nodes on different CPUs. The hash-keyed SigCache amortises the extra cost.
-    Ok(libcrux_ml_dsa::ml_dsa_87::portable::verify(&vk, message, context, &sig_obj).is_ok())
+    Ok(misaka_pq_auth::verify(misaka_pq_auth::SignaturePolicy::MlDsa87, public_key, signature, message, context))
 }
 pub const MAX_TX_IN_SEQUENCE_NUM: u64 = u64::MAX;
 pub const SEQUENCE_LOCK_TIME_DISABLED: u64 = 1 << 63;
@@ -944,17 +935,7 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
                     None => {
                         // Length already verified above, so the try_into's
                         // here cannot fail.
-                        let key_arr: [u8; MLDSA87_PK_LEN] = key.try_into().expect("checked above");
-                        let sig_arr: [u8; MLDSA87_SIG_LEN] = sig.try_into().expect("checked above");
-                        let vk = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(key_arr);
-                        let sig_obj = libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature::new(sig_arr);
-                        // TODO: Find a way to parallelize this part.
-                        // Consensus determinism (audit H-2): PORTABLE verify (one code path on every
-                        // CPU), never the runtime-multiplexed `verify` (AVX2/NEON/portable per-CPU),
-                        // so no two nodes can disagree on a signature's validity.
-                        let valid =
-                            libcrux_ml_dsa::ml_dsa_87::portable::verify(&vk, msg_bytes.as_slice(), MLDSA87_TX_CONTEXT, &sig_obj)
-                                .is_ok();
+                        let valid = verify_mldsa87_with_context(key, msg_bytes.as_slice(), sig, MLDSA87_TX_CONTEXT)?;
                         self.sig_cache.insert(sig_cache_key, valid);
                         Ok(valid)
                     }

@@ -13,6 +13,8 @@ pub enum TxRuleError {
     LocalNativeCapacityUnavailable(crate::palw_native_resource_v1::NativeCoverageV1),
     #[error("local native collateral context unavailable: {0}")]
     LocalNativeStateContextUnavailable(crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1),
+    #[error("native input {0} lacks a valid active PQ authorization")]
+    PqInputUnauthorized(usize),
     #[error("transaction has no inputs")]
     NoTxInputs,
 

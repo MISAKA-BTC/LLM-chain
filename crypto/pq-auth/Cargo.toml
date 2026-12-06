@@ -1,0 +1,16 @@
+[package]
+name = "misaka-pq-auth"
+description = "Shared verification of native and EVM account authorization"
+rust-version.workspace = true
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libcrux-ml-dsa.workspace = true
+kaspa-hashes.workspace = true
+fips205 = { version = "=0.5.0", default-features = false, features = ["slh-dsa-shake-256s"] }
+
+[dev-dependencies]
+rand_chacha.workspace = true
+rand_core.workspace = true

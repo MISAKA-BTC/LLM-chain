@@ -1,0 +1,26 @@
+   Compiling kaspa-muhash v1.1.0 ($REPOSITORY/crypto/muhash)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.08s
+     Running unittests src/lib.rs ($WORKSPACE/build-target/debug/deps/kaspa_muhash-592ed7c89e938865)
+
+running 18 tests
+test pq_v2_tests::persistence_preserves_legacy_bytes_and_v2_tag_across_restart ... ok
+test pq_v2_tests::legacy_raw_writer_does_not_silently_drop_v2_scheme - should panic ... ok
+test pq_v2_tests::mixed_schemes_fail_before_mutating_including_empty_states ... ok
+test tests::test_add_then_remove_is_empty ... ok
+test tests::test_builder_matches_direct ... ok
+test tests::test_combine_equivalent_to_add ... ok
+test tests::test_combine_inverts_remove ... ok
+test tests::test_deserialize_never_overflows ... ok
+test tests::test_constants_match_spec ... ok
+test tests::test_empty_hash ... ok
+test tests::test_order_independence ... ok
+test tests::test_serialize_roundtrip ... ok
+test pq_v2_tests::versioned_codec_rejects_unknown_tags_and_noncanonical_lengths ... ok
+test tests::test_serialize_size_is_4096 ... ok
+test tests::test_random_permutation_arithmetic ... ok
+test pq_v2_tests::v2_streaming_parallel_add_and_remove_agree_with_independent_roots ... ok
+test pq_v2_tests::independent_vectors_preserve_v1_and_pin_the_full_input_v2_map ... ok
+test tests::test_random_add_remove_cancels ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+

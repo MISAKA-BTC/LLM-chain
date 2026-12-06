@@ -16899,6 +16899,38 @@ fn apply_palw_transition_v7_inner(
             builder.write_kernel_row_encoded_v1(crate::palw_positive_contract_v2::PUBLIC_REPLAY_APPROVAL_TABLE_V1, &key, Some(row))?;
         }
     }
+    if let Some(profile) = &extras.pq_authority_profile
+        && let Some(point) = parent.last_point()
+    {
+        let mut vacant = extras.pq_vacant_addresses.clone();
+        if !vacant.is_empty() {
+            let holders: BTreeMap<_, _> = vacant.iter().map(|address| {
+                let evm_address = crate::evm::EvmAddress::from_bytes(*address);
+                (crate::evm::model_market::evm_holder_v1(crate::evm::EVM_CHAIN_ID, &evm_address), *address)
+            }).collect();
+            for ((_, holder), units) in parent.model_positions.iter().chain(builder.state.model_positions.iter()) {
+                if *units != 0 {
+                    if let Some(address) = holders.get(holder) {
+                        vacant.remove(address);
+                    }
+                }
+            }
+            for settlement in parent.evm_settlements.values() {
+                vacant.remove(&settlement.account.as_bytes());
+            }
+            for action in &extras.evm_actions {
+                vacant.remove(&action.account.as_bytes());
+            }
+        }
+        for payload in &extras.pq_authority_carriers {
+            let registry = builder.state.kernel_route().ok_or(PalwStateV2Error::DeltaMismatch("PQ registry unavailable"))?;
+            if let Ok(PalwDeltaEntryV2::KernelRouteRow { table, key, new, .. }) =
+                registry.pq_authority_change(profile, point.block, ctx.daa_score, payload, |address| Ok(vacant.contains(&address)))
+            {
+                builder.write_kernel_row(table, key, new)?;
+            }
+        }
+    }
     exec_carrier::apply(&mut builder, parent, ctx, &scheduled_slices)?;
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
@@ -21897,6 +21929,9 @@ pub struct PalwTransitionExtrasV1 {
     pub merged_exec_carriers: Vec<exec_carrier::AcceptedCarrier>,
     /// Complete, authenticated EXEC set resolved by the owner for this block.
     pub private_moe2_exec_close: Option<Moe2ExecCloseV1>,
+    pub pq_authority_profile: Option<crate::pq_accounts::LaunchRules>,
+    pub pq_authority_carriers: Vec<Vec<u8>>,
+    pub pq_vacant_addresses: BTreeSet<[u8; 20]>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<crate::palw_model_pause_v1::carrier::FundedControl>,
     /// Node-owned planning declaration selected at this block's inclusion DAA.
@@ -24542,6 +24577,8 @@ fn apply_kernel_route_row_v1(
     let Some(kernel) = state.kernel_route.as_mut() else {
         return Err(PalwStateV2Error::DeltaMismatch("a kernel route row for a state with no kernel route"));
     };
+    crate::pq_accounts::check_delta(Hash64::from_bytes(kernel.header.policy.network_domain), table, key, old.as_deref(), new.as_deref())
+        .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid PQ policy journal entry"))?;
     let ledger_table = table < crate::palw_kernel_route_v1::PALW_KERNEL_ROUTE_TABLE_BOND_KEYS_V1;
     if ledger_table {
         // GAP 8: a ledger row applied or reverted outside the fold — the cached ledger is no longer the rows'.

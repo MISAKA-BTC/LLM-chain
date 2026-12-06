@@ -20,12 +20,12 @@ const PBKDF2_ROUNDS: u32 = 2048;
 
 /// Source entropy for a BIP39 mnemonic phrase
 pub type Entropy32 = [u8; KEY_SIZE];
-pub type Entropy16 = [u8; 16];
 
 /// Word count for a BIP39 mnemonic phrase. Identifies mnemonic as 12 or 24 word variants.
 #[derive(Default, PartialEq, Eq, Clone, Copy, Debug, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WordCount {
+    /// Supported for parsing and recovery, but not random generation of a new wallet.
     Words12,
     // audit QH-1: default to 24 words (256-bit seed) so no code path that relies on the default
     // ever produces a 128-bit seed — which on a post-quantum chain caps key strength at ~2^64
@@ -115,7 +115,11 @@ impl Mnemonic {
         Mnemonic::random_impl(word_count, rand::thread_rng(), language)
     }
 
-    /// Create a random BIP39 mnemonic phrase.
+    /// Create a new wallet mnemonic with 256 bits of source entropy.
+    ///
+    /// All random-generation entry points, including the WASM SDK, use this
+    /// policy. Existing 12-word wallets must still be recoverable through
+    /// `new` / `from_entropy`; their BIP39 seed and address derivation are unchanged.
     pub fn random_impl(word_count: WordCount, mut rng: impl RngCore + CryptoRng, language: Language) -> Result<Self> {
         match word_count {
             WordCount::Words24 => {
@@ -123,11 +127,7 @@ impl Mnemonic {
                 rng.fill_bytes(&mut entropy);
                 Self::from_entropy(entropy.to_vec(), language)
             }
-            WordCount::Words12 => {
-                let mut entropy = Entropy16::default();
-                rng.fill_bytes(&mut entropy);
-                Self::from_entropy(entropy.to_vec(), language)
-            }
+            WordCount::Words12 => Err(Error::MnemonicGenerationWordCount(12)),
         }
     }
 
@@ -244,6 +244,49 @@ impl Drop for Mnemonic {
     fn drop(&mut self) {
         self.phrase.zeroize();
         self.entropy.zeroize();
+    }
+}
+
+#[cfg(test)]
+mod pq_generation_tests {
+    use super::*;
+
+    #[test]
+    fn new_wallet_generation_rejects_twelve_words_in_native_and_wasm_apis() {
+        assert!(matches!(
+            Mnemonic::random(WordCount::Words12, Language::English),
+            Err(Error::MnemonicGenerationWordCount(12))
+        ));
+        assert!(matches!(Mnemonic::create_random_js(Some(12)), Err(Error::MnemonicGenerationWordCount(12))));
+    }
+
+    #[test]
+    fn new_wallet_generation_uses_twenty_four_words_and_256_bits() {
+        for mnemonic in
+            [Mnemonic::random(WordCount::Words24, Language::English).unwrap(), Mnemonic::create_random_js(None).unwrap()]
+        {
+            assert_eq!(mnemonic.entropy().len(), 32);
+            assert_eq!(mnemonic.phrase().split_whitespace().count(), 24);
+            let recovered = Mnemonic::new(mnemonic.phrase(), Language::English).unwrap();
+            assert_eq!(recovered.entropy(), mnemonic.entropy());
+        }
+    }
+
+    #[test]
+    fn existing_twelve_word_wallet_keeps_its_bip39_seed() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let recovered = Mnemonic::new(phrase, Language::English).unwrap();
+        assert_eq!(recovered.entropy(), &vec![0u8; 16]);
+        assert_eq!(Mnemonic::from_entropy(vec![0u8; 16], Language::English).unwrap().phrase(), phrase);
+        // Frozen from the original source's BIP39 PBKDF2-HMAC-SHA512 path,
+        // independently evaluated with Python hashlib before this change.
+        assert_eq!(
+            recovered.to_seed("").as_bytes().as_slice().to_hex(),
+            concat!(
+                "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19",
+                "a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4"
+            )
+        );
     }
 }
 

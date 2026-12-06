@@ -2705,6 +2705,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
+name = "fips205"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a5a5dcc490a93ad15deabf0534af8b2b6e9d20e01e8066f6fcba4da7e316100"
+dependencies = [
+ "rand_core 0.6.4",
+ "sha2 0.10.8",
+ "sha3",
+ "zeroize",
+]
+
+[[package]]
 name = "fixed-hash"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3953,6 +3965,7 @@ dependencies = [
  "cfg-if 1.0.0",
  "criterion",
  "faster-hex 0.10.1",
+ "fips205",
  "futures-util",
  "getrandom 0.2.15",
  "itertools 0.13.0",
@@ -3975,6 +3988,7 @@ dependencies = [
  "misaka-palw-positive-contract",
  "misaka-palw-tir",
  "misaka-palw-tir-sketch",
+ "misaka-pq-auth",
  "rand 0.8.6",
  "secp256k1",
  "serde",
@@ -4164,6 +4178,7 @@ dependencies = [
  "kaspa-txscript",
  "kaspa-utils",
  "libcrux-ml-dsa",
+ "misaka-pq-auth",
  "revm",
  "tokio",
 ]
@@ -4438,6 +4453,7 @@ dependencies = [
 name = "kaspa-muhash"
 version = "1.1.0"
 dependencies = [
+ "bincode",
  "blake2b_simd",
  "borsh",
  "criterion",
@@ -4447,6 +4463,7 @@ dependencies = [
  "rand_chacha 0.3.1",
  "rayon",
  "serde",
+ "sha3",
 ]
 
 [[package]]
@@ -4933,6 +4950,7 @@ dependencies = [
  "kaspa-wasm-core",
  "libcrux-ml-dsa",
  "log",
+ "misaka-pq-auth",
  "parking_lot",
  "rand 0.8.6",
  "secp256k1",
@@ -5638,8 +5656,6 @@ dependencies = [
 [[package]]
 name = "libcrux-platform"
 version = "0.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bf8bee8c35d34867a3762d6ee7b74e8523a882855c3cfce30484e9554342206"
 dependencies = [
  "libc",
 ]
@@ -6145,6 +6161,7 @@ dependencies = [
  "misaka-palw-sdk",
  "misaka-palw-tir-exec",
  "misaka-palw-tir-lower",
+ "misaka-pq-auth",
  "serde",
  "serde_json",
  "sha2 0.10.8",
@@ -6782,6 +6799,17 @@ dependencies = [
  "kaspa-hashes",
  "serde_json",
  "sha2 0.10.8",
+]
+
+[[package]]
+name = "misaka-pq-auth"
+version = "1.1.0"
+dependencies = [
+ "fips205",
+ "kaspa-hashes",
+ "libcrux-ml-dsa",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
 ]
 
 [[package]]
@@ -8697,12 +8725,13 @@ dependencies = [
 
 [[package]]
 name = "sha3"
-version = "0.10.8"
+version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75872d278a8f37ef87fa0ddbda7802605cb18344497949862c0d4dcb291eba60"
+checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
 dependencies = [
  "digest 0.10.7",
  "keccak",
+ "zeroize",
 ]
 
 [[package]]

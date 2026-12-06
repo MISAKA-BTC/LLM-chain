@@ -1,0 +1,27 @@
+{
+  "name": "consensus-check",
+  "cargo_args": [
+    "--config",
+    "profile.dev.package.kaspa-consensus-core.opt-level=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus-core.debug=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus.opt-level=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus.debug=0",
+    "check",
+    "--locked",
+    "-p",
+    "kaspa-consensus",
+    "--lib"
+  ],
+  "build_jobs": "4",
+  "cflags": "-g0",
+  "cxxflags": "-g0",
+  "exit_code": 0,
+  "elapsed_seconds": 295.93,
+  "rust_version": "1.93.0",
+  "log": "consensus-check.log",
+  "test_summaries": [],
+  "evidence_role": "final_success"
+}

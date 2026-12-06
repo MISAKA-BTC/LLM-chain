@@ -2792,6 +2792,8 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         import_session: PruningImportSessionV1,
     ) -> Result<(), ProtocolError> {
         let pruning_point = import_session.point;
+        let point_header = import_context_header(consensus, pruning_point).await?;
+        let scheme = self.ctx.config.utxo_commitment_scheme_at(point_header.daa_score);
         info!("downloading the pruning point utxoset, this can take a little while.");
         self.router
             .enqueue(make_message!(
@@ -2800,7 +2802,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             ))
             .await?;
         let mut chunk_stream = PruningPointUtxosetChunkStream::new(&self.router, &mut self.incoming_route);
-        let mut multiset = MuHash::new();
+        let mut multiset = MuHash::new_with_scheme(scheme);
         while let Some(chunk) = chunk_stream.next(pruning_point).await? {
             multiset = consensus
                 .clone()
@@ -2810,7 +2812,19 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 })
                 .await?;
         }
-        consensus.clone().spawn_blocking(move |c| c.import_pruning_point_utxo_set_for_session(import_session, multiset)).await?;
+        let first = multiset.clone();
+        match consensus.clone().spawn_blocking(move |c| c.import_pruning_point_utxo_set_for_session(import_session, first)).await {
+            Ok(()) => {}
+            Err(kaspa_consensus_core::errors::pruning::PruningImportError::MissingPqPruningParent(point, parent)) if point == pruning_point => {
+                let body = self.request_pq_pruning_parent(consensus, parent).await?;
+                let lease = self.native_palw_receive_lease_v1.take();
+                consensus.clone().spawn_blocking(move |c| {
+                    let _lease = lease;
+                    c.import_pruning_utxos_with_pq_parent(import_session, multiset, body)
+                }).await?;
+            }
+            Err(other) => return Err(other.into()),
+        }
         Ok(())
     }
 

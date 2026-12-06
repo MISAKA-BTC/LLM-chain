@@ -1,0 +1,79 @@
+{
+  "daa": 24618,
+  "drillSalt": "3d88fbccf4569d0996686bd1efd7a056382bdb068ad49dacc147b143971e0c57",
+  "rows": {
+    "public": {
+      "exitCode": 0,
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "activePostFinal": true,
+      "activeWinner": true,
+      "error": ""
+    },
+    "isolated": {
+      "exitCode": 31,
+      "error": "invalid V2 bundle: invalid testnet-12 funded model governance profile"
+    }
+  },
+  "candidate": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+  "cliCorrection": "7578cb0d86a75385206a887b610cda72698830ad",
+  "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "command": "misaka --network testnet-12 --output json --override-params-file profile.json [--palw-drill-genesis-salt SALT] config review-paid-profile --daa 24618",
+  "targetedTests": {
+    "court": {
+      "results": {
+        "palw_bond_budget_v1::material::tests::post_final_cancel_and_reorg_preserve_already_queued_material_cash_and_exact_debt": "ok",
+        "palw_state_v2::bmr1::qf1::suspension_tests::contested_expiry_retains_the_lot_and_other_releases_continue": "ok",
+        "palw_state_v2::bmr1::qf1::suspension_tests::restored_suspension_requires_the_original_verdict_and_signed_role": "ok",
+        "palw_state_v2::bmr1::qf1::suspension_tests::timely_post_final_filing_collects_both_retained_lots_once": "ok",
+        "palw_state_v2::qf1_terminal_court::post_final_tests::post_final_receipt_opens_award_and_later_refutation_preserves_receipt": "ok",
+        "palw_state_v2::qf1_terminal_court::public_fold_rejects_legacy_cases_and_unregistered_claims": "ok",
+        "palw_state_v2::qf1_terminal_court::service_window_restore_tests::import_preserves_one_owner_and_one_positive_quantity": "ok",
+        "palw_state_v2::qf1_terminal_court::service_window_restore_tests::panel_policy_follows_the_selected_exec_contract_across_activation": "ok",
+        "palw_state_v2::qf1_terminal_court::shared_openings::tests::adjacent_records_reuse_the_same_upper_nodes_and_odd_leaves_promote": "ok",
+        "palw_state_v2::qf1_terminal_court::shared_parameters::tests::shared_parameter_lives_until_both_claims_release_their_references": "ok",
+        "palw_state_v2::qf1_terminal_court::split_cases::tests::split_prefix_restores_with_both_fee_sources_and_preserves_independent_quota": "ok",
+        "palw_state_v2::qf1_terminal_court::supplier_batch_quote_tests::accounts_for_competing_claims_on_the_exact_assigned_starts": "ok",
+        "palw_state_v2::qf1_terminal_court::supplier_turn::tests::batch_search_stops_at_the_signed_limit_and_handles_large_horizons": "ok",
+        "palw_state_v2::qf1_terminal_court::supplier_turn::tests::covered_coordinate_shifts_around_earlier_work_on_selected_branch": "ok",
+        "palw_state_v2::qf1_terminal_court::supplier_turn::tests::earliest_whole_batch_matches_exhaustive_small_calendar": "ok",
+        "palw_state_v2::qf1_terminal_court::supplier_turn::tests::preserves_existing_markers_and_legacy_bookings": "ok",
+        "palw_state_v2::qf1_terminal_court::supplier_turn::tests::protects_the_full_inclusion_delay_before_the_response_deadline": "ok",
+        "palw_state_v2::qf1_terminal_court::supplier_turn::tests::work_depends_on_occupied_prefix_instead_of_deadline_distance": "ok",
+        "palw_tb1::exec_close_carrier::registered_hex64_policy_tests::local_contract_is_part_of_registration_key_and_requires_exact_encoding": "ok",
+        "palw_tb1::exec_close_carrier::registered_hex64_policy_tests::post_final_profile_binds_both_network_ids_and_starts_only_at_its_cut": "ok",
+        "palw_tb1::exec_close_carrier::registered_hex64_policy_tests::signed_registration_distinguishes_policy_at_identical_target": "ok",
+        "config::params::current_protocol_config_tests::funded_post_final_configuration_survives_operator_json_and_checks_both_bonds": "ok"
+      },
+      "logSha256": "5a4db291fe31531c62af08c2c0d221d4493fc35742d3c53cd14847230f1b6aa7"
+    },
+    "tb1Mad2": {
+      "results": {
+        "palw_tb1::common_rebootstrap::tests::initial_review_leaves_four_binding_blocks_before_every_exchange_cut": "ok",
+        "palw_tb1::common_rebootstrap::tests::recovery_schedule_binds_both_cuts_and_policy": "ok",
+        "palw_tb1::common_role::genesis_candidate_identity_tests::distinct_owner_and_operator_require_the_same_genesis_registration": "ok",
+        "palw_tb1::common_rebootstrap::tests::old_domain_and_repeated_seats_do_not_authorize_a_common_cohort": "ok",
+        "palw_tb1::common_role::handover::tests::later_terms_advance_only_the_precommitted_intervals": "ok",
+        "palw_tb1::common_role::tests::an_opened_seed_can_select_only_its_frozen_common_duties": "ok",
+        "palw_tb1::common_role::tests::independent_role_rank_vectors": "ok",
+        "palw_tb1::common_role::handover::authorization::tests::selected_keys_and_role_result_bind_one_successor_independently_of_quorum": "ok",
+        "palw_tb1::mad2_admission::tests::assigned_votes_bind_optional_measurement_independently_of_case_id": "ok",
+        "palw_tb1::mad2_profile::tests::funded_testnet_terms_commit_the_window_grants_and_service_end": "ok",
+        "palw_tb1::mad2_profile::tests::testnet_stop_and_release_use_distinct_assigned_quorums": "ok",
+        "palw_tb1::stage_capacity::joint_ready_storage_tests::reserve_both_encoded_rows_when_all_dealers_are_ready": "ok",
+        "palw_tb1::stage_capacity::tests::control_carriers_fit_their_own_freeze_slice": "ok",
+        "palw_tb1::stage_capacity::tests::half_open_boundaries_and_independent_clocks": "ok",
+        "palw_tb1::stage_capacity::tests::handover_profile_reserves_wire_bytes_for_each_complete_public_carrier": "ok",
+        "palw_tb1::stage_capacity::tests::ready_records_must_fit_as_whole_carriers_on_the_signed_blue_clock": "ok",
+        "palw_tb1::stage_capacity::tests::short_freeze_needs_a_whole_post_close_certificate_in_each_purpose": "ok",
+        "palw_tb1::stage_capacity::tests::unresolved_duty_retains_stock_and_wire_is_fixed_width": "ok",
+        "palw_tb1::vss_public::funding::tests::public_frames_use_native_phase_widths_and_authorities": "ok",
+        "palw_tb1::vss_public::successor_ready::common_ready_tests::fast_release_depends_on_profile_and_selected_key_origins": "ok",
+        "palw_tb1::vss_public::successor_ready::common_ready_tests::measure_common_ready87_verification": "ignored",
+        "palw_tb1::mad2_admission::review::tests::bmr1_case_open_and_reject_need_separate_quorums_and_keep_the_original_deadline": "ok",
+        "palw_tb1::vss_public::successor_ready::common_ready_tests::ready_binds_selected_key_round_end_and_original_window": "ok"
+      },
+      "logSha256": "9c9814832e3b9354d8cf16bfeb3c36155f315539e0c2b88eb8c366d440e6475b"
+    }
+  }
+}

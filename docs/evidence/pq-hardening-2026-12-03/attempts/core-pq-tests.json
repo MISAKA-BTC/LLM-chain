@@ -1,0 +1,32 @@
+{
+  "name": "core-pq-tests",
+  "cargo_args": [
+    "--config",
+    "profile.dev.package.kaspa-consensus-core.opt-level=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus-core.debug=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus.opt-level=0",
+    "--config",
+    "profile.dev.package.kaspa-consensus.debug=0",
+    "test",
+    "--locked",
+    "-p",
+    "kaspa-consensus-core",
+    "--lib",
+    "--",
+    "utxo_commitment_v2",
+    "palw_tb1::mad2_",
+    "shipped_presets_have_pinned_fingerprints",
+    "fork_id_v1::tests::the_fork_id_gate_names_every_scheduled_palw_fence"
+  ],
+  "build_jobs": "4",
+  "cflags": "-g0",
+  "cxxflags": "-g0",
+  "exit_code": -9,
+  "elapsed_seconds": 772.74,
+  "rust_version": "1.93.0",
+  "log": "core-pq-tests.log",
+  "test_summaries": [],
+  "evidence_role": "earlier_attempt_not_counted"
+}

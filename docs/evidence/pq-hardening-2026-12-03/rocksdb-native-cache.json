@@ -1,0 +1,10 @@
+{
+  "locked_package": "librocksdb-sys 0.17.3+10.4.2",
+  "archive": "librocksdb.a",
+  "sha256": "6bcb5c9795c4d2c34ca8fd6c44f790aea2ecdc8eea0ccaaa08ad1116e56ff7d7",
+  "bytes": 186937386,
+  "source": "Archive produced by cargo check --locked -p kaspa-consensus --lib during this task; a second build for core tests produced identical archive bytes.",
+  "target": "x86_64-unknown-linux-gnu",
+  "cxxflags": "-g0",
+  "reuse": "ROCKSDB_LIB_DIR with ROCKSDB_STATIC=1; bindgen remains on locked source headers and bundled Snappy still builds."
+}

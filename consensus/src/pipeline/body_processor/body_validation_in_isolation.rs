@@ -16,7 +16,7 @@ impl BlockBodyProcessor {
         Self::check_has_transactions(block)?;
         Self::check_hash_merkle_root(block)?;
         Self::check_only_one_coinbase(block)?;
-        Self::check_evm_payload(block)?;
+        self.check_evm_payload(block)?;
         self.check_round_block_carries_no_evm_payload(block)?;
         self.check_exec_v2_shape(block)?;
         self.check_transactions_in_isolation(block)?;
@@ -72,7 +72,7 @@ impl BlockBodyProcessor {
     ///   invalidates the PAYLOAD block itself (the producer chose its own
     ///   payload). Tx decoding needs the `evm` build; the non-evm seam admits
     ///   everything (the lane is `u64::MAX`-inert on every default net).
-    fn check_evm_payload(block: &Block) -> BlockProcessResult<()> {
+    fn check_evm_payload(&self, block: &Block) -> BlockProcessResult<()> {
         if block.header.version < EVM_HEADER_VERSION {
             if !block.evm_payload.is_empty() {
                 return Err(RuleError::NonEmptyEvmPayloadBeforeActivation);
@@ -120,7 +120,9 @@ impl BlockBodyProcessor {
                 kaspa_consensus_core::evm::model_market::MAX_MARKET_ACTIONS_PER_EVM_BLOCK,
             ));
         }
-        crate::processes::evm::admit_evm_payload_txs(&block.evm_payload)
+        let daa = block.header.daa_score;
+        let pq = self.evm_pq_auth_from_daa.filter(|cut| daa >= *cut).map(|_| (self.genesis.hash, daa));
+        crate::processes::evm::admit_evm_payload_txs(&block.evm_payload, pq)
             .map_err(|(i, reason)| RuleError::EvmPayloadTxInadmissible(i, reason))?;
         Ok(())
     }

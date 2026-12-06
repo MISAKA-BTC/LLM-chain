@@ -1,0 +1,228 @@
+{
+  "observedUtc": "2026-12-04T02:04:33.257727+00:00",
+  "nodes": {
+    "misaka-ibm": {
+      "daa": 24236,
+      "sink": "58e963d6d3e12a6d07c13fbc92aa063484361aad7c7609e7941406966aabdbe876a3afd74befea5a53c79dbff8cef854de08dbd6b25b61179cd6a2c04970a36f",
+      "inputs": {
+        "bond-7": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "recovery": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-0": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-5": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-6": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "smol-00022210": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "smol-0004533d": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "mad2-consent": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        }
+      }
+    },
+    "root@5.104.81.23": {
+      "daa": 24236,
+      "sink": "58e963d6d3e12a6d07c13fbc92aa063484361aad7c7609e7941406966aabdbe876a3afd74befea5a53c79dbff8cef854de08dbd6b25b61179cd6a2c04970a36f",
+      "inputs": {
+        "bond-7": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "recovery": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-0": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-5": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-6": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "smol-00022210": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "smol-0004533d": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "mad2-consent": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        }
+      }
+    },
+    "root@169.58.232.113": {
+      "daa": 24236,
+      "sink": "58e963d6d3e12a6d07c13fbc92aa063484361aad7c7609e7941406966aabdbe876a3afd74befea5a53c79dbff8cef854de08dbd6b25b61179cd6a2c04970a36f",
+      "inputs": {
+        "bond-7": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "recovery": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-0": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-5": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-6": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "smol-00022210": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "smol-0004533d": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "mad2-consent": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        }
+      }
+    },
+    "root@95.111.236.186": {
+      "daa": 24236,
+      "sink": "58e963d6d3e12a6d07c13fbc92aa063484361aad7c7609e7941406966aabdbe876a3afd74befea5a53c79dbff8cef854de08dbd6b25b61179cd6a2c04970a36f",
+      "inputs": {
+        "bond-7": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "recovery": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-0": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-5": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "bond-6": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "smol-00022210": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "smol-0004533d": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        },
+        "mad2-consent": {
+          "utxoMatches": true,
+          "pending": false,
+          "stakeAvailable": false
+        }
+      }
+    }
+  },
+  "approvedOutpoints": [
+    "a50bbb48715d65a2d56557b94733c10cf38568bf8b38985347c05897190c81f9e0c9ada5263cd3df49ef0b36a28fbeb3b0e63bacabe0736e91127d12009eea0d:0",
+    "f59861813dc81304542b42d80a8e5be43e4677c4089aeacbfb08dd638e0fcf2fc729cb77cc43d8174f2f8e85e027c1871cdb3950214b27f056e0b40c80445b72:0",
+    "c7a3334541d3991b0967c9068c519e1551df1b3202d8e5955b21324d46e709862f027ffb06813be6d01aa75346ce4117af52fc1b6ced83a20823174af2884b74:0",
+    "4cf2207d3cde472cf8043841152665774b6b99b999dca5e8572e2f393f71d30902c1a936a7e8d96dd72403428889d41dd03496ba6b7b7eba96a50d55a7b9944b:0",
+    "7f9c1cf0ab75ab49d7f39a2dea2eaae1734697646a314e39ab53f9d8344f0c76535eea61c8e654aed697a0d83731ac88718daf2608b73dd82a2f4d6c131b21bb:0",
+    "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1",
+    "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2",
+    "001f1b7c467795292bcd846d5bfd48ca60fe4b4a2ac66ffa9185783866963915871771427de8985539804bdc144c9f56f0f99ab15a3997c2d9a990e715e8d705:1"
+  ],
+  "palwLockCheck": {
+    "observedUtc": "2026-12-04T02:08:15.358410+00:00",
+    "nodes": {
+      "misaka-ibm": {
+        "daa": 24237,
+        "sink": "ad5ff236523ab1fe6708324197aaf1df6ce602896cd0cced1fadefab720aed2e88a3b502898649d1d381926b4bca44b48caa3931839c288047c7e25b2728793b",
+        "lockCount": 250,
+        "conflicts": []
+      },
+      "root@169.58.232.113": {
+        "daa": 24237,
+        "sink": "ad5ff236523ab1fe6708324197aaf1df6ce602896cd0cced1fadefab720aed2e88a3b502898649d1d381926b4bca44b48caa3931839c288047c7e25b2728793b",
+        "lockCount": 236,
+        "conflicts": []
+      },
+      "root@5.104.81.23": {
+        "daa": 24237,
+        "sink": "ad5ff236523ab1fe6708324197aaf1df6ce602896cd0cced1fadefab720aed2e88a3b502898649d1d381926b4bca44b48caa3931839c288047c7e25b2728793b",
+        "lockCount": 243,
+        "conflicts": []
+      },
+      "root@95.111.236.186": {
+        "daa": 24237,
+        "sink": "ad5ff236523ab1fe6708324197aaf1df6ce602896cd0cced1fadefab720aed2e88a3b502898649d1d381926b4bca44b48caa3931839c288047c7e25b2728793b",
+        "lockCount": 25,
+        "conflicts": []
+      }
+    }
+  }
+}

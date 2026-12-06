@@ -1,0 +1,28 @@
+{
+  "binary": "misaka 1.1.0 7578cb0d86a75385206a887b610cda72698830ad",
+  "sha256": "b227fc46dbf3825898755febb553c7e035cc8096a96b3fafdbfd820b3021edfb",
+  "buildExitCode": 0,
+  "buildFinished": "Fri 2026-12-04 04:52:39 CET",
+  "profileCheck": [
+    {
+      "evaluatedAtDaa": 24617,
+      "consensusParamsId": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "consensusScheduleId": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "genesisHash": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "postFinal": false,
+      "winner": false,
+      "governance": false,
+      "capacity": false
+    },
+    {
+      "evaluatedAtDaa": 24618,
+      "consensusParamsId": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "consensusScheduleId": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "genesisHash": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "postFinal": true,
+      "winner": true,
+      "governance": true,
+      "capacity": true
+    }
+  ]
+}

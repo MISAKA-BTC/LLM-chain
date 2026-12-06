@@ -1,0 +1,24 @@
+{
+  "domain_hex": "4d4953414b412f707269766174652f5442312f5653532f6368616e6e656c2f7631",
+  "field_byte_lengths": {
+    "label": 6,
+    "round": 64,
+    "dealer": 4,
+    "sender": 4,
+    "recipient": 4,
+    "phase_cross_check": 1,
+    "sequence": 8,
+    "payload_bytes": 4,
+    "sender_identity": 2592,
+    "recipient_identity": 2592
+  },
+  "mldsa87": {
+    "preimage_bytes": 5392,
+    "preimage_sha256": "ddb9444cde8ae16e26038322e49d87aa1defc3bebc82f0b1d634d39868ab3243",
+    "context_sha3_512": "441323c6342675ec0f4474f1b6bcc1af762bd0062c16943e7ec43d9af71c059bd5bd989eb201f4bbf3c441626c3616004cd294216db8fc02ee2a6c7be19ed586"
+  },
+  "stale_mldsa65": {
+    "preimage_bytes": 4112,
+    "context_sha3_512": "e7f7b189edf0a45d624351e1226dec90720fc81b40b22459bf92c00995e5781ea610365758fb0e85cf480ff392c31bccfc0d907f4cd0fb4495d28e4a2793aa0c"
+  }
+}

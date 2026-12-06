@@ -21,6 +21,7 @@ pub struct TransactionValidator {
     /// own stateless rule only where this says its fence is in force at the containing block. `Default` (every fence unarmed) is the
     /// live build's reading, and every shipped preset's.
     palw_lifecycle_kind_fences: kaspa_consensus_core::palw_lifecycle_objects_v2::PalwLifecycleKindFencesV1,
+    native_pq_from_daa: Option<u64>,
     max_tx_inputs: usize,
     max_tx_outputs: usize,
     max_signature_script_len: usize,
@@ -223,6 +224,7 @@ impl TransactionValidator {
             sig_cache: Cache::with_counters(10_000, counters),
             mass_calculator,
             pq_enforcement,
+            native_pq_from_daa: None,
             pq_activation_daa_score,
             palw_panel_da_admissible,
             palw_prompt_ids_form,
@@ -271,6 +273,11 @@ impl TransactionValidator {
         retirement: Option<kaspa_consensus_core::palw_native_settlement_v1::PalwDnsRetirementV1>,
     ) -> Self {
         self.palw_dns_retirement = retirement;
+        self
+    }
+
+    pub fn with_native_pq_activation(mut self, daa: Option<u64>) -> Self {
+        self.native_pq_from_daa = daa;
         self
     }
 
@@ -468,6 +475,7 @@ impl TransactionValidator {
             // Tests run upstream-compatible (no PQ restriction) unless a test
             // explicitly exercises PQ-only via the script engine directly.
             pq_enforcement: PqEnforcementMode::Disabled,
+            native_pq_from_daa: None,
             pq_activation_daa_score: 0,
             // Every shipped preset's door: no mode-2 shape, flat prompt digests.
             palw_panel_da_admissible: false,

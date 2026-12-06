@@ -1,0 +1,344 @@
+{
+  "status": "pass",
+  "original_root": "original",
+  "updated_root": "updated",
+  "path_convention": "Repository-relative paths; original and updated are logical CLI input labels, not host filesystem locations.",
+  "source_check_count": 35,
+  "independent_vector_check_count": 7,
+  "source_checks": [
+    {
+      "check": "crypto/addresses/src/lib.rs",
+      "equal": true,
+      "original_sha256": "d2c16edb532a32093a989b24187f7a3c20acb07be48c6a61d1249d3c9d8f7a6c",
+      "updated_sha256": "d2c16edb532a32093a989b24187f7a3c20acb07be48c6a61d1249d3c9d8f7a6c",
+      "original_bytes": 27442,
+      "updated_bytes": 27442
+    },
+    {
+      "check": "crypto/addresses/src/bech32.rs",
+      "equal": true,
+      "original_sha256": "36583ab149c99bfe24fcca4f18a4cb4ec4b3db26e5d86f9e6c4a033998b5d47a",
+      "updated_sha256": "36583ab149c99bfe24fcca4f18a4cb4ec4b3db26e5d86f9e6c4a033998b5d47a",
+      "original_bytes": 5190,
+      "updated_bytes": 5190
+    },
+    {
+      "check": "crypto/addresses/src/wasm.rs",
+      "equal": true,
+      "original_sha256": "a20fc4f03752bef8cad96e6bfde9515c693658eed5f36b67097fda7802c9949a",
+      "updated_sha256": "a20fc4f03752bef8cad96e6bfde9515c693658eed5f36b67097fda7802c9949a",
+      "original_bytes": 7104,
+      "updated_bytes": 7104
+    },
+    {
+      "check": "crypto/hashes/src/lib.rs",
+      "equal": true,
+      "original_sha256": "eff8755a58c341c93368969b4a459453ea74da96ce312bc7b3e3dcb092223fd5",
+      "updated_sha256": "eff8755a58c341c93368969b4a459453ea74da96ce312bc7b3e3dcb092223fd5",
+      "original_bytes": 10057,
+      "updated_bytes": 10057
+    },
+    {
+      "check": "crypto/hashes/src/hashers.rs",
+      "equal": true,
+      "original_sha256": "63bce4e6c6019d97c457ecd7af2ea585f691c9a9016038b30c54065a4bd8e25a",
+      "updated_sha256": "63bce4e6c6019d97c457ecd7af2ea585f691c9a9016038b30c54065a4bd8e25a",
+      "original_bytes": 13924,
+      "updated_bytes": 13924
+    },
+    {
+      "check": "crypto/txscript/src/standard.rs",
+      "equal": true,
+      "original_sha256": "ed9effc6ca4272c67e894086d0331819a3080bb6974d80998449d82014a1be41",
+      "updated_sha256": "ed9effc6ca4272c67e894086d0331819a3080bb6974d80998449d82014a1be41",
+      "original_bytes": 16404,
+      "updated_bytes": 16404
+    },
+    {
+      "check": "crypto/txscript/src/script_class.rs",
+      "equal": true,
+      "original_sha256": "3120dcd1bf22c86d43a46f677721a0d5dd4834f8826cf2783aa90682bed58348",
+      "updated_sha256": "3120dcd1bf22c86d43a46f677721a0d5dd4834f8826cf2783aa90682bed58348",
+      "original_bytes": 15715,
+      "updated_bytes": 15715
+    },
+    {
+      "check": "crypto/txscript/src/opcodes/mod.rs",
+      "equal": true,
+      "original_sha256": "7ca9c232403ec839cf34633766d7af8ff061e8d0606d0fd79f6c1036f96fe9bf",
+      "updated_sha256": "7ca9c232403ec839cf34633766d7af8ff061e8d0606d0fd79f6c1036f96fe9bf",
+      "original_bytes": 169682,
+      "updated_bytes": 169682
+    },
+    {
+      "check": "crypto/txscript/src/script_builder.rs",
+      "equal": true,
+      "original_sha256": "c8e564f3f31ba208891c4fe424038bd0247f6f52c32be2b0204db2808080fe87",
+      "updated_sha256": "c8e564f3f31ba208891c4fe424038bd0247f6f52c32be2b0204db2808080fe87",
+      "original_bytes": 30749,
+      "updated_bytes": 30749
+    },
+    {
+      "check": "wallet/bip32/src/mnemonic/seed.rs",
+      "equal": true,
+      "original_sha256": "9e66af853988d839390c8aed406f2d1ff2e7aef90abab521c6a6017651043e4a",
+      "updated_sha256": "9e66af853988d839390c8aed406f2d1ff2e7aef90abab521c6a6017651043e4a",
+      "original_bytes": 666,
+      "updated_bytes": 666
+    },
+    {
+      "check": "wallet/bip32/src/mnemonic/language.rs",
+      "equal": true,
+      "original_sha256": "7abbe39899313541d2982308c2fe6d7f9904cc639a6cc536023614ea436a1830",
+      "updated_sha256": "7abbe39899313541d2982308c2fe6d7f9904cc639a6cc536023614ea436a1830",
+      "original_bytes": 2847,
+      "updated_bytes": 2847
+    },
+    {
+      "check": "wallet/bip32/src/mnemonic/bits.rs",
+      "equal": true,
+      "original_sha256": "64a5a6367236fab670e28bdb09551db017af515e692190a8507370933d73af64",
+      "updated_sha256": "64a5a6367236fab670e28bdb09551db017af515e692190a8507370933d73af64",
+      "original_bytes": 3606,
+      "updated_bytes": 3606
+    },
+    {
+      "check": "wallet/bip32/src/mnemonic/words/english.txt",
+      "equal": true,
+      "original_sha256": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
+      "updated_sha256": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
+      "original_bytes": 13116,
+      "updated_bytes": 13116
+    },
+    {
+      "check": "wallet/keys/src/kaspa_pq_wasm.rs",
+      "equal": true,
+      "original_sha256": "d70f91a48396852255e9063cac7edec9e3555d1cae6d95e10cac143719f108ef",
+      "updated_sha256": "d70f91a48396852255e9063cac7edec9e3555d1cae6d95e10cac143719f108ef",
+      "original_bytes": 15447,
+      "updated_bytes": 15447
+    },
+    {
+      "check": "wallet/core/src/account/variants/mldsa.rs",
+      "equal": true,
+      "original_sha256": "c261fe90fc1671bc1a2822eb039c96120a1bfe7eb3d7ae2fa486503b0266fac7",
+      "updated_sha256": "c261fe90fc1671bc1a2822eb039c96120a1bfe7eb3d7ae2fa486503b0266fac7",
+      "original_bytes": 15610,
+      "updated_bytes": 15610
+    },
+    {
+      "check": "wallet/core/src/storage/keydata/data.rs",
+      "equal": true,
+      "original_sha256": "5557a929d98a115df5fc8b7e75fcc76bcaf02f33976f51786df940767e4091e3",
+      "updated_sha256": "5557a929d98a115df5fc8b7e75fcc76bcaf02f33976f51786df940767e4091e3",
+      "original_bytes": 12145,
+      "updated_bytes": 12145
+    },
+    {
+      "check": "wallet/core/src/tx/generator/generator.rs",
+      "equal": true,
+      "original_sha256": "9f98bf24f4b5756c89d460343f01e531f6a2ea52a7716b457ed9da4a8ffd7dae",
+      "updated_sha256": "9f98bf24f4b5756c89d460343f01e531f6a2ea52a7716b457ed9da4a8ffd7dae",
+      "original_bytes": 60500,
+      "updated_bytes": 60500
+    },
+    {
+      "check": "wallet/core/src/tx/generator/signer.rs",
+      "equal": true,
+      "original_sha256": "bbfbe1fd2f20bec532ce9a75683ae312ac572b9408000ddc806a3d39067d49b3",
+      "updated_sha256": "bbfbe1fd2f20bec532ce9a75683ae312ac572b9408000ddc806a3d39067d49b3",
+      "original_bytes": 5611,
+      "updated_bytes": 5611
+    },
+    {
+      "check": "wallet/keys/src/kaspa_pq.rs :: entire production prefix before cfg(test)",
+      "equal": true,
+      "original_sha256": "093a565a969e7368804cae3050f2b891a6ff73b98b1b63d89cfdceddbad14169",
+      "updated_sha256": "093a565a969e7368804cae3050f2b891a6ff73b98b1b63d89cfdceddbad14169",
+      "original_bytes": 13530,
+      "updated_bytes": 13530
+    },
+    {
+      "check": "wallet/bip32/src/mnemonic/phrase.rs :: pub fn from_entropy(",
+      "equal": true,
+      "original_sha256": "a283815b6ce87943cb18330aa92e5e96200efbad6a02c71140ace6eed9ec1046",
+      "updated_sha256": "a283815b6ce87943cb18330aa92e5e96200efbad6a02c71140ace6eed9ec1046",
+      "original_bytes": 1064,
+      "updated_bytes": 1064
+    },
+    {
+      "check": "wallet/bip32/src/mnemonic/phrase.rs :: pub fn new<S>(",
+      "equal": true,
+      "original_sha256": "03ab2042b6f6ab941f4aa3fc58265f6d5d161882b2eadcdafcfbe047898ab7b7",
+      "updated_sha256": "03ab2042b6f6ab941f4aa3fc58265f6d5d161882b2eadcdafcfbe047898ab7b7",
+      "original_bytes": 1140,
+      "updated_bytes": 1140
+    },
+    {
+      "check": "wallet/bip32/src/mnemonic/phrase.rs :: fn build_checksum(",
+      "equal": true,
+      "original_sha256": "6b0f17213d4c7b817bc5559987674798ae7ff55d63f4bf2043433c5b163594eb",
+      "updated_sha256": "6b0f17213d4c7b817bc5559987674798ae7ff55d63f4bf2043433c5b163594eb",
+      "original_bytes": 469,
+      "updated_bytes": 469
+    },
+    {
+      "check": "wallet/bip32/src/mnemonic/phrase.rs :: pub fn to_seed(",
+      "equal": true,
+      "original_sha256": "9cc52f94fdfb57d6e67b6c89af8730e395928086cf69e33ed97daf032ea3acf3",
+      "updated_sha256": "9cc52f94fdfb57d6e67b6c89af8730e395928086cf69e33ed97daf032ea3acf3",
+      "original_bytes": 296,
+      "updated_bytes": 296
+    },
+    {
+      "check": "wallet/core/src/wallet/mod.rs :: pub async fn create_account_mldsa(",
+      "equal": true,
+      "original_sha256": "220aae359c38524bb2f5b6add4e75e0b4ceed1b7917582b09fcd73cef6e78058",
+      "updated_sha256": "220aae359c38524bb2f5b6add4e75e0b4ceed1b7917582b09fcd73cef6e78058",
+      "original_bytes": 2297,
+      "updated_bytes": 2297
+    },
+    {
+      "check": "wallet/core/src/wallet/mod.rs :: pub async fn create_prv_key_data(",
+      "equal": true,
+      "original_sha256": "62d9548f1d1655f3dbf7662d514b6603ccca8103e56cdf867cba8003e44f8557",
+      "updated_sha256": "62d9548f1d1655f3dbf7662d514b6603ccca8103e56cdf867cba8003e44f8557",
+      "original_bytes": 1726,
+      "updated_bytes": 1726
+    },
+    {
+      "check": "wallet/pq-cli/src/main.rs :: fn save_mnemonic(",
+      "equal": true,
+      "original_sha256": "8f3787bc653589ffa96ad1971d3308b5f13ddfec31091deca1c403d3932d1c2b",
+      "updated_sha256": "8f3787bc653589ffa96ad1971d3308b5f13ddfec31091deca1c403d3932d1c2b",
+      "original_bytes": 1688,
+      "updated_bytes": 1688
+    },
+    {
+      "check": "wallet/pq-cli/src/main.rs :: fn read_mnemonic(",
+      "equal": true,
+      "original_sha256": "fc561f15007914f508b2afba133569f85bad5fadbd983e808b8c62c3353d085b",
+      "updated_sha256": "fc561f15007914f508b2afba133569f85bad5fadbd983e808b8c62c3353d085b",
+      "original_bytes": 1155,
+      "updated_bytes": 1155
+    },
+    {
+      "check": "wallet/pq-cli/src/main.rs :: async fn run(",
+      "equal": true,
+      "original_sha256": "63b034faf33ee489553341eaf3f4db0bccd3a15426294474f94591b0dcae8dee",
+      "updated_sha256": "63b034faf33ee489553341eaf3f4db0bccd3a15426294474f94591b0dcae8dee",
+      "original_bytes": 5104,
+      "updated_bytes": 5104
+    },
+    {
+      "check": "consensus/core/src/mldsa87_primitives.rs :: pub fn p2pkh_mldsa87_spk(",
+      "equal": true,
+      "original_sha256": "acdb7da3f4c62ed996c25c109707e3ad787429ad30083b01441c6ae31fb14aff",
+      "updated_sha256": "acdb7da3f4c62ed996c25c109707e3ad787429ad30083b01441c6ae31fb14aff",
+      "original_bytes": 548,
+      "updated_bytes": 548
+    },
+    {
+      "check": "consensus/core/src/mldsa87_primitives.rs :: pub fn p2pkh_mldsa87_payload(",
+      "equal": true,
+      "original_sha256": "143e2ebaff5b7bfa4db40f23cafbe19a75215912042021fa17dd62408c1c3a45",
+      "updated_sha256": "143e2ebaff5b7bfa4db40f23cafbe19a75215912042021fa17dd62408c1c3a45",
+      "original_bytes": 539,
+      "updated_bytes": 539
+    },
+    {
+      "check": "consensus/core/src/mldsa87_primitives.rs :: pub fn mldsa87_key_id(",
+      "equal": true,
+      "original_sha256": "14477870571c28d8961709fff3e1445ac088040fbef18b6aa36c859b91f3894e",
+      "updated_sha256": "14477870571c28d8961709fff3e1445ac088040fbef18b6aa36c859b91f3894e",
+      "original_bytes": 218,
+      "updated_bytes": 218
+    },
+    {
+      "check": "consensus/core/src/mldsa87_primitives.rs :: no delta except portable verifier backend",
+      "equal": true,
+      "original_sha256": "8dc521afc44caef792fb752b9c5d01470b84f2aba22ef124e15cc1af06bf22ec",
+      "updated_sha256": "8dc521afc44caef792fb752b9c5d01470b84f2aba22ef124e15cc1af06bf22ec",
+      "original_bytes": 6995,
+      "updated_bytes": 6995,
+      "comparison_note": "Only the documented verifier backend call is normalized for this one check; address functions above are compared without normalization.",
+      "raw_updated_sha256": "76ffb7b67349b704c436f798b019d7e51bb5d1d264b182dfd226ddade7d96edb"
+    },
+    {
+      "check": "BIP39 iteration count",
+      "equal": true,
+      "original_sha256": "bfa0ec8bdf2946547879d50a68687ea32e2fa628db187357415858b633d194d9",
+      "updated_sha256": "bfa0ec8bdf2946547879d50a68687ea32e2fa628db187357415858b633d194d9",
+      "original_bytes": 4,
+      "updated_bytes": 4
+    },
+    {
+      "check": "WordCount serialization variant order",
+      "equal": true,
+      "original_sha256": "b1c959946a73fa66559c46a55af499bd99aad854786c51e5677e57ba28cf2f7e",
+      "updated_sha256": "b1c959946a73fa66559c46a55af499bd99aad854786c51e5677e57ba28cf2f7e",
+      "original_bytes": 15,
+      "updated_bytes": 15
+    },
+    {
+      "check": "unchanged NIST vector source",
+      "equal": true,
+      "original_sha256": "01dd7614d66162d3c50ce25024dbf6f814e1ee7fd1626c94b634ce18bf0e96bb",
+      "updated_sha256": "01dd7614d66162d3c50ce25024dbf6f814e1ee7fd1626c94b634ce18bf0e96bb",
+      "original_bytes": 175356,
+      "updated_bytes": 175356
+    }
+  ],
+  "independent_vector_checks": [
+    {
+      "check": "existing 12-word BIP39 seed fixed vector",
+      "equal": true,
+      "expected": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4"
+    },
+    {
+      "check": "existing 12-word simnet/0/0/0 keygen seed",
+      "equal": true,
+      "expected": "3ce8aad0fbfc9b8f5b84f00cc78b8176c2186ef1856ccff2354068a424b92ec0"
+    },
+    {
+      "check": "address test ML-DSA seed matches unchanged NIST case 0",
+      "equal": true,
+      "expected": "f7052fbb921759cd8716773ba6355630121d6927899fdda5768e2bc240fccb7b"
+    },
+    {
+      "check": "misaka address fixed vector",
+      "equal": true,
+      "expected": "misaka:qf7h462urpk2u9hd6tv4y8c96kw498ajhe9fg2msmw2xd7v9n0ulcv57g9nlvvsqzfawewumt5jygnpjunvq5htvm8jp4n7lglw5cmeksr22kpnp"
+    },
+    {
+      "check": "misakatest address fixed vector",
+      "equal": true,
+      "expected": "misakatest:qf7h462urpk2u9hd6tv4y8c96kw498ajhe9fg2msmw2xd7v9n0ulcv57g9nlvvsqzfawewumt5jygnpjunvq5htvm8jp4n7lglw5cmekrahuc4f5"
+    },
+    {
+      "check": "misakasim address fixed vector",
+      "equal": true,
+      "expected": "misakasim:qf7h462urpk2u9hd6tv4y8c96kw498ajhe9fg2msmw2xd7v9n0ulcv57g9nlvvsqzfawewumt5jygnpjunvq5htvm8jp4n7lglw5cmekkj2rxk7s"
+    },
+    {
+      "check": "misakadev address fixed vector",
+      "equal": true,
+      "expected": "misakadev:qf7h462urpk2u9hd6tv4y8c96kw498ajhe9fg2msmw2xd7v9n0ulcv57g9nlvvsqzfawewumt5jygnpjunvq5htvm8jp4n7lglw5cmekxay0uuf9"
+    }
+  ],
+  "address_contract": {
+    "payload_domain": "kaspa-pq-v2/address/mldsa87",
+    "payload_bytes": 64,
+    "nist_public_key_payload_hex": "7d7ae95c186cae16edd2d9521f05d59d529fb2be4a942b70db9466f9859bf9fc329e4167f63200127aecbb9b5d24444c32e4d80a5d6cd9e41acfdf47dd4c6f36",
+    "address_version": 2,
+    "script_version": 0,
+    "script_bytes": 69,
+    "script_hex_from_nist_payload": "76c4407d7ae95c186cae16edd2d9521f05d59d529fb2be4a942b70db9466f9859bf9fc329e4167f63200127aecbb9b5d24444c32e4d80a5d6cd9e41acfdf47dd4c6f3688a6",
+    "keygen_domain": "kaspa-pq-wallet-v1/mldsa87/keygen"
+  },
+  "limitations": [
+    "Source comparison and independent Python hash/codec checks only; Rust tests run separately.",
+    "The 12-word fixture freezes BIP39 and keygen seed; the Rust test compares its derived ML-DSA key/address to that fixed seed.",
+    "The four explicit address literals use an independent unchanged NIST public key, not a newly generated public key."
+  ]
+}

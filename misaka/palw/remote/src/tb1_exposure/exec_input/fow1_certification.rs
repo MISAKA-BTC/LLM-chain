@@ -216,7 +216,7 @@ mod certification_tests {
                 KernelRouteObjectV1::AttestEligibilityExamV1 { attestation } if attestation == vote));
             let sig = ml_dsa_87::MLDSA87Signature::new(signature.try_into().unwrap());
             let check = |domain| {
-                ml_dsa_87::verify(
+                ml_dsa_87::portable::verify(
                     &key.verification_key,
                     palw_kernel_route_message_v1(domain, &sender, &bytes).as_byte_slice(),
                     PALW_KERNEL_ROUTE_OBJECT_MLDSA87_CONTEXT_V1,

@@ -19,6 +19,11 @@ pub(crate) enum EvmChainContextFaultV2 {
     Local(PalwLocalTransitionFaultV1),
 }
 
+pub(super) struct ManifestEvmProjection {
+    pub actions: Vec<kaspa_consensus_core::evm::model_market::PalwEvmMarketActionV1>,
+    pub vacant: std::collections::BTreeSet<[u8; 20]>,
+}
+
 impl VirtualStateProcessor {
     /// Disposable market effects for Manifest fee selection. No UTXO bridge
     /// effects or commit-ready EVM rows escape this method: acceptance can
@@ -33,7 +38,7 @@ impl VirtualStateProcessor {
         ctx: &UtxoProcessingContext<'_>,
         palw_state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         template_payload: Option<&kaspa_consensus_core::evm::EvmExecutionPayload>,
-    ) -> Result<Option<kaspa_consensus_core::evm::EvmExecutionResult>, EvmChainContextFaultV2> {
+    ) -> Result<Option<(kaspa_consensus_core::evm::EvmExecutionResult, std::collections::BTreeSet<[u8; 20]>)>, EvmChainContextFaultV2> {
         use crate::model::stores::evm::EvmPayloadStoreReader;
         ctx.require_no_evm_stage_v3().map_err(|why| EvmChainContextFaultV2::Local(why.into()))?;
         let fences = self.palw_evm_market_fences_at(header.daa_score);
@@ -58,6 +63,7 @@ impl VirtualStateProcessor {
         // deposit-lock availability and the final round gas limit.
         crate::processes::evm::validate_evm_market_settlements(&payload, settlements)?;
         let market = kaspa_evm::EvmMarketInput {
+            pq: self.pq_execution_authority(Some(palw_state), parent, header.daa_score)?,
             palw_view: None,
             palw_view_owned_v2: market_context.as_ref().map(|c| c.view.clone()),
             fences,
@@ -82,7 +88,7 @@ impl VirtualStateProcessor {
             ctx.palw_round_verdicts.as_ref().map(|v| kaspa_consensus_core::evm::evm_distinct_permitted_rounds_v1(&v.uses)).unwrap_or(0)
         }));
         let ordered = self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score);
-        let (result, _, _, _, _) = crate::processes::evm::evm_execute_acceptance_with_parent(
+        let (result, child_snapshot, _, _, parent_snapshot) = crate::processes::evm::evm_execute_acceptance_with_parent(
             &self.evm_header_store,
             &self.evm_state_store,
             &self.evm_payload_store,
@@ -103,7 +109,11 @@ impl VirtualStateProcessor {
         if self.evm_shadow_state_backend && !seed_prevalidated {
             self.shadow_validate_parent_seed(parent);
         }
-        Ok(Some(result))
+        let mut vacant = pq_enrollment::requested(ctx, palw_state);
+        pq_enrollment::exclude_accounts(&mut vacant, &parent_snapshot);
+        pq_enrollment::exclude_accounts(&mut vacant, &child_snapshot);
+        for claim in &result.applied_deposit_claims { vacant.remove(&claim.evm_address.as_bytes()); }
+        Ok(Some((result, vacant)))
     }
 
     #[cfg(not(feature = "evm"))]
@@ -114,7 +124,7 @@ impl VirtualStateProcessor {
         ctx: &UtxoProcessingContext<'_>,
         _palw_state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         _template_payload: Option<&kaspa_consensus_core::evm::EvmExecutionPayload>,
-    ) -> Result<Option<kaspa_consensus_core::evm::EvmExecutionResult>, EvmChainContextFaultV2> {
+    ) -> Result<Option<(kaspa_consensus_core::evm::EvmExecutionResult, std::collections::BTreeSet<[u8; 20]>)>, EvmChainContextFaultV2> {
         ctx.require_no_evm_stage_v3().map_err(|why| EvmChainContextFaultV2::Local(why.into()))?;
         if header.daa_score >= self.evm_activation_daa_score {
             panic!("Manifest fee projection reached an active EVM lane in a binary built without evm");
@@ -129,11 +139,11 @@ impl VirtualStateProcessor {
         ctx: &UtxoProcessingContext<'_>,
         state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         payload: Option<&kaspa_consensus_core::evm::EvmExecutionPayload>,
-    ) -> Result<Vec<kaspa_consensus_core::evm::model_market::PalwEvmMarketActionV1>, EvmChainContextFaultV2> {
+    ) -> Result<ManifestEvmProjection, EvmChainContextFaultV2> {
         Ok(self
             .execute_manifest_evm_projection_v3(current, header, ctx, state, payload)?
-            .map(|result| result.market_actions)
-            .unwrap_or_default())
+            .map(|(result, vacant)| ManifestEvmProjection { actions: result.market_actions, vacant })
+            .unwrap_or_else(|| ManifestEvmProjection { actions: Vec::new(), vacant: Default::default() }))
     }
 
     /// Only after native fees converge may bridge inputs be checked against
@@ -147,7 +157,7 @@ impl VirtualStateProcessor {
         state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         payload: &kaspa_consensus_core::evm::EvmExecutionPayload,
     ) -> Result<(), EvmChainContextFaultV2> {
-        let Some(result) = self.execute_manifest_evm_projection_v3(header.hash, header, ctx, state, Some(payload))? else {
+        let Some((result, _)) = self.execute_manifest_evm_projection_v3(header.hash, header, ctx, state, Some(payload))? else {
             return Ok(());
         };
         let claim_view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
@@ -238,6 +248,7 @@ impl VirtualStateProcessor {
         let expected_settlements = market_context.as_ref().map(|c| c.settlements.as_slice()).unwrap_or(&[]);
         crate::processes::evm::validate_evm_market_settlements(&own_payload, expected_settlements)?;
         let market = kaspa_evm::EvmMarketInput {
+            pq: self.pq_execution_authority(palw_state, selected_parent, header.daa_score)?,
             palw_view: None,
             palw_view_owned_v2: market_context.as_ref().map(|c| c.view.clone()),
             fences: market_fences,
@@ -265,7 +276,7 @@ impl VirtualStateProcessor {
         // ADR-0089: the pipeline pre-executed without the window; past the fence its result is
         // consumed and discarded, and the block is executed inline with the market inputs.
         let pipelined = pipeline.and_then(|p| p.recv(current)).filter(|result| {
-            !market_fences.evm_active
+            market.pq.is_none() && !market_fences.evm_active
                 && match result {
                     Ok(staged) => staged.result.header.gas_limit == user_gas_cap,
                     // An error carries no executed gas-limit identity: the worker
@@ -491,6 +502,7 @@ impl VirtualStateProcessor {
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
         let expected_settlements = market_context.as_ref().map(|c| c.settlements.as_slice()).unwrap_or(&[]);
         let market = kaspa_evm::EvmMarketInput {
+            pq: self.pq_execution_authority(template_palw_state.as_ref(), template_selected_parent, header.daa_score).map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?,
             palw_view: None,
             palw_view_owned_v2: market_context.as_ref().map(|c| c.view.clone()),
             fences: market_fences,
@@ -511,10 +523,11 @@ impl VirtualStateProcessor {
                 if 4 + raw.len() > budget {
                     continue;
                 }
+                let pq = self.evm_pq_launch.map(|p| p.activation_daa).filter(|cut| header.daa_score >= *cut).map(|_| (self.genesis.hash, header.daa_score));
                 match crate::processes::evm::admit_evm_payload_txs(&EvmExecutionPayload {
                     transactions: vec![raw.clone()],
                     ..Default::default()
-                }) {
+                }, pq) {
                     Ok(()) => {
                         budget -= 4 + raw.len();
                         payload.transactions.push(raw);
@@ -910,7 +923,7 @@ impl VirtualStateProcessor {
                 }
                 let lease = reserve_native_pending_requests_v1(bytes).map_err(RuleError::LocalNativeCapacityUnavailable)?;
                 let validated =
-                    self.validate_transaction_in_utxo_context(tx, &stores.utxo_set, point.daa_score, TxValidationFlags::Full, None);
+                    self.validate_native_input_context(tx, &stores.utxo_set, point.daa_score, self.native_registry(point.daa_score, Some(parent)).map_err(RuleError::LocalNativeCapacityUnavailable)?, TxValidationFlags::Full, None);
                 let Ok(validated) = validated else { return Ok(None) };
                 if let Some(lease) = &lease {
                     lease.materialized_v1();

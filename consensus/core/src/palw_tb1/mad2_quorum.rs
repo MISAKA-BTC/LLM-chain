@@ -13,7 +13,7 @@ pub const TAG: &[u8; 8] = b"MAD2QC02";
 pub const LEGACY_TAG: &[u8; 8] = b"MAD2QC01";
 pub const SIGN_DOMAIN: &[u8] = b"MISAKA/private/MAD2/MODEL_ADMISSION/ballot/v1";
 pub const QUORUM_DOMAIN: &[u8] = b"MISAKA/private/MAD2/MODEL_ADMISSION/quorum/v1";
-const ROW: usize = 4 + 4627;
+const ROW: usize = 4 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 
 /// Strict two-thirds comparison shared with historical DNS replay. Callers
 /// choose the unit: model ballots count distinct slots in their frozen roster.
@@ -203,7 +203,7 @@ fn verify_signature(key: &[u8; PANEL_REPLY_KEY_BYTES], ballot: &[u8; 64], domain
         return Some(());
     }
     let sig = MLDSA87Signature::new(signature.try_into().ok()?);
-    ml_dsa_87::verify(&MLDSA87VerificationKey::new(*key), ballot, domain, &sig).ok()?;
+    ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(*key), ballot, domain, &sig).ok()?;
     if let Ok(mut entries) = VERIFIED.lock() { entries[slot] = Some(digest); }
     Some(())
 }
@@ -230,4 +230,74 @@ pub fn verify_burn_resume(
         return None;
     }
     ballot.accept_frozen_ballot(burn_resume_message(authority, assignment, message), BURN_RESUME_DOMAIN, b"MISAKA/model-burn-resume/quorum/v1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verify_rows(witness: &Witness<'_>, rows: &[u8], message: [u8; 64], domain: &[u8], marker_domain: &[u8]) -> Option<[u8; 64]> {
+        let network = [0; 64];
+        let authority = AdmissionAuthorityReceipt {
+            block: Hash64::default(), policy: Hash64::default(), version: 1,
+            marker: roster_marker(network, witness.epoch, witness.f, witness.keys.chunks_exact(PANEL_REPLY_KEY_BYTES)),
+        };
+        let mut quorum = vec![0; 64];
+        quorum.push(1);
+        quorum.extend_from_slice(rows);
+        let candidate = Witness { epoch: witness.epoch, f: witness.f, keys: witness.keys, quorum: &quorum };
+        candidate.frozen_ballot(network, authority)?.accept_frozen_ballot(message, domain, marker_domain)
+    }
+
+    #[test]
+    fn quorum_verification_rejects_partial_rows_and_subquorums_at_its_own_boundary() {
+        let pairs: Vec<_> = (1u8..=4).map(|seed| ml_dsa_87::generate_key_pair([seed; 32])).collect();
+        let keys: Vec<_> = pairs.iter().flat_map(|pair| pair.verification_key.as_slice().iter().copied()).collect();
+        let message = ballot([7; 64], Hash64::from_bytes([8; 64]), 1);
+        let mut rows = Vec::new();
+        for (slot, pair) in pairs.iter().take(3).enumerate() {
+            let sig = ml_dsa_87::sign(&pair.signing_key, &message, SIGN_DOMAIN, [9; 32]).unwrap();
+            rows.extend_from_slice(&(slot as u32).to_be_bytes());
+            rows.extend_from_slice(sig.as_slice());
+        }
+        let witness = Witness { epoch: 1, f: 1, keys: &keys, quorum: &[] };
+        let check = |bytes: &[u8]| verify_rows(&witness, bytes, message, SIGN_DOMAIN, QUORUM_DOMAIN);
+        assert!(check(&rows).is_some(), "three distinct authenticated votes satisfy a four-seat quorum");
+        assert!(check(&[]).is_none());
+        assert!(check(&rows[..2 * ROW]).is_none());
+        assert!(check(&rows[..rows.len() - 1]).is_none());
+        let mut trailing = rows.clone();
+        trailing.push(0);
+        assert!(check(&trailing).is_none(), "chunks_exact must not silently discard trailing evidence");
+        let mut repeated = rows.clone();
+        repeated[ROW..2 * ROW].copy_from_slice(&rows[..ROW]);
+        assert!(check(&repeated).is_none());
+        let mut outside = rows.clone();
+        outside[2 * ROW..2 * ROW + 4].copy_from_slice(&4u32.to_be_bytes());
+        assert!(check(&outside).is_none());
+        let mut modified = rows.clone();
+        modified[4] ^= 1;
+        assert!(check(&modified).is_none());
+        assert!(verify_rows(&witness, &rows, message, b"MISAKA/private/MODEL_SAFETY/decision/v1", QUORUM_DOMAIN).is_none());
+        let malformed = Witness { epoch: 1, f: 1, keys: &keys[..keys.len() - 1], quorum: &[] };
+        assert!(verify_rows(&malformed, &rows, message, SIGN_DOMAIN, QUORUM_DOMAIN).is_none());
+        let zero_faults = Witness { epoch: 1, f: 0, keys: &keys[..PANEL_REPLY_KEY_BYTES], quorum: &[] };
+        assert!(verify_rows(&zero_faults, &rows[..ROW], message, SIGN_DOMAIN, QUORUM_DOMAIN).is_none());
+    }
+
+    #[test]
+    fn quorum_verification_preserves_the_general_three_f_plus_one_roster() {
+        let pairs: Vec<_> = (1u8..=7).map(|seed| ml_dsa_87::generate_key_pair([seed; 32])).collect();
+        let keys: Vec<_> = pairs.iter().flat_map(|pair| pair.verification_key.as_slice().iter().copied()).collect();
+        let message = ballot([10; 64], Hash64::from_bytes([11; 64]), 1);
+        let mut rows = Vec::new();
+        for (slot, pair) in pairs.iter().take(5).enumerate() {
+            let signature = ml_dsa_87::sign(&pair.signing_key, &message, SIGN_DOMAIN, [12; 32]).unwrap();
+            rows.extend_from_slice(&(slot as u32).to_be_bytes());
+            rows.extend_from_slice(signature.as_slice());
+        }
+        let witness = Witness { epoch: 2, f: 2, keys: &keys, quorum: &[] };
+        assert!(verify_rows(&witness, &rows, message, SIGN_DOMAIN, QUORUM_DOMAIN).is_some());
+        assert!(verify_rows(&witness, &rows[..4 * ROW], message, SIGN_DOMAIN, QUORUM_DOMAIN).is_none());
+    }
 }

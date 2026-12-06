@@ -319,6 +319,38 @@ mod tests {
     }
 
     #[test]
+    fn address_format_keeps_the_existing_nist_keygen_vector() {
+        // Existing crypto/txscript/src/mldsa87_acvp_vectors.json keyGen case 0.
+        // Expected addresses were frozen independently from its NIST public
+        // key using the ORIGINAL keyed BLAKE2b-512 + version/prefix/codec,
+        // before the new-wallet entropy policy changed. No address rule changes.
+        let kp = KaspaPqMlDsa87KeyPair::from_seed([
+            0xf7, 0x05, 0x2f, 0xbb, 0x92, 0x17, 0x59, 0xcd, 0x87, 0x16, 0x77, 0x3b, 0xa6, 0x35, 0x56, 0x30,
+            0x12, 0x1d, 0x69, 0x27, 0x89, 0x9f, 0xdd, 0xa5, 0x76, 0x8e, 0x2b, 0xc2, 0x40, 0xfc, 0xcb, 0x7b,
+        ]);
+        for (prefix, expected) in [
+            (
+                Prefix::Mainnet,
+                "misaka:qf7h462urpk2u9hd6tv4y8c96kw498ajhe9fg2msmw2xd7v9n0ulcv57g9nlvvsqzfawewumt5jygnpjunvq5htvm8jp4n7lglw5cmeksr22kpnp",
+            ),
+            (
+                Prefix::Testnet,
+                "misakatest:qf7h462urpk2u9hd6tv4y8c96kw498ajhe9fg2msmw2xd7v9n0ulcv57g9nlvvsqzfawewumt5jygnpjunvq5htvm8jp4n7lglw5cmekrahuc4f5",
+            ),
+            (
+                Prefix::Simnet,
+                "misakasim:qf7h462urpk2u9hd6tv4y8c96kw498ajhe9fg2msmw2xd7v9n0ulcv57g9nlvvsqzfawewumt5jygnpjunvq5htvm8jp4n7lglw5cmekkj2rxk7s",
+            ),
+            (
+                Prefix::Devnet,
+                "misakadev:qf7h462urpk2u9hd6tv4y8c96kw498ajhe9fg2msmw2xd7v9n0ulcv57g9nlvvsqzfawewumt5jygnpjunvq5htvm8jp4n7lglw5cmekxay0uuf9",
+            ),
+        ] {
+            assert_eq!(String::from(kp.address(prefix)), expected);
+        }
+    }
+
+    #[test]
     fn sign_and_locally_verify() {
         // Sanity check that a signature produced by `KaspaPqMlDsa87KeyPair::sign`
         // verifies under `libcrux_ml_dsa::ml_dsa_87::verify` with the

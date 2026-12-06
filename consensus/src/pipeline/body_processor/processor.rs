@@ -57,6 +57,7 @@ pub struct BlockBodyProcessor {
     // Config
     pub(super) max_block_mass: u64,
     pub(super) genesis: GenesisBlock,
+    pub(super) evm_pq_auth_from_daa: Option<u64>,
     pub(super) _ghostdag_k: KType,
     /// ADR-0060 Decision 1.4: true exactly on `ConsensusV2` networks — a heartbeat (algo-3)
     /// block's coinbase payload must then declare a subsidy of ZERO (the lane is fee-only).
@@ -136,6 +137,7 @@ impl BlockBodyProcessor {
 
             max_block_mass: params.max_block_mass,
             genesis: params.genesis.clone(),
+            evm_pq_auth_from_daa: params.evm_pq_launch.map(|p| p.activation_daa),
             _ghostdag_k: params.ghostdag_k(),
             palw_heartbeat_lane: params.palw_heartbeat_lane_fence(),
             palw_round_lane: params.palw_execution_lane_fence().map(|lane| lane.activation),

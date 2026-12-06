@@ -198,7 +198,7 @@ pub struct ExecRegistration<'a> {
     pub policy: Hash64,
     pub difficulty: Hash64,
     pub accounting: Hash64,
-    pub owner: &'a [u8; 2592],
+    pub owner: &'a [u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN],
     pub nonce: [u8; 32],
     pub target: [u8; 33],
     pub job_tokens: u32,
@@ -454,7 +454,7 @@ impl<'a> ExecRegistration<'a> {
     pub fn verify(bytes: &'a [u8], signature: &MLDSA87Signature) -> Result<(Self, [u8; 64]), ExecRegistrationError> {
         let key = registration_key(bytes);
         let row = Self::decode(bytes, key)?;
-        ml_dsa_87::verify(&MLDSA87VerificationKey::new(*row.owner), &key, REGISTRATION_DOMAIN, signature)
+        ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(*row.owner), &key, REGISTRATION_DOMAIN, signature)
             .map_err(|_| ExecRegistrationError::OwnerSignature)?;
         Ok((row, key))
     }
@@ -512,7 +512,7 @@ pub(crate) fn original_producer(
         return Err("FOW1 Original producer differs from registered beneficiary");
     }
     let public = MLDSA87VerificationKey::new(bond.pubkey.as_slice().try_into().map_err(|_| "invalid FOW1 producer key")?);
-    ml_dsa_87::verify(&public, message, PRODUCER_CONSENT_DOMAIN, &signature).map_err(|_| "invalid FOW1 Original producer consent")?;
+    ml_dsa_87::portable::verify(&public, message, PRODUCER_CONSENT_DOMAIN, &signature).map_err(|_| "invalid FOW1 Original producer consent")?;
     Ok(Some(key))
 }
 
@@ -528,7 +528,7 @@ pub fn verify_quote_consent(
         return Err(ExecRegistrationError::FundingReference);
     }
     let funder = MLDSA87VerificationKey::new(registered_funder.try_into().map_err(|_| ExecRegistrationError::FunderKey)?);
-    ml_dsa_87::verify(&funder, &expected, Moe2ExecSlot::CONSENT_DOMAIN, signature).map_err(|_| ExecRegistrationError::FunderSignature)
+    ml_dsa_87::portable::verify(&funder, &expected, Moe2ExecSlot::CONSENT_DOMAIN, signature).map_err(|_| ExecRegistrationError::FunderSignature)
 }
 
 /// Commit to the complete verified allocation sequence in numerical slot order.

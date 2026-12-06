@@ -1,0 +1,24 @@
+{
+  "name": "wallet-tb1-tests-default-profile",
+  "cargo_args": [
+    "test",
+    "--locked",
+    "-p",
+    "kaspa-bip32",
+    "-p",
+    "kaspa-wallet-keys",
+    "-p",
+    "kaspa-pq-cli",
+    "-p",
+    "misaka-palw-tb1-channel",
+    "--lib",
+    "--bins"
+  ],
+  "exit_code": 101,
+  "elapsed_seconds": 224.18,
+  "rust_version": "1.93.0",
+  "log": "wallet-tb1-tests-default-profile.log",
+  "test_summaries": [],
+  "evidence_role": "earlier_attempt_not_counted",
+  "recorded_name": "wallet-tb1-tests"
+}

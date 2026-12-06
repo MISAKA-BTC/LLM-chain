@@ -665,16 +665,20 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
         || (draw.original, draw.original_block, draw.deadline) != (claim, original, deadline)
         || state.qf1_panel_approval_block(claim) != Some(receipt.approval)
         || state.qf1_original_producer(claim, original) != Some(receipt.miner)
-        || receipt.final_daa < deadline || receipt.final_daa != point.daa_score
-        || state.qf1_court_outcome(claim) != Some(Qf1CourtOutcome::ReplayVerified)
+        || receipt.final_daa != point.daa_score
     {
         return Err("public Final differs from the Original, attempt or approved duty".into());
     }
+    let court = match state.qf1_post_final_subject(claim) {
+        Some(id) if id == subject && !state.qf1_split_open(claim) && !state.qf1_terminal_blocks_award(claim) => "PostFinalNotice",
+        None if receipt.final_daa >= deadline && state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::ReplayVerified) => "ReplayVerified",
+        _ => return Err("Court state is inconsistent with the carrying Final".into()),
+    };
     let mut report = serde_json::json!({"point":point.block,"daa":point.daa_score,"committedRoot":committed,
         "genesis":params.genesis.hash, "params":params.consensus_params_id().to_string(), "schedule":params.consensus_schedule_id().to_string(),
         "claim":claim,"originalBlock":original,"attempt":attempt,"deadline":deadline,"actor":receipt.actor,
-        "duty":Hash64::from_bytes(receipt.duty),"approvalBlock":receipt.approval,"finalMarker":subject,"finalBlock":block.hash(),"court":"ReplayVerified",
-        "committingChild":view.hash,"finalDaa":receipt.final_daa,"minerBond":receipt.miner.0,"payout":receipt.payout,
+        "duty":Hash64::from_bytes(receipt.duty),"approvalBlock":receipt.approval,"finalMarker":subject,"finalBlock":block.hash(),
+        "court":court,"committingChild":view.hash,"finalDaa":receipt.final_daa,"minerBond":receipt.miner.0,"payout":receipt.payout,
         "close":source.reference.close,"slot":source.reference.slot,"reservation":source.reference.reservation});
     match witness {
         [] => (),
@@ -690,6 +694,24 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
                 return Err("Original has no registered paid HEX64 descriptor".into());
             };
             if !reg.ticket_qualified_panel { return Err("Original predates winner-only Panel admission".into()); }
+            if let Some(terms) = reg.post_final {
+                let (policy, owner) = state.qf1_signed_local_registration(claim).ok_or("missing signed Court clock")?;
+                let clock = state.qf1_deadlines(claim).ok_or("missing claim deadlines")?;
+                let hard = terms.latest_adjudication_daa(policy).ok_or("invalid adjudication deadline")?;
+                if court != "PostFinalNotice" || owner != Hash64::from_bytes(reg.key)
+                    || !params.palw_post_final_policy_at(close.header.daa_score).zip(reg.quote)
+                        .is_some_and(|(p, q)| p.terms(reg.open_daa, policy, q.limits.max_reward) == Ok(terms))
+                    || terms.notice_until(receipt.final_daa) != Some(clock.notice_until)
+                    || receipt.final_daa < clock.accepted
+                    || !state.post_final_lots_backed(claim, receipt.miner, receipt.actor, terms, hard) {
+                    return Err("post-Final contract differs from its subject, notice window or backed liabilities".into());
+                }
+                report["postFinal"] = serde_json::json!({"noticeUntilDaa":clock.notice_until,
+                    "noticeWidthDaa":terms.notice_width_daa,"minerLiabilitySompi":terms.miner_liability_sompi,
+                    "panelLiabilitySompi":terms.panel_liability_sompi});
+            } else if court != "ReplayVerified" || params.palw_post_final_policy_at(close.header.daa_score).is_some() {
+                return Err("historical Final differs from its registered Court contract".into());
+            }
             let (exec_publication, panel_close, panel_publication) = state.tb1_certificate_pair_for_duty(close.hash(), &draw)
                 .ok_or("Final G14 duty has no matching EXEC and PANEL certificate pair")?;
             report["tb1"] = serde_json::json!({"execCertificate":exec_publication,"panelClose":panel_close,"panelCertificate":panel_publication});

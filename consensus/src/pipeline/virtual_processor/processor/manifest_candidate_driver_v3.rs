@@ -68,12 +68,12 @@ impl VirtualStateProcessor {
     /// from the immutable parent. Neither budget is renewed by the loop.
     /// Local failures abort this candidate; no block status or DB row is written.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn converge_manifest_candidate_v3<V: UtxoView + Sync>(
+    pub(super) fn converge_manifest_candidate_v3<D: ImmutableUtxoDiff + Sync>(
         &self,
         current: BlockHash,
         header: &Arc<Header>,
         ctx: &mut UtxoProcessingContext<'_>,
-        selected_parent_utxo_view: &V,
+        selected_parent_utxo_view: &pq_enrollment::SelectedUtxos<'_, D>,
         bond_view: &ActiveBondView,
         parent_state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         parent_multiset: &MuHash,

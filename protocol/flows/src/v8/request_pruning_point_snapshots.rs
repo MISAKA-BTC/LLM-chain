@@ -492,6 +492,13 @@ impl RequestPruningPointPalwStateFlow {
             let session = self.ctx.consensus().unguarded_session();
             let sender = session
                 .spawn_blocking(move |c| {
+                    if codec == crate::palw_snapshot_chunks::SNAPSHOT_CODEC_ZLIB_V1 && let Some(nonce) = nonce
+                        && let Some((parent, lease)) = c.pq_pruning_parent_for_serve(pp)
+                            .map_err(|_| ServeFailure::new("snapshot_read", "PQ predecessor unavailable"))? {
+                        spill.session.hold_native_resource_lease(lease);
+                        return SnapshotSender::encode_snapshot_compressed(spill, pp, &parent, &[], nonce)
+                            .map_err(|e| ServeFailure::io("PQ predecessor encoding", &e));
+                    }
                     match c.palw_reserve_native_snapshot_v1(pp) {
                         Ok(lease) => spill.session.hold_native_resource_lease(lease),
                         Err(_) => return Err(ServeFailure::new("admission", "native_capacity")),

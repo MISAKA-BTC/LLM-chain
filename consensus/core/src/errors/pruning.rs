@@ -132,6 +132,9 @@ pub enum PruningImportError {
     #[error("pruning-point sample for {0} is already {1}, but imported history requires {2}")]
     ImportedPruningPointHistoryMismatch(BlockHash, BlockHash, BlockHash),
 
+    #[error("PQ pruning point {0} needs the authenticated state at selected parent {1}")]
+    MissingPqPruningParent(BlockHash, BlockHash),
+
     #[error("cannot establish import context for pruning point {0}: {1}")]
     PruningPointImportContextUnavailable(BlockHash, String),
 

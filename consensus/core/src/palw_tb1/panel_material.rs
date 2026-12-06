@@ -388,7 +388,7 @@ impl VerifiedMaterialRequest {
         }
         let (index, fields) = payload(candidate, REQUEST_TAG)?.split_first_chunk::<8>()?;
         let index = u64::from_be_bytes(*index);
-        let (key, signature) = fields.split_first_chunk::<2592>()?;
+        let (key, signature) = fields.split_first_chunk::<{ crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN }>()?;
         let key = MLDSA87VerificationKey::new(*key);
         let actor = actor_id(&key);
         if !duty.selected.contains(&actor) {

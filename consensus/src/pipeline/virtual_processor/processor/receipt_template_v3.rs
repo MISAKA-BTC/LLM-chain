@@ -49,6 +49,9 @@ impl VirtualStateProcessor {
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| unavailable("PALW parameters absent"))?;
         let parent_multiset = self.utxo_multisets_store.get(*parent_hash).map_err(|why| unavailable(&why.to_string()))?;
         let reverse_virtual = warm.utxo_diff.as_reversed();
+        let parent_multiset = self
+            .multiset_for_utxo_view_v2(parent_multiset, &virtual_read.utxo_set, &reverse_virtual, daa)
+            .map_err(RuleError::LocalNativeCapacityUnavailable)?;
         let selected_parent_utxo_view = (&virtual_read.utxo_set).compose(&reverse_virtual);
         let bond_view = self.initial_active_bond_view();
 
@@ -255,7 +258,7 @@ impl VirtualStateProcessor {
             // Fee-driven acceptance can invalidate a selected own transaction
             // or an EVM deposit. Refuse this template; do not silently drop it.
             let own_view = (&selected_parent_utxo_view).compose(&ctx.mergeset_diff);
-            let fees = self.validate_transactions_in_parallel(&template.block.transactions, &own_view, daa, TxValidationFlags::Full);
+            let fees = self.validate_transactions_in_parallel(&template.block.transactions, &own_view, daa, self.native_registry(daa, Some(parent)).map_err(RuleError::LocalNativeCapacityUnavailable)?, TxValidationFlags::Full);
             if fees.len() != template.block.transactions.len() - 1 {
                 return Err(unavailable("own transactions changed validity after fee convergence"));
             }

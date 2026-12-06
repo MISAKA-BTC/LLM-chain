@@ -1,0 +1,152 @@
+//! Account allocation uses the virtual UTXO set under its existing guard and the
+//! exact diff from that set to the selected parent. A sibling's lock cannot
+//! create or remove a right on the candidate branch.
+use super::*;
+use crate::model::stores::utxo_set::DbUtxoSetStore;
+use kaspa_consensus_core::{
+    evm::EvmStateSnapshot, palw_native_resource_v1::NativeCoverageV1, palw_state_v2::PalwChainStateV2,
+    pq_accounts::registration_address, tx::TransactionOutpoint, utxo::utxo_view::ComposedUtxoView,
+};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+pub(super) type SelectedUtxos<'a, D> = ComposedUtxoView<&'a DbUtxoSetStore, D>;
+
+pub(super) fn requested(ctx: &UtxoProcessingContext<'_>, state: &PalwChainStateV2) -> BTreeSet<[u8; 20]> {
+    let Some(route) = state.kernel_route() else { return Default::default() };
+    let network = BlockHash::from_bytes(route.header.policy.network_domain);
+    ctx.pq_authority_carriers.iter().filter_map(|body| registration_address(network, body)).collect()
+}
+
+pub(super) fn exclude_accounts(vacant: &mut BTreeSet<[u8; 20]>, snapshot: &EvmStateSnapshot) {
+    if vacant.is_empty() {
+        return;
+    }
+    for account in &snapshot.accounts {
+        vacant.remove(&account.address.as_bytes());
+        if vacant.is_empty() {
+            break;
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DepositOwners(BTreeMap<[u8; 20], HashSet<TransactionOutpoint>>);
+
+impl DepositOwners {
+    fn add(&mut self, outpoint: TransactionOutpoint, entry: &UtxoEntry) {
+        if let Some(lock) = deposit_lock_record(entry) {
+            self.0.entry(lock.evm_address.as_bytes()).or_default().insert(outpoint);
+        }
+    }
+
+    pub(super) fn apply(&mut self, diff: &impl ImmutableUtxoDiff) {
+        for (outpoint, entry) in diff.removed() {
+            if let Some(lock) = deposit_lock_record(entry) {
+                let address = lock.evm_address.as_bytes();
+                if let Some(locks) = self.0.get_mut(&address) {
+                    locks.remove(outpoint);
+                    if locks.is_empty() {
+                        self.0.remove(&address);
+                    }
+                }
+            }
+        }
+        for (outpoint, entry) in diff.added() {
+            self.add(*outpoint, entry);
+        }
+    }
+
+    fn exclude(&self, vacant: &mut BTreeSet<[u8; 20]>, parent: &impl ImmutableUtxoDiff, accepting: &impl ImmutableUtxoDiff) {
+        vacant.retain(|addr| {
+            !self
+                .0
+                .get(addr)
+                .is_some_and(|locks| locks.iter().any(|id| !parent.removed().contains_key(id) && !parent.added().contains_key(id)))
+        });
+        for entry in parent.added().values().chain(accepting.added().values()) {
+            if let Some(lock) = deposit_lock_record(entry) {
+                vacant.remove(&lock.evm_address.as_bytes());
+            }
+        }
+    }
+}
+
+impl VirtualStateProcessor {
+    pub(super) fn exclude_pq_deposits<D: ImmutableUtxoDiff>(
+        &self,
+        vacant: &mut BTreeSet<[u8; 20]>,
+        view: &SelectedUtxos<'_, D>,
+        accepting: &UtxoDiff,
+    ) -> Result<(), NativeCoverageV1> {
+        let (base, parent) = view.parts();
+        let mut cache = self.pq_deposit_owners.lock();
+        if cache.is_none() {
+            let mut owners = DepositOwners::default();
+            for row in base.iterator() {
+                if self.is_consensus_exiting.load(Ordering::Relaxed) {
+                    return Err(NativeCoverageV1::unsupported::<Self>("PQ deposit rights", "shutdown during UTXO scan"));
+                }
+                let (outpoint, entry) =
+                    row.map_err(|why| NativeCoverageV1::unsupported::<Self>("PQ deposit rights", &why.to_string()))?;
+                owners.add(outpoint, &entry);
+            }
+            *cache = Some(owners);
+        }
+        cache.as_ref().unwrap().exclude(vacant, parent, accepting);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{
+        evm::{EvmAccountSnapshot, EvmAddress},
+        mldsa87_primitives::p2pkh_mldsa87_spk,
+    };
+
+    fn lock(id: u8, recipient: u8) -> (TransactionOutpoint, UtxoEntry) {
+        let refund = p2pkh_mldsa87_spk(&[id; 64]);
+        let script = kaspa_txscript::script_class::evm_deposit_lock_script([recipient; 20], 1234, 1, refund.script());
+        (TransactionOutpoint::new(BlockHash::from_bytes([id; 64]), 0), UtxoEntry::new(10, script, 12, false))
+    }
+
+    #[test]
+    fn branch_overlay_preserves_other_locks_and_observes_replacements() {
+        let mut owners = DepositOwners::default();
+        let base = UtxoDiff::new([lock(1, 7), lock(2, 7), lock(3, 8)].into(), Default::default());
+        owners.apply(&base);
+        // The sibling removes both old locks at 7, replacing one of them with a lock at 9.
+        let branch = UtxoDiff::new([lock(2, 9)].into(), [lock(1, 7), lock(2, 7)].into());
+        let accepting = UtxoDiff::new([lock(4, 10)].into(), [lock(3, 8)].into());
+        let candidates = BTreeSet::from([[7; 20], [8; 20], [9; 20], [10; 20], [11; 20]]);
+        let mut vacant = candidates.clone();
+        owners.exclude(&mut vacant, &branch, &accepting);
+        assert_eq!(vacant, BTreeSet::from([[7; 20], [11; 20]]));
+        // On the original branch spending only the first lock cannot vacate 7.
+        let mut sibling = candidates.clone();
+        owners.exclude(&mut sibling, &UtxoDiff::new(Default::default(), [lock(1, 7)].into()), &UtxoDiff::default());
+        assert!(!sibling.contains(&[7; 20]));
+        // Advancing the base and rolling back recover the same occupied set.
+        owners.apply(&branch);
+        owners.apply(&branch.as_reversed());
+        let mut original = candidates;
+        let empty = UtxoDiff::default();
+        owners.exclude(&mut original, &empty, &empty);
+        assert_eq!(original, BTreeSet::from([[9; 20], [10; 20], [11; 20]]));
+    }
+
+    #[test]
+    fn empty_balance_accounts_and_distinct_parent_child_snapshots_still_reserve_addresses() {
+        let snapshot = |ids: &[u8]| EvmStateSnapshot {
+            accounts: ids
+                .iter()
+                .map(|id| EvmAccountSnapshot { address: EvmAddress::from_bytes([*id; 20]), ..Default::default() })
+                .collect(),
+        };
+        let mut vacant = BTreeSet::from([[1; 20], [2; 20], [3; 20], [4; 20]]);
+        exclude_accounts(&mut vacant, &snapshot(&[3, 1]));
+        exclude_accounts(&mut vacant, &snapshot(&[2, 3]));
+        assert_eq!(vacant, BTreeSet::from([[4; 20]]));
+    }
+}

@@ -1,0 +1,424 @@
+//! Canonical PQ account rows. One row stores both the full owner and its current
+//! policy, so a branch delta cannot update a reverse index independently.
+use crate::{Hash64, palw_kernel_route_v1::PalwKernelRouteStateV1, palw_state_v2::PalwDeltaEntryV2};
+use borsh::{BorshDeserialize, BorshSerialize};
+use kaspa_hashes::blake2b_512_keyed;
+use misaka_pq_auth::account::AccountPolicy;
+use std::io::{Error, ErrorKind, Result};
+
+pub mod native;
+
+pub use misaka_pq_auth::evm::{SpendContext, claimed_binding};
+
+/// Compiled network rules. The fixed runtime code embeds its approved admin;
+/// every permissible delegate has its own reviewed address and runtime hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContractPin {
+    pub address: [u8; 20],
+    pub runtime_hash: [u8; 32],
+    pub delegates: &'static [[u8; 20]],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaunchRules {
+    pub activation_daa: u64,
+    pub slh_verify_gas: std::num::NonZeroU64,
+    pub contracts: &'static [ContractPin],
+    /// Sorted internal addresses encumbered by legacy rights at migration,
+    /// including rights held in reviewed contracts' own storage.
+    pub legacy_reserved: &'static [[u8; 20]],
+    /// Ordered, independently pre-enrolled SLH recovery keys committed by the network profile.
+    pub recovery_roster: &'static [[u8; 64]],
+    pub recovery_generation: u64,
+}
+
+/// Leased exact-block state for read-only execution. Its registry lives for
+/// the whole call, including all gas-estimation probes.
+pub struct SimulationState {
+    pub state: crate::palw_native_resource_v1::NativeChainStateV1,
+    pub rules: LaunchRules,
+    pub genesis: Hash64,
+}
+
+const FREEZE_MAGIC: &[u8; 8] = b"LMCFRZ01";
+
+/// Accepted-order native lifecycle carriers recognized by the launch profile.
+pub fn is_authority_carrier(payload: &[u8]) -> bool {
+    payload.starts_with(FREEZE_MAGIC) || payload.starts_with(misaka_pq_auth::account::COMMAND_MAGIC)
+}
+
+/// Locate a structurally complete enrollment for batched vacancy lookups. The
+/// state writer independently verifies the owner, both signatures and generation.
+pub fn registration_address(network: Hash64, payload: &[u8]) -> Option<[u8; 20]> {
+    use misaka_pq_auth::account::{COMMAND_MAGIC, KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTES};
+    let body = payload.strip_prefix(COMMAND_MAGIC)?;
+    if body.len() != 66 + KEY_PAIR_BYTES + SIGNATURE_PAIR_BYTES || body[0] != 0 || body[65] > 1 {
+        return None;
+    }
+    Some(internal_address(network, Hash64::from_slice(&body[1..65])))
+}
+
+const TABLE: u8 = 212;
+pub(crate) const FREEZE: &[u8] = b"PQ/emergency-freeze/mldsa87/v1";
+pub(crate) const PREFIX: &[u8] = b"PQ/account/v1/";
+
+#[derive(BorshSerialize, BorshDeserialize)]
+struct Record {
+    owner: Hash64,
+    generation: u64,
+    commitment: Hash64,
+    require_both: bool,
+}
+
+fn encode(policy: AccountPolicy) -> Result<Vec<u8>> {
+    borsh::to_vec(&Record {
+        owner: policy.owner,
+        generation: policy.generation,
+        commitment: policy.key_commitment,
+        require_both: policy.require_both_for_spend,
+    })
+}
+
+pub fn internal_address(network: Hash64, owner: Hash64) -> [u8; 20] {
+    let mut data = [0; 128];
+    data[..64].copy_from_slice(network.as_byte_slice());
+    data[64..].copy_from_slice(owner.as_byte_slice());
+    let digest = blake2b_512_keyed(b"MISAKA/evm/account-index/v1", &data);
+    let mut address = [0; 20];
+    address.copy_from_slice(&digest.as_byte_slice()[..20]);
+    address
+}
+
+/// The launch EVM uses Shanghai. Its nine standard precompiles, the MISAKA
+/// protocol handlers and model facade namespace are never user accounts.
+pub fn protocol_address(bytes: [u8; 20]) -> bool {
+    use crate::evm::{EvmAddress, MISAKA_MLDSA_VERIFY_PRECOMPILE, MISAKA_WITHDRAW_PRECOMPILE,
+        model_market::{MISAKA_MODEL_REGISTRY_PRECOMPILE, MISAKA_MODEL_AMM_PRECOMPILE,
+            MISAKA_MODEL_POSITION_PRECOMPILE, MISAKA_MODEL_WRITER, is_facade_shaped}};
+    let address = EvmAddress::from_bytes(bytes);
+    bytes[..19] == [0; 19] && bytes[19] <= 9 || is_facade_shaped(&address)
+        || [MISAKA_WITHDRAW_PRECOMPILE, MISAKA_MLDSA_VERIFY_PRECOMPILE, MISAKA_MODEL_REGISTRY_PRECOMPILE,
+            MISAKA_MODEL_AMM_PRECOMPILE, MISAKA_MODEL_POSITION_PRECOMPILE, MISAKA_MODEL_WRITER].contains(&address)
+}
+
+fn key(address: [u8; 20]) -> Vec<u8> {
+    [PREFIX, &address].concat()
+}
+
+fn invalid(reason: &'static str) -> Error {
+    Error::new(ErrorKind::InvalidData, reason)
+}
+
+fn decode(network: Hash64, key: &[u8], raw: &[u8]) -> Result<AccountPolicy> {
+    let record: Record = borsh::from_slice(raw)?;
+    if key.strip_prefix(PREFIX) != Some(internal_address(network, record.owner).as_slice()) {
+        return Err(invalid("PQ policy owner does not match its internal address"));
+    }
+    Ok(AccountPolicy {
+        owner: record.owner,
+        generation: record.generation,
+        key_commitment: record.commitment,
+        require_both_for_spend: record.require_both,
+    })
+}
+
+/// Retained for historical verification. The v1 emergency authority can
+/// only stop new uses of the normal scheme and has no unfreeze operation.
+#[derive(BorshSerialize, BorshDeserialize)]
+struct FreezeRecord {
+    roster_generation: u64,
+    signed_parent: Hash64,
+    boundary: u64,
+    decision: Hash64,
+}
+
+/// Validate a journal's forward transition, including while reverting it.
+pub(crate) fn check_delta(network: Hash64, table: u8, key: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Result<()> {
+    if table == TABLE && key == FREEZE {
+        if old.is_some() {
+            return Err(invalid("PQ emergency freeze must be an immutable insertion"));
+        }
+        borsh::from_slice::<FreezeRecord>(new.ok_or_else(|| invalid("missing PQ freeze record"))?)?;
+        return Ok(());
+    }
+    if table != TABLE || !key.starts_with(PREFIX) {
+        return Ok(());
+    }
+    let next = decode(network, key, new.ok_or_else(|| invalid("PQ policy deletion"))?)?;
+    let valid = match old {
+        None => next.generation == 0,
+        Some(raw) => {
+            let prior = decode(network, key, raw)?;
+            prior.owner == next.owner && prior.generation.checked_add(1) == Some(next.generation)
+        }
+    };
+    if !valid {
+        return Err(invalid("invalid PQ policy generation transition"));
+    }
+    Ok(())
+}
+
+impl PalwKernelRouteStateV1 {
+    pub fn pq_normal_active(&self, daa: u64) -> Result<bool> {
+        match self.aux.get(&(TABLE, FREEZE.to_vec())) {
+            Some(raw) => Ok(daa < borsh::from_slice::<FreezeRecord>(raw)?.boundary),
+            None => Ok(true),
+        }
+    }
+
+    pub(crate) fn pq_authority_change(
+        &self, profile: &LaunchRules, parent: Hash64, daa: u64, payload: &[u8],
+        vacant: impl FnOnce([u8; 20]) -> Result<bool>,
+    ) -> Result<PalwDeltaEntryV2> {
+        if daa < profile.activation_daa {
+            return Err(invalid("PQ authority profile is inactive"));
+        }
+        if payload.starts_with(FREEZE_MAGIC) {
+            return self.pq_freeze_certificate(profile, parent, daa, payload);
+        }
+        self.pq_account_command(daa, payload, |address| {
+            if profile.legacy_reserved.binary_search(&address).is_ok() || profile.contracts.iter().any(|pin| pin.address == address) {
+                return Ok(false);
+            }
+            vacant(address)
+        })
+    }
+
+    /// Compact certificate carried by an accepted lifecycle transaction.
+    /// Signatures have their FIPS 205 size; no wire length is used to allocate.
+    pub fn pq_freeze_certificate(
+        &self, profile: &LaunchRules, parent: Hash64, daa: u64, payload: &[u8],
+    ) -> Result<PalwDeltaEntryV2> {
+        let (boundary, signatures) = payload.strip_prefix(FREEZE_MAGIC)
+            .and_then(|bytes| bytes.split_first_chunk::<8>())
+            .ok_or_else(|| invalid("missing PQ freeze boundary"))?;
+        let rows = signatures.chunks_exact(1 + 29_792);
+        if !rows.remainder().is_empty() || rows.len() > profile.recovery_roster.len() || rows.len() > 64 {
+            return Err(invalid("invalid PQ freeze certificate size"));
+        }
+        let votes: Vec<_> = rows.map(|row| (row[0], &row[1..])).collect();
+        self.pq_freeze_delta(profile, parent, daa, u64::from_be_bytes(*boundary), &votes)
+    }
+
+    /// The fixed roster comes exclusively from the consensus profile. The
+    /// certificate carries seat indices and signatures, never authority keys.
+    pub fn pq_freeze_delta(
+        &self,
+        profile: &LaunchRules,
+        selected_parent: Hash64,
+        daa: u64,
+        boundary: u64,
+        votes: &[(u8, &[u8])],
+    ) -> Result<PalwDeltaEntryV2> {
+        let authority = misaka_pq_auth::freeze::FreezeContext {
+            network: Hash64::from_bytes(self.header.policy.network_domain),
+            parent: selected_parent,
+            generation: profile.recovery_generation,
+            recovery_keys: profile.recovery_roster,
+        };
+        if daa < profile.activation_daa
+            || self.aux.contains_key(&(TABLE, FREEZE.to_vec()))
+            || !authority.authorizes_mldsa_freeze(daa, boundary, votes)
+        {
+            return Err(invalid("invalid or repeated PQ emergency freeze"));
+        }
+        let record = FreezeRecord {
+            roster_generation: authority.generation,
+            signed_parent: selected_parent,
+            boundary,
+            decision: authority.message(boundary).ok_or_else(|| invalid("invalid recovery roster"))?,
+        };
+        Ok(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: FREEZE.to_vec(), old: None, new: Some(borsh::to_vec(&record)?) })
+    }
+
+    /// Reverse lookup for a recipient of a protected asset. Decode verifies the
+    /// full owner against the internal address on the same branch.
+    pub fn pq_address_bound(&self, address: [u8; 20]) -> Result<bool> {
+        let k = (TABLE, key(address));
+        let Some(raw) = self.aux.get(&k) else { return Ok(false) };
+        decode(Hash64::from_bytes(self.header.policy.network_domain), &k.1, raw)?;
+        Ok(true)
+    }
+
+    /// A truncated-address collision never confers control over the occupant.
+    pub fn pq_account(&self, owner: Hash64, address: [u8; 20]) -> Result<Option<AccountPolicy>> {
+        let network = Hash64::from_bytes(self.header.policy.network_domain);
+        if internal_address(network, owner) != address {
+            return Ok(None);
+        }
+        let k = (TABLE, key(address));
+        self.aux.get(&k).map(|raw| decode(network, &k.1, raw)).transpose().map(|p| p.filter(|p| p.owner == owner))
+    }
+
+    pub(crate) fn check_pq_accounts(&self) -> Result<()> {
+        self.pq_normal_active(0)?;
+        let network = Hash64::from_bytes(self.header.policy.network_domain);
+        for ((table, key), value) in self.aux.range((TABLE, PREFIX.to_vec())..) {
+            if *table != TABLE || !key.starts_with(PREFIX) {
+                break;
+            }
+            decode(network, key, value)?;
+        }
+        Ok(())
+    }
+
+    /// Decode the complete account command from an accepted native carrier.
+    /// Key and witness sizes are fixed by the v1 suite. No trailing bytes or
+    /// wire-supplied key lengths are permitted.
+    pub fn pq_account_command(
+        &self,
+        daa: u64,
+        payload: &[u8],
+        vacant: impl FnOnce([u8; 20]) -> Result<bool>,
+    ) -> Result<PalwDeltaEntryV2> {
+        use misaka_pq_auth::account::{COMMAND_MAGIC, KEY_PAIR_BYTES as KEY_PAIR, SIGNATURE_PAIR_BYTES as SIGNATURE_PAIR};
+        let body = payload.strip_prefix(COMMAND_MAGIC).ok_or_else(|| invalid("unknown PQ command format"))?;
+        let (&op, rest) = body.split_first().ok_or_else(|| invalid("missing PQ command tag"))?;
+        let (owner, rest) = rest.split_first_chunk::<64>().ok_or_else(|| invalid("missing PQ owner"))?;
+        let (&flag, rest) = rest.split_first().ok_or_else(|| invalid("missing PQ policy flag"))?;
+        if flag > 1 {
+            return Err(invalid("invalid PQ policy flag"));
+        }
+        let owner = Hash64::from_bytes(*owner);
+        let (keys, rest) = rest.split_at_checked(KEY_PAIR).ok_or_else(|| invalid("short PQ public keys"))?;
+        let normal_active = self.pq_normal_active(daa)?;
+        if op == 2 {
+            if normal_active || rest.len() != 29792 + KEY_PAIR + SIGNATURE_PAIR {
+                return Err(invalid("PQ recovery is unavailable or incorrectly sized"));
+            }
+            let (authorization, rest) = rest.split_at(29792);
+            let (new_keys, possession) = rest.split_at(KEY_PAIR);
+            let network = Hash64::from_bytes(self.header.policy.network_domain);
+            let address = internal_address(network, owner);
+            let prior = self.pq_account(owner, address)?.ok_or_else(|| invalid("no pre-enrolled PQ recovery key"))?;
+            if prior.require_both_for_spend != (flag == 1) {
+                return Err(invalid("emergency recovery cannot change the spend policy"));
+            }
+            let next = prior
+                .recover(network, keys, authorization, new_keys, possession)
+                .ok_or_else(|| invalid("invalid PQ recovery authorization or possession"))?;
+            return Self::replace_pq_policy(address, prior, next);
+        }
+        if !normal_active {
+            return Err(invalid("normal PQ enrollment and rotation are frozen"));
+        }
+        let (signatures, rest) = rest.split_at_checked(SIGNATURE_PAIR).ok_or_else(|| invalid("short PQ authorization"))?;
+        match op {
+            0 if rest.is_empty() => self.enroll_pq_account(owner, keys, signatures, flag == 1, vacant),
+            1 if rest.len() == KEY_PAIR + SIGNATURE_PAIR => {
+                let (next_keys, possession) = rest.split_at(KEY_PAIR);
+                self.rotate_pq_account(owner, keys, signatures, next_keys, possession, flag == 1)
+            }
+            _ => Err(invalid("invalid PQ command operation or payload length")),
+        }
+    }
+
+    /// The caller checks the launch fence and supplies a selected-branch
+    /// vacancy lookup covering balances, code, legacy obligations and protocol
+    /// addresses. Fail closed if that lookup has no authoritative result.
+    fn enroll_pq_account(
+        &self,
+        owner: Hash64,
+        keys: &[u8],
+        signatures: &[u8],
+        require_both: bool,
+        vacant: impl FnOnce([u8; 20]) -> Result<bool>,
+    ) -> Result<PalwDeltaEntryV2> {
+        let network = Hash64::from_bytes(self.header.policy.network_domain);
+        let address = internal_address(network, owner);
+        let key = key(address);
+        if protocol_address(address) || address == crate::evm::WMISAKA_ADDRESS.as_bytes()
+            || self.aux.contains_key(&(TABLE, key.clone())) || !vacant(address)? {
+            return Err(invalid("PQ internal address already occupied or reserved"));
+        }
+        let policy = AccountPolicy::enroll(network, owner, None, keys, signatures, require_both)
+            .ok_or_else(|| invalid("invalid PQ enrollment"))?;
+        Ok(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(encode(policy)?) })
+    }
+
+    fn rotate_pq_account(
+        &self,
+        owner: Hash64,
+        old_keys: &[u8],
+        authorization: &[u8],
+        new_keys: &[u8],
+        possession: &[u8],
+        require_both: bool,
+    ) -> Result<PalwDeltaEntryV2> {
+        let network = Hash64::from_bytes(self.header.policy.network_domain);
+        let address = internal_address(network, owner);
+        let previous = self.pq_account(owner, address)?.ok_or_else(|| invalid("missing PQ owner binding"))?;
+        let next = previous
+            .rotate(network, old_keys, authorization, new_keys, possession, require_both)
+            .ok_or_else(|| invalid("invalid PQ key rotation"))?;
+        Self::replace_pq_policy(address, previous, next)
+    }
+
+    fn replace_pq_policy(address: [u8; 20], previous: AccountPolicy, next: AccountPolicy) -> Result<PalwDeltaEntryV2> {
+        Ok(PalwDeltaEntryV2::KernelRouteRow {
+            table: TABLE,
+            key: key(address),
+            old: Some(encode(previous)?),
+            new: Some(encode(next)?),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+    use misaka_palw_kernel::rows::LedgerScalarsV1;
+
+    #[test]
+    fn freeze_applies_at_boundary_and_rejects_replacement() {
+        let network = Hash64::from_u64_word(1);
+        let parent = Hash64::from_u64_word(2);
+        let policy = palw_kernel_route_policy_v1(network, parent);
+        let mut route = PalwKernelRouteStateV1::new(policy, None, LedgerScalarsV1::default());
+        let record = FreezeRecord { roster_generation: 1, signed_parent: parent, boundary: 42, decision: network };
+        let raw = borsh::to_vec(&record).unwrap();
+        assert!(route.pq_normal_active(42).unwrap());
+        assert!(check_delta(network, TABLE, FREEZE, None, Some(&raw)).is_ok());
+        assert!(check_delta(network, TABLE, FREEZE, Some(&raw), Some(&raw)).is_err());
+        route.aux.insert((TABLE, FREEZE.to_vec()), raw);
+        assert!(route.pq_normal_active(41).unwrap());
+        assert!(!route.pq_normal_active(42).unwrap());
+        let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
+        assert!(!restored.pq_normal_active(43).unwrap());
+    }
+
+    #[test]
+    fn selected_branch_binding_survives_restore_and_rejects_occupied_slots() {
+        let network = Hash64::from_u64_word(1);
+        let owner = Hash64::from_u64_word(2);
+        let policy = palw_kernel_route_policy_v1(network, owner);
+        let network = Hash64::from_bytes(policy.network_domain);
+        let mut route = PalwKernelRouteStateV1::new(policy, None, LedgerScalarsV1::default());
+        let address = internal_address(network, owner);
+        let row = AccountPolicy { owner, generation: 0, key_commitment: network, require_both_for_spend: true };
+        let raw = encode(row).unwrap();
+        let key = key(address);
+        assert!(check_delta(network, TABLE, &key, None, Some(&raw)).is_ok());
+        assert!(check_delta(network, TABLE, &key, Some(&raw), Some(&raw)).is_err());
+        let successor = encode(AccountPolicy { generation: 1, ..row }).unwrap();
+        assert!(check_delta(network, TABLE, &key, Some(&raw), Some(&successor)).is_ok());
+        assert!(check_delta(network, TABLE, &key, Some(&raw), None).is_err());
+        route.aux.insert((TABLE, key.clone()), raw.clone());
+        assert!(route.enroll_pq_account(owner, &[], &[], false, |_| panic!("occupied address")).is_err());
+        let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
+        let served = PalwKernelRouteStateV1::from_served_rows_v1(
+            &borsh::to_vec(&route.header).unwrap(),
+            route.rows.iter().chain(&route.aux).map(|((table, key), value)| (*table, key.clone(), value.clone())),
+            &route.ledger_root(),
+            &route.aux_root(),
+        )
+        .unwrap();
+        assert_eq!(served.pq_account(owner, address).unwrap(), Some(row));
+        assert_eq!(restored.aux_root(), route.aux_root());
+        assert_eq!(restored.pq_account(owner, address).unwrap(), Some(row));
+        assert!(restored.pq_account(network, address).unwrap().is_none());
+        route.aux.insert((TABLE, key), encode(AccountPolicy { owner: network, ..row }).unwrap());
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&route).unwrap()).is_err());
+    }
+}

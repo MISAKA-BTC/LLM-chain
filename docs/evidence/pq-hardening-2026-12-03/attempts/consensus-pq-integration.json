@@ -1,0 +1,27 @@
+{
+  "name": "consensus-pq-integration",
+  "cargo_args": [
+    "test",
+    "--locked",
+    "-p",
+    "kaspa-consensus",
+    "--features",
+    "evm",
+    "--test",
+    "pq_utxo_commitment_v2",
+    "--test",
+    "pq_db_compatibility"
+  ],
+  "build_jobs": "2",
+  "cflags": "-g0",
+  "cxxflags": "-g0",
+  "status": "compilation_failed_before_tests",
+  "failed_component": "kaspa-consensus-core library code generation with evm and private-integration-config",
+  "compiler_termination": "signal 9 SIGKILL",
+  "tests_executed": 0,
+  "wrapper_termination": 130,
+  "note": "After rustc failed, remaining native compilation was deliberately interrupted; no test result is counted. Package opt-level=0/debug=0 overrides were in force.",
+  "log": "consensus-pq-integration.log",
+  "test_summaries": [],
+  "evidence_role": "earlier_attempt_not_counted"
+}

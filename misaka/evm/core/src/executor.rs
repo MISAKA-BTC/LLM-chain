@@ -134,6 +134,7 @@ pub struct EvmBlockInput<'a> {
 /// **ADR-0089 Decisions 2, 6 and 9, as the executor is told them by consensus.**
 #[derive(Clone)]
 pub struct EvmMarketInput<'a> {
+    pub pq: Option<PqExecutionAuthority<'a>>,
     /// The fold's rows at the block's selected parent (`PalwChainStateV2::evm_view_v1`). `None`
     /// ⇒ the market's doors are not registered whatever the fences say.
     pub palw_view: Option<std::sync::Arc<PalwEvmViewV1>>,
@@ -152,6 +153,7 @@ pub struct EvmMarketInput<'a> {
 impl Default for EvmMarketInput<'_> {
     fn default() -> Self {
         Self {
+            pq: None,
             palw_view: None,
             palw_view_owned_v2: None,
             fences: PalwEvmMarketFencesV1::default(),
@@ -234,7 +236,7 @@ pub fn execute_block_evm(
     if input.market.palw_view.is_some() && input.market.palw_view_owned_v2.is_some() {
         return Err(EvmExecError::InvariantViolation("both legacy and retained market views supplied".into()));
     }
-    execute_block_evm_inner_v2(state_db, input, input.market.palw_view_owned_v2.clone())
+    execute_block_evm_inner_v2(state_db, input, input.market.palw_view_owned_v2.clone(), input.market.pq.as_ref())
 }
 
 /// Replay-only retained market input; consensus keeps the original entry point.
@@ -247,13 +249,50 @@ pub fn execute_block_evm_with_retained_market_v2(
     if input.market.palw_view.is_some() || input.market.palw_view_owned_v2.is_some() {
         return Err(EvmExecError::InvariantViolation("both legacy and retained replay market views supplied".into()));
     }
-    execute_block_evm_inner_v2(state_db, input, Some(view))
+    execute_block_evm_inner_v2(state_db, input, Some(view), input.market.pq.as_ref())
+}
+
+/// Values resolved from the selected parent when executing the PQ ruleset.
+#[derive(Clone)]
+pub struct PqExecutionAuthority<'a> {
+    pub registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    pub legacy_reserved: &'static [[u8; 20]],
+    pub fixed_contracts: std::sync::Arc<crate::pq_assets::FixedContracts>,
+    /// Fixed by the launch network profile before activation.
+    pub slh_verify_gas: std::num::NonZeroU64,
+    pub genesis: kaspa_hashes::Hash64,
+}
+
+impl<'a> PqExecutionAuthority<'a> {
+    pub fn from_profile(
+        registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
+        rules: &kaspa_consensus_core::pq_accounts::LaunchRules,
+        genesis: kaspa_hashes::Hash64,
+    ) -> Option<Self> {
+        let fixed_contracts = std::sync::Arc::new(crate::pq_assets::reviewed_contracts(rules.contracts)?);
+        Some(Self { registry, fixed_contracts, legacy_reserved: rules.legacy_reserved, slh_verify_gas: rules.slh_verify_gas, genesis })
+    }
+}
+
+pub(crate) fn decode_profile_candidate(
+    raw: &[u8], pq: Option<&PqExecutionAuthority>, chain_id: u64, daa: u64,
+) -> Result<Result<revm::primitives::TxEnv, crate::tx::TxDecodeError>, EvmExecError> {
+    let Some(auth) = pq else { return Ok(crate::tx::decode_tx_to_env(raw)) };
+    let normal_active = auth.registry.pq_normal_active(daa).map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?;
+    let binding = match misaka_pq_auth::evm::claimed_binding(raw) {
+        Some((owner, sender)) => auth.registry.pq_account(owner, sender)
+            .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?
+            .map(|policy| misaka_pq_auth::evm::SpendContext { genesis: auth.genesis, chain_id, daa, sender, policy, normal_active }),
+        None => None,
+    };
+    Ok(crate::tx::decode_pq_tx_to_env(raw, |_, _| binding))
 }
 
 fn execute_block_evm_inner_v2(
     mut state_db: CacheDB<EmptyDB>,
     input: &EvmBlockInput,
     retained_view: Option<kaspa_consensus_core::evm::view_owned_v2::NativeEvmViewOwnedV2>,
+    pq: Option<&PqExecutionAuthority>,
 ) -> Result<(EvmExecutionResult, CacheDB<EmptyDB>), EvmExecError> {
     let parent_state_root = input.parent.map(|p| p.state_root).unwrap_or(EVM_GENESIS_STATE_ROOT);
     let coinbase = to_revm_address(&input.payload.evm_coinbase);
@@ -270,6 +309,8 @@ fn execute_block_evm_inner_v2(
     // block was validated with, and a block that claims another cap does not reconstruct.
     let derived = env::EvmDerivedEnv { gas_limit: input.user_gas_cap.max(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK), ..derived };
 
+    let decode_candidate = |raw: &[u8]| decode_profile_candidate(raw, pq, derived.chain_id, input.daa_score);
+
     let mut gas_used: u64 = 0;
     let mut applied_claims: Vec<DepositClaim> = Vec::new();
     // ADR-0089 Decision 6: the settlements the block carries, checked against the list its
@@ -280,6 +321,17 @@ fn execute_block_evm_inner_v2(
     let mut market_burned_wei: u128 = 0;
     let mut market_credited_wei: u128 = 0;
     let writer = to_revm_address(&MISAKA_MODEL_WRITER);
+
+    let check_recipient = |db: &mut CacheDB<EmptyDB>, address: Address| -> Result<(), EvmExecError> {
+        if let Some(auth) = pq {
+            let hash = db.load_account(address).map_err(|e| EvmExecError::InvalidTx(format!("protected recipient: {e:?}")))?.info.code_hash;
+            if !crate::pq_assets::eligible(&auth.registry, &auth.fixed_contracts, address, hash)
+                .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))? {
+                return Err(EvmExecError::InvalidTx(format!("unbound or unreviewed protected recipient {address}")));
+            }
+        }
+        Ok(())
+    };
 
     // 1. Bounded deposit claims, applied before user txs (design §3.2): credit
     //    `(amount − claim_tip) × EVM_NATIVE_SCALE` wei to the deposit address
@@ -293,8 +345,12 @@ fn execute_block_evm_inner_v2(
                 let tip_sompi = claim.claim_tip_sompi.min(claim.amount_sompi);
                 let credit_wei = U256::from((claim.amount_sompi - tip_sompi) as u128 * EVM_NATIVE_SCALE as u128);
                 let tip_wei = U256::from(tip_sompi as u128 * EVM_NATIVE_SCALE as u128);
+                if !credit_wei.is_zero() {
+                    check_recipient(&mut state_db, to_revm_address(&claim.evm_address))?;
+                }
                 credit_balance(&mut state_db, to_revm_address(&claim.evm_address), credit_wei)?;
                 if !tip_wei.is_zero() {
+                    check_recipient(&mut state_db, coinbase)?;
                     credit_balance(&mut state_db, coinbase, tip_wei)?;
                 }
                 gas_used = gas_used.saturating_add(SYSTEM_DEPOSIT_GAS_PER_CLAIM);
@@ -422,7 +478,7 @@ fn execute_block_evm_inner_v2(
                 outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 5 });
                 continue;
             }
-            let txenv = match crate::tx::decode_tx_to_env(&cand.raw) {
+            let txenv = match decode_candidate(&cand.raw)? {
                 Ok(t) => t,
                 Err(_) => {
                     // Defensive: class-1 material (syntactically inadmissible) that
@@ -482,7 +538,10 @@ fn execute_block_evm_inner_v2(
     // (tip reroute / F002 burn) go through `evm.db_mut()` instead of dropping
     // and re-borrowing the CacheDB.
     let basefee = derived.base_fee_per_gas;
+    let slh_gas = pq.map(|p| p.slh_verify_gas);
+    let pq_active = pq.is_some();
     let mut evm = Evm::builder()
+        .with_external_context(pq)
         .with_db(&mut state_db)
         .with_spec_id(crate::EVM_SPEC_ID)
         .modify_cfg_env(|c| c.chain_id = derived.chain_id)
@@ -502,7 +561,10 @@ fn execute_block_evm_inner_v2(
         // F003 iff its fence is active. Both executor and the eth_call simulator
         // register through this one fn so they can never diverge (parity).
         .append_handler_register_box(Box::new(move |h| {
-            crate::precompiles::register_all_misaka_precompiles(h, f003_active, market_for_seam.clone())
+            crate::precompiles::register_for_profile(h, f003_active, market_for_seam.clone(), slh_gas);
+            if pq_active {
+                crate::pq_assets::register(h, market_for_seam.clone());
+            }
         }))
         .build();
     if !gas_pool_v2 {
@@ -646,7 +708,7 @@ fn execute_block_evm_inner_v2(
                 outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 3 });
                 continue;
             }
-            let txenv = match crate::tx::decode_tx_to_env(&cand.raw) {
+            let txenv = match decode_candidate(&cand.raw)? {
                 Ok(t) => t,
                 Err(_) => {
                     skipped_tx_count += 1; // class 1 (defensive; unreachable for a body-valid payload)
@@ -1930,6 +1992,7 @@ mod tests {
         expected: &'a [PalwEvmSettlementV1],
     ) -> EvmMarketInput<'a> {
         EvmMarketInput {
+            pq: None,
             palw_view: Some(view.clone()),
             palw_view_owned_v2: None,
             fences: PalwEvmMarketFencesV1 {

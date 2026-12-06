@@ -1513,6 +1513,10 @@ impl ConsensusApi for Consensus {
         }
     }
 
+    fn native_pq_witness_relay_active(&self) -> bool {
+        self.config.params.evm_pq_launch.is_some_and(|rules| self.get_virtual_daa_score() >= rules.activation_daa)
+    }
+
     fn get_virtual_daa_score(&self) -> u64 {
         self.lkg_virtual_state.load().daa_score
     }
@@ -1588,6 +1592,37 @@ impl ConsensusApi for Consensus {
         self.read_holder_state(tip, |state, _| {
             let point = state.last_point().filter(|p| p.block == tip).ok_or_else(|| std::io::Error::other("missing selected state"))?;
             Ok((point.daa_score, state.tb1_conflict_status(assignment, seat)?))
+        })
+    }
+
+    fn pq_evm_simulation_state(&self, block: BlockHash, execution_daa: u64)
+        -> std::io::Result<Option<kaspa_consensus_core::pq_accounts::SimulationState>>
+    {
+        let Some(rules) = self.config.params.evm_pq_launch else { return Ok(None) };
+        let header = self.headers_store.get_header(block).map_err(std::io::Error::other)?;
+        if execution_daa < rules.activation_daa {
+            return Ok(None);
+        }
+        let state = self.virtual_processor.palw_evm_post_state_owned_v2(block).map_err(std::io::Error::other)?
+            .ok_or_else(|| std::io::Error::other("missing PQ simulation state"))?;
+        if header.daa_score > execution_daa || state.last_point().map_or(block != self.config.params.genesis.hash, |p| p.block != block || p.daa_score != header.daa_score) {
+            return Err(std::io::Error::other("PQ simulation state differs from requested block"));
+        }
+        Ok(Some(kaspa_consensus_core::pq_accounts::SimulationState { state, rules, genesis: self.config.params.genesis.hash }))
+    }
+
+    fn pq_evm_spend_context(
+        &self, tip: BlockHash, daa: u64, owner: BlockHash, sender: [u8; 20],
+    ) -> std::io::Result<Option<kaspa_consensus_core::pq_accounts::SpendContext>> {
+        self.read_holder_state(tip, |state, _| {
+            state.last_point().filter(|p| p.block == tip && p.daa_score <= daa)
+                .ok_or_else(|| std::io::Error::other("missing PQ state at selected parent"))?;
+            let registry = state.kernel_route().ok_or_else(|| std::io::Error::other("missing PQ registry"))?;
+            let normal_active = registry.pq_normal_active(daa)?;
+            Ok(registry.pq_account(owner, sender)?.map(|policy| kaspa_consensus_core::pq_accounts::SpendContext {
+                genesis: self.config.params.genesis.hash,
+                chain_id: kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, sender, policy, normal_active,
+            }))
         })
     }
 
@@ -5106,19 +5141,20 @@ impl ConsensusApi for Consensus {
     }
 
     fn import_pruning_point_utxo_set_for_session(&self, session: PruningImportSessionV1, multiset: MuHash) -> PruningImportResult<()> {
-        self.virtual_processor.with_pruning_import_session(Some(session), |state| {
-            if !state.utxos_started || state.utxos_imported {
-                return Err(PruningImportError::PruningImportSessionRefused {
-                    point: session.point,
-                    epoch: session.epoch,
-                    reason: "UTXO finalize is outside the active stream phase".into(),
-                });
-            }
-            self.virtual_processor.import_pruning_point_utxo_set(session.point, multiset)?;
-            let mut state = state.clone();
-            state.utxos_imported = true;
-            self.virtual_processor.set_pruning_import_phase(&state)
-        })
+        self.virtual_processor.finish_pruning_utxos_for_session(session, multiset, None)
+    }
+
+    fn import_pruning_utxos_with_pq_parent(
+        &self, session: PruningImportSessionV1, multiset: MuHash, parent: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
+    ) -> PruningImportResult<()> {
+        self.virtual_processor.finish_pruning_utxos_for_session(session, multiset, Some(parent))
+    }
+
+    fn pq_pruning_parent_for_serve(&self, requested: BlockHash) -> Result<Option<(
+        kaspa_consensus_core::palw_native_resource_v1::NativeStateCarriageV1,
+        Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
+    )>, String> {
+        self.virtual_processor.pq_pruning_parent_for_serve(requested)
     }
 
     fn import_pruning_point_evm_state_for_session(

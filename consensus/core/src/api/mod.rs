@@ -437,6 +437,9 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Mempool size policy for native dual-signature inputs at the virtual DAA.
+    fn native_pq_witness_relay_active(&self) -> bool { false }
+
     fn get_virtual_daa_score(&self) -> u64 {
         unimplemented!()
     }
@@ -498,6 +501,18 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_tb1_conflict_status(&self, _tip: BlockHash, _assignment: BlockHash, _seat: u8)
         -> std::io::Result<(u64, Option<crate::palw_tb1::release_batch_carrier::common_conflict::ConflictStatus>)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 conflict accounting unavailable"))
+    }
+
+    fn pq_evm_simulation_state(&self, _block: BlockHash, _execution_daa: u64) -> std::io::Result<Option<crate::pq_accounts::SimulationState>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "historical PQ simulation authority unavailable"))
+    }
+
+    /// Resolve one PQ binding on the named branch. Missing branch data is an
+    /// error; an absent or unbound owner returns None.
+    fn pq_evm_spend_context(
+        &self, _tip: BlockHash, _daa: u64, _owner: BlockHash, _address: [u8; 20],
+    ) -> std::io::Result<Option<crate::pq_accounts::SpendContext>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "PQ branch registry unavailable"))
     }
 
     fn palw_exec_credit_state(&self, _tip: BlockHash, _work: BlockHash)
@@ -1812,6 +1827,17 @@ pub trait ConsensusApi: Send + Sync {
     fn import_pruning_point_utxo_set_for_session(&self, session: PruningImportSessionV1, multiset: MuHash) -> PruningImportResult<()> {
         unimplemented!()
     }
+
+    fn import_pruning_utxos_with_pq_parent(
+        &self, session: PruningImportSessionV1, _multiset: MuHash, _parent: crate::palw_state_v2::PalwStateCarriageV2,
+    ) -> PruningImportResult<()> {
+        Err(crate::errors::pruning::PruningImportError::PruningPointImportContextUnavailable(session.point, "PQ predecessor import unavailable".into()))
+    }
+
+    /// Optional compressed snapshot for the exact predecessor of a PQ-active pruning point.
+    fn pq_pruning_parent_for_serve(&self, _requested: BlockHash) -> Result<Option<(
+        crate::palw_native_resource_v1::NativeStateCarriageV1, Option<crate::palw_native_resource_v1::NativeDemandLeaseV1>,
+    )>, String> { Ok(None) }
 
     fn import_pruning_point_evm_state_for_session(
         &self,

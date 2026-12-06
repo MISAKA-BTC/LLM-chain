@@ -21,11 +21,13 @@ blake2b_simd.workspace = true
 borsh.workspace = true
 rand_chacha.workspace = true
 serde.workspace = true
+sha3.workspace = true
 
 # For the exhuative tests, should only be enabled with release
 rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
+bincode.workspace = true
 criterion.workspace = true
 rand.workspace = true
 

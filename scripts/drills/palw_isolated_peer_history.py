@@ -77,22 +77,30 @@ def checked_manifest(src):
     return manifest
 
 
-def copy_database(src, app):
+def copy_database(src, app, table_cache=None):
+    # A cold test donor can supply immutable RocksDB tables. Independently copy
+    # all writable files and verify the result against the sealed reference.
     dest = app / "misaka-testnet-12/datadir"
     dest.mkdir(parents=True)
     if src is not None:
         original = checked_manifest(src)
-        subprocess.run(["cp", "-a", "--reflink=auto", f"{src}/.", str(dest)], check=True)
+        if table_cache is None:
+            subprocess.run(["cp", "-a", "--reflink=auto", f"{src}/.", str(dest)], check=True)
+        else:
+            subprocess.run(["rsync", "-a", "--checksum", "--include=*/", "--include=*.sst", "--exclude=*",
+                            f"--link-dest={table_cache}", f"{src}/", f"{dest}/"], check=True)
+            subprocess.run(["rsync", "-a", "--exclude=*.sst", f"{src}/", f"{dest}/"], check=True)
         require(original == checked_manifest(dest) == checked_manifest(src), "database changed during copy")
         (app.parent / (app.name + "-input.json")).write_text(json.dumps(original, sort_keys=True))
 
 
-def start(stack, binary, app, p2p, port, peers, archival):
+def start(stack, binary, app, p2p, port, peers, archival, params_file=None):
     log = stack.enter_context((app.parent / (app.name + ".log")).open("xb"))
     proc = subprocess.Popen([
         str(binary), "--testnet", "--netsuffix=12", f"--appdir={app}", "--utxoindex", "--nogrpc",
         "--nodnsseed", "--disable-upnp", f"--listen=127.0.0.1:{p2p}", f"--rpclisten-json=127.0.0.1:{port}",
         "--palw-host-memory-share=3221225472", "--ram-scale=0.1", "--async-threads=2",
+        *([f"--override-params-file={params_file}"] if params_file else []),
         *peers, *(["--archival"] if archival else []),
     ], cwd=app.parent, env={"PATH": os.environ["PATH"], "HOME": str(app.parent), "TMPDIR": str(app.parent)}, stdout=log, stderr=subprocess.STDOUT)
     def stop():
@@ -121,10 +129,16 @@ def main():
     ap.add_argument("--binary", type=Path, required=True)
     ap.add_argument("--sha256", required=True)
     ap.add_argument("--commit", required=True)
+    ap.add_argument("--params-file", type=Path, help="candidate's approved non-mainnet consensus overrides")
+    ap.add_argument("--params-sha256", help="expected SHA256 of the exact override file")
+    ap.add_argument("--source-declaration", nargs=3, metavar=("CLASS_ID", "SHA256", "PATH"), action="append", default=[],
+                    help="authenticate this declaration on the isolated donor using the candidate node")
     ap.add_argument("--source-db", type=Path, required=True, help="sealed canonical datadir")
+    ap.add_argument("--donor-table-cache", type=Path, help="reuse immutable SSTs from a stopped disposable donor in this scratch directory")
     ap.add_argument("--old-db", type=Path, help="sealed off-branch datadir for reorg")
     ap.add_argument("--old-tip", type=hash64)
     ap.add_argument("--pin", type=hash64, required=True, help="expected source tip")
+    ap.add_argument("--receiver-checkpoint", help="operator checkpoint in DAA:block-hash:params-id form")
     ap.add_argument("--archival", action="store_true", help="start receiver in archival mode")
     ap.add_argument("--archival-reference", type=Path, help="check the retained historical body against a captured peer")
     ap.add_argument("--scratch", type=Path, required=True)
@@ -145,14 +159,47 @@ def main():
     datasets = [source] + ([old] if old else [])
     require(all(not scratch.is_relative_to(d) for d in datasets), "scratch must lie outside the source databases")
     sizes = [int(subprocess.check_output(["du", "--apparent-size", "-sB1", d]).split()[0]) for d in datasets]
-    require(shutil.disk_usage(scratch).free > RESERVE + sizes[0] + max(sizes) + 2*GIB, "insufficient copy and sync space")
+    copy_bytes = sum(sizes)
+    table_cache = None
+    if args.donor_table_cache:
+        table_cache = args.donor_table_cache.resolve(strict=True)
+        relative = table_cache.relative_to(scratch).parts
+        require(len(relative) == 4 and relative[0].startswith("palw-peer-history.")
+                and relative[1:] == ("source", "misaka-testnet-12", "datadir")
+                and table_cache not in datasets, "cache must be a separate isolated donor")
+        cached = checked_manifest(table_cache)
+        for name, digest in checked_manifest(source).items():
+            if name.endswith(".sst") and cached.get(name) == digest and (table_cache / name).stat().st_dev == scratch.stat().st_dev:
+                copy_bytes -= (source / name).stat().st_size
+    require(shutil.disk_usage(scratch).free > RESERVE + copy_bytes + max(sizes) + 2*GIB, "insufficient copy and sync space")
     root = Path(tempfile.mkdtemp(prefix="palw-peer-history.", dir=scratch))
     print(f"Retained evidence and private DB copies: {root}", flush=True)
-    copy_database(source, root / "source")
+    require(bool(args.params_file) == bool(args.params_sha256), "profile and its expected digest must be supplied together")
+    profile = None
+    if args.params_file:
+        raw = args.params_file.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == args.params_sha256, "candidate profile digest differs")
+        profile = root / "profile.json"
+        profile.write_bytes(raw)
+    donor_args = ["--outpeers=0"]
+    declarations = {}
+    for class_id, expected_digest, filename in args.source_declaration:
+        require(re.fullmatch(r"[0-9a-f]{128}", class_id) and class_id not in declarations, "invalid or duplicate class ID")
+        raw = Path(filename).read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == expected_digest, "source declaration digest differs")
+        dest = root / f"{class_id}.declaration"
+        dest.write_bytes(raw)
+        donor_args.append(f"--palw-class-carriage={class_id}:{dest}")
+        declarations[class_id] = expected_digest
+    copy_database(source, root / "source", table_cache)
     copy_database(old, root / "receiver")
     deadline = time.monotonic() + args.timeout
     with ExitStack() as stack:
-        recv = start(stack, binary, root/"receiver", 42921, 42922, ["--connect=127.0.0.1:42911"], args.archival)
+        connections = ["--connect=127.0.0.1:42911"]
+        if args.receiver_checkpoint:
+            require(re.fullmatch(r"[0-9]+:[0-9a-f]{128}:[0-9a-f]{64}", args.receiver_checkpoint), "invalid receiver checkpoint")
+            connections.append("--trusted-checkpoint=" + args.receiver_checkpoint)
+        recv = start(stack, binary, root/"receiver", 42921, 42922, connections, args.archival, profile)
         before = await_sink([recv], 42922, root, deadline)
         (root / "before.json").write_text(json.dumps(before))
         expected = args.old_tip or rpc(42922, "getPalwNodeStatus")["genesisHash"]
@@ -161,14 +208,25 @@ def main():
             initial_status = rpc(42922, "getPalwNodeStatus")
             observer = stack.enter_context(closing(WsRpc(port=42922, timeout=60)))
             observer.call("subscribe", {"VirtualChainChanged": {"include_accepted_transaction_ids": True}})
-        server = start(stack, binary, root/"source", 42911, 42912, ["--outpeers=0"], False)
+        server = start(stack, binary, root/"source", 42911, 42912, donor_args, False, profile)
         require(await_sink([recv, server], 42912, root, deadline)["sink"] == args.pin, "source DB is not at pin")
+        if declarations:
+            startup_log = (root / "source.log").read_text()
+            for class_id in declarations:
+                require(f"[palw-class-carriage] adopted the declaration for class {class_id} from" in startup_log,
+                        f"donor did not authenticate declaration for {class_id}")
         if args.old_tip:
             observe_removal(observer, args.old_tip, [recv, server], root, deadline)
             observer.close()
         await_sink([recv, server], 42922, root, deadline, args.pin)
         actual, reference = pinned(42922, args.pin), pinned(42912, args.pin)
         require(actual == reference, "pin differs on receiver and source")
+        if args.receiver_checkpoint:
+            daa, block, fingerprint = args.receiver_checkpoint.split(":")
+            with closing(WsRpc(port=42922, timeout=60)) as client:
+                checkpoint = selected(client, block)
+            require(checkpoint["daa"] == int(daa) and actual["params"] == fingerprint,
+                    "completed receiver does not match the operator checkpoint")
         if args.archival:
             historical = {}
             for h in [actual["genesis"], actual["parent"], args.pin]:
@@ -202,7 +260,7 @@ def main():
             removed = change["removedChainBlockHashes"]
             require(removed and removed[0] == args.old_tip and change["addedChainBlockHashes"], "old selected tip never left")
             (root / "reorg-first-page.json").write_text(json.dumps(change))
-        report = dict(commit=args.commit, sha256=args.sha256, before=expected, final=actual, archival=args.archival,
+        report = dict(receiverCheckpoint=args.receiver_checkpoint, sourceDeclarations=declarations, commit=args.commit, sha256=args.sha256, paramsSha256=args.params_sha256, before=expected, final=actual, archival=args.archival,
                       removedFirstPage=len(removed) if args.old_tip else 0)
         (root / "verified.json").write_text(json.dumps(report, indent=2))
         print(json.dumps(report), flush=True)

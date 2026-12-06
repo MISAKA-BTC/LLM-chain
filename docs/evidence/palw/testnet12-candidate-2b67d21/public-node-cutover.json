@@ -1,0 +1,69 @@
+{
+  "network": "testnet-12",
+  "nodeCommit": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+  "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "activationDaa": 24618,
+  "archivalFinalComparison": "deferred by operator; separate isolated receiver continues",
+  "nodes": [
+    {
+      "unit": "misaka-t12-node0.service",
+      "seat": "ibm",
+      "pid": "606952",
+      "binarySha256": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "started": "Fri 2026-12-04 07:45:39 CET",
+      "seatBackupVerified": true,
+      "databaseBackup": {
+        "unit": "misaka-t12-node0.service",
+        "source": "/root/bmr1-rollout-e4da2f2-20261202/active/misaka-testnet-12/datadir",
+        "files": 953,
+        "bytes": 6548965088,
+        "manifestSha256": "d41c5e680af14869a9f875daca200b3792937a10f26b98bb3973575d5d17c827"
+      }
+    },
+    {
+      "unit": "misaka-t12-seat7.service",
+      "seat": "seat7",
+      "pid": "1958199",
+      "binarySha256": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "started": "Fri 2026-12-04 07:45:41 CET",
+      "seatBackupVerified": true,
+      "databaseBackup": {
+        "unit": "misaka-t12-seat7.service",
+        "source": "/root/bmr1-rollout-e4da2f2-20261202/active/misaka-testnet-12/datadir",
+        "files": 953,
+        "bytes": 6539697031,
+        "manifestSha256": "1dc03f808d4c4af36990e349f6bdab444bc4326c79a2682bcebdc13874daa293"
+      }
+    },
+    {
+      "unit": "misaka-t12-seat5.service",
+      "seat": "seat5",
+      "pid": "4117844",
+      "binarySha256": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "started": "Fri 2026-12-04 07:45:39 CET",
+      "seatBackupVerified": true,
+      "databaseBackup": {
+        "unit": "misaka-t12-seat5.service",
+        "source": "/root/bmr1-rollout-e4da2f2-20261202/active/misaka-testnet-12/datadir",
+        "files": 950,
+        "bytes": 6539937610,
+        "manifestSha256": "d9effbb09120b4cf22cceb600870b822b63f8a941894e2d973146f223d2213cb"
+      }
+    },
+    {
+      "unit": "kaspad-t12.service",
+      "seat": "host95",
+      "pid": "533252",
+      "binarySha256": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "started": "Fri 2026-12-04 07:45:39 CET",
+      "seatBackupVerified": true,
+      "databaseBackup": {
+        "unit": "kaspad-t12.service",
+        "source": "/root/bmr1-rollout-e4da2f2-20261202/active/misaka-testnet-12/datadir",
+        "files": 959,
+        "bytes": 6563663976,
+        "manifestSha256": "4d5d4114582fb343a6096069abe457743aab8fa68aea077b5f5b1ddfd6d11961"
+      }
+    }
+  ]
+}

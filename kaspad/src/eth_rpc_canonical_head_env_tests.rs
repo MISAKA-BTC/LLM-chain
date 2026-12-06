@@ -39,6 +39,11 @@ impl Reader {
     }
 }
 impl ConsensusApi for Reader {
+    fn pq_evm_simulation_state(&self, target: BlockHash, daa: u64) -> std::io::Result<Option<kaspa_consensus_core::pq_accounts::SimulationState>> {
+        assert_eq!(daa, 0);
+        self.record("pq", target);
+        Ok(None)
+    }
     fn get_sink(&self) -> BlockHash {
         tip()
     }
@@ -83,14 +88,14 @@ fn canonical_head_env_exact_head_differs_from_tip_and_real_sim_retains_owner() {
     let fences = PalwEvmMarketFencesV1 { evm_active: true, ..Default::default() };
     let reader = Reader::with_market(Ok(Some((owned, fences))));
     assert_ne!(head(), reader.get_sink());
-    let (snapshot, env) = canonical_head_snapshot_and_env_v2(&reader).unwrap();
+    let (snapshot, env, _, _) = canonical_head_snapshot_and_env_v2(&reader).unwrap();
     assert!(env.palw_view.is_none());
     assert!(env.palw_view_owned_v2.is_some());
     assert_eq!((env.number, env.timestamp, env.gas_limit), (17, 19, 30_000_000));
     assert!(env.f003_active && env.market_fences.evm_active);
     assert_eq!(
         *reader.calls.lock().unwrap(),
-        [("heads", BlockHash::default()), ("daa", head()), ("snapshot", head()), ("execution", head()), ("view", head())]
+        [("heads", BlockHash::default()), ("daa", head()), ("snapshot", head()), ("execution", head()), ("view", head()), ("pq", head())]
     );
     drop(reader);
     let clone = env.clone();
@@ -140,7 +145,7 @@ fn canonical_head_env_typed_view_failures_stop_simulation_and_only_inactive_is_n
         assert_eq!(reader.calls.lock().unwrap().last(), Some(&("view", head())));
     }
     let reader = Reader::with_market(Ok(None));
-    let (_, env) = canonical_head_snapshot_and_env_v2(&reader).unwrap();
+    let (_, env, _, _) = canonical_head_snapshot_and_env_v2(&reader).unwrap();
     assert!(env.palw_view.is_none() && env.palw_view_owned_v2.is_none());
     assert!(!env.market_fences.any_active());
 }

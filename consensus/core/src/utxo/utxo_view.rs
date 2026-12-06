@@ -14,6 +14,10 @@ pub struct ComposedUtxoView<V: UtxoView, D: ImmutableUtxoDiff> {
 }
 
 impl<V: UtxoView, D: ImmutableUtxoDiff> ComposedUtxoView<V, D> {
+    pub fn parts(&self) -> (&V, &D) {
+        (&self.base, &self.diff)
+    }
+
     pub fn new(base: V, diff: D) -> Self {
         Self { base, diff }
     }

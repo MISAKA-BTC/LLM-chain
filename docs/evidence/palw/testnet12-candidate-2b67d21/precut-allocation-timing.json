@@ -1,0 +1,63 @@
+{
+  "nodes": {
+    "misaka-ibm": {
+      "sink": "f065546e7bdbf98932970e17992aa00f9a25d5bb54c9c1cff61781daa7f1d9b6ecaea1b53a6b89d91cbf22fbe59a4bdd2fa77f50c2b147e0b631c799cde7624a",
+      "virtualDaa": 24248,
+      "epoch": 8,
+      "start": 24160,
+      "nextStart": 24880,
+      "allocationFromDaa": 18400,
+      "assigned": false,
+      "selectedModelRows": []
+    },
+    "root@5.104.81.23": {
+      "sink": "f065546e7bdbf98932970e17992aa00f9a25d5bb54c9c1cff61781daa7f1d9b6ecaea1b53a6b89d91cbf22fbe59a4bdd2fa77f50c2b147e0b631c799cde7624a",
+      "virtualDaa": 24248,
+      "epoch": 8,
+      "start": 24160,
+      "nextStart": 24880,
+      "allocationFromDaa": 18400,
+      "assigned": false,
+      "selectedModelRows": []
+    },
+    "root@169.58.232.113": {
+      "sink": "f065546e7bdbf98932970e17992aa00f9a25d5bb54c9c1cff61781daa7f1d9b6ecaea1b53a6b89d91cbf22fbe59a4bdd2fa77f50c2b147e0b631c799cde7624a",
+      "virtualDaa": 24248,
+      "epoch": 8,
+      "start": 24160,
+      "nextStart": 24880,
+      "allocationFromDaa": 18400,
+      "assigned": false,
+      "selectedModelRows": []
+    },
+    "root@95.111.236.186": {
+      "sink": "f065546e7bdbf98932970e17992aa00f9a25d5bb54c9c1cff61781daa7f1d9b6ecaea1b53a6b89d91cbf22fbe59a4bdd2fa77f50c2b147e0b631c799cde7624a",
+      "virtualDaa": 24248,
+      "epoch": 8,
+      "start": 24160,
+      "nextStart": 24880,
+      "allocationFromDaa": 18400,
+      "assigned": false,
+      "selectedModelRows": []
+    }
+  },
+  "model": "SmolLM2",
+  "activationDaa": 24618,
+  "epochDaa": 720,
+  "seasoningEpochs": 1,
+  "conditions": "First approved assignment accepted on the selected chain. No model block room is promised by promotion alone.",
+  "scenarios": [
+    {
+      "assignmentEarliestDaa": 24618,
+      "assignmentLastDaa": 24879,
+      "promotionEpoch": 10,
+      "promotionBoundaryDaa": 25600
+    },
+    {
+      "assignmentEarliestDaa": 24880,
+      "assignmentLastDaa": 25599,
+      "promotionEpoch": 11,
+      "promotionBoundaryDaa": 26320
+    }
+  ]
+}

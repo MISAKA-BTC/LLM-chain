@@ -1,7 +1,7 @@
 """Verify a winner-only paid Final from four synced testnet-12 nodes. Read-only.
 
 Supply the selected child immediately following the Final block. Use one local
-wRPC tunnel per node and an already built tb1-ready-fixture. The output directory
+wRPC tunnel per node and a tb1-ready-fixture supporting the deployed override profile. The output directory
 must be new. report.json is written only after all selected-chain checks pass.
 """
 import argparse
@@ -41,7 +41,7 @@ def verify_winner(winner, attempt):
             "Original Ticket misses the frozen EXEC target")
 
 
-def collect(peers, child, claim, marker, attempt, fixture, directory):
+def collect(peers, child, claim, marker, attempt, fixture, directory, profile=None):
     for value in (child, claim, marker):
         hash64(value)
     require(re.fullmatch("[0-9a-f]{64}", attempt), "invalid EXEC attempt")
@@ -72,7 +72,7 @@ def collect(peers, child, claim, marker, attempt, fixture, directory):
 
     final_block = save_block("final", carriage["parent"])
     committing_child = save_block("committing-child", child, False)
-    command = [str(fixture.resolve(strict=True)), "--read-t12-hex64-final", "-", "testnet-12", str(carriage_path),
+    command = [str(fixture.resolve(strict=True)), "--read-t12-hex64-final", str(profile.resolve(strict=True)) if profile else "-", "testnet-12", str(carriage_path),
                carriage["parent"], carriage["root"], checkpoint["palwCommitment"], claim, marker, attempt,
                str(final_block), str(committing_child)]
     receipt = json.loads(subprocess.check_output(command))
@@ -91,8 +91,15 @@ def collect(peers, child, claim, marker, attempt, fixture, directory):
     verified = json.loads(subprocess.check_output(command + [str(original), str(close), str(approval)]))
     check_checkpoint(verified)
     require(all(verified.get(k) == v for k, v in receipt.items()), "Final receipt changed while opening evidence")
-    require(verified.get("winner") and verified["attempt"] == attempt and verified["court"] == "ReplayVerified",
+    require(verified.get("winner") and verified["attempt"] == attempt and verified["court"] in ("PostFinalNotice", "ReplayVerified"),
             "winner-only Final and G14 evidence missing")
+    if verified["court"] == "PostFinalNotice":
+        terms = verified.get("postFinal", {})
+        require(all(type(terms.get(k)) is int and terms[k] > 0 for k in
+                    ("noticeUntilDaa", "noticeWidthDaa", "minerLiabilitySompi", "panelLiabilitySompi"))
+                and type(verified.get("finalDaa")) is int
+                and verified["finalDaa"] + terms["noticeWidthDaa"] == terms["noticeUntilDaa"],
+                "missing or inconsistent post-Final notice and liability evidence")
     require(verified.get("g14Approval", {}).get("block") == receipt["approvalBlock"],
             "authenticated G14 approval body missing")
     g14 = verified["g14Approval"]
@@ -127,6 +134,7 @@ def collect(peers, child, claim, marker, attempt, fixture, directory):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--ports", type=int, nargs=4, required=True)
+    p.add_argument("--profile", required=True, type=Path, help="Exact override JSON used by the four candidate nodes")
     p.add_argument("--fixture", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     for name in ("child", "claim", "marker", "attempt"):
@@ -134,4 +142,4 @@ if __name__ == "__main__":
     args = p.parse_args()
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=port, timeout=90))) for port in args.ports]
-        print(json.dumps(collect(peers, args.child, args.claim, args.marker, args.attempt, args.fixture, args.output), indent=2))
+        print(json.dumps(collect(peers, args.child, args.claim, args.marker, args.attempt, args.fixture, args.output, args.profile), indent=2))

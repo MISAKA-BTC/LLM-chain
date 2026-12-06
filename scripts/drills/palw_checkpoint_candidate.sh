@@ -87,7 +87,24 @@ def account_rows(path):
         return [(r["method"], json.loads(r["params"]["viewJson"])) for r in map(json.loads, src)
                 if r.get("method") in ("getPalwClaimDetail", "getPalwBondDetail")]
 baseline, candidate = map(account_rows, sys.argv[1:])
-assert len(baseline) == 4 and baseline == candidate
+assert len(baseline) == len(candidate) == 4
+for (method, old), (current_method, new) in zip(baseline, candidate):
+    assert method == current_method
+    if method == "getPalwClaimDetail" and old != new:
+        # This sealed replay crosses receipt_licensed -> final. The new RPC
+        # exposes the relevant deadline already committed in each original row.
+        phase = old["claim"]["phase"]
+        expected_sweep = {"receipt_licensed": old["claim"]["phaseDeadlineDaa"],
+                          "final": old["courtClocks"]["traceRetentionDaa"]}[phase]
+        assert new["scheduledSweepDaas"] == [expected_sweep]
+        assert new["awaitsCapacityAudit"] is False
+        assert old["notes"][-1] == "Final is not SecurityCertified: only a certified claim carries consensus credit (RFC-0018 Gate C)"
+        old = dict(old, scheduledSweepDaas=[expected_sweep], awaitsCapacityAudit=False,
+                   notes=old["notes"][:-1] + [
+                       "scheduledSweepDaas lists indexed sweep entries on this branch. At each entry the fold evaluates the claim under its acceptance rules.",
+                       "For historical claims governed by Gate C, certification and Final are distinct.",
+                   ])
+    assert old == new, f"{method} differs from the sealed replay"
 PY
 bash replay/verify_matching_child.sh "$app" "$out/durable"
 (cd "$base" && sha256sum --quiet -c "$manifest")

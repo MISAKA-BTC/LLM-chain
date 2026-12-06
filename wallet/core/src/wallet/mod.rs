@@ -1108,12 +1108,14 @@ impl Wallet {
         mnemonic_phrase_word_count: WordCount,
         payment_secret: Option<Secret>,
     ) -> Result<(WalletDescriptor, StorageDescriptor, Mnemonic, Arc<dyn Account>)> {
+        // Reject an unsupported new-wallet entropy size before closing the
+        // current wallet or creating storage. Imports use create_prv_key_data.
+        let mnemonic = Mnemonic::random(mnemonic_phrase_word_count, Default::default())?;
         self.close().await?;
 
         let encryption_kind = wallet_args.encryption_kind;
         let wallet_descriptor = self.inner.store.create(wallet_secret, wallet_args.into()).await?;
         let storage_descriptor = self.inner.store.location()?;
-        let mnemonic = Mnemonic::random(mnemonic_phrase_word_count, Default::default())?;
         let account_index = 0;
         let prv_key_data = PrvKeyData::try_from_mnemonic(mnemonic.clone(), payment_secret.as_ref(), encryption_kind, None)?;
         let xpub_key = prv_key_data

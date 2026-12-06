@@ -45,6 +45,14 @@ impl TransactionValidator {
         // singleton (see the field doc on `coinbase_settlement_long_maturity_daa`).
         dns_settlement: Option<&DnsCoinbaseSettlement>,
     ) -> TxResult<u64> {
+        self.validate_with_native_registry(tx, pov_daa_score, flags, mass_and_feerate_threshold, dns_settlement, None)
+    }
+
+    pub(crate) fn validate_with_native_registry(
+        &self, tx: &(impl VerifiableTransaction + Sync), pov_daa_score: u64, flags: TxValidationFlags,
+        mass_and_feerate_threshold: Option<(u64, f64)>, dns_settlement: Option<&DnsCoinbaseSettlement>,
+        registry: Option<&kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
+    ) -> TxResult<u64> {
         self.check_dns_retirement(tx.tx(), pov_daa_score)?;
         let without_dns_anchor =
             dns_settlement.map(|s| DnsCoinbaseSettlement { long_maturity_daa: s.long_maturity_daa, confirmed_anchor_daa: None });
@@ -65,6 +73,12 @@ impl TransactionValidator {
         // but rather a mempool Replace by Fee validation rule. It is placed here purposely for avoiding unneeded script checks.
         Self::check_feerate_threshold(fee, mass_and_feerate_threshold)?;
 
+        if let Some(registry) = registry {
+            // The cached script result may belong to a different key generation or freeze state.
+            self.check_input_script_classes(tx, pov_daa_score)?;
+            self.check_registered_inputs(tx, pov_daa_score, registry)?;
+            return Ok(fee);
+        }
         match flags {
             TxValidationFlags::Full | TxValidationFlags::SkipMassCheck => {
                 // kaspa-pq: resolve the PQ-only script policy from the point-of-view
@@ -86,6 +100,42 @@ impl TransactionValidator {
             TxValidationFlags::SkipScriptChecks => {}
         }
         Ok(fee)
+    }
+
+    fn check_registered_inputs(
+        &self, tx: &(impl VerifiableTransaction + Sync), daa: u64,
+        registry: &kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    ) -> TxResult<()> {
+        use kaspa_consensus_core::{
+            Hash64, hashing::sighash::Mldsa87SigHashReusedValuesUnsync,
+            mldsa87_primitives::p2pkh_mldsa87_payload, pq_accounts::{internal_address, native},
+        };
+        let network = Hash64::from_bytes(registry.header.policy.network_domain);
+        let legacy_cache = SigHashReusedValuesUnsync::new();
+        let pq_cache = Mldsa87SigHashReusedValuesUnsync::new();
+        if !registry.pq_normal_active(daa).map_err(|_| TxRuleError::PqInputUnauthorized(0))? {
+            return Err(TxRuleError::PqInputUnauthorized(0));
+        }
+        for (index, (input, entry)) in tx.populated_inputs().enumerate() {
+            let lock = kaspa_txscript::script_class::parse_evm_deposit_lock(&entry.script_public_key);
+            let owner_script = lock.as_ref().map_or(&entry.script_public_key, |lock| &lock.refund_script_public_key);
+            let owner = p2pkh_mldsa87_payload(owner_script).ok_or(TxRuleError::PqInputUnauthorized(index))?;
+            let policy = registry.pq_account(owner, internal_address(network, owner))
+                .map_err(|_| TxRuleError::PqInputUnauthorized(index))?;
+            if let Some(policy) = policy {
+                let expected_ops = if policy.require_both_for_spend { 2 } else { 1 };
+                if input.sig_op_count != expected_ops ||
+                    !native::verify(policy, native::digest(network, tx, index, &pq_cache), &input.signature_script) {
+                    return Err(TxRuleError::PqInputUnauthorized(index));
+                }
+            } else {
+                TxScriptEngine::from_transaction_input(tx, input, index, entry, &legacy_cache, &self.sig_cache)
+                    .with_script_policy(ScriptPolicy::PQ_ONLY)
+                    .execute()
+                    .map_err(|err| map_script_err(err, input))?;
+            }
+        }
+        Ok(())
     }
 
     fn check_feerate_threshold(fee: u64, mass_and_feerate_threshold: Option<(u64, f64)>) -> TxResult<()> {
@@ -857,6 +907,56 @@ mod positive_relay_full_script_tests_v2 {
     };
     use libcrux_ml_dsa::ml_dsa_87::portable as mldsa;
     use misaka_palw_positive_contract::{assignment::AssignmentId, identity::Digest};
+    #[test]
+    fn rotated_native_owner_requires_the_selected_keys_even_if_scripts_were_cached() {
+        use kaspa_consensus_core::{
+            hashing::{sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash}, sighash_type::SIG_HASH_ALL},
+            palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+            pq_accounts::{internal_address, native}, subnets::SUBNETWORK_ID_NATIVE,
+        };
+        let p = MAINNET_PARAMS.clone();
+        let tv = TransactionValidator::new_for_tests(10, 15, native::MAX_WITNESS_BYTES, p.max_script_public_key_len,
+            p.coinbase_payload_script_public_key_max_len, p.coinbase_maturity(), p.mergeset_size_limit(), Default::default());
+        let original = mldsa::generate_key_pair([1; 32]);
+        let current = mldsa::generate_key_pair([2; 32]);
+        let owner = kaspa_hashes::blake2b_512_address_payload(original.verification_key.as_slice());
+        let script = p2pkh_mldsa87_spk(&owner.as_bytes());
+        let id = Hash64::from_u64_word(99);
+        let mut registry = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id, id), None, Default::default());
+        let network = Hash64::from_bytes(registry.header.policy.network_domain);
+        let addr = internal_address(network, owner);
+        let keys = [current.verification_key.as_slice(), &[3u8; 64]].concat();
+        let commitment = kaspa_hashes::blake2b_512_keyed(b"MISAKA/account/key-set/v1", &keys);
+        let row = (212, [b"PQ/account/v1/".as_slice(), &addr].concat());
+        let entry = UtxoEntry::new(10_000, script.clone(), 2, false);
+        let mut tx = Transaction::new(0, vec![TransactionInput::new(TransactionOutpoint::new(id, 1), vec![], 0, 1)],
+            vec![TransactionOutput::new(8_000, script)], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+        let hash = calc_mldsa87_signature_hash(&PopulatedTransaction::new(&tx, vec![entry.clone()]), 0,
+            SIG_HASH_ALL, &Mldsa87SigHashReusedValuesUnsync::new());
+        let old = mldsa::sign(&original.signing_key, hash.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", [4; 32]).unwrap();
+        let mut script = vec![0x4d];
+        script.extend_from_slice(&4628u16.to_le_bytes()); script.extend_from_slice(old.as_slice()); script.push(SIG_HASH_ALL.to_u8());
+        script.push(0x4d); script.extend_from_slice(&2592u16.to_le_bytes()); script.extend_from_slice(original.verification_key.as_slice());
+        tx.inputs[0].signature_script = script;
+        let validate = |tx: &Transaction, registry: &PalwKernelRouteStateV1, flags| {
+            let populated = PopulatedTransaction::new(tx, vec![entry.clone()]);
+            tx.set_mass(tv.mass_calculator.calc_contextual_masses(&populated).unwrap().storage_mass);
+            tv.validate_with_native_registry(&populated, 10, flags, None, None, Some(registry))
+        };
+        assert_eq!(validate(&tx, &registry, TxValidationFlags::Full), Ok(2000));
+        // Install the generation-one row as it would be read from a restored branch.
+        registry.aux.insert(row.clone(), borsh::to_vec(&(owner, 1u64, commitment, false)).unwrap());
+        assert!(validate(&tx, &registry, TxValidationFlags::SkipScriptChecks).is_err());
+        let policy = registry.pq_account(owner, addr).unwrap().unwrap();
+        let digest = native::digest(network, &PopulatedTransaction::new(&tx, vec![entry.clone()]), 0,
+            &Mldsa87SigHashReusedValuesUnsync::new());
+        let sig = mldsa::sign(&current.signing_key, policy.operation_message(digest).as_byte_slice(), native::DOMAIN, [5; 32]).unwrap();
+        tx.inputs[0].signature_script = [native::MAGIC.as_slice(), &keys, sig.as_slice()].concat();
+        assert_eq!(validate(&tx, &registry, TxValidationFlags::Full), Ok(2000));
+        registry.aux.remove(&row);
+        assert!(validate(&tx, &registry, TxValidationFlags::SkipScriptChecks).is_err());
+    }
+
     #[test]
     fn relay_presignature_passes_real_full_utxo_scripts_without_native_admission_claim() {
         let params = MAINNET_PARAMS.clone();

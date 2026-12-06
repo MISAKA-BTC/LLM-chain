@@ -35,6 +35,7 @@ indexmap.workspace = true
 itertools.workspace = true
 kaspa-addresses.workspace = true
 kaspa-consensus-core.workspace = true
+misaka-pq-auth.workspace = true
 kaspa-hashes.workspace = true
 kaspa-txscript-errors.workspace = true
 kaspa-utils.workspace = true

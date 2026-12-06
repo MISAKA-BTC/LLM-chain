@@ -46,6 +46,7 @@ js-sys.workspace = true
 kaspa-addresses.workspace = true
 kaspa-core.workspace = true
 kaspa-hashes.workspace = true
+misaka-pq-auth.workspace = true
 kaspa-math.workspace = true
 kaspa-merkle.workspace = true
 kaspa-muhash.workspace = true
@@ -88,6 +89,7 @@ workflow-serializer.workspace = true
 workflow-wasm.workspace = true
 
 [dev-dependencies]
+fips205 = { version = "=0.5.0", default-features = false, features = ["slh-dsa-shake-256s"] }
 # Court receipt/recovery tests use the real private book, never a runtime dependency.
 misaka-palw-positive-accounting.workspace = true
 criterion.workspace = true

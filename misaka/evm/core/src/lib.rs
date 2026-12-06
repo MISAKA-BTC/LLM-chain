@@ -20,6 +20,7 @@ pub mod flat_backend;
 pub mod mldsa_verify;
 pub mod model_market;
 pub mod precompiles;
+pub mod pq_assets;
 pub mod reconstruct;
 pub mod roots;
 pub mod sim;

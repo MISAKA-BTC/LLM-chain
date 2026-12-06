@@ -1,0 +1,101 @@
+   Compiling librocksdb-sys v0.17.3+10.4.2
+   Compiling hashbrown v0.14.5
+   Compiling libz-sys v1.1.31
+   Compiling bzip2-sys v0.1.11+1.0.8
+   Compiling lz4-sys v1.11.1+lz4-1.10.0
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling ordered-float v2.10.1
+   Compiling misaka-palw-tir v1.1.0 ($REPOSITORY/misaka/palw/tir/core)
+   Compiling misaka-palw-tir-exec v1.1.0 ($REPOSITORY/misaka/palw/tir/exec)
+   Compiling serde-value v0.7.0
+   Compiling malachite-base v0.4.16
+   Compiling log4rs v1.4.0
+warning: variants `Armed`, `Projection`, `Interrupted`, and `Cpu` are never constructed
+   --> misaka/palw/tir/exec/src/fused/metal.rs:330:5
+    |
+328 | enum AttemptMode {
+    |      ----------- variants in this enum
+329 |     Outside,
+330 |     Armed,
+    |     ^^^^^
+331 |     Projection,
+    |     ^^^^^^^^^^
+332 |     Interrupted(MetalFailure),
+    |     ^^^^^^^^^^^
+333 |     Cpu,
+    |     ^^^
+    |
+    = note: `AttemptMode` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `AttemptDevice` is never constructed
+   --> misaka/palw/tir/exec/src/fused/metal.rs:342:19
+    |
+342 | pub(crate) struct AttemptDevice {
+    |                   ^^^^^^^^^^^^^
+
+warning: associated items `enter`, `measure`, `completed_kernels`, `can_retry`, and `resume_cpu` are never used
+   --> misaka/palw/tir/exec/src/fused/metal.rs:348:19
+    |
+347 | impl AttemptDevice {
+    | ------------------ associated items in this implementation
+348 |     pub(crate) fn enter(projection: bool) -> Self {
+    |                   ^^^^^
+...
+354 |     pub(crate) fn measure<T>(&self, run: impl FnOnce() -> TirResult<T>) -> TirResult<T> {
+    |                   ^^^^^^^
+...
+361 |     pub(crate) fn completed_kernels(&self) -> u64 {
+    |                   ^^^^^^^^^^^^^^^^^
+...
+364 |     pub(crate) fn can_retry(&self) -> bool {
+    |                   ^^^^^^^^^
+...
+367 |     pub(crate) fn resume_cpu(&self) -> Option<MetalFailure> {
+    |                   ^^^^^^^^^^
+
+warning: function `projection_active` is never used
+   --> misaka/palw/tir/exec/src/fused/metal.rs:379:15
+    |
+379 | pub(crate) fn projection_active() -> bool { ATTEMPT.get() == AttemptMode::Projection }
+    |               ^^^^^^^^^^^^^^^^^
+
+warning: function `projection_completed` is never used
+   --> misaka/palw/tir/exec/src/fused/metal.rs:381:15
+    |
+381 | pub(crate) fn projection_completed(count: u64) {
+    |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `projection_failed` is never used
+   --> misaka/palw/tir/exec/src/fused/metal.rs:385:15
+    |
+385 | pub(crate) fn projection_failed(reason: MetalFailure) {
+    |               ^^^^^^^^^^^^^^^^^
+
+   Compiling malachite-nz v0.4.16
+   Compiling sha3 v0.10.8
+   Compiling misaka-palw-positive-contract v1.1.0 ($REPOSITORY/misaka/palw/positive-contract)
+   Compiling ciborium v0.2.2
+   Compiling blake2 v0.10.6
+   Compiling misaka-palw-gen v1.1.0 ($REPOSITORY/misaka/palw/gen)
+   Compiling misaka-palw-challenge v1.1.0 ($REPOSITORY/misaka/palw/challenge)
+   Compiling tinytemplate v1.2.1
+   Compiling bincode v1.3.3
+   Compiling wasm-bindgen-test-macro v0.3.50
+   Compiling criterion v0.5.1
+   Compiling wasm-bindgen-test v0.3.50
+   Compiling misaka-palw-kernel v1.1.0 ($REPOSITORY/misaka/palw/kernel)
+warning: `misaka-palw-tir-exec` (lib) generated 6 warnings
+   Compiling kaspa-math v1.1.0 ($REPOSITORY/math)
+   Compiling argon2 v0.5.3
+   Compiling misaka-palw-positive-accounting v1.1.0 ($REPOSITORY/misaka/palw/positive-accounting)
+   Compiling misaka-palw-tir-sketch v1.1.0 ($REPOSITORY/misaka/palw/tir/sketch)
+   Compiling kaspa-core v1.1.0 ($REPOSITORY/core)
+   Compiling kaspa-muhash v1.1.0 ($REPOSITORY/crypto/muhash)
+   Compiling kaspa-addresses v1.1.0 ($REPOSITORY/crypto/addresses)
+   Compiling misaka-palw-panel v1.1.0 ($REPOSITORY/misaka/palw/panel)
+   Compiling kaspa-merkle v1.1.0 ($REPOSITORY/crypto/merkle)
+   Compiling workflow-serializer v0.18.0
+   Compiling rocksdb v0.24.0
+   Compiling kaspa-database v1.1.0 ($REPOSITORY/database)
+   Compiling kaspa-consensus-core v1.1.0 ($REPOSITORY/consensus/core)

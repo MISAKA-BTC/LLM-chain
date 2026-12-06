@@ -183,6 +183,21 @@ impl Params {
         cost_records: &[crate::palw_tir_frame_cost_v1::PalwTirFrameCostRecordV1],
         kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
     ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if let Some(profile) = &self.evm_pq_launch {
+            if profile.legacy_reserved.windows(2).any(|a| a[0] >= a[1])
+                || profile.contracts.iter().any(|pin| profile.legacy_reserved.binary_search(&pin.address).is_ok())
+            {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ legacy reservations must be unique, sorted and disjoint from active fixed contracts"));
+            }
+            if !misaka_pq_auth::freeze::valid_roster(profile.recovery_roster) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ launch requires a fixed 3f+1 recovery roster with distinct SLH keys"));
+            }
+            let quorum = 2 * ((profile.recovery_roster.len() - 1) / 3) + 1;
+            let certificate_bytes = 16 + quorum as u64 * (1 + 29_792);
+            if certificate_bytes.checked_mul(self.mass_per_tx_byte).is_none_or(|mass| mass >= self.max_block_mass) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ emergency certificate exceeds the per-block byte mass budget"));
+            }
+        }
         // The overlay's bond collateral has one gate left: the acceptance-time skip, in force from
         // `bond_spend_gate_mergeset_activation_daa_score`. The own-body gate that covered the blocks
         // below that fence could not run on any network (every overlay ships the fence at the

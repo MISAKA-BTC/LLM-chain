@@ -171,7 +171,20 @@ impl RelayEvmTransactionsFlow {
             // so we can compare it to the request BEFORE crediting the request as
             // obtained (audit #8): otherwise a peer could "fulfill" request X by
             // returning a different valid tx Y that our pool happens to reject.
-            let (tx_hash, was_admitted) = match self.ctx.mining_manager().clone().submit_evm_transaction(raw) {
+            #[cfg(feature = "evm")]
+            let submitted = match self.ctx.pq_context_for_ingress(&raw).await {
+                Ok(Some(context)) => match self.ctx.mining_manager().submit_pq_evm_transaction(raw, context, None) {
+                    // Binding, generation, freeze and expiry are branch-dependent.
+                    Err(EvmMempoolError::Inadmissible(_)) => continue,
+                    other => other,
+                },
+                Ok(None) => self.ctx.mining_manager().clone().submit_evm_transaction(raw),
+                Err(EvmMempoolError::StateUnavailable(_)) => continue,
+                Err(e) => Err(e),
+            };
+            #[cfg(not(feature = "evm"))]
+            let submitted = self.ctx.mining_manager().clone().submit_evm_transaction(raw);
+            let (tx_hash, was_admitted) = match submitted {
                 Ok(tx_hash) => (tx_hash, true),
                 Err(EvmMempoolError::Inadmissible(reason)) => {
                     // §14.2: peers must precheck class-1 BEFORE relaying, and class-1

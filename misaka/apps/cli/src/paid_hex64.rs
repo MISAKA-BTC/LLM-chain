@@ -431,7 +431,7 @@ pub fn review_final(
     let work = resolve_final_work(&network.as_bytes(), state, source, close, original, disclosure)
         .map_err(|why| format!("invalid HEX64 Final disclosure: {why:?}"))?;
     Qf1TerminalUpdate::fow1_final_marker(state, parent, daa, &work, params.palw_current_protocol_cut())
-        .ok_or_else(|| "Final requires a completed replay, closed Court window and eligible funded work".into())
+        .ok_or_else(|| "Final requires approved replay, satisfied Original contract and eligible funded work".into())
 }
 
 pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {

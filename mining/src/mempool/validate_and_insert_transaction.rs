@@ -72,7 +72,7 @@ impl Mempool {
         self.validate_transaction_unacceptance(&transaction)?;
         // Populate mass and estimated_size in the beginning, it will be used in multiple places throughout the validation and insertion.
         transaction.calculated_non_contextual_masses = Some(consensus.calculate_transaction_non_contextual_masses(&transaction.tx));
-        self.validate_transaction_in_isolation(&transaction)?;
+        self.validate_transaction_in_isolation(&transaction, consensus.native_pq_witness_relay_active())?;
         let feerate_threshold = self.get_replace_by_fee_constraint(&transaction, rbf_policy)?;
         self.populate_mempool_entries(&mut transaction);
         // G14 r5 (RFC-0035 §7.3): a chained spend of a pending TFO1 carrier's own funding output is refused, as the merge would.
@@ -311,14 +311,14 @@ impl Mempool {
         }
     }
 
-    fn validate_transaction_in_isolation(&self, transaction: &MutableTransaction) -> RuleResult<()> {
+    fn validate_transaction_in_isolation(&self, transaction: &MutableTransaction, pq_active: bool) -> RuleResult<()> {
         let transaction_id = transaction.id();
         if self.transaction_pool.has(&transaction_id) {
             return Err(RuleError::RejectDuplicate(transaction_id));
         }
 
         if !self.config.accept_non_standard {
-            self.check_transaction_standard_in_isolation(transaction)?;
+            self.check_transaction_standard_in_isolation(transaction, pq_active)?;
         }
         Ok(())
     }

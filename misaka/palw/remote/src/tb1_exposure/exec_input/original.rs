@@ -231,7 +231,7 @@ impl BranchExecInput<'_> {
         use kaspa_consensus_core::{
             palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
             palw_state_v2::Qf1TerminalUpdate,
-            palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG, resolve_certified_work},
+            palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG, resolve_final_work},
         };
         let moved = || io::Error::new(io::ErrorKind::WouldBlock, "FOW1 Final parent changed");
         let epoch = stable_import_epoch(native)?;
@@ -244,7 +244,7 @@ impl BranchExecInput<'_> {
         let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|e| invalid(e.reason()))?;
         source.reference.check_parent_reservation(parent, candidate_daa).map_err(invalid)?;
         let close = read_accepted_block(native, execution.close)?;
-        let work = resolve_certified_work(
+        let work = resolve_final_work(
             &self.input.chain, parent, source, &close, &original, &disclosure[TAG.len()..],
         ).map_err(|why| io::Error::other(format!("FOW1 Final work unavailable: {why:?}")))?;
         if work.key() != execution.work || Qf1TerminalUpdate::fow1_final_marker(parent, self.parent, candidate_daa, &work, config.palw_current_protocol_cut()).is_none() {
@@ -443,7 +443,7 @@ impl DerivedExecInput<'_> {
 
     pub(super) fn verify_original_signature(&self, body: &LocalOriginalBody, sig: &MLDSA87Signature) -> io::Result<Hash64> {
         let original = body.signing_id(self);
-        ml_dsa_87::verify(self.owner, original.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, sig)
+        ml_dsa_87::portable::verify(self.owner, original.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, sig)
             .map_err(|_| invalid("invalid local Original owner signature"))?;
         Ok(original)
     }

@@ -129,6 +129,13 @@ pub(crate) fn market_handlers_for_env_v2(env: &EthCallEnv) -> Result<Option<crat
 // lint here to unblock the clippy gate.
 #[allow(clippy::field_reassign_with_default)]
 pub fn simulate_call(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall) -> Result<EthCallOutcome, EvmExecError> {
+    simulate_call_with_authority(snapshot, env, call, None)
+}
+
+/// Use the same fixed-contract and call-frame rules as a PQ block at this head.
+pub fn simulate_call_with_authority(
+    snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall, pq: Option<&crate::executor::PqExecutionAuthority>,
+) -> Result<EthCallOutcome, EvmExecError> {
     let market = market_handlers_for_env_v2(env)?;
     let mut db = seed_cachedb(snapshot)?;
     let gas_limit = effective_gas(call.gas_limit, env.gas_limit);
@@ -150,6 +157,7 @@ pub fn simulate_call(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCa
     txenv.chain_id = Some(env.chain_id);
 
     let mut evm = Evm::builder()
+        .with_external_context(pq)
         .with_db(&mut db)
         .with_spec_id(EVM_SPEC_ID)
         .modify_cfg_env(|c| c.chain_id = env.chain_id)
@@ -167,7 +175,12 @@ pub fn simulate_call(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCa
         // uses (parity): F002 always, F003 iff active at this head.
         .append_handler_register_box({
             let f003_active = env.f003_active;
-            Box::new(move |h| crate::precompiles::register_all_misaka_precompiles(h, f003_active, market.clone()))
+            Box::new(move |h| {
+                crate::precompiles::register_for_profile(h, f003_active, market.clone(), pq.map(|p| p.slh_verify_gas));
+                if pq.is_some() {
+                    crate::pq_assets::register(h, market.clone());
+                }
+            })
         })
         .build();
     evm.context.evm.env.tx = txenv;
@@ -185,8 +198,14 @@ pub fn simulate_call(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCa
 /// `eth_estimateGas`: binary-search the minimal gas limit that lets the call
 /// succeed. `Err` if the call reverts even at the gas cap.
 pub fn estimate_gas(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall) -> Result<u64, EvmExecError> {
+    estimate_gas_with_authority(snapshot, env, call, None)
+}
+
+pub fn estimate_gas_with_authority(
+    snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall, pq: Option<&crate::executor::PqExecutionAuthority>,
+) -> Result<u64, EvmExecError> {
     let cap = effective_gas(0, env.gas_limit);
-    let at_cap = simulate_call(snapshot, env, &EthCall { gas_limit: cap, ..call.clone() })?;
+    let at_cap = simulate_call_with_authority(snapshot, env, &EthCall { gas_limit: cap, ..call.clone() }, pq)?;
     if !at_cap.success {
         return Err(EvmExecError::InvalidTx("execution reverted at the gas cap (cannot estimate gas)".to_string()));
     }
@@ -198,7 +217,7 @@ pub fn estimate_gas(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCal
         // A hard execution/setup fault (DB miss, invalid env) is NOT "needs more
         // gas" — propagate it rather than silently returning an inflated estimate
         // (audit H-03). Only a genuine revert/OOG (`Ok(false)`) bumps `lo`.
-        let ok = simulate_call(snapshot, env, &EthCall { gas_limit: mid, ..call.clone() })?.success;
+        let ok = simulate_call_with_authority(snapshot, env, &EthCall { gas_limit: mid, ..call.clone() }, pq)?.success;
         if ok {
             hi = mid;
         } else {

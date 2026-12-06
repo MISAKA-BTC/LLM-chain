@@ -69,7 +69,14 @@ pub struct MultiConsensusMetadata {
 // Without the bump the version check passes and the mismatch surfaces as a deserialize PANIC deep
 // in an unrelated read path, which is precisely the "reject cleanly, never migrate" rule this
 // constant exists to enforce (mainnet-readiness audit §5).
-pub const LATEST_DB_VERSION: u32 = 8;
+//
+// PQ UTXO accumulator storage: 8 → 9 adds a scheme tag to serialized
+// accumulator states (4096 legacy bytes, 4097 tagged bytes). The new decoder
+// accepts both, so this upgrade changes only management metadata. Persist v9
+// before any tagged state can be written; an old binary must use a pre-upgrade
+// backup, not relabel a v9 database as v8. Headers and genesis are unchanged.
+pub const UNTAGGED_UTXO_STATE_DB_VERSION: u32 = 8;
+pub const LATEST_DB_VERSION: u32 = 9;
 impl Default for MultiConsensusMetadata {
     fn default() -> Self {
         Self {
@@ -272,6 +279,39 @@ impl MultiConsensusManagementStore {
         }
     }
 
+    /// Establish the durable writer format before opening a consensus instance.
+    /// Returns true only for the supported metadata-only v8 → v9 upgrade.
+    /// No consensus generation, UTXO state, entry or property is rewritten.
+    pub fn prepare_writable_version(&mut self) -> StoreResult<bool> {
+        // A previous failed synchronous write must not leave a speculative
+        // cached version that allows a retry to start tagged-state writes.
+        self.metadata.invalidate_cache();
+        let mut metadata = self.metadata.read()?;
+        match metadata.version {
+            LATEST_DB_VERSION => {
+                // This also persists newly initialized metadata and covers a
+                // retry after an ambiguous write failure in the same process.
+                self.sync_metadata()?;
+                Ok(false)
+            }
+            UNTAGGED_UTXO_STATE_DB_VERSION => {
+                metadata.version = LATEST_DB_VERSION;
+                let mut batch = WriteBatch::default();
+                let key: Vec<u8> = DatabaseStorePrefixes::MultiConsensusMetadata.into();
+                // Do not publish a v9 cache entry until the synchronous WAL
+                // write has completed. The batch contains only this one key.
+                batch.put(key, bincode::serialize(&metadata)?);
+                self.write_generation_batch(batch)?;
+                Ok(true)
+            }
+            version => Err(StoreError::DataInconsistency(format!(
+                "database version {version} cannot be opened by this build (version {LATEST_DB_VERSION}); \
+                 only version {UNTAGGED_UTXO_STATE_DB_VERSION} has a compatible metadata-only upgrade; \
+                 the database has not been reset or relabeled"
+            ))),
+        }
+    }
+
     /// Set the database version to a different one
     pub fn set_version(&mut self, version: u32) -> StoreResult<()> {
         self.metadata.update(DirectDbWriter::new(&self.db), |mut data| {
@@ -283,6 +323,10 @@ impl MultiConsensusManagementStore {
 
     pub fn should_upgrade(&self) -> StoreResult<bool> {
         match self.metadata.read() {
+            Ok(data) if data.version > LATEST_DB_VERSION => Err(StoreError::DataInconsistency(format!(
+                "database version {} is newer than supported version {LATEST_DB_VERSION}; refusing downgrade",
+                data.version
+            ))),
             Ok(data) => Ok(data.version != LATEST_DB_VERSION),
             Err(StoreError::KeyNotFound(_)) => Ok(false),
             Err(err) => Err(err),
@@ -403,7 +447,11 @@ impl Factory {
     ) -> Self {
         assert!(fd_budget > 0, "fd_budget has to be positive");
         config.process_genesis = false;
-        let management_store = Arc::new(RwLock::new(MultiConsensusManagementStore::new(management_db)));
+        let mut management_store = MultiConsensusManagementStore::new(management_db);
+        // The daemon is not the only caller. Guard direct Factory users before
+        // archival metadata, generation cleanup or any consensus writer starts.
+        management_store.prepare_writable_version().expect("cannot prepare consensus database writer version");
+        let management_store = Arc::new(RwLock::new(management_store));
         management_store.write().set_is_archival_node(config.is_archival);
         let factory = Self {
             management_store,

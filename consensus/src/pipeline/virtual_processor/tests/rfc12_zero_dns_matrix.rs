@@ -3511,6 +3511,40 @@ async fn rfc12_utxo_import_verifies_the_actual_staged_table_before_replacing_vir
     assert!(!rig.api().is_pruning_utxoset_stable(), "the inconsistent stream remains incomplete");
 }
 
+/// A staged table can match the header even when the body's spend cannot
+/// be validated. Such a failure must preserve the previous virtual view.
+#[tokio::test]
+async fn rfc12_utxo_import_rejects_unavailable_spend_before_virtual_copy() {
+    use crate::model::stores::{
+        block_transactions::{BlockTransactionsStore, BlockTransactionsStoreReader},
+        utxo_set::UtxoSetStore,
+    };
+    use kaspa_consensus_core::errors::pruning::PruningImportError;
+    use kaspa_muhash::MuHash;
+    let p = parts(None);
+    let rig = Rig::new(&p, 0x12_ee20_0001);
+    let vp = rig.vp();
+    let point = rig.config.params.genesis.hash;
+    let rows: Vec<_> = vp.pruning_meta_stores.read().utxo_set.iterator().map(Result::unwrap).collect();
+    let marker = TransactionOutpoint::new(Hash64::from_u64_word(810), 0);
+    vp.virtual_stores.write().utxo_set.write_many(&[(marker, (*rows[0].1).clone())]).unwrap();
+    let before = sorted_process_utxos(rig.api());
+    let mut body = vp.block_transactions_store.get(point).unwrap().to_vec();
+    body.push(Transaction::new(0, vec![TransactionInput::new(marker, vec![], 0, 1)], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![]));
+    vp.block_transactions_store.delete(point).unwrap();
+    vp.block_transactions_store.insert(point, body.into()).unwrap();
+    let token = rig.api().begin_pruning_point_import(point).unwrap();
+    rig.api().clear_pruning_utxo_set_for_session(token).unwrap();
+    let original: Vec<_> = rows.into_iter().map(|(id, entry)| (id, (*entry).clone())).collect();
+    let mut commitment = MuHash::new();
+    rig.api().append_imported_pruning_point_utxos_for_session(token, &original, &mut commitment).unwrap();
+    assert!(matches!(
+        rig.api().import_pruning_point_utxo_set_for_session(token, commitment),
+        Err(PruningImportError::NewPruningPointTxErrors)
+    ));
+    assert_eq!(sorted_process_utxos(rig.api()), before);
+}
+
 /// Actual public import callers, with a deliberately delayed old append on a
 /// second OS thread. This is a session/ledger control, not a P2P security claim.
 #[tokio::test]

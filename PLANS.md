@@ -244,6 +244,21 @@ Mac Studio の [SmolLM2 1.7B 実推論](docs/evidence/palw/t12-smollm2-instruct-
 - [ ] restart・reorg・IBD
 - [ ] 監査提出用コード・証跡整理
 
+## 耐量子性修正（2026-12-03、添付版の検証記録）
+
+本節は添付ZIPの基点 f010b24a0 とその変更後ソースについての記録。統合先preでの試験結果は別に記録する。下記の過去のBMR1実測・配備記録は今回の検証証跡として流用しない。
+
+1. アドレスと鍵導出を変更禁止として元ソースを保存し、既存12語復元と4 network prefixの独立固定値を照合する。
+2. UTXO要素写像をV1/V2に分離し、V1の全byte契約を保存、V2はfull-input SHAKE256と専用final domainを使う。selected-parent全UTXOの再計算と旧root照合を切替・reorgに接続する。
+3. DB v8→v9はmetadataだけを同期更新し、旧行・世代を保存する。V2状態のtagを永続化する。pruning point自身のDAAでimport方式を決め、streamと実表の二重検査を行う。
+4. 新規乱数生成を24語に限定し、入力拒否をwalletのclose/storage書込みより前に行う。既存12語のparse、import、鍵導出は維持する。
+5. ML-DSA-87の検証backendと固定長検査を揃え、MAD2の共通検証で固定roster/定足数を確認する。TB1 channelの非canonical鍵・再利用確認を追加する。RFC-0006のsuite記載を87に一致させる。
+6. 固定Rust toolchainで部品・認証・方式境界・DB・通常pipelineの試験とビルドを実行し、失敗原因を残す。結果は `docs/evidence/pq-hardening-2026-12-03.md` に記録する。
+
+2026-12-04 JSTに実装と選択対象の検証を確定した。Rust試験は重複を除く74件が成功。アドレス関連35ソース比較・7独立固定値、UTXO V1/V2とTB1 contextの参照計算が一致した。kaspad（default EVMを含む）・wallet-core・palw-remote（private-tb1-tirを含む）のcargo checkも成功した。codegenのSIGKILLを受け、17件は同じtest.rsとproduction public APIを使う依存固定の外部projectで実行し、元ソース・検証規則は変更していない。全unit/workspace suite、release build・実台帳・複数ノード試験は完了扱いにしない。TB1とLtHash構成全体の量子安全性の定量的合成評価も未完である。
+
+公開presetの `utxo_commitment_v2` は `None` のまま。公開採用には対象networkの発効DAAの固定、全参加ノードの更新、実台帳replay・複数ノード同期・切替負荷の検証が必要であり、この作業では実行しない。アドレスの変更や旧commitmentの上書きで互換性を解消しない。
+
 ## BMR1 最終成果物と4ノード切替
 
 ビルド対象は `e4da2f2d6b834118d8e531dde3e23b0304132dc5`、Linux x86_64 の kaspad SHA-256 は `c06b3e6b60f22d1a2bef92fcebc1f07d3a1fb4dcd17a1e3064df67b56009ae87`。最終バイナリで親 ce4d0ccd から子 a65ac1e5 を選択し、再起動・再投入後も全152,302 UTXOのcommitmentと索引が一致した。最終リプレイの証跡manifest SHA-256 は `48e89aed014c6e730cfda6aacf73c1dbcd38261fc5672bd309e5da85f29bf191`。

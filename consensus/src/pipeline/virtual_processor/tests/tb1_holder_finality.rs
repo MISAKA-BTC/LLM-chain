@@ -2732,8 +2732,9 @@ async fn exercise_prepared_exec_certificate(
                 let api = node.api().as_ref();
                 let source = api.get_block(source).unwrap();
                 let close = api.get_block(reference.reference.close).unwrap();
+                let params = node.config.params.clone();
                 let check = |block: &Block| kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling::prepare_certified(
-                    &node.config.params, chain, &approved_state, reference, &close, &source, block,
+                    &params, chain, &approved_state, reference, &close, &source, block,
                 );
                 assert!(check(&candidate).is_ok());
                 let mut wrong_miner = new_miner_data();

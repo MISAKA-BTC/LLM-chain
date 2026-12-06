@@ -61,7 +61,7 @@ pub(super) struct NativeManifestCandidateInputV3<'a, 'parent> {
     pub template: Option<NativeManifestTemplateInputsV3<'a>>,
     /// Present only for a disposable fee projection; cannot supply a strict
     /// fold or an EVM stage. Strict candidates use validated ctx.evm_staged.
-    pub projected_evm_actions: Option<Vec<kaspa_consensus_core::evm::model_market::PalwEvmMarketActionV1>>,
+    pub projected_evm_actions: Option<evm::ManifestEvmProjection>,
     pub maximum_archive_heap: u64,
     pub maximum_archive_work: u64,
     pub replay_budget: &'a mut kaspa_consensus_core::palw_state_v2::PalwOrderedReplayBudgetV1<'parent>,
@@ -154,12 +154,12 @@ impl VirtualStateProcessor {
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn prepare_palw_candidate_v3<V: UtxoView + Sync>(
+    pub(super) fn prepare_palw_candidate_v3<D: ImmutableUtxoDiff + Sync>(
         &self,
         current: BlockHash,
         header: &Arc<Header>,
         ctx: &mut UtxoProcessingContext<'_>,
-        selected_parent_utxo_view: &V,
+        selected_parent_utxo_view: &pq_enrollment::SelectedUtxos<'_, D>,
         selected_parent_bond_view: &ActiveBondView,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         assignment_raw_actions: Vec<kaspa_consensus_core::palw_state_v2::PositiveAssignmentRawActionV2>,
@@ -683,6 +683,7 @@ impl VirtualStateProcessor {
                     kaspa_consensus_core::palw_bmr1_consent::candidate_inputs(state, &block);
             }
             extras.private_moe2_exec_close = exec_close;
+            extras.pq_authority_carriers.clone_from(&ctx.pq_authority_carriers);
             extras.private_moe3_orders.clone_from(&ctx.private_moe3_orders);
             extras.private_model_burns.clone_from(&ctx.private_model_burns);
             if kaspa_consensus_core::palw_state_v2::included_replay::protected_bound_panel_present_v1(state) {
@@ -752,14 +753,29 @@ impl VirtualStateProcessor {
                 }
             }
             if projecting {
-                extras.evm_actions = manifest.as_mut().and_then(|input| input.projected_evm_actions.take()).ok_or_else(|| {
+                let projection = manifest.as_mut().and_then(|input| input.projected_evm_actions.take()).ok_or_else(|| {
                     kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
                         "Manifest fee projection",
                         "disposable EVM market projection is absent",
                     )
                 })?;
+                extras.evm_actions = projection.actions;
+                extras.pq_vacant_addresses = projection.vacant;
             } else if let Some(staged) = ctx.evm_staged.as_ref() {
                 extras.evm_actions = staged.result.market_actions.clone();
+                extras.pq_vacant_addresses = pq_enrollment::requested(ctx, state);
+                if !extras.pq_vacant_addresses.is_empty() {
+                    pq_enrollment::exclude_accounts(&mut extras.pq_vacant_addresses, &staged.snapshot);
+                    for claim in &staged.result.applied_deposit_claims { extras.pq_vacant_addresses.remove(&claim.evm_address.as_bytes()); }
+                    let diff = staged.state_diff.as_ref().filter(|d| d.block == current && d.parent == selected_parent)
+                        .ok_or_else(|| NativeCoverageV1::unsupported::<Self>("PQ enrollment", "missing exact EVM account diff"))?;
+                    for change in &diff.account_changes {
+                        if change.before.is_some() { extras.pq_vacant_addresses.remove(&change.address.as_bytes()); }
+                    }
+                }
+            }
+            if !extras.pq_vacant_addresses.is_empty() {
+                self.exclude_pq_deposits(&mut extras.pq_vacant_addresses, selected_parent_utxo_view, &ctx.mergeset_diff)?;
             }
             // P-B1: what the filter above refused and owes back. Empty
             // below `palw_audit_2026_09_23`, and the fold checks again.
@@ -996,7 +1012,7 @@ impl VirtualStateProcessor {
             // Rehearsal owns no persistent delta. Only the successful
             // authoritative fold below may publish state and UTXO effects.
         }
-        if transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
+        if transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
             return Err(NativeCoverageV1::unsupported::<Self>("model burn", "UTXO replay changed accepted governance charges").into());
         }
         let moe3 = if projecting { None } else {

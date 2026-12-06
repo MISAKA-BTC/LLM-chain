@@ -2790,7 +2790,7 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))))
     }
 
-    pub(crate) fn qf1_post_final_subject(&self, claim: Hash64) -> Option<Hash64> {
+    pub fn qf1_post_final_subject(&self, claim: Hash64) -> Option<Hash64> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(POST_FINAL_SUBJECT, claim))
     }
 

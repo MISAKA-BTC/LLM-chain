@@ -23,7 +23,7 @@ def winner_report(v):
 
 
 class FinalCollectionTest(unittest.TestCase):
-    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False, excluded=None, wrong_cut=False, swapped_publications=False):
+    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False, excluded=None, wrong_cut=False, swapped_publications=False, post_final=False, bad_notice=False):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
         checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
@@ -33,6 +33,10 @@ class FinalCollectionTest(unittest.TestCase):
                       committingChild=h(1), genesis=t12.GENESIS, params=checkpoint["params"], schedule=checkpoint["schedule"])
         verified = dict(report, tb1=dict(execCertificate=h(16), panelClose=h(17), panelCertificate=h(18)), winner=winner_report(VECTORS[1]) if winner else None,
                         g14Approval=dict(block=h(10), actor=h(13), producerActor=h(14), executorActor=h(15)) if approval else {})
+        if post_final:
+            report.update(court="PostFinalNotice", finalDaa=100)
+            verified.update(report, postFinal=dict(noticeUntilDaa=3883 + int(bad_notice), noticeWidthDaa=3783,
+                            minerLiabilitySompi=1778248056000, panelLiabilitySompi=1778248056000))
         if swapped_publications:
             verified["tb1"]["execCertificate"], verified["tb1"]["panelCertificate"] = h(18), h(16)
         order = [h(i) for i in (9, 16, 8, 17, 18, 10, 2, 1)]
@@ -53,14 +57,16 @@ class FinalCollectionTest(unittest.TestCase):
               patch.object(t12, "pinned_carriage", return_value=state) as carriage,
               patch.object(t12, "block_read", side_effect=read_block),
               patch.object(t12.subprocess, "check_output",
-                           side_effect=[json.dumps(report), json.dumps(verified)])):
-            result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root)
+                           side_effect=[json.dumps(report), json.dumps(verified)]) as reader):
+            result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root, root.parent / "profile.json")
+            self.assertTrue(all(call.args[0][2] == str((root.parent / "profile.json").resolve()) for call in reader.call_args_list))
             self.assertEqual(carriage.call_count, 4)
             return result
 
     def test_requires_native_winner_and_stable_four_node_result(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
+            (root / "profile.json").write_text("{}")
             for reason, kwargs in (("checkpoint moved", dict(reorg=True)), ("winner-only", dict(winner=False)),
                                    ("out of selected-chain order", dict(swapped_publications=True)), ("approval body missing", dict(approval=False)), ("consensus profile", dict(wrong_profile=True)),
                                    ("different checkpoint", dict(wrong_child=True)), ("different EXEC close DAA", dict(wrong_cut=True)),
@@ -70,6 +76,10 @@ class FinalCollectionTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     self.collect(output, **kwargs)
                 self.assertFalse((output / "report.json").exists())
+            with self.assertRaisesRegex(ValueError, "post-Final notice"):
+                self.collect(root / "bad-notice", post_final=True, bad_notice=True)
+            post = self.collect(root / "post", post_final=True)
+            self.assertEqual(post["final"]["postFinal"]["noticeUntilDaa"], 3883)
             report = self.collect(root / "ok")
             self.assertEqual(len(report["fleet"]["nodes"]), 4)
             self.assertEqual(json.loads((root / "ok/report.json").read_text()), report)

@@ -31,6 +31,9 @@ impl Params {
         if self.palw_t12_model_governance.is_some_and(|p| p.activation_daa == u64::MAX) {
             self.palw_t12_model_governance = None;
         }
+        if self.utxo_commitment_v2 == Some(ForkActivation::never()) {
+            self.utxo_commitment_v2 = None;
+        }
         // **The TIR frame cost model is a value its fences drag with them** (lane ACT2, 2026-10-27). It has no height of its own;
         // only `palw_tir_public_conviction_v1` and `palw_tir_bounded_door_v1` read it. Where neither is active at genesis, a build
         // that carries the value for a SCHEDULED fence must keep the identity of a build without it, or a release scheduling the
@@ -1438,12 +1441,14 @@ impl Params {
             pow_palw_ollama_activation: _,
             pq_enforcement: _,
             pq_activation_daa_score: _,
+            utxo_commitment_v2,
             evm_activation_daa_score: _,
             evm_gas_pool_v2_activation_daa_score: _,
             evm_f002_withdraw_cap_activation_daa_score: _,
             evm_bridge_ledger_activation_daa_score: _,
             evm_f003_mldsa_verify_activation_daa_score: _,
             evm_typed_receipt_root_activation_daa_score: _,
+            evm_pq_launch: _,
         } = self;
         vec![
             ("palw_bootstrap_activation", *palw_bootstrap_activation),
@@ -1816,6 +1821,8 @@ impl Params {
             ("palw_share_growth_final", *palw_share_growth_final),
             // P0a: a top-level fence an un-upgraded peer does not implement.
             ("palw_gdn_key_heads", *palw_gdn_key_heads),
+            // Also advertised to the fork-id gate; absent on every shipped preset.
+            ("utxo_commitment_v2", *utxo_commitment_v2),
         ]
     }
 
@@ -1908,6 +1915,10 @@ impl Params {
         h.write(b"schedule");
         let mut scores = self.clone();
         scores.for_each_fence(&mut |score| h.write(score.to_le_bytes()));
+        if let Some(activation) = self.utxo_commitment_v2 {
+            h.write(b"utxo_commitment_v2");
+            h.write(activation.daa_score().to_le_bytes());
+        }
         // **ADR-0065 D1's window rides with its fence HERE, and only here.**
         //
         // `for_each_fence` must never see this duration — the identity visitor normalises every
@@ -3530,12 +3541,14 @@ impl Params {
             pow_palw_ollama_activation,
             pq_enforcement: _,
             pq_activation_daa_score,
+            utxo_commitment_v2,
             evm_activation_daa_score,
             evm_gas_pool_v2_activation_daa_score,
             evm_f002_withdraw_cap_activation_daa_score,
             evm_bridge_ledger_activation_daa_score,
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
+            evm_pq_launch,
         } = self;
 
         fork(crescendo_activation, visit);
@@ -3543,6 +3556,9 @@ impl Params {
         fork(pow_palw_activation, visit);
         fork(pow_palw_ollama_activation, visit);
         visit(pq_activation_daa_score);
+        if let Some(activation) = utxo_commitment_v2 {
+            fork(activation, visit);
+        }
         visit(evm_activation_daa_score);
         visit(evm_gas_pool_v2_activation_daa_score);
         visit(evm_f002_withdraw_cap_activation_daa_score);
@@ -3554,6 +3570,7 @@ impl Params {
         }
         visit(evm_f003_mldsa_verify_activation_daa_score);
         visit(evm_typed_receipt_root_activation_daa_score);
+        if let Some(profile) = evm_pq_launch { visit(&mut profile.activation_daa); }
 
         // Some-only fences, so a network that installs neither still hashes as it did before the
         // fields existed. A sentinel stands in for `None` so absence cannot alias a present value.
@@ -5252,12 +5269,14 @@ impl Params {
             pow_palw_ollama_activation,
             pq_enforcement,
             pq_activation_daa_score,
+            utxo_commitment_v2,
             evm_activation_daa_score,
             evm_gas_pool_v2_activation_daa_score,
             evm_f002_withdraw_cap_activation_daa_score,
             evm_bridge_ledger_activation_daa_score,
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
+            evm_pq_launch,
         } = self;
 
         let mut h = ConsensusParamsId::new();
@@ -5317,11 +5336,32 @@ impl Params {
         h.write(pow_palw_ollama_activation.daa_score().to_le_bytes());
         h.write([*pq_enforcement as u8]);
         h.write(pq_activation_daa_score.to_le_bytes());
+        if let Some(activation) = utxo_commitment_v2 {
+            h.write(b"utxo_commitment_v2");
+            h.write(activation.daa_score().to_le_bytes());
+        }
         h.write(evm_activation_daa_score.to_le_bytes());
         h.write(evm_gas_pool_v2_activation_daa_score.to_le_bytes());
         h.write(evm_f002_withdraw_cap_activation_daa_score.to_le_bytes());
         h.write(evm_f003_mldsa_verify_activation_daa_score.to_le_bytes());
         h.write(evm_typed_receipt_root_activation_daa_score.to_le_bytes());
+        if let Some(profile) = evm_pq_launch {
+            h.write(b"evm-pq-auth/v1");
+            h.write(profile.activation_daa.to_le_bytes());
+            h.write(profile.slh_verify_gas.get().to_le_bytes());
+            h.write(profile.recovery_generation.to_le_bytes());
+            h.write((profile.recovery_roster.len() as u64).to_le_bytes());
+            for seat in profile.recovery_roster { h.write(seat); }
+            h.write((profile.legacy_reserved.len() as u64).to_le_bytes());
+            for address in profile.legacy_reserved { h.write(address); }
+            h.write((profile.contracts.len() as u64).to_le_bytes());
+            for pin in profile.contracts {
+                h.write(pin.address);
+                h.write(pin.runtime_hash);
+                h.write((pin.delegates.len() as u64).to_le_bytes());
+                for delegate in pin.delegates { h.write(delegate); }
+            }
+        }
 
         // ADR-0033 (B14): the credit fence changes coinbase validity, so an ACTIVE fence is
         // part of the fingerprint — but written Some-only, at the tail: a dormant fence

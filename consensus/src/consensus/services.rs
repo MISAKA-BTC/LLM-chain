@@ -214,6 +214,7 @@ impl ConsensusServices {
         // RFC-0001 §A.4 (FP Job V4): the V4 job's two doors, where the ruleset carries the decode-rules
         // fence. `None` on every shipped preset, which keeps each network's transaction validity as is.
         .with_dns_retirement(params.palw_dns_retirement)
+        .with_native_pq_activation(params.evm_pq_launch.map(|profile| profile.activation_daa))
         .with_current_protocol(params.palw_current_protocol_v1)
         // A-2 uniformity: a lifecycle kind the live build cannot decode meets its own stateless rule only past its owning fence.
         .with_lifecycle_kind_fences(params.palw_lifecycle_kind_fences_v1())
