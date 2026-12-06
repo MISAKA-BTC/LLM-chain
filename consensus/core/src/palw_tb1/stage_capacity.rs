@@ -361,6 +361,66 @@ impl Calendar {
     }
 }
 
+/// Inclusive conservative bounds for one future selected position. These
+/// bounds must come from an adopted policy; a blue score is not an ordinal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SelectedPositionBounds {
+    pub blue_min: u64,
+    pub blue_max: u64,
+    pub daa_min: u64,
+    pub daa_max: u64,
+}
+
+fn range_upper_bound(
+    rows: &[(Reservation, bool)], bounds: SelectedPositionBounds,
+) -> io::Result<Resources> {
+    if bounds.blue_min > bounds.blue_max || bounds.daa_min > bounds.daa_max {
+        return Err(io::Error::other("invalid TB1 selected-position bounds"));
+    }
+    let mut total = [0u64; DIMENSIONS];
+    for (reservation, pending_case) in rows {
+        for stages in &reservation.windows {
+            for (phase, row) in stages.iter().enumerate() {
+                let (min, max) = if phase < 6 { (bounds.blue_min, bounds.blue_max) } else { (bounds.daa_min, bounds.daa_max) };
+                let held = phase == 8 && *pending_case;
+                if row.start <= max && (held || row.end > min) {
+                    for (sum, amount) in total.iter_mut().zip(row.resources.0) {
+                        *sum = sum.checked_add(amount).ok_or_else(|| io::Error::other("TB1 range capacity overflow"))?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(Resources(total))
+}
+
+/// Upper bounds selected TB1 obligations for each candidate position, without
+/// correlating blue and DAA clocks or discounting simultaneously possible
+/// phases. The supplied bounds must be justified by the caller's policy.
+pub(crate) fn selected_position_upper_bounds(
+    state: &PalwChainStateV2, positions: &[SelectedPositionBounds],
+) -> io::Result<Vec<Resources>> {
+    if positions.len() > 16_384 { return Err(io::Error::other("too many TB1 position bounds")); }
+    let point = state.last_point().ok_or_else(|| io::Error::other("missing selected TB1 capacity point"))?;
+    if positions.iter().any(|p| p.blue_min < point.blue_score || p.daa_min < point.daa_score) {
+        return Err(io::Error::other("TB1 position before selected state"));
+    }
+    let ids = state.tb1_open_stage_assignments()?;
+    if ids.len() > usize::from(u16::MAX) || ids.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(io::Error::other("invalid active TB1 reservation index"));
+    }
+    if ids.len().checked_mul(positions.len()).is_none_or(|work| work > 65_536) {
+        return Err(io::Error::other("TB1 position calculation too large"));
+    }
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        let row = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing active TB1 reservation"))?;
+        if row.assignment != id { return Err(io::Error::other("invalid TB1 reservation identity")); }
+        rows.push((row, state.tb1_stage_has_open_case(id)));
+    }
+    positions.iter().map(|&bounds| range_upper_bound(&rows, bounds)).collect()
+}
+
 /// Preserve all remaining blue-clock service, without estimating a blue/DAA
 /// conversion. Within each clock, half-open disjoint phases use different blocks.
 pub(crate) fn future_mass_peak(

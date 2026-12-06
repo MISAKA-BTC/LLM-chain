@@ -446,6 +446,18 @@ def paid_original_window(rounds, short_freeze):
     return dict(closeBlueGap=gap, minimumBlueGap=minimum_gap, fitsEarliestOriginal=gap >= minimum_gap)
 
 
+def paid_final_window(rounds, duty):
+    """Necessary funding bound, using the latest legal EXEC close (strictly before release)."""
+    latest_close = uint(rounds['EXEC']['releaseFromDaa']) - 1
+    panel_release = uint(rounds['PANEL']['releaseFromDaa'])
+    width = uint(duty['court_clock']['notice']) - uint(duty['post_final']['notice_width_daa'])
+    latest_final = latest_close + width
+    if width <= 0 or latest_final < panel_release:
+        raise ValueError(f'latest possible paid Final DAA {latest_final} precedes PANEL release {panel_release} '
+                         f'or has no funded window (latest EXEC close {latest_close}, Final window {width})')
+    return dict(latestExecCloseDaa=latest_close, latestPossibleFinalDaa=latest_final, panelReleaseDaa=panel_release)
+
+
 def public_preparation_room(report, protected):
     """Necessary blue-window widths at the unavoidable ROLE DAA peak (native axes add)."""
     release = report['releaseBatchCarrierLoad']['fourHoldersFourDealers']
@@ -1197,7 +1209,7 @@ def review_public_timing(proposal, samples, depths):
     return review
 
 
-def review_role_continuation(proposal, terms, opening, profile=None):
+def review_role_continuation(proposal, terms, opening, profile=None, *, paid_duty=None):
     """Open CommonRoleTerms and the fixed Borsh ScheduleOpening for the first ordinary handover."""
     fields(terms, 'next_suite next_schedule service_from_daa service_until_exclusive evidence_until_exclusive exposure_sompi max_candidates')
     suite = digest(terms['next_suite'], 64)
@@ -1238,6 +1250,9 @@ def review_role_continuation(proposal, terms, opening, profile=None):
         raise ValueError('no prospective handover before successor preparation')
     review = dict(rolePolicy=policy, scheduleCommitment=schedule.hex(), earliestHandoverDaa=first,
                   lastHandoverBlue=min(c[0] for c in cuts)-2)
+    if paid_duty is not None:
+        review['initialFinalWindow'] = paid_final_window(old, paid_duty)
+        review['rollingFinalWindow'] = paid_final_window(rounds, paid_duty)
     if profile is not None:
         review['paidOriginalWindow'] = paid_original_window(
             rounds, profile.get('publicationPolicy') in ('TB1SFR01', 'TB1HCR01'))
@@ -1593,7 +1608,8 @@ def main():
             terms = json.loads(terms_path.read_bytes())
             continuation = review_role_continuation(
                 proposal, terms, schedule_path.read_bytes(),
-                reviewed_policy['profile'] if reviewed_policy else None)
+                reviewed_policy['profile'] if reviewed_policy else None,
+                paid_duty=json.loads(Path(economics).read_bytes())['palw_common_duty'] if local else None)
             if key_bound:
                 maximum = terms['max_candidates']
                 reviewed_stage_policy(reviewed_policy['profile'], proposal['ruleset']['stagePolicyId'], maximum)

@@ -822,6 +822,7 @@ pub(super) fn assign_winner_court_bucket(
 pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>, now: u64) -> Result<(), PalwStateV2Error> {
     let table = super::qf1_terminal_court::TABLE;
     use std::ops::Bound::{Excluded, Included};
+    let mut released_service = false;
     for prefix in [WINNER_COURT_SLOT, WINNER_STOCK_SLOT, WINNER_SERVICE_WINDOW] {
         let mut start = Included((table, prefix.to_vec()));
         let end = (table, [prefix.as_slice(), &now.to_be_bytes()].concat());
@@ -833,7 +834,9 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
             start = Excluded((table, key.clone()));
             let key: [u8; 80] = key.as_slice().try_into().map_err(|_| refused("invalid winner Court reservation key"))?;
             let reservation = Hash64::from_bytes(key[16..].try_into().expect("fixed winner slot key"));
-            if builder.state.elapsed_winner_material_retained(reservation, owner, now)? {
+            if builder.state.elapsed_winner_material_retained(reservation, owner, now)?
+                || owner.is_some_and(|claim| builder.state.qf1_unresolved_post_final_duty(claim))
+            {
                 continue;
             }
             if let Some(claim) = owner {
@@ -842,6 +845,7 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
             if tagged {
                 let deadline = u64::from_be_bytes(key[8..16].try_into().expect("fixed winner slot key"));
                 service_vector::release(builder, deadline, reservation)?;
+                released_service = true;
             }
             if builder.state.winner_work_material_bytes(reservation).is_some() {
                 builder.write_kernel_row_encoded_v1::<u64>(table, &public_material_key(reservation), None)?;
@@ -851,6 +855,11 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
             } else {
                 builder.write_kernel_row_encoded_v1::<Option<Hash64>>(table, &key, None)?;
             }
+        }
+    }
+    if released_service {
+        if let Some(route) = builder.state.kernel_route.as_ref() {
+            service_vector::validate_service_vector_snapshot(route).map_err(PalwStateV2Error::DeltaMismatch)?;
         }
     }
     Ok(())
@@ -1709,6 +1718,28 @@ mod winner_permit_tests {
         add_service_range(&mut changes, u64::MAX, u64::MAX, u64::MAX, true);
         let room = peak_service_bucket(changes, context);
         assert_eq!((room.bucket, room.legacy_claims, room.winner_reservations), (10, 1, 2));
+    }
+
+    #[test]
+    fn overlapping_claims_share_material_stock_until_the_cap() {
+        let id = Hash64::from_u64_word;
+        let table = super::super::qf1_terminal_court::TABLE;
+        let bytes = 9_939_228u64;
+        let cap = 67_108_864u64;
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(3), id(4)), None, Default::default());
+        for (deadline, reservation) in [(20u64, id(5)), (21, id(6))] {
+            route.aux.insert((table, service_window_key(deadline, reservation)), borsh::to_vec(&(5u64, 9u64, true)).unwrap());
+            route.aux.insert((table, public_material_key(reservation).to_vec()), borsh::to_vec(&bytes).unwrap());
+        }
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(route);
+        assert_eq!(state.winner_work_material_totals(5).unwrap(), (u128::from(bytes) * 2, 0));
+        let room = cap - bytes * 2;
+        assert!(state.check_winner_material_stock(5, std::iter::once(room), Some(cap)).is_ok());
+        assert_eq!(
+            state.check_winner_material_stock(5, std::iter::once(room + 1), Some(cap)),
+            Err("insufficient winner material stock"),
+        );
     }
 
     #[test]

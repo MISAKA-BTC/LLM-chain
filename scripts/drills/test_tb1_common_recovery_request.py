@@ -40,6 +40,14 @@ def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(6
 
 
 class CommonRecoveryTest(unittest.TestCase):
+    def test_paid_final_window_includes_last_funded_daa(self):
+        duty = dict(court_clock=dict(notice=3799), post_final=dict(notice_width_daa=3783))
+        rounds = dict(EXEC=dict(releaseFromDaa=252), PANEL=dict(releaseFromDaa=267))
+        self.assertEqual(r.paid_final_window(rounds, duty)['latestPossibleFinalDaa'], 267)
+        for release in (268, 295):
+            with self.subTest(release=release), self.assertRaisesRegex(ValueError, 'precedes PANEL release'):
+                r.paid_final_window(dict(rounds, PANEL=dict(releaseFromDaa=release)), duty)
+
     def test_native_preview_binds_exact_packet_assignment_ruleset_and_tip(self):
         from unittest.mock import Mock
         body, manifest = bytes(range(256)) * 6 + bytes(172), bytes(10520)

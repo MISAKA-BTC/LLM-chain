@@ -404,8 +404,10 @@ fn prepare_at_clock(
             let capacity = state.winner_service_room_at(close_blue, close_daa, capacity, params.palw_shared_winner_mass_at(close_daa))?;
             if let Some(shared) = shared_court {
                 let (period, width) = shared.marker_calendar(params, policy)?;
-                state.check_winner_service_vector(close_daa, last_hard, demand, capacity)?;
-                state.winner_marker_turn(close_daa, period, width)?;
+                // Same predicate as EXEC close: a shared marker calendar does not
+                // add Mass across turns that cannot share a block. Split filing
+                // stays available; it is not an exclusive lock.
+                state.admit_shared_winner_service(close_daa, last_hard, demand, capacity, period, width)?;
             } else if params.palw_split_filing_policy_at(close_daa).is_some() {
                 state.check_exclusive_winner_service_vector(close_daa, last_hard, demand, capacity)?;
             } else {

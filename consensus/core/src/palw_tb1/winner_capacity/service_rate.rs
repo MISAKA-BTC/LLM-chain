@@ -53,8 +53,9 @@ pub fn winner_service_rate(
         let overhead = crate::palw_tb1::split_filing::SPLIT_HEADER_BYTES as u64;
         let (_, compute, transient) = carrier_stage(params, "independentWitnessPart",
             &[overhead + u64::from(split.chunk_bytes), LENGTH as u64], true)?;
-        // Independent parts and ordinary stages use distinct reserved turns.
-        // The peak is simultaneous across slots, serial within a signed slot.
+        // Stages inside one signed slot are serial, so the slot keeps their maximum.
+        // Shared-calendar admission places slots on distinct marker turns, so those
+        // Mass peaks are not simultaneous. Verification units remain additive.
         rate.compute_mass = rate.compute_mass.max(compute);
         rate.transient_mass = rate.transient_mass.max(transient);
         // Count all bytes hashed/assembled at final-part admission, including

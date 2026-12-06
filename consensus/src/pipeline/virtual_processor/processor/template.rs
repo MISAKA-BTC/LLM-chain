@@ -562,6 +562,66 @@ impl VirtualStateProcessor {
         // A Batch carrier outside its booked slot can become eligible on a
         // later template or a reorg. Defer it without evicting it from the pool.
         let mut batch_deferred_ids = std::collections::HashSet::new();
+        // Node admission accepts one primary lifecycle marker per block. Keep the
+        // first carrier that fits this template and leave every later primary
+        // marker in the pool for a subsequent block. Release, VSS and Ready stay.
+        let marker_daa = virtual_state.daa_score;
+        let marker_gate = (self.private_moe2_registration_from.is_some_and(|from| marker_daa >= from)
+            || self.palw_tb1_bootstrap_plan_at(marker_daa).is_some()
+            || self.palw_mad2_plan_at(marker_daa).is_some())
+            && (self.native_redemption_params_v33.public_model_profile_at(marker_daa).is_some()
+                || self.palw_tb1_panel_policy_at(marker_daa).is_some());
+        let marker_flags = (
+            self.palw_mad2_plan_at(marker_daa).is_some(),
+            self.palw_common_admission_active_at(marker_daa),
+            self.palw_qf1_public_material_active_at(marker_daa),
+            self.native_redemption_params_v33.public_model_profile_at(marker_daa).is_some(),
+            self.native_redemption_params_v33.palw_split_filing_policy_at(marker_daa).is_some(),
+        );
+        let mut primary_kept = false;
+        let mut marker_deferred_ids = std::collections::HashSet::new();
+        let primary_tag = |tx: &kaspa_consensus_core::tx::Transaction| -> Option<[u8; 8]> {
+            if !marker_gate {
+                return None;
+            }
+            kaspa_consensus_core::palw_tb1::candidate_carriage::transaction_primary_tag(
+                tx, marker_flags.0, marker_flags.1, marker_flags.2, marker_flags.3, marker_flags.4,
+            ).copied()
+        };
+        let primary_tx = |tx: &kaspa_consensus_core::tx::Transaction| primary_tag(tx).is_some();
+        // A shared close cannot take the block's only primary marker when no
+        // Court turn remains. Leave it for a later template so Final or an award
+        // selected behind it can use this block.
+        let defer_unusable_exec = marker_gate && prepared.state.as_ref().is_some_and(|(_, state)| {
+            let params = &self.native_redemption_params_v33;
+            params.palw_post_final_policy_at(marker_daa)
+                .and_then(|policy| policy.deferred_award)
+                .filter(|policy| policy.from_daa <= marker_daa)
+                .zip(params.palw_winner_court_clock.filter(|clock| marker_daa >= clock.from_daa))
+                .and_then(|(shared, clock)| shared.marker_calendar(params, clock).ok())
+                .is_some_and(|(period, width)| state.winner_marker_turn(marker_daa, period, width).is_err())
+        });
+        let exec_waiting = |tx: &kaspa_consensus_core::tx::Transaction| {
+            defer_unusable_exec && primary_tag(tx) == Some(*kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG)
+        };
+        let court_off_turn = |kept: &[kaspa_consensus_core::tx::Transaction], extra: &[kaspa_consensus_core::tx::Transaction]| {
+            use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+            use kaspa_consensus_core::palw_tb1::candidate_carriage::is_court_transport_tag;
+            prepared.state.as_ref().is_some_and(|(_, state)| {
+                let has_court = kept.iter().chain(extra.iter()).any(|tx| primary_tag(tx).is_some_and(|tag| is_court_transport_tag(&tag)));
+                has_court && Moe2AwardReference::from_transactions(kept.iter().chain(extra.iter())).is_ok_and(|reference| {
+                    !state.qf1_marker_turn_at(reference.claim, marker_daa)
+                        || state.court_marker_held_by_other(reference.claim, marker_daa)
+                })
+            })
+        };
+        let hold_court = |tx: &kaspa_consensus_core::tx::Transaction, defer: bool| {
+            use kaspa_consensus_core::palw_tb1::candidate_carriage::is_court_transport_tag;
+            // The award reference stays. Final and the award use it, and it is
+            // not the block's primary marker.
+            defer && primary_tag(tx).is_some_and(|tag| is_court_transport_tag(&tag))
+        };
+        let defer_court_now = court_off_turn(&txs, &[]);
         // Every retained body must fit its source partition, including refill
         // selections. Refusal leaves the meter unchanged and keeps the tx in
         // the pool for a later body.
@@ -584,7 +644,11 @@ impl VirtualStateProcessor {
                     tx_selector.reject_selection(tx.id());
                 }
                 Ok(fee) => {
-                    if !batch_slot_due(tx) {
+                    let primary = primary_tx(tx);
+                    if exec_waiting(tx) || hold_court(tx, defer_court_now) || (primary && primary_kept) {
+                        marker_deferred_ids.insert(tx.id());
+                        tx_selector.reject_selection_for_refill(tx.id());
+                    } else if !batch_slot_due(tx) {
                         batch_deferred_ids.insert(tx.id());
                         tx_selector.reject_selection_for_refill(tx.id());
                     } else if !market_room_for(tx) {
@@ -603,6 +667,7 @@ impl VirtualStateProcessor {
                         &mut dropped_attestation_shards,
                     ) {
                         if tokenizer_room_for(tx) {
+                            if primary { primary_kept = true; }
                             calculated_fees.push(fee);
                         } else {
                             tokenizer_deferred_ids.insert(tx.id());
@@ -623,7 +688,8 @@ impl VirtualStateProcessor {
             || !dropped_shard_ids.is_empty()
             || !market_deferred_ids.is_empty()
             || !batch_deferred_ids.is_empty()
-            || !tokenizer_deferred_ids.is_empty();
+            || !tokenizer_deferred_ids.is_empty()
+            || !marker_deferred_ids.is_empty();
         if has_rejections {
             txs.retain(|tx| {
                 !invalid_transactions.contains_key(&tx.id())
@@ -631,6 +697,7 @@ impl VirtualStateProcessor {
                     && !market_deferred_ids.contains(&tx.id())
                     && !batch_deferred_ids.contains(&tx.id())
                     && !tokenizer_deferred_ids.contains(&tx.id())
+                    && !marker_deferred_ids.contains(&tx.id())
             });
         }
 
@@ -639,6 +706,7 @@ impl VirtualStateProcessor {
             let next_batch = tx_selector.select_transactions(); // Note that once next_batch is empty the loop will exit
             let next_batch_results =
                 self.validate_block_template_transactions_in_parallel(&next_batch, &virtual_state, &virtual_utxo_view);
+            let defer_court_refill = court_off_turn(&txs, &next_batch);
             for (tx, res) in next_batch.into_iter().zip(next_batch_results) {
                 match res {
                     Err(e) => {
@@ -647,7 +715,11 @@ impl VirtualStateProcessor {
                         has_rejections = true;
                     }
                     Ok(fee) => {
-                        if !batch_slot_due(&tx) {
+                        let primary = primary_tx(&tx);
+                        if exec_waiting(&tx) || hold_court(&tx, defer_court_refill) || (primary && primary_kept) {
+                            tx_selector.reject_selection_for_refill(tx.id());
+                            has_rejections = true;
+                        } else if !batch_slot_due(&tx) {
                             tx_selector.reject_selection_for_refill(tx.id());
                             has_rejections = true;
                         } else if !market_room_for(&tx) {
@@ -667,6 +739,7 @@ impl VirtualStateProcessor {
                             &mut dropped_attestation_shards,
                         ) {
                             if tokenizer_room_for(&tx) {
+                                if primary { primary_kept = true; }
                                 txs.push(tx);
                                 calculated_fees.push(fee);
                             } else {

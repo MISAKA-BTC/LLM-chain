@@ -579,6 +579,84 @@ fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
     qf1_terminal_court::check_winner_stock_snapshot(restored.kernel_route.as_ref().unwrap()).unwrap();
     let reverted = revert_delta_v2(&restored, &delta, &params).unwrap();
     assert_eq!(reverted.kernel_route, state.kernel_route);
+
+    // Exercise both ownership transfers and their marker bindings. These are
+    // synthetic transition fixtures, not signed Originals or real Claims.
+    use crate::palw_tb1::winner_clock::Deadlines;
+    use qf1_terminal_court::{CLAIM_SERVICE_RATE, CLOCKS, HARD_DUE, TABLE};
+    let intake = ctx(4, close.daa_score + 1, 4);
+    let claims = [h64(7100), h64(7101)];
+    let mut assigned = TransitionBuilder::new(&restored, &params, false, false, false, false, &extras);
+    for (slot, claim) in slots.into_iter().zip(claims) {
+        let rate_key = [CLAIM_SERVICE_RATE.as_slice(), claim.as_byte_slice()].concat();
+        assigned.write_kernel_row_encoded_v1(TABLE, &rate_key, Some(&rate)).unwrap();
+        let terms_key = [b"G14MSRV2".as_slice(), claim.as_byte_slice()].concat();
+        assigned.write_kernel_row_encoded_v1(TABLE, &terms_key, Some(&(1u64, 1u64, 0u64))).unwrap();
+        court::assign_winner_stock(&mut assigned, intake.daa_score, h64(1), deadline, slot, claim, first).unwrap();
+        let due = [HARD_DUE.as_slice(), &first.to_be_bytes(), claim.as_byte_slice()].concat();
+        assigned.write_kernel_row_encoded_v1(TABLE, &due, Some(&true)).unwrap();
+        let clocks = Deadlines { accepted: intake.daa_score, notice_until: intake.daa_score + 1,
+            hard_until: first, material_until: deadline, liability_until: deadline,
+            evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1 };
+        let clock_key = [CLOCKS.as_slice(), claim.as_byte_slice()].concat();
+        assigned.write_kernel_row_encoded_v1(TABLE, &clock_key, Some(&clocks)).unwrap();
+    }
+    let assigned_delta = PalwStateDeltaV2 { point: intake, entries: assigned.entries.clone() };
+    let assigned_state = apply_delta_v2(&restored, &assigned_delta, &params).unwrap();
+    assert_eq!(assigned_state.kernel_route, assigned.state.kernel_route);
+    qf1_terminal_court::check_winner_stock_snapshot(assigned_state.kernel_route.as_ref().unwrap()).unwrap();
+    for (phase, claim) in claims.into_iter().enumerate() {
+        let key = [b"G14TRCL5".as_slice(), claim.as_byte_slice()].concat();
+        let turn: (u64, Hash64, (u8, u8, u64)) = assigned_state.kernel_route.as_ref().unwrap()
+            .aux_row(TABLE, &key).unwrap();
+        assert_eq!(turn, (deadline, slots[phase], (2, phase as u8, 3)));
+    }
+    assert_eq!(revert_delta_v2(&assigned_state, &assigned_delta, &params).unwrap().kernel_route, restored.kernel_route);
+}
+
+#[test]
+fn two_shared_slots_reserve_when_only_one_slots_mass_fits() {
+    use crate::palw_tb1::winner_capacity::ServiceVector;
+    let (state, params, legacy_claim) = source();
+    let extras = PalwTransitionExtrasV1 {
+        kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+        }),
+        winner_exclusive_marker: true,
+        ..Default::default()
+    };
+    let close = ctx(3, 80, 3);
+    let policy = params.court_capacity_at_v1(close.daa_score).unwrap();
+    let width = policy.admission_bucket_daa(params.turn_deadline_daa(), params.window_court());
+    let old_hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
+        &params, &state.claims[&legacy_claim], palw_da_disclose_window_daa_v1(&params));
+    let first = (old_hard.max(close.daa_score + 3) / width + 1) * width;
+    let last = first + width;
+    let deadline = last + 5;
+    let rate = ServiceVector { compute_mass: 92_061, transient_mass: 200_460, verification_units: 45_785_376_306 };
+    // One slot fits. The sum of both transients does not. Distinct marker turns
+    // are different blocks, so the close still reserves both.
+    let cap = ServiceVector { compute_mass: 283_962, transient_mass: 301_075, verification_units: 137_344_553_588 };
+    let slots = [h64(6200), h64(6201)];
+    let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+    for slot in slots {
+        court::reserve_winner_stock(&mut builder, &close, h64(1), deadline, slot, 17, first, last).unwrap();
+        court::reserve_winner_service_vector(&mut builder, &close, deadline, slot, last, rate, cap, Some((2, 180))).unwrap();
+    }
+    let route = builder.state.kernel_route.as_ref().unwrap();
+    for (phase, slot) in slots.into_iter().enumerate() {
+        let key = [b"G14TRSV5".as_slice(), &deadline.to_be_bytes(), slot.as_byte_slice()].concat();
+        let turn: (u8, u8, u64) = route.aux_row(qf1_terminal_court::TABLE, &key).unwrap();
+        assert_eq!(turn, (2, phase as u8, 180));
+    }
+    assert!(matches!(
+        court::reserve_winner_service_vector(
+            &mut builder, &close, deadline, h64(6202), last,
+            ServiceVector { transient_mass: rate.transient_mass * 2, ..rate }, cap, Some((2, 180)),
+        ),
+        Err(PalwStateV2Error::CourtCapacityRefused(ref why)) if why == "winner service transient Mass exhausted"
+            || why == "no remaining independent Court marker turn"
+    ));
 }
 
 #[test]

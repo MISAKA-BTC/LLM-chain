@@ -157,6 +157,11 @@ impl Moe2AwardReference {
         Ok(payload)
     }
 
+    pub fn is_carrier(tx: &Transaction) -> bool {
+        tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && (tx.payload.starts_with(TAG) || tx.payload.starts_with(CONTEXT_TAG))
+    }
+
     /// Use the candidate's transactions, in isolation from mergeset carriers.
     pub fn from_transactions<'a>(txs: impl IntoIterator<Item = &'a Transaction>) -> Result<Self, Moe2AwardReferenceError> {
         Ok(Moe2AwardSource::from_transactions(txs)?.reference)

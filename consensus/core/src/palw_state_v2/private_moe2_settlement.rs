@@ -77,6 +77,24 @@ pub(super) fn fold_exec_close_v1(
         builder.state.check_winner_material_stock(point.daa_score, close.winner_slots.values().copied(), stock)
             .map_err(PalwStateV2Error::DeltaMismatch)?;
     }
+    if close.timed_winner_contracts {
+        let mut batch = Vec::new();
+        for slot in &close.slots {
+            if !close.winner_slots.contains_key(&slot.slot) { continue; }
+            let Some(&(period, width)) = close.winner_marker_calendars.get(&slot.slot) else { continue; };
+            let (_, last_hard, demand) = close.winner_service_windows[&slot.slot];
+            batch.push((last_hard, demand, period, width));
+        }
+        if !batch.is_empty() {
+            let capacity = builder.extras.winner_service_capacity
+                .ok_or(PalwStateV2Error::DeltaMismatch("clocked EXEC has no adopted Court service capacity"))?;
+            let limit = builder.state.winner_service_room_at(
+                point.blue_score, point.daa_score, capacity, builder.extras.winner_tb1_mass_partition,
+            ).map_err(|why| PalwStateV2Error::CourtCapacityRefused(why.into()))?;
+            builder.state.preview_shared_winner_slots(point.daa_score, limit, &batch)
+                .map_err(|why| PalwStateV2Error::CourtCapacityRefused(why.into()))?;
+        }
+    }
     for slot in &close.slots {
         if let Some(&material_bytes) = close.winner_slots.get(&slot.slot) {
             // The signed close was checked on its selected parent. Recheck the
@@ -112,6 +130,12 @@ pub(super) fn fold_exec_close_v1(
             })?
             .ok_or(PalwStateV2Error::DeltaMismatch("MOE2 EXEC has no native budget"))?
             .map_err(refuse)?;
+    }
+    if !close.winner_marker_calendars.is_empty() {
+        if let Some(route) = builder.state.kernel_route.as_ref() {
+            super::palw_court_capacity_fold_v1::validate_service_vector_snapshot(route)
+                .map_err(|why| PalwStateV2Error::DeltaMismatch(why.into()))?;
+        }
     }
     Ok(())
 }

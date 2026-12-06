@@ -2284,11 +2284,16 @@ impl PalwChainStateV2 {
     fn supplier_marker(&self, claim: Hash64, start: u64, after: u64, covered: bool, delay: Option<u64>) -> Option<u64> {
         let route = self.kernel_route.as_ref()?;
         let Some(delay) = delay.filter(|_| covered) else {
-            return (self.qf1_marker_turn_at(claim, start) && !Self::supplier_marker_occupied(route, None, start)).then_some(start);
+            return (self.qf1_marker_turn_at(claim, start)
+                && !Self::supplier_marker_occupied(route, None, start)
+                && !self.court_marker_held_by_other(claim, start))
+            .then_some(start);
         };
         let legacy = self.court_service_state_v1();
         supplier_turn::earliest_available(start, after, delay, |daa|
-            !self.qf1_marker_turn_at(claim, daa) || Self::supplier_marker_occupied(route, legacy, daa))
+            !self.qf1_marker_turn_at(claim, daa)
+                || Self::supplier_marker_occupied(route, legacy, daa)
+                || self.court_marker_held_by_other(claim, daa))
     }
 
     fn supplier_marker_occupied(
@@ -2358,7 +2363,9 @@ impl PalwChainStateV2 {
         let route = self.kernel_route.as_ref()?;
         let legacy = self.court_service_state_v1();
         supplier_turn::available_batch_end(nominal_end, latest_end, interval, count, delay, |daa| {
-            !self.qf1_marker_turn_at(claim, daa) || Self::supplier_marker_occupied(route, legacy, daa)
+            !self.qf1_marker_turn_at(claim, daa)
+                || Self::supplier_marker_occupied(route, legacy, daa)
+                || self.court_marker_held_by_other(claim, daa)
         })
     }
 
@@ -3216,7 +3223,10 @@ pub(super) fn fold_terminal_court(
         Qf1TerminalUpdate::OpenCertified { ruling, .. } | Qf1TerminalUpdate::Open(ruling) => Some(ruling.original),
         _ => None,
     };
-    if transport_claim.is_some_and(|claim| !builder.state.qf1_marker_turn_at(claim, point.daa_score)) {
+    if transport_claim.is_some_and(|claim| {
+        !builder.state.qf1_marker_turn_at(claim, point.daa_score)
+            || builder.state.court_marker_held_by_other(claim, point.daa_score)
+    }) {
         return Err(mismatch("Court transport is outside its reserved marker turn"));
     }
     let notice = match &update {
@@ -3676,6 +3686,9 @@ pub(super) fn fold_terminal_court(
                     builder.write_kernel_row_encoded_v1(TABLE, &retain, Some(&true))?;
                     builder.write_kernel_row_encoded_v1(TABLE, &public_key(SOURCE_CLOSE, original.original), Some(&reference.close))?;
                     builder.write_kernel_row_encoded_v1(TABLE, &public_key(CLOCKS, original.original), Some(&clock))?;
+                    if let Some(route) = builder.state.kernel_route.as_ref() {
+                        super::palw_court_capacity_fold_v1::validate_service_vector_snapshot(route).map_err(mismatch)?;
+                    }
                 } else {
                     super::palw_court_capacity_fold_v1::assign_winner_court_bucket(builder, deadline, reference.reservation, original.original)?;
                 }

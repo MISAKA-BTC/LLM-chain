@@ -1,6 +1,10 @@
-//! A covered winner slot holds one constant service rate over its inclusive
-//! close-to-hard interval. A later registration starts at the current DAA:
-//! every older overlapping interval is already active at that point.
+//! A covered winner slot holds one stage rate from close through its hard DAA.
+//! A later registration starts at the current DAA, so every older overlapping
+//! interval is already active. Legacy rows without a marker turn occupy every
+//! block in that interval. A shared-calendar row occupies only its own marker
+//! turn: compute and transient Mass of distinct turns are not simultaneous.
+//! Verification units stay additive because replay is metered on every DAA.
+//! Reserving a turn does not prove that a selected block will include it.
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use crate::palw_state_v2::qf1_terminal_court::{CLAIM_SERVICE_RATE, CLOCKS, HARD_DUE, TABLE};
@@ -20,6 +24,10 @@ fn marker_turn_key(deadline: u64, reservation: Hash64) -> Vec<u8> {
 
 fn claim_turn_key(claim: Hash64) -> Vec<u8> {
     [CLAIM_MARKER_TURN.as_slice(), claim.as_byte_slice()].concat()
+}
+
+fn turn_covers((period, phase, width): MarkerTurn, daa: u64) -> bool {
+    (2..=16).contains(&period) && phase < period && width > 0 && (daa / width) % u64::from(period) == u64::from(phase)
 }
 
 fn read_marker_turn(raw: &[u8]) -> Result<MarkerTurn, &'static str> {
@@ -186,19 +194,6 @@ fn shared_room(mut court: ServiceVector, partition: [u64; 2], used: [u64; 2]) ->
     Ok(court)
 }
 
-fn debit(room: &mut ServiceVector, compute: u64, transient: u64, verification: u64) -> Result<(), &'static str> {
-    let left = ServiceVector {
-        compute_mass: room.compute_mass.checked_sub(compute).ok_or("winner service compute Mass exhausted")?,
-        transient_mass: room.transient_mass.checked_sub(transient).ok_or("winner service transient Mass exhausted")?,
-        verification_units: room
-            .verification_units
-            .checked_sub(verification)
-            .ok_or("winner service verification capacity exhausted")?,
-    };
-    *room = left;
-    Ok(())
-}
-
 impl PalwChainStateV2 {
     pub(in crate::palw_state_v2) fn registered_winner_service_rate(
         &self,
@@ -252,18 +247,14 @@ impl PalwChainStateV2 {
         // Untimed history keeps the dedicated Court baseline. A new covered
         // reservation cannot coexist with unquantified historical service.
         let Some(route) = &self.kernel_route else { return Ok(true); };
-        let unbounded = ServiceVector { compute_mass: u64::MAX, transient_mass: u64::MAX, verification_units: u64::MAX };
-        let remaining = self.remaining_winner_rates(route, daa, unbounded, false)?;
-        Ok(u64::MAX - remaining.compute_mass <= room.compute_mass
-            && u64::MAX - remaining.transient_mass <= room.transient_mass
-            && u64::MAX - remaining.verification_units <= room.verification_units)
+        let occupied = self.service_occupancy(route, daa, ServiceVector::default(), false)?;
+        // Court verification units stay on Court admission. TB1 verifier work is
+        // not the same unit and does not share this Mass check.
+        Ok(occupied.used.compute_mass <= room.compute_mass && occupied.used.transient_mass <= room.transient_mass)
     }
 
-    /// Check the signed slot against the net capacity reserved for winner Court
-    /// service. Time moves monotonically on this branch. At the close of the
-    /// proposed slot all existing rows have started, and each one's demand can
-    /// only disappear or contract before the proposed last hard DAA. Checking
-    /// this peak includes both endpoints without materializing a DAA calendar.
+    /// Check a reservation that can land on any block. Distinct shared turns do
+    /// not cancel that: this candidate is added to the busiest turn.
     pub fn check_winner_service_vector(
         &self,
         now: u64,
@@ -271,7 +262,45 @@ impl PalwChainStateV2 {
         demand: ServiceVector,
         limit: ServiceVector,
     ) -> Result<(), &'static str> {
-        self.check_service_vector_at_close(now, last_hard, demand, limit, None, false)
+        self.check_service_vector_at_close(now, last_hard, demand, limit, None, false, false)
+    }
+
+    /// Check one new shared-calendar slot. Its Mass shares a block only with
+    /// legacy exclusive reservations, not with a different marker turn.
+    /// Verification units of every live slot still add. A free turn is a
+    /// separate `winner_marker_turn` check.
+    pub fn admit_shared_winner_service(
+        &self, now: u64, last_hard: u64, demand: ServiceVector, limit: ServiceVector, period: u8, width: u64,
+    ) -> Result<(), &'static str> {
+        self.admit_shared_winner_service_at(now, last_hard, demand, limit, period, width, None, 0, &[]).map(|_| ())
+    }
+
+    fn admit_shared_winner_service_at(
+        &self, now: u64, last_hard: u64, demand: ServiceVector, limit: ServiceVector, period: u8, width: u64,
+        installing: Option<&[u8]>, extra_verification: u64, extra_turns: &[MarkerTurn],
+    ) -> Result<MarkerTurn, &'static str> {
+        self.check_service_vector_at_close(now, last_hard, demand, limit, installing, false, true)?;
+        if extra_verification > 0 {
+            let base = match &self.kernel_route {
+                Some(route) => self.service_occupancy(route, now, demand, true)?.used.verification_units,
+                None => demand.verification_units,
+            };
+            let total = base.checked_add(extra_verification).ok_or("winner service verification capacity exhausted")?;
+            if total > limit.verification_units {
+                return Err("winner service verification capacity exhausted");
+            }
+        }
+        self.winner_marker_turn_with(now, period, width, extra_turns)
+    }
+
+    pub fn check_shared_winner_service_vector(
+        &self,
+        now: u64,
+        last_hard: u64,
+        demand: ServiceVector,
+        limit: ServiceVector,
+    ) -> Result<(), &'static str> {
+        self.check_service_vector_at_close(now, last_hard, demand, limit, None, false, true)
     }
 
     /// A split-capable slot needs independent native marker turns for every
@@ -280,7 +309,33 @@ impl PalwChainStateV2 {
     pub fn winner_marker_turn(
         &self, now: u64, period: u8, width: u64,
     ) -> Result<MarkerTurn, &'static str> {
-        let Some(route) = &self.kernel_route else { return available_marker_phase(period, width, []); };
+        self.winner_marker_turn_with(now, period, width, &[])
+    }
+
+    /// Earlier slots in one EXEC close count before any of them is written.
+    /// Their Mass stays on separate turns. Their verification units add.
+    pub fn preview_shared_winner_slots(
+        &self, now: u64, limit: ServiceVector, slots: &[(u64, ServiceVector, u8, u64)],
+    ) -> Result<(), &'static str> {
+        let mut extra_verification = 0u64;
+        let mut taken = Vec::new();
+        for &(last_hard, demand, period, width) in slots {
+            let turn = self.admit_shared_winner_service_at(
+                now, last_hard, demand, limit, period, width, None, extra_verification, &taken,
+            )?;
+            taken.push(turn);
+            extra_verification = extra_verification.checked_add(demand.verification_units)
+                .ok_or("winner service verification capacity exhausted")?;
+        }
+        Ok(())
+    }
+
+    fn winner_marker_turn_with(
+        &self, now: u64, period: u8, width: u64, extra: &[MarkerTurn],
+    ) -> Result<MarkerTurn, &'static str> {
+        let Some(route) = &self.kernel_route else {
+            return available_marker_phase(period, width, extra.iter().copied().map(Some));
+        };
         let mut occupied = [None; 16];
         let mut count = 0;
         for (key, raw) in rows(route, WINNER_SERVICE_VECTOR) {
@@ -294,6 +349,10 @@ impl PalwChainStateV2 {
             *occupied.get_mut(count).ok_or("too many live Court marker turns")? = Some(read_marker_turn(raw)?);
             count += 1;
         }
+        for turn in extra {
+            *occupied.get_mut(count).ok_or("too many live Court marker turns")? = Some(*turn);
+            count += 1;
+        }
         available_marker_phase(period, width, occupied.into_iter().take(count))
     }
 
@@ -301,14 +360,40 @@ impl PalwChainStateV2 {
     pub fn qf1_marker_turn_at(&self, claim: Hash64, daa: u64) -> bool {
         let Some(route) = &self.kernel_route else { return true };
         let Some(raw) = route.aux.get(&(TABLE, claim_turn_key(claim))) else { return true };
-        borsh::from_slice::<(u64, Hash64, MarkerTurn)>(raw).is_ok_and(|(_, _, (period, phase, width))|
-            (2..=16).contains(&period) && phase < period && width > 0 && (daa / width) % u64::from(period) == u64::from(phase))
+        borsh::from_slice::<(u64, Hash64, MarkerTurn)>(raw).is_ok_and(|(_, _, turn)| turn_covers(turn, daa))
+    }
+
+    /// Another live reservation already owns this DAA's single primary marker.
+    /// A shared turn owns only its own phase. A legacy row owns every DAA until
+    /// it ends. The Claim's own reservation does not block its own carriage.
+    pub fn court_marker_held_by_other(&self, claim: Hash64, daa: u64) -> bool {
+        let Some(route) = &self.kernel_route else { return false };
+        for (key, raw) in rows(route, WINNER_SERVICE_VECTOR) {
+            let Ok((deadline, reservation)) = identity(key) else { return true };
+            let Ok((close, hard, _, _, _)) = read_row(raw, deadline) else { return true };
+            let Ok(owner) = checked_owner(route, deadline, reservation, close, hard) else { return true };
+            if daa > hard && owner.is_none_or(|owner| !self.qf1_unresolved_post_final_duty(owner)) {
+                continue;
+            }
+            if owner == Some(claim) {
+                continue;
+            }
+            match route.aux.get(&(TABLE, marker_turn_key(deadline, reservation))) {
+                None => return true,
+                Some(raw) => match read_marker_turn(raw) {
+                    Ok(turn) if turn_covers(turn, daa) => return true,
+                    Ok(_) => {}
+                    Err(_) => return true,
+                },
+            }
+        }
+        false
     }
 
     pub fn check_exclusive_winner_service_vector(
         &self, now: u64, last_hard: u64, demand: ServiceVector, limit: ServiceVector,
     ) -> Result<(), &'static str> {
-        self.check_service_vector_at_close(now, last_hard, demand, limit, None, true)
+        self.check_service_vector_at_close(now, last_hard, demand, limit, None, true, false)
     }
 
     fn check_service_vector_at_close(
@@ -316,13 +401,17 @@ impl PalwChainStateV2 {
         now: u64,
         last_hard: u64,
         demand: ServiceVector,
-        mut limit: ServiceVector,
-        installing: Option<&[u8]>, exclusive_marker: bool,
+        limit: ServiceVector,
+        installing: Option<&[u8]>,
+        exclusive_marker: bool,
+        candidate_phased: bool,
     ) -> Result<(), &'static str> {
         if now > last_hard || demand.compute_mass == 0 || demand.transient_mass == 0 || demand.verification_units == 0 {
             return Err("empty winner service vector or interval");
         }
-        debit(&mut limit, demand.compute_mass, demand.transient_mass, demand.verification_units)?;
+        // The candidate's own rate must fit before an older exclusive row can
+        // be the reason for refusal.
+        fits(limit, demand)?;
         let Some(route) = self.kernel_route.as_ref() else { return Ok(()) };
         // Earlier timed contracts promised service without recording its rate.
         // Keep those contracts whole until their last possible hard DAA or until
@@ -340,7 +429,7 @@ impl PalwChainStateV2 {
                     let clocks_key = [CLOCKS.as_slice(), claim.as_byte_slice()].concat();
                     let clocks: Deadlines = route.aux_row(TABLE, &clocks_key).ok_or("historical winner missing its Court clock")?;
                     let due = [HARD_DUE.as_slice(), &clocks.hard_until.to_be_bytes(), claim.as_byte_slice()].concat();
-                    self.qf1_material_obligation_open(claim) || (clocks.hard_until >= now && route.aux.contains_key(&(TABLE, due)))
+                    self.qf1_unresolved_post_final_duty(claim) || (clocks.hard_until >= now && route.aux.contains_key(&(TABLE, due)))
                 } else {
                     now <= funded
                 };
@@ -349,24 +438,85 @@ impl PalwChainStateV2 {
                 }
             }
         }
-        self.remaining_winner_rates(route, now, limit, exclusive_marker).map(|_| ())
+        let occupied = self.service_occupancy(route, now, demand, candidate_phased)?;
+        if exclusive_marker && occupied.other_live {
+            return Err("native Court marker is reserved by another winner slot");
+        }
+        fits(limit, occupied.used)
     }
 
-    fn remaining_winner_rates(&self, route: &PalwKernelRouteStateV1, now: u64, mut limit: ServiceVector, exclusive_marker: bool) -> Result<ServiceVector, &'static str> {
+    /// Mass that can share the candidate's block, plus every live verification total.
+    /// Another shared turn is a different block. An unphased candidate can meet the busiest turn.
+    fn service_occupancy(
+        &self, route: &PalwKernelRouteStateV1, now: u64, demand: ServiceVector, candidate_phased: bool,
+    ) -> Result<ServiceOccupancy, &'static str> {
+        let mut legacy_compute = if candidate_phased { 0 } else { demand.compute_mass };
+        let mut legacy_transient = if candidate_phased { 0 } else { demand.transient_mass };
+        let mut phased_compute = if candidate_phased { demand.compute_mass } else { 0 };
+        let mut phased_transient = if candidate_phased { demand.transient_mass } else { 0 };
+        let mut verification = demand.verification_units;
+        let mut other_live = false;
         for (key, raw) in rows(route, WINNER_SERVICE_VECTOR) {
             let (deadline, reservation) = identity(key)?;
-            let (close, hard, compute, transient, verification) = read_row(raw, deadline)?;
+            let (close, hard, compute, transient, row_verification) = read_row(raw, deadline)?;
             if close > now {
                 return Err("winner service vector starts after candidate DAA");
             }
             let owner = checked_owner(route, deadline, reservation, close, hard)?;
-            if now <= hard || owner.is_some_and(|claim| self.qf1_material_obligation_open(claim)) {
-                if exclusive_marker { return Err("native Court marker is reserved by another winner slot"); }
-                debit(&mut limit, compute, transient, verification)?;
+            // Same duty as the marker turn: open material, split filing, or
+            // opening exhaustion keeps the Mass after the hard DAA.
+            if now > hard && owner.is_none_or(|claim| !self.qf1_unresolved_post_final_duty(claim)) {
+                continue;
+            }
+            other_live = true;
+            verification = verification.checked_add(row_verification).ok_or("winner service verification capacity exhausted")?;
+            let phased = match route.aux.get(&(TABLE, marker_turn_key(deadline, reservation))) {
+                Some(raw) => {
+                    read_marker_turn(raw)?;
+                    true
+                }
+                None => false,
+            };
+            if phased {
+                // A shared candidate occupies its own turn. Another turn is a
+                // different block, so its Mass is not part of this admission.
+                // An unphased candidate can land on the busiest existing turn.
+                if !candidate_phased {
+                    phased_compute = phased_compute.max(compute);
+                    phased_transient = phased_transient.max(transient);
+                }
+            } else {
+                legacy_compute = legacy_compute.checked_add(compute).ok_or("winner service compute Mass exhausted")?;
+                legacy_transient = legacy_transient.checked_add(transient).ok_or("winner service transient Mass exhausted")?;
             }
         }
-        Ok(limit)
+        Ok(ServiceOccupancy {
+            other_live,
+            used: ServiceVector {
+                compute_mass: legacy_compute.checked_add(phased_compute).ok_or("winner service compute Mass exhausted")?,
+                transient_mass: legacy_transient.checked_add(phased_transient).ok_or("winner service transient Mass exhausted")?,
+                verification_units: verification,
+            },
+        })
     }
+}
+
+struct ServiceOccupancy {
+    other_live: bool,
+    used: ServiceVector,
+}
+
+fn fits(limit: ServiceVector, used: ServiceVector) -> Result<(), &'static str> {
+    if used.compute_mass > limit.compute_mass {
+        return Err("winner service compute Mass exhausted");
+    }
+    if used.transient_mass > limit.transient_mass {
+        return Err("winner service transient Mass exhausted");
+    }
+    if used.verification_units > limit.verification_units {
+        return Err("winner service verification capacity exhausted");
+    }
+    Ok(())
 }
 
 pub(in crate::palw_state_v2) fn reserve_winner_service_vector(
@@ -381,10 +531,20 @@ pub(in crate::palw_state_v2) fn reserve_winner_service_vector(
 ) -> Result<(), PalwStateV2Error> {
     let limit = builder.state.winner_service_room_at(point.blue_score, point.daa_score, limit, builder.extras.winner_tb1_mass_partition).map_err(refused)?;
     let window = service_window_key(deadline, reservation);
-    builder.state.check_service_vector_at_close(point.daa_score, last_hard, demand, limit, Some(&window),
-        shared_marker_calendar.is_none() && builder.extras.winner_exclusive_marker).map_err(refused)?;
-    let marker_turn = shared_marker_calendar.map(|(period, width)| builder.state.winner_marker_turn(point.daa_score, period, width))
-        .transpose().map_err(refused)?;
+    // Split filing makes witness carriage available. It does not by itself
+    // exclusive-lock the Court. Only a close without a shared marker calendar
+    // keeps the legacy overlap refusal.
+    let marker_turn = if let Some((period, width)) = shared_marker_calendar {
+        Some(builder.state.admit_shared_winner_service_at(
+            point.daa_score, last_hard, demand, limit, period, width, Some(&window), 0, &[],
+        ).map_err(refused)?)
+    } else {
+        let legacy_exclusive = builder.extras.winner_exclusive_marker;
+        builder.state.check_service_vector_at_close(
+            point.daa_score, last_hard, demand, limit, Some(&window), legacy_exclusive, false,
+        ).map_err(refused)?;
+        None
+    };
     let route = builder.state.kernel_route.as_ref().ok_or_else(|| refused("winner service vector has no registered slot"))?;
     let key = vector_key(deadline, reservation);
     let raw = route.aux.get(&(TABLE, window.clone())).ok_or_else(|| refused("winner service vector requires an unassigned window"))?;
@@ -501,6 +661,151 @@ mod tests {
         assert!(validate_service_vector_snapshot(route).is_err());
     }
 
+    #[test]
+    fn another_reservation_holds_only_its_own_marker_phase() {
+        let (mut state, reservation) = state_with_window(3, 5, 9, 11);
+        let other = Hash64::from_u64_word(4);
+        assert!(state.court_marker_held_by_other(other, 5), "a legacy row occupies every live DAA");
+        assert!(!state.court_marker_held_by_other(other, 10), "the row ends at its hard DAA");
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.insert((TABLE, marker_turn_key(11, reservation)), borsh::to_vec(&(2u8, 0u8, 180u64)).unwrap());
+        assert!(state.court_marker_held_by_other(other, 5));
+        assert!(!state.court_marker_held_by_other(other, 180));
+        assert!(!state.court_marker_held_by_other(other, 10));
+    }
+
+    #[test]
+    fn dropping_a_marker_turn_returns_the_row_to_every_block() {
+        let (mut state, reservation) = state_with_window(3, 5, 9, 11);
+        state.kernel_route.as_mut().unwrap().aux.insert(
+            (TABLE, marker_turn_key(11, reservation)),
+            borsh::to_vec(&(2u8, 0u8, 180u64)).unwrap(),
+        );
+        let limit = vector(3, 5, 8);
+        assert!(state.check_shared_winner_service_vector(5, 11, vector(1, 1, 1), limit).is_ok());
+        state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, marker_turn_key(11, reservation)));
+        assert_eq!(
+            state.check_shared_winner_service_vector(5, 11, vector(1, 1, 1), limit),
+            Err("winner service compute Mass exhausted"),
+        );
+    }
+
+    #[test]
+    fn shared_admission_accepts_a_free_turn_and_stops_when_the_calendar_is_full() {
+        let (mut state, reservation) = state_with_window(3, 5, 9, 11);
+        let demand = vector(1, 1, 1);
+        let limit = vector(100, 100, 100);
+        assert!(state.admit_shared_winner_service(5, 11, demand, limit, 2, 180).is_err());
+        state.kernel_route.as_mut().unwrap().aux.insert(
+            (TABLE, marker_turn_key(11, reservation)),
+            borsh::to_vec(&(2u8, 0u8, 180u64)).unwrap(),
+        );
+        assert!(state.admit_shared_winner_service(5, 11, demand, limit, 2, 180).is_ok());
+        let second = Hash64::from_u64_word(9);
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.insert((TABLE, service_window_key(13, second)), borsh::to_vec(&(5u64, 11u64, true)).unwrap());
+        route.aux.insert((TABLE, vector_key(13, second)), borsh::to_vec(&(5u64, 11u64, 3u64, 5u64, 7u64)).unwrap());
+        route.aux.insert((TABLE, marker_turn_key(13, second)), borsh::to_vec(&(2u8, 1u8, 180u64)).unwrap());
+        assert_eq!(
+            state.admit_shared_winner_service(5, 11, demand, limit, 2, 180),
+            Err("no remaining independent Court marker turn"),
+        );
+    }
+
+    #[test]
+    fn one_close_previews_every_slot_before_writing() {
+        let state = PalwChainStateV2::genesis();
+        let slot = vector(1, 1, 5);
+        let two = [(11, slot, 2u8, 180u64), (11, slot, 2, 180)];
+        assert_eq!(
+            state.preview_shared_winner_slots(5, vector(1, 1, 5), &two),
+            Err("winner service verification capacity exhausted"),
+        );
+        assert!(state.preview_shared_winner_slots(5, vector(1, 1, 10), &two).is_ok());
+        let three = [two[0], two[1], two[0]];
+        assert_eq!(
+            state.preview_shared_winner_slots(5, vector(1, 1, 20), &three),
+            Err("no remaining independent Court marker turn"),
+        );
+    }
+
+    #[test]
+    fn a_legacy_row_blocks_shared_admission_through_its_inclusive_hard_daa() {
+        let (state, _) = state_with_window(3, 5, 9, 11);
+        let demand = vector(1, 1, 1);
+        let limit = vector(10, 10, 10);
+        assert!(state.admit_shared_winner_service(9, 20, demand, limit, 2, 180).is_err());
+        assert!(state.admit_shared_winner_service(10, 20, demand, limit, 2, 180).is_ok());
+    }
+
+    #[test]
+    fn two_overlapping_smol_slots_fit_in_the_remaining_transient_room() {
+        let state = PalwChainStateV2::genesis();
+        // The measured refusal summed both slots (400_920) against the room left
+        // after the TB1 transient peak (301_075). Distinct turns do not share a block.
+        let slot = vector(92_061, 200_460, 45_785_376_306);
+        let room = vector(283_962, 301_075, 137_344_553_588);
+        let two = [(11u64, slot, 2u8, 180u64), (11, slot, 2, 180)];
+        assert!(state.preview_shared_winner_slots(5, room, &two).is_ok());
+        let summed = vector(slot.compute_mass, slot.transient_mass * 2, slot.verification_units);
+        assert!(state.preview_shared_winner_slots(5, room, &[(11u64, summed, 2u8, 180u64)]).is_err());
+
+        let (mut state, reservation) = state_with_window(3, 5, 9, 20);
+        let row: WireRow = (3, 9, slot.compute_mass, slot.transient_mass, slot.verification_units);
+        {
+            let route = state.kernel_route.as_mut().unwrap();
+            route.aux.insert((TABLE, vector_key(20, reservation)), borsh::to_vec(&row).unwrap());
+            route.aux.insert((TABLE, marker_turn_key(20, reservation)), borsh::to_vec(&(2u8, 0u8, 180u64)).unwrap());
+        }
+        assert!(state.admit_shared_winner_service(5, 20, slot, room, 2, 180).is_ok());
+        assert!(state.check_winner_service_vector(5, 20, slot, room).is_err());
+    }
+
+    #[test]
+    fn live_phase_zero_assignment_admits_the_same_rate_on_phase_one() {
+        use crate::palw_tb1::winner_clock::Deadlines;
+        let deadline = 1_457_629u64;
+        let close = 1_480u64;
+        let hard = 1_456_616u64;
+        let now = 1_820u64;
+        let claim = Hash64::from_u64_word(7);
+        let reservation = Hash64::from_u64_word(5);
+        let slot = vector(92_061, 200_460, 45_785_376_306);
+        let room = vector(283_962, 301_075, 137_344_553_588);
+        let mut route = PalwKernelRouteStateV1::new(
+            palw_kernel_route_policy_v1(Hash64::from_u64_word(1), Hash64::from_u64_word(2)),
+            None,
+            Default::default(),
+        );
+        let row: WireRow = (close, hard, slot.compute_mass, slot.transient_mass, slot.verification_units);
+        let turn = (2u8, 0u8, 180u64);
+        route.aux.insert((TABLE, vector_key(deadline, reservation)), borsh::to_vec(&row).unwrap());
+        route.aux.insert((TABLE, marker_turn_key(deadline, reservation)), borsh::to_vec(&turn).unwrap());
+        route.aux.insert((TABLE, stock_slot(deadline, reservation)), borsh::to_vec(&(Some(claim), true)).unwrap());
+        route.aux.insert((TABLE, [CLOCKS.as_slice(), claim.as_byte_slice()].concat()), borsh::to_vec(&Deadlines {
+            accepted: 1_485,
+            notice_until: 5_275,
+            hard_until: hard,
+            material_until: 1_457_618,
+            liability_until: 1_457_618,
+            evidence_bytes: 1,
+            source_body_bytes: 1,
+            max_position_tiles: 1,
+        }).unwrap());
+        route.aux.insert((TABLE, [CLAIM_SERVICE_RATE.as_slice(), claim.as_byte_slice()].concat()), borsh::to_vec(&slot).unwrap());
+        route.aux.insert((TABLE, claim_turn_key(claim)), borsh::to_vec(&(deadline, reservation, turn)).unwrap());
+        validate_service_vector_snapshot(&route).unwrap();
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(route);
+        assert_eq!(state.winner_marker_turn(now, 2, 180), Ok((2, 1, 180)));
+        assert!(state.admit_shared_winner_service(now, hard, slot, room, 2, 180).is_ok());
+        assert!(state.check_winner_service_vector(now, hard, slot, room).is_err());
+        assert!(state.court_marker_held_by_other(Hash64::from_u64_word(9), now));
+        assert!(!state.court_marker_held_by_other(Hash64::from_u64_word(9), 1_980));
+        assert!(state.qf1_marker_turn_at(claim, now));
+        assert!(!state.qf1_marker_turn_at(claim, 1_980));
+    }
+
     fn vector(compute_mass: u64, transient_mass: u64, verification_units: u64) -> ServiceVector {
         ServiceVector { compute_mass, transient_mass, verification_units }
     }
@@ -529,6 +834,62 @@ mod tests {
         assert_eq!(state.tb1_mass_fits_winners(10, base, partition, partition), Ok(true));
         assert!(shared_room(base, partition, [9, 0]).is_err());
         assert!(shared_room(vector(u64::MAX, 1, 1), partition, [7, 10]).is_err());
+    }
+
+    #[test]
+    fn shared_turns_do_not_sum_mass_and_still_sum_verification() {
+        let (mut state, first) = state_with_window(3, 5, 9, 11);
+        let slot = vector(92_061, 200_460, 45_785_376_306);
+        let route = state.kernel_route.as_mut().unwrap();
+        let row: WireRow = (3, 9, slot.compute_mass, slot.transient_mass, slot.verification_units);
+        route.aux.insert((TABLE, vector_key(11, first)), borsh::to_vec(&row).unwrap());
+        route.aux.insert((TABLE, marker_turn_key(11, first)), borsh::to_vec(&(2u8, 0u8, 180u64)).unwrap());
+        assert_eq!(state.winner_marker_turn(5, 2, 180), Ok((2, 1, 180)));
+
+        let base = vector(183_962, 239_999, 137_344_553_588);
+        let partition = [100_000, 260_000];
+        // Both EXEC release phases occupy the same signed DAA interval. Their
+        // transient peak stays subtracted. It is not removed because a Court
+        // turn is free.
+        let occupied = shared_room(base, partition, [0, 111_852 + 87_072]).unwrap();
+        assert_eq!(occupied.transient_mass, 301_075);
+        // A candidate that may land on every block still stacks onto the busiest turn.
+        assert_eq!(
+            state.check_winner_service_vector(5, 11, slot, occupied),
+            Err("winner service transient Mass exhausted")
+        );
+        // The same rate on the free turn fits, because the two turns cannot share a block.
+        assert!(state.check_shared_winner_service_vector(5, 11, slot, occupied).is_ok());
+        let short = vector(occupied.compute_mass, slot.transient_mass - 1, occupied.verification_units);
+        assert_eq!(
+            state.check_shared_winner_service_vector(5, 11, slot, short),
+            Err("winner service transient Mass exhausted")
+        );
+        // Replay stays additive across turns. Two live totals exceed a one-slot verification budget.
+        let one_verification = vector(occupied.compute_mass, occupied.transient_mass, slot.verification_units);
+        assert_eq!(
+            state.check_shared_winner_service_vector(5, 11, slot, one_verification),
+            Err("winner service verification capacity exhausted")
+        );
+        assert!(state.check_exclusive_winner_service_vector(5, 11, slot, occupied).is_err());
+        let huge: WireRow = (3, 9, slot.compute_mass, occupied.transient_mass + 1, slot.verification_units);
+        state.kernel_route.as_mut().unwrap().aux.insert((TABLE, vector_key(11, first)), borsh::to_vec(&huge).unwrap());
+        let modest = vector(1, 1, 1);
+        assert!(state.check_shared_winner_service_vector(5, 11, modest, occupied).is_ok());
+        state.kernel_route.as_mut().unwrap().aux.insert((TABLE, vector_key(11, first)), borsh::to_vec(&row).unwrap());
+
+        let second = Hash64::from_u64_word(9);
+        let second_row: WireRow = (5, 11, slot.compute_mass, slot.transient_mass, slot.verification_units);
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.insert((TABLE, service_window_key(13, second)), borsh::to_vec(&(5u64, 11u64, true)).unwrap());
+        route.aux.insert((TABLE, vector_key(13, second)), borsh::to_vec(&second_row).unwrap());
+        route.aux.insert((TABLE, marker_turn_key(13, second)), borsh::to_vec(&(2u8, 1u8, 180u64)).unwrap());
+        // A later TB1 reservation must leave the busiest Court turn, not the sum of both turns.
+        assert_eq!(state.tb1_mass_fits_winners(5, base, partition, partition), Ok(true));
+        let below_one_turn = vector(base.compute_mass, slot.transient_mass - 1, base.verification_units);
+        assert_eq!(state.tb1_mass_fits_winners(5, below_one_turn, partition, partition), Ok(false));
+        let verification_only = vector(base.compute_mass, base.transient_mass, 1);
+        assert_eq!(state.tb1_mass_fits_winners(5, verification_only, partition, partition), Ok(true));
     }
 
     #[test]
